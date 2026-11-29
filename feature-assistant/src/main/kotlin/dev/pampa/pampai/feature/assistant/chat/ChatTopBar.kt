@@ -35,6 +35,7 @@ import dev.antigravity.fluidengine.ui.fluid.GlassFalloff
 import dev.antigravity.fluidengine.ui.fluid.GlassRole
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.glassSurface
+import dev.pampa.pampai.core.assistant.runtime.ContextMeter
 
 /**
  * La barra in cima: il menu, il titolo della conversazione, una chat nuova.
@@ -172,4 +173,14 @@ private fun BarIcon(icon: ImageVector, description: String, onClick: () -> Unit,
       modifier = Modifier.size(22.dp),
     )
   }
+}
+
+/**
+ * La riga sotto il titolo: il contatore del contesto ([ContextMeter.label]), cioe' quanto della finestra del modello
+ * occupa quello che gli arriva a ogni domanda. Non c'e' su una chat vuota senza allegati, ne' senza un servizio pronto.
+ */
+internal fun contextFacet(state: ChatUiState): String? {
+  val context = state.context ?: return null
+  if (state.messages.isEmpty() && state.attachments.isEmpty() && state.live == null) return null
+  return ContextMeter.label(context)
 }

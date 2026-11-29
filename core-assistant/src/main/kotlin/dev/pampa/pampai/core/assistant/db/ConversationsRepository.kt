@@ -146,6 +146,7 @@ data class Run(
   val tools: List<PampaiToolTrace>,
   val outcome: String,
   val error: String?,
+  /** Il contesto a fine risposta: i token (veri se [contextMeasured]) e la finestra; null se la finestra non si sa. */
   val contextTokens: Int?,
   val contextWindow: Int?,
   /**
@@ -162,6 +163,13 @@ data class Run(
   /** Il dettaglio di un fallimento, per il foglio "Dettagli": chi, con che codice, cosa ha detto. */
   val failure: FailureDetail? = null,
   val imageInterpretations: List<RunImageInterpretation> = emptyList(),
+  /**
+   * I token di [contextTokens] li ha contati il servizio (true) o sono la stima (false). Null per le righe salvate prima
+   * che l'anello contasse tutto: la loro stima non vale, e la chat la rifa'.
+   */
+  val contextMeasured: Boolean? = null,
+  /** Il modello di cui [contextWindow] e' la finestra: dietro un router, quello che ha risposto. */
+  val contextModel: String? = null,
 ) {
   val totalTokens: Int? get() = if (promptTokens == null && completionTokens == null) null else (promptTokens ?: 0) + (completionTokens ?: 0)
   val durationMillis: Long? get() = finishedAtMillis?.let { it - startedAtMillis }
@@ -210,7 +218,12 @@ private data class GroupsJson(
   val failure: FailureJson? = null,
   val imageInterpretations: List<ImageInterpretationJson> = emptyList(),
   val researchCheckpoint: ResearchCheckpointJson? = null,
+  /** Il contatore del contesto: se i token li ha contati il servizio, e di quale modello e' la finestra. */
+  val context: ContextJson? = null,
 )
+
+@Serializable
+private data class ContextJson(val measured: Boolean, val model: String? = null)
 
 @Serializable
 private data class ImageInterpretationJson(val provider: String, val model: String, val cached: Boolean)
@@ -268,6 +281,10 @@ class ConversationsRepository @Inject constructor(
         node.message.toModel(byMessage[node.message.id].orEmpty().map { it.toModel() }, node.version.takeIf { it.count > 1 }).copy(receipts = operations.filter { it.messageId == node.message.id || (it.isWrite && node.message.role == "ASSISTANT" && it.lineageId == node.message.parentId?.toString()) }.map { it.toReceipt() })
       }
     }
+
+  /** L'ultimo passaggio di una risposta: quello che l'anello del contesto rilegge riaprendo la chat. */
+  suspend fun runFor(conversationId: Long, messageId: Long): Run? =
+    runDao.listByConversation(conversationId).filter { it.messageId == messageId && it.outcome != "research_checkpoint" }.maxByOrNull { it.id }?.toModel()
 
   fun observeRuns(conversationId: Long): Flow<List<Run>> = runDao.observeByConversation(conversationId).map { list -> list.filter { it.outcome != "research_checkpoint" }.map { it.toModel() } }
 
@@ -508,7 +525,8 @@ class ConversationsRepository @Inject constructor(
   suspend fun setLoadedGroups(conversationId: Long, groupIds: List<String>) =
     conversationDao.setLoadedGroups(conversationId, json.encodeToString(groupIds))
 
-  suspend fun addRun(conversationId: Long, messageId: Long, log: AiRequestLog, finishedAtMillis: Long, outcome: String, error: String?, traces: List<PampaiToolTrace>, contextTokens: Int?, contextWindow: Int?, imageInterpretations: List<RunImageInterpretation> = emptyList()): Long =
+  suspend fun addRun(conversationId: Long, messageId: Long, log: AiRequestLog, finishedAtMillis: Long, outcome: String, error: String?, traces: List<PampaiToolTrace>, contextTokens: Int?, contextWindow: Int?, imageInterpretations: List<RunImageInterpretation> = emptyList(),
+    contextMeasured: Boolean? = null, contextModel: String? = null): Long =
     runDao.insert(
       RunEntity(
         conversationId = conversationId,
@@ -521,7 +539,8 @@ class ConversationsRepository @Inject constructor(
         chatModel = log.models[ModelTier.CHAT] ?: log.model,
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
-        groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) })),
+        groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
+          context = contextMeasured?.let { ContextJson(it, contextModel) })),
         promptTokens = log.usage?.promptTokens,
         completionTokens = log.usage?.completionTokens,
         costUsd = log.usage?.costUsd,
@@ -808,6 +827,7 @@ class ConversationsRepository @Inject constructor(
       promptTokens = promptTokens, completionTokens = completionTokens, costUsd = costUsd, waitedSeconds = waitedSeconds,
       tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }) } ?: emptyList(),
       outcome = outcome, error = error, contextTokens = contextTokens, contextWindow = contextWindow,
+      contextMeasured = stored?.context?.measured, contextModel = stored?.context?.model,
     )
   }
 
