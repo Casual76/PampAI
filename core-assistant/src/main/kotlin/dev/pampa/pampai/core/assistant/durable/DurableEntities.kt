@@ -121,6 +121,13 @@ interface DurableDao {
   @Query("SELECT * FROM aria_profile WHERE id=:id") suspend fun profile(id: String): ProfileItem?
   @Query("SELECT * FROM aria_profile WHERE status='ACTIVE' AND field IN (:fields) ORDER BY CASE kind WHEN 'USER_STATEMENT' THEN 0 ELSE 1 END, revision DESC LIMIT :limit") suspend fun candidates(fields: List<String>, limit: Int): List<ProfileItem>
   @Query("SELECT * FROM aria_profile ORDER BY field LIMIT 500") fun profile(): Flow<List<ProfileItem>>
+  @Query("SELECT * FROM aria_profile ORDER BY id") suspend fun allProfile(): List<ProfileItem>
+  @Query("SELECT * FROM aria_dependencies ORDER BY itemId, evidenceId") suspend fun allDependencies(): List<ProfileDependency>
+  @Query("SELECT * FROM aria_evidence WHERE valid != 0 ORDER BY id") suspend fun validEvidence(): List<ResearchEvidence>
+  @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE id=:id") suspend fun forgetProfileItem(id: String)
+  @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE status != 'FORGOTTEN'") suspend fun forgetAllProfile()
+  @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE kind != 'USER_STATEMENT' AND id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE grantId IN (SELECT id FROM aria_grants WHERE app=:app)))") suspend fun forgetProfileByApp(app: String)
+  @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE kind != 'USER_STATEMENT' AND id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE grantId=:grantId))") suspend fun forgetProfileByGrant(grantId: String)
   @Query("UPDATE aria_profile SET status='INVALID' WHERE kind != 'USER_STATEMENT' AND jobId IN (SELECT jobId FROM aria_job_grants WHERE grantId=:grant)") suspend fun invalidateProfile(grant: String)
   @Query("UPDATE aria_profile SET status='SUPERSEDED' WHERE field=:field") suspend fun supersede(field: String)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE (:field IS NULL OR field=:field)") suspend fun forgetField(field: String?)
