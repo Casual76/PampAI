@@ -1,7 +1,6 @@
 package dev.pampa.pampai.core.assistant.startup
 
 import android.content.SharedPreferences
-import java.io.IOException
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -14,17 +13,25 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * I segni «fatto» dei passi dell'avvio (correzioni della F12.pampai.1a, Opus M2): un `commit` che
- * torna falso e' un segno non salvato, quindi un passo fallito, che si rifa' al giro dopo.
- * Robolectric solo per `android.util.Log`, che l'avvio usa quando un passo fallisce.
+ * I segni «fatto» dei passi dell'avvio (secondo giro della F12.pampai.1a, Sol N6): un segno vale solo
+ * dopo una scrittura riuscita sul disco. Robolectric solo per `android.util.Log`, che l'avvio usa
+ * quando un passo fallisce.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class DataStartupMarksTest {
 
-  /** Preferenze in memoria il cui `commit` dice [commits] (le scritture restano in memoria comunque). */
-  private class FakePreferences(var commits: Boolean) : SharedPreferences {
+  /** Il disco delle preferenze: sopravvive al processo. [works] falso: le scritture non arrivano. */
+  private class Disk(var works: Boolean) {
     val values = mutableMapOf<String, Any?>()
+  }
+
+  /**
+   * Preferenze che fanno come quelle di Android (`SharedPreferencesImpl`): `commit` aggiorna prima la
+   * memoria e poi prova il disco; se il disco rifiuta, la memoria resta aggiornata e `commit` dice falso.
+   */
+  private class FakePreferences(private val disk: Disk) : SharedPreferences {
+    private val values = disk.values.toMutableMap()
 
     override fun getAll(): MutableMap<String, *> = values
 
@@ -67,14 +74,14 @@ class DataStartupMarksTest {
 
       override fun clear() = apply { pending.clear() }
 
-      /** Un disco che rifiuta la scrittura: niente resta, e il commit lo dice. */
       override fun commit(): Boolean {
-        if (commits) values.putAll(pending)
-        return commits
+        values.putAll(pending)
+        if (disk.works) disk.values.putAll(values)
+        return disk.works
       }
 
       override fun apply() {
-        values.putAll(pending)
+        commit()
       }
     }
   }
@@ -88,25 +95,30 @@ class DataStartupMarksTest {
     }
   }
 
+  /**
+   * Il disco rifiuta il segno: il passo e' fallito, e resta fallito anche al giro dopo nello stesso
+   * processo (prima: il segno rimasto in memoria lo dava per fatto senza rifarlo) e dopo un riavvio.
+   * Quando il disco torna a posto il passo si rifa' e il segno resta.
+   */
   @Test
-  fun `un commit falso e' un segno non salvato e un passo fallito`() = runBlocking {
-    val preferences = FakePreferences(commits = false)
-    val marks = PreferencesDataStartupMarks { preferences }
+  fun `scrittura fallita - il segno non vale, nemmeno dopo`() = runBlocking {
+    val disk = Disk(works = false)
+    val marks = PreferencesDataStartupMarks { FakePreferences(disk) }
     val step = Step("passaggio-inventato")
-
-    val error = runCatching { marks.markDone("passaggio-inventato") }.exceptionOrNull()
-    assertTrue("$error", error is IOException)
-    assertFalse(marks.isDone("passaggio-inventato"))
-
     val startup = DataStartup(setOf(step), marks, Dispatchers.IO)
-    val state = startup.ensureStarted()
-    assertTrue("$state", state is DataStartupState.Failed)
-    assertEquals("passaggio-inventato", (state as DataStartupState.Failed).step)
+
+    val first = startup.ensureStarted()
+    assertTrue("$first", first is DataStartupState.Failed)
+    val second = startup.ensureStarted()
+    assertTrue("il segno non salvato vale in memoria: $second", second is DataStartupState.Failed)
+    assertEquals(2, step.runs.get())
+    assertFalse(marks.isDone("passaggio-inventato"))
+    assertFalse("dopo un riavvio", PreferencesDataStartupMarks { FakePreferences(disk) }.isDone("passaggio-inventato"))
 
     // Il disco torna a posto: il giro dopo rifa' il passo (idempotente) e stavolta il segno resta.
-    preferences.commits = true
+    disk.works = true
     assertEquals(DataStartupState.Ready, startup.ensureStarted())
-    assertEquals(2, step.runs.get())
-    assertTrue(marks.isDone("passaggio-inventato"))
+    assertEquals(3, step.runs.get())
+    assertTrue(PreferencesDataStartupMarks { FakePreferences(disk) }.isDone("passaggio-inventato"))
   }
 }

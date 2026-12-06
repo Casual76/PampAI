@@ -1,0 +1,94 @@
+package dev.pampa.pampai.debug
+
+import android.app.Application
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Il caricatore delle chiavi di prova nel secondo giro della F12.pampai.1a (Sol N11): due operazioni
+ * che arrivano insieme non si mescolano, e le chiavi (un DataStore dell'engine, che non dipende da
+ * Room) non aspettano l'avvio dei dati. Le chiavi finte non hanno la forma di una chiave vera.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
+class KeysImportOverlapTest {
+
+  private val context: Context = ApplicationProvider.getApplicationContext()
+  private val file: File get() = KeysImportReceiver.importFile(context)
+
+  @Before
+  fun prepara() {
+    file.parentFile?.mkdirs()
+    file.delete()
+  }
+
+  @After
+  fun chiudi() {
+    file.delete()
+  }
+
+  /**
+   * `import` si ferma dopo la prima chiave salvata; intanto arriva `clear`. Prima le due operazioni si
+   * mescolavano: `clear` toglieva la prima chiave, poi `import` salvava le altre, e restava meta' delle
+   * chiavi. Ora vanno in fila: alla fine ci sono tutte le chiavi del file o nessuna.
+   */
+  @Test
+  fun `import e clear insieme - tutte le chiavi o nessuna`() {
+    val stored = ConcurrentHashMap<ProviderId, String>()
+    val firstSaved = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+    val tools = object : KeyTools {
+      override suspend fun save(provider: ProviderId, key: String?) {
+        if (key == null) stored.remove(provider) else stored[provider] = key
+        if (key != null && firstSaved.complete(Unit)) gate.await()
+      }
+
+      override suspend fun verify(provider: ProviderId): String = "verificata"
+    }
+    file.writeText("""{"groq": "chiave-di-prova-groq", "gemini": "chiave-di-prova-gemini", "openrouter": "chiave-di-prova-openrouter"}""")
+
+    runBlocking {
+      val import = async(Dispatchers.IO) { KeysImportReceiver.handle(context, "import") { tools } }
+      withTimeout(5_000) { firstSaved.await() }
+      val clear = async(Dispatchers.IO) { KeysImportReceiver.handle(context, "clear") { tools } }
+      // Il tempo per finire, se niente la ferma.
+      delay(300)
+      gate.complete(Unit)
+      withTimeout(5_000) {
+        import.await()
+        clear.await()
+      }
+    }
+
+    val present = stored.keys.toSet()
+    assertTrue("chiavi a meta': $present", present.isEmpty() || present == ProviderId.entries.toSet())
+  }
+
+  /**
+   * Le chiavi stanno in un DataStore dell'engine, non in Room: il caricatore non aspetta l'avvio dei
+   * dati. Prima lo aspettava, e con un database bloccato non salvava nemmeno le chiavi.
+   */
+  @Test
+  fun `le chiavi non aspettano l'avvio dei dati`() {
+    val waits = KeysImportEntryPoint::class.java.methods.filter { DataStartup::class.java.isAssignableFrom(it.returnType) }.map { it.name }
+
+    assertTrue("il caricatore aspetta ancora l'avvio dei dati: $waits", waits.isEmpty())
+  }
+}
