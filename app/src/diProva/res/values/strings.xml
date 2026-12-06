@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Il nome della build di lavoro.
+  Il nome delle build di prova: la `debug` e la `prova` (quella con R8, PA-23). Una risorsa sola
+  per tutte e due: questa cartella (src/diProva/res) si aggiunge a entrambe in app/build.gradle.
 
   Convivere con quella dello store non basta: due icone identiche chiamate allo stesso modo si
   aprono a caso, e un difetto gia' corretto sembra ancora vivo perche' si sta guardando l'altra.
+  Per questo anche l'icona e' diversa (gli altri file di questa cartella).
 -->
 <resources>
   <string name="app_name">PampAI debug</string>
