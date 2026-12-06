@@ -8,6 +8,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 |---|---|---|---|
 | 5/12 | R29 | `217c2d5` | base delle analisi |
 | 6/12 | R30 | `7b0c4af` | avvisi con pulsante dal basso; niente nei moduli IA |
+| 6/12 | R31 | `f00cba2` | titolo intero sul tablet, ritocchi per Mail e Archive, la fila degli allegati del campo dei messaggi in `engine-ui` (F8.113); nei moduli IA solo prove. **Base della .1b** |
 
 ## Richieste all'engine
 
@@ -15,7 +16,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 |---|---|---|
 | P-01, P-08, P-14, P-15, P-16, P-17 | partite il 6/12 | F8.122 (Sol), sopra la R31 |
 | P-02 (M-15) | partita il 6/12 | F8.123 (Opus high): prima un piano, poi il codice |
-| P-03 (schede) | partita il 6/12 | F8.124 (Sol): prima forma e domini, poi il codice |
+| P-03 (schede) | **consegnata il 6/12** (F8.124, va nella R32): `ToolCard` v1 con nove viste; `open` verificato solo per la fermata di Transit | il 6/12 chiesti a revisione: viste `weather/week` (scelta di Alessio), `weather/now`, `weather/hours`, `weather/alert`, `school/average`, `school/agenda`, `school/timetable`, `school/notice`, `calendar/day`, `clock/timer`, `music/queue`, `music/playlist`; campi `conditionCode`, `countsInAverage`, `lineColor`, `status` dello Store, la copertina → **F8.124b**, nella stessa R32 (`sessioni/pampai/f8-124/richiesta-b.md`) |
 | P-05, P-06, P-07 (+ P-09) | in fila | un pacchetto dopo F8.122 |
 | P-04 | in fila | dopo le tre piccole |
 | P-10, P-11, P-12, P-13 | in fila | una alla volta, P-13 dopo l'uscita |
