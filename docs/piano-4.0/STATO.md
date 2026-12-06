@@ -8,7 +8,8 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 |---|---|---|---|
 | 5/12 | R29 | `217c2d5` | base delle analisi |
 | 6/12 | R30 | `7b0c4af` | avvisi con pulsante dal basso; niente nei moduli IA |
-| 6/12 | R31 | `f00cba2` | titolo intero sul tablet, ritocchi per Mail e Archive, la fila degli allegati del campo dei messaggi in `engine-ui` (F8.113); nei moduli IA solo prove. **Base della .1b** |
+| 6/12 | R31 | `f00cba2` | titolo intero sul tablet, ritocchi per Mail e Archive, la fila degli allegati del campo dei messaggi in `engine-ui` (F8.113); nei moduli IA solo prove |
+| 6/12 | R32 | `610f78c` | 6 patch sopra R31 (`610f78c5cb09c16f31b7b37354e10be2e1ff4a08`): F8.116–F8.121 (parole di «Aspetto» e componenti dalle risorse Android, utile per PA-08). Le richieste PampAI (F8.122b, F8.123d, F8.124c, F8.130) pronte in coda per R33. **Base della .1b** |
 
 ## Richieste all'engine
 
@@ -26,8 +27,8 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 
 | Sigla | Stato | Ramo / worktree | Note |
 |---|---|---|---|
-| .1a I dati al sicuro | **quarto giro consegnato il 6/12** (`7230bcc`; `F1a-correzioni-4-report.md`, Neon xhigh): B1–B5 + coerenza metadati `CopyRegistry` chiusi (`checkWalHeader` prima di `openReadOnly` e v7 con fermata `CORRUPT` anche a grezza fallita; `attempt` monotono e dialogo UI legato all'istanza; errori SQLite nativi passeggeri e `MIGRATION_FAILED*` con `freshStartOffered = false`; `activeVerifications` in debug; `EXTRA_ARCHIVE` su tutti i `PendingIntent` e ricevitore promemoria), **590 prove verdi** (455 + 90 + 45, 16 rosse prima su `9534c8e`), APK `debug` e `prova` verificati. **Quarta verifica finale in corso** (Sol xhigh, `F1a-verifica-4-sol.md`) | `f12/1a-dati`, `D:\t3-worktrees\pampai\f12-1a` | giro 1–3 Opus xhigh (secondario); giro 4 Gemini 4 Neon xhigh; sulla 3.0.4. Residuo: `PampaiSession.kt:55` (va con la .8) |
-| .1b L'engine 4.0 | da fare | — | dopo .1a, sull'ultima R spinta |
+| .1a I dati al sicuro | **unita su `main` locale il 6/12** (`22467a3`, ramo `f12/1a-dati` a `a39bf61`; 597 prove verdi: 462 + 90 + 45, 0 fallite; APK `debug` e `prova` verificati `apksigner` OK): `lavoro/contesto-anello` unito, avvio unico dei dati (`DataStartup`, PA-22), copia di sicurezza verificata + PA-25 (nessuna scrittura sull'originale prima di Room, guardia WAL anche prima di `.corrupt` e su v7, «Ricomincia» solo su `CORRUPT`/`ORPHAN_SIDES`/`ARCHIVE_STATE`), variante `prova` (R8, `diProva`) e caricatore chiavi `debug` (`KeysImportReceiver`), promemoria con identità d'archivio su `PendingIntent`/`OpenArchives` e sostituzione sveglie legacy | `f12/1a-dati` (unito in `22467a3`) | Opus xhigh (secondario, giri 1–3) + Neon xhigh (giro 4) + 5 verifiche (Sol/Neon); sulla 3.0.4. Residuo: `PampaiSession.kt:55` (va con la .8) |
+| .1b L'engine 4.0 | **in corso** (avviata il 6/12, Opus xhigh secondario, `F1b-brief.md`): aggancio a **R32 `610f78c`** (`t3/liquid-glass-engine`), `strictToolExecution = true` + comandi rapidi, `RECORD_AUDIO`, stili Aria, D1 «Solo modelli gratuiti» + blocco all'invio, italiano ovunque (PA-08 + R32 `fluid_*`), deprecati, Robolectric 4.17 nei 3 moduli, via `modello_avanzato`, PA-24 scritture spente verso app vere, PA-18 servizio finto in `diProva`, `KeysImportReceiver op=status` | `f12/1b-engine-4`, `D:\t3-worktrees\pampai\f12-1b` | Opus xhigh (secondario); su R32 `610f78c`. Schema Room fermo alla 7 |
 | .3 … .19 | da fare | — | ordine nel § 6 del piano |
 
 ## Dispositivi
