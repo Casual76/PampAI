@@ -26,7 +26,7 @@ class ScheduleStartupApplication : android.app.Application(), Configuration.Prov
   override val workManagerConfiguration: Configuration
     get() {
       configurationReads++
-      return Configuration.Builder().setWorkerFactory(ResearchWorkerFactory(Provider { mockk(relaxed = true) })).build()
+      return Configuration.Builder().setWorkerFactory(ResearchWorkerFactory(Provider { mockk(relaxed = true) }, Provider { dev.pampa.pampai.core.assistant.startup.readyDataStartup() })).build()
     }
 }
 
@@ -190,7 +190,7 @@ class ResearchSchedulerTest {
   }
   @Test fun realWorkerFactoryBuildsAndUsesOnlyBackgroundExecutor() = runBlocking {
     enabled(); scheduler.reconcile(); val actual = mockk<ResearchScheduler>(relaxed = true)
-    val factory = ResearchWorkerFactory(Provider { actual })
+    val factory = ResearchWorkerFactory(Provider { actual }, Provider { dev.pampa.pampai.core.assistant.startup.readyDataStartup() })
     val worker = TestListenableWorkerBuilder<ResearchWorker>(context).setWorkerFactory(factory)
       .setInputData(workDataOf("area" to area, "generation" to "fixture")).build()
     assertEquals(ListenableWorker.Result.success(), worker.doWork())
@@ -245,7 +245,7 @@ class ResearchSchedulerTest {
   }
   @Test fun realWorkManagerPersistsUniqueConstraintsAndWorkerFactory() = runBlocking {
     val actual = mockk<ResearchScheduler>(relaxed = true)
-    val factory = ResearchWorkerFactory(Provider { actual })
+    val factory = ResearchWorkerFactory(Provider { actual }, Provider { dev.pampa.pampai.core.assistant.startup.readyDataStartup() })
     WorkManagerTestInitHelper.initializeTestWorkManager(context, Configuration.Builder().setWorkerFactory(factory).build())
     enabled(); val p = scheduler.policy(area)
     val adapter = AndroidResearchWorkQueue(context)

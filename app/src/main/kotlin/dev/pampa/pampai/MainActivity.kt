@@ -22,6 +22,7 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.EntryRequest
 import dev.pampa.pampai.feature.assistant.PampaiRoot
@@ -30,13 +31,22 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 
+/**
+ * L'Activity. Hilt la inietta sul filo principale: niente che apra il database (la prova
+ * `DataStartupWiringTest` lo controlla). Le pagine, che lo leggono, si disegnano solo dopo l'avvio
+ * dei dati ([DataStartup]); il runtime, che lo legge, arriva pigro e si tocca solo dopo.
+ */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
+  @Inject lateinit var dataStartup: DataStartup
   @Inject lateinit var engineSettings: EngineSettingsStore
   @Inject lateinit var pampaiSettings: PampaiSettingsStore
-  @Inject lateinit var runtime: AssistantRuntime
+  @Inject lateinit var runtime: dagger.Lazy<AssistantRuntime>
   @Inject lateinit var permissions: PermissionGate
+
+  /** Fra onStart e onStop: va nel runtime appena l'avvio dei dati e' finito. */
+  private var visible = false
 
   /** La richiesta di permesso che il dialogo di sistema sta mostrando, per rispondere al tool giusto. */
   private var pendingPermissionId: Long? = null
@@ -53,6 +63,11 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     AppShortcuts.publish(this)
     entry.value = entryOf(intent)
+    // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
+    lifecycleScope.launch {
+      dataStartup.ensureStarted()
+      syncForeground()
+    }
     // Un tool che gira nel service chiede un permesso: il dialogo lo mostra l'Activity, se e' davanti.
     lifecycleScope.launch {
       permissions.pending.collect { request ->
@@ -65,8 +80,13 @@ class MainActivity : ComponentActivity() {
     setContent {
       val engine by engineSettings.settings.collectAsState(initial = EngineSettings())
       // La prima schermata dipende da una lettura su disco: meglio un fotogramma vuoto che
-      // l'onboarding che lampeggia davanti a chi l'ha gia' fatto.
-      val pampai by produceState<PampaiSettings?>(initialValue = null) { value = pampaiSettings.settings.first() }
+      // l'onboarding che lampeggia davanti a chi l'ha gia' fatto. Prima ancora, l'avvio dei dati:
+      // le pagine leggono il database, e se lo aprissero loro la migrazione girerebbe qui, sul
+      // filo principale.
+      val pampai by produceState<PampaiSettings?>(initialValue = null) {
+        dataStartup.ensureStarted()
+        value = pampaiSettings.settings.first()
+      }
       val request by entry.collectAsState()
       PampaiTheme(settings = engine) {
         pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
@@ -82,14 +102,21 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    runtime.appInForeground = true
+    visible = true
+    syncForeground()
     permissions.handlerAttached = true
   }
 
   override fun onStop() {
-    runtime.appInForeground = false
+    visible = false
+    syncForeground()
     permissions.handlerAttached = false
     super.onStop()
+  }
+
+  /** Il runtime legge il database: si crea solo ad avvio dei dati finito (prima, nessuna pagina lo usa). */
+  private fun syncForeground() {
+    if (dataStartup.finished) runtime.get().appInForeground = visible
   }
 
   /**

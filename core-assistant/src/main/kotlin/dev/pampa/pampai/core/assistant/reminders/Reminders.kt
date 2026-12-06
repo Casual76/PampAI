@@ -15,6 +15,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.pampa.pampai.core.assistant.R
 import dev.pampa.pampai.core.assistant.db.ReminderDao
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.pampa.pampai.core.assistant.startup.DataStartup
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
@@ -191,11 +192,17 @@ class ReminderScheduler(private val context: Context) {
   )
 }
 
-/** Suona il promemoria (notifica con Fatto / Fra 10 min) e gestisce i due tasti. */
+/**
+ * Suona il promemoria (notifica con Fatto / Fra 10 min) e gestisce i due tasti. Puo' far partire il
+ * processo da solo: Hilt lo inietta sul filo principale, quindi il repository (che vuole il
+ * database) arriva pigro e si usa su IO dopo l'avvio dei dati (PA-22).
+ */
 @AndroidEntryPoint
 class ReminderReceiver : BroadcastReceiver() {
 
-  @Inject lateinit var reminders: ReminderRepository
+  @Inject lateinit var dataStartup: DataStartup
+  @Inject lateinit var repository: dagger.Lazy<ReminderRepository>
+  private val reminders: ReminderRepository get() = repository.get()
 
   override fun onReceive(context: Context, intent: Intent) {
     val id = intent.getLongExtra(EXTRA_ID, -1L)
@@ -203,6 +210,7 @@ class ReminderReceiver : BroadcastReceiver() {
     val result = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
       try {
+        dataStartup.ensureStarted()
         when (intent.action) {
           ACTION_FIRE -> {
             val entity = reminders.get(id) ?: return@launch
@@ -264,18 +272,24 @@ class ReminderReceiver : BroadcastReceiver() {
   }
 }
 
-/** Al riavvio (e dopo un aggiornamento dell'app) le sveglie di sistema spariscono: si rimettono. */
+/**
+ * Al riavvio (e dopo un aggiornamento dell'app) le sveglie di sistema spariscono: si rimettono. Dopo
+ * un aggiornamento e' spesso la prima porta del processo, e la migrazione del database parte da qui:
+ * per questo prima l'avvio dei dati (su IO), e il repository pigro.
+ */
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
 
-  @Inject lateinit var reminders: ReminderRepository
+  @Inject lateinit var dataStartup: DataStartup
+  @Inject lateinit var reminders: dagger.Lazy<ReminderRepository>
 
   override fun onReceive(context: Context, intent: Intent) {
     if (intent.action == Intent.ACTION_BOOT_COMPLETED || intent.action == Intent.ACTION_MY_PACKAGE_REPLACED || intent.action == "android.intent.action.QUICKBOOT_POWERON") {
       val result = goAsync()
       CoroutineScope(Dispatchers.IO).launch {
         try {
-          runCatching { reminders.rescheduleAll() }
+          dataStartup.ensureStarted()
+          runCatching { reminders.get().rescheduleAll() }
         } finally {
           result.finish()
         }
