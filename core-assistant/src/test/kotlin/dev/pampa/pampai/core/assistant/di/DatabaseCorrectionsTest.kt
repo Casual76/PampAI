@@ -58,6 +58,9 @@ class DatabaseCorrectionsTest {
 
   @Before
   fun pulisci() {
+    // Robolectric mette il nome della prova nella cartella dei dati: con un nome lungo i file temporanei
+    // superano i 259 caratteri di Windows e SQLite non li apre (la prova fallirebbe per il percorso).
+    assertTrue("percorso troppo lungo per Windows (${dir.path.length}): accorcia il nome della prova", dir.path.length + LONGEST_NAME < 260)
     dir.mkdirs()
     dir.listFiles()?.forEach { it.setWritable(true); it.deleteRecursively() }
   }
@@ -163,7 +166,7 @@ class DatabaseCorrectionsTest {
    * e l'unica cosa rimasta era una copia che non c'era.
    */
   @Test
-  fun `una versione piu' nuova col WAL e la copia che fallisce - i dati restano leggibili`() {
+  fun `dati piu' nuovi col WAL e copia fallita - intatti`() {
     val newer = PAMPAI_DB_VERSION + 1
     plainWal(
       committed = {
@@ -191,13 +194,13 @@ class DatabaseCorrectionsTest {
   }
 
   @Test
-  fun `una versione piu' nuova senza WAL e con la copia riuscita - il file resta com'era`() {
-    plain(PAMPAI_DB_VERSION + 1, "ricordo di una PampAI piu' nuova")
+  fun `dati piu' nuovi senza WAL - il file resta com'era`() {
+    plain(PAMPAI_DB_VERSION + 1, "ricordo di una PampAI piu nuova")
 
     val result = runCatching { openDatabase(context, DatabaseRecovery(context), now = { 4_000L }) }
     result.getOrNull()?.close()
 
-    assertEquals(listOf("ricordo di una PampAI piu' nuova"), rowsOrError(file, "SELECT testo FROM ricordi"))
+    assertEquals(listOf("ricordo di una PampAI piu nuova"), rowsOrError(file, "SELECT testo FROM ricordi"))
     assertEquals(PAMPAI_DB_VERSION + 1, version(file))
     assertTrue("i dati di una versione piu' nuova si sono aperti", result.isFailure)
   }
@@ -209,7 +212,7 @@ class DatabaseCorrectionsTest {
    * sua transazione. Prima l'apertura metteva da parte il file sano e ripartiva da un database vuoto.
    */
   @Test
-  fun `una migrazione che lancia lascia il file dov'e' e non riparte vuota`() {
+  fun `migrazione che lancia - file al suo posto, niente vuoto`() {
     SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
       db.execSQL("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT, `temporary` INTEGER NOT NULL DEFAULT 0)")
       db.execSQL("INSERT INTO conversations (title) VALUES ('Una chat inventata')")
@@ -232,7 +235,7 @@ class DatabaseCorrectionsTest {
    * disco pieno o di un errore di I/O). Prima: il file sano messo da parte e un database vuoto.
    */
   @Test
-  fun `una scrittura che fallisce durante la migrazione lascia il file dov'e'`() {
+  fun `scrittura fallita in migrazione - file al suo posto`() {
     SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
       db.execSQL("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT)")
       db.execSQL("INSERT INTO conversations (title) VALUES ('Una chat inventata da non perdere')")
@@ -254,7 +257,7 @@ class DatabaseCorrectionsTest {
 
   /** Il file occupato da un'altra connessione: l'apertura fallisce, si riprova, e niente si sposta. */
   @Test
-  fun `un file occupato fa fallire l'apertura senza spostare niente`() {
+  fun `file occupato - apertura fallita, niente spostato`() {
     plain(PAMPAI_DB_VERSION, "ricordo occupato inventato")
     val holder = SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
     val recovery = DatabaseRecovery(context)
@@ -284,7 +287,7 @@ class DatabaseCorrectionsTest {
    * il database si spostava per primo e il WAL, rimasto al suo posto, finiva attaccato al database nuovo.
    */
   @Test
-  fun `uno spostamento interrotto dopo ogni rinomina non divide mai il database dal suo WAL`() {
+  fun `spostamento interrotto - database e WAL mai divisi`() {
     val split = mutableListOf<String>()
     for (n in 1..3) {
       pulisci()
@@ -320,7 +323,7 @@ class DatabaseCorrectionsTest {
    * prima, e il vecchio controllo (versione e conteggi) la dava per buona.
    */
   @Test
-  fun `un WAL con soli aggiornamenti - la copia li contiene anche se il WAL non si copia`() {
+  fun `WAL di soli aggiornamenti - la copia li contiene`() {
     roomWal(
       committed = { seed() },
       inWal = {
@@ -346,7 +349,7 @@ class DatabaseCorrectionsTest {
    * copiavano insieme file e giornale, una copia che in sola lettura non si apre.
    */
   @Test
-  fun `un giornale caldo - la copia e' quella dei dati confermati e si legge da sola`() {
+  fun `giornale caldo - copia dei dati confermati, leggibile`() {
     val older = PAMPAI_DB_VERSION - 1
     val source = context.getDatabasePath("sorgente-giornale.db")
     SQLiteDatabase.openOrCreateDatabase(source, null).use { db ->
@@ -384,7 +387,7 @@ class DatabaseCorrectionsTest {
    * deve far ruotare via le copie controllate di prima (v4 e v5, vecchie di 60 e 50 giorni).
    */
   @Test
-  fun `una copia che non passa il controllo non fa ruotare le copie controllate`() {
+  fun `copia non controllata - le altre non ruotano`() {
     val day = 24L * 3600 * 1000
     val start = 1_000L * day
     plain(4)
@@ -405,7 +408,7 @@ class DatabaseCorrectionsTest {
 
   /** Una migrazione che fallisce a ogni avvio non deve lasciare una copia nuova a ogni avvio. */
   @Test
-  fun `nessuna copia nuova se c'e' gia' una copia controllata della stessa versione con gli stessi byte`() {
+  fun `stessi byte gia' copiati - nessuna copia doppia`() {
     plain(PAMPAI_DB_VERSION - 1)
 
     assertTrue(backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 1_000L) is BackupResult.Done)
@@ -433,7 +436,7 @@ class DatabaseCorrectionsTest {
 
   /** Nessuna copia controllata si cancella prima di 30 giorni, anche se le versioni cambiano in fretta. */
   @Test
-  fun `nessuna copia controllata si cancella prima di 30 giorni`() {
+  fun `nessuna copia cancellata prima di 30 giorni`() {
     val day = 24L * 3600 * 1000
     plain(4)
     assertTrue(backupBeforeMigration(file, 5, now = 100 * day) is BackupResult.Done)
@@ -453,7 +456,7 @@ class DatabaseCorrectionsTest {
    * prende il nome vero, e la `v3-backup` storica, coi suoi file, non si tocca.
    */
   @Test
-  fun `i resti di una copia interrotta si tolgono, anche il giornale e i file accanto rimasti soli`() {
+  fun `resti di una copia interrotta - tolti, v3 intatta`() {
     plain(PAMPAI_DB_VERSION - 1)
     val older = PAMPAI_DB_VERSION - 1
     val leftovers = listOf(
@@ -483,7 +486,7 @@ class DatabaseCorrectionsTest {
    * e c'e' il segno su disco perche' il prossimo avvio lo controlli. Prima: solo una riga nel registro.
    */
   @Test
-  fun `una pagina rovinata trovata dopo l'apertura lascia il segno e il file intero`() {
+  fun `pagina rovinata dopo l'apertura - segno e file intero`() {
     val first = openDatabase(context, DatabaseRecovery(context))
     try {
       val db = first.openHelper.writableDatabase
@@ -519,5 +522,10 @@ class DatabaseCorrectionsTest {
     assertNotNull("la query doveva trovare la pagina rovinata", error)
     assertTrue("il file rovinato e' cambiato o sparito", file.exists() && file.readBytes().contentEquals(bytes))
     assertTrue("manca il segno del database rovinato: ${names()}", File(dir, "$PAMPAI_DB_NAME.corrupt").exists())
+  }
+
+  private companion object {
+    /** Il nome di file piu' lungo che le difese scrivono in queste prove (una copia temporanea col suo giornale). */
+    const val LONGEST_NAME = 54
   }
 }
