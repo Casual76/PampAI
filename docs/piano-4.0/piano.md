@@ -738,8 +738,9 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
 - **Gli agenti** (regole di Alessio del 5/12): l'orchestratore è Opus 5.5 xhigh sull'account primario; i subagenti
   Claude **solo sull'account secondario** (mai il terziario): Opus xhigh per il difficile, Opus high per il medio-difficile;
   **GPT-6.2 Sol** per i compiti facili e medi e per le review; Astra si può usare; Muse per le review (non fino al 7/12
-  compreso: in quei giorni Sol xhigh e Opus high); **Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `high` o `xhigh`)
-  allo stesso livello di Opus per il difficile e le review, alternandoli (dal 6/12; prima un compito solo di prova).
+  compreso: in quei giorni Sol xhigh e Opus high); **Gemini 4 Neon** (`antigravity`, `gemini-4-neon`) allo stesso livello
+  di Opus per il difficile e le review, alternandoli (dal 6/12): in implementazione (codice) **solo `xhigh`**
+  (`thought_level: "xhigh"`), per le review `high` o `xhigh`, per i video va bene anche `high`.
   Niente Fable, niente Sonnet.
 - **Un pacchetto**: brief (sopra `brief-comune.md`, con le condizioni d'uscita scritte per intero, non «come il 27/11»),
   worktree su `D:\t3-worktrees\pampai\<nome>` da `main`, sviluppo con le prove rosse prima e verdi dopo, review di un

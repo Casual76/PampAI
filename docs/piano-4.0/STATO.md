@@ -20,7 +20,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 | P-05, P-06, P-07 (+ P-09) | in fila | un pacchetto dopo F8.122 |
 | P-04 | in fila | dopo le tre piccole |
 | P-10, P-11, P-12, P-13 | in fila | una alla volta, P-13 dopo l'uscita |
-| P-18 | partita il 6/12 come **F8.130** (Sol xhigh, sopra la R32; R33 o dopo); se aggiunge un caso a `VerifyResult` l'engine avvisa prima (tocca i nostri `when`) | `markVerified` segna la chiave che c'è adesso, non quella verificata (`AiKeyVerifier.kt:175–182`, `AiKeyStore.kt:103–106`); piccola, non ci blocca |
+| P-18 | **consegnata il 6/12** (F8.130, R33) | `verify` confronta la chiave all'inizio e alla fine; se è cambiata scarta il catalogo e dà `VerifyResult.Failed(null)` (nessun caso nuovo); nuovo `AiKeyStore.markVerified(provider, key, atMillis): Boolean` (la .1b usa questo nel caricatore delle chiavi) |
 
 ## Sottofasi
 
