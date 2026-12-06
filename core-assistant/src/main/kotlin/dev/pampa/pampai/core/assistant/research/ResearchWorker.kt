@@ -8,6 +8,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import kotlinx.coroutines.guava.await
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -25,7 +26,9 @@ class ResearchWorker(
     val area = inputData.getString("area") ?: return Result.failure()
     val generation = inputData.getString("generation") ?: return Result.failure()
     // Un worker puo' far partire il processo da solo: prima l'avvio dei dati (PA-22), poi il database.
-    startup.get().ensureStarted()
+    // Dati non pronti (un avvio fallito): il lavoro si rimanda, non si segna come fallito, e lo
+    // scheduler (che legge il database) non si tocca.
+    if (!startup.get().ensureStarted().usable) return Result.retry()
     return try {
       scheduler.get().execute(area, generation)
       Result.success()

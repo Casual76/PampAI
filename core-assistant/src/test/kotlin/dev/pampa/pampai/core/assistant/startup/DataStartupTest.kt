@@ -107,7 +107,7 @@ class DataStartupTest {
   }
 
   @Test
-  fun `un passo che fallisce non segna fatto, ferma quelli dopo e si ritenta al prossimo avvio`() = runBlocking {
+  fun `un passo che fallisce non segna fatto, ferma quelli dopo e si ritenta`() = runBlocking {
     val marks = MemoryMarks()
     val broken = RecordingStep("memoria", order = 1).apply { failWith = IllegalStateException("disco pieno inventato") }
     val after = RecordingStep("profilo", order = 2)
@@ -119,20 +119,22 @@ class DataStartupTest {
     assertTrue(first.finished)
     assertFalse(marks.isDone("memoria"))
     assertEquals(0, after.runs.get())
-    // Nello stesso processo l'esito resta quello: niente giri a ripetizione.
+    // Nello stesso processo la chiamata dopo fa un giro nuovo (il «Riprova», il worker che rimanda):
+    // il passo rotto si ritenta, e finche' resta rotto l'esito resta il fallimento.
     assertEquals(state, first.ensureStarted())
-    assertEquals(1, broken.runs.get())
+    assertEquals(2, broken.runs.get())
+    assertEquals(0, after.runs.get())
 
     // Il prossimo avvio del processo lo ritenta, e stavolta riesce.
     broken.failWith = null
     assertEquals(DataStartupState.Ready, DataStartup(setOf(after, broken), marks, Dispatchers.IO).ensureStarted())
-    assertEquals(2, broken.runs.get())
+    assertEquals(3, broken.runs.get())
     assertEquals(1, after.runs.get())
     assertTrue(marks.isDone("memoria") && marks.isDone("profilo"))
 
     // Fatto resta fatto.
     assertEquals(DataStartupState.Ready, DataStartup(setOf(after, broken), marks, Dispatchers.IO).ensureStarted())
-    assertEquals(2, broken.runs.get())
+    assertEquals(3, broken.runs.get())
     assertEquals(1, after.runs.get())
   }
 

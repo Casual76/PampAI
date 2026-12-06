@@ -79,4 +79,13 @@ class DataStartupWiringTest {
     assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.ReminderReceiver::class.java)
     assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.BootReceiver::class.java)
   }
+
+  /** Il worker che rimette le sveglie dei promemoria puo' far partire il processo da solo. */
+  @Test
+  fun `il worker dei promemoria non prende niente che apra il database`() {
+    val methods = dev.pampa.pampai.core.assistant.reminders.ReminderWorkerEntryPoint::class.java.declaredMethods
+    assertTrue("ReminderWorkerEntryPoint non ha metodi: la prova non guarda niente", methods.isNotEmpty())
+    val eager = methods.filter { it.returnType !in withoutDatabase }.map { "${it.name}(): ${it.returnType.simpleName}" }
+    assertTrue("il worker prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
+  }
 }

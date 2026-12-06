@@ -10,23 +10,38 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.util.Log
+import androidx.work.BackoffPolicy
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
 import dagger.hilt.android.AndroidEntryPoint
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
 import dev.pampa.pampai.core.assistant.R
 import dev.pampa.pampai.core.assistant.db.ReminderDao
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.startup.usable
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Come si ripete un promemoria. */
 enum class ReminderRepeat(val label: String) {
@@ -192,17 +207,108 @@ class ReminderScheduler(private val context: Context) {
   )
 }
 
+/** Quanto un ricevitore aspetta l'avvio dei dati: poi passa la mano al worker (un broadcast ha i secondi contati). */
+internal const val RECEIVER_WAIT_MILLIS = 8_000L
+
+/** «Fra 10 min». */
+internal const val SNOOZE_MINUTES = 10
+
+/**
+ * Quello che fanno i ricevitori dei promemoria, fuori dai ricevitori per poterlo provare. La regola
+ * (F12.pampai.1a, correzioni): **un promemoria non si perde** perche' i dati non sono pronti. Se l'avvio
+ * dei dati fallisce o non finisce in tempo, o il database non risponde:
+ * - all'ora del promemoria si mostra una notifica generica («Hai un promemoria…») e
+ *   [ReminderRescheduleWorker] rimette in coda le sveglie appena i dati ci sono: quella scaduta suona di
+ *   nuovo, col suo testo, e passa alla volta dopo;
+ * - «Fra 10 min» mette la sveglia del rinvio senza il database (all'ora suona col suo testo);
+ * - «Fatto» non ha bisogno del database;
+ * - al riavvio, o dopo un aggiornamento, il worker rimette tutte le sveglie.
+ */
+internal object ReminderDoors {
+
+  /**
+   * Una sveglia o un tasto della notifica. [startup] e' l'avvio dei dati (null se non e' finito in
+   * tempo); [reminders] si chiede solo dopo un avvio usabile.
+   */
+  suspend fun onAlarm(
+    context: Context,
+    action: String?,
+    id: Long,
+    startup: suspend () -> DataStartupState?,
+    reminders: () -> ReminderRepository,
+    now: () -> Long = System::currentTimeMillis,
+  ) {
+    if (action == ReminderReceiver.ACTION_DONE) {
+      cancelReminderNotification(context, id)
+      return
+    }
+    if (action == ReminderReceiver.ACTION_SNOOZE) cancelReminderNotification(context, id)
+    try {
+      val state = startup()
+      if (state?.usable != true) throw IllegalStateException("dati non pronti: ${state ?: "tempo scaduto"}")
+      when (action) {
+        ReminderReceiver.ACTION_FIRE -> {
+          val entity = reminders().get(id) ?: return
+          showReminder(context, entity)
+          try {
+            reminders().fired(id)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (e: Exception) {
+            // Suonato ma non segnato: il worker rimette in coda le sveglie, e questa suona di nuovo
+            // (una notifica doppia, non un promemoria perso).
+            Log.w(ReminderReceiver.TAG, "promemoria $id suonato ma non segnato: lo rimette in coda il worker", e)
+            ReminderRescheduleWorker.enqueue(context)
+          }
+        }
+        // Un rinvio di un ricorrente: si suona e basta, la prossima occorrenza e' gia' in coda.
+        ReminderReceiver.ACTION_SNOOZED_FIRE -> reminders().get(id)?.let { showReminder(context, it) }
+        ReminderReceiver.ACTION_SNOOZE -> reminders().snooze(id, SNOOZE_MINUTES)
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(ReminderReceiver.TAG, "promemoria $id senza dati ($action): ${e.message}")
+      when (action) {
+        ReminderReceiver.ACTION_FIRE, ReminderReceiver.ACTION_SNOOZED_FIRE -> {
+          showUnreadableReminder(context, id)
+          ReminderRescheduleWorker.enqueue(context)
+        }
+        ReminderReceiver.ACTION_SNOOZE -> ReminderScheduler(context).scheduleSnooze(id, now() + SNOOZE_MINUTES * 60_000L)
+      }
+    }
+  }
+
+  /** Al riavvio: le sveglie si rimettono subito se i dati ci sono, se no le rimette il worker quando ci saranno. */
+  suspend fun onBoot(context: Context, startup: suspend () -> DataStartupState?, reminders: () -> ReminderRepository) {
+    val done = try {
+      if (startup()?.usable == true) {
+        reminders().rescheduleAll()
+        true
+      } else {
+        false
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(ReminderReceiver.TAG, "sveglie dei promemoria non rimesse al riavvio: ci pensa il worker", e)
+      false
+    }
+    if (!done) ReminderRescheduleWorker.enqueue(context)
+  }
+}
+
 /**
  * Suona il promemoria (notifica con Fatto / Fra 10 min) e gestisce i due tasti. Puo' far partire il
  * processo da solo: Hilt lo inietta sul filo principale, quindi il repository (che vuole il
- * database) arriva pigro e si usa su IO dopo l'avvio dei dati (PA-22).
+ * database) arriva pigro e si usa su IO dopo l'avvio dei dati (PA-22). Se i dati non sono pronti il
+ * promemoria non si perde: vedi [ReminderDoors].
  */
 @AndroidEntryPoint
 class ReminderReceiver : BroadcastReceiver() {
 
   @Inject lateinit var dataStartup: DataStartup
   @Inject lateinit var repository: dagger.Lazy<ReminderRepository>
-  private val reminders: ReminderRepository get() = repository.get()
 
   override fun onReceive(context: Context, intent: Intent) {
     val id = intent.getLongExtra(EXTRA_ID, -1L)
@@ -210,55 +316,20 @@ class ReminderReceiver : BroadcastReceiver() {
     val result = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
       try {
-        dataStartup.ensureStarted()
-        when (intent.action) {
-          ACTION_FIRE -> {
-            val entity = reminders.get(id) ?: return@launch
-            notify(context, entity)
-            reminders.fired(id)
-          }
-          // Un rinvio di un ricorrente: si suona e basta, la prossima occorrenza e' gia' in coda.
-          ACTION_SNOOZED_FIRE -> reminders.get(id)?.let { notify(context, it) }
-          ACTION_DONE -> context.getSystemService(NotificationManager::class.java)?.cancel(TAG, id.toInt())
-          ACTION_SNOOZE -> {
-            context.getSystemService(NotificationManager::class.java)?.cancel(TAG, id.toInt())
-            reminders.snooze(id, 10)
-          }
-        }
+        ReminderDoors.onAlarm(
+          context = context,
+          action = intent.action,
+          id = id,
+          startup = { withTimeoutOrNull(RECEIVER_WAIT_MILLIS) { dataStartup.ensureStarted() } },
+          reminders = { repository.get() },
+        )
       } catch (e: Throwable) {
-        // Un database che non risponde o una sveglia rifiutata: il promemoria salta (e resta nel
-        // log), ma l'app non cade dentro un ricevitore che l'utente non ha nemmeno aperto.
+        // L'app non cade dentro un ricevitore che l'utente non ha nemmeno aperto.
         Log.w(TAG, "promemoria $id non gestito (${intent.action})", e)
       } finally {
         result.finish()
       }
     }
-  }
-
-  private fun notify(context: Context, entity: ReminderEntity) {
-    val manager = context.getSystemService(NotificationManager::class.java) ?: return
-    manager.createNotificationChannel(NotificationChannel(CHANNEL, "Promemoria", NotificationManager.IMPORTANCE_HIGH).apply { description = "I promemoria chiesti ad Aria" })
-    fun action(action: String, request: Int) = PendingIntent.getBroadcast(
-      context,
-      (entity.id * 10 + request).toInt(),
-      Intent(context, ReminderReceiver::class.java).setAction(action).putExtra(EXTRA_ID, entity.id),
-      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-    )
-    val launch = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
-      PendingIntent.getActivity(context, entity.id.toInt(), it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-    }
-    val notification = Notification.Builder(context, CHANNEL)
-      .setSmallIcon(R.drawable.ic_stat_aria)
-      .setContentTitle("Promemoria")
-      .setContentText(entity.text)
-      .setStyle(Notification.BigTextStyle().bigText(entity.text))
-      .setCategory(Notification.CATEGORY_REMINDER)
-      .setAutoCancel(true)
-      .apply { launch?.let { setContentIntent(it) } }
-      .addAction(Notification.Action.Builder(null, "Fatto", action(ACTION_DONE, 1)).build())
-      .addAction(Notification.Action.Builder(null, "Fra 10 min", action(ACTION_SNOOZE, 2)).build())
-      .build()
-    runCatching { manager.notify(TAG, entity.id.toInt(), notification) }
   }
 
   companion object {
@@ -272,10 +343,71 @@ class ReminderReceiver : BroadcastReceiver() {
   }
 }
 
+/** Il canale dei promemoria (crearlo di nuovo non cambia niente). */
+private fun reminderChannel(manager: NotificationManager) {
+  manager.createNotificationChannel(NotificationChannel(ReminderReceiver.CHANNEL, "Promemoria", NotificationManager.IMPORTANCE_HIGH).apply { description = "I promemoria chiesti ad Aria" })
+}
+
+private fun launchIntent(context: Context, id: Long): PendingIntent? =
+  context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
+    PendingIntent.getActivity(context, id.toInt(), it, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+  }
+
+internal fun cancelReminderNotification(context: Context, id: Long) {
+  context.getSystemService(NotificationManager::class.java)?.cancel(ReminderReceiver.TAG, id.toInt())
+}
+
+/** La notifica del promemoria, con «Fatto» e «Fra 10 min». */
+internal fun showReminder(context: Context, entity: ReminderEntity) {
+  val manager = context.getSystemService(NotificationManager::class.java) ?: return
+  reminderChannel(manager)
+  fun action(action: String, request: Int) = PendingIntent.getBroadcast(
+    context,
+    (entity.id * 10 + request).toInt(),
+    Intent(context, ReminderReceiver::class.java).setAction(action).putExtra(ReminderReceiver.EXTRA_ID, entity.id),
+    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+  )
+  val notification = Notification.Builder(context, ReminderReceiver.CHANNEL)
+    .setSmallIcon(R.drawable.ic_stat_aria)
+    .setContentTitle("Promemoria")
+    .setContentText(entity.text)
+    .setStyle(Notification.BigTextStyle().bigText(entity.text))
+    .setCategory(Notification.CATEGORY_REMINDER)
+    .setAutoCancel(true)
+    .apply { launchIntent(context, entity.id)?.let { setContentIntent(it) } }
+    .addAction(Notification.Action.Builder(null, "Fatto", action(ReminderReceiver.ACTION_DONE, 1)).build())
+    .addAction(Notification.Action.Builder(null, "Fra 10 min", action(ReminderReceiver.ACTION_SNOOZE, 2)).build())
+    .build()
+  runCatching { manager.notify(ReminderReceiver.TAG, entity.id.toInt(), notification) }
+}
+
+/**
+ * La notifica di un promemoria che non si legge (i dati non sono pronti): all'ora giusta, senza il
+ * testo. Ha lo stesso posto di quella vera, che la sostituisce quando il worker la fa suonare.
+ */
+internal fun showUnreadableReminder(context: Context, id: Long) {
+  val manager = context.getSystemService(NotificationManager::class.java) ?: return
+  reminderChannel(manager)
+  val text = UNREADABLE_REMINDER_TEXT
+  val notification = Notification.Builder(context, ReminderReceiver.CHANNEL)
+    .setSmallIcon(R.drawable.ic_stat_aria)
+    .setContentTitle("Promemoria")
+    .setContentText(text)
+    .setStyle(Notification.BigTextStyle().bigText(text))
+    .setCategory(Notification.CATEGORY_REMINDER)
+    .setAutoCancel(true)
+    .apply { launchIntent(context, id)?.let { setContentIntent(it) } }
+    .build()
+  runCatching { manager.notify(ReminderReceiver.TAG, id.toInt(), notification) }
+}
+
+internal const val UNREADABLE_REMINDER_TEXT = "Hai un promemoria ma non riesco a leggerlo adesso: apri PampAI."
+
 /**
  * Al riavvio (e dopo un aggiornamento dell'app) le sveglie di sistema spariscono: si rimettono. Dopo
  * un aggiornamento e' spesso la prima porta del processo, e la migrazione del database parte da qui:
- * per questo prima l'avvio dei dati (su IO), e il repository pigro.
+ * per questo prima l'avvio dei dati (su IO), e il repository pigro. Se i dati non sono pronti, le
+ * rimette [ReminderRescheduleWorker] appena lo sono.
  */
 @AndroidEntryPoint
 class BootReceiver : BroadcastReceiver() {
@@ -288,14 +420,76 @@ class BootReceiver : BroadcastReceiver() {
       val result = goAsync()
       CoroutineScope(Dispatchers.IO).launch {
         try {
-          dataStartup.ensureStarted()
-          runCatching { reminders.get().rescheduleAll() }
+          ReminderDoors.onBoot(context, startup = { withTimeoutOrNull(RECEIVER_WAIT_MILLIS) { dataStartup.ensureStarted() } }, reminders = { reminders.get() })
+        } catch (e: Throwable) {
+          Log.w(ReminderReceiver.TAG, "riavvio dei promemoria non gestito", e)
         } finally {
           result.finish()
         }
       }
     }
   }
+}
+
+/**
+ * Rimette in coda le sveglie dei promemoria quando un ricevitore non ha potuto (i dati non erano pronti,
+ * o il database non rispondeva). Riprova con attese crescenti finche' l'avvio dei dati non e' usabile:
+ * un promemoria non si perde perche' il primo tentativo e' caduto nel momento sbagliato.
+ *
+ * WorkManager lo costruisce da solo (la factory dell'app conosce solo il worker della ricerca e per gli
+ * altri restituisce null): l'avvio dei dati e il repository arrivano da Hilt, il repository pigro.
+ */
+class ReminderRescheduleWorker internal constructor(
+  context: Context,
+  params: WorkerParameters,
+  private val dependencies: (() -> Dependencies)?,
+) : CoroutineWorker(context, params) {
+
+  /** Il costruttore che usa WorkManager. */
+  constructor(context: Context, params: WorkerParameters) : this(context, params, null)
+
+  internal class Dependencies(val startup: DataStartup, val rescheduleAll: suspend () -> Unit)
+
+  override suspend fun doWork(): Result {
+    val deps = dependencies?.invoke() ?: fromHilt()
+    if (!deps.startup.ensureStarted().usable) return Result.retry()
+    return try {
+      deps.rescheduleAll()
+      Result.success()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(ReminderReceiver.TAG, "sveglie dei promemoria non rimesse: si riprova", e)
+      Result.retry()
+    }
+  }
+
+  private fun fromHilt(): Dependencies {
+    val entry = EntryPointAccessors.fromApplication(applicationContext, ReminderWorkerEntryPoint::class.java)
+    return Dependencies(entry.dataStartup()) { entry.reminders().get().rescheduleAll() }
+  }
+
+  companion object {
+    const val UNIQUE_NAME = "promemoria-rimetti-in-coda"
+
+    /** Uno solo in coda: se c'e' gia' (anche in attesa di riprovare), basta quello. */
+    fun enqueue(context: Context) {
+      runCatching {
+        val request = OneTimeWorkRequestBuilder<ReminderRescheduleWorker>()
+          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+          .build()
+        WorkManager.getInstance(context).enqueueUniqueWork(UNIQUE_NAME, ExistingWorkPolicy.KEEP, request)
+      }.onFailure { Log.w(ReminderReceiver.TAG, "il worker dei promemoria non si mette in coda", it) }
+    }
+  }
+}
+
+/** Quello che il worker dei promemoria prende dal grafo: niente che apra il database prima dell'avvio dei dati. */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface ReminderWorkerEntryPoint {
+  fun dataStartup(): DataStartup
+  fun reminders(): dagger.Lazy<ReminderRepository>
 }
 
 /** Per i test JVM: quale sarebbe la prossima occorrenza, senza Android. */

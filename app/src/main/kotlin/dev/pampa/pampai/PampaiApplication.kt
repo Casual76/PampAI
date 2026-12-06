@@ -9,6 +9,7 @@ import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.pampa.pampai.core.assistant.remote.PampaiFlags
 import dev.pampa.pampai.core.assistant.runtime.ModelsMaintenance
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -40,9 +41,11 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
     super.onCreate()
     // Prima di tutto l'avvio dei dati (PA-22), in background: copia di sicurezza, migrazione e
     // apertura del database girano li', su IO, una volta sola. La ricerca programmata legge il
-    // database: parte dopo.
+    // database: parte solo quando i dati si possono usare. Se l'avvio fallisce aspetta il giro che
+    // riesce (il «Riprova» della pagina, un worker che rimanda), nello stesso processo.
     applicationScope.launch {
       dataStartup.ensureStarted()
+      dataStartup.state.first { it.usable }
       researchScheduler.get().start(applicationScope)
     }
 

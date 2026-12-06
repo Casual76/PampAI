@@ -11,9 +11,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import dagger.hilt.android.AndroidEntryPoint
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
@@ -23,18 +27,22 @@ import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.EntryRequest
 import dev.pampa.pampai.feature.assistant.PampaiRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 
 /**
  * L'Activity. Hilt la inietta sul filo principale: niente che apra il database (la prova
- * `DataStartupWiringTest` lo controlla). Le pagine, che lo leggono, si disegnano solo dopo l'avvio
- * dei dati ([DataStartup]); il runtime, che lo legge, arriva pigro e si tocca solo dopo.
+ * `DataStartupWiringTest` lo controlla). Le pagine, che lo leggono, si disegnano solo con l'avvio
+ * dei dati ([DataStartup]) usabile; il runtime, che lo legge, arriva pigro e si tocca solo dopo.
+ * Prima: una pagina vuota, dopo un secondo «Sto preparando le conversazioni…»; se l'avvio fallisce,
+ * il perche' e «Riprova» ([StartupPage]), senza toccare un DAO.
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -64,8 +72,10 @@ class MainActivity : ComponentActivity() {
     AppShortcuts.publish(this)
     entry.value = entryOf(intent)
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
+    // Se fallisce, il runtime aspetta il giro che riesce (il «Riprova» della pagina).
     lifecycleScope.launch {
       dataStartup.ensureStarted()
+      dataStartup.state.first { it.usable }
       syncForeground()
     }
     // Un tool che gira nel service chiede un permesso: il dialogo lo mostra l'Activity, se e' davanti.
@@ -79,17 +89,30 @@ class MainActivity : ComponentActivity() {
     }
     setContent {
       val engine by engineSettings.settings.collectAsState(initial = EngineSettings())
+      // Prima di tutto l'avvio dei dati: le pagine leggono il database, e se lo aprissero loro la
+      // migrazione girerebbe qui, sul filo principale. Finche' non e' usabile, la pagina d'avvio.
+      val startup by dataStartup.state.collectAsState()
+      var waitedLong by remember { mutableStateOf(false) }
+      LaunchedEffect(Unit) {
+        delay(STARTUP_WAIT_NOTICE_MILLIS)
+        waitedLong = true
+      }
       // La prima schermata dipende da una lettura su disco: meglio un fotogramma vuoto che
-      // l'onboarding che lampeggia davanti a chi l'ha gia' fatto. Prima ancora, l'avvio dei dati:
-      // le pagine leggono il database, e se lo aprissero loro la migrazione girerebbe qui, sul
-      // filo principale.
+      // l'onboarding che lampeggia davanti a chi l'ha gia' fatto.
       val pampai by produceState<PampaiSettings?>(initialValue = null) {
-        dataStartup.ensureStarted()
         value = pampaiSettings.settings.first()
       }
       val request by entry.collectAsState()
       PampaiTheme(settings = engine) {
-        pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
+        val screen = startupScreen(startup, waitedLong)
+        if (screen == StartupScreen.Ready) {
+          pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
+        } else {
+          StartupPage(screen, onRetry = {
+            waitedLong = true
+            lifecycleScope.launch { dataStartup.ensureStarted() }
+          })
+        }
       }
     }
   }
@@ -114,9 +137,12 @@ class MainActivity : ComponentActivity() {
     super.onStop()
   }
 
-  /** Il runtime legge il database: si crea solo ad avvio dei dati finito (prima, nessuna pagina lo usa). */
+  /**
+   * Il runtime legge il database: si crea solo con l'avvio dei dati usabile (prima, nessuna pagina lo
+   * usa; dopo un avvio fallito non si crea, e il «Riprova» lo rimette in strada).
+   */
   private fun syncForeground() {
-    if (dataStartup.finished) runtime.get().appInForeground = visible
+    if (dataStartup.usable) runtime.get().appInForeground = visible
   }
 
   /**
