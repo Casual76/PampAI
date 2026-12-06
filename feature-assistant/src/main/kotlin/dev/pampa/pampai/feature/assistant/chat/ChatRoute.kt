@@ -390,8 +390,7 @@ fun ChatRoute(
       Box(Modifier.onSizeChanged { headerHeight.intValue = it.height }) {
         ChatTopBar(
         title = state.conversation?.title ?: "",
-        // Il contesto e' un numero da guardare quando una conversazione e' lunga, non il primo
-        // messaggio che l'app da' a chi apre una chat vuota.
+        // Il contatore del contesto sta nel composer, accanto al chip del modello (l'anello, [ContextRing]).
         facet = null,
         backdrop = backdrops.chrome,
         intensity = { barIntensity.value },
