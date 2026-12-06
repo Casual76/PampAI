@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import java.io.File
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -14,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -79,6 +81,45 @@ class KeysImportOverlapTest {
 
     val present = stored.keys.toSet()
     assertTrue("chiavi a meta': $present", present.isEmpty() || present == ProviderId.entries.toSet())
+  }
+
+  /**
+   * La verifica e' dentro la fila: un `clear` che arriva mentre si verifica la chiave appena salvata
+   * aspetta la fine della verifica. Cosi' l'engine, che verifica la chiave attuale del servizio, verifica
+   * proprio quella salvata dall'`import`.
+   */
+  @Test
+  fun `clear durante la verifica - aspetta la fine`() {
+    val events = Collections.synchronizedList(mutableListOf<String>())
+    val verifying = CompletableDeferred<Unit>()
+    val gate = CompletableDeferred<Unit>()
+    val tools = object : KeyTools {
+      override suspend fun save(provider: ProviderId, key: String?) {
+        events += if (key == null) "tolta ${provider.id}" else "salvata ${provider.id}"
+      }
+
+      override suspend fun verify(provider: ProviderId): String {
+        verifying.complete(Unit)
+        gate.await()
+        events += "verificata ${provider.id}"
+        return "verificata"
+      }
+    }
+    file.writeText("""{"groq": "chiave-di-prova-groq"}""")
+
+    runBlocking {
+      val import = async(Dispatchers.IO) { KeysImportReceiver.process(context, "import", tools = { tools }) }
+      withTimeout(5_000) { verifying.await() }
+      val clear = async(Dispatchers.IO) { KeysImportReceiver.handle(context, "clear") { tools } }
+      delay(300)
+      gate.complete(Unit)
+      withTimeout(5_000) {
+        import.await()
+        clear.await()
+      }
+    }
+
+    assertEquals(listOf("salvata groq", "verificata groq") + ProviderId.entries.map { "tolta ${it.id}" }, events.toList())
   }
 
   /**

@@ -13,7 +13,6 @@ import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.VerifyResult
 import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.pampa.pampai.core.assistant.startup.DataStartup
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -23,6 +22,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
@@ -37,6 +38,13 @@ import kotlinx.serialization.json.jsonObject
  * stessa strada dell'onboarding: [AiKeyStore.set]. La verifica ([AiKeyVerifier.verify], come fa la
  * pagina delle chiavi) viene dopo, fuori dal tempo del broadcast: un servizio lento non impedisce di
  * salvare gli altri.
+ *
+ * **In fila** (secondo giro della .1a, Sol N11): un'operazione alla volta, dalla lettura del file alla
+ * fine della verifica ([queue]); un `clear` che arriva durante un `import` aspetta, e non lascia meta'
+ * delle chiavi. Le chiavi stanno in un DataStore dell'engine, non in Room: il caricatore **non aspetta
+ * l'avvio dei dati**, e un database che non si apre non gli impedisce di salvarle. La verifica e' legata
+ * alla chiave appena salvata perche' nessun'altra operazione del caricatore puo' cambiarla prima che
+ * finisca (l'engine verifica la chiave attuale del servizio: vedi il report del secondo giro).
  *
  * Uso:
  *
@@ -79,22 +87,17 @@ class KeysImportReceiver : BroadcastReceiver() {
     val pending: PendingResult? = goAsync()
     val app = context.applicationContext
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
-      var engine: KeyTools? = null
-      var saved: List<ProviderId> = emptyList()
-      try {
-        val summary = handle(app, op) {
+      process(
+        context = app,
+        op = op,
+        tools = {
+          // Niente avvio dei dati: le chiavi non stanno in Room.
           val entry = EntryPointAccessors.fromApplication(app, KeysImportEntryPoint::class.java)
-          // Come ogni porta da cui puo' partire il processo: prima l'avvio dei dati (PA-22).
-          entry.dataStartup().ensureStarted()
-          EngineKeyTools(entry.keyStore(), entry.keyVerifier()).also { engine = it }
-        }
-        saved = summary.saved
-        if (ordered) pending?.setResult(if (summary.ok) Activity.RESULT_OK else Activity.RESULT_CANCELED, summary.text, null)
-      } finally {
-        pending?.finish()
-      }
-      // Fuori dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
-      engine?.let { if (saved.isNotEmpty()) verifyAll(it, saved) }
+          EngineKeyTools(entry.keyStore(), entry.keyVerifier())
+        },
+        answer = { summary -> if (ordered) pending?.setResult(if (summary.ok) Activity.RESULT_OK else Activity.RESULT_CANCELED, summary.text, null) },
+        finish = { pending?.finish() },
+      )
     }
   }
 
@@ -115,18 +118,47 @@ class KeysImportReceiver : BroadcastReceiver() {
     /** Il file temporaneo, nella cartella privata dell'app (quella di `run-as … files/`). */
     fun importFile(context: Context): File = File(context.filesDir, FILE_NAME)
 
+    /** La fila delle operazioni: una alla volta, dal file alla fine della verifica. */
+    private val queue = Mutex()
+
+    /**
+     * Un broadcast intero, in fila: il lavoro ([work]), l'esito ad adb ([answer]) e la fine del broadcast
+     * ([finish], sempre), poi la verifica delle chiavi appena salvate, ancora dentro la fila: nessun'altra
+     * operazione del caricatore cambia una chiave fra il salvataggio e la sua verifica.
+     */
+    internal suspend fun process(
+      context: Context,
+      op: String?,
+      files: ImportFileOps = RealImportFileOps,
+      tools: suspend () -> KeyTools,
+      answer: (Summary) -> Unit = {},
+      finish: () -> Unit = {},
+      timeoutMillis: Long = VERIFY_TIMEOUT_MS,
+    ): String? = queue.withLock {
+      var engine: KeyTools? = null
+      val summary = try {
+        work(context, op, files) { tools().also { engine = it } }.also(answer)
+      } finally {
+        finish()
+      }
+      // Fuori dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
+      engine?.takeIf { summary.saved.isNotEmpty() }?.let { verifyAll(it, summary.saved, timeoutMillis) }
+    }
+
     /**
      * Il lavoro del ricevitore, separato da Android per le prove. Per **ogni** `op` il file si legge (solo
      * per `import`) e si cancella prima di tutto il resto; se non si cancella ne' si svuota, l'esito e' un
      * fallimento e non si carica niente. [tools] si chiede solo dopo: se procurarsele fallisce, il file
-     * e' gia' sparito. La verifica non e' qui: e' [verifyAll], dopo.
+     * e' gia' sparito. La verifica non e' qui: e' [verifyAll], dopo. In fila con le altre operazioni.
      */
     internal suspend fun handle(
       context: Context,
       op: String?,
       files: ImportFileOps = RealImportFileOps,
       tools: suspend () -> KeyTools,
-    ): Summary {
+    ): Summary = queue.withLock { work(context, op, files, tools) }
+
+    private suspend fun work(context: Context, op: String?, files: ImportFileOps, tools: suspend () -> KeyTools): Summary {
       val file = importFile(context)
       val operation = op?.trim()?.lowercase()
       val content = if (operation == OP_IMPORT) readImport(file) else null
@@ -294,11 +326,10 @@ private class EngineKeyTools(private val keys: AiKeyStore, private val verifier:
   }
 }
 
-/** Il ricevitore non e' iniettato da Hilt: prende da qui l'avvio dei dati e le chiavi. */
+/** Il ricevitore non e' iniettato da Hilt: prende da qui le chiavi (non l'avvio dei dati: le chiavi non stanno in Room). */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface KeysImportEntryPoint {
-  fun dataStartup(): DataStartup
   fun keyStore(): AiKeyStore
   fun keyVerifier(): AiKeyVerifier
 }
