@@ -14,8 +14,10 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -120,6 +122,54 @@ class KeysImportOverlapTest {
     }
 
     assertEquals(listOf("salvata groq", "verificata groq") + ProviderId.entries.map { "tolta ${it.id}" }, events.toList())
+  }
+
+  /**
+   * Terzo giro (la verifica di Neon, D4): un `import` salva la chiave e la verifica resta appesa alla rete
+   * (qui per sempre). Intanto arriva un secondo broadcast, con un file nuovo. Prima il secondo aspettava
+   * la fine della verifica (fino a 20 secondi) prima di cancellare il file in chiaro e di chiudersi, oltre
+   * il tempo che Android concede a un broadcast. Ora sotto la fila restano solo i millisecondi del file e
+   * delle chiavi: il secondo cancella subito il file e chiude, e la verifica vecchia si ferma e non finisce
+   * dopo il `clear`.
+   */
+  @Test
+  fun `secondo broadcast durante una verifica lenta - subito`() {
+    val events = Collections.synchronizedList(mutableListOf<String>())
+    val verifying = CompletableDeferred<Unit>()
+    val network = CompletableDeferred<Unit>()
+    val tools = object : KeyTools {
+      override suspend fun save(provider: ProviderId, key: String?) {
+        events += if (key == null) "tolta ${provider.id}" else "salvata ${provider.id}"
+      }
+
+      override suspend fun verify(provider: ProviderId): String {
+        verifying.complete(Unit)
+        network.await()
+        events += "verificata ${provider.id}"
+        return "verificata"
+      }
+    }
+    file.writeText("""{"groq": "chiave-di-prova-groq"}""")
+
+    runBlocking {
+      val import = async(Dispatchers.IO) { KeysImportReceiver.process(context, "import", tools = { tools }, timeoutMillis = 60_000L) }
+      withTimeout(5_000) { verifying.await() }
+      file.writeText("""{"gemini": "chiave-di-prova-gemini"}""")
+      val closed = CompletableDeferred<Unit>()
+      val clear = async(Dispatchers.IO) { KeysImportReceiver.process(context, "clear", tools = { tools }, finish = { closed.complete(Unit) }, timeoutMillis = 60_000L) }
+      val inTime = withTimeoutOrNull(2_000) { closed.await() } != null
+      val erased = !file.exists()
+      // La rete risponde (per il codice di prima, che se no resterebbe fermo).
+      network.complete(Unit)
+      withTimeout(10_000) {
+        import.await()
+        clear.await()
+      }
+
+      assertTrue("il secondo broadcast aspetta la verifica di rete", inTime)
+      assertTrue("il file in chiaro resta durante la verifica di rete", erased)
+      assertFalse("la verifica vecchia e' finita dopo il clear: $events", "verificata groq" in events)
+    }
   }
 
   /**
