@@ -7,6 +7,8 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import kotlinx.coroutines.guava.await
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -14,10 +16,19 @@ import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
 
-class ResearchWorker(context: Context, params: WorkerParameters, private val scheduler: Provider<ResearchScheduler>) : CoroutineWorker(context, params) {
+class ResearchWorker(
+  context: Context,
+  params: WorkerParameters,
+  private val scheduler: Provider<ResearchScheduler>,
+  private val startup: Provider<DataStartup>,
+) : CoroutineWorker(context, params) {
   override suspend fun doWork(): Result {
     val area = inputData.getString("area") ?: return Result.failure()
     val generation = inputData.getString("generation") ?: return Result.failure()
+    // Un worker puo' far partire il processo da solo: prima l'avvio dei dati (PA-22), poi il database.
+    // Dati non pronti (un avvio fallito): il lavoro si rimanda, non si segna come fallito, e lo
+    // scheduler (che legge il database) non si tocca.
+    if (!startup.get().ensureStarted().usable) return Result.retry()
     return try {
       scheduler.get().execute(area, generation)
       Result.success()
@@ -30,10 +41,16 @@ class ResearchWorker(context: Context, params: WorkerParameters, private val sch
   }
 }
 
-/** Lazy provider breaks Application -> factory -> scheduler -> WorkManager initialization cycle. */
-@Singleton class ResearchWorkerFactory @Inject constructor(private val scheduler: Provider<ResearchScheduler>) : WorkerFactory() {
+/**
+ * Lazy provider breaks Application -> factory -> scheduler -> WorkManager initialization cycle. The
+ * factory is injected into the Application on the main thread: nothing here may open the database.
+ */
+@Singleton class ResearchWorkerFactory @Inject constructor(
+  private val scheduler: Provider<ResearchScheduler>,
+  private val startup: Provider<DataStartup>,
+) : WorkerFactory() {
   override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker? =
-    if (workerClassName == ResearchWorker::class.java.name) ResearchWorker(appContext, workerParameters, scheduler) else null
+    if (workerClassName == ResearchWorker::class.java.name) ResearchWorker(appContext, workerParameters, scheduler, startup) else null
 }
 
 @Singleton class AndroidResearchWorkQueue @Inject constructor(@ApplicationContext private val context: Context) : ResearchWorkQueue {

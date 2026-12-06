@@ -1,0 +1,91 @@
+package dev.pampa.pampai
+
+import dev.antigravity.fluidengine.config.EngineRemoteConfig
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
+import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
+import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.research.ResearchWorkerFactory
+import dev.pampa.pampai.core.assistant.runtime.ModelsMaintenance
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import javax.inject.Inject
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/**
+ * Hilt inietta l'applicazione e l'Activity **sul filo principale**: se uno dei loro campi apre il
+ * database (anche di seconda mano, un repository che vuole un DAO), la copia di sicurezza e la
+ * migrazione girano li', prima dell'avvio dei dati, e bloccano l'app. Questa prova tiene la regola
+ * di F12.pampai.1a: nei campi iniettati di [PampaiApplication] e [MainActivity] solo tipi che non
+ * toccano il database, oppure [dagger.Lazy] / [javax.inject.Provider], che si usano dopo
+ * [DataStartup.ensureStarted].
+ *
+ * L'elenco qui sotto e' una dichiarazione: chi ci aggiunge un tipo controlla che non dipenda da
+ * `PampaiDatabase` nemmeno attraverso le sue dipendenze.
+ */
+class DataStartupWiringTest {
+
+  private val withoutDatabase: Set<Class<*>> = setOf(
+    DataStartup::class.java, // i passi tengono il database dietro un Provider
+    ResearchWorkerFactory::class.java, // tiene lo scheduler e l'avvio dietro un Provider
+    EngineRemoteConfig::class.java,
+    RemoteCatalogs::class.java,
+    ModelsMaintenance::class.java,
+    EngineSettingsStore::class.java,
+    PampaiSettingsStore::class.java,
+    PermissionGate::class.java,
+    dagger.Lazy::class.java,
+    javax.inject.Provider::class.java,
+  )
+
+  private fun assertNoEagerDatabase(type: Class<*>, extra: Set<Class<*>> = emptySet()) {
+    val injected = type.declaredFields.filter { it.isAnnotationPresent(Inject::class.java) }
+    assertTrue("${type.simpleName} non ha campi iniettati: la prova non guarda niente", injected.isNotEmpty())
+    injected.forEach { field ->
+      assertTrue(
+        "${type.simpleName}.${field.name} (${field.type.simpleName}) si inietta sul filo principale: " +
+          "se apre il database va reso pigro (dagger.Lazy) e usato dopo l'avvio dei dati",
+        field.type in withoutDatabase + extra,
+      )
+    }
+  }
+
+  @Test
+  fun `l'applicazione non inietta niente che apra il database`() = assertNoEagerDatabase(PampaiApplication::class.java)
+
+  @Test
+  fun `l'Activity non inietta niente che apra il database`() = assertNoEagerDatabase(MainActivity::class.java)
+
+  /** Quello che la sessione di sistema prende dal grafo, sul filo principale, appena nasce (Sol M4, Opus M4). */
+  @Test
+  fun `la sessione dell'assistente non prende niente che apra il database`() {
+    val safe = withoutDatabase + setOf(
+      dev.pampa.pampai.core.assistant.screen.ScreenContextStore::class.java,
+      dev.pampa.pampai.core.assistant.remote.RemoteSwitches::class.java,
+    )
+    val methods = dev.pampa.pampai.assist.SessionEntryPoint::class.java.declaredMethods
+    assertTrue("SessionEntryPoint non ha metodi: la prova non guarda niente", methods.isNotEmpty())
+    val eager = methods.filter { it.returnType !in safe }.map { "${it.name}(): ${it.returnType.simpleName}" }
+    assertTrue("la sessione prende subito, sul filo principale: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
+  }
+
+  /** Il servizio in primo piano puo' far partire il processo da solo (il tasto «ferma» di una notifica rimasta). */
+  @Test
+  fun `il servizio in primo piano non inietta niente che apra il database`() =
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.service.AssistantForegroundService::class.java, extra = setOf(dev.pampa.pampai.core.assistant.service.AssistantNotifications::class.java))
+
+  @Test
+  fun `i ricevitori dei promemoria non iniettano niente che apra il database`() {
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.ReminderReceiver::class.java)
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.BootReceiver::class.java)
+  }
+
+  /** Il worker che rimette le sveglie dei promemoria puo' far partire il processo da solo. */
+  @Test
+  fun `il worker dei promemoria non prende niente che apra il database`() {
+    val methods = dev.pampa.pampai.core.assistant.reminders.ReminderWorkerEntryPoint::class.java.declaredMethods
+    assertTrue("ReminderWorkerEntryPoint non ha metodi: la prova non guarda niente", methods.isNotEmpty())
+    val eager = methods.filter { it.returnType !in withoutDatabase }.map { "${it.name}(): ${it.returnType.simpleName}" }
+    assertTrue("il worker prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
+  }
+}

@@ -319,17 +319,6 @@ fun ChatRoute(
           top = listPadding.calculateTopPadding(), bottom = ListBottomGap),
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
-        state.recovery?.let {
-          item(key = "recupero") {
-            ChatBanner(
-              title = "Conversazioni ripartite da zero",
-              message = "Non sono riuscita a leggere le conversazioni salvate: ne ho fatto una copia e sono ripartita da zero.",
-              urgent = false,
-              action = "Ok",
-              onAction = viewModel::dismissRecovery,
-            )
-          }
-        }
         remoteBanner(remote)?.let { banner ->
           item(key = "remoto") {
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
@@ -390,8 +379,7 @@ fun ChatRoute(
       Box(Modifier.onSizeChanged { headerHeight.intValue = it.height }) {
         ChatTopBar(
         title = state.conversation?.title ?: "",
-        // Il contesto e' un numero da guardare quando una conversazione e' lunga, non il primo
-        // messaggio che l'app da' a chi apre una chat vuota.
+        // Il contatore del contesto sta nel composer, accanto al chip del modello (l'anello, [ContextRing]).
         facet = null,
         backdrop = backdrops.chrome,
         intensity = { barIntensity.value },

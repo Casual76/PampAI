@@ -20,6 +20,9 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.MainActivity
 import dev.pampa.pampai.R
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
+import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.feature.assistant.assist.AssistantRole
 import dev.pampa.pampai.feature.assistant.openApp
@@ -36,6 +39,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -46,15 +50,34 @@ import kotlinx.coroutines.withTimeoutOrNull
  * in Compose. Il sistema consegna qui lo screenshot e la struttura dello schermo (se l'utente li
  * ha attivati), che finiscono nello store letto dai tool `schermo_*`. La domanda gira nel service
  * in primo piano: se la sessione si chiude a meta', la risposta arriva in notifica.
+ *
+ * La sessione nasce sul filo principale e puo' essere la prima porta del processo: il runtime e le
+ * conversazioni leggono il database, quindi il [SessionController] nasce solo dopo l'avvio dei dati
+ * usabile. Prima la finestra dice «un attimo…»; se l'avvio fallisce, dice perche' e offre «Riprova».
  */
 class PampaiSession(context: Context) : VoiceInteractionSession(context) {
 
   private val entry = EntryPointAccessors.fromApplication(context.applicationContext, SessionEntryPoint::class.java)
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private val screen = entry.screen()
-  private val runtime = entry.runtime()
+  private val dataStartup = entry.dataStartup()
+  private val lazyRuntime = entry.runtime()
   private lateinit var host: SessionComposeHost
-  private lateinit var controller: SessionController
+
+  /** Null finche' l'avvio dei dati non e' usabile: il controller legge il database. */
+  private val controllerState = MutableStateFlow<SessionController?>(null)
+  private val controller: SessionController? get() = controllerState.value
+
+  /** Il perche' di un avvio dei dati fallito, da mostrare al posto dell'overlay; null se non e' fallito. */
+  private val startupFailure = MutableStateFlow<String?>(null)
+
+  /** Un'apparizione arrivata prima del controller: parte appena il controller c'e', se e' ancora a schermo. */
+  private var pendingShow: PendingShow? = null
+
+  private class PendingShow(val voice: Boolean, val locked: Boolean)
+
+  /** Il runtime, solo con l'avvio dei dati usabile: prima crearlo aprirebbe il database sul filo principale. */
+  private fun runtimeOrNull(): AssistantRuntime? = if (dataStartup.usable) lazyRuntime.get() else null
 
   /**
    * Deciso in [onPrepareShow] e valido fino a [onHide]: questa apparizione non mostra niente e
@@ -77,8 +100,26 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     super.onCreate()
     setTheme(R.style.Theme_PampAI_Session)
     setUiEnabled(true)
-    controller = SessionController(runtime, entry.conversations(), screen, scope)
     scope.launch { entry.pampaiSettings().settings.collect { startInText = it.startInText } }
+    scope.launch { prepare() }
+  }
+
+  /**
+   * L'avvio dei dati (gira su IO, nel suo scope), poi il controller. Se l'avvio fallisce resta il
+   * perche', e il «Riprova» (o la prossima apparizione) rifa' il giro.
+   */
+  private suspend fun prepare() {
+    if (controller != null) return
+    startupFailure.value = null
+    val state = dataStartup.ensureStarted()
+    if (!state.usable) {
+      startupFailure.value = (state as? DataStartupState.Failed)?.notice ?: "Le conversazioni non sono pronte."
+      return
+    }
+    val ready = controller ?: SessionController(lazyRuntime.get(), entry.conversations().get(), screen, scope).also { controllerState.value = it }
+    val pending = pendingShow ?: return
+    pendingShow = null
+    if (showing != 0L) startShow(ready, pending.voice, pending.locked)
   }
 
   /**
@@ -88,7 +129,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
    */
   private fun redirectToApp(): Boolean {
     val keyguard = context.getSystemService(KeyguardManager::class.java)?.isKeyguardLocked == true
-    return runtime.appInForeground && !keyguard
+    return runtimeOrNull()?.appInForeground == true && !keyguard
   }
 
   override fun onPrepareShow(args: Bundle?, showFlags: Int) {
@@ -100,7 +141,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
 
   override fun onCreateContentView(): View {
-    host = SessionComposeHost(context).also { it.onBack = { if (!controller.onBack()) hide() } }
+    host = SessionComposeHost(context).also { it.onBack = { if (controller?.onBack() != true) hide() } }
     window?.window?.let { w ->
       w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
       WindowCompat.setDecorFitsSystemWindows(w, false)
@@ -116,9 +157,16 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     )
     host.setContent {
       val engine by entry.engineSettings().settings.collectAsState(initial = EngineSettings())
+      val ready by controllerState.collectAsState()
+      val failure by startupFailure.collectAsState()
       PampaiTheme(settings = engine) {
-        SessionModalRoot(controller.shownStamp) {
-          PampaiSessionOverlay(controller = controller, actions = actions)
+        val current = ready
+        if (current != null) {
+          SessionModalRoot(current.shownStamp) {
+            PampaiSessionOverlay(controller = current, actions = actions)
+          }
+        } else {
+          SessionStartupCard(failure = failure, onClose = { hide() }, onRetry = { scope.launch { prepare() } })
         }
       }
     }
@@ -152,6 +200,20 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       lockscreen = keyguard,
     )
     val voice = source != PampaiInteractionService.SOURCE_TEXT
+    val ready = controller
+    if (ready == null) {
+      // L'avvio dei dati non e' finito, o e' fallito: la finestra dice «un attimo…» o il perche'.
+      // L'apparizione parte appena il controller c'e'; un avvio fallito si riprova qui.
+      showing = WaitingStamp
+      pendingShow = PendingShow(voice, keyguard)
+      if (::host.isInitialized) host.resume()
+      if (startupFailure.value != null) scope.launch { prepare() }
+      return
+    }
+    startShow(ready, voice, keyguard)
+  }
+
+  private fun startShow(controller: SessionController, voice: Boolean, keyguard: Boolean) {
     // Prima di riaccendere la composizione, e senza aspettare niente: la conversazione, lo stamp
     // dell'entrata, gli allegati, lo stato. Era dopo `host.resume()` e dopo una lettura su disco,
     // e i primi fotogrammi mostravano lo scambio e la capsula della volta prima (oltre i due
@@ -188,9 +250,10 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     // Reindirizzata: il microfono lo ha acceso la chat, e controller.onHide() lo spegnerebbe
     // (cancelListening) in corsa con l'intent appena partito. Lo store dello schermo si svuota
     // comunque: la struttura e lo screenshot possono arrivare anche a UI spenta.
-    if (!redirecting) controller.onHide()
+    if (!redirecting) controller?.onHide()
     redirecting = false
     showing = 0L
+    pendingShow = null
     screen.clear()
     if (::host.isInitialized) host.pause()
     super.onHide()
@@ -224,6 +287,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
    */
   private fun expandToApp(conversationId: Long?, settingsSection: String? = null) {
     if (showing == 0L) return
+    val controller = controller ?: return
+    val runtime = runtimeOrNull() ?: return
     val known = conversationId ?: runtime.sessionConversationId.value
     val sessionInFlight = runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION
     if (known != null || !sessionInFlight) {
@@ -252,9 +317,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     when {
       conversationId != null -> intent.putExtra(AssistantNotifications.EXTRA_CONVERSATION, conversationId)
-      fresh && !runtime.isBusy -> intent.putExtra(MainActivity.EXTRA_NEW, true)
+      fresh && runtimeOrNull()?.isBusy != true -> intent.putExtra(MainActivity.EXTRA_NEW, true)
     }
-    val token = if (transferDraft) controller.handoff(conversationId) else null
+    val token = if (transferDraft) controller?.handoff(conversationId) else null
     token?.let { intent.putExtra(DraftHandoffs.EXTRA, it) }
     settingsSection?.let { intent.putExtra(DraftHandoffs.SETTINGS_EXTRA, it) }
     // Lancio normale anche qui, per lo stesso motivo del reindirizzamento in onShow: una sola
@@ -271,7 +336,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       AriaChips.APP -> chip.value?.let { openApp(context, it); hide() }
       AriaChips.CONVERSATION -> chip.value?.toLongOrNull()?.let { expandToApp(it) }
       AriaChips.SETTINGS -> if (chip.value == "assistente") { AssistantRole.openSettings(context); hide() } else expandToApp(null, settingsSection = chip.value ?: "")
-      AriaChips.PLACE -> chip.value?.let { controller.ask("E a $it?") }
+      AriaChips.PLACE -> chip.value?.let { controller?.ask("E a $it?") }
       AriaChips.REMINDER -> expandToApp(null)
       else -> Unit
     }
@@ -280,5 +345,8 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   private companion object {
     /** Quanto aspettare che nasca la conversazione di una domanda appena partita, prima di aprire l'app. */
     const val ConversationWaitMillis = 1_000L
+
+    /** Lo stamp di un'apparizione che aspetta l'avvio dei dati: non zero (a schermo), non uno del controller. */
+    const val WaitingStamp = -1L
   }
 }

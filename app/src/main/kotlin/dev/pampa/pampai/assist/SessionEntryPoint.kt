@@ -9,13 +9,20 @@ import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.startup.DataStartup
 
-/** Cio' che la sessione di sistema prende dal grafo di Hilt: non e' un'Activity, quindi se lo cerca da sola. */
+/**
+ * Cio' che la sessione di sistema prende dal grafo di Hilt: non e' un'Activity, quindi se lo cerca da
+ * sola. La sessione nasce sul filo principale e puo' essere la prima porta del processo: quello che
+ * legge il database (il runtime, le conversazioni) arriva pigro e si usa solo con l'avvio dei dati
+ * usabile (la prova `DataStartupWiringTest` lo controlla).
+ */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface SessionEntryPoint {
-  fun runtime(): AssistantRuntime
-  fun conversations(): ConversationsRepository
+  fun dataStartup(): DataStartup
+  fun runtime(): dagger.Lazy<AssistantRuntime>
+  fun conversations(): dagger.Lazy<ConversationsRepository>
   fun screen(): ScreenContextStore
   fun pampaiSettings(): PampaiSettingsStore
   fun engineSettings(): EngineSettingsStore

@@ -11,6 +11,7 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -76,7 +77,10 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
   /** Null finche' il database non ha risposto: la pagina mostra i trattini, non degli zeri che sembrano veri. */
   val summary: StateFlow<UsageSummary?> = combine(events, usage.observeSince(ZonedDateTime.now(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli())) { (p, list), today ->
     summarize(p, list, today.count { it.provider == ProviderId.GEMINI })
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+  }
+    // Senza risposta dal database restano i trattini: l'avviso e' alla radice.
+    .survivingDatabaseErrors(null, "uso")
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
   fun setPeriod(p: UsagePeriod) {
     period.value = p

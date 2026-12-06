@@ -28,11 +28,10 @@ import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
-import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.MessageRole
-import dev.pampa.pampai.core.assistant.db.RecoveryNotice
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
@@ -40,6 +39,7 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
+import dev.pampa.pampai.core.assistant.runtime.TurnContext
 import dev.pampa.pampai.core.assistant.runtime.LiveTrack
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filter
@@ -62,6 +63,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
@@ -98,6 +100,10 @@ data class ChatUiState(
   val settings: AiSettings = AiSettings(),
   val keys: Map<ProviderId, KeyState> = emptyMap(),
   val catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
+  /**
+   * Il contatore del contesto: mentre Aria risponde qui, la stima di quello che e' partito; dopo, il conto del servizio
+   * salvato con la risposta; con allegati in attesa, la stima della prossima domanda. Null senza servizi.
+   */
   val context: ContextEstimate? = null,
   val attachments: List<PendingAttachment> = emptyList(),
   /**
@@ -118,8 +124,6 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
-  /** Il database non si e' aperto ed e' ripartito da zero: la chat lo dice, finche' non si tocca "Ok". */
-  val recovery: RecoveryNotice? = null,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -137,19 +141,23 @@ data class ChatUiState(
   val isNew: Boolean get() = conversation == null
 }
 
-/** Le impostazioni che la chat legge insieme: engine, chiavi, cataloghi, la riserva di PampAI e l'avviso del database. */
+/**
+ * Le impostazioni che la chat legge insieme: engine, chiavi, cataloghi e la riserva di PampAI. Gli
+ * avvisi sull'archivio non sono piu' qui: li mostra la radice della UI, sopra tutte le pagine.
+ */
 private data class ChatSettings(
   val settings: AiSettings,
   val keys: Map<ProviderId, KeyState>,
   val catalogues: Map<ProviderId, ModelCatalogue>,
   val failoverEnabled: Boolean,
-  val recovery: RecoveryNotice?,
 )
 
 /** Cio' che il composer tiene per se': allegati in attesa, anello del contesto, chat temporanea, coda. */
 private data class ComposerInputs(
   val attachments: List<PendingAttachment>,
   val context: ContextEstimate?,
+  /** La domanda in corso nell'engine, con la sua stima: vale solo se e' di questa conversazione e sta lavorando. */
+  val turn: TurnContext?,
   val temporary: Boolean,
   val busy: Boolean,
   val queued: List<QueuedQuestion>,
@@ -173,7 +181,6 @@ class ChatViewModel @Inject constructor(
   private val keyStore: AiKeyStore,
   private val catalogs: ModelCatalogStore,
   private val pampaiSettings: PampaiSettingsStore,
-  private val recovery: DatabaseRecovery,
   registryHolder: RegistryHolder,
   remote: RemoteSwitches,
 ) : ViewModel() {
@@ -267,7 +274,9 @@ class ChatViewModel @Inject constructor(
     if (id == null) {
       flowOf(Triple<Conversation?, List<Message>, List<Run>>(null, emptyList(), emptyList()))
     } else {
+      // Un database che smette di rispondere non fa cadere la chat: mostra il vuoto, l'avviso e' alla radice.
       combine(conversations.observeConversation(id), conversations.observeMessages(id), conversations.observeRuns(id)) { c, m, r -> Triple(c, m, r) }
+        .survivingDatabaseErrors(Triple(null, emptyList(), emptyList()), "chat $id")
     }
   }
 
@@ -279,8 +288,7 @@ class ChatViewModel @Inject constructor(
     keyStore.states,
     catalogs.catalogues,
     pampaiSettings.settings.map { it.failoverEnabled }.distinctUntilChanged(),
-    recovery.notice,
-  ) { s, k, c, f, r -> ChatSettings(s, k, c, f, r) }
+  ) { s, k, c, f -> ChatSettings(s, k, c, f) }
 
   /**
    * Lo stato del runtime che questa chat puo' mostrare, con un freno mentre scrive.
@@ -309,7 +317,7 @@ class ChatViewModel @Inject constructor(
     throttledState,
     runtime.pendingConfirmation,
     settingsFlow,
-    combine(pendingAttachments, contextEstimate, temporaryNext, runtime.state.map { it.isBusy }.distinctUntilChanged(), queue) { a, c, t, b, q -> ComposerInputs(a, c, t, b, q) },
+    combine(pendingAttachments, combine(contextEstimate, engine.turnContext) { estimate, turn -> estimate to turn }, temporaryNext, runtime.state.map { it.isBusy }.distinctUntilChanged(), queue) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
   ) { (conversation, messages, runs), live, pending, chat, inputs ->
     ChatUiState(
       conversation = conversation,
@@ -320,14 +328,13 @@ class ChatViewModel @Inject constructor(
       settings = chat.settings,
       keys = chat.keys,
       catalogues = chat.catalogues,
-      context = inputs.context,
+      context = inputs.turn?.takeIf { live.isBusy && it.conversationId == conversation?.id }?.estimate ?: inputs.context,
       attachments = inputs.attachments,
       failoverEnabled = chat.failoverEnabled,
       // Prima della prima domanda la conversazione non c'e' ancora: vale la scelta del menu "+".
       temporary = conversation?.temporary ?: inputs.temporary,
       busyElsewhere = inputs.busy && live == AssistantState.Idle,
       queued = inputs.queued,
-      recovery = chat.recovery,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
@@ -348,10 +355,20 @@ class ChatViewModel @Inject constructor(
 
   init {
     viewModelScope.launch {
-      runtime.activeConversationId.collect { id -> voicePreparation.cancel(); contextEstimate.value = runCatching { engine.estimateContext(id) }.getOrNull() }
+      runtime.activeConversationId.collect { voicePreparation.cancel() }
     }
+    // L'anello del contesto si rifa' quando cambia quello che partirebbe: la conversazione, gli allegati in attesa, il
+    // modello scelto, e la fine di ogni domanda (il conto del servizio e' appena stato salvato con la risposta).
     viewModelScope.launch {
-      runtime.state.collect { if (it is AssistantState.Done) contextEstimate.value = runCatching { engine.estimateContext(runtime.activeConversationId.value) }.getOrNull() }
+      val finished = runtime.state.filter { it is AssistantState.Done || it is AssistantState.Failed || it is AssistantState.Cancelled }
+        .map { System.nanoTime() }.onStart { emit(0L) }
+      val chosen = runtime.activeConversationId.flatMapLatest { id -> runtime.modelSelection.state.map { it.selected(id) }.distinctUntilChanged() }
+      combine(runtime.activeConversationId, pendingAttachments, chosen, finished) { id, pending, _, _ -> id to pending }
+        .collectLatest { (id, pending) ->
+          // Un conto superato da uno nuovo si ferma senza scrivere niente: l'anello non passa per il vuoto.
+          val reading = try { engine.contextFor(id, pending) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { null }
+          contextEstimate.value = reading
+        }
     }
     // La coda: quando Aria smette di lavorare parte la prossima domanda. Solo cosi', e non subito
     // dopo il `Done` di chi e' in coda: lo stato del runtime e' uno solo, e una domanda mandata
@@ -505,7 +522,6 @@ class ChatViewModel @Inject constructor(
   fun resolve(id: Long, confirmed: Boolean) = runtime.resolveConfirmation(id, confirmed)
 
   /** L'avviso del database ripartito da zero e' stato letto. I file messi da parte restano. */
-  fun dismissRecovery() = recovery.dismiss()
 
   /**
    * Una chat nuova. Il lavoro in corso **non** si ferma: la risposta finisce nella sua

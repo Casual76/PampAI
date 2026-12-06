@@ -2,12 +2,14 @@ package dev.pampa.pampai.core.assistant.di
 
 import dev.pampa.pampai.core.assistant.durable.*
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
+import android.os.Looper
 import android.util.Log
 import androidx.room.Room
 import androidx.room.migration.Migration
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.sqlite.execSQL
 import dagger.Module
 import dagger.Provides
@@ -16,17 +18,23 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.pampa.pampai.core.assistant.db.AttachmentDao
 import dev.pampa.pampai.core.assistant.db.ConversationDao
+import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
+import dev.pampa.pampai.core.assistant.db.InvalidArchiveState
 import dev.pampa.pampai.core.assistant.db.MemoryDao
 import dev.pampa.pampai.core.assistant.db.MessageDao
+import dev.pampa.pampai.core.assistant.db.OpenArchives
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.RecoveryKind
 import dev.pampa.pampai.core.assistant.db.RecoveryNotice
 import dev.pampa.pampai.core.assistant.db.ReminderDao
+import dev.pampa.pampai.core.assistant.db.readArchiveState
 import dev.pampa.pampai.core.assistant.db.RunDao
 import dev.pampa.pampai.core.assistant.db.UsageEventDao
 import java.io.File
-import java.io.RandomAccessFile
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 
@@ -39,45 +47,17 @@ object DatabaseModule {
 
   /**
    * Il database, aperto subito e non alla prima query: e' l'unico modo di vedere un errore di
-   * migrazione in un punto solo. Aperto alla prima query, l'errore saltava fuori dentro qualche
-   * `runCatching` (e le conversazioni sembravano sparite) o, peggio, faceva cadere l'app a ogni
-   * avvio.
+   * migrazione in un punto solo. La prima richiesta arriva dall'avvio dei dati (`DataStartup`), su IO.
    *
-   * Prima di aprirlo, una copia di sicurezza della versione 3 ([backupBeforeMigration]): l'app non
-   * fa backup (`allowBackup=false`) e la 3 -> 4 e' la prima migrazione che riscrive delle righe. Se
-   * l'apertura fallisce lo stesso, i file rotti si mettono da parte, si riparte da un database
-   * vuoto e [DatabaseRecovery] lo dice alla UI: mai un'app che non parte piu'.
+   * Se il database non si apre, qui **si lancia** ([DatabaseUnavailableException]): Hilt non tiene da
+   * parte un singleton che non e' nato, l'avvio dei dati finisce in un fallimento con la causa, e la
+   * prossima richiesta (il «Riprova» della UI, il prossimo avvio) ritenta da capo. Mai un database
+   * vuoto al posto di quello dell'utente: un archivio nuovo solo dopo la scelta esplicita della persona
+   * («Ricomincia con un archivio nuovo»), con un altro nome di file (vedi [openDatabase]).
    */
   @Provides
   @Singleton
-  fun provideDatabase(@ApplicationContext context: Context, recovery: DatabaseRecovery): PampaiDatabase {
-    runCatching { backupBeforeMigration(context, PAMPAI_DB_NAME) }.onFailure { Log.w(TAG, "copia di sicurezza non riuscita", it) }
-    val database = build(context)
-    return try {
-      database.openHelper.writableDatabase
-      database
-    } catch (e: Throwable) {
-      Log.e(TAG, "il database non si apre: lo metto da parte e ne apro uno nuovo", e)
-      runCatching { database.close() }
-      val now = System.currentTimeMillis()
-      val movedTo = moveAside(context, PAMPAI_DB_NAME, now)
-      recovery.report(RecoveryNotice(now, movedTo, e.message ?: e::class.java.simpleName))
-      val fresh = build(context)
-      // Se non si apre nemmeno questo (disco pieno, per dire) gli errori usciranno alle query, dove
-      // sono gia' gestiti: qui l'importante e' non cadere.
-      runCatching { fresh.openHelper.writableDatabase }.onFailure { Log.e(TAG, "anche il database nuovo non si apre", it) }
-      fresh
-    }
-  }
-
-  private fun build(context: Context): PampaiDatabase =
-    Room.databaseBuilder(context, PampaiDatabase::class.java, PAMPAI_DB_NAME)
-      .addMigrations(*PAMPAI_MIGRATIONS)
-      // Solo all'indietro (una versione vecchia installata sopra una nuova) si ricomincia da zero.
-      // In avanti ogni versione ha la sua migrazione, verificata sugli schemi in core-assistant/schemas:
-      // un buco deve fallire in sviluppo, non cancellare in silenzio le conversazioni dell'utente.
-      .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
-      .build()
+  fun provideDatabase(@ApplicationContext context: Context, recovery: DatabaseRecovery): PampaiDatabase = openDatabase(context, recovery)
 
   @Provides @Singleton fun durableFoundation(db: PampaiDatabase, proofs: dev.pampa.pampai.core.assistant.research.VerifiedSourceReceiptCache): DurableFoundation = DurableFoundation(db, proofs)
   @Provides @Singleton fun budgetLedger(db: PampaiDatabase, proofs: dev.pampa.pampai.core.assistant.research.VerifiedSourceReceiptCache): BudgetLedger = BudgetLedger(db, proofs = proofs)
@@ -95,52 +75,230 @@ object DatabaseModule {
   fun provideJson(): Json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 }
 
-/** I file di un database SQLite: lui, il suo WAL e la memoria condivisa, se ci sono. */
-private val SQLITE_SUFFIXES = listOf("", "-wal", "-shm")
-
 /**
- * Una copia del database alla versione 3, fatta una volta sola prima che la migrazione lo tocchi:
- * `<nome>.v3-backup` (piu' `-wal` e `-shm`, rinominabili insieme per tornare indietro). La versione
- * si legge con un'apertura in sola lettura chiusa subito, prima che Room lo apra.
+ * L'apertura vera, tutta dentro il lucchetto dei database ([DatabaseLock], che copre la copia e
+ * l'apertura: PampAI ha un processo solo), in quest'ordine:
+ *
+ * 1. **quale archivio**: lo dice lo stato ([readArchiveState]); se non ha senso ci si ferma e si offre
+ *    un archivio nuovo, se non si legge (il disco) ci si ferma e si riprova;
+ * 2. **i resti** nostri (temporanei di copie e file di stato), prima di ogni uscita anticipata, mai la
+ *    `v3-backup` ([removeLeftovers]);
+ * 3. un archivio segnato rovinato dopo un'apertura (`<nome>.corrupt`) si controlla in sola lettura:
+ *    integro, il segno si toglie; rovinato (lo dice SQLite), ci si ferma con [DatabaseProblem.CORRUPT];
+ *    controllo non disponibile, ci si ferma con la causa e si riprova;
+ * 4. la versione e la copia di sicurezza ([backupBeforeMigration]): con i dati di una PampAI piu' nuova,
+ *    o un archivio che non si puo' guardare senza rischi, ci si ferma qui senza scrivere niente;
+ * 5. Room, senza nessun ritorno indietro distruttivo. L'archivio aperto si annota ([OpenArchives]): finche'
+ *    e' aperto, lo stato non cambia.
+ *
+ * **Niente si rinomina, si sposta, si tronca o si cancella** dei file dell'archivio, in nessun ramo. Se
+ * Room non apre, si chiude e si lancia [DatabaseUnavailableException] con la causa vera: «rovinato» solo
+ * se SQLite lo dice; una migrazione fallita dice se la copia controllata c'e' davvero. L'avvio dei dati
+ * lo trasforma in un fallimento che si riprova, e la pagina offre «Ricomincia con un archivio nuovo»
+ * quando la causa non passa ([DatabaseProblem.freshStartOffered]): mai per un errore passeggero (I/O,
+ * memoria, disco pieno, occupato).
+ *
+ * Le parti sono parametri per le prove: la versione dell'app ([targetVersion]), le operazioni sui file
+ * ([files]), l'ora ([now]) e le migrazioni ([migrations]).
  */
-internal fun backupBeforeMigration(context: Context, name: String) {
-  val file = context.getDatabasePath(name)
-  if (!file.exists()) return
-  val backup = File(file.parentFile, "$name.v3-backup")
-  if (backup.exists()) return
-  val version = runCatching {
-    SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-      db.rawQuery("PRAGMA user_version", null).use { cursor -> if (cursor.moveToFirst()) cursor.getInt(0) else -1 }
-    }
-  }.getOrElse {
-    // In sola lettura un database in WAL senza `-shm` puo' non aprirsi: allora l'intestazione del
-    // file, dove `user_version` sta in 4 byte all'offset 60 (cambia solo con una migrazione).
-    RandomAccessFile(file, "r").use { raf -> if (raf.length() < 64) -1 else raf.run { seek(60); readInt() } }
-  }
-  if (version != 3) return
-  SQLITE_SUFFIXES.forEach { suffix ->
-    val source = File(file.path + suffix)
-    if (source.exists()) source.copyTo(File(backup.path + suffix), overwrite = true)
-  }
-  Log.i(TAG, "copia di sicurezza della versione 3 in ${backup.name}")
+internal fun openDatabase(
+  context: Context,
+  recovery: DatabaseRecovery,
+  targetVersion: Int = PAMPAI_DB_VERSION,
+  files: DatabaseFiles = RealDatabaseFiles,
+  now: () -> Long = System::currentTimeMillis,
+  migrations: Array<out Migration> = PAMPAI_MIGRATIONS,
+): PampaiDatabase {
+  warnIfMainThread()
+  val dir = context.getDatabasePath(PAMPAI_DB_NAME).parentFile ?: throw DatabaseUnavailableException(DatabaseProblem.OPEN_FAILED, "cartella dei database sconosciuta")
+  return DatabaseLock.withLock(dir) { openLocked(context, dir, recovery, targetVersion, files, now, migrations) }
 }
 
-/** Sposta i file del database che non si apre in `<nome>.broken-<millis>`: restano, ma non bloccano l'app. */
-private fun moveAside(context: Context, name: String, now: Long): String {
-  val file = context.getDatabasePath(name)
-  val target = "$name.broken-$now"
-  SQLITE_SUFFIXES.forEach { suffix ->
-    val source = File(file.path + suffix)
-    if (source.exists()) {
-      val moved = File(file.parentFile, target + suffix)
-      if (!source.renameTo(moved)) {
-        // Rinominare puo' fallire (un'altra connessione aperta): allora si copia e si cancella.
-        runCatching { source.copyTo(moved, overwrite = true) }
-        source.delete()
+private fun openLocked(
+  context: Context,
+  dir: File,
+  recovery: DatabaseRecovery,
+  targetVersion: Int,
+  files: DatabaseFiles,
+  now: () -> Long,
+  migrations: Array<out Migration>,
+): PampaiDatabase {
+  // 1. Quale archivio.
+  val state = try {
+    readArchiveState(dir)
+  } catch (e: InvalidArchiveState) {
+    throw DatabaseUnavailableException(DatabaseProblem.ARCHIVE_STATE, describe(e), e)
+  } catch (e: Exception) {
+    // Il disco, non il contenuto: si riprova.
+    throw DatabaseUnavailableException(DatabaseProblem.CHECK_UNAVAILABLE, "lo stato dell'archivio non si legge: ${describe(e)}", e)
+  }
+  val name = state.inUse
+  val file = File(dir, name)
+
+  // 2. I resti nostri, prima di ogni uscita anticipata.
+  try {
+    (listOf(name, PAMPAI_DB_NAME) + state.setAside.map { it.name }).distinct().forEach { removeLeftovers(dir, it, files) }
+    removeDirectoryLeftovers(dir, files)
+  } catch (e: Exception) {
+    Log.w(TAG, "pulizia dei resti non riuscita: restano", e)
+  }
+
+  // 2b. Guardia sull'intestazione WAL prima di qualunque apertura in sola lettura (anche `.corrupt`):
+  // un WAL danneggiato non viene mai saltato da `quick_check`, non toglie `.corrupt` ne' l'avviso,
+  // e tenta sempre la copia grezza prima di fermare Room.
+  guardWalBeforeRead(file, now(), files)?.let { stop ->
+    throw DatabaseUnavailableException(stop.problem, stop.reason + (stop.raw?.let { " · copia grezza in ${it.name}" } ?: ""))
+  }
+
+  // 3. Un archivio segnato rovinato dopo un'apertura: tre esiti.
+  when (val check = checkMarkedCorruption(file, files)) {
+    CorruptionCheck.None -> Unit
+    CorruptionCheck.Healthy -> {
+      Log.i(TAG, "$name segnato rovinato passa quick_check: tolgo il segno")
+      files.delete(corruptMarker(file))
+      recovery.clear(RecoveryKind.CORRUPTION_SEEN)
+    }
+    is CorruptionCheck.Damaged -> throw DatabaseUnavailableException(DatabaseProblem.CORRUPT, check.reason)
+    is CorruptionCheck.Unavailable -> throw DatabaseUnavailableException(check.problem, "controllo non disponibile: ${check.reason}", check.error)
+  }
+
+  // 4. La versione e la copia di sicurezza.
+  val backup = try {
+    backupBeforeMigration(file, targetVersion, now(), files)
+  } catch (e: Exception) {
+    BackupResult.Failed(describe(e))
+  }
+  when (backup) {
+    is BackupResult.Newer -> throw DatabaseUnavailableException(DatabaseProblem.NEWER_DATA, "versione ${backup.version} sul telefono, $targetVersion in questa PampAI")
+    is BackupResult.Stop -> throw DatabaseUnavailableException(backup.problem, backup.reason + (backup.raw?.let { " · copia grezza in ${it.name}" } ?: ""))
+    is BackupResult.Done -> Log.i(TAG, "copia di sicurezza della versione ${backup.version} in ${backup.file.name}")
+    is BackupResult.AlreadyThere -> Log.i(TAG, "copia di sicurezza della versione ${backup.version} gia' fatta: ${backup.file.name}")
+    is BackupResult.Raw -> Log.w(TAG, "copia controllata non riuscita (${backup.reason}): copia grezza in ${backup.file.name}")
+    is BackupResult.Failed -> {
+      Log.w(TAG, "copia di sicurezza non riuscita, si va avanti: ${backup.reason}")
+      recovery.report(RecoveryNotice(now(), "", backup.reason, RecoveryKind.BACKUP_FAILED, archive = name))
+    }
+    BackupResult.NotNeeded -> Unit
+  }
+  val verifiedCopy = backup is BackupResult.Done || backup is BackupResult.AlreadyThere
+
+  // 5. Room.
+  val database = buildDatabase(context, name, file, recovery, now, migrations)
+  try {
+    database.openHelper.writableDatabase
+  } catch (e: Throwable) {
+    runCatching { database.close() }
+    val problem = when {
+      isCorruption(e) -> DatabaseProblem.CORRUPT
+      else -> classify(e, file, targetVersion).let { if (it == DatabaseProblem.MIGRATION_FAILED && !verifiedCopy) DatabaseProblem.MIGRATION_FAILED_NO_COPY else it }
+    }
+    Log.e(TAG, "$name non si apre ($problem): resta dov'e', intero", e)
+    throw DatabaseUnavailableException(problem, describe(e), e)
+  }
+  OpenArchives.opened(dir, name, database)
+  return database
+}
+
+/**
+ * La causa di un'apertura fallita che non e' una corruzione, per l'avviso giusto. Gli errori passeggeri
+ * (disco pieno, occupato, memoria finita Java o SQLite, sola lettura, I/O) vengono prima della
+ * migrazione: una migrazione interrotta dal disco o dalla memoria non e' una migrazione sbagliata, e non
+ * offre un archivio nuovo (terzo e quarto giro, D3/B3).
+ */
+private fun classify(error: Throwable, file: File, targetVersion: Int): DatabaseProblem = when {
+  isDiskFull(error) -> DatabaseProblem.DISK_FULL
+  isBusy(error) -> DatabaseProblem.BUSY
+  readVersion(file) > targetVersion -> DatabaseProblem.NEWER_DATA
+  isOutOfMemory(error) || isReadOnly(error) || isIoError(error) -> DatabaseProblem.OPEN_FAILED
+  readVersion(file) in 1 until targetVersion -> DatabaseProblem.MIGRATION_FAILED
+  else -> DatabaseProblem.OPEN_FAILED
+}
+
+private fun buildDatabase(context: Context, name: String, file: File, recovery: DatabaseRecovery, now: () -> Long, migrations: Array<out Migration>): PampaiDatabase =
+  Room.databaseBuilder(context, PampaiDatabase::class.java, name)
+    // Un file rovinato non si cancella mai: prima dell'apertura lo guarda openDatabase, dopo lascia un
+    // segno per il prossimo avvio (vedi KeepCorruptOpenHelperFactory).
+    .openHelperFactory(KeepCorruptOpenHelperFactory { markCorrupted(file, recovery, now()) })
+    .addMigrations(*migrations)
+    // Nessun fallbackToDestructiveMigration*, nemmeno all'indietro: una versione sul disco piu' nuova
+    // la ferma gia' openDatabase, e se Room la vede lo stesso (un'intestazione vecchia) lancia, e il
+    // file resta. In avanti ogni versione ha la sua migrazione, verificata sugli schemi in
+    // core-assistant/schemas: un buco deve fallire, non cancellare le conversazioni dell'utente.
+    .build()
+
+/**
+ * SQLite ha trovato una pagina rovinata dopo un'apertura riuscita (una query): un segno su disco
+ * (`<nome>.corrupt`, scritto in modo atomico) perche' il prossimo avvio controlli il file, e l'avviso
+ * alla UI. Il file non si tocca.
+ */
+private fun markCorrupted(file: File, recovery: DatabaseRecovery, at: Long) {
+  try {
+    writeAtomically(corruptMarker(file), "$at\n")
+  } catch (e: Exception) {
+    Log.e(TAG, "il segno del database rovinato non si scrive", e)
+  }
+  recovery.report(RecoveryNotice(at, "", "SQLite ha trovato una pagina rovinata", RecoveryKind.CORRUPTION_SEEN, archive = file.name))
+}
+
+/**
+ * L'open helper di Room con una differenza sola: **un database rovinato non si cancella**.
+ *
+ * Quando SQLite dice «corrotto» (anche «questo non e' un database»), Android chiama `onCorruption`
+ * del callback dell'open helper; quello di serie di `SupportSQLiteOpenHelper.Callback`, che Room non
+ * cambia, cancella il file (con WAL e giornale) e ne apre uno vuoto.
+ *
+ * Qui `onCorruption` non cancella niente. Durante l'apertura lo scrive nel registro e basta: Android
+ * riprova una volta, fallisce di nuovo, e l'errore arriva a [openDatabase], che si ferma e non tocca niente.
+ * Dopo un'apertura riuscita (una query che trova una pagina rovinata) chiama [onCorruptionAfterOpen],
+ * che lascia il segno per il prossimo avvio e avvisa la UI; l'errore arriva a chi ha fatto la query.
+ */
+internal class KeepCorruptOpenHelperFactory(
+  private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+  private val onCorruptionAfterOpen: () -> Unit = {},
+) : SupportSQLiteOpenHelper.Factory {
+
+  override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
+    val room = configuration.callback
+    val keeping = object : SupportSQLiteOpenHelper.Callback(room.version) {
+      @Volatile private var opened = false
+
+      override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
+
+      override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
+
+      override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onUpgrade(db, oldVersion, newVersion)
+
+      override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onDowngrade(db, oldVersion, newVersion)
+
+      override fun onOpen(db: SupportSQLiteDatabase) {
+        room.onOpen(db)
+        opened = true
+      }
+
+      override fun onCorruption(db: SupportSQLiteDatabase) {
+        if (!opened) {
+          Log.e(TAG, "SQLite dice che il database e' rovinato: non lo cancello, l'apertura si fermera'")
+          return
+        }
+        Log.e(TAG, "SQLite ha trovato una pagina rovinata: non cancello niente, il prossimo avvio controlla il file")
+        runCatching { onCorruptionAfterOpen() }.onFailure { Log.e(TAG, "segno del database rovinato non lasciato", it) }
       }
     }
+    return delegate.create(
+      SupportSQLiteOpenHelper.Configuration.builder(configuration.context)
+        .name(configuration.name)
+        .callback(keeping)
+        .noBackupDirectory(configuration.useNoBackupDirectory)
+        .allowDataLossOnRecovery(configuration.allowDataLossOnRecovery)
+        .build(),
+    )
   }
-  return target
+}
+
+/** Una riga nel registro se il database si apre sul filo principale: vuol dire che qualcuno l'ha chiesto prima dell'avvio dei dati. */
+private fun warnIfMainThread() {
+  val onMain = runCatching { Looper.myLooper() == Looper.getMainLooper() }.getOrDefault(false)
+  if (onMain) Log.w(TAG, "il database si apre sul filo principale: qualcuno l'ha chiesto prima dell'avvio dei dati")
 }
 
 /**

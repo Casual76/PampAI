@@ -27,6 +27,20 @@
       </intent-filter>
     </receiver>
 
+    <!--
+      Il caricatore delle chiavi di prova (PA-18): legge files/keys-import.json, lo cancella subito
+      e salva le chiavi come l'onboarding. Uso e regole nel KDoc di KeysImportReceiver. Protetto
+      come quello dei guasti: lo manda solo chi ha android.permission.DUMP, cioe' la shell di adb.
+    -->
+    <receiver
+        android:name="dev.pampa.pampai.debug.KeysImportReceiver"
+        android:exported="true"
+        android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="dev.pampa.pampai.debug.KEYS" />
+      </intent-filter>
+    </receiver>
+
   </application>
 
 </manifest>

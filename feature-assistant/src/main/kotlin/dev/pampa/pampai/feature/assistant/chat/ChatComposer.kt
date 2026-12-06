@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -297,7 +298,17 @@ internal fun Composer(
         onClick = { pluginPage = false; plusMenu = true },
       )
     },
-    chips = { state.modelSelection?.let { ExactModelControl(it, state.conversation?.id) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true }) },
+    chips = {
+      // Il chip del modello prende lo spazio che resta; l'anello del contesto e' un bersaglio suo, da 48 dp, a destra.
+      Box(Modifier.weight(1f)) {
+        state.modelSelection?.let { ExactModelControl(it, state.conversation?.id) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true })
+      }
+      contextForRing(state)?.let { context ->
+        // Il pop-up nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto: e' lo stile dei
+        // pop-up dell'engine per tutto cio' che nasce da un controllo.
+        ContextRing(context)
+      }
+    },
     voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
     glow = glow,
     focusRequester = focus,

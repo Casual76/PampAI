@@ -489,7 +489,7 @@ class ResearchConsumerTest {
       }
       val scheduler = ResearchScheduler(f.setup, f.foundation, f.runner, f.budget, store, queue, f.clock)
       scheduler.reconcile()
-      val factory = ResearchWorkerFactory(javax.inject.Provider { scheduler })
+      val factory = ResearchWorkerFactory(javax.inject.Provider { scheduler }, javax.inject.Provider { dev.pampa.pampai.core.assistant.startup.readyDataStartup() })
       repeat(4) {
         val generation = store.get(r.selection.area)!!.generation
         val worker = androidx.work.testing.TestListenableWorkerBuilder<ResearchWorker>(context).setWorkerFactory(factory)

@@ -8,6 +8,8 @@ import dev.antigravity.fluidengine.foundation.EngineCompatibility
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.pampa.pampai.core.assistant.remote.PampaiFlags
 import dev.pampa.pampai.core.assistant.runtime.ModelsMaintenance
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import javax.inject.Inject
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,14 +17,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
+/**
+ * L'applicazione. Hilt inietta questi campi **sul filo principale**, dentro `super.onCreate()`:
+ * qui non si inietta niente che apra il database (la prova `DataStartupWiringTest` lo controlla).
+ * Quello che lo legge arriva pigro ([dagger.Lazy]) e parte solo dopo l'avvio dei dati.
+ */
 @HiltAndroidApp
 class PampaiApplication : Application(), androidx.work.Configuration.Provider {
   @Inject lateinit var researchWorkerFactory: dev.pampa.pampai.core.assistant.research.ResearchWorkerFactory
-  @Inject lateinit var researchScheduler: dev.pampa.pampai.core.assistant.research.ResearchScheduler
+  @Inject lateinit var researchScheduler: dagger.Lazy<dev.pampa.pampai.core.assistant.research.ResearchScheduler>
   override val workManagerConfiguration: androidx.work.Configuration
     get() = androidx.work.Configuration.Builder().setWorkerFactory(researchWorkerFactory).build()
 
-
+  @Inject lateinit var dataStartup: DataStartup
   @Inject lateinit var remoteConfig: EngineRemoteConfig
   @Inject lateinit var remoteCatalogs: RemoteCatalogs
   @Inject lateinit var modelsMaintenance: ModelsMaintenance
@@ -32,7 +39,15 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
 
   override fun onCreate() {
     super.onCreate()
-    researchScheduler.start(applicationScope)
+    // Prima di tutto l'avvio dei dati (PA-22), in background: copia di sicurezza, migrazione e
+    // apertura del database girano li', su IO, una volta sola. La ricerca programmata legge il
+    // database: parte solo quando i dati si possono usare. Se l'avvio fallisce aspetta il giro che
+    // riesce (il «Riprova» della pagina, un worker che rimanda), nello stesso processo.
+    applicationScope.launch {
+      dataStartup.ensureStarted()
+      dataStartup.state.first { it.usable }
+      researchScheduler.get().start(applicationScope)
+    }
 
     // Il file di controllo, se la copia in cache e' vecchia. Non blocca niente: finche' non
     // arriva, l'app usa l'ultima risposta valida (o i default compilati).

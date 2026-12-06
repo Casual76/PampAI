@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Il segno «prova» sopra la lettera: un triangolo pieno da cartello di cantiere, dentro la zona
+  sicura dell'icona adattiva (il cerchio di raggio 33 al centro). Sta nel primo piano, quindi si vede
+  anche con le icone a tema di Android, dove il colore del fondo sparisce.
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+  <path
+      android:fillColor="#FFFFFFFF"
+      android:strokeColor="#FFFFFFFF"
+      android:strokeWidth="2"
+      android:strokeLineJoin="round"
+      android:pathData="M54,23 L61,35 L47,35 Z" />
+</vector>

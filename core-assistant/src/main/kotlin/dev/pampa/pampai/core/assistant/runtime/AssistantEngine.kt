@@ -22,6 +22,10 @@ import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
 import dev.antigravity.fluidengine.ai.orchestrator.AiOrchestrator
+import dev.antigravity.fluidengine.ai.orchestrator.AiRequestLog
+import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
+import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.antigravity.fluidengine.ai.orchestrator.AiOrchestratorConfig
 import dev.antigravity.fluidengine.ai.orchestrator.AskInput
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
@@ -148,6 +152,15 @@ class AssistantEngine @Inject constructor(
 
   /** Le conversazioni in memoria per processo: il traffico tool dell'ultima domanda vive qui, non su disco. */
   private val memoryConversations = ConcurrentHashMap<Long, CachedConversation>()
+
+  private val turnContexts = MutableStateFlow<TurnContext?>(null)
+
+  /**
+   * Il contesto della domanda in corso, per l'anello della chat: la stima di quello che parte, appena prima di
+   * mandarlo, e a risposta salvata il conto finale (quello del servizio, se l'ha dato). Resta l'ultimo finche' non
+   * parte un'altra domanda: la chat lo guarda solo mentre la sua conversazione sta lavorando.
+   */
+  val turnContext: kotlinx.coroutines.flow.StateFlow<TurnContext?> = turnContexts
 
   /**
    * Il lavoro gira sotto un [Job] figlio: e' quello che [AssistantRuntime.cancel] ferma. Fermarlo non
@@ -390,7 +403,13 @@ class AssistantEngine @Inject constructor(
       val requestRegistry = if (first.catalogue?.chat(first.chatModel)?.supportsTools == false ||
         dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question))
         ToolRegistry<PampaiToolContext>(emptyList(), emptyList()) else registry
-      val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usage)
+      // L'ultima chiamata che ha risposto (non il router): i suoi token sono il contesto vero a fine risposta.
+      val lastCall = java.util.concurrent.atomic.AtomicReference<AiUsageEvent?>(null)
+      val usageSink = AiUsageSink { event ->
+        usage.onTurn(event)
+        if (event.tier != ModelTier.ROUTER && event.error == null && event.usage != null) lastCall.set(event)
+      }
+      val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
       val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
       val input = AskInput(
         question = question,
@@ -426,7 +445,14 @@ class AssistantEngine @Inject constructor(
         prepareToolParts = { dynamic -> runtime.modelSelection.prepareParts(dynamic, request.modelPolicy, conversationId, recordInterpretation) },
         onModelUnavailable = { provider, model -> models.modelUnavailable(provider, model, runtime.scope) },
       )
-      estimate = ContextMeter.estimate(prompt, conversation, ContextMeter.historyBudget(first), registry.specsFor(conversation.loadedGroups), parts, first)
+      // Quello che parte adesso: istruzioni e ricordi, gli strumenti come li offre l'orchestratore, la storia con gli
+      // allegati che si rimandano, gli allegati nuovi e la domanda. La finestra e' del modello con cui si parte.
+      val startTier = ContextMeter.startTier(first, deep, parts)
+      estimate = ContextMeter.estimate(prompt, conversation, question, parts,
+        ContextMeter.toolSpecs(requestRegistry, conversation, settings.actionsEnabled,
+          deepOffered = startTier == ModelTier.CHAT && first.model(ModelTier.DEEP) != first.model(ModelTier.CHAT)),
+        first, startTier)
+      turnContexts.value = TurnContext(conversationId, estimate!!)
       // A captured public turn can stream; a turn with possible private acquisition buffers all output.
       val progress = if (turnPrivacy.requiresPrivacyFence) MutableStateFlow(live.value) else live
       val result = withContext(turnPrivacy) { orchestrator.ask(input, progress) }
@@ -434,16 +460,20 @@ class AssistantEngine @Inject constructor(
       // Aspettarlo, non solo fermarlo: `cancel()` torna prima che la sua ultima scrittura sia finita.
       saver.cancelAndJoin()
       val finished = System.currentTimeMillis()
+      val context = finalContext(lastCall.get(), result.log, ordered, estimate, result.answer)
       turnPrivacy.commit {
         synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
           conversations.acceptRead(conversationId, started.questionId.toString(), messageId, dispatchAttempt, call, it, output, finished)
         } }
         conversations.complete(messageId, result.answer, result.chips)
-        conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, toolContext.traces, estimate?.tokens, estimate?.window, imageInterpretations.toList())
+        conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, toolContext.traces, context?.tokens, context?.window, imageInterpretations.toList(),
+          contextMeasured = context?.measured, contextModel = context?.model)
         conversations.touch(conversationId, finished, result.provider)
         conversations.setLoadedGroups(conversationId, conversation.loadedGroups.map { it.id })
       } // Room must finish committing before either runtime publication or cache acceptance.
       currentCoroutineContext().ensureActive()
+      // Prima del Done: l'anello passa dalla stima al conto del servizio senza mostrare un numero di mezzo.
+      context?.let { turnContexts.value = TurnContext(conversationId, it) }
       if (turnPrivacy.privateTurn) memoryConversations.remove(conversationId)
       else memoryConversations[conversationId] = CachedConversation(messageId, conversation, request.modelPolicy)
       live.value = AssistantState.Done(
@@ -749,10 +779,54 @@ class AssistantEngine @Inject constructor(
     return "${Dates.label(now.toLocalDate())}, ${Dates.longDay(now.dayOfWeek)} ${now.dayOfMonth} ${now.month.getDisplayName(java.time.format.TextStyle.FULL, Locale.ITALIAN)} ${now.year}, ore ${now.format(DateTimeFormatter.ofPattern("HH:mm"))}, fuso ${zone.id}"
   }
 
-  /** Il "cosa c'e' nel prompt" per l'anello del contesto, senza far partire niente. */
-  suspend fun estimateContext(conversationId: Long?): ContextEstimate? {
-    val ready = providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull() ?: return null
+  /**
+   * Il conto finale di una risposta: i token che il servizio dice di aver letto e scritto nell'ultima chiamata, con la
+   * finestra del modello che ha risposto davvero (dietro un router e' quello che l'engine segna in `modelsUsed`). Se il
+   * servizio non li dice, la stima di prima con in piu' la risposta, che da adesso e' nella storia.
+   */
+  private fun finalContext(call: AiUsageEvent?, log: AiRequestLog, ordered: List<ReadyProvider>, estimate: ContextEstimate?, answer: String): ContextEstimate? {
+    if (call != null) {
+      val answered = log.modelsUsed.lastOrNull { it.tier != ModelTier.ROUTER && it.provider == call.provider }
+      val model = answered?.model ?: call.model
+      val ready = ordered.firstOrNull { it.provider.id == call.provider }
+      ContextMeter.measured(call.usage, model, ready?.let { ContextMeter.window(it, model) })?.let { return it }
+    }
+    return estimate?.copy(tokens = estimate.tokens + dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor.estimateTokens(answer))
+  }
+
+  /**
+   * L'anello della chat per una conversazione: con allegati in attesa, la stima della prossima domanda con quegli
+   * allegati; altrimenti il conto salvato con l'ultima risposta del ramo mostrato (vero, se il servizio l'ha dato),
+   * finche' il modello della conversazione e' quello; altrimenti la stima della prossima domanda.
+   */
+  suspend fun contextFor(conversationId: Long?, pending: List<PendingAttachment> = emptyList()): ContextEstimate? {
+    if (conversationId != null && pending.isEmpty()) lastReading(conversationId)?.let { return it }
+    return estimateContext(conversationId, pending.map { it.toPart() })
+  }
+
+  private suspend fun lastReading(conversationId: Long): ContextEstimate? {
+    val leaf = conversations.activeLeaf(conversationId) ?: return null
+    val run = conversations.runFor(conversationId, leaf) ?: return null
+    // Le righe salvate prima di questa versione hanno la stima sbagliata di allora: meglio rifarla.
+    val measured = run.contextMeasured ?: return null
+    val tokens = run.contextTokens ?: return null
+    val policy = runtime.modelSelection.state.value.selected(conversationId)
+    if (policy != null && (policy.identity.provider != run.provider || policy.identity.model != (run.chatModel ?: run.deepModel))) return null
+    return ContextEstimate(tokens, run.contextWindow, measured, run.contextModel)
+  }
+
+  /**
+   * La stima della prossima domanda, senza far partire niente: col modello scelto per la conversazione (quello che il
+   * menu del modello mostra e che la domanda usera'), la sua storia con gli allegati che si rimandano, gli strumenti
+   * come li offre l'orchestratore e gli [attachments] in attesa nel composer.
+   */
+  suspend fun estimateContext(conversationId: Long?, attachments: List<ContentPart> = emptyList()): ContextEstimate? {
+    val settings = settingsStore.current()
+    val policy = runtime.modelSelection.state.value.selected(conversationId)
+    val ready = policy?.let { chosen -> providers.build(chosen.identity.provider, settings.copy(openRouterFallbacks = emptyList()))?.pinTo(chosen.identity) }
+      ?: providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull() ?: return null
     val catalog = registryHolder.catalog.value
+    val registry = catalog.registry
     val now = System.currentTimeMillis()
     // La storia del ramo mostrato: quella in memoria se finisce li', altrimenti riletta (senza
     // metterla in memoria: e' una stima, la domanda vera decide da se').
@@ -760,12 +834,39 @@ class AssistantEngine @Inject constructor(
     val conversation = when {
       conversationId == null -> Conversation(-1L, now)
       cached != null && cached.leafId == conversations.activeLeaf(conversationId) -> cached.conversation
-      else -> rebuild(conversationId, null, now, catalog.registry)
+      else -> rebuild(conversationId, null, now, registry)
     }
+    val stored = conversationId?.let { conversations.conversation(it) }
+    val pluginCategory = stored?.plugin?.let { id -> registry.categories.firstOrNull { it.id == id } }
+    val pluginGroups = pluginCategory?.let { category ->
+      registry.topGroupsOf(category).let { top -> top.filter { it.loadsWithCategory }.ifEmpty { top.take(3) } }
+    }.orEmpty()
+    val categories = conversation.loadedCategories.map { it.id } + listOfNotNull(pluginCategory?.id).filter { id -> conversation.loadedCategories.none { it.id == id } }
     val prompt = PromptBuilder.build(
-      PromptContext(nowLabel(ZoneId.systemDefault()), "it", memory.promptBlock(), catalog.summary, Surface.APP, AskMode.TEXT, true, conversation.loadedCategories.map { it.id }, 12, null, null, null),
+      PromptContext(
+        nowLabel = nowLabel(ZoneId.systemDefault()),
+        language = "it",
+        memoryBlock = memory.promptBlock(),
+        connectedApps = catalog.summary,
+        surface = Surface.APP,
+        mode = AskMode.TEXT,
+        actionsEnabled = settings.actionsEnabled,
+        loadedCategories = categories,
+        maxSteps = config(Surface.APP).maxRounds,
+        screenNote = null,
+        attachmentsNote = attachments.takeIf { it.isNotEmpty() }?.let { list -> "l'utente ha allegato " + list.joinToString(", ") { it.displayName ?: "testo" } },
+        conversationTitle = stored?.title?.takeIf { stored.autoTitled },
+        pluginLabel = pluginCategory?.label,
+        temporary = stored?.temporary == true,
+      ),
     )
-    return ContextMeter.estimate(prompt, conversation, ContextMeter.historyBudget(ready), catalog.registry.specsFor(conversation.loadedGroups), emptyList(), ready)
+    val tier = ContextMeter.startTier(ready, deep = false, attachments)
+    val toolsOffered = ready.catalogue?.chat(ready.chatModel)?.supportsTools != false
+    val specs = if (!toolsOffered) emptyList() else ContextMeter.toolSpecs(registry, conversation, settings.actionsEnabled,
+      deepOffered = tier == ModelTier.CHAT && ready.model(ModelTier.DEEP) != ready.model(ModelTier.CHAT),
+      extraGroups = pluginGroups, extraCategories = listOfNotNull(pluginCategory))
+    // PDF e foto si pesano leggendone l'intestazione: fuori dal thread principale.
+    return withContext(Dispatchers.Default) { ContextMeter.estimate(prompt, conversation, "", attachments, specs, ready, tier) }
   }
 
   /** Dimentica la conversazione in memoria: dopo una cancellazione, o una modifica che ne cambia la storia. */
