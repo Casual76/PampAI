@@ -38,14 +38,14 @@ class DataStartupWiringTest {
     javax.inject.Provider::class.java,
   )
 
-  private fun assertNoEagerDatabase(type: Class<*>) {
+  private fun assertNoEagerDatabase(type: Class<*>, extra: Set<Class<*>> = emptySet()) {
     val injected = type.declaredFields.filter { it.isAnnotationPresent(Inject::class.java) }
     assertTrue("${type.simpleName} non ha campi iniettati: la prova non guarda niente", injected.isNotEmpty())
     injected.forEach { field ->
       assertTrue(
         "${type.simpleName}.${field.name} (${field.type.simpleName}) si inietta sul filo principale: " +
           "se apre il database va reso pigro (dagger.Lazy) e usato dopo l'avvio dei dati",
-        field.type in withoutDatabase,
+        field.type in withoutDatabase + extra,
       )
     }
   }
@@ -55,4 +55,28 @@ class DataStartupWiringTest {
 
   @Test
   fun `l'Activity non inietta niente che apra il database`() = assertNoEagerDatabase(MainActivity::class.java)
+
+  /** Quello che la sessione di sistema prende dal grafo, sul filo principale, appena nasce (Sol M4, Opus M4). */
+  @Test
+  fun `la sessione dell'assistente non prende niente che apra il database`() {
+    val safe = withoutDatabase + setOf(
+      dev.pampa.pampai.core.assistant.screen.ScreenContextStore::class.java,
+      dev.pampa.pampai.core.assistant.remote.RemoteSwitches::class.java,
+    )
+    val methods = dev.pampa.pampai.assist.SessionEntryPoint::class.java.declaredMethods
+    assertTrue("SessionEntryPoint non ha metodi: la prova non guarda niente", methods.isNotEmpty())
+    val eager = methods.filter { it.returnType !in safe }.map { "${it.name}(): ${it.returnType.simpleName}" }
+    assertTrue("la sessione prende subito, sul filo principale: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
+  }
+
+  /** Il servizio in primo piano puo' far partire il processo da solo (il tasto «ferma» di una notifica rimasta). */
+  @Test
+  fun `il servizio in primo piano non inietta niente che apra il database`() =
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.service.AssistantForegroundService::class.java, extra = setOf(dev.pampa.pampai.core.assistant.service.AssistantNotifications::class.java))
+
+  @Test
+  fun `i ricevitori dei promemoria non iniettano niente che apra il database`() {
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.ReminderReceiver::class.java)
+    assertNoEagerDatabase(dev.pampa.pampai.core.assistant.reminders.BootReceiver::class.java)
+  }
 }
