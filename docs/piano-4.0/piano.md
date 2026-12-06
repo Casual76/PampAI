@@ -391,12 +391,14 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
   condizione**: (5) il `TracedTool` di PampAI implementa `AiToolWrapper` di `engine-ai` (`override val wrapped get() =
   inner`); senza, con il segno ogni domanda che usa strumenti finisce in `failed` (mai senza protezione). Con il segno,
   nomi e testi di riserva degli allegati arrivano al modello solo dentro `<file-…>`, `tools = none` non fa girare nessuno
-  strumento, e una domanda in coda rilegge il segno quando tocca a lei. **Punto aperto**: il riassunto della storia lo
-  scrive il modello e non è incorniciato; quindi in una chat marcata «non fidata» PampAI **non usa il riassunto del
-  modello** (taglia i turni vecchi invece di riassumerli). L'elenco completo di «quello che resta sulla parola di PampAI»
-  è nella sezione «Seguito F8.123c» del rapporto `sessioni/pampai/f8-123/rapporto.md`: il brief di .4a1 lo riporta
-  punto per punto. La .4a1 dichiara 1 solo se le cinque condizioni sono provate; se no lo lascia a 0 e la .4d lo
-  accende.
+  strumento, e una domanda in coda rilegge il segno quando tocca a lei. **F8.123d** (chiuso, R33): il riassunto dei turni
+  vecchi arriva in un blocco `<history-…>`, ogni scambio salvato porta il suo sigillo in `Exchange.fence`, un PDF sotto
+  il segno si chiama `attachment.pdf`. **Il contratto ha sette promesse** (capitolo «Cosa garantisce il contratto» di
+  `sessioni/pampai/f8-123/rapporto.md`): le cinque condizioni sopra, più (6) i lettori e i ripieghi di PampAI non usano
+  la rete e la risposta si mostra senza caricare link o contenuti remoti, e (7) PampAI salva e rimette `Exchange.fence`
+  quando ricostruisce la cronologia (anche per .2a). Il brief di .4a1 le riporta una per una, ognuna con la sua prova; la
+  .4a1 dichiara 1 solo se tutte e sette sono provate, se no lo lascia a 0 e la .4d lo accende. Punto aperto, accettato
+  dall'engine: i turni fidati fatti prima che una chat diventi non fidata tornano col sigillo dell'ospite.
 - **Le domande in parallelo**: una domanda di un'app non ferma la chat dell'utente (oggi `AssistantRuntime.submit`,
   `C/runtime/AssistantRuntime.kt:280–283`, annulla quella in corso): non è una riga sola, tocca lo stato condiviso del
   motore. I limiti (2 domande per app, 4 in tutto, 30 al minuto per app, 24.000 caratteri) li dà già l'ospite.
@@ -522,6 +524,7 @@ Si fa all'inizio dell'onda 3, prima della chat rifatta (la scelta 8 A: il prompt
     - gli allegati si salvano **per riferimento** (la tabella `attachments` e i file ci sono già), mai in base64 nel
       database, con un tetto per riga;
     - **il blocco dei ricordi non si salva** nella storia (si ricostruisce, o si salva senza);
+    - il sigillo di ogni scambio (`Exchange.fence`, F8.123d) si salva e si rimette quando si ricostruisce la storia;
     - il riassunto e gli scambi sono legati al **ramo** dell'albero delle versioni; i turni privati restano fuori dal
       replay come oggi (`C/db/ConversationsRepository.kt:613–642`);
     - via il tetto di 8 scambi (`ConversationsRepository.kt:603`, `AssistantEngine.kt:708`);
