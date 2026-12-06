@@ -32,5 +32,5 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 
 ## Dispositivi
 
-- Tablet collegato fino a mercoledì 9/12 alle 7:20; telefono di giorno quando c'è Alessio. Le finestre si chiedono al
-  thread dell'engine col copione.
+- **Galaxy S25 (`RFCY61FZDHW`) scollegato** dal 6/12 (15:59), data di ritorno non nota: nessuna sessione o richiesta sul telefono.
+- **Galaxy Tab S9 (`R52X50DKRBW`)** collegato fino a mercoledì 9/12 mattina (7:20). Le finestre si chiedono al thread dell'engine col copione (coda al 6/12 16:00: Archive, poi Fluidify con R32, poi Keyboard).

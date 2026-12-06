@@ -740,7 +740,7 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
   **GPT-6.2 Sol** per i compiti facili e medi e per le review; Astra si può usare; Muse per le review (non fino al 7/12
   compreso: in quei giorni Sol xhigh e Opus high); **Gemini 4 Neon** (`antigravity`, `gemini-4-neon`) allo stesso livello
   di Opus per il difficile e le review, alternandoli (dal 6/12): in implementazione (codice) **solo `xhigh`**
-  (`thought_level: "xhigh"`), per le review `high` o `xhigh`, per i video va bene anche `high`.
+  (`thought_level: "xhigh"`), per le review `high` o `xhigh`.
   Niente Fable, niente Sonnet.
 - **Un pacchetto**: brief (sopra `brief-comune.md`, con le condizioni d'uscita scritte per intero, non «come il 27/11»),
   worktree su `D:\t3-worktrees\pampai\<nome>` da `main`, sviluppo con le prove rosse prima e verdi dopo, review di un
@@ -750,8 +750,9 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
   (`df -h /d /c`: il 5/12 C: era al 96%, D: al 71%).
 - **I dispositivi** (telefono e tablet condivisi) si chiedono al thread dell'engine, che dà la finestra e controlla il
   copione; le regole sono in `brief-comune.md`. Mai `dev.pampa.pampai`. Il lavoro sul dispositivo senza codice lo fa
-  **GPT-6.2 Sol xhigh**, con Gemini 4 Neon solo per i video se serve, e la sezione «Difetti visivi in tutta l'app» negli esiti
-  (regola di Alessio del 6/12).
+  **GPT-6.2 Sol xhigh**, e per analizzare i **video (e solo i video)** chiama direttamente `google/gemini-4-neon` via
+  OpenRouter (`Invoke-WithAgentSecret.ps1` + `analyze_video_neon.py`, senza lanciare un sottoagente Gemini; dettagli in
+  `brief-comune.md`), con la sezione «Difetti visivi in tutta l'app» negli esiti (regole di Alessio del 6/12).
 - **Le domande ad Alessio**: quando servono; la sera tardi e la notte si accumulano per le 6:30; telefono e tablet non ci
   sono la mattina fino alle 13 circa.
 - **Lo stato** si tiene in `docs/piano-4.0/STATO.md` (a partire da .1).
