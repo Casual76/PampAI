@@ -88,6 +88,7 @@ class ReminderRepository @Inject constructor(
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private val scheduler = ReminderScheduler(context)
+  private val pending = PendingReminders(context)
 
   fun observeAll(): Flow<List<ReminderEntity>> = dao.observeAll()
 
@@ -106,6 +107,7 @@ class ReminderRepository @Inject constructor(
     val entity = dao.get(id) ?: return false
     scheduler.cancel(entity.id)
     scheduler.cancelSnooze(entity.id)
+    pending.remove(entity.id)
     dao.delete(id)
     return true
   }
@@ -116,6 +118,7 @@ class ReminderRepository @Inject constructor(
     val updated = entity.copy(atMillis = atMillis, enabled = true)
     dao.update(updated)
     scheduler.cancelSnooze(id)
+    pending.remove(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
     scheduler.schedule(updated)
   }
 
@@ -123,11 +126,15 @@ class ReminderRepository @Inject constructor(
    * "Fra 10 minuti". Per un promemoria che si ripete e' una sveglia a parte, una tantum: l'orario
    * della ripetizione non si tocca. Spostarlo (come si faceva) trascinava con se' le occorrenze
    * successive: un "ogni giorno alle 8" rimandato una volta diventava "ogni giorno alle 8:10".
+   * La sveglia a parte va anche fra i promemoria in sospeso ([PendingReminders]): una sveglia sola
+   * sparisce con un riavvio.
    */
   suspend fun snooze(id: Long, minutes: Int) {
     val entity = dao.get(id) ?: return
     val at = System.currentTimeMillis() + minutes * 60_000L
     if (ReminderRepeat.valueOf(entity.repeat) != ReminderRepeat.NONE && entity.enabled) {
+      runCatching { pending.put(entity.id, ReminderReceiver.ACTION_SNOOZED_FIRE, at) }
+        .onFailure { Log.w(ReminderReceiver.TAG, "rinvio di ${entity.id} non salvato: resta la sola sveglia", it) }
       scheduler.scheduleSnooze(entity.id, at)
       return
     }
@@ -153,6 +160,15 @@ class ReminderRepository @Inject constructor(
       } else {
         // Scaduto mentre il telefono era spento: suona adesso, poi la logica delle ripetizioni fa il resto.
         scheduler.schedule(entity.copy(atMillis = now + 5_000L))
+      }
+    }
+    // I rinvii in sospeso, anche di un promemoria che non si ripete piu': quello scaduto suona adesso,
+    // quello di un promemoria cancellato si toglie.
+    pending.all().filter { it.action == ReminderReceiver.ACTION_SNOOZED_FIRE }.forEach { entry ->
+      if (dao.get(entry.id) == null) {
+        pending.remove(entry.id)
+      } else {
+        scheduler.scheduleSnooze(entry.id, maxOf(entry.atMillis, now + 5_000L))
       }
     }
   }
@@ -220,7 +236,9 @@ internal const val SNOOZE_MINUTES = 10
  * - all'ora del promemoria si mostra una notifica generica («Hai un promemoria…») e
  *   [ReminderRescheduleWorker] rimette in coda le sveglie appena i dati ci sono: quella scaduta suona di
  *   nuovo, col suo testo, e passa alla volta dopo;
- * - «Fra 10 min» mette la sveglia del rinvio senza il database (all'ora suona col suo testo);
+ * - «Fra 10 min» mette la sveglia del rinvio senza il database, e lo annota fra i promemoria in sospeso
+ *   ([PendingReminders]): se alla sua ora i dati non ci sono ancora, notifica generica e il rinvio resta
+ *   in sospeso finche' il worker non lo rimette; poi suona col suo testo;
  * - «Fatto» non ha bisogno del database;
  * - al riavvio, o dopo un aggiornamento, il worker rimette tutte le sveglie.
  */
@@ -261,8 +279,12 @@ internal object ReminderDoors {
             ReminderRescheduleWorker.enqueue(context)
           }
         }
-        // Un rinvio di un ricorrente: si suona e basta, la prossima occorrenza e' gia' in coda.
-        ReminderReceiver.ACTION_SNOOZED_FIRE -> reminders().get(id)?.let { showReminder(context, it) }
+        // Un rinvio: si suona e basta (la prossima occorrenza di un ricorrente e' gia' in coda), e il
+        // rinvio esce dai promemoria in sospeso.
+        ReminderReceiver.ACTION_SNOOZED_FIRE -> {
+          reminders().get(id)?.let { showReminder(context, it) }
+          PendingReminders(context).remove(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
+        }
         ReminderReceiver.ACTION_SNOOZE -> reminders().snooze(id, SNOOZE_MINUTES)
       }
     } catch (e: CancellationException) {
@@ -270,12 +292,31 @@ internal object ReminderDoors {
     } catch (e: Exception) {
       Log.w(ReminderReceiver.TAG, "promemoria $id senza dati ($action): ${e.message}")
       when (action) {
-        ReminderReceiver.ACTION_FIRE, ReminderReceiver.ACTION_SNOOZED_FIRE -> {
+        ReminderReceiver.ACTION_FIRE -> {
           showUnreadableReminder(context, id)
           ReminderRescheduleWorker.enqueue(context)
         }
-        ReminderReceiver.ACTION_SNOOZE -> ReminderScheduler(context).scheduleSnooze(id, now() + SNOOZE_MINUTES * 60_000L)
+        // Il rinvio resta in sospeso, scaduto: quando i dati tornano il worker lo rimette, e suona col suo testo.
+        ReminderReceiver.ACTION_SNOOZED_FIRE -> {
+          showUnreadableReminder(context, id)
+          keepPending(context, id, now())
+          ReminderRescheduleWorker.enqueue(context)
+        }
+        ReminderReceiver.ACTION_SNOOZE -> {
+          val at = now() + SNOOZE_MINUTES * 60_000L
+          keepPending(context, id, at)
+          ReminderScheduler(context).scheduleSnooze(id, at)
+        }
       }
+    }
+  }
+
+  /** Il rinvio fra i promemoria in sospeso; se il file non si scrive resta la sola sveglia (e il registro lo dice). */
+  private fun keepPending(context: Context, id: Long, atMillis: Long) {
+    try {
+      PendingReminders(context).put(id, ReminderReceiver.ACTION_SNOOZED_FIRE, atMillis)
+    } catch (e: Exception) {
+      Log.w(ReminderReceiver.TAG, "rinvio di $id non salvato fra quelli in sospeso: resta la sola sveglia", e)
     }
   }
 
