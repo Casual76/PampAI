@@ -386,8 +386,16 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
   nelle tabelle di PampAI, perché il segno resta con la chat anche quando si riapre. Il segno ferma da solo orchestratore,
   strumenti remoti, conferme, connettori, memoria e rete **dell'engine**; quelli **di PampAI** solo con `call.rules` e il
   catalogo filtrato. Le immagini nei risultati degli strumenti arrivano accanto al blocco `<tool-…>`, fuori dalla
-  cornice: PampAI non le passa al modello come istruzioni (punto aperto di F8.123b). La .4a1 dichiara 1 solo se le
-  quattro condizioni sono provate; se no lo lascia a 0 e la .4d lo accende.
+  cornice: PampAI non le passa al modello come istruzioni (punto aperto di F8.123b). **F8.123c aggiunge una quinta
+  condizione**: (5) il `TracedTool` di PampAI implementa `AiToolWrapper` di `engine-ai` (`override val wrapped get() =
+  inner`); senza, con il segno ogni domanda che usa strumenti finisce in `failed` (mai senza protezione). Con il segno,
+  nomi e testi di riserva degli allegati arrivano al modello solo dentro `<file-…>`, `tools = none` non fa girare nessuno
+  strumento, e una domanda in coda rilegge il segno quando tocca a lei. **Punto aperto**: il riassunto della storia lo
+  scrive il modello e non è incorniciato; quindi in una chat marcata «non fidata» PampAI **non usa il riassunto del
+  modello** (taglia i turni vecchi invece di riassumerli). L'elenco completo di «quello che resta sulla parola di PampAI»
+  è nella sezione «Seguito F8.123c» del rapporto `sessioni/pampai/f8-123/rapporto.md`: il brief di .4a1 lo riporta
+  punto per punto. La .4a1 dichiara 1 solo se le cinque condizioni sono provate; se no lo lascia a 0 e la .4d lo
+  accende.
 - **Le domande in parallelo**: una domanda di un'app non ferma la chat dell'utente (oggi `AssistantRuntime.submit`,
   `C/runtime/AssistantRuntime.kt:280–283`, annulla quella in corso): non è una riga sola, tocca lo stato condiviso del
   motore. I limiti (2 domande per app, 4 in tutto, 30 al minuto per app, 24.000 caratteri) li dà già l'ospite.
