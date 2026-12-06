@@ -116,4 +116,18 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
       settlementKey = fingerprint, error = settlement.error)
     dao.attempt(row); row
   }
+
+  /**
+   * Liquida a zero una riserva di [executionId] se e' gia' stata persistita e non ancora chiusa
+   * (es. cancellazione tra il commit di Room in [reserve] e la ripresa del chiamante, Sol V2).
+   */
+  suspend fun releaseIfReserved(attemptId: String, executionId: String, reason: String): Boolean = db.withTransaction {
+    val old = dao.attempt(attemptId) ?: return@withTransaction false
+    if (old.executionId != executionId || old.settlementKey != null) return@withTransaction false
+    val settlement = ObservedSettlement(attemptId, "NOT_DISPATCHED", 0L, 0L, reason)
+    val fingerprint = listOf(settlement.key, settlement.certainty, settlement.tokens, settlement.money, settlement.error)
+      .joinToString("|") { it?.toString()?.let { s -> "${s.length}:$s" } ?: "null" }
+    dao.attempt(old.copy(chargedRequests = 0, chargedTokens = 0, chargedMoney = 0L, state = "NOT_DISPATCHED", settlementKey = fingerprint, error = reason))
+    true
+  }
 }

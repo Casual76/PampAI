@@ -26,6 +26,7 @@ import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
+import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.settings.SttMode
@@ -117,10 +118,13 @@ class AssistantSettingsViewModel @Inject constructor(
     private set
 
   suspend fun saveAndVerify(provider: ProviderId, key: String?): VerifyResult {
-    val statesBefore = keyStore.currentStates()
+    val statesBefore = KeyStoreWriteLock.mutex.withLock {
+      val before = keyStore.currentStates()
+      if (!key.isNullOrBlank()) keyStore.set(provider, key)
+      before
+    }
     val wasVerified = statesBefore[provider]?.verified == true
     val verifiedBefore = statesBefore.filterValues { it.verified }.keys
-    if (!key.isNullOrBlank()) keyStore.set(provider, key)
     val result = verifier.verify(provider)
     // PA-05 / C7: una chiave NUOVA (prima non verificata) dopo che la persona ha scelto uno stile prende i modelli di
     // quello stile, a meno che i servizi gia' verificati non siano in «Su misura». Riverificare una chiave gia'
@@ -172,7 +176,9 @@ class AssistantSettingsViewModel @Inject constructor(
     }.also { lastStyleJob = it }
   }
 
-  fun removeKey(provider: ProviderId) = viewModelScope.launch { keyStore.set(provider, null) }
+  fun removeKey(provider: ProviderId) = viewModelScope.launch {
+    KeyStoreWriteLock.mutex.withLock { keyStore.set(provider, null) }
+  }
 
   fun setChatOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setChatOrder(order) }
   fun setSttOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setSttOrder(order) }

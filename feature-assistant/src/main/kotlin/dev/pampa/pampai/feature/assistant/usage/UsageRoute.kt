@@ -116,7 +116,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
             FluidListRow(
               title = model.model,
               subtitle = listOfNotNull(
-                model.kind.lowercase(),
+                usageKindLabel(model.kind),
                 "${model.requests} richieste",
                 "${tokens(model.tokens)} token",
                 model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
@@ -156,4 +156,14 @@ private fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
     Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
     Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
   }
+}
+
+private fun usageKindLabel(kind: String): String = when (kind.uppercase()) {
+  "ROUTER" -> "dietro le quinte"
+  "CHAT" -> "chat"
+  "DEEP" -> "approfondito"
+  "STT" -> "voce"
+  "TTS" -> "sintesi vocale"
+  "SEARCH" -> "ricerca"
+  else -> kind.lowercase()
 }

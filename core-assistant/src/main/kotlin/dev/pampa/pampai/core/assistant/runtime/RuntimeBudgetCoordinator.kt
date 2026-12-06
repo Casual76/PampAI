@@ -141,12 +141,14 @@ class RuntimeBudgetCoordinator private constructor(
       val output = attempt.maxOutputTokens?.toLong()
       // Policy must explicitly cover reasoning/media; the encoded limit cannot have been dropped.
       val valid = bounds?.takeIf { it.inputTokens >= 0 && output != null && output > 0 && it.totalOutputTokens >= output }
-      val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
-        wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
-        valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
-        allowUncappedForeground = uncapped), System.currentTimeMillis())
-      if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+      var admitted = false
       try {
+        val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
+          wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
+          valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
+          allowUncappedForeground = uncapped), System.currentTimeMillis())
+        if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+        admitted = true
         if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
         lease?.let {
           val d = attempt.dispatch
@@ -162,14 +164,18 @@ class RuntimeBudgetCoordinator private constructor(
           is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
           else -> "BEFORE_ATTEMPT_ERROR"
         }
-        releaseNotDispatched(attempt.attemptId, reason)
+        // Anche se la cancellazione arriva dopo il commit di Room in `ledger.reserve` e prima del ritorno al chiamante,
+        // `releaseIfReserved` controlla la riga di questa esecuzione in NonCancellable e la liquida a zero (Sol V2).
+        if (admitted || t !is ProviderAdmissionDenied) {
+          releaseIfReserved(attempt.attemptId, reason)
+        }
         throw t
       }
     }
 
-    private suspend fun releaseNotDispatched(attemptId: String, reason: String = "FREE_ONLY") {
+    private suspend fun releaseIfReserved(attemptId: String, reason: String) {
       withContext(NonCancellable) {
-        ledger.settle(attemptId, ObservedSettlement(attemptId, ProviderDispatchCertainty.NOT_DISPATCHED.name, 0L, 0L, reason))
+        ledger.releaseIfReserved(attemptId, id, reason)
       }
     }
 

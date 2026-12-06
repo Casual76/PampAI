@@ -47,6 +47,7 @@ import io.mockk.mockk
 import java.io.File
 import java.util.Collections
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -515,6 +516,34 @@ class FreeOnlyTest {
       assertTrue("deve esistere la riserva liquidata: $attempts", attempts.isNotEmpty())
       assertTrue("nessuna riserva deve restare conteggiata dopo cancellazione: $attempts",
         attempts.all { it.state == "NOT_DISPATCHED" && it.chargedRequests == 0L && it.chargedTokens == 0L })
+    }
+  }
+
+  @Test fun `V2b - cancellazione al ritorno da reserve liquida la riga`() = runBlocking {
+    World(freeOnly = false).use { w ->
+      val spiedLedger = object : BudgetLedger(w.db) {
+        override suspend fun reserve(request: AttemptReservation, now: Long): Admission {
+          val admission = super.reserve(request, now)
+          assertTrue("precondizione: la riga e' gia' committata in Room", admission.admitted)
+          throw CancellationException("cancellazione tra commit Room e ritorno al chiamante")
+        }
+      }
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val budgets = RuntimeBudgetCoordinator(spiedLedger, w.db, guard)
+      val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, PAID))
+      val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current().copy(openRouterFallbacks = emptyList()))!!
+
+      val err = runCatching {
+        budgets.foreground(policy) {
+          ready.provider.complete(ChatRequest(PAID, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
+        }
+      }.exceptionOrNull()
+      assertTrue("attesa CancellationException, avuto: $err", err is CancellationException)
+      assertEquals("nessun POST HTTP dopo cancellazione al ritorno da reserve", emptyList<JsonObject>(), w.net.bodies.toList())
+      val attempts = w.db.durable().attempts(0L, Long.MAX_VALUE)
+      assertTrue("deve esistere la riga committata e poi liquidata: $attempts", attempts.isNotEmpty())
+      assertTrue("la riga committata prima della cancellazione deve essere liquidata a zero: $attempts",
+        attempts.all { it.state == "NOT_DISPATCHED" && it.chargedRequests == 0L && it.chargedTokens == 0L && it.chargedMoney == 0L })
     }
   }
 

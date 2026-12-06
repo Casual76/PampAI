@@ -7,9 +7,11 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.keys.VerifyResult
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
@@ -27,18 +29,24 @@ import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import dev.pampa.pampai.core.assistant.debug.chained
 import dev.pampa.pampai.debug.FaultInjector
+import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
 import io.mockk.Called
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
 import java.io.File
 import java.nio.file.Files
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonObject
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -335,6 +343,61 @@ class CopioneTest {
     CopioneReceiver.process(CopioneReceiver.Command.Off, state, realKeys, settings)
     for (p in ProviderId.entries) {
       assertNull("sentinella rimasta su ${p.id}", keys.key(p))
+    }
+  }
+
+  @Test fun `V3b - UI saveAndVerify concorrente con off conserva chiave reale`() = runBlocking {
+    val realKeys = EngineCopioneKeys(keys)
+    val verifier = mockk<AiKeyVerifier>(relaxed = true)
+    coEvery { verifier.verify(any()) } returns VerifyResult.Invalid
+    val vm = AssistantSettingsViewModel(
+      settingsStore = settings,
+      keyStore = keys,
+      verifier = verifier,
+      catalogs = catalogs,
+      diagnostics = mockk(relaxed = true),
+      pampaiStore = mockk(relaxed = true),
+      registryHolder = mockk(relaxed = true),
+      remoteCatalogs = mockk(relaxed = true),
+      engineStore = mockk(relaxed = true),
+    )
+
+    // Accende il copione (scrive FAKE_KEY su GROQ).
+    CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, realKeys, settings)
+    assertEquals(CopioneReceiver.FAKE_KEY, keys.key(ProviderId.GROQ))
+
+    // Sospende off dentro removeFake (sotto KeyStoreWriteLock.mutex) mentre la UI prova a salvare una chiave reale.
+    val inRemoveFake = CompletableDeferred<Unit>()
+    val releaseRemoveFake = CompletableDeferred<Unit>()
+    val pausingKeys = object : CopioneKeys by realKeys {
+      override suspend fun removeFake(provider: ProviderId): Boolean {
+        if (provider == ProviderId.GROQ) {
+          inRemoveFake.complete(Unit)
+          releaseRemoveFake.await()
+        }
+        return realKeys.removeFake(provider)
+      }
+    }
+    val offJob = async(Dispatchers.Default) {
+      CopioneReceiver.process(CopioneReceiver.Command.Off, state, pausingKeys, settings)
+    }
+    try {
+      withTimeout(5_000) { inRemoveFake.await() }
+      val uiJob = async(Dispatchers.Default) {
+        vm.saveAndVerify(ProviderId.GROQ, "chiave-reale-ui-di-prova")
+      }
+      delay(60)
+      assertFalse("saveAndVerify deve aspettare KeyStoreWriteLock prima di scrivere", uiJob.isCompleted)
+      assertEquals(CopioneReceiver.FAKE_KEY, keys.key(ProviderId.GROQ))
+
+      releaseRemoveFake.complete(Unit)
+      withTimeout(5_000) { offJob.await() }
+      withTimeout(5_000) { uiJob.await() }
+
+      assertEquals("la chiave reale salvata dalla UI durante off non deve andare persa", "chiave-reale-ui-di-prova", keys.key(ProviderId.GROQ))
+      assertNull(state.copione)
+    } finally {
+      releaseRemoveFake.complete(Unit)
     }
   }
 }
