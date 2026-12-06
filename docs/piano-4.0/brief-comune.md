@@ -65,7 +65,11 @@ della skill dell'engine (F9.11).
 - Nelle prove sul dispositivo gli strumenti che scrivono (calendario, sveglie, messaggi, file, impostazioni) non si usano
   mai, se il brief non lo dice in modo esplicito con il permesso di Alessio.
 - **L'emulatore**: solo se il brief lo assegna, sempre con `-gpu host` (con altri motori il vetro 4.0 fa cadere
-  l'emulatore). Prima di rilasciarlo disinstalla quello che hai installato.
+  l'emulatore). È uno solo per tutto il PC (`Medium_Phone`, `emulator-5554`): prima si prende il lucchetto comune con
+  `powershell -NoProfile -File "C:\VibeCoded Projects\Pampa mail\tools\emu-lock.ps1" -Acquire -Name <nome>` e alla fine
+  si rilascia con `-Release -Name <nome>`. Per aprire app, toccare e catturare si usano gli strumenti dei dispositivi di
+  T3 (`device_open` e il comando `agent-device`); `adb` solo per installare e leggere i registri, sempre con `--user 0`.
+  Prima di rilasciarlo disinstalla quello che hai installato.
 
 ## Chiavi, segreti e dati
 

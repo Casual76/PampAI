@@ -25,7 +25,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 
 | Sigla | Stato | Ramo / worktree | Note |
 |---|---|---|---|
-| .1a I dati al sicuro | in corso dal 6/12 | `f12/1a-dati`, `D:\t3-worktrees\pampai\f12-1a` | Opus xhigh (secondario); sulla 3.0.4 |
+| .1a I dati al sicuro | **consegnata il 6/12** (`953c704`): 356 + 90 + 25 prove verdi, rosse prima delle correzioni; in più il database rovinato che Android cancellava da solo. Variante `prova` (R8) provata dall'orchestratore sull'emulatore: si installa, parte, mostra il benvenuto, nessun crash; disinstallata. **In critica** (Opus high, Sol xhigh) | `f12/1a-dati`, `D:\t3-worktrees\pampai\f12-1a` | Opus xhigh (secondario); sulla 3.0.4. Residuo: `PampaiSession.kt:55` (va con la .8) |
 | .1b L'engine 4.0 | da fare | — | dopo .1a, sull'ultima R spinta |
 | .3 … .19 | da fare | — | ordine nel § 6 del piano |
 

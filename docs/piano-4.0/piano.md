@@ -479,6 +479,8 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
     «Chiedi ad Aria» dalla lista e dalla ricerca; una riscrittura nel compositore è non fidata se la bozza contiene la
     mail citata. Mail lo marca domanda per domanda, nel dubbio non fidata;
   - i risultati dei tool di Mail che contengono testo di mail sono dati (AI-50): PampAI li incornicia come tali;
+  - Mail non propone mai un ricordo preso dal testo di una mail ricevuta senza un gesto esplicito della persona (regola
+    di Mail del 6/12);
   - fuori dal «non fidato» le azioni di Mail ci sono, **sempre con la conferma** che mostra cosa e su quali mail
     (AI-51); Mail rifiuta comunque un'azione non confermata (AI-43); **mai** invio, eliminazione, spam, regole (AI-42);
   - le risposte di Aria in Mail (AI-52): niente risorse remote, i link come testo, nessun destinatario preso da una
