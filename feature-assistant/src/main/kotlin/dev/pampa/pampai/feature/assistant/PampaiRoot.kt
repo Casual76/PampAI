@@ -1,7 +1,10 @@
 package dev.pampa.pampai.feature.assistant
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -63,6 +66,7 @@ import dev.pampa.pampai.feature.assistant.assist.AssistantRole
 import dev.pampa.pampai.feature.assistant.chat.ChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
+import dev.pampa.pampai.feature.assistant.chat.Microphone
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.history.AriaDrawer
@@ -239,26 +243,22 @@ private fun Home(
 
   // Una notifica, una scorciatoia, il tasto di accensione tenuto premuto dentro l'app: si apre la
   // conversazione chiesta (o la voce, in quella aperta).
-  LaunchedEffect(entry?.stamp) {
-    val request = entry ?: return@LaunchedEffect
-    // Un cassetto aperto sopra una chat che si mette ad ascoltare: prima si chiude.
-    scope.launch { drawer.close() }
-    if (request.handoffToken != null) {
-      importEntryHandoff(request, chat::acceptHandoff, navController::openSettingsSection)
-    } else when {
-      request.conversationId != null -> chat.open(request.conversationId)
-      request.last -> chat.openLast()
-      request.newChat || request.sharedText != null || request.sharedUris.isNotEmpty() -> chat.newConversation()
-    }
-    request.sharedUris.forEach { chat.attach(it) }
-    request.sharedText?.let { chat.draft.value = it }
-    // Una seconda pressione mentre ascolta e' il tasto Stop del composer, non un secondo avvio.
-    if (request.voice) {
-      if (chat.state.value.live is AssistantState.Listening) chat.stopVoice() else chat.startVoice()
-    }
-    // Per ultimo: segnare la richiesta consumata la toglie da `entry` e riavvia questo effetto.
-    onConsumed(request)
-  }
+  EntryRequestEffect(
+    entry = entry,
+    onConsumed = onConsumed,
+    onCloseDrawer = { scope.launch { drawer.close() } },
+    acceptHandoff = chat::acceptHandoff,
+    openSettingsSection = navController::openSettingsSection,
+    openConversation = chat::open,
+    openLast = chat::openLast,
+    newConversation = chat::newConversation,
+    attach = chat::attach,
+    setDraft = { chat.draft.value = it },
+    isListening = { chat.state.value.live is AssistantState.Listening },
+    startVoice = chat::startVoice,
+    stopVoice = chat::stopVoice,
+    onMicDenied = chat::microphoneDenied,
+  )
 
   val onChip: (AnswerChip) -> Unit = { chip ->
     when (chip.id) {
@@ -379,4 +379,48 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
   if (!importDraft(token, request.conversationId)) return false
   request.settingsSection?.let(openSection)
   return true
+}
+
+@Composable
+internal fun EntryRequestEffect(
+  entry: EntryRequest?,
+  onConsumed: (EntryRequest) -> Unit,
+  onCloseDrawer: () -> Unit = {},
+  acceptHandoff: (String, Long?) -> Boolean = { _, _ -> false },
+  openSettingsSection: (String?) -> Unit = {},
+  openConversation: (Long) -> Unit = {},
+  openLast: () -> Unit = {},
+  newConversation: () -> Unit = {},
+  attach: (Uri) -> Unit = {},
+  setDraft: (String) -> Unit = {},
+  isListening: () -> Boolean = { false },
+  startVoice: () -> Unit = {},
+  stopVoice: () -> Unit = {},
+  onMicDenied: () -> Unit = {},
+) {
+  val context = LocalContext.current
+  val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) startVoice() else onMicDenied()
+  }
+  LaunchedEffect(entry?.stamp) {
+    val request = entry ?: return@LaunchedEffect
+    onCloseDrawer()
+    if (request.handoffToken != null) {
+      importEntryHandoff(request, acceptHandoff, openSettingsSection)
+    } else when {
+      request.conversationId != null -> openConversation(request.conversationId)
+      request.last -> openLast()
+      request.newChat || request.sharedText != null || request.sharedUris.isNotEmpty() -> newConversation()
+    }
+    request.sharedUris.forEach(attach)
+    request.sharedText?.let(setDraft)
+    if (request.voice) {
+      when {
+        isListening() -> stopVoice()
+        Microphone.granted(context) -> startVoice()
+        else -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
+    }
+    onConsumed(request)
+  }
 }

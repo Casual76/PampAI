@@ -4,6 +4,8 @@ import android.util.Log
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -22,15 +24,21 @@ import kotlinx.coroutines.launch
  * solo di rifare il giro due volte nello stesso processo.
  */
 @Singleton
-class ModelsMaintenance @Inject constructor(
+class ModelsMaintenance private constructor(
   private val keys: AiKeyStore,
   private val verifier: AiKeyVerifier,
+  private val awaitStartup: suspend () -> Boolean,
 ) {
+  @Inject constructor(keys: AiKeyStore, verifier: AiKeyVerifier, dataStartup: DataStartup) :
+    this(keys, verifier, { dataStartup.ensureStarted().usable })
+
+  constructor(keys: AiKeyStore, verifier: AiKeyVerifier) : this(keys, verifier, { true })
 
   @Volatile private var lastRunAt = 0L
 
-  /** Da chiamare all'avvio, fuori dal main thread: non lancia mai. */
+  /** Da chiamare all'avvio, fuori dal main thread: attende DataStartup (D1) e non lancia mai. */
   suspend fun runDaily(now: Long = System.currentTimeMillis()) {
+    if (!awaitStartup()) return
     if (lastRunAt != 0L && now - lastRunAt < AiKeyVerifier.DAY_MILLIS) return
     lastRunAt = now
     val verified = runCatching { keys.currentStates().filterValues { it.verified }.keys }.getOrDefault(emptySet())

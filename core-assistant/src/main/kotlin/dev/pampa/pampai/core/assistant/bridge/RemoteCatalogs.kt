@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.AiToolClient
+import dev.antigravity.fluidengine.ai.bridge.BridgeCalls
+import dev.antigravity.fluidengine.ai.bridge.BridgeNegotiation
+import dev.antigravity.fluidengine.ai.bridge.RemoteCatalog
 import dev.antigravity.fluidengine.ai.bridge.RemoteAvailability
 import dev.antigravity.fluidengine.ai.bridge.RemoteToolHost
 import dev.antigravity.fluidengine.ai.bridge.RemoteToolSet
@@ -15,6 +18,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
@@ -49,6 +53,8 @@ data class ConnectedApp(
 class RemoteCatalogs @Inject constructor(
   @ApplicationContext private val context: Context,
   private val registryHolder: RegistryHolder,
+  /** Che build e': nella PampAI di prova le scritture verso le app vere sono spente (PA-24, [ProvaWrites]). */
+  private val variant: PampaiVariant,
 ) {
 
   private val client = AiToolClient(context)
@@ -107,17 +113,10 @@ class RemoteCatalogs @Inject constructor(
       val apps = hosts.map { host ->
         val availability = client.availability(host)
         val catalog = if (availability == RemoteAvailability.NO_PERMISSION || availability == RemoteAvailability.NOT_INSTALLED) null else client.catalog(host)
-        val gated = catalog?.let { SourceBridgePolicy.catalog(it, client.negotiation(it.authority)) }
-        if (gated != null) sets += RemoteToolSet.of(SourceBridgeCalls(client, gated), gated, this.host)
-        ConnectedApp(
-          packageName = host.packageName,
-          label = catalog?.appLabel ?: host.label,
-          domain = catalog?.domain ?: host.packageName.substringAfterLast('.'),
-          version = catalog?.appVersion ?: "",
-          availability = availability,
-          toolCount = gated?.tools?.size ?: 0,
-          hint = catalog?.hint,
-        )
+        val agreement = catalog?.let { client.negotiation(it.authority) } ?: BridgeNegotiation()
+        val (mounted, app) = prepareHost(host.packageName, host.label, availability, catalog, agreement, client, this.host, variant)
+        if (mounted != null) sets += mounted
+        app
       }
       registryHolder.setRemote(sets)
       stateFlow.value = apps.sortedBy { it.label }
@@ -126,3 +125,50 @@ class RemoteCatalogs @Inject constructor(
     }
   }
 }
+
+internal fun <C> prepareHost(
+  packageName: String,
+  label: String,
+  availability: RemoteAvailability,
+  catalog: RemoteCatalog?,
+  agreement: BridgeNegotiation,
+  calls: BridgeCalls,
+  host: RemoteToolHost<C>,
+  variant: PampaiVariant,
+): Pair<RemoteToolSet<C>?, ConnectedApp> {
+  val gated = catalog?.let { SourceBridgePolicy.catalog(it, agreement) }
+  val mounted = gated?.let { mount(SourceBridgeCalls(calls, it), it, host, variant, raw = catalog) }
+  val app = ConnectedApp(
+    packageName = packageName,
+    label = catalog?.appLabel ?: label,
+    domain = catalog?.domain ?: packageName.substringAfterLast('.'),
+    version = catalog?.appVersion ?: "",
+    availability = availability,
+    toolCount = mounted?.tools?.size ?: 0,
+    hint = catalog?.hint,
+  )
+  return mounted to app
+}
+
+/**
+ * Il set di strumenti di un'app collegata, come si monta nel registry di Aria. Nella PampAI di prova (PA-24, [ProvaWrites]),
+ * per un'app vera: gli strumenti che scrivono **non si offrono** (il catalogo montato e' senza di loro) e una chiamata che
+ * arriva lo stesso al ponte **non parte** (le chiamate passano dalla guardia).
+ */
+internal fun <C> mount(
+  calls: BridgeCalls,
+  gated: RemoteCatalog,
+  host: RemoteToolHost<C>,
+  variant: PampaiVariant,
+  raw: RemoteCatalog = gated,
+): RemoteToolSet<C> =
+  RemoteToolSet.of(mountedCalls(calls, gated, variant, raw), ProvaWrites.offered(variant, gated, raw), host)
+
+/** Le chiamate verso l'ospite di [gated] che il set montato usa: con la guardia delle scritture nella PampAI di prova. */
+internal fun mountedCalls(
+  calls: BridgeCalls,
+  gated: RemoteCatalog,
+  variant: PampaiVariant,
+  raw: RemoteCatalog = gated,
+): BridgeCalls =
+  ProvaWrites.guard(calls, gated, variant, raw)

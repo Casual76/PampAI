@@ -97,7 +97,8 @@ android {
     // sull'emulatore e sul tablet il codice ridotto da R8 (Hilt, Room, la serializzazione, i
     // worker, i provider) senza mai toccare la PampAI vera di Alessio, e senza aspettare di
     // scoprirlo sul suo telefono. Non e' `debuggable`, come la vera. Il caricatore delle chiavi e
-    // l'iniettore di guasti restano solo nella `debug` (`src/debug`).
+    // l'iniettore di guasti restano solo nella `debug` (`src/debug`); il servizio IA finto a copione
+    // (PA-18, `src/diProva`) sta in tutte e due le build di prova.
     prova {
       initWith release
       applicationIdSuffix '.debug'
@@ -138,6 +139,11 @@ android {
     // Il nome «PampAI debug» e l'icona da cantiere, una volta sola per le due build di prova.
     debug.res.srcDir 'src/diProva/res'
     prova.res.srcDir 'src/diProva/res'
+    // Il servizio IA finto a copione (PA-18), nelle due build di prova e mai nella release. Il manifest della `prova` e'
+    // quello di `src/diProva`; la `debug` ha gia' il suo (`src/debug`) e ripete li' lo stesso ricevitore.
+    debug.java.srcDir 'src/diProva/kotlin'
+    prova.java.srcDir 'src/diProva/kotlin'
+    prova.manifest.srcFile 'src/diProva/AndroidManifest.xml'
   }
 
   testOptions {
@@ -167,7 +173,9 @@ dependencies {
   testImplementation libs.junit4
   // Il caricatore delle chiavi di prova su un Android finto: il file, lo store vero dell'engine,
   // i registri. Stesse versioni di core-assistant.
-  testImplementation "org.robolectric:robolectric:4.16"
+  testImplementation "org.robolectric:robolectric:4.17"
   testImplementation "androidx.test:core:1.6.1"
   testImplementation libs.datastore.preferences
+  // Il servizio IA finto (PA-18): la rete e il client vero finti, che falliscono a ogni chiamata. Come feature-assistant.
+  testImplementation "io.mockk:mockk-jvm:1.14.11"
 }

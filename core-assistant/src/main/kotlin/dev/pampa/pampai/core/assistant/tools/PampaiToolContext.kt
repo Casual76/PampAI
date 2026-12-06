@@ -17,6 +17,7 @@ import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -73,6 +74,8 @@ class PampaiToolContext(
   val temporary: Boolean = false,
   /** La ricerca web passa dal provider (flag remoto `web_search`); spento, si va dritti al motore pubblico. */
   val webSearchViaProvider: Boolean = true,
+  /** Che build e' questa: nella PampAI di prova le scritture locali verso app vere sono spente (PA-24). */
+  val variant: PampaiVariant = PampaiVariant.Release,
 ) {
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
 

@@ -12,6 +12,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.speech.AndroidPcmSource
 import dev.antigravity.fluidengine.ai.speech.SpeechCapture
 import dev.antigravity.fluidengine.ai.speech.Transcriber
+import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.settings.SttMode
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -65,6 +66,7 @@ class DualSttEngine @Inject constructor(
   private val keys: AiKeyStore,
   private val settings: PampaiSettingsStore,
   private val usage: UsageRepository,
+  private val freeOnly: FreeOnlyGuard,
 ) {
 
   private val stateFlow = MutableStateFlow<SttState>(SttState.Idle)
@@ -333,8 +335,8 @@ class DualSttEngine @Inject constructor(
     }
   }
 
-  private suspend fun transcribe(file: File, language: String, hint: String?, audioSeconds: Double): String? {
-    val ordered = providers.ordered(ProviderFactory.Kind.STT)
+  internal suspend fun transcribe(file: File, language: String, hint: String?, audioSeconds: Double): String? {
+    val ordered = providers.ordered(ProviderFactory.Kind.STT).map(freeOnly::wrap)
     if (ordered.isEmpty()) return null
     val started = System.currentTimeMillis()
     return try {

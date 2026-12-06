@@ -30,7 +30,18 @@ sealed interface BudgetExecutionResult<out T> {
 
 /** App-owned lifecycle around every transport. No content, credentials or profile rows are stored. */
 @Singleton
-class RuntimeBudgetCoordinator @Inject constructor(private val ledger: BudgetLedger, private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) {
+class RuntimeBudgetCoordinator private constructor(
+  private val ledger: BudgetLedger,
+  private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
+  private val checkFreeOnly: (suspend (ProviderAttempt) -> String?)?,
+) {
+  @Inject constructor(
+    ledger: BudgetLedger,
+    db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
+    freeOnly: FreeOnlyGuard,
+  ) : this(ledger, db, freeOnly::blocksAttempt)
+
+  constructor(ledger: BudgetLedger, db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) : this(ledger, db, null)
   private val process = UUID.randomUUID().toString()
   private val lock = Mutex()
   private val active = mutableSetOf<String>()
@@ -125,21 +136,46 @@ class RuntimeBudgetCoordinator @Inject constructor(private val ledger: BudgetLed
         (identity != null && (wire.provider != identity.provider || wire.model != identity.model))) {
         throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
       }
+      if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
       val bounds = boundsPolicy.bounds(attempt)
       val output = attempt.maxOutputTokens?.toLong()
       // Policy must explicitly cover reasoning/media; the encoded limit cannot have been dropped.
       val valid = bounds?.takeIf { it.inputTokens >= 0 && output != null && output > 0 && it.totalOutputTokens >= output }
-      val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
-        wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
-        valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
-        allowUncappedForeground = uncapped), System.currentTimeMillis())
-      if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
-      lease?.let {
-        val d = attempt.dispatch
-        db.dispatches().insert(dev.pampa.pampai.core.assistant.db.DispatchAuditEntity(attemptId = attempt.attemptId,
-          conversationId = it.job.conversationId ?: -1L, messageId = -1L, atMillis = System.currentTimeMillis(),
-          provider = d.provider.name, model = d.model, requested = it.job.effort ?: "AUTO", resolved = d.resolved.name,
-          effective = d.effective, support = d.support, adaptation = d.adaptation))
+      var admitted = false
+      try {
+        val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
+          wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
+          valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
+          allowUncappedForeground = uncapped), System.currentTimeMillis())
+        if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+        admitted = true
+        if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
+        lease?.let {
+          val d = attempt.dispatch
+          db.dispatches().insert(dev.pampa.pampai.core.assistant.db.DispatchAuditEntity(attemptId = attempt.attemptId,
+            conversationId = it.job.conversationId ?: -1L, messageId = -1L, atMillis = System.currentTimeMillis(),
+            provider = d.provider.name, model = d.model, requested = it.job.effort ?: "AUTO", resolved = d.resolved.name,
+            effective = d.effective, support = d.support, adaptation = d.adaptation))
+          if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
+        }
+      } catch (t: Throwable) {
+        val reason = when (t) {
+          is ProviderAdmissionDenied -> t.reason
+          is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
+          else -> "BEFORE_ATTEMPT_ERROR"
+        }
+        // Anche se la cancellazione arriva dopo il commit di Room in `ledger.reserve` e prima del ritorno al chiamante,
+        // `releaseIfReserved` controlla la riga di questa esecuzione in NonCancellable e la liquida a zero (Sol V2).
+        if (admitted || t !is ProviderAdmissionDenied) {
+          releaseIfReserved(attempt.attemptId, reason)
+        }
+        throw t
+      }
+    }
+
+    private suspend fun releaseIfReserved(attemptId: String, reason: String) {
+      withContext(NonCancellable) {
+        ledger.releaseIfReserved(attemptId, id, reason)
       }
     }
 

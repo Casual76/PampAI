@@ -1,5 +1,7 @@
 package dev.pampa.pampai.assist
 
+import android.content.Context
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import android.annotation.SuppressLint
 import android.app.PendingIntent
 import android.content.Intent
@@ -10,6 +12,11 @@ import dev.pampa.pampai.MainActivity
 
 /** Il tile nelle Impostazioni rapide: apre la sessione sopra quello che c'e', o la chat dell'app. */
 class PampaiTileService : TileService() {
+  /** PA-08: le parole in italiano anche su un telefono in un'altra lingua, sotto Android 13 (da li' in su lo fa la lingua dell'app). */
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(PampaiLanguage.wrap(base))
+  }
+
 
   override fun onStartListening() {
     super.onStartListening()

@@ -119,6 +119,9 @@ internal fun AssistantSettingsViewModel.fluidAiActions(onRequestConsent: () -> U
   setActionsEnabled = { setActionsEnabled(it) },
   setFailoverEnabled = { setFailoverEnabled(it) },
   onRequestConsent = onRequestConsent,
+  // PA-05: gli stili di Aria (F9.12). Di serie sono vuoti nell'engine: senza questi due, toccare «Accurata» non cambiava niente.
+  applyModelStyle = { applyModelStyle(it) },
+  saveModelStyle = { saveModelStyle(it) },
 )
 
 /**

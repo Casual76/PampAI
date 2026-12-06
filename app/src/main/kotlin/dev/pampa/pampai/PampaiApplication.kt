@@ -1,11 +1,13 @@
 package dev.pampa.pampai
 
 import android.app.Application
+import android.content.Context
 import android.util.Log
 import dagger.hilt.android.HiltAndroidApp
 import dev.antigravity.fluidengine.config.EngineRemoteConfig
 import dev.antigravity.fluidengine.foundation.EngineCompatibility
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.core.assistant.remote.PampaiFlags
 import dev.pampa.pampai.core.assistant.runtime.ModelsMaintenance
 import dev.pampa.pampai.core.assistant.startup.DataStartup
@@ -37,7 +39,20 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
   /** Vive quanto il processo: niente di quello che parte qui ha qualcosa da cui essere cancellato. */
   private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+  /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(PampaiLanguage.wrap(base))
+  }
+
+  /** PA-08: Android riporta la lingua del processo a quella del telefono dopo un cambio di configurazione. */
+  override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    super.onConfigurationChanged(newConfig)
+    PampaiLanguage.applyDefault()
+  }
+
   override fun onCreate() {
+    // PA-08: prima di tutto il resto, cosi' anche le parole dell'engine dette senza Context sono in italiano.
+    PampaiLanguage.install(this)
     super.onCreate()
     // Prima di tutto l'avvio dei dati (PA-22), in background: copia di sicurezza, migrazione e
     // apertura del database girano li', su IO, una volta sola. La ricerca programmata legge il
@@ -47,6 +62,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
       researchScheduler.get().start(applicationScope)
+      // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
+      // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.
+      launch { runCatching { modelsMaintenance.runDaily() } }
     }
 
     // Il file di controllo, se la copia in cache e' vecchia. Non blocca niente: finche' non
@@ -59,12 +77,6 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
     applicationScope.launch {
       val enabled = runCatching { remoteConfig.flag(PampaiFlags.FederatedTools).first() }.getOrDefault(true)
       if (enabled) remoteCatalogs.start()
-    }
-
-    // I modelli scelti contro il catalogo vero, una volta al giorno: un modello ritirato si
-    // sostituisce qui, prima che una domanda ci sbatta contro, e non solo aprendo le impostazioni.
-    applicationScope.launch {
-      runCatching { modelsMaintenance.runDaily() }
     }
 
     // Cosa fare se questa build e' rimasta indietro: la chat lo mostra (RemoteSwitches), il kill

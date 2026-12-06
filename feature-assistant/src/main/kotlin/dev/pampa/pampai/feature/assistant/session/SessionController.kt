@@ -46,6 +46,8 @@ class SessionController(
   private val conversations: ConversationsRepository,
   private val screen: ScreenContextStore,
   private val scope: CoroutineScope,
+  /** PA-04: il permesso del microfono. L'overlay non lo puo' chiedere (non c'e' un'Activity): senza, la voce non parte. */
+  private val microphoneGranted: () -> Boolean = { true },
 ) {
 
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
@@ -255,6 +257,12 @@ class SessionController(
 
   fun startVoice() {
     if (!visible || runtime.isBusy) return
+    if (!microphoneGranted()) {
+      // Il «no» al microfono: la voce non parte (finirebbe in «microfono non disponibile»), si torna al testo e lo si dice.
+      textMode.value = true
+      notice.value = dev.pampa.pampai.feature.assistant.chat.Microphone.DENIED_SESSION
+      return
+    }
     val generation = draftGeneration
     val attached = attachmentsFlow.value
     val id = conversationId.value

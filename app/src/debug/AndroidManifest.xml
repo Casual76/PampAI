@@ -41,6 +41,19 @@
       </intent-filter>
     </receiver>
 
+    <!--
+      Il servizio IA finto a copione (PA-18): lo stesso ricevitore di src/diProva/AndroidManifest.xml, che e' il manifest
+      della `prova`; qui per la `debug` (un source set ha un manifest solo). Uso nel KDoc di CopioneReceiver.
+    -->
+    <receiver
+        android:name="dev.pampa.pampai.prova.CopioneReceiver"
+        android:exported="true"
+        android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="dev.pampa.pampai.debug.COPIONE" />
+      </intent-filter>
+    </receiver>
+
   </application>
 
 </manifest>

@@ -6,6 +6,7 @@ import dagger.Module
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import javax.inject.Inject
@@ -58,11 +59,15 @@ class FaultInjector internal constructor(private val log: (String) -> Unit) : Pr
   }
 }
 
-/** Solo nel source set di debug: e' questo `@Binds` a riempire l'`Optional<ProviderDecorator>` di `AssistantModule`. */
+/**
+ * Solo nel source set di debug: e' questo `@Binds @IntoSet` a mettere l'iniettore fra i `ProviderDecorator` di
+ * `AssistantModule`, sopra al servizio finto a copione (il suo `order` e' quello di serie, 0).
+ */
 @Module
 @InstallIn(SingletonComponent::class)
 interface FaultInjectionModule {
   @Binds
+  @IntoSet
   fun decorator(injector: FaultInjector): ProviderDecorator
 }
 

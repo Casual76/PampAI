@@ -116,8 +116,9 @@ object ContextMeter {
 
   /**
    * Gli strumenti che l'orchestratore offre al primo giro (la sua `specsFor`): quelli dei gruppi gia' aperti nella
-   * conversazione, entro il tetto di [maxLoadedTools], piu' gli strumenti per aprirne altri e, se c'e' un modello piu'
-   * capace, `modello_avanzato`. Con una conversazione nuova sono solo quelli d'ingresso: non zero.
+   * conversazione, entro il tetto di [maxLoadedTools], piu' gli strumenti per aprirne altri e, con [deepOffered],
+   * `modello_avanzato` (che l'engine 4.0 non offre piu': PampAI passa `false`). Con una conversazione nuova sono solo quelli
+   * d'ingresso: non zero.
    */
   fun <C> toolSpecs(
     registry: ToolRegistry<C>,

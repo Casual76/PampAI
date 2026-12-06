@@ -44,6 +44,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.provider.displayName
+import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.antigravity.fluidengine.ai.tools.resolvedCategory
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
@@ -68,6 +69,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -137,6 +139,10 @@ class AssistantEngine @Inject constructor(
   private val receiptActions: ReceiptActions,
   private val budgets: RuntimeBudgetCoordinator,
   private val research: dev.pampa.pampai.core.assistant.research.ResearchForeground,
+  /** «Solo modelli gratuiti» sul modello effettivo di ogni domanda, subito prima dell'invio (PA-06). */
+  private val freeOnly: FreeOnlyGuard = FreeOnlyGuard(settingsStore),
+  /** La variante della build (`debug`/`prova` vs `release`), passata al contesto degli strumenti (PA-24). */
+  private val variant: PampaiVariant = PampaiVariant.Release,
 ) {
 
   internal fun screenNote(request: AssistantRequest): String? = screenNoteOf(screen.current, request) { pkg ->
@@ -348,6 +354,7 @@ class AssistantEngine @Inject constructor(
         connectedPackages = { catalog.connectedPackages },
         temporary = stored?.temporary == true,
         webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
+        variant = variant,
       )
       traced = toolContext
 
@@ -444,13 +451,16 @@ class AssistantEngine @Inject constructor(
         },
         prepareToolParts = { dynamic -> runtime.modelSelection.prepareParts(dynamic, request.modelPolicy, conversationId, recordInterpretation) },
         onModelUnavailable = { provider, model -> models.modelUnavailable(provider, model, runtime.scope) },
+        // PA-03: un argomento che lo schema dello strumento non ammette non lo fa partire; il modello riceve l'errore.
+        strictToolExecution = true,
       )
       // Quello che parte adesso: istruzioni e ricordi, gli strumenti come li offre l'orchestratore, la storia con gli
       // allegati che si rimandano, gli allegati nuovi e la domanda. La finestra e' del modello con cui si parte.
       val startTier = ContextMeter.startTier(first, deep, parts)
       estimate = ContextMeter.estimate(prompt, conversation, question, parts,
         ContextMeter.toolSpecs(requestRegistry, conversation, settings.actionsEnabled,
-          deepOffered = startTier == ModelTier.CHAT && first.model(ModelTier.DEEP) != first.model(ModelTier.CHAT)),
+          // L'engine 4.0 non offre piu' `modello_avanzato` (`offerDeepTool = false`): non si conta.
+          deepOffered = false),
         first, startTier)
       turnContexts.value = TurnContext(conversationId, estimate!!)
       // A captured public turn can stream; a turn with possible private acquisition buffers all output.
@@ -610,9 +620,13 @@ class AssistantEngine @Inject constructor(
       provider = null, deepCapabilities = ModelCapabilities(vision = false, documents = false),
       conversationId = turn.conversationId,
       permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
+      variant = variant,
     )
     onContext(ctx) // cancellation cleanup must own quick-command traces before the first suspension
     val args = buildJsonObject { match.args.forEach { (key, value) -> put(key, value) } }
+    // PA-03: come nell'orchestratore, argomenti che lo schema non ammette non fanno partire lo strumento: la domanda passa
+    // al modello, che sa chiedere o correggere.
+    if (tool != null && ToolArgumentValidator.error(args, tool.parameters) != null) return null
     val call = tool?.let { ToolCall("quick:${turn.questionId}", it.name, args) }
     var execution: ToolExecution? = null
     val output = if (tool == null || call == null) null else try {
@@ -676,6 +690,12 @@ class AssistantEngine @Inject constructor(
   suspend fun preflight(request: AssistantRequest) = runtime.preflight(request)
 
   private suspend fun orderedProviders(
+    request: AssistantRequest,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+    attachments: List<ContentPart>,
+  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map(freeOnly::wrap)
+
+  private suspend fun chosenProviders(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
@@ -863,7 +883,7 @@ class AssistantEngine @Inject constructor(
     val tier = ContextMeter.startTier(ready, deep = false, attachments)
     val toolsOffered = ready.catalogue?.chat(ready.chatModel)?.supportsTools != false
     val specs = if (!toolsOffered) emptyList() else ContextMeter.toolSpecs(registry, conversation, settings.actionsEnabled,
-      deepOffered = tier == ModelTier.CHAT && ready.model(ModelTier.DEEP) != ready.model(ModelTier.CHAT),
+      deepOffered = false, // l'engine 4.0 non offre piu' `modello_avanzato`
       extraGroups = pluginGroups, extraCategories = listOfNotNull(pluginCategory))
     // PDF e foto si pesano leggendone l'intestazione: fuori dal thread principale.
     return withContext(Dispatchers.Default) { ContextMeter.estimate(prompt, conversation, "", attachments, specs, ready, tier) }

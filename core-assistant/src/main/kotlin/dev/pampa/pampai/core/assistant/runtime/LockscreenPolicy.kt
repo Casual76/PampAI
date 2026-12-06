@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
@@ -74,6 +75,10 @@ internal object LockscreenPolicy {
     override val spec: ToolSpec get() = ToolSpec(name, description, parameters)
 
     override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput = volumeRefusal(args) ?: inner.run(args, ctx)
+
+    // L'orchestratore chiama questa: con la sola delega `by inner` andava dritta al volume di sempre, senza il rifiuto.
+    override suspend fun run(args: JsonObject, ctx: PampaiToolContext, execution: ToolExecution): ToolOutput =
+      volumeRefusal(args) ?: inner.run(args, ctx, execution)
   }
 
   /** Il rifiuto per un volume diverso dai media, o null se si puo' procedere. */

@@ -236,7 +236,7 @@ fun ChatRoute(
   // titolo grande e ha strada prima di arrivare alla barra, qui parte subito sotto una barra bassa e
   // dopo una ventina di dp la prima domanda e' gia' sotto il titolo. Con i 64 dp di FluidScreen il
   // vetro era ancora quasi trasparente e titolo e domanda si leggevano uno sopra l'altro.
-  val deadZonePx = with(density) { FluidScreenDefaults.ShieldDeadZone.toPx() }
+  val deadZonePx = with(density) { FluidScreenDefaults.ScrollEdgeDeadZone.toPx() }
   val rampPx = with(density) { ChatBarRamp.toPx() }
   val barIntensity = remember(listState, deadZonePx, rampPx) {
     derivedStateOf {
@@ -256,6 +256,7 @@ fun ChatRoute(
       },
       onStop = viewModel::cancel,
       onVoice = viewModel::startVoice,
+      onMicDenied = viewModel::microphoneDenied,
       onStopVoice = viewModel::stopVoice,
       onCancelVoice = viewModel::cancelVoice,
       onStopSpeaking = viewModel::stopSpeaking,

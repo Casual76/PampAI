@@ -1,0 +1,98 @@
+package dev.pampa.pampai.prova
+
+import android.content.Context
+import android.content.SharedPreferences
+import dagger.Binds
+import dagger.Module
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.qualifiers.ApplicationContext
+import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
+import javax.inject.Inject
+import javax.inject.Singleton
+
+/**
+ * Il copione acceso, nelle preferenze dell'app: resta dopo un riavvio del processo (l'emulatore puo' chiudere l'app fra il
+ * broadcast e la prova), e si spegne solo con `copione spento`.
+ */
+class CopioneState(private val prefs: SharedPreferences) {
+  var copione: Copione?
+    get() = Copione.of(prefs.getString(KEY, null))
+    set(value) = save { if (value == null) remove(KEY) else putString(KEY, value.wire) }
+
+  /** La chiave finta l'ha messa il copione: allo spegnimento si toglie (solo lei). */
+  var fakeKeyOurs: Boolean
+    get() = prefs.getBoolean(FAKE_KEY_OURS, false)
+    set(value) = save { putBoolean(FAKE_KEY_OURS, value) }
+
+  /** Il servizio su cui il copione ha salvato la chiave finta (null se non l'ha messa lui). */
+  var fakeKeyProvider: ProviderId?
+    get() = prefs.getString(FAKE_KEY_PROVIDER, null)?.let(ProviderId::fromId)
+      ?: if (fakeKeyOurs) CopioneReceiver.FAKE_PROVIDER else null
+    set(value) = save {
+      if (value == null) {
+        remove(FAKE_KEY_PROVIDER)
+        putBoolean(FAKE_KEY_OURS, false)
+      } else {
+        putString(FAKE_KEY_PROVIDER, value.id)
+        putBoolean(FAKE_KEY_OURS, true)
+      }
+    }
+
+  private fun save(change: SharedPreferences.Editor.() -> Unit) {
+    check(prefs.edit().apply(change).commit()) { "stato del copione non salvato" }
+  }
+
+  companion object {
+    const val PREFS = "pampai_copione"
+    private const val KEY = "copione"
+    private const val FAKE_KEY_OURS = "chiave_finta"
+    private const val FAKE_KEY_PROVIDER = "chiave_finta_provider"
+  }
+}
+
+/**
+ * Il servizio IA finto (PA-18) come [ProviderDecorator]: con un copione acceso ogni client che `ProviderFactory` costruisce
+ * diventa un [ScriptedProvider] (niente rete); spento, il client resta quello vero, identico. I client si costruiscono a
+ * ogni domanda: un copione acceso vale dalla domanda dopo. Sta sotto all'iniettore di guasti ([order]).
+ */
+@Singleton
+class CopioneAi internal constructor(
+  val state: CopioneState,
+  private val catalogue: suspend (ProviderId) -> ModelCatalogue?,
+) : ProviderDecorator {
+
+  @Inject constructor(@ApplicationContext context: Context, catalogs: ModelCatalogStore) :
+    this(CopioneState(context.getSharedPreferences(CopioneState.PREFS, Context.MODE_PRIVATE)), { catalogs.load(it) })
+
+  override val order: Int = -100
+
+  override fun decorate(provider: ChatProvider): ChatProvider =
+    state.copione?.let { ScriptedProvider(provider, it) { catalogue(provider.id) } } ?: provider
+}
+
+/** Solo nelle build di prova (`app/src/diProva`): il servizio finto fra i `ProviderDecorator` di `AssistantModule`. */
+@Module
+@InstallIn(SingletonComponent::class)
+interface CopioneModule {
+  @Binds
+  @IntoSet
+  fun decorator(ai: CopioneAi): ProviderDecorator
+}
+
+/** Il ricevitore non e' iniettato da Hilt: prende da qui il copione, le chiavi e le impostazioni. */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface CopioneEntryPoint {
+  fun copione(): CopioneAi
+  fun keyStore(): AiKeyStore
+  fun settings(): AiSettingsStore
+}

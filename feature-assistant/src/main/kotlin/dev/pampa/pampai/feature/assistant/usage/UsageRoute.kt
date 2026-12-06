@@ -24,7 +24,6 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroMotif
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
@@ -61,7 +60,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     subtitle = "Richieste, token e costo stimato per servizio.",
     onBack = onBack,
     itemSpacing = 12.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary, motif = FluidHeroMotif.Cards) },
+    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
   ) {
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -117,7 +116,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
             FluidListRow(
               title = model.model,
               subtitle = listOfNotNull(
-                model.kind.lowercase(),
+                usageKindLabel(model.kind),
                 "${model.requests} richieste",
                 "${tokens(model.tokens)} token",
                 model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
@@ -157,4 +156,14 @@ private fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
     Text(value, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
     Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
   }
+}
+
+private fun usageKindLabel(kind: String): String = when (kind.uppercase()) {
+  "ROUTER" -> "dietro le quinte"
+  "CHAT" -> "chat"
+  "DEEP" -> "approfondito"
+  "STT" -> "voce"
+  "TTS" -> "sintesi vocale"
+  "SEARCH" -> "ricerca"
+  else -> kind.lowercase()
 }

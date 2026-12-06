@@ -31,10 +31,12 @@ interface ResearchModel {
 }
 @Singleton class ProviderResearchModel @Inject constructor(private val factory: ProviderFactory,
   private val settings: AiSettingsStore, private val bounds: ResearchAttemptBounds,
-  private val budgets: RuntimeBudgetCoordinator) : ResearchModel {
+  private val budgets: RuntimeBudgetCoordinator,
+  /** «Solo modelli gratuiti» sulla ricerca (PA-06). */
+  private val freeOnly: FreeOnlyGuard = FreeOnlyGuard(settings)) : ResearchModel {
   override suspend fun generate(policy: ModelPolicy, objective: String, evidence: List<ResearchEvidence>, guard: suspend () -> Unit): String {
     val ready = factory.build(policy.identity.provider, settings.current().copy(openRouterFallbacks = emptyList()))
-      ?: throw ResearchUnavailable("SELECTED_MODEL_UNAVAILABLE")
+      ?.let(freeOnly::wrap) ?: throw ResearchUnavailable("SELECTED_MODEL_UNAVAILABLE")
     bounds.install(ready, policy.identity); budgets.configureBounds(bounds)
     val reasoning = policy.effort?.name?.let { runCatching { ReasoningLevel.valueOf(it) }.getOrNull() } ?: ReasoningLevel.MEDIUM
     val prompt = "Rispondi SOLO JSON: {\"answer\":\"testo con citazioni [ID]\",\"evidenceIds\":[\"ID\"],\"profile\":[]}. " +

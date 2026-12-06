@@ -16,7 +16,7 @@ data class AttemptReservation(val attemptId: String, val executionId: String, va
 data class Admission(val admitted: Boolean, val reason: String, val attempt: BudgetAttempt? = null)
 data class ObservedSettlement(val key: String, val certainty: String, val tokens: Long?, val money: Long?, val error: String? = null)
 
-class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
+open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
   private val dao get() = db.durable()
   suspend fun configure(cap: BudgetCap) = db.withTransaction {
     require(cap.id.isNotBlank() && !cap.id.startsWith("area:") && cap.end > cap.start && cap.requests >= 0 && cap.tokens >= 0 && (cap.money == null || cap.money >= 0))
@@ -34,7 +34,7 @@ class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffVa
   suspend fun foregroundExecutions(): List<String> = db.withTransaction { dao.foregroundExecutions() }
   suspend fun quotaEligibility(key: String): Long = db.withTransaction { dao.cooldown(key)?.eligibleAt ?: 0L }
   suspend fun attempt(id: String) = db.withTransaction { dao.attempt(id) }
-  suspend fun reserve(request: AttemptReservation, now: Long): Admission = db.withTransaction {
+  open suspend fun reserve(request: AttemptReservation, now: Long): Admission = db.withTransaction {
     fun deny(reason: String) = Admission(false, reason)
     require(listOf(request.attemptId, request.executionId, request.provider, request.model, request.purpose, request.quotaKey).all { it.isNotBlank() })
     if (dao.attempt(request.attemptId) != null) return@withTransaction deny("DUPLICATE_ATTEMPT")
@@ -115,5 +115,19 @@ class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffVa
       state = when { !released && old.state == "UNCAPPED_UNKNOWN" && settlement.tokens == null -> "UNCAPPED_UNKNOWN"; released -> "NOT_DISPATCHED"; old.state == "UNCAPPED_UNKNOWN" -> "UNCAPPED_OBSERVED"; overrun -> "OVERRUN"; settlement.tokens == null || (old.reservedMoney != null && settlement.money == null) -> "UNCERTAIN"; settlement.error != null -> "ERROR_OBSERVED"; else -> "SETTLED" },
       settlementKey = fingerprint, error = settlement.error)
     dao.attempt(row); row
+  }
+
+  /**
+   * Liquida a zero una riserva di [executionId] se e' gia' stata persistita e non ancora chiusa
+   * (es. cancellazione tra il commit di Room in [reserve] e la ripresa del chiamante, Sol V2).
+   */
+  suspend fun releaseIfReserved(attemptId: String, executionId: String, reason: String): Boolean = db.withTransaction {
+    val old = dao.attempt(attemptId) ?: return@withTransaction false
+    if (old.executionId != executionId || old.settlementKey != null) return@withTransaction false
+    val settlement = ObservedSettlement(attemptId, "NOT_DISPATCHED", 0L, 0L, reason)
+    val fingerprint = listOf(settlement.key, settlement.certainty, settlement.tokens, settlement.money, settlement.error)
+      .joinToString("|") { it?.toString()?.let { s -> "${s.length}:$s" } ?: "null" }
+    dao.attempt(old.copy(chargedRequests = 0, chargedTokens = 0, chargedMoney = 0L, state = "NOT_DISPATCHED", settlementKey = fingerprint, error = reason))
+    true
   }
 }

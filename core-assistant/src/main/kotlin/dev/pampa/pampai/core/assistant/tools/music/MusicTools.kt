@@ -14,12 +14,14 @@ import dev.antigravity.fluidengine.ai.tools.ConfirmationText
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.bridge.ProvaWrites
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.music.MusicItem
 import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import kotlinx.serialization.json.JsonObject
 
 private const val NOT_INSTALLED = "Fluidify non e' installata: si installa dal Pampa Store [[apri:store]]"
@@ -195,7 +197,7 @@ class MusicaVolumeTool : AiTool<PampaiToolContext> {
   }
 }
 
-class MusicaSalvaTool : AiTool<PampaiToolContext> {
+class MusicaSalvaTool(private val variant: PampaiVariant = PampaiVariant.Release) : AiTool<PampaiToolContext> {
   override val name = "musica_salva"
   override val group: AiToolGroup = PampaiGroup.RIPRODUZIONE
   override val description = "Salva (mette il cuore a) il brano in corso nei preferiti di Fluidify, o lo toglie. Chiede conferma."
@@ -203,12 +205,17 @@ class MusicaSalvaTool : AiTool<PampaiToolContext> {
   override val isAction = true
   override val needsConfirmation = true
 
+  private fun blockedInProva(ctx: PampaiToolContext): Boolean =
+    ProvaWrites.blocksPackage(variant, FluidifyClient.PACKAGE) || ProvaWrites.blocksPackage(ctx.variant, FluidifyClient.PACKAGE)
+
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
+    if (blockedInProva(ctx)) return null
     val now = ctx.fluidify.nowPlaying()?.item ?: return null
     return ConfirmationText(if (args.bool("togli") == true) "Togliere \"${now.title}\" dai preferiti?" else "Salvare \"${now.title}\" nei preferiti?", now.artist)
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    if (blockedInProva(ctx)) return ProvaWrites.toolRefusal()
     ctx.fluidifyOrError()?.let { return it }
     val now = ctx.fluidify.nowPlaying()?.item ?: return ToolOutput.error("nessun brano in corso")
     val remove = args.bool("togli") == true
@@ -325,10 +332,23 @@ class MusicaApriTool : AiTool<PampaiToolContext> {
   }
 }
 
-fun musicTools(): List<AiTool<PampaiToolContext>> = listOf(
-  MusicaRiproduciTool(), MusicaControlloTool(), MusicaAdessoTool(), MusicaCodaTool(), MusicaShuffleRipetiTool(), MusicaRadioTool(), MusicaVolumeTool(), MusicaSalvaTool(),
-  MusicaCercaTool(), MusicaPlaylistTool(), PlaylistBraniTool(), MusicaRecentiTool(), MusicaDownloadTool(), MusicaDispositiviTool(), MusicaApriTool(),
-)
+fun musicTools(variant: PampaiVariant = PampaiVariant.Release): List<AiTool<PampaiToolContext>> = buildList {
+  add(MusicaRiproduciTool())
+  add(MusicaControlloTool())
+  add(MusicaAdessoTool())
+  add(MusicaCodaTool())
+  add(MusicaShuffleRipetiTool())
+  add(MusicaRadioTool())
+  add(MusicaVolumeTool())
+  if (!ProvaWrites.blocksPackage(variant, FluidifyClient.PACKAGE)) add(MusicaSalvaTool(variant))
+  add(MusicaCercaTool())
+  add(MusicaPlaylistTool())
+  add(PlaylistBraniTool())
+  add(MusicaRecentiTool())
+  add(MusicaDownloadTool())
+  add(MusicaDispositiviTool())
+  add(MusicaApriTool())
+}
 
 private fun MusicItem.json() = buildJsonObject { put("id", mediaId); put("title", title); artist?.let { put("artist", it) }; put("browsable", browsable) }
 private fun libraryReceipt(items: List<MusicItem>, type: String) = ToolResultDetails(ToolOutcome.COMPLETED,

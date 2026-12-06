@@ -19,7 +19,7 @@ import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import java.io.File
-import java.util.Optional
+import dev.pampa.pampai.core.assistant.debug.chained
 import javax.inject.Singleton
 
 /** L'engine-ai cablato in Hilt: tutto singleton, tutto pigro. Il dominio di Aria sta altrove. */
@@ -56,8 +56,9 @@ object AssistantModule {
   fun provideModelCatalogStore(@ApplicationContext context: Context): ModelCatalogStore = ModelCatalogStore(File(context.filesDir, "ai/models"))
 
   /**
-   * [decorator] c'e' solo nella build di debug (l'iniettore di guasti, `app/src/debug`); in release
-   * l'`Optional` e' vuoto e `ProviderFactory` riceve l'identita', cioe' il suo default.
+   * [decorators] ci sono solo nelle build di prova: l'iniettore di guasti (`app/src/debug`) e il servizio
+   * IA finto a copione (`app/src/diProva`, debug e prova). In release l'insieme e' vuoto e
+   * `ProviderFactory` riceve l'identita', cioe' il suo default.
    */
   @Provides
   @Singleton
@@ -66,9 +67,9 @@ object AssistantModule {
     keys: AiKeyStore,
     settings: AiSettingsStore,
     catalogs: ModelCatalogStore,
-    decorator: Optional<ProviderDecorator>,
+    decorators: Set<@JvmSuppressWildcards ProviderDecorator>,
   ): ProviderFactory {
-    val decorate: (ChatProvider) -> ChatProvider = if (decorator.isPresent) decorator.get()::decorate else { provider -> provider }
+    val decorate: (ChatProvider) -> ChatProvider = decorators.chained()
     return ProviderFactory(
       http = http,
       keys = keys,

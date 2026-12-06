@@ -151,6 +151,7 @@ internal class ComposerActions(
   val onSend: suspend (String) -> Boolean = { true },
   val onStop: () -> Unit = {},
   val onVoice: () -> Unit = {},
+  val onMicDenied: () -> Unit = {},
   val onStopVoice: () -> Unit = {},
   val onCancelVoice: () -> Unit = {},
   val onStopSpeaking: () -> Unit = {},
@@ -280,6 +281,7 @@ internal fun Composer(
     strings = AriaChatStrings,
     onStop = { if (preparingSend) preparation?.cancel() else actions.onStop() },
     onVoice = actions.onVoice,
+    onMicDenied = actions.onMicDenied,
     // Trascrivendo, il tasto "ferma" e' lo stop della domanda (come prima), non la fine dell'ascolto.
     onStopListening = { if (transcribing) actions.onStop() else actions.onStopVoice() },
     onMute = actions.onStopSpeaking,

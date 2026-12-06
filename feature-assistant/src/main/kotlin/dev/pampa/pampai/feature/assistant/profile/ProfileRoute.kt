@@ -68,7 +68,7 @@ internal fun ProfileScaffold(title: String, subtitle: String, onBack: () -> Unit
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
   FluidScreen(title = title, subtitle = subtitle, onBack = onBack, contentMaxWidth = 760.dp,
     modifier = Modifier.imePadding(), itemSpacing = 12.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary, motif = FluidHeroMotif.Glow) },
+    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
     content = content)
 }
 
