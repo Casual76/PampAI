@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Le build di prova (PA-18): e' il manifest della `prova` (app/build.gradle, sourceSets). La `debug` ha gia' il suo
+  (src/debug/AndroidManifest.xml, con l'iniettore di guasti e il caricatore delle chiavi) e ripete li' lo stesso
+  ricevitore: un source set ha un manifest solo. La release non vede ne' questo ne' quello.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <application>
+
+    <!--
+      Il servizio IA finto a copione: testo, strumento, errore, spento, e op=status. Uso nel KDoc di
+      dev.pampa.pampai.prova.CopioneReceiver. Protetto come l'iniettore di guasti: lo manda solo chi ha
+      android.permission.DUMP, cioe' la shell di adb.
+    -->
+    <receiver
+        android:name="dev.pampa.pampai.prova.CopioneReceiver"
+        android:exported="true"
+        android:permission="android.permission.DUMP">
+      <intent-filter>
+        <action android:name="dev.pampa.pampai.debug.COPIONE" />
+      </intent-filter>
+    </receiver>
+
+  </application>
+
+</manifest>

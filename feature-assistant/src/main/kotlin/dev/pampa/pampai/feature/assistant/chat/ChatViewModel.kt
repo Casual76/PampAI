@@ -486,6 +486,11 @@ class ChatViewModel @Inject constructor(
   }
 
 
+  /** PA-04: un «no» alla richiesta del microfono. La bozza resta; si dice dove consentirlo. */
+  fun microphoneDenied() {
+    notices.tryEmit(Microphone.DENIED)
+  }
+
   fun startVoice() {
     if (runtime.isBusy) return
     val attached = pendingAttachments.value

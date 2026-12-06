@@ -39,6 +39,8 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import java.util.Collections
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
@@ -122,20 +124,22 @@ class StrictToolExecutionTest {
       coEvery { remote.stopMessage() } returns null
       val runtime = mockk<AssistantRuntime>(relaxed = true)
       every { runtime.attach(any(), any()) } returns true
+      // Il titolo della conversazione (lanciato a parte, dopo la risposta) non e' di queste prove: uno scope gia' chiuso.
+      every { runtime.scope } returns CoroutineScope(Job().apply { cancel() })
       coEvery { runtime.preflight(any()) } returns Unit
       val factory = mockk<ProviderFactory>()
       val ready = ReadyProvider(provider, "modello-di-prova", "modello-di-prova", null)
       coEvery { factory.ordered(any()) } returns listOf(ready)
       coEvery { factory.build(any(), any()) } returns ready
+      val quiet = QuietResearch(context, db)
       engine = AssistantEngine(context, runtime, holder, factory, settings, appSettings, repo, MemoryRepository(db.memories()),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         ScreenContextStore(), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        remote, mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), RuntimeBudgetCoordinator(BudgetLedger(db), db), mockk(relaxed = true))
+        remote, mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), quiet.budgets, quiet.foreground)
     }
 
     suspend fun ask(question: String, surface: Surface) =
       engine.execute(AssistantRequest(repo.createConversation("prova stretta", 1), question, AskMode.TEXT, surface = surface), 1)
-
     override fun close() { db.close() }
   }
 

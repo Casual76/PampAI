@@ -71,6 +71,11 @@ import kotlinx.serialization.json.jsonObject
  * - `op=import`: salva le chiavi del file, una per servizio; l'esito dice «caricate» solo per quelle
  *   salvate davvero, e «non salvate» per le altre. La verifica arriva dopo, nel registro.
  * - `op=clear`: toglie tutte le chiavi (e un eventuale file rimasto).
+ * - `op=status` (F12.pampai.1b, punto 12): dice per ogni servizio solo «presente» o «assente», mai un valore; non scrive
+ *   niente e non ferma le verifiche in corso (la protezione B4 resta: una scrittura dopo viene rifiutata lo stesso finche'
+ *   una verifica non cooperativa non finisce). Come le altre, cancella un eventuale file rimasto. Serve alla prova delle
+ *   chiavi fra la 1.4 e la 4.0:
+ *   `adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.KEYS -p dev.pampa.pampai.debug --es op status`.
  *
  * **La variante `prova`** non ha questo ricevitore (vive in `src/debug`), ma ha lo stesso pacchetto, la
  * stessa firma e lo stesso `versionCode` della `debug`: si installa la `debug`, si caricano le chiavi
@@ -111,6 +116,7 @@ class KeysImportReceiver : BroadcastReceiver() {
     const val EXTRA_OP = "op"
     const val OP_IMPORT = "import"
     const val OP_CLEAR = "clear"
+    const val OP_STATUS = "status"
     const val FILE_NAME = "keys-import.json"
     internal const val TAG = "KeysImport"
 
@@ -231,7 +237,9 @@ class KeysImportReceiver : BroadcastReceiver() {
           if (!stopVerifications(stopWaitMillis)) return busyVerification()
           clear(tools)
         }
-        else -> Summary(false, "op sconosciuta: usa import o clear (il file, se c'era, e' stato cancellato)").also { Log.w(TAG, it.text) }
+        // Solo lettura: niente stop delle verifiche, che restano tracciate (B4).
+        OP_STATUS -> status(tools)
+        else -> Summary(false, "op sconosciuta: usa import, clear o status (il file, se c'era, e' stato cancellato)").also { Log.w(TAG, it.text) }
       }
     }
 
@@ -334,6 +342,16 @@ class KeysImportReceiver : BroadcastReceiver() {
       Summary(false, "pulizia non riuscita (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
     }
 
+    /** Per ogni servizio solo «presente» o «assente»: il valore non si legge nemmeno (lo stato dello store dell'engine). */
+    private suspend fun status(tools: suspend () -> KeyTools): Summary = try {
+      val engine = tools()
+      val words = ProviderId.entries.map { "${it.id} ${if (engine.present(it)) "presente" else "assente"}" }
+      Summary(true, "chiavi: ${words.joinToString(", ")}").also { Log.i(TAG, it.text) }
+    } catch (e: Throwable) {
+      if (e is CancellationException) throw e
+      Summary(false, "stato non riuscito (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
+    }
+
     /**
      * Cancella il file; se Android non lo lascia cancellare, almeno lo svuota. Vero solo se alla fine
      * il file non c'e' piu' o e' vuoto: lo si controlla, non lo si spera.
@@ -374,11 +392,16 @@ internal interface KeyTools {
 
   /** L'esito della verifica in una parola o due, mai il testo dell'errore del servizio. */
   suspend fun verify(provider: ProviderId): String
+
+  /** C'e' una chiave salvata per [provider] (`op=status`). Di serie non si sa: lo stato torna «non riuscito». */
+  suspend fun present(provider: ProviderId): Boolean = throw UnsupportedOperationException()
 }
 
 /** La strada dell'onboarding: la chiave salvata cifrata, poi verificata come dalla pagina delle chiavi. */
 private class EngineKeyTools(private val keys: AiKeyStore, private val verifier: AiKeyVerifier) : KeyTools {
   override suspend fun save(provider: ProviderId, key: String?) = keys.set(provider, key)
+
+  override suspend fun present(provider: ProviderId): Boolean = keys.currentStates()[provider]?.present == true
 
   override suspend fun verify(provider: ProviderId): String = when (verifier.verify(provider)) {
     is VerifyResult.Ok -> "verificata"

@@ -24,7 +24,6 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroMotif
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
@@ -61,7 +60,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     subtitle = "Richieste, token e costo stimato per servizio.",
     onBack = onBack,
     itemSpacing = 12.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary, motif = FluidHeroMotif.Cards) },
+    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
   ) {
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

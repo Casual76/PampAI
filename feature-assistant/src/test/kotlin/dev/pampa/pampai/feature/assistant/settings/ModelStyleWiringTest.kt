@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.settings
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
@@ -7,6 +8,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onFirst
@@ -54,6 +56,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -113,6 +116,17 @@ class ModelStyleWiringTest {
 
   private fun current() = runBlocking { settings.current() }
 
+  /**
+   * Aspetta [condition] facendo girare il main looper. Il ViewModel riprende su `Dispatchers.Main` dopo ogni lettura o
+   * scrittura dei DataStore; in Robolectric il main looper e' in pausa e `waitUntil` da solo avanza solo l'orologio di Compose.
+   * Fino a 30 s veri: applicare uno stile sono cinque scritture su disco, e in un giro intero col PC carico (build e lint in
+   * parallelo, poca RAM) 10 s non sono bastati. Una prova verde esce appena la condizione e' vera.
+   */
+  private fun waitMain(condition: () -> Boolean) = compose.waitUntil(30_000) {
+    shadowOf(Looper.getMainLooper()).idle()
+    condition()
+  }
+
   @Test fun `toccare Accurata nella pagina dei modelli cambia davvero i modelli`() {
     val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
     val before = current()
@@ -133,19 +147,38 @@ class ModelStyleWiringTest {
         }
       }
     }
-    compose.waitUntil(10_000) { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues[ProviderId.GROQ] != null }
+    waitMain { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues[ProviderId.GROQ] != null }
     compose.waitForIdle()
 
-    val row = compose.onAllNodes(hasText(AriaAiStrings.styleAccurate) and hasText(AriaAiStrings.styleAccurateDetail)).onFirst()
+    val row = compose.onAllNodes(hasText(AriaAiStrings.styleAccurate) and hasText(AriaAiStrings.styleAccurateDetail) and hasClickAction()).onFirst()
     row.performScrollTo()
     row.performClick()
-    compose.waitUntil(10_000) { current().modelStyle.style == AiModelStyle.ACCURATE }
+    waitMain { current().modelStyle.style == AiModelStyle.ACCURATE }
 
     val after = current()
     assertEquals("chat e domande difficili sono quelli di Accurata", accurateModels,
       after.chatModel(ProviderId.GROQ) to (after.deepModel(ProviderId.GROQ) ?: after.chatModel(ProviderId.GROQ)))
     assertEquals("il ragionamento dello stile", AiModelStyles.thinking(AiModelStyle.ACCURATE), after.thinking)
     assertEquals("la scelta e' salvata come fatta", true, after.modelStyle.chosen)
+  }
+
+  /**
+   * Lo stesso collegamento senza la pagina: le azioni che PampAI da' all'engine (`fluidAiActions`) applicano davvero lo stile.
+   * Di serie nell'engine `applyModelStyle` e `saveModelStyle` sono vuoti.
+   */
+  @Test fun `le azioni date all'engine applicano e salvano lo stile`() {
+    val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
+    val actions = viewModel().fluidAiActions(onRequestConsent = {})
+    actions.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L))
+    waitMain { current().modelStyle.style == AiModelStyle.ACCURATE }
+    val after = current()
+    assertEquals(accurate.chat to (accurate.deep ?: accurate.chat),
+      after.chatModel(ProviderId.GROQ) to (after.deepModel(ProviderId.GROQ) ?: after.chatModel(ProviderId.GROQ)))
+    assertEquals(AiModelStyles.thinking(AiModelStyle.ACCURATE), after.thinking)
+
+    actions.saveModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, chosenAtMillis = 2L))
+    waitMain { current().modelStyle.style == AiModelStyle.FAST }
+    assertEquals("salvare la scelta non tocca i modelli", after.chatModels, current().chatModels)
   }
 
   @Test fun `una chiave nuova dopo la scelta prende i modelli dello stile`() {

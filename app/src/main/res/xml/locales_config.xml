@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  PA-08 · Le lingue di PampAI: solo l'italiano. «Lingua dell'app» nelle impostazioni di Android 13+ offre solo questa, e
+  PampaiLanguage (core-assistant) la chiede al sistema con setApplicationLocales.
+-->
+<locale-config xmlns:android="http://schemas.android.com/apk/res/android">
+  <locale android:name="it" />
+</locale-config>

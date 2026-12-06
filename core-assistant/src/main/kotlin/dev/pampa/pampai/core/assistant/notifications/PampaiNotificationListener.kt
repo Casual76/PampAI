@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.notifications
 
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import android.app.Notification
 import android.content.ComponentName
 import android.content.Context
@@ -33,6 +34,11 @@ data class SystemMedia(val packageName: String, val appLabel: String, val title:
  * accesso si vedono le sessioni multimediali di tutte le app (la musica di Spotify, YouTube…).
  */
 class PampaiNotificationListener : NotificationListenerService() {
+  /** PA-08: le parole in italiano anche su un telefono in un'altra lingua, sotto Android 13 (da li' in su lo fa la lingua dell'app). */
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(PampaiLanguage.wrap(base))
+  }
+
 
   override fun onListenerConnected() {
     instance = WeakReference(this)

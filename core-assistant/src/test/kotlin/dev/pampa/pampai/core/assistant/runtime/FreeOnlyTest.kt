@@ -47,6 +47,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -114,7 +116,8 @@ class FreeOnlyTest {
     val net = Net()
     val factory = ProviderFactory(net.http, keys, settings, "https://example.invalid", "PampAI prove", catalogs)
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
-    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+    val quiet = QuietResearch(context, db)
+    val budgets = quiet.budgets
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
 
     init {
@@ -139,15 +142,16 @@ class FreeOnlyTest {
       val runtime = mockk<AssistantRuntime>(relaxed = true)
       every { runtime.attach(any(), any()) } returns true
       every { runtime.modelSelection } returns selection
+      // Il titolo della conversazione (lanciato a parte, dopo la risposta) non e' di queste prove: uno scope gia' chiuso.
+      every { runtime.scope } returns CoroutineScope(Job().apply { cancel() })
       coEvery { runtime.preflight(any()) } returns Unit
       return AssistantEngine(context, runtime, RegistryHolder(), factory, settings, appSettings, repo, MemoryRepository(db.memories()),
         mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
         ScreenContextStore(), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
-        remote, mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, mockk(relaxed = true))
+        remote, mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, quiet.foreground)
     }
 
     suspend fun ask(request: (Long) -> AssistantRequest) = engine().execute(request(repo.createConversation("prova gratuiti", 1)), 1)
-
     override fun close() {
       db.close()
       scope.cancel()
@@ -184,17 +188,29 @@ class FreeOnlyTest {
     }
   }
 
+  /**
+   * Le riserve di OpenRouter (`models` nella richiesta): con l'interruttore acceso quelle a pagamento non escono, la gratuita
+   * si'. Le filtra l'engine quando costruisce il client (`AiFreeOnly.limit`), e la guardia di PampAI lascia passare la
+   * richiesta. Non e' una prova rossa: l'engine le filtrava gia'.
+   *
+   * Senza `AssistantEngine`: in PampAI una domanda con riserve non parte comunque, perche' il conto dei consumi vuole un modello
+   * solo per richiesta (`RuntimeBudgetCoordinator`, `MODEL_NOT_ALLOWED`, gia' cosi' su `main`). Qui il client e la guardia.
+   */
   @Test fun `le riserve a pagamento non partono con l'interruttore acceso`() = runBlocking {
-    World(freeOnly = true).use { w ->
+    suspend fun send(w: World) {
       w.settings.setOpenRouterFallbacks(listOf(PAID, "vendor/altro:free"))
-      val result = w.ask { cid -> AssistantRequest(cid, "ciao", AskMode.TEXT) }
-      assertNotNull("la domanda col modello gratuito risponde: ${result.failure}", result.answer)
-      assertTrue("le richieste sono partite: ${w.net.models()}", w.net.models().contains(FREE))
+      val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current()) ?: error("OpenRouter non costruito")
+      FreeOnlyGuard(w.settings).wrap(ready).provider
+        .stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao")))))).toList()
+    }
+    World(freeOnly = true).use { w ->
+      send(w)
+      assertTrue("la richiesta gratuita parte, con la riserva gratuita: ${w.net.models()}",
+        w.net.models().containsAll(listOf(FREE, "vendor/altro:free")))
       assertEquals("nessuna riserva a pagamento: ${w.net.models()}", emptyList<String>(), paidSent(w.net, PAID))
     }
     World(freeOnly = false).use { w ->
-      w.settings.setOpenRouterFallbacks(listOf(PAID, "vendor/altro:free"))
-      w.ask { cid -> AssistantRequest(cid, "ciao", AskMode.TEXT) }
+      send(w)
       assertTrue("con l'interruttore spento la riserva c'e': ${w.net.models()}", paidSent(w.net, PAID).isNotEmpty())
     }
   }
@@ -202,10 +218,11 @@ class FreeOnlyTest {
   @Test fun `l'aiuto per le immagini - a pagamento non parte con l'interruttore acceso`() = runBlocking {
     val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, FREE), helper = ExactModel(ProviderId.OPENROUTER, PAID_VISION))
     val photo = listOf(ContentPart.Image(ByteArray(64) { it.toByte() }, "image/png"))
+    // L'aiuto parte solo dentro una domanda (il conto dei consumi la apre con `foreground`, come `AssistantEngine.execute`).
     World(freeOnly = true).use { w ->
       val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
       try {
-        selection.interpretImages(photo, policy)
+        w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
         fail("l'aiuto a pagamento non deve descrivere l'immagine")
       } catch (e: AiError.RateLimited) {
         assertTrue(e.freeModelCap)
@@ -214,7 +231,7 @@ class FreeOnlyTest {
     }
     World(freeOnly = false).use { w ->
       val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
-      selection.interpretImages(photo, policy)
+      w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
       assertTrue("con l'interruttore spento l'aiuto parte: ${w.net.models()}", paidSent(w.net, PAID_VISION).isNotEmpty())
     }
   }

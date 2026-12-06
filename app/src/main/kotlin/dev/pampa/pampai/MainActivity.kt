@@ -1,5 +1,6 @@
 package dev.pampa.pampai
 
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -10,6 +11,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.launch
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -81,9 +83,16 @@ class MainActivity : ComponentActivity() {
   /** L'ultima richiesta arrivata da fuori (notifica, scorciatoia, condivisione, sessione): la home la consuma. */
   private val entry = MutableStateFlow<EntryRequest?>(null)
 
+  /** PA-08: le risorse in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
+  override fun attachBaseContext(newBase: Context) {
+    super.attachBaseContext(newBase)
+    PampaiLanguage.applyTo(this, newBase)
+  }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
+    navigationBarScrimOff()
     AppShortcuts.publish(this)
     entry.value = entryOf(intent)
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).

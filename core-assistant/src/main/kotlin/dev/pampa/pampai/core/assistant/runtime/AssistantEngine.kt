@@ -447,6 +447,8 @@ class AssistantEngine @Inject constructor(
         },
         prepareToolParts = { dynamic -> runtime.modelSelection.prepareParts(dynamic, request.modelPolicy, conversationId, recordInterpretation) },
         onModelUnavailable = { provider, model -> models.modelUnavailable(provider, model, runtime.scope) },
+        // PA-03: un argomento che lo schema dello strumento non ammette non lo fa partire; il modello riceve l'errore.
+        strictToolExecution = true,
       )
       // Quello che parte adesso: istruzioni e ricordi, gli strumenti come li offre l'orchestratore, la storia con gli
       // allegati che si rimandano, gli allegati nuovi e la domanda. La finestra e' del modello con cui si parte.
@@ -617,6 +619,9 @@ class AssistantEngine @Inject constructor(
     )
     onContext(ctx) // cancellation cleanup must own quick-command traces before the first suspension
     val args = buildJsonObject { match.args.forEach { (key, value) -> put(key, value) } }
+    // PA-03: come nell'orchestratore, argomenti che lo schema non ammette non fanno partire lo strumento: la domanda passa
+    // al modello, che sa chiedere o correggere.
+    if (tool != null && ToolArgumentValidator.error(args, tool.parameters) != null) return null
     val call = tool?.let { ToolCall("quick:${turn.questionId}", it.name, args) }
     var execution: ToolExecution? = null
     val output = if (tool == null || call == null) null else try {
@@ -683,7 +688,7 @@ class AssistantEngine @Inject constructor(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
-  ): List<ReadyProvider> = chosenProviders(request, settings, attachments)
+  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map(freeOnly::wrap)
 
   private suspend fun chosenProviders(
     request: AssistantRequest,

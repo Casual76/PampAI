@@ -138,8 +138,8 @@ class RemoteCatalogs @Inject constructor(
  * arriva lo stesso al ponte **non parte** (le chiamate passano dalla guardia).
  */
 internal fun <C> mount(calls: BridgeCalls, gated: RemoteCatalog, host: RemoteToolHost<C>, variant: PampaiVariant): RemoteToolSet<C> =
-  RemoteToolSet.of(mountedCalls(calls, gated, variant), gated, host)
+  RemoteToolSet.of(mountedCalls(calls, gated, variant), ProvaWrites.offered(variant, gated), host)
 
 /** Le chiamate verso l'ospite di [gated] che il set montato usa: con la guardia delle scritture nella PampAI di prova. */
 internal fun mountedCalls(calls: BridgeCalls, gated: RemoteCatalog, variant: PampaiVariant): BridgeCalls =
-  calls
+  ProvaWrites.guard(calls, gated, variant)

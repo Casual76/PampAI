@@ -21,7 +21,6 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroMotif
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
@@ -88,7 +87,7 @@ internal fun MemoryScreen(memories: List<Memory>?, upcoming: List<ReminderEntity
     subtitle = "Cosa Aria sa di te e cosa deve ricordarti.",
     onBack = onBack,
     itemSpacing = 12.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary, motif = FluidHeroMotif.Glow) },
+    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
   ) {
     item {
       FluidSectionHeader(

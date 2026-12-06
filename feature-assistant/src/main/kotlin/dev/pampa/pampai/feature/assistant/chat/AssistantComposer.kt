@@ -44,6 +44,8 @@ internal fun AssistantComposer(
   strings: FluidChatStrings = FluidChatStrings(),
   onStop: () -> Unit = {},
   onVoice: () -> Unit = {},
+  /** PA-04: la richiesta del permesso del microfono ha avuto un «no». */
+  onMicDenied: () -> Unit = {},
   onStopListening: () -> Unit = {},
   onMute: () -> Unit = {},
   pills: (@Composable () -> Unit)? = null,
@@ -68,7 +70,7 @@ internal fun AssistantComposer(
   val micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
   // System-session Compose hosts have no ActivityResultRegistryOwner. Only app hosts request here.
   val micLauncher = if (requestMicPermission) {
-    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() }
+    rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() else onMicDenied() }
   } else null
   val inputFocus = focusRequester ?: remember { FocusRequester() }
 

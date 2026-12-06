@@ -61,7 +61,7 @@ class FreeOnlyStartupStep internal constructor(
   override val order: Int = 10
 
   override suspend fun run() {
-    if (marks.getBoolean(WRITTEN, false) || true) return
+    if (marks.getBoolean(WRITTEN, false)) return
     val current = settings.current()
     val catalogue = catalogue()
     val saved = settingsModels(current) + researchModels() + chosenModels()

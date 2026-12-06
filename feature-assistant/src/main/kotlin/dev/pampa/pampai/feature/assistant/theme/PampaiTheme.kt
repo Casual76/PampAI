@@ -6,6 +6,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.foundation.FluidLanguage
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidLanguage
 import dev.antigravity.fluidengine.ui.theme.AccentPreset
 import dev.antigravity.fluidengine.ui.theme.FluidTheme
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicyProvider
@@ -34,7 +36,13 @@ val PampaiBrand: AccentPreset = AccentPreset(
 fun PampaiTheme(settings: EngineSettings, content: @Composable () -> Unit) {
   FluidTheme(settings = settings, brand = PampaiBrand) {
     FluidMotionPolicyProvider {
-      CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground, content = content)
+      CompositionLocalProvider(
+        LocalContentColor provides MaterialTheme.colorScheme.onBackground,
+        // PA-08: PampAI e' in italiano anche su un telefono in un'altra lingua. Le parole lette dalle risorse le porta la
+        // lingua dell'app (`PampaiLanguage`); queste sono le liste scritte in Kotlin che seguono la lingua in scope.
+        LocalFluidLanguage provides FluidLanguage.Italian,
+        content = content,
+      )
     }
   }
 }

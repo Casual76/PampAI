@@ -30,7 +30,6 @@ import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroMotif
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
@@ -60,7 +59,7 @@ fun OnboardingRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   var step by rememberSaveable { mutableIntStateOf(StepWelcome) }
-  val ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary, motif = FluidHeroMotif.Cards) }
+  val ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) }
   BackHandler(enabled = step > StepWelcome) { step-- }
   fun finish() {
     viewModel.setOnboardingDone()

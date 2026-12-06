@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.service
 
+import android.content.Context
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
@@ -34,6 +36,11 @@ import kotlinx.coroutines.launch
  */
 @AndroidEntryPoint
 class AssistantForegroundService : Service() {
+  /** PA-08: le parole in italiano anche su un telefono in un'altra lingua, sotto Android 13 (da li' in su lo fa la lingua dell'app). */
+  override fun attachBaseContext(base: Context) {
+    super.attachBaseContext(PampaiLanguage.wrap(base))
+  }
+
 
   @Inject lateinit var dataStartup: DataStartup
   @Inject lateinit var lazyRuntime: dagger.Lazy<AssistantRuntime>
