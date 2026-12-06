@@ -167,7 +167,7 @@ dependencies {
   testImplementation libs.junit4
   // Il caricatore delle chiavi di prova su un Android finto: il file, lo store vero dell'engine,
   // i registri. Stesse versioni di core-assistant.
-  testImplementation "org.robolectric:robolectric:4.16"
+  testImplementation "org.robolectric:robolectric:4.17"
   testImplementation "androidx.test:core:1.6.1"
   testImplementation libs.datastore.preferences
 }

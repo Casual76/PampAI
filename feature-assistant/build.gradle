@@ -76,7 +76,7 @@ dependencies {
   testImplementation libs.junit4
   testImplementation "io.mockk:mockk-jvm:1.14.11"
   testImplementation libs.kotlinx.coroutines.test
-  testImplementation "org.robolectric:robolectric:4.16"
+  testImplementation "org.robolectric:robolectric:4.17"
   testImplementation platform(libs.compose.bom)
   testImplementation "androidx.compose.ui:ui-test-junit4"
   testImplementation "io.github.takahirom.roborazzi:roborazzi:1.46.1"
