@@ -44,6 +44,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.provider.displayName
+import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.antigravity.fluidengine.ai.tools.resolvedCategory
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
@@ -137,6 +138,8 @@ class AssistantEngine @Inject constructor(
   private val receiptActions: ReceiptActions,
   private val budgets: RuntimeBudgetCoordinator,
   private val research: dev.pampa.pampai.core.assistant.research.ResearchForeground,
+  /** «Solo modelli gratuiti» sul modello effettivo di ogni domanda, subito prima dell'invio (PA-06). */
+  private val freeOnly: FreeOnlyGuard = FreeOnlyGuard(settingsStore),
 ) {
 
   internal fun screenNote(request: AssistantRequest): String? = screenNoteOf(screen.current, request) { pkg ->
@@ -450,7 +453,8 @@ class AssistantEngine @Inject constructor(
       val startTier = ContextMeter.startTier(first, deep, parts)
       estimate = ContextMeter.estimate(prompt, conversation, question, parts,
         ContextMeter.toolSpecs(requestRegistry, conversation, settings.actionsEnabled,
-          deepOffered = startTier == ModelTier.CHAT && first.model(ModelTier.DEEP) != first.model(ModelTier.CHAT)),
+          // L'engine 4.0 non offre piu' `modello_avanzato` (`offerDeepTool = false`): non si conta.
+          deepOffered = false),
         first, startTier)
       turnContexts.value = TurnContext(conversationId, estimate!!)
       // A captured public turn can stream; a turn with possible private acquisition buffers all output.
@@ -679,6 +683,12 @@ class AssistantEngine @Inject constructor(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
+  ): List<ReadyProvider> = chosenProviders(request, settings, attachments)
+
+  private suspend fun chosenProviders(
+    request: AssistantRequest,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+    attachments: List<ContentPart>,
   ): List<ReadyProvider> {
     request.modelPolicy?.let { policy ->
       val chosen = providers.build(policy.identity.provider, settings.copy(openRouterFallbacks = emptyList())) ?: throw AssistantFailure(FailureKind.NO_KEYS, null)
@@ -863,7 +873,7 @@ class AssistantEngine @Inject constructor(
     val tier = ContextMeter.startTier(ready, deep = false, attachments)
     val toolsOffered = ready.catalogue?.chat(ready.chatModel)?.supportsTools != false
     val specs = if (!toolsOffered) emptyList() else ContextMeter.toolSpecs(registry, conversation, settings.actionsEnabled,
-      deepOffered = tier == ModelTier.CHAT && ready.model(ModelTier.DEEP) != ready.model(ModelTier.CHAT),
+      deepOffered = false, // l'engine 4.0 non offre piu' `modello_avanzato`
       extraGroups = pluginGroups, extraCategories = listOfNotNull(pluginCategory))
     // PDF e foto si pesano leggendone l'intestazione: fuori dal thread principale.
     return withContext(Dispatchers.Default) { ContextMeter.estimate(prompt, conversation, "", attachments, specs, ready, tier) }

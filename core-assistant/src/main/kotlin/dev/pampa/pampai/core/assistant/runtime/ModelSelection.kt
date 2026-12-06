@@ -14,6 +14,18 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 
 private val Context.modelSelections by preferencesDataStore("conversation_models")
+
+/**
+ * I modelli salvati dal menu del modello: quello di ogni conversazione, l'ultimo scelto e i loro aiuti per le immagini. Li
+ * legge il passo D1 di «Solo modelli gratuiti» (`startup/FreeOnlyStartupStep.kt`), dallo stesso file di [ModelSelection].
+ */
+internal suspend fun savedModelChoices(context: Context): List<ExactModel> =
+  context.modelSelections.data.first().asMap().mapNotNull { (key, value) ->
+    if (SAVED_CHOICE.matches(key.name)) ExactModel.parse(value as? String) else null
+  }
+
+private val SAVED_CHOICE = Regex("""(last|chat\.\d+)(\.helper)?""")
+
 enum class ImageCapability { YES, NO, UNKNOWN }
 data class ExactModel(val provider: ProviderId, val model: String) {
   val key: String get() = "${provider.name}|$model"
@@ -40,7 +52,9 @@ fun imageCapability(info: ModelInfo?, identity: ExactModel? = null): ImageCapabi
 
 /** App-owned mapping; no Room migration or credentials in preferences. */
 @Singleton
-class ModelSelection @Inject constructor(@ApplicationContext context: Context, private val settings: AiSettingsStore, private val providers: ProviderFactory, keys: AiKeyStore, catalogs: ModelCatalogStore, private val usage: UsageRepository, private val budgets: RuntimeBudgetCoordinator, private val conversations: dev.pampa.pampai.core.assistant.db.ConversationsRepository) {
+class ModelSelection @Inject constructor(@ApplicationContext context: Context, private val settings: AiSettingsStore, private val providers: ProviderFactory, keys: AiKeyStore, catalogs: ModelCatalogStore, private val usage: UsageRepository, private val budgets: RuntimeBudgetCoordinator, private val conversations: dev.pampa.pampai.core.assistant.db.ConversationsRepository,
+  /** «Solo modelli gratuiti» sull'aiuto per le immagini (PA-06). */
+  private val freeOnly: FreeOnlyGuard = FreeOnlyGuard(settings)) {
   private val store = context.modelSelections
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   val state = MutableStateFlow(ModelPickerState())

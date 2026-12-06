@@ -5,8 +5,11 @@ import dev.antigravity.fluidengine.ai.bridge.RemoteGroup
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
+import io.mockk.mockk
+import kotlinx.coroutines.runBlocking
 import dev.pampa.pampai.core.assistant.tools.PampaiCategory
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
@@ -105,5 +108,31 @@ class LockscreenPolicyTest {
     assertNotNull(LockscreenPolicy.volumeRefusal(buildJsonObject { put("flusso", "sveglia") }))
     assertNull(LockscreenPolicy.volumeRefusal(buildJsonObject { put("livello", "su"); put("flusso", "media") }))
     assertNull(LockscreenPolicy.volumeRefusal(buildJsonObject { put("livello", "su") }))
+  }
+
+  /**
+   * Trovato in F12.pampai.1b (c'era gia' su main): l'orchestratore chiama `run(args, ctx, execution)`, e il volume da
+   * bloccato ridefiniva solo `run(args, ctx)`; con la delega `by inner` la chiamata vera andava dritta al volume di sempre,
+   * senza il rifiuto. La validazione stretta (PA-03) non lo chiude: lo schema non vieta le proprieta' in piu'.
+   */
+  @Test
+  fun `da bloccato la suoneria resta chiusa anche nella chiamata dell'orchestratore`() = runBlocking {
+    val ran = mutableListOf<JsonObject>()
+    val group = full.find("volume")!!.group
+    val volume = object : AiTool<PampaiToolContext> {
+      override val name = "volume"
+      override val group = group
+      override val description = "prova"
+      override val parameters = Schema.obj(emptyMap())
+      override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput { ran += args; return ToolOutput("fatto") }
+    }
+    val tool = LockscreenPolicy.restrict(ToolRegistry(tools = listOf(volume), groups = full.groups)).find("volume")!!
+    val ctx = mockk<PampaiToolContext>(relaxed = true)
+    val ringer = buildJsonObject { put("livello", "0"); put("flusso", "suoneria") }
+    val refused = tool.run(ringer, ctx, ToolExecution("op-1"))
+    assertTrue("la suoneria non si tocca: ${refused.text}", ran.isEmpty())
+    assertEquals(LockscreenPolicy.volumeRefusal(ringer)!!.text, refused.text)
+    tool.run(buildJsonObject { put("livello", "su") }, ctx, ToolExecution("op-2"))
+    assertEquals("il volume dei media si", 1, ran.size)
   }
 }

@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.applyModelStyle
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.KeyState
@@ -104,8 +106,28 @@ class AssistantSettingsViewModel @Inject constructor(
 
   suspend fun saveAndVerify(provider: ProviderId, key: String?): VerifyResult {
     if (!key.isNullOrBlank()) keyStore.set(provider, key)
-    return verifier.verify(provider)
+    val result = verifier.verify(provider)
+    // PA-05: una chiave nuova dopo che la persona ha scelto uno stile prende i modelli di quello stile, come gli altri
+    // servizi (`applyModelStyle` dell'engine lo prevede «dopo la verifica di una chiave nuova se la persona aveva gia' scelto»).
+    val choice = settingsStore.current().modelStyle
+    if (result is VerifyResult.Ok && choice.chosen) {
+      settingsStore.applyModelStyle(choice, mapOf(provider to result.catalogue), listOf(provider))
+    }
+    return result
   }
+
+  /**
+   * PA-05: uno stile toccato nelle impostazioni (Veloce, Bilanciata, Accurata, o un interruttore della scelta con uno stile):
+   * i modelli di ogni servizio verificato, il ragionamento e la scelta, scritti dall'engine.
+   */
+  fun applyModelStyle(choice: AiModelStyleChoice) = viewModelScope.launch {
+    val verified = keyStore.currentStates().filterValues { it.verified }.keys
+    val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
+    settingsStore.applyModelStyle(choice, catalogues, verified)
+  }
+
+  /** PA-05: la scelta salvata senza toccare i modelli (un modello scelto a mano, un interruttore in «Su misura»). */
+  fun saveModelStyle(choice: AiModelStyleChoice) = viewModelScope.launch { settingsStore.setModelStyle(choice) }
 
   fun removeKey(provider: ProviderId) = viewModelScope.launch { keyStore.set(provider, null) }
 

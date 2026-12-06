@@ -1,0 +1,165 @@
+package dev.pampa.pampai.feature.assistant.settings
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
+import dev.antigravity.fluidengine.ai.keys.AiModelStyle
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiModelStyles
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.keys.VerifyResult
+import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ModelInfo
+import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * PA-05 · Gli stili di Aria collegati. Di serie `applyModelStyle` e `saveModelStyle` di `FluidAiSettingsActions` sono vuoti:
+ * prima di questo collegamento toccare «Accurata» nella pagina dei modelli non cambiava niente. Qui la pagina vera
+ * (`assistantSettingsItems`, parte Modelli) col ViewModel vero e gli store veri dell'engine (su file temporanei): il tocco
+ * scrive i modelli dello stile, il ragionamento e la scelta.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "it-rIT-w412dp-h2000dp-port-xhdpi")
+class ModelStyleWiringTest {
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule val tmp = TemporaryFolder()
+
+  private class FakeCipher : SecretCipher {
+    override fun encrypt(plain: String): String = "cifrata:$plain"
+    override fun decrypt(blob: String): String? = blob.removePrefix("cifrata:").takeIf { blob.startsWith("cifrata:") }
+  }
+
+  private fun chat(id: String) = ModelInfo(id, id, ModelKind.CHAT, contextWindow = 131_072, supportsReasoning = true)
+
+  /** Un catalogo di Groq inventato ma realistico: tre modelli per la chat, uno per la voce. */
+  private val groq = ModelCatalogue(
+    chat = listOf(chat("qwen/qwen3.8-27b"), chat("openai/gpt-oss-120b"), chat("openai/gpt-oss-20b")),
+    stt = listOf(ModelInfo("whisper-large-v3", "whisper-large-v3", ModelKind.STT)),
+  )
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private lateinit var settings: AiSettingsStore
+  private lateinit var keys: AiKeyStore
+  private lateinit var catalogs: ModelCatalogStore
+  private val verifier = mockk<AiKeyVerifier>(relaxed = true)
+
+  @Before fun setUp() = runBlocking {
+    val dir = tmp.newFolder()
+    keys = AiKeyStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "keys.preferences_pb") }), FakeCipher())
+    settings = AiSettingsStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "ai.preferences_pb") }))
+    catalogs = ModelCatalogStore(File(dir, "models"))
+    every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
+    keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+    keys.markVerified(ProviderId.GROQ, 1L)
+    catalogs.save(ProviderId.GROQ, groq)
+    settings.setEnabled(true)
+    settings.setConsentAccepted(1L)
+    settings.setChatOrder(listOf(ProviderId.GROQ))
+  }
+
+  @After fun tearDown() = scope.cancel()
+
+  private fun viewModel(): AssistantSettingsViewModel {
+    val pampai = mockk<PampaiSettingsStore>(relaxed = true)
+    every { pampai.settings } returns MutableStateFlow(PampaiSettings())
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+  }
+
+  private fun current() = runBlocking { settings.current() }
+
+  @Test fun `toccare Accurata nella pagina dei modelli cambia davvero i modelli`() {
+    val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
+    val before = current()
+    val accurateModels = accurate.chat to (accurate.deep ?: accurate.chat)
+    // La prova ha senso solo se «Accurata» porta altrove: i modelli di adesso non sono gia' i suoi.
+    assertNotEquals("i modelli di partenza sono gia' quelli di Accurata", accurateModels,
+      before.chatModel(ProviderId.GROQ) to (before.deepModel(ProviderId.GROQ) ?: before.chatModel(ProviderId.GROQ)))
+
+    val vm = viewModel()
+    compose.setContent {
+      PampaiTheme(EngineSettings()) {
+        val host = rememberFluidGlassModalHostState()
+        val state by vm.state.collectAsState()
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
+          LazyColumn(Modifier.fillMaxSize()) {
+            assistantSettingsItems(vm, state, onOpenConsent = {}, page = SettingsPage.MODELS)
+          }
+        }
+      }
+    }
+    compose.waitUntil(10_000) { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues[ProviderId.GROQ] != null }
+    compose.waitForIdle()
+
+    val row = compose.onAllNodes(hasText(AriaAiStrings.styleAccurate) and hasText(AriaAiStrings.styleAccurateDetail)).onFirst()
+    row.performScrollTo()
+    row.performClick()
+    compose.waitUntil(10_000) { current().modelStyle.style == AiModelStyle.ACCURATE }
+
+    val after = current()
+    assertEquals("chat e domande difficili sono quelli di Accurata", accurateModels,
+      after.chatModel(ProviderId.GROQ) to (after.deepModel(ProviderId.GROQ) ?: after.chatModel(ProviderId.GROQ)))
+    assertEquals("il ragionamento dello stile", AiModelStyles.thinking(AiModelStyle.ACCURATE), after.thinking)
+    assertEquals("la scelta e' salvata come fatta", true, after.modelStyle.chosen)
+  }
+
+  @Test fun `una chiave nuova dopo la scelta prende i modelli dello stile`() {
+    runBlocking { settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L)) }
+    coEvery { verifier.verify(ProviderId.GROQ) } returns VerifyResult.Ok(groq, null, "openai/gpt-oss-20b", chosenIsFree = true)
+    val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
+    runBlocking { viewModel().saveAndVerify(ProviderId.GROQ, "chiave-di-prova-groq") }
+    assertEquals(accurate.chat, current().chatModel(ProviderId.GROQ))
+  }
+
+  @Test fun `una chiave nuova senza una scelta fatta resta coi modelli della verifica`() {
+    coEvery { verifier.verify(ProviderId.GROQ) } returns VerifyResult.Ok(groq, null, "openai/gpt-oss-20b", chosenIsFree = true)
+    val before = current().chatModels
+    runBlocking { viewModel().saveAndVerify(ProviderId.GROQ, "chiave-di-prova-groq") }
+    assertEquals(before, current().chatModels)
+  }
+}

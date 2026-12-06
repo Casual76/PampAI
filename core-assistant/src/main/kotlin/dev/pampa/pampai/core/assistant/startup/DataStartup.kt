@@ -350,6 +350,11 @@ abstract class DataStartupModule {
   @IntoSet
   abstract fun database(step: DatabaseStartupStep): DataStartupStep
 
+  /** D1 (PA-06): «Solo modelli gratuiti» scritto in modo esplicito per chi aggiorna, prima di ogni richiesta. */
+  @Binds
+  @IntoSet
+  abstract fun freeOnly(step: FreeOnlyStartupStep): DataStartupStep
+
   @Binds
   abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }
