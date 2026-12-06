@@ -96,6 +96,8 @@ interface DurableDao {
   @Query("SELECT * FROM aria_area_models WHERE area=:area") suspend fun models(area: String): List<AreaModel>
   /** I modelli di tutte le aree: li guarda il passo D1 di «Solo modelli gratuiti» (`startup/FreeOnlyStartupStep.kt`). */
   @Query("SELECT * FROM aria_area_models") suspend fun allModels(): List<AreaModel>
+  /** I job attivi (`READY`/`RUNNING`): i loro modelli (primari e di aiuto) sono letti dal passo D1 (C4). */
+  @Query("SELECT * FROM aria_jobs WHERE state IN ('READY','RUNNING')") suspend fun activeJobs(): List<ResearchJob>
   @Insert suspend fun createJob(row: ResearchJob)
   @Update suspend fun job(row: ResearchJob)
   @Query("SELECT * FROM aria_jobs WHERE id=:id") suspend fun job(id: String): ResearchJob?

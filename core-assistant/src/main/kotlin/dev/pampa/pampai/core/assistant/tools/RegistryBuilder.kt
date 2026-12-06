@@ -140,7 +140,7 @@ internal fun isDebugBuild(packageName: String): Boolean = packageName.endsWith("
  */
 @Singleton
 class RegistryHolder @Inject constructor(
-  @Suppress("unused") private val variant: PampaiVariant,
+  private val variant: PampaiVariant,
 ) {
   constructor() : this(PampaiVariant.Release)
 
@@ -154,7 +154,7 @@ class RegistryHolder @Inject constructor(
 
   private fun build(offered: List<RemoteToolSet<PampaiToolContext>>): MountedCatalog {
     val local: List<AiTool<PampaiToolContext>> = ariaTools() + calcTools() + webTools() + screenTools() +
-      clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools() + musicTools()
+      clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools() + musicTools(variant)
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
     val sets = mountable(local, offered) { message -> runCatching { Log.w(TAG, message) } }
     val tools = local.map { TracedTool(guardLegacySourceRead(it)) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel) } }

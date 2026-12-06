@@ -33,13 +33,13 @@ sealed interface BudgetExecutionResult<out T> {
 class RuntimeBudgetCoordinator private constructor(
   private val ledger: BudgetLedger,
   private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
-  @Suppress("unused") private val checkFreeOnly: (suspend (ProviderAttempt) -> String?)?,
+  private val checkFreeOnly: (suspend (ProviderAttempt) -> String?)?,
 ) {
   @Inject constructor(
     ledger: BudgetLedger,
     db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
-    @Suppress("UNUSED_PARAMETER") freeOnly: FreeOnlyGuard,
-  ) : this(ledger, db, null)
+    freeOnly: FreeOnlyGuard,
+  ) : this(ledger, db, freeOnly::blocksAttempt)
 
   constructor(ledger: BudgetLedger, db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) : this(ledger, db, null)
   private val process = UUID.randomUUID().toString()
@@ -136,6 +136,7 @@ class RuntimeBudgetCoordinator private constructor(
         (identity != null && (wire.provider != identity.provider || wire.model != identity.model))) {
         throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
       }
+      if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
       val bounds = boundsPolicy.bounds(attempt)
       val output = attempt.maxOutputTokens?.toLong()
       // Policy must explicitly cover reasoning/media; the encoded limit cannot have been dropped.
@@ -145,12 +146,26 @@ class RuntimeBudgetCoordinator private constructor(
         valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
         allowUncappedForeground = uncapped), System.currentTimeMillis())
       if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+      if (checkFreeOnly?.invoke(attempt) != null) {
+        releaseNotDispatched(attempt.attemptId)
+        throw ProviderAdmissionDenied("FREE_ONLY")
+      }
       lease?.let {
         val d = attempt.dispatch
         db.dispatches().insert(dev.pampa.pampai.core.assistant.db.DispatchAuditEntity(attemptId = attempt.attemptId,
           conversationId = it.job.conversationId ?: -1L, messageId = -1L, atMillis = System.currentTimeMillis(),
           provider = d.provider.name, model = d.model, requested = it.job.effort ?: "AUTO", resolved = d.resolved.name,
           effective = d.effective, support = d.support, adaptation = d.adaptation))
+        if (checkFreeOnly?.invoke(attempt) != null) {
+          releaseNotDispatched(attempt.attemptId)
+          throw ProviderAdmissionDenied("FREE_ONLY")
+        }
+      }
+    }
+
+    private suspend fun releaseNotDispatched(attemptId: String) {
+      withContext(NonCancellable) {
+        ledger.settle(attemptId, ObservedSettlement(attemptId, ProviderDispatchCertainty.NOT_DISPATCHED.name, 0L, 0L, "FREE_ONLY"))
       }
     }
 

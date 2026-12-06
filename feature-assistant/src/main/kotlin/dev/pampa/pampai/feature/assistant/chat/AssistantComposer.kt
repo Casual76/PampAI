@@ -1,7 +1,6 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import android.Manifest
-import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
@@ -67,7 +66,6 @@ internal fun AssistantComposer(
   // vetro smerigliato mostra la smerigliatura, non la pagina sotto.
   val composerGlass = rememberGlassBackdrop()
   val controlBackdrop = rememberCombinedGlassBackdrop(backdrop, composerGlass)
-  val micGranted = context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
   // System-session Compose hosts have no ActivityResultRegistryOwner. Only app hosts request here.
   val micLauncher = if (requestMicPermission) {
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() else onMicDenied() }
@@ -135,7 +133,10 @@ internal fun AssistantComposer(
               strings.voiceStart,
               controlBackdrop,
               modifier = Modifier.size(48.dp),
-              onClick = { if (micGranted || !requestMicPermission) onVoice() else micLauncher?.launch(Manifest.permission.RECORD_AUDIO) },
+              onClick = {
+                if (!requestMicPermission || Microphone.granted(context)) onVoice()
+                else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
+              },
             )
             FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
           }

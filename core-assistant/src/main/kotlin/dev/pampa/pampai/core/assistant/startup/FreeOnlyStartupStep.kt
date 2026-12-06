@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.research.savedResearchPlanModels
 import dev.pampa.pampai.core.assistant.runtime.FreeOnly
 import dev.pampa.pampai.core.assistant.runtime.savedModelChoices
 import javax.inject.Inject
@@ -35,12 +36,21 @@ import javax.inject.Provider
 class FreeOnlyStartupStep internal constructor(
   private val settings: AiSettingsStore,
   private val catalogue: suspend () -> ModelCatalogue?,
-  /** I modelli di OpenRouter della ricerca. */
+  /** I modelli di OpenRouter della ricerca (`aria_area_models`, `aria_research_plans`, job attivi di `aria_jobs`). */
   private val researchModels: suspend () -> List<String>,
   /** I modelli di OpenRouter del menu del modello. */
   private val chosenModels: suspend () -> List<String>,
-  private val marks: SharedPreferences,
+  /** Pigro (Neon N-09b): apre le SharedPreferences solo in [run], fuori dal costruttore sul filo principale. */
+  private val marks: () -> SharedPreferences,
 ) : DataStartupStep {
+
+  internal constructor(
+    settings: AiSettingsStore,
+    catalogue: suspend () -> ModelCatalogue?,
+    researchModels: suspend () -> List<String>,
+    chosenModels: suspend () -> List<String>,
+    marks: SharedPreferences,
+  ) : this(settings, catalogue, researchModels, chosenModels, { marks })
 
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -50,9 +60,21 @@ class FreeOnlyStartupStep internal constructor(
   ) : this(
     settings = settings,
     catalogue = { catalogs.load(ProviderId.OPENROUTER) },
-    researchModels = { database.get().durable().allModels().filter { it.provider == ProviderId.OPENROUTER.name }.map { it.model } },
+    researchModels = {
+      val openRouter = ProviderId.OPENROUTER.name
+      val dao = database.get().durable()
+      val areaModels = dao.allModels().filter { it.provider == openRouter }.map { it.model }
+      val planModels = savedResearchPlanModels(context).filter { it.provider == ProviderId.OPENROUTER }.map { it.model }
+      val jobModels = dao.activeJobs().flatMap { job ->
+        buildList {
+          if (job.provider == openRouter && job.model.isNotBlank()) add(job.model)
+          if (job.helperProvider == openRouter && !job.helperModel.isNullOrBlank()) add(job.helperModel)
+        }
+      }
+      areaModels + planModels + jobModels
+    },
     chosenModels = { savedModelChoices(context).filter { it.provider == ProviderId.OPENROUTER }.map { it.model } },
-    marks = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE),
+    marks = { context.getSharedPreferences(PREFS, Context.MODE_PRIVATE) },
   )
 
   override val key: String = KEY
@@ -61,21 +83,23 @@ class FreeOnlyStartupStep internal constructor(
   override val order: Int = 10
 
   override suspend fun run() {
-    if (marks.getBoolean(WRITTEN, false)) return
+    val prefs = marks()
+    if (prefs.getBoolean(WRITTEN, false)) return
     val current = settings.current()
     val catalogue = catalogue()
     val saved = settingsModels(current) + researchModels() + chosenModels()
     val freeOnly = saved.none { FreeOnly.surelyPaid(it, catalogue) }
     settings.setModelStyle(current.modelStyle.copy(freeOnly = freeOnly))
     // Dopo la scrittura: se l'app si chiude in mezzo, il passo si rifa' al prossimo avvio (e riscrive lo stesso valore).
-    check(marks.edit().putBoolean(WRITTEN, true).commit()) { "segno di «Solo modelli gratuiti» non salvato" }
+    check(prefs.edit().putBoolean(WRITTEN, true).commit()) { "segno di «Solo modelli gratuiti» non salvato" }
   }
 
-  /** I modelli di OpenRouter scelti nelle impostazioni: solo quelli salvati, non i valori di serie dell'engine. */
+  /** I modelli di OpenRouter scelti esplicitamente nelle impostazioni: solo quelli salvati, non i valori di serie dell'engine. */
   private fun settingsModels(settings: AiSettings): List<String> = listOfNotNull(
     settings.chatModels[ProviderId.OPENROUTER],
     settings.deepModels[ProviderId.OPENROUTER],
     settings.classifierModels[ProviderId.OPENROUTER],
+    settings.sttModels[ProviderId.OPENROUTER],
   ) + settings.openRouterFallbacks
 
   companion object {

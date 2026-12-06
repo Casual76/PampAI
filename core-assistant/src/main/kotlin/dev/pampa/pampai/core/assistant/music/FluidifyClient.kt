@@ -13,6 +13,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.pampa.pampai.core.assistant.bridge.ProvaWrites
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -36,7 +37,7 @@ data class NowPlaying(val item: MusicItem?, val playing: Boolean, val positionMi
 @Singleton
 class FluidifyClient @Inject constructor(
   @ApplicationContext private val context: Context,
-  @Suppress("unused") private val variant: PampaiVariant,
+  private val variant: PampaiVariant,
 ) {
   constructor(context: Context) : this(context, PampaiVariant.Release)
 
@@ -131,11 +132,14 @@ class FluidifyClient @Inject constructor(
     return runCatching { context.startActivity(intent); true }.getOrDefault(false)
   }
 
-  /** Un comando custom di Fluidify; false se non lo accetta. */
-  suspend fun custom(command: String, args: Bundle = Bundle.EMPTY): Boolean = withBrowser { b ->
-    val result = b.sendCustomCommand(SessionCommand(command, Bundle.EMPTY), args).await()
-    result.resultCode == SessionResult.RESULT_SUCCESS
-  } ?: false
+  /** Un comando custom di Fluidify; false se non lo accetta o se e' una scrittura bloccata nella build di prova (PA-24). */
+  suspend fun custom(command: String, args: Bundle = Bundle.EMPTY): Boolean {
+    if (command == CMD_LIKE && ProvaWrites.blocksPackage(variant, PACKAGE)) return false
+    return withBrowser { b ->
+      val result = b.sendCustomCommand(SessionCommand(command, Bundle.EMPTY), args).await()
+      result.resultCode == SessionResult.RESULT_SUCCESS
+    } ?: false
+  }
 
   fun open(): Boolean {
     val intent = context.packageManager.getLaunchIntentForPackage(PACKAGE) ?: return false

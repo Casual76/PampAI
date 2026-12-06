@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiModelStyles
 import dev.antigravity.fluidengine.ai.keys.applyModelStyle
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -29,6 +30,7 @@ import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.settings.SttMode
 import dev.pampa.pampai.core.assistant.settings.TtsEngine
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +39,8 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
@@ -104,42 +108,85 @@ class AssistantSettingsViewModel @Inject constructor(
     }
   }
 
+  /** Serializza le scritture di stile e dei modelli (C7): due tocchi ravvicinati non intrecciano i 5 DataStore.edit. */
+  private val styleLock = Mutex()
+  private val styleGeneration = AtomicLong(0L)
+
+  /** Ultimo lavoro di scrittura dello stile, esposto per l'attesa deterministica nelle prove. */
+  internal var lastStyleJob: Job? = null
+    private set
+
   suspend fun saveAndVerify(provider: ProviderId, key: String?): VerifyResult {
+    val statesBefore = keyStore.currentStates()
+    val wasVerified = statesBefore[provider]?.verified == true
+    val verifiedBefore = statesBefore.filterValues { it.verified }.keys
     if (!key.isNullOrBlank()) keyStore.set(provider, key)
     val result = verifier.verify(provider)
-    // PA-05: una chiave nuova dopo che la persona ha scelto uno stile prende i modelli di quello stile, come gli altri
-    // servizi (`applyModelStyle` dell'engine lo prevede «dopo la verifica di una chiave nuova se la persona aveva gia' scelto»).
-    val choice = settingsStore.current().modelStyle
-    if (result is VerifyResult.Ok && choice.chosen) {
-      settingsStore.applyModelStyle(choice, mapOf(provider to result.catalogue), listOf(provider))
+    // PA-05 / C7: una chiave NUOVA (prima non verificata) dopo che la persona ha scelto uno stile prende i modelli di
+    // quello stile, a meno che i servizi gia' verificati non siano in «Su misura». Riverificare una chiave gia'
+    // configurata non sovrascrive mai i modelli scelti dall'utente.
+    if (result is VerifyResult.Ok && !wasVerified) {
+      styleLock.withLock {
+        val current = settingsStore.current()
+        val choice = current.modelStyle
+        if (choice.chosen) {
+          val customBefore = verifiedBefore.any { other ->
+            val cat = catalogs.catalogues.value[other] ?: catalogs.load(other)
+            cat != null && AiModelStyles.current(current, other, cat) == null
+          }
+          if (!customBefore) {
+            settingsStore.applyModelStyle(choice, mapOf(provider to result.catalogue), listOf(provider))
+          }
+        }
+      }
     }
     return result
   }
 
   /**
    * PA-05: uno stile toccato nelle impostazioni (Veloce, Bilanciata, Accurata, o un interruttore della scelta con uno stile):
-   * i modelli di ogni servizio verificato, il ragionamento e la scelta, scritti dall'engine.
+   * i modelli di ogni servizio verificato, il ragionamento e la scelta, scritti dall'engine. Serializzato con [styleLock]
+   * e scartato se nel frattempo e' arrivata una scelta piu' recente ([styleGeneration]).
    */
-  fun applyModelStyle(choice: AiModelStyleChoice) = viewModelScope.launch {
-    val verified = keyStore.currentStates().filterValues { it.verified }.keys
-    val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
-    settingsStore.applyModelStyle(choice, catalogues, verified)
+  fun applyModelStyle(choice: AiModelStyleChoice): Job {
+    val gen = styleGeneration.incrementAndGet()
+    return viewModelScope.launch {
+      styleLock.withLock {
+        if (gen != styleGeneration.get()) return@withLock
+        val verified = keyStore.currentStates().filterValues { it.verified }.keys
+        val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
+        if (gen != styleGeneration.get()) return@withLock
+        settingsStore.applyModelStyle(choice, catalogues, verified)
+      }
+    }.also { lastStyleJob = it }
   }
 
   /** PA-05: la scelta salvata senza toccare i modelli (un modello scelto a mano, un interruttore in «Su misura»). */
-  fun saveModelStyle(choice: AiModelStyleChoice) = viewModelScope.launch { settingsStore.setModelStyle(choice) }
+  fun saveModelStyle(choice: AiModelStyleChoice): Job {
+    val gen = styleGeneration.incrementAndGet()
+    return viewModelScope.launch {
+      styleLock.withLock {
+        if (gen != styleGeneration.get()) return@withLock
+        settingsStore.setModelStyle(choice)
+      }
+    }.also { lastStyleJob = it }
+  }
 
   fun removeKey(provider: ProviderId) = viewModelScope.launch { keyStore.set(provider, null) }
 
   fun setChatOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setChatOrder(order) }
   fun setSttOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setSttOrder(order) }
 
-  fun setModel(provider: ProviderId, tier: ModelTier, model: String?) = viewModelScope.launch { settingsStore.setModel(provider, tier, model) }
+  fun setModel(provider: ProviderId, tier: ModelTier, model: String?) = viewModelScope.launch {
+    styleLock.withLock { settingsStore.setModel(provider, tier, model) }
+  }
   fun setSttModel(provider: ProviderId, model: String?) = viewModelScope.launch { settingsStore.setSttModel(provider, model) }
   fun setOpenRouterFallbacks(models: List<String>) = viewModelScope.launch { settingsStore.setOpenRouterFallbacks(models) }
   fun setOpenRouterDataPolicy(policy: OpenRouterDataPolicy) = viewModelScope.launch { settingsStore.setOpenRouterDataPolicy(policy) }
 
-  fun setThinking(level: ThinkingLevel) = viewModelScope.launch { settingsStore.setThinking(level) }
+  fun setThinking(level: ThinkingLevel) = viewModelScope.launch {
+    styleLock.withLock { settingsStore.setThinking(level) }
+  }
   fun setSpeakReplies(speak: Boolean) = viewModelScope.launch { settingsStore.setSpeakReplies(speak) }
   fun setActionsEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setActionsEnabled(enabled) }
 

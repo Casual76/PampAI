@@ -48,3 +48,16 @@ private val Context.researchPlans by preferencesDataStore("aria_research_plans")
   suspend fun configuration(area: String) = foundation.area(area)
   suspend fun models(area: String) = foundation.models(area)
 }
+
+/** Tutti i modelli (primari e di aiuto) salvati nei piani di ricerca (`aria_research_plans`), per il passo D1 (C4). */
+internal suspend fun savedResearchPlanModels(context: Context): List<ExactModel> = runCatching {
+  context.researchPlans.data.first().asMap().values.filterIsInstance<String>().flatMap { raw ->
+    val plan = runCatching { researchJson.decodeFromString<AreaReadPlan>(raw) }.getOrNull() ?: return@flatMap emptyList()
+    buildList {
+      runCatching { ExactModel(ProviderId.valueOf(plan.provider), plan.model) }.getOrNull()?.let(::add)
+      if (!plan.helperProvider.isNullOrBlank() && !plan.helperModel.isNullOrBlank()) {
+        runCatching { ExactModel(ProviderId.valueOf(plan.helperProvider), plan.helperModel) }.getOrNull()?.let(::add)
+      }
+    }
+  }
+}.getOrDefault(emptyList())

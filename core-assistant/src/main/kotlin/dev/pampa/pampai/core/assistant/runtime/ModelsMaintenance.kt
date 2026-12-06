@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
 class ModelsMaintenance private constructor(
   private val keys: AiKeyStore,
   private val verifier: AiKeyVerifier,
-  @Suppress("unused") private val awaitStartup: suspend () -> Boolean,
+  private val awaitStartup: suspend () -> Boolean,
 ) {
   @Inject constructor(keys: AiKeyStore, verifier: AiKeyVerifier, dataStartup: DataStartup) :
     this(keys, verifier, { dataStartup.ensureStarted().usable })
@@ -36,8 +36,9 @@ class ModelsMaintenance private constructor(
 
   @Volatile private var lastRunAt = 0L
 
-  /** Da chiamare all'avvio, fuori dal main thread: non lancia mai. */
+  /** Da chiamare all'avvio, fuori dal main thread: attende DataStartup (D1) e non lancia mai. */
   suspend fun runDaily(now: Long = System.currentTimeMillis()) {
+    if (!awaitStartup()) return
     if (lastRunAt != 0L && now - lastRunAt < AiKeyVerifier.DAY_MILLIS) return
     lastRunAt = now
     val verified = runCatching { keys.currentStates().filterValues { it.verified }.keys }.getOrDefault(emptySet())

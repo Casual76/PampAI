@@ -69,6 +69,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -140,6 +141,8 @@ class AssistantEngine @Inject constructor(
   private val research: dev.pampa.pampai.core.assistant.research.ResearchForeground,
   /** «Solo modelli gratuiti» sul modello effettivo di ogni domanda, subito prima dell'invio (PA-06). */
   private val freeOnly: FreeOnlyGuard = FreeOnlyGuard(settingsStore),
+  /** La variante della build (`debug`/`prova` vs `release`), passata al contesto degli strumenti (PA-24). */
+  private val variant: PampaiVariant = PampaiVariant.Release,
 ) {
 
   internal fun screenNote(request: AssistantRequest): String? = screenNoteOf(screen.current, request) { pkg ->
@@ -351,6 +354,7 @@ class AssistantEngine @Inject constructor(
         connectedPackages = { catalog.connectedPackages },
         temporary = stored?.temporary == true,
         webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
+        variant = variant,
       )
       traced = toolContext
 
@@ -616,6 +620,7 @@ class AssistantEngine @Inject constructor(
       provider = null, deepCapabilities = ModelCapabilities(vision = false, documents = false),
       conversationId = turn.conversationId,
       permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
+      variant = variant,
     )
     onContext(ctx) // cancellation cleanup must own quick-command traces before the first suspension
     val args = buildJsonObject { match.args.forEach { (key, value) -> put(key, value) } }

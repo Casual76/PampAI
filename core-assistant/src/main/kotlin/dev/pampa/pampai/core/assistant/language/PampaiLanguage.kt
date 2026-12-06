@@ -33,13 +33,24 @@ object PampaiLanguage {
   /** Vero se [config] ha gia' le risorse in italiano. */
   fun italian(config: Configuration): Boolean = !config.locales.isEmpty && config.locales[0].language == TAG
 
-  /** Da `Application.onCreate`: la lingua del processo e, da Android 13, quella dell'app nel sistema. */
+  /** Da `Application.onCreate`: la lingua del processo e, da Android 13, quella dell'app nel sistema (solo se non e' gia' italiana). */
   fun install(context: Context) {
-    applyDefault()
+    val systemDefaultWasItalian = Locale.getDefault().language == TAG
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-      val manager = context.getSystemService(LocaleManager::class.java) ?: return
-      if (manager.applicationLocales.toLanguageTags() != TAG) manager.applicationLocales = locales
+      val manager = context.getSystemService(LocaleManager::class.java)
+      if (manager != null) {
+        val appLocales = manager.applicationLocales
+        val alreadyItalian = if (!appLocales.isEmpty) {
+          appLocales[0].language == TAG
+        } else {
+          val systemLocales = manager.systemLocales
+          if (!systemLocales.isEmpty) systemLocales[0].language == TAG
+          else systemDefaultWasItalian && italian(context.resources.configuration)
+        }
+        if (!alreadyItalian) manager.applicationLocales = locales
+      }
     }
+    applyDefault()
   }
 
   /** La lingua del processo (`FluidLanguage.current`): da `Application.onCreate` e `onConfigurationChanged`. */

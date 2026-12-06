@@ -66,7 +66,7 @@ class DualSttEngine @Inject constructor(
   private val keys: AiKeyStore,
   private val settings: PampaiSettingsStore,
   private val usage: UsageRepository,
-  @Suppress("unused") private val freeOnly: FreeOnlyGuard,
+  private val freeOnly: FreeOnlyGuard,
 ) {
 
   private val stateFlow = MutableStateFlow<SttState>(SttState.Idle)
@@ -336,7 +336,7 @@ class DualSttEngine @Inject constructor(
   }
 
   internal suspend fun transcribe(file: File, language: String, hint: String?, audioSeconds: Double): String? {
-    val ordered = providers.ordered(ProviderFactory.Kind.STT)
+    val ordered = providers.ordered(ProviderFactory.Kind.STT).map(freeOnly::wrap)
     if (ordered.isEmpty()) return null
     val started = System.currentTimeMillis()
     return try {

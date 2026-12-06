@@ -13,7 +13,10 @@ import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
 import dev.antigravity.fluidengine.ai.provider.ToolCall
+import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
+import dev.antigravity.fluidengine.ai.provider.Transcript
 import dev.antigravity.fluidengine.ai.provider.Usage
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonObject
@@ -44,7 +47,8 @@ enum class Copione(val wire: String) {
  *   copione `errore` arriva sulla domanda vera, non sul router.
  * - `listModels` (la verifica di una chiave, il rinfresco del catalogo) risponde col catalogo salvato di quel servizio
  *   ([savedCatalogue]), o con uno piccolo coi modelli di serie: il rinfresco riscrive lo stesso catalogo, non lo sporca.
- * - `transcribe` (la voce) resta quello del client vero: non fa parte del copione.
+ * - `transcribe` (la voce) segue anch'esso il copione: restituisce [TRANSCRIPT] su `testo`/`strumento`, e 503 su `errore`,
+ *   cosi' col copione acceso la dettatura non tocca mai la rete reale.
  */
 class ScriptedProvider(
   private val real: ChatProvider,
@@ -84,6 +88,11 @@ class ScriptedProvider(
     stt = listOf(AiDefaults.sttModel(id)).map { ModelInfo(it, it, ModelKind.STT) },
   )
 
+  override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = when (copione) {
+    Copione.ERRORE -> throw AiError.Server(503, "copione: trascrizione finta non disponibile (503)")
+    Copione.TESTO, Copione.STRUMENTO -> Transcript(text = TRANSCRIPT, language = options.language)
+  }
+
   private sealed interface Step {
     data class Text(val text: String) : Step
     data class Tool(val name: String) : Step
@@ -113,6 +122,7 @@ class ScriptedProvider(
 
   companion object {
     const val TEXT = "Risposta di prova dal copione: il servizio finto funziona, niente rete e niente chiavi."
+    const val TRANSCRIPT = "Trascrizione di prova dal copione."
 
     /** Strumenti di sola lettura, senza argomenti, del gruppo ARIA (quello di serie del router). In ordine di preferenza. */
     val READ_TOOLS = listOf("aiuto", "memoria_elenco", "app_collegate")

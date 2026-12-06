@@ -171,21 +171,28 @@ class ModelStyleWiringTest {
    */
   @Test fun `le azioni date all'engine applicano e salvano lo stile`() {
     val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
-    val actions = viewModel().fluidAiActions(onRequestConsent = {})
+    val vm = viewModel()
+    val actions = vm.fluidAiActions(onRequestConsent = {})
     actions.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L))
-    waitMain { current().modelStyle.style == AiModelStyle.ACCURATE }
+    pumpMainUntil { vm.lastStyleJob?.isCompleted == true }
     val after = current()
+    assertEquals(AiModelStyle.ACCURATE, after.modelStyle.style)
     assertEquals(accurate.chat to (accurate.deep ?: accurate.chat),
       after.chatModel(ProviderId.GROQ) to (after.deepModel(ProviderId.GROQ) ?: after.chatModel(ProviderId.GROQ)))
     assertEquals(AiModelStyles.thinking(AiModelStyle.ACCURATE), after.thinking)
 
     actions.saveModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, chosenAtMillis = 2L))
-    waitMain { current().modelStyle.style == AiModelStyle.FAST }
+    pumpMainUntil { vm.lastStyleJob?.isCompleted == true }
+    assertEquals(AiModelStyle.FAST, current().modelStyle.style)
     assertEquals("salvare la scelta non tocca i modelli", after.chatModels, current().chatModels)
   }
 
   @Test fun `una chiave nuova dopo la scelta prende i modelli dello stile`() {
-    runBlocking { settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L)) }
+    runBlocking {
+      // Chiave nuova: il servizio non era ancora verificato (C7: la riverifica di un servizio gia' verificato non sovrascrive).
+      keys.set(ProviderId.GROQ, null)
+      settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L))
+    }
     coEvery { verifier.verify(ProviderId.GROQ) } returns VerifyResult.Ok(groq, null, "openai/gpt-oss-20b", chosenIsFree = true)
     val accurate = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.ACCURATE))
     runBlocking { viewModel().saveAndVerify(ProviderId.GROQ, "chiave-di-prova-groq") }

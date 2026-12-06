@@ -1,7 +1,10 @@
 package dev.pampa.pampai.feature.assistant
 
+import android.Manifest
 import android.content.Intent
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
@@ -63,6 +66,7 @@ import dev.pampa.pampai.feature.assistant.assist.AssistantRole
 import dev.pampa.pampai.feature.assistant.chat.ChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
+import dev.pampa.pampai.feature.assistant.chat.Microphone
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.history.AriaDrawer
@@ -392,8 +396,12 @@ internal fun EntryRequestEffect(
   isListening: () -> Boolean = { false },
   startVoice: () -> Unit = {},
   stopVoice: () -> Unit = {},
-  @Suppress("UNUSED_PARAMETER") onMicDenied: () -> Unit = {},
+  onMicDenied: () -> Unit = {},
 ) {
+  val context = LocalContext.current
+  val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+    if (granted) startVoice() else onMicDenied()
+  }
   LaunchedEffect(entry?.stamp) {
     val request = entry ?: return@LaunchedEffect
     onCloseDrawer()
@@ -407,7 +415,11 @@ internal fun EntryRequestEffect(
     request.sharedUris.forEach(attach)
     request.sharedText?.let(setDraft)
     if (request.voice) {
-      if (isListening()) stopVoice() else startVoice()
+      when {
+        isListening() -> stopVoice()
+        Microphone.granted(context) -> startVoice()
+        else -> micLauncher.launch(Manifest.permission.RECORD_AUDIO)
+      }
     }
     onConsumed(request)
   }

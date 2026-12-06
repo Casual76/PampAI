@@ -13,6 +13,7 @@ import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.VerifyResult
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.prova.ProvaKeyStoreLock
 import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -132,8 +133,8 @@ class KeysImportReceiver : BroadcastReceiver() {
     /** Quanto si aspetta che una verifica fermata finisca davvero, prima di scrivere le chiavi nuove. */
     internal const val STOP_WAIT_MS = 2_000L
 
-    /** La fila delle operazioni sul file e sulle chiavi: una alla volta, e solo i loro millisecondi (mai la rete). */
-    private val queue = Mutex()
+    /** La fila delle operazioni sul file e sulle chiavi: condivisa con `CopioneReceiver` (C8), mai sotto rete. */
+    private val queue: Mutex get() = ProvaKeyStoreLock.mutex
 
     /**
      * Le verifiche di rete ancora attive (non terminate). Si legge e si cambia solo dentro [queue];

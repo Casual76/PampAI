@@ -211,6 +211,7 @@ class CopioneTest {
 
   @Test fun `il ricevitore - una chiave che c'e' non si tocca, ne' accendendo ne' spegnendo`() = runBlocking {
     keys.set(ProviderId.GEMINI, "chiave-di-prova-gemini")
+    keys.markVerified(ProviderId.GEMINI, 1L)
     CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, EngineCopioneKeys(keys), settings)
     assertNull("niente chiave finta", keys.key(ProviderId.GROQ))
     CopioneReceiver.process(CopioneReceiver.Command.Off, state, EngineCopioneKeys(keys), settings)

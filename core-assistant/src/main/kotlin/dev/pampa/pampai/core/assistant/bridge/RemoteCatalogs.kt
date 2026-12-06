@@ -144,7 +144,7 @@ internal fun <C> prepareHost(
     domain = catalog?.domain ?: packageName.substringAfterLast('.'),
     version = catalog?.appVersion ?: "",
     availability = availability,
-    toolCount = gated?.tools?.size ?: 0,
+    toolCount = mounted?.tools?.size ?: 0,
     hint = catalog?.hint,
   )
   return mounted to app
@@ -160,15 +160,15 @@ internal fun <C> mount(
   gated: RemoteCatalog,
   host: RemoteToolHost<C>,
   variant: PampaiVariant,
-  @Suppress("UNUSED_PARAMETER") raw: RemoteCatalog = gated,
+  raw: RemoteCatalog = gated,
 ): RemoteToolSet<C> =
-  RemoteToolSet.of(mountedCalls(calls, gated, variant, raw), ProvaWrites.offered(variant, gated), host)
+  RemoteToolSet.of(mountedCalls(calls, gated, variant, raw), ProvaWrites.offered(variant, gated, raw), host)
 
 /** Le chiamate verso l'ospite di [gated] che il set montato usa: con la guardia delle scritture nella PampAI di prova. */
 internal fun mountedCalls(
   calls: BridgeCalls,
   gated: RemoteCatalog,
   variant: PampaiVariant,
-  @Suppress("UNUSED_PARAMETER") raw: RemoteCatalog = gated,
+  raw: RemoteCatalog = gated,
 ): BridgeCalls =
-  ProvaWrites.guard(calls, gated, variant)
+  ProvaWrites.guard(calls, gated, variant, raw)

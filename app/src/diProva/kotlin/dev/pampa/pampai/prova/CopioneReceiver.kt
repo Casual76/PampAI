@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Il comando del servizio IA finto «a copione» (PA-18), nelle build di prova (`debug` e `prova`, `app/src/diProva`): mai
@@ -21,18 +22,22 @@ import kotlinx.coroutines.launch
  *
  * ```
  * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione testo
+ * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es op on --es copione testo
  * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione strumento
  * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione errore
  * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione spento
+ * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es op off
  * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es op status
  * adb logcat -s Copione
  * ```
  *
- * - `testo`, `strumento`, `errore`: il copione ([Copione]) vale dalla domanda dopo, per ogni servizio, finche' non si spegne
- *   (anche dopo un riavvio dell'app). Niente rete per la chat, il router e i cataloghi; la voce (`transcribe`) no.
- * - **Senza chiavi**: se non c'e' nessuna chiave, il copione salva per Groq una chiave finta ([FAKE_KEY], che non ha la
- *   forma di una chiave vera) segnata come verificata, perche' l'app faccia le sue domande; non tocca una chiave che c'e'.
- * - `spento`: il servizio torna quello vero; la chiave finta, se l'aveva messa il copione ed e' ancora quella, si toglie.
+ * - `testo`, `strumento`, `errore` (anche con `--es op on`): il copione ([Copione]) vale dalla domanda dopo, per ogni
+ *   servizio, finche' non si spegne (anche dopo un riavvio dell'app). Niente rete per chat, router, cataloghi e voce.
+ * - **Senza chiavi verificate**: se nessun servizio e' verificato, il copione salva una chiave finta ([FAKE_KEY], che non
+ *   ha la forma di una chiave vera) segnata come verificata sul primo servizio libero, senza mai sovrascrivere una chiave
+ *   reale esistente (neanche se non verificata). Il segno di possesso si scrive prima della sentinella.
+ * - `spento` / `op=off`: prima rimuove la chiave finta (solo se coincide ancora con [FAKE_KEY]), poi spegne il copione
+ *   cosi' nessun client vero vede mai la sentinella.
  * - `op=status`: il copione, le chiavi (solo «presente», «assente», «finta») e se Aria e' accesa e col consenso. Il copione
  *   non accende Aria e non da' il consenso: quello passa dall'app, come per chiunque.
  *
@@ -72,11 +77,20 @@ class CopioneReceiver : BroadcastReceiver() {
 
     companion object {
       fun of(op: String?, copione: String?): Command {
-        if (op?.trim()?.lowercase() == OP_STATUS) return Status
-        val wire = copione?.trim()?.lowercase()
-        if (wire == OFF) return Off
-        return Copione.of(wire)?.let(::On)
-          ?: Invalid("copione '${wire.orEmpty().take(20)}' sconosciuto; validi: ${Copione.entries.joinToString { it.wire }}, $OFF (o op=$OP_STATUS)")
+        val operation = op?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val wire = copione?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        return when (operation) {
+          OP_STATUS -> Status
+          OP_OFF -> Off
+          OP_ON -> Copione.of(wire)?.let(::On)
+            ?: Invalid("op=$OP_ON richiede copione=${Copione.entries.joinToString("|") { it.wire }}")
+          null -> when {
+            wire == OFF -> Off
+            else -> Copione.of(wire)?.let(::On)
+              ?: Invalid("copione '${wire.orEmpty().take(20)}' sconosciuto; validi: ${Copione.entries.joinToString { it.wire }}, $OFF (o op=$OP_ON|$OP_OFF|$OP_STATUS)")
+          }
+          else -> Invalid("op '${operation.take(20)}' sconosciuta; valide: $OP_ON, $OP_OFF, $OP_STATUS")
+        }
       }
     }
   }
@@ -87,6 +101,8 @@ class CopioneReceiver : BroadcastReceiver() {
     const val ACTION = "dev.pampa.pampai.debug.COPIONE"
     const val EXTRA_COPIONE = "copione"
     const val EXTRA_OP = "op"
+    const val OP_ON = "on"
+    const val OP_OFF = "off"
     const val OP_STATUS = "status"
     const val OFF = "spento"
     const val TAG = "Copione"
@@ -94,26 +110,35 @@ class CopioneReceiver : BroadcastReceiver() {
     /** La chiave finta: senza la forma di una chiave vera, e non manda mai niente alla rete finche' il copione e' acceso. */
     const val FAKE_KEY = "chiave-finta-del-copione"
 
-    /** Il servizio della chiave finta. */
+    /** Il servizio preferito per la chiave finta (se libero). */
     val FAKE_PROVIDER = ProviderId.GROQ
 
-    internal suspend fun process(command: Command, state: CopioneState, keys: CopioneKeys, settings: AiSettingsStore): Summary {
-      val summary = when (command) {
-        is Command.Invalid -> Summary(false, "comando ignorato: ${command.reason}")
-        is Command.On -> Summary(true, on(command.copione, state, keys))
-        Command.Off -> Summary(true, off(state, keys))
-        Command.Status -> Summary(true, status(state, keys, settings))
+    internal suspend fun process(command: Command, state: CopioneState, keys: CopioneKeys, settings: AiSettingsStore): Summary =
+      ProvaKeyStoreLock.mutex.withLock {
+        val summary = when (command) {
+          is Command.Invalid -> Summary(false, "comando ignorato: ${command.reason}")
+          is Command.On -> Summary(true, on(command.copione, state, keys))
+          Command.Off -> Summary(true, off(state, keys))
+          Command.Status -> Summary(true, status(state, keys, settings))
+        }
+        if (summary.ok) Log.i(TAG, summary.text) else Log.w(TAG, summary.text)
+        summary
       }
-      if (summary.ok) Log.i(TAG, summary.text) else Log.w(TAG, summary.text)
-      return summary
-    }
 
     private suspend fun on(copione: Copione, state: CopioneState, keys: CopioneKeys): String {
       state.copione = copione
-      val key = if (keys.states().values.none { it }) {
-        keys.saveFake(FAKE_PROVIDER)
-        state.fakeKeyOurs = true
-        "chiave finta salvata per ${FAKE_PROVIDER.id}"
+      val verified = keys.verified()
+      val key = if (verified.values.none { it }) {
+        val present = keys.states()
+        val free = ProviderId.entries.firstOrNull { present[it] != true }
+        if (free != null) {
+          // Segno scritto prima della sentinella: un crash tra i due passi lascia comunque `off` in grado di pulire.
+          state.fakeKeyProvider = free
+          keys.saveFake(free)
+          "chiave finta salvata per ${free.id}"
+        } else {
+          "nessun servizio libero per la chiave finta: le chiavi presenti restano intatte"
+        }
       } else {
         "le chiavi che c'erano restano"
       }
@@ -121,9 +146,11 @@ class CopioneReceiver : BroadcastReceiver() {
     }
 
     private suspend fun off(state: CopioneState, keys: CopioneKeys): String {
+      val fakeProvider = state.fakeKeyProvider
+      // Rimuove la sentinella PRIMA di spegnere il copione: nessun client reale puo' mai vederla.
+      val removed = fakeProvider != null && keys.removeFake(fakeProvider)
+      state.fakeKeyProvider = null
       state.copione = null
-      val removed = state.fakeKeyOurs && keys.removeFake(FAKE_PROVIDER)
-      state.fakeKeyOurs = false
       return "copione spento, il servizio torna quello vero" + if (removed) "; chiave finta tolta" else ""
     }
 
@@ -146,6 +173,10 @@ class CopioneReceiver : BroadcastReceiver() {
 internal interface CopioneKeys {
   /** Per ogni servizio: c'e' una chiave salvata. */
   suspend fun states(): Map<ProviderId, Boolean>
+
+  /** Per ogni servizio: la chiave salvata e' verificata. */
+  suspend fun verified(): Map<ProviderId, Boolean> = states()
+
   suspend fun isFake(provider: ProviderId): Boolean
   suspend fun saveFake(provider: ProviderId)
 
@@ -157,9 +188,14 @@ internal class EngineCopioneKeys(private val keys: AiKeyStore, private val now: 
   override suspend fun states(): Map<ProviderId, Boolean> =
     keys.currentStates().let { states -> ProviderId.entries.associateWith { states[it]?.present == true } }
 
+  override suspend fun verified(): Map<ProviderId, Boolean> =
+    keys.currentStates().let { states -> ProviderId.entries.associateWith { states[it]?.verified == true } }
+
   override suspend fun isFake(provider: ProviderId): Boolean = keys.key(provider) == CopioneReceiver.FAKE_KEY
 
   override suspend fun saveFake(provider: ProviderId) {
+    val existing = keys.key(provider)
+    check(existing == null || existing == CopioneReceiver.FAKE_KEY) { "chiave reale presente su ${provider.id}: non sovrascritta" }
     keys.set(provider, CopioneReceiver.FAKE_KEY)
     keys.markVerified(provider, now())
   }

@@ -62,6 +62,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
       researchScheduler.get().start(applicationScope)
+      // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
+      // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.
+      launch { runCatching { modelsMaintenance.runDaily() } }
     }
 
     // Il file di controllo, se la copia in cache e' vecchia. Non blocca niente: finche' non
@@ -74,12 +77,6 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
     applicationScope.launch {
       val enabled = runCatching { remoteConfig.flag(PampaiFlags.FederatedTools).first() }.getOrDefault(true)
       if (enabled) remoteCatalogs.start()
-    }
-
-    // I modelli scelti contro il catalogo vero, una volta al giorno: un modello ritirato si
-    // sostituisce qui, prima che una domanda ci sbatta contro, e non solo aprendo le impostazioni.
-    applicationScope.launch {
-      runCatching { modelsMaintenance.runDaily() }
     }
 
     // Cosa fare se questa build e' rimasta indietro: la chat lo mostra (RemoteSwitches), il kill

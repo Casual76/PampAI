@@ -33,6 +33,20 @@ class CopioneState(private val prefs: SharedPreferences) {
     get() = prefs.getBoolean(FAKE_KEY_OURS, false)
     set(value) = save { putBoolean(FAKE_KEY_OURS, value) }
 
+  /** Il servizio su cui il copione ha salvato la chiave finta (null se non l'ha messa lui). */
+  var fakeKeyProvider: ProviderId?
+    get() = prefs.getString(FAKE_KEY_PROVIDER, null)?.let(ProviderId::fromId)
+      ?: if (fakeKeyOurs) CopioneReceiver.FAKE_PROVIDER else null
+    set(value) = save {
+      if (value == null) {
+        remove(FAKE_KEY_PROVIDER)
+        putBoolean(FAKE_KEY_OURS, false)
+      } else {
+        putString(FAKE_KEY_PROVIDER, value.id)
+        putBoolean(FAKE_KEY_OURS, true)
+      }
+    }
+
   private fun save(change: SharedPreferences.Editor.() -> Unit) {
     check(prefs.edit().apply(change).commit()) { "stato del copione non salvato" }
   }
@@ -41,6 +55,7 @@ class CopioneState(private val prefs: SharedPreferences) {
     const val PREFS = "pampai_copione"
     private const val KEY = "copione"
     private const val FAKE_KEY_OURS = "chiave_finta"
+    private const val FAKE_KEY_PROVIDER = "chiave_finta_provider"
   }
 }
 
