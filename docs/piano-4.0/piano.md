@@ -164,7 +164,7 @@ Dal 27/11 (`risposte-alessio.md`), non si ridiscutono:
 | PA-13 | **Il router e il riassunto sempre sul modello piccolo**: `pinTo` e il ramo `override` di `ModelSelection` fissano solo chat e profondo, mai il router; senza un router piccolo il riassunto si fa con quello che l'engine prevede di suo, mai col modello grande. | [O] |
 | PA-14 | **Il database cresce per sottofase, una alla volta**: il numero di versione lo assegna l'orchestratore nel brief, **un solo ramo aperto alla volta cambia lo schema**, ogni versione ha lo schema esportato e la prova di migrazione; alla fine la catena intera **v7 → ultima** con righe inventate ma realistiche. Le tabelle di prima restano come copia in questa versione. | [O] |
 | PA-15 | **«Dalle app»**: le voci raggruppate per app (nome e icona letti da Android); niente si cancella da solo (6 B), salvo la copia dei file di Archive (30 giorni) e quello che `history = none` vieta di salvare; le domande in sottofondo segnate come tali quando il contratto lo dice (P-16). | [O] |
-| PA-16 | **La cornice per tutte le domande delle app**: già in .4a1, nel protocollo 3 PampAI incornicia testo e pagina col sigillo dell'engine (`AiAssistWriting`); quando l'engine lo fa da sé (P-02 a), PampAI toglie la sua, per non incorniciare due volte. | [O] |
+| PA-16 | **La cornice per tutte le domande delle app**: dal 6/12 la mette l'engine anche nel protocollo 3 (F8.123, R33): PampAI usa `AiAssistWriting.turn(call)` e **non aggiunge una sua cornice** (quando `call.prompt` c'è, la cornice è già messa). Solo se .4a1 dovesse partire su una R senza F8.123, PampAI incornicia da sé e la toglie all'aggancio della R33. | [O] |
 | PA-17 | **Prove sul dispositivo e app vere di Alessio**: nelle prove la PampAI di prova **può sempre leggere** dalle app vere (meteo, voti, orari…) col ponte dei tool; **mai** usare uno strumento che scrive o manda qualcosa (calendario, sveglie, messaggi, impostazioni, file). Con le chiavi vere quei dati arrivano al servizio IA: è accettato. | [U] D7 = B (6/12) |
 | PA-18 | **Le chiavi per le prove.** Le prove ripetibili usano un servizio finto a copione (niente chiavi). Per il banco al PC e per le prove vere sul dispositivo **le chiavi le dà Alessio con la richiesta dei segreti** (consegna a file) e le inserisce l'orchestratore: al PC solo nell'ambiente del processo; sul dispositivo con un caricamento solo della variante di prova (un file temporaneo letto e cancellato subito, mai nei registri, mai in chat o nei file del progetto). Alla fine la PampAI di prova si disinstalla; ad Alessio si consiglia una chiave apposta con un tetto di spesa. | [U] D8 = B (6/12) |
 | PA-19 | **La riga di OpenRouter** «più affidabile / più economico» la scrive PampAI accanto a quella della politica dei dati, con `setOpenRouterRouting`; di serie «più affidabile». | [O] |
@@ -372,6 +372,11 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
 
   «Lettura» e «scrittura» vengono dai metadati dello strumento (`isAction`, `needsConfirmation`); uno strumento che manda
   dati fuori (condividere, chiamare un indirizzo) conta come scrittura anche se non cambia niente. Una prova per riga.
+  **Con la R33 (F8.123)** il catalogo si costruisce con `call.rules.registry(…)` e azioni, conferme, connettori, rete,
+  memoria e strumenti del telefono si accendono solo coi permessi `call.rules.allows*`; l'ospite ferma la domanda se
+  l'esecutore tenta un passo non permesso. **Ma** la rete o la memoria lette dall'esecutore senza passare da uno strumento
+  l'ospite non le vede: lì vale solo `call.rules`, e PampAI la rispetta in ogni sua lettura (punto aperto del rapporto di
+  F8.123). Il foglio del sì va dentro `sink.duringConfirmation { … }` (il tempo massimo si ferma, al più 120 s).
 - **Le domande in parallelo**: una domanda di un'app non ferma la chat dell'utente (oggi `AssistantRuntime.submit`,
   `C/runtime/AssistantRuntime.kt:280–283`, annulla quella in corso): non è una riga sola, tocca lo stato condiviso del
   motore. I limiti (2 domande per app, 4 in tutto, 30 al minuto per app, 24.000 caratteri) li dà già l'ospite.
