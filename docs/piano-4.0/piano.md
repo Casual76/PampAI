@@ -738,7 +738,9 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
 - **Gli agenti** (regole di Alessio del 5/12): l'orchestratore è Opus 5.5 xhigh sull'account primario; i subagenti
   Claude **solo sull'account secondario** (mai il terziario): Opus xhigh per il difficile, Opus high per il medio-difficile;
   **GPT-6.2 Sol** per i compiti facili e medi e per le review; Astra si può usare; Muse per le review (non fino al 7/12
-  compreso: in quei giorni Sol xhigh e Opus high). Niente Fable, niente Sonnet.
+  compreso: in quei giorni Sol xhigh e Opus high); **Gemini 4 Neon** (`antigravity`, `gemini-4-neon`, `high` o `xhigh`)
+  allo stesso livello di Opus per il difficile e le review, alternandoli (dal 6/12; prima un compito solo di prova).
+  Niente Fable, niente Sonnet.
 - **Un pacchetto**: brief (sopra `brief-comune.md`, con le condizioni d'uscita scritte per intero, non «come il 27/11»),
   worktree su `D:\t3-worktrees\pampai\<nome>` da `main`, sviluppo con le prove rosse prima e verdi dopo, review di un
   critico indipendente (due per .1, .3, .4a1 e .4c), correzioni, unione da parte dell'orchestratore con un commit per
@@ -747,7 +749,7 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
   (`df -h /d /c`: il 5/12 C: era al 96%, D: al 71%).
 - **I dispositivi** (telefono e tablet condivisi) si chiedono al thread dell'engine, che dà la finestra e controlla il
   copione; le regole sono in `brief-comune.md`. Mai `dev.pampa.pampai`. Il lavoro sul dispositivo senza codice lo fa
-  **GPT-6.2 Sol xhigh**, con Gemini solo per i video se serve, e la sezione «Difetti visivi in tutta l'app» negli esiti
+  **GPT-6.2 Sol xhigh**, con Gemini 4 Neon solo per i video se serve, e la sezione «Difetti visivi in tutta l'app» negli esiti
   (regola di Alessio del 6/12).
 - **Le domande ad Alessio**: quando servono; la sera tardi e la notte si accumulano per le 6:30; telefono e tablet non ci
   sono la mattina fino alle 13 circa.
