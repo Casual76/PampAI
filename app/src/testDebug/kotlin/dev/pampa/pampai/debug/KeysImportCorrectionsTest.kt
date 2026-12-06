@@ -116,15 +116,48 @@ class KeysImportCorrectionsTest {
 
     assertEquals("chiave-di-prova-gemini", runBlocking { keys.key(ProviderId.GEMINI) })
     assertTrue("il caricatore e' rimasto fermo sulla verifica di groq", summary != null)
+    // La verifica, dopo il broadcast: groq non risponde, gemini si verifica lo stesso.
+    val verified = runBlocking { KeysImportReceiver.verifyAll(stuck, summary!!.saved, timeoutMillis = 200) }
+    assertTrue(verified, verified.contains("groq senza risposta") && verified.contains("gemini verificata"))
   }
 
+  /** Le operazioni sul file guastabili: la cancellazione e lo svuotamento possono fallire. */
+  private class StuckFile(private val canTruncate: Boolean) : ImportFileOps {
+    override fun delete(file: File): Boolean = false
+
+    override fun truncate(file: File) {
+      if (!canTruncate) throw IOException("file bloccato (inventato)")
+      file.writeBytes(ByteArray(0))
+    }
+  }
+
+  /**
+   * Il file che non si cancella e non si svuota: l'esito e' un fallimento che dice come toglierlo, e
+   * nessuna chiave si carica. Sul codice di prima il risultato della cancellazione non si guardava; la
+   * rossa con un file vero non si riproduce su Windows (`File.delete` toglie da sola la sola lettura),
+   * quindi la prova guasta le operazioni sul file.
+   */
   @Test
-  fun `se il file non si cancella e non si svuota l'esito e' un fallimento`() {
+  fun `file che non si cancella ne' si svuota - fallimento, niente chiavi`() {
     file.writeText("""{"groq": "chiave-di-prova-groq"}""")
-    assertTrue(file.setReadOnly())
 
-    val summary = runBlocking { KeysImportReceiver.handle(context, "import") { Tools() } }
+    val summary = runBlocking { KeysImportReceiver.handle(context, "import", StuckFile(canTruncate = false)) { Tools() } }
 
-    assertTrue("il file e' rimasto e l'esito dice ok: ${summary.text}", !file.exists() || !summary.ok)
+    assertFalse(summary.text, summary.ok)
+    assertTrue(summary.text, summary.text.contains("rm -f"))
+    assertNull(runBlocking { keys.key(ProviderId.GROQ) })
+    assertFalse(summary.text, summary.text.contains("chiave-di-prova"))
+  }
+
+  /** Il file che non si cancella ma si svuota: la chiave non resta sul disco, e il caricamento va avanti. */
+  @Test
+  fun `file che non si cancella ma si svuota - si carica`() {
+    file.writeText("""{"groq": "chiave-di-prova-groq"}""")
+
+    val summary = runBlocking { KeysImportReceiver.handle(context, "import", StuckFile(canTruncate = true)) { Tools() } }
+
+    assertTrue(summary.text, summary.ok)
+    assertEquals(0L, file.length())
+    assertEquals("chiave-di-prova-groq", runBlocking { keys.key(ProviderId.GROQ) })
   }
 }

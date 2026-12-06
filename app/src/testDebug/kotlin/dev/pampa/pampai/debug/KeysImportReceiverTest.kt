@@ -80,7 +80,7 @@ class KeysImportReceiverTest {
   }
 
   @Test
-  fun `import riuscito - le chiavi arrivano nello store, si verificano e il file sparisce`() = runBlocking {
+  fun `import riuscito - chiavi nello store, file sparito, verifica dopo`() = runBlocking {
     file.writeText("""{"groq": "chiave-di-prova-groq", "gemini": "  chiave-di-prova-gemini  "}""")
 
     val summary = handle("import")
@@ -90,7 +90,12 @@ class KeysImportReceiverTest {
     assertEquals("chiave-di-prova-groq", tools.keys.key(ProviderId.GROQ))
     assertEquals("chiave-di-prova-gemini", tools.keys.key(ProviderId.GEMINI))
     assertNull(tools.keys.key(ProviderId.OPENROUTER))
-    assertEquals(listOf(ProviderId.GROQ, ProviderId.GEMINI), tools.verified)
+    // La verifica non e' nel broadcast: la fa il ricevitore dopo, per i servizi salvati.
+    assertTrue(tools.verified.isEmpty())
+    assertEquals(listOf(ProviderId.GROQ, ProviderId.GEMINI), summary.saved)
+    val verified = KeysImportReceiver.verifyAll(tools, summary.saved)
+    assertEquals(setOf(ProviderId.GROQ, ProviderId.GEMINI), tools.verified.toSet())
+    assertFalse(verified, verified.contains("chiave-di-prova"))
     // Il riassunto che torna ad adb dice quali servizi, non i valori.
     assertTrue(summary.text, summary.text.contains("groq") && summary.text.contains("gemini"))
     assertFalse(summary.text, summary.text.contains("chiave-di-prova"))
@@ -134,7 +139,7 @@ class KeysImportReceiverTest {
     assertFalse(file.exists())
     assertEquals("chiave-di-prova-openrouter", tools.keys.key(ProviderId.OPENROUTER))
     assertNull(tools.keys.key(ProviderId.GROQ))
-    assertEquals(listOf(ProviderId.OPENROUTER), tools.verified)
+    assertEquals(listOf(ProviderId.OPENROUTER), summary.saved)
     assertFalse(summary.text, summary.text.contains("chiave-di-prova"))
     assertNoKeyInLogs()
   }
@@ -161,15 +166,15 @@ class KeysImportReceiverTest {
     assertNoKeyInLogs()
   }
 
+  /** Un'operazione sconosciuta non carica niente, e il file si cancella lo stesso (correzioni della .1a). */
   @Test
-  fun `un'operazione sconosciuta non tocca niente`() = runBlocking {
+  fun `un'operazione sconosciuta non carica niente e cancella il file`() = runBlocking {
     file.writeText("""{"groq": "chiave-di-prova-groq"}""")
 
     val summary = handle("esporta")
 
     assertFalse(summary.text, summary.ok)
     assertNull(tools.keys.key(ProviderId.GROQ))
-    // Il file non e' stato toccato (lo toglie la prova).
-    assertTrue(file.delete())
+    assertFalse("il file e' rimasto", file.exists())
   }
 }

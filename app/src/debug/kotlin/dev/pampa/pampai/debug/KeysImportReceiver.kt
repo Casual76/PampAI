@@ -19,7 +19,11 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -28,33 +32,43 @@ import kotlinx.serialization.json.jsonObject
  * Il caricatore delle chiavi di prova (PA-18), solo nella build di debug: mette le chiavi dei
  * servizi IA nella PampAI di prova **senza** che passino da una riga di comando, da un registro o
  * dalla chat. Le chiavi le scrive l'orchestratore in un file temporaneo dentro la cartella privata
- * dell'app, passandole su stdin; questo ricevitore le legge, **cancella subito il file** (anche se
- * qualcosa va storto) e le salva con la stessa strada dell'onboarding: [AiKeyStore.set] e poi la
- * verifica di [AiKeyVerifier.verify], come fa la pagina delle chiavi.
+ * dell'app, passandole su stdin; questo ricevitore le legge, **cancella il file a ogni broadcast**
+ * (qualunque sia `op`, anche mancante o sbagliata, e anche se qualcosa va storto) e le salva con la
+ * stessa strada dell'onboarding: [AiKeyStore.set]. La verifica ([AiKeyVerifier.verify], come fa la
+ * pagina delle chiavi) viene dopo, fuori dal tempo del broadcast: un servizio lento non impedisce di
+ * salvare gli altri.
  *
- * Uso (l'app va aperta almeno una volta dopo l'installazione o un force-stop: Android non consegna
- * broadcast a un pacchetto "fermo"):
+ * Uso:
  *
  * ```
  * adb shell run-as dev.pampa.pampai.debug sh -c 'cat > files/keys-import.json' < chiavi.json
- * adb shell am broadcast -a dev.pampa.pampai.debug.KEYS -p dev.pampa.pampai.debug --es op import
- * adb shell am broadcast -a dev.pampa.pampai.debug.KEYS -p dev.pampa.pampai.debug --es op clear
+ * adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.KEYS -p dev.pampa.pampai.debug --es op import
+ * adb shell run-as dev.pampa.pampai.debug rm -f files/keys-import.json
  * adb logcat -s KeysImport
  * ```
  *
+ * - `--include-stopped-packages`: senza, Android non consegna il broadcast a un pacchetto «fermo»
+ *   (appena installato, o dopo un force-stop), e il file resterebbe li'.
+ * - Il `rm -f` dopo, **sempre**, anche se l'esito e' buono: e' la garanzia che la chiave in chiaro non
+ *   resti sul disco se il broadcast non e' arrivato. Se il ricevitore non riesce a cancellare ne' a
+ *   svuotare il file, l'esito e' un fallimento che lo dice, e nessuna chiave si carica.
  * - Il file e' un oggetto JSON con le chiavi che servono, anche solo alcune:
  *   `{"groq": "…", "gemini": "…", "openrouter": "…"}`. Le voci sconosciute o non di testo si
  *   ignorano. Il file si legge solo da `files/keys-import.json` (la cartella dell'app, `run-as`).
- * - `op=import`: carica le chiavi del file, una per servizio, e le fa verificare.
+ * - `op=import`: salva le chiavi del file, una per servizio; l'esito dice «caricate» solo per quelle
+ *   salvate davvero, e «non salvate» per le altre. La verifica arriva dopo, nel registro.
  * - `op=clear`: toglie tutte le chiavi (e un eventuale file rimasto).
  *
+ * **La variante `prova`** non ha questo ricevitore (vive in `src/debug`), ma ha lo stesso pacchetto, la
+ * stessa firma e lo stesso `versionCode` della `debug`: si installa la `debug`, si caricano le chiavi
+ * come sopra, e si installa sopra la `prova` con `adb install -r`, che tiene i dati (le chiavi comprese).
+ *
  * Nel registro (tag `KeysImport`) e nella riga che torna ad adb (`Broadcast completed: …, data=…`)
- * ci sono **solo i nomi dei servizi** e l'esito della verifica, mai un valore: nemmeno nei messaggi
- * d'errore, che di un JSON rotto ripeterebbero il testo (si scrive solo il tipo dell'errore).
+ * ci sono **solo i nomi dei servizi** e gli esiti, mai un valore: nemmeno nei messaggi d'errore, che
+ * di un JSON rotto ripeterebbero il testo (si scrive solo il tipo dell'errore).
  *
  * `exported="true"` con `android:permission="android.permission.DUMP"`, come [FaultReceiver]: lo
- * manda solo la shell di adb, nessuna app installata puo' ottenere quel permesso. La variante
- * `prova` e la release non hanno questo ricevitore (vive in `src/debug`).
+ * manda solo la shell di adb, nessuna app installata puo' ottenere quel permesso.
  */
 class KeysImportReceiver : BroadcastReceiver() {
 
@@ -65,17 +79,22 @@ class KeysImportReceiver : BroadcastReceiver() {
     val pending: PendingResult? = goAsync()
     val app = context.applicationContext
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+      var engine: KeyTools? = null
+      var saved: List<ProviderId> = emptyList()
       try {
         val summary = handle(app, op) {
           val entry = EntryPointAccessors.fromApplication(app, KeysImportEntryPoint::class.java)
           // Come ogni porta da cui puo' partire il processo: prima l'avvio dei dati (PA-22).
           entry.dataStartup().ensureStarted()
-          EngineKeyTools(entry.keyStore(), entry.keyVerifier())
+          EngineKeyTools(entry.keyStore(), entry.keyVerifier()).also { engine = it }
         }
+        saved = summary.saved
         if (ordered) pending?.setResult(if (summary.ok) Activity.RESULT_OK else Activity.RESULT_CANCELED, summary.text, null)
       } finally {
         pending?.finish()
       }
+      // Fuori dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
+      engine?.let { if (saved.isNotEmpty()) verifyAll(it, saved) }
     }
   }
 
@@ -90,31 +109,84 @@ class KeysImportReceiver : BroadcastReceiver() {
     /** Un file di chiavi e' qualche centinaio di byte: oltre questo non e' un file di chiavi. */
     internal const val MAX_BYTES = 16 * 1024
 
+    /** Quanto aspettare la verifica di un servizio, dopo il broadcast. */
+    internal const val VERIFY_TIMEOUT_MS = 20_000L
+
     /** Il file temporaneo, nella cartella privata dell'app (quella di `run-as … files/`). */
     fun importFile(context: Context): File = File(context.filesDir, FILE_NAME)
 
     /**
-     * Il lavoro del ricevitore, separato da Android per le prove. [tools] si chiede solo dopo aver
-     * letto e cancellato il file: se procurarsele fallisce, il file e' gia' sparito.
+     * Il lavoro del ricevitore, separato da Android per le prove. Per **ogni** `op` il file si legge (solo
+     * per `import`) e si cancella prima di tutto il resto; se non si cancella ne' si svuota, l'esito e' un
+     * fallimento e non si carica niente. [tools] si chiede solo dopo: se procurarsele fallisce, il file
+     * e' gia' sparito. La verifica non e' qui: e' [verifyAll], dopo.
      */
-    internal suspend fun handle(context: Context, op: String?, tools: suspend () -> KeyTools): Summary = when (op?.trim()?.lowercase()) {
-      OP_IMPORT -> import(importFile(context), tools)
-      OP_CLEAR -> clear(importFile(context), tools)
-      else -> Summary(false, "op sconosciuta: usa import o clear").also { Log.w(TAG, it.text) }
+    internal suspend fun handle(
+      context: Context,
+      op: String?,
+      files: ImportFileOps = RealImportFileOps,
+      tools: suspend () -> KeyTools,
+    ): Summary {
+      val file = importFile(context)
+      val operation = op?.trim()?.lowercase()
+      val content = if (operation == OP_IMPORT) readImport(file) else null
+      // Sempre, qualunque sia op: la chiave in chiaro non resta sul disco.
+      if (!erase(file, files)) {
+        return Summary(false, "il file ${file.name} non si cancella e non si svuota: toglilo con run-as … rm -f files/${file.name}; nessuna chiave caricata")
+          .also { Log.e(TAG, it.text) }
+      }
+      return when (operation) {
+        OP_IMPORT -> import(content!!, tools)
+        OP_CLEAR -> clear(tools)
+        else -> Summary(false, "op sconosciuta: usa import o clear (il file, se c'era, e' stato cancellato)").also { Log.w(TAG, it.text) }
+      }
     }
 
-    private suspend fun import(file: File, tools: suspend () -> KeyTools): Summary {
-      val text: String
-      try {
-        if (!file.exists()) return Summary(false, "nessun file ${file.name}: niente da caricare").also { Log.w(TAG, it.text) }
-        if (file.length() > MAX_BYTES) return Summary(false, "file troppo grande: nessuna chiave caricata").also { Log.w(TAG, it.text) }
-        text = file.readText()
-      } catch (e: Throwable) {
-        if (e is CancellationException) throw e
-        return Summary(false, "file non leggibile (${e::class.java.simpleName}): nessuna chiave caricata").also { Log.w(TAG, it.text) }
-      } finally {
-        // Sempre, qualunque cosa succeda: la chiave in chiaro non resta sul disco.
-        erase(file)
+    /**
+     * La verifica delle chiavi salvate, una per servizio e tutte insieme, ognuna col suo tempo massimo:
+     * una che non risponde non ferma le altre. Torna l'esito in parole (e lo scrive nel registro).
+     */
+    internal suspend fun verifyAll(tools: KeyTools, providers: List<ProviderId>, timeoutMillis: Long = VERIFY_TIMEOUT_MS): String {
+      val outcomes = coroutineScope {
+        providers.map { provider ->
+          async {
+            val outcome = try {
+              withTimeoutOrNull(timeoutMillis) { tools.verify(provider) } ?: "senza risposta"
+            } catch (e: Throwable) {
+              if (e is CancellationException) throw e
+              "non riuscita (${e::class.java.simpleName})"
+            }
+            "${provider.id} $outcome"
+          }
+        }.awaitAll()
+      }
+      return "verifica: ${outcomes.joinToString(", ")}".also { Log.i(TAG, it) }
+    }
+
+    /** Il contenuto del file, letto prima di cancellarlo. */
+    private sealed interface ImportContent {
+      data object Missing : ImportContent
+      data object TooBig : ImportContent
+      data class Unreadable(val type: String) : ImportContent
+      data class Text(val text: String) : ImportContent
+    }
+
+    private fun readImport(file: File): ImportContent = try {
+      when {
+        !file.exists() -> ImportContent.Missing
+        file.length() > MAX_BYTES -> ImportContent.TooBig
+        else -> ImportContent.Text(file.readText())
+      }
+    } catch (e: Exception) {
+      ImportContent.Unreadable(e::class.java.simpleName)
+    }
+
+    private suspend fun import(content: ImportContent, tools: suspend () -> KeyTools): Summary {
+      val text = when (content) {
+        ImportContent.Missing -> return Summary(false, "nessun file $FILE_NAME: niente da caricare").also { Log.w(TAG, it.text) }
+        ImportContent.TooBig -> return Summary(false, "file troppo grande: nessuna chiave caricata").also { Log.w(TAG, it.text) }
+        is ImportContent.Unreadable -> return Summary(false, "file non leggibile (${content.type}): nessuna chiave caricata").also { Log.w(TAG, it.text) }
+        is ImportContent.Text -> content.text
       }
       val keys: Map<ProviderId, String>
       val skipped = mutableListOf<String>()
@@ -133,51 +205,74 @@ class KeysImportReceiver : BroadcastReceiver() {
         return Summary(false, "file non valido (${e::class.java.simpleName}): nessuna chiave caricata").also { Log.w(TAG, it.text) }
       }
       if (keys.isEmpty()) return Summary(false, "nessuna chiave nel file").also { Log.w(TAG, it.text) }
-      return try {
-        val engine = tools()
-        val outcomes = keys.map { (provider, key) ->
-          // Un servizio che non risponde non ferma gli altri.
-          val outcome = try {
-            engine.save(provider, key)
-            engine.verify(provider)
-          } catch (e: Throwable) {
-            if (e is CancellationException) throw e
-            "non riuscita (${e::class.java.simpleName})"
-          }
-          "${provider.id} $outcome"
+      val engine = try {
+        tools()
+      } catch (e: Throwable) {
+        if (e is CancellationException) throw e
+        return Summary(false, "salvataggio non riuscito (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
+      }
+      // Un servizio che non si salva non ferma gli altri, e non si dice «caricato».
+      val saved = mutableListOf<ProviderId>()
+      val failed = mutableListOf<String>()
+      for ((provider, key) in keys) {
+        try {
+          engine.save(provider, key)
+          saved += provider
+        } catch (e: Throwable) {
+          if (e is CancellationException) throw e
+          failed += "${provider.id} (${e::class.java.simpleName})"
         }
-        val loaded = keys.keys.joinToString(", ") { it.id }
-        val ignored = if (skipped.isEmpty()) "" else " · voci ignorate: ${skipped.size}"
-        Summary(true, "caricate: $loaded · verifica: ${outcomes.joinToString(", ")}$ignored").also { Log.i(TAG, it.text) }
-      } catch (e: Throwable) {
-        if (e is CancellationException) throw e
-        Summary(false, "salvataggio non riuscito (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
       }
+      val summary = buildString {
+        append("caricate: ").append(saved.joinToString(", ") { it.id }.ifEmpty { "nessuna" })
+        if (failed.isNotEmpty()) append(" · non salvate: ").append(failed.joinToString(", "))
+        if (skipped.isNotEmpty()) append(" · voci ignorate: ").append(skipped.size)
+        if (saved.isNotEmpty()) append(" · la verifica arriva nel registro")
+      }
+      return Summary(failed.isEmpty() && saved.isNotEmpty(), summary, saved).also { if (it.ok) Log.i(TAG, it.text) else Log.w(TAG, it.text) }
     }
 
-    private suspend fun clear(file: File, tools: suspend () -> KeyTools): Summary {
-      erase(file)
-      return try {
-        val engine = tools()
-        ProviderId.entries.forEach { engine.save(it, null) }
-        Summary(true, "tolte tutte le chiavi: ${ProviderId.entries.joinToString(", ") { it.id }}").also { Log.i(TAG, it.text) }
-      } catch (e: Throwable) {
-        if (e is CancellationException) throw e
-        Summary(false, "pulizia non riuscita (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
-      }
+    private suspend fun clear(tools: suspend () -> KeyTools): Summary = try {
+      val engine = tools()
+      ProviderId.entries.forEach { engine.save(it, null) }
+      Summary(true, "tolte tutte le chiavi: ${ProviderId.entries.joinToString(", ") { it.id }}").also { Log.i(TAG, it.text) }
+    } catch (e: Throwable) {
+      if (e is CancellationException) throw e
+      Summary(false, "pulizia non riuscita (${e::class.java.simpleName})").also { Log.w(TAG, it.text) }
     }
 
-    /** Cancella il file; se Android non lo lascia cancellare, almeno lo svuota. */
-    private fun erase(file: File) {
-      if (!file.exists()) return
-      if (runCatching { file.delete() }.getOrDefault(false)) return
-      runCatching { file.writeBytes(ByteArray(0)) }
-      if (!runCatching { file.delete() }.getOrDefault(false)) Log.w(TAG, "il file ${file.name} non si cancella: e' stato svuotato")
+    /**
+     * Cancella il file; se Android non lo lascia cancellare, almeno lo svuota. Vero solo se alla fine
+     * il file non c'e' piu' o e' vuoto: lo si controlla, non lo si spera.
+     */
+    private fun erase(file: File, files: ImportFileOps): Boolean {
+      if (!file.exists()) return true
+      if (!runCatching { files.delete(file) }.getOrDefault(false)) {
+        runCatching { files.truncate(file) }
+        if (!runCatching { files.delete(file) }.getOrDefault(false)) Log.w(TAG, "il file ${file.name} non si cancella")
+      }
+      val gone = runCatching { !file.exists() || file.length() == 0L }.getOrDefault(false)
+      if (gone && file.exists()) Log.w(TAG, "il file ${file.name} non si cancella: e' stato svuotato")
+      return gone
     }
   }
 
-  /** L'esito in parole, senza valori: va nel registro e torna ad adb. */
-  internal data class Summary(val ok: Boolean, val text: String)
+  /** L'esito in parole, senza valori: va nel registro e torna ad adb. [saved] sono i servizi da verificare. */
+  internal data class Summary(val ok: Boolean, val text: String, val saved: List<ProviderId> = emptyList())
+}
+
+/** Le operazioni sul file delle chiavi: un parametro, cosi' le prove simulano un file che non si toglie. */
+internal interface ImportFileOps {
+  fun delete(file: File): Boolean
+
+  /** Svuota il file; lancia se non ci riesce. */
+  fun truncate(file: File)
+}
+
+internal object RealImportFileOps : ImportFileOps {
+  override fun delete(file: File): Boolean = file.delete()
+
+  override fun truncate(file: File) = file.writeBytes(ByteArray(0))
 }
 
 /** Dove finiscono le chiavi: l'engine nell'app, un finto nelle prove. */
