@@ -203,6 +203,7 @@ class ReminderScheduler internal constructor(
       ReminderRescheduleWorker.enqueue(context)
       return
     }
+    if (archiveName == PAMPAI_DB_NAME) cancelLegacy(manager, entity.id, ReminderReceiver.ACTION_FIRE)
     val pending = pendingIntent(entity.id, archiveName = archiveName)
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entity.atMillis, pending)
@@ -223,6 +224,7 @@ class ReminderScheduler internal constructor(
       ReminderRescheduleWorker.enqueue(context)
       return
     }
+    if (archiveName == PAMPAI_DB_NAME) cancelLegacy(manager, id, ReminderReceiver.ACTION_SNOOZED_FIRE)
     val pending = pendingIntent(id, ReminderReceiver.ACTION_SNOOZED_FIRE, archiveName = archiveName)
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
@@ -245,10 +247,15 @@ class ReminderScheduler internal constructor(
     }
     // Cancella anche un eventuale PendingIntent legacy (senza URI d'archivio) su pampai.db.
     if (archiveName == null || archiveName == PAMPAI_DB_NAME) {
-      existingPendingIntent(id, action, archiveName = null)?.let {
-        manager.cancel(it)
-        it.cancel()
-      }
+      cancelLegacy(manager, id, action)
+    }
+  }
+
+  /** Toglie un eventuale token legacy (senza URI, di una versione prima di B5) per evitare duplicati su pampai.db. */
+  private fun cancelLegacy(manager: AlarmManager, id: Long, action: String) {
+    existingPendingIntent(id, action, archiveName = null)?.let {
+      manager.cancel(it)
+      it.cancel()
     }
   }
 

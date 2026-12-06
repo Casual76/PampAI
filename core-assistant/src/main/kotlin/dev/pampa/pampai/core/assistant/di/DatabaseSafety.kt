@@ -845,8 +845,10 @@ private fun existingRawCopy(file: File, label: String): File? {
  */
 internal fun checkMarkedCorruption(file: File, files: DatabaseFiles = RealDatabaseFiles): CorruptionCheck {
   if (!corruptMarker(file).exists()) return CorruptionCheck.None
-  // Il segno senza il suo archivio: lo guardera' la preparazione (file accanto, o un archivio da creare).
-  if (!file.exists()) return CorruptionCheck.Healthy
+  // Il segno senza il suo archivio: se restano file accanto (o un DB vuoto con dati accanto),
+  // non e' sano — lascia il segno e l'avviso intatti, e li fermera' `backupBeforeMigration` con ORPHAN_SIDES.
+  if (!file.exists()) return if (SIDE_SUFFIXES.any { File(file.path + it).exists() }) CorruptionCheck.None else CorruptionCheck.Healthy
+  if (file.length() == 0L && DATA_SIDES.any { File(file.path + it).length() > 0L }) return CorruptionCheck.None
   return try {
     corruptionCheckOf(if (hasHotJournal(file)) onTrialCopy(file, files, ::quickCheckLines) else openReadOnly(file).use(::quickCheckLines))
   } catch (e: Exception) {

@@ -3,7 +3,9 @@ package dev.pampa.pampai.core.assistant.reminders
 import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
@@ -359,5 +361,36 @@ class ReminderArchiveTest {
     assertTrue("emessa una sveglia senza archivio", scheduledAlarms().isEmpty())
     val pendingWorkers = WorkManager.getInstance(context).getWorkInfosForUniqueWork(ReminderRescheduleWorker.UNIQUE_NAME).get().count { !it.state.isFinished }
     assertEquals(1, pendingWorkers)
+  }
+
+  @Test
+  fun `schedule su pampai db sostituisce sveglia legacy`() {
+    val alarms = context.getSystemService(AlarmManager::class.java)
+    // Simula sveglia FIRE e SNOOZED_FIRE pre-aggiornamento (senza URI d'archivio).
+    val legacyFire = PendingIntent.getBroadcast(
+      context,
+      1,
+      Intent(context, ReminderReceiver::class.java).setAction(ReminderReceiver.ACTION_FIRE).putExtra(ReminderReceiver.EXTRA_ID, 1L),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    val legacySnooze = PendingIntent.getBroadcast(
+      context,
+      1,
+      Intent(context, ReminderReceiver::class.java).setAction(ReminderReceiver.ACTION_SNOOZED_FIRE).putExtra(ReminderReceiver.EXTRA_ID, 1L),
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 10_000L, legacyFire)
+    alarms.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, 20_000L, legacySnooze)
+    assertEquals(2, scheduledAlarms().size)
+
+    val entity = ReminderEntity(id = 1L, text = "Promemoria inventato", atMillis = 50_000L, repeat = ReminderRepeat.DAILY.name)
+    val scheduler = ReminderScheduler(context) { PAMPAI_DB_NAME }
+    scheduler.schedule(entity)
+    scheduler.scheduleSnooze(1L, 60_000L)
+
+    // Restano solo le due nuove sveglie con URI e EXTRA_ARCHIVE (nessun duplicato legacy).
+    val remaining = scheduledAlarms().map { shadowOf(it.operation).savedIntent }
+    assertEquals("duplicati legacy rimasti: $remaining", 2, remaining.size)
+    assertTrue(remaining.all { it.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE) == PAMPAI_DB_NAME && it.data == reminderIntentUri(PAMPAI_DB_NAME, 1L) })
   }
 }

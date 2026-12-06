@@ -296,4 +296,21 @@ class WalGuardTest {
     wal.writeBytes(walBytes)
     assertTrue(checkWalHeader(file) is WalHeaderCheck.Damaged)
   }
+
+  @Test
+  fun `corrupt marker e WAL orfano - ORPHAN_SIDES`() {
+    File(file.path + "-wal").writeBytes(byteArrayOf(1, 2, 3, 4))
+    val marker = corruptMarker(file)
+    marker.writeText("1000\n")
+    val recovery = DatabaseRecovery(context)
+    recovery.report(RecoveryNotice(1_000L, "", "pagina rovinata inventata", RecoveryKind.CORRUPTION_SEEN, archive = PAMPAI_DB_NAME))
+
+    val error = runCatching {
+      openDatabase(context, recovery, now = { 2_000L }).close()
+    }.exceptionOrNull()
+
+    assertTrue("atteso ORPHAN_SIDES: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.ORPHAN_SIDES)
+    assertTrue("il marcatore .corrupt e' stato cancellato con WAL orfano", marker.exists())
+    assertEquals("l'avviso CORRUPTION_SEEN e' stato tolto con WAL orfano", RecoveryKind.CORRUPTION_SEEN, recovery.notice.value?.kind)
+  }
 }
