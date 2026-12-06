@@ -1,8 +1,20 @@
 package dev.pampa.pampai
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
+import dev.pampa.pampai.core.assistant.db.DatabaseProblem
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DataStartupMarks
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.startup.DataStartupStep
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
 
 /**
  * La pagina d'avvio dell'Activity (correzioni della F12.pampai.1a): le pagine vere solo con i dati
@@ -11,6 +23,8 @@ import org.junit.Test
  * «degradato» (un database nuovo al posto di quello vero): con una causa che riprovare non fa passare
  * la pagina offre anche «Ricomincia con un archivio nuovo».
  */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], application = Application::class)
 class StartupScreenTest {
 
   @Test
@@ -39,5 +53,33 @@ class StartupScreenTest {
     assertEquals(StartupScreen.Failed("Le conversazioni salvate sono rovinate (inventato)", freshStart = true), startupScreen(damaged, waitedLong = false))
     val busy = DataStartupState.Failed("database", "Le conversazioni sono occupate (inventato)")
     assertEquals(StartupScreen.Failed("Le conversazioni sono occupate (inventato)", freshStart = false), startupScreen(busy, waitedLong = true))
+  }
+
+  /** Quarto giro (terza verifica di Sol, B2): due tentativi con lo stesso messaggio producono StartupScreen.Failed distinti. */
+  @Test
+  fun `due tentativi con lo stesso messaggio - StartupScreen distinti`() = runBlocking {
+    val failingStep = object : DataStartupStep {
+      override val key = "database"
+      override val order = 0
+      override val once = false
+
+      override suspend fun run() {
+        throw DatabaseUnavailableException(DatabaseProblem.CORRUPT, "rovinato (inventato)")
+      }
+    }
+    val marks = object : DataStartupMarks {
+      override fun isDone(key: String) = false
+      override fun markDone(key: String) = Unit
+    }
+    val startup = DataStartup(setOf(failingStep), marks, ApplicationProvider.getApplicationContext())
+
+    val first = startup.ensureStarted()
+    val second = startup.ensureStarted()
+
+    assertNotEquals(
+      "due tentativi con lo stesso messaggio producono lo stesso StartupScreen.Failed",
+      startupScreen(first, waitedLong = false),
+      startupScreen(second, waitedLong = false),
+    )
   }
 }

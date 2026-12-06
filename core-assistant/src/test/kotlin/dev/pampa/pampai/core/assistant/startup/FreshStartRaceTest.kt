@@ -14,10 +14,14 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -172,5 +176,57 @@ class FreshStartRaceTest {
     assertFalse(File(dir, ARCHIVE_STATE_FILE).exists())
     assertEquals(PAMPAI_DB_NAME, readArchiveState(dir).inUse)
     assertEquals("pampai-2.db", startFreshArchive(dir, "dopo la chiusura (inventato)", 2_000L).inUse)
+  }
+
+  /**
+   * Quarto giro (terza verifica di Sol, B2): due giri consecutivi con lo stesso errore devono
+   * produrre due `Failed` distinti (`!=`) cosi' `StateFlow` non li confla se il collector salta
+   * `Running`; `replaceArchive` rifiuta il primo e accetta il secondo.
+   */
+  @Test
+  fun `due fallimenti uguali - distinti in StateFlow e replaceArchive`() = runBlocking {
+    val database = Database()
+    val startup = startup(database)
+    val seen = java.util.Collections.synchronizedList(mutableListOf<DataStartupState.Failed>())
+    val firstSeen = CompletableDeferred<Unit>()
+    val resumeCollector = CompletableDeferred<Unit>()
+    val secondSeen = CompletableDeferred<Unit>()
+
+    val collector = launch(Dispatchers.Default) {
+      startup.state.collect { state ->
+        if (state is DataStartupState.Failed) {
+          seen += state
+          if (seen.size == 1) {
+            firstSeen.complete(Unit)
+            // Simula un collector UI che salta lo stato intermedio Running.
+            resumeCollector.await()
+          } else {
+            secondSeen.complete(Unit)
+          }
+        }
+      }
+    }
+
+    try {
+      val first = startup.ensureStarted() as DataStartupState.Failed
+      withTimeout(5_000) { firstSeen.await() }
+
+      val second = startup.ensureStarted() as DataStartupState.Failed
+      resumeCollector.complete(Unit)
+
+      assertNotEquals("due tentativi con lo stesso errore sono uguali: StateFlow li confla", first, second)
+      withTimeout(5_000) { secondSeen.await() }
+      assertEquals(listOf(first, second), seen.toList())
+
+      database.failing = false
+      val stale = startup.replaceArchive(first) { startFreshArchive(dir, first.notice, 7_000L) }
+      assertTrue("replaceArchive con il primo fallimento doveva rispondere NotOffered: $stale", stale is ArchiveSwitch.NotOffered)
+
+      val fresh = startup.replaceArchive(second) { startFreshArchive(dir, second.notice, 8_000L) }
+      assertTrue("replaceArchive con il secondo fallimento doveva riuscire: $fresh", fresh is ArchiveSwitch.Done && fresh.state == DataStartupState.Ready)
+    } finally {
+      resumeCollector.complete(Unit)
+      collector.cancel()
+    }
   }
 }

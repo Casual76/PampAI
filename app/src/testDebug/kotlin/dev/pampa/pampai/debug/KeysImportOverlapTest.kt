@@ -10,9 +10,11 @@ import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.junit.After
@@ -182,5 +184,87 @@ class KeysImportOverlapTest {
     val waits = KeysImportEntryPoint::class.java.methods.filter { DataStartup::class.java.isAssignableFrom(it.returnType) }.map { it.name }
 
     assertTrue("il caricatore aspetta ancora l'avvio dei dati: $waits", waits.isEmpty())
+  }
+
+  /**
+   * Quarto giro (terza verifica di Sol, B4): una verifica non cooperativa (ignora la cancellazione
+   * finche' non la sblocca la prova) supera `STOP_WAIT_MS`. Il secondo broadcast cancella subito il
+   * file in chiaro e chiude con `ok == false` senza scrivere sullo store; un terzo broadcast prima
+   * che la verifica finisca riceve lo stesso rifiuto; appena la verifica termina, il broadcast dopo
+   * riesce.
+   */
+  @Test
+  fun `verifica non cooperativa - rifiuta scritture finche' non finisce`() {
+    val events = Collections.synchronizedList(mutableListOf<String>())
+    val verifying = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val tools = object : KeyTools {
+      override suspend fun save(provider: ProviderId, key: String?) {
+        events += if (key == null) "tolta ${provider.id}" else "salvata ${provider.id}"
+      }
+
+      override suspend fun verify(provider: ProviderId): String = withContext(NonCancellable) {
+        verifying.complete(Unit)
+        release.await()
+        events += "verificata ${provider.id}"
+        "verificata"
+      }
+    }
+    file.writeText("""{"groq": "chiave-di-prova-groq"}""")
+
+    runBlocking {
+      var verifyJob: kotlinx.coroutines.Job? = null
+      try {
+        verifyJob = KeysImportReceiver.process(context, "import", tools = { tools }, timeoutMillis = 60_000L)
+        withTimeout(5_000) { verifying.await() }
+
+        // Secondo broadcast (import) mentre la verifica non cooperativa e' ancora viva.
+        file.writeText("""{"gemini": "chiave-di-prova-gemini"}""")
+        var secondSummary: KeysImportReceiver.Summary? = null
+        val secondFinished = CompletableDeferred<Unit>()
+        KeysImportReceiver.process(
+          context = context,
+          op = "import",
+          tools = { tools },
+          answer = { secondSummary = it },
+          finish = { secondFinished.complete(Unit) },
+          timeoutMillis = 60_000L,
+        )
+        assertTrue("il secondo broadcast non ha chiamato finish()", withTimeoutOrNull(5_000) { secondFinished.await() } != null)
+        assertFalse("il file in chiaro doveva essere cancellato subito", file.exists())
+        assertFalse("il secondo import doveva essere rifiutato (ok == false): $secondSummary", secondSummary?.ok != false)
+        assertFalse("il secondo import non doveva scrivere sullo store: $events", "salvata gemini" in events)
+
+        // Terzo broadcast (clear) ancora prima che la verifica finisca: la verifica deve restare tracciata.
+        var thirdSummary: KeysImportReceiver.Summary? = null
+        KeysImportReceiver.process(
+          context = context,
+          op = "clear",
+          tools = { tools },
+          answer = { thirdSummary = it },
+          timeoutMillis = 60_000L,
+        )
+        assertFalse("il terzo broadcast doveva ricevere lo stesso rifiuto: $thirdSummary", thirdSummary?.ok != false)
+        assertTrue("il terzo clear non doveva toccare lo store: $events", events.none { it.startsWith("tolta ") })
+
+        // La verifica finalmente termina: il quarto broadcast riesce.
+        release.complete(Unit)
+        withTimeout(5_000) { verifyJob?.join() }
+
+        var fourthSummary: KeysImportReceiver.Summary? = null
+        KeysImportReceiver.process(
+          context = context,
+          op = "clear",
+          tools = { tools },
+          answer = { fourthSummary = it },
+          timeoutMillis = 60_000L,
+        )
+        assertTrue("dopo la fine della verifica il broadcast doveva riuscire: $fourthSummary", fourthSummary?.ok == true)
+        assertTrue("il quarto clear doveva pulire le chiavi: $events", "tolta groq" in events)
+      } finally {
+        release.complete(Unit)
+        withTimeoutOrNull(5_000) { verifyJob?.join() }
+      }
+    }
   }
 }

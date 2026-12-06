@@ -1,0 +1,196 @@
+package dev.pampa.pampai.core.assistant.di
+
+import android.content.Context
+import androidx.room.Room
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.test.core.app.ApplicationProvider
+import dev.pampa.pampai.core.assistant.db.DatabaseProblem
+import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import java.io.File
+import java.io.IOException
+import java.io.RandomAccessFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Quarto giro della F12.pampai.1a (terza verifica di Sol, B1): un WAL sospetto o rovinato deve
+ * sempre fermare Room prima di ogni apertura o uscita veloce, anche alla versione corrente (v7),
+ * anche se la copia grezza fallisce e anche quando la firma del WAL e' intatta ma il checksum
+ * dell'intestazione e' danneggiato. Un errore di I/O leggendo il WAL e' una fermata riprovabile.
+ *
+ * Tutte le prove attraversano [openDatabase] su file veri (Robolectric, SQLite vero) con righe
+ * inventate.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class WalGuardTest {
+
+  private val context: Context = ApplicationProvider.getApplicationContext()
+  private val file: File get() = context.getDatabasePath(PAMPAI_DB_NAME)
+  private val dir: File get() = file.parentFile!!
+
+  private val noop6To7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) = Unit
+  }
+
+  private class FailingCopyFiles : DatabaseFiles {
+    override fun rename(from: File, to: File): Boolean = from.renameTo(to)
+
+    override fun copy(from: File, to: File) = throw IOException("disco pieno nella grezza (inventato)")
+
+    override fun delete(file: File): Boolean = file.delete()
+  }
+
+  @Before
+  fun pulisci() {
+    assertTrue("percorso troppo lungo per Windows (${dir.path.length}): accorcia il nome della prova", dir.path.length + 54 < 260)
+    dir.mkdirs()
+    dir.listFiles()?.forEach { it.deleteRecursively() }
+  }
+
+  private fun names(): List<String> = dir.list().orEmpty().sorted()
+
+  private fun group(): Map<String, ByteArray> =
+    listOf("", "-wal", "-journal").mapNotNull { suffix -> File(file.path + suffix).takeIf { it.exists() }?.let { suffix to it.readBytes() } }.toMap()
+
+  private fun assertSameGroup(before: Map<String, ByteArray>, label: String) {
+    val after = group()
+    assertEquals("$label: i file del gruppo sono cambiati (cartella: ${names()})", before.keys, after.keys)
+    before.forEach { (suffix, bytes) -> assertTrue("$label: $PAMPAI_DB_NAME$suffix ha cambiato byte", bytes.contentEquals(after.getValue(suffix))) }
+  }
+
+  private fun rawCopy(version: Int): File? =
+    names().firstOrNull { Regex("""${Regex.escape(PAMPAI_DB_NAME)}\.v$version-grezza-\d+(-\d+)?""").matches(it) }?.let { File(dir, it) }
+
+  /**
+   * Un archivio Room reale in modo WAL alla versione [version] nel file principale, con una riga
+   * confermata nel file principale e un ricordo confermato **solo nel WAL**.
+   */
+  private fun roomWal(version: Int) {
+    val source = Room.databaseBuilder(context, PampaiDatabase::class.java, "sorgente-b1.db").build()
+    val origin = context.getDatabasePath("sorgente-b1.db")
+    try {
+      val db = source.openHelper.writableDatabase
+      assertEquals("wal", db.query("PRAGMA journal_mode").use { it.moveToFirst(); it.getString(0) }.lowercase())
+      db.execSQL(
+        "INSERT INTO conversations (id, title, createdAtMillis, updatedAtMillis, lastProvider, source, pinned, loadedGroupsJson, autoTitled, plugin, `temporary`, activeLeafId) " +
+          "VALUES (1, 'Chat confermata inventata', 1000, 5000, 'groq', 'app', 0, NULL, 1, NULL, 0, NULL)",
+      )
+      if (version != PAMPAI_DB_VERSION) {
+        db.execSQL("PRAGMA user_version = $version")
+      }
+      db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { it.moveToFirst() }
+      db.execSQL("INSERT INTO memories (text, createdAtMillis, sourceConversationId, pinned) VALUES ('Ricordo inventato solo nel WAL', 2000, 1, 0)")
+      assertTrue("precondizione: WAL vuoto", File(origin.path + "-wal").length() >= 32L)
+      listOf("", "-wal").forEach { suffix -> File(origin.path + suffix).copyTo(File(file.path + suffix), overwrite = true) }
+    } finally {
+      source.close()
+    }
+    SQLITE_SUFFIXES.forEach { File(origin.path + it).delete() }
+    assertEquals("precondizione: versione nel file principale", version, readHeaderVersion(file))
+  }
+
+  @Test
+  fun `v6 con magic WAL rovinato - ferma Room e fa grezza`() {
+    roomWal(version = 6)
+    RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    val before = group()
+
+    val error = runCatching {
+      openDatabase(context, DatabaseRecovery(context), now = { 1_000L }, migrations = arrayOf(noop6To7)).close()
+    }.exceptionOrNull()
+
+    assertTrue("Room non si e' fermato con CORRUPT: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertSameGroup(before, "v6 magic WAL rovinato")
+    assertEquals("la versione e' cambiata: Room ha migrato", 6, readHeaderVersion(file))
+    val raw = rawCopy(6)
+    assertNotNull("manca la copia grezza: ${names()}", raw)
+    assertTrue(raw!!.readBytes().contentEquals(before.getValue("")))
+    assertTrue(File(raw.path + "-wal").readBytes().contentEquals(before.getValue("-wal")))
+  }
+
+  @Test
+  fun `v6 con WAL rovinato e grezza fallita - ferma comunque`() {
+    roomWal(version = 6)
+    RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    val before = group()
+
+    val error = runCatching {
+      openDatabase(context, DatabaseRecovery(context), files = FailingCopyFiles(), now = { 1_000L }, migrations = arrayOf(noop6To7)).close()
+    }.exceptionOrNull()
+
+    assertTrue("con grezza fallita Room non si e' fermato con CORRUPT: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertSameGroup(before, "v6 grezza fallita")
+    assertEquals("la versione e' cambiata: Room ha migrato", 6, readHeaderVersion(file))
+  }
+
+  @Test
+  fun `v7 con magic WAL rovinato - ferma Room e fa grezza`() {
+    roomWal(version = PAMPAI_DB_VERSION)
+    RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    val before = group()
+
+    val error = runCatching {
+      openDatabase(context, DatabaseRecovery(context), now = { 1_000L }).close()
+    }.exceptionOrNull()
+
+    assertTrue("su v7 corrente Room non si e' fermato con CORRUPT: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertSameGroup(before, "v7 magic WAL rovinato")
+    val raw = rawCopy(PAMPAI_DB_VERSION)
+    assertNotNull("manca la copia grezza: ${names()}", raw)
+    assertTrue(raw!!.readBytes().contentEquals(before.getValue("")))
+    assertTrue(File(raw.path + "-wal").readBytes().contentEquals(before.getValue("-wal")))
+  }
+
+  @Test
+  fun `WAL magic intatto e checksum rovinato - ferma Room`() {
+    roomWal(version = 6)
+    val wal = File(file.path + "-wal")
+    RandomAccessFile(wal, "rw").use { raf ->
+      raf.seek(24)
+      val checksum = ByteArray(8).also { raf.readFully(it) }
+      for (i in checksum.indices) checksum[i] = (checksum[i].toInt() xor 0xFF).toByte()
+      raf.seek(24)
+      raf.write(checksum)
+    }
+    val before = group()
+
+    val error = runCatching {
+      openDatabase(context, DatabaseRecovery(context), now = { 1_000L }, migrations = arrayOf(noop6To7)).close()
+    }.exceptionOrNull()
+
+    assertTrue("con checksum WAL danneggiato Room non si e' fermato con CORRUPT: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertSameGroup(before, "checksum WAL rovinato")
+    assertEquals("la versione e' cambiata: Room ha migrato", 6, readHeaderVersion(file))
+  }
+
+  @Test
+  fun `errore I-O leggendo il WAL - fermata riprovabile`() {
+    roomWal(version = PAMPAI_DB_VERSION)
+    // Una cartella al posto del file -wal provoca IOException in lettura senza essere corruzione SQLite.
+    val wal = File(file.path + "-wal")
+    assertTrue(wal.delete())
+    assertTrue(wal.mkdirs())
+
+    val error = runCatching {
+      openDatabase(context, DatabaseRecovery(context), now = { 1_000L }).close()
+    }.exceptionOrNull()
+
+    assertTrue("Room doveva fermarsi con errore riprovabile: $error", error is DatabaseUnavailableException)
+    val problem = (error as DatabaseUnavailableException).problem
+    assertFalse("un errore di I/O leggendo il WAL offre Ricomincia ($problem)", problem.freshStartOffered)
+    assertTrue(wal.isDirectory)
+  }
+}

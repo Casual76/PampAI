@@ -91,6 +91,37 @@ class ArchiveNoticesTest {
     assertNull("l'archivio passa per una sua copia", registry.read())
   }
 
+  /** Quarto giro (rifinitura CopyRegistry): versione, famiglia e digest devono essere coerenti. */
+  @Test
+  fun `registro con metadati incoerenti - non si legge`() {
+    val registry = CopyRegistry(dir, PAMPAI_DB_NAME)
+    val hex = "a".repeat(64)
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v3-backup|5|$hex|controllata|1000|$hex\n")
+    assertNull("v3-backup con versione 5 accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.vx-grezza-1000|6|$hex|grezza|1000|$hex\n")
+    assertNull("vx-grezza con versione positiva accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-backup|6|$hex|grezza|1000|$hex\n")
+    assertNull("backup con tipo grezza accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-grezza-1000|6|$hex|controllata|1000|$hex\n")
+    assertNull("grezza con tipo controllata accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-backup|6|abc|controllata|1000|$hex\n")
+    assertNull("digest non esadecimale a 64 caratteri accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-backup|6||controllata|1000|\n")
+    assertNull("digest vuoto su copia controllata accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-backup|6|$hex|controllata|1000|non-valido\n")
+    assertNull("source non valido accettato", registry.read())
+
+    registry.file.writeText("$PAMPAI_DB_NAME.v6-backup|6|$hex|controllata|1000|$hex\n$PAMPAI_DB_NAME.vx-grezza-1000|-1||grezza|1000|\n")
+    assertEquals(2, registry.read()?.size)
+  }
+
   /**
    * D8: un rinvio «Fra 10 min» in sospeso dell'archivio di prima, poi «Ricomincia». Prima il rinvio restava
    * e, con lo stesso numero, faceva suonare un promemoria nuovo dell'archivio nuovo. Ora vale solo per il

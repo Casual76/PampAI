@@ -4,6 +4,9 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseLockedException
 import android.database.sqlite.SQLiteDiskIOException
+import android.database.sqlite.SQLiteOutOfMemoryException
+import android.database.sqlite.SQLiteReadOnlyDatabaseException
+import android.database.sqlite.SQLiteTableLockedException
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
@@ -99,7 +102,18 @@ class TransientErrorsTest {
     }
   }
 
-  private fun failingMigration(error: () -> Throwable) = object : Migration(2, 3) {
+  /** Una v6 semplice, con una conversazione, da migrare verso v7. */
+  private fun v6() {
+    SQLiteDatabase.openOrCreateDatabase(file, null).use { db ->
+      db.execSQL("CREATE TABLE conversations (id INTEGER PRIMARY KEY, title TEXT)")
+      db.execSQL("INSERT INTO conversations (title) VALUES ('Una chat v6 inventata')")
+      db.version = 6
+    }
+  }
+
+  private fun failingMigration(error: () -> Throwable) = failingMigration(2, 3, error)
+
+  private fun failingMigration(from: Int, to: Int, error: () -> Throwable) = object : Migration(from, to) {
     override fun migrate(db: SupportSQLiteDatabase) = throw error()
   }
 
@@ -210,10 +224,10 @@ class TransientErrorsTest {
   }
 
   /**
-   * La regola intera: «Ricomincia» solo per le cause che riprovare non fa passare. L'archivio rovinato
-   * (lo dice SQLite), una migrazione che con questa PampAI non riesce (un errore di I/O o la memoria
-   * finita durante la migrazione sono OPEN_FAILED), dei file accanto che non tornano, uno stato
-   * dell'archivio senza senso. Mai per un errore passeggero.
+   * La regola intera (quarto giro, scelta D3): «Ricomincia» solo per le cause che un aggiornamento
+   * non risolve (corruzione confermata da SQLite, file accanto orfani, stato dell'archivio senza
+   * senso). Le migrazioni fallite si correggono con un aggiornamento dell'app e non offrono un
+   * archivio vuoto. Mai per un errore passeggero.
    */
   @Test
   fun `ricomincia solo per le cause che non passano`() {
@@ -222,12 +236,71 @@ class TransientErrorsTest {
     assertEquals(
       setOf(
         DatabaseProblem.CORRUPT,
-        DatabaseProblem.MIGRATION_FAILED,
-        DatabaseProblem.MIGRATION_FAILED_NO_COPY,
         DatabaseProblem.ORPHAN_SIDES,
         DatabaseProblem.ARCHIVE_STATE,
       ),
       offered,
     )
+  }
+
+  /** Quarto giro (B3): SQLiteOutOfMemoryException su archivio v6 -> OPEN_FAILED, solo «Riprova». */
+  @Test
+  fun `SQLiteOutOfMemoryException su v6 - OPEN_FAILED`() {
+    v6()
+
+    val problem = problemOf(migrations = arrayOf(failingMigration(6, 7) { SQLiteOutOfMemoryException("out of memory (inventato)") }))
+
+    assertEquals(DatabaseProblem.OPEN_FAILED, problem)
+    assertFalse(problem.freshStartOffered)
+  }
+
+  /** Quarto giro (B3): SQLiteTableLockedException su archivio v6 -> BUSY, solo «Riprova». */
+  @Test
+  fun `SQLiteTableLockedException su v6 - BUSY`() {
+    v6()
+
+    val problem = problemOf(migrations = arrayOf(failingMigration(6, 7) { SQLiteTableLockedException("database table is locked") }))
+
+    assertEquals(DatabaseProblem.BUSY, problem)
+    assertFalse(problem.freshStartOffered)
+  }
+
+  /** Quarto giro (B3): SQLiteReadOnlyDatabaseException su archivio v6 -> OPEN_FAILED, solo «Riprova». */
+  @Test
+  fun `SQLiteReadOnlyDatabaseException su v6 - OPEN_FAILED`() {
+    v6()
+
+    val problem = problemOf(migrations = arrayOf(failingMigration(6, 7) { SQLiteReadOnlyDatabaseException("attempt to write a readonly database") }))
+
+    assertEquals(DatabaseProblem.OPEN_FAILED, problem)
+    assertFalse(problem.freshStartOffered)
+  }
+
+  /** Quarto giro (B3): table locked (BUSY) nella copia grezza di afterHotJournal. */
+  @Test
+  fun `giornale caldo e table locked nella grezza - BUSY`() {
+    hotJournal()
+    val locked = FakeFiles { from, to ->
+      if (to.name.contains("-grezza")) throw SQLiteTableLockedException("database table is locked") else RealDatabaseFiles.copy(from, to)
+    }
+
+    val problem = problemOf(files = locked)
+
+    assertEquals(DatabaseProblem.BUSY, problem)
+    assertFalse(problem.freshStartOffered)
+  }
+
+  /** Quarto giro (B3): table locked (BUSY) nella copia di prova di afterHotJournal. */
+  @Test
+  fun `giornale caldo e table locked nella prova - BUSY`() {
+    hotJournal()
+    val locked = FakeFiles { from, to ->
+      if (to.name.contains(".prova.")) throw SQLiteTableLockedException("database table is locked") else RealDatabaseFiles.copy(from, to)
+    }
+
+    val problem = problemOf(files = locked)
+
+    assertEquals(DatabaseProblem.BUSY, problem)
+    assertFalse(problem.freshStartOffered)
   }
 }
