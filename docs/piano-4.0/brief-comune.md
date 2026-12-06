@@ -56,6 +56,11 @@ della skill dell'engine (F9.11).
   vengono rifiutate senza un motivo chiaro. La firma non si stampa mai.
 - Nella PampAI di prova le **letture** dalle app vere di Alessio sono permesse (D7 = B); le **scritture e gli invii**
   verso le app vere mai: nella variante di prova sono spenti nel codice (PA-24) e non si riaccendono per una prova.
+- **Chi lavora sui dispositivi** (regola di Alessio del 6/12): un agente che lavora solo su telefono, tablet o emulatore
+  senza modificare codice (raccoglie dati, cerca problemi) è **GPT-6.2 Sol xhigh**. Può chiamare **un agente Gemini solo
+  per analizzare i video** (`antigravity`, `gemini-4-hydrogen`, `thought_level: high`), se il brief lo dice. Analizza
+  **tutte** le immagini e i video raccolti cercando incoerenze e difetti visivi **in tutta l'app**, e negli esiti scrive
+  la sezione «Difetti visivi in tutta l'app».
 - **Telefono e tablet sono condivisi**: mai di tua iniziativa. Li chiede l'orchestratore al thread dell'engine, che dà la
   finestra e controlla il copione (APK con SHA-256, passi, ripristino) prima del via.
 - Sui dispositivi: `--user 0` sempre; mai il foglio di condivisione di Android; mai il tasto di accensione; con «Apri
