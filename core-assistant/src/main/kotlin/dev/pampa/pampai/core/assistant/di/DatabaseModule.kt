@@ -2,6 +2,10 @@ package dev.pampa.pampai.core.assistant.di
 
 import dev.pampa.pampai.core.assistant.durable.*
 import android.content.Context
+import android.database.sqlite.SQLiteDatabaseCorruptException
+import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteException
+import android.database.sqlite.SQLiteFullException
 import android.os.Looper
 import android.util.Log
 import androidx.room.Room
@@ -18,7 +22,9 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dev.pampa.pampai.core.assistant.db.AttachmentDao
 import dev.pampa.pampai.core.assistant.db.ConversationDao
+import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
 import dev.pampa.pampai.core.assistant.db.MemoryDao
 import dev.pampa.pampai.core.assistant.db.MessageDao
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
@@ -29,6 +35,8 @@ import dev.pampa.pampai.core.assistant.db.RecoveryNotice
 import dev.pampa.pampai.core.assistant.db.ReminderDao
 import dev.pampa.pampai.core.assistant.db.RunDao
 import dev.pampa.pampai.core.assistant.db.UsageEventDao
+import java.io.File
+import java.io.IOException
 import javax.inject.Singleton
 import kotlinx.serialization.json.Json
 
@@ -41,16 +49,13 @@ object DatabaseModule {
 
   /**
    * Il database, aperto subito e non alla prima query: e' l'unico modo di vedere un errore di
-   * migrazione in un punto solo. Aperto alla prima query, l'errore saltava fuori dentro qualche
-   * `runCatching` (e le conversazioni sembravano sparite) o, peggio, faceva cadere l'app a ogni
-   * avvio. Dalla F12.pampai.1a la prima richiesta arriva dall'avvio dei dati (`DataStartup`), su
-   * IO: chi lo inietta sul filo principale prima di lui lo fa aprire li' (e il registro lo dice).
+   * migrazione in un punto solo. La prima richiesta arriva dall'avvio dei dati (`DataStartup`), su IO.
    *
-   * Prima di aprirlo, la copia di sicurezza ([backupBeforeMigration]) quando la versione sul disco
-   * non e' quella dell'app: l'app non fa backup (`allowBackup=false`) e una migrazione andata male
-   * non deve costare le conversazioni. Se l'apertura fallisce lo stesso, i file rotti si mettono da
-   * parte ([moveAside]) senza mai cancellarli, si riparte da un database vuoto e [DatabaseRecovery]
-   * lo dice alla UI: mai un'app che non parte piu'.
+   * Se il database non si apre, qui **si lancia** ([DatabaseUnavailableException]): Hilt non tiene da
+   * parte un singleton che non e' nato, l'avvio dei dati finisce in un fallimento con la causa, e la
+   * prossima richiesta (il «Riprova» della UI, il prossimo avvio) ritenta da capo. Mai un database
+   * vuoto al posto di quello dell'utente, salvo un file davvero rovinato, messo da parte intero
+   * (vedi [openDatabase]).
    */
   @Provides
   @Singleton
@@ -73,8 +78,29 @@ object DatabaseModule {
 }
 
 /**
- * L'apertura vera, con le sue parti come parametri per le prove: la versione dell'app ([targetVersion]),
- * le operazioni sui file ([files], per simulare un disco pieno o un file che non si rinomina) e l'ora.
+ * L'apertura vera, tutta dentro il lucchetto del database ([DatabaseLock]), in quest'ordine:
+ *
+ * 1. uno spostamento da parte rimasto a meta' si completa (o si annulla) prima di tutto: se non si
+ *    puo', non si apre niente;
+ * 2. un `-wal`, `-shm` o `-journal` senza il suo database si mette da parte;
+ * 3. un database segnato rovinato dopo un'apertura (`<nome>.corrupt`) si controlla: copia grezza e
+ *    `quick_check`; davvero rovinato, si mette da parte;
+ * 4. la versione e la copia di sicurezza ([backupBeforeMigration]): con i dati di una PampAI piu' nuova
+ *    ci si ferma qui, senza scrivere niente;
+ * 5. Room, senza nessun ritorno indietro distruttivo.
+ *
+ * Se Room non apre: **solo un file davvero rovinato** (SQLite dice «corrotto» o «non e' un database»)
+ * si mette da parte, tutto intero, e se ne apre uno nuovo con l'avviso per la UI. Per ogni altro errore
+ * (disco pieno, I/O, file occupato, memoria finita, una migrazione che lancia, la validazione di Room)
+ * il file resta dov'e' e si lancia [DatabaseUnavailableException] con la causa vera. Lo stesso se lo
+ * spostamento da parte non si completa.
+ *
+ * Il database aperto porta [PampaiDatabase.degradedReason] quando e' quello nuovo al posto di uno messo
+ * da parte (adesso o in un avvio di prima, finche' l'avviso e' aperto): l'avvio dei dati non fa girare
+ * su di lui i passi che si fanno una volta sola.
+ *
+ * Le parti sono parametri per le prove: la versione dell'app ([targetVersion]), le operazioni sui file
+ * ([files]), l'ora ([now]) e le migrazioni ([migrations]).
  */
 internal fun openDatabase(
   context: Context,
@@ -82,79 +108,184 @@ internal fun openDatabase(
   targetVersion: Int = PAMPAI_DB_VERSION,
   files: DatabaseFiles = RealDatabaseFiles,
   now: () -> Long = System::currentTimeMillis,
+  migrations: Array<out Migration> = PAMPAI_MIGRATIONS,
 ): PampaiDatabase {
   warnIfMainThread()
   val file = context.getDatabasePath(PAMPAI_DB_NAME)
+  return DatabaseLock.withLock(file) { openLocked(context, file, recovery, targetVersion, files, now, migrations) }
+}
+
+private fun openLocked(
+  context: Context,
+  file: File,
+  recovery: DatabaseRecovery,
+  targetVersion: Int,
+  files: DatabaseFiles,
+  now: () -> Long,
+  migrations: Array<out Migration>,
+): PampaiDatabase {
+  // 1. Uno spostamento interrotto.
+  when (val pending = completePendingMove(file, files)) {
+    PendingMove.None -> Unit
+    is PendingMove.Completed -> {
+      Log.w(TAG, "spostamento interrotto completato: ${pending.target}")
+      recovery.report(RecoveryNotice(now(), pending.target, pending.reason.ifBlank { "spostamento interrotto, completato all'avvio" }, RecoveryKind.RESET))
+    }
+    is PendingMove.RolledBack -> Log.w(TAG, pending.reason)
+    is PendingMove.Stuck -> throw DatabaseUnavailableException(DatabaseProblem.KEPT_IN_PLACE, pending.reason)
+  }
+
+  // 2. I file accanto rimasti senza il loro database.
+  when (val orphans = moveOrphans(file, now(), files)) {
+    null -> Unit
+    is MoveAsideResult.Moved -> Log.w(TAG, "file accanto senza database messi da parte: ${orphans.name}")
+    is MoveAsideResult.KeptInPlace -> throw DatabaseUnavailableException(DatabaseProblem.KEPT_IN_PLACE, "file accanto senza database: ${orphans.reason}")
+    is MoveAsideResult.Incomplete -> throw DatabaseUnavailableException(DatabaseProblem.KEPT_IN_PLACE, "file accanto senza database: ${orphans.reason}")
+  }
+
+  // 3. Un database segnato rovinato dopo un'apertura.
+  when (val check = checkMarkedCorruption(file, now(), files)) {
+    CorruptionCheck.None -> Unit
+    is CorruptionCheck.Healthy -> {
+      Log.i(TAG, "il database segnato rovinato passa quick_check: tolgo il segno (copia grezza: ${check.rawCopy?.name})")
+      recovery.clear(RecoveryKind.CORRUPTION_SEEN)
+    }
+    is CorruptionCheck.Damaged -> {
+      setAside(file, check.reason, recovery, now(), files)
+      files.delete(corruptMarker(file))
+    }
+  }
+
+  // 4. La versione e la copia di sicurezza.
   val backup = try {
     backupBeforeMigration(file, targetVersion, now(), files)
-  } catch (e: Throwable) {
-    BackupResult.Failed(e.message ?: e::class.java.simpleName)
+  } catch (e: Exception) {
+    BackupResult.Failed(describe(e))
   }
   when (backup) {
+    is BackupResult.Newer -> throw DatabaseUnavailableException(DatabaseProblem.NEWER_DATA, "versione ${backup.version} sul telefono, ${targetVersion} in questa PampAI")
     is BackupResult.Done -> Log.i(TAG, "copia di sicurezza della versione ${backup.version} in ${backup.file.name}")
+    is BackupResult.AlreadyThere -> Log.i(TAG, "copia di sicurezza della versione ${backup.version} gia' fatta: ${backup.file.name}")
+    is BackupResult.Raw -> Log.w(TAG, "copia controllata non riuscita (${backup.reason}): copia grezza in ${backup.file.name}")
     is BackupResult.Failed -> {
       Log.w(TAG, "copia di sicurezza non riuscita, si va avanti: ${backup.reason}")
       recovery.report(RecoveryNotice(now(), "", backup.reason, RecoveryKind.BACKUP_FAILED))
     }
     BackupResult.NotNeeded -> Unit
   }
-  val database = buildDatabase(context)
-  return try {
+
+  // 5. Room.
+  val database = buildDatabase(context, file, recovery, now, migrations)
+  try {
     database.openHelper.writableDatabase
-    database
   } catch (e: Throwable) {
-    Log.e(TAG, "il database non si apre: lo metto da parte e ne apro uno nuovo", e)
     runCatching { database.close() }
-    val at = now()
-    val reason = e.message ?: e::class.java.simpleName
-    when (val moved = moveAside(file, at, files)) {
-      is MoveAsideResult.Moved -> recovery.report(RecoveryNotice(at, moved.name, reason, RecoveryKind.RESET))
-      is MoveAsideResult.KeptInPlace -> {
-        Log.e(TAG, "il database non si sposta: resta dov'e', intero (${moved.reason})")
-        recovery.report(RecoveryNotice(at, "", "$reason · ${moved.reason}", RecoveryKind.KEPT_IN_PLACE))
-      }
+    if (!isCorruption(e)) {
+      Log.e(TAG, "il database non si apre: resta dov'e', intero", e)
+      throw DatabaseUnavailableException(classify(e, file, targetVersion), describe(e), e)
     }
-    val fresh = buildDatabase(context)
-    // Se non si apre nemmeno questo (disco pieno, o il file rimasto al suo posto) gli errori usciranno
-    // alle query, dove sono gia' gestiti: qui l'importante e' non cadere, e non cancellare niente.
-    runCatching { fresh.openHelper.writableDatabase }.onFailure { Log.e(TAG, "anche il database nuovo non si apre", it) }
-    fresh
+    Log.e(TAG, "il database e' rovinato: lo metto da parte intero e ne apro uno nuovo", e)
+    setAside(file, describe(e), recovery, now(), files)
+    val fresh = buildDatabase(context, file, recovery, now, migrations)
+    try {
+      fresh.openHelper.writableDatabase
+    } catch (again: Throwable) {
+      runCatching { fresh.close() }
+      throw DatabaseUnavailableException(classify(again, file, targetVersion), describe(again), again)
+    }
+    return fresh.also { it.degradedReason = degradedReason(recovery) }
+  }
+  return database.also { it.degradedReason = degradedReason(recovery) }
+}
+
+/**
+ * Mette da parte un database davvero rovinato e lo dice alla UI ([RecoveryKind.RESET]). Se lo
+ * spostamento non si completa, lancia: niente database nuovo accanto a un gruppo diviso o rimasto.
+ */
+private fun setAside(file: File, reason: String, recovery: DatabaseRecovery, at: Long, files: DatabaseFiles) {
+  when (val moved = moveAside(file, at, files, reason = reason)) {
+    is MoveAsideResult.Moved -> recovery.report(RecoveryNotice(at, moved.name, reason, RecoveryKind.RESET))
+    is MoveAsideResult.KeptInPlace -> throw DatabaseUnavailableException(DatabaseProblem.KEPT_IN_PLACE, "$reason · ${moved.reason}")
+    is MoveAsideResult.Incomplete -> throw DatabaseUnavailableException(DatabaseProblem.KEPT_IN_PLACE, "$reason · ${moved.reason}")
   }
 }
 
-private fun buildDatabase(context: Context): PampaiDatabase =
+/** Il database e' quello nuovo al posto di uno messo da parte finche' l'avviso «ripartite da zero» e' aperto. */
+private fun degradedReason(recovery: DatabaseRecovery): String? =
+  recovery.notice.value?.takeIf { it.kind == RecoveryKind.RESET }?.let { "conversazioni ripartite da zero: le vecchie sono in ${it.movedTo.ifBlank { "una copia" }}" }
+
+/**
+ * Vero solo per un file davvero rovinato: SQLite dice «corrotto» (`SQLITE_CORRUPT`) o «questo non e' un
+ * database» (`SQLITE_NOTADB`), che Android traduce tutti e due in [SQLiteDatabaseCorruptException].
+ * Si guarda tutta la catena delle cause (Room e l'open helper a volte avvolgono l'errore).
+ */
+internal fun isCorruption(error: Throwable): Boolean = generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(10).any { e ->
+  e is SQLiteDatabaseCorruptException ||
+    (e is SQLiteException && e.message.orEmpty().let { it.contains("file is not a database") || it.contains("database disk image is malformed") })
+}
+
+/** La causa di un'apertura fallita, per l'avviso giusto. */
+private fun classify(error: Throwable, file: File, targetVersion: Int): DatabaseProblem {
+  val chain = generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(10).toList()
+  return when {
+    chain.any { it is SQLiteFullException || it.message.orEmpty().contains("No space left", ignoreCase = true) || it.message.orEmpty().contains("disk is full") } -> DatabaseProblem.DISK_FULL
+    chain.any { it is SQLiteDatabaseLockedException || it.message.orEmpty().contains("database is locked") } -> DatabaseProblem.BUSY
+    readVersion(file) > targetVersion -> DatabaseProblem.NEWER_DATA
+    chain.any { it is OutOfMemoryError } -> DatabaseProblem.OPEN_FAILED
+    readVersion(file) in 1 until targetVersion -> DatabaseProblem.MIGRATION_FAILED
+    chain.any { it is IOException } -> DatabaseProblem.OPEN_FAILED
+    else -> DatabaseProblem.OPEN_FAILED
+  }
+}
+
+private fun buildDatabase(context: Context, file: File, recovery: DatabaseRecovery, now: () -> Long, migrations: Array<out Migration>): PampaiDatabase =
   Room.databaseBuilder(context, PampaiDatabase::class.java, PAMPAI_DB_NAME)
-    // Un file rovinato non si cancella: lo mette da parte openDatabase (vedi KeepCorruptOpenHelperFactory).
-    .openHelperFactory(KeepCorruptOpenHelperFactory())
-    .addMigrations(*PAMPAI_MIGRATIONS)
-    // Solo all'indietro (una versione vecchia installata sopra una nuova) si ricomincia da zero, dopo
-    // la copia di sicurezza. In avanti ogni versione ha la sua migrazione, verificata sugli schemi in
-    // core-assistant/schemas: un buco deve fallire in sviluppo, non cancellare in silenzio le
-    // conversazioni dell'utente.
-    .fallbackToDestructiveMigrationOnDowngrade(dropAllTables = true)
+    // Un file rovinato non si cancella mai: prima dell'apertura lo mette da parte openDatabase, dopo
+    // lascia un segno per il prossimo avvio (vedi KeepCorruptOpenHelperFactory).
+    .openHelperFactory(KeepCorruptOpenHelperFactory { markCorrupted(file, recovery, now()) })
+    .addMigrations(*migrations)
+    // Nessun fallbackToDestructiveMigration*, nemmeno all'indietro: una versione sul disco piu' nuova
+    // la ferma gia' openDatabase, e se Room la vede lo stesso (un'intestazione vecchia) lancia, e il
+    // file resta. In avanti ogni versione ha la sua migrazione, verificata sugli schemi in
+    // core-assistant/schemas: un buco deve fallire, non cancellare le conversazioni dell'utente.
     .build()
+
+/**
+ * SQLite ha trovato una pagina rovinata dopo un'apertura riuscita (una query): un segno su disco
+ * (`<nome>.corrupt`, scritto in modo atomico) perche' il prossimo avvio controlli il file, e l'avviso
+ * alla UI. Il file non si tocca.
+ */
+private fun markCorrupted(file: File, recovery: DatabaseRecovery, at: Long) {
+  try {
+    writeAtomically(corruptMarker(file), "$at\n")
+  } catch (e: Exception) {
+    Log.e(TAG, "il segno del database rovinato non si scrive", e)
+  }
+  recovery.report(RecoveryNotice(at, "", "SQLite ha trovato una pagina rovinata", RecoveryKind.CORRUPTION_SEEN))
+}
 
 /**
  * L'open helper di Room con una differenza sola: **un database rovinato non si cancella**.
  *
  * Quando SQLite dice «corrotto» (anche «questo non e' un database»), Android chiama `onCorruption`
  * del callback dell'open helper; quello di serie di `SupportSQLiteOpenHelper.Callback`, che Room non
- * cambia, cancella il file (con WAL e giornale) e ne apre uno vuoto. Cosi' l'apertura «riusciva» e
- * [moveAside] non vedeva mai il file: le conversazioni sparivano senza avviso e senza copia. (Lo
- * stesso faceva la lettura della versione prima della copia di sicurezza: vedi `openReadOnly` in
- * `DatabaseSafety.kt`.)
+ * cambia, cancella il file (con WAL e giornale) e ne apre uno vuoto.
  *
- * Qui `onCorruption` lo scrive nel registro e basta: all'apertura Android riprova una volta, fallisce
- * di nuovo, e l'errore arriva a [openDatabase], che mette i file da parte e lo dice alla UI. Durante
- * una query l'errore arriva a chi l'ha fatta, come prima, ma il file resta.
+ * Qui `onCorruption` non cancella niente. Durante l'apertura lo scrive nel registro e basta: Android
+ * riprova una volta, fallisce di nuovo, e l'errore arriva a [openDatabase], che mette i file da parte.
+ * Dopo un'apertura riuscita (una query che trova una pagina rovinata) chiama [onCorruptionAfterOpen],
+ * che lascia il segno per il prossimo avvio e avvisa la UI; l'errore arriva a chi ha fatto la query.
  */
 internal class KeepCorruptOpenHelperFactory(
   private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
+  private val onCorruptionAfterOpen: () -> Unit = {},
 ) : SupportSQLiteOpenHelper.Factory {
 
   override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
     val room = configuration.callback
     val keeping = object : SupportSQLiteOpenHelper.Callback(room.version) {
+      @Volatile private var opened = false
+
       override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
 
       override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
@@ -163,10 +294,18 @@ internal class KeepCorruptOpenHelperFactory(
 
       override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onDowngrade(db, oldVersion, newVersion)
 
-      override fun onOpen(db: SupportSQLiteDatabase) = room.onOpen(db)
+      override fun onOpen(db: SupportSQLiteDatabase) {
+        room.onOpen(db)
+        opened = true
+      }
 
       override fun onCorruption(db: SupportSQLiteDatabase) {
-        Log.e(TAG, "SQLite dice che il database e' rovinato: non lo cancello, lo mettera' da parte l'apertura")
+        if (!opened) {
+          Log.e(TAG, "SQLite dice che il database e' rovinato: non lo cancello, lo mettera' da parte l'apertura")
+          return
+        }
+        Log.e(TAG, "SQLite ha trovato una pagina rovinata: non cancello niente, il prossimo avvio controlla il file")
+        runCatching { onCorruptionAfterOpen() }.onFailure { Log.e(TAG, "segno del database rovinato non lasciato", it) }
       }
     }
     return delegate.create(

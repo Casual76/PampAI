@@ -9,6 +9,8 @@ import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.DatabaseProblem
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
 import dev.pampa.pampai.core.assistant.db.RecoveryKind
 import dev.pampa.pampai.core.assistant.db.RecoveryNotice
 import java.io.File
@@ -25,9 +27,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * La copia di sicurezza vera e lo spostamento che non cancella (F12.pampai.1a, G1 delle critiche),
- * su file veri (Robolectric, SQLite vero): un database v7 scritto da Room con le righe solo nel WAL,
- * la copia controllata, il disco pieno, le copie da tenere, una migrazione andata male e il ripristino.
+ * La copia di sicurezza vera e lo spostamento che non cancella (F12.pampai.1a, G1 delle critiche, e
+ * il giro di correzioni dopo), su file veri (Robolectric, SQLite vero): un database v7 scritto da Room
+ * con le righe solo nel WAL, la copia controllata, la copia grezza, il disco pieno, i dati di una
+ * versione piu' nuova, le copie da tenere, un file rovinato messo da parte e il ripristino.
  *
  * Tutte le righe sono inventate: una conversazione ad albero con due versioni di una risposta, un
  * allegato, dei ricordi (uno ha la faccia di una chiave, ma non lo e'), un consumo, un promemoria.
@@ -47,11 +50,13 @@ class DatabaseBackupTest {
     val onDelete: (File) -> Boolean = { it.delete() },
   ) : DatabaseFiles {
     val copies = mutableListOf<String>()
+    val targets = mutableListOf<String>()
 
     override fun rename(from: File, to: File): Boolean = onRename(from, to)
 
     override fun copy(from: File, to: File) {
       copies += from.name
+      targets += to.name
       onCopy(from, to)
     }
 
@@ -60,6 +65,8 @@ class DatabaseBackupTest {
 
   @Before
   fun pulisci() {
+    // Robolectric mette il nome della prova nella cartella: oltre i 259 caratteri di Windows SQLite non apre i file.
+    assertTrue("percorso troppo lungo per Windows (${dir.path.length}): accorcia il nome della prova", dir.path.length + 54 < 260)
     dir.mkdirs()
     dir.listFiles()?.forEach { it.deleteRecursively() }
   }
@@ -148,8 +155,9 @@ class DatabaseBackupTest {
 
   // --- la copia ----------------------------------------------------------------------------------
 
+  /** Una v7 in WAL: la copia ha anche le righe che stanno solo nel WAL, senza temporanei rimasti, e l'originale e' com'era. */
   @Test
-  fun `una v7 in WAL - la copia ha anche le righe che stanno solo nel WAL`() {
+  fun `v7 in WAL - la copia ha le righe che stanno solo nel WAL`() {
     walDatabaseV7()
 
     val result = backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L)
@@ -164,21 +172,34 @@ class DatabaseBackupTest {
     assertSeeded(file)
   }
 
+  /**
+   * Una copia controllata che non passa il controllo due volte (qui si rovina scrivendola): si toglie,
+   * si ritenta una volta, e alla fine resta una copia **grezza**, coi byte giusti ma senza il nome di
+   * una copia controllata. Prima della correzione: «Failed» e nessuna copia.
+   */
   @Test
-  fun `una copia senza il WAL non passa il controllo - si toglie, si ritenta una volta e si dice`() {
+  fun `due copie che non passano il controllo - resta la grezza`() {
     walDatabaseV7()
-    val withoutWal = TestFiles(onCopy = { from, to -> if (!from.name.endsWith("-wal")) RealDatabaseFiles.copy(from, to) })
+    val spoiled = TestFiles(onCopy = { from, to ->
+      RealDatabaseFiles.copy(from, to)
+      if (to.name.contains("-backup")) RandomAccessFile(to, "rw").use { it.setLength(it.length() / 2) }
+    })
 
-    val result = backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L, files = withoutWal)
+    val result = backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L, files = spoiled)
 
-    assertTrue("$result", result is BackupResult.Failed)
-    assertEquals(2, withoutWal.copies.count { it == PAMPAI_DB_NAME })
-    assertTrue(names().toString(), names().none { it.contains("-backup") })
+    assertTrue("$result", result is BackupResult.Raw)
+    assertEquals(2, spoiled.targets.count { it.contains("-backup") })
+    assertTrue(names().toString(), names().none { it.contains("-backup") || it.contains(".tmp") })
+    val raw = (result as BackupResult.Raw).file
+    assertEquals("$PAMPAI_DB_NAME.v$PAMPAI_DB_VERSION-grezza-1000", raw.name)
+    assertTrue("la grezza non ha i byte dell'originale", sameBytes(file, raw))
+    assertSeeded(raw)
     assertSeeded(file)
   }
 
+  /** Una copia rovinata si toglie, e la seconda, buona, prende il nome vero. */
   @Test
-  fun `una copia rovinata si toglie e la seconda, buona, prende il nome vero`() {
+  fun `copia rovinata tolta - la seconda, buona, prende il nome`() {
     walDatabaseV7()
     var first = true
     val oneBadCopy = TestFiles(onCopy = { from, to ->
@@ -197,8 +218,9 @@ class DatabaseBackupTest {
     assertTrue(names().toString(), names().none { it.contains(".tmp") })
   }
 
+  /** Il disco pieno durante la copia, prima di una migrazione: nessuna copia, l'avviso, e il database (intero) si apre. */
   @Test
-  fun `disco pieno - niente copia, un avviso per la UI e il database si apre lo stesso`() {
+  fun `disco pieno nella copia - avviso, e il database si apre`() {
     walDatabaseV7()
     val full = TestFiles(onCopy = { _, _ -> throw IOException("No space left on device (inventato)") })
     val recovery = DatabaseRecovery(context)
@@ -213,19 +235,28 @@ class DatabaseBackupTest {
     val notice = recovery.notice.value
     assertEquals(RecoveryKind.BACKUP_FAILED, notice?.kind)
     assertEquals("Copia di sicurezza non riuscita", notice?.title)
-    assertTrue(names().toString(), names().none { it.contains("-backup") })
+    assertTrue(names().toString(), names().none { it.contains("-backup") || it.contains("-grezza") || it.contains(".tmp") })
     // L'avviso resta anche se il processo muore prima che la UI lo mostri.
     assertEquals(RecoveryKind.BACKUP_FAILED, DatabaseRecovery(context).notice.value?.kind)
   }
 
+  /**
+   * I dati di una PampAI piu' nuova: niente copia (non serve, non si tocca niente), e l'apertura si
+   * ferma con il suo motivo. Prima: una copia e poi Room che cancellava tutte le tabelle.
+   */
   @Test
-  fun `una versione piu' nuova di quella dell'app si copia prima che Room cancelli tutto`() {
-    plainDatabase(PAMPAI_DB_VERSION + 1)
+  fun `dati di una versione piu' nuova - niente copia, apertura ferma`() {
+    plainDatabase(PAMPAI_DB_VERSION + 1, rows = 3)
+    val before = file.readBytes()
 
-    val result = backupBeforeMigration(context, PAMPAI_DB_NAME)
+    assertEquals(BackupResult.Newer(PAMPAI_DB_VERSION + 1), backupBeforeMigration(context, PAMPAI_DB_NAME))
+    val error = runCatching { openDatabase(context, DatabaseRecovery(context)) }.exceptionOrNull()
 
-    assertTrue("$result", result is BackupResult.Done)
-    assertEquals("$PAMPAI_DB_NAME.v${PAMPAI_DB_VERSION + 1}-backup", (result as BackupResult.Done).file.name)
+    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.NEWER_DATA)
+    assertTrue(error!!.message!!, error.message!!.contains("aggiorna PampAI"))
+    assertTrue("il file e' cambiato", file.readBytes().contentEquals(before))
+    assertEquals(listOf("3"), rows(file, "SELECT COUNT(*) FROM ricordi"))
+    assertTrue(names().toString(), names().none { it.contains("-backup") || it.contains("broken") })
   }
 
   @Test
@@ -236,28 +267,31 @@ class DatabaseBackupTest {
     assertTrue(names().toString(), names().none { it.contains("-backup") })
   }
 
+  /**
+   * Una copia fatta non si sovrascrive (una riga in piu', come una migrazione interrotta e ripresa: la
+   * copia nuova prende un altro nome), una copia con gli stessi byte non si rifa', la v3 non si tocca.
+   * La rotazione vera (due versioni, 30 giorni, la v7) e' in `DatabaseCorrectionsTest`.
+   */
   @Test
-  fun `si tengono le ultime due copie, una copia fatta non si sovrascrive, la v3 non si tocca`() {
+  fun `una copia fatta non si sovrascrive, la v3 non si tocca`() {
     val older = PAMPAI_DB_VERSION - 1
     plainDatabase(older, rows = 1)
     val v3 = File(dir, "$PAMPAI_DB_NAME.v3-backup").apply { writeText("la copia storica inventata della v3"); setLastModified(10L) }
 
     val first = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 1_000_000L) as BackupResult.Done
     assertEquals("$PAMPAI_DB_NAME.v$older-backup", first.file.name)
-    // Una riga in piu' (una migrazione interrotta e ripresa, per dire): la prima copia non cambia.
     plainDatabase(older, rows = 1)
     val second = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 2_000_000L) as BackupResult.Done
     assertEquals("$PAMPAI_DB_NAME.v$older-backup.2000000", second.file.name)
     assertEquals(listOf("1"), rows(first.file, "SELECT COUNT(*) FROM ricordi"))
     assertEquals(listOf("2"), rows(second.file, "SELECT COUNT(*) FROM ricordi"))
 
-    val third = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 3_000_000L) as BackupResult.Done
+    val third = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 3_000_000L)
 
+    assertEquals(BackupResult.AlreadyThere(second.file, older), third)
     val backups = names().filter { it.contains("-backup") && SQLITE_SUFFIXES.drop(1).none { suffix -> it.endsWith(suffix) } }
-    assertEquals(listOf(v3.name, second.file.name, third.file.name).sorted(), backups)
+    assertEquals(listOf(v3.name, first.file.name, second.file.name).sorted(), backups)
     assertEquals("la copia storica inventata della v3", v3.readText())
-    assertFalse(first.file.exists())
-    assertTrue(names().toString(), names().none { it.startsWith(first.file.name + "-") })
   }
 
   // --- lo spostamento ---------------------------------------------------------------------------
@@ -274,8 +308,9 @@ class DatabaseBackupTest {
   private fun assertInPlace(contents: Map<String, ByteArray>) =
     contents.forEach { (suffix, bytes) -> assertTrue("manca $suffix al suo posto", File(file.path + suffix).readBytes().contentEquals(bytes)) }
 
+  /** Se rinominare non si puo' si copia, si controlla e solo allora si cancella l'originale. */
   @Test
-  fun `se rinominare non si puo' si copia, si controlla e solo allora si cancella l'originale`() {
+  fun `se non si rinomina - copia, controllo, poi via l'originale`() {
     val contents = brokenFiles()
 
     val moved = moveAside(file, 1_000L, TestFiles(onRename = { _, _ -> false }))
@@ -287,8 +322,9 @@ class DatabaseBackupTest {
     }
   }
 
+  /** Ne' rinominato ne' copiato: l'originale resta dov'e', intero, senza copie a meta'. */
   @Test
-  fun `ne' rinominato ne' copiato - l'originale resta dov'e', intero, senza copie a meta'`() {
+  fun `ne' rinominato ne' copiato - tutto al suo posto, intero`() {
     val contents = brokenFiles()
     val stuck = TestFiles(onRename = { _, _ -> false }, onCopy = { _, to -> to.writeText("mezza copia"); throw IOException("No space left on device (inventato)") })
 
@@ -300,10 +336,10 @@ class DatabaseBackupTest {
   }
 
   @Test
-  fun `il database spostato torna indietro se il suo WAL non si sposta`() {
+  fun `un WAL che non si sposta ferma tutto - niente si muove`() {
     val contents = brokenFiles()
-    // Il database si rinomina, il WAL no (e non si copia): un WAL vecchio accanto a un database nuovo
-    // lo rovinerebbe, quindi tutto torna al suo posto.
+    // Il WAL non si rinomina e non si copia: si sposta per primo, quindi il database non si muove
+    // nemmeno (un WAL vecchio accanto a un database nuovo lo rovinerebbe).
     val walStuck = TestFiles(
       onRename = { from, to -> !from.name.endsWith("-wal") && from.renameTo(to) },
       onCopy = { from, _ -> throw IOException("${from.name}: No space left on device (inventato)") },
@@ -328,28 +364,35 @@ class DatabaseBackupTest {
     assertEquals(contents.keys.map { PAMPAI_DB_NAME + it }.sorted(), names())
   }
 
+  /**
+   * Un file rovinato che non si riesce a mettere da parte: resta dov'e', intero, e l'apertura si ferma
+   * con il suo motivo. Prima si apriva lo stesso un database nuovo (con l'avviso «non leggibili»).
+   */
   @Test
-  fun `apertura fallita e file bloccato - l'avviso dice che e' rimasto al suo posto`() {
+  fun `file rovinato che non si sposta - apertura ferma, file intero`() {
     val garbage = ByteArray(8192) { (it % 251).toByte() }.also { it.fill(0x41, 0, 100) }
     file.writeBytes(garbage)
     val recovery = DatabaseRecovery(context)
     val stuck = TestFiles(onRename = { _, _ -> false }, onCopy = { _, _ -> throw IOException("No space left on device (inventato)") })
 
-    openDatabase(context, recovery, files = stuck, now = { 7_000L }).close()
+    val error = runCatching { openDatabase(context, recovery, files = stuck, now = { 7_000L }) }.exceptionOrNull()
 
+    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.KEPT_IN_PLACE)
     assertTrue("l'originale non c'e' piu'", file.readBytes().contentEquals(garbage))
-    assertEquals(RecoveryKind.KEPT_IN_PLACE, recovery.notice.value?.kind)
-    assertEquals("Conversazioni non leggibili", recovery.notice.value?.title)
+    assertTrue(names().toString(), names().none { it.contains("broken") || it.endsWith(".moving") })
+    assertNull(recovery.notice.value)
   }
 
   // --- tutto il giro ----------------------------------------------------------------------------
 
   /**
-   * La copia prima della migrazione, poi la migrazione che va male e rovina il file: l'app riparte
-   * vuota con l'avviso, e rimettendo la copia al suo posto tutto torna, anche le righe del WAL.
+   * La copia prima della migrazione, poi il file principale rovinato davvero (l'intestazione azzerata:
+   * «file is not a database»): si mette da parte intero, l'app riparte vuota con l'avviso, e
+   * rimettendo la copia al suo posto tutto torna, anche le righe che stavano nel WAL. Una migrazione
+   * che lancia su un file sano, invece, non sposta niente (`DatabaseCorrectionsTest`).
    */
   @Test
-  fun `una migrazione andata male e il ripristino dalla copia`() {
+  fun `file rovinato dopo la copia - da parte, e la copia lo ripristina`() {
     walDatabaseV7()
     val backup = (backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L) as BackupResult.Done).file
     // La migrazione «interrotta»: il file principale rovinato, il WAL rimasto.
@@ -381,8 +424,9 @@ class DatabaseBackupTest {
 
   // --- l'avviso ---------------------------------------------------------------------------------
 
+  /** Una copia non riuscita non copre un avviso piu' grave, e un avviso scritto prima della 4.0 si legge ancora. */
   @Test
-  fun `copia non riuscita non copre un avviso piu' grave, e un avviso di prima si legge ancora`() {
+  fun `avvisi - il piu' grave resta, uno di prima si legge`() {
     val recovery = DatabaseRecovery(context)
     recovery.report(RecoveryNotice(1L, "$PAMPAI_DB_NAME.broken-1", "file rovinato", RecoveryKind.RESET))
     recovery.report(RecoveryNotice(2L, "", "disco pieno", RecoveryKind.BACKUP_FAILED))

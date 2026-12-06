@@ -64,11 +64,12 @@ class DatabaseDefectsTest {
 
   /**
    * Prima, se rinominare falliva, si copiava e si cancellava l'originale **anche se la copia era
-   * fallita**. Qui il posto dove andrebbe e' occupato da una cartella non vuota: non si rinomina e
-   * non si copia. I byte dell'originale devono esserci ancora, al loro posto o spostati.
+   * fallita**. Qui il nome dove andrebbe e' occupato da una cartella non vuota: col codice di prima non
+   * si rinominava e non si copiava; dal giro di correzioni il nome occupato si salta e se ne prende un
+   * altro. In tutti e due i casi i byte dell'originale devono esserci ancora, al loro posto o spostati.
    */
   @Test
-  fun `se non si riesce ne' a spostare ne' a copiare, l'originale non si perde`() {
+  fun `nome occupato da una cartella - l'originale non si perde`() {
     val original = "un database inventato che non deve sparire".toByteArray()
     file.writeBytes(original)
     File(dir, "$PAMPAI_DB_NAME.broken-1000").apply {
