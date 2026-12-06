@@ -29,8 +29,12 @@ import org.robolectric.annotation.Config
  * prova per difetto, su file veri (Robolectric, SQLite vero). Ognuna era **rossa** sul codice della .1a
  * (953c704; gli esiti sono nel report `docs/piano-4.0/F1a-correzioni-report.md`) e deve restare verde.
  *
- * Usano solo le firme che c'erano gia' (`openDatabase`, `backupBeforeMigration`, `moveAside`,
- * `DatabaseFiles`), cosi' compilano anche sul codice di prima. Tutte le righe sono inventate.
+ * Usano solo le firme che c'erano gia' (`openDatabase`, `backupBeforeMigration`, `DatabaseFiles`), cosi'
+ * compilano anche sul codice di prima. Tutte le righe sono inventate.
+ *
+ * Nel secondo giro di correzioni e' uscita la prova dello spostamento interrotto (`moveAside` non c'e'
+ * piu': niente si sposta, e le prove dei file che restano al loro posto sono in `ArchiveSafetyTest`), e
+ * i resti di una copia interrotta si tolgono all'apertura, sotto il lucchetto, non dentro la copia.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -52,9 +56,6 @@ class DatabaseCorrectionsTest {
 
     override fun delete(file: File): Boolean = onDelete(file)
   }
-
-  /** Il processo che muore a meta' di un'operazione: nessuno lo prende, come un'uccisione vera. */
-  private class ProcessDeath : Error("processo ucciso (inventato)")
 
   @Before
   fun pulisci() {
@@ -279,42 +280,6 @@ class DatabaseCorrectionsTest {
     assertTrue("con il file occupato l'apertura e' «riuscita»", result.isFailure)
   }
 
-  // --- 4. moveAside che non divide mai il gruppo (Sol G2, Opus P1) ------------------------------------
-
-  /**
-   * Lo spostamento da parte interrotto (il processo muore) dopo ogni singola rinomina: al riavvio il
-   * database e il suo WAL devono stare ancora insieme, con gli stessi byte, sotto lo stesso nome. Prima
-   * il database si spostava per primo e il WAL, rimasto al suo posto, finiva attaccato al database nuovo.
-   */
-  @Test
-  fun `spostamento interrotto - database e WAL mai divisi`() {
-    val split = mutableListOf<String>()
-    for (n in 1..3) {
-      pulisci()
-      roomWal(committed = {}, inWal = { seed() })
-      File(file.path + "-shm").takeIf { !it.exists() }?.writeBytes(ByteArray(32768))
-      val main = file.readBytes()
-      val wal = File(file.path + "-wal").readBytes()
-      var renames = 0
-      fun die(): Nothing = throw ProcessDeath()
-      val dying = FakeFiles(
-        onRename = { from, to -> if (renames >= n) die(); renames++; from.renameTo(to) },
-        onCopy = { from, to -> if (renames >= n) die(); RealDatabaseFiles.copy(from, to) },
-        onDelete = { if (renames >= n) die(); it.delete() },
-      )
-
-      runCatching { moveAside(file, 1_000L, dying) }
-      // Il processo dopo.
-      runCatching { openDatabase(context, DatabaseRecovery(context), now = { 2_000L }) }.getOrNull()?.close()
-
-      val together = dir.listFiles().orEmpty().any { candidate ->
-        candidate.isFile && candidate.readBytes().contentEquals(main) && File(candidate.path + "-wal").let { it.exists() && it.readBytes().contentEquals(wal) }
-      }
-      if (!together) split += "dopo la rinomina $n: ${names()}"
-    }
-    assertTrue("il database e il suo WAL si sono divisi: $split", split.isEmpty())
-  }
-
   // --- 5. la copia controllata davvero (Sol G3, Opus P2-P5, M6) ---------------------------------------
 
   /**
@@ -345,8 +310,11 @@ class DatabaseCorrectionsTest {
 
   /**
    * Un giornale caldo (`-journal`): il processo e' morto a meta' di una transazione che aveva gia'
-   * scritto pagine nel file. La copia buona e' quella dei dati confermati, leggibile da sola; prima si
-   * copiavano insieme file e giornale, una copia che in sola lettura non si apre.
+   * scritto pagine nel file. Prima della .1a corretta si copiavano insieme file e giornale in una copia
+   * che in sola lettura non si apriva; nel primo giro la copia controllata veniva dall'originale aperto
+   * in scrittura (il giornale annullato sul file vero). Dal secondo giro l'originale non si scrive prima
+   * di Room (lo annulla Room, aprendolo): la copia e' **grezza**, file e giornale byte per byte, e
+   * aperta (su una sua copia) da' i dati confermati, leggibili.
    */
   @Test
   fun `giornale caldo - copia dei dati confermati, leggibile`() {
@@ -374,12 +342,22 @@ class DatabaseCorrectionsTest {
     SQLITE_SUFFIXES.forEach { File(source.path + it).delete() }
     assertTrue("precondizione: il giornale e' vuoto", File(file.path + "-journal").length() > 0)
 
+    val before = listOf("", "-journal").associateWith { File(file.path + it).readBytes() }
+
     val result = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 1_000L)
 
-    assertTrue("$result", result is BackupResult.Done)
-    val backup = (result as BackupResult.Done).file
-    assertEquals(listOf("50"), rowsOrError(backup, "SELECT COUNT(*) FROM ricordi"))
-    assertEquals(older, runCatching { version(backup) }.getOrDefault(-1))
+    assertTrue("$result", result is BackupResult.Raw)
+    val raw = (result as BackupResult.Raw).file
+    before.forEach { (suffix, bytes) ->
+      assertTrue("l'originale$suffix e' cambiato prima di Room", File(file.path + suffix).readBytes().contentEquals(bytes))
+      assertTrue("la grezza$suffix non ha i byte dell'originale", File(raw.path + suffix).readBytes().contentEquals(bytes))
+    }
+    // Aperta in scrittura su una sua copia (come farebbe una persona), SQLite annulla il giornale: restano i dati confermati.
+    val restored = File(dir, "ripristino.db")
+    listOf("", "-journal").forEach { File(raw.path + it).copyTo(File(restored.path + it), overwrite = true) }
+    SQLiteDatabase.openDatabase(restored.path, null, SQLiteDatabase.OPEN_READWRITE).close()
+    assertEquals(listOf("50"), rowsOrError(restored, "SELECT COUNT(*) FROM ricordi"))
+    assertEquals(older, runCatching { version(restored) }.getOrDefault(-1))
   }
 
   /**
@@ -452,8 +430,9 @@ class DatabaseCorrectionsTest {
 
   /**
    * I resti di una copia interrotta: un giornale col nome temporaneo (`.tmp-journal`) e i file accanto
-   * di una promozione a meta' (`-wal` e `-shm` senza il loro database). Si tolgono, la copia nuova
-   * prende il nome vero, e la `v3-backup` storica, coi suoi file, non si tocca.
+   * di una promozione a meta' (`-wal` e `-shm` senza il loro database). L'apertura li toglie prima della
+   * copia, la copia nuova prende il nome vero, e la `v3-backup` storica, coi suoi file, non si tocca.
+   * (Il database inventato non ha lo schema vero: la migrazione dopo la copia fallisce, e non conta qui.)
    */
   @Test
   fun `resti di una copia interrotta - tolti, v3 intatta`() {
@@ -469,12 +448,12 @@ class DatabaseCorrectionsTest {
     File(dir, "$PAMPAI_DB_NAME.v3-backup").writeText("la copia storica inventata della v3")
     File(dir, "$PAMPAI_DB_NAME.v3-backup-wal").writeText("il suo WAL inventato")
 
-    val result = backupBeforeMigration(file, PAMPAI_DB_VERSION, now = 1_000L)
+    runCatching { openDatabase(context, DatabaseRecovery(context), now = { 1_000L }) }.getOrNull()?.close()
 
-    assertTrue("$result", result is BackupResult.Done)
     val left = leftovers.filter { File(dir, it).exists() }
     assertTrue("resti rimasti: $left", left.isEmpty())
-    assertEquals("$PAMPAI_DB_NAME.v$older-backup", (result as BackupResult.Done).file.name)
+    assertEquals(listOf("$PAMPAI_DB_NAME.v$older-backup"), copiesOf(older))
+    assertEquals(listOf("ricordo inventato"), rowsOrError(File(dir, "$PAMPAI_DB_NAME.v$older-backup"), "SELECT testo FROM ricordi"))
     assertEquals("la copia storica inventata della v3", File(dir, "$PAMPAI_DB_NAME.v3-backup").readText())
     assertEquals("il suo WAL inventato", File(dir, "$PAMPAI_DB_NAME.v3-backup-wal").readText())
   }

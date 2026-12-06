@@ -27,10 +27,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * La copia di sicurezza vera e lo spostamento che non cancella (F12.pampai.1a, G1 delle critiche, e
- * il giro di correzioni dopo), su file veri (Robolectric, SQLite vero): un database v7 scritto da Room
- * con le righe solo nel WAL, la copia controllata, la copia grezza, il disco pieno, i dati di una
- * versione piu' nuova, le copie da tenere, un file rovinato messo da parte e il ripristino.
+ * La copia di sicurezza vera (F12.pampai.1a, G1 delle critiche, e i giri di correzioni dopo), su file
+ * veri (Robolectric, SQLite vero): un database v7 scritto da Room con le righe solo nel WAL, la copia
+ * controllata, la copia grezza, il disco pieno, i dati di una versione piu' nuova, le copie da tenere, un
+ * file rovinato che ferma l'apertura e il ripristino dalla copia.
+ *
+ * Nel secondo giro di correzioni sono uscite le prove dello spostamento da parte (`moveAside`): niente
+ * si sposta piu'. Le prove dei file che restano al loro posto sono in `ArchiveSafetyTest`.
  *
  * Tutte le righe sono inventate: una conversazione ad albero con due versioni di una risposta, un
  * allegato, dei ricordi (uno ha la faccia di una chiave, ma non lo e'), un consumo, un promemoria.
@@ -294,90 +297,21 @@ class DatabaseBackupTest {
     assertEquals("la copia storica inventata della v3", v3.readText())
   }
 
-  // --- lo spostamento ---------------------------------------------------------------------------
-
-  private fun brokenFiles(): Map<String, ByteArray> {
-    val contents = mapOf(
-      "" to "un database inventato che non si apre".toByteArray(),
-      "-wal" to "il suo WAL inventato".toByteArray(),
-    )
-    contents.forEach { (suffix, bytes) -> File(file.path + suffix).writeBytes(bytes) }
-    return contents
-  }
-
-  private fun assertInPlace(contents: Map<String, ByteArray>) =
-    contents.forEach { (suffix, bytes) -> assertTrue("manca $suffix al suo posto", File(file.path + suffix).readBytes().contentEquals(bytes)) }
-
-  /** Se rinominare non si puo' si copia, si controlla e solo allora si cancella l'originale. */
-  @Test
-  fun `se non si rinomina - copia, controllo, poi via l'originale`() {
-    val contents = brokenFiles()
-
-    val moved = moveAside(file, 1_000L, TestFiles(onRename = { _, _ -> false }))
-
-    assertEquals(MoveAsideResult.Moved("$PAMPAI_DB_NAME.broken-1000"), moved)
-    contents.forEach { (suffix, bytes) ->
-      assertFalse(File(file.path + suffix).exists())
-      assertTrue(File(dir, "$PAMPAI_DB_NAME.broken-1000$suffix").readBytes().contentEquals(bytes))
-    }
-  }
-
-  /** Ne' rinominato ne' copiato: l'originale resta dov'e', intero, senza copie a meta'. */
-  @Test
-  fun `ne' rinominato ne' copiato - tutto al suo posto, intero`() {
-    val contents = brokenFiles()
-    val stuck = TestFiles(onRename = { _, _ -> false }, onCopy = { _, to -> to.writeText("mezza copia"); throw IOException("No space left on device (inventato)") })
-
-    val result = moveAside(file, 1_000L, stuck)
-
-    assertTrue("$result", result is MoveAsideResult.KeptInPlace)
-    assertInPlace(contents)
-    assertEquals(contents.keys.map { PAMPAI_DB_NAME + it }.sorted(), names())
-  }
-
-  @Test
-  fun `un WAL che non si sposta ferma tutto - niente si muove`() {
-    val contents = brokenFiles()
-    // Il WAL non si rinomina e non si copia: si sposta per primo, quindi il database non si muove
-    // nemmeno (un WAL vecchio accanto a un database nuovo lo rovinerebbe).
-    val walStuck = TestFiles(
-      onRename = { from, to -> !from.name.endsWith("-wal") && from.renameTo(to) },
-      onCopy = { from, _ -> throw IOException("${from.name}: No space left on device (inventato)") },
-    )
-
-    val result = moveAside(file, 1_000L, walStuck)
-
-    assertTrue("$result", result is MoveAsideResult.KeptInPlace)
-    assertInPlace(contents)
-    assertEquals(contents.keys.map { PAMPAI_DB_NAME + it }.sorted(), names())
-  }
-
-  @Test
-  fun `un originale copiato che non si cancella - tutto torna com'era`() {
-    val contents = brokenFiles()
-    val undeletable = TestFiles(onRename = { _, _ -> false }, onDelete = { f -> f.name != PAMPAI_DB_NAME && f.delete() })
-
-    val result = moveAside(file, 1_000L, undeletable)
-
-    assertTrue("$result", result is MoveAsideResult.KeptInPlace)
-    assertInPlace(contents)
-    assertEquals(contents.keys.map { PAMPAI_DB_NAME + it }.sorted(), names())
-  }
+  // --- la fermata --------------------------------------------------------------------------------
 
   /**
-   * Un file rovinato che non si riesce a mettere da parte: resta dov'e', intero, e l'apertura si ferma
-   * con il suo motivo. Prima si apriva lo stesso un database nuovo (con l'avviso «non leggibili»).
+   * Un file rovinato: resta dov'e', intero, e l'apertura si ferma con il suo motivo, che offre un
+   * archivio nuovo. Prima si spostava da parte e si apriva un database nuovo.
    */
   @Test
-  fun `file rovinato che non si sposta - apertura ferma, file intero`() {
+  fun `file rovinato - apertura ferma, file intero`() {
     val garbage = ByteArray(8192) { (it % 251).toByte() }.also { it.fill(0x41, 0, 100) }
     file.writeBytes(garbage)
     val recovery = DatabaseRecovery(context)
-    val stuck = TestFiles(onRename = { _, _ -> false }, onCopy = { _, _ -> throw IOException("No space left on device (inventato)") })
 
-    val error = runCatching { openDatabase(context, recovery, files = stuck, now = { 7_000L }) }.exceptionOrNull()
+    val error = runCatching { openDatabase(context, recovery, now = { 7_000L }) }.exceptionOrNull()
 
-    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.KEPT_IN_PLACE)
+    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
     assertTrue("l'originale non c'e' piu'", file.readBytes().contentEquals(garbage))
     assertTrue(names().toString(), names().none { it.contains("broken") || it.endsWith(".moving") })
     assertNull(recovery.notice.value)
@@ -387,26 +321,20 @@ class DatabaseBackupTest {
 
   /**
    * La copia prima della migrazione, poi il file principale rovinato davvero (l'intestazione azzerata:
-   * «file is not a database»): si mette da parte intero, l'app riparte vuota con l'avviso, e
-   * rimettendo la copia al suo posto tutto torna, anche le righe che stavano nel WAL. Una migrazione
-   * che lancia su un file sano, invece, non sposta niente (`DatabaseCorrectionsTest`).
+   * «file is not a database»): l'apertura si ferma e il file resta com'e'; rimettendo la copia al suo
+   * posto (a mano, come farebbe una persona) tutto torna, anche le righe che stavano nel WAL.
    */
   @Test
-  fun `file rovinato dopo la copia - da parte, e la copia lo ripristina`() {
+  fun `file rovinato dopo la copia - la copia lo ripristina`() {
     walDatabaseV7()
     val backup = (backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L) as BackupResult.Done).file
     // La migrazione «interrotta»: il file principale rovinato, il WAL rimasto.
     RandomAccessFile(file, "rw").use { it.write(ByteArray(100)) }
 
-    val recovery = DatabaseRecovery(context)
-    val fresh = openDatabase(context, recovery, now = { 9_000L })
-    try {
-      assertEquals(0L, fresh.openHelper.readableDatabase.query("SELECT COUNT(*) FROM messages").use { it.moveToFirst(); it.getLong(0) })
-    } finally {
-      fresh.close()
-    }
-    assertEquals(RecoveryKind.RESET, recovery.notice.value?.kind)
-    assertTrue(names().toString(), File(dir, "$PAMPAI_DB_NAME.broken-9000").exists())
+    val damaged = file.readBytes()
+    val error = runCatching { openDatabase(context, DatabaseRecovery(context), now = { 9_000L }) }.exceptionOrNull()
+    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertTrue("il file rovinato e' cambiato", file.readBytes().contentEquals(damaged))
 
     // Il ripristino: la copia (con il suo WAL) al posto del database.
     SQLITE_SUFFIXES.forEach { File(file.path + it).delete() }
@@ -424,22 +352,28 @@ class DatabaseBackupTest {
 
   // --- l'avviso ---------------------------------------------------------------------------------
 
-  /** Una copia non riuscita non copre un avviso piu' grave, e un avviso scritto prima della 4.0 si legge ancora. */
+  /**
+   * Fra due problemi di adesso resta il piu' grave (una copia non riuscita non copre una pagina
+   * rovinata); un avviso scritto prima della 4.0 (tre righe, «ripartite da zero») si legge ancora, ma
+   * nella storia, non fra i problemi.
+   */
   @Test
   fun `avvisi - il piu' grave resta, uno di prima si legge`() {
     val recovery = DatabaseRecovery(context)
-    recovery.report(RecoveryNotice(1L, "$PAMPAI_DB_NAME.broken-1", "file rovinato", RecoveryKind.RESET))
+    recovery.report(RecoveryNotice(1L, "", "pagina rovinata", RecoveryKind.CORRUPTION_SEEN))
     recovery.report(RecoveryNotice(2L, "", "disco pieno", RecoveryKind.BACKUP_FAILED))
-    assertEquals(RecoveryKind.RESET, recovery.notice.value?.kind)
-    assertEquals(RecoveryKind.RESET, DatabaseRecovery(context).notice.value?.kind)
+    assertEquals(RecoveryKind.CORRUPTION_SEEN, recovery.notice.value?.kind)
+    assertEquals(RecoveryKind.CORRUPTION_SEEN, DatabaseRecovery(context).notice.value?.kind)
 
     // Il file di un avviso scritto prima della 4.0 ha tre righe: era sempre «ripartite da zero».
     File(dir, "$PAMPAI_DB_NAME.recovered").writeText("3\n$PAMPAI_DB_NAME.broken-3\nvecchio errore")
-    val old = DatabaseRecovery(context).notice.value
-    assertEquals(RecoveryKind.RESET, old?.kind)
-    assertEquals("Conversazioni ripartite da zero", old?.title)
+    val old = DatabaseRecovery(context)
+    assertNull(old.notice.value)
+    assertEquals(RecoveryKind.RESET, old.history.value?.kind)
+    assertEquals("Conversazioni ripartite da zero", old.history.value?.title)
+    assertEquals(RecoveryKind.RESET, DatabaseRecovery(context).history.value?.kind)
 
-    DatabaseRecovery(context).dismiss()
-    assertNull(DatabaseRecovery(context).notice.value)
+    DatabaseRecovery(context).dismissHistory()
+    assertNull(DatabaseRecovery(context).history.value)
   }
 }

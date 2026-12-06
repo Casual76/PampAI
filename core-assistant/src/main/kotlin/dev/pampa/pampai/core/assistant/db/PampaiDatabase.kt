@@ -422,15 +422,6 @@ const val PAMPAI_DB_VERSION = 7
   exportSchema = true,
 )
 abstract class PampaiDatabase : RoomDatabase() {
-  /**
-   * Non e' schema: un campo in memoria, scritto dall'apertura (`openDatabase`). Un motivo quando il
-   * database aperto e' quello nuovo al posto di uno messo da parte (l'avviso «ripartite da zero» e'
-   * ancora aperto), null quando e' quello vero. L'avvio dei dati, con un motivo, non fa girare i passi
-   * che si fanno una volta sola.
-   */
-  @Volatile
-  var degradedReason: String? = null
-
   abstract fun durable(): DurableDao
   abstract fun conversations(): ConversationDao
   abstract fun messages(): MessageDao

@@ -28,7 +28,8 @@ import org.robolectric.annotation.Config
 
 /** I segni «fatto» in memoria: un «processo» nuovo e' un [DataStartup] nuovo con gli stessi segni. */
 internal class MemoryMarks : DataStartupMarks {
-  private val done = Collections.synchronizedSet(mutableSetOf<String>())
+  /** I segni fatti, per le prove che li guardano tutti. */
+  val done: MutableSet<String> = Collections.synchronizedSet(mutableSetOf<String>())
 
   override fun isDone(key: String): Boolean = key in done
 
@@ -117,7 +118,7 @@ class DataStartupTest {
     assertEquals(DataStartupState.Failed("memoria", "disco pieno inventato"), state)
     assertEquals(state, first.state.value)
     assertTrue(first.finished)
-    assertFalse(marks.isDone("memoria"))
+    assertTrue(marks.done.toString(), marks.done.isEmpty())
     assertEquals(0, after.runs.get())
     // Nello stesso processo la chiamata dopo fa un giro nuovo (il «Riprova», il worker che rimanda):
     // il passo rotto si ritenta, e finche' resta rotto l'esito resta il fallimento.
@@ -130,7 +131,8 @@ class DataStartupTest {
     assertEquals(DataStartupState.Ready, DataStartup(setOf(after, broken), marks, Dispatchers.IO).ensureStarted())
     assertEquals(3, broken.runs.get())
     assertEquals(1, after.runs.get())
-    assertTrue(marks.isDone("memoria") && marks.isDone("profilo"))
+    // La chiave del segno ha il nome dell'archivio in uso (secondo giro, N4).
+    assertTrue(marks.done.toString(), marks.isDone("$PAMPAI_DB_NAME/memoria") && marks.isDone("$PAMPAI_DB_NAME/profilo"))
 
     // Fatto resta fatto.
     assertEquals(DataStartupState.Ready, DataStartup(setOf(after, broken), marks, Dispatchers.IO).ensureStarted())
@@ -144,16 +146,16 @@ class DataStartupTest {
     val step = RecordingStep("database", order = 0, once = false)
     repeat(3) { DataStartup(setOf(step), marks, Dispatchers.IO).ensureStarted() }
     assertEquals(3, step.runs.get())
-    assertFalse(marks.isDone("database"))
+    assertTrue(marks.done.toString(), marks.done.isEmpty())
   }
 
   @Test
   fun `i segni fatto restano su disco da un processo all'altro`() = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
     val step = RecordingStep("passaggio-inventato")
-    assertEquals(DataStartupState.Ready, DataStartup(setOf(step), PreferencesDataStartupMarks(context), Dispatchers.IO).ensureStarted())
-    assertTrue(PreferencesDataStartupMarks(context).isDone("passaggio-inventato"))
-    assertEquals(DataStartupState.Ready, DataStartup(setOf(step), PreferencesDataStartupMarks(context), Dispatchers.IO).ensureStarted())
+    assertEquals(DataStartupState.Ready, DataStartup(setOf(step), FileDataStartupMarks(context), Dispatchers.IO).ensureStarted())
+    assertTrue(FileDataStartupMarks(context).isDone("$PAMPAI_DB_NAME/passaggio-inventato"))
+    assertEquals(DataStartupState.Ready, DataStartup(setOf(step), FileDataStartupMarks(context), Dispatchers.IO).ensureStarted())
     assertEquals(1, step.runs.get())
   }
 
@@ -179,7 +181,7 @@ class DataStartupTest {
 
       override fun get(): PampaiDatabase = instance
     }
-    val startup = DataStartup(setOf(DatabaseStartupStep(database)), MemoryMarks())
+    val startup = DataStartup(setOf(DatabaseStartupStep(database)), MemoryMarks(), context)
     // Costruire l'avvio (lo fa Hilt sul filo principale) non apre niente.
     assertEquals(0, opens.get())
 

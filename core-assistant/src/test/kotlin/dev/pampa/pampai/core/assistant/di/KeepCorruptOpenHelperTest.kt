@@ -15,8 +15,8 @@ import org.robolectric.annotation.Config
 
 /**
  * L'open helper di Room non cancella un database rovinato ([KeepCorruptOpenHelperFactory]). Il giro
- * intero (Room, `openDatabase`, `moveAside`, l'avviso) e' in `DatabaseDefectsTest` e
- * `DatabaseBackupTest`.
+ * intero (Room, `openDatabase`, la fermata, l'avviso) e' in `DatabaseDefectsTest`, `DatabaseBackupTest`
+ * e `ArchiveSafetyTest`.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])

@@ -10,29 +10,46 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Cosa e' successo al database, per l'avviso nella chat. In ordine di gravita', dal piu' grave. */
+/**
+ * Cosa e' successo all'archivio delle conversazioni, per gli avvisi della UI. Due famiglie, che la UI
+ * mostra separate ([DatabaseRecovery.history] e [DatabaseRecovery.notice]):
+ *
+ * - la **storia**: un archivio messo da parte ([FRESH_START], o quelli di una PampAI di prima: [RESET],
+ *   [KEPT_IN_PLACE]). Non e' un problema di adesso: dice dove sono le conversazioni di prima;
+ * - il **problema di adesso**: [CORRUPTION_SEEN] (il piu' grave) e [BACKUP_FAILED].
+ */
 enum class RecoveryKind {
-  /** Era davvero rovinato: i file sono stati messi da parte, interi, e si e' ripartiti da un database vuoto. */
+  /** La persona ha scelto «Ricomincia con un archivio nuovo»: il vecchio e' rimasto dov'era, intero, col suo nome. */
+  FRESH_START,
+
+  /** Scritto da una PampAI di prima: i file rovinati erano stati spostati da parte e si era ripartiti da zero. */
   RESET,
+
+  /** Scritto dalla .1a prima delle correzioni: il database non si apriva ed era rimasto dov'era. */
+  KEPT_IN_PLACE,
 
   /** SQLite ha trovato una pagina rovinata dopo l'apertura: il file e' intero, il prossimo avvio lo controlla. */
   CORRUPTION_SEEN,
 
-  /**
-   * Scritto dalla .1a prima delle correzioni: il database non si apriva e non si era riusciti a
-   * metterlo da parte. Oggi quel caso ferma l'avvio dei dati (vedi [DatabaseProblem.KEPT_IN_PLACE]);
-   * resta per leggere un avviso gia' su disco.
-   */
-  KEPT_IN_PLACE,
-
-  /** Prima di una migrazione la copia di sicurezza non si e' potuta fare (disco pieno): si e' andati avanti. */
+  /** Prima di una migrazione la copia di sicurezza controllata non si e' potuta fare (disco pieno): si e' andati avanti. */
   BACKUP_FAILED,
+  ;
+
+  /** Vero per la storia, falso per il problema di adesso. */
+  val isHistory: Boolean get() = this == FRESH_START || this == RESET || this == KEPT_IN_PLACE
+
+  /** Fra due problemi di adesso resta il piu' grave. */
+  internal val severity: Int get() = when (this) {
+    CORRUPTION_SEEN -> 2
+    BACKUP_FAILED -> 1
+    else -> 0
+  }
 }
 
 /**
- * Un avviso sul database: [kind] dice cosa e' successo, [movedTo] e' il nome con cui i file vecchi
- * restano nella cartella dei database (vuoto se non si sono spostati), [reason] l'errore in breve.
- * La UI mostra [title] e [message]: le conversazioni non sono sparite, sono li'.
+ * Un avviso sull'archivio: [kind] dice cosa e' successo, [movedTo] e' il nome del file in cui restano
+ * le conversazioni di prima (vuoto se non c'entra), [reason] il perche' in breve. La UI mostra [title] e
+ * [message]: le conversazioni non sono sparite, sono li'.
  */
 data class RecoveryNotice(
   val atMillis: Long,
@@ -42,41 +59,74 @@ data class RecoveryNotice(
 ) {
   val title: String
     get() = when (kind) {
+      RecoveryKind.FRESH_START -> "Archivio nuovo"
       RecoveryKind.RESET -> "Conversazioni ripartite da zero"
-      RecoveryKind.CORRUPTION_SEEN -> "Ho trovato un problema nei dati"
       RecoveryKind.KEPT_IN_PLACE -> "Conversazioni non leggibili"
+      RecoveryKind.CORRUPTION_SEEN -> "Ho trovato un problema nei dati"
       RecoveryKind.BACKUP_FAILED -> "Copia di sicurezza non riuscita"
     }
 
   val message: String
     get() = when (kind) {
+      RecoveryKind.FRESH_START ->
+        "Hai scelto di ricominciare con un archivio nuovo. Le conversazioni di prima sono da parte, intere, nel file " +
+          "«${movedTo.ifBlank { PAMPAI_DB_NAME }}»: non ho cancellato niente."
       RecoveryKind.RESET ->
-        "Le conversazioni salvate erano rovinate: le ho messe da parte intere, senza cancellare niente, e sono ripartita da zero."
+        "Una versione di prima di PampAI ha trovato le conversazioni salvate rovinate: le ha messe da parte intere" +
+          (if (movedTo.isNotBlank()) ", in «$movedTo»," else "") + " ed e' ripartita da zero."
+      RecoveryKind.KEPT_IN_PLACE ->
+        "Una versione di prima di PampAI non e' riuscita a leggere le conversazioni salvate e le ha lasciate dove sono, " +
+          "senza cancellare niente."
       RecoveryKind.CORRUPTION_SEEN ->
         "Ho trovato un problema nei dati salvati: chiudi e riapri PampAI, li controllo all'avvio senza cancellare niente."
-      RecoveryKind.KEPT_IN_PLACE ->
-        "Non sono riuscita a leggere le conversazioni salvate, e nemmeno a metterle da parte: le ho lasciate dove sono, " +
-          "senza cancellare niente. Riprovo la prossima volta che apri PampAI."
       RecoveryKind.BACKUP_FAILED ->
-        "Prima di aggiornare le conversazioni salvate non sono riuscita a farne una copia di sicurezza, forse per poco " +
-          "spazio libero. Le conversazioni sono al loro posto."
+        "Prima di aggiornare le conversazioni salvate non sono riuscita a farne una copia di sicurezza controllata, forse per " +
+          "poco spazio libero. Le conversazioni sono al loro posto."
     }
 }
 
-/** Perche' il database non si e' aperto, per la pagina del fallimento. */
-enum class DatabaseProblem(val message: String) {
-  NEWER_DATA("Questi dati sono di una PampAI più nuova: aggiorna PampAI. Non ho toccato niente."),
-  DISK_FULL("Non c'è abbastanza spazio libero per preparare le conversazioni. Libera un po' di spazio e riprova: non ho cancellato niente."),
-  BUSY("Le conversazioni sono occupate in questo momento. Riprova fra un attimo: non ho toccato niente."),
-  MIGRATION_FAILED("Non sono riuscita ad aggiornare le conversazioni salvate. Sono al loro posto, con una copia di sicurezza: riprova, e se non va aggiorna PampAI."),
-  OPEN_FAILED("Non sono riuscita ad aprire le conversazioni salvate. Sono al loro posto, non ho cancellato niente: riprova."),
-  KEPT_IN_PLACE("Le conversazioni salvate sono rovinate e non sono riuscita a metterle da parte: le ho lasciate dove sono, intere. Riprova; se non va, libera un po' di spazio."),
+/**
+ * Perche' l'archivio non si e' aperto, per la pagina del fallimento. [freshStartOffered]: la pagina
+ * offre anche «Ricomincia con un archivio nuovo» (un altro file; questo resta dov'e', intero). Solo per
+ * le cause che riprovare non fa passare: un file che SQLite dice rovinato, una migrazione o
+ * un'apertura che falliscono, dei file che non tornano. Per le altre (occupato, disco pieno, dati di una
+ * PampAI piu' nuova, un controllo che non si e' potuto fare) solo «Riprova».
+ */
+enum class DatabaseProblem(val message: String, val freshStartOffered: Boolean) {
+  NEWER_DATA("Questi dati sono di una PampAI più nuova: aggiorna PampAI. Non ho toccato niente.", false),
+  DISK_FULL("Non c'è abbastanza spazio libero per preparare le conversazioni. Libera un po' di spazio e riprova: non ho cancellato niente.", false),
+  BUSY("Le conversazioni sono occupate in questo momento. Riprova fra un attimo: non ho toccato niente.", false),
+  CHECK_UNAVAILABLE("Non sono riuscita a controllare le conversazioni salvate. Sono al loro posto, non ho toccato niente: riprova.", false),
+  CORRUPT(
+    "Le conversazioni salvate sono rovinate: SQLite non riesce a leggerle. Le ho lasciate dove sono, intere. Puoi riprovare, " +
+      "o ricominciare con un archivio nuovo: quello di adesso resta da parte, intatto.",
+    true,
+  ),
+  MIGRATION_FAILED(
+    "Non sono riuscita ad aggiornare le conversazioni salvate. Sono al loro posto, con una copia di sicurezza controllata: riprova, e se non va aggiorna PampAI.",
+    true,
+  ),
+  MIGRATION_FAILED_NO_COPY(
+    "Non sono riuscita ad aggiornare le conversazioni salvate. Sono al loro posto, ma prima non sono riuscita a farne una copia " +
+      "di sicurezza controllata: riprova, e se non va aggiorna PampAI.",
+    true,
+  ),
+  OPEN_FAILED("Non sono riuscita ad aprire le conversazioni salvate. Sono al loro posto, non ho cancellato niente: riprova.", true),
+  ORPHAN_SIDES(
+    "Accanto alle conversazioni salvate ci sono dei file che non tornano. Non li ho toccati: riprova, o ricomincia con un archivio nuovo.",
+    true,
+  ),
+  ARCHIVE_STATE(
+    "Non riesco a leggere quale archivio di conversazioni è in uso. Non ho toccato niente: riprova, o ricomincia con un archivio nuovo.",
+    true,
+  ),
 }
 
 /**
- * Il database non si apre e **non** si e' aperto niente al suo posto: [problem] dice perche' (il testo
+ * L'archivio non si apre e **non** si e' aperto niente al suo posto: [problem] dice perche' (il testo
  * per l'utente), [detail] l'errore in breve. Lo lancia l'apertura; l'avvio dei dati lo trasforma in un
- * fallimento che si puo' riprovare.
+ * fallimento che si puo' riprovare (e, se [DatabaseProblem.freshStartOffered], nella scelta di un
+ * archivio nuovo).
  */
 class DatabaseUnavailableException(
   val problem: DatabaseProblem,
@@ -85,65 +135,137 @@ class DatabaseUnavailableException(
 ) : IllegalStateException("${problem.message} (causa: $detail)", cause)
 
 /**
- * L'avviso sul database. Vive in un file accanto al database e non solo in memoria: se il processo
- * muore prima che la UI lo mostri (e al primo avvio dopo un aggiornamento succede spesso),
- * all'avvio dopo e' ancora li'. Sparisce solo con [dismiss]. Il file si scrive in modo atomico: chi lo
- * legge trova l'avviso vecchio o quello nuovo, mai uno a meta'.
+ * Gli avvisi sull'archivio, in due flussi separati che la UI mostra alla radice, sopra le pagine:
  *
- * Finche' un avviso [RecoveryKind.RESET] e' aperto il database e' quello nuovo al posto di uno messo da
- * parte, e l'avvio dei dati non fa girare i passi che si fanno una volta sola (vedi `DataStartup`).
+ * - [notice], il **problema di adesso** ([RecoveryKind.CORRUPTION_SEEN], [RecoveryKind.BACKUP_FAILED]):
+ *   vive nel file `pampai.db.recovered` accanto ai database (scritto in modo atomico), cosi' se il
+ *   processo muore prima che la UI lo mostri all'avvio dopo e' ancora li'. Fra due resta il piu' grave;
+ *   un problema non nasconde mai l'altro tipo di avviso.
+ * - [history], la **storia**: l'ultimo archivio messo da parte. La dice lo stato dell'archivio
+ *   (`pampai-archivio.txt`, vedi [readArchiveState]), non questo avviso: chiudere il banner
+ *   ([dismissHistory]) segna solo che la persona l'ha visto, e lo stato resta. Un avviso «ripartite da
+ *   zero» di una PampAI di prima, se c'era, si legge una volta e passa nella storia.
  */
 @Singleton
 class DatabaseRecovery @Inject constructor(@ApplicationContext private val context: Context) {
 
-  private val marker: File get() = File(context.getDatabasePath(PAMPAI_DB_NAME).parentFile, "$PAMPAI_DB_NAME.recovered")
+  private val dir: File get() = context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!
+  private val problemFile: File get() = File(dir, "$PAMPAI_DB_NAME.recovered")
+  private val legacyFile: File get() = File(dir, "$PAMPAI_DB_NAME.storia")
+  private val seenFile: File get() = File(dir, "$PAMPAI_DB_NAME.storia-vista")
 
-  private val flow = MutableStateFlow(read())
+  private val problemFlow: MutableStateFlow<RecoveryNotice?>
+  private val historyFlow: MutableStateFlow<RecoveryNotice?>
 
-  /** L'avviso da mostrare, o null se il database si e' aperto come doveva. */
-  val notice: StateFlow<RecoveryNotice?> = flow
+  init {
+    moveLegacyNotice()
+    problemFlow = MutableStateFlow(readNotice(problemFile)?.takeUnless { it.kind.isHistory })
+    historyFlow = MutableStateFlow(readHistory())
+  }
 
-  /** L'utente l'ha visto: non si mostra piu'. I file messi da parte restano dove sono. */
+  /** Il problema di adesso, o null. */
+  val notice: StateFlow<RecoveryNotice?> = problemFlow
+
+  /** L'ultimo archivio messo da parte, finche' la persona non chiude l'avviso; o null. */
+  val history: StateFlow<RecoveryNotice?> = historyFlow
+
+  /** La persona ha visto il problema: non si mostra piu'. Il controllo del prossimo avvio si fa lo stesso. */
   fun dismiss() {
     synchronized(this) {
-      runCatching { marker.delete() }
-      flow.value = null
+      runCatching { problemFile.delete() }
+      problemFlow.value = null
     }
   }
 
-  /** Toglie l'avviso solo se e' di questo tipo (un controllo all'avvio che e' andato bene). */
+  /** La persona ha visto la storia: non si mostra piu'. Lo stato dell'archivio non cambia. */
+  fun dismissHistory() {
+    synchronized(this) {
+      val seen = historyFlow.value ?: return
+      try {
+        writeAtomically(seenFile, "${seen.atMillis}\n")
+      } catch (e: Exception) {
+        Log.w(TAG, "il segno della storia vista non si salva: si vedra' di nuovo al prossimo avvio", e)
+      }
+      historyFlow.value = null
+    }
+  }
+
+  /** Rilegge tutto dai file (dopo un cambio d'archivio). */
+  fun reload() {
+    synchronized(this) {
+      problemFlow.value = readNotice(problemFile)?.takeUnless { it.kind.isHistory }
+      historyFlow.value = readHistory()
+    }
+  }
+
+  /** Toglie il problema di adesso solo se e' di questo tipo (un controllo all'avvio che e' andato bene). */
   internal fun clear(kind: RecoveryKind) {
     synchronized(this) {
-      if (flow.value?.kind == kind) dismiss()
+      if (problemFlow.value?.kind == kind) dismiss()
     }
   }
 
   /**
-   * Un avviso nuovo prende il posto del vecchio solo se e' grave almeno quanto lui: «copia non
-   * riuscita» non copre «ripartite da zero», e nemmeno «ho trovato un problema» (che si vedra' di nuovo
-   * al controllo del prossimo avvio, se serve).
+   * Un avviso nuovo. Uno della storia va nella storia (in memoria: quella vera la dice lo stato
+   * dell'archivio). Un problema prende il posto di quello di prima se e' grave almeno quanto lui.
    */
   internal fun report(notice: RecoveryNotice) {
     synchronized(this) {
-      val current = flow.value
-      if (current != null && notice.kind.ordinal > current.kind.ordinal) return
-      try {
-        writeAtomically(marker, "${notice.atMillis}\n${notice.movedTo}\n${notice.reason.replace('\n', ' ').take(300)}\n${notice.kind.name}")
-      } catch (e: Exception) {
-        Log.w("PampaiDatabase", "l'avviso sul database non si salva: resta solo in memoria", e)
+      if (notice.kind.isHistory) {
+        historyFlow.value = notice
+        return
       }
-      flow.value = notice
+      val current = problemFlow.value
+      if (current != null && notice.kind.severity < current.kind.severity) return
+      try {
+        writeAtomically(problemFile, encode(notice))
+      } catch (e: Exception) {
+        Log.w(TAG, "l'avviso sul database non si salva: resta solo in memoria", e)
+      }
+      problemFlow.value = notice
     }
   }
 
-  private fun read(): RecoveryNotice? = runCatching {
-    if (!marker.exists()) return@runCatching null
-    val lines = marker.readLines()
+  /**
+   * Un avviso della storia scritto da una PampAI di prima nel file dei problemi (tre righe, o quattro
+   * con `RESET` / `KEPT_IN_PLACE`): passa nel suo file, e il file dei problemi resta per i problemi.
+   */
+  private fun moveLegacyNotice() {
+    val legacy = readNotice(problemFile)?.takeIf { it.kind.isHistory } ?: return
+    try {
+      writeAtomically(legacyFile, encode(legacy))
+      problemFile.delete()
+    } catch (e: Exception) {
+      Log.w(TAG, "l'avviso di una PampAI di prima non si sposta: resta dov'e'", e)
+    }
+  }
+
+  private fun readHistory(): RecoveryNotice? {
+    val seen = runCatching { seenFile.takeIf { it.exists() }?.readText()?.trim()?.toLongOrNull() }.getOrNull()
+    val state = runCatching { readArchiveState(dir) }.getOrNull()
+    val latest = state?.setAside?.lastOrNull()?.let { RecoveryNotice(it.atMillis, it.name, it.reason, RecoveryKind.FRESH_START) }
+      ?: readNotice(legacyFile)?.takeIf { it.kind.isHistory }
+      ?: readNotice(problemFile)?.takeIf { it.kind.isHistory }
+    return latest?.takeIf { it.atMillis != seen }
+  }
+
+  private fun encode(notice: RecoveryNotice): String =
+    "${notice.atMillis}\n${notice.movedTo.oneLine()}\n${notice.reason.oneLine()}\n${notice.kind.name}\n"
+
+  private fun readNotice(file: File): RecoveryNotice? = runCatching {
+    if (!file.exists()) return@runCatching null
+    val lines = file.readLines()
     // Un file scritto prima della 4.0 ha tre righe: era sempre un database ripartito da zero.
     val kind = lines.getOrNull(3)?.let { line -> RecoveryKind.entries.firstOrNull { it.name == line.trim() } } ?: RecoveryKind.RESET
     RecoveryNotice(lines.getOrNull(0)?.toLongOrNull() ?: 0L, lines.getOrNull(1).orEmpty(), lines.getOrNull(2).orEmpty(), kind)
   }.getOrNull()
+
+  private fun String.oneLine(): String = replace('\n', ' ').replace('\r', ' ').take(300)
+
+  private companion object {
+    const val TAG = "PampaiDatabase"
+  }
 }
 
-/** Il nome del file del database, in un posto solo: lo usano l'apertura, la copia di sicurezza e l'avviso. */
+/** Il nome del primo archivio, in un posto solo: lo usano lo stato dell'archivio, le copie e gli avvisi. */
 const val PAMPAI_DB_NAME = "pampai.db"

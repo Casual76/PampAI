@@ -26,7 +26,10 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.startup.FreshStart
 import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.EntryRequest
@@ -36,13 +39,22 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
 
 /**
  * L'Activity. Hilt la inietta sul filo principale: niente che apra il database (la prova
  * `DataStartupWiringTest` lo controlla). Le pagine, che lo leggono, si disegnano solo con l'avvio
  * dei dati ([DataStartup]) usabile; il runtime, che lo legge, arriva pigro e si tocca solo dopo.
  * Prima: una pagina vuota, dopo un secondo «Sto preparando le conversazioni…»; se l'avvio fallisce,
- * il perche' e «Riprova» ([StartupPage]), senza toccare un DAO.
+ * il perche' e «Riprova» ([StartupPage]), senza toccare un DAO, e se la causa non passa anche
+ * «Ricomincia con un archivio nuovo» ([FreshStart], solo dopo una conferma). Con i dati pronti, sopra le
+ * pagine, gli avvisi sull'archivio ([DataNotices]): il problema di adesso e la storia, separati.
  */
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -52,6 +64,9 @@ class MainActivity : ComponentActivity() {
   @Inject lateinit var pampaiSettings: PampaiSettingsStore
   @Inject lateinit var runtime: dagger.Lazy<AssistantRuntime>
   @Inject lateinit var permissions: PermissionGate
+  // Pigri: leggono dei piccoli file accanto ai database, e si chiedono su IO.
+  @Inject lateinit var recovery: dagger.Lazy<DatabaseRecovery>
+  @Inject lateinit var freshStart: dagger.Lazy<FreshStart>
 
   /** Fra onStart e onStop: va nel runtime appena l'avvio dei dati e' finito. */
   private var visible = false
@@ -103,15 +118,37 @@ class MainActivity : ComponentActivity() {
         value = pampaiSettings.settings.first()
       }
       val request by entry.collectAsState()
+      val notices by produceState<DatabaseRecovery?>(initialValue = null) { value = withContext(Dispatchers.IO) { recovery.get() } }
+      // Il nome dell'archivio di adesso, per il dialogo di «Ricomincia»: si legge quando serve.
+      val archiveName by produceState<String?>(initialValue = null, startup) {
+        value = if (startup is DataStartupState.Failed) freshStart.get().archiveInUse() else null
+      }
+      var freshStartError by remember { mutableStateOf<String?>(null) }
       PampaiTheme(settings = engine) {
         val screen = startupScreen(startup, waitedLong)
         if (screen == StartupScreen.Ready) {
-          pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
+          Box(Modifier.fillMaxSize()) {
+            pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
+            notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
+          }
         } else {
-          StartupPage(screen, onRetry = {
-            waitedLong = true
-            lifecycleScope.launch { dataStartup.ensureStarted() }
-          })
+          StartupPage(
+            screen = screen,
+            onRetry = {
+              waitedLong = true
+              freshStartError = null
+              lifecycleScope.launch { dataStartup.ensureStarted() }
+            },
+            archiveName = archiveName,
+            freshStartError = freshStartError,
+            onFreshStart = {
+              val reason = (startup as? DataStartupState.Failed)?.notice.orEmpty()
+              lifecycleScope.launch {
+                freshStartError = withContext(Dispatchers.IO) { freshStart.get().confirm(reason) }
+                notices?.reload()
+              }
+            },
+          )
         }
       }
     }

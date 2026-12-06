@@ -16,7 +16,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -31,6 +30,10 @@ import org.robolectric.annotation.Config
  * parte. Ognuna era **rossa** sul codice della .1a (953c704) e deve restare verde.
  *
  * Usano solo le firme che c'erano gia', cosi' compilano anche sul codice di prima.
+ *
+ * Nel secondo giro di correzioni (Sol N4) le ultime due sono cambiate: un database nuovo non prende piu'
+ * il posto di quello vero senza una scelta (l'apertura si ferma), e a dire quale archivio e' in uso e'
+ * lo stato dell'archivio, non un avviso: i segni dei passi hanno il nome dell'archivio nella chiave.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -122,6 +125,11 @@ class DataStartupCorrectionsTest {
     assertEquals(2, step.runs.get())
   }
 
+  /**
+   * Un database rovinato: prima si metteva da parte e si apriva un database nuovo, e i passi «una volta»
+   * non dovevano girarci. Dal secondo giro l'apertura si ferma (e offre un archivio nuovo): i passi non
+   * girano perche' non c'e' nessun database.
+   */
   @Test
   fun `con il database messo da parte i passi una volta non girano e non si segnano`() = runBlocking {
     file.writeBytes(ByteArray(8192) { (it % 251).toByte() }.also { it.fill(0x41, 0, 100) })
@@ -132,24 +140,33 @@ class DataStartupCorrectionsTest {
     val state = DataStartup(setOf(DatabaseStartupStep(database), memory), marks, Dispatchers.IO).ensureStarted()
     runCatching { database.get().close() }
 
-    assertFalse("$state", state is DataStartupState.Failed)
-    assertEquals("il passo della memoria e' girato sul database nuovo", 0, memory.runs.get())
-    assertFalse(marks.isDone("memoria"))
+    assertTrue("$state", state is DataStartupState.Failed && state.freshStart)
+    assertEquals("il passo della memoria e' girato senza il database vero", 0, memory.runs.get())
+    assertTrue(marks.done.toString(), marks.done.isEmpty())
   }
 
+  /**
+   * Un avviso «ripartite da zero» di una PampAI di prima (prima della 4.0 non c'erano passi): e' storia,
+   * non decide niente. I passi girano una volta sull'archivio in uso e si segnano col suo nome; chiudere
+   * l'avviso non li fa ripartire. Prima del secondo giro l'avviso aperto li fermava, e chiuderlo li
+   * faceva girare (N4).
+   */
   @Test
   fun `con un avviso di database ripartito ancora aperto i passi una volta non girano`() = runBlocking {
     DatabaseModule.provideDatabase(context, DatabaseRecovery(context)).close()
     DatabaseRecovery(context).report(RecoveryNotice(1L, "$PAMPAI_DB_NAME.broken-1", "file rovinato inventato", RecoveryKind.RESET))
-    val database = Database { DatabaseModule.provideDatabase(context, DatabaseRecovery(context)) }
     val memory = Step("memoria")
     val marks = MemoryMarks()
+    suspend fun startup(): DataStartupState {
+      val database = Database { DatabaseModule.provideDatabase(context, DatabaseRecovery(context)) }
+      return DataStartup(setOf(DatabaseStartupStep(database), memory), marks, Dispatchers.IO).ensureStarted().also { runCatching { database.get().close() } }
+    }
 
-    val state = DataStartup(setOf(DatabaseStartupStep(database), memory), marks, Dispatchers.IO).ensureStarted()
-    runCatching { database.get().close() }
+    assertEquals(DataStartupState.Ready, startup())
+    DatabaseRecovery(context).dismissHistory()
+    assertEquals(DataStartupState.Ready, startup())
 
-    assertFalse("$state", state is DataStartupState.Failed)
-    assertEquals("il passo della memoria e' girato sul database ripartito da zero", 0, memory.runs.get())
-    assertFalse(marks.isDone("memoria"))
+    assertEquals("il passo una volta e' girato due volte", 1, memory.runs.get())
+    assertTrue(marks.done.toString(), marks.isDone("$PAMPAI_DB_NAME/memoria"))
   }
 }

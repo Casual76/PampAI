@@ -19,7 +19,6 @@ import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -29,9 +28,13 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * Le difese del database dopo il giro di correzioni della F12.pampai.1a, con le firme nuove: i casi che
- * le prove rosse (`DatabaseCorrectionsTest`, scritte con le sole firme di prima) non potevano
- * raggiungere. Su file veri (Robolectric, SQLite vero); tutte le righe sono inventate.
+ * Le difese del database dopo i giri di correzioni della F12.pampai.1a, con le firme nuove: i casi che
+ * le prove rosse (`DatabaseCorrectionsTest`, `ArchiveSafetyTest`, scritte con le sole firme di prima)
+ * non potevano raggiungere. Su file veri (Robolectric, SQLite vero); tutte le righe sono inventate.
+ *
+ * Nel secondo giro sono uscite le prove dello spostamento da parte (`moveAside` non c'e' piu'): un -wal
+ * orfano e una pagina rovinata ora fermano l'apertura senza toccare niente, e la pagina rovinata porta a
+ * «Ricomincia con un archivio nuovo» (vedi anche `FreshStartTest`).
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -118,56 +121,23 @@ class DatabaseSafetyTest {
   }
 
   /**
-   * Uno spostamento da parte che si ferma a meta' e non si riesce nemmeno ad annullare (il WAL e'
-   * uscito, il database non esce e il WAL non rientra): il segno resta, e finche' lo spostamento non si
-   * completa non si apre niente. Quando il disco torna a posto, l'avvio lo completa: il gruppo intero
-   * nella destinazione, e l'avviso.
+   * Un `-wal` rimasto senza il suo database: non si tocca, e non si crea un database accanto a lui
+   * (SQLite lo toglierebbe, o lo leggerebbe come suo). L'apertura si ferma e offre un archivio nuovo.
    */
   @Test
-  fun `spostamento bloccato - niente si apre finche' non finisce`() {
-    val main = "un database inventato rovinato".toByteArray()
-    val wal = "il suo WAL inventato".toByteArray()
-    file.writeBytes(main)
-    File(file.path + "-wal").writeBytes(wal)
-    val blocked = FakeFiles(
-      onRename = { from, to -> from.name.endsWith("-wal") && to.name.contains("broken") && from.renameTo(to) },
-      onCopy = { _, _ -> throw IOException("No space left on device (inventato)") },
-    )
-
-    val result = moveAside(file, 1_000L, blocked, reason = "rovinato (inventato)")
-
-    assertTrue("$result", result is MoveAsideResult.Incomplete)
-    assertTrue("manca il segno dello spostamento: ${names()}", movingMarker(file).exists())
-
-    val stuck = runCatching { openDatabase(context, DatabaseRecovery(context), files = blocked, now = { 2_000L }) }.exceptionOrNull()
-    assertTrue("$stuck", stuck is DatabaseUnavailableException && stuck.problem == DatabaseProblem.KEPT_IN_PLACE)
-    assertTrue("si e' aperto un database: ${names()}", file.readBytes().contentEquals(main))
-
-    val recovery = DatabaseRecovery(context)
-    openDatabase(context, recovery, now = { 3_000L }).close()
-
-    assertTrue(File(dir, "$PAMPAI_DB_NAME.broken-1000").readBytes().contentEquals(main))
-    assertTrue(File(dir, "$PAMPAI_DB_NAME.broken-1000-wal").readBytes().contentEquals(wal))
-    assertFalse(movingMarker(file).exists())
-    assertEquals(RecoveryKind.RESET, recovery.notice.value?.kind)
-  }
-
-  /**
-   * Un `-wal` rimasto senza il suo database (un processo ucciso a meta' dello spostamento di prima, che
-   * spostava il database per primo): si mette da parte, e il database nuovo non lo legge come suo.
-   */
-  @Test
-  fun `un -wal orfano si mette da parte, non sul database nuovo`() {
+  fun `un -wal orfano non si tocca, e ci si ferma`() {
     val orphan = ByteArray(4096) { (it % 7).toByte() }
     File(file.path + "-wal").writeBytes(orphan)
 
-    openDatabase(context, DatabaseRecovery(context), now = { 4_000L }).close()
+    val error = runCatching { openDatabase(context, DatabaseRecovery(context), now = { 4_000L }).close() }.exceptionOrNull()
 
-    assertTrue(names().toString(), File(dir, "$PAMPAI_DB_NAME.orphan-4000-wal").readBytes().contentEquals(orphan))
-    assertFalse("il WAL orfano e' rimasto accanto al database nuovo", File(file.path + "-wal").let { it.exists() && it.readBytes().contentEquals(orphan) })
+    assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.ORPHAN_SIDES)
+    assertTrue(error!!.message!!, (error as DatabaseUnavailableException).problem.freshStartOffered)
+    assertFalse("si e' creato un database accanto al WAL orfano: ${names()}", file.exists())
+    assertTrue(names().toString(), File(file.path + "-wal").readBytes().contentEquals(orphan))
   }
 
-  /** Un database segnato rovinato che passa `quick_check`: il segno si toglie, con una copia grezza fatta prima. */
+  /** Un database segnato rovinato che passa `quick_check` (in sola lettura): il segno si toglie, e niente si copia. */
   @Test
   fun `segno di rovina e quick_check buono - il segno si toglie`() {
     openDatabase(context, DatabaseRecovery(context), now = { 1_000L }).close()
@@ -177,17 +147,18 @@ class DatabaseSafetyTest {
     openDatabase(context, recovery, now = { 2_000L }).close()
 
     assertFalse("il segno e' rimasto: ${names()}", corruptMarker(file).exists())
-    assertTrue("manca la copia grezza: ${names()}", names().any { it.contains("-grezza-2000") })
     assertTrue(file.exists())
+    assertTrue(names().toString(), names().none { it.contains("-grezza") })
     assertNull(recovery.notice.value)
   }
 
   /**
    * Una pagina rovinata trovata dopo l'apertura (il segno), poi il riavvio: `quick_check` dice che e'
-   * rovinato davvero, quindi il file va da parte intero, dopo una copia grezza, e si riparte con l'avviso.
+   * rovinato davvero, quindi l'apertura si ferma e offre un archivio nuovo; il file resta col suo nome,
+   * con i suoi byte, e il segno resta. Riprovare non cambia niente.
    */
   @Test
-  fun `pagina rovinata - al riavvio da parte intero, con la grezza`() {
+  fun `pagina rovinata - al riavvio fermata, file intero`() {
     val first = openDatabase(context, DatabaseRecovery(context), now = { 1_000L })
     try {
       val db = first.openHelper.writableDatabase
@@ -222,17 +193,15 @@ class DatabaseSafetyTest {
     val recovery = DatabaseRecovery(context)
     assertEquals(RecoveryKind.CORRUPTION_SEEN, recovery.notice.value?.kind)
 
-    val fresh = openDatabase(context, recovery, now = { 3_000L })
-    try {
-      assertEquals(0L, fresh.openHelper.readableDatabase.query("SELECT COUNT(*) FROM memories").use { it.moveToFirst(); it.getLong(0) })
-      assertNotNull("il database nuovo non si dice degradato", fresh.degradedReason)
-    } finally {
-      fresh.close()
+    repeat(2) { attempt ->
+      val error = runCatching { openDatabase(context, recovery, now = { 3_000L + attempt }).close() }.exceptionOrNull()
+      assertTrue("$error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+      assertTrue((error as DatabaseUnavailableException).problem.freshStartOffered)
     }
-    assertTrue("il file rovinato non e' da parte intero: ${names()}", File(dir, "$PAMPAI_DB_NAME.broken-3000").readBytes().contentEquals(damaged))
-    assertTrue("manca la copia grezza: ${names()}", names().any { it.contains("-grezza-3000") })
-    assertFalse(corruptMarker(file).exists())
-    assertEquals(RecoveryKind.RESET, recovery.notice.value?.kind)
+    assertTrue("il file rovinato e' cambiato: ${names()}", file.readBytes().contentEquals(damaged))
+    assertTrue(names().toString(), names().none { it.contains("broken") })
+    assertTrue(corruptMarker(file).exists())
+    assertEquals(RecoveryKind.CORRUPTION_SEEN, recovery.notice.value?.kind)
   }
 
   /** Il lucchetto: un'apertura alla volta, e il file del lucchetto accanto al database. */
@@ -244,7 +213,7 @@ class DatabaseSafetyTest {
     val workers = (1..4).map {
       thread {
         start.await()
-        DatabaseLock.withLock(file) {
+        DatabaseLock.withLock(dir) {
           most.accumulateAndGet(inside.incrementAndGet(), ::maxOf)
           Thread.sleep(30)
           inside.decrementAndGet()
@@ -256,6 +225,17 @@ class DatabaseSafetyTest {
 
     assertEquals(1, most.get())
     assertTrue(names().toString(), File(dir, "$PAMPAI_DB_NAME.lock").exists())
+  }
+
+  /** Un lavoro che lancia dentro il lucchetto lo lascia libero: il giro dopo lo prende subito. */
+  @Test
+  fun `il lucchetto si libera anche dopo un errore`() {
+    val error = runCatching { DatabaseLock.withLock(dir) { throw IOException("lavoro inventato che fallisce") } }.exceptionOrNull()
+    assertTrue("$error", error is IOException)
+
+    val started = System.nanoTime()
+    assertEquals("dentro", DatabaseLock.withLock(dir) { "dentro" })
+    assertTrue("il lucchetto e' rimasto preso", System.nanoTime() - started < 2_000_000_000L)
   }
 
   /** Una copia grezza con gli stessi byte non si rifa': un avvio che fallisce a ogni «Riprova» non riempie il disco. */

@@ -1,7 +1,6 @@
 package dev.pampa.pampai.core.assistant.startup
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.util.Log
 import dagger.Binds
 import dagger.Module
@@ -10,7 +9,12 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import dagger.multibindings.Multibinds
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.readArchiveState
+import dev.pampa.pampai.core.assistant.di.writeAtomically
+import java.io.File
 import java.io.IOException
 import javax.inject.Inject
 import javax.inject.Provider
@@ -52,19 +56,13 @@ interface DataStartupStep {
 
   /**
    * Vero (di solito): una volta riuscito il passo resta fatto anche nei processi dopo, e il segno
-   * si salva. Falso: si rifa' a ogni giro (l'apertura del database), e non lascia segni.
+   * si salva, legato all'archivio in uso. Falso: si rifa' a ogni giro (l'apertura del database), e non
+   * lascia segni.
    */
   val once: Boolean get() = true
 
   /** Il lavoro, su IO. Un errore lo lascia «non fatto»: si ritenta al prossimo giro. */
   suspend fun run()
-
-  /**
-   * Chiesto dopo [run] riuscito: un motivo se i dati sono **degradati** (il database e' quello nuovo
-   * al posto di uno messo da parte), null se sono quelli veri. Con i dati degradati i passi «una
-   * volta» non girano e non si segnano: girerebbero su tabelle vuote e non si rifarebbero piu'.
-   */
-  fun degraded(): String? = null
 }
 
 /** Come sta l'avvio dei dati di questo processo. */
@@ -75,24 +73,20 @@ sealed interface DataStartupState {
   /** I passi stanno girando. */
   data object Running : DataStartupState
 
-  /** Tutti i passi sono fatti: i dati sono quelli veri. */
+  /** Tutti i passi sono fatti: l'archivio in uso e' aperto. */
   data object Ready : DataStartupState
-
-  /**
-   * Il database si e' aperto, ma e' quello nuovo al posto di uno messo da parte ([reason]): l'app lo
-   * puo' usare, i passi «una volta» non sono girati e gireranno quando l'avviso sara' chiuso.
-   */
-  data class Degraded(val reason: String) : DataStartupState
 
   /**
    * Il passo [step] non e' riuscito ([notice] e' il perche', da mostrare). Niente database: chi lo
    * vede non tocca i DAO. Si puo' riprovare: la chiamata dopo a [DataStartup.ensureStarted] rifa' il giro.
+   * [freshStart]: la causa e' una che riprovare non fa passare (un archivio rovinato, una migrazione
+   * che fallisce), e la pagina offre anche «Ricomincia con un archivio nuovo».
    */
-  data class Failed(val step: String, val notice: String) : DataStartupState
+  data class Failed(val step: String, val notice: String, val freshStart: Boolean = false) : DataStartupState
 }
 
-/** Vero quando i dati si possono usare: pronti, o degradati (il database nuovo dopo un file messo da parte). */
-val DataStartupState.usable: Boolean get() = this is DataStartupState.Ready || this is DataStartupState.Degraded
+/** Vero quando i dati si possono usare: solo dopo un giro riuscito, cioe' con l'archivio in uso aperto. */
+val DataStartupState.usable: Boolean get() = this is DataStartupState.Ready
 
 /** Dove si salvano i segni «fatto» dei passi che si fanno una volta sola. */
 interface DataStartupMarks {
@@ -103,27 +97,58 @@ interface DataStartupMarks {
 }
 
 /**
- * I segni «fatto» in un file di preferenze tutto loro, fuori dal database: se e' il database a non
- * aprirsi, i segni si leggono lo stesso. `commit` e non `apply`: si scrive su IO, e un `commit` che
- * torna falso e' un fallimento del passo (si rifara', ed e' idempotente).
+ * I segni «fatto» in un file tutto loro (`files/pampai-passi.txt`), fuori dal database: se e' il
+ * database a non aprirsi, i segni si leggono lo stesso. Il file si scrive **in modo atomico**
+ * (temporaneo, fino al disco, rinomina), e in memoria un segno vale **solo dopo** una scrittura riuscita:
+ * se il disco rifiuta, il passo e' fallito, al giro dopo si rifa' (ed e' idempotente), e dopo un
+ * riavvio il segno non c'e'. Un file che non si legge fa fallire il giro: meglio fermarsi che rifare o
+ * saltare un passo a caso.
+ *
+ * Le chiavi le compone [DataStartup] col nome dell'archivio in uso: un archivio nuovo rifa' i passi.
  */
 @Singleton
-class PreferencesDataStartupMarks internal constructor(open: () -> SharedPreferences) : DataStartupMarks {
+class FileDataStartupMarks internal constructor(
+  private val file: File,
+  private val write: (File, String) -> Unit = ::writeAtomically,
+) : DataStartupMarks {
 
   @Inject
-  constructor(@ApplicationContext context: Context) : this({ context.getSharedPreferences(FILE, Context.MODE_PRIVATE) })
+  constructor(@ApplicationContext context: Context) : this(File(context.filesDir, FILE))
 
-  // Pigro: aprire il file e' una lettura dal disco, e questa classe si costruisce sul filo principale.
-  private val preferences by lazy(open)
+  private val lock = Any()
 
-  override fun isDone(key: String): Boolean = preferences.contains(key)
+  // Pigro: leggere il file e' una lettura dal disco, e questa classe si costruisce sul filo principale.
+  private var done: Map<String, String>? = null
+
+  private fun load(): Map<String, String> = done ?: run {
+    val read = if (!file.exists()) {
+      emptyMap()
+    } else {
+      file.readLines().filter { it.isNotBlank() }.associate { line ->
+        val key = line.substringBeforeLast('|', "")
+        if (key.isEmpty()) throw IOException("riga dei segni dei passi non valida")
+        key to line.substringAfterLast('|')
+      }
+    }
+    read.also { done = it }
+  }
+
+  override fun isDone(key: String): Boolean = synchronized(lock) { key in load() }
 
   override fun markDone(key: String) {
-    if (!preferences.edit().putLong(key, System.currentTimeMillis()).commit()) throw IOException("segno di $key non salvato")
+    require(key.isNotBlank() && '\n' !in key && '\r' !in key && '|' !in key) { "chiave di un passo non valida" }
+    synchronized(lock) {
+      val current = load()
+      if (key in current) return
+      val next = current + (key to System.currentTimeMillis().toString())
+      write(file, next.entries.joinToString("") { "${it.key}|${it.value}\n" })
+      // Solo adesso: se la scrittura lancia, in memoria il segno non c'e'.
+      done = next
+    }
   }
 
   private companion object {
-    const val FILE = "pampai_avvio_dati"
+    const val FILE = "pampai-passi.txt"
   }
 }
 
@@ -139,9 +164,11 @@ class PreferencesDataStartupMarks internal constructor(open: () -> SharedPrefere
  *   errore di un passo, dei segni, o un `withTimeout` che scade dentro un passo sono un
  *   [DataStartupState.Failed]; solo una cancellazione vera del giro si propaga.
  * - **Si riprova**: dopo un fallimento la chiamata dopo fa un giro nuovo (il «Riprova» della UI, il
- *   worker che rimanda). Un passo fallito ferma quelli dopo e non segna «fatto».
- * - **Degradato**: se il database e' quello nuovo al posto di uno messo da parte, i passi «una volta»
- *   non girano e non si segnano ([DataStartupState.Degraded]).
+ *   worker che rimanda, il «Ricomincia con un archivio nuovo»). Un passo fallito ferma quelli dopo e non
+ *   segna «fatto».
+ * - **I segni sono dell'archivio in uso**: la chiave di un segno e' `<archivio>/<passo>`
+ *   ([archive], letto dallo stato dell'archivio a ogni giro). Un archivio nuovo rifa' i passi «una
+ *   volta»; uno che non si sa quale sia fa fallire il giro.
  *
  * Il primo passo e' l'apertura del database ([DatabaseStartupStep]): la copia di sicurezza, la
  * migrazione e l'apertura avvengono qui, fuori dal filo principale e in un punto solo.
@@ -151,10 +178,12 @@ class DataStartup internal constructor(
   steps: Set<DataStartupStep>,
   private val marks: DataStartupMarks,
   dispatcher: CoroutineDispatcher,
+  private val archive: () -> String = { PAMPAI_DB_NAME },
 ) {
 
   @Inject
-  constructor(steps: Set<@JvmSuppressWildcards DataStartupStep>, marks: DataStartupMarks) : this(steps, marks, Dispatchers.IO)
+  constructor(steps: Set<@JvmSuppressWildcards DataStartupStep>, marks: DataStartupMarks, @ApplicationContext context: Context) :
+    this(steps, marks, Dispatchers.IO, { readArchiveState(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!).inUse })
 
   private val ordered = steps.sortedWith(compareBy({ it.order }, { it.key }))
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -166,7 +195,7 @@ class DataStartup internal constructor(
   val state: StateFlow<DataStartupState> = stateFlow.asStateFlow()
 
   /** Vero quando l'ultimo giro e' finito, bene o male. */
-  val finished: Boolean get() = stateFlow.value.let { it is DataStartupState.Ready || it is DataStartupState.Degraded || it is DataStartupState.Failed }
+  val finished: Boolean get() = stateFlow.value.let { it is DataStartupState.Ready || it is DataStartupState.Failed }
 
   /** Vero quando i dati si possono usare: da qui il database e' aperto. */
   val usable: Boolean get() = stateFlow.value.usable
@@ -198,19 +227,21 @@ class DataStartup internal constructor(
     stateFlow.value = DataStartupState.Running
     var currentKey = "avvio"
     val outcome: DataStartupState = try {
-      var degraded: String? = null
+      var archiveName: String? = null
       for (step in ordered) {
         currentKey = step.key
-        if (step.once && degraded != null) {
-          Log.i(TAG, "dati degradati: il passo ${step.key} non gira e non si segna ($degraded)")
+        if (!step.once) {
+          step.run()
           continue
         }
-        if (step.once && marks.isDone(step.key)) continue
+        // Il nome si legge dopo l'apertura del database (che e' il primo passo e lo legge anche lei).
+        val name = archiveName ?: archive().also { archiveName = it }
+        val mark = "$name/${step.key}"
+        if (marks.isDone(mark)) continue
         step.run()
-        if (degraded == null) degraded = step.degraded()
-        if (step.once) marks.markDone(step.key)
+        marks.markDone(mark)
       }
-      degraded?.let { DataStartupState.Degraded(it) } ?: DataStartupState.Ready
+      DataStartupState.Ready
     } catch (e: CancellationException) {
       // Un withTimeout scaduto dentro un passo e' un passo fallito; la cancellazione vera del giro si propaga.
       currentCoroutineContext().ensureActive()
@@ -218,7 +249,8 @@ class DataStartup internal constructor(
       DataStartupState.Failed(currentKey, e.message ?: "tempo scaduto")
     } catch (e: Throwable) {
       Log.w(TAG, "il passo $currentKey non e' riuscito: si riprova al prossimo giro", e)
-      DataStartupState.Failed(currentKey, e.message ?: e::class.java.simpleName)
+      val unavailable = generateSequence(e) { it.cause.takeIf { cause -> cause !== it } }.take(10).filterIsInstance<DatabaseUnavailableException>().firstOrNull()
+      DataStartupState.Failed(currentKey, e.message ?: e::class.java.simpleName, freshStart = unavailable?.problem?.freshStartOffered == true)
     }
     stateFlow.value = outcome
     return outcome
@@ -229,21 +261,16 @@ class DataStartup internal constructor(
  * Il primo passo: la copia di sicurezza, la migrazione e l'apertura del database, tutte dentro
  * `DatabaseModule.provideDatabase`, chiamato qui la prima volta (il database e' un singleton: chi lo
  * chiede dopo riceve quello gia' aperto; se l'apertura e' fallita, Hilt non lo tiene e la prossima
- * richiesta ritenta). Si rifa' a ogni giro. Dice se il database e' quello nuovo al posto di uno messo da
- * parte ([degraded]).
+ * richiesta ritenta). Si rifa' a ogni giro.
  */
 class DatabaseStartupStep @Inject constructor(private val database: Provider<PampaiDatabase>) : DataStartupStep {
   override val key: String = "database"
   override val order: Int = 0
   override val once: Boolean = false
 
-  @Volatile private var opened: PampaiDatabase? = null
-
   override suspend fun run() {
-    opened = database.get()
+    database.get()
   }
-
-  override fun degraded(): String? = opened?.degradedReason
 }
 
 /** I passi dell'avvio dei dati. Le sottofasi dopo ne aggiungono altri qui (D1 in .1b, memoria e profilo in .3, promemoria in .12). */
@@ -258,5 +285,5 @@ abstract class DataStartupModule {
   abstract fun database(step: DatabaseStartupStep): DataStartupStep
 
   @Binds
-  abstract fun marks(implementation: PreferencesDataStartupMarks): DataStartupMarks
+  abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }

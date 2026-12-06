@@ -4,6 +4,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
+import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import java.io.File
@@ -22,8 +23,9 @@ import org.robolectric.annotation.Config
  * restare verde.
  *
  * Usano solo le firme che c'erano gia' (`backupBeforeMigration(context, nome)`,
- * `moveAside(context, nome, ora)`, `DatabaseModule.provideDatabase`), cosi' compilano anche sul
- * codice di prima.
+ * `DatabaseModule.provideDatabase`), cosi' compilano anche sul codice di prima. La prova del nome
+ * occupato da una cartella (lo spostamento da parte) e' uscita nel secondo giro di correzioni con
+ * `moveAside`: niente si sposta piu'.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -62,45 +64,25 @@ class DatabaseDefectsTest {
     }
   }
 
-  /**
-   * Prima, se rinominare falliva, si copiava e si cancellava l'originale **anche se la copia era
-   * fallita**. Qui il nome dove andrebbe e' occupato da una cartella non vuota: col codice di prima non
-   * si rinominava e non si copiava; dal giro di correzioni il nome occupato si salta e se ne prende un
-   * altro. In tutti e due i casi i byte dell'originale devono esserci ancora, al loro posto o spostati.
-   */
-  @Test
-  fun `nome occupato da una cartella - l'originale non si perde`() {
-    val original = "un database inventato che non deve sparire".toByteArray()
-    file.writeBytes(original)
-    File(dir, "$PAMPAI_DB_NAME.broken-1000").apply {
-      mkdirs()
-      File(this, "occupato").writeText("questa cartella blocca il nome")
-    }
-
-    moveAside(context, PAMPAI_DB_NAME, 1000L)
-
-    val survivors = dir.walkTopDown().filter { it.isFile && it.readBytes().contentEquals(original) }.toList()
-    assertTrue("l'originale e' sparito: ${dir.list()?.toList()}", survivors.isNotEmpty())
-  }
-
   /** Un file che non e' un database SQLite: i primi byte non sono l'intestazione. */
   private val damaged = ByteArray(8192) { (it % 251).toByte() }.also { it.fill(0x41, 0, 100) }
 
   /**
-   * Un file rovinato, dall'apertura di sempre. Due strade lo cancellavano prima che `moveAside` lo
-   * vedesse, tutte e due per mano di Android davanti a SQLite che dice «corrotto»: la lettura della
-   * versione prima della copia (in sola lettura, col gestore d'errore di serie) e l'open helper di
-   * Room (`onCorruption` di serie). L'apertura «riusciva» su un database nuovo e vuoto. Trovato in
-   * F12.pampai.1a, rossa prima delle due correzioni (`openReadOnly`, `KeepCorruptOpenHelperFactory`).
+   * Un file rovinato, dall'apertura di sempre. Due strade lo cancellavano, tutte e due per mano di
+   * Android davanti a SQLite che dice «corrotto»: la lettura della versione prima della copia (in sola
+   * lettura, col gestore d'errore di serie) e l'open helper di Room (`onCorruption` di serie).
+   * L'apertura «riusciva» su un database nuovo e vuoto. Trovato in F12.pampai.1a, rossa prima delle due
+   * correzioni (`openReadOnly`, `KeepCorruptOpenHelperFactory`). Dal secondo giro l'apertura si ferma, e
+   * il file resta al suo posto, col suo nome.
    */
   @Test
-  fun `un database rovinato non si cancella, si mette da parte`() {
+  fun `un database rovinato non si cancella e resta al suo posto`() {
     file.writeBytes(damaged)
 
-    DatabaseModule.provideDatabase(context, DatabaseRecovery(context)).close()
+    val error = runCatching { DatabaseModule.provideDatabase(context, DatabaseRecovery(context)).close() }.exceptionOrNull()
 
-    val survivors = dir.walkTopDown().filter { it.isFile && it.readBytes().contentEquals(damaged) }.toList()
-    assertTrue("il file rovinato e' stato cancellato: ${dir.list()?.toList()}", survivors.isNotEmpty())
+    assertTrue("l'apertura doveva fermarsi: $error", error is DatabaseUnavailableException)
+    assertTrue("il file rovinato non e' piu' al suo posto: ${dir.list()?.toList()}", file.readBytes().contentEquals(damaged))
   }
 
   /**

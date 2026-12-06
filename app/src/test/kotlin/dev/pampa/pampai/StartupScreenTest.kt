@@ -7,7 +7,9 @@ import org.junit.Test
 /**
  * La pagina d'avvio dell'Activity (correzioni della F12.pampai.1a): le pagine vere solo con i dati
  * usabili; prima niente per un secondo, poi «Sto preparando le conversazioni…»; con un fallimento il
- * perche' e «Riprova», mai le pagine (e quindi mai un DAO).
+ * perche' e «Riprova», mai le pagine (e quindi mai un DAO). Dal secondo giro non c'e' piu' lo stato
+ * «degradato» (un database nuovo al posto di quello vero): con una causa che riprovare non fa passare
+ * la pagina offre anche «Ricomincia con un archivio nuovo».
  */
 class StartupScreenTest {
 
@@ -27,8 +29,15 @@ class StartupScreenTest {
   }
 
   @Test
-  fun `le pagine vere con i dati pronti o degradati`() {
+  fun `le pagine vere solo con i dati pronti`() {
     assertEquals(StartupScreen.Ready, startupScreen(DataStartupState.Ready, waitedLong = false))
-    assertEquals(StartupScreen.Ready, startupScreen(DataStartupState.Degraded("ripartite da zero (inventato)"), waitedLong = false))
+  }
+
+  @Test
+  fun `un archivio rovinato offre anche di ricominciare`() {
+    val damaged = DataStartupState.Failed("database", "Le conversazioni salvate sono rovinate (inventato)", freshStart = true)
+    assertEquals(StartupScreen.Failed("Le conversazioni salvate sono rovinate (inventato)", freshStart = true), startupScreen(damaged, waitedLong = false))
+    val busy = DataStartupState.Failed("database", "Le conversazioni sono occupate (inventato)")
+    assertEquals(StartupScreen.Failed("Le conversazioni sono occupate (inventato)", freshStart = false), startupScreen(busy, waitedLong = true))
   }
 }

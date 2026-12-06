@@ -7,12 +7,21 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextAlign
@@ -28,8 +37,11 @@ internal sealed interface StartupScreen {
   /** Dopo un secondo: «Sto preparando le conversazioni…». */
   data object Waiting : StartupScreen
 
-  /** L'avvio non e' riuscito: il perche' e «Riprova». Le pagine, e quindi i DAO, non si toccano. */
-  data class Failed(val notice: String) : StartupScreen
+  /**
+   * L'avvio non e' riuscito: il perche' e «Riprova». Con [freshStart] anche «Ricomincia con un archivio
+   * nuovo» (la causa non passa riprovando). Le pagine, e quindi i DAO, non si toccano.
+   */
+  data class Failed(val notice: String, val freshStart: Boolean = false) : StartupScreen
 
   /** I dati si possono usare: le pagine vere. */
   data object Ready : StartupScreen
@@ -44,17 +56,28 @@ internal const val STARTUP_WAIT_NOTICE_MILLIS = 1_000L
  */
 internal fun startupScreen(state: DataStartupState, waitedLong: Boolean): StartupScreen = when {
   state.usable -> StartupScreen.Ready
-  state is DataStartupState.Failed -> StartupScreen.Failed(state.notice)
+  state is DataStartupState.Failed -> StartupScreen.Failed(state.notice, state.freshStart)
   waitedLong -> StartupScreen.Waiting
   else -> StartupScreen.Blank
 }
 
-/** La pagina al posto dell'app finche' i dati non si possono usare. */
+/**
+ * La pagina al posto dell'app finche' i dati non si possono usare. «Ricomincia con un archivio nuovo»
+ * chiede sempre conferma: e' la sola strada per cui PampAI apre un archivio vuoto, e lo fa solo con un
+ * si' della persona. [archiveName] e' il file dell'archivio di adesso, che resta intero.
+ */
 @Composable
-internal fun StartupPage(screen: StartupScreen, onRetry: () -> Unit) {
+internal fun StartupPage(
+  screen: StartupScreen,
+  onRetry: () -> Unit,
+  archiveName: String? = null,
+  freshStartError: String? = null,
+  onFreshStart: () -> Unit = {},
+) {
+  var asking by remember { mutableStateOf(false) }
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(
-      modifier = Modifier.fillMaxSize().systemBarsPadding().padding(32.dp),
+      modifier = Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
       verticalArrangement = Arrangement.Center,
       horizontalAlignment = Alignment.CenterHorizontally,
     ) {
@@ -71,8 +94,35 @@ internal fun StartupPage(screen: StartupScreen, onRetry: () -> Unit) {
           Text(screen.notice, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
           Spacer(Modifier.height(24.dp))
           Button(onClick = onRetry) { Text("Riprova") }
+          if (screen.freshStart) {
+            Spacer(Modifier.height(12.dp))
+            OutlinedButton(onClick = { asking = true }) { Text("Ricomincia con un archivio nuovo") }
+          }
+          freshStartError?.let {
+            Spacer(Modifier.height(12.dp))
+            Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error, textAlign = TextAlign.Center)
+          }
         }
       }
     }
   }
+  if (asking) {
+    AlertDialog(
+      onDismissRequest = { asking = false },
+      title = { Text("Ricomincio con un archivio nuovo?") },
+      text = { Text(freshStartText(archiveName)) },
+      confirmButton = {
+        TextButton(onClick = {
+          asking = false
+          onFreshStart()
+        }) { Text("Ricomincia") }
+      },
+      dismissButton = { TextButton(onClick = { asking = false }) { Text("Annulla") } },
+    )
+  }
 }
+
+/** Il testo del dialogo: cosa succede all'archivio di adesso (niente) e a quello nuovo (vuoto, con un altro nome). */
+internal fun freshStartText(archiveName: String?): String =
+  "Apro un archivio vuoto, in un file con un altro nome. Le conversazioni di prima restano da parte, intatte, " +
+    "nel file «${archiveName ?: "di adesso"}», dove sono ora: non cancello e non sposto niente."
