@@ -377,6 +377,17 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
   l'esecutore tenta un passo non permesso. **Ma** la rete o la memoria lette dall'esecutore senza passare da uno strumento
   l'ospite non le vede: lì vale solo `call.rules`, e PampAI la rispetta in ogni sua lettura (punto aperto del rapporto di
   F8.123). Il foglio del sì va dentro `sink.duringConfirmation { … }` (il tempo massimo si ferma, al più 120 s).
+  **Il contratto «non fidato» (F8.123b)**: l'esecutore dichiara `AiAssistExecutor.untrustedContract = 1` (di serie 0:
+  le domande marcate si rifiutano con `needs = [untrusted]` e l'esecutore non le vede) **solo quando** fa tutte e
+  quattro queste cose, ognuna con la sua prova: (1) `call.rules.registry(…)` sul catalogo grezzo, **prima** di
+  `TracedTool`; (2) il turno dell'engine (`AiAssistWriting.turn(call)`), e nel protocollo 4 il file con
+  `call.prompt.file(…)`; (3) **tutto** il lavoro della domanda dentro la coroutine di `execute` (il lavoro lanciato fuori
+  non porta il segno `FluidUntrusted`); (4) `AiAssistChatRecord.untrusted` e `AiAssistHistoryEntry.untrusted` salvati
+  nelle tabelle di PampAI, perché il segno resta con la chat anche quando si riapre. Il segno ferma da solo orchestratore,
+  strumenti remoti, conferme, connettori, memoria e rete **dell'engine**; quelli **di PampAI** solo con `call.rules` e il
+  catalogo filtrato. Le immagini nei risultati degli strumenti arrivano accanto al blocco `<tool-…>`, fuori dalla
+  cornice: PampAI non le passa al modello come istruzioni (punto aperto di F8.123b). La .4a1 dichiara 1 solo se le
+  quattro condizioni sono provate; se no lo lascia a 0 e la .4d lo accende.
 - **Le domande in parallelo**: una domanda di un'app non ferma la chat dell'utente (oggi `AssistantRuntime.submit`,
   `C/runtime/AssistantRuntime.kt:280–283`, annulla quella in corso): non è una riga sola, tocca lo stato condiviso del
   motore. I limiti (2 domande per app, 4 in tutto, 30 al minuto per app, 24.000 caratteri) li dà già l'ospite.
