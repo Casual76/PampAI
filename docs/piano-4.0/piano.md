@@ -10,8 +10,7 @@
 > `analisi-engine-ui.md` (interfaccia, moduli, build, deprecati), `analisi-ecosistema.md` (cosa chiedono le altre app).
 > Le regole per chi implementa sono in `brief-comune.md`.
 >
-> **Da fare prima che diventi il piano approvato:** le risposte di Alessio alle domande del § 11 (le marcature [?]
-> diventano [U]).
+> **Aggiornato il 6/12 mattina con le risposte di Alessio** alle domande del § 11: le marcature [?] sono diventate [U].
 
 ## 0. Come leggere
 
@@ -93,8 +92,11 @@
 
 ### 2.2 L'engine oggi
 
-- Ramo `t3/liquid-glass-engine`, **R29 `217c2d5`**, versione `4.0.0-dev`, contiene la 3.1.3 (R14b). Le prossime (R30,
-  R31…) le annuncia il thread dell'engine con l'hash. Il tag 4.0.0 arriva alla grande uscita [eco].
+- Ramo `t3/liquid-glass-engine`, **R29 `217c2d5`** (base delle analisi), versione `4.0.0-dev`, contiene la 3.1.3 (R14b).
+  Il 6/12 è arrivata la **R30 `7b0c4af`**: gli avvisi con un pulsante salgono dal basso sopra pillola, barra o tastiera
+  (quelli che informano restano in alto; `placement = Top` per tenerne uno in alto), la prova della memoria di Aria
+  corretta, la voce scelta della barra laterale leggibile in scuro; niente nei moduli IA. Le prossime R le annuncia il
+  thread dell'engine con l'hash. Il tag 4.0.0 arriva alla grande uscita [eco].
 - **Lo stato dell'engine al via** (scelta comune del 27/11: «prima si finisce l'engine»): il thread dell'engine ha aperto
   la corsia di PampAI il 5/12; F9 nell'engine è fatto per quello che serve alle onde 1 e 2; restano aperti F11 (la
   vetrina) e la pulizia per l'uscita. Si aggancia solo a commit già spinti (PA-01).
@@ -147,30 +149,30 @@ Dal 27/11 (`risposte-alessio.md`), non si ridiscutono:
 
 | # | Decisione | Tipo |
 |---|---|---|
-| PA-01 | **Aggancio all'engine**: il sottomodulo va alla R29 `217c2d5` e si sposta in avanti con le R successive quando servono a una sottofase o correggono un difetto. Dopo ogni `engine-install.ps1` (che riscrive `engine.properties` con la versione `4.0.0-dev`) si rimette `engine.commit=<hash>` e si passa `engine-doctor`. Mai un commit non spinto. | [O] (attua la scelta comune del 27/11) |
+| PA-01 | **Aggancio all'engine**: il sottomodulo va all'ultima R spinta quando parte .1 (al 6/12 la **R30 `7b0c4af`**, sopra la R29 senza cambi nei moduli IA) e si sposta in avanti con le R successive quando servono a una sottofase o correggono un difetto. Dopo ogni `engine-install.ps1` (che riscrive `engine.properties` con la versione `4.0.0-dev`) si rimette `engine.commit=<hash>` e si passa `engine-doctor`. Mai un commit non spinto. | [O] (attua la scelta comune del 27/11) |
 | PA-02 | **Il ramo `lavoro/contesto-anello` entra per primo**, sulla 3.0.4 com'è (prove verdi lì), poi si passa all'engine; in .2a il contatore si semplifica con `lastCallUsage`, `servedModel` e `HistoryCompactor.replay`. | [O] |
 | PA-03 | **`strictToolExecution = true` in ogni domanda** che passa dall'orchestratore (chat, overlay, domande delle app, sottofondo, ricerca); i comandi rapidi, che non passano dall'orchestratore, controllano gli argomenti allo stesso modo. Una prova per percorso, aggiunta quando il percorso nasce. | [O] (richiesta esplicita di Alessio) |
 | PA-04 | **`RECORD_AUDIO` nel manifest dell'app** in .1; si controlla il manifest risultante e si provano il sì e il no del permesso in chat e nell'overlay. | [O] |
 | PA-05 | **Gli stili di Aria si collegano in .1** (`applyModelStyle`, `saveModelStyle`), non in .9: niente tasti morti. Il resto dell'interfaccia di F9.12 in .9. | [O] |
-| PA-06 | **«Solo modelli gratuiti» per chi aggiorna**, scritto in modo esplicito nella preferenza durante l'avvio dei dati (PA-22), prima di qualunque richiesta; **e** il limite applicato al modello effettivo subito prima dell'invio, anche dopo le scelte di PampAI (chip, «Rigenera con…», aiuto per le immagini, riserve, ricerca). | [?] D1 per il «chi aggiorna»; [O] per il controllo all'invio |
-| PA-07 | **L'icona di PampAI**. | [?] D2 |
+| PA-06 | **«Solo modelli gratuiti» per chi aggiorna**, scritto in modo esplicito nella preferenza durante l'avvio dei dati (PA-22), prima di qualunque richiesta: **se fra i modelli salvati c'è un modello sicuramente a pagamento scelto da Alessio, PampAI lo tiene e lascia spento «Solo modelli gratuiti»; nei casi incerti (prezzo sconosciuto, catalogo assente) resta acceso**; **e** il limite applicato al modello effettivo subito prima dell'invio, anche dopo le scelte di PampAI (chip, «Rigenera con…», aiuto per le immagini, riserve, ricerca). | [U] D1 = A (6/12); [O] per il controllo all'invio |
+| PA-07 | **L'icona di PampAI diventa la Perla** (`@mipmap/fluid_aria_launcher` di `engine-ai-ui`, adattiva con lo strato per le icone a tema; `@drawable/fluid_aria_mark_mono` per le notifiche); il nome resta PampAI. La variante di prova tiene un'icona riconoscibile come diversa (la Perla con un segno «prova»), perché due icone uguali si confondono. Si fa in .6. | [U] D2 = B (6/12) |
 | PA-08 | **La lingua**: tutta l'app in italiano anche su un telefono in un'altra lingua: lingua dell'app `it` (`localeConfig` col solo italiano più `setApplicationLocales`), così si allineano anche le parole dell'engine senza `Context` (`FluidLanguage.current`) e le notifiche. | [O] (attua la scelta del 27/11) |
-| PA-09 | **Un ricordo cancellato e la conversazione in corso.** | [?] D4 |
+| PA-09 | **Un ricordo cancellato e la conversazione in corso**: in quella conversazione Aria lo vede ancora **finché non la chiudi**; dalla conversazione dopo no. Il blocco dei ricordi non si salva in Room (.2a): riaprendo la conversazione più tardi il ricordo tolto non c'è più. | [U] D4 = B (6/12) |
 | PA-10 | **L'ordine dentro la .4**: .4a1 → .4a2 → .4b (Archive, che blocca la sua uscita) → .4c (la tastiera) → .4d (Mail, quando l'engine consegna). | [O] |
-| PA-11 | **La cronologia sul tablet**: cassetto o colonna. | [?] D6 |
+| PA-11 | **La cronologia sul tablet**, nella vista larga: **un cassetto** che si apre quando serve, come oggi (`FluidDrawer`); la chat resta al centro. | [U] D6 = A (6/12) |
 | PA-12 | **La precedenza delle scelte di modello e di ragionamento**: la scelta della conversazione > un'impostazione esplicita dell'utente > lo stile > l'euristica di PampAI (`AssistantEngine.kt:379–388`, che vale con «Automatico» acceso). Un livello esplicito già salvato resta finché l'utente non sceglie uno stile o passa ad «Automatico». | [O] |
 | PA-13 | **Il router e il riassunto sempre sul modello piccolo**: `pinTo` e il ramo `override` di `ModelSelection` fissano solo chat e profondo, mai il router; senza un router piccolo il riassunto si fa con quello che l'engine prevede di suo, mai col modello grande. | [O] |
 | PA-14 | **Il database cresce per sottofase, una alla volta**: il numero di versione lo assegna l'orchestratore nel brief, **un solo ramo aperto alla volta cambia lo schema**, ogni versione ha lo schema esportato e la prova di migrazione; alla fine la catena intera **v7 → ultima** con righe inventate ma realistiche. Le tabelle di prima restano come copia in questa versione. | [O] |
 | PA-15 | **«Dalle app»**: le voci raggruppate per app (nome e icona letti da Android); niente si cancella da solo (6 B), salvo la copia dei file di Archive (30 giorni) e quello che `history = none` vieta di salvare; le domande in sottofondo segnate come tali quando il contratto lo dice (P-16). | [O] |
 | PA-16 | **La cornice per tutte le domande delle app**: già in .4a1, nel protocollo 3 PampAI incornicia testo e pagina col sigillo dell'engine (`AiAssistWriting`); quando l'engine lo fa da sé (P-02 a), PampAI toglie la sua, per non incorniciare due volte. | [O] |
-| PA-17 | **Prove sul dispositivo e app vere di Alessio.** | [?] D7 |
-| PA-18 | **Le chiavi per le prove.** Le prove ripetibili usano un servizio finto a copione (niente chiavi); il banco al PC prende le chiavi solo dall'ambiente del processo (richiesta dei segreti, consegna a file). Sul dispositivo: | [?] D8 |
+| PA-17 | **Prove sul dispositivo e app vere di Alessio**: nelle prove la PampAI di prova **può sempre leggere** dalle app vere (meteo, voti, orari…) col ponte dei tool; **mai** usare uno strumento che scrive o manda qualcosa (calendario, sveglie, messaggi, impostazioni, file). Con le chiavi vere quei dati arrivano al servizio IA: è accettato. | [U] D7 = B (6/12) |
+| PA-18 | **Le chiavi per le prove.** Le prove ripetibili usano un servizio finto a copione (niente chiavi). Per il banco al PC e per le prove vere sul dispositivo **le chiavi le dà Alessio con la richiesta dei segreti** (consegna a file) e le inserisce l'orchestratore: al PC solo nell'ambiente del processo; sul dispositivo con un caricamento solo della variante di prova (un file temporaneo letto e cancellato subito, mai nei registri, mai in chat o nei file del progetto). Alla fine la PampAI di prova si disinstalla; ad Alessio si consiglia una chiave apposta con un tetto di spesa. | [U] D8 = B (6/12) |
 | PA-19 | **La riga di OpenRouter** «più affidabile / più economico» la scrive PampAI accanto a quella della politica dei dati, con `setOpenRouterRouting`; di serie «più affidabile». | [O] |
 | PA-20 | **Le frasi di stato della chat**: le stesse che il ponte manda alle app (`AiStatusPhrases`); se l'engine non dà il passaggio da `AssistantState` (P-05), PampAI lo scrive. | [O] |
-| PA-21 | **Cosa sa Aria quando risponde a un'app.** | [?] D9 |
+| PA-21 | **Cosa sa Aria quando risponde a un'app: solo quell'app.** Usa la pagina e gli strumenti di quell'app; niente ricordi di Alessio, niente cose del telefono (schermo, notifiche, posizione, contatti, calendario), niente strumenti di PampAI sul telefono. I ricordi li usa quando si parla con Aria in PampAI. Niente dopo-turno sulle domande delle app: i ricordi che nascono da un'app arrivano solo come proposte col protocollo della memoria (`AiMemoryProtocol`) e il consenso. | [U] D9 = A (6/12) |
 | PA-22 | **Un avvio unico dei dati**: migrazione (con la copia), la preferenza di D1, il passaggio di memoria, profilo e promemoria girano una volta, sotto un lucchetto, **da qualunque porta** parta il processo (l'app, un worker, `BootReceiver`, il provider dell'ospite). Finché non è finito, l'ospite risponde «non pronta» (`ready`) e chiede di aprire PampAI. | [O] |
 | PA-23 | **La variante «prova»**: un tipo di build come la vera (R8 acceso, risorse ridotte), col pacchetto `dev.pampa.pampai.debug`, il nome «PampAI debug» e un'icona diversa dalla vera. Si usa in .1 per un giro breve e in .17 per tutte le prove sul tablet. La vera si installa sopra quella di Alessio solo dopo che la catena v7 → ultima ha girato **sul tablet** con la variante prova. | [O] |
-| PA-24 | **Nella variante di prova gli ospiti dei tool ammessi sono un elenco** (di serie: le varianti di prova delle app e la galleria dell'engine, nessuna app vera), così la PampAI di prova non legge i dati di Alessio per sbaglio. Le app vere entrano solo secondo D7. | [O] |
+| PA-24 | **Nella variante di prova gli strumenti che scrivono delle app vere sono spenti**: le letture passano (D7), le scritture e gli invii verso le app vere non partono mai, qualunque cosa chieda il modello; si possono usare solo verso le varianti di prova delle app e la galleria dell'engine. | [O] (attua D7) |
 
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
@@ -209,7 +211,7 @@ in .1.
 ### 4.3 Cosa si riusa invece del codice di PampAI
 
 Tabella completa in `analisi-engine-ui.md`. In breve: `FluidScreen` con `toolbar { }` (al posto di `ChatTopBar`), il
-campo `fluidAssistantField` (file `FluidComposerInField.kt`), `FluidDrawer` o `FluidAdaptiveNavigation` (D6),
+campo `fluidAssistantField` (file `FluidComposerInField.kt`), `FluidDrawer` (PA-11),
 `FluidRevealingText` (ora per caratteri), `FluidAriaMark` e `FluidAriaWarmUp`, `FluidAssistantStatusRow` e
 `FluidAssistantReasoning`, `FluidModelTipCard`, `FluidModelWords`, `FluidAiStyleGuide`, il pannello allegati di
 `engine-media`, `FluidFileViewer` in un foglio, `FluidShareSheet`, `FluidIncoming`/`FluidShareInSheet`, `FluidReminders`
@@ -274,7 +276,8 @@ e `FluidUpcomingRemindersPage` (in `engine-ui`, `FluidNotifyPages.kt:477`), `Flu
      riserve, ricerca programmata e catalogo assente; la riga `modello_avanzato` tolta dal prompt;
   9. la lingua italiana (PA-08), provata con `of(context)`, `FluidLanguage.current`, una notifica e il foglio del consenso
      su un telefono in inglese;
-  10. l'elenco degli ospiti dei tool ammessi nella variante di prova (PA-24);
+  10. nella variante di prova: le scritture verso le app vere spente (PA-24) e il caricamento delle chiavi da un file
+      temporaneo (PA-18), con le prove che il file sparisce e che la chiave non compare in nessun registro;
   11. i deprecati: `ShieldDeadZone` → `ScrollEdgeDeadZone` (`F/chat/ChatRoute.kt:239`); via i quattro `motif`
       (`F/memory/MemoryRoute.kt:91`, `F/onboarding/OnboardingRoute.kt:63`, `F/profile/ProfileRoute.kt:71`,
       `F/usage/UsageRoute.kt:64`); il velo della barra di navigazione spento dopo `enableEdgeToEdge()` anche al cambio di
@@ -314,8 +317,8 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
     non lo fa tornare;
   - il conto dell'import si riprova con una riga che sembra una chiave (`AiMemoryPolicy.looksSecret`).
 - **In più dalla R29:** la card e la notifica mostrano gli esiti `OutcomeNotFound` (domanda scaduta) e `OutcomeRefused`
-  (sembra una chiave); il dopo-turno sulle domande delle app segue D9 e la regola di .4a1 (mai dalla pagina, dai
-  risultati dei tool o in sottofondo).
+  (sembra una chiave); **niente dopo-turno sulle domande delle app** (PA-21): i ricordi che nascono da un'app arrivano solo
+  come proposte (`AiMemoryProtocol`) col consenso.
 - **Le revoche** (tabella in .4a2): cosa fanno «Dimentica l'app», «Togli i ricordi di quest'app» e «Revoca la fonte»
   sulla memoria (`AiMemoryBook`: `setAppBlocked`, `forgetFromApp`, `forgetFromGrant`, `:530–550,598–608`).
 - **File:** `C/di/` (nuovo `MemoryModule`), `C/db/MemoryRepository.kt`, `C/db/PampaiDatabase.kt`, `C/runtime/AssistantEngine.kt`,
@@ -354,15 +357,15 @@ Come nel piano del 27/11 (§ .3 e F9.3 «Il piano per PampAI»), con le correzio
   - **la cornice** (PA-16); la superficie «app» (oggi `enum class Surface { APP, SESSION }` in
     `C/tools/PampaiToolContext.kt:26`); la pagina in un blocco a parte; `strictToolExecution = true`; scrive solo nel
     `AiAssistSink` (`thinking`, `tool(name, app, appName)`, `text`, `receipt`), mai lo stato deprecato `status(line, app)`;
-  - **cosa sa Aria** secondo D9; il dopo-turno sulle domande delle app (se D9 lo permette) legge solo la domanda della
-    persona, mai la pagina, il testo mandato dall'app o i risultati dei tool, e mai in sottofondo.
+  - **cosa sa Aria** (PA-21): solo la pagina e gli strumenti dell'app che chiede; nel contesto della domanda niente
+    ricordi, schermo, notifiche, posizione, contatti, calendario; nessun dopo-turno.
 - **Le regole sugli strumenti delle domande delle app:**
 
   | Caso | Strumenti dell'app che chiama | Letture delle altre app | Scritture, invii, conferme (di tutti) | PampAI (telefono: contatti, calendario, SMS…) | Connettori, web, memoria |
   |---|---|---|---|---|---|
   | `tools = none` (domande di scrittura, app senza l'ambito `tools`) | no | no | no | no | no |
   | `tools = caller_only` | solo letture | no | no | no | no |
-  | `tools = caller` (di serie) | letture | sì, con la ricerca | **no**, finché non c'è la superficie della conferma (.4d) | secondo D9 | connettori no; web sì; memoria secondo D9 |
+  | `tools = caller` (di serie) | letture | sì, con la ricerca | **no**, finché non c'è la superficie della conferma (.4d) | no (PA-21) | connettori no; web sì; memoria no (PA-21) |
   | «non fidata» (P-02, .4d) | solo letture | no | no | no | no |
   | chat dei file dal visore (4) e dettatura | no (lo dice l'ospite) | no | no | no | no |
   | chat continuata in PampAI (Archive) | spenti di serie; l'utente li accende per quella chat; scritture e uscite di dati sempre confermate (D-35–D-38 di Archive) | | | | |
@@ -533,11 +536,11 @@ processo fermato; l'annullamento; una spesa incerta che non si ripete da sola; i
 
 Come il 27/11 (circa 3 pacchetti), con quello che c'è già:
 - **Aria**: la Perla (`FluidAriaMark`, al massimo una animata per pagina) nella pillola di stato sopra il campo (`Small`,
-  `announce = false`) e nella pagina vuota; `FluidAriaWarmUp` all'avvio; il nome Aria coerente ovunque; l'icona secondo
-  D2;
+  `announce = false`) e nella pagina vuota; `FluidAriaWarmUp` all'avvio; il nome Aria coerente ovunque; **l'icona di
+  PampAI diventa la Perla** (PA-07), con quella della variante di prova riconoscibile;
 - la chat su `FluidScreen` con `toolbar { }`; il campo `fluidAssistantField` (che cresce) col «+» del pannello allegati
   di `engine-media`; bozza, coda, microfono, invio, stop e tastiera riprovati;
-- la cronologia secondo D6 (`FluidDrawer` o `FluidAdaptiveNavigation`), con `engine-search` al posto del `LIKE`
+- la cronologia in un cassetto anche sul tablet (PA-11, `FluidDrawer`), con `engine-search` al posto del `LIKE`
   (`C/db/PampaiDatabase.kt:242`, `ConversationsRepository.kt:646`), indice derivato da Room, anche per «Dalle app»;
 - le bolle sul vetro nuovo (la forma 22/22/22/6 a ogni altezza);
 - **il testo che arriva per caratteri** (`FluidRevealingText`, `arrival = Streaming`), con gli accenti interi, il
@@ -739,11 +742,23 @@ Le manda l'orchestratore al thread dell'engine, una per messaggio, numerate. Det
   dell'engine; le prove di firma fra due processi veri; l'integrazione verificata con le build vere firmate e dati
   inventati; la chiave finta fra le versioni.
 - **Sul Tab S9 e sul telefono**: solo con la finestra del thread dell'engine, la variante prova, e le regole di
-  `brief-comune.md`; D7 e D8 dicono cosa si può fare con le app e le chiavi vere.
+  `brief-comune.md`; PA-17 e PA-18 dicono cosa si può fare con le app e le chiavi vere.
 
 ## 11. Domande per Alessio
 
-Da fare alle 6:30 del 6/12, a scelta multipla, con la raccomandazione.
+**Fatte il 6/12 alle 6:30. Le risposte di Alessio:**
+
+| Domanda | Risposta | Dove nel piano |
+|---|---|---|
+| D1 · «Solo modelli gratuiti» per chi aggiorna | **A** (la consigliata): tiene il modello a pagamento scelto, nei casi incerti resta acceso | PA-06, .1 |
+| D2 · L'icona di PampAI | **B** (non la consigliata): **la Perla**, il nome resta PampAI | PA-07, .6 |
+| D4 · Un ricordo cancellato e la conversazione in corso | **B** (non la consigliata): Aria lo vede finché non chiudi quella conversazione | PA-09, .2a |
+| D6 · La cronologia sul tablet | **A** (la consigliata): il cassetto | PA-11, .6 |
+| D7 · La PampAI di prova e le app vere | **B** (non la consigliata): le letture sempre sì, le scritture mai | PA-17, PA-24, `brief-comune.md` |
+| D8 · Le chiavi sul dispositivo | **B** (non la consigliata): le dà Alessio con la richiesta dei segreti, le inserisce l'orchestratore | PA-18, .1 |
+| D9 · Cosa sa Aria quando risponde a un'app | **A** (la consigliata): solo quell'app | PA-21, .3, .4a1 |
+
+Il testo delle domande, com'era:
 
 - **D1 · «Solo modelli gratuiti» per chi aggiorna.** Nella 4.0 è acceso di serie: chi usa un modello a pagamento su
   OpenRouter se lo vede sostituire da uno gratuito senza avviso. In ogni caso PampAI controlla il modello appena prima di
@@ -836,3 +851,8 @@ Da fare alle 6:30 del 6/12, a scelta multipla, con la raccomandazione.
     app: PA-10); D2 con la raccomandazione tornata a «resta l'icona di oggi»; D7 e D8 riscritte;
   - i piccoli: i rimandi, i nomi pubblici, le righe del tetto degli 8 scambi, `engine.properties`, il worktree
     `contesto-rosso`, PdfBox già presente, la firma in `local.properties` per le prove fra app.
+- **6/12 notte**: la R30 `7b0c4af` (niente nei moduli IA): PA-01 parte dall'ultima R spinta.
+- **6/12 mattina, le risposte di Alessio** (§ 11): D1 A, D2 B (l'icona diventa la Perla), D4 B (il ricordo resta finché
+  non si chiude la conversazione), D6 A, D7 B (letture sempre sì nelle prove, scritture mai: PA-24 cambia da «elenco
+  degli ospiti» a «scritture spente»), D8 B (le chiavi via richiesta dei segreti, inserite dall'orchestratore con un
+  caricamento della sola variante di prova), D9 A (solo quell'app, niente dopo-turno sulle domande delle app).

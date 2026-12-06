@@ -54,8 +54,8 @@ della skill dell'engine (F9.11).
 - **Le prove fra app** (le build di sviluppo di Archive, tastiera, Mail con la PampAI di prova) funzionano solo se la
   PampAI di prova è firmata `pampa.jks`: il worktree deve avere `local.properties` con la firma, se no tutte le domande
   vengono rifiutate senza un motivo chiaro. La firma non si stampa mai.
-- Nella PampAI di prova gli ospiti dei tool ammessi sono un elenco (di serie: varianti di prova e galleria dell'engine):
-  le app vere di Alessio entrano solo come dice il piano (D7), una alla volta, col suo sì.
+- Nella PampAI di prova le **letture** dalle app vere di Alessio sono permesse (D7 = B); le **scritture e gli invii**
+  verso le app vere mai: nella variante di prova sono spenti nel codice (PA-24) e non si riaccendono per una prova.
 - **Telefono e tablet sono condivisi**: mai di tua iniziativa. Li chiede l'orchestratore al thread dell'engine, che dà la
   finestra e controlla il copione (APK con SHA-256, passi, ripristino) prima del via.
 - Sui dispositivi: `--user 0` sempre; mai il foglio di condivisione di Android; mai il tasto di accensione; con «Apri
@@ -71,6 +71,8 @@ della skill dell'engine (F9.11).
 
 - Le chiavi dei servizi IA non vanno mai in chat, nei file, nei log o nei test. Il banco vero le legge solo
   dall'ambiente del processo, e la cartella dei risultati sta fuori dalle repo.
+- Le chiavi vere le inserisce **solo l'orchestratore** (PA-18: richiesta dei segreti ad Alessio, consegna a file); un
+  agente non le chiede, non le cerca, non le legge e non le stampa. Le prove di routine usano il servizio finto.
 - Le chiavi finte delle prove **non hanno mai la forma di una chiave vera** (niente `gsk_…`, `AIza…`, `sk-or-…`
   verosimili): usa testi come `chiave-di-prova-groq`.
 - Niente dati veri (nomi, voti, mail, numeri) nelle fixture: inventati e riconoscibili come inventati.
