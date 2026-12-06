@@ -12,6 +12,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.LiveOwner
@@ -89,11 +90,11 @@ class SessionController(
   val screenState = screen.state
 
   val messages: StateFlow<List<Message>> = conversationId
-    .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else conversations.observeMessages(id) }
+    .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else conversations.observeMessages(id).survivingDatabaseErrors(emptyList(), "sessione $id") }
     .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
   val runs: StateFlow<List<Run>> = conversationId
-    .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else conversations.observeRuns(id) }
+    .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else conversations.observeRuns(id).survivingDatabaseErrors(emptyList(), "sessione $id") }
     .stateIn(scope, SharingStarted.Eagerly, emptyList())
 
   private val attachmentsFlow = MutableStateFlow<List<PendingAttachment>>(emptyList())

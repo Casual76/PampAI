@@ -319,19 +319,6 @@ fun ChatRoute(
           top = listPadding.calculateTopPadding(), bottom = ListBottomGap),
         verticalArrangement = Arrangement.spacedBy(20.dp),
       ) {
-        state.recovery?.let {
-          item(key = "recupero") {
-            // Il testo dipende da cosa e' successo (ripartite da zero, lasciate dove sono, copia
-            // di sicurezza non riuscita): lo scrive l'avviso stesso, in core-assistant.
-            ChatBanner(
-              title = it.title,
-              message = it.message,
-              urgent = false,
-              action = "Ok",
-              onAction = viewModel::dismissRecovery,
-            )
-          }
-        }
         remoteBanner(remote)?.let { banner ->
           item(key = "remoto") {
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)

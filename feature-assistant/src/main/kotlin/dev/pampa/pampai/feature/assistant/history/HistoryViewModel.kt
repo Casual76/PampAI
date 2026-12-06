@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.SearchHit
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import javax.inject.Inject
@@ -29,6 +30,7 @@ class HistoryViewModel @Inject constructor(
 ) : ViewModel() {
 
   val items: StateFlow<List<Conversation>> = conversations.observeConversations()
+    .survivingDatabaseErrors(emptyList(), "cronologia")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   val activeConversationId: StateFlow<Long?> = runtime.activeConversationId

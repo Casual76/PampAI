@@ -28,11 +28,10 @@ import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
-import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.MessageRole
-import dev.pampa.pampai.core.assistant.db.RecoveryNotice
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
@@ -125,8 +124,6 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
-  /** Il database non si e' aperto ed e' ripartito da zero: la chat lo dice, finche' non si tocca "Ok". */
-  val recovery: RecoveryNotice? = null,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -144,13 +141,15 @@ data class ChatUiState(
   val isNew: Boolean get() = conversation == null
 }
 
-/** Le impostazioni che la chat legge insieme: engine, chiavi, cataloghi, la riserva di PampAI e l'avviso del database. */
+/**
+ * Le impostazioni che la chat legge insieme: engine, chiavi, cataloghi e la riserva di PampAI. Gli
+ * avvisi sull'archivio non sono piu' qui: li mostra la radice della UI, sopra tutte le pagine.
+ */
 private data class ChatSettings(
   val settings: AiSettings,
   val keys: Map<ProviderId, KeyState>,
   val catalogues: Map<ProviderId, ModelCatalogue>,
   val failoverEnabled: Boolean,
-  val recovery: RecoveryNotice?,
 )
 
 /** Cio' che il composer tiene per se': allegati in attesa, anello del contesto, chat temporanea, coda. */
@@ -182,7 +181,6 @@ class ChatViewModel @Inject constructor(
   private val keyStore: AiKeyStore,
   private val catalogs: ModelCatalogStore,
   private val pampaiSettings: PampaiSettingsStore,
-  private val recovery: DatabaseRecovery,
   registryHolder: RegistryHolder,
   remote: RemoteSwitches,
 ) : ViewModel() {
@@ -276,7 +274,9 @@ class ChatViewModel @Inject constructor(
     if (id == null) {
       flowOf(Triple<Conversation?, List<Message>, List<Run>>(null, emptyList(), emptyList()))
     } else {
+      // Un database che smette di rispondere non fa cadere la chat: mostra il vuoto, l'avviso e' alla radice.
       combine(conversations.observeConversation(id), conversations.observeMessages(id), conversations.observeRuns(id)) { c, m, r -> Triple(c, m, r) }
+        .survivingDatabaseErrors(Triple(null, emptyList(), emptyList()), "chat $id")
     }
   }
 
@@ -288,8 +288,7 @@ class ChatViewModel @Inject constructor(
     keyStore.states,
     catalogs.catalogues,
     pampaiSettings.settings.map { it.failoverEnabled }.distinctUntilChanged(),
-    recovery.notice,
-  ) { s, k, c, f, r -> ChatSettings(s, k, c, f, r) }
+  ) { s, k, c, f -> ChatSettings(s, k, c, f) }
 
   /**
    * Lo stato del runtime che questa chat puo' mostrare, con un freno mentre scrive.
@@ -336,7 +335,6 @@ class ChatViewModel @Inject constructor(
       temporary = conversation?.temporary ?: inputs.temporary,
       busyElsewhere = inputs.busy && live == AssistantState.Idle,
       queued = inputs.queued,
-      recovery = chat.recovery,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
@@ -524,7 +522,6 @@ class ChatViewModel @Inject constructor(
   fun resolve(id: Long, confirmed: Boolean) = runtime.resolveConfirmation(id, confirmed)
 
   /** L'avviso del database ripartito da zero e' stato letto. I file messi da parte restano. */
-  fun dismissRecovery() = recovery.dismiss()
 
   /**
    * Una chat nuova. Il lavoro in corso **non** si ferma: la risposta finisce nella sua
