@@ -126,7 +126,7 @@ internal fun backupBeforeMigration(context: Context, name: String) {
 }
 
 /** Sposta i file del database che non si apre in `<nome>.broken-<millis>`: restano, ma non bloccano l'app. */
-private fun moveAside(context: Context, name: String, now: Long): String {
+internal fun moveAside(context: Context, name: String, now: Long): String {
   val file = context.getDatabasePath(name)
   val target = "$name.broken-$now"
   SQLITE_SUFFIXES.forEach { suffix ->
