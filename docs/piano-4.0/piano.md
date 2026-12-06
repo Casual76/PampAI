@@ -679,7 +679,8 @@ filo** quali sono stati salvati per intero; ClasseViva toglie la sua copia solo 
 
 ## 7. Richieste all'engine
 
-Le manda l'orchestratore al thread dell'engine, una per messaggio, numerate. Dettagli tecnici in `analisi-engine-ia.md`,
+Le manda l'orchestratore al thread dell'engine, numerate, a gruppi (mandate il 6/12: P-01, 02, 03, 08, 14, 15, 16, 17
+le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.md`,
 `analisi-engine-ui.md` e nelle critiche.
 
 | # | Cosa | Per | Grandezza | Urgenza |
