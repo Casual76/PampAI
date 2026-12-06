@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.di
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
+import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import java.io.File
@@ -15,12 +16,14 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * I due difetti delle difese del database trovati dalle critiche del piano 4.0 (G1 di Opus e di
- * Sol), provati sul codice di prima: tutte e due queste prove erano **rosse** prima di F12.pampai.1a
- * (l'esito e' nel report `docs/piano-4.0/F1a-report.md`) e devono restare verdi.
+ * I difetti delle difese del database: i due trovati dalle critiche del piano 4.0 (G1 di Opus e di
+ * Sol) e uno trovato lavorando (il file rovinato cancellato da Android). Ogni prova era **rossa**
+ * prima della sua correzione (gli esiti sono nel report `docs/piano-4.0/F1a-report.md`) e deve
+ * restare verde.
  *
- * Usano solo le due firme che c'erano gia' (`backupBeforeMigration(context, nome)` e
- * `moveAside(context, nome, ora)`), cosi' compilano anche sul codice di prima.
+ * Usano solo le firme che c'erano gia' (`backupBeforeMigration(context, nome)`,
+ * `moveAside(context, nome, ora)`, `DatabaseModule.provideDatabase`), cosi' compilano anche sul
+ * codice di prima.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -77,5 +80,40 @@ class DatabaseDefectsTest {
 
     val survivors = dir.walkTopDown().filter { it.isFile && it.readBytes().contentEquals(original) }.toList()
     assertTrue("l'originale e' sparito: ${dir.list()?.toList()}", survivors.isNotEmpty())
+  }
+
+  /** Un file che non e' un database SQLite: i primi byte non sono l'intestazione. */
+  private val damaged = ByteArray(8192) { (it % 251).toByte() }.also { it.fill(0x41, 0, 100) }
+
+  /**
+   * Un file rovinato, dall'apertura di sempre. Due strade lo cancellavano prima che `moveAside` lo
+   * vedesse, tutte e due per mano di Android davanti a SQLite che dice «corrotto»: la lettura della
+   * versione prima della copia (in sola lettura, col gestore d'errore di serie) e l'open helper di
+   * Room (`onCorruption` di serie). L'apertura «riusciva» su un database nuovo e vuoto. Trovato in
+   * F12.pampai.1a, rossa prima delle due correzioni (`openReadOnly`, `KeepCorruptOpenHelperFactory`).
+   */
+  @Test
+  fun `un database rovinato non si cancella, si mette da parte`() {
+    file.writeBytes(damaged)
+
+    DatabaseModule.provideDatabase(context, DatabaseRecovery(context)).close()
+
+    val survivors = dir.walkTopDown().filter { it.isFile && it.readBytes().contentEquals(damaged) }.toList()
+    assertTrue("il file rovinato e' stato cancellato: ${dir.list()?.toList()}", survivors.isNotEmpty())
+  }
+
+  /**
+   * La prima strada da sola: leggere la versione per decidere la copia non deve toccare il file.
+   * Prima la lettura apriva il database in sola lettura senza gestore d'errore, e Android usava
+   * `DefaultDatabaseErrorHandler`, che davanti a un file rovinato lo cancella.
+   */
+  @Test
+  fun `leggere la versione prima della copia non cancella un file rovinato`() {
+    file.writeBytes(damaged)
+
+    backupBeforeMigration(context, PAMPAI_DB_NAME)
+
+    assertTrue("il file rovinato e' stato cancellato: ${dir.list()?.toList()}", file.exists())
+    assertTrue("il file rovinato e' cambiato", file.readBytes().contentEquals(damaged))
   }
 }

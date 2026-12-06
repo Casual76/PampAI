@@ -321,9 +321,11 @@ fun ChatRoute(
       ) {
         state.recovery?.let {
           item(key = "recupero") {
+            // Il testo dipende da cosa e' successo (ripartite da zero, lasciate dove sono, copia
+            // di sicurezza non riuscita): lo scrive l'avviso stesso, in core-assistant.
             ChatBanner(
-              title = "Conversazioni ripartite da zero",
-              message = "Non sono riuscita a leggere le conversazioni salvate: ne ho fatto una copia e sono ripartita da zero.",
+              title = it.title,
+              message = it.message,
               urgent = false,
               action = "Ok",
               onAction = viewModel::dismissRecovery,
