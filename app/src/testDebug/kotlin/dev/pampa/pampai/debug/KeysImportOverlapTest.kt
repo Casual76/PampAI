@@ -86,12 +86,13 @@ class KeysImportOverlapTest {
   }
 
   /**
-   * La verifica e' dentro la fila: un `clear` che arriva mentre si verifica la chiave appena salvata
-   * aspetta la fine della verifica. Cosi' l'engine, che verifica la chiave attuale del servizio, verifica
-   * proprio quella salvata dall'`import`.
+   * Un `clear` che arriva mentre si verifica la chiave appena salvata. Nel secondo giro aspettava la fine
+   * della verifica (che stava dentro la fila); dal terzo (Neon D4) la verifica e' fuori dalla fila e il
+   * `clear` la ferma prima di togliere le chiavi: la verifica vecchia non finisce dopo, e l'engine (che
+   * verifica la chiave attuale del servizio) non scrive l'esito su una chiave che non c'e' piu'.
    */
   @Test
-  fun `clear durante la verifica - aspetta la fine`() {
+  fun `clear durante la verifica - la verifica si ferma`() {
     val events = Collections.synchronizedList(mutableListOf<String>())
     val verifying = CompletableDeferred<Unit>()
     val gate = CompletableDeferred<Unit>()
@@ -121,7 +122,7 @@ class KeysImportOverlapTest {
       }
     }
 
-    assertEquals(listOf("salvata groq", "verificata groq") + ProviderId.entries.map { "tolta ${it.id}" }, events.toList())
+    assertEquals(listOf("salvata groq") + ProviderId.entries.map { "tolta ${it.id}" }, events.toList())
   }
 
   /**

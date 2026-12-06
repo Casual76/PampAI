@@ -64,7 +64,8 @@ internal fun startupScreen(state: DataStartupState, waitedLong: Boolean): Startu
 /**
  * La pagina al posto dell'app finche' i dati non si possono usare. «Ricomincia con un archivio nuovo»
  * chiede sempre conferma: e' la sola strada per cui PampAI apre un archivio vuoto, e lo fa solo con un
- * si' della persona. [archiveName] e' il file dell'archivio di adesso, che resta intero.
+ * si' della persona. [archiveName] e' il file dell'archivio di adesso, che resta intero. Con [busy] (il
+ * cambio d'archivio in corso) i pulsanti sono spenti.
  */
 @Composable
 internal fun StartupPage(
@@ -73,6 +74,7 @@ internal fun StartupPage(
   archiveName: String? = null,
   freshStartError: String? = null,
   onFreshStart: () -> Unit = {},
+  busy: Boolean = false,
 ) {
   var asking by remember { mutableStateOf(false) }
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -93,10 +95,10 @@ internal fun StartupPage(
           Spacer(Modifier.height(12.dp))
           Text(screen.notice, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center)
           Spacer(Modifier.height(24.dp))
-          Button(onClick = onRetry) { Text("Riprova") }
+          Button(onClick = onRetry, enabled = !busy) { Text("Riprova") }
           if (screen.freshStart) {
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { asking = true }) { Text("Ricomincia con un archivio nuovo") }
+            OutlinedButton(onClick = { asking = true }, enabled = !busy) { Text("Ricomincia con un archivio nuovo") }
           }
           freshStartError?.let {
             Spacer(Modifier.height(12.dp))
@@ -106,7 +108,7 @@ internal fun StartupPage(
       }
     }
   }
-  if (asking) {
+  if (asking && !busy) {
     AlertDialog(
       onDismissRequest = { asking = false },
       title = { Text("Ricomincio con un archivio nuovo?") },

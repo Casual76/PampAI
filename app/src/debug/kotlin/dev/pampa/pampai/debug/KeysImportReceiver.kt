@@ -17,6 +17,7 @@ import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -36,15 +37,19 @@ import kotlinx.serialization.json.jsonObject
  * dell'app, passandole su stdin; questo ricevitore le legge, **cancella il file a ogni broadcast**
  * (qualunque sia `op`, anche mancante o sbagliata, e anche se qualcosa va storto) e le salva con la
  * stessa strada dell'onboarding: [AiKeyStore.set]. La verifica ([AiKeyVerifier.verify], come fa la
- * pagina delle chiavi) viene dopo, fuori dal tempo del broadcast: un servizio lento non impedisce di
- * salvare gli altri.
+ * pagina delle chiavi) viene dopo, fuori dal tempo del broadcast e fuori dalla fila: un servizio lento non
+ * impedisce di salvare gli altri, ne' ferma il broadcast dopo.
  *
- * **In fila** (secondo giro della .1a, Sol N11): un'operazione alla volta, dalla lettura del file alla
- * fine della verifica ([queue]); un `clear` che arriva durante un `import` aspetta, e non lascia meta'
- * delle chiavi. Le chiavi stanno in un DataStore dell'engine, non in Room: il caricatore **non aspetta
- * l'avvio dei dati**, e un database che non si apre non gli impedisce di salvarle. La verifica e' legata
- * alla chiave appena salvata perche' nessun'altra operazione del caricatore puo' cambiarla prima che
- * finisca (l'engine verifica la chiave attuale del servizio: vedi il report del secondo giro).
+ * **In fila** (secondo giro della .1a, Sol N11): un'operazione alla volta sul file e sulle chiavi
+ * ([queue]); un `clear` che arriva durante un `import` aspetta, e non lascia meta' delle chiavi. Le chiavi
+ * stanno in un DataStore dell'engine, non in Room: il caricatore **non aspetta l'avvio dei dati**, e un
+ * database che non si apre non gli impedisce di salvarle.
+ *
+ * **Niente rete sotto la fila** (terzo giro, Neon D4): nella fila stanno solo i millisecondi del file e
+ * delle chiavi, poi il broadcast si chiude. La verifica di rete gira dopo, fuori dalla fila, in un lavoro
+ * solo ([verification]) che si ferma **prima di ogni scrittura nuova**: un secondo broadcast cancella
+ * subito il file in chiaro e chiude il suo, e una verifica vecchia non finisce dopo un `clear` o un
+ * `import` nuovo (l'engine verifica la chiave attuale del servizio: vedi il report del secondo giro).
  *
  * Uso:
  *
@@ -118,13 +123,23 @@ class KeysImportReceiver : BroadcastReceiver() {
     /** Il file temporaneo, nella cartella privata dell'app (quella di `run-as … files/`). */
     fun importFile(context: Context): File = File(context.filesDir, FILE_NAME)
 
-    /** La fila delle operazioni: una alla volta, dal file alla fine della verifica. */
+    /** Quanto si aspetta che una verifica fermata finisca davvero, prima di scrivere le chiavi nuove. */
+    internal const val STOP_WAIT_MS = 2_000L
+
+    /** La fila delle operazioni sul file e sulle chiavi: una alla volta, e solo i loro millisecondi (mai la rete). */
     private val queue = Mutex()
 
+    /** La verifica di rete in corso, una sola. Si legge e si cambia solo dentro [queue]. */
+    private var verification: Job? = null
+
+    /** Dove girano le verifiche: fuori dalla fila e dopo la fine del broadcast. */
+    private val verifications = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     /**
-     * Un broadcast intero, in fila: il lavoro ([work]), l'esito ad adb ([answer]) e la fine del broadcast
-     * ([finish], sempre), poi la verifica delle chiavi appena salvate, ancora dentro la fila: nessun'altra
-     * operazione del caricatore cambia una chiave fra il salvataggio e la sua verifica.
+     * Un broadcast intero: in fila il lavoro sul file e sulle chiavi ([work], che prima di scrivere ferma
+     * la verifica di prima) e l'esito ad adb ([answer]); poi la fine del broadcast ([finish], sempre).
+     * La verifica delle chiavi appena salvate parte fuori dalla fila: torna il suo lavoro (null se non ce
+     * n'e'), che il prossimo broadcast ferma prima di scrivere.
      */
     internal suspend fun process(
       context: Context,
@@ -134,15 +149,29 @@ class KeysImportReceiver : BroadcastReceiver() {
       answer: (Summary) -> Unit = {},
       finish: () -> Unit = {},
       timeoutMillis: Long = VERIFY_TIMEOUT_MS,
-    ): String? = queue.withLock {
-      var engine: KeyTools? = null
-      val summary = try {
-        work(context, op, files) { tools().also { engine = it } }.also(answer)
-      } finally {
-        finish()
+    ): Job? = try {
+      queue.withLock {
+        var engine: KeyTools? = null
+        val summary = work(context, op, files) { tools().also { engine = it } }
+        answer(summary)
+        // Fuori dalla fila e dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
+        engine?.takeIf { summary.saved.isNotEmpty() }?.let { keys ->
+          verifications.launch { verifyAll(keys, summary.saved, timeoutMillis) }.also { verification = it }
+        }
       }
-      // Fuori dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
-      engine?.takeIf { summary.saved.isNotEmpty() }?.let { verifyAll(it, summary.saved, timeoutMillis) }
+    } finally {
+      finish()
+    }
+
+    /**
+     * Ferma la verifica di prima, dentro la fila, prima di scrivere le chiavi: cosi' non finisce dopo questa
+     * operazione. Di solito si ferma subito (aspetta la rete); se no non si aspetta oltre [STOP_WAIT_MS].
+     */
+    private suspend fun stopVerification() {
+      val running = verification ?: return
+      verification = null
+      running.cancel()
+      if (withTimeoutOrNull(STOP_WAIT_MS) { running.join() } == null) Log.w(TAG, "la verifica di prima non si ferma: vado avanti")
     }
 
     /**
@@ -168,8 +197,14 @@ class KeysImportReceiver : BroadcastReceiver() {
           .also { Log.e(TAG, it.text) }
       }
       return when (operation) {
-        OP_IMPORT -> import(content!!, tools)
-        OP_CLEAR -> clear(tools)
+        OP_IMPORT -> {
+          stopVerification()
+          import(content!!, tools)
+        }
+        OP_CLEAR -> {
+          stopVerification()
+          clear(tools)
+        }
         else -> Summary(false, "op sconosciuta: usa import o clear (il file, se c'era, e' stato cancellato)").also { Log.w(TAG, it.text) }
       }
     }

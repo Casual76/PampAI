@@ -1,7 +1,9 @@
 package dev.pampa.pampai.core.assistant.di
 
 import android.content.Context
+import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import androidx.test.core.app.ApplicationProvider
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import java.io.File
@@ -93,6 +95,47 @@ class SnapshotCopyTest {
   }
 
   /**
+   * Vero se SQLite dice rovinato l'archivio, letto attraverso il suo WAL: su una copia del gruppo (mai
+   * l'originale), aperta in sola lettura con un gestore d'errore che non cancella niente.
+   */
+  private fun damagedForSqlite(): Boolean = sqliteView().startsWith("rovinato")
+
+  /** Cosa dice SQLite del gruppo, su una copia: «rovinato: …» o «sano: …», con le righe di quick_check. */
+  private fun sqliteView(): String {
+    val probe = File(dir, "sonda.db")
+    listOf("", "-wal").forEach { suffix -> File(file.path + suffix).takeIf { it.exists() }?.copyTo(File(probe.path + suffix), overwrite = true) }
+    return try {
+      SQLiteDatabase.openDatabase(probe.path, null, SQLiteDatabase.OPEN_READONLY, DatabaseErrorHandler { }).use { db ->
+        val check = db.rawQuery("PRAGMA quick_check", null).use { cursor -> buildList { while (cursor.moveToNext()) add(cursor.getString(0)) } }
+        val count = runCatching { db.text("SELECT COUNT(*) FROM ricordi") }.getOrElse { "errore ${it::class.java.simpleName}" }
+        (if (check != listOf("ok")) "rovinato" else "sano") + ": quick_check=${check.take(3)}, ricordi=$count"
+      }
+    } catch (e: SQLiteException) {
+      "rovinato: ${e::class.java.simpleName} ${e.message}"
+    } finally {
+      SQLITE_SUFFIXES.forEach { File(probe.path + it).delete() }
+    }
+  }
+
+  /** Le pagine che il WAL dell'originale contiene (il numero in testa a ogni frame). */
+  private fun pagesInWal(): Set<Int> {
+    val wal = File(file.path + "-wal")
+    if (!wal.exists() || wal.length() < 32) return emptySet()
+    return RandomAccessFile(wal, "r").use { raf ->
+      raf.seek(8)
+      val walPageSize = raf.readInt()
+      buildSet {
+        var at = 32L
+        while (at + 24 + walPageSize <= raf.length()) {
+          raf.seek(at)
+          add(raf.readInt())
+          at += 24 + walPageSize
+        }
+      }
+    }
+  }
+
+  /**
    * Una v6 sana col WAL pieno, prima di una migrazione: la copia controllata ha anche la nota che sta solo
    * nel WAL, e l'originale e il suo WAL hanno ancora i loro byte. Prima il WAL si versava nell'originale.
    */
@@ -132,17 +175,26 @@ class SnapshotCopyTest {
   }
 
   /**
-   * Una v6 con una pagina interna rovinata (la radice dei ricordi) e il WAL pieno. Prima: l'originale si
-   * apriva in scrittura e il WAL si versava nel file rovinato; solo dopo la copia non passava il controllo.
-   * Ora l'originale e il WAL restano coi loro byte, e c'e' la copia grezza.
+   * Una v6 con una pagina interna rovinata (una pagina dei ricordi in mezzo al file) e il WAL pieno. Prima:
+   * l'originale si apriva in scrittura e il WAL si versava nel file rovinato; solo dopo la copia non passava
+   * il controllo. Ora l'originale e il WAL restano coi loro byte, e c'e' la copia grezza.
+   *
+   * La pagina e' una che il WAL non ha. Android costruisce SQLite con l'auto_vacuum: creare `note` sposta
+   * una pagina dei ricordi in fondo e riscrive la loro radice nel WAL. Nella prima versione si rovinava la
+   * radice nel file principale, e per SQLite non cambiava niente (la radice buona stava nel WAL): la
+   * precondizione ora lo controlla.
    */
   @Test
   fun `pagina interna rovinata e WAL pieno - byte intatti e grezza`() {
     val (root, pageSize) = walV6()
+    val inWal = pagesInWal()
+    val candidates = ((root + 1)..(file.length() / pageSize).toInt()).filter { it !in inWal }
+    val page = candidates[candidates.size / 2]
     RandomAccessFile(file, "rw").use { raf ->
-      raf.seek((root - 1).toLong() * pageSize)
+      raf.seek((page - 1).toLong() * pageSize)
       raf.write(ByteArray(12) { 0xFF.toByte() })
     }
+    assertTrue("precondizione: per SQLite la pagina $page rovinata non lo e' (nel WAL: ${inWal.sorted()}; ${sqliteView()})", damagedForSqlite())
     val before = group()
 
     backupBeforeMigration(file, targetVersion = 7, now = 1_000L)

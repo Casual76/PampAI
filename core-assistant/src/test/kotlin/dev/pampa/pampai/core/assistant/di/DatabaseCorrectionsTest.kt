@@ -285,7 +285,9 @@ class DatabaseCorrectionsTest {
   /**
    * Un WAL con **soli aggiornamenti** a righe che esistono gia' (una chat rinominata, una riga di
    * `aria_profile`, l'ora di un promemoria) e una copia che perde il WAL: le righe sono tante quante
-   * prima, e il vecchio controllo (versione e conteggi) la dava per buona.
+   * prima, e il vecchio controllo (versione e conteggi) la dava per buona. Dal terzo giro i byte del
+   * gruppo si copiano e si confrontano (Neon D2): la copia che perde il WAL non passa, si toglie, e la
+   * seconda (qui intera) li contiene.
    */
   @Test
   fun `WAL di soli aggiornamenti - la copia li contiene`() {
@@ -297,10 +299,19 @@ class DatabaseCorrectionsTest {
         execSQL("UPDATE reminders SET atMillis = 12345 WHERE id = 1")
       },
     )
-    val walLost = FakeFiles(onCopy = { from, to -> if (from.name.endsWith("-wal")) to.writeBytes(ByteArray(0)) else RealDatabaseFiles.copy(from, to) })
+    var lost = 0
+    val walLost = FakeFiles(onCopy = { from, to ->
+      if (from.name.endsWith("-wal") && lost == 0) {
+        lost++
+        to.writeBytes(ByteArray(0))
+      } else {
+        RealDatabaseFiles.copy(from, to)
+      }
+    })
 
     val result = backupBeforeMigration(file, targetVersion = PAMPAI_DB_VERSION + 1, now = 1_000L, files = walLost)
 
+    assertEquals("la copia che perde il WAL non c'e' stata", 1, lost)
     assertTrue("$result", result is BackupResult.Done)
     val backup = (result as BackupResult.Done).file
     assertEquals(listOf("Gita inventata al lago (rinominata)"), rowsOrError(backup, "SELECT title FROM conversations"))

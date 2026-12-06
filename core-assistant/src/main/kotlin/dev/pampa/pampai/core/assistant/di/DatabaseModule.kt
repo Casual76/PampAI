@@ -21,8 +21,10 @@ import dev.pampa.pampai.core.assistant.db.ConversationDao
 import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
+import dev.pampa.pampai.core.assistant.db.InvalidArchiveState
 import dev.pampa.pampai.core.assistant.db.MemoryDao
 import dev.pampa.pampai.core.assistant.db.MessageDao
+import dev.pampa.pampai.core.assistant.db.OpenArchives
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -77,7 +79,8 @@ object DatabaseModule {
  * L'apertura vera, tutta dentro il lucchetto dei database ([DatabaseLock], che copre la copia e
  * l'apertura: PampAI ha un processo solo), in quest'ordine:
  *
- * 1. **quale archivio**: lo dice lo stato ([readArchiveState]); se non si legge, ci si ferma;
+ * 1. **quale archivio**: lo dice lo stato ([readArchiveState]); se non ha senso ci si ferma e si offre
+ *    un archivio nuovo, se non si legge (il disco) ci si ferma e si riprova;
  * 2. **i resti** nostri (temporanei di copie e file di stato), prima di ogni uscita anticipata, mai la
  *    `v3-backup` ([removeLeftovers]);
  * 3. un archivio segnato rovinato dopo un'apertura (`<nome>.corrupt`) si controlla in sola lettura:
@@ -85,13 +88,15 @@ object DatabaseModule {
  *    controllo non disponibile, ci si ferma con la causa e si riprova;
  * 4. la versione e la copia di sicurezza ([backupBeforeMigration]): con i dati di una PampAI piu' nuova,
  *    o un archivio che non si puo' guardare senza rischi, ci si ferma qui senza scrivere niente;
- * 5. Room, senza nessun ritorno indietro distruttivo.
+ * 5. Room, senza nessun ritorno indietro distruttivo. L'archivio aperto si annota ([OpenArchives]): finche'
+ *    e' aperto, lo stato non cambia.
  *
  * **Niente si rinomina, si sposta, si tronca o si cancella** dei file dell'archivio, in nessun ramo. Se
  * Room non apre, si chiude e si lancia [DatabaseUnavailableException] con la causa vera: «rovinato» solo
  * se SQLite lo dice; una migrazione fallita dice se la copia controllata c'e' davvero. L'avvio dei dati
  * lo trasforma in un fallimento che si riprova, e la pagina offre «Ricomincia con un archivio nuovo»
- * quando la causa non passa ([DatabaseProblem.freshStartOffered]).
+ * quando la causa non passa ([DatabaseProblem.freshStartOffered]): mai per un errore passeggero (I/O,
+ * memoria, disco pieno, occupato).
  *
  * Le parti sono parametri per le prove: la versione dell'app ([targetVersion]), le operazioni sui file
  * ([files]), l'ora ([now]) e le migrazioni ([migrations]).
@@ -121,8 +126,11 @@ private fun openLocked(
   // 1. Quale archivio.
   val state = try {
     readArchiveState(dir)
-  } catch (e: Exception) {
+  } catch (e: InvalidArchiveState) {
     throw DatabaseUnavailableException(DatabaseProblem.ARCHIVE_STATE, describe(e), e)
+  } catch (e: Exception) {
+    // Il disco, non il contenuto: si riprova.
+    throw DatabaseUnavailableException(DatabaseProblem.CHECK_UNAVAILABLE, "lo stato dell'archivio non si legge: ${describe(e)}", e)
   }
   val name = state.inUse
   val file = File(dir, name)
@@ -161,7 +169,7 @@ private fun openLocked(
     is BackupResult.Raw -> Log.w(TAG, "copia controllata non riuscita (${backup.reason}): copia grezza in ${backup.file.name}")
     is BackupResult.Failed -> {
       Log.w(TAG, "copia di sicurezza non riuscita, si va avanti: ${backup.reason}")
-      recovery.report(RecoveryNotice(now(), "", backup.reason, RecoveryKind.BACKUP_FAILED))
+      recovery.report(RecoveryNotice(now(), "", backup.reason, RecoveryKind.BACKUP_FAILED, archive = name))
     }
     BackupResult.NotNeeded -> Unit
   }
@@ -180,17 +188,22 @@ private fun openLocked(
     Log.e(TAG, "$name non si apre ($problem): resta dov'e', intero", e)
     throw DatabaseUnavailableException(problem, describe(e), e)
   }
+  OpenArchives.opened(dir, name, database)
   return database
 }
 
-/** La causa di un'apertura fallita che non e' una corruzione, per l'avviso giusto. */
+/**
+ * La causa di un'apertura fallita che non e' una corruzione, per l'avviso giusto. Gli errori passeggeri
+ * (disco pieno, occupato, memoria finita, I/O) vengono prima della migrazione: una migrazione interrotta
+ * dal disco non e' una migrazione sbagliata, e non offre un archivio nuovo (terzo giro, Neon D3).
+ */
 private fun classify(error: Throwable, file: File, targetVersion: Int): DatabaseProblem {
   val chain = generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(10).toList()
   return when {
     isDiskFull(error) -> DatabaseProblem.DISK_FULL
     isBusy(error) -> DatabaseProblem.BUSY
     readVersion(file) > targetVersion -> DatabaseProblem.NEWER_DATA
-    chain.any { it is OutOfMemoryError } -> DatabaseProblem.OPEN_FAILED
+    chain.any { it is OutOfMemoryError } || isIoError(error) -> DatabaseProblem.OPEN_FAILED
     readVersion(file) in 1 until targetVersion -> DatabaseProblem.MIGRATION_FAILED
     else -> DatabaseProblem.OPEN_FAILED
   }
@@ -219,7 +232,7 @@ private fun markCorrupted(file: File, recovery: DatabaseRecovery, at: Long) {
   } catch (e: Exception) {
     Log.e(TAG, "il segno del database rovinato non si scrive", e)
   }
-  recovery.report(RecoveryNotice(at, "", "SQLite ha trovato una pagina rovinata", RecoveryKind.CORRUPTION_SEEN))
+  recovery.report(RecoveryNotice(at, "", "SQLite ha trovato una pagina rovinata", RecoveryKind.CORRUPTION_SEEN, archive = file.name))
 }
 
 /**

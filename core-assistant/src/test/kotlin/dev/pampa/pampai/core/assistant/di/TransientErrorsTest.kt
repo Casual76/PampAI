@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.di
 
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteDatabaseLockedException
 import android.database.sqlite.SQLiteDiskIOException
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
@@ -156,5 +157,77 @@ class TransientErrorsTest {
     val problem = problemOf(migrations = arrayOf(MIGRATION_1_2, failingMigration { OutOfMemoryError("memoria finita (inventata)") }, MIGRATION_3_4))
 
     assertFalse("la memoria finita offre un archivio nuovo ($problem)", problem.freshStartOffered)
+  }
+
+  // --- verdi anche prima: le altre cause passeggere, perche' restino cosi' -----------------------------
+
+  /** Il lucchetto dei database che non si apre (al suo posto c'e' una cartella): occupato, si riprova. */
+  @Test
+  fun `lucchetto che non si apre - solo riprova`() {
+    File(dir, DATABASE_LOCK_FILE).mkdirs()
+
+    val problem = problemOf()
+
+    assertEquals(DatabaseProblem.BUSY, problem)
+    assertFalse(problem.freshStartOffered)
+  }
+
+  /** Il controllo dopo il segno di corruzione, col disco pieno nella copia di prova: non e' «rovinato». */
+  @Test
+  fun `segno e disco pieno nel controllo - solo riprova`() {
+    hotJournal()
+    corruptMarker(file).writeText("pagina rovinata (inventata)")
+    val full = FakeFiles { from, to -> if (to.name.contains(".prova.")) throw IOException("No space left on device") else RealDatabaseFiles.copy(from, to) }
+
+    val check = checkMarkedCorruption(file, full)
+
+    assertTrue("$check", check is CorruptionCheck.Unavailable && check.problem == DatabaseProblem.DISK_FULL)
+    assertFalse(DatabaseProblem.DISK_FULL.freshStartOffered)
+  }
+
+  /** Lo stesso controllo con l'archivio occupato: si riprova. */
+  @Test
+  fun `segno e archivio occupato - solo riprova`() {
+    hotJournal()
+    corruptMarker(file).writeText("pagina rovinata (inventata)")
+    val locked = FakeFiles { from, to ->
+      if (to.name.contains(".prova.")) throw SQLiteDatabaseLockedException("database is locked (inventato)") else RealDatabaseFiles.copy(from, to)
+    }
+
+    val check = checkMarkedCorruption(file, locked)
+
+    assertTrue("$check", check is CorruptionCheck.Unavailable && check.problem == DatabaseProblem.BUSY)
+    assertFalse(DatabaseProblem.BUSY.freshStartOffered)
+  }
+
+  /** Un `quick_check` senza risposta e' un controllo che non si e' potuto fare, non un archivio rovinato. */
+  @Test
+  fun `quick_check senza risposta - controllo non disponibile`() {
+    val check = corruptionCheckOf(emptyList())
+
+    assertTrue("$check", check is CorruptionCheck.Unavailable && check.problem == DatabaseProblem.CHECK_UNAVAILABLE)
+    assertFalse(DatabaseProblem.CHECK_UNAVAILABLE.freshStartOffered)
+  }
+
+  /**
+   * La regola intera: «Ricomincia» solo per le cause che riprovare non fa passare. L'archivio rovinato
+   * (lo dice SQLite), una migrazione che con questa PampAI non riesce (un errore di I/O o la memoria
+   * finita durante la migrazione sono OPEN_FAILED), dei file accanto che non tornano, uno stato
+   * dell'archivio senza senso. Mai per un errore passeggero.
+   */
+  @Test
+  fun `ricomincia solo per le cause che non passano`() {
+    val offered = DatabaseProblem.entries.filter { it.freshStartOffered }.toSet()
+
+    assertEquals(
+      setOf(
+        DatabaseProblem.CORRUPT,
+        DatabaseProblem.MIGRATION_FAILED,
+        DatabaseProblem.MIGRATION_FAILED_NO_COPY,
+        DatabaseProblem.ORPHAN_SIDES,
+        DatabaseProblem.ARCHIVE_STATE,
+      ),
+      offered,
+    )
   }
 }

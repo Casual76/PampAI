@@ -163,7 +163,8 @@ class ReminderRepository @Inject constructor(
       }
     }
     // I rinvii in sospeso, anche di un promemoria che non si ripete piu': quello scaduto suona adesso,
-    // quello di un promemoria cancellato si toglie.
+    // quello di un promemoria cancellato si toglie, e quelli di un archivio di prima pure.
+    pending.forgetOtherArchives()
     pending.all().filter { it.action == ReminderReceiver.ACTION_SNOOZED_FIRE }.forEach { entry ->
       if (dao.get(entry.id) == null) {
         pending.remove(entry.id)
@@ -193,7 +194,7 @@ class ReminderScheduler(private val context: Context) {
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entity.atMillis, pending)
       else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entity.atMillis, pending)
-    }
+    }.onFailure { Log.w(ReminderReceiver.TAG, "la sveglia del promemoria ${entity.id} non si mette", it) }
   }
 
   fun cancel(id: Long) {
@@ -207,7 +208,7 @@ class ReminderScheduler(private val context: Context) {
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
       else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
-    }
+    }.onFailure { Log.w(ReminderReceiver.TAG, "la sveglia del rinvio del promemoria $id non si mette", it) }
   }
 
   fun cancelSnooze(id: Long) {

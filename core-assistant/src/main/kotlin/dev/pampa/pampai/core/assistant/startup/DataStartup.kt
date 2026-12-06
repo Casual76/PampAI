@@ -88,6 +88,24 @@ sealed interface DataStartupState {
 /** Vero quando i dati si possono usare: solo dopo un giro riuscito, cioe' con l'archivio in uso aperto. */
 val DataStartupState.usable: Boolean get() = this is DataStartupState.Ready
 
+/** La chiave del passo del database ([DatabaseStartupStep]): «Ricomincia» si offre solo per un suo fallimento. */
+internal const val DATABASE_STEP = "database"
+
+/** Com'e' andato un «Ricomincia con un archivio nuovo» ([DataStartup.replaceArchive]). */
+internal sealed interface ArchiveSwitch {
+  /** L'archivio nuovo e' nello stato, e il giro nuovo e' finito in [state]. */
+  data class Done(val state: DataStartupState) : ArchiveSwitch
+
+  /**
+   * Niente da fare, e niente e' cambiato: l'ultimo giro non e' il fallimento che la persona ha visto (un
+   * giro e' riuscito intanto, o il cambio e' gia' stato fatto da un altro tocco). [state] e' quello di adesso.
+   */
+  data class NotOffered(val state: DataStartupState) : ArchiveSwitch
+
+  /** Il cambio non e' riuscito ([error]): niente e' cambiato, e il fallimento di prima e' tornato. */
+  data class Refused(val error: Exception) : ArchiveSwitch
+}
+
 /** Dove si salvano i segni «fatto» dei passi che si fanno una volta sola. */
 interface DataStartupMarks {
   fun isDone(key: String): Boolean
@@ -169,6 +187,9 @@ class FileDataStartupMarks internal constructor(
  * - **I segni sono dell'archivio in uso**: la chiave di un segno e' `<archivio>/<passo>`
  *   ([archive], letto dallo stato dell'archivio a ogni giro). Un archivio nuovo rifa' i passi «una
  *   volta»; uno che non si sa quale sia fa fallire il giro.
+ * - **Il cambio d'archivio e' in fila con i giri** ([replaceArchive], terzo giro, Neon D1): il database
+ *   dell'app e' un singleton che resta aperto sul primo archivio che apre, quindi lo stato dell'archivio
+ *   cambia solo dentro lo stesso lucchetto dei giri, e solo dopo un fallimento del database.
  *
  * Il primo passo e' l'apertura del database ([DatabaseStartupStep]): la copia di sicurezza, la
  * migrazione e l'apertura avvengono qui, fuori dal filo principale e in un punto solo.
@@ -223,6 +244,37 @@ class DataStartup internal constructor(
     }
   }
 
+  /**
+   * «Ricomincia con un archivio nuovo», **in fila con i giri**: dentro lo stesso lucchetto ([gate]) di
+   * [ensureStarted]. Si fa solo se l'ultimo giro e' finito proprio nel fallimento [seen] che la persona ha
+   * visto (la stessa istanza: un secondo tocco, o un giro riuscito intanto, non passano), al passo del
+   * database ([DATABASE_STEP]) e con una causa che offre un archivio nuovo.
+   *
+   * Dentro il lucchetto, in quest'ordine: lo stato va subito a «in corso»; [change] scrive l'archivio
+   * nuovo nello stato (e aggiorna gli avvisi); il giro nuovo parte e **finisce prima** che il lucchetto si
+   * liberi. Chi chiede l'avvio intanto aspetta, e trova l'archivio nuovo gia' aperto: il database dell'app
+   * (un singleton, aperto sul primo archivio che apre) non resta mai su un archivio diverso da quello dello
+   * stato. Se [change] lancia, niente e' cambiato e torna il fallimento di prima.
+   */
+  internal suspend fun replaceArchive(seen: DataStartupState, change: () -> Unit): ArchiveSwitch = gate.withLock {
+    // Un giro che sta finendo (lo stato e' gia' scritto, il lavoro no) si aspetta: e' lui l'ultimo.
+    current?.join()
+    val failed = stateFlow.value as? DataStartupState.Failed
+    if (failed == null || failed !== seen || !failed.freshStart || failed.step != DATABASE_STEP) {
+      return@withLock ArchiveSwitch.NotOffered(stateFlow.value)
+    }
+    stateFlow.value = DataStartupState.Running
+    try {
+      change()
+    } catch (e: Exception) {
+      Log.w(TAG, "archivio nuovo non preparato: torna il fallimento di prima", e)
+      stateFlow.value = failed
+      return@withLock ArchiveSwitch.Refused(e)
+    }
+    val run = scope.async { runSteps() }.also { current = it }
+    ArchiveSwitch.Done(run.await())
+  }
+
   private suspend fun runSteps(): DataStartupState {
     stateFlow.value = DataStartupState.Running
     var currentKey = "avvio"
@@ -264,7 +316,7 @@ class DataStartup internal constructor(
  * richiesta ritenta). Si rifa' a ogni giro.
  */
 class DatabaseStartupStep @Inject constructor(private val database: Provider<PampaiDatabase>) : DataStartupStep {
-  override val key: String = "database"
+  override val key: String = DATABASE_STEP
   override val order: Int = 0
   override val once: Boolean = false
 

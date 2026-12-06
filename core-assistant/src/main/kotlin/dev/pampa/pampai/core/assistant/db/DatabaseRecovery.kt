@@ -49,13 +49,15 @@ enum class RecoveryKind {
 /**
  * Un avviso sull'archivio: [kind] dice cosa e' successo, [movedTo] e' il nome del file in cui restano
  * le conversazioni di prima (vuoto se non c'entra), [reason] il perche' in breve. La UI mostra [title] e
- * [message]: le conversazioni non sono sparite, sono li'.
+ * [message]: le conversazioni non sono sparite, sono li'. [archive] e' l'archivio di cui parla un problema
+ * (terzo giro, Neon D5): su un altro archivio non si mostra. Vuoto se non si sa (un avviso di prima).
  */
 data class RecoveryNotice(
   val atMillis: Long,
   val movedTo: String,
   val reason: String,
   val kind: RecoveryKind = RecoveryKind.RESET,
+  val archive: String = "",
 ) {
   val title: String
     get() = when (kind) {
@@ -88,9 +90,11 @@ data class RecoveryNotice(
 /**
  * Perche' l'archivio non si e' aperto, per la pagina del fallimento. [freshStartOffered]: la pagina
  * offre anche «Ricomincia con un archivio nuovo» (un altro file; questo resta dov'e', intero). Solo per
- * le cause che riprovare non fa passare: un file che SQLite dice rovinato, una migrazione o
- * un'apertura che falliscono, dei file che non tornano. Per le altre (occupato, disco pieno, dati di una
- * PampAI piu' nuova, un controllo che non si e' potuto fare) solo «Riprova».
+ * le cause che riprovare non fa passare: un file che SQLite dice rovinato, una migrazione che fallisce con
+ * questa PampAI, dei file accanto che non tornano, uno stato dell'archivio senza senso. **Mai per un
+ * errore passeggero** (terzo giro, Neon D3): un'apertura che non riesce (I/O, memoria finita), il disco
+ * pieno, il file occupato, un controllo che non si e' potuto fare, i dati di una PampAI piu' nuova: solo
+ * «Riprova».
  */
 enum class DatabaseProblem(val message: String, val freshStartOffered: Boolean) {
   NEWER_DATA("Questi dati sono di una PampAI più nuova: aggiorna PampAI. Non ho toccato niente.", false),
@@ -111,7 +115,7 @@ enum class DatabaseProblem(val message: String, val freshStartOffered: Boolean) 
       "di sicurezza controllata: riprova, e se non va aggiorna PampAI.",
     true,
   ),
-  OPEN_FAILED("Non sono riuscita ad aprire le conversazioni salvate. Sono al loro posto, non ho cancellato niente: riprova.", true),
+  OPEN_FAILED("Non sono riuscita ad aprire le conversazioni salvate. Sono al loro posto, non ho cancellato niente: riprova.", false),
   ORPHAN_SIDES(
     "Accanto alle conversazioni salvate ci sono dei file che non tornano. Non li ho toccati: riprova, o ricomincia con un archivio nuovo.",
     true,
@@ -140,7 +144,9 @@ class DatabaseUnavailableException(
  * - [notice], il **problema di adesso** ([RecoveryKind.CORRUPTION_SEEN], [RecoveryKind.BACKUP_FAILED]):
  *   vive nel file `pampai.db.recovered` accanto ai database (scritto in modo atomico), cosi' se il
  *   processo muore prima che la UI lo mostri all'avvio dopo e' ancora li'. Fra due resta il piu' grave;
- *   un problema non nasconde mai l'altro tipo di avviso.
+ *   un problema non nasconde mai l'altro tipo di avviso. Un problema e' **dell'archivio in cui e' nato**
+ *   ([RecoveryNotice.archive]): dopo un «Ricomincia» quello dell'archivio messo da parte non si vede sul
+ *   nuovo, anche se il processo e' morto prima di chiuderlo.
  * - [history], la **storia**: l'ultimo archivio messo da parte. La dice lo stato dell'archivio
  *   (`pampai-archivio.txt`, vedi [readArchiveState]), non questo avviso: chiudere il banner
  *   ([dismissHistory]) segna solo che la persona l'ha visto, e lo stato resta. Un avviso «ripartite da
@@ -159,7 +165,7 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
 
   init {
     moveLegacyNotice()
-    problemFlow = MutableStateFlow(readNotice(problemFile)?.takeUnless { it.kind.isHistory })
+    problemFlow = MutableStateFlow(readProblem())
     historyFlow = MutableStateFlow(readHistory())
   }
 
@@ -193,7 +199,7 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
   /** Rilegge tutto dai file (dopo un cambio d'archivio). */
   fun reload() {
     synchronized(this) {
-      problemFlow.value = readNotice(problemFile)?.takeUnless { it.kind.isHistory }
+      problemFlow.value = readProblem()
       historyFlow.value = readHistory()
     }
   }
@@ -207,7 +213,8 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
 
   /**
    * Un avviso nuovo. Uno della storia va nella storia (in memoria: quella vera la dice lo stato
-   * dell'archivio). Un problema prende il posto di quello di prima se e' grave almeno quanto lui.
+   * dell'archivio). Un problema prende il posto di quello di prima se e' grave almeno quanto lui, ed e'
+   * dell'archivio che dice (o, se non lo dice, di quello in uso).
    */
   internal fun report(notice: RecoveryNotice) {
     synchronized(this) {
@@ -215,15 +222,29 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
         historyFlow.value = notice
         return
       }
+      val tagged = if (notice.archive.isEmpty()) notice.copy(archive = inUse().orEmpty()) else notice
       val current = problemFlow.value
-      if (current != null && notice.kind.severity < current.kind.severity) return
+      if (current != null && tagged.kind.severity < current.kind.severity) return
       try {
-        writeAtomically(problemFile, encode(notice))
+        writeAtomically(problemFile, encode(tagged))
       } catch (e: Exception) {
         Log.w(TAG, "l'avviso sul database non si salva: resta solo in memoria", e)
       }
-      problemFlow.value = notice
+      problemFlow.value = tagged
     }
+  }
+
+  /** L'archivio in uso, o null se lo stato non si legge. */
+  private fun inUse(): String? = runCatching { readArchiveState(dir).inUse }.getOrNull()
+
+  /**
+   * Il problema scritto nel file, se e' dell'archivio in uso. Uno senza archivio (di prima) vale sempre;
+   * con lo stato che non si legge, anche.
+   */
+  private fun readProblem(): RecoveryNotice? {
+    val problem = readNotice(problemFile)?.takeUnless { it.kind.isHistory } ?: return null
+    val current = inUse()
+    return problem.takeIf { it.archive.isEmpty() || current == null || it.archive == current }
   }
 
   /**
@@ -250,14 +271,14 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
   }
 
   private fun encode(notice: RecoveryNotice): String =
-    "${notice.atMillis}\n${notice.movedTo.oneLine()}\n${notice.reason.oneLine()}\n${notice.kind.name}\n"
+    "${notice.atMillis}\n${notice.movedTo.oneLine()}\n${notice.reason.oneLine()}\n${notice.kind.name}\n${notice.archive.oneLine()}\n"
 
   private fun readNotice(file: File): RecoveryNotice? = runCatching {
     if (!file.exists()) return@runCatching null
     val lines = file.readLines()
     // Un file scritto prima della 4.0 ha tre righe: era sempre un database ripartito da zero.
     val kind = lines.getOrNull(3)?.let { line -> RecoveryKind.entries.firstOrNull { it.name == line.trim() } } ?: RecoveryKind.RESET
-    RecoveryNotice(lines.getOrNull(0)?.toLongOrNull() ?: 0L, lines.getOrNull(1).orEmpty(), lines.getOrNull(2).orEmpty(), kind)
+    RecoveryNotice(lines.getOrNull(0)?.toLongOrNull() ?: 0L, lines.getOrNull(1).orEmpty(), lines.getOrNull(2).orEmpty(), kind, lines.getOrNull(4).orEmpty().trim())
   }.getOrNull()
 
   private fun String.oneLine(): String = replace('\n', ' ').replace('\r', ' ').take(300)

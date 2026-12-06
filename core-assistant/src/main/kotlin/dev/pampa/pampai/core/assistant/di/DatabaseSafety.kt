@@ -2,8 +2,10 @@ package dev.pampa.pampai.core.assistant.di
 
 import android.content.Context
 import android.database.DatabaseErrorHandler
+import android.database.sqlite.SQLiteCantOpenDatabaseException
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseLockedException
+import android.database.sqlite.SQLiteDiskIOException
 import android.database.sqlite.SQLiteFullException
 import android.util.Log
 import dev.pampa.pampai.core.assistant.db.DatabaseProblem
@@ -32,9 +34,9 @@ private const val TAG = "PampaiDatabase"
  *
  * - **copie**, verso file nuovi: un temporaneo con un nome solo suo, promosso col nome vero dopo i
  *   controlli e annotato nel registro delle copie ([CopyRegistry]);
- * - **aperture**, quando tutto e' in ordine. Prima dell'apertura l'unica scrittura sull'originale e' il
- *   punto di controllo del WAL della fotografia ([takeSnapshot]), e solo su un file che si apre e di cui
- *   si conosce la versione;
+ * - **aperture**, quando tutto e' in ordine. **Prima di Room l'originale non si apre mai in scrittura**
+ *   (terzo giro, Neon D2), nemmeno per il WAL: si leggono i suoi byte e, in sola lettura, le sue righe; il
+ *   punto di controllo si fa sulla copia ([walCopy]);
  * - **fermate**: l'apertura lancia [DatabaseUnavailableException] con la causa vera, e si puo' riprovare.
  *
  * Un archivio davvero rovinato non si sposta: l'app si ferma e offre la scelta esplicita «Ricomincia con
@@ -109,7 +111,8 @@ internal sealed interface BackupResult {
 
   /**
    * La copia c'e' ed e' controllata: [file] e' un database solo (il WAL e' gia' dentro), con gli stessi
-   * byte dell'originale, `quick_check` buono e `user_version` uguale a [version]. E' nel registro.
+   * byte dell'originale (o, se l'originale ha un WAL con dati, i suoi byte copiati e poi consolidati sulla
+   * copia), `quick_check` buono, `user_version` uguale a [version] e le stesse righe. E' nel registro.
    */
   data class Done(val file: File, val version: Int) : BackupResult
 
@@ -239,15 +242,21 @@ internal fun exclusiveTemp(dir: File, prefix: String): File {
 
 // --- il registro delle copie ------------------------------------------------------------------------
 
-/** Una copia annotata nel registro: [verified] vero per una copia controllata, falso per una grezza. */
-internal data class CopyEntry(val name: String, val version: Int, val sha256: String, val verified: Boolean, val atMillis: Long)
+/**
+ * Una copia annotata nel registro: [verified] vero per una copia controllata, falso per una grezza.
+ * [sha256] e' l'impronta del file della copia; [source] quella dell'originale da cui viene (il file e il
+ * suo WAL, vedi [groupDigest]): senza WAL sono uguali.
+ */
+internal data class CopyEntry(val name: String, val version: Int, val sha256: String, val verified: Boolean, val atMillis: Long, val source: String = sha256)
 
 /**
  * Il registro delle copie di un archivio (`<nome>.copie`, scritto in modo atomico): una riga per copia,
- * `nome|versione|sha256|controllata o grezza|ora`. E' l'unica fonte per la rotazione e per il riuso: una
- * copia che non c'e' (fatta da una PampAI di prima, da una persona, rovinata) non si tocca mai e non
- * occupa posti. Un registro che non si legge vale «non so»: niente rotazione, niente riuso, e non si
- * riscrive.
+ * `nome|versione|sha256|controllata o grezza|ora|sha256 dell'originale` (l'ultimo campo manca nelle righe
+ * del secondo giro, e vale come il terzo). E' l'unica fonte per la rotazione e per il riuso: una copia che
+ * non c'e' (fatta da una PampAI di prima, da una persona, rovinata) non si tocca mai e non occupa posti.
+ * Un registro che non si legge, o con una riga che non torna (un tipo che non e' «controllata» o «grezza»,
+ * un nome che non e' di una copia di questo archivio: terzo giro, Neon D8), vale «non so»: niente
+ * rotazione, niente riuso, e non si riscrive.
  */
 internal class CopyRegistry(private val dir: File, private val name: String) {
   val file: File get() = File(dir, "$name.copie")
@@ -259,8 +268,14 @@ internal class CopyRegistry(private val dir: File, private val name: String) {
     } else {
       file.readLines().filter { it.isNotBlank() }.map { line ->
         val parts = line.split('|')
-        if (parts.size != 5) throw IOException("riga del registro delle copie non valida")
-        CopyEntry(parts[0], parts[1].toInt(), parts[2], parts[3] == "controllata", parts[4].toLong())
+        if (parts.size != 5 && parts.size != 6) throw IOException("riga del registro delle copie non valida")
+        if (!isCopyName(parts[0])) throw IOException("nome di copia non valido nel registro")
+        val verified = when (parts[3]) {
+          "controllata" -> true
+          "grezza" -> false
+          else -> throw IOException("tipo di copia sconosciuto nel registro")
+        }
+        CopyEntry(parts[0], parts[1].toInt(), parts[2], verified, parts[4].toLong(), parts.getOrNull(5) ?: parts[2])
       }
     }
   } catch (e: Exception) {
@@ -269,8 +284,17 @@ internal class CopyRegistry(private val dir: File, private val name: String) {
   }
 
   fun write(entries: List<CopyEntry>) {
-    writeAtomically(file, entries.joinToString("") { "${it.name}|${it.version}|${it.sha256}|${if (it.verified) "controllata" else "grezza"}|${it.atMillis}\n" })
+    writeAtomically(file, entries.joinToString("") { "${it.name}|${it.version}|${it.sha256}|${if (it.verified) "controllata" else "grezza"}|${it.atMillis}|${it.source}\n" })
   }
+
+  /**
+   * Il nome di una copia di questo archivio, e solo quello: `<nome>.v<versione>-backup…` o
+   * `<nome>.v<versione o x>-grezza…`, nella cartella (niente separatori), e non un file accanto.
+   */
+  private fun isCopyName(candidate: String): Boolean =
+    copyName.matches(candidate) && SIDE_SUFFIXES.none { candidate.endsWith(it) }
+
+  private val copyName = Regex("""${Regex.escape(name)}\.v(\d+|x)-(backup|grezza)[A-Za-z0-9.\-]*""")
 
   /** Aggiunge una voce; se il registro non si legge o non si scrive, la copia resta fuori dal registro (e quindi non si tocca mai). */
   fun add(entry: CopyEntry) {
@@ -293,7 +317,7 @@ internal fun backupBeforeMigration(context: Context, name: String): BackupResult
 
 /**
  * Quello che si fa prima che Room tocchi l'archivio [file]: la versione e, se l'app la cambia, la copia
- * di sicurezza. Non scrive mai sull'originale, salvo il punto di controllo del WAL nella fotografia.
+ * di sicurezza. **Non apre mai l'originale in scrittura**: ne legge i byte e, in sola lettura, le righe.
  *
  * - **Nessun file**: Room ne creera' uno. Ma dei file accanto senza il loro database non si toccano: ci
  *   si ferma ([DatabaseProblem.ORPHAN_SIDES]). Cosi' anche un database vuoto con un WAL o un giornale
@@ -306,7 +330,8 @@ internal fun backupBeforeMigration(context: Context, name: String): BackupResult
  *     un WAL o un giornale non vuoti prima si fa una copia grezza. Niente si apre in scrittura.
  * - **Piu' nuova** di quella dell'app: [BackupResult.Newer], e ci si ferma senza scrivere niente.
  * - **Uguale**, o 0 (mai preparato da Room): niente copia.
- * - **Piu' vecchia**: la fotografia coerente e la copia controllata ([copyBeforeMigration]).
+ * - **Piu' vecchia**: la fotografia in sola lettura e la copia controllata ([copyBeforeMigration]); se
+ *   SQLite dice che l'archivio e' rovinato, copia grezza e fermata.
  */
 internal fun backupBeforeMigration(
   file: File,
@@ -340,12 +365,7 @@ internal fun backupBeforeMigration(
 
 /** La sola lettura non riesce e non e' un giornale caldo: copia grezza (se c'e' qualcosa accanto) e fermata. */
 private fun stopUnreadable(file: File, error: Exception, fullSides: List<String>, now: Long, files: DatabaseFiles): BackupResult.Stop {
-  val problem = when {
-    isCorruption(error) -> DatabaseProblem.CORRUPT
-    isBusy(error) -> DatabaseProblem.BUSY
-    isDiskFull(error) -> DatabaseProblem.DISK_FULL
-    else -> DatabaseProblem.OPEN_FAILED
-  }
+  val problem = if (isCorruption(error)) DatabaseProblem.CORRUPT else transientProblem(error)
   Log.w(TAG, "${file.name} non si apre in sola lettura ($problem): non lo tocco", error)
   // Occupato o disco pieno: la causa passa, e una copia di un file che un altro scrive non servirebbe.
   val raw = if (fullSides.isNotEmpty() && problem != DatabaseProblem.BUSY && problem != DatabaseProblem.DISK_FULL) rawCopyOrNull(file, -1, now, files) else null
@@ -360,13 +380,12 @@ private fun afterHotJournal(file: File, targetVersion: Int, now: Long, files: Da
   val raw = try {
     rawCopy(file, readHeaderVersion(file), now, files)
   } catch (e: Exception) {
-    val problem = if (isDiskFull(e)) DatabaseProblem.DISK_FULL else DatabaseProblem.OPEN_FAILED
-    return BackupResult.Stop(problem, "giornale caldo, e la copia grezza non riesce: ${describe(e)}", null)
+    return BackupResult.Stop(transientProblem(e), "giornale caldo, e la copia grezza non riesce: ${describe(e)}", null)
   }
   val version = try {
     onTrialCopy(raw, files) { it.version }
   } catch (e: Exception) {
-    val problem = if (isCorruption(e)) DatabaseProblem.CORRUPT else DatabaseProblem.OPEN_FAILED
+    val problem = if (isCorruption(e)) DatabaseProblem.CORRUPT else transientProblem(e)
     return BackupResult.Stop(problem, "giornale caldo, e la copia di prova non si apre: ${describe(e)}", raw)
   }
   return if (version > targetVersion) BackupResult.Newer(version) else BackupResult.Raw(raw, "giornale caldo: copia grezza prima che l'apertura lo annulli")
@@ -392,41 +411,55 @@ private fun <T> onTrialCopy(source: File, files: DatabaseFiles, read: (SQLiteDat
 }
 
 /**
- * La copia controllata prima di una migrazione, da [version] a [targetVersion].
+ * La copia controllata prima di una migrazione, da [version] a [targetVersion]. **L'originale non si apre
+ * mai in scrittura** (terzo giro, Neon D2): se ne leggono i byte e, in sola lettura, le righe.
  *
- * - **La fotografia coerente** ([takeSnapshot]): senza WAL si legge in sola lettura; con un WAL non
- *   vuoto si apre in scrittura e si porta il WAL nel file principale (`wal_checkpoint(TRUNCATE)`): l'unica
- *   scrittura sull'originale prima di Room. Poi si copia il solo file principale.
- * - La copia e' buona solo con **gli stessi byte** (SHA-256), `quick_check` = `ok`, la `user_version`
- *   giusta e le stesse righe. Si scrive in un temporaneo solo suo e prende il nome vero
- *   (`<nome>.v<versione>-backup`, o `….<ora>` se e' preso, anche da un file che il registro non conosce)
- *   solo dopo il controllo; poi va nel registro.
- * - Se il registro ha gia' una copia controllata della stessa versione con gli stessi byte (ricontrollati
- *   sul file), non se ne fa un'altra.
- * - Se la fotografia o la copia non riescono: una **copia grezza** di tutti i file.
+ * - **La fotografia** ([takeSnapshot]): la versione e le righe dell'originale, in sola lettura (anche quelle
+ *   che stanno solo nel WAL). Una connessione in sola lettura non fa il punto di controllo.
+ * - **Senza un WAL con dati** ([plainCopy]): si copia il file principale; la copia e' buona solo con gli
+ *   stessi byte (SHA-256), `quick_check` = `ok`, la versione giusta e le stesse righe.
+ * - **Con un WAL con dati** ([walCopy]): si copiano i byte di tutto il gruppo e si confrontano file per
+ *   file; il controllo si fa sulla copia, e il punto di controllo **della copia** porta il suo WAL nel suo
+ *   file. Un WAL che SQLite non riconosce ([walTrusted]) SQLite lo scarterebbe: i suoi byte vanno in una
+ *   copia grezza, e non si consolida niente.
+ * - La copia si scrive in un temporaneo solo suo e prende il nome vero (`<nome>.v<versione>-backup`, o
+ *   `….<ora>` se e' preso, anche da un file che il registro non conosce) solo dopo il controllo; poi va nel
+ *   registro, con l'impronta dell'originale da cui viene ([groupDigest]).
+ * - **Rovinato**: se SQLite dice rovinata la copia che ha i byte dell'originale (o l'originale stesso),
+ *   l'archivio lo e': copia grezza e fermata ([DatabaseProblem.CORRUPT]), senza migrare un file rovinato.
+ * - Se il registro ha gia' una copia controllata della stessa versione, fatta dagli stessi byte (e ancora
+ *   coi suoi, ricontrollati), non se ne fa un'altra.
+ * - Se la copia non riesce: una **copia grezza** di tutti i file.
  * - Dopo una copia controllata, la rotazione del registro ([pruneCopies]).
  */
 private fun copyBeforeMigration(file: File, version: Int, targetVersion: Int, now: Long, files: DatabaseFiles): BackupResult {
   val dir = file.parentFile ?: return BackupResult.Failed("cartella del database sconosciuta")
+  val withWal = File(file.path + "-wal").length() > 0L
+  if (withWal && !walTrusted(file)) {
+    Log.w(TAG, "il WAL di ${file.name} non e' uno che SQLite riconosce: copia grezza")
+    return rawCopyResult(file, version, now, files, "il WAL non e' uno che SQLite riconosce: i suoi byte restano in una copia grezza")
+  }
   val snapshot = try {
     takeSnapshot(file)
   } catch (e: Exception) {
-    Log.w(TAG, "la fotografia del database non si fa: copia grezza", e)
+    Log.w(TAG, "la fotografia del database non si fa", e)
+    if (isCorruption(e)) return stopDamaged(file, version, now, files, "fotografia: ${describe(e)}")
     return rawCopyResult(file, version, now, files, "fotografia non riuscita: ${describe(e)}")
   }
   if (snapshot.version > targetVersion) return BackupResult.Newer(snapshot.version)
   if (snapshot.version == targetVersion || snapshot.version <= 0) return BackupResult.NotNeeded
 
-  val digest = try {
-    sha256(file)
+  val source = try {
+    groupDigest(file)
   } catch (e: Exception) {
     return rawCopyResult(file, snapshot.version, now, files, "l'originale non si legge: ${describe(e)}")
   }
   val registry = CopyRegistry(dir, file.name)
-  reusableCopy(dir, registry, snapshot.version, digest)?.let { return BackupResult.AlreadyThere(it, snapshot.version) }
+  reusableCopy(dir, registry, snapshot.version, source)?.let { return BackupResult.AlreadyThere(it, snapshot.version) }
 
   var reason = "la copia non passa il controllo"
-  var promoted: File? = null
+  var promoted: Pair<File, String>? = null
+  var damaged: String? = null
   for (attempt in 1..2) {
     val temp = try {
       exclusiveTemp(dir, "${file.name}.v${snapshot.version}-backup.")
@@ -435,26 +468,28 @@ private fun copyBeforeMigration(file: File, version: Int, targetVersion: Int, no
       break
     }
     try {
-      files.copy(file, temp)
-      val problem = verifyCopy(temp, snapshot.version, digest, snapshot.facts)
-      if (problem == null) {
-        deleteSides(temp, files)
-        val target = freeName(dir, "${file.name}.v${snapshot.version}-backup") { base, n -> "$base.${now + n}" }
-        if (!files.rename(temp, target)) throw IOException("la copia non prende il suo nome")
-        target.setLastModified(now)
-        promoted = target
-        break
+      when (val check = if (withWal) walCopy(file, temp, snapshot, files) else plainCopy(file, temp, snapshot, source, files)) {
+        is CopyCheck.Good -> {
+          deleteSides(temp, files)
+          val target = freeName(dir, "${file.name}.v${snapshot.version}-backup") { base, n -> "$base.${now + n}" }
+          if (!files.rename(temp, target)) throw IOException("la copia non prende il suo nome")
+          target.setLastModified(now)
+          promoted = target to check.digest
+        }
+        is CopyCheck.Damaged -> damaged = check.reason
+        is CopyCheck.Bad -> reason = check.reason
       }
-      reason = problem
     } catch (e: Exception) {
       reason = describe(e)
     } finally {
       // Una copia che non passa si toglie: aveva un nome temporaneo solo suo, non e' di nessuno.
       deleteGroup(temp, files)
     }
+    if (promoted != null || damaged != null) break
   }
-  val done = promoted ?: return rawCopyResult(file, snapshot.version, now, files, reason)
-  registry.add(CopyEntry(done.name, snapshot.version, digest, verified = true, atMillis = now))
+  damaged?.let { return stopDamaged(file, snapshot.version, now, files, it) }
+  val (done, digest) = promoted ?: return rawCopyResult(file, snapshot.version, now, files, reason)
+  registry.add(CopyEntry(done.name, snapshot.version, digest, verified = true, atMillis = now, source = source))
   // La rotazione e' fuori dal giro della copia: un suo errore non deve togliere la copia appena fatta.
   try {
     pruneCopies(dir, file.name, now, files)
@@ -467,29 +502,128 @@ private fun copyBeforeMigration(file: File, version: Int, targetVersion: Int, no
 /** Quello che si legge dell'originale per controllare la copia. */
 private class Snapshot(val version: Int, val facts: DatabaseFacts)
 
+/** Com'e' andata una copia controllata. */
+private sealed interface CopyCheck {
+  /** Buona; [digest] e' lo SHA-256 del suo file. */
+  data class Good(val digest: String) : CopyCheck
+
+  /** Coi byte dell'originale, SQLite la dice rovinata: l'originale lo e'. */
+  data class Damaged(val reason: String) : CopyCheck
+
+  /** Non va (byte diversi, un'altra versione, altre righe, un errore): se ne fa un'altra, o una grezza. */
+  data class Bad(val reason: String) : CopyCheck
+}
+
 /**
- * La fotografia coerente dell'originale. Senza un WAL non vuoto: sola lettura, niente si scrive (in
- * modo giornale, senza un giornale caldo, il file principale ha gia' tutto). Con un WAL non vuoto: si
- * apre in scrittura col WAL, senza mai cancellare (il gestore d'errore che lascia il file com'e', e
- * `NO_LOCALIZED_COLLATORS`: Android non scrive la lingua in `android_metadata`), si porta tutto il WAL
- * nel file principale con `PRAGMA wal_checkpoint(TRUNCATE)`, si leggono versione e righe e si chiude.
- * Lancia se qualcosa non va: occupato, o il WAL che non si svuota.
+ * La fotografia dell'originale, **in sola lettura**: la versione e le righe di ogni tabella, lette anche
+ * attraverso il WAL. Una connessione in sola lettura non fa il punto di controllo e non tocca il WAL; il
+ * gestore d'errore non cancella mai il file. Lancia se SQLite non lo legge.
  */
-private fun takeSnapshot(file: File): Snapshot {
-  if (File(file.path + "-wal").length() == 0L) return openReadOnly(file).use { Snapshot(it.version, readFacts(it)) }
+private fun takeSnapshot(file: File): Snapshot = openReadOnly(file).use { Snapshot(it.version, readFacts(it)) }
+
+/** La copia del solo file principale (senza un WAL con dati): gli stessi byte, poi il controllo. */
+private fun plainCopy(file: File, temp: File, snapshot: Snapshot, digest: String, files: DatabaseFiles): CopyCheck {
+  files.copy(file, temp)
+  if (sha256(temp) != digest) return CopyCheck.Bad("la copia non ha gli stessi byte")
+  return inspect(temp, snapshot) ?: CopyCheck.Good(digest)
+}
+
+/**
+ * La copia di un archivio col WAL pieno, **senza scrivere l'originale**:
+ *
+ * 1. i byte del gruppo (il file, il WAL, la memoria condivisa se c'e') nel temporaneo [temp], e il
+ *    confronto file per file (SHA-256);
+ * 2. il controllo della copia **in sola lettura** (`quick_check`, la versione, le righe): una connessione
+ *    in sola lettura non tocca il suo WAL, quindi i byte controllati sono quelli dell'originale. Se SQLite
+ *    la dice rovinata, l'originale lo e';
+ * 3. il punto di controllo **della copia** (`wal_checkpoint(TRUNCATE)`): il suo WAL va nel suo file;
+ * 4. il controllo della copia consolidata, di nuovo: `quick_check`, la versione e le stesse righe.
+ */
+private fun walCopy(file: File, temp: File, snapshot: Snapshot, files: DatabaseFiles): CopyCheck {
+  for (suffix in listOf("", "-wal", "-shm").filter { File(file.path + it).exists() }) {
+    val original = File(file.path + suffix)
+    val copy = File(temp.path + suffix)
+    files.copy(original, copy)
+    if (sha256(original) != sha256(copy)) return CopyCheck.Bad("la copia di ${original.name} non ha gli stessi byte")
+  }
+  inspect(temp, snapshot)?.let { return it }
+  checkpoint(temp)
+  deleteSides(temp, files)
+  return when (val after = inspect(temp, snapshot)) {
+    null -> CopyCheck.Good(sha256(temp))
+    is CopyCheck.Damaged -> CopyCheck.Bad("dopo il punto di controllo della copia: ${after.reason}")
+    else -> after
+  }
+}
+
+/**
+ * Il controllo di una copia, in sola lettura: `quick_check`, la versione, le righe. Null se va bene. Una
+ * copia che SQLite dice rovinata e' [CopyCheck.Damaged]; una risposta vuota di `quick_check` no (e' un
+ * controllo che non si e' potuto fare).
+ */
+private fun inspect(copy: File, snapshot: Snapshot): CopyCheck? = try {
+  openReadOnly(copy).use { db ->
+    val check = quickCheckLines(db)
+    when {
+      check.isEmpty() -> CopyCheck.Bad("quick_check della copia senza risposta")
+      check != listOf("ok") -> CopyCheck.Damaged("quick_check: ${check.take(3).joinToString("; ")}")
+      db.version != snapshot.version -> CopyCheck.Bad("la copia e' alla versione ${db.version}, non alla ${snapshot.version}")
+      readFacts(db) != snapshot.facts -> CopyCheck.Bad("la copia non ha le stesse righe")
+      else -> null
+    }
+  }
+} catch (e: Exception) {
+  if (isCorruption(e)) CopyCheck.Damaged(describe(e)) else CopyCheck.Bad("la copia non si apre: ${describe(e)}")
+}
+
+/**
+ * Il punto di controllo di una **copia** nostra: aperta in scrittura col WAL (senza mai cancellarla, e con
+ * `NO_LOCALIZED_COLLATORS`: Android non scrive la lingua in `android_metadata`), `PRAGMA
+ * wal_checkpoint(TRUNCATE)` e chiusa. Lancia se il WAL non si svuota.
+ */
+private fun checkpoint(copy: File) {
   val params = SQLiteDatabase.OpenParams.Builder()
     .setOpenFlags(SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING)
     .setErrorHandler(KeepFileOnCorruption)
     .build()
-  return SQLiteDatabase.openDatabase(file, params).use { db ->
+  SQLiteDatabase.openDatabase(copy, params).use { db ->
     db.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { cursor ->
-      if (!cursor.moveToFirst() || cursor.getInt(0) != 0) throw IOException("il WAL non si porta nel file principale (occupato)")
+      if (!cursor.moveToFirst() || cursor.getInt(0) != 0) throw IOException("il WAL della copia non si porta nel suo file (occupato)")
     }
-    Snapshot(db.version, readFacts(db))
-  }.also {
-    // Chiuso l'ultimo collegamento il WAL e' vuoto: il file principale ha tutto.
-    if (File(file.path + "-wal").length() > 0) throw IOException("dopo il punto di controllo il WAL non e' vuoto")
   }
+  if (File(copy.path + "-wal").length() > 0) throw IOException("dopo il punto di controllo il WAL della copia non e' vuoto")
+}
+
+/**
+ * Vero se SQLite userebbe il WAL accanto a [file]: il file e' un database SQLite in modo WAL (i byte 18 e
+ * 19 dell'intestazione valgono 2) e il WAL comincia con la sua firma (`0x377f0682` o `0x377f0683`). Un WAL
+ * che non torna SQLite lo scarta in silenzio, e Room aprendo lo svuoterebbe: i suoi byte vanno in una copia
+ * grezza.
+ */
+private fun walTrusted(file: File): Boolean = runCatching {
+  val walMode = RandomAccessFile(file, "r").use { raf ->
+    if (raf.length() < 100) return@use false
+    val magic = ByteArray(SQLITE_MAGIC.size).also { raf.readFully(it) }
+    raf.seek(18)
+    magic.contentEquals(SQLITE_MAGIC) && raf.read() == 2 && raf.read() == 2
+  }
+  val walMagic = RandomAccessFile(File(file.path + "-wal"), "r").use { raf -> if (raf.length() < 32) -1 else raf.readInt() }
+  walMode && (walMagic == 0x377f0682 || walMagic == 0x377f0683)
+}.getOrDefault(false)
+
+/**
+ * L'impronta dell'originale: lo SHA-256 del file e, se ha dati, del suo WAL, uno dopo l'altro. Senza WAL
+ * e' lo SHA-256 del file, e una copia coi suoi byte ha la stessa.
+ */
+private fun groupDigest(file: File): String {
+  val wal = File(file.path + "-wal")
+  return if (wal.length() > 0L) sha256(file, wal) else sha256(file)
+}
+
+/** SQLite dice rovinato l'archivio (o la sua copia coi suoi byte): una copia grezza e la fermata. */
+private fun stopDamaged(file: File, version: Int, now: Long, files: DatabaseFiles, reason: String): BackupResult.Stop {
+  Log.w(TAG, "${file.name} e' rovinato ($reason): copia grezza e fermata, non lo tocco")
+  return BackupResult.Stop(DatabaseProblem.CORRUPT, reason, rawCopyOrNull(file, version, now, files))
 }
 
 /** Un giornale caldo comincia con la sua firma: uno svuotato (TRUNCATE o PERSIST) no. */
@@ -505,38 +639,19 @@ private fun hasHotJournal(file: File): Boolean = runCatching {
 private val JOURNAL_MAGIC = byteArrayOf(0xd9.toByte(), 0xd5.toByte(), 0x05, 0xf9.toByte(), 0x20, 0xa1.toByte(), 0x63, 0xd7.toByte())
 
 /**
- * Il controllo della copia: gli stessi byte, `quick_check`, la versione, le righe. Null se va bene,
- * altrimenti il motivo. La copia si apre in sola lettura (anche lei senza mai cancellarla).
+ * Una copia controllata del registro, della stessa versione, fatta dagli stessi byte dell'originale (la sua
+ * impronta [source], o la copia stessa coi byte dell'originale) e ancora coi suoi (ricontrollati sul file),
+ * senza file accanto con dati. Solo cosi' si riusa.
  */
-private fun verifyCopy(copy: File, version: Int, digest: String, facts: DatabaseFacts): String? {
-  if (sha256(copy) != digest) return "la copia non ha gli stessi byte"
-  return try {
-    openReadOnly(copy).use { db ->
-      val check = quickCheckLines(db)
-      when {
-        check != listOf("ok") -> "quick_check della copia: ${check.take(3).joinToString("; ").ifEmpty { "nessuna risposta" }}"
-        db.version != version -> "la copia e' alla versione ${db.version}, non alla $version"
-        readFacts(db) != facts -> "la copia non ha le stesse righe"
-        else -> null
-      }
-    }
-  } catch (e: Exception) {
-    "la copia non si apre: ${describe(e)}"
-  }
-}
-
-/**
- * Una copia controllata del registro, della stessa versione, con lo stesso SHA-256 annotato e ancora
- * quello sul file (ricontrollato), senza file accanto con dati. Solo cosi' si riusa.
- */
-private fun reusableCopy(dir: File, registry: CopyRegistry, version: Int, digest: String): File? {
+private fun reusableCopy(dir: File, registry: CopyRegistry, version: Int, source: String): File? {
   val entries = registry.read() ?: return null
   return entries.asSequence()
-    .filter { it.verified && it.version == version && it.sha256 == digest }
-    .map { File(dir, it.name) }
-    .firstOrNull { copy ->
-      copy.isFile && DATA_SIDES.none { File(copy.path + it).length() > 0 } && runCatching { sha256(copy) == digest }.getOrDefault(false)
+    .filter { it.verified && it.version == version && (it.source == source || it.sha256 == source) }
+    .firstOrNull { entry ->
+      val copy = File(dir, entry.name)
+      copy.isFile && DATA_SIDES.none { File(copy.path + it).length() > 0 } && runCatching { sha256(copy) == entry.sha256 }.getOrDefault(false)
     }
+    ?.let { File(dir, it.name) }
 }
 
 private fun rawCopyResult(file: File, version: Int, now: Long, files: DatabaseFiles, reason: String): BackupResult = try {
@@ -617,8 +732,7 @@ internal fun checkMarkedCorruption(file: File, files: DatabaseFiles = RealDataba
   // Il segno senza il suo archivio: lo guardera' la preparazione (file accanto, o un archivio da creare).
   if (!file.exists()) return CorruptionCheck.Healthy
   return try {
-    val lines = if (hasHotJournal(file)) onTrialCopy(file, files, ::quickCheckLines) else openReadOnly(file).use(::quickCheckLines)
-    if (lines == listOf("ok")) CorruptionCheck.Healthy else CorruptionCheck.Damaged("quick_check: ${lines.take(3).joinToString("; ").ifEmpty { "nessuna risposta" }}")
+    corruptionCheckOf(if (hasHotJournal(file)) onTrialCopy(file, files, ::quickCheckLines) else openReadOnly(file).use(::quickCheckLines))
   } catch (e: Exception) {
     when {
       isCorruption(e) -> CorruptionCheck.Damaged(describe(e))
@@ -627,6 +741,17 @@ internal fun checkMarkedCorruption(file: File, files: DatabaseFiles = RealDataba
       else -> CorruptionCheck.Unavailable(DatabaseProblem.CHECK_UNAVAILABLE, describe(e), e)
     }
   }
+}
+
+/**
+ * Le righe di `quick_check` in uno dei tre esiti: «ok» e' integro; una risposta vuota e' un controllo che
+ * non si e' potuto fare (terzo giro, Neon D3), non un archivio rovinato; ogni altra riga e' SQLite che dice
+ * «rovinato».
+ */
+internal fun corruptionCheckOf(lines: List<String>): CorruptionCheck = when {
+  lines == listOf("ok") -> CorruptionCheck.Healthy
+  lines.isEmpty() -> IOException("quick_check senza risposta").let { CorruptionCheck.Unavailable(DatabaseProblem.CHECK_UNAVAILABLE, describe(it), it) }
+  else -> CorruptionCheck.Damaged("quick_check: ${lines.take(3).joinToString("; ")}")
 }
 
 private fun quickCheckLines(db: SQLiteDatabase): List<String> =
@@ -792,6 +917,23 @@ internal fun isCorruption(error: Throwable): Boolean = chain(error).any { e ->
     (e is android.database.sqlite.SQLiteException && e.message.orEmpty().let { it.contains("file is not a database") || it.contains("database disk image is malformed") })
 }
 
+/**
+ * Un errore di I/O: del disco (`SQLiteDiskIOException`, un `IOException`) o un file che SQLite non riesce
+ * ad aprire. Passeggero: si riprova.
+ */
+internal fun isIoError(error: Throwable): Boolean =
+  chain(error).any { it is SQLiteDiskIOException || it is SQLiteCantOpenDatabaseException || it is IOException }
+
+/**
+ * Il problema di un errore che **non** e' «rovinato»: occupato, disco pieno, o un'apertura che non riesce
+ * (I/O, memoria, altro). Tutti si riprovano, e nessuno offre un archivio nuovo (terzo giro, Neon D3).
+ */
+internal fun transientProblem(error: Throwable): DatabaseProblem = when {
+  isDiskFull(error) -> DatabaseProblem.DISK_FULL
+  isBusy(error) -> DatabaseProblem.BUSY
+  else -> DatabaseProblem.OPEN_FAILED
+}
+
 internal fun isBusy(error: Throwable): Boolean = chain(error).any { it is SQLiteDatabaseLockedException || it.message.orEmpty().contains("database is locked") }
 
 internal fun isDiskFull(error: Throwable): Boolean = chain(error).any {
@@ -800,15 +942,17 @@ internal fun isDiskFull(error: Throwable): Boolean = chain(error).any {
 
 // --- i byte ---------------------------------------------------------------------------------------
 
-/** Lo SHA-256 di un file, in esadecimale. */
-internal fun sha256(file: File): String {
+/** Lo SHA-256 di un file (o di piu' file, uno dopo l'altro), in esadecimale. */
+internal fun sha256(vararg parts: File): String {
   val digest = MessageDigest.getInstance("SHA-256")
-  FileInputStream(file).use { input ->
-    val buffer = ByteArray(64 * 1024)
-    while (true) {
-      val read = input.read(buffer)
-      if (read < 0) break
-      digest.update(buffer, 0, read)
+  val buffer = ByteArray(64 * 1024)
+  for (file in parts) {
+    FileInputStream(file).use { input ->
+      while (true) {
+        val read = input.read(buffer)
+        if (read < 0) break
+        digest.update(buffer, 0, read)
+      }
     }
   }
   return digest.digest().joinToString("") { "%02x".format(it) }

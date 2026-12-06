@@ -20,6 +20,9 @@ import kotlinx.coroutines.withContext
  * file nuovo e rifa' il giro dell'avvio dei dati, che apre l'archivio nuovo (vuoto) e rifa' i passi «una
  * volta». L'archivio di prima resta dov'era, con il suo nome, intero: niente si rinomina, si sposta o si
  * cancella. Gli avvisi lo dicono (la storia, in [DatabaseRecovery.history]).
+ *
+ * Dal terzo giro (Neon D1) tutto passa da [DataStartup.replaceArchive]: il cambio e il giro nuovo stanno
+ * nella stessa fila dei giri dell'avvio, e un secondo tocco o un giro riuscito intanto non cambiano niente.
  */
 @Singleton
 class FreshStart internal constructor(
@@ -37,25 +40,29 @@ class FreshStart internal constructor(
   suspend fun archiveInUse(): String? = withContext(Dispatchers.IO) { runCatching { readArchiveState(dir()).inUse }.getOrNull() }
 
   /**
-   * Dopo il si' della persona: l'archivio nuovo, e il giro dell'avvio dei dati. [reason] e' il perche'
-   * (il testo del fallimento), annotato accanto all'archivio messo da parte. Torna null se il cambio
-   * d'archivio e' riuscito (com'e' andato il giro lo dice lo stato dell'avvio), se no il perche'.
+   * Dopo il si' della persona sul fallimento [seen] (quello che la pagina mostrava; di solito lo stato di
+   * adesso): l'archivio nuovo e il giro dell'avvio, in fila con gli altri giri. [reason] e' il perche' (il
+   * testo del fallimento), annotato accanto all'archivio messo da parte. Torna null se il cambio e' fatto
+   * (com'e' andato il giro lo dice lo stato dell'avvio), se no il perche', per la pagina. Se intanto un
+   * giro e' riuscito, o il cambio l'ha gia' fatto un altro tocco, non cambia niente.
    */
-  suspend fun confirm(reason: String): String? = withContext(Dispatchers.IO) {
-    // Solo da un avvio fallito: con un archivio aperto, cambiare nome sotto Room non ha senso.
-    if (startup.state.value !is DataStartupState.Failed) return@withContext "L'archivio delle conversazioni e' aperto: non serve ricominciare."
-    try {
+  suspend fun confirm(reason: String, seen: DataStartupState = startup.state.value): String? = withContext(Dispatchers.IO) {
+    val outcome = startup.replaceArchive(seen) {
       val state = startFreshArchive(dir(), reason, now())
       Log.i(TAG, "archivio nuovo ${state.inUse}: quello di prima resta intero (${state.setAside.lastOrNull()?.name})")
-    } catch (e: Exception) {
-      Log.w(TAG, "archivio nuovo non preparato", e)
-      return@withContext "Non sono riuscita a preparare un archivio nuovo (${describe(e)}). Non ho toccato niente."
+      // I problemi di prima erano dell'archivio messo da parte; la storia ora dice dov'e'.
+      recovery.dismiss()
+      recovery.reload()
     }
-    // I problemi di prima erano dell'archivio messo da parte; la storia ora dice dov'e'.
-    recovery.dismiss()
-    recovery.reload()
-    startup.ensureStarted()
-    null
+    when (outcome) {
+      is ArchiveSwitch.Done -> null
+      is ArchiveSwitch.NotOffered -> when (outcome.state) {
+        DataStartupState.Ready -> "L'archivio delle conversazioni e' aperto: non serve ricominciare."
+        is DataStartupState.Failed -> "Nel frattempo e' cambiato qualcosa: leggi di nuovo il messaggio, poi scegli."
+        else -> "Sto gia' preparando le conversazioni: aspetta un momento."
+      }
+      is ArchiveSwitch.Refused -> "Non sono riuscita a preparare un archivio nuovo (${describe(outcome.error)}). Non ho toccato niente."
+    }
   }
 
   private companion object {

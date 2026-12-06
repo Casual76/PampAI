@@ -119,11 +119,14 @@ class MainActivity : ComponentActivity() {
       }
       val request by entry.collectAsState()
       val notices by produceState<DatabaseRecovery?>(initialValue = null) { value = withContext(Dispatchers.IO) { recovery.get() } }
-      // Il nome dell'archivio di adesso, per il dialogo di «Ricomincia»: si legge quando serve.
+      // Il nome dell'archivio di adesso, per il dialogo di «Ricomincia»: si legge quando serve, e tutto su
+      // IO, anche la costruzione (FreshStart porta con se' DatabaseRecovery, che legge dei file).
       val archiveName by produceState<String?>(initialValue = null, startup) {
-        value = if (startup is DataStartupState.Failed) freshStart.get().archiveInUse() else null
+        value = if (startup is DataStartupState.Failed) withContext(Dispatchers.IO) { freshStart.get().archiveInUse() } else null
       }
       var freshStartError by remember { mutableStateOf<String?>(null) }
+      // Vero mentre «Ricomincia» lavora: i pulsanti si spengono, e un secondo tocco non parte.
+      var switching by remember { mutableStateOf(false) }
       PampaiTheme(settings = engine) {
         val screen = startupScreen(startup, waitedLong)
         if (screen == StartupScreen.Ready) {
@@ -134,18 +137,29 @@ class MainActivity : ComponentActivity() {
         } else {
           StartupPage(
             screen = screen,
+            busy = switching,
             onRetry = {
-              waitedLong = true
-              freshStartError = null
-              lifecycleScope.launch { dataStartup.ensureStarted() }
+              if (!switching) {
+                waitedLong = true
+                freshStartError = null
+                lifecycleScope.launch { dataStartup.ensureStarted() }
+              }
             },
             archiveName = archiveName,
             freshStartError = freshStartError,
             onFreshStart = {
-              val reason = (startup as? DataStartupState.Failed)?.notice.orEmpty()
-              lifecycleScope.launch {
-                freshStartError = withContext(Dispatchers.IO) { freshStart.get().confirm(reason) }
-                notices?.reload()
+              // Il fallimento che la pagina mostra: «Ricomincia» vale solo per lui (un giro riuscito intanto,
+              // o un secondo tocco, non cambiano niente). Gli avvisi li rilegge confirm, su IO.
+              val seen = startup
+              if (!switching && seen is DataStartupState.Failed) {
+                switching = true
+                lifecycleScope.launch {
+                  try {
+                    freshStartError = withContext(Dispatchers.IO) { freshStart.get().confirm(seen.notice, seen) }
+                  } finally {
+                    switching = false
+                  }
+                }
               }
             },
           )
