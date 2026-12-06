@@ -8,15 +8,19 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.ListenableWorker
+import androidx.work.WorkManager
 import androidx.work.WorkerFactory
 import androidx.work.WorkerParameters
 import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.WorkManagerTestInitHelper
+import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
+import dev.pampa.pampai.core.assistant.db.archiveStateFile
 import dev.pampa.pampai.core.assistant.db.startFreshArchive
+import dev.pampa.pampai.core.assistant.di.openDatabase
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupMarks
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
@@ -27,6 +31,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -267,5 +272,92 @@ class ReminderArchiveTest {
     assertEquals(listOf(UNREADABLE_REMINDER_TEXT), notifications().map { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() })
     assertTrue(PendingReminders(context).all().isEmpty())
     assertTrue(scheduledAlarms().isEmpty())
+  }
+
+  @Test
+  fun `token PendingIntent archivi diversi - isolati`() = runBlocking {
+    val oldEntity = ReminderEntity(id = 1L, text = "Promemoria vecchio inventato", atMillis = 50_000L, repeat = ReminderRepeat.DAILY.name)
+    val oldScheduler = ReminderScheduler(context) { PAMPAI_DB_NAME }
+    oldScheduler.schedule(oldEntity)
+    oldScheduler.scheduleSnooze(1L, 60_000L)
+    val oldAlarms = scheduledAlarms().map { it.operation }
+    val oldFirePi = oldAlarms.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_FIRE }
+    val oldSnoozedPi = oldAlarms.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_SNOOZED_FIRE }
+    showReminder(context, oldEntity, PAMPAI_DB_NAME)
+    val oldActions = notifications().single().actions.map { it.actionIntent }
+    val oldDonePi = oldActions.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_DONE }
+    val oldSnoozePi = oldActions.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_SNOOZE }
+
+    // Cambio d'archivio e nuovo promemoria con lo stesso ID = 1.
+    startFreshArchive(dir, "rovinato (inventato)", 2_000L)
+    val newEntity = ReminderEntity(id = 1L, text = "Promemoria nuovo inventato", atMillis = 80_000L, repeat = ReminderRepeat.DAILY.name)
+    val newScheduler = ReminderScheduler(context) { "pampai-2.db" }
+    newScheduler.schedule(newEntity)
+    newScheduler.scheduleSnooze(1L, 90_000L)
+    context.getSystemService(NotificationManager::class.java).cancelAll()
+    showReminder(context, newEntity, "pampai-2.db")
+    val newActions = notifications().single().actions.map { it.actionIntent }
+    val newDonePi = newActions.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_DONE }
+    val newSnoozePi = newActions.first { shadowOf(it).savedIntent.action == ReminderReceiver.ACTION_SNOOZE }
+
+    // I vecchi token conservano pampai.db (FLAG_UPDATE_CURRENT sul nuovo archivio non li ha riscritti).
+    assertEquals(PAMPAI_DB_NAME, shadowOf(oldFirePi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    assertEquals(PAMPAI_DB_NAME, shadowOf(oldSnoozedPi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    assertEquals(PAMPAI_DB_NAME, shadowOf(oldDonePi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    assertEquals(PAMPAI_DB_NAME, shadowOf(oldSnoozePi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    assertNotEquals(oldSnoozePi, newSnoozePi)
+    assertNotEquals(oldDonePi, newDonePi)
+    assertEquals("pampai-2.db", shadowOf(newSnoozePi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    assertEquals("pampai-2.db", shadowOf(newDonePi).savedIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+
+    // Consegna del vecchio token «Fra 10 min»: l'archivio nel token resta pampai.db, quindi e' respinto su pampai-2.db.
+    val daoCalls = AtomicInteger(0)
+    val oldSnoozeIntent = shadowOf(oldSnoozePi).savedIntent
+    ReminderDoors.onAlarm(
+      context = context,
+      action = oldSnoozeIntent.action,
+      id = oldSnoozeIntent.getLongExtra(ReminderReceiver.EXTRA_ID, -1L),
+      startup = ready,
+      reminders = {
+        daoCalls.incrementAndGet()
+        repository
+      },
+      intentArchive = oldSnoozeIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE),
+      currentArchive = { "pampai-2.db" },
+    )
+    assertEquals(0, daoCalls.get())
+    assertTrue(PendingReminders(context).all().isEmpty())
+  }
+
+  @Test
+  fun `schedule stato illeggibile - usa OpenArchives`() {
+    startFreshArchive(dir, "rovinato (inventato)", 1_000L)
+    val opened = openDatabase(context, DatabaseRecovery(context), now = { 2_000L })
+    try {
+      // Simula un file stato temporaneamente corrotto mentre Room e' aperto su pampai-2.db.
+      archiveStateFile(dir).writeText("riga-rotta-temporanea\n")
+      assertEquals("pampai-2.db", currentArchiveName(context))
+
+      val entity = ReminderEntity(id = 1L, text = "Promemoria inventato", atMillis = 50_000L, repeat = ReminderRepeat.DAILY.name)
+      ReminderScheduler(context).schedule(entity)
+
+      val fireIntent = scheduledAlarms().map { shadowOf(it.operation).savedIntent }.single()
+      assertEquals("pampai-2.db", fireIntent.getStringExtra(ReminderReceiver.EXTRA_ARCHIVE))
+    } finally {
+      opened.close()
+    }
+  }
+
+  @Test
+  fun `schedule senza archivio - accoda worker`() {
+    val entity = ReminderEntity(id = 1L, text = "Promemoria inventato", atMillis = 50_000L, repeat = ReminderRepeat.DAILY.name)
+    val scheduler = ReminderScheduler(context) { null }
+
+    scheduler.schedule(entity)
+    scheduler.scheduleSnooze(1L, 60_000L)
+
+    assertTrue("emessa una sveglia senza archivio", scheduledAlarms().isEmpty())
+    val pendingWorkers = WorkManager.getInstance(context).getWorkInfosForUniqueWork(ReminderRescheduleWorker.UNIQUE_NAME).get().count { !it.state.isFinished }
+    assertEquals(1, pendingWorkers)
   }
 }

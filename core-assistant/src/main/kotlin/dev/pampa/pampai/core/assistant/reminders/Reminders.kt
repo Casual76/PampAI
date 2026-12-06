@@ -8,6 +8,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.util.Log
 import androidx.work.BackoffPolicy
@@ -196,7 +197,13 @@ class ReminderScheduler internal constructor(
 
   fun schedule(entity: ReminderEntity) {
     val manager = alarms ?: return
-    val pending = pendingIntent(entity.id)
+    val archiveName = archive()?.takeIf { it.isNotBlank() }
+    if (archiveName == null) {
+      Log.w(ReminderReceiver.TAG, "sveglia del promemoria ${entity.id} rimandata: archivio in uso non leggibile")
+      ReminderRescheduleWorker.enqueue(context)
+      return
+    }
+    val pending = pendingIntent(entity.id, archiveName = archiveName)
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entity.atMillis, pending)
       else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, entity.atMillis, pending)
@@ -204,13 +211,19 @@ class ReminderScheduler internal constructor(
   }
 
   fun cancel(id: Long) {
-    alarms?.cancel(pendingIntent(id, archiveName = null))
+    cancelAction(id, ReminderReceiver.ACTION_FIRE)
   }
 
   /** Il rinvio di un promemoria ricorrente: suona una volta, senza toccare la ripetizione. */
   fun scheduleSnooze(id: Long, atMillis: Long) {
     val manager = alarms ?: return
-    val pending = pendingIntent(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
+    val archiveName = archive()?.takeIf { it.isNotBlank() }
+    if (archiveName == null) {
+      Log.w(ReminderReceiver.TAG, "sveglia del rinvio del promemoria $id rimandata: archivio in uso non leggibile")
+      ReminderRescheduleWorker.enqueue(context)
+      return
+    }
+    val pending = pendingIntent(id, ReminderReceiver.ACTION_SNOOZED_FIRE, archiveName = archiveName)
     runCatching {
       if (exactAllowed) manager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
       else manager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, atMillis, pending)
@@ -218,20 +231,48 @@ class ReminderScheduler internal constructor(
   }
 
   fun cancelSnooze(id: Long) {
-    alarms?.cancel(pendingIntent(id, ReminderReceiver.ACTION_SNOOZED_FIRE, archiveName = null))
+    cancelAction(id, ReminderReceiver.ACTION_SNOOZED_FIRE)
   }
 
-  // L'azione fa parte dell'identita' del PendingIntent: il rinvio e la ripetizione convivono.
-  // L'extra EXTRA_ARCHIVE lega la sveglia all'archivio in uso (quarto giro, B5).
+  private fun cancelAction(id: Long, action: String) {
+    val manager = alarms ?: return
+    val archiveName = archive()?.takeIf { it.isNotBlank() }
+    if (archiveName != null) {
+      existingPendingIntent(id, action, archiveName)?.let {
+        manager.cancel(it)
+        it.cancel()
+      }
+    }
+    // Cancella anche un eventuale PendingIntent legacy (senza URI d'archivio) su pampai.db.
+    if (archiveName == null || archiveName == PAMPAI_DB_NAME) {
+      existingPendingIntent(id, action, archiveName = null)?.let {
+        manager.cancel(it)
+        it.cancel()
+      }
+    }
+  }
+
+  private fun existingPendingIntent(id: Long, action: String, archiveName: String?): PendingIntent? {
+    val intent = Intent(context, ReminderReceiver::class.java).setAction(action).putExtra(ReminderReceiver.EXTRA_ID, id)
+    if (archiveName != null) {
+      intent.setData(reminderIntentUri(archiveName, id)).putExtra(ReminderReceiver.EXTRA_ARCHIVE, archiveName)
+    }
+    return PendingIntent.getBroadcast(context, id.toInt(), intent, PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE)
+  }
+
+  // L'azione e l'URI d'archivio fanno parte dell'identita' del PendingIntent (`Intent.filterEquals`):
+  // rinvio e ripetizione convivono, e due archivi diversi con lo stesso ID hanno token di sistema distinti
+  // (FLAG_UPDATE_CURRENT sul nuovo archivio non puo' mai riscrivere gli extra di un token dell'archivio vecchio).
   private fun pendingIntent(
     id: Long,
     action: String = ReminderReceiver.ACTION_FIRE,
-    archiveName: String? = archive(),
+    archiveName: String,
   ): PendingIntent {
     val intent = Intent(context, ReminderReceiver::class.java)
       .setAction(action)
+      .setData(reminderIntentUri(archiveName, id))
       .putExtra(ReminderReceiver.EXTRA_ID, id)
-    if (!archiveName.isNullOrBlank()) intent.putExtra(ReminderReceiver.EXTRA_ARCHIVE, archiveName)
+      .putExtra(ReminderReceiver.EXTRA_ARCHIVE, archiveName)
     return PendingIntent.getBroadcast(
       context,
       id.toInt(),
@@ -430,7 +471,8 @@ class ReminderReceiver : BroadcastReceiver() {
   override fun onReceive(context: Context, intent: Intent) {
     val id = intent.getLongExtra(EXTRA_ID, -1L)
     if (id < 0) return
-    val intentArchive = intent.getStringExtra(EXTRA_ARCHIVE)
+    val intentArchive = intent.getStringExtra(EXTRA_ARCHIVE)?.takeIf { it.isNotBlank() }
+      ?: intent.data?.takeIf { it.scheme == REMINDER_URI_SCHEME }?.authority?.takeIf { it.isNotBlank() }
     val result = goAsync()
     CoroutineScope(Dispatchers.IO).launch {
       try {
@@ -478,15 +520,17 @@ internal fun cancelReminderNotification(context: Context, id: Long) {
   context.getSystemService(NotificationManager::class.java)?.cancel(ReminderReceiver.TAG, id.toInt())
 }
 
-/** La notifica del promemoria, con «Fatto» e «Fra 10 min» legati all'archivio [archive]. */
+/** La notifica del promemoria, con «Fatto» e «Fra 10 min» legati all'archivio [archive] anche nell'identita' del PendingIntent. */
 internal fun showReminder(context: Context, entity: ReminderEntity, archive: String? = currentArchiveName(context)) {
   val manager = context.getSystemService(NotificationManager::class.java) ?: return
   reminderChannel(manager)
-  fun action(action: String, request: Int): PendingIntent {
+  val resolvedArchive = archive?.takeIf { it.isNotBlank() }
+  fun action(action: String, request: Int, archiveName: String): PendingIntent {
     val intent = Intent(context, ReminderReceiver::class.java)
       .setAction(action)
+      .setData(reminderIntentUri(archiveName, entity.id))
       .putExtra(ReminderReceiver.EXTRA_ID, entity.id)
-    if (!archive.isNullOrBlank()) intent.putExtra(ReminderReceiver.EXTRA_ARCHIVE, archive)
+      .putExtra(ReminderReceiver.EXTRA_ARCHIVE, archiveName)
     return PendingIntent.getBroadcast(
       context,
       (entity.id * 10 + request).toInt(),
@@ -501,12 +545,25 @@ internal fun showReminder(context: Context, entity: ReminderEntity, archive: Str
     .setStyle(Notification.BigTextStyle().bigText(entity.text))
     .setCategory(Notification.CATEGORY_REMINDER)
     .setAutoCancel(true)
-    .apply { launchIntent(context, entity.id)?.let { setContentIntent(it) } }
-    .addAction(Notification.Action.Builder(null, "Fatto", action(ReminderReceiver.ACTION_DONE, 1)).build())
-    .addAction(Notification.Action.Builder(null, "Fra 10 min", action(ReminderReceiver.ACTION_SNOOZE, 2)).build())
+    .apply {
+      launchIntent(context, entity.id)?.let { setContentIntent(it) }
+      if (resolvedArchive != null) {
+        addAction(Notification.Action.Builder(null, "Fatto", action(ReminderReceiver.ACTION_DONE, 1, resolvedArchive)).build())
+        addAction(Notification.Action.Builder(null, "Fra 10 min", action(ReminderReceiver.ACTION_SNOOZE, 2, resolvedArchive)).build())
+      }
+    }
     .build()
   runCatching { manager.notify(ReminderReceiver.TAG, entity.id.toInt(), notification) }
 }
+
+internal const val REMINDER_URI_SCHEME = "pampai-reminder"
+
+/**
+ * URI che entra nell'identita' del `PendingIntent` (`Intent.filterEquals`): due archivi diversi con lo
+ * stesso ID e la stessa azione hanno token di sistema distinti e non possono riscriversi gli extra.
+ */
+internal fun reminderIntentUri(archive: String, id: Long): Uri =
+  Uri.Builder().scheme(REMINDER_URI_SCHEME).authority(archive).appendPath(id.toString()).build()
 
 /**
  * La notifica di un promemoria che non si legge (i dati non sono pronti): all'ora giusta, senza il

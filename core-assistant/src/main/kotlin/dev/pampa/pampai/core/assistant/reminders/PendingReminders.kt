@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.reminders
 
 import android.content.Context
 import android.util.Log
+import dev.pampa.pampai.core.assistant.db.OpenArchives
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.readArchiveState
 import dev.pampa.pampai.core.assistant.di.writeAtomically
@@ -104,9 +105,17 @@ internal class PendingReminders(private val file: File, private val archive: () 
   }
 }
 
-/** L'archivio in uso, letto dallo stato su disco; null se lo stato non si legge. */
-internal fun currentArchiveName(context: Context): String? = try {
-  readArchiveState(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!).inUse
-} catch (e: Exception) {
-  null
+/**
+ * L'archivio in uso: se Room ha gia' aperto un archivio in questo processo ([OpenArchives.current]),
+ * usa quello (e' il singleton vivo, immutabile per tutto il processo e non fallisce per I/O temporanei);
+ * altrimenti legge lo stato su disco, null se lo stato non si legge.
+ */
+internal fun currentArchiveName(context: Context): String? {
+  val dir = context.getDatabasePath(PAMPAI_DB_NAME).parentFile ?: return null
+  OpenArchives.current(dir)?.let { return it }
+  return try {
+    readArchiveState(dir).inUse
+  } catch (e: Exception) {
+    null
+  }
 }

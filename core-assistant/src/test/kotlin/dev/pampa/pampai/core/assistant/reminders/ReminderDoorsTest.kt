@@ -17,6 +17,7 @@ import androidx.work.impl.WorkManagerImpl
 import androidx.work.testing.SynchronousExecutor
 import androidx.work.testing.TestListenableWorkerBuilder
 import androidx.work.testing.WorkManagerTestInitHelper
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupMarks
@@ -131,7 +132,11 @@ class ReminderDoorsTest {
     val snooze = PendingIntent.getBroadcast(
       context,
       7,
-      Intent(context, ReminderReceiver::class.java).setAction(ReminderReceiver.ACTION_SNOOZED_FIRE).putExtra(ReminderReceiver.EXTRA_ID, 7L),
+      Intent(context, ReminderReceiver::class.java)
+        .setAction(ReminderReceiver.ACTION_SNOOZED_FIRE)
+        .setData(reminderIntentUri(PAMPAI_DB_NAME, 7L))
+        .putExtra(ReminderReceiver.EXTRA_ID, 7L)
+        .putExtra(ReminderReceiver.EXTRA_ARCHIVE, PAMPAI_DB_NAME),
       PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE,
     )
     assertNotNull("la sveglia del rinvio non c'e'", snooze)

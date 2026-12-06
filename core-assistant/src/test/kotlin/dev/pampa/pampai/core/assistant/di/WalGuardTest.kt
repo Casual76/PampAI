@@ -11,6 +11,8 @@ import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.RecoveryKind
+import dev.pampa.pampai.core.assistant.db.RecoveryNotice
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
@@ -225,5 +227,73 @@ class WalGuardTest {
     assertTrue(wal.delete())
     assertTrue(wal.mkdirs())
     assertTrue(checkWalHeader(file) is WalHeaderCheck.IoError)
+  }
+
+  @Test
+  fun `corrupt marker e WAL rovinato - ferma e fa grezza`() {
+    roomWal(version = PAMPAI_DB_VERSION)
+    RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    val before = group()
+    val marker = corruptMarker(file)
+    marker.writeText("1000\n")
+    val recovery = DatabaseRecovery(context)
+    recovery.report(RecoveryNotice(1_000L, "", "pagina rovinata inventata", RecoveryKind.CORRUPTION_SEEN, archive = PAMPAI_DB_NAME))
+
+    val error = runCatching {
+      openDatabase(context, recovery, now = { 2_000L }).close()
+    }.exceptionOrNull()
+
+    assertTrue("con .corrupt e WAL rovinato Room non si e' fermato con CORRUPT: $error", error is DatabaseUnavailableException && error.problem == DatabaseProblem.CORRUPT)
+    assertTrue("il marcatore .corrupt e' stato tolto prima della guardia WAL", marker.exists())
+    assertEquals("l'avviso CORRUPTION_SEEN e' stato tolto prima della guardia WAL", RecoveryKind.CORRUPTION_SEEN, recovery.notice.value?.kind)
+    assertSameGroup(before, ".corrupt + WAL rovinato")
+    val raw = rawCopy(PAMPAI_DB_VERSION)
+    assertNotNull("manca la copia grezza con .corrupt e WAL rovinato: ${names()}", raw)
+    assertTrue(raw!!.readBytes().contentEquals(before.getValue("")))
+    assertTrue(File(raw.path + "-wal").readBytes().contentEquals(before.getValue("-wal")))
+  }
+
+  @Test
+  fun `checkWalHeader big-endian e pagina 65536`() {
+    val dbBytes = ByteArray(100)
+    "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII).copyInto(dbBytes, 0)
+    // pageSize = 1 nel file SQLite significa 65536 byte.
+    dbBytes[16] = 0
+    dbBytes[17] = 1
+    dbBytes[18] = 2
+    dbBytes[19] = 2
+    file.writeBytes(dbBytes)
+
+    fun putIntBE(buf: ByteArray, off: Int, v: Int) {
+      buf[off] = (v ushr 24).toByte()
+      buf[off + 1] = (v ushr 16).toByte()
+      buf[off + 2] = (v ushr 8).toByte()
+      buf[off + 3] = v.toByte()
+    }
+    val walBytes = ByteArray(32)
+    putIntBE(walBytes, 0, 0x377f0683) // big-endian checksums
+    putIntBE(walBytes, 4, 3007000)
+    putIntBE(walBytes, 8, 65536)
+    putIntBE(walBytes, 12, 1)
+    putIntBE(walBytes, 16, 0x11223344)
+    putIntBE(walBytes, 20, 0x55667788)
+    var s0 = 0
+    var s1 = 0
+    for (i in 0 until 24 step 8) {
+      val x0 = ((walBytes[i].toInt() and 0xFF) shl 24) or ((walBytes[i + 1].toInt() and 0xFF) shl 16) or ((walBytes[i + 2].toInt() and 0xFF) shl 8) or (walBytes[i + 3].toInt() and 0xFF)
+      val x1 = ((walBytes[i + 4].toInt() and 0xFF) shl 24) or ((walBytes[i + 5].toInt() and 0xFF) shl 16) or ((walBytes[i + 6].toInt() and 0xFF) shl 8) or (walBytes[i + 7].toInt() and 0xFF)
+      s0 += x0 + s1
+      s1 += x1 + s0
+    }
+    putIntBE(walBytes, 24, s0)
+    putIntBE(walBytes, 28, s1)
+
+    val wal = File(file.path + "-wal")
+    wal.writeBytes(walBytes)
+    assertEquals(WalHeaderCheck.Ok, checkWalHeader(file))
+
+    walBytes[31] = (walBytes[31].toInt() xor 1).toByte()
+    wal.writeBytes(walBytes)
+    assertTrue(checkWalHeader(file) is WalHeaderCheck.Damaged)
   }
 }

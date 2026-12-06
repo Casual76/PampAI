@@ -361,23 +361,7 @@ internal fun backupBeforeMigration(
     val raw = rawCopyOrNull(file, -1, now, files)
     return BackupResult.Stop(DatabaseProblem.ORPHAN_SIDES, "database vuoto con ${fullSides.joinToString { file.name + it }} non vuoti", raw)
   }
-  // Controllo dell'intestazione WAL prima di ogni apertura o uscita veloce (quarto giro, B1):
-  // un WAL sospetto o rovinato ferma sempre Room, anche a versione corrente e anche se la grezza fallisce.
-  val wal = File(file.path + "-wal")
-  if (wal.exists() && (wal.isDirectory || wal.length() > 0L)) {
-    when (val walCheck = checkWalHeader(file)) {
-      WalHeaderCheck.Ok -> Unit
-      is WalHeaderCheck.Damaged -> {
-        Log.w(TAG, "il WAL di ${file.name} non e' valido (${walCheck.reason}): copia grezza e fermata")
-        val raw = rawCopyOrNull(file, readHeaderVersion(file), now, files)
-        return BackupResult.Stop(DatabaseProblem.CORRUPT, "WAL non valido: ${walCheck.reason}", raw)
-      }
-      is WalHeaderCheck.IoError -> {
-        Log.w(TAG, "controllo WAL di ${file.name} non riuscito", walCheck.error)
-        return BackupResult.Stop(transientProblem(walCheck.error), "controllo WAL non riuscito: ${describe(walCheck.error)}", null)
-      }
-    }
-  }
+  guardWalBeforeRead(file, now, files)?.let { return it }
 
   val version = try {
     openReadOnly(file).use { it.version }
@@ -388,6 +372,31 @@ internal fun backupBeforeMigration(
     version > targetVersion -> BackupResult.Newer(version)
     version <= 0 || version == targetVersion -> BackupResult.NotNeeded
     else -> copyBeforeMigration(file, version, targetVersion, now, files)
+  }
+}
+
+/**
+ * Controlla l'intestazione del WAL prima di qualunque apertura in sola lettura (compreso il controllo
+ * del marcatore `.corrupt` in `openLocked`) o uscita veloce su versione corrente: un WAL sospetto o
+ * danneggiato tenta sempre la copia grezza e ferma Room con [DatabaseProblem.CORRUPT]; un errore di
+ * I/O in lettura ferma con causa riprovabile. Null se non c'e' un WAL con dati (o se il file principale
+ * non esiste / e' vuoto, gestito dai rami orfani).
+ */
+internal fun guardWalBeforeRead(file: File, now: Long, files: DatabaseFiles = RealDatabaseFiles): BackupResult.Stop? {
+  if (!file.exists() || file.length() == 0L) return null
+  val wal = File(file.path + "-wal")
+  if (!wal.exists() || (!wal.isDirectory && wal.length() == 0L)) return null
+  return when (val walCheck = checkWalHeader(file)) {
+    WalHeaderCheck.Ok -> null
+    is WalHeaderCheck.Damaged -> {
+      Log.w(TAG, "il WAL di ${file.name} non e' valido (${walCheck.reason}): copia grezza e fermata")
+      val raw = rawCopyOrNull(file, readHeaderVersion(file), now, files)
+      BackupResult.Stop(DatabaseProblem.CORRUPT, "WAL non valido: ${walCheck.reason}", raw)
+    }
+    is WalHeaderCheck.IoError -> {
+      Log.w(TAG, "controllo WAL di ${file.name} non riuscito", walCheck.error)
+      BackupResult.Stop(transientProblem(walCheck.error), "controllo WAL non riuscito: ${describe(walCheck.error)}", null)
+    }
   }
 }
 

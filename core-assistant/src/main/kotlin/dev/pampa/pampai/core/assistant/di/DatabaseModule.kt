@@ -143,6 +143,13 @@ private fun openLocked(
     Log.w(TAG, "pulizia dei resti non riuscita: restano", e)
   }
 
+  // 2b. Guardia sull'intestazione WAL prima di qualunque apertura in sola lettura (anche `.corrupt`):
+  // un WAL danneggiato non viene mai saltato da `quick_check`, non toglie `.corrupt` ne' l'avviso,
+  // e tenta sempre la copia grezza prima di fermare Room.
+  guardWalBeforeRead(file, now(), files)?.let { stop ->
+    throw DatabaseUnavailableException(stop.problem, stop.reason + (stop.raw?.let { " · copia grezza in ${it.name}" } ?: ""))
+  }
+
   // 3. Un archivio segnato rovinato dopo un'apertura: tre esiti.
   when (val check = checkMarkedCorruption(file, files)) {
     CorruptionCheck.None -> Unit
