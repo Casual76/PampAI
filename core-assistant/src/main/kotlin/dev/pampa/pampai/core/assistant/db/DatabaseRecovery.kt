@@ -90,11 +90,11 @@ data class RecoveryNotice(
 /**
  * Perche' l'archivio non si e' aperto, per la pagina del fallimento. [freshStartOffered]: la pagina
  * offre anche «Ricomincia con un archivio nuovo» (un altro file; questo resta dov'e', intero). Solo per
- * le cause che riprovare non fa passare: un file che SQLite dice rovinato, una migrazione che fallisce con
- * questa PampAI, dei file accanto che non tornano, uno stato dell'archivio senza senso. **Mai per un
- * errore passeggero** (terzo giro, Neon D3): un'apertura che non riesce (I/O, memoria finita), il disco
- * pieno, il file occupato, un controllo che non si e' potuto fare, i dati di una PampAI piu' nuova: solo
- * «Riprova».
+ * le cause che un aggiornamento dell'app non risolve (quarto giro, scelta D3): un file che SQLite dice
+ * rovinato ([CORRUPT]), dei file accanto che non tornano ([ORPHAN_SIDES]), uno stato dell'archivio senza
+ * senso ([ARCHIVE_STATE]). **Mai** per errori passeggeri (I/O, memoria finita, sola lettura, disco pieno,
+ * file occupato, controllo non disponibile), dati di una PampAI piu' nuova o migrazioni fallite (che si
+ * correggono con un aggiornamento dell'app): solo «Riprova».
  */
 enum class DatabaseProblem(val message: String, val freshStartOffered: Boolean) {
   NEWER_DATA("Questi dati sono di una PampAI più nuova: aggiorna PampAI. Non ho toccato niente.", false),
@@ -108,12 +108,12 @@ enum class DatabaseProblem(val message: String, val freshStartOffered: Boolean) 
   ),
   MIGRATION_FAILED(
     "Non sono riuscita ad aggiornare le conversazioni salvate. Sono al loro posto, con una copia di sicurezza controllata: riprova, e se non va aggiorna PampAI.",
-    true,
+    false,
   ),
   MIGRATION_FAILED_NO_COPY(
     "Non sono riuscita ad aggiornare le conversazioni salvate. Sono al loro posto, ma prima non sono riuscita a farne una copia " +
       "di sicurezza controllata: riprova, e se non va aggiorna PampAI.",
-    true,
+    false,
   ),
   OPEN_FAILED("Non sono riuscita ad aprire le conversazioni salvate. Sono al loro posto, non ho cancellato niente: riprova.", false),
   ORPHAN_SIDES(

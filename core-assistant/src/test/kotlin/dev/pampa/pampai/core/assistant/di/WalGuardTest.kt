@@ -193,4 +193,37 @@ class WalGuardTest {
     assertFalse("un errore di I/O leggendo il WAL offre Ricomincia ($problem)", problem.freshStartOffered)
     assertTrue(wal.isDirectory)
   }
+
+  @Test
+  fun `checkWalHeader su WAL reale SQLite - Ok`() {
+    roomWal(version = PAMPAI_DB_VERSION)
+
+    assertEquals(WalHeaderCheck.Ok, checkWalHeader(file))
+  }
+
+  @Test
+  fun `checkWalHeader distingue IoError e vari casi Damaged`() {
+    roomWal(version = PAMPAI_DB_VERSION)
+    val wal = File(file.path + "-wal")
+    val validWal = wal.readBytes()
+
+    // Versione formato WAL sbagliata (byte 4-7)
+    val badVersion = validWal.copyOf().also { it[7] = (it[7].toInt() xor 1).toByte() }
+    wal.writeBytes(badVersion)
+    assertTrue(checkWalHeader(file) is WalHeaderCheck.Damaged)
+
+    // Dimensione pagina WAL diversa dal principale (byte 8-11)
+    val badPageSize = validWal.copyOf().also { it[10] = (it[10].toInt() xor 0x10).toByte() }
+    wal.writeBytes(badPageSize)
+    assertTrue(checkWalHeader(file) is WalHeaderCheck.Damaged)
+
+    // Ripristinato: torna Ok
+    wal.writeBytes(validWal)
+    assertEquals(WalHeaderCheck.Ok, checkWalHeader(file))
+
+    // Errore di I/O (cartella al posto del file -wal): IoError, non Damaged
+    assertTrue(wal.delete())
+    assertTrue(wal.mkdirs())
+    assertTrue(checkWalHeader(file) is WalHeaderCheck.IoError)
+  }
 }

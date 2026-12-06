@@ -147,15 +147,14 @@ class MainActivity : ComponentActivity() {
             },
             archiveName = archiveName,
             freshStartError = freshStartError,
-            onFreshStart = {
-              // Il fallimento che la pagina mostra: «Ricomincia» vale solo per lui (un giro riuscito intanto,
-              // o un secondo tocco, non cambiano niente). Gli avvisi li rilegge confirm, su IO.
-              val seen = startup
-              if (!switching && seen is DataStartupState.Failed) {
+            onFreshStart = { confirmed ->
+              // Il fallimento esatto per cui il dialogo e' stato aperto (quarto giro, B2):
+              // «Ricomincia» vale solo per lui. Gli avvisi li rilegge confirm, su IO.
+              if (!switching) {
                 switching = true
                 lifecycleScope.launch {
                   try {
-                    freshStartError = withContext(Dispatchers.IO) { freshStart.get().confirm(seen.notice, seen) }
+                    freshStartError = withContext(Dispatchers.IO) { freshStart.get().confirm(confirmed.notice, confirmed) }
                   } finally {
                     switching = false
                   }

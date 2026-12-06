@@ -71,7 +71,7 @@ class CopyRegistryTest {
         CopyEntry(v4.name, 4, sha256(v4), verified = true, atMillis = now - 100 * day),
         CopyEntry(v5.name, 5, sha256(v5), verified = true, atMillis = now - 90 * day),
         CopyEntry(raw.name, 6, sha256(raw), verified = false, atMillis = now - 80 * day),
-        CopyEntry("$PAMPAI_DB_NAME.v1-backup", 1, "0", verified = true, atMillis = now - 200 * day),
+        CopyEntry("$PAMPAI_DB_NAME.v1-backup", 1, "0".repeat(64), verified = true, atMillis = now - 200 * day),
       ),
     )
     plain(file, 6)

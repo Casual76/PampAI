@@ -114,15 +114,21 @@ class DataStartupTest {
     val after = RecordingStep("profilo", order = 2)
 
     val first = DataStartup(setOf(after, broken), marks, Dispatchers.IO)
-    val state = first.ensureStarted()
-    assertEquals(DataStartupState.Failed("memoria", "disco pieno inventato"), state)
+    val state = first.ensureStarted() as DataStartupState.Failed
+    assertEquals("memoria", state.step)
+    assertEquals("disco pieno inventato", state.notice)
+    assertFalse(state.freshStart)
+    assertTrue("attempt deve essere positivo: ${state.attempt}", state.attempt > 0L)
     assertEquals(state, first.state.value)
     assertTrue(first.finished)
     assertTrue(marks.done.toString(), marks.done.isEmpty())
     assertEquals(0, after.runs.get())
     // Nello stesso processo la chiamata dopo fa un giro nuovo (il «Riprova», il worker che rimanda):
-    // il passo rotto si ritenta, e finche' resta rotto l'esito resta il fallimento.
-    assertEquals(state, first.ensureStarted())
+    // il passo rotto si ritenta, e produce un nuovo Failed con attempt crescente (quarto giro, B2).
+    val retry = first.ensureStarted() as DataStartupState.Failed
+    assertEquals(state.step, retry.step)
+    assertEquals(state.notice, retry.notice)
+    assertTrue("attempt non crescente: ${state.attempt} -> ${retry.attempt}", retry.attempt > state.attempt)
     assertEquals(2, broken.runs.get())
     assertEquals(0, after.runs.get())
 

@@ -7,6 +7,9 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteDatabaseLockedException
 import android.database.sqlite.SQLiteDiskIOException
 import android.database.sqlite.SQLiteFullException
+import android.database.sqlite.SQLiteOutOfMemoryException
+import android.database.sqlite.SQLiteReadOnlyDatabaseException
+import android.database.sqlite.SQLiteTableLockedException
 import android.util.Log
 import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
@@ -261,7 +264,7 @@ internal data class CopyEntry(val name: String, val version: Int, val sha256: St
 internal class CopyRegistry(private val dir: File, private val name: String) {
   val file: File get() = File(dir, "$name.copie")
 
-  /** Le voci, o null se il registro c'e' e non si legge. */
+  /** Le voci, o null se il registro c'e' e non si legge o ha metadati incoerenti. */
   fun read(): List<CopyEntry>? = try {
     if (!file.exists()) {
       emptyList()
@@ -269,13 +272,25 @@ internal class CopyRegistry(private val dir: File, private val name: String) {
       file.readLines().filter { it.isNotBlank() }.map { line ->
         val parts = line.split('|')
         if (parts.size != 5 && parts.size != 6) throw IOException("riga del registro delle copie non valida")
-        if (!isCopyName(parts[0])) throw IOException("nome di copia non valido nel registro")
+        val entryName = parts[0]
+        val match = copyName.matchEntire(entryName) ?: throw IOException("nome di copia non valido nel registro")
+        if (SIDE_SUFFIXES.any { entryName.endsWith(it) }) throw IOException("nome di copia non valido nel registro")
+        val nameVersion = match.groupValues[1]
+        val nameFamily = match.groupValues[2]
+        val version = parts[1].toInt()
         val verified = when (parts[3]) {
           "controllata" -> true
           "grezza" -> false
           else -> throw IOException("tipo di copia sconosciuto nel registro")
         }
-        CopyEntry(parts[0], parts[1].toInt(), parts[2], verified, parts[4].toLong(), parts.getOrNull(5) ?: parts[2])
+        val expectedFamily = if (verified) "backup" else "grezza"
+        if (nameFamily != expectedFamily) throw IOException("famiglia del nome incoerente col tipo nel registro")
+        val versionMatches = if (nameVersion == "x") version <= 0 else version > 0 && nameVersion == version.toString()
+        if (!versionMatches || (verified && version <= 0)) throw IOException("versione incoerente col nome nel registro")
+        val digest = parts[2]
+        val source = parts.getOrNull(5) ?: digest
+        if (!isValidDigest(digest, verified) || !isValidDigest(source, verified)) throw IOException("impronta non valida nel registro")
+        CopyEntry(entryName, version, digest, verified, parts[4].toLong(), source)
       }
     }
   } catch (e: Exception) {
@@ -287,12 +302,8 @@ internal class CopyRegistry(private val dir: File, private val name: String) {
     writeAtomically(file, entries.joinToString("") { "${it.name}|${it.version}|${it.sha256}|${if (it.verified) "controllata" else "grezza"}|${it.atMillis}|${it.source}\n" })
   }
 
-  /**
-   * Il nome di una copia di questo archivio, e solo quello: `<nome>.v<versione>-backup…` o
-   * `<nome>.v<versione o x>-grezza…`, nella cartella (niente separatori), e non un file accanto.
-   */
-  private fun isCopyName(candidate: String): Boolean =
-    copyName.matches(candidate) && SIDE_SUFFIXES.none { candidate.endsWith(it) }
+  private fun isValidDigest(value: String, verified: Boolean): Boolean =
+    SHA256_HEX.matches(value) || (!verified && value.isEmpty())
 
   private val copyName = Regex("""${Regex.escape(name)}\.v(\d+|x)-(backup|grezza)[A-Za-z0-9.\-]*""")
 
@@ -349,6 +360,23 @@ internal fun backupBeforeMigration(
   if (file.length() == 0L && fullSides.isNotEmpty()) {
     val raw = rawCopyOrNull(file, -1, now, files)
     return BackupResult.Stop(DatabaseProblem.ORPHAN_SIDES, "database vuoto con ${fullSides.joinToString { file.name + it }} non vuoti", raw)
+  }
+  // Controllo dell'intestazione WAL prima di ogni apertura o uscita veloce (quarto giro, B1):
+  // un WAL sospetto o rovinato ferma sempre Room, anche a versione corrente e anche se la grezza fallisce.
+  val wal = File(file.path + "-wal")
+  if (wal.exists() && (wal.isDirectory || wal.length() > 0L)) {
+    when (val walCheck = checkWalHeader(file)) {
+      WalHeaderCheck.Ok -> Unit
+      is WalHeaderCheck.Damaged -> {
+        Log.w(TAG, "il WAL di ${file.name} non e' valido (${walCheck.reason}): copia grezza e fermata")
+        val raw = rawCopyOrNull(file, readHeaderVersion(file), now, files)
+        return BackupResult.Stop(DatabaseProblem.CORRUPT, "WAL non valido: ${walCheck.reason}", raw)
+      }
+      is WalHeaderCheck.IoError -> {
+        Log.w(TAG, "controllo WAL di ${file.name} non riuscito", walCheck.error)
+        return BackupResult.Stop(transientProblem(walCheck.error), "controllo WAL non riuscito: ${describe(walCheck.error)}", null)
+      }
+    }
   }
 
   val version = try {
@@ -435,10 +463,6 @@ private fun <T> onTrialCopy(source: File, files: DatabaseFiles, read: (SQLiteDat
 private fun copyBeforeMigration(file: File, version: Int, targetVersion: Int, now: Long, files: DatabaseFiles): BackupResult {
   val dir = file.parentFile ?: return BackupResult.Failed("cartella del database sconosciuta")
   val withWal = File(file.path + "-wal").length() > 0L
-  if (withWal && !walTrusted(file)) {
-    Log.w(TAG, "il WAL di ${file.name} non e' uno che SQLite riconosce: copia grezza")
-    return rawCopyResult(file, version, now, files, "il WAL non e' uno che SQLite riconosce: i suoi byte restano in una copia grezza")
-  }
   val snapshot = try {
     takeSnapshot(file)
   } catch (e: Exception) {
@@ -594,22 +618,105 @@ private fun checkpoint(copy: File) {
   if (File(copy.path + "-wal").length() > 0) throw IOException("dopo il punto di controllo il WAL della copia non e' vuoto")
 }
 
+/** Esito della verifica dell'intestazione del gruppo database + WAL (quarto giro, B1). */
+internal sealed interface WalHeaderCheck {
+  data object Ok : WalHeaderCheck
+  data class Damaged(val reason: String) : WalHeaderCheck
+  data class IoError(val error: Exception) : WalHeaderCheck
+}
+
 /**
- * Vero se SQLite userebbe il WAL accanto a [file]: il file e' un database SQLite in modo WAL (i byte 18 e
- * 19 dell'intestazione valgono 2) e il WAL comincia con la sua firma (`0x377f0682` o `0x377f0683`). Un WAL
- * che non torna SQLite lo scarta in silenzio, e Room aprendo lo svuoterebbe: i suoi byte vanno in una copia
- * grezza.
+ * Controlla l'intestazione del database principale (almeno 100 byte, firma SQLite, dimensione pagina
+ * valida, modo WAL ai byte 18-19) e quella del `-wal` (almeno 32 byte, magic `0x377f0682` o
+ * `0x377f0683`, versione formato `3007000`, dimensione pagina uguale al principale e checksum
+ * cumulativo SQLite sui primi 24 byte uguale ai byte 24-31). Distingue danno strutturale ([WalHeaderCheck.Damaged])
+ * da errore di lettura I/O ([WalHeaderCheck.IoError]). Non rifiuta frame vecchi o code non confermate.
  */
-private fun walTrusted(file: File): Boolean = runCatching {
-  val walMode = RandomAccessFile(file, "r").use { raf ->
-    if (raf.length() < 100) return@use false
-    val magic = ByteArray(SQLITE_MAGIC.size).also { raf.readFully(it) }
-    raf.seek(18)
-    magic.contentEquals(SQLITE_MAGIC) && raf.read() == 2 && raf.read() == 2
+internal fun checkWalHeader(file: File): WalHeaderCheck {
+  val mainHeader = ByteArray(100)
+  val mainRead = try {
+    RandomAccessFile(file, "r").use { raf ->
+      if (raf.length() < 100L) return WalHeaderCheck.Damaged("intestazione del database piu' corta di 100 byte")
+      readUpTo(raf, mainHeader)
+    }
+  } catch (e: Exception) {
+    return WalHeaderCheck.IoError(e)
   }
-  val walMagic = RandomAccessFile(File(file.path + "-wal"), "r").use { raf -> if (raf.length() < 32) -1 else raf.readInt() }
-  walMode && (walMagic == 0x377f0682 || walMagic == 0x377f0683)
-}.getOrDefault(false)
+  if (mainRead < 100) return WalHeaderCheck.Damaged("intestazione del database incompleta")
+  if (!mainHeader.copyOfRange(0, SQLITE_MAGIC.size).contentEquals(SQLITE_MAGIC)) {
+    return WalHeaderCheck.Damaged("firma SQLite non valida con WAL presente")
+  }
+  val rawPageSize = ((mainHeader[16].toInt() and 0xFF) shl 8) or (mainHeader[17].toInt() and 0xFF)
+  val mainPageSize = if (rawPageSize == 1) 65536 else rawPageSize
+  if (mainPageSize !in 512..65536 || (mainPageSize and (mainPageSize - 1)) != 0) {
+    return WalHeaderCheck.Damaged("dimensione pagina SQLite non valida ($mainPageSize)")
+  }
+  if (mainHeader[18].toInt() != 2 || mainHeader[19].toInt() != 2) {
+    return WalHeaderCheck.Damaged("database non in modo WAL (${mainHeader[18].toInt() and 0xFF}, ${mainHeader[19].toInt() and 0xFF}) con WAL presente")
+  }
+
+  val walFile = File(file.path + "-wal")
+  val walHeader = ByteArray(32)
+  val walRead = try {
+    RandomAccessFile(walFile, "r").use { raf ->
+      if (raf.length() < 32L) return WalHeaderCheck.Damaged("intestazione WAL piu' corta di 32 byte")
+      readUpTo(raf, walHeader)
+    }
+  } catch (e: Exception) {
+    return WalHeaderCheck.IoError(e)
+  }
+  if (walRead < 32) return WalHeaderCheck.Damaged("intestazione WAL incompleta")
+  val magic = intBE(walHeader, 0)
+  val littleEndian = when (magic) {
+    0x377f0682 -> true
+    0x377f0683 -> false
+    else -> return WalHeaderCheck.Damaged("firma WAL non riconosciuta (0x${magic.toUInt().toString(16)})")
+  }
+  val formatVersion = intBE(walHeader, 4)
+  if (formatVersion != 3007000) {
+    return WalHeaderCheck.Damaged("versione formato WAL non riconosciuta ($formatVersion)")
+  }
+  val walPageSize = intBE(walHeader, 8)
+  if (walPageSize != mainPageSize) {
+    return WalHeaderCheck.Damaged("dimensione pagina WAL ($walPageSize) diversa dal database ($mainPageSize)")
+  }
+  var s0 = 0
+  var s1 = 0
+  for (offset in 0 until 24 step 8) {
+    val x0 = if (littleEndian) intLE(walHeader, offset) else intBE(walHeader, offset)
+    val x1 = if (littleEndian) intLE(walHeader, offset + 4) else intBE(walHeader, offset + 4)
+    s0 += x0 + s1
+    s1 += x1 + s0
+  }
+  if (s0 != intBE(walHeader, 24) || s1 != intBE(walHeader, 28)) {
+    return WalHeaderCheck.Damaged("checksum dell'intestazione WAL non valido")
+  }
+  return WalHeaderCheck.Ok
+}
+
+private fun readUpTo(raf: RandomAccessFile, buffer: ByteArray): Int {
+  var total = 0
+  while (total < buffer.size) {
+    val n = raf.read(buffer, total, buffer.size - total)
+    if (n < 0) break
+    total += n
+  }
+  return total
+}
+
+private fun intBE(bytes: ByteArray, offset: Int): Int =
+  ((bytes[offset].toInt() and 0xFF) shl 24) or
+    ((bytes[offset + 1].toInt() and 0xFF) shl 16) or
+    ((bytes[offset + 2].toInt() and 0xFF) shl 8) or
+    (bytes[offset + 3].toInt() and 0xFF)
+
+private fun intLE(bytes: ByteArray, offset: Int): Int =
+  (bytes[offset].toInt() and 0xFF) or
+    ((bytes[offset + 1].toInt() and 0xFF) shl 8) or
+    ((bytes[offset + 2].toInt() and 0xFF) shl 16) or
+    ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+
+private val SHA256_HEX = Regex("""[0-9a-fA-F]{64}""")
 
 /**
  * L'impronta dell'originale: lo SHA-256 del file e, se ha dati, del suo WAL, uno dopo l'altro. Senza WAL
@@ -924,17 +1031,29 @@ internal fun isCorruption(error: Throwable): Boolean = chain(error).any { e ->
 internal fun isIoError(error: Throwable): Boolean =
   chain(error).any { it is SQLiteDiskIOException || it is SQLiteCantOpenDatabaseException || it is IOException }
 
+internal fun isOutOfMemory(error: Throwable): Boolean =
+  chain(error).any { it is OutOfMemoryError || it is SQLiteOutOfMemoryException }
+
+internal fun isReadOnly(error: Throwable): Boolean =
+  chain(error).any { it is SQLiteReadOnlyDatabaseException }
+
 /**
  * Il problema di un errore che **non** e' «rovinato»: occupato, disco pieno, o un'apertura che non riesce
- * (I/O, memoria, altro). Tutti si riprovano, e nessuno offre un archivio nuovo (terzo giro, Neon D3).
+ * (I/O, memoria, sola lettura, altro). Tutti si riprovano, e nessuno offre un archivio nuovo (terzo e
+ * quarto giro, D3/B3).
  */
 internal fun transientProblem(error: Throwable): DatabaseProblem = when {
   isDiskFull(error) -> DatabaseProblem.DISK_FULL
   isBusy(error) -> DatabaseProblem.BUSY
+  isOutOfMemory(error) || isReadOnly(error) -> DatabaseProblem.OPEN_FAILED
   else -> DatabaseProblem.OPEN_FAILED
 }
 
-internal fun isBusy(error: Throwable): Boolean = chain(error).any { it is SQLiteDatabaseLockedException || it.message.orEmpty().contains("database is locked") }
+internal fun isBusy(error: Throwable): Boolean = chain(error).any { e ->
+  e is SQLiteDatabaseLockedException ||
+    e is SQLiteTableLockedException ||
+    e.message.orEmpty().let { it.contains("database is locked") || it.contains("table is locked") }
+}
 
 internal fun isDiskFull(error: Throwable): Boolean = chain(error).any {
   it is SQLiteFullException || it.message.orEmpty().contains("No space left", ignoreCase = true) || it.message.orEmpty().contains("disk is full")

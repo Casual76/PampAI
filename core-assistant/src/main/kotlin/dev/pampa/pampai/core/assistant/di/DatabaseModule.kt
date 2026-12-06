@@ -194,19 +194,17 @@ private fun openLocked(
 
 /**
  * La causa di un'apertura fallita che non e' una corruzione, per l'avviso giusto. Gli errori passeggeri
- * (disco pieno, occupato, memoria finita, I/O) vengono prima della migrazione: una migrazione interrotta
- * dal disco non e' una migrazione sbagliata, e non offre un archivio nuovo (terzo giro, Neon D3).
+ * (disco pieno, occupato, memoria finita Java o SQLite, sola lettura, I/O) vengono prima della
+ * migrazione: una migrazione interrotta dal disco o dalla memoria non e' una migrazione sbagliata, e non
+ * offre un archivio nuovo (terzo e quarto giro, D3/B3).
  */
-private fun classify(error: Throwable, file: File, targetVersion: Int): DatabaseProblem {
-  val chain = generateSequence(error) { it.cause.takeIf { cause -> cause !== it } }.take(10).toList()
-  return when {
-    isDiskFull(error) -> DatabaseProblem.DISK_FULL
-    isBusy(error) -> DatabaseProblem.BUSY
-    readVersion(file) > targetVersion -> DatabaseProblem.NEWER_DATA
-    chain.any { it is OutOfMemoryError } || isIoError(error) -> DatabaseProblem.OPEN_FAILED
-    readVersion(file) in 1 until targetVersion -> DatabaseProblem.MIGRATION_FAILED
-    else -> DatabaseProblem.OPEN_FAILED
-  }
+private fun classify(error: Throwable, file: File, targetVersion: Int): DatabaseProblem = when {
+  isDiskFull(error) -> DatabaseProblem.DISK_FULL
+  isBusy(error) -> DatabaseProblem.BUSY
+  readVersion(file) > targetVersion -> DatabaseProblem.NEWER_DATA
+  isOutOfMemory(error) || isReadOnly(error) || isIoError(error) -> DatabaseProblem.OPEN_FAILED
+  readVersion(file) in 1 until targetVersion -> DatabaseProblem.MIGRATION_FAILED
+  else -> DatabaseProblem.OPEN_FAILED
 }
 
 private fun buildDatabase(context: Context, name: String, file: File, recovery: DatabaseRecovery, now: () -> Long, migrations: Array<out Migration>): PampaiDatabase =

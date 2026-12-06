@@ -28,7 +28,7 @@ import java.io.IOException
  */
 internal class PendingReminders(private val file: File, private val archive: () -> String? = { PAMPAI_DB_NAME }) {
 
-  constructor(context: Context) : this(File(context.filesDir, FILE), archiveInUse(context))
+  constructor(context: Context, archive: () -> String? = { currentArchiveName(context) }) : this(File(context.filesDir, FILE), archive)
 
   data class Entry(val id: Long, val action: String, val atMillis: Long)
 
@@ -99,16 +99,14 @@ internal class PendingReminders(private val file: File, private val archive: () 
   private companion object {
     const val FILE = "promemoria-in-sospeso.txt"
 
-    /** L'archivio in uso, letto a ogni operazione; null se lo stato non si legge. */
-    fun archiveInUse(context: Context): () -> String? = {
-      try {
-        readArchiveState(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!).inUse
-      } catch (e: Exception) {
-        null
-      }
-    }
-
     /** Uno per il processo: il ricevitore e il repository ne fanno ognuno una copia. */
     val LOCK = Any()
   }
+}
+
+/** L'archivio in uso, letto dallo stato su disco; null se lo stato non si legge. */
+internal fun currentArchiveName(context: Context): String? = try {
+  readArchiveState(context.getDatabasePath(PAMPAI_DB_NAME).parentFile!!).inUse
+} catch (e: Exception) {
+  null
 }

@@ -18,6 +18,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,10 +39,15 @@ internal sealed interface StartupScreen {
   data object Waiting : StartupScreen
 
   /**
-   * L'avvio non e' riuscito: il perche' e «Riprova». Con [freshStart] anche «Ricomincia con un archivio
-   * nuovo» (la causa non passa riprovando). Le pagine, e quindi i DAO, non si toccano.
+   * L'avvio non e' riuscito: porta con se' l'istanza esatta di [DataStartupState.Failed] (con la
+   * sua identita' di tentativo [attempt], quarto giro B2) cosi' due fallimenti con lo stesso
+   * messaggio sono distinti e il dialogo di conferma si lega al fallimento che lo ha aperto.
    */
-  data class Failed(val notice: String, val freshStart: Boolean = false) : StartupScreen
+  data class Failed(val state: DataStartupState.Failed) : StartupScreen {
+    val notice: String get() = state.notice
+    val freshStart: Boolean get() = state.freshStart
+    val attempt: Long get() = state.attempt
+  }
 
   /** I dati si possono usare: le pagine vere. */
   data object Ready : StartupScreen
@@ -56,10 +62,21 @@ internal const val STARTUP_WAIT_NOTICE_MILLIS = 1_000L
  */
 internal fun startupScreen(state: DataStartupState, waitedLong: Boolean): StartupScreen = when {
   state.usable -> StartupScreen.Ready
-  state is DataStartupState.Failed -> StartupScreen.Failed(state.notice, state.freshStart)
+  state is DataStartupState.Failed -> StartupScreen.Failed(state)
   waitedLong -> StartupScreen.Waiting
   else -> StartupScreen.Blank
 }
+
+/**
+ * Il fallimento per cui il dialogo di conferma resta aperto (quarto giro, B2): solo lo **stesso**
+ * fallimento che ha aperto il dialogo (`===`), mai uno vecchio o cambiato, e mai mentre il cambio
+ * e' gia' in corso.
+ */
+internal fun dialogTarget(
+  askingFor: DataStartupState.Failed?,
+  current: DataStartupState.Failed?,
+  busy: Boolean,
+): DataStartupState.Failed? = askingFor?.takeIf { !busy && current != null && it === current }
 
 /**
  * La pagina al posto dell'app finche' i dati non si possono usare. «Ricomincia con un archivio nuovo»
@@ -73,10 +90,15 @@ internal fun StartupPage(
   onRetry: () -> Unit,
   archiveName: String? = null,
   freshStartError: String? = null,
-  onFreshStart: () -> Unit = {},
+  onFreshStart: (DataStartupState.Failed) -> Unit = {},
   busy: Boolean = false,
 ) {
-  var asking by remember { mutableStateOf(false) }
+  val currentFailed = (screen as? StartupScreen.Failed)?.state
+  var askingFor by remember { mutableStateOf<DataStartupState.Failed?>(null) }
+  LaunchedEffect(currentFailed) {
+    if (askingFor !== currentFailed) askingFor = null
+  }
+  val activeDialog = dialogTarget(askingFor, currentFailed, busy)
   Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
     Column(
       modifier = Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(32.dp),
@@ -98,7 +120,7 @@ internal fun StartupPage(
           Button(onClick = onRetry, enabled = !busy) { Text("Riprova") }
           if (screen.freshStart) {
             Spacer(Modifier.height(12.dp))
-            OutlinedButton(onClick = { asking = true }, enabled = !busy) { Text("Ricomincia con un archivio nuovo") }
+            OutlinedButton(onClick = { askingFor = screen.state }, enabled = !busy) { Text("Ricomincia con un archivio nuovo") }
           }
           freshStartError?.let {
             Spacer(Modifier.height(12.dp))
@@ -108,18 +130,18 @@ internal fun StartupPage(
       }
     }
   }
-  if (asking && !busy) {
+  activeDialog?.let { confirmed ->
     AlertDialog(
-      onDismissRequest = { asking = false },
+      onDismissRequest = { askingFor = null },
       title = { Text("Ricomincio con un archivio nuovo?") },
       text = { Text(freshStartText(archiveName)) },
       confirmButton = {
         TextButton(onClick = {
-          asking = false
-          onFreshStart()
+          askingFor = null
+          onFreshStart(confirmed)
         }) { Text("Ricomincia") }
       },
-      dismissButton = { TextButton(onClick = { asking = false }) { Text("Annulla") } },
+      dismissButton = { TextButton(onClick = { askingFor = null }) { Text("Annulla") } },
     )
   }
 }

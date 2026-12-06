@@ -229,11 +229,26 @@ class KeysImportOverlapTest {
           answer = { secondSummary = it },
           finish = { secondFinished.complete(Unit) },
           timeoutMillis = 60_000L,
+          stopWaitMillis = 150L,
         )
-        assertTrue("il secondo broadcast non ha chiamato finish()", withTimeoutOrNull(5_000) { secondFinished.await() } != null)
+        assertTrue("il secondo broadcast non ha chiamato finish()", withTimeoutOrNull(2_000) { secondFinished.await() } != null)
         assertFalse("il file in chiaro doveva essere cancellato subito", file.exists())
         assertFalse("il secondo import doveva essere rifiutato (ok == false): $secondSummary", secondSummary?.ok != false)
         assertFalse("il secondo import non doveva scrivere sullo store: $events", "salvata gemini" in events)
+
+        // Anche una cancellazione del chiamante durante join() non fa perdere traccia del job attivo.
+        val cancelledCaller = async(Dispatchers.IO) {
+          KeysImportReceiver.process(
+            context = context,
+            op = "clear",
+            tools = { tools },
+            timeoutMillis = 60_000L,
+            stopWaitMillis = 5_000L,
+          )
+        }
+        delay(80)
+        cancelledCaller.cancel()
+        runCatching { cancelledCaller.await() }
 
         // Terzo broadcast (clear) ancora prima che la verifica finisca: la verifica deve restare tracciata.
         var thirdSummary: KeysImportReceiver.Summary? = null
@@ -243,6 +258,7 @@ class KeysImportOverlapTest {
           tools = { tools },
           answer = { thirdSummary = it },
           timeoutMillis = 60_000L,
+          stopWaitMillis = 150L,
         )
         assertFalse("il terzo broadcast doveva ricevere lo stesso rifiuto: $thirdSummary", thirdSummary?.ok != false)
         assertTrue("il terzo clear non doveva toccare lo store: $events", events.none { it.startsWith("tolta ") })
@@ -258,6 +274,7 @@ class KeysImportOverlapTest {
           tools = { tools },
           answer = { fourthSummary = it },
           timeoutMillis = 60_000L,
+          stopWaitMillis = 150L,
         )
         assertTrue("dopo la fine della verifica il broadcast doveva riuscire: $fourthSummary", fourthSummary?.ok == true)
         assertTrue("il quarto clear doveva pulire le chiavi: $events", "tolta groq" in events)

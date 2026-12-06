@@ -215,6 +215,7 @@ class FreshStartRaceTest {
       resumeCollector.complete(Unit)
 
       assertNotEquals("due tentativi con lo stesso errore sono uguali: StateFlow li confla", first, second)
+      assertTrue("attempt deve essere crescente (${first.attempt} -> ${second.attempt})", second.attempt > first.attempt)
       withTimeout(5_000) { secondSeen.await() }
       assertEquals(listOf(first, second), seen.toList())
 

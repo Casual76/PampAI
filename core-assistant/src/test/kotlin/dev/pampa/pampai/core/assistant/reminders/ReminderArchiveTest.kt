@@ -81,7 +81,7 @@ class ReminderArchiveTest {
 
   @After
   fun chiudi() {
-    database.close()
+    if (::database.isInitialized) database.close()
     runCatching { WorkManagerTestInitHelper.closeWorkDatabase() }
     WorkManagerImpl.setDelegate(null)
   }
@@ -140,5 +140,132 @@ class ReminderArchiveTest {
     assertEquals("la notifica dell'archivio nuovo e' cambiata o sparita", 1, notifications().size)
     assertTrue("salvato un rinvio per il broadcast legacy", PendingReminders(context).all().isEmpty())
     assertTrue("pianificata una sveglia per il broadcast legacy", scheduledAlarms().isEmpty())
+  }
+
+  @Test
+  fun `EXTRA_ARCHIVE pampai db su pampai-2 - ignorati`() = runBlocking {
+    startFreshArchive(dir, "rovinato (inventato)", 1_000L)
+    val entity = repository.add("Promemoria dell'archivio nuovo inventato", System.currentTimeMillis() + 3_600_000L, ReminderRepeat.DAILY)
+    assertEquals(1L, entity.id)
+    ReminderScheduler(context).cancel(entity.id)
+    shadowOf(context.getSystemService(AlarmManager::class.java)).scheduledAlarms.clear()
+    showReminder(context, entity, "pampai-2.db")
+    assertEquals(1, notifications().size)
+
+    val daoCalls = AtomicInteger(0)
+    val spyRepo: () -> ReminderRepository = {
+      daoCalls.incrementAndGet()
+      repository
+    }
+
+    for (action in listOf(ReminderReceiver.ACTION_FIRE, ReminderReceiver.ACTION_SNOOZED_FIRE, ReminderReceiver.ACTION_SNOOZE, ReminderReceiver.ACTION_DONE)) {
+      ReminderDoors.onAlarm(
+        context = context,
+        action = action,
+        id = entity.id,
+        startup = ready,
+        reminders = spyRepo,
+        intentArchive = PAMPAI_DB_NAME,
+        currentArchive = { "pampai-2.db" },
+      )
+    }
+
+    assertEquals("un broadcast di pampai.db ha toccato il DAO di pampai-2.db", 0, daoCalls.get())
+    assertEquals("la notifica di pampai-2.db e' sparita o cambiata", 1, notifications().size)
+    assertTrue(PendingReminders(context).all().isEmpty())
+    assertTrue(scheduledAlarms().isEmpty())
+  }
+
+  @Test
+  fun `EXTRA_ARCHIVE e legacy coerenti - funzionano`() = runBlocking {
+    // 1. Legacy (intentArchive == null) su pampai.db continua a funzionare.
+    val legacyEntity = repository.add("Promemoria su pampai db inventato", System.currentTimeMillis() - 60_000L, ReminderRepeat.DAILY)
+    ReminderDoors.onAlarm(
+      context = context,
+      action = ReminderReceiver.ACTION_FIRE,
+      id = legacyEntity.id,
+      startup = ready,
+      reminders = { repository },
+      intentArchive = null,
+      currentArchive = { PAMPAI_DB_NAME },
+    )
+    assertEquals(listOf("Promemoria su pampai db inventato"), notifications().map { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() })
+
+    // 2. EXTRA_ARCHIVE = "pampai-2.db" su "pampai-2.db" funziona.
+    context.getSystemService(NotificationManager::class.java).cancelAll()
+    startFreshArchive(dir, "rovinato (inventato)", 2_000L)
+    val newEntity = repository.add("Promemoria su pampai-2 db inventato", System.currentTimeMillis() - 60_000L, ReminderRepeat.DAILY)
+    ReminderDoors.onAlarm(
+      context = context,
+      action = ReminderReceiver.ACTION_FIRE,
+      id = newEntity.id,
+      startup = ready,
+      reminders = { repository },
+      intentArchive = "pampai-2.db",
+      currentArchive = { "pampai-2.db" },
+    )
+    assertEquals(listOf("Promemoria su pampai-2 db inventato"), notifications().map { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() })
+  }
+
+  @Test
+  fun `archivio che cambia durante startup - ricontrollo e ignoro`() = runBlocking {
+    var active = PAMPAI_DB_NAME
+    val daoCalls = AtomicInteger(0)
+    val spyRepo: () -> ReminderRepository = {
+      daoCalls.incrementAndGet()
+      repository
+    }
+
+    ReminderDoors.onAlarm(
+      context = context,
+      action = ReminderReceiver.ACTION_FIRE,
+      id = 1L,
+      startup = {
+        active = "pampai-2.db"
+        DataStartupState.Ready
+      },
+      reminders = spyRepo,
+      intentArchive = PAMPAI_DB_NAME,
+      currentArchive = { active },
+    )
+
+    assertEquals("il DAO e' stato toccato dopo un cambio d'archivio durante startup", 0, daoCalls.get())
+    assertTrue("mostrata una notifica dopo cambio d'archivio durante startup", notifications().isEmpty())
+    assertTrue(PendingReminders(context).all().isEmpty())
+  }
+
+  @Test
+  fun `stato archivio illeggibile - niente DAO ne' PendingReminders`() = runBlocking {
+    val daoCalls = AtomicInteger(0)
+    val spyRepo: () -> ReminderRepository = {
+      daoCalls.incrementAndGet()
+      repository
+    }
+
+    // Con archivio sconosciuto FIRE mostra notifica generica e accoda il worker senza toccare DAO ne' PendingReminders.
+    ReminderDoors.onAlarm(
+      context = context,
+      action = ReminderReceiver.ACTION_FIRE,
+      id = 1L,
+      startup = ready,
+      reminders = spyRepo,
+      intentArchive = PAMPAI_DB_NAME,
+      currentArchive = { null },
+    )
+    // SNOOZE con archivio sconosciuto non scrive in PendingReminders ne' tocca il DAO.
+    ReminderDoors.onAlarm(
+      context = context,
+      action = ReminderReceiver.ACTION_SNOOZE,
+      id = 1L,
+      startup = ready,
+      reminders = spyRepo,
+      intentArchive = PAMPAI_DB_NAME,
+      currentArchive = { null },
+    )
+
+    assertEquals(0, daoCalls.get())
+    assertEquals(listOf(UNREADABLE_REMINDER_TEXT), notifications().map { it.extras.getCharSequence(Notification.EXTRA_TEXT).toString() })
+    assertTrue(PendingReminders(context).all().isEmpty())
+    assertTrue(scheduledAlarms().isEmpty())
   }
 }

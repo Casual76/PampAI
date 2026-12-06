@@ -11,6 +11,8 @@ import dev.pampa.pampai.core.assistant.startup.DataStartupStep
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -37,9 +39,9 @@ class StartupScreenTest {
 
   @Test
   fun `un fallimento mostra il perche', subito`() {
-    val failed = DataStartupState.Failed("database", "Non c'e' abbastanza spazio libero (inventato)")
-    assertEquals(StartupScreen.Failed("Non c'e' abbastanza spazio libero (inventato)"), startupScreen(failed, waitedLong = false))
-    assertEquals(StartupScreen.Failed("Non c'e' abbastanza spazio libero (inventato)"), startupScreen(failed, waitedLong = true))
+    val failed = DataStartupState.Failed("database", "Non c'e' abbastanza spazio libero (inventato)", attempt = 1L)
+    assertEquals(StartupScreen.Failed(failed), startupScreen(failed, waitedLong = false))
+    assertEquals(StartupScreen.Failed(failed), startupScreen(failed, waitedLong = true))
   }
 
   @Test
@@ -49,10 +51,10 @@ class StartupScreenTest {
 
   @Test
   fun `un archivio rovinato offre anche di ricominciare`() {
-    val damaged = DataStartupState.Failed("database", "Le conversazioni salvate sono rovinate (inventato)", freshStart = true)
-    assertEquals(StartupScreen.Failed("Le conversazioni salvate sono rovinate (inventato)", freshStart = true), startupScreen(damaged, waitedLong = false))
-    val busy = DataStartupState.Failed("database", "Le conversazioni sono occupate (inventato)")
-    assertEquals(StartupScreen.Failed("Le conversazioni sono occupate (inventato)", freshStart = false), startupScreen(busy, waitedLong = true))
+    val damaged = DataStartupState.Failed("database", "Le conversazioni salvate sono rovinate (inventato)", freshStart = true, attempt = 1L)
+    assertEquals(StartupScreen.Failed(damaged), startupScreen(damaged, waitedLong = false))
+    val busy = DataStartupState.Failed("database", "Le conversazioni sono occupate (inventato)", attempt = 2L)
+    assertEquals(StartupScreen.Failed(busy), startupScreen(busy, waitedLong = true))
   }
 
   /** Quarto giro (terza verifica di Sol, B2): due tentativi con lo stesso messaggio producono StartupScreen.Failed distinti. */
@@ -81,5 +83,19 @@ class StartupScreenTest {
       startupScreen(first, waitedLong = false),
       startupScreen(second, waitedLong = false),
     )
+  }
+
+  /** Quarto giro (B2): il dialogo di conferma resta legato solo al fallimento esatto che lo ha aperto. */
+  @Test
+  fun `dialogTarget si chiude se cambia il fallimento o busy`() {
+    val first = DataStartupState.Failed("database", "rovinato (inventato)", freshStart = true, attempt = 1L)
+    val secondSameText = DataStartupState.Failed("database", "rovinato (inventato)", freshStart = true, attempt = 2L)
+    val different = DataStartupState.Failed("database", "altro errore (inventato)", freshStart = true, attempt = 3L)
+
+    assertSame(first, dialogTarget(askingFor = first, current = first, busy = false))
+    assertNull("il dialogo non si chiude su un nuovo tentativo con lo stesso messaggio", dialogTarget(askingFor = first, current = secondSameText, busy = false))
+    assertNull("il dialogo non si chiude su un fallimento diverso", dialogTarget(askingFor = first, current = different, busy = false))
+    assertNull("il dialogo resta aperto mentre busy e' vero", dialogTarget(askingFor = first, current = first, busy = true))
+    assertNull("il dialogo resta aperto senza fallimento corrente", dialogTarget(askingFor = first, current = null, busy = false))
   }
 }

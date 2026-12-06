@@ -129,15 +129,19 @@ class KeysImportReceiver : BroadcastReceiver() {
     /** La fila delle operazioni sul file e sulle chiavi: una alla volta, e solo i loro millisecondi (mai la rete). */
     private val queue = Mutex()
 
-    /** La verifica di rete in corso, una sola. Si legge e si cambia solo dentro [queue]. */
-    private var verification: Job? = null
+    /**
+     * Le verifiche di rete ancora attive (non terminate). Si legge e si cambia solo dentro [queue];
+     * un job esce solo quando [Job.isCompleted] e' vero (quarto giro, B4), cosi' nemmeno un timeout o
+     * una cancellazione del chiamante puo' far perdere traccia di una verifica non cooperativa.
+     */
+    private val activeVerifications = mutableListOf<Job>()
 
     /** Dove girano le verifiche: fuori dalla fila e dopo la fine del broadcast. */
     private val verifications = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /**
      * Un broadcast intero: in fila il lavoro sul file e sulle chiavi ([work], che prima di scrivere ferma
-     * la verifica di prima) e l'esito ad adb ([answer]); poi la fine del broadcast ([finish], sempre).
+     * le verifiche di prima) e l'esito ad adb ([answer]); poi la fine del broadcast ([finish], sempre).
      * La verifica delle chiavi appena salvate parte fuori dalla fila: torna il suo lavoro (null se non ce
      * n'e'), che il prossimo broadcast ferma prima di scrivere.
      */
@@ -149,14 +153,16 @@ class KeysImportReceiver : BroadcastReceiver() {
       answer: (Summary) -> Unit = {},
       finish: () -> Unit = {},
       timeoutMillis: Long = VERIFY_TIMEOUT_MS,
+      stopWaitMillis: Long = STOP_WAIT_MS,
     ): Job? = try {
       queue.withLock {
         var engine: KeyTools? = null
-        val summary = work(context, op, files) { tools().also { engine = it } }
+        val summary = work(context, op, files, { tools().also { engine = it } }, stopWaitMillis)
         answer(summary)
         // Fuori dalla fila e dal tempo del broadcast: l'esito e' gia' tornato ad adb, la verifica va nel registro.
         engine?.takeIf { summary.saved.isNotEmpty() }?.let { keys ->
-          verifications.launch { verifyAll(keys, summary.saved, timeoutMillis) }.also { verification = it }
+          activeVerifications.removeAll { it.isCompleted }
+          verifications.launch { verifyAll(keys, summary.saved, timeoutMillis) }.also { activeVerifications += it }
         }
       }
     } finally {
@@ -164,15 +170,28 @@ class KeysImportReceiver : BroadcastReceiver() {
     }
 
     /**
-     * Ferma la verifica di prima, dentro la fila, prima di scrivere le chiavi: cosi' non finisce dopo questa
-     * operazione. Di solito si ferma subito (aspetta la rete); se no non si aspetta oltre [STOP_WAIT_MS].
+     * Ferma tutte le verifiche di prima, dentro la fila, prima di scrivere le chiavi. I job restano
+     * tracciati finche' non sono davvero terminati: se qualcuno non si ferma entro [stopWaitMillis],
+     * torna falso e la scrittura viene rifiutata (il file in chiaro e' gia' stato cancellato).
      */
-    private suspend fun stopVerification() {
-      val running = verification ?: return
-      verification = null
-      running.cancel()
-      if (withTimeoutOrNull(STOP_WAIT_MS) { running.join() } == null) Log.w(TAG, "la verifica di prima non si ferma: vado avanti")
+    private suspend fun stopVerifications(stopWaitMillis: Long): Boolean {
+      activeVerifications.removeAll { it.isCompleted }
+      if (activeVerifications.isEmpty()) return true
+      val running = activeVerifications.toList()
+      running.forEach { it.cancel() }
+      withTimeoutOrNull(stopWaitMillis) {
+        running.forEach { it.join() }
+      }
+      activeVerifications.removeAll { it.isCompleted }
+      if (activeVerifications.isNotEmpty()) {
+        Log.w(TAG, "una verifica delle chiavi di prima non si ferma entro ${stopWaitMillis}ms: scrittura rifiutata")
+        return false
+      }
+      return true
     }
+
+    private fun busyVerification(): Summary =
+      Summary(false, "una verifica delle chiavi di prima e' ancora in corso: riprova fra un momento").also { Log.w(TAG, it.text) }
 
     /**
      * Il lavoro del ricevitore, separato da Android per le prove. Per **ogni** `op` il file si legge (solo
@@ -184,10 +203,17 @@ class KeysImportReceiver : BroadcastReceiver() {
       context: Context,
       op: String?,
       files: ImportFileOps = RealImportFileOps,
+      stopWaitMillis: Long = STOP_WAIT_MS,
       tools: suspend () -> KeyTools,
-    ): Summary = queue.withLock { work(context, op, files, tools) }
+    ): Summary = queue.withLock { work(context, op, files, tools, stopWaitMillis) }
 
-    private suspend fun work(context: Context, op: String?, files: ImportFileOps, tools: suspend () -> KeyTools): Summary {
+    private suspend fun work(
+      context: Context,
+      op: String?,
+      files: ImportFileOps,
+      tools: suspend () -> KeyTools,
+      stopWaitMillis: Long,
+    ): Summary {
       val file = importFile(context)
       val operation = op?.trim()?.lowercase()
       val content = if (operation == OP_IMPORT) readImport(file) else null
@@ -198,11 +224,11 @@ class KeysImportReceiver : BroadcastReceiver() {
       }
       return when (operation) {
         OP_IMPORT -> {
-          stopVerification()
+          if (!stopVerifications(stopWaitMillis)) return busyVerification()
           import(content!!, tools)
         }
         OP_CLEAR -> {
-          stopVerification()
+          if (!stopVerifications(stopWaitMillis)) return busyVerification()
           clear(tools)
         }
         else -> Summary(false, "op sconosciuta: usa import o clear (il file, se c'era, e' stato cancellato)").also { Log.w(TAG, it.text) }

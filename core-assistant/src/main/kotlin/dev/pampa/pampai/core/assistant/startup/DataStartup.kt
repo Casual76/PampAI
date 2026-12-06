@@ -16,6 +16,7 @@ import dev.pampa.pampai.core.assistant.db.readArchiveState
 import dev.pampa.pampai.core.assistant.di.writeAtomically
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -79,10 +80,17 @@ sealed interface DataStartupState {
   /**
    * Il passo [step] non e' riuscito ([notice] e' il perche', da mostrare). Niente database: chi lo
    * vede non tocca i DAO. Si puo' riprovare: la chiamata dopo a [DataStartup.ensureStarted] rifa' il giro.
-   * [freshStart]: la causa e' una che riprovare non fa passare (un archivio rovinato, una migrazione
-   * che fallisce), e la pagina offre anche «Ricomincia con un archivio nuovo».
+   * [freshStart]: la causa e' una che riprovare non fa passare (un archivio rovinato, file accanto orfani,
+   * stato illeggibile), e la pagina offre anche «Ricomincia con un archivio nuovo».
+   * [attempt]: numero monotono del tentativo (quarto giro, B2), cosi' due fallimenti consecutivi con lo
+   * stesso messaggio sono sempre distinti e `StateFlow` non li confla mai.
    */
-  data class Failed(val step: String, val notice: String, val freshStart: Boolean = false) : DataStartupState
+  data class Failed(
+    val step: String,
+    val notice: String,
+    val freshStart: Boolean = false,
+    val attempt: Long = 0L,
+  ) : DataStartupState
 }
 
 /** Vero quando i dati si possono usare: solo dopo un giro riuscito, cioe' con l'archivio in uso aperto. */
@@ -210,6 +218,7 @@ class DataStartup internal constructor(
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val stateFlow = MutableStateFlow<DataStartupState>(DataStartupState.NotStarted)
   private val gate = Mutex()
+  private val attempts = AtomicLong(0L)
   private var current: Deferred<DataStartupState>? = null
 
   /** Lo stato, per chi deve aspettare o mostrarlo (dalla .4a l'ospite risponde «non pronta»). */
@@ -240,7 +249,7 @@ class DataStartup internal constructor(
       // Chi chiama e' stato cancellato: la sua cancellazione va avanti. Se no, e' il giro a essere stato
       // fermato (lo scope dell'avvio non si cancella mai, ma per scrupolo): un fallimento.
       currentCoroutineContext().ensureActive()
-      DataStartupState.Failed("avvio", "avvio dei dati interrotto").also { stateFlow.value = it }
+      DataStartupState.Failed("avvio", "avvio dei dati interrotto", attempt = attempts.incrementAndGet()).also { stateFlow.value = it }
     }
   }
 
@@ -298,11 +307,16 @@ class DataStartup internal constructor(
       // Un withTimeout scaduto dentro un passo e' un passo fallito; la cancellazione vera del giro si propaga.
       currentCoroutineContext().ensureActive()
       Log.w(TAG, "il passo $currentKey e' stato interrotto: si riprova al prossimo giro", e)
-      DataStartupState.Failed(currentKey, e.message ?: "tempo scaduto")
+      DataStartupState.Failed(currentKey, e.message ?: "tempo scaduto", attempt = attempts.incrementAndGet())
     } catch (e: Throwable) {
       Log.w(TAG, "il passo $currentKey non e' riuscito: si riprova al prossimo giro", e)
       val unavailable = generateSequence(e) { it.cause.takeIf { cause -> cause !== it } }.take(10).filterIsInstance<DatabaseUnavailableException>().firstOrNull()
-      DataStartupState.Failed(currentKey, e.message ?: e::class.java.simpleName, freshStart = unavailable?.problem?.freshStartOffered == true)
+      DataStartupState.Failed(
+        currentKey,
+        e.message ?: e::class.java.simpleName,
+        freshStart = unavailable?.problem?.freshStartOffered == true,
+        attempt = attempts.incrementAndGet(),
+      )
     }
     stateFlow.value = outcome
     return outcome
