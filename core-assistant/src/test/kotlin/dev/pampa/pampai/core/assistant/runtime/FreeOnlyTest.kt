@@ -19,6 +19,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ModelCatalog
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
@@ -416,10 +417,112 @@ class FreeOnlyTest {
     }
   }
 
+  @Test fun `V1 - Whisper OpenRouter con tariffa solo audio nel parser R32 resta bloccato con freeOnly`() = runBlocking {
+    val parsed = ModelCatalog.openRouter(Json.parseToJsonElement(OPENROUTER_AUDIO_ONLY_JSON))
+    assertTrue("precondizione R32: il parser segna free=true su Whisper con audio>0", parsed.stt.any { it.id == AiDefaults.OPENROUTER_STT && it.free })
+    World(freeOnly = true).use { w ->
+      w.catalogs.save(ProviderId.OPENROUTER, parsed)
+      w.settings.setSttOrder(listOf(ProviderId.OPENROUTER))
+      val stt = DualSttEngine(context, w.factory, w.keys, mockk(relaxed = true), mockk(relaxed = true), FreeOnlyGuard(w.settings, w.catalogs))
+      val dir = File(context.cacheDir, "stt-v1-${UUID.randomUUID()}").apply { mkdirs() }
+      val wav = File(dir, "voce.wav").apply { writeBytes(ByteArray(32) { 3 }) }
+      try {
+        val text = stt.transcribe(wav, "it", null, 1.0)
+        assertNull("Whisper con tariffa audio deve restare bloccato anche se il catalogo R32 lo marca free", text)
+        assertTrue("nessun POST /audio/transcriptions verso OpenRouter: ${w.net.urls}",
+          w.net.urls.none { it.contains("/audio/transcriptions") })
+      } finally {
+        dir.deleteRecursively()
+      }
+    }
+  }
+
+  @Test fun `V2 - freeOnly acceso durante caricamento catalogo su IO ferma complete e stream`() = runBlocking {
+    for (streaming in listOf(false, true)) {
+      World(freeOnly = false).use { w ->
+        val inCatalog = CompletableDeferred<Unit>()
+        val releaseCatalog = CompletableDeferred<Unit>()
+        var calls = 0
+        val guard = FreeOnlyGuard(
+          settings = { w.settings.current() },
+          catalogue = {
+            calls++
+            if (calls == 2) {
+              inCatalog.complete(Unit)
+              releaseCatalog.await()
+            }
+            CATALOGUE
+          },
+          clock = System::currentTimeMillis,
+        )
+        val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current().copy(openRouterFallbacks = emptyList()))!!.copy(catalogue = null)
+        val wrapped = guard.wrap(ready)
+        val req = ChatRequest(PAID, listOf(Message.User(listOf(ContentPart.Text("ciao")))))
+
+        val job = async(Dispatchers.Default) {
+          runCatching {
+            if (streaming) wrapped.provider.stream(req).toList() else wrapped.provider.complete(req)
+          }
+        }
+        try {
+          withTimeout(5_000) { inCatalog.await() }
+          w.settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+          releaseCatalog.complete(Unit)
+
+          val err = withTimeout(5_000) { job.await() }.exceptionOrNull()
+          assertTrue("atteso freeModelCap (streaming=$streaming), avuto: $err", err is AiError.RateLimited && err.freeModelCap)
+          assertEquals("nessun POST HTTP dopo accensione durante load catalogo (streaming=$streaming)", emptyList<JsonObject>(), w.net.bodies.toList())
+        } finally {
+          releaseCatalog.complete(Unit)
+        }
+      }
+    }
+  }
+
+  @Test fun `V2 - cancellazione durante controllo post-riserva liquida comunque il budget a zero`() = runBlocking {
+    World(freeOnly = false).use { w ->
+      val inPostCheck = CompletableDeferred<Unit>()
+      val never = CompletableDeferred<Unit>()
+      var calls = 0
+      val guard = FreeOnlyGuard(
+        settings = { w.settings.current() },
+        catalogue = {
+          calls++
+          // Prima chiamata prima di reserve; seconda chiamata dentro il controllo post-reserve (dopo reserve).
+          if (calls == 2) {
+            inPostCheck.complete(Unit)
+            never.await()
+          }
+          CATALOGUE
+        },
+        clock = System::currentTimeMillis,
+      )
+      val budgets = RuntimeBudgetCoordinator(BudgetLedger(w.db), w.db, guard)
+      val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, PAID))
+      val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current().copy(openRouterFallbacks = emptyList()))!!
+
+      val job = async(Dispatchers.Default) {
+        budgets.foreground(policy) {
+          ready.provider.complete(ChatRequest(PAID, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
+        }
+      }
+      withTimeout(5_000) { inPostCheck.await() }
+      job.cancel()
+      withTimeout(5_000) { job.join() }
+
+      assertEquals("nessun POST HTTP dopo cancellazione", emptyList<JsonObject>(), w.net.bodies.toList())
+      val attempts = w.db.durable().attempts(0L, Long.MAX_VALUE)
+      assertTrue("deve esistere la riserva liquidata: $attempts", attempts.isNotEmpty())
+      assertTrue("nessuna riserva deve restare conteggiata dopo cancellazione: $attempts",
+        attempts.all { it.state == "NOT_DISPATCHED" && it.chargedRequests == 0L && it.chargedTokens == 0L })
+    }
+  }
+
   companion object {
     const val FREE = "vendor/gratuito:free"
     const val PAID = "vendor/costoso"
     const val PAID_VISION = "vendor/costoso-vista"
+    private const val OPENROUTER_AUDIO_ONLY_JSON = """{"data":[{"id":"openai/whisper-large-v3","name":"Whisper Large v3","architecture":{"input_modalities":["audio"],"output_modalities":["transcription"]},"pricing":{"prompt":"0","completion":"0","audio":"0.0001"}}]}"""
 
     val CATALOGUE = ModelCatalogue(listOf(
       ModelInfo(FREE, "Gratuito", ModelKind.CHAT, contextWindow = 65_536, free = true, pricePromptPerM = 0.0, priceCompletionPerM = 0.0),

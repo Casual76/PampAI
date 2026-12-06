@@ -146,26 +146,30 @@ class RuntimeBudgetCoordinator private constructor(
         valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
         allowUncappedForeground = uncapped), System.currentTimeMillis())
       if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
-      if (checkFreeOnly?.invoke(attempt) != null) {
-        releaseNotDispatched(attempt.attemptId)
-        throw ProviderAdmissionDenied("FREE_ONLY")
-      }
-      lease?.let {
-        val d = attempt.dispatch
-        db.dispatches().insert(dev.pampa.pampai.core.assistant.db.DispatchAuditEntity(attemptId = attempt.attemptId,
-          conversationId = it.job.conversationId ?: -1L, messageId = -1L, atMillis = System.currentTimeMillis(),
-          provider = d.provider.name, model = d.model, requested = it.job.effort ?: "AUTO", resolved = d.resolved.name,
-          effective = d.effective, support = d.support, adaptation = d.adaptation))
-        if (checkFreeOnly?.invoke(attempt) != null) {
-          releaseNotDispatched(attempt.attemptId)
-          throw ProviderAdmissionDenied("FREE_ONLY")
+      try {
+        if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
+        lease?.let {
+          val d = attempt.dispatch
+          db.dispatches().insert(dev.pampa.pampai.core.assistant.db.DispatchAuditEntity(attemptId = attempt.attemptId,
+            conversationId = it.job.conversationId ?: -1L, messageId = -1L, atMillis = System.currentTimeMillis(),
+            provider = d.provider.name, model = d.model, requested = it.job.effort ?: "AUTO", resolved = d.resolved.name,
+            effective = d.effective, support = d.support, adaptation = d.adaptation))
+          if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
         }
+      } catch (t: Throwable) {
+        val reason = when (t) {
+          is ProviderAdmissionDenied -> t.reason
+          is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
+          else -> "BEFORE_ATTEMPT_ERROR"
+        }
+        releaseNotDispatched(attempt.attemptId, reason)
+        throw t
       }
     }
 
-    private suspend fun releaseNotDispatched(attemptId: String) {
+    private suspend fun releaseNotDispatched(attemptId: String, reason: String = "FREE_ONLY") {
       withContext(NonCancellable) {
-        ledger.settle(attemptId, ObservedSettlement(attemptId, ProviderDispatchCertainty.NOT_DISPATCHED.name, 0L, 0L, "FREE_ONLY"))
+        ledger.settle(attemptId, ObservedSettlement(attemptId, ProviderDispatchCertainty.NOT_DISPATCHED.name, 0L, 0L, reason))
       }
     }
 

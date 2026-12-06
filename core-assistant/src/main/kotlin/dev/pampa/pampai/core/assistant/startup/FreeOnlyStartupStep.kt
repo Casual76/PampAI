@@ -88,18 +88,18 @@ class FreeOnlyStartupStep internal constructor(
     val current = settings.current()
     val catalogue = catalogue()
     val saved = settingsModels(current) + researchModels() + chosenModels()
-    val freeOnly = saved.none { FreeOnly.surelyPaid(it, catalogue) }
+    val sttSaved = listOfNotNull(current.sttModels[ProviderId.OPENROUTER])
+    val freeOnly = saved.none { FreeOnly.surelyPaid(it, catalogue) } && sttSaved.none { FreeOnly.surelyPaidStt(it, catalogue) }
     settings.setModelStyle(current.modelStyle.copy(freeOnly = freeOnly))
     // Dopo la scrittura: se l'app si chiude in mezzo, il passo si rifa' al prossimo avvio (e riscrive lo stesso valore).
     check(prefs.edit().putBoolean(WRITTEN, true).commit()) { "segno di «Solo modelli gratuiti» non salvato" }
   }
 
-  /** I modelli di OpenRouter scelti esplicitamente nelle impostazioni: solo quelli salvati, non i valori di serie dell'engine. */
+  /** I modelli chat/router/riserve di OpenRouter scelti esplicitamente nelle impostazioni (non i valori di serie). */
   private fun settingsModels(settings: AiSettings): List<String> = listOfNotNull(
     settings.chatModels[ProviderId.OPENROUTER],
     settings.deepModels[ProviderId.OPENROUTER],
     settings.classifierModels[ProviderId.OPENROUTER],
-    settings.sttModels[ProviderId.OPENROUTER],
   ) + settings.openRouterFallbacks
 
   companion object {

@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -70,27 +71,51 @@ internal object FreeOnly {
     return null
   }
 
-  /** Vero se [model] STT e' gratuito (`:free`, router dei gratuiti, o gratuito nel catalogo `chat`/`stt`). */
-  fun isFreeStt(model: String, catalogue: ModelCatalogue?): Boolean =
-    AiFreeOnly.isFree(model, catalogue) || catalogue?.stt?.firstOrNull { it.id == model }?.free == true
+  /**
+   * Vero solo se [model] STT su OpenRouter e' esplicitamente gratuito (`:free` o router dei gratuiti).
+   * Non si fida di `ModelInfo.free` nel catalogo R32: `ModelCatalog.openRouter` legge solo `prompt` e
+   * `completion` ignorando `pricing.audio`, quindi puo' marcare `free = true` modelli audio a pagamento
+   * come `openai/whisper-large-v3` (verifica Sol V1).
+   */
+  fun isFreeStt(model: String): Boolean {
+    val normalized = model.trim().lowercase()
+    return normalized.endsWith(":free") || normalized == AiDefaults.OPENROUTER_FREE_ROUTER
+  }
 
   /** Il perche' di un blocco per una trascrizione vocale su [provider], o null se puo' partire. */
   fun blocksStt(settings: AiSettings, provider: ProviderId, model: String?, catalogue: ModelCatalogue?): String? {
     if (!AiFreeOnly.applies(settings, provider)) return null
     val effective = model?.takeIf { it.isNotBlank() } ?: settings.sttModel(provider)
-    if (!isFreeStt(effective, catalogue)) return "$effective (trascrizione) e' a pagamento"
+    if (!isFreeStt(effective)) return "$effective (trascrizione) e' a pagamento"
     return null
   }
 
   /**
-   * [model] e' **sicuramente** a pagamento secondo il [catalogue] di OpenRouter (D1): c'e' nel catalogo (`chat` o `stt`),
-   * non e' `:free`, non e' il router dei gratuiti, e un suo prezzo e' maggiore di zero. Un prezzo sconosciuto, un modello
-   * che il catalogo non ha o un catalogo assente non sono «sicuramente»: nei casi incerti l'interruttore resta acceso.
+   * [model] chat e' **sicuramente** a pagamento secondo il [catalogue] di OpenRouter (D1): c'e' nel catalogo `chat`,
+   * non e' `:free`, non e' il router dei gratuiti, e un suo prezzo e' maggiore di zero. Un prezzo sconosciuto, un
+   * modello che il catalogo non ha o un catalogo assente non sono «sicuramente»: nei casi incerti l'interruttore resta
+   * acceso.
    */
   fun surelyPaid(model: String, catalogue: ModelCatalogue?): Boolean {
-    if (isFreeStt(model, catalogue)) return false
-    val info = catalogue?.chat(model) ?: catalogue?.stt?.firstOrNull { it.id == model } ?: return false
+    if (AiFreeOnly.isFree(model, catalogue)) return false
+    val info = catalogue?.chat(model) ?: return false
     return (info.pricePromptPerM ?: 0.0) > 0.0 || (info.priceCompletionPerM ?: 0.0) > 0.0
+  }
+
+  /**
+   * Come [surelyPaid] per un modello STT di OpenRouter salvato **esplicitamente** nelle impostazioni (D1):
+   * oltre ai prezzi testuali positivi, riconosce come a pagamento anche una voce non `:free` in `catalogue.stt`
+   * prodotta dal parser R32 con `pricePromptPerM == 0.0 && priceCompletionPerM == 0.0` (es. `openai/whisper-large-v3`
+   * fatturato a `pricing.audio`, perso dal parser R32), mantenendo «sconosciuto» (`false`) quando i prezzi sono `null`
+   * o il catalogo manca.
+   */
+  fun surelyPaidStt(model: String, catalogue: ModelCatalogue?): Boolean {
+    if (isFreeStt(model)) return false
+    val info = catalogue?.stt?.firstOrNull { it.id == model } ?: return false
+    val prompt = info.pricePromptPerM
+    val completion = info.priceCompletionPerM
+    if ((prompt ?: 0.0) > 0.0 || (completion ?: 0.0) > 0.0) return true
+    return prompt != null && completion != null
   }
 
   /**
@@ -140,12 +165,14 @@ class FreeOnlyGuard internal constructor(
   /**
    * Verifica un [ProviderAttempt] effettivo al confine del trasporto contro le impostazioni correnti (per
    * `RuntimeBudgetCoordinator.Adapter.beforeAttempt`, anche dopo sospensioni o retry).
+   * Carica prima il catalogo (possibile IO) e legge [settings] **per ultimo**, senza sospensioni dopo (Sol V2).
    */
   suspend fun blocksAttempt(attempt: ProviderAttempt): String? {
-    val current = settings()
     val provider = attempt.dispatch.provider
-    if (!AiFreeOnly.applies(current, provider)) return null
-    return FreeOnly.blocksAttempt(current, provider, attempt.dispatch.model, attempt.modelCandidates, attempt.webSearch, catalogue(provider))
+    if (provider != ProviderId.OPENROUTER) return null
+    val cat = catalogue(provider)
+    val current = settings()
+    return FreeOnly.blocksAttempt(current, provider, attempt.dispatch.model, attempt.modelCandidates, attempt.webSearch, cat)
   }
 
   /** Lo stesso [ready], col client di OpenRouter avvolto dal limite (gli altri servizi restano com'erano). */
@@ -159,25 +186,30 @@ class FreeOnlyGuard internal constructor(
     private suspend fun effectiveCatalogue(): ModelCatalogue? = catalogue ?: this@FreeOnlyGuard.catalogue(inner.id)
 
     private suspend fun check(request: ChatRequest) {
-      val reason = FreeOnly.blocks(settings(), inner.id, request, effectiveCatalogue()) ?: return
+      val cat = effectiveCatalogue()
+      val current = settings()
+      val reason = FreeOnly.blocks(current, inner.id, request, cat) ?: return
       throw FreeOnly.refusal(reason, clock())
     }
 
     /**
      * Aggancia la guardia sul tentativo effettivo (`ProviderWireAttempt.begin`), cosi' controlla anche le riserve
      * `openRouterFallbacks` gia' montate nel client, ogni retry interno (es. dopo 400) e i cambi a runtime.
+     * Carica il catalogo prima di leggere [settings] (Sol V2).
      */
     private fun withAttemptGuard(request: ChatRequest): ChatRequest {
       val existing = request.lifecycle
       val gate = object : ProviderAttemptLifecycle {
         override suspend fun beforeAttempt(attempt: ProviderAttempt) {
+          val cat = if (attempt.dispatch.provider == ProviderId.OPENROUTER) effectiveCatalogue() else null
+          val current = settings()
           val reason = FreeOnly.blocksAttempt(
-            settings(),
+            current,
             attempt.dispatch.provider,
             attempt.dispatch.model,
             attempt.modelCandidates,
             attempt.webSearch,
-            effectiveCatalogue(),
+            cat,
           )
           if (reason != null) throw AttemptBlocked(FreeOnly.refusal(reason, clock()))
           existing.beforeAttempt(attempt)
@@ -209,7 +241,9 @@ class FreeOnlyGuard internal constructor(
     }
 
     override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript {
-      val reason = FreeOnly.blocksStt(settings(), inner.id, options.model, effectiveCatalogue())
+      val cat = effectiveCatalogue()
+      val current = settings()
+      val reason = FreeOnly.blocksStt(current, inner.id, options.model, cat)
       if (reason != null) throw FreeOnly.refusal(reason, clock())
       return inner.transcribe(audio, mime, options)
     }

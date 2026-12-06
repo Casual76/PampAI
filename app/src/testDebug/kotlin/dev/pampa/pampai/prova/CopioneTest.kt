@@ -310,4 +310,31 @@ class CopioneTest {
     assertNull(state.copione)
     assertNull(keys.key(ProviderId.GROQ))
   }
+
+  @Test fun `V3 - secondo on dopo crash tra set e markVerified riusa il primo servizio e off pulisce tutto`() = runBlocking {
+    val realKeys = EngineCopioneKeys(keys)
+    // Crash simulato: set(GROQ, FAKE_KEY) riesce ma markVerified viene interrotto.
+    val crashingBetweenSetAndVerify = object : CopioneKeys by realKeys {
+      override suspend fun saveFake(provider: ProviderId) {
+        keys.set(provider, CopioneReceiver.FAKE_KEY)
+        throw RuntimeException("crash simulato tra set e markVerified")
+      }
+    }
+    runCatching { CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, crashingBetweenSetAndVerify, settings) }
+    assertEquals(CopioneReceiver.FAKE_KEY, keys.key(ProviderId.GROQ))
+    assertEquals(false, keys.currentStates()[ProviderId.GROQ]?.verified)
+
+    // Secondo on al riavvio: deve riutilizzare GROQ senza occupare GEMINI.
+    val secondOn = CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, realKeys, settings)
+    assertTrue(secondOn.text, secondOn.ok)
+    assertEquals(CopioneReceiver.FAKE_KEY, keys.key(ProviderId.GROQ))
+    assertEquals(true, keys.currentStates()[ProviderId.GROQ]?.verified)
+    assertNull("non deve occupare un secondo servizio", keys.key(ProviderId.GEMINI))
+
+    // Off rimuove tutto senza lasciare sentinelle orfane.
+    CopioneReceiver.process(CopioneReceiver.Command.Off, state, realKeys, settings)
+    for (p in ProviderId.entries) {
+      assertNull("sentinella rimasta su ${p.id}", keys.key(p))
+    }
+  }
 }

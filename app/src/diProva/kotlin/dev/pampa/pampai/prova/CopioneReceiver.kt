@@ -129,13 +129,17 @@ class CopioneReceiver : BroadcastReceiver() {
       state.copione = copione
       val verified = keys.verified()
       val key = if (verified.values.none { it }) {
+        // Se esiste gia' una nostra chiave finta (es. dopo un crash tra set e markVerified),
+        // la riutilizza invece di occupare un secondo servizio lasciando il primo orfano (Sol V3).
+        val existingFake = state.fakeKeyProvider?.takeIf { keys.isFake(it) }
+          ?: ProviderId.entries.firstOrNull { keys.isFake(it) }
         val present = keys.states()
-        val free = ProviderId.entries.firstOrNull { present[it] != true }
-        if (free != null) {
+        val target = existingFake ?: ProviderId.entries.firstOrNull { present[it] != true }
+        if (target != null) {
           // Segno scritto prima della sentinella: un crash tra i due passi lascia comunque `off` in grado di pulire.
-          state.fakeKeyProvider = free
-          keys.saveFake(free)
-          "chiave finta salvata per ${free.id}"
+          state.fakeKeyProvider = target
+          keys.saveFake(target)
+          "chiave finta salvata per ${target.id}"
         } else {
           "nessun servizio libero per la chiave finta: le chiavi presenti restano intatte"
         }
@@ -146,9 +150,10 @@ class CopioneReceiver : BroadcastReceiver() {
     }
 
     private suspend fun off(state: CopioneState, keys: CopioneKeys): String {
-      val fakeProvider = state.fakeKeyProvider
-      // Rimuove la sentinella PRIMA di spegnere il copione: nessun client reale puo' mai vederla.
-      val removed = fakeProvider != null && keys.removeFake(fakeProvider)
+      // Rimuove la sentinella da qualsiasi servizio la contenga (solo se coincide esattamente con FAKE_KEY)
+      // PRIMA di spegnere il copione: nessun client reale puo' mai vederla e nessuna sentinella resta orfana.
+      val candidates = (listOfNotNull(state.fakeKeyProvider) + ProviderId.entries).distinct()
+      val removed = candidates.count { keys.removeFake(it) } > 0
       state.fakeKeyProvider = null
       state.copione = null
       return "copione spento, il servizio torna quello vero" + if (removed) "; chiave finta tolta" else ""

@@ -15,6 +15,7 @@ import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.SecretCipher
 import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.provider.ModelCatalog
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
@@ -48,6 +49,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
@@ -286,6 +288,24 @@ class FreeOnlyStartupStepTest {
       w.settings.setSttModel(ProviderId.OPENROUTER, AiDefaults.OPENROUTER_STT)
       w.step(withStt).run()
       assertEquals("con STT OpenRouter a pagamento salvato esplicitamente freeOnly si spegne", false, w.written())
+    }
+    // V1: anche col catalogo reale prodotto dal parser R32 (prompt=0, completion=0, audio=0.0001 -> free=true in cache).
+    val parsedAudioOnly = ModelCatalog.openRouter(Json.parseToJsonElement(
+      """{"data":[{"id":"openai/whisper-large-v3","name":"Whisper Large v3","architecture":{"input_modalities":["audio"],"output_modalities":["transcription"]},"pricing":{"prompt":"0","completion":"0","audio":"0.0001"}}]}""",
+    ))
+    World().use { w ->
+      w.settings.setSttModel(ProviderId.OPENROUTER, AiDefaults.OPENROUTER_STT)
+      w.step(parsedAudioOnly).run()
+      assertEquals("con Whisper del parser R32 salvato esplicitamente freeOnly si spegne", false, w.written())
+    }
+    // Caso incerto (prezzi STT sconosciuti = null): resta acceso.
+    val unknownStt = CATALOGUE.copy(
+      stt = listOf(ModelInfo("vendor/stt-sconosciuto", "STT ignoto", ModelKind.STT, free = false)),
+    )
+    World().use { w ->
+      w.settings.setSttModel(ProviderId.OPENROUTER, "vendor/stt-sconosciuto")
+      w.step(unknownStt).run()
+      assertEquals("con STT a prezzo sconosciuto freeOnly resta acceso", true, w.written())
     }
   }
 
