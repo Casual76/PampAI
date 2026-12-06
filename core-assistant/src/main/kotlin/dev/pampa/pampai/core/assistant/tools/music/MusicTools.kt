@@ -20,6 +20,7 @@ import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import kotlinx.serialization.json.JsonObject
 
 private const val NOT_INSTALLED = "Fluidify non e' installata: si installa dal Pampa Store [[apri:store]]"
@@ -195,7 +196,7 @@ class MusicaVolumeTool : AiTool<PampaiToolContext> {
   }
 }
 
-class MusicaSalvaTool : AiTool<PampaiToolContext> {
+class MusicaSalvaTool(@Suppress("unused") private val variant: PampaiVariant = PampaiVariant.Release) : AiTool<PampaiToolContext> {
   override val name = "musica_salva"
   override val group: AiToolGroup = PampaiGroup.RIPRODUZIONE
   override val description = "Salva (mette il cuore a) il brano in corso nei preferiti di Fluidify, o lo toglie. Chiede conferma."

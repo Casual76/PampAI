@@ -16,7 +16,7 @@ data class AttemptReservation(val attemptId: String, val executionId: String, va
 data class Admission(val admitted: Boolean, val reason: String, val attempt: BudgetAttempt? = null)
 data class ObservedSettlement(val key: String, val certainty: String, val tokens: Long?, val money: Long?, val error: String? = null)
 
-class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
+open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
   private val dao get() = db.durable()
   suspend fun configure(cap: BudgetCap) = db.withTransaction {
     require(cap.id.isNotBlank() && !cap.id.startsWith("area:") && cap.end > cap.start && cap.requests >= 0 && cap.tokens >= 0 && (cap.money == null || cap.money >= 0))
@@ -34,7 +34,7 @@ class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffVa
   suspend fun foregroundExecutions(): List<String> = db.withTransaction { dao.foregroundExecutions() }
   suspend fun quotaEligibility(key: String): Long = db.withTransaction { dao.cooldown(key)?.eligibleAt ?: 0L }
   suspend fun attempt(id: String) = db.withTransaction { dao.attempt(id) }
-  suspend fun reserve(request: AttemptReservation, now: Long): Admission = db.withTransaction {
+  open suspend fun reserve(request: AttemptReservation, now: Long): Admission = db.withTransaction {
     fun deny(reason: String) = Admission(false, reason)
     require(listOf(request.attemptId, request.executionId, request.provider, request.model, request.purpose, request.quotaKey).all { it.isNotBlank() })
     if (dao.attempt(request.attemptId) != null) return@withTransaction deny("DUPLICATE_ATTEMPT")

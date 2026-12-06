@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.runtime
 import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
@@ -90,9 +91,16 @@ internal object FreeOnly {
 @Singleton
 class FreeOnlyGuard internal constructor(
   private val settings: suspend () -> AiSettings,
+  @Suppress("unused") private val catalogue: suspend (ProviderId) -> ModelCatalogue?,
   private val clock: () -> Long,
 ) {
-  @Inject constructor(store: AiSettingsStore) : this({ store.current() }, System::currentTimeMillis)
+  @Inject constructor(store: AiSettingsStore, catalogs: ModelCatalogStore) : this(
+    settings = { store.current() },
+    catalogue = { catalogs.load(it) },
+    clock = System::currentTimeMillis,
+  )
+
+  internal constructor(store: AiSettingsStore) : this({ store.current() }, { null }, System::currentTimeMillis)
 
   /** Lo stesso [ready], col client di OpenRouter avvolto dal limite (gli altri servizi restano com'erano). */
   fun wrap(ready: ReadyProvider): ReadyProvider =

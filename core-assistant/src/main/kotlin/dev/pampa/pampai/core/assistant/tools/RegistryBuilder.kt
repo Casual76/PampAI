@@ -23,6 +23,7 @@ import dev.pampa.pampai.core.assistant.tools.device.systemTools
 import dev.pampa.pampai.core.assistant.tools.music.musicTools
 import dev.pampa.pampai.core.assistant.tools.screen.screenTools
 import dev.pampa.pampai.core.assistant.tools.web.webTools
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -138,7 +139,10 @@ internal fun isDebugBuild(packageName: String): Boolean = packageName.endsWith("
  * prende l'ultimo a ogni domanda.
  */
 @Singleton
-class RegistryHolder @Inject constructor() {
+class RegistryHolder @Inject constructor(
+  @Suppress("unused") private val variant: PampaiVariant,
+) {
+  constructor() : this(PampaiVariant.Release)
 
   private val current = MutableStateFlow(build(emptyList()))
   val catalog: StateFlow<MountedCatalog> = current

@@ -23,6 +23,7 @@ import dev.antigravity.fluidengine.ai.provider.ModelKind
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ToolSpec
+import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import dev.pampa.pampai.core.assistant.debug.chained
 import dev.pampa.pampai.debug.FaultInjector
@@ -235,5 +236,77 @@ class CopioneTest {
     val info = context.packageManager.getReceiverInfo(ComponentName(context, CopioneReceiver::class.java), 0)
     assertTrue(info.exported)
     assertEquals("android.permission.DUMP", info.permission)
+  }
+
+  @Test fun `C2 - transcribe col copione acceso non tocca il client vero, e con errore da' 503`() = runBlocking {
+    val wav = File(dir, "prova.wav").apply { writeBytes(ByteArray(32) { 1 }) }
+    val options = TranscribeOptions(AiDefaults.GROQ_STT, "it", null)
+    val testo = scripted(Copione.TESTO).transcribe(wav, "audio/wav", options)
+    assertTrue("testo finto non vuoto", testo.text.isNotBlank())
+    val strumento = scripted(Copione.STRUMENTO).transcribe(wav, "audio/wav", options)
+    assertTrue("testo finto non vuoto", strumento.text.isNotBlank())
+    try {
+      scripted(Copione.ERRORE).transcribe(wav, "audio/wav", options)
+      fail("con copione errore la trascrizione deve rispondere 503")
+    } catch (e: AiError.Server) {
+      assertEquals(503, e.code)
+    }
+  }
+
+  @Test fun `C8 - CLI accetta op=off e op=on con copione in modo coerente`() {
+    assertEquals(CopioneReceiver.Command.Off, CopioneReceiver.Command.of("off", null))
+    assertEquals(CopioneReceiver.Command.Off, CopioneReceiver.Command.of(" OFF ", null))
+    assertEquals(CopioneReceiver.Command.On(Copione.TESTO), CopioneReceiver.Command.of("on", "testo"))
+    assertEquals(CopioneReceiver.Command.On(Copione.STRUMENTO), CopioneReceiver.Command.of("on", "strumento"))
+    assertEquals(CopioneReceiver.Command.On(Copione.ERRORE), CopioneReceiver.Command.of("on", "errore"))
+    assertTrue(CopioneReceiver.Command.of("on", null) is CopioneReceiver.Command.Invalid)
+  }
+
+  @Test fun `C8 - chiave reale non verificata non viene sovrascritta, la finta va su un altro servizio libero e off pulisce solo lei`() = runBlocking {
+    keys.set(ProviderId.GROQ, "chiave-di-prova-groq-non-verificata")
+    val on = CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, EngineCopioneKeys(keys), settings)
+    assertTrue(on.text, on.ok)
+    assertEquals("la chiave reale non verificata su Groq non deve mai essere sovrascritta",
+      "chiave-di-prova-groq-non-verificata", keys.key(ProviderId.GROQ))
+    assertTrue("deve esserci almeno un servizio verificato con la chiave finta per ProviderFactory.ordered",
+      keys.currentStates().values.any { it.verified })
+    assertEquals(CopioneReceiver.FAKE_KEY, keys.key(ProviderId.GEMINI))
+
+    CopioneReceiver.process(CopioneReceiver.Command.Off, state, EngineCopioneKeys(keys), settings)
+    assertEquals("off non deve toccare la chiave reale", "chiave-di-prova-groq-non-verificata", keys.key(ProviderId.GROQ))
+    assertNull("off deve togliere la chiave finta dal servizio libero usato", keys.key(ProviderId.GEMINI))
+  }
+
+  @Test fun `C8 - crash tra fakeKeyOurs e saveFake lascia off in grado di pulire la sentinella senza toccare chiavi reali`() = runBlocking {
+    val realKeys = EngineCopioneKeys(keys)
+    var fakeKeyOursDuringSave: Boolean? = null
+    val crashingKeys = object : CopioneKeys by realKeys {
+      override suspend fun saveFake(provider: ProviderId) {
+        fakeKeyOursDuringSave = state.fakeKeyOurs
+        realKeys.saveFake(provider)
+        throw RuntimeException("crash simulato subito dopo saveFake")
+      }
+    }
+    runCatching { CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, crashingKeys, settings) }
+    assertEquals("fakeKeyOurs deve essere gia' true prima di scrivere la sentinella", true, fakeKeyOursDuringSave)
+
+    CopioneReceiver.process(CopioneReceiver.Command.Off, state, realKeys, settings)
+    assertNull("dopo un crash seguito da off la sentinella deve sparire dallo store", keys.key(ProviderId.GROQ))
+  }
+
+  @Test fun `C8 - off rimuove la chiave finta prima di spegnere il copione`() = runBlocking {
+    val realKeys = EngineCopioneKeys(keys)
+    CopioneReceiver.process(CopioneReceiver.Command.On(Copione.TESTO), state, realKeys, settings)
+    var copioneDuringRemove: Copione? = null
+    val observingKeys = object : CopioneKeys by realKeys {
+      override suspend fun removeFake(provider: ProviderId): Boolean {
+        copioneDuringRemove = state.copione
+        return realKeys.removeFake(provider)
+      }
+    }
+    CopioneReceiver.process(CopioneReceiver.Command.Off, state, observingKeys, settings)
+    assertEquals("il copione deve restare acceso finche' la sentinella non e' stata rimossa", Copione.TESTO, copioneDuringRemove)
+    assertNull(state.copione)
+    assertNull(keys.key(ProviderId.GROQ))
   }
 }

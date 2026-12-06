@@ -40,7 +40,10 @@ import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -194,5 +197,99 @@ class ModelStyleWiringTest {
     val before = current().chatModels
     runBlocking { viewModel().saveAndVerify(ProviderId.GROQ, "chiave-di-prova-groq") }
     assertEquals(before, current().chatModels)
+  }
+
+  private fun pumpMainUntil(timeoutMillis: Long = 10_000L, condition: () -> Boolean) {
+    val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+    while (!condition()) {
+      shadowOf(Looper.getMainLooper()).idle()
+      if (condition()) return
+      if (System.nanoTime() > deadline) throw AssertionError("timeout in attesa del completamento")
+      Thread.sleep(5)
+    }
+  }
+
+  @Test fun `C7 - saveAndVerify su servizio gia' verificato con modelli Su misura conserva i modelli scelti`() = runBlocking {
+    // L'utente ha scelto modelli «Su misura» (non corrispondono ad alcuno stile) su un servizio gia' verificato.
+    settings.setChatModel(ProviderId.GROQ, "openai/gpt-oss-20b")
+    settings.setDeepModel(ProviderId.GROQ, "qwen/qwen3.8-27b")
+    settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L))
+    coEvery { verifier.verify(ProviderId.GROQ) } returns VerifyResult.Ok(groq, null, null, chosenIsFree = true)
+
+    viewModel().saveAndVerify(ProviderId.GROQ, null)
+
+    val after = current()
+    assertEquals("chat Su misura deve restare", "openai/gpt-oss-20b", after.chatModel(ProviderId.GROQ))
+    assertEquals("deep Su misura deve restare", "qwen/qwen3.8-27b", after.deepModel(ProviderId.GROQ))
+  }
+
+  @Test fun `C7 - chiamate ravvicinate applyModelStyle e saveModelStyle mantengono l'ultima scelta`() {
+    val uncached = spyk(ModelCatalogStore(tmp.newFolder()))
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    coEvery { uncached.load(ProviderId.GROQ) } coAnswers {
+      entered.complete(Unit)
+      release.await()
+      groq
+    }
+    val pampai = mockk<PampaiSettingsStore>(relaxed = true)
+    every { pampai.settings } returns MutableStateFlow(PampaiSettings())
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    val vm = AssistantSettingsViewModel(settings, keys, verifier, uncached, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+
+    val first = vm.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, freeOnly = false, chosenAtMillis = 1L))
+    pumpMainUntil { entered.isCompleted }
+
+    val second = vm.saveModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, freeOnly = true, chosenAtMillis = 2L))
+    // Lascia un margine affinche', senza serializzazione, `second` completi prima che `first` riprenda.
+    repeat(25) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(10)
+    }
+    release.complete(Unit)
+    pumpMainUntil { first.isCompleted && second.isCompleted }
+
+    val after = current()
+    assertEquals("freeOnly=true piu' recente non deve essere sovrascritto", true, after.modelStyle.freeOnly)
+    assertEquals("stile FAST piu' recente non deve essere sovrascritto", AiModelStyle.FAST, after.modelStyle.style)
+  }
+
+  @Test fun `C7 - due applyModelStyle ravvicinate terminano coerenti con l'ultima scelta`() {
+    val uncached = spyk(ModelCatalogStore(tmp.newFolder()))
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val calls = AtomicInteger(0)
+    coEvery { uncached.load(ProviderId.GROQ) } coAnswers {
+      if (calls.incrementAndGet() == 1) {
+        entered.complete(Unit)
+        release.await()
+      }
+      groq
+    }
+    val pampai = mockk<PampaiSettingsStore>(relaxed = true)
+    every { pampai.settings } returns MutableStateFlow(PampaiSettings())
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    val vm = AssistantSettingsViewModel(settings, keys, verifier, uncached, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+
+    val first = vm.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, freeOnly = false, chosenAtMillis = 1L))
+    pumpMainUntil { entered.isCompleted }
+
+    val second = vm.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, freeOnly = true, chosenAtMillis = 2L))
+    repeat(25) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(10)
+    }
+    release.complete(Unit)
+    pumpMainUntil { first.isCompleted && second.isCompleted }
+
+    val fast = AiModelStyles.plan(ProviderId.GROQ, groq, AiModelStyleChoice(style = AiModelStyle.FAST, freeOnly = true))
+    val after = current()
+    assertEquals(AiModelStyle.FAST, after.modelStyle.style)
+    assertEquals(true, after.modelStyle.freeOnly)
+    assertEquals(AiModelStyles.thinking(AiModelStyle.FAST), after.thinking)
+    assertEquals(fast.chat to (fast.deep ?: fast.chat),
+      after.chatModel(ProviderId.GROQ) to (after.deepModel(ProviderId.GROQ) ?: after.chatModel(ProviderId.GROQ)))
   }
 }

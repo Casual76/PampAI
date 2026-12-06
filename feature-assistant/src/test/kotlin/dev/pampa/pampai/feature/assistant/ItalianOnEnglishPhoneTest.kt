@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant
 import android.app.Application
 import android.app.LocaleManager
 import android.content.Context
+import android.os.LocaleList
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.Text
@@ -22,6 +23,7 @@ import java.util.Locale
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -97,6 +99,65 @@ class ItalianOnEnglishPhoneTest {
   @Test fun `un testo dell'engine in Compose - Indietro, non Back`() {
     assertEquals("Back", FluidLabels.fromResources(app.resources).back)
     val activity = Robolectric.buildActivity(ItalianActivity::class.java).setup().get()
+    activity.setContent {
+      PampaiTheme(EngineSettings()) {
+        Text(LocalFluidLabels.current.back + " · " + fluidLanguage().tag)
+      }
+    }
+    compose.onNodeWithText("Indietro · it").assertExists()
+  }
+
+  @Test
+  @Config(sdk = [35], qualifiers = "it-rIT", application = Application::class)
+  fun `C9 - su telefono gia' in italiano it-IT non sovrascrive applicationLocales`() {
+    val manager = app.getSystemService(LocaleManager::class.java)
+    assertTrue("applicationLocales parte vuoto su telefono italiano", manager.applicationLocales.isEmpty)
+    PampaiLanguage.install(app)
+    assertTrue("su it-IT applicationLocales deve restare vuoto: '${manager.applicationLocales.toLanguageTags()}'",
+      manager.applicationLocales.isEmpty)
+    assertEquals(FluidLanguage.Italian, FluidLanguage.of(app))
+  }
+
+  @Test
+  @Config(sdk = [35], qualifiers = "it-rCH", application = Application::class)
+  fun `C9 - su telefono gia' in italiano it-CH non sovrascrive applicationLocales`() {
+    val manager = app.getSystemService(LocaleManager::class.java)
+    assertTrue(manager.applicationLocales.isEmpty)
+    PampaiLanguage.install(app)
+    assertTrue("su it-CH applicationLocales deve restare vuoto: '${manager.applicationLocales.toLanguageTags()}'",
+      manager.applicationLocales.isEmpty)
+    assertEquals(FluidLanguage.Italian, FluidLanguage.of(app))
+  }
+
+  @Test
+  @Config(sdk = [35], qualifiers = "it-rIT", application = Application::class)
+  fun `C9 - su telefono italiano con applicationLocales non italiano rimette it`() {
+    val manager = app.getSystemService(LocaleManager::class.java)
+    manager.applicationLocales = LocaleList.forLanguageTags("en")
+    PampaiLanguage.install(app)
+    assertEquals("it", manager.applicationLocales.toLanguageTags())
+  }
+
+  @Test
+  @Config(sdk = [31], qualifiers = "en-rUS", application = Application::class)
+  fun `C9 - sotto Android 13 (API 31) su telefono inglese tutto e' in italiano`() {
+    assertEquals("il telefono API 31 e' davvero in inglese", FluidLanguage.English, FluidLanguage.of(app))
+    assertEquals(FluidLanguage.English, FluidLanguage.current)
+    assertEquals(FluidLanguage.Italian, FluidLanguage.of(PampaiLanguage.wrap(app)))
+
+    val activity = Robolectric.buildActivity(ItalianActivity::class.java).setup().get()
+    assertEquals(FluidLanguage.Italian, FluidLanguage.of(activity))
+
+    PampaiLanguage.install(app)
+    assertEquals(FluidLanguage.Italian, FluidLanguage.current)
+    Locale.setDefault(Locale.US)
+    PampaiLanguage.applyDefault()
+    assertEquals(FluidLanguage.Italian, FluidLanguage.current)
+
+    assertEquals(TransferNotificationPhrases.of(FluidLanguage.Italian).title, TransferNotificationPhrases.of(FluidLanguage.current).title)
+    val ask = AiAssistConsent.Step.Ask(packageName = "dev.pampa.prova", appName = "Prova", askApp = true, askPage = false)
+    assertEquals(ask.question(FluidLanguage.Italian), ask.question)
+
     activity.setContent {
       PampaiTheme(EngineSettings()) {
         Text(LocalFluidLabels.current.back + " · " + fluidLanguage().tag)

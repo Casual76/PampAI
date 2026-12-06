@@ -30,7 +30,18 @@ sealed interface BudgetExecutionResult<out T> {
 
 /** App-owned lifecycle around every transport. No content, credentials or profile rows are stored. */
 @Singleton
-class RuntimeBudgetCoordinator @Inject constructor(private val ledger: BudgetLedger, private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) {
+class RuntimeBudgetCoordinator private constructor(
+  private val ledger: BudgetLedger,
+  private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
+  @Suppress("unused") private val checkFreeOnly: (suspend (ProviderAttempt) -> String?)?,
+) {
+  @Inject constructor(
+    ledger: BudgetLedger,
+    db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
+    @Suppress("UNUSED_PARAMETER") freeOnly: FreeOnlyGuard,
+  ) : this(ledger, db, null)
+
+  constructor(ledger: BudgetLedger, db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) : this(ledger, db, null)
   private val process = UUID.randomUUID().toString()
   private val lock = Mutex()
   private val active = mutableSetOf<String>()

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettings
@@ -21,11 +22,14 @@ import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.Admission
+import dev.pampa.pampai.core.assistant.durable.AttemptReservation
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.receipts.OperationLedger
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
@@ -35,21 +39,25 @@ import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.voice.DualSttEngine
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
 import java.util.Collections
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -87,14 +95,19 @@ class FreeOnlyTest {
 
   /** La rete finta: registra i corpi e risponde «ok». */
   private class Net {
+    val urls = Collections.synchronizedList(mutableListOf<String>())
     val bodies = Collections.synchronizedList(mutableListOf<JsonObject>())
     val http: AiHttp = mockk<AiHttp>().also { http ->
       coEvery { http.postJson(any(), any(), any(), any(), any()) } coAnswers {
+        val url = arg<String>(0)
+        urls += url
         bodies += arg<JsonObject>(2)
         arg<(Int, Map<String, String>) -> Unit>(4).invoke(200, emptyMap())
-        AiResponse(200, Json.parseToJsonElement(COMPLETION), emptyMap(), RateLimitInfo.EMPTY)
+        val json = if (url.contains("/audio/transcriptions")) TRANSCRIPTION else COMPLETION
+        AiResponse(200, Json.parseToJsonElement(json), emptyMap(), RateLimitInfo.EMPTY)
       }
       every { http.postJsonStream(any(), any(), any(), any(), any(), any()) } answers {
+        urls += arg<String>(0)
         bodies += arg<JsonObject>(2)
         arg<(Int, Map<String, String>) -> Unit>(5).invoke(200, emptyMap())
         flowOf(CHUNK)
@@ -265,6 +278,144 @@ class FreeOnlyTest {
     assertNull("Groq non ha modelli a pagamento accanto ai gratuiti", FreeOnly.blocks(on, ProviderId.GROQ, request("llama-3.3-70b-versatile"), null))
   }
 
+  @Test fun `C2 - trascrizione vocale OpenRouter come unico STT a pagamento non parte con l'interruttore acceso`() = runBlocking {
+    fun wavIn(dir: File): File = File(dir, "voce.wav").apply { writeBytes(ByteArray(32) { 1 }) }
+
+    World(freeOnly = true).use { w ->
+      w.settings.setSttOrder(listOf(ProviderId.OPENROUTER))
+      val stt = DualSttEngine(context, w.factory, w.keys, mockk(relaxed = true), mockk(relaxed = true), FreeOnlyGuard(w.settings, w.catalogs))
+      val wav = wavIn(File(context.cacheDir, "stt-on-${UUID.randomUUID()}").apply { mkdirs() })
+      try {
+        val text = stt.transcribe(wav, "it", null, 1.5)
+        assertNull("con freeOnly acceso OpenRouter STT a pagamento non deve trascrivere", text)
+        assertTrue("nessun POST /audio/transcriptions verso OpenRouter: ${w.net.urls}",
+          w.net.urls.none { it.contains("/audio/transcriptions") })
+      } finally {
+        wav.parentFile?.deleteRecursively()
+      }
+    }
+
+    World(freeOnly = false).use { w ->
+      w.settings.setSttOrder(listOf(ProviderId.OPENROUTER))
+      val stt = DualSttEngine(context, w.factory, w.keys, mockk(relaxed = true), mockk(relaxed = true), FreeOnlyGuard(w.settings, w.catalogs))
+      val wav = wavIn(File(context.cacheDir, "stt-off-${UUID.randomUUID()}").apply { mkdirs() })
+      try {
+        val text = stt.transcribe(wav, "it", null, 1.5)
+        assertEquals("ciao dal cloud", text)
+        assertTrue("con freeOnly spento la trascrizione OpenRouter parte",
+          w.net.urls.any { it.contains("/audio/transcriptions") })
+      } finally {
+        wav.parentFile?.deleteRecursively()
+      }
+    }
+  }
+
+  @Test fun `C2 - trascrizione vocale OpenRouter come riserva STT dopo errore Groq non parte con l'interruttore acceso`() = runBlocking {
+    World(freeOnly = true).use { w ->
+      w.keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      w.keys.markVerified(ProviderId.GROQ, 1L)
+      w.settings.setSttOrder(listOf(ProviderId.GROQ, ProviderId.OPENROUTER))
+      coEvery { w.net.http.postMultipart(any(), any(), any(), any(), any(), any(), any()) } throws AiError.Server(503, "groq giu")
+      val stt = DualSttEngine(context, w.factory, w.keys, mockk(relaxed = true), mockk(relaxed = true), FreeOnlyGuard(w.settings, w.catalogs))
+      val dir = File(context.cacheDir, "stt-fallback-${UUID.randomUUID()}").apply { mkdirs() }
+      val wav = File(dir, "voce.wav").apply { writeBytes(ByteArray(32) { 2 }) }
+      try {
+        val text = stt.transcribe(wav, "it", null, 1.0)
+        assertNull("il failover STT verso OpenRouter a pagamento deve fermarsi con freeOnly acceso", text)
+        assertTrue("nessun POST /audio/transcriptions verso OpenRouter: ${w.net.urls}",
+          w.net.urls.none { it.contains("openrouter.ai") })
+      } finally {
+        dir.deleteRecursively()
+      }
+    }
+  }
+
+  @Test fun `C3 - freeOnly acceso durante la sospensione di ledger reserve ferma il POST e rilascia la riserva`() = runBlocking {
+    World(freeOnly = false).use { w ->
+      val inReserve = CompletableDeferred<Unit>()
+      val resumeReserve = CompletableDeferred<Unit>()
+      val spiedLedger = object : BudgetLedger(w.db) {
+        override suspend fun reserve(request: AttemptReservation, now: Long): Admission {
+          val admission = super.reserve(request, now)
+          inReserve.complete(Unit)
+          resumeReserve.await()
+          return admission
+        }
+      }
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val budgets = RuntimeBudgetCoordinator(spiedLedger, w.db, guard)
+      val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, PAID))
+      val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current().copy(openRouterFallbacks = emptyList()))!!
+      val wrapped = guard.wrap(ready)
+
+      val call = async(Dispatchers.Default) {
+        runCatching {
+          budgets.foreground(policy) {
+            wrapped.provider.complete(ChatRequest(PAID, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
+          }
+        }
+      }
+      try {
+        withTimeout(5_000) { inReserve.await() }
+        w.settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+        resumeReserve.complete(Unit)
+
+        val outcome = withTimeout(5_000) { call.await() }
+        assertTrue("atteso ProviderAdmissionDenied, avuto: ${outcome.exceptionOrNull()}", outcome.exceptionOrNull() is ProviderAdmissionDenied)
+        assertEquals("nessun POST HTTP deve partire dopo l'accensione di freeOnly", emptyList<JsonObject>(), w.net.bodies.toList())
+        val attempts = w.db.durable().attempts(0L, Long.MAX_VALUE)
+        assertTrue("nessuna riserva deve restare appesa: $attempts",
+          attempts.all { it.state == "NOT_DISPATCHED" && it.chargedRequests == 0L && it.chargedTokens == 0L })
+      } finally {
+        resumeReserve.complete(Unit)
+      }
+    }
+  }
+
+  @Test fun `C3 - turno iniziato con freeOnly spento e riserve a pagamento si ferma quando freeOnly si accende a runtime`() = runBlocking {
+    World(freeOnly = false).use { w ->
+      w.settings.setOpenRouterFallbacks(listOf(PAID))
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val ready = w.factory.build(ProviderId.OPENROUTER, w.settings.current())!!
+      val wrapped = guard.wrap(ready)
+
+      // L'utente accende «Solo modelli gratuiti» prima dello step successivo o di autoTitle.
+      w.settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+
+      val completeErr = runCatching {
+        wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("titolo"))))))
+      }.exceptionOrNull()
+      assertTrue("complete deve bloccare la riserva a pagamento gia' montata sul client: $completeErr",
+        completeErr is AiError.RateLimited && completeErr.freeModelCap)
+
+      val streamErr = runCatching {
+        wrapped.provider.stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("step 2")))))).toList()
+      }.exceptionOrNull()
+      assertTrue("stream deve bloccare la riserva a pagamento gia' montata sul client: $streamErr",
+        streamErr is AiError.RateLimited && streamErr.freeModelCap)
+
+      assertEquals("nessun POST HTTP con riserve a pagamento: ${w.net.models()}", emptyList<JsonObject>(), w.net.bodies.toList())
+    }
+  }
+
+  @Test fun `C3 caso inverso - spegnere freeOnly dopo un catalogo senza gratuiti non trattiene NoFreeModels al turno successivo`() = runBlocking {
+    val paidOnly = ModelCatalogue(listOf(
+      ModelInfo(PAID, "Solo a pagamento", ModelKind.CHAT, contextWindow = 128_000, pricePromptPerM = 3.0, priceCompletionPerM = 15.0),
+    ), emptyList())
+    World(freeOnly = true).use { w ->
+      w.catalogs.save(ProviderId.OPENROUTER, paidOnly)
+      w.settings.setChatModel(ProviderId.OPENROUTER, PAID)
+      val blocked = w.ask { cid -> AssistantRequest(cid, "primo turno", AskMode.TEXT) }
+      assertNull(blocked.answer)
+      assertEquals(emptyList<String>(), paidSent(w.net, PAID))
+
+      w.settings.setModelStyle(AiModelStyleChoice(freeOnly = false))
+      val allowed = w.ask { cid -> AssistantRequest(cid, "secondo turno", AskMode.TEXT) }
+      assertNotNull("spento freeOnly, il turno successivo ricostruisce il provider senza NoFreeModels", allowed.answer)
+      assertTrue("il modello a pagamento parte ora che freeOnly e' spento", paidSent(w.net, PAID).isNotEmpty())
+    }
+  }
+
   companion object {
     const val FREE = "vendor/gratuito:free"
     const val PAID = "vendor/costoso"
@@ -278,9 +429,12 @@ class FreeOnlyTest {
       ModelInfo(PAID_VISION, "Costoso che vede", ModelKind.CHAT, contextWindow = 128_000, supportsVision = true, visionVerified = true,
         pricePromptPerM = 1.0, priceCompletionPerM = 4.0),
       ModelInfo("vendor/sconosciuto", "Prezzo sconosciuto", ModelKind.CHAT, contextWindow = 32_768),
-    ), emptyList())
+    ), listOf(
+      ModelInfo(AiDefaults.OPENROUTER_STT, "Whisper Large v3", ModelKind.STT, free = false, pricePromptPerM = 1.0, priceCompletionPerM = 1.0),
+    ))
 
     private const val COMPLETION = """{"id":"prova","model":"prova","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}"""
+    private const val TRANSCRIPTION = """{"text":"ciao dal cloud"}"""
     private const val CHUNK = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
   }
 }

@@ -13,6 +13,7 @@ import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import androidx.media3.session.SessionToken
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -33,7 +34,11 @@ data class NowPlaying(val item: MusicItem?, val playing: Boolean, val positionMi
  * come vuole media3; la connessione e' pigra e scade in cinque secondi.
  */
 @Singleton
-class FluidifyClient @Inject constructor(@ApplicationContext private val context: Context) {
+class FluidifyClient @Inject constructor(
+  @ApplicationContext private val context: Context,
+  @Suppress("unused") private val variant: PampaiVariant,
+) {
+  constructor(context: Context) : this(context, PampaiVariant.Release)
 
   private var browser: MediaBrowser? = null
 

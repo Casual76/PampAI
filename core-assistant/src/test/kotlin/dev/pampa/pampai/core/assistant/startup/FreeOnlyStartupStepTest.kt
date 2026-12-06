@@ -7,7 +7,9 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
@@ -20,15 +22,34 @@ import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.AreaModel
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
+import dev.pampa.pampai.core.assistant.durable.DurableFoundation
+import dev.pampa.pampai.core.assistant.durable.ResearchJob
+import dev.pampa.pampai.core.assistant.research.AreaReadPlan
+import dev.pampa.pampai.core.assistant.research.ResearchRead
+import dev.pampa.pampai.core.assistant.research.ResearchSetup
+import dev.pampa.pampai.core.assistant.research.SourceSelection
+import dev.pampa.pampai.core.assistant.runtime.ModelsMaintenance
+import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
+import io.mockk.verify
 import java.io.File
 import java.util.UUID
 import javax.inject.Provider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -180,6 +201,143 @@ class FreeOnlyStartupStepTest {
         context.getSharedPreferences(FreeOnlyStartupStep.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
         FreeOnlyStartupStep(context, w.settings, w.catalogs, Provider { db }).run()
         assertEquals(false, w.written())
+      } finally {
+        db.close()
+      }
+    }
+  }
+
+  @Test fun `C4 - un aiuto a pagamento salvato in aria_research_plans mantiene freeOnly spento`() = runBlocking {
+    World().use { w ->
+      val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+      val area = "musica-d1-${UUID.randomUUID()}"
+      val setup = ResearchSetup(context, DurableFoundation(db), RuntimeBudgetCoordinator(BudgetLedger(db), db))
+      try {
+        val read = ResearchRead(
+          SourceSelection("synthetic.music", "synthetic.music.tools", "fluidify", "account-A", area = area),
+          "history_records",
+          buildJsonObject { put("account", "account-A"); put("from", "0"); put("until", "1000") },
+        )
+        setup.savePlan(
+          AreaReadPlan(
+            area = area,
+            reads = listOf(read),
+            provider = ProviderId.GROQ.name,
+            model = "qwen/qwen3.8-27b",
+            helperProvider = ProviderId.OPENROUTER.name,
+            helperModel = PAID,
+          ),
+        )
+        w.catalogs.save(ProviderId.OPENROUTER, CATALOGUE)
+        context.getSharedPreferences(FreeOnlyStartupStep.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        FreeOnlyStartupStep(context, w.settings, w.catalogs, Provider { db }).run()
+        assertEquals("l'aiuto a pagamento in aria_research_plans deve spegnere freeOnly", false, w.written())
+      } finally {
+        setup.removePlan(area)
+        db.close()
+      }
+    }
+  }
+
+  @Test fun `C4 - un job attivo in aria_jobs con modello OpenRouter a pagamento mantiene freeOnly spento`() = runBlocking {
+    World().use { w ->
+      val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+      try {
+        db.durable().createJob(
+          ResearchJob(
+            id = "job-d1-1",
+            conversationId = null,
+            area = "scuola",
+            intent = "RESEARCH",
+            execution = "BACKGROUND",
+            objective = "prova",
+            provider = ProviderId.GROQ.name,
+            model = "qwen/qwen3.8-27b",
+            effort = null,
+            helperProvider = ProviderId.OPENROUTER.name,
+            helperModel = PAID,
+            maxSteps = 4,
+            maxRecords = 50,
+            learningEpoch = 0L,
+            state = "READY",
+          ),
+        )
+        w.catalogs.save(ProviderId.OPENROUTER, CATALOGUE)
+        context.getSharedPreferences(FreeOnlyStartupStep.PREFS, Context.MODE_PRIVATE).edit().clear().commit()
+        FreeOnlyStartupStep(context, w.settings, w.catalogs, Provider { db }).run()
+        assertEquals("un job attivo con modello OpenRouter a pagamento deve spegnere freeOnly", false, w.written())
+      } finally {
+        db.close()
+      }
+    }
+  }
+
+  @Test fun `C4 - STT OpenRouter esplicito a pagamento spegne freeOnly, ma il solo default lo lascia acceso`() = runBlocking {
+    val withStt = CATALOGUE.copy(
+      stt = listOf(ModelInfo(AiDefaults.OPENROUTER_STT, "Whisper Large v3", ModelKind.STT, free = false, pricePromptPerM = 1.0, priceCompletionPerM = 1.0)),
+    )
+    // Senza scelta STT esplicita: il default incorporato non deve spegnere freeOnly.
+    World().use { w ->
+      w.step(withStt).run()
+      assertEquals("senza scelta STT esplicita freeOnly resta acceso", true, w.written())
+    }
+    // Con scelta STT OpenRouter esplicita a pagamento: freeOnly si spegne.
+    World().use { w ->
+      w.settings.setSttModel(ProviderId.OPENROUTER, AiDefaults.OPENROUTER_STT)
+      w.step(withStt).run()
+      assertEquals("con STT OpenRouter a pagamento salvato esplicitamente freeOnly si spegne", false, w.written())
+    }
+  }
+
+  @Test fun `C4 - ModelsMaintenance attende DataStartup prima di eseguire refreshIfStale`() = runBlocking {
+    World().use { w ->
+      w.keys.set(ProviderId.OPENROUTER, "chiave-di-prova-openrouter")
+      w.keys.markVerified(ProviderId.OPENROUTER, 1L)
+      val entered = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      val blockingStep = object : DataStartupStep {
+        override val key = "d1_gate"
+        override val order = 10
+        override val once = false
+        override suspend fun run() {
+          entered.complete(Unit)
+          release.await()
+        }
+      }
+      val marks = object : DataStartupMarks {
+        override fun isDone(key: String) = false
+        override fun markDone(key: String) = Unit
+      }
+      val startup = DataStartup(setOf(blockingStep), marks, Dispatchers.IO)
+      val verifier = mockk<AiKeyVerifier>(relaxed = true)
+      coEvery { verifier.refreshIfStale(any(), any()) } returns CATALOGUE
+
+      val startupJob = async(Dispatchers.Default) { startup.ensureStarted() }
+      try {
+        withTimeout(5_000) { entered.await() }
+
+        val maintenance = ModelsMaintenance(w.keys, verifier, startup)
+        val maintenanceJob = async(Dispatchers.Default) { maintenance.runDaily() }
+        delay(150)
+        coVerify(exactly = 0) { verifier.refreshIfStale(any(), any()) }
+
+        release.complete(Unit)
+        withTimeout(5_000) { startupJob.await() }
+        withTimeout(5_000) { maintenanceJob.await() }
+        coVerify(exactly = 1) { verifier.refreshIfStale(ProviderId.OPENROUTER, any()) }
+      } finally {
+        release.complete(Unit)
+      }
+    }
+  }
+
+  @Test fun `C4 - FreeOnlyStartupStep non apre SharedPreferences nel costruttore`() {
+    World().use { w ->
+      val fakeContext = mockk<Context>(relaxed = true)
+      val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+      try {
+        FreeOnlyStartupStep(fakeContext, w.settings, w.catalogs, Provider { db })
+        verify(exactly = 0) { fakeContext.getSharedPreferences(any(), any()) }
       } finally {
         db.close()
       }

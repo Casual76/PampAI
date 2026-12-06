@@ -36,6 +36,9 @@ private val Context.researchPlans by preferencesDataStore("aria_research_plans")
     val revised = plan.copy(revision = UUID.randomUUID().toString())
     foundation.changePolicy { store.edit { it[stringPreferencesKey(plan.area)] = researchJson.encodeToString(AreaReadPlan.serializer(), revised) } }
   }
+  internal suspend fun removePlan(area: String) {
+    store.edit { it.remove(stringPreferencesKey(area)) }
+  }
   suspend fun configure(configuration: AreaConfiguration, models: List<AreaModel>) {
     val plan = plan(configuration.area)
     if (configuration.enabled) requireResearch(plan != null && plan.profilingConsent && models.any { it.provider == plan.provider && it.model == plan.model }, "EXPLICIT_PLAN_REQUIRED")

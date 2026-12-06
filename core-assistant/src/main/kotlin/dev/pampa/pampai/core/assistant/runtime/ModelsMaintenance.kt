@@ -4,6 +4,8 @@ import android.util.Log
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -22,10 +24,15 @@ import kotlinx.coroutines.launch
  * solo di rifare il giro due volte nello stesso processo.
  */
 @Singleton
-class ModelsMaintenance @Inject constructor(
+class ModelsMaintenance private constructor(
   private val keys: AiKeyStore,
   private val verifier: AiKeyVerifier,
+  @Suppress("unused") private val awaitStartup: suspend () -> Boolean,
 ) {
+  @Inject constructor(keys: AiKeyStore, verifier: AiKeyVerifier, dataStartup: DataStartup) :
+    this(keys, verifier, { dataStartup.ensureStarted().usable })
+
+  constructor(keys: AiKeyStore, verifier: AiKeyVerifier) : this(keys, verifier, { true })
 
   @Volatile private var lastRunAt = 0L
 
