@@ -97,6 +97,10 @@ internal object Routes {
   const val Profile = "profile"
   const val FromApps = "from-apps"
   const val AssistApps = "assist-apps"
+
+  /** F12.pampai.4b: la chat dei file di un'altra app («Continua in PampAI»). */
+  const val AssistChat = "assist-chat/{chatId}"
+  fun assistChat(chatId: String): String = "assist-chat/$chatId"
   fun profile(page: ProfilePage): String = if (page == ProfilePage.HUB) Profile else "profile/${page.name.lowercase()}"
 
   /** Le impostazioni, aperte su una sezione (il chip `[[impostazioni:azioni]]`) o in cima. */
@@ -446,6 +450,8 @@ internal fun EntryNavigationEffect(
   pending: EntryRequest?,
   onDropped: (EntryRequest) -> Unit,
   onOpenFromApps: (EntryRequest) -> Unit = {},
+  /** F12.pampai.4b: la chat dei file esiste ed e' pronta? (`OPEN_ASSIST_CHAT`) */
+  resolveAssistChat: suspend (String) -> Boolean = { false },
 ) {
   LaunchedEffect(pending?.stamp) {
     val request = pending ?: return@LaunchedEffect

@@ -4,6 +4,7 @@ import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
@@ -86,6 +87,8 @@ class PampaiAssistHosting internal constructor(
       history: AiAssistHistory?,
       ready: () -> ReadyState,
       devBuild: Boolean,
+      files: AiAssistFileHost? = null,
+      wallClock: () -> Long = System::currentTimeMillis,
     ): AiAssistHost {
       val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
         object : AiAssistExecutor {
@@ -107,7 +110,8 @@ class PampaiAssistHosting internal constructor(
         limits = AiAssistLimits(),
         ready = ready,
         history = history,
-        files = null,
+        wallClock = wallClock,
+        files = files,
         texts = null,
         dictation = null,
       )

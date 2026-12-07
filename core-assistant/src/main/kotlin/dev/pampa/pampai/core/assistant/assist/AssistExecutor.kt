@@ -83,6 +83,8 @@ class AssistExecutor internal constructor(
   private val contexts: AssistToolContexts,
   private val clock: () -> Long = System::currentTimeMillis,
   private val onSessionStart: ((requestId: String, app: String) -> Unit)? = null,
+  /** F12.pampai.4b: le chat dei file (protocollo 4); null: l'esecutore rifiuta le domande con una chat. */
+  private val files: dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns? = null,
 ) : AiAssistExecutor {
 
   @Inject constructor(

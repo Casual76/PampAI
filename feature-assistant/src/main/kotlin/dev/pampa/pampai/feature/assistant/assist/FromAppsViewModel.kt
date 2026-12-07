@@ -30,6 +30,8 @@ data class FromAppsGroup(
   val label: String,
   val icon: ImageBitmap? = null,
   val entries: List<AiAssistHistoryEntry>,
+  /** F12.pampai.4b: le chat dei file (protocollo 4) dell'app, pronte. */
+  val chats: List<FromAppsFileChat> = emptyList(),
 )
 
 /**

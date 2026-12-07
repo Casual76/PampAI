@@ -132,6 +132,8 @@ internal fun FromAppsScreen(
   initialApp: String? = null,
   actionError: String? = null,
   onDismissError: () -> Unit = {},
+  onOpenChat: (String) -> Unit = {},
+  onDeleteChat: (String) -> Unit = {},
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }

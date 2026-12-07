@@ -271,6 +271,8 @@ internal class ExecutorKit(
   budgets: RuntimeBudgetCoordinator? = null,
   /** Il catalogo montato, se non e' quello delle due app finte ([apps]). */
   catalog: (() -> dev.pampa.pampai.core.assistant.tools.MountedCatalog)? = null,
+  /** F12.pampai.4b: le chat dei file (protocollo 4), se la prova le usa. */
+  files: dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns? = null,
 ) {
   val harness = EngineHarness(context, db, scope)
   val settingsStore: AiSettingsStore = mockk<AiSettingsStore>().also { s ->
@@ -290,6 +292,7 @@ internal class ExecutorKit(
     budgets = this.budgets,
     usage = AssistUsage(db.usageEvents()),
     contexts = contexts,
+    files = files,
   )
 }
 
