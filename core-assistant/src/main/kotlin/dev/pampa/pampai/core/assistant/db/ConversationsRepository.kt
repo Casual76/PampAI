@@ -18,6 +18,8 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import java.io.File
 import java.util.UUID
@@ -93,6 +95,8 @@ data class Message(
   /** Quale versione e' fra le sue sorelle ("‹ 2/3 ›"); null quando ce n'e' una sola. */
   val version: Version? = null,
   val receipts: List<ToolReceipt> = emptyList(),
+  /** Card «Ho ricordato…» / «Vuoi che lo ricordi?» legate a questa risposta, persistenti dopo riavvio. */
+  val memoryNotices: List<PersistedMemoryNotice> = emptyList(),
 )
 
 /**
@@ -774,6 +778,31 @@ class ConversationsRepository @Inject constructor(
     withContext(Dispatchers.IO) { paths.forEach { runCatching { File(it).delete() } } }
   }
 
+  /** Aggiunge o sostituisce per id le card memoria legate a un messaggio assistente in `messages.memoryNoticesJson`. */
+  suspend fun appendMemoryNotices(messageId: Long, added: List<PersistedMemoryNotice>) {
+    if (added.isEmpty()) return
+    db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+    }
+  }
+
+  /** Aggiorna una singola card memoria persistita su [messageId] (es. dopo Annulla, Ricorda, No, scadenza o rifiuto). */
+  suspend fun updateMemoryNotice(messageId: Long, noticeId: String, transform: (PersistedMemoryNotice) -> PersistedMemoryNotice) {
+    db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson)
+      if (existing.none { it.id == noticeId }) return@withTransaction
+      val updated = existing.map { if (it.id == noticeId) transform(it) else it }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, updated))
+    }
+  }
+
   private fun decodeChips(raw: String?): List<AnswerChip> =
     raw?.let { runCatching { json.decodeFromString<List<ChipJson>>(it) }.getOrNull() }?.map { AnswerChip(it.id, it.value) } ?: emptyList()
 
@@ -801,6 +830,7 @@ class ConversationsRepository @Inject constructor(
     attachments = attachments,
     parentId = parentId,
     version = version,
+    memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
   )
 
   private fun RunEntity.toModel(): Run {
