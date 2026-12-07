@@ -210,7 +210,7 @@ class ResearchConsumerTest {
   @Test fun forgetDuringSynthesisRejectsLateCommitAndDeletesEvidence() = runBlocking {
     Fixture().use { f ->
       val r = f.music(); val (_, id) = f.admitted(listOf(r)); f.runner.runTranche(id)
-      f.beforeModel = { f.profile.forget("fluidify.history_records") }
+      f.beforeModel = { f.profile.forgetAndExclude("fluidify.history_records") }
       assertTrue(f.runner.runTranche(id) is TrancheResult.Suspended)
       assertTrue(f.db.durable().jobEvidence(id).isEmpty())
       assertTrue(f.profile.exclusions.first().isNotEmpty())

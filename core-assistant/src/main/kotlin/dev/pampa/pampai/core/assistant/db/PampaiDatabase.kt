@@ -78,6 +78,8 @@ data class MessageEntity(
    * frecce si riapre la foglia piu' recente del suo sottoalbero: il ramo dove si era rimasti.
    */
   @ColumnInfo(defaultValue = "0") val selectedAtMillis: Long = 0L,
+  /** Card «Ho ricordato…» / «Vuoi che lo ricordi?» legate alla risposta (JSON), persistenti dopo riavvio. */
+  @ColumnInfo(defaultValue = "NULL") val memoryNoticesJson: String? = null,
 )
 
 @Entity(tableName = "attachments", indices = [Index("messageId")])
@@ -148,6 +150,8 @@ data class MemoryEntity(
   val createdAtMillis: Long,
   val sourceConversationId: Long?,
   val pinned: Boolean = false,
+  /** Marcato vero quando il ricordo passato (o tutto) e' stato dimenticato: un nuovo passaggio non lo fa tornare. */
+  @ColumnInfo(defaultValue = "0") val forgotten: Boolean = false,
 )
 
 /** Un promemoria di PampAI: una notifica a un'ora, una volta o ricorrente. */
@@ -271,6 +275,9 @@ interface MessageDao {
   @Query("UPDATE messages SET selectedAtMillis = :atMillis WHERE id = :id")
   suspend fun setSelectedAt(id: Long, atMillis: Long)
 
+  @Query("UPDATE messages SET memoryNoticesJson = :json WHERE id = :id")
+  suspend fun setMemoryNotices(id: Long, json: String?)
+
   @Query("DELETE FROM messages WHERE id IN (:ids)")
   suspend fun deleteByIds(ids: List<Long>)
 
@@ -368,17 +375,36 @@ interface UsageEventDao {
 
 @Dao
 interface MemoryDao {
-  @Query("SELECT * FROM memories ORDER BY pinned DESC, createdAtMillis DESC")
+  @Query("SELECT * FROM memories WHERE forgotten = 0 ORDER BY pinned DESC, createdAtMillis DESC")
   fun observeAll(): Flow<List<MemoryEntity>>
 
-  @Query("SELECT * FROM memories ORDER BY pinned DESC, createdAtMillis DESC")
+  @Query("SELECT * FROM memories WHERE forgotten = 0 ORDER BY pinned DESC, createdAtMillis DESC")
   suspend fun listAll(): List<MemoryEntity>
+
+  @Query("SELECT * FROM memories WHERE forgotten = 0 ORDER BY id ASC")
+  suspend fun listActiveForMigration(): List<MemoryEntity>
+
+  @Query("SELECT COUNT(*) FROM memories")
+  suspend fun countAll(): Int
 
   @Insert
   suspend fun insert(entity: MemoryEntity): Long
 
   @Update
   suspend fun update(entity: MemoryEntity)
+
+  /** F12.pampai.3 (R8): aggiorna solo il testo di una riga ancora attiva, senza rischiare di riattivare `forgotten`. */
+  @Query("UPDATE memories SET text = :text WHERE id = :id AND forgotten = 0")
+  suspend fun updateTextIfActive(id: Long, text: String)
+
+  @Query("UPDATE memories SET forgotten = 1 WHERE id = :id")
+  suspend fun markForgotten(id: Long)
+
+  @Query("UPDATE memories SET forgotten = 1")
+  suspend fun markAllForgotten()
+
+  @Query("UPDATE memories SET forgotten = 0 WHERE id = :id")
+  suspend fun markActive(id: Long)
 
   @Query("DELETE FROM memories WHERE id = :id")
   suspend fun delete(id: Long)
@@ -413,10 +439,15 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 7
+const val PAMPAI_DB_VERSION = 8
 
 @Database(
-  autoMigrations = [androidx.room.AutoMigration(from = 4, to = 5), androidx.room.AutoMigration(from = 5, to = 6), androidx.room.AutoMigration(from = 6, to = 7)],
+  autoMigrations = [
+    androidx.room.AutoMigration(from = 4, to = 5),
+    androidx.room.AutoMigration(from = 5, to = 6),
+    androidx.room.AutoMigration(from = 6, to = 7),
+    androidx.room.AutoMigration(from = 7, to = 8),
+  ],
   entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,

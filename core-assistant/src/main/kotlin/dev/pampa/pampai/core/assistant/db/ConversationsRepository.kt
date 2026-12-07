@@ -18,6 +18,9 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import java.io.File
 import java.util.UUID
@@ -93,6 +96,8 @@ data class Message(
   /** Quale versione e' fra le sue sorelle ("‹ 2/3 ›"); null quando ce n'e' una sola. */
   val version: Version? = null,
   val receipts: List<ToolReceipt> = emptyList(),
+  /** Card «Ho ricordato…» / «Vuoi che lo ricordi?» legate a questa risposta, persistenti dopo riavvio. */
+  val memoryNotices: List<PersistedMemoryNotice> = emptyList(),
 )
 
 /**
@@ -257,6 +262,7 @@ class ConversationsRepository @Inject constructor(
   private val json: Json,
   private val db: PampaiDatabase,
 ) {
+  private val shareProvenance = SharedMessageProvenance(context)
 
   fun observeConversations(): Flow<List<Conversation>> = conversationDao.observeAll().map { list -> list.map { it.toModel() } }
 
@@ -309,6 +315,17 @@ class ConversationsRepository @Inject constructor(
   suspend fun activeLeaf(conversationId: Long): Long? {
     val conversation = conversationDao.get(conversationId) ?: return null
     return MessageTree.leafOf(messageDao.listByConversation(conversationId), conversation.activeLeafId)
+  }
+
+  /**
+   * F12.pampai.3 (C8): vero se il messaggio [messageId] esiste ancora ed e' sul ramo attivo della conversazione
+   * [conversationId]. Il dopo-turno della memoria non scrive niente per un messaggio cancellato, modificato,
+   * rigenerato o lasciato su un altro ramo.
+   */
+  suspend fun isOnActivePath(conversationId: Long, messageId: Long): Boolean = db.withTransaction {
+    val conversation = conversationDao.get(conversationId) ?: return@withTransaction false
+    val all = messageDao.listByConversation(conversationId)
+    MessageTree.path(all, conversation.activeLeafId).any { it.message.id == messageId }
   }
 
   /** Gli allegati di un messaggio riletti dal disco, pronti per il modello; quelli spariti si saltano. */
@@ -699,7 +716,10 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteByConversation(conversationId)
       conversationDao.delete(conversationId)
     }
-    withContext(Dispatchers.IO) { files.forEach { runCatching { File(it).delete() } } }
+    withContext(Dispatchers.IO) {
+      files.forEach { runCatching { File(it).delete() } }
+      shareProvenance.clearConversation(conversationId)
+    }
   }
 
   /**
@@ -726,7 +746,10 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteAll()
       conversationDao.deleteAll()
     }
-    withContext(Dispatchers.IO) { File(context.filesDir, "attachments").deleteRecursively() }
+    withContext(Dispatchers.IO) {
+      File(context.filesDir, "attachments").deleteRecursively()
+      shareProvenance.clearAll()
+    }
   }
 
   private fun userMessage(conversationId: Long, text: String, mode: AskMode, now: Long, parentId: Long?) = MessageEntity(
@@ -774,6 +797,95 @@ class ConversationsRepository @Inject constructor(
     withContext(Dispatchers.IO) { paths.forEach { runCatching { File(it).delete() } } }
   }
 
+  /**
+   * Aggiunge o sostituisce per id le card memoria legate a un messaggio assistente in `messages.memoryNoticesJson`.
+   * R9: torna `true` se il messaggio esiste ed e' stato aggiornato (o [added] e' vuoto), `false` se e' sparito.
+   */
+  suspend fun appendMemoryNotices(messageId: Long, added: List<PersistedMemoryNotice>): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
+    }
+  }
+
+  /**
+   * R9: aggiunge le card memoria su [messageId] nella stessa transazione in cui verifica che la conversazione e il
+   * messaggio esistano ancora sul ramo attivo. Torna `false` se la chat e' stata cancellata o il ramo e' cambiato.
+   */
+  suspend fun appendMemoryNoticesIfOnActivePath(
+    conversationId: Long,
+    messageId: Long,
+    added: List<PersistedMemoryNotice>,
+  ): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val conversation = conversationDao.get(conversationId) ?: return@withTransaction false
+      val all = messageDao.listByConversation(conversationId)
+      if (MessageTree.path(all, conversation.activeLeafId).none { it.message.id == messageId }) {
+        return@withTransaction false
+      }
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
+    }
+  }
+
+  /**
+   * R9: variante per il replay dell'outbox (con il solo `messageId`): risale alla conversazione nella stessa transazione
+   * e scrive solo se il messaggio esiste ed e' ancora sul ramo attivo.
+   */
+  suspend fun appendMemoryNoticesIfOnActivePath(
+    messageId: Long,
+    added: List<PersistedMemoryNotice>,
+  ): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
+      val conversation = conversationDao.get(entity.conversationId) ?: return@withTransaction false
+      val all = messageDao.listByConversation(entity.conversationId)
+      if (MessageTree.path(all, conversation.activeLeafId).none { it.message.id == messageId }) {
+        return@withTransaction false
+      }
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
+    }
+  }
+
+  /** R11: vero se [messageId] e' la prima domanda utente (radice) della conversazione [conversationId]. */
+  suspend fun isFirstUserMessage(conversationId: Long, messageId: Long): Boolean {
+    val firstUser = messageDao.listByConversation(conversationId)
+      .firstOrNull { it.role == MessageRole.USER.name && it.parentId == null }
+    return firstUser?.id == messageId
+  }
+
+  /** Aggiorna una singola card memoria persistita su [messageId] (es. dopo Annulla, Ricorda, No, scadenza o rifiuto). */
+  suspend fun updateMemoryNotice(messageId: Long, noticeId: String, transform: (PersistedMemoryNotice) -> PersistedMemoryNotice) {
+    db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson)
+      if (existing.none { it.id == noticeId }) return@withTransaction
+      val updated = existing.map { if (it.id == noticeId) transform(it) else it }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, updated))
+    }
+  }
+
   private fun decodeChips(raw: String?): List<AnswerChip> =
     raw?.let { runCatching { json.decodeFromString<List<ChipJson>>(it) }.getOrNull() }?.map { AnswerChip(it.id, it.value) } ?: emptyList()
 
@@ -801,6 +913,7 @@ class ConversationsRepository @Inject constructor(
     attachments = attachments,
     parentId = parentId,
     version = version,
+    memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
   )
 
   private fun RunEntity.toModel(): Run {

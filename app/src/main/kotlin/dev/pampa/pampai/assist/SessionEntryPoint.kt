@@ -6,6 +6,7 @@ import dagger.hilt.components.SingletonComponent
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
+import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -23,6 +24,8 @@ interface SessionEntryPoint {
   fun dataStartup(): DataStartup
   fun runtime(): dagger.Lazy<AssistantRuntime>
   fun conversations(): dagger.Lazy<ConversationsRepository>
+  /** F12.pampai.3 (C9): la sessione chiude lo snapshot D4 = B della conversazione che lascia. Pigro come il runtime. */
+  fun engine(): dagger.Lazy<AssistantEngine>
   fun screen(): ScreenContextStore
   fun pampaiSettings(): PampaiSettingsStore
   fun engineSettings(): EngineSettingsStore

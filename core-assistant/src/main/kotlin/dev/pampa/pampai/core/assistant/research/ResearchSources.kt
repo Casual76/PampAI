@@ -3,12 +3,15 @@ package dev.pampa.pampai.core.assistant.research
 import android.os.SystemClock
 import dev.antigravity.fluidengine.ai.bridge.RemoteHost
 import dev.antigravity.fluidengine.ai.bridge.RemoteResult
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.durable.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.*
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
 interface ResearchClock { fun wall(): Long; fun tick(): Long }
@@ -44,9 +47,39 @@ internal data class CheckedReceipt(val grantId: String, val selection: SourceSel
 internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteHost, val capability: String,
   val lease: String, val generation: String, val key: String, val epoch: Long, val capDeadline: Long)
 
-@Singleton class ResearchSources @Inject constructor(private val transport: ResearchTransport,
-  private val foundation: DurableFoundation, private val receipts: VerifiedSourceReceiptCache, private val clock: ResearchClock,
-  private val connections: ResearchConnections) {
+@Singleton class ResearchSources private constructor(
+  private val transport: ResearchTransport,
+  private val foundation: DurableFoundation,
+  private val receipts: VerifiedSourceReceiptCache,
+  private val clock: ResearchClock,
+  private val connections: ResearchConnections,
+  private val memoryProvider: (() -> MemoryRepository)?,
+) {
+  @Inject constructor(
+    transport: ResearchTransport,
+    foundation: DurableFoundation,
+    receipts: VerifiedSourceReceiptCache,
+    clock: ResearchClock,
+    connections: ResearchConnections,
+    memory: Provider<MemoryRepository>,
+  ) : this(transport, foundation, receipts, clock, connections, { memory.get() })
+
+  constructor(
+    transport: ResearchTransport,
+    foundation: DurableFoundation,
+    receipts: VerifiedSourceReceiptCache,
+    clock: ResearchClock,
+    connections: ResearchConnections,
+  ) : this(transport, foundation, receipts, clock, connections, null)
+
+  internal constructor(
+    transport: ResearchTransport,
+    foundation: DurableFoundation,
+    receipts: VerifiedSourceReceiptCache,
+    clock: ResearchClock,
+    connections: ResearchConnections,
+    memory: MemoryRepository,
+  ) : this(transport, foundation, receipts, clock, connections, { memory })
   private val lock = Mutex()
   private val captured = mutableMapOf<String, CapturedSourceRead>()
   private suspend fun hosts(): List<RemoteHost> {
@@ -125,7 +158,7 @@ internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteH
       }
       val receipt = receipts.current(c.key) ?: throw ResearchUnavailable("PROOF_EXPIRED")
       if (g.generationProof != c.generation) {
-        receipts.invalidate(g.id); foundation.revoke(g.id); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
+        receipts.invalidate(g.id); foundation.revoke(g.id); forgetGrantInMemory(g.id); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
       }
       renewGrant(g, receipt)
     }
@@ -135,7 +168,30 @@ internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteH
     else requireResearch(receipts.valid(g, clock.wall()), "PROOF_EXPIRED")
   }
   suspend fun revoke(grantId: String) = lock.withLock {
-    receipts.invalidate(grantId); captured.entries.removeAll { it.value.read.grantId == grantId }; foundation.revoke(grantId)
+    receipts.invalidate(grantId); captured.entries.removeAll { it.value.read.grantId == grantId }; foundation.revoke(grantId); forgetGrantInMemory(grantId)
+  }
+
+  /**
+   * F12.pampai.3 (C3): fa [block] solo se le fonti [expected] valgono ancora (accese, stessa versione e stessa
+   * generazione), sotto lo stesso lucchetto di [revoke]: una revoca non cade mai fra il controllo e la scrittura nella
+   * memoria. Torna null (senza fare niente) se una fonte non vale piu'.
+   */
+  internal suspend fun <T> withLiveGrants(expected: List<SourceGrant>, block: suspend () -> T): T? = lock.withLock {
+    val live = expected.all { e ->
+      foundation.grant(e.id)?.let { it.enabled && it.version == e.version && it.generationProof == e.generationProof } == true
+    }
+    if (live) block() else null
+  }
+
+  private suspend fun forgetGrantInMemory(grantId: String) {
+    val memory = memoryProvider?.invoke() ?: return
+    try {
+      memory.forgetFromGrant(grantId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      // La revoca su Room resta gia' applicata anche se la cassaforte e' illeggibile.
+    }
   }
   internal suspend fun acquire(read: ResearchRead): CapturedSourceRead = lock.withLock { acquireLocked(read) }
   private suspend fun acquireLocked(read: ResearchRead): CapturedSourceRead {
@@ -152,7 +208,7 @@ internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteH
     requireResearch(typed(host), "TYPED_SOURCE_REQUIRED")
     val cap = data(wire(host, "source_capabilities", buildJsonObject {}, read)); checkContract(cap, host)
     if (cap.string("domain") == read.selection.domain && (cap.string("account") != read.selection.account || cap.string("student") != read.selection.student)) {
-      receipts.invalidate(read.grantId); foundation.revoke(read.grantId); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
+      receipts.invalidate(read.grantId); foundation.revoke(read.grantId); forgetGrantInMemory(read.grantId); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
     }
     requireResearch(cap.string("domain") == read.selection.domain && cap.string("account") == read.selection.account &&
       cap.string("student") == read.selection.student && (cap["readTools"] as? JsonArray)?.contains(JsonPrimitive(read.tool)) == true,
@@ -173,7 +229,7 @@ internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteH
   private suspend fun verify(c: CapturedSourceRead, proof: JsonObject, start: Long) {
     checkContract(proof, c.host)
     if (proof.string("domain") == c.read.selection.domain && proof.string("incarnation") + "/" + proof.string("authorization") != c.generation) {
-      receipts.invalidate(c.read.grantId); foundation.revoke(c.read.grantId); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
+      receipts.invalidate(c.read.grantId); foundation.revoke(c.read.grantId); forgetGrantInMemory(c.read.grantId); throw ResearchUnavailable("AUTHORIZATION_CHANGED")
     }
     requireResearch(proof.string("domain") == c.read.selection.domain && proof.string("account") == c.read.selection.account &&
       proof.string("student") == c.read.selection.student && proof.string("incarnation") + "/" + proof.string("authorization") == c.generation &&

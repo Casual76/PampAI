@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.pampa.pampai.core.assistant.durable.*
+import dev.pampa.pampai.core.assistant.memory.MemoryVault
+import dev.pampa.pampai.core.assistant.memory.MemoryVaultProblem
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.research.*
 import dev.pampa.pampai.core.assistant.runtime.ModelSelection
 import kotlinx.coroutines.CancellationException
@@ -23,7 +26,11 @@ internal data class ProfileState(
   val loadFailed: Boolean = false,
   val caps: List<BudgetCap> = emptyList(),
   val schedules: List<AreaScheduleStatus> = emptyList(),
-)
+  val vaultProblem: MemoryVaultProblem? = null,
+) {
+  /** Numero di esclusioni `unmapped` che tengono fermo il passaggio del profilo nella memoria unica. */
+  val unmappedExclusionsCount: Int get() = exclusions.count { ProfileFieldLabels.isUnmappedForMigration(it) }
+}
 
 internal fun profileFailure(error: Throwable): String = when ((error as? ResearchUnavailable)?.code) {
   "ACCOUNT_MISMATCH", "AUTHORIZATION_CHANGED", "SCHOOL_SCOPE_MISMATCH" -> "L’account o l’autorizzazione è cambiata. Scegli di nuovo la fonte; nessun account è stato sostituito."
@@ -39,7 +46,7 @@ internal fun profileFailure(error: Throwable): String = when ((error as? Researc
 
 /** No raw DAO, conversation draft or active-chat model writes are permitted here. */
 @HiltViewModel
-class ProfileViewModel @Inject constructor(
+class ProfileViewModel private constructor(
   private val profile: ResearchProfile,
   private val sources: ResearchSources,
   val models: ModelSelection,
@@ -47,7 +54,30 @@ class ProfileViewModel @Inject constructor(
   private val foundation: DurableFoundation,
   private val scheduler: ResearchScheduler,
   private val connections: ResearchConnections,
+  private val memoryVaultProvider: () -> MemoryVault?,
 ) : ViewModel() {
+
+  @Inject
+  constructor(
+    profile: ResearchProfile,
+    sources: ResearchSources,
+    models: ModelSelection,
+    setup: ResearchSetup,
+    foundation: DurableFoundation,
+    scheduler: ResearchScheduler,
+    connections: ResearchConnections,
+    memoryVault: MemoryVault,
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, { memoryVault })
+
+  internal constructor(
+    profile: ResearchProfile,
+    sources: ResearchSources,
+    models: ModelSelection,
+    setup: ResearchSetup,
+    foundation: DurableFoundation,
+    scheduler: ResearchScheduler,
+    connections: ResearchConnections,
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, { null })
   private val mutable = MutableStateFlow(ProfileState())
   private val actions = Mutex()
   internal val state: StateFlow<ProfileState> = mutable.asStateFlow()
@@ -69,6 +99,11 @@ class ProfileViewModel @Inject constructor(
       try { combine(setup.plans, setup.caps) { rows, caps -> rows to caps }.collect { (rows, caps) -> mutable.update { it.copy(plans = rows, caps = caps) } } }
       catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) { mutable.update { it.copy(message = profileFailure(error)) } }
+    }
+    memoryVaultProvider()?.let { vault ->
+      viewModelScope.launch {
+        vault.problemFlow.collect { problem -> mutable.update { it.copy(vaultProblem = problem) } }
+      }
     }
   }
   fun reloadProfile() {
@@ -99,12 +134,21 @@ class ProfileViewModel @Inject constructor(
   fun dismissDetail() { mutable.update { it.copy(detail = null) } }
   internal fun correct(item: ProfileItem, value: String) = action {
     require(value.isNotBlank()) { "Scrivi il valore corretto." }
-    profile.correct("correction:${java.util.UUID.randomUUID()}", item.field, value)
-    mutable.update { it.copy(detail = null, message = "Correzione salvata. La tua dichiarazione ha precedenza sulle deduzioni.") }
+    // C2: l'esito e' esplicito. Un valore che sembra un segreto o una memoria illeggibile non cambiano niente.
+    when (profile.correct("correction:${java.util.UUID.randomUUID()}", item.field, value)) {
+      ResearchProfile.Correction.Saved ->
+        mutable.update { it.copy(detail = null, message = "Correzione salvata. La tua dichiarazione ha precedenza sulle deduzioni.") }
+      ResearchProfile.Correction.RefusedSecret ->
+        mutable.update { it.copy(message = "Non salvo valori che sembrano dati sensibili (codici, PIN, password). La correzione non è stata salvata.") }
+      ResearchProfile.Correction.MemoryUnavailable ->
+        mutable.update { it.copy(message = "La memoria è in sola lettura: la correzione non è stata salvata. Riprova quando torna disponibile.") }
+      ResearchProfile.Correction.Failed ->
+        mutable.update { it.copy(message = "La correzione non è stata salvata nella memoria (limite raggiunto o errore di scrittura). Riprova più tardi.") }
+    }
   }
   internal fun forget(item: ProfileItem) = action {
     profile.forget(item.field); refreshExclusionsNow()
-    mutable.update { it.copy(detail = null, message = "Informazione dimenticata ed esclusa dai prossimi apprendimenti. Le app sorgenti non cambiano.") }
+    mutable.update { it.copy(detail = null, message = "Informazione dimenticata dal profilo e dalla memoria. Le app sorgenti non cambiano.") }
   }
   internal fun exclude(grant: SourceGrant) = action {
     profile.exclude(ProfileExclusion("source:${grant.id}", null, grant.id, null, false)); refreshExclusionsNow()
@@ -113,6 +157,17 @@ class ProfileViewModel @Inject constructor(
   internal fun reenable(key: String) = action {
     profile.reenable(key); refreshExclusionsNow()
     mutable.update { it.copy(message = "Esclusione rimossa. Fonti e aggiornamenti restano da autorizzare separatamente.") }
+  }
+  /**
+   * «Mantieni l'esclusione» su un'esclusione da chiarire (C12, Opus M5): diventa un'esclusione concreta per la fonte
+   * (o, senza fonti, l'apprendimento automatico si spegne), la protezione resta, e il profilo puo' passare nella memoria.
+   */
+  internal fun keepExclusion(key: String) = action {
+    val kept = profile.keepExclusion(key); refreshExclusionsNow()
+    mutable.update {
+      it.copy(message = if (kept) "Esclusione mantenuta: Aria continua a non imparare da qui, e il profilo può passare in «Cosa ricordo di te»."
+        else "Esclusione non cambiata: la memoria non è disponibile adesso. Riprova più tardi.")
+    }
   }
   private suspend fun refreshExclusionsNow() { val rows = profile.exclusions(); mutable.update { it.copy(exclusions = rows) } }
   fun refreshExclusions() = action { refreshExclusionsNow() }

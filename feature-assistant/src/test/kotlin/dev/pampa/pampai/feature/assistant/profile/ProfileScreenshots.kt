@@ -112,16 +112,19 @@ class ProfileScreenshots {
     capture("profile-setup-wide-2x-dark")
   }
   @Test fun hubDispatchesStableDestinationsAndLegacyEntry() {
-    var destination: ProfilePage? = null; var memory = false; var back = false
+    var destination: ProfilePage? = null; var memory = false; var reminders = false; var back = false
     rule.setContent { PampaiTheme(EngineSettings()) {
-      ProfileScreen(ProfileState(loading = false), { back = true }, { destination = it }, { memory = true }, {})
+      ProfileScreen(ProfileState(loading = false), { back = true }, { destination = it }, { memory = true }, {}, onReminders = { reminders = true })
     } }
     rule.onNodeWithText("Fonti collegate").performClick()
     assertEquals(ProfilePage.SOURCES, destination)
-    rule.onNodeWithText("Memorie e promemoria").performClick()
+    rule.onNodeWithText("Cosa ricordo di te").performClick()
     assertTrue(memory)
+    rule.onNodeWithText("Promemoria").performClick()
+    assertTrue(reminders)
     assertFalse(back)
     assertEquals("memory", dev.pampa.pampai.feature.assistant.Routes.Memory)
+    assertEquals("reminders", dev.pampa.pampai.feature.assistant.Routes.Reminders)
     assertEquals(4, ProfilePage.entries.map { dev.pampa.pampai.feature.assistant.Routes.profile(it) }.distinct().size)
   }
   @Test fun workerQueuedStatusLight() {

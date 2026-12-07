@@ -4,10 +4,11 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import com.github.takahirom.roborazzi.captureRoboImage
+import dev.antigravity.fluidengine.ai.memory.AiMemory
+import dev.antigravity.fluidengine.ai.memory.AiMemorySource
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryActions
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
-import dev.pampa.pampai.core.assistant.db.Memory
-import dev.pampa.pampai.core.assistant.db.ReminderEntity
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
 import org.junit.Rule
@@ -28,19 +29,27 @@ class MemoryScreenshots {
 
   private val now = System.currentTimeMillis()
   private val memories = listOf(
-    Memory(1, "La mia fermata e' Dalmazia", now - 86_400_000L * 3, null, pinned = true),
-    Memory(2, "Sono allergico alle noci", now - 86_400_000L * 10, null, pinned = false),
-    Memory(3, "Faccio la quarta F al liceo Agnoletti", now - 86_400_000L * 30, null, pinned = false),
-  )
-  private val reminders = listOf(
-    ReminderEntity(1, "Chiamare la nonna", now + 3_600_000L),
-    ReminderEntity(2, "Palestra", now + 86_400_000L * 2, repeat = "WEEKLY"),
+    AiMemory("1", "La fermata di casa è Piazza Fittizia", source = AiMemorySource.Manual, createdAtMillis = now - 86_400_000L * 3, pinned = true),
+    AiMemory("2", "Preferisce risposte concise", source = AiMemorySource.chat(1L), createdAtMillis = now - 86_400_000L * 10),
+    AiMemory("3", "È in 4Z al liceo immaginario", source = AiMemorySource.app("dev.antigravity.classevivaexpressive", "ClasseViva"), createdAtMillis = now - 86_400_000L * 30),
   )
 
-  private val noop = MemoryActions({}, { _, _ -> }, {}, { _, _ -> }, {}, {})
+  private val noop = FluidMemoryActions(
+    add = {},
+    correct = { _, _ -> },
+    setPinned = { _, _ -> },
+    forget = {},
+    forgetAll = {},
+    forgetFromApp = {},
+    setAppBlocked = { _, _ -> },
+  )
 
   private fun shoot(name: String, mode: ThemeMode) {
-    rule.setContent { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) { MemoryScreen(memories, reminders, onBack = {}, actions = noop) } }
+    rule.setContent {
+      PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) {
+        MemoryScreen(memories = memories, actions = noop, onBack = {})
+      }
+    }
     rule.waitForIdle()
     rule.onRoot().captureRoboImage(File(out, "$name.png").absolutePath)
   }

@@ -1,21 +1,29 @@
 package dev.pampa.pampai.core.assistant.tools.aria
 
+import dev.antigravity.fluidengine.ai.memory.AiMemoryOutcome
+import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.antigravity.fluidengine.ai.memory.AiMemorySource
+import dev.antigravity.fluidengine.ai.memory.AiMemoryTurn
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Args.int
 import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.ConfirmationText
 import dev.antigravity.fluidengine.ai.tools.Schema
-import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
+import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import java.time.Instant
-import kotlinx.serialization.json.JsonObject
 import kotlinx.coroutines.currentCoroutineContext
-import dev.pampa.pampai.core.assistant.research.TurnPrivacy
+import kotlinx.serialization.json.JsonObject
 
 /** Cosa sa fare Aria: le categorie, i gruppi, le app collegate. Per "cosa puoi fare?". */
 class AiutoTool : AiTool<PampaiToolContext> {
@@ -35,7 +43,7 @@ class AiutoTool : AiTool<PampaiToolContext> {
 class RicordaTool : AiTool<PampaiToolContext> {
   override val name = "ricorda"
   override val group: AiToolGroup = PampaiGroup.ARIA
-  override val description = "Salva un fatto sull'utente nella memoria a lungo termine (preferenze, nomi, posti, abitudini): entrera' in ogni conversazione futura. Solo se l'utente chiede di ricordare o dice qualcosa di sé che vale la pena tenere."
+  override val description = "Salva un fatto sull'utente nella memoria a lungo termine (preferenze, nomi, posti, abitudini): entrera' quando serve nelle conversazioni future. Solo se l'utente chiede di ricordare o dice qualcosa di sé che vale la pena tenere."
   override val parameters = Schema.obj(mapOf("testo" to Schema.str("il fatto, in una frase breve in terza persona (es. \"la sua fermata di casa e' Piazza Dalmazia\")")), required = listOf("testo"))
   override val isAction = true
   // Safety confirmation is conditional, but its queued waiting time still needs a budget.
@@ -43,33 +51,94 @@ class RicordaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val text = args.str("testo") ?: return ToolOutput.error("manca il testo")
-    // Da una chat temporanea non esce niente: e' l'unica promessa che fa. Non un `errore:` da
-    // correggere e riprovare -- non c'e' niente da correggere -- ma una riga da riferire.
+    // Da una chat temporanea non esce niente: e' l'unica promessa che fa.
     if (ctx.temporary) return ToolOutput(TEMPORARY_NO_MEMORY)
-    // Se in questa domanda Aria ha letto testo scritto da altri (una pagina, una notifica, lo
-    // schermo, un'app collegata), il "ricorda" potrebbe venire da li' e non dall'utente: quel
-    // testo entrerebbe in ogni conversazione futura. Allora decide l'utente, con un tasto. E' una
-    // domanda di sicurezza, non un'azione: vale anche con le azioni spente (`confirmSafety`).
-    // This is captured provenance from actual prompt retrieval/read consumption, not model
-    // arguments or a synthetic tool trace. Keep it across the confirmation suspension.
+    if (ctx.locked) return ToolOutput(LOCKED_NO_MEMORY)
+    // C11 (PA-21): una domanda arrivata da un'altra app non scrive mai nella memoria del proprietario.
+    if (ctx.fromExternalApp) return ToolText.output { line("rifiutato", EXTERNAL_APP_NO_MEMORY) }
     val turn = currentCoroutineContext()[TurnPrivacy]
     turn?.check()
-    if (turn?.privateTurn == true || ctx.traces.any { it.app != null || it.name in EXTERNAL_READERS }) {
+    val readExternal = ctx.traces.any { MemoryProvenance.readsExternal(it.name, it.app) }
+    val isPrivate = turn?.privateTurn == true
+    var safetyConfirmed = false
+    if (isPrivate || readExternal || ctx.untrustedInput) {
       ctx.confirmSafety(name, "Ricordare questo?", text)?.let { return it }
+      safetyConfirmed = true
     }
-    // Revalidate after user consent and insert in the SAME local Room privacy transaction.
-    // commit renews remote proof before entering Room; no transport runs under its lock.
-    if (turn != null) turn.commit { ctx.memory.add(text, ctx.conversationId, ctx.now()) }
-    else ctx.memory.add(text, ctx.conversationId, ctx.now())
-    return ToolText.output { line("fatto", "ricordato: $text") }
+    val now = ctx.now()
+    val tracedApp = ctx.traces.lastOrNull { it.app != null }?.app
+    val source = AiMemorySource.tool(
+      conversationId = ctx.conversationId,
+      app = tracedApp,
+      appLabel = tracedApp?.let { ProfileFieldLabels.appLabel(ctx.app, it) },
+    )
+    val proposal = AiMemoryProposal(text = text, observedAtMillis = now)
+    val memoryTurn = AiMemoryTurn(
+      conversationId = ctx.conversationId,
+      userText = ctx.userQuestion.ifBlank { text },
+      atMillis = now,
+      temporary = ctx.temporary,
+      locked = ctx.locked,
+      storedKnowledgeAllowed = turn?.storedKnowledgeAllowed ?: true,
+      privateProvenance = isPrivate,
+      untrustedInput = ctx.untrustedInput,
+      readExternal = readExternal,
+      language = ctx.language,
+    )
+    val outcome = if (turn != null) {
+      turn.commit { ctx.memory.remember(proposal, source, turn = memoryTurn, confirmed = safetyConfirmed) }
+    } else {
+      ctx.memory.remember(proposal, source, turn = memoryTurn, confirmed = safetyConfirmed)
+    }
+    outcome.notice?.let(ctx::addMemoryNotice)
+    return when (outcome.result) {
+      AiMemoryProposalResult.OutcomeRemembered,
+      AiMemoryProposalResult.OutcomeUpdated,
+      -> ToolText.output { line("fatto", "ricordato: ${outcome.memory?.text ?: text}") }
+
+      AiMemoryProposalResult.OutcomePending ->
+        ToolText.output { line("fatto", "proposto all'utente per conferma: $text") }
+
+      AiMemoryProposalResult.OutcomeDuplicate,
+      AiMemoryProposalResult.OutcomeKept,
+      -> ToolText.output { line("fatto", "già presente in memoria: ${outcome.memory?.text ?: text}") }
+
+      AiMemoryProposalResult.OutcomeRefused ->
+        ToolText.output {
+          line(
+            "rifiutato",
+            "non salvato in memoria: sembra una password, una chiave, un codice o un dato sensibile. Spiegalo chiaramente all'utente senza riprovare.",
+          )
+        }
+
+      AiMemoryProposalResult.OutcomeExcluded ->
+        ToolText.output { line("rifiutato", "non salvato: l'utente ha escluso questo argomento dalla memoria.") }
+
+      AiMemoryProposalResult.OutcomeLimitReached ->
+        ToolText.output { line("rifiutato", "la memoria è piena: invita l'utente a fare spazio nella pagina «Cosa ricordo di te».") }
+
+      AiMemoryProposalResult.OutcomeNotAllowed,
+      AiMemoryOutcome.NeedsConfirmation,
+      -> ToolText.output {
+        line("rifiutato", "non è possibile salvare nella memoria in questo momento (chat temporanea, schermo bloccato o cassaforte in sola lettura).")
+      }
+
+      else -> ToolOutput.error("testo non valido per la memoria")
+    }
   }
 
-  private companion object {
-    /** Gli strumenti che portano dentro testo scritto da altri. */
-    val EXTERNAL_READERS = setOf("cerca_web", "leggi_pagina", "wikipedia", "definizione", "notifiche_recenti", "eventi_calendario", "schermo_leggi", "schermo_guarda", "traduci_schermo")
+  internal companion object {
+    /** Gli strumenti che portano dentro testo scritto da altri: la lista unica di [MemoryProvenance] (C11). */
+    val EXTERNAL_READERS: Set<String> get() = MemoryProvenance.EXTERNAL_READERS
+
+    const val EXTERNAL_APP_NO_MEMORY =
+      "la domanda arriva da un'altra app: non posso cambiare la memoria personale da qui. Dillo all'utente in una riga: puo' farlo da Aria."
 
     const val TEMPORARY_NO_MEMORY =
       "questa e' una chat temporanea: non lascia tracce, quindi non si puo' ricordare niente da qui. Dillo all'utente in una riga: se vuole che tu lo ricordi, deve chiederlo in una chat normale."
+
+    const val LOCKED_NO_MEMORY =
+      "il telefono e' bloccato: non posso salvare ricordi personali da qui. Dillo all'utente in una riga."
   }
 }
 
@@ -87,12 +156,18 @@ class DimenticaTool : AiTool<PampaiToolContext> {
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    if (ctx.locked) return ToolOutput(RicordaTool.LOCKED_NO_MEMORY)
+    // C11 (PA-21): da un'altra app non si dimentica niente, nemmeno chiedendo conferma.
+    if (ctx.fromExternalApp) return ToolText.output { line("rifiutato", RicordaTool.EXTERNAL_APP_NO_MEMORY) }
     val all = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
     val text = args.str("testo")
     if (!all && text == null) return ToolOutput.error("di' cosa dimenticare, o tutto=true")
+    if (ctx.memory.currentVaultProblem() != null) {
+      return ToolText.output { line("rifiutato", "la cassaforte della memoria è in sola lettura: non posso modificare i ricordi adesso.") }
+    }
     val confirmation = describe(args, ctx)!!
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
-    val removed = if (all) ctx.memory.list().size.also { ctx.memory.clear() } else ctx.memory.removeMatching(text!!)
+    val removed = if (all) ctx.memory.forgetAll() else ctx.memory.removeMatching(text!!)
     return ToolText.output { line("fatto", if (removed == 0) "nessun fatto corrispondeva" else "dimenticati $removed fatti") }
   }
 }
@@ -108,15 +183,25 @@ class MemoriaElencoTool : AiTool<PampaiToolContext> {
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext, execution: ToolExecution): ToolOutput = readMemory(ctx)
 
   private suspend fun readMemory(ctx: PampaiToolContext): ToolOutput {
-    if (currentCoroutineContext()[TurnPrivacy]?.storedKnowledgeAllowed == false)
+    if (ctx.locked) return ToolOutput.error("il telefono e' bloccato: la memoria personale non e' accessibile")
+    if (ctx.fromExternalApp || currentCoroutineContext()[TurnPrivacy]?.storedKnowledgeAllowed == false) {
       return ToolOutput.error("STORED_KNOWLEDGE_REFUSED: l'utente ha escluso la memoria per questa domanda")
+    }
     return ToolText.output {
-      val all = ctx.memory.list()
+      val everything = ctx.memory.list()
+      // C4: un ricordo che sembra un segreto non va mai a un modello; l'utente lo vede nella pagina Memoria.
+      val all = everything.filterNot { AiMemoryPolicy.looksSecret(it.text) }
+      val hidden = everything.size - all.size
       if (all.isEmpty()) {
         line("memoria", "vuota")
       } else {
         line("fatti", all.size)
-        all.forEach { line("${Dates.label(Instant.ofEpochMilli(it.createdAtMillis).atZone(ctx.zone).toLocalDate())}", it.text) }
+        all.forEach {
+          line(Dates.label(Instant.ofEpochMilli(it.createdAtMillis).atZone(ctx.zone).toLocalDate()), it.text)
+        }
+      }
+      if (hidden > 0) {
+        line("nota", "$hidden ricordi nascosti perché sembrano dati sensibili: li vedi nella pagina Memoria")
       }
     }
   }
@@ -129,8 +214,9 @@ class ConversazioniCercaTool : AiTool<PampaiToolContext> {
   override val parameters = Schema.obj(mapOf("testo" to Schema.str("le parole da cercare"), "limite" to Schema.int("quanti risultati", 1, 20)), required = listOf("testo"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    if (currentCoroutineContext()[TurnPrivacy]?.storedKnowledgeAllowed == false)
+    if (currentCoroutineContext()[TurnPrivacy]?.storedKnowledgeAllowed == false) {
       return ToolOutput.error("STORED_KNOWLEDGE_REFUSED: l'utente ha escluso i ricordi per questa domanda")
+    }
     val query = args.str("testo") ?: return ToolOutput.error("manca il testo")
     val hits = ctx.conversations.search(query, args.int("limite") ?: 8, includePrivate = false)
     return ToolText.output(3_000) {

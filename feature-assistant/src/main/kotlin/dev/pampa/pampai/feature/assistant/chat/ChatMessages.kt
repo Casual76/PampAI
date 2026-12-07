@@ -2,11 +2,14 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AttachFile
@@ -44,7 +47,10 @@ import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
 import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
 import dev.antigravity.fluidengine.aiui.chat.fluidShareText
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
@@ -59,6 +65,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
 import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
 import java.time.LocalTime
@@ -180,6 +187,9 @@ internal class AnswerActions(
   val onShare: (Message) -> Unit = {},
   val onVersion: (Long) -> Unit = {},
   val onDetails: (FluidFailureReport) -> Unit = {},
+  val onUndoMemory: (Long, String) -> Unit = { _, _ -> },
+  val onAnswerMemory: (Long, String, Boolean) -> Unit = { _, _, _ -> },
+  val onOpenMemory: () -> Unit = {},
   val regenerateWith: List<ProviderId> = emptyList(),
   val locked: Boolean = false,
   val versionsLocked: Boolean = locked,
@@ -258,6 +268,13 @@ internal fun AssistantMessage(
     switchLine = switchLine,
     actions = {
       ToolResultCards(message.receipts)
+      MemoryNoticeCards(
+        messageId = message.id,
+        notices = message.memoryNotices,
+        onUndo = { noticeId -> actions.onUndoMemory(message.id, noticeId) },
+        onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
+        onOpen = actions.onOpenMemory,
+      )
       AnswerActionRow(
         message = message,
         run = run,
@@ -284,6 +301,42 @@ internal fun AssistantMessage(
  * Un comando rapido (o il kill switch) non si rigenera: rifarlo con il modello sarebbe un secondo
  * timer.
  */
+@Composable
+internal fun MemoryNoticeCards(
+  messageId: Long,
+  notices: List<PersistedMemoryNotice>,
+  onUndo: (String) -> Unit,
+  onAnswer: (String, Boolean) -> Unit,
+  onOpen: () -> Unit,
+) {
+  if (notices.isEmpty()) return
+  val strings = FluidMemoryStrings.of(fluidLanguage())
+  Column(
+    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
+  ) {
+    notices.forEach { item ->
+      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FluidMemoryNoticeCard(
+          notice = item.toNotice(),
+          onUndo = { onUndo(item.id) },
+          strings = strings,
+          onOpen = onOpen,
+          onAnswer = { accept -> onAnswer(item.id, accept) },
+        )
+        item.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+          Text(
+            text = note,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(horizontal = 4.dp),
+          )
+        }
+      }
+    }
+  }
+}
+
 @Composable
 private fun AnswerActionRow(
   message: Message,

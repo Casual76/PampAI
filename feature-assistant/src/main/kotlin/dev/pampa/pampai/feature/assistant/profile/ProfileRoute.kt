@@ -17,13 +17,13 @@ internal enum class ProfilePage { HUB, SOURCES, UPDATES, EXCLUSIONS }
 
 @Composable
 internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (ProfilePage) -> Unit,
-  onMemory: () -> Unit, viewModel: ProfileViewModel = hiltViewModel()) {
+  onMemory: () -> Unit, onReminders: () -> Unit = {}, viewModel: ProfileViewModel = hiltViewModel()) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   when (page) {
-    ProfilePage.HUB -> ProfileScreen(state, onBack, onOpen, onMemory, viewModel::detail, viewModel::reloadProfile)
+    ProfilePage.HUB -> ProfileScreen(state, onBack, onOpen, onMemory, viewModel::detail, viewModel::reloadProfile, onReminders)
     ProfilePage.SOURCES -> SourcesScreen(state, onBack, viewModel)
     ProfilePage.UPDATES -> UpdatesRoute(onBack, viewModel)
-    ProfilePage.EXCLUSIONS -> ExclusionsScreen(state, onBack, viewModel::reenable, viewModel::refreshExclusions)
+    ProfilePage.EXCLUSIONS -> ExclusionsScreen(state, onBack, viewModel::reenable, viewModel::refreshExclusions, viewModel::keepExclusion)
   }
   state.detail?.let { detail -> ProfileDetail(detail, state.busy,
     onDismiss = { viewModel.dismissDetail() }, onCorrect = { viewModel.correct(detail.item, it) },
@@ -32,25 +32,45 @@ internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (Profil
 
 @Composable
 internal fun ProfileScreen(state: ProfileState, onBack: () -> Unit, onOpen: (ProfilePage) -> Unit,
-  onMemory: () -> Unit, onDetail: (String) -> Unit, onRetry: () -> Unit = {}) {
+  onMemory: () -> Unit, onDetail: (String) -> Unit, onRetry: () -> Unit = {}, onReminders: () -> Unit = {}) {
   ProfileScaffold("Il tuo profilo", "Quello che hai detto, i fatti delle app e le deduzioni di Aria.", onBack) {
+    state.vaultProblem?.let { problem ->
+      item(key = "vault-problem") {
+        FluidInlineMessage(title = "Memoria in sola lettura", message = problem.message, tone = FluidTone.Warning, glass = true)
+      }
+    }
+    if (state.unmappedExclusionsCount > 0) {
+      item(key = "unmapped-migration-wait") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          FluidInlineMessage(
+            title = "Passaggio del profilo in attesa",
+            message = "Ci sono ${state.unmappedExclusionsCount} esclusioni da chiarire: finché non le rivedi, il profilo della ricerca non viene spostato in «Cosa ricordo di te».",
+            tone = FluidTone.Warning,
+            glass = true,
+          )
+          ProfileButton("Chiarisci esclusioni", { onOpen(ProfilePage.EXCLUSIONS) }, style = FluidButtonStyle.Tinted)
+        }
+      }
+    }
     item { FluidListGroup(glass = true) {
+      FluidListRow("Cosa ricordo di te", "Fatti, preferenze e app da cui Aria può imparare", onClick = onMemory)
+      FluidListDivider()
+      FluidListRow("Promemoria", "I promemoria impostati con Aria", onClick = onReminders)
+      FluidListDivider()
       FluidListRow("Fonti collegate", "Account e sezioni che autorizzi a leggere", onClick = { onOpen(ProfilePage.SOURCES) })
       FluidListDivider()
       FluidListRow("Aggiornamenti del profilo", "Modelli, frequenza e limiti per ogni area · spenti finché non configurati", onClick = { onOpen(ProfilePage.UPDATES) })
       FluidListDivider()
       FluidListRow("Informazioni escluse", "${state.exclusions.size} esclusioni · controlla cosa non verrà appreso", onClick = { onOpen(ProfilePage.EXCLUSIONS) })
-      FluidListDivider()
-      FluidListRow("Memorie e promemoria", "I ricordi aggiunti da te e i promemoria esistenti", onClick = onMemory)
     } }
     state.message?.let { item { Notice(it) } }
     if (state.busy) item { Notice("Operazione in corso…") }
     when {
       state.loading -> item { Notice("Caricamento del profilo…") }
       state.loadFailed -> item { Column { Notice("Profilo non disponibile. Non è possibile confermare se sia vuoto o aggiornato."); ProfileButton("Riprova", onRetry) } }
-      state.items.none { it.status != "FORGOTTEN" } -> item { Notice("Il profilo è ancora vuoto. Collega una fonte e scegli esplicitamente come aggiornare il profilo. Le chat temporanee restano escluse.") }
+      state.items.none { it.status !in HIDDEN_PROFILE_STATUSES } -> item { Notice("Il profilo è ancora vuoto. Collega una fonte e scegli esplicitamente come aggiornare il profilo. Le chat temporanee restano escluse.", title = "Come iniziare") }
       else -> listOf("USER_STATEMENT", "OBSERVATION", "INFERENCE").forEach { kind ->
-        val rows = state.items.filter { (if (kind == "INFERENCE") it.kind !in setOf("USER_STATEMENT", "OBSERVATION") else it.kind == kind) && it.status != "FORGOTTEN" }
+        val rows = state.items.filter { (if (kind == "INFERENCE") it.kind !in setOf("USER_STATEMENT", "OBSERVATION") else it.kind == kind) && it.status !in HIDDEN_PROFILE_STATUSES }
         if (rows.isNotEmpty()) {
           item { FluidSectionHeader(kindLabel(kind), detail = if (kind == "INFERENCE") "Interpretazioni da verificare. Le tue correzioni hanno precedenza." else null) }
           rows.forEach { item(key = it.id) { FluidListGroup(glass = true) {
@@ -72,8 +92,10 @@ internal fun ProfileScaffold(title: String, subtitle: String, onBack: () -> Unit
     content = content)
 }
 
-@Composable internal fun Notice(text: String) {
-  FluidInlineMessage(title = "Da sapere", message = text, tone = FluidTone.Info)
+private val HIDDEN_PROFILE_STATUSES = setOf("FORGOTTEN", "PENDING")
+
+@Composable internal fun Notice(text: String, title: String = "Da sapere") {
+  FluidInlineMessage(title = title, message = text, tone = FluidTone.Info)
 }
 
 @Composable
@@ -118,8 +140,8 @@ internal fun ProfileDetail(detail: RetrievedProfile, busy: Boolean, onDismiss: (
       item { ProfileButton("Chiudi", onDismiss, style = FluidButtonStyle.Plain) }
     }
   }
-  if (confirmForget) FluidAlert(onDismissRequest = { confirmForget = false }, title = "Dimenticare e non riapprendere?",
-    message = "Aria dimenticherà questa categoria e le deduzioni collegate. Non la apprenderà di nuovo finché non rimuovi l’esclusione. I dati nelle app sorgenti non cambiano.",
+  if (confirmForget) FluidAlert(onDismissRequest = { confirmForget = false }, title = "Dimenticare questa informazione?",
+    message = "Aria dimenticherà questa categoria dal profilo e dalla memoria. I dati nelle app sorgenti non cambiano.",
     actions = listOf(FluidAlertAction("Annulla", onClick = { confirmForget = false }),
       FluidAlertAction("Dimentica", onClick = { confirmForget = false; onForget() })))
 }
@@ -139,8 +161,12 @@ internal fun freshnessLabel(value: String) = when (value.uppercase()) {
   else -> "Freschezza non verificata"
 }
 
+internal const val KEEP_EXCLUSION_ACTION = "Mantieni l’esclusione"
+internal const val REENABLE_ACTION = "Consenti di apprendere di nuovo"
+
 @Composable
-private fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable: (String) -> Unit, onRefresh: () -> Unit) {
+internal fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable: (String) -> Unit, onRefresh: () -> Unit,
+  onKeep: (String) -> Unit = {}) {
   var pending by remember { mutableStateOf<ProfileExclusion?>(null) }
   ProfileScaffold("Informazioni escluse", "Queste informazioni non verranno apprese di nuovo.", onBack) {
     state.message?.let { item { Notice(it) } }
@@ -149,10 +175,22 @@ private fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable
     state.exclusions.forEach { row -> item(key = row.key) { FluidListGroup {
       FluidListRow(row.field?.let(::fieldLabel) ?: "Fonte esclusa", listOfNotNull(
         state.grants.firstOrNull { it.id == row.grantId }?.let(::sourceLabel),
-        if (row.unmapped) "Apprendimento sospeso: esclusione da chiarire" else if (row.recordKey != null) "Singolo elemento escluso dai prossimi apprendimenti" else "Esclusa dai prossimi apprendimenti").joinToString("\n"), onClick = { pending = row })
+        if (row.unmapped || dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels.isUnmappedForMigration(row)) "Passaggio profilo sospeso: esclusione da chiarire" else if (row.recordKey != null) "Singolo elemento escluso dai prossimi apprendimenti" else "Esclusa dai prossimi apprendimenti").joinToString("\n"), onClick = { pending = row })
     } } }
   }
-  pending?.let { row -> FluidAlert(onDismissRequest = { pending = null }, title = "Consenti di apprendere di nuovo?",
-    message = "Rimuove solo questa esclusione. Non ricollega fonti e non accende gli aggiornamenti automatici.",
-    actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }), FluidAlertAction("Consenti", onClick = { pending = null; onReenable(row.key) }))) }
+  pending?.let { row ->
+    // C12 (Opus M5): un'esclusione da chiarire si chiarisce senza rinunciare alla protezione. Due scelte esplicite:
+    // tenerla (diventa concreta e il profilo passa) o consentire di nuovo l'apprendimento (la rimozione di sempre).
+    if (row.unmapped || dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels.isUnmappedForMigration(row)) {
+      FluidAlert(onDismissRequest = { pending = null }, title = "Chiarisci questa esclusione",
+        message = "«Mantieni l’esclusione» continua a non far imparare Aria da qui e lascia passare il profilo in «Cosa ricordo di te». «Consenti di apprendere di nuovo» la toglie: non ricollega fonti e non accende gli aggiornamenti.",
+        actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }),
+          FluidAlertAction(REENABLE_ACTION, onClick = { pending = null; onReenable(row.key) }),
+          FluidAlertAction(KEEP_EXCLUSION_ACTION, onClick = { pending = null; onKeep(row.key) })))
+    } else {
+      FluidAlert(onDismissRequest = { pending = null }, title = "Consenti di apprendere di nuovo?",
+        message = "Rimuove solo questa esclusione. Non ricollega fonti e non accende gli aggiornamenti automatici.",
+        actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }), FluidAlertAction("Consenti", onClick = { pending = null; onReenable(row.key) })))
+    }
+  }
 }

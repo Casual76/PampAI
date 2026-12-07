@@ -196,6 +196,17 @@ class DatabaseRecovery @Inject constructor(@ApplicationContext private val conte
     }
   }
 
+  /**
+   * La storia piu' recente scritta su disco (archivio messo da parte, archivio azzerato o tenuto com'era), **anche se la
+   * persona ha gia' chiuso l'avviso**: il passaggio della memoria non si fida dell'avviso richiudibile (F12.pampai.3, C5).
+   * Uno stato dell'archivio che non si legge conta come una ripartenza: meglio non passare che passare zero.
+   */
+  fun persistentHistory(): RecoveryKind? {
+    val state = runCatching { readArchiveState(dir) }.getOrElse { return RecoveryKind.FRESH_START }
+    if (state.setAside.isNotEmpty()) return RecoveryKind.FRESH_START
+    return (readNotice(legacyFile)?.takeIf { it.kind.isHistory } ?: readNotice(problemFile)?.takeIf { it.kind.isHistory })?.kind
+  }
+
   /** Rilegge tutto dai file (dopo un cambio d'archivio). */
   fun reload() {
     synchronized(this) {

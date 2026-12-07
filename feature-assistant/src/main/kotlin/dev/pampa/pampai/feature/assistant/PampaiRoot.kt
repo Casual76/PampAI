@@ -71,6 +71,7 @@ import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.history.AriaDrawer
 import dev.pampa.pampai.feature.assistant.memory.MemoryRoute
+import dev.pampa.pampai.feature.assistant.memory.RemindersRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfileRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
@@ -90,6 +91,7 @@ internal object Routes {
   const val Usage = "usage"
   const val Settings = "settings"
   const val Memory = "memory"
+  const val Reminders = "reminders"
   const val Profile = "profile"
   fun profile(page: ProfilePage): String = if (page == ProfilePage.HUB) Profile else "profile/${page.name.lowercase()}"
 
@@ -185,11 +187,13 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
             composable(Routes.Consent) { ConsentRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Usage) { UsageRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Memory) { MemoryRoute(onBack = { navController.popBackStack() }) }
+            composable(Routes.Reminders) { RemindersRoute(onBack = { navController.popBackStack() }) }
             ProfilePage.entries.forEach { page ->
               composable(Routes.profile(page)) { entry ->
                 ProfileRoute(page = page, onBack = { navController.popBackStack() },
                   onOpen = { navController.navigate(Routes.profile(it)) },
                   onMemory = { navController.navigate(Routes.Memory) },
+                  onReminders = { navController.navigate(Routes.Reminders) },
                   viewModel = hiltViewModel(remember(entry) { navController.getBackStackEntry(Routes.Profile) }))
               }
             }
@@ -208,6 +212,8 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
                 onOpenConsent = { navController.navigate(Routes.Consent) },
                 onOpenUsage = { navController.navigate(Routes.Usage) },
                 onOpenMemory = { navController.navigate(Routes.Profile) },
+                onOpenMemoryPage = { navController.navigate(Routes.Memory) },
+                onOpenReminders = { navController.navigate(Routes.Reminders) },
               )
             }
           }
@@ -254,6 +260,7 @@ private fun Home(
     newConversation = chat::newConversation,
     attach = chat::attach,
     setDraft = { chat.draft.value = it },
+    onShareIncoming = chat::markNextShare,
     isListening = { chat.state.value.live is AssistantState.Listening },
     startVoice = chat::startVoice,
     stopVoice = chat::stopVoice,
@@ -271,7 +278,7 @@ private fun Home(
       }
       AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?") } }
       AriaChips.APP -> chip.value?.let { name -> openApp(context, name) }
-      AriaChips.REMINDER -> navController.navigate(Routes.Memory)
+      AriaChips.REMINDER -> navController.navigate(Routes.Reminders)
       else -> Unit
     }
   }
@@ -311,6 +318,8 @@ private fun Home(
             onOpen = chat::open,
             onNewChat = chat::newConversation,
             onOpenMemory = { scope.launch { drawer.close() }; navController.navigate(Routes.Profile) },
+            onOpenMemoryPage = { scope.launch { drawer.close() }; navController.navigate(Routes.Memory) },
+            onOpenReminders = { scope.launch { drawer.close() }; navController.navigate(Routes.Reminders) },
           )
         }
       }
@@ -326,6 +335,7 @@ private fun Home(
       onOpenMenu = { scope.launch { drawer.open() } },
       onOpenSettings = { navController.openSettingsSection("chiavi") },
       onOpenConsent = { navController.navigate(Routes.Consent) },
+      onOpenMemory = { navController.navigate(Routes.Memory) },
       viewModel = chat,
     )
   }
@@ -393,6 +403,7 @@ internal fun EntryRequestEffect(
   newConversation: () -> Unit = {},
   attach: (Uri) -> Unit = {},
   setDraft: (String) -> Unit = {},
+  onShareIncoming: () -> Unit = {},
   isListening: () -> Boolean = { false },
   startVoice: () -> Unit = {},
   stopVoice: () -> Unit = {},
@@ -414,6 +425,7 @@ internal fun EntryRequestEffect(
     }
     request.sharedUris.forEach(attach)
     request.sharedText?.let(setDraft)
+    if (request.sharedText != null || request.sharedUris.isNotEmpty()) onShareIncoming()
     if (request.voice) {
       when {
         isListening() -> stopVoice()

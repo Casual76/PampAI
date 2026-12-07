@@ -102,6 +102,8 @@ fun ChatRoute(
   onOpenSettings: () -> Unit,
   /** La pagina del consenso, per "Aria e' spenta" quando il consenso non c'e' ancora. */
   onOpenConsent: () -> Unit = onOpenSettings,
+  /** Apre «Cosa ricordo di te» al tocco su una card memoria in chat. */
+  onOpenMemory: () -> Unit = {},
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -147,8 +149,12 @@ fun ChatRoute(
   // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
   LaunchedEffect(draft) {
     val incoming = draft ?: return@LaunchedEffect
-    composer.fill(incoming)
+    composer.fill(incoming, viewModel.currentDraftSource())
     viewModel.draft.value = null
+  }
+  // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
+  LaunchedEffect(composer.source) {
+    if (composer.source == ComposerState.SOURCE_SHARE && composer.text.isNotBlank()) viewModel.markNextShare()
   }
 
   LaunchedEffect(handoffDraft, composer) {
@@ -172,6 +178,7 @@ fun ChatRoute(
   val currentOnChip by rememberUpdatedState(onChip)
   val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
+  val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
@@ -188,6 +195,9 @@ fun ChatRoute(
       onShare = { message -> share(context, message.text) },
       onVersion = viewModel::selectVersion,
       onDetails = { details = it },
+      onUndoMemory = viewModel::undoMemoryNotice,
+      onAnswerMemory = viewModel::answerMemoryNotice,
+      onOpenMemory = { currentOnOpenMemory() },
       regenerateWith = readyProviders,
       locked = locked,
       versionsLocked = versionsLocked,
@@ -250,12 +260,13 @@ fun ChatRoute(
     ComposerActions(
       onSend = { text ->
         val target = composer.editing
-        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text)
+        val source = composer.source.takeIf { composer.text.isNotBlank() }
+        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text, source)
         if (accepted) scroll.revealLatest()
         accepted
       },
       onStop = viewModel::cancel,
-      onVoice = viewModel::startVoice,
+      onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
       onMicDenied = viewModel::microphoneDenied,
       onStopVoice = viewModel::stopVoice,
       onCancelVoice = viewModel::cancelVoice,

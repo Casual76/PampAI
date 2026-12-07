@@ -355,6 +355,11 @@ abstract class DataStartupModule {
   @IntoSet
   abstract fun freeOnly(step: FreeOnlyStartupStep): DataStartupStep
 
+  /** F12.pampai.3: apertura cassaforte memoria e passaggio sicuro di `memories` e `aria_profile`. */
+  @Binds
+  @IntoSet
+  abstract fun memoryMigration(step: MemoryMigrationStartupStep): DataStartupStep
+
   @Binds
   abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }

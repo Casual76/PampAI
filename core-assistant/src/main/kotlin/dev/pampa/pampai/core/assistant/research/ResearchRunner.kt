@@ -1,21 +1,70 @@
 package dev.pampa.pampai.core.assistant.research
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
+import dev.antigravity.fluidengine.ai.memory.AiMemory
+import dev.antigravity.fluidengine.ai.memory.AiMemoryEvidence
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
+import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.durable.*
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.runtime.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.*
 import java.util.UUID
 import javax.inject.Inject
+import javax.inject.Provider
 import javax.inject.Singleton
 
-@Singleton class ResearchRunner @Inject constructor(private val foundation: DurableFoundation,
-  private val sources: ResearchSources, private val budgets: RuntimeBudgetCoordinator,
-  private val model: ResearchModel, private val setup: ResearchSetup, private val clock: ResearchClock,
-  private val profile: ResearchProfile) {
+@Singleton class ResearchRunner private constructor(
+  private val foundation: DurableFoundation,
+  private val sources: ResearchSources,
+  private val budgets: RuntimeBudgetCoordinator,
+  private val model: ResearchModel,
+  private val setup: ResearchSetup,
+  private val clock: ResearchClock,
+  private val profile: ResearchProfile,
+  private val memoryProvider: (() -> MemoryRepository)?,
+  private val appLabelProvider: (String) -> String?,
+) {
+  @Inject constructor(
+    foundation: DurableFoundation,
+    sources: ResearchSources,
+    budgets: RuntimeBudgetCoordinator,
+    model: ResearchModel,
+    setup: ResearchSetup,
+    clock: ResearchClock,
+    profile: ResearchProfile,
+    memory: Provider<MemoryRepository>,
+    @ApplicationContext context: Context,
+  ) : this(foundation, sources, budgets, model, setup, clock, profile, { memory.get() }, { pkg -> ProfileFieldLabels.appLabel(context, pkg) })
+
+  constructor(
+    foundation: DurableFoundation,
+    sources: ResearchSources,
+    budgets: RuntimeBudgetCoordinator,
+    model: ResearchModel,
+    setup: ResearchSetup,
+    clock: ResearchClock,
+    profile: ResearchProfile,
+  ) : this(foundation, sources, budgets, model, setup, clock, profile, null, ProfileFieldLabels::knownAppLabel)
+
+  internal constructor(
+    foundation: DurableFoundation,
+    sources: ResearchSources,
+    budgets: RuntimeBudgetCoordinator,
+    model: ResearchModel,
+    setup: ResearchSetup,
+    clock: ResearchClock,
+    profile: ResearchProfile,
+    memory: MemoryRepository,
+    appLabel: (String) -> String? = ProfileFieldLabels::knownAppLabel,
+  ) : this(foundation, sources, budgets, model, setup, clock, profile, { memory }, appLabel)
   private suspend fun requireAllowed(reads: List<ResearchRead>) {
     requireResearch(reads.all { foundation.readAllowed(it) }, "SOURCE_EXCLUDED")
   }
@@ -166,10 +215,20 @@ import javax.inject.Singleton
           is BudgetExecutionResult.Completed -> {
             val parsed = validateSynthesis(generated.value, synthesisEvidence, job)
             requireAllowed(reads); sources.renew(reads); requireAllowed(reads)
-            val writes = if (ResearchQuestionPlanner.storedKnowledgeAllowed(job.objective)) profileWrites(parsed, synthesisEvidence, job, snapshot.steps) else emptyList()
+            // C2: con la memoria pronta un fatto nuovo resta «in attesa» in Room finche' la memoria non lo accetta.
+            val memory = readyMemory()
+            val writes = if (ResearchQuestionPlanner.storedKnowledgeAllowed(job.objective)) {
+              profileWrites(parsed, synthesisEvidence, job, snapshot.steps, if (memory != null) PENDING else "ACTIVE")
+            } else {
+              emptyList()
+            }
             val saved = JsonObject(parsed + ("_acceptance" to researchJson.encodeToJsonElement(acceptance)))
             foundation.withResearchAcceptance(acceptance, clock.wall()) {
               requireResearch(foundation.commit(active, step.copy(outcome = "COMPLETE", fragment = saved.toString(), progress = step.progress + 1), emptyList(), writes, clock.wall()), "COMMIT_FENCED")
+            }
+            afterSynthesisCommit()
+            if (writes.isNotEmpty() && memory != null) {
+              publishResearchToMemory(memory, acceptance, writes, synthesisEvidence, snapshot.grants)
             }
           }
           is BudgetExecutionResult.Yielded -> {
@@ -246,7 +305,7 @@ import javax.inject.Singleton
     ResearchAnswer(obj.string("answer")!!, obj["evidenceIds"]!!.jsonArray.map { id -> id.jsonPrimitive.content }.toSet(), policy,
       obj["_acceptance"]?.let { a -> researchJson.decodeFromJsonElement<ResearchAcceptanceDescriptor>(a) })
   }
-  private suspend fun profileWrites(parsed: JsonObject, evidence: List<ResearchEvidence>, job: ResearchJob, steps: List<ResearchStep>): List<ProfileWrite> {
+  private suspend fun profileWrites(parsed: JsonObject, evidence: List<ResearchEvidence>, job: ResearchJob, steps: List<ResearchStep>, status: String): List<ProfileWrite> {
     val candidates = parsed["profile"] as? JsonArray ?: return emptyList()
     if (candidates.isEmpty()) return emptyList()
     val reads = steps.filter { researchJson.parseToJsonElement(it.query).jsonObject["synthesis"] != JsonPrimitive(true) }.map(::read)
@@ -263,11 +322,118 @@ import javax.inject.Singleton
       requireResearch(dependencies.isNotEmpty() && dependencies.all { it.field == field && it.periodKey == obj.string("periodKey") } &&
         kind in setOf("OBSERVATION", "INFERENCE") && when(type) { "TEXT" -> true; "NUMBER" -> value.toBigDecimalOrNull() != null; "BOOLEAN" -> value in setOf("true", "false"); else -> false }, "INVALID_PROFILE")
       if (kind == "OBSERVATION") requireResearch(dependencies.any { it.value == value && it.valueType == type }, "UNSUPPORTED_OBSERVATION")
-      ProfileWrite(ProfileItem(UUID.randomUUID().toString(), field, value, kind!!, job.id, 0,
+      ProfileWrite(ProfileItem(UUID.randomUUID().toString(), field, value, kind!!, job.id, 0, status = status,
         generatedProvider = job.provider, generatedModel = job.model, derivation = obj.string("derivation") ?: "source-evidence-v1",
         limitations = "Source point-in-time proof; partial/unknown coverage retained", valueType = type!!), ids)
     }
   }
+  /** Aggancio di prova (C3): gira fra il commit della sintesi e la pubblicazione nella memoria. Di serie non fa niente. */
+  internal var afterSynthesisCommit: suspend () -> Unit = {}
+
+  /** La memoria, se la sua cassaforte e' pronta (C2); altrimenti null e la ricerca resta com'era (fatti attivi in Room). */
+  private suspend fun readyMemory(): MemoryRepository? {
+    val memory = memoryProvider?.invoke() ?: return null
+    return try {
+      memory.takeIf { it.bookReady() }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      null
+    }
+  }
+
+  /**
+   * Porta i fatti accettati dalla sintesi della ricerca nella memoria unica (`AiMemoryBook`),
+   * rispettando «Ricorda da solo» (`book.autoSave`: spento -> `pending`, acceso -> salvato con Annulla),
+   * esclusioni e prove (`AiMemoryEvidence`). Non fa mai fallire una tranche gia' committata.
+   *
+   * F12.pampai.3: passano solo i fatti che il commit ha davvero scritto (ancora «in attesa» in Room: niente campi
+   * esclusi o gia' detti dall'utente, C2), e solo se le fonti e l'accettazione della ricerca valgono ancora, sotto lo
+   * stesso lucchetto della revoca (C3): una fonte revocata dopo il commit non entra ne' fra i ricordi ne' fra le domande.
+   */
+  private suspend fun publishResearchToMemory(
+    memory: MemoryRepository,
+    acceptance: ResearchAcceptanceDescriptor,
+    writes: List<ProfileWrite>,
+    evidence: List<ResearchEvidence>,
+    grants: List<SourceGrant>,
+  ) {
+    val grantById = grants.associateBy { it.id }
+    val evById = evidence.associateBy { it.id }
+    val stored = writes.filter { foundation.profileDetail(it.item.id)?.item?.status == PENDING }
+    if (stored.isEmpty()) return
+    val used = stored.flatMap { w -> w.evidenceIds.mapNotNull { evById[it]?.grantId } }.toSet()
+    try {
+      sources.withLiveGrants(grants.filter { it.id in used }) {
+        try {
+          foundation.withResearchAcceptance(acceptance, clock.wall(), fresh = false) { }
+        } catch (_: TurnPrivacyInvalidated) {
+          return@withLiveGrants
+        }
+        publishLocked(memory, stored, grantById, evById)
+      }
+    } catch (_: TurnPrivacyInvalidated) {
+      // Non e' una cancellazione: la pubblicazione e' scartata e i fatti restano in attesa, invisibili.
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      // Cassaforte illeggibile o errore di scrittura memoria: non annulla il commit gia' riuscito della ricerca.
+    }
+  }
+
+  private suspend fun publishLocked(
+    memory: MemoryRepository,
+    writes: List<ProfileWrite>,
+    grantById: Map<String, SourceGrant>,
+    evById: Map<String, ResearchEvidence>,
+  ) {
+    for (write in writes) {
+      val proofs = write.evidenceIds.mapNotNull { id ->
+        val e = evById[id] ?: return@mapNotNull null
+        AiMemoryEvidence(
+          id = e.id,
+          grant = e.grantId,
+          app = grantById[e.grantId]?.app,
+          record = e.recordKey,
+          observedAtMillis = e.observedAt ?: e.syncedAt,
+          field = AiMemoryProposal.normalizeKey(e.field),
+        )
+      }
+      val app = proofs.mapNotNull { it.app }.distinct().singleOrNull()
+      val appLabel = app?.let(appLabelProvider)
+      val label = ProfileFieldLabels.label(write.item.field)
+      val text = AiMemoryProposal.cleanText("$label: ${write.item.value}") ?: write.item.value
+      val key = AiMemoryProposal.normalizeKey(write.item.field)
+      val origin = when (write.item.kind) {
+        "USER_STATEMENT" -> AiMemory.OriginStatement
+        "INFERENCE" -> AiMemory.OriginInference
+        else -> AiMemory.OriginObservation
+      }
+      val derivedBy = if (write.item.generatedProvider != null && write.item.generatedModel != null) {
+        "${write.item.generatedProvider}/${write.item.generatedModel}"
+      } else {
+        write.item.generatedModel ?: write.item.generatedProvider
+      }
+      val proposal = AiMemoryProposal(
+        text = text,
+        key = key,
+        topics = AiMemoryProposal.normalizeTopics(write.item.field.split('.', '_', '-')),
+        observedAtMillis = proofs.mapNotNull { it.observedAtMillis }.maxOrNull() ?: clock.wall(),
+        value = write.item.value,
+        origin = origin,
+        evidence = proofs,
+        limitations = write.item.limitations,
+        derivedBy = derivedBy,
+      )
+      memory.rememberResearch(write.item.id, proposal, AiMemorySource.research(app, appLabel))
+    }
+  }
+
+  private companion object {
+    /** Un fatto della ricerca che aspetta la memoria (C2): non e' usabile ne' dalla ricerca ne' nel prompt. */
+    const val PENDING = "PENDING"
+  }
+
   /** Temporary consultation never creates jobs, evidence, profile, checkpoints or setup state. */
   suspend fun consultTemporary(objective: String, intent: ResearchIntent, policy: ModelPolicy, reads: List<ResearchRead>): ResearchAnswer {
     requireResearch(intent != ResearchIntent.DIRECT && reads.isNotEmpty(), "RESEARCH_SCOPE_REQUIRED")

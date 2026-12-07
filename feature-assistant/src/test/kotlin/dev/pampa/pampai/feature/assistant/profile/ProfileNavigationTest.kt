@@ -39,9 +39,10 @@ class ProfileNavigationTest {
           }
         }
         composable(Routes.Profile) { ProfileScreen(ProfileState(loading = false), { nav.popBackStack() },
-          { nav.navigate(Routes.profile(it)) }, { nav.navigate(Routes.Memory) }, {}) }
+          { nav.navigate(Routes.profile(it)) }, { nav.navigate(Routes.Memory) }, {}, onReminders = { nav.navigate(Routes.Reminders) }) }
         composable(Routes.profile(ProfilePage.SOURCES)) { Text("Fonti di prova") }
         composable(Routes.Memory) { Text("Memorie esistenti") }
+        composable(Routes.Reminders) { Text("Promemoria separati") }
       }
     } }
     rule.onNodeWithText("Bozza conservata").performTextReplacement("Bozza modificata prima del profilo")
@@ -49,8 +50,11 @@ class ProfileNavigationTest {
     rule.onNodeWithText("Fonti collegate").performClick()
     rule.onNodeWithText("Fonti di prova").assertIsDisplayed()
     rule.runOnIdle { assertEquals(Routes.profile(ProfilePage.SOURCES), nav.currentDestination?.route); nav.popBackStack() }
-    rule.onNodeWithText("Memorie e promemoria").performClick()
+    rule.onNodeWithText("Cosa ricordo di te").performClick()
     rule.onNodeWithText("Memorie esistenti").assertIsDisplayed()
+    rule.runOnIdle { nav.popBackStack() }
+    rule.onNodeWithText("Promemoria").performClick()
+    rule.onNodeWithText("Promemoria separati").assertIsDisplayed()
     rule.runOnIdle { nav.popBackStack() }
     rule.onNodeWithText("Fonti collegate").assertIsDisplayed()
     rule.runOnIdle { nav.popBackStack() }

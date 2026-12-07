@@ -81,6 +81,8 @@ fun AriaDrawer(
   onOpen: (Long) -> Unit,
   onNewChat: () -> Unit,
   onOpenMemory: () -> Unit = {},
+  onOpenMemoryPage: (() -> Unit)? = null,
+  onOpenReminders: (() -> Unit)? = null,
   viewModel: HistoryViewModel = hiltViewModel(),
 ) {
   val items by viewModel.items.collectAsStateWithLifecycle()
@@ -101,7 +103,7 @@ fun AriaDrawer(
     pin = { viewModel.pin(it.id, !it.pinned) },
   )
 
-  DrawerWorkspace(query, viewModel::setQuery, { onNewChat(); onOpenConversation() }, onOpenSettings, onOpenMemory) {
+  DrawerWorkspace(query, viewModel::setQuery, { onNewChat(); onOpenConversation() }, onOpenSettings, onOpenMemory, onOpenMemoryPage, onOpenReminders) {
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
       if (query.length >= 3) {
         item { SectionLabel(if (hits.isEmpty()) "Niente per \"$query\"" else "${hits.size} passaggi") }
@@ -328,6 +330,8 @@ private fun DrawerRow(
 internal fun DrawerWorkspace(
   query: String, onQuery: (String) -> Unit, onNewChat: () -> Unit,
   onSettings: () -> Unit, onMemory: () -> Unit,
+  onMemoryPage: (() -> Unit)? = null,
+  onReminders: (() -> Unit)? = null,
   history: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
   Column(Modifier.fillMaxHeight().background(MaterialTheme.colorScheme.surface)
@@ -336,6 +340,14 @@ internal fun DrawerWorkspace(
     FluidTextField(value = query, onValueChange = onQuery, placeholder = "Cerca nelle conversazioni")
     history()
     dev.antigravity.fluidengine.ui.theme.FluidListGroup(glass = true) {
+      if (onMemoryPage != null) {
+        dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Cosa ricordo di te", subtitle = "", onClick = onMemoryPage)
+        dev.antigravity.fluidengine.ui.theme.FluidListDivider()
+      }
+      if (onReminders != null) {
+        dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Promemoria", subtitle = "", onClick = onReminders)
+        dev.antigravity.fluidengine.ui.theme.FluidListDivider()
+      }
       dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Il tuo profilo", subtitle = "", onClick = onMemory)
       dev.antigravity.fluidengine.ui.theme.FluidListDivider()
       dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Impostazioni", subtitle = "", onClick = onSettings)

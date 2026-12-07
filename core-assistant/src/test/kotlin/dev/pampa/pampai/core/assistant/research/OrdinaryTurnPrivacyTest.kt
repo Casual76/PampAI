@@ -212,6 +212,7 @@ class OrdinaryTurnPrivacyTest {
       coEvery { appSettings.current() } returns dev.pampa.pampai.core.assistant.settings.PampaiSettings(quickCommands = false)
       val memory = mockk<MemoryRepository>()
       coEvery { memory.promptBlock() } returns "DO_NOT_DISCLOSE_LEGACY_MEMORY"
+      stubMemoryPrompt(memory, "DO_NOT_DISCLOSE_LEGACY_MEMORY")
       val remote = mockk<dev.pampa.pampai.core.assistant.remote.RemoteSwitches>(relaxed = true)
       coEvery { remote.stopMessage() } returns null
       val provider = mockk<ChatProvider>()
@@ -433,6 +434,7 @@ class OrdinaryTurnPrivacyTest {
       coEvery { appSettings.current() } returns dev.pampa.pampai.core.assistant.settings.PampaiSettings(quickCommands = false)
       val memory = mockk<MemoryRepository>()
       coEvery { memory.promptBlock() } returns ""
+      stubMemoryPrompt(memory, "")
       val remote = mockk<dev.pampa.pampai.core.assistant.remote.RemoteSwitches>(relaxed = true)
       coEvery { remote.stopMessage() } returns null
       val provider = mockk<ChatProvider>()

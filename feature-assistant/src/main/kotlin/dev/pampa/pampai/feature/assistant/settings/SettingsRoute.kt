@@ -71,6 +71,8 @@ fun SettingsRoute(
   onBack: (() -> Unit)? = null,
   onOpenUsage: () -> Unit = {},
   onOpenMemory: () -> Unit = {},
+  onOpenMemoryPage: (() -> Unit)? = null,
+  onOpenReminders: (() -> Unit)? = null,
   section: String? = null,
   onOpenSection: (String) -> Unit = {},
   viewModel: AssistantSettingsViewModel = hiltViewModel(),
@@ -80,6 +82,7 @@ fun SettingsRoute(
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenMemory, onOpenUsage,
+    onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders,
     content = {
       assistantSettingsItems(viewModel, state, onOpenConsent, page)
       if (page == SettingsPage.POLICY) item {
@@ -111,6 +114,8 @@ fun SettingsRoute(
 internal fun SettingsPageContent(
   page: SettingsPage, bottomInset: Dp = 0.dp, onBack: (() -> Unit)?,
   onOpenSection: (String) -> Unit, onOpenMemory: () -> Unit, onOpenUsage: () -> Unit,
+  onOpenMemoryPage: (() -> Unit)? = null,
+  onOpenReminders: (() -> Unit)? = null,
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
   FluidScreen(title = page.title, onBack = onBack, extraBottomPadding = bottomInset, itemSpacing = 12.dp) {
@@ -128,7 +133,15 @@ internal fun SettingsPageContent(
           "azioni" to SettingsPage.ACTIONS, "aspetto" to SettingsPage.APPEARANCE,
           "informazioni" to SettingsPage.ABOUT)
         item { FluidListGroup(glass = true) {
-          FluidListRow(title = "Profilo e memoria", subtitle = "Fonti, informazioni e promemoria", onClick = onOpenMemory)
+          if (onOpenMemoryPage != null) {
+            FluidListRow(title = "Cosa ricordo di te", subtitle = "Ricordi, conferme e app", onClick = onOpenMemoryPage)
+            FluidListDivider()
+          }
+          if (onOpenReminders != null) {
+            FluidListRow(title = "Promemoria", subtitle = "Quelli ancora da suonare", onClick = onOpenReminders)
+            FluidListDivider()
+          }
+          FluidListRow(title = "Il tuo profilo", subtitle = "Fonti collegate, aggiornamenti ed esclusioni", onClick = onOpenMemory)
         } }
       }
       SettingsPage.AI -> {

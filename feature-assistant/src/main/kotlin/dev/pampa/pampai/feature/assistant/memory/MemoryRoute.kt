@@ -1,229 +1,197 @@
 package dev.pampa.pampai.feature.assistant.memory
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.antigravity.fluidengine.ui.fluid.FluidAlert
-import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
-import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ai.memory.AiMemory
+import dev.antigravity.fluidengine.ai.memory.AiMemoryExclusion
+import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
+import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryActions
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryPage
+import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
-import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
-import dev.antigravity.fluidengine.ui.fluid.FluidScreen
-import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
-import dev.antigravity.fluidengine.ui.fluid.FluidTextField
+import dev.antigravity.fluidengine.ui.fluid.FluidNotification
+import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
-import dev.antigravity.fluidengine.ui.theme.FluidListDivider
-import dev.antigravity.fluidengine.ui.theme.FluidListGroup
-import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
-import dev.pampa.pampai.core.assistant.db.Memory
-import dev.pampa.pampai.core.assistant.db.ReminderEntity
-import dev.pampa.pampai.core.assistant.reminders.ReminderRepeat
-import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneId
-import java.time.format.DateTimeFormatter
-import java.util.Locale
+import dev.pampa.pampai.core.assistant.memory.MemoryVaultProblem
+import dev.pampa.pampai.core.assistant.startup.MemoryMigrationStartupStep
 
-/** Cosa si sta modificando nel dialogo: un ricordo nuovo (id null) o uno esistente. */
-private data class Editing(val id: Long?, val text: String)
+internal const val MEMORY_VAULT_PROBLEM_TAG = "memory-vault-problem"
 
 /**
- * La memoria di Aria e i promemoria, in una pagina: prima si potevano solo chiedere in chat, e
- * una cosa che un assistente ricorda di te deve potersi vedere e cancellare senza doverglielo
- * chiedere.
+ * Pagina «Cosa ricordo di te», montata su [FluidMemoryPage] di `engine-ai-ui` (in italiano).
+ * Se la cassaforte e' illeggibile mostra un avviso chiaro in cima e resta in sola lettura da Room.
  */
 @Composable
 fun MemoryRoute(onBack: () -> Unit, viewModel: MemoryViewModel = hiltViewModel()) {
   val memories by viewModel.memories.collectAsStateWithLifecycle()
-  val upcoming by viewModel.upcoming.collectAsStateWithLifecycle()
+  val pending by viewModel.pending.collectAsStateWithLifecycle()
+  val exclusions by viewModel.exclusions.collectAsStateWithLifecycle()
+  val blockedApps by viewModel.blockedApps.collectAsStateWithLifecycle()
+  val autoSave by viewModel.autoSave.collectAsStateWithLifecycle()
+  val vaultProblem by viewModel.vaultProblem.collectAsStateWithLifecycle()
+  val migrationBlocked by viewModel.migrationBlocked.collectAsStateWithLifecycle()
+  val appLabels by viewModel.appLabels.collectAsStateWithLifecycle()
+  val notifications = LocalFluidNotificationHostState.current
+  val context = LocalContext.current
+
+  LaunchedEffect(viewModel) {
+    viewModel.feedback.collect { text ->
+      val host = notifications
+      if (host != null) {
+        host.show(
+          FluidNotification(
+            id = "memory-feedback-${System.nanoTime()}",
+            title = "Cosa ricordo di te",
+            message = text,
+            tone = FluidNotificationTone.Info,
+            durationMillis = 4_500L,
+            replaceGroup = "pampai-memory-feedback",
+          ),
+        )
+      } else {
+        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
+
+  val actions = remember(viewModel) {
+    FluidMemoryActions(
+      add = viewModel::add,
+      correct = viewModel::correct,
+      setPinned = viewModel::setPinned,
+      forget = viewModel::forget,
+      forgetAll = viewModel::forgetAll,
+      forgetFromApp = viewModel::forgetFromApp,
+      setAppBlocked = viewModel::setAppBlocked,
+      answer = viewModel::answer,
+      setAutoSave = viewModel::setAutoSave,
+      forgetAndExclude = viewModel::forgetAndExclude,
+      include = viewModel::include,
+    )
+  }
+
   MemoryScreen(
     memories = memories,
-    upcoming = upcoming,
+    pending = pending,
+    exclusions = exclusions,
+    blockedApps = blockedApps,
+    autoSave = autoSave,
+    vaultProblem = vaultProblem,
+    actions = actions,
     onBack = onBack,
-    actions = MemoryActions(
-      add = { viewModel.add(it) },
-      update = { id, text -> viewModel.update(id, text) },
-      remove = { viewModel.remove(it) },
-      setPinned = { id, pinned -> viewModel.setPinned(id, pinned) },
-      clear = { viewModel.clearMemory() },
-      removeReminder = { viewModel.removeReminder(it) },
-    ),
+    onRetryOpen = viewModel::retryOpenVault,
+    // C14: una tabella gia' pronta (letta fuori dal filo principale), mai il PackageManager durante la composizione.
+    appLabel = { pkg -> appLabels[pkg] },
+    migrationBlocked = migrationBlocked,
+    onRetryMigration = viewModel::retryMigration,
   )
 }
 
-/** Cosa la pagina puo' chiedere di fare: separato dal ViewModel, cosi' la pagina si prova da sola. */
-internal class MemoryActions(
-  val add: (String) -> Unit,
-  val update: (Long, String) -> Unit,
-  val remove: (Long) -> Unit,
-  val setPinned: (Long, Boolean) -> Unit,
-  val clear: () -> Unit,
-  val removeReminder: (Long) -> Unit,
-)
+internal const val MEMORY_MIGRATION_BLOCKED_TAG = "memory-migration-blocked"
+
+/** Il banner del passaggio fermo (F12.pampai.3, C5 / Opus P6): perche' i ricordi di prima non sono ancora qui. */
+internal fun migrationBlockedMessage(reason: String): String = "I ricordi di prima non sono ancora passati: " + when (reason) {
+  MemoryMigrationStartupStep.BLOCKED_RECOVERY_NOTICE ->
+    "c'e' un avviso sul recupero dei dati da leggere. Finche' resta aperto, la memoria aspetta per non perdere niente."
+  MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN ->
+    "l'archivio e' stato messo da parte dopo un problema. La memoria aspetta, cosi' i ricordi di prima non vanno persi."
+  MemoryMigrationStartupStep.BLOCKED_WRITE_FAILED ->
+    "la scrittura nella memoria non e' riuscita. Riprovo al prossimo avvio, o adesso con «Riprova»."
+  MemoryMigrationStartupStep.BLOCKED_VERIFY_FAILED ->
+    "il controllo dopo il passaggio non e' tornato. Riprovo al prossimo avvio, o adesso con «Riprova»."
+  else -> "il passaggio e' in attesa. Riprovo al prossimo avvio."
+}
+
+private fun migrationRetryable(reason: String): Boolean =
+  reason == MemoryMigrationStartupStep.BLOCKED_WRITE_FAILED || reason == MemoryMigrationStartupStep.BLOCKED_VERIFY_FAILED
 
 @Composable
-internal fun MemoryScreen(memories: List<Memory>?, upcoming: List<ReminderEntity>?, onBack: () -> Unit, actions: MemoryActions) {
-  var editing by remember { mutableStateOf<Editing?>(null) }
-  var confirmClear by remember { mutableStateOf(false) }
-  var deletingReminder by remember { mutableStateOf<Long?>(null) }
+internal fun MemoryScreen(
+  memories: List<AiMemory>?,
+  pending: List<AiMemoryNotice> = emptyList(),
+  exclusions: List<AiMemoryExclusion> = emptyList(),
+  blockedApps: Set<String> = emptySet(),
+  autoSave: Boolean? = false,
+  vaultProblem: MemoryVaultProblem? = null,
+  actions: FluidMemoryActions,
+  onBack: () -> Unit,
+  onRetryOpen: () -> Unit = {},
+  appLabel: (String) -> String? = { null },
+  migrationBlocked: String? = null,
+  onRetryMigration: () -> Unit = {},
+) {
+  val strings = FluidMemoryStrings.of(fluidLanguage())
+  val readOnly = vaultProblem != null
+  // C14 (Opus P9): la pagina tiene da se' la barra di stato (FluidScreen legge l'inset vero). I banner stanno sotto la
+  // pagina, sopra la barra di navigazione: prima il banner in cima aggiungeva una seconda fascia di barra di stato.
+  Column(Modifier.fillMaxSize()) {
+    FluidMemoryPage(
+      memories = memories,
+      actions = actions,
+      onBack = onBack,
+      modifier = Modifier.weight(1f),
+      strings = strings,
+      blockedApps = blockedApps,
+      secretLike = { AiMemoryPolicy.looksSecret(it.text) },
+      // In sola lettura niente domande, interruttori o esclusioni da toccare: le azioni sarebbero rifiutate.
+      pending = if (readOnly) emptyList() else pending,
+      autoSave = if (readOnly) null else autoSave,
+      exclusions = if (readOnly) emptyList() else exclusions,
+      appLabel = appLabel,
+    )
+    if (vaultProblem != null) {
+      MemoryBanner(
+        tag = MEMORY_VAULT_PROBLEM_TAG,
+        title = "Memoria in sola lettura",
+        message = vaultProblem.message,
+        action = "Riprova ad aprire",
+        onAction = onRetryOpen,
+      )
+    } else if (migrationBlocked != null) {
+      MemoryBanner(
+        tag = MEMORY_MIGRATION_BLOCKED_TAG,
+        title = "Passaggio in attesa",
+        message = migrationBlockedMessage(migrationBlocked),
+        action = if (migrationRetryable(migrationBlocked)) "Riprova" else null,
+        onAction = onRetryMigration,
+      )
+    }
+  }
+}
 
-  FluidScreen(
-    title = "Memoria",
-    subtitle = "Cosa Aria sa di te e cosa deve ricordarti.",
-    onBack = onBack,
-    itemSpacing = 12.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
+@Composable
+private fun MemoryBanner(tag: String, title: String, message: String, action: String?, onAction: () -> Unit) {
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .navigationBarsPadding()
+      .padding(horizontal = 16.dp, vertical = 12.dp)
+      .testTag(tag),
+    verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    item {
-      FluidSectionHeader(
-        title = "Cosa sa di te",
-        detail = "Entra in ogni domanda. Si aggiunge dicendo \"ricordati che…\", o da qui.",
-      )
-    }
-    val list = memories
-    when {
-      list == null -> Unit
-      list.isEmpty() -> item {
-        FluidInlineMessage(
-          title = "Niente per ora",
-          message = "Prova a dire ad Aria \"ricordati che sono vegetariano\" o \"la mia fermata e' Dalmazia\".",
-          tone = FluidTone.Info,
-        )
-      }
-      else -> item {
-        FluidListGroup(glass = true) {
-          list.forEachIndexed { index, memory ->
-            if (index > 0) FluidListDivider()
-            MemoryRow(
-              memory = memory,
-              onEdit = { editing = Editing(memory.id, memory.text) },
-              onPin = { actions.setPinned(memory.id, !memory.pinned) },
-              onDelete = { actions.remove(memory.id) },
-            )
-          }
-        }
-      }
-    }
-    item {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FluidButton(text = "Aggiungi", onClick = { editing = Editing(null, "") }, style = FluidButtonStyle.Tinted, size = FluidButtonSize.Small)
-        if (!list.isNullOrEmpty()) {
-          FluidButton(text = "Dimentica tutto", onClick = { confirmClear = true }, style = FluidButtonStyle.Plain, size = FluidButtonSize.Small)
-        }
-      }
-    }
-
-    item { FluidSectionHeader(title = "Promemoria", detail = "Quelli ancora da suonare. \"Ricordami alle 18 di…\" per crearne uno.") }
-    val reminders = upcoming
-    when {
-      reminders == null -> Unit
-      reminders.isEmpty() -> item {
-        FluidInlineMessage(title = "Nessun promemoria", message = "Quando ne chiedi uno ad Aria compare qui.", tone = FluidTone.Info)
-      }
-      else -> item {
-        FluidListGroup(glass = true) {
-          reminders.forEachIndexed { index, reminder ->
-            if (index > 0) FluidListDivider()
-            val repeat = runCatching { ReminderRepeat.valueOf(reminder.repeat) }.getOrDefault(ReminderRepeat.NONE)
-            FluidListRow(
-              title = reminder.text,
-              subtitle = whenLabel(reminder.atMillis) + if (repeat != ReminderRepeat.NONE) " · ${repeat.label}" else "",
-              contextActions = {
-                listOf(FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true) { deletingReminder = reminder.id })
-              },
-              onClick = { deletingReminder = reminder.id },
-            )
-          }
-        }
-      }
+    FluidInlineMessage(title = title, message = message, tone = FluidTone.Warning, glass = true)
+    if (action != null) {
+      FluidButton(text = action, onClick = onAction, style = FluidButtonStyle.Tinted, size = FluidButtonSize.Small)
     }
   }
-
-  editing?.let { current ->
-    var text by remember(current) { mutableStateOf(current.text) }
-    FluidAlert(
-      onDismissRequest = { editing = null },
-      title = if (current.id == null) "Nuovo ricordo" else "Modifica ricordo",
-      message = "Una frase breve, come la diresti a un amico.",
-      actions = listOf(
-        FluidAlertAction("Annulla", { editing = null }),
-        FluidAlertAction("Salva", {
-          if (current.id == null) actions.add(text) else actions.update(current.id, text)
-          editing = null
-        }, FluidAlertAction.Emphasis.Preferred, enabled = text.isNotBlank()),
-      ),
-    ) {
-      FluidTextField(value = text, onValueChange = { text = it.take(300) }, placeholder = "Es. sono allergico alle noci", singleLine = false, maxLines = 4)
-    }
-  }
-  if (confirmClear) {
-    FluidAlert(
-      onDismissRequest = { confirmClear = false },
-      title = "Dimenticare tutto?",
-      message = "Aria non sapra' piu' niente di quello che le hai chiesto di ricordare.",
-      actions = listOf(
-        FluidAlertAction("Annulla", { confirmClear = false }),
-        FluidAlertAction("Dimentica", { actions.clear(); confirmClear = false }, FluidAlertAction.Emphasis.Destructive),
-      ),
-    )
-  }
-  deletingReminder?.let { id ->
-    FluidAlert(
-      onDismissRequest = { deletingReminder = null },
-      title = "Eliminare il promemoria?",
-      message = upcoming?.firstOrNull { it.id == id }?.text,
-      actions = listOf(
-        FluidAlertAction("Annulla", { deletingReminder = null }),
-        FluidAlertAction("Elimina", { actions.removeReminder(id); deletingReminder = null }, FluidAlertAction.Emphasis.Destructive),
-      ),
-    )
-  }
-}
-
-@Composable
-private fun MemoryRow(memory: Memory, onEdit: () -> Unit, onPin: () -> Unit, onDelete: () -> Unit) {
-  FluidListRow(
-    title = memory.text,
-    subtitle = (if (memory.pinned) "Fissato · " else "") + "dal " + dayLabel(memory.createdAtMillis),
-    onClick = onEdit,
-    contextActions = {
-      listOf(
-        FluidContextAction("Modifica", Icons.Rounded.Edit, onClick = onEdit),
-        FluidContextAction(if (memory.pinned) "Non fissare" else "Fissa: sempre nel prompt", Icons.Rounded.PushPin, onClick = onPin),
-        FluidContextAction("Dimentica", Icons.Rounded.Delete, destructive = true, startsSection = true, onClick = onDelete),
-      )
-    },
-  )
-}
-
-private val dayFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMMM yyyy", Locale.ITALIAN)
-private val clockFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN)
-
-private fun dayLabel(millis: Long): String = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(dayFormat)
-
-/** "Oggi alle 18:00", "domani alle 8:00", "3 ottobre alle 9:30". */
-private fun whenLabel(millis: Long): String {
-  val at = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-  val today = LocalDate.now(at.zone)
-  val day = when (at.toLocalDate()) {
-    today -> "Oggi"
-    today.plusDays(1) -> "Domani"
-    else -> at.format(DateTimeFormatter.ofPattern("EEEE d MMMM", Locale.ITALIAN)).replaceFirstChar { it.uppercase() }
-  }
-  return "$day alle ${at.format(clockFormat)}"
 }
