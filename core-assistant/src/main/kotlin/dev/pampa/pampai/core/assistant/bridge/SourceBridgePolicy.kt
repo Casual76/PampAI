@@ -144,6 +144,8 @@ internal class AssistCallerReadBridgeCalls(
 
   override suspend fun status(authority: String, jobId: String): RemoteResult = sourceFailure("UNBOUND_SOURCE_JOB")
 
+  override suspend fun cancel(authority: String, jobId: String) = Unit
+
   override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
     if (authority != catalog.authority) return sourceFailure("SOURCE_AUTHORITY_MISMATCH")
     if (confirmed || !reads(name, args)) return sourceFailure(READ_ONLY, "solo letture nelle domande delle app")
@@ -175,6 +177,7 @@ internal class AssistCallerReadBridgeCalls(
     val source = (proof.data?.get("source") as? JsonPrimitive)?.contentOrNull
     if (account.isNullOrBlank() || source != "spotify" || proof.sources.none { it.id == source && it.account == account })
       return sourceFailure("invalid_capabilities")
+    if (name == "capabilities") return discovery
     if ((args["account"] as? JsonPrimitive)?.contentOrNull != account) return sourceFailure("account_mismatch")
     return delegate.run(authority, name, args, false, requestId, language)
   }

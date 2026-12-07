@@ -170,7 +170,7 @@ class AssistExecutor internal constructor(
     try {
       // Promessa 3: tutto dentro questa coroutine (il segno non fidato dell'ospite arriva fino ai fornitori e agli
       // strumenti); la raccolta degli stati e' una figlia, l'orchestratore gira qui.
-      val (result, last) = coroutineScope {
+      val result = coroutineScope {
         val progress = launch(start = CoroutineStart.UNDISPATCHED) {
           state.collect { s ->
             when (progressOf(s, streamText)) {
@@ -181,16 +181,11 @@ class AssistExecutor internal constructor(
           }
         }
         try {
-          val answer = budgets.foreground(null, PURPOSE) { orchestrator.ask(input, state) }
-          // C9: l'ultimo pezzo si legge qui, subito: lo StateFlow conflaziona e chi raccoglie puo' non averlo visto
-          // prima di fermarsi. L'orchestratore non cambia piu' lo stato dopo la risposta.
-          answer to (state.value as? AssistantState.Answering)?.partial
+          budgets.foreground(null, PURPOSE) { orchestrator.ask(input, state) }
         } finally {
           progress.cancel()
         }
       }
-      // Prima la coda grezza (stesso prefisso di quanto gia' mandato), poi l'eventuale resto compatibile della risposta.
-      if (streamText) last?.let(text::publish)
       text.finish(result.answer)
     } catch (e: AiAssistException) {
       throw e
@@ -242,19 +237,19 @@ class AssistExecutor internal constructor(
   private fun refusal(code: String, retryAfterMillis: Long? = null) = AiAssistException(AiAssistError(code, retryAfterMillis))
 
   /**
-   * Il testo della risposta verso il sink, che si puo' solo allungare: si manda solo cio' che allunga quello gia' mandato.
-   * Lo spazio iniziale non si manda mai (C9): la risposta finale dell'engine e' senza, e un prefisso con uno spazio in
-   * piu' non sarebbe piu' un suo prefisso.
+   * Il testo della risposta verso il sink, che si puo' solo allungare (C9).
+   *
+   * [publish] applica in streaming la stessa normalizzazione di `ChipParser.extract` (rimozione di `[[...]]`,
+   * `[ \t]+\n` -> `\n`, `\n{3,}` -> `\n\n`, trim iniziale) e trattiene solo la coda ancora mutabile (eventuale `[[`
+   * aperto, `[` finale o spazi/a-capo finali): cosi' tutto cio' che esce sul sink e' un prefisso immutabile di
+   * `result.answer`, e [finish] consegna esattamente la coda finale senza mai divergere o troncare.
    */
   private class TextForwarder(private val sink: AiAssistSink) {
     private val sent = StringBuilder()
 
     @Synchronized fun publish(partial: String) {
-      val text = partial.trimStart()
-      if (text.length <= sent.length || !text.startsWith(sent)) return
-      val delta = text.substring(sent.length)
-      sent.append(delta)
-      sink.text(delta)
+      val safe = stablePrefix(partial)
+      emitDelta(safe)
     }
 
     @Synchronized fun finish(answer: String) {
@@ -264,8 +259,33 @@ class AssistExecutor internal constructor(
           sink.text(answer)
         }
       } else {
-        publish(answer)
+        emitDelta(answer)
       }
+    }
+
+    private fun emitDelta(text: String) {
+      if (text.length <= sent.length || !text.startsWith(sent)) return
+      val delta = text.substring(sent.length)
+      sent.append(delta)
+      sink.text(delta)
+    }
+
+    private fun stablePrefix(partial: String): String {
+      var clean = CHIP_MARKER.replace(partial, "")
+      val openMarker = clean.indexOf("[[")
+      if (openMarker >= 0) clean = clean.substring(0, openMarker)
+      if (clean.endsWith("[")) clean = clean.dropLast(1)
+      return clean
+        .replace(TRAILING_SPACES_BEFORE_NL, "\n")
+        .replace(TRIPLE_NL, "\n\n")
+        .trimStart()
+        .trimEnd { it <= ' ' }
+    }
+
+    private companion object {
+      val CHIP_MARKER = Regex("\\[\\[([^\\]]+)]]")
+      val TRAILING_SPACES_BEFORE_NL = Regex("[ \\t]+\\n")
+      val TRIPLE_NL = Regex("\\n{3,}")
     }
   }
 
@@ -287,23 +307,26 @@ class AssistExecutor internal constructor(
           mark(e)
           throw e
         }
-        if (turn.message.text.isNullOrBlank() && turn.message.toolCalls.isEmpty()) broken = true
+        val usableTools = request.tools.isNotEmpty() && turn.message.toolCalls.any { it.name.isNotBlank() }
+        if (turn.message.text.isNullOrBlank() && !usableTools) broken = true
         return turn
       }
 
       override fun stream(request: ChatRequest): Flow<ChatDelta> = flow {
         ensureOpen()
         var content = false
+        val allowTools = request.tools.isNotEmpty()
         try {
           inner.stream(request).collect { delta ->
-            if ((delta is ChatDelta.Text && delta.text.isNotBlank()) || delta is ChatDelta.ToolCallPart) content = true
+            if (delta is ChatDelta.Text && delta.text.isNotBlank()) content = true
+            if (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()) content = true
             emit(delta)
           }
         } catch (e: AiError) {
           mark(e)
           throw e
         }
-        // Finito senza errori ma senza niente: la spesa e' incerta come per uno stream spezzato.
+        // Finito senza errori ma senza testo ne' una chiamata a strumento utilizzabile: la spesa e' incerta.
         if (!content) broken = true
       }
     }

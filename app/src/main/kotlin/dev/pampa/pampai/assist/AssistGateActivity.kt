@@ -114,6 +114,7 @@ class AssistGateActivity : Activity() {
   }
 
   private fun close(code: Int) {
+    forgetExtras()
     setResult(code)
     finish()
   }

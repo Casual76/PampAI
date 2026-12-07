@@ -8,6 +8,7 @@ import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import java.net.InetAddress
 import java.net.URI
 import java.util.Collections
 import java.util.concurrent.CountDownLatch
@@ -188,5 +189,65 @@ class WebToolsCancelTest {
     server.handle("/rotta") { _, r -> r.reply(500, "{}") }
     val broken = LeggiPaginaTool { url -> SafeFetch.fetch(url) { } }.run(args("url" to "${server.base}/rotta"), ctx)
     assertTrue(broken.text, broken.text.contains("500"))
+  }
+
+  /** C13: la connessione usa davvero l'InetAddress verificato (host inesistente in DNS risolto su 127.0.0.1). */
+  @Test
+  fun safeFetchPinsVerifiedAddress() = runBlocking {
+    server.handle("/pinned") { _, r ->
+      val body = "<html><head><title>Pinned</title></head><body><article>Connessione vincolata.</article></body></html>"
+      val bytes = body.toByteArray(Charsets.UTF_8)
+      r.begin(200, mapOf("Content-Type" to "text/html; charset=utf-8"), bytes.size.toLong())
+      r.write(body)
+    }
+    val port = URI(server.base).port
+    val doc = SafeFetch.fetchResolved("http://pub.example.invalid:$port/pinned") { InetAddress.getByName("127.0.0.1") }
+    assertEquals("Pinned", doc.title())
+  }
+
+  /** C13: l'annullamento durante una risoluzione DNS bloccata torna subito senza aspettare il thread del resolver. */
+  @Test
+  fun safeFetchCancelsBlockedDns() = runBlocking {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    try {
+      val outcome = AtomicReference<Any?>()
+      val job = launch(Dispatchers.Default) {
+        try {
+          SafeFetch.resolveAndCheck("https://lento.example.invalid/") {
+            entered.countDown()
+            release.await(30, TimeUnit.SECONDS)
+            listOf(InetAddress.getByName("93.184.216.34"))
+          }
+        } catch (e: CancellationException) {
+          outcome.set(e)
+          throw e
+        }
+      }
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+      val t0 = System.nanoTime()
+      withTimeout(2_000) { job.cancelAndJoin() }
+      val ms = (System.nanoTime() - t0) / 1_000_000
+      assertTrue("attesa DNS non annullata subito: $ms ms", ms < 1_500)
+      assertTrue("esito: ${outcome.get()}", outcome.get() is CancellationException)
+    } finally {
+      release.countDown()
+    }
+  }
+
+  /** C13: una risposta gzip corrotta fallisce pulitamente chiudendo lo stream grezzo. */
+  @Test
+  fun safeFetchBadGzipClosesCleanly() = runBlocking {
+    server.handle("/badgzip") { _, r ->
+      val junk = byteArrayOf(0x01, 0x02, 0x03, 0x04)
+      r.begin(200, mapOf("Content-Type" to "text/html; charset=utf-8", "Content-Encoding" to "gzip"), junk.size.toLong())
+      r.write(String(junk, Charsets.ISO_8859_1))
+    }
+    try {
+      SafeFetch.fetch("${server.base}/badgzip") { }
+      fail("gzip corrotto deve fallire")
+    } catch (e: Exception) {
+      assertTrue("non deve essere Refused: $e", e !is SafeFetch.Refused)
+    }
   }
 }

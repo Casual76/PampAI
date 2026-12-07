@@ -28,17 +28,28 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.Inet6Address
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.net.URI
 import java.net.URL
 import java.net.URLEncoder
 import java.nio.charset.Charset
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
 import java.util.zip.GZIPInputStream
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.JsonObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -275,26 +286,32 @@ internal object SafeFetch {
 
   class Refused(message: String) : Exception(message)
 
-  /** Una pagina del web pubblico, coi controlli di [check] a ogni salto. Cancellabile (C13). */
-  suspend fun document(url: String): Document = fetch(url) { check(it) }
+  /** Una pagina del web pubblico, coi controlli di [resolveAndCheck] e pinning dell'indirizzo a ogni salto. Cancellabile (C13). */
+  suspend fun document(url: String): Document = fetchResolved(url) { resolveAndCheck(it) }
 
   /**
-   * F12.pampai.4a1 · C13: la lettura **cancellabile** di una pagina. Gli stessi controlli di sempre: [guard] (in produzione
-   * [check], anche il DNS) prima di **ogni** salto, i redirect mai seguiti dal client ma uno per uno (al piu'
-   * [MAX_REDIRECTS]), al piu' [MAX_BODY_BYTES] letti, [TIMEOUT_MILLIS] per collegarsi e per ogni lettura. Annullare la
-   * coroutine chiude subito il trasporto (`disconnect` da un altro filo, come fa `AiHttp`): la lettura ferma si sblocca,
-   * l'annullamento arriva come `CancellationException` e non parte nessun altro salto.
+   * F12.pampai.4a1 · C13: la lettura **cancellabile** di una pagina con guardia semplice (usata dalle prove locali).
    */
-  suspend fun fetch(url: String, guard: (String) -> Unit): Document {
-    // Gli spazi e i caratteri che il modello lascia negli URL: Jsoup li codificava da se', `URI` no.
-    var current = url.trim().replace(" ", "%20").replace("|", "%7C").replace("\"", "%22")
+  suspend fun fetch(url: String, guard: (String) -> Unit): Document = fetchResolved(url) { target ->
+    withContext(Dispatchers.IO) { guard(target) }
+    null
+  }
+
+  /**
+   * F12.pampai.4a1 · C13: la lettura **cancellabile** di una pagina con controllo SSRF e pinning dell'indirizzo DNS
+   * verificato ([resolve]) prima di **ogni** salto, redirect seguiti uno per uno (al piu' [MAX_REDIRECTS]), al piu'
+   * [MAX_BODY_BYTES] letti e scadenza complessiva per salto di [TIMEOUT_MILLIS].
+   */
+  internal suspend fun fetchResolved(url: String, resolve: suspend (String) -> InetAddress?): Document {
+    var current = sanitizeUrl(url)
     repeat(MAX_REDIRECTS + 1) {
-      withContext(Dispatchers.IO) { guard(current) }
-      val hop = request(current)
+      kotlinx.coroutines.currentCoroutineContext().ensureActive()
+      val pinned = resolve(current)
+      val hop = request(current, pinned)
       when {
         hop.status in 300..399 -> {
           val location = hop.location ?: throw Refused("redirect senza destinazione")
-          current = URI(current).resolve(location).toString()
+          current = URI(current).resolve(sanitizeUrl(location)).toString()
         }
         hop.status >= 400 || hop.status < 200 -> throw IllegalStateException("il sito ha risposto ${hop.status}")
         else -> return Jsoup.parse(ByteArrayInputStream(hop.body), hop.charset, current)
@@ -303,11 +320,15 @@ internal object SafeFetch {
     throw Refused("troppi redirect")
   }
 
+  private fun sanitizeUrl(raw: String): String =
+    raw.trim().replace(" ", "%20").replace("|", "%7C").replace("\"", "%22")
+
   /** Un salto: lo stato, la destinazione di un redirect, il corpo (solo per un 2xx) e la sua codifica. */
   private class Hop(val status: Int, val location: String?, val body: ByteArray, val charset: String?)
 
-  private suspend fun request(url: String): Hop {
-    val connection = URL(url).openConnection() as HttpURLConnection
+  private suspend fun request(url: String, pinned: InetAddress?): Hop {
+    val parsed = URL(url)
+    val connection = openPinnedConnection(parsed, pinned)
     connection.instanceFollowRedirects = false
     connection.connectTimeout = TIMEOUT_MILLIS
     connection.readTimeout = TIMEOUT_MILLIS
@@ -315,6 +336,7 @@ internal object SafeFetch {
     connection.requestMethod = "GET"
     connection.setRequestProperty("User-Agent", USER_AGENT)
     connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    val deadlineNanos = System.nanoTime() + TIMEOUT_MILLIS * 1_000_000L
     return try {
       cancellable(connection) {
         val status = connection.responseCode
@@ -324,15 +346,109 @@ internal object SafeFetch {
         } else {
           val type = connection.contentType
           if (!readable(type)) throw IllegalStateException("non e' una pagina da leggere: ${type?.substringBefore(';')?.trim()}")
-          val raw = connection.inputStream
-          val input = if (connection.contentEncoding.equals("gzip", ignoreCase = true)) GZIPInputStream(raw) else raw
-          Hop(status, location, input.use { capped(it) }, charsetOf(type))
+          val gzip = connection.contentEncoding.equals("gzip", ignoreCase = true)
+          val bytes = connection.inputStream.use { raw ->
+            if (gzip) GZIPInputStream(raw).use { capped(it, deadlineNanos) } else capped(raw, deadlineNanos)
+          }
+          Hop(status, location, bytes, charsetOf(type))
         }
       }
     } finally {
       connection.disconnect()
     }
   }
+
+  /**
+   * Vincola la connessione TCP all'indirizzo DNS gia' verificato ([pinned]) contro il DNS rebinding:
+   * - su HTTP si collega all'IP letterale con l'intestazione `Host` dell'host originale;
+   * - su HTTPS mantiene l'URL originale (SNI e verifica del certificato) e vincola il socket con [PinnedSslSocketFactory].
+   */
+  private fun openPinnedConnection(parsed: URL, pinned: InetAddress?): HttpURLConnection {
+    if (pinned == null) return parsed.openConnection() as HttpURLConnection
+    val isHttps = parsed.protocol.equals("https", ignoreCase = true)
+    if (isHttps) {
+      val conn = parsed.openConnection() as HttpsURLConnection
+      conn.sslSocketFactory = PinnedSslSocketFactory(parsed.host, pinned)
+      return conn
+    }
+    val ipLiteral = pinned.hostAddress.orEmpty().substringBefore('%').let { if (pinned is Inet6Address) "[$it]" else it }
+    val pinnedUrl = URL(parsed.protocol, ipLiteral, parsed.port, parsed.file)
+    val conn = pinnedUrl.openConnection() as HttpURLConnection
+    val hostHeader = if (parsed.port != -1 && parsed.port != parsed.defaultPort) "${parsed.host}:${parsed.port}" else parsed.host
+    conn.setRequestProperty("Host", hostHeader)
+    return conn
+  }
+
+  /**
+   * SocketFactory TLS che collega sempre il TCP all'indirizzo verificato [pinned] mantenendo [expectedHost] per SNI e
+   * verifica del certificato.
+   */
+  private class PinnedSslSocketFactory(
+    private val expectedHost: String,
+    private val pinned: InetAddress,
+    private val delegate: SSLSocketFactory = getDefault() as SSLSocketFactory,
+  ) : SSLSocketFactory() {
+    override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+    override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+    override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket {
+      val actual = s.inetAddress
+      if (actual != null && actual == pinned) return delegate.createSocket(s, expectedHost, port, autoClose)
+      if (autoClose) runCatching { s.close() }
+      return createPinned(port)
+    }
+
+    override fun createSocket(host: String, port: Int): Socket = createPinned(port)
+    override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = createPinned(port, localHost, localPort)
+    override fun createSocket(host: InetAddress, port: Int): Socket = createPinned(port)
+    override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+      createPinned(port, localAddress, localPort)
+
+    private fun createPinned(port: Int, localAddr: InetAddress? = null, localPort: Int = 0): Socket {
+      val raw = Socket()
+      try {
+        if (localAddr != null) raw.bind(InetSocketAddress(localAddr, localPort))
+        raw.connect(InetSocketAddress(pinned, port), TIMEOUT_MILLIS)
+        return delegate.createSocket(raw, expectedHost, port, true)
+      } catch (t: Throwable) {
+        runCatching { raw.close() }
+        throw t
+      }
+    }
+  }
+
+  private val dnsExecutor = Executors.newCachedThreadPool { r ->
+    Thread(r, "safe-fetch-dns").apply { isDaemon = true }
+  }
+
+  /** Risoluzione DNS cancellabile (non aspetta un resolver OS bloccato se la coroutine viene annullata) + controllo SSRF. */
+  internal suspend fun resolveAndCheck(url: String, lookup: (String) -> List<InetAddress> = { InetAddress.getAllByName(it).toList() }): InetAddress {
+    val uri = runCatching { URI(url) }.getOrNull() ?: throw Refused("indirizzo non valido")
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") throw Refused("solo indirizzi http o https")
+    val host = uri.host ?: throw Refused("indirizzo senza host")
+    val addresses = cancellableDns(host, lookup)
+    if (addresses.isEmpty()) throw IllegalStateException("host sconosciuto: $host")
+    if (addresses.any { isPrivate(it) }) throw Refused("indirizzo della rete locale o del telefono: non si legge")
+    return addresses.first()
+  }
+
+  private suspend fun cancellableDns(host: String, lookup: (String) -> List<InetAddress>): List<InetAddress> =
+    suspendCancellableCoroutine { cont ->
+      val future = CompletableFuture.supplyAsync({
+        runCatching { lookup(host) }.getOrNull() ?: throw IllegalStateException("host sconosciuto: $host")
+      }, dnsExecutor)
+      cont.invokeOnCancellation { future.cancel(true) }
+      future.whenComplete { result, error ->
+        if (!cont.isActive) return@whenComplete
+        if (error != null) {
+          val cause = if (error is java.util.concurrent.CompletionException && error.cause != null) error.cause!! else error
+          cont.resumeWithException(cause)
+        } else {
+          cont.resume(result)
+        }
+      }
+    }
 
   /**
    * [block] (che blocca sul trasporto) su IO; se la coroutine si annulla, il trasporto si chiude da qui e l'annullamento
@@ -357,11 +473,12 @@ internal object SafeFetch {
     }
   }
 
-  /** Al piu' [MAX_BODY_BYTES]: oltre, il resto non si scarica (come `maxBodySize` di Jsoup). */
-  private fun capped(input: InputStream): ByteArray {
+  /** Al piu' [MAX_BODY_BYTES] entro [deadlineNanos]: oltre, il resto non si scarica. */
+  private fun capped(input: InputStream, deadlineNanos: Long): ByteArray {
     val out = ByteArrayOutputStream()
     val buffer = ByteArray(16 * 1024)
     while (out.size() < MAX_BODY_BYTES) {
+      if (System.nanoTime() > deadlineNanos) throw SocketTimeoutException("tempo massimo della pagina superato")
       val n = input.read(buffer, 0, minOf(buffer.size, MAX_BODY_BYTES - out.size()))
       if (n < 0) break
       out.write(buffer, 0, n)

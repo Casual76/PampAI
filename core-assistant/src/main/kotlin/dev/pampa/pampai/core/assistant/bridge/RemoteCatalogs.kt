@@ -151,7 +151,7 @@ internal fun <C> prepareHost(
 ): PreparedHost<C> {
   val gated = catalog?.let { SourceBridgePolicy.catalog(it, agreement) }
   val mounted = gated?.let { mount(SourceBridgeCalls(calls, it), it, host, variant, raw = catalog) }
-  val assistCaller = if (catalog != null && gated != null && SourceBridgePolicy.protectedSource(gated)) {
+  val assistCaller = if (catalog != null && gated != null) {
     assistCallerSet(calls, gated, catalog, host, variant)
   } else {
     null

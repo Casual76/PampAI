@@ -3,28 +3,36 @@ package dev.pampa.pampai.core.assistant.assist
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.BridgeCalls
 import dev.antigravity.fluidengine.ai.bridge.BridgeNegotiation
+import dev.antigravity.fluidengine.ai.bridge.BridgeProtocol
 import dev.antigravity.fluidengine.ai.bridge.RemoteAvailability
 import dev.antigravity.fluidengine.ai.bridge.RemoteCatalog
 import dev.antigravity.fluidengine.ai.bridge.RemoteCategoryInfo
 import dev.antigravity.fluidengine.ai.bridge.RemoteGroupInfo
+import dev.antigravity.fluidengine.ai.bridge.RemotePart
 import dev.antigravity.fluidengine.ai.bridge.RemoteResult
 import dev.antigravity.fluidengine.ai.bridge.RemoteToolInfo
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRequest
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.tools.Schema
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.antigravity.fluidengine.ai.tools.ToolSourceRef
 import dev.pampa.pampai.core.assistant.bridge.AssistCallerReadBridgeCalls
 import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.bridge.prepareHost
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -185,6 +193,64 @@ class AssistSourcesTest {
     val output = cv.mounted!!.tools.first { it.name == "cv_voti" }.run(JsonObject(emptyMap()), ctx)
     assertEquals("la chat senza il turno si ferma come prima", "TURN_READ_CONTEXT_REQUIRED", output.result?.error?.code)
     assertTrue(cvBridge.runs.isEmpty())
+  }
+
+  /** C3: Fluidify con negoziazione tipizzata puo' scoprire l'account con `capabilities` e leggere con account coincidente; `cancel` pubblico e' chiuso. */
+  @Test
+  fun fluidifyCapabilitiesAndTypedRead() = runBlocking {
+    val cancelled = CopyOnWriteArrayList<Pair<String, String>>()
+    val runs = CopyOnWriteArrayList<String>()
+    val proof = ToolResultDetails(
+      outcome = ToolOutcome.COMPLETED,
+      data = JsonObject(mapOf("source" to JsonPrimitive("spotify"), "account" to JsonPrimitive("acc-1"))),
+      sources = listOf(ToolSourceRef(id = "spotify", account = "acc-1")),
+    )
+    val calls = object : BridgeCalls {
+      override suspend fun describe(authority: String, name: String, args: JsonObject, language: String) = null
+      override suspend fun status(authority: String, jobId: String) = RemoteResult.Error("none")
+      override suspend fun cancel(authority: String, jobId: String) { cancelled += authority to jobId }
+      override fun readPart(part: RemotePart): ByteArray? = null
+      override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
+        runs += name
+        return when (name) {
+          "capabilities" -> RemoteResult.Done("ok", false, emptyList(), proof)
+          else -> RemoteResult.Done("brani ($name)", false, emptyList(), ToolResultDetails(ToolOutcome.COMPLETED))
+        }
+      }
+    }
+    val raw = catalog(FLUIDIFY, FLUIDIFY_AUTH, "fluidify", "Fluidify", "musica", listOf(info("capabilities", "musica"), info("history_recent", "musica")))
+    val typed = BridgeNegotiation(protocol = 2, capabilities = setOf(BridgeProtocol.CAP_TYPED_RESULTS))
+    val gated = SourceBridgePolicy.catalog(raw, typed)
+    val bridge = AssistCallerReadBridgeCalls(calls, gated, raw)
+    val cap = bridge.run(FLUIDIFY_AUTH, "capabilities", JsonObject(emptyMap()), false, "r-1", "it") as RemoteResult.Done
+    assertEquals(ToolOutcome.COMPLETED, cap.result?.outcome)
+    assertNull(cap.result?.error)
+    val ok = bridge.run(FLUIDIFY_AUTH, "history_recent", JsonObject(mapOf("account" to JsonPrimitive("acc-1"))), false, "r-2", "it") as RemoteResult.Done
+    assertEquals("brani (history_recent)", ok.text)
+    val wrong = bridge.run(FLUIDIFY_AUTH, "history_recent", JsonObject(mapOf("account" to JsonPrimitive("altro"))), false, "r-3", "it") as RemoteResult.Done
+    assertEquals("account_mismatch", wrong.result?.error?.code)
+    bridge.cancel(FLUIDIFY_AUTH, "job-estraneo")
+    assertTrue("cancel pubblico non passa al delegato", cancelled.isEmpty())
+  }
+
+  /** C3 / Promessa 3: anche un'app ordinaria montata da `prepareHost` intercetta e chiude un job inatteso nella stessa coroutine. */
+  @Test
+  fun ordinaryAppJobStoppedInCaller() = runBlocking {
+    val cancelled = CopyOnWriteArrayList<Pair<String, String>>()
+    val calls = object : BridgeCalls {
+      override suspend fun describe(authority: String, name: String, args: JsonObject, language: String) = null
+      override suspend fun status(authority: String, jobId: String) = RemoteResult.Error("none")
+      override suspend fun cancel(authority: String, jobId: String) { cancelled += authority to jobId }
+      override fun readPart(part: RemotePart): ByteArray? = null
+      override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult =
+        RemoteResult.Job("job-inatteso")
+    }
+    val weatherRaw = catalog(CALLER, CALLER_AUTH, "meteo", "Meteo", "meteo", listOf(info("leggi", "meteo")))
+    val prepared = prepareHost(CALLER, "Meteo", RemoteAvailability.INSTALLED_OK, weatherRaw, BridgeNegotiation(), calls, ContextHost(), PampaiVariant.Release)
+    assertNotNull("anche le app ordinarie hanno il set assistCaller", prepared.assistCaller)
+    val out = prepared.assistCaller!!.tools.single().run(JsonObject(emptyMap()), ExecutorKitContext.context())
+    assertEquals("ASSIST_READ_ONLY", out.result?.error?.code)
+    assertEquals(listOf(CALLER_AUTH to "job-inatteso"), cancelled.toList())
   }
 
   private companion object {

@@ -431,9 +431,7 @@ class AssistExecutorTest {
     val first = AtomicBoolean(true)
     sink.onText = { if (first.getAndSet(false)) Thread.sleep(1_500) }
     withContext(Dispatchers.Default) { kit.executor.execute(assistCall(tools = AiAssistRequest.ToolsNone), sink) }
-    assertTrue("niente spazio iniziale: <${sink.text}>", sink.text.startsWith("Ecco il riassunto"))
-    assertTrue("la coda c'e': <${sink.text}>", sink.text.endsWith("finale."))
-    assertEquals("Ecco il riassunto\n\nfinale.", sink.text.replace(Regex("\\n{3,}"), "\n\n").trim())
+    assertEquals("Ecco il riassunto\n\nfinale.", sink.text)
   }
 
   /** C9: con strumenti nessun preambolo a meta': la risposta finale arriva intera, una volta sola. */
@@ -452,5 +450,41 @@ class AssistExecutorTest {
     assertEquals("Domani sole a Pisa.", sink.text)
     assertEquals(sink.events.toString(), 1, sink.events.count { it == "text" })
     assertTrue(sink.events.toString(), "tool:$CALLER_READ:$CALLER:Meteo di prova" in sink.events)
+  }
+
+  /** C2/C6: un frammento di tool senza nome (scartato da ToolCallAssembler) chiude SpendFence senza riprova ne' failover. */
+  @Test
+  fun unnamedToolPartIsNotRetried() = runBlocking {
+    val first = FakeModel(ProviderId.GROQ).apply {
+      stream = { listOf(ChatDelta.ToolCallPart(index = 0, id = "c-1", name = null, argumentsFragment = "{}"), FakeModel.finish()) }
+    }
+    val second = FakeModel(ProviderId.GEMINI)
+    val kit = ExecutorKit(context, db, scope, providers = { listOf(first.ready, second.ready) })
+    assertEquals(AiAssistError.Failed, refusal { kit.executor.execute(assistCall(), RecordingSink()) }.code)
+    assertEquals(1, first.requests.size)
+    assertEquals(0, second.requests.size + second.completes.get())
+  }
+
+  /** C2/C6: tool restituiti dal modello quando la richiesta non offre tool chiudono SpendFence senza riprova ne' failover. */
+  @Test
+  fun toolsWithoutOfferedNotRetried() = runBlocking {
+    val first = FakeModel(ProviderId.GROQ).apply {
+      stream = { FakeModel.toolCall(CALLER_READ) }
+    }
+    val second = FakeModel(ProviderId.GEMINI)
+    val kit = ExecutorKit(context, db, scope, providers = { listOf(first.ready, second.ready) })
+    assertEquals(AiAssistError.Failed, refusal { kit.executor.execute(assistCall(tools = AiAssistRequest.ToolsNone), RecordingSink()) }.code)
+    assertEquals(1, first.requests.size)
+    assertEquals(0, second.requests.size + second.completes.get())
+  }
+
+  /** C9: se il sink e' ancora vuoto a fine risposta, si manda result.answer gia' ripulito da ChipParser (niente \n\n\n). */
+  @Test
+  fun emptySinkUsesCleanFinalAnswer() = runBlocking {
+    val kit = kit()
+    kit.model.stream = { listOf(FakeModel.text("Prima riga\n\n\nSeconda riga [[chip:apri]]"), FakeModel.finish()) }
+    val sink = RecordingSink()
+    kit.executor.execute(assistCall(tools = AiAssistRequest.ToolsNone), sink)
+    assertEquals("Prima riga\n\nSeconda riga", sink.text)
   }
 }
