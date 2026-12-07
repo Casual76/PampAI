@@ -42,6 +42,13 @@ data class AssistHistoryEntity(
   val untrusted: Boolean,
 )
 
+/** Riepilogo aggregato delle voci «Dalle app» per pacchetto (senza caricare testi di domande o risposte). */
+data class AssistAppHistoryCount(
+  val app: String,
+  val count: Int,
+  val appName: String?,
+)
+
 @Dao
 interface AssistHistoryDao {
   /** La stessa domanda consegnata due volte resta una riga sola. */
@@ -59,6 +66,9 @@ interface AssistHistoryDao {
 
   @Query("SELECT * FROM assist_history ORDER BY atMillis DESC, requestId DESC")
   fun observeAll(): Flow<List<AssistHistoryEntity>>
+
+  @Query("SELECT app, COUNT(*) AS count, MAX(appName) AS appName FROM assist_history GROUP BY app")
+  fun observeAppCounts(): Flow<List<AssistAppHistoryCount>>
 
   @Query("DELETE FROM assist_history WHERE requestId = :requestId")
   suspend fun deleteById(requestId: String)

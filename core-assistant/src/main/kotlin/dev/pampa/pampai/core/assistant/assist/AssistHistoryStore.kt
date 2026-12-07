@@ -1,14 +1,15 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import android.util.Log
-import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
+import dev.pampa.pampai.core.assistant.db.AssistAppHistoryCount
 import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
 import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
@@ -34,20 +35,14 @@ import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
 /**
- * F12.pampai.4a1 · Il registro «Dalle app» (`assist_history`, Room v9): l'ospite dell'engine ci consegna una voce per
- * ogni domanda del protocollo 3 finita (anche fermata o fallita), con il segno non fidato. [record] **non blocca**: la
- * scrittura va in coda e chi chiude la domanda torna subito.
+ * F12.pampai.4a1/4a2 · Il registro «Dalle app» (`assist_history`, Room v9): l'ospite dell'engine ci consegna una voce
+ * per ogni domanda del protocollo 3 finita (anche fermata o fallita), con il segno non fidato. [record] **non blocca**:
+ * cattura la generazione corrente dell'app e accoda nella FIFO seriale; i controlli anti-riapparizione di «Dimentica
+ * l'app» (K4: generazione monotonica + `revoking` + `awaitingReauth`, zero dipendenza dal clock civile) vengono
+ * eseguiti **dentro il consumatore FIFO** sullo stesso filo seriale di `deleteApp`.
  *
- * C11 · **Una fila sola, in ordine**: le scritture, le cancellazioni ([delete], [deleteApp], [clear]) e le letture
- * ([all], [byApp]) girano una dopo l'altra, nell'ordine in cui arrivano, su un solo filo di [io] (`limitedParallelism(1)`)
- * e una sola coroutine che le esegue (anche quando la DAO sospende). Cosi' una voce accodata prima di una cancellazione
- * non riappare dopo. La fila delle scritture ha un tetto ([maxQueued]): con il database fermo, oltre il tetto una voce si
- * scarta (non si trattengono testi senza limite) e lo si dice nella diagnostica.
- *
- * Un errore di scrittura va nel log **e** in [diagnostics] (le ultime righe, per la diagnostica dell'app): sempre **senza**
- * il testo dell'utente, solo il tipo dell'errore.
- *
- * Le voci restano finche' l'utente non le toglie: le letture e le cancellazioni sono per la chat «Dalle app» di .4a2.
+ * Un errore di scrittura o uno scarto da revoca vanno nel log **e** in [diagnostics] (al piu' [MAX_DIAGNOSTICS] righe):
+ * sempre **senza** testo dell'utente.
  */
 @Singleton
 class AssistHistoryStore internal constructor(
@@ -65,10 +60,17 @@ class AssistHistoryStore internal constructor(
   private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
   private val queued = AtomicInteger()
   private val lines = MutableStateFlow<List<String>>(emptyList())
-  /** Guardia contro riapparizione tardiva di `record()` di sessioni uccise da `forgetApp` (Sol #5 .4a1). */
-  private data class ForgetGuard(val cutoffMillis: Long, val isAllowed: () -> Boolean)
+
+  /** Identita' di guardia per ri-autorizzazione: rimossa solo per identita' esatta (`remove(app, gate)`). */
+  private class ReauthGate(val isAllowed: () -> Boolean)
+
   private val revoking = ConcurrentHashMap<String, AtomicInteger>()
-  private val forgotten = ConcurrentHashMap<String, ForgetGuard>()
+  private val appGen = ConcurrentHashMap<String, AtomicLong>()
+  private val minAcceptedGen = ConcurrentHashMap<String, AtomicLong>()
+  private val awaitingReauth = ConcurrentHashMap<String, ReauthGate>()
+
+  /** Hook di prova invocato tra la cattura della generazione e l'accodamento FIFO (nessun effetto in produzione). */
+  @Volatile internal var beforeEnqueueHook: ((AiAssistHistoryEntry) -> Unit)? = null
 
   /** Le ultime righe della diagnostica del registro (al piu' [MAX_DIAGNOSTICS]): codici e tipi, mai testo dell'utente. */
   val diagnostics: StateFlow<List<String>> = lines
@@ -86,29 +88,35 @@ class AssistHistoryStore internal constructor(
     }
   }
 
+  private fun generationOf(app: String): Long = appGen[app]?.get() ?: 0L
+
+  private fun nextGeneration(app: String): Long = appGen.computeIfAbsent(app) { AtomicLong(0L) }.incrementAndGet()
+
+  private fun minAcceptedOf(app: String): Long = minAcceptedGen[app]?.get() ?: 0L
+
+  private fun advanceMinAccepted(app: String, target: Long) {
+    if (target <= 0L) return
+    minAcceptedGen.computeIfAbsent(app) { AtomicLong(0L) }.accumulateAndGet(target, ::maxOf)
+  }
+
+  private fun isRevoking(app: String): Boolean = (revoking[app]?.get() ?: 0) > 0
+
   internal fun beginForget(app: String) {
-    revoking.computeIfAbsent(app) { AtomicInteger() }.incrementAndGet()
+    revoking.compute(app) { _, cur -> (cur ?: AtomicInteger(0)).apply { incrementAndGet() } }
+    nextGeneration(app)
   }
 
-  internal fun endForget(app: String, cutoffMillis: Long, isAllowed: () -> Boolean) {
-    forgotten[app] = ForgetGuard(cutoffMillis, isAllowed)
-    revoking[app]?.decrementAndGet()
+  internal fun endForget(app: String, isAllowed: () -> Boolean) {
+    val closedGen = nextGeneration(app)
+    advanceMinAccepted(app, closedGen)
+    awaitingReauth[app] = ReauthGate(isAllowed)
+    revoking.compute(app) { _, cur ->
+      if (cur == null || cur.decrementAndGet() <= 0) null else cur
+    }
   }
-
-  private fun suppressedByForget(entry: AiAssistHistoryEntry): Boolean {
-    if ((revoking[entry.app]?.get() ?: 0) > 0) return true
-    val guard = forgotten[entry.app] ?: return false
-    if (entry.atMillis < guard.cutoffMillis) return true
-    if (!guard.isAllowed()) return true
-    if (entry.atMillis == guard.cutoffMillis && entry.outcome == AiAssistError.ConsentRequired) return true
-    return false
-  }
-
-  /** Hook di prova invocato prima dell'accodamento FIFO (nessun effetto in produzione). */
-  @Volatile internal var beforeEnqueueHook: ((AiAssistHistoryEntry) -> Unit)? = null
 
   override fun record(entry: AiAssistHistoryEntry) {
-    if (suppressedByForget(entry)) return
+    val seenGen = generationOf(entry.app)
     beforeEnqueueHook?.invoke(entry)
     if (queued.incrementAndGet() > maxQueued) {
       queued.decrementAndGet()
@@ -117,6 +125,7 @@ class AssistHistoryStore internal constructor(
     }
     val accepted = queue.trySend {
       try {
+        if (!shouldAcceptInFifo(entry.app, seenGen)) return@trySend
         dao().upsert(entry.toEntity())
       } catch (e: CancellationException) {
         throw e
@@ -133,8 +142,38 @@ class AssistHistoryStore internal constructor(
     }
   }
 
+  /** Valutato SOLO dentro il consumatore FIFO (stesso filo seriale di `deleteApp`). Zero dipendenza dal clock civile. */
+  private fun shouldAcceptInFifo(app: String, seenGen: Long): Boolean {
+    if (isRevoking(app)) {
+      note("assist_history: voce scartata durante Dimentica")
+      return false
+    }
+    if (seenGen < minAcceptedOf(app)) {
+      note("assist_history: voce scartata dopo Dimentica")
+      return false
+    }
+    val gate = awaitingReauth[app]
+    if (gate != null) {
+      if (!gate.isAllowed()) {
+        note("assist_history: voce scartata dopo Dimentica")
+        return false
+      }
+      awaitingReauth.remove(app, gate)
+      // Ricontrolla nel caso un nuovo forget sia partito durante la lettura del consenso.
+      if (isRevoking(app) || seenGen < minAcceptedOf(app)) {
+        note("assist_history: voce scartata durante Dimentica")
+        return false
+      }
+    }
+    return true
+  }
+
   fun observeAll(): Flow<List<AiAssistHistoryEntry>> = flow {
     emitAll(dao().observeAll().map { rows -> rows.map { it.toEntry() } })
+  }
+
+  fun observeAppCounts(): Flow<List<AssistAppHistoryCount>> = flow {
+    emitAll(dao().observeAppCounts())
   }
 
   suspend fun all(): List<AiAssistHistoryEntry> = inOrder { dao().listAll().map { it.toEntry() } }
@@ -143,7 +182,10 @@ class AssistHistoryStore internal constructor(
 
   suspend fun delete(requestId: String): Unit = inOrder { dao().deleteById(requestId) }
 
-  suspend fun deleteApp(app: String): Unit = inOrder { dao().deleteByApp(app) }
+  suspend fun deleteApp(app: String): Unit = inOrder {
+    dao().deleteByApp(app)
+    advanceMinAccepted(app, generationOf(app))
+  }
 
   suspend fun clear(): Unit = inOrder { dao().deleteAll() }
 

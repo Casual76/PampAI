@@ -3,6 +3,9 @@ package dev.pampa.pampai.core.assistant.durable
 import androidx.room.withTransaction
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 
+/** Identificativo riservato al tetto giornaliero utente (Consumi AI-06), puramente additivo rispetto ai limiti di Profilo. */
+const val USER_DAILY_CAP_ID = "spend-cap-daily"
+
 /** Integer micro-units in one configured currency; never floating-point prices. */
 data class TariffProof(val id: String, val provider: String, val model: String, val expiresAt: Long,
   val inputPerToken: Long, val outputPerToken: Long, val boundedFeatureCharge: Long, val allFeaturesBounded: Boolean)
@@ -54,10 +57,13 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
         if (!g.enabled || g.version != v.version || g.generationProof != v.generationProof || g.generationProof.isNullOrBlank() || (g.proofExpiresAt ?: 0) <= now || !proofs.valid(g, now)) return@withTransaction deny("SOURCE_PROOF")
       }
     }
-    val caps = dao.caps().filter { now >= it.start && now < it.end && (!it.backgroundOnly || request.background) }.toMutableList()
-    val uncapped = !request.background && request.allowUncappedForeground && dao.caps().none { !it.backgroundOnly }
-    if (caps.none { !it.backgroundOnly } && !uncapped) return@withTransaction deny("NO_GLOBAL_WINDOW")
-    if (uncapped) {
+    val allCaps = dao.caps()
+    val researchGlobals = allCaps.filter { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID }
+    val caps = allCaps.filter { now >= it.start && now < it.end && (!it.backgroundOnly || request.background) }.toMutableList()
+    val activeResearchGlobals = caps.filter { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID }
+    val uncappedByProfile = !request.background && request.allowUncappedForeground && researchGlobals.isEmpty()
+    if (activeResearchGlobals.isEmpty() && !uncappedByProfile) return@withTransaction deny("NO_GLOBAL_WINDOW")
+    if (uncappedByProfile && caps.isEmpty()) {
       // Zero is an internal storage placeholder, NEVER an observed token count or a bound.
       val row = BudgetAttempt(request.attemptId, request.executionId, request.jobId, request.area, request.provider, request.model,
         request.purpose, request.quotaKey, false, now, 0, null, chargedTokens = 0, chargedMoney = null, state = "UNCAPPED_UNKNOWN")
@@ -72,6 +78,25 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
       val job = request.jobId?.let { dao.job(it) } ?: return@withTransaction deny("JOB_REQUIRED")
       if (job.fence != request.jobFence || job.owner != request.jobOwner || job.execution != "BACKGROUND" || job.area != request.area || job.state != "RUNNING" || job.leaseUntil <= now || job.learningEpoch != (dao.state()?.epoch ?: 0L)) return@withTransaction deny("JOB_FENCE")
       caps += BudgetCap("area:${area.area}", true, area.windowStart, area.windowEnd, area.requestCap, area.tokenCap, area.moneyCap)
+    }
+    val needsTokenOrMoneyBounds = caps.any { it.tokens < Long.MAX_VALUE || it.money != null }
+    if (!needsTokenOrMoneyBounds) {
+      if ((request.inputTokenBound != null && request.inputTokenBound < 0) ||
+        (request.outputTokenBound != null && request.outputTokenBound < 0)) {
+        return@withTransaction deny("INVALID_BOUND")
+      }
+      for (cap in caps) {
+        val rows = dao.attempts(cap.start, cap.end).filter { (!cap.backgroundOnly || it.background) && (!cap.id.startsWith("area:") || it.area == request.area) }
+        try {
+          val usedRequests = rows.fold(0L) { acc, it -> Math.addExact(acc, it.chargedRequests) }
+          if (Math.addExact(usedRequests, 1) > cap.requests) return@withTransaction deny("CAP_EXCEEDED")
+        } catch (_: ArithmeticException) { return@withTransaction deny("OVERFLOW") }
+      }
+      // Request-only admission: zero is an internal placeholder, NEVER a verified token bound.
+      val row = BudgetAttempt(request.attemptId, request.executionId, request.jobId, request.area, request.provider, request.model,
+        request.purpose, request.quotaKey, request.background, now, 0, null, chargedTokens = 0, chargedMoney = null, state = "UNCAPPED_UNKNOWN")
+      dao.reserve(row)
+      return@withTransaction Admission(true, "RESERVED", row)
     }
     val input = request.inputTokenBound ?: return@withTransaction deny("UNBOUNDED_INPUT")
     val output = request.outputTokenBound ?: return@withTransaction deny("UNBOUNDED_OUTPUT")

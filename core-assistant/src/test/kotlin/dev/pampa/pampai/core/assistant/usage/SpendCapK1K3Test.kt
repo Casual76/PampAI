@@ -157,10 +157,11 @@ class SpendCapK1K3Test {
   @Test
   fun dailyCapDoesNotUnlockBackgroundResearch() = runBlocking {
     val now = System.currentTimeMillis()
-    val ledger = BudgetLedger(db)
+    val allowProofs = SourceProofValidator { _, _ -> true }
+    val ledger = BudgetLedger(db, proofs = allowProofs)
     val budgets = RuntimeBudgetCoordinator(ledger, db)
     val spendCap = SpendCapCoordinator(settings, budgets, { db.durable() }, clock = { now })
-    val foundation = DurableFoundation(db, SourceProofValidator { _, _ -> true })
+    val foundation = DurableFoundation(db, allowProofs)
     val setup = ResearchSetup(context, foundation, budgets)
     val area = "k1-area-${UUID.randomUUID()}"
     val read = setupResearchArea(foundation, setup, area, now)
