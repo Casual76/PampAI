@@ -220,6 +220,7 @@ import javax.inject.Singleton
             foundation.withResearchAcceptance(acceptance, clock.wall()) {
               requireResearch(foundation.commit(active, step.copy(outcome = "COMPLETE", fragment = saved.toString(), progress = step.progress + 1), emptyList(), writes, clock.wall()), "COMMIT_FENCED")
             }
+            afterSynthesisCommit()
             if (writes.isNotEmpty()) {
               publishResearchToMemory(writes, synthesisEvidence, snapshot.grants)
             }
@@ -320,6 +321,9 @@ import javax.inject.Singleton
         limitations = "Source point-in-time proof; partial/unknown coverage retained", valueType = type!!), ids)
     }
   }
+  /** Aggancio di prova (C3): gira fra il commit della sintesi e la pubblicazione nella memoria. Di serie non fa niente. */
+  internal var afterSynthesisCommit: suspend () -> Unit = {}
+
   /**
    * Porta i fatti accettati dalla sintesi della ricerca nella memoria unica (`AiMemoryBook`),
    * rispettando «Ricorda da solo» (`book.autoSave`: spento -> `pending`, acceso -> salvato con Annulla),
