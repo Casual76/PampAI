@@ -76,6 +76,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
       researchScheduler.get().start(applicationScope)
+      // F12.pampai.4b: la pulizia delle copie dei file delle chat, una volta al giorno anche a app chiusa.
+      runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }
       // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
       // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.
       launch { runCatching { modelsMaintenance.runDaily() } }

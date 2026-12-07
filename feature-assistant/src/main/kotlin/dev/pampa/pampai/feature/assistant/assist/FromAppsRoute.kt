@@ -65,13 +65,16 @@ import kotlinx.coroutines.launch
  * - badge `FluidStatusBadge` «In sottofondo» per `AiAssistOrigin.Background` (P-16);
  * - azione sicura «Apri in `<app>`» quando `untrusted == false` e `pageAddress` supera [SafePageAddress.validate] (P-14);
  * - banner diagnostica errori di scrittura da `AssistHistoryStore.diagnostics` (senza testo utente);
- * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili.
+ * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili;
+ * - F12.pampai.4b: le chat dei file dell'app (protocollo 4) con il nome del file, le domande, la copia attiva o scaduta e
+ *   «Non fidata»; un tocco apre la chat in PampAI, «Elimina» la toglie con la conferma (copia e turni subito).
  */
 @Composable
 fun FromAppsRoute(
   onBack: () -> Unit,
   onOpenApps: () -> Unit,
   initialApp: String? = null,
+  onOpenChat: (String) -> Unit = {},
   viewModel: FromAppsViewModel = hiltViewModel(),
 ) {
   val groups by viewModel.groups.collectAsStateWithLifecycle()
@@ -116,6 +119,8 @@ fun FromAppsRoute(
     initialApp = initialApp,
     actionError = actionError,
     onDismissError = viewModel::clearActionError,
+    onOpenChat = onOpenChat,
+    onDeleteChat = viewModel::deleteFileChat,
   )
 }
 
@@ -138,6 +143,7 @@ internal fun FromAppsScreen(
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
   var confirmClearAll by remember { mutableStateOf(false) }
+  var confirmDeleteChat by remember { mutableStateOf<FromAppsFileChat?>(null) }
 
   val totalCount = remember(groups) { groups.sumOf { it.entries.size } }
   val activeFilter = selectedApp?.takeIf { pkg -> groups.any { it.app == pkg } }
@@ -159,7 +165,7 @@ internal fun FromAppsScreen(
         label = "App che usano PampAI",
         onClick = onOpenApps,
       )
-      if (totalCount > 0) {
+      if (totalCount > 0 || groups.any { it.chats.isNotEmpty() }) {
         button(
           id = "clear-all",
           icon = Icons.Rounded.DeleteSweep,
@@ -235,7 +241,10 @@ internal fun FromAppsScreen(
         FluidListGroup(glass = true) {
           FluidListRow(
             title = group.label,
-            subtitle = if (group.entries.size == 1) "1 voce salvata" else "${group.entries.size} voci salvate",
+            subtitle = listOfNotNull(
+              if (group.entries.size == 1) "1 voce salvata" else "${group.entries.size} voci salvate",
+              group.chats.size.takeIf { it > 0 }?.let { if (it == 1) "1 chat con un file" else "$it chat con un file" },
+            ).joinToString(" · "),
             leading = { AppIconGlyph(group.icon, group.label) },
             leadingTile = group.icon == null,
             tone = FluidTone.Primary,
@@ -250,6 +259,15 @@ internal fun FromAppsScreen(
             },
           )
         }
+      }
+      // F12.pampai.4b: le chat dei file dell'app (protocollo 4), prima delle voci singole.
+      items(items = group.chats, key = { "chat-${it.chatId}" }) { chat ->
+        FromAppsFileChatCard(
+          chat = chat,
+          formattedDate = remember(chat.lastAtMillis) { chat.lastAtMillis?.let { dateFormatter.format(Date(it)) }.orEmpty() },
+          onOpen = { onOpenChat(chat.chatId) },
+          onDelete = { confirmDeleteChat = chat },
+        )
       }
       // Ogni voce e' un item lazy separato con chiave stabile: fluido anche con 200+ voci su 3+ app.
       items(items = group.entries, key = { "entry-${it.requestId}" }) { entry ->
@@ -268,7 +286,12 @@ internal fun FromAppsScreen(
     FluidAlert(
       onDismissRequest = { confirmDeleteApp = null },
       title = "Togliere le voci di ${group.label}?",
-      message = "Cancella tutte le ${group.entries.size} voci di ${group.label} da «Dalle app». Consensi e ricordi restano intatti.",
+      message = if (group.chats.isEmpty()) {
+        "Cancella tutte le ${group.entries.size} voci di ${group.label} da «Dalle app». Consensi e ricordi restano intatti."
+      } else {
+        "Cancella tutte le ${group.entries.size} voci e le ${group.chats.size} chat dei file di ${group.label} da «Dalle app», " +
+          "con le copie dei file. Consensi e ricordi restano intatti."
+      },
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDeleteApp = null }),
         FluidAlertAction("Togli cronologia", {
@@ -279,11 +302,27 @@ internal fun FromAppsScreen(
     )
   }
 
+  confirmDeleteChat?.let { chat ->
+    FluidAlert(
+      onDismissRequest = { confirmDeleteChat = null },
+      title = "Eliminare la chat di ${chat.fileName}?",
+      message = "Toglie da PampAI la chat, le sue domande e subito la copia del file. Consensi, ricordi e chat normali di PampAI restano.",
+      actions = listOf(
+        FluidAlertAction("Annulla", { confirmDeleteChat = null }),
+        FluidAlertAction("Elimina chat", {
+          onDeleteChat(chat.chatId)
+          confirmDeleteChat = null
+        }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
+
   if (confirmClearAll) {
     FluidAlert(
       onDismissRequest = { confirmClearAll = false },
       title = "Svuotare «Dalle app»?",
-      message = "Cancella tutte le $totalCount voci salvate da tutte le app. Non tocca consensi, ricordi né le chat normali di PampAI.",
+      message = "Cancella tutte le $totalCount voci salvate da tutte le app e le chat dei file, con le copie dei file. " +
+        "Non tocca consensi, ricordi né le chat normali di PampAI.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClearAll = false }),
         FluidAlertAction("Svuota tutto", {
@@ -292,6 +331,69 @@ internal fun FromAppsScreen(
         }, FluidAlertAction.Emphasis.Destructive),
       ),
     )
+  }
+}
+
+/**
+ * F12.pampai.4b · Una chat dei file in «Dalle app»: il nome del file, le domande, se la copia c'e' ancora, il segno
+ * «Non fidata»; un tocco la apre in PampAI, «Elimina» la toglie (con la conferma). Testo semplice.
+ */
+@Composable
+private fun FromAppsFileChatCard(
+  chat: FromAppsFileChat,
+  formattedDate: String,
+  onOpen: () -> Unit,
+  onDelete: () -> Unit,
+) {
+  FluidCard(glass = true, onClick = onOpen, modifier = Modifier.testTag("from-apps-chat-${chat.chatId}")) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = formattedDate,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.weight(1f),
+        )
+        if (chat.untrusted) {
+          FluidStatusBadge(
+            label = "Non fidata",
+            tone = FluidTone.Warning,
+            modifier = Modifier.testTag("from-apps-chat-untrusted-${chat.chatId}"),
+          )
+        }
+      }
+      Text(
+        text = chat.fileName,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+      val questions = if (chat.questions == 1) "1 domanda" else "${chat.questions} domande"
+      val copy = when {
+        chat.fileActive -> "Copia attiva"
+        chat.fileExpired -> "Copia scaduta: la chat continua senza il file"
+        else -> "Senza copia"
+      }
+      Text(
+        text = "$questions · $copy",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+      )
+      Row(modifier = Modifier.fillMaxWidth()) {
+        Spacer(Modifier.weight(1f))
+        FluidButton(
+          text = "Elimina",
+          onClick = onDelete,
+          style = FluidButtonStyle.Plain,
+          size = FluidButtonSize.Small,
+          modifier = Modifier.testTag("from-apps-chat-delete-${chat.chatId}"),
+        )
+      }
+    }
   }
 }
 

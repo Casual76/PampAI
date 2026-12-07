@@ -140,9 +140,10 @@
         android:name=".assist.PampaiAssistHost"
         android:authorities="${applicationId}.ai.assist"
         android:exported="true">
+      <!-- F12.pampai.4b: il protocollo 4 (i file e le chat di Archive, «Continua in PampAI»). -->
       <meta-data
           android:name="dev.antigravity.fluidengine.ai.ASSIST_HOST"
-          android:value="3" />
+          android:value="4" />
     </provider>
 
     <!-- F12.pampai.4a1 · Il foglio del si' e il collegamento a una chat delle altre app. Non singleTask: chi chiama lo

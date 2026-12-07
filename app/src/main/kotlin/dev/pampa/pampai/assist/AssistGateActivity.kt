@@ -16,7 +16,8 @@ import dev.pampa.pampai.MainActivity
  *   fuori tabella riceve `RESULT_CANCELED` senza vedere niente; un consenso gia' deciso torna subito; altrimenti si
  *   chiede con i tasti dell'engine e si risponde `RESULT_OK` con la scelta.
  * - `OPEN_ASSIST_CHAT` ([AiAssistChatLink]): apre PampAI. Sulla chat chiesta solo se e' davvero dell'app che chiede
- *   (in .4a1 non ce ne sono: si apre la home, [MainActivity.EXTRA_HOME], qualunque pagina ci fosse davanti), e senza mai
+ *   (F12.pampai.4b: la chat dei file pronta si apre dentro «Dalle app»; altrimenti la home, [MainActivity.EXTRA_HOME],
+ *   qualunque pagina ci fosse davanti; il registro non legge il database sul filo principale), e senza mai
  *   dire se una chat d'altri esiste.
  * - C10: il chiamante si verifica **prima** di leggere qualunque extra, e un extra illeggibile non fa cadere il processo.
  *

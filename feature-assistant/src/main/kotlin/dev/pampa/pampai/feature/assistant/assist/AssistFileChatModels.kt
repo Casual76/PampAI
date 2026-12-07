@@ -1,6 +1,9 @@
 package dev.pampa.pampai.feature.assistant.assist
 
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatTurn
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileFacts
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistSwitchReason
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
@@ -50,17 +53,84 @@ data class AssistFileChatUi(
   val missing: Boolean = false,
 )
 
-/** Le chat pronte di «Dalle app», le piu' recenti prima. */
-internal fun fileChatSummaries(chats: List<AssistChatEntity>): List<FromAppsFileChat> = TODO("F12.pampai.4b")
+/** Le chat pronte di «Dalle app» (le chat in attesa e quelle di testo del protocollo 5 no), le piu' recenti prima. */
+internal fun fileChatSummaries(chats: List<AssistChatEntity>): List<FromAppsFileChat> =
+  chats.filter { it.ready && !it.text }
+    .sortedWith(compareByDescending<AssistChatEntity> { it.lastAtMillis ?: it.createdAtMillis }.thenByDescending { it.chatId })
+    .map { chat ->
+      FromAppsFileChat(
+        chatId = chat.chatId,
+        app = chat.owner,
+        fileName = chat.fileName?.takeIf { it.isNotBlank() } ?: DEFAULT_FILE_NAME,
+        questions = chat.questions,
+        lastAtMillis = chat.lastAtMillis ?: chat.createdAtMillis,
+        fileActive = chat.filePath != null,
+        fileExpired = chat.filePath == null && chat.fileRemovedAtMillis != null,
+        untrusted = chat.untrusted,
+      )
+    }
 
-/** Lo stato della pagina dalla riga di `assist_chats` e dai suoi turni. */
+/**
+ * Lo stato della pagina dalla riga di `assist_chats` e dai suoi turni: «Cosa vede Aria» ([FluidAssistFileFacts]) solo
+ * finche' la copia c'e'; a copia scaduta la chat resta leggibile ([AssistFileChatUi.fileExpired]). Gli strumenti si
+ * vedono accesi solo in una chat fidata.
+ */
 internal fun assistFileChatUi(
   chat: AssistChatEntity,
   turns: List<AssistChatTurnEntity>,
   appLabel: String,
   keepDays: Int = 30,
   cost: String? = null,
-): AssistFileChatUi = TODO("F12.pampai.4b")
+): AssistFileChatUi {
+  val active = chat.filePath != null
+  val type = chat.fileType ?: chat.fileMime.orEmpty()
+  val original = chat.fileForm == AiAssistFileForm.Original
+  val from = chat.filePageFrom
+  val to = chat.filePageTo
+  val pages = if (from != null && to != null) from..to else null
+  val name = chat.fileName?.takeIf { it.isNotBlank() } ?: DEFAULT_FILE_NAME
+  val facts = if (!active) null else FluidAssistFileFacts(
+    name = name,
+    sizeBytes = chat.fileBytes,
+    original = original,
+    photo = original && AiAssistFileTypes.isPhoto(type),
+    pdf = AiAssistFileTypes.isPdf(type),
+    pages = pages,
+    pageCount = chat.filePageOf,
+    textChars = chat.fileChars,
+    cost = cost,
+    keepDays = keepDays,
+  )
+  return AssistFileChatUi(
+    chatId = chat.chatId,
+    app = chat.owner,
+    appLabel = appLabel,
+    fileName = name,
+    facts = facts,
+    pages = if (active) pages else null,
+    pageCount = chat.filePageOf,
+    fileExpired = !active && chat.fileRemovedAtMillis != null,
+    untrusted = chat.untrusted,
+    toolsOn = chat.toolsEnabled && !chat.untrusted,
+    turns = turns.sortedBy { it.seq }.map { t ->
+      AssistFileChatTurnUi(
+        seq = t.seq,
+        fromApp = t.origin != AiAssistChatTurn.OriginPampai,
+        question = t.question,
+        answer = t.answer,
+        outcome = t.outcome,
+        atMillis = t.createdAtMillis,
+      )
+    },
+  )
+}
 
 /** Il motivo di `FluidAssistFileModelSwitch` per un errore di `AiAssistFileChecks.formFor`, con le pagine. */
-internal fun switchOf(error: AiAssistError?): Pair<FluidAssistSwitchReason, Int?>? = TODO("F12.pampai.4b")
+internal fun switchOf(error: AiAssistError?): Pair<FluidAssistSwitchReason, Int?>? = when (error?.code) {
+  AiAssistError.FileNeedsText -> FluidAssistSwitchReason.NeedsText to null
+  AiAssistError.FileNoReader -> FluidAssistSwitchReason.NoReader to null
+  AiAssistError.FilePages -> FluidAssistSwitchReason.Pages to error?.pages
+  else -> null
+}
+
+private const val DEFAULT_FILE_NAME = "File"

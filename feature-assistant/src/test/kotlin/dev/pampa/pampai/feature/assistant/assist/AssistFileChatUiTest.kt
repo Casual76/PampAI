@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -168,7 +169,7 @@ class AssistFileChatUiTest {
     rule.onNodeWithText("bilancio-finto.pdf").assertExists()
     rule.onNodeWithText("2 domande", substring = true).assertExists()
     rule.onNodeWithText("Copia attiva", substring = true).assertExists()
-    rule.onNodeWithTag("from-apps-chat-untrusted-chatFintaArchive0001").assertExists()
+    rule.onNodeWithTag("from-apps-chat-untrusted-chatFintaArchive0001", useUnmergedTree = true).assertExists()
     rule.onNodeWithTag("from-apps-chat-chatFintaArchive0001").performClick()
     rule.runOnIdle { assertEquals(listOf("chatFintaArchive0001"), opened) }
     rule.onNodeWithTag("from-apps-chat-delete-chatFintaArchive0001").performClick()
@@ -220,7 +221,8 @@ class AssistFileChatUiTest {
     rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_SWITCH_TAG).assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
-    rule.onNodeWithTag(ASSIST_CHAT_INPUT_TAG).performTextInput("Domanda scritta in PampAI")
+    rule.onNodeWithTag(ASSIST_CHAT_INPUT_TAG).assertExists()
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda scritta in PampAI")
     rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).performClick()
     rule.runOnIdle { assertEquals(listOf("Domanda scritta in PampAI"), sent) }
   }

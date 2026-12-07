@@ -11,11 +11,16 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository
+import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,7 +40,7 @@ data class FromAppsGroup(
 )
 
 /**
- * ViewModel di «Dalle app» (F12.pampai.4a2 § C, K6):
+ * ViewModel di «Dalle app» (F12.pampai.4a2 § C, K6; F12.pampai.4b: anche le chat dei file di `assist_chats`):
  * legge in tempo reale `AssistHistoryStore.observeAll()` e `AssistHistoryStore.diagnostics`, raggruppa le voci
  * per app con nome e icona caricati su `Dispatchers.IO` (cache in memoria), senza mai cancellare nulla da solo
  * e gestendo sempre eventuali errori DB/vault esponendo [actionError] senza mai crashare.
@@ -46,6 +51,10 @@ class FromAppsViewModel internal constructor(
   hostProvider: () -> AiAssistHost,
   private val historyStore: AssistHistoryStore,
   private val revocations: AssistRevocationCoordinator,
+  /** F12.pampai.4b: le chat dei file (`assist_chats`); vuoto nelle prove di .4a2. */
+  chats: Flow<List<AssistChatEntity>> = flowOf(emptyList()),
+  private val deleteChat: suspend (String) -> Boolean = { false },
+  private val deleteAllChats: suspend () -> Unit = {},
 ) : ViewModel() {
 
   @Inject constructor(
@@ -53,29 +62,36 @@ class FromAppsViewModel internal constructor(
     hosting: PampaiAssistHosting,
     historyStore: AssistHistoryStore,
     revocations: AssistRevocationCoordinator,
-  ) : this(context, { hosting.host }, historyStore, revocations)
+    chats: AssistChatRepository,
+  ) : this(context, { hosting.host }, historyStore, revocations, chats.observeChats(), chats::deleteChat, { chats.deleteAllChats() })
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val _actionError = MutableStateFlow<String?>(null)
   val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
-  val groups: StateFlow<List<FromAppsGroup>> = historyStore.observeAll()
-    .survivingDatabaseErrors(emptyList(), "dalle-app")
-    .map { entries ->
-      entries
-        .groupBy { it.app }
-        .map { (pkg, list) ->
-          val sorted = list.sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
-          val meta = metaCache.resolve(pkg, sorted.firstOrNull()?.appName)
-          FromAppsGroup(
-            app = pkg,
-            label = meta.label,
-            icon = meta.icon,
-            entries = sorted,
-          )
-        }
-        .sortedByDescending { it.entries.firstOrNull()?.atMillis ?: 0L }
-    }
+  val groups: StateFlow<List<FromAppsGroup>> = combine(
+    historyStore.observeAll().survivingDatabaseErrors(emptyList(), "dalle-app"),
+    // F12.pampai.4b: le chat dei file pronte, accanto alle voci del protocollo 3 della stessa app.
+    chats.survivingDatabaseErrors(emptyList(), "dalle-app-chat").map(::fileChatSummaries),
+  ) { entries, fileChats ->
+    val byApp = entries.groupBy { it.app }
+    val chatsByApp = fileChats.groupBy { it.app }
+    (byApp.keys + chatsByApp.keys)
+      .map { pkg ->
+        val sorted = byApp[pkg].orEmpty().sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
+        val meta = metaCache.resolve(pkg, sorted.firstOrNull()?.appName)
+        FromAppsGroup(
+          app = pkg,
+          label = meta.label,
+          icon = meta.icon,
+          entries = sorted,
+          chats = chatsByApp[pkg].orEmpty(),
+        )
+      }
+      .sortedByDescending { group ->
+        maxOf(group.entries.firstOrNull()?.atMillis ?: 0L, group.chats.firstOrNull()?.lastAtMillis ?: 0L)
+      }
+  }
     .flowOn(Dispatchers.IO)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -91,6 +107,13 @@ class FromAppsViewModel internal constructor(
     }
   }
 
+  /** F12.pampai.4b: toglie una chat dei file, i suoi turni e subito la copia del file. */
+  fun deleteFileChat(chatId: String) {
+    runAction("Non sono riuscito a eliminare questa chat") {
+      deleteChat(chatId)
+    }
+  }
+
   fun deleteApp(app: String) {
     runAction("Non sono riuscito a togliere le voci dell'app") {
       revocations.clearAppHistory(app)
@@ -100,6 +123,8 @@ class FromAppsViewModel internal constructor(
   fun clearAll() {
     runAction("Non sono riuscito a svuotare «Dalle app»") {
       historyStore.clear()
+      // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
+      deleteAllChats()
     }
   }
 

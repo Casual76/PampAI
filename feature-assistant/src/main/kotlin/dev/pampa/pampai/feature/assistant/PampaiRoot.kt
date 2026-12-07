@@ -179,6 +179,7 @@ fun PampaiRoot(
 
   // La richiesta e' per la chat (o per «Dalle app» se porta extra assist): se sopra c'e' un'altra pagina si torna alla
   // home o si apre «Dalle app». Durante l'onboarding non c'e' nessuna pagina in cui andare, e la richiesta cade.
+  val assistLinks: dev.pampa.pampai.feature.assistant.assist.AssistChatLinkViewModel = hiltViewModel()
   EntryNavigationEffect(
     navController = navController,
     pending = pending,
@@ -187,6 +188,7 @@ fun PampaiRoot(
       assistEntryApp = request.assistApp
       markConsumed(request)
     },
+    resolveAssistChat = assistLinks::ready,
   )
 
   CompositionLocalProvider(
@@ -228,7 +230,15 @@ fun PampaiRoot(
                 onBack = { navController.popBackStack() },
                 onOpenApps = { navController.navigate(Routes.AssistApps) },
                 initialApp = assistEntryApp,
+                onOpenChat = { chatId -> navController.navigate(Routes.assistChat(chatId)) },
               )
+            }
+            // F12.pampai.4b: la chat dei file di un'altra app («Continua in PampAI»).
+            composable(
+              Routes.AssistChat,
+              arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
+            ) {
+              dev.pampa.pampai.feature.assistant.assist.AssistFileChatRoute(onBack = { navController.popBackStack() })
             }
             composable(Routes.AssistApps) {
               AssistAppsRoute(onBack = { navController.popBackStack() })
@@ -460,7 +470,33 @@ internal fun EntryNavigationEffect(
       onDropped(request)
       return@LaunchedEffect
     }
-    if (request.assistChatId != null || request.assistApp != null) {
+    // F12.pampai.4b (`OPEN_ASSIST_CHAT`): la chat dei file si apre dentro «Dalle app» se c'e' ed e' pronta; un nome che
+    // non c'e' (o non pronto) porta alla home, senza dire altro (C10).
+    val chatId = request.assistChatId
+    if (chatId != null) {
+      val ready = try {
+        resolveAssistChat(chatId)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (ignored: Exception) {
+        false
+      }
+      onOpenFromApps(request)
+      if (ready) {
+        if (current == Routes.AssistChat) navController.popBackStack()
+        if (navController.currentBackStackEntry?.destination?.route != Routes.FromApps) {
+          navController.navigate(Routes.FromApps) { launchSingleTop = true }
+        }
+        navController.navigate(Routes.assistChat(chatId))
+      } else {
+        when (current) {
+          Routes.Home, null -> Unit
+          else -> navController.popBackStack(Routes.Home, inclusive = false)
+        }
+      }
+      return@LaunchedEffect
+    }
+    if (request.assistApp != null) {
       onOpenFromApps(request)
       if (current != Routes.FromApps) {
         navController.navigate(Routes.FromApps) { launchSingleTop = true }
