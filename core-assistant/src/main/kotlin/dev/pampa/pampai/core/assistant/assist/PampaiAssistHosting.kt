@@ -6,6 +6,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
@@ -134,15 +135,36 @@ class PampaiAssistHosting internal constructor(
       } else {
         executor
       }
+      val chatStore = files?.chats as? AssistChatStore
+      val trackedReady: () -> ReadyState = if (chatStore != null) {
+        {
+          val state = ready()
+          chatStore.refreshAdmissionOnThread(state.ready)
+          state
+        }
+      } else {
+        ready
+      }
+      val trackedFiles = if (files != null && chatStore != null) {
+        val baseReader = files.reader
+        val trackedReader = object : AiAssistFileReader by baseReader {
+          override fun providerOwner(authority: String): String? = baseReader.providerOwner(authority)?.also { owner ->
+            chatStore.markAdmissionStart(owner)
+          }
+        }
+        AiAssistFileHost(files.chats, files.storage, files.pdfPages, trackedReader, files.models, files.openActivity)
+      } else {
+        files
+      }
       return AiAssistHost(
         executor = trackedExecutor,
         consents = SharedPreferencesAiAssistConsentStore(context.applicationContext, CONSENTS),
         policy = AiAssistPolicy(devBuild = devBuild),
         limits = AiAssistLimits(),
-        ready = ready,
+        ready = trackedReady,
         history = history,
         wallClock = wallClock,
-        files = files,
+        files = trackedFiles,
         texts = null,
         dictation = null,
       )

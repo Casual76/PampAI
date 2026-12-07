@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.assist.files
 
 import android.os.Looper
+import android.util.Log
 import androidx.room.withTransaction
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatFile
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
@@ -139,12 +140,22 @@ class AssistChatStore internal constructor(
 
   override fun get(chatId: String): AiAssistChatRecord? = read(null) { get(chatId)?.toRecord() }
 
+  /** Hook di test: gira prima del lucchetto in [put], per riprodurre la corsa pre-primo-put (L2/R1). */
+  @Volatile internal var beforePut: ((AiAssistChatRecord) -> Unit)? = null
+
   override fun put(record: AiAssistChatRecord) {
+    // L2/R1: leggi e consuma la generazione di ammissione sul filo chiamante (prima di `write`, che cambia filo con `runBlocking(io)`).
+    val admitted = if (!record.ready) {
+      pendingAdmission.get()?.takeIf { it.owner == record.owner }?.generation.also { pendingAdmission.remove() }
+    } else {
+      null
+    }
+    beforePut?.invoke(record)
     val refused = write {
       database().withTransaction {
         val old = get(record.chatId)
         // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
-        if (refuses(record, old)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
+        if (refuses(record, old, admitted)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
         upsert(record.toEntity(old, keepLast = old != null && olderLast(old, record)))
         null
       }
@@ -162,7 +173,16 @@ class AssistChatStore internal constructor(
 
   /** Toglie una copia che nessuna chat tiene; una cancellazione fallita resta in `assist_pending_deletes`. */
   private fun discard(path: String) {
-    runCatching { copies()?.delete(path) }
+    try {
+      copies()?.delete(path)
+    } catch (e: CopyNotQueuedException) {
+      // L9/R7 (SEC-35): ne' tolta ne' segnata in P-15; solo tipo errore nel log, mai path o chatId.
+      runCatching { Log.w(TAG, "copia scartata non tolta e non segnata (${e.cause?.let { it::class.java.simpleName } ?: "?"})") }
+    } catch (ignored: java.io.IOException) {
+      // gia' in assist_pending_deletes
+    } catch (e: Exception) {
+      runCatching { Log.w(TAG, "copia scartata non tolta (${e::class.java.simpleName})") }
+    }
   }
 
   /**
@@ -301,6 +321,10 @@ class AssistChatStore internal constructor(
       val a = turnSeq(chatId, incoming)
       val b = turnSeq(chatId, stored)
       if (a != null && b != null) return a < b
+      // L4/R3: una chiusura senza riga di turno (es. insert turno fallito) non sovrascrive mai una `last`
+      // sostenuta da un turno persistito, e viceversa un turno persistito prevale su uno privo di riga.
+      if (a == null && b != null) return true
+      if (a != null && b == null) return false
     }
     return atMillis != null && storedAtMillis != null && atMillis < storedAtMillis
   }
@@ -311,6 +335,8 @@ class AssistChatStore internal constructor(
   // il lucchetto delle scritture (lo stesso di [put]): un [put] gia' partito finisce prima, quelli dopo vedono il numero
   // nuovo, e la lista delle chat da togliere letta dopo la contiene.
 
+  private data class PendingAdmission(val owner: String, val generation: Long)
+
   private val guardLock = Any()
   private var generation = 0L
   private var minForAll = 0L
@@ -319,6 +345,30 @@ class AssistChatStore internal constructor(
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
+  private val pendingAdmission = ThreadLocal<PendingAdmission>()
+
+  /**
+   * L2/R1: l'ospite apre l'ammissione di una chat con file su questo filo (`reader.providerOwner`). Fissa il proprietario
+   * e la generazione corrente cosi' uno svuotamento fra `sessions[id] = it` e il primo `put(ready=false)` e' rilevato.
+   */
+  internal fun markAdmissionStart(owner: String) {
+    val gen = synchronized(guardLock) { generation }
+    pendingAdmission.set(PendingAdmission(owner, gen))
+  }
+
+  /**
+   * L2/R1: aggiorna la generazione dell'ammissione sul filo corrente subito prima di `sessions[id] = it` (`ready()`),
+   * solo se questo filo ha un'ammissione di chat file attiva. Se `!ready`, la ripulisce.
+   */
+  internal fun refreshAdmissionOnThread(ready: Boolean) {
+    val current = pendingAdmission.get() ?: return
+    if (ready) {
+      val gen = synchronized(guardLock) { generation }
+      pendingAdmission.set(current.copy(generation = gen))
+    } else {
+      pendingAdmission.remove()
+    }
+  }
 
   /** «Dimentica l'app» comincia: finche' non finisce, nessuna scrittura delle chat di [owner]. */
   fun beginOwnerRevoke(owner: String) {
@@ -352,7 +402,11 @@ class AssistChatStore internal constructor(
   /** «Svuota tutto»: nessuna chat di adesso torna. */
   fun advanceAllGeneration() {
     synchronized(this) {
-      synchronized(guardLock) { minForAll = ++generation }
+      synchronized(guardLock) {
+        minForAll = ++generation
+        // Le voci vecchie non servono piu': una riga esistente senza chiave vale 0 < minForAll.
+        chatGenerations.entries.removeIf { it.value < minForAll }
+      }
     }
   }
 
@@ -367,7 +421,7 @@ class AssistChatStore internal constructor(
    * cancellazione; allora prende la generazione di adesso. Una chat che c'e' si aggiorna solo fuori da una revoca e se
    * non e' di prima di una cancellazione (le chat di prima di questo processo valgono 0).
    */
-  private fun refuses(record: AiAssistChatRecord, old: AssistChatEntity?): Boolean = synchronized(guardLock) {
+  private fun refuses(record: AiAssistChatRecord, old: AssistChatEntity?, admitted: Long?): Boolean = synchronized(guardLock) {
     val owner = record.owner
     if ((revoking[owner] ?: 0) > 0) return true
     val min = minFor(owner)
@@ -380,7 +434,13 @@ class AssistChatStore internal constructor(
     }
     val known = chatGenerations[record.chatId]
     if (known != null && known < min) return true
-    if (known == null) chatGenerations[record.chatId] = generation
+    // L2/R1: chat nuova ammessa su questo filo prima di «Togli la cronologia» o «Svuota tutto»:
+    // rifiutata e segnata tolta, cosi' anche l'eventuale `commit` successivo (ready=true) la scarta.
+    if (!record.ready && admitted != null && admitted < min) {
+      removed[record.chatId] = true
+      return true
+    }
+    if (known == null) chatGenerations[record.chatId] = admitted ?: generation
     false
   }
 
@@ -409,8 +469,10 @@ class AssistChatStore internal constructor(
   }
 
   internal companion object {
-    /** Quante chat la guardia ricorda (le generazioni e quelle tolte): poche centinaia bastano a una sessione. */
-    private const val MAX_TRACKED = 2_048
+    /** Quante chat la guardia ricorda (le generazioni e quelle tolte). */
+    private const val MAX_TRACKED = 16_384
+
+    private const val TAG = "AssistChatStore"
 
     private fun <V> bounded(): LinkedHashMap<String, V> = object : LinkedHashMap<String, V>(64, 0.75f, false) {
       override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > MAX_TRACKED

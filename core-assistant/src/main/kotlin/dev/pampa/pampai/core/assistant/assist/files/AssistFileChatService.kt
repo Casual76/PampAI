@@ -96,11 +96,15 @@ class AssistFileChatService internal constructor(
     data class PersistenceFailed(val answer: String) : Outcome
   }
 
-  /** Il modello di adesso legge la chat? Null se si'; l'errore di `formFor` se no. A copia scaduta o sparita, sempre (testo). */
-  suspend fun check(chatId: String): AiAssistError? {
+  /** Il modello di adesso legge la chat? Null se si' (o se nessun servizio e' verificato); l'errore di `formFor` se no. */
+  suspend fun check(chatId: String): AiAssistError? = check(chatId, choose(chatId))
+
+  /** Variante con decisione [choice] gia' presa (evita scelte ripetute in `refresh`). */
+  suspend fun check(chatId: String, choice: PampaiAssistFileModels.Choice?): AiAssistError? {
     val chat = store.chat(chatId) ?: return AiAssistError(AiAssistError.ChatNotFound)
     val file = chat.toRecord().file?.takeUnless { gone(it, clock()) } ?: return null
-    return AiAssistFileChecks.formFor(file, choose(chatId)?.capabilities)
+    val caps = choice?.capabilities ?: return null
+    return AiAssistFileChecks.formFor(file, caps)
   }
 
   /** L9: la copia e' scaduta, o non c'e' piu' sul disco. */
@@ -135,8 +139,8 @@ class AssistFileChatService internal constructor(
       } catch (ignored: Throwable) {
         null
       }
-      if (current != null) AiAssistFileChecks.formFor(current, choice?.capabilities)?.let { return@withChat Outcome.Blocked(it) }
       choice ?: return@withChat Outcome.Failed(AiAssistError.NotReady)
+      if (current != null) AiAssistFileChecks.formFor(current, choice.capabilities)?.let { return@withChat Outcome.Blocked(it) }
       // Il termine nuovo della copia va con la domanda; si scrive solo se il file arriva al modello (L8).
       val file = current?.copy(untilMillis = now + host().fileKeepDays * DAY_MILLIS)
       val caller = callerOf(chat.owner)

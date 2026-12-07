@@ -95,9 +95,11 @@ class PampaiAssistFileModels internal constructor(
     if (provider == ProviderId.OPENROUTER) {
       if (AiFreeOnly.applies(current, provider)) {
         val free = AiFreeOnly.limit(current, runCatching { catalogue(provider) }.getOrNull())
+        // R1: se `ProviderFactory` costruirebbe `FreeOnlyChatProvider(hasFreeChat = false)`, OpenRouter
+        // fallirebbe sempre con `not_ready`; saltalo per lasciare spazio a GEMINI/GROQ.
+        val freeChat = free.chat ?: return emptyList()
         free.deep?.let(out::add)
-        free.chat?.let(out::add)
-        out += AiDefaults.OPENROUTER_FREE_ROUTER
+        out += freeChat
       } else {
         out += AiDefaults.OPENROUTER_CHAT_FALLBACK
       }
@@ -111,9 +113,10 @@ class PampaiAssistFileModels internal constructor(
     null
   }
 
-  /** Il modello [model] di [provider], se «Solo modelli gratuiti» lo ammette. */
+  /** Il modello [model] di [provider], se «Solo modelli gratuiti» lo ammette (allineato a `ProviderFactory`). */
   private suspend fun choice(current: AiSettings, provider: ProviderId, model: String): Choice? {
     val cat = runCatching { catalogue(provider) }.getOrNull()
+    if (AiFreeOnly.applies(current, provider) && AiFreeOnly.limit(current, cat).chat == null) return null
     if (FreeOnly.blocksAttempt(current, provider, model, listOf(model), webSearch = false, catalogue = cat) != null) return null
     val info = cat?.chat(model)
     val reading = AiFileReading.of(provider, model, cat, visionHelper = false, officeVerified = false)

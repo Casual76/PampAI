@@ -25,8 +25,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Un gruppo di voci «Dalle app» per una singola app (PA-15). */
@@ -55,6 +55,7 @@ class FromAppsViewModel internal constructor(
   chats: Flow<List<AssistChatEntity>> = flowOf(emptyList()),
   private val deleteChat: suspend (String) -> Boolean = { false },
   private val deleteAllChats: suspend () -> Unit = {},
+  private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
   @Inject constructor(
@@ -66,14 +67,17 @@ class FromAppsViewModel internal constructor(
   ) : this(context, { hosting.host }, historyStore, revocations, chats.observeChats(), chats::deleteChat, { chats.deleteAllChats() })
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
+  private val refreshTick = MutableStateFlow(0)
   private val _actionError = MutableStateFlow<String?>(null)
   val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
   val groups: StateFlow<List<FromAppsGroup>> = combine(
     historyStore.observeAll().survivingDatabaseErrors(emptyList(), "dalle-app"),
-    // F12.pampai.4b: le chat dei file pronte, accanto alle voci del protocollo 3 della stessa app.
-    chats.survivingDatabaseErrors(emptyList(), "dalle-app-chat").map(::fileChatSummaries),
-  ) { entries, fileChats ->
+    // F12.pampai.4b (L11): le chat dei file pronte con l'orologio corrente (scadenza immediata anche prima del worker).
+    chats.survivingDatabaseErrors(emptyList(), "dalle-app-chat"),
+    refreshTick,
+  ) { entries, rawChats, _ ->
+    val fileChats = fileChatSummaries(rawChats, now = clock())
     val byApp = entries.groupBy { it.app }
     val chatsByApp = fileChats.groupBy { it.app }
     (byApp.keys + chatsByApp.keys)
@@ -96,6 +100,11 @@ class FromAppsViewModel internal constructor(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   val diagnostics: StateFlow<List<String>> = historyStore.diagnostics
+
+  /** L11: rilegge la scadenza delle copie con l'orologio di adesso (es. al ritorno sulla pagina). */
+  fun refresh() {
+    refreshTick.update { it + 1 }
+  }
 
   fun clearActionError() {
     _actionError.value = null

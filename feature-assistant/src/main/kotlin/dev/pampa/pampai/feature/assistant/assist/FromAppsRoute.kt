@@ -30,6 +30,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistOrigin
@@ -83,6 +85,8 @@ fun FromAppsRoute(
   val context = LocalContext.current
   val notifications = LocalFluidNotificationHostState.current
   val scope = rememberCoroutineScope()
+  // L11: al ritorno sulla pagina rilegge l'orologio cosi' una copia scaduta risulta subito scaduta.
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
 
   FromAppsScreen(
     groups = groups,
@@ -295,7 +299,11 @@ internal fun FromAppsScreen(
   confirmDeleteApp?.let { group ->
     FluidAlert(
       onDismissRequest = { confirmDeleteApp = null },
-      title = "Togliere le voci di ${group.label}?",
+      title = when {
+        group.entries.isEmpty() && group.chats.isNotEmpty() -> "Togliere le chat di ${group.label}?"
+        group.entries.isNotEmpty() && group.chats.isNotEmpty() -> "Togliere la cronologia di ${group.label}?"
+        else -> "Togliere le voci di ${group.label}?"
+      },
       message = "Cancella ${fromAppsWhat(group.entries.size, group.chats.size)} di ${group.label} da «Dalle app»" +
         (if (group.chats.isNotEmpty()) ", con le copie dei file" else "") + ". Consensi e ricordi restano intatti.",
       actions = listOf(

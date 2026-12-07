@@ -107,8 +107,9 @@ internal fun AssistFileChatScreen(
   onDismissNotice: () -> Unit = {},
 ) {
   var draft by rememberSaveable(state.chatId) { mutableStateOf("") }
-  // L11: la bozza si svuota solo quando una domanda e' partita davvero (non per una bloccata o fallita).
-  var seenSent by rememberSaveable(state.chatId) { mutableStateOf(state.sent) }
+  // L11/R8: `remember` (non `rememberSaveable`), cosi' alla ricreazione del processo riparte da `state.sent` (0)
+  // e non svuota una bozza ripristinata.
+  var seenSent by remember(state.chatId) { mutableStateOf(state.sent) }
   LaunchedEffect(state.sent) {
     if (state.sent != seenSent) {
       seenSent = state.sent

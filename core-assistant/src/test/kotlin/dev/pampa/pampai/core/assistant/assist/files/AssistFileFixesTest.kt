@@ -4,12 +4,14 @@ import android.content.Context
 import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPageRange
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRedaction
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
@@ -24,7 +26,9 @@ import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.antigravity.fluidengine.ai.provider.Transcript
 import dev.antigravity.fluidengine.ai.provider.Usage
+import dev.pampa.pampai.core.assistant.assist.FakeBridge
 import dev.pampa.pampai.core.assistant.assist.FakeModel
+import dev.pampa.pampai.core.assistant.assist.appSet
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
@@ -173,19 +177,117 @@ class AssistFileFixesTest {
     assertTrue(k.model.requests.isEmpty())
   }
 
+  /** L2/R1: chat ammessa in `AiAssistHost.sessions` ma ferma prima del primo `put(ready=false)` durante «Togli la cronologia». */
+  @Test
+  fun clearHistoryBeforeFirstPutDropsChat() = runBlocking {
+    val k = kit()
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready) {
+        entered.countDown()
+        release.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val text = "Nota inventata pre-put."
+    val uri = k.reader.put("preput1", text.toByteArray())
+    val asking = async(Dispatchers.IO) {
+      k.ask("Di cosa parla?", file = k.textFile("preput1.txt", uri, text.toByteArray().size.toLong(), type = "text/plain"))
+    }
+    assertTrue("askChat fermo prima del primo put", entered.await(10, TimeUnit.SECONDS))
+    assertEquals("sessione gia' ammessa nell'ospite", 1, k.host.inFlight(ARCHIVE))
+    assertTrue("nessuna riga ancora in Room", k.store.chatsOf(ARCHIVE).isEmpty())
+    // «Togli la cronologia» gira e finisce PRIMA che il primo `put(ready=false)` entri nel monitor.
+    k.revocations.clearAppHistory(ARCHIVE)
+    release.countDown()
+    val accepted = asking.await()
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    val end = k.events(accepted["requestId"]!!.jsonPrimitive.content).last()
+    assertEquals("failed", end["type"]?.jsonPrimitive?.content)
+    assertNull("la chat pre-svuotamento non appare", k.store.chat(chatId))
+    assertTrue(k.store.chatsOf(ARCHIVE).isEmpty())
+    assertTrue(copies(k).isEmpty())
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  /** L2/R1: stesso varco pre-primo-`put` durante «Svuota tutto» globale. */
+  @Test
+  fun deleteAllBeforeFirstPutDropsChat() = runBlocking {
+    val k = kit()
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready) {
+        entered.countDown()
+        release.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val text = "Nota inventata globale."
+    val uri = k.reader.put("preput2", text.toByteArray())
+    val asking = async(Dispatchers.IO) {
+      k.ask("Di cosa parla?", file = k.textFile("preput2.txt", uri, text.toByteArray().size.toLong(), type = "text/plain"))
+    }
+    assertTrue(entered.await(10, TimeUnit.SECONDS))
+    assertEquals(1, k.host.inFlight(ARCHIVE))
+    k.repository.deleteAllChats()
+    release.countDown()
+    val accepted = asking.await()
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    k.events(accepted["requestId"]!!.jsonPrimitive.content)
+    assertNull("la chat pre-svuotamento globale non appare", k.store.chat(chatId))
+    assertTrue(k.store.chats().isEmpty())
+    assertTrue(copies(k).isEmpty())
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  /** L2/R1: svuotare un'altra app (MAIL) durante il varco pre-primo-`put` di ARCHIVE non tocca ARCHIVE. */
+  @Test
+  fun otherAppClearKeepsPendingNewChat() = runBlocking {
+    val k = kit()
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready) {
+        entered.countDown()
+        release.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val text = "Nota di Archive intatta."
+    val uri = k.reader.put("preput3", text.toByteArray())
+    val asking = async(Dispatchers.IO) {
+      k.ask("Di cosa parla?", file = k.textFile("preput3.txt", uri, text.toByteArray().size.toLong(), type = "text/plain"))
+    }
+    assertTrue(entered.await(10, TimeUnit.SECONDS))
+    k.revocations.clearAppHistory(MAIL)
+    release.countDown()
+    val accepted = asking.await()
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    val end = k.events(accepted["requestId"]!!.jsonPrimitive.content).last()
+    assertEquals("done", end["type"]?.jsonPrimitive?.content)
+    assertTrue(k.store.chat(chatId)?.ready == true)
+    assertEquals(1, k.model.requests.size)
+  }
+
   // ── L3 · il taglio del PDF controllato prima del modello ─────────────────────────────────────────────────
 
   @Test
   fun uncutPdfIsUnreadableBeforeModel() = runBlocking {
     val k = kit()
     // La sostituzione del taglio non e' riuscita: la copia ha ancora tutte le 12 pagine, la voce dice 3..6.
-    val chatId = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
-    val (_, end) = k.askAndWait("Di cosa parla?", chatId = chatId)
+    // Percorso app: rifiuta con FileUnreadable, 0 chiamate al modello, e rimuove subito il PDF intero (R2).
+    val appChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
+    val (_, end) = k.askAndWait("Di cosa parla?", chatId = appChat)
     assertEquals(end.toString(), AiAssistError.FileUnreadable, end["code"]?.jsonPrimitive?.content)
     assertTrue("zero chiamate al modello", k.model.requests.isEmpty())
-    val outcome = k.service.ask(chatId, "E da qui?")
+    assertNull("il PDF intero sparisce subito da Room", k.store.chat(appChat)?.filePath)
+    assertTrue("il PDF intero sparisce subito dal disco", copies(k).isEmpty())
+    // Percorso PampAI: stessa difesa e pulizia immediata.
+    val pampaiChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
+    val outcome = k.service.ask(pampaiChat, "E da qui?")
     assertEquals(AiAssistError.FileUnreadable, (outcome as AssistFileChatService.Outcome.Failed).code)
     assertTrue(k.model.requests.isEmpty())
+    assertNull(k.store.chat(pampaiChat)?.filePath)
+    assertTrue(copies(k).isEmpty())
   }
 
   // ── L4 · `last` che non torna indietro, redatto ───────────────────────────────────────────────────────────
@@ -212,6 +314,27 @@ class AssistFileFixesTest {
     assertEquals("l'ultima resta quella piu' nuova", newer.requestId, chat.lastRequestId)
     assertEquals("Domanda scritta dopo", chat.lastQuestion)
     assertEquals("il conto non si perde", 2, chat.questions)
+  }
+
+  /** L4/R3: una chiusura app priva di riga di turno (insert turno fallito) con orario successivo non retrocede `last`. */
+  @Test
+  fun failedInsertAppFinishKeepsNewerLast() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    assertTrue(k.service.ask(chatId, "Turno persistito piu' nuovo") is AssistFileChatService.Outcome.Done)
+    val before = k.store.chat(chatId)!!
+    assertEquals("Turno persistito piu' nuovo", before.lastQuestion)
+    // Turno A dall'app senza riga in `assist_chat_turns` ma con `lastAtMillis` piu' avanti.
+    k.store.put(
+      k.store.get(chatId)!!.copy(
+        questions = before.questions + 1,
+        lastAtMillis = T0 + 60_000L,
+        last = AiAssistChatLast("Domanda app fallita su Room", "", AiAssistError.Failed, "reqAppSenzaTurno01"),
+      ),
+    )
+    val after = k.store.chat(chatId)!!
+    assertEquals("last resta sul turno persistito", "Turno persistito piu' nuovo", after.lastQuestion)
+    assertEquals(before.lastRequestId, after.lastRequestId)
   }
 
   @Test
@@ -411,6 +534,90 @@ class AssistFileFixesTest {
     }
   }
 
+  /** L8/R6: in una chat lunga, se il riepilogo storia risponde ma la chiamata col file fallisce, la copia non si rinnova. */
+  @Test
+  fun summaryReplyAloneNeverRenewsCopy() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat(untilMillis = T0 + 30 * DAY)
+    val filler = "Scambio di cronologia molto lungo inventato per forzare la compattazione. ".repeat(90)
+    repeat(28) { idx ->
+      k.store.appendTurn(
+        AssistChatTurnEntity(
+          chatId = chatId, seq = 0, createdAtMillis = T0 + idx, origin = "pampai",
+          question = "Domanda $idx $filler", answer = "Risposta $idx $filler",
+          outcome = "done", untrusted = false, fence = null, requestId = "reqLong$idx",
+        ),
+      )
+    }
+    k.now.set(T0 + 3 * DAY)
+    k.model.onStream = { throw AiError.RateLimited(60.0, RateLimitInfo.EMPTY, message = "limite") }
+    val outcome = k.service.ask(chatId, "Domanda che innesca il riepilogo")
+    assertTrue("il riepilogo storia ha chiamato davvero complete()", k.model.completes.get() >= 1)
+    assertEquals(AiAssistError.LimitReached, (outcome as AssistFileChatService.Outcome.Failed).code)
+    assertEquals("la sola risposta del riepilogo non rinnova la copia", T0 + 30 * DAY, k.store.chat(chatId)!!.fileUntilMillis)
+  }
+
+  /** L8/R6: con storia compattata, la correzione di `fileTokens` sottrae solo i caratteri effettivamente inviati. */
+  @Test
+  fun compactedHistoryCorrectsFileTokens() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat(untilMillis = T0 + 30 * DAY)
+    val filler = "Scambio di cronologia molto lungo inventato per forzare la compattazione. ".repeat(90)
+    repeat(28) { idx ->
+      k.store.appendTurn(
+        AssistChatTurnEntity(
+          chatId = chatId, seq = 0, createdAtMillis = T0 + idx, origin = "pampai",
+          question = "Domanda $idx $filler", answer = "Risposta $idx $filler",
+          outcome = "done", untrusted = false, fence = null, requestId = "reqCompact$idx",
+        ),
+      )
+    }
+    // La storia grezza in Room supera 30.000 gettoni; quella compattata inviata al modello ne porta pochi migliaia.
+    // Restituendo `sentChars/4 + 1500` come promptTokens, il vecchio codice azzerava la correzione; il nuovo salva ~1500.
+    k.model.stream = { req ->
+      val sentChars = req.messages.sumOf { msg ->
+        when (msg) {
+          is Message.System -> msg.text.length
+          is Message.User -> msg.text.length
+          is Message.Assistant -> msg.text?.length ?: 0
+          is Message.ToolResult -> msg.content.length
+        }
+      }
+      val promptTokens = sentChars / 4 + 1_500
+      listOf(FakeModel.text("Risposta compattata."), ChatDelta.Finish(FinishReason.STOP, Usage(promptTokens, 20, promptTokens + 20), RateLimitInfo.EMPTY))
+    }
+    assertTrue(k.service.ask(chatId, "Sintesi?") is AssistFileChatService.Outcome.Done)
+    assertTrue("la storia e' stata compattata", k.model.completes.get() >= 1)
+    val tokens = k.store.chat(chatId)!!.fileTokens
+    assertTrue("gettoni del file corretti anche con storia compattata: $tokens", tokens != null && tokens in 1_200..1_800)
+  }
+
+  /** L9/R7: copia sparita dal disco guarisce in Room anche quando il modello attuale non legge il PDF originale. */
+  @Test
+  fun missingCopyHealsBeforeIncompatibleModel() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    File(k.store.chat(chatId)!!.filePath!!).delete()
+    // L'ospite accetta con capacita' originali, ma l'esecutore sceglie un modello solo testo (incompatibile col PDF).
+    k.choose = { AiAssistFileCapabilities.textOnly() }
+    val (_, end) = k.askAndWait("Di cosa parla?", chatId = chatId)
+    assertEquals(AiAssistError.FileExpired, end["code"]?.jsonPrimitive?.content)
+    assertNull("la riga guarisce prima di formFor", k.store.chat(chatId)?.filePath)
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  /** R3: senza alcun provider verificato su file Original, `service.ask` da' NotReady (non FileNeedsText) e `check` null. */
+  @Test
+  fun noVerifiedModelReturnsNotReadyOnOriginal() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    k.caps = null
+    assertNull("senza modello pronto, check non mostra switch di formato", k.service.check(chatId))
+    val outcome = k.service.ask(chatId, "Di cosa parla?")
+    assertEquals(AiAssistError.NotReady, (outcome as AssistFileChatService.Outcome.Failed).code)
+    assertTrue(k.model.requests.isEmpty())
+  }
+
   // ── L9 · copia scaduta o sparita, pulizia, lavoro periodico ───────────────────────────────────────────────
 
   @Test
@@ -460,10 +667,25 @@ class AssistFileFixesTest {
   @Test
   fun trustedToolsNeverReachTheWeb() = runBlocking {
     val k = kit()
+    // R9: monta una lettura reale dell'app proprietaria (`archivio_leggi`) e una scrittura (`archivio_salva`),
+    // accanto ai tool locali reali (inclusi `cerca_web` e `leggi_pagina`).
+    val archiveAuth = "$ARCHIVE.ai.tools"
+    val archiveSet = appSet(ARCHIVE, archiveAuth, "archivio", ARCHIVE_LABEL, FakeBridge("doc archivio"))
+    k.exec.apps.holder.setRemote(listOf(archiveSet, k.exec.apps.callerSet, k.exec.apps.otherSet))
+    val serviceWithAuth = AssistFileChatService(
+      host = { k.host },
+      store = k.store,
+      executor = { k.serviceExecutor },
+      choose = { chatId -> k.turns.model(chatId) },
+      callerOf = { pkg -> AiAssistCaller(pkg, ARCHIVE_LABEL, "$pkg.ai.tools") },
+      clock = { k.now.get() },
+    )
     val chatId = k.readyChat()
     assertTrue(k.store.setToolsEnabled(chatId, true))
-    assertTrue(k.service.ask(chatId, "Cerca qualcosa sul file") is AssistFileChatService.Outcome.Done)
+    assertTrue(serviceWithAuth.ask(chatId, "Cerca qualcosa sul file") is AssistFileChatService.Outcome.Done)
     val names = k.model.requests.single().tools.map { it.name }
+    assertTrue("la lettura dell'app proprietaria passa con ToolsCallerOnly: $names", "archivio_leggi" in names)
+    assertFalse("le scritture restano fuori: $names", "archivio_salva" in names)
     listOf("cerca_web", "leggi_pagina").forEach { assertFalse("$it senza conferma: $names", it in names) }
   }
 }

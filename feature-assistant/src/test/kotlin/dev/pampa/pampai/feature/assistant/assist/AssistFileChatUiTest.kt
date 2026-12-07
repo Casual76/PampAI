@@ -40,6 +40,8 @@ import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
+import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.files.AssistFileChatService
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
@@ -50,6 +52,9 @@ import dev.pampa.pampai.feature.assistant.EntryRequestEffect
 import dev.pampa.pampai.feature.assistant.Routes
 import dev.pampa.pampai.feature.assistant.homeEntry
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.every
+import io.mockk.mockk
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -286,6 +291,7 @@ class AssistFileChatUiTest {
     check: suspend (String) -> AiAssistError? = { null },
     deleteChat: suspend (String) -> Boolean = { true },
     modelNameOf: suspend (String) -> String? = { null },
+    clock: () -> Long = { 5_000L },
   ): AssistFileChatViewModel {
     val host = PampaiAssistHosting.build(
       context = ApplicationProvider.getApplicationContext(),
@@ -307,7 +313,7 @@ class AssistFileChatUiTest {
       costOf = { "free" },
       modelNameOf = modelNameOf,
       // L'ora delle prove: prima del termine della copia inventata (fileUntilMillis = 9_000_000).
-      clock = { 5_000L },
+      clock = clock,
     )
   }
 
@@ -420,6 +426,63 @@ class AssistFileChatUiTest {
     show(due)
     rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertExists()
     rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
+  }
+
+  /** L11/R2/R8: `FromAppsViewModel` valuta la scadenza con `clock` e la aggiorna al `refresh()` (ON_RESUME). */
+  @Test
+  fun fromAppsViewModelMarksExpiredByClock() {
+    val now = AtomicLong(5_000L)
+    val host = PampaiAssistHosting.build(
+      context = ApplicationProvider.getApplicationContext(),
+      executor = { _, _ -> },
+      history = null,
+      ready = { ReadyState(true) },
+      devBuild = true,
+    )
+    val historyStore = mockk<AssistHistoryStore>(relaxed = true).also {
+      every { it.observeAll() } returns flowOf(emptyList())
+      every { it.diagnostics } returns MutableStateFlow(emptyList())
+    }
+    val vm = FromAppsViewModel(
+      context = ApplicationProvider.getApplicationContext(),
+      hostProvider = { host },
+      historyStore = historyStore,
+      revocations = mockk<AssistRevocationCoordinator>(relaxed = true),
+      chats = MutableStateFlow(listOf(chat())),
+      clock = { now.get() },
+    )
+    rule.setContent {
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(settings = EngineSettings()) {
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          FromAppsRoute(onBack = {}, onOpenApps = {}, viewModel = vm)
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+    rule.waitUntil(5_000) { vm.groups.value.singleOrNull()?.chats?.singleOrNull()?.fileActive == true }
+    assertFalse(vm.groups.value.single().chats.single().fileExpired)
+    // Avanza l'orologio oltre fileUntilMillis (9_000_000) senza toccare Room: refresh() ricalcola subito.
+    now.set(9_000_001L)
+    rule.runOnIdle { vm.refresh() }
+    rule.waitUntil(5_000) { vm.groups.value.singleOrNull()?.chats?.singleOrNull()?.fileExpired == true }
+    assertFalse("dopo la scadenza e' scaduta anche in Dalle app", vm.groups.value.single().chats.single().fileActive)
+  }
+
+  /** L11/R8: `AssistFileChatViewModel.refresh()` rilegge `clock()` anche quando Room e modello restano invariati. */
+  @Test
+  fun detailRefreshUpdatesExpiredByClock() {
+    val now = AtomicLong(5_000L)
+    val vm = viewModel(MutableStateFlow(chat()), clock = { now.get() })
+    showRoute(vm)
+    rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_DISCLOSURE_TAG).fetchSemanticsNodes().isNotEmpty() }
+    assertFalse("prima della scadenza copia attiva", vm.state.value.fileExpired)
+    now.set(9_000_001L)
+    rule.runOnIdle { vm.refresh() }
+    rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_EXPIRED_TAG).fetchSemanticsNodes().isNotEmpty() }
+    assertTrue("refresh() su ON_RESUME aggiorna la scadenza a Room fermo", vm.state.value.fileExpired)
+    assertNull(vm.state.value.facts)
   }
 
   /** L11: una domanda bloccata (o fallita) non si porta via la bozza; una partita davvero si'. */

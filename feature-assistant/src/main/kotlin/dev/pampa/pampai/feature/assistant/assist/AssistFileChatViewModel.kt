@@ -56,7 +56,10 @@ class AssistFileChatViewModel internal constructor(
   private val costOf: suspend (chatId: String) -> String?,
   private val modelNameOf: suspend (chatId: String) -> String? = { null },
   private val clock: () -> Long = System::currentTimeMillis,
+  private val inspectModel: (suspend (chatId: String) -> ModelSnapshot)? = null,
 ) : ViewModel() {
+
+  internal data class ModelSnapshot(val switch: AiAssistError?, val cost: String?, val modelName: String?)
 
   @Inject constructor(
     savedState: SavedStateHandle,
@@ -78,6 +81,13 @@ class AssistFileChatViewModel internal constructor(
     deleteChat = repository::deleteChat,
     costOf = { id -> models.choose(id)?.capabilities?.cost },
     modelNameOf = { id -> models.choose(id)?.let { it.info?.displayName?.takeIf { name -> name.isNotBlank() } ?: it.model } },
+    inspectModel = { id ->
+      val choice = models.choose(id)
+      val switch = service.check(id, choice)
+      val cost = choice?.capabilities?.cost
+      val name = choice?.let { it.info?.displayName?.takeIf { n -> n.isNotBlank() } ?: it.model }
+      ModelSnapshot(switch, cost, name)
+    },
   )
 
   /** Quello che la pagina sa oltre al database: la domanda in corso, l'errore, il modello che non legge la chat. */
@@ -92,6 +102,7 @@ class AssistFileChatViewModel internal constructor(
     val notice: String? = null,
     val modelName: String? = null,
     val sent: Int = 0,
+    val tick: Int = 0,
   )
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
@@ -134,10 +145,23 @@ class AssistFileChatViewModel internal constructor(
    */
   fun refresh() {
     viewModelScope.launch {
-      val switch = runCatching { withContext(Dispatchers.IO) { check(chatId) } }.getOrNull()?.takeIf { switchOf(it) != null }
-      val cost = runCatching { withContext(Dispatchers.IO) { costOf(chatId) } }.getOrNull()
-      val model = runCatching { withContext(Dispatchers.IO) { modelNameOf(chatId) } }.getOrNull()
-      local.update { it.copy(switch = switch, cost = cost, modelName = model) }
+      val snapshot = if (inspectModel != null) {
+        runCatching { withContext(Dispatchers.IO) { inspectModel.invoke(chatId) } }.getOrNull()
+      } else {
+        val switch = runCatching { withContext(Dispatchers.IO) { check(chatId) } }.getOrNull()
+        val cost = runCatching { withContext(Dispatchers.IO) { costOf(chatId) } }.getOrNull()
+        val model = runCatching { withContext(Dispatchers.IO) { modelNameOf(chatId) } }.getOrNull()
+        ModelSnapshot(switch, cost, model)
+      }
+      // L11/R8: `tick` forza una nuova emissione di `combine` cosi' `clock()` rileva la scadenza anche a DB/modello fermi.
+      local.update {
+        it.copy(
+          switch = snapshot?.switch?.takeIf { e -> switchOf(e) != null },
+          cost = snapshot?.cost,
+          modelName = snapshot?.modelName,
+          tick = it.tick + 1,
+        )
+      }
     }
   }
 

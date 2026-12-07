@@ -209,8 +209,8 @@ class AssistExecutor internal constructor(
       throw refusal(AiAssistError.NotReady)
     }
     if (ready.isEmpty()) throw refusal(AiAssistError.NotReady)
-    // L8: il modello ha risposto (un pezzo dello stream o una risposta intera): il file della chat e' arrivato.
-    val fence = SpendFence(onAnswer = { plan?.answered?.set(true) })
+    // L8/R6: il modello ha risposto a una richiesta che portava davvero il file (mai al solo riepilogo storia).
+    val fence = SpendFence(onAnswer = { request -> plan?.observeAnswer(request) })
     val fenced = ready.map { it.copy(provider = fence.wrap(it.provider)) }
     val current = settings()
     // C1: la lingua del chiamante, una volta sola, uguale per la domanda, gli strumenti e il sistema.
@@ -337,6 +337,13 @@ class AssistExecutor internal constructor(
       null
     } ?: throw refusal(AiAssistError.NotReady)
     val file = chat.file
+    val local = file?.let { java.io.File(it.path) }
+    if (file != null && local != null && !local.isFile) {
+      // L9/R7: la copia non c'e' piu': la riga guarisce subito prima di `formFor`, cosi' un modello incompatibile
+      // non lascia bloccata una chat la cui copia e' gia' sparita.
+      runCatching { parts.chats.markFileExpired(chat.chatId, clock()) }
+      throw refusal(AiAssistError.FileExpired)
+    }
     // L5: la forma della chat per il modello che rispondera' davvero, prima di qualunque trasporto.
     if (file != null) AiAssistFileChecks.formFor(file, choice.capabilities)?.let { throw AiAssistException(it) }
     val providers = try {
@@ -360,30 +367,27 @@ class AssistExecutor internal constructor(
     val turn = AiAssistWriting.turn(call)
     var attachments = emptyList<ContentPart>()
     var block: String? = null
+    var fileTextBlock: String? = null
     var native = false
     var tokens = 0
     var tokensKey: FileTokensKey? = null
-    if (file != null) {
-      val local = java.io.File(file.path)
-      if (!local.isFile) {
-        // L9: la copia non c'e' piu': la riga lo dice subito, cosi' la chat non resta bloccata e la domanda dopo
-        // continua senza il file.
-        runCatching { parts.chats.markFileExpired(chat.chatId, clock()) }
-        throw refusal(AiAssistError.FileExpired)
-      }
+    if (file != null && local != null) {
       val original = file.form == AiAssistFileForm.Original
       var chars: Int? = null
       if (original) {
         val pages = file.pages
         if (AiAssistFileTypes.isPdf(file.mime) && pages != null && !pages.whole) {
           // L3 (fail-closed): se la sostituzione col taglio non e' riuscita la copia e' il PDF intero; al modello va solo
-          // una copia con le pagine del taglio.
+          // una copia con le pagine del taglio. R2: rimuovi subito la copia intera da disco e Room.
           val counted = try {
             parts.pdfPages(local)
           } catch (ignored: Exception) {
             -1
           }
-          if (counted != pages.count) throw refusal(AiAssistError.FileUnreadable)
+          if (counted != pages.count) {
+            runCatching { parts.chats.markFileExpired(chat.chatId, clock()) }
+            throw refusal(AiAssistError.FileUnreadable)
+          }
         }
         val bytes = try {
           local.readBytes()
@@ -404,6 +408,7 @@ class AssistExecutor internal constructor(
           throw refusal(AiAssistError.FileUnreadable)
         }
         block = turn.file(file.name, content)
+        fileTextBlock = block
         chars = content.length
       }
       val key = FileTokensKey(choice.provider, choice.model, file.form, file.path, chars)
@@ -415,7 +420,7 @@ class AssistExecutor internal constructor(
     val question = listOfNotNull(intro, block, turn.user).joinToString("\n\n")
     // L8: quello che non e' il file (sulle chat di testo il blocco `<file-…>` e' il file stesso).
     val nonFileChars = (intro?.length ?: 0) + turn.user.length
-    return FileChatPlan(chat.chatId, question, attachments, native, tokens, conversation, providers, tokensKey, nonFileChars, historyChars)
+    return FileChatPlan(chat.chatId, question, attachments, native, tokens, conversation, providers, tokensKey, nonFileChars, historyChars, fileTextBlock)
   }
 
   /**
@@ -429,7 +434,10 @@ class AssistExecutor internal constructor(
     val key = plan.tokensKey ?: return
     if (toolsOffered || result.toolsUsed.isNotEmpty()) return
     val prompt = result.lastCallUsage?.promptTokens ?: return
-    val rest = (system.length + plan.nonFileChars + plan.historyChars) / AiFileTokens.CharsPerToken
+    // L8/R6: usa i caratteri effettivamente inviati nell'ultima richiesta con allegato (accurato anche con storia compattata).
+    val actual = plan.sentNonFileChars.get()
+    val restChars = if (actual >= 0) actual else (system.length + plan.nonFileChars + plan.historyChars)
+    val rest = restChars / AiFileTokens.CharsPerToken
     val corrected = AiFileTokens.corrected(prompt, rest)
     if (corrected <= 0) return
     if (runCatching { parts.chats.setFileTokens(plan.chatId, corrected) }.isSuccess) {
@@ -503,9 +511,40 @@ class AssistExecutor internal constructor(
     val tokensKey: FileTokensKey?,
     val nonFileChars: Int,
     val historyChars: Int,
+    /** L8/R6: blocco del file nelle chat di testo (`<file-…>`), per riconoscere la richiesta che porta davvero il file. */
+    val fileTextBlock: String? = null,
   ) {
-    /** L8: il modello ha risposto (il file e' arrivato). */
+    /** L8/R6: il modello ha risposto a una richiesta che portava davvero il file (mai al solo riepilogo storia). */
     val answered = AtomicBoolean(false)
+
+    /** L8/R6: caratteri non-file effettivamente inviati nell'ultima richiesta col file (-1 se non osservata). */
+    val sentNonFileChars = java.util.concurrent.atomic.AtomicInteger(-1)
+
+    fun observeAnswer(request: ChatRequest) {
+      if (!carriesFile(request)) return
+      answered.set(true)
+      sentNonFileChars.set(nonFileCharsOf(request))
+    }
+
+    private fun carriesFile(request: ChatRequest): Boolean = when {
+      attachments.isNotEmpty() -> request.messages.any { it is dev.antigravity.fluidengine.ai.provider.Message.User && it.hasBinaryParts }
+      fileTextBlock != null -> request.messages.lastOrNull { it is dev.antigravity.fluidengine.ai.provider.Message.User }
+        ?.let { (it as dev.antigravity.fluidengine.ai.provider.Message.User).text.contains(fileTextBlock) } == true
+      else -> false
+    }
+
+    private fun nonFileCharsOf(request: ChatRequest): Int {
+      val total = request.messages.sumOf { msg ->
+        when (msg) {
+          is dev.antigravity.fluidengine.ai.provider.Message.System -> msg.text.length
+          is dev.antigravity.fluidengine.ai.provider.Message.User -> msg.text.length
+          is dev.antigravity.fluidengine.ai.provider.Message.Assistant -> msg.text?.length ?: 0
+          is dev.antigravity.fluidengine.ai.provider.Message.ToolResult -> msg.content.length
+        }
+      }
+      val fileChars = fileTextBlock?.length ?: 0
+      return (total - fileChars).coerceAtLeast(0)
+    }
   }
 
   /** I numeri della domanda: corti come la sessione, dentro il tempo dell'app; con strumenti niente preamboli a meta'. */
@@ -602,7 +641,7 @@ class AssistExecutor internal constructor(
    * piu' nessun fornitore, ne' con la riprova dell'orchestratore (anche quella per una risposta vuota), ne' con il cambio
    * di fornitore, ne' con la richiesta intera di riserva dopo uno stream spezzato. Uno per domanda.
    */
-  private class SpendFence(private val onAnswer: () -> Unit = {}) {
+  private class SpendFence(private val onAnswer: (ChatRequest) -> Unit = {}) {
     @Volatile private var broken = false
 
     fun wrap(inner: ChatProvider): ChatProvider = object : ChatProvider by inner {
@@ -614,7 +653,7 @@ class AssistExecutor internal constructor(
           mark(e)
           throw e
         }
-        onAnswer()
+        onAnswer(request)
         val usableTools = request.tools.isNotEmpty() && turn.message.toolCalls.any { it.name.isNotBlank() }
         if (turn.message.text.isNullOrBlank() && !usableTools) broken = true
         return turn
@@ -623,10 +662,14 @@ class AssistExecutor internal constructor(
       override fun stream(request: ChatRequest): Flow<ChatDelta> = flow {
         ensureOpen()
         var content = false
+        var observed = false
         val allowTools = request.tools.isNotEmpty()
         try {
           inner.stream(request).collect { delta ->
-            onAnswer()
+            if (!observed) {
+              observed = true
+              onAnswer(request)
+            }
             if (delta is ChatDelta.Text && delta.text.isNotBlank()) content = true
             if (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()) content = true
             emit(delta)
