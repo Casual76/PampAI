@@ -93,6 +93,8 @@ internal object Routes {
   const val Memory = "memory"
   const val Reminders = "reminders"
   const val Profile = "profile"
+  const val FromApps = "from-apps"
+  const val AssistApps = "assist-apps"
   fun profile(page: ProfilePage): String = if (page == ProfilePage.HUB) Profile else "profile/${page.name.lowercase()}"
 
   /** Le impostazioni, aperte su una sezione (il chip `[[impostazioni:azioni]]`) o in cima. */
@@ -119,6 +121,8 @@ data class EntryRequest(
    * `AiAssistChatLink.Target.Home`): da Profilo, Impostazioni, Memoria o Consumi si torna alla chat.
    */
   val home: Boolean = false,
+  val assistChatId: String? = null,
+  val assistApp: String? = null,
 )
 
 /**

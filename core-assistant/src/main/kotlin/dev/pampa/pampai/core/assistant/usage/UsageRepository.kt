@@ -34,6 +34,7 @@ data class UsageEvent(
   val rateLimited: Boolean,
   val remainingRequests: Int?,
   val remainingTokens: Int?,
+  val callerApp: String? = null,
 ) {
   val tokens: Int get() = (promptTokens ?: 0) + (completionTokens ?: 0)
 }

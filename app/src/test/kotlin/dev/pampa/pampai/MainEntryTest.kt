@@ -51,4 +51,19 @@ class MainEntryTest {
     assertEquals(false, entry!!.home)
     assertTrue(entry.newChat)
   }
+
+  @Test
+  fun assistExtrasReadAndRemoved() {
+    val intent = Intent()
+      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-weather-42")
+      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, "dev.pampa.fluidweather")
+    val entry = MainActivity.entryOf(intent)
+    assertNotNull("gli extra assist producono una richiesta", entry)
+    entry!!
+    assertEquals("chat-weather-42", entry.assistChatId)
+    assertEquals("dev.pampa.fluidweather", entry.assistApp)
+    assertFalse("tolto EXTRA_ASSIST_CHAT", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT))
+    assertFalse("tolto EXTRA_ASSIST_APP", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP))
+    assertNull("una rotazione non lo ripete", MainActivity.entryOf(intent))
+  }
 }

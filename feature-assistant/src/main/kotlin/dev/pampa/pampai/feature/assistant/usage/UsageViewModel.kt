@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import java.time.Instant
@@ -41,6 +42,15 @@ data class ProviderUsage(
   val models: List<ModelUsage>,
 )
 
+data class AppUsage(
+  val callerApp: String?,
+  val label: String,
+  val requests: Int,
+  val tokens: Int,
+  val costUsd: Double,
+  val billedUsd: Double = 0.0,
+)
+
 data class UsageSummary(
   val period: UsagePeriod = UsagePeriod.DAY,
   val requests: Int = 0,
@@ -51,6 +61,8 @@ data class UsageSummary(
   val paidUsd: Double = 0.0,
   val rateLimited: Int = 0,
   val providers: List<ProviderUsage> = emptyList(),
+  val apps: List<AppUsage> = emptyList(),
+  val spendCap: SpendCapStatus = SpendCapStatus.None,
   /** I token per intervallo (ore del giorno, o giorni), per il grafico. */
   val series: List<Float> = emptyList(),
   val seriesLabel: String = "",

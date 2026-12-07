@@ -53,6 +53,27 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
   val summary = loaded ?: UsageSummary()
   val ready = loaded != null
   val period by viewModel.period.collectAsStateWithLifecycle()
+  UsageScreen(
+    summary = summary,
+    ready = ready,
+    period = period,
+    onPeriod = viewModel::setPeriod,
+    onSetDailyCap = {},
+    onClear = viewModel::clear,
+    onBack = onBack,
+  )
+}
+
+@Composable
+internal fun UsageScreen(
+  summary: UsageSummary,
+  ready: Boolean,
+  period: UsagePeriod,
+  onPeriod: (UsagePeriod) -> Unit,
+  onSetDailyCap: (Int?) -> Unit,
+  onClear: () -> Unit,
+  onBack: () -> Unit,
+) {
   var confirmClear by remember { mutableStateOf(false) }
 
   FluidScreen(
@@ -64,7 +85,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
   ) {
     item {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { viewModel.setPeriod(p) }) }
+        UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { onPeriod(p) }) }
       }
     }
     item {
@@ -144,7 +165,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
       message = "Cancella lo storico delle richieste registrate da PampAI. Non tocca niente sui servizi.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClear = false }),
-        FluidAlertAction("Azzera", { viewModel.clear(); confirmClear = false }, FluidAlertAction.Emphasis.Destructive),
+        FluidAlertAction("Azzera", { onClear(); confirmClear = false }, FluidAlertAction.Emphasis.Destructive),
       ),
     )
   }

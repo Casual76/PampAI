@@ -18,8 +18,10 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -99,6 +101,8 @@ class AssistHistoryStore internal constructor(
       note("assist_history: voce non salvata (fila chiusa)")
     }
   }
+
+  fun observeAll(): Flow<List<AiAssistHistoryEntry>> = flowOf(emptyList())
 
   suspend fun all(): List<AiAssistHistoryEntry> = inOrder { dao().listAll().map { it.toEntry() } }
 

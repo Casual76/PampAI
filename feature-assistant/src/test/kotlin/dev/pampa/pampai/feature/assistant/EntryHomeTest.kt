@@ -81,4 +81,25 @@ class EntryHomeTest {
     rule.waitForIdle()
     assertEquals(listOf("cassetto", "consumata"), events)
   }
+
+  @Test
+  fun assistExtrasOpenFromAppsRoute() {
+    lateinit var nav: NavHostController
+    var pending by mutableStateOf<EntryRequest?>(null)
+    val dropped = mutableListOf<Long>()
+    rule.setContent {
+      nav = rememberNavController()
+      NavHost(nav, startDestination = Routes.Home) {
+        composable(Routes.Home) { Text("home") }
+        composable(Routes.FromApps) { Text("dalle-app") }
+      }
+      EntryNavigationEffect(nav, pending, onDropped = { dropped += it.stamp })
+    }
+    rule.runOnIdle {
+      pending = EntryRequest(assistChatId = "chat-1", assistApp = "dev.pampa.fluidweather", stamp = 99L)
+    }
+    rule.waitForIdle()
+    assertEquals(Routes.FromApps, nav.currentDestination?.route)
+    assertTrue(dropped.isEmpty())
+  }
 }
