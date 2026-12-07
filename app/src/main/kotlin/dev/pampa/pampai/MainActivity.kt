@@ -227,8 +227,24 @@ class MainActivity : ComponentActivity() {
       val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
       val shared = sharedOf(intent)
       val home = runCatching { intent.getBooleanExtra(EXTRA_HOME, false) }.getOrDefault(false)
-      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home) return null
-      listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, EXTRA_HOME, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
+      val assistChat = runCatching {
+        intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT)?.takeIf { it.isNotBlank() }
+      }.getOrNull()
+      val assistApp = runCatching {
+        intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP)?.takeIf { it.isNotBlank() }
+      }.getOrNull()
+      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home && assistChat == null && assistApp == null) return null
+      listOf(
+        AssistantNotifications.EXTRA_CONVERSATION,
+        EXTRA_VOICE,
+        EXTRA_NEW,
+        EXTRA_LAST,
+        EXTRA_HOME,
+        dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT,
+        dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP,
+        Intent.EXTRA_TEXT,
+        Intent.EXTRA_STREAM,
+      )
         .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
         .forEach(intent::removeExtra)
       return EntryRequest(
@@ -241,6 +257,8 @@ class MainActivity : ComponentActivity() {
         sharedText = shared?.first,
         sharedUris = shared?.second.orEmpty(),
         home = home,
+        assistChatId = assistChat,
+        assistApp = assistApp,
       )
     }
 

@@ -1,0 +1,440 @@
+package dev.pampa.pampai.feature.assistant.assist
+
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistOrigin
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
+import dev.antigravity.fluidengine.ui.fluid.FluidAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidButton
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
+import dev.antigravity.fluidengine.ui.fluid.FluidChip
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
+import dev.antigravity.fluidengine.ui.fluid.FluidNotification
+import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
+import dev.antigravity.fluidengine.ui.fluid.FluidRadius
+import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
+import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidButtonRole
+import dev.antigravity.fluidengine.ui.theme.FluidCard
+import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
+import dev.antigravity.fluidengine.ui.theme.FluidListGroup
+import dev.antigravity.fluidengine.ui.theme.FluidListRow
+import dev.antigravity.fluidengine.ui.theme.FluidTone
+import java.text.DateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.launch
+
+/**
+ * Pagina «Dalle app» v1 (F12.pampai.4a2 § C), costruita coi componenti Fluid Engine 4.0:
+ * - voci di `assist_history` raggruppate per app (PA-15, nessuna cancellazione automatica);
+ * - testo semplice senza mai caricare link, anteprime o immagini remote (Promessa 6 `untrustedContract`);
+ * - etichetta «In sottofondo» per `AiAssistOrigin.Background` (P-16);
+ * - azione sicura «Apri in `<app>`» quando `pageAddress` supera [SafePageAddress.validate] (P-14);
+ * - banner diagnostica errori di scrittura da `AssistHistoryStore.diagnostics` (senza testo utente);
+ * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili.
+ */
+@Composable
+fun FromAppsRoute(
+  onBack: () -> Unit,
+  onOpenApps: () -> Unit,
+  initialApp: String? = null,
+  viewModel: FromAppsViewModel = hiltViewModel(),
+) {
+  val groups by viewModel.groups.collectAsStateWithLifecycle()
+  val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
+  val context = LocalContext.current
+  val notifications = LocalFluidNotificationHostState.current
+  val scope = rememberCoroutineScope()
+
+  FromAppsScreen(
+    groups = groups,
+    diagnostics = diagnostics,
+    onBack = onBack,
+    onOpenApps = onOpenApps,
+    onOpenPage = { app, appName, uri ->
+      val intent = SafePageAddress.intentFor(uri.toString(), app)
+      val opened = intent != null && runCatching { context.startActivity(intent) }.isSuccess
+      if (!opened) {
+        val msg = "$appName non può aprire questo indirizzo su questo telefono."
+        val host = notifications
+        if (host != null) {
+          scope.launch {
+            host.show(
+              FluidNotification(
+                id = "from-apps-open-fail-${System.nanoTime()}",
+                title = "Pagina non apribile",
+                message = msg,
+                tone = FluidNotificationTone.Info,
+                durationMillis = 3_500L,
+                replaceGroup = "pampai-from-apps-open",
+              ),
+            )
+          }
+        } else {
+          Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+      }
+    },
+    onDeleteEntry = viewModel::deleteEntry,
+    onDeleteApp = viewModel::deleteApp,
+    onClearAll = viewModel::clearAll,
+    initialApp = initialApp,
+  )
+}
+
+@Composable
+internal fun FromAppsScreen(
+  groups: List<FromAppsGroup>,
+  diagnostics: List<String>,
+  onBack: () -> Unit,
+  onOpenApps: () -> Unit,
+  onOpenPage: (app: String, appName: String, uri: Uri) -> Unit,
+  onDeleteEntry: (String) -> Unit,
+  onDeleteApp: (String) -> Unit,
+  onClearAll: () -> Unit,
+  initialApp: String? = null,
+) {
+  var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
+  var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
+  var confirmClearAll by remember { mutableStateOf(false) }
+
+  val totalCount = remember(groups) { groups.sumOf { it.entries.size } }
+  val activeFilter = selectedApp?.takeIf { pkg -> groups.any { it.app == pkg } }
+  val visibleGroups = remember(groups, activeFilter) {
+    if (activeFilter == null) groups else groups.filter { it.app == activeFilter }
+  }
+  val dateFormatter = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.ITALIAN) }
+
+  FluidScreen(
+    title = "Dalle app",
+    subtitle = if (totalCount == 0) "Le risposte chieste ad Aria dalle altre app restano qui." else "$totalCount risposte da ${groups.size} app.",
+    onBack = onBack,
+    itemSpacing = 12.dp,
+    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
+    toolbar = {
+      button(
+        id = "assist-apps",
+        icon = Icons.Rounded.Tune,
+        label = "App che usano PampAI",
+        onClick = onOpenApps,
+      )
+      if (totalCount > 0) {
+        button(
+          id = "clear-all",
+          icon = Icons.Rounded.DeleteSweep,
+          label = "Svuota tutto",
+          role = FluidButtonRole.Destructive,
+          onClick = { confirmClearAll = true },
+        )
+      }
+    },
+  ) {
+    if (diagnostics.isNotEmpty()) {
+      item(key = "diagnostics-banner") {
+        FluidInlineMessage(
+          title = "Alcune voci non sono state salvate",
+          message = "${diagnostics.size} errori di scrittura recenti (${diagnostics.last()}).",
+          tone = FluidTone.Warning,
+          glass = true,
+          modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
+        )
+      }
+    }
+
+    item(key = "header-actions") {
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        FluidChip(
+          label = "App che usano PampAI",
+          selected = false,
+          onClick = onOpenApps,
+        )
+        if (totalCount > 0) {
+          FluidChip(
+            label = "Svuota tutto",
+            selected = false,
+            onClick = { confirmClearAll = true },
+            modifier = Modifier.testTag("from-apps-clear-all"),
+          )
+        }
+      }
+    }
+
+    if (groups.size > 1) {
+      item(key = "app-filter-chips") {
+        Row(
+          modifier = Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState()),
+          horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+          FluidChip(
+            label = "Tutte ($totalCount)",
+            selected = activeFilter == null,
+            onClick = { selectedApp = null },
+          )
+          groups.forEach { group ->
+            FluidChip(
+              label = "${group.label} (${group.entries.size})",
+              selected = activeFilter == group.app,
+              onClick = { selectedApp = if (activeFilter == group.app) null else group.app },
+            )
+          }
+        }
+      }
+    }
+
+    if (groups.isEmpty()) {
+      item(key = "empty-state") {
+        FluidInlineMessage(
+          title = "Nessuna richiesta dalle app",
+          message = "Quando chiedi ad Aria da un'altra app Pampa, la domanda e la risposta compaiono qui finché non le togli.",
+          tone = FluidTone.Info,
+          glass = true,
+        )
+      }
+    }
+
+    visibleGroups.forEach { group ->
+      item(key = "group-header-${group.app}") {
+        FluidSectionHeader(
+          title = group.label,
+          detail = if (group.entries.size == 1) "1 richiesta" else "${group.entries.size} richieste",
+        )
+      }
+      item(key = "group-bar-${group.app}") {
+        FluidListGroup(glass = true) {
+          FluidListRow(
+            title = group.label,
+            subtitle = if (group.entries.size == 1) "1 voce salvata" else "${group.entries.size} voci salvate",
+            leading = { AppIconGlyph(group.icon, group.label) },
+            leadingTile = group.icon == null,
+            tone = FluidTone.Primary,
+            badge = {
+              FluidButton(
+                text = "Togli app",
+                onClick = { confirmDeleteApp = group },
+                style = FluidButtonStyle.Plain,
+                size = FluidButtonSize.Small,
+                modifier = Modifier.testTag("from-apps-delete-app-${group.app}"),
+              )
+            },
+          )
+        }
+      }
+      // Ogni voce e' un item lazy separato con chiave stabile: fluido anche con 200+ voci su 3+ app.
+      items(items = group.entries, key = { "entry-${it.requestId}" }) { entry ->
+        FromAppsEntryCard(
+          entry = entry,
+          appLabel = group.label,
+          formattedDate = remember(entry.atMillis) { dateFormatter.format(Date(entry.atMillis)) },
+          onOpenPage = onOpenPage,
+          onDelete = { onDeleteEntry(entry.requestId) },
+        )
+      }
+    }
+  }
+
+  confirmDeleteApp?.let { group ->
+    FluidAlert(
+      onDismissRequest = { confirmDeleteApp = null },
+      title = "Togliere le voci di ${group.label}?",
+      message = "Cancella tutte le ${group.entries.size} voci di ${group.label} da «Dalle app». Consensi e ricordi restano intatti.",
+      actions = listOf(
+        FluidAlertAction("Annulla", { confirmDeleteApp = null }),
+        FluidAlertAction("Togli cronologia", {
+          onDeleteApp(group.app)
+          confirmDeleteApp = null
+        }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
+
+  if (confirmClearAll) {
+    FluidAlert(
+      onDismissRequest = { confirmClearAll = false },
+      title = "Svuotare «Dalle app»?",
+      message = "Cancella tutte le $totalCount voci salvate da tutte le app. Non tocca consensi, ricordi né le chat normali di PampAI.",
+      actions = listOf(
+        FluidAlertAction("Annulla", { confirmClearAll = false }),
+        FluidAlertAction("Svuota tutto", {
+          onClearAll()
+          confirmClearAll = false
+        }, FluidAlertAction.Emphasis.Destructive),
+      ),
+    )
+  }
+}
+
+@Composable
+private fun FromAppsEntryCard(
+  entry: AiAssistHistoryEntry,
+  appLabel: String,
+  formattedDate: String,
+  onOpenPage: (app: String, appName: String, uri: Uri) -> Unit,
+  onDelete: () -> Unit,
+) {
+  val safeUri = remember(entry.pageAddress, entry.app) { SafePageAddress.validate(entry.pageAddress, entry.app) }
+  val isBackground = entry.origin == AiAssistOrigin.Background
+
+  FluidCard(glass = true) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Text(
+          text = formattedDate,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.weight(1f),
+        )
+        if (isBackground) {
+          Text(
+            text = "In sottofondo",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            modifier = Modifier
+              .testTag("from-apps-bg-${entry.requestId}")
+              .clip(ContinuousCornerShape(FluidRadius.Control))
+              .background(MaterialTheme.colorScheme.secondaryContainer)
+              .padding(horizontal = 8.dp, vertical = 3.dp),
+          )
+        }
+        Text(
+          text = outcomeLabel(entry.outcome),
+          style = MaterialTheme.typography.labelSmall,
+          color = if (entry.outcome == AiAssistHistoryEntry.OutcomeDone) {
+            MaterialTheme.colorScheme.primary
+          } else {
+            MaterialTheme.colorScheme.error
+          },
+        )
+      }
+
+      if (!entry.pageTitle.isNullOrBlank()) {
+        Text(
+          text = "Pagina: ${entry.pageTitle}",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
+
+      // Promessa 6 (untrustedContract): testo semplice puro, mai link cliccabili ne' immagini/anteprime remote.
+      Text(
+        text = entry.question,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+      )
+
+      if (entry.answer.isNotBlank()) {
+        Text(
+          text = entry.answer,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurface,
+        )
+      }
+
+      if (entry.receipts.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+          entry.receipts.forEach { receipt ->
+            Text(
+              text = "• ${receipt.line} (${receiptOutcomeLabel(receipt.outcome)})",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+          }
+        }
+      }
+
+      Spacer(Modifier.height(2.dp))
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        if (safeUri != null) {
+          FluidButton(
+            text = "Apri in $appLabel",
+            onClick = { onOpenPage(entry.app, appLabel, safeUri) },
+            style = FluidButtonStyle.Tinted,
+            size = FluidButtonSize.Small,
+            modifier = Modifier.testTag("from-apps-open-${entry.requestId}"),
+          )
+        }
+        Spacer(Modifier.weight(1f))
+        FluidButton(
+          text = "Elimina",
+          onClick = onDelete,
+          style = FluidButtonStyle.Plain,
+          size = FluidButtonSize.Small,
+          modifier = Modifier.testTag("from-apps-delete-${entry.requestId}"),
+        )
+      }
+    }
+  }
+}
+
+private fun outcomeLabel(outcome: String): String = when (outcome) {
+  AiAssistHistoryEntry.OutcomeDone -> "Completata"
+  "cancelled" -> "Annullata"
+  "timeout" -> "Tempo scaduto"
+  "limit_reached" -> "Limite raggiunto"
+  "not_ready" -> "Non pronta"
+  "not_authorized" -> "Non autorizzata"
+  "consent_required" -> "Consenso richiesto"
+  else -> "Non riuscita"
+}
+
+private fun receiptOutcomeLabel(outcome: String): String = when (outcome) {
+  AiAssistReceipt.OutcomeDone -> "fatto"
+  AiAssistReceipt.OutcomeUncertain -> "da verificare"
+  AiAssistReceipt.OutcomeFailed -> "non riuscito"
+  else -> outcome
+}

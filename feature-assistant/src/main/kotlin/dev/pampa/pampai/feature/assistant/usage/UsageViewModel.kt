@@ -1,23 +1,32 @@
 package dev.pampa.pampai.feature.assistant.usage
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
+import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import dev.pampa.pampai.feature.assistant.assist.AppMetaCache
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -42,6 +51,7 @@ data class ProviderUsage(
   val models: List<ModelUsage>,
 )
 
+/** Consumi aggregati per app chiamante (`callerApp == null` indica le chat interne di PampAI). */
 data class AppUsage(
   val callerApp: String?,
   val label: String,
@@ -71,25 +81,56 @@ data class UsageSummary(
 )
 
 /**
- * Il tracker dei consumi: gli eventi del periodo, aggregati per servizio e modello, piu' una serie
- * per il grafico. Gli avvisi (limiti, 429) li deduce la schermata dai numeri.
+ * Il tracker dei consumi: gli eventi del periodo, aggregati per servizio, modello e app chiamante, piu' una serie
+ * per il grafico e lo stato del tetto giornaliero (AI-06: avviso all'80%, blocco duro al 100%).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class UsageViewModel @Inject constructor(private val usage: UsageRepository) : ViewModel() {
+class UsageViewModel internal constructor(
+  private val usage: UsageRepository,
+  private val spendCap: SpendCapCoordinator? = null,
+  private val resolveAppLabel: (String) -> String = { pkg -> AppMetaCache.knownPolicyName(pkg) ?: pkg },
+  private val zone: ZoneId = ZoneId.systemDefault(),
+) : ViewModel() {
+
+  @Inject
+  constructor(
+    usage: UsageRepository,
+    spendCap: SpendCapCoordinator,
+    @ApplicationContext context: Context,
+  ) : this(
+    usage = usage,
+    spendCap = spendCap,
+    resolveAppLabel = { pkg ->
+      AppMetaCache.knownPolicyName(pkg) ?: ProfileFieldLabels.appLabel(context, pkg) ?: pkg
+    },
+    zone = ZoneId.systemDefault(),
+  )
+
+  private val labelCache = ConcurrentHashMap<String, String>()
 
   val period = MutableStateFlow(UsagePeriod.DAY)
 
-  private val zone: ZoneId = ZoneId.systemDefault()
+  private fun start(period: UsagePeriod): ZonedDateTime =
+    ZonedDateTime.now(zone).toLocalDate().minusDays((period.days - 1).toLong()).atStartOfDay(zone)
 
-  private fun start(period: UsagePeriod): ZonedDateTime = ZonedDateTime.now(zone).toLocalDate().minusDays((period.days - 1).toLong()).atStartOfDay(zone)
+  private val events = period.flatMapLatest { p ->
+    usage.observeSince(start(p).toInstant().toEpochMilli()).map { p to it }
+  }
 
-  private val events = period.flatMapLatest { p -> usage.observeSince(start(p).toInstant().toEpochMilli()).map { p to it } }
+  private val todayEvents = usage.observeSince(
+    ZonedDateTime.now(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli(),
+  )
+
+  private val spendCapFlow = spendCap?.observeStatus()
+    ?.survivingDatabaseErrors(SpendCapStatus.None, "uso-tetto")
+    ?: flowOf(SpendCapStatus.None)
 
   /** Null finche' il database non ha risposto: la pagina mostra i trattini, non degli zeri che sembrano veri. */
-  val summary: StateFlow<UsageSummary?> = combine(events, usage.observeSince(ZonedDateTime.now(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli())) { (p, list), today ->
-    summarize(p, list, today.count { it.provider == ProviderId.GEMINI })
+  val summary: StateFlow<UsageSummary?> = combine(events, todayEvents, spendCapFlow) { (p, list), today, capStatus ->
+    summarize(p, list, today.count { it.provider == ProviderId.GEMINI }, capStatus)
   }
+    .flowOn(Dispatchers.IO)
     // Senza risposta dal database restano i trattini: l'avviso e' alla radice.
     .survivingDatabaseErrors(null, "uso")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -98,9 +139,27 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
     period.value = p
   }
 
+  fun setDailyCap(limit: Int?) {
+    viewModelScope.launch {
+      runCatching { spendCap?.setDailyRequestCap(limit) }
+    }
+  }
+
   fun clear() = viewModelScope.launch { usage.clear() }
 
-  private fun summarize(period: UsagePeriod, list: List<UsageEvent>, geminiToday: Int): UsageSummary {
+  private fun appLabelOf(callerApp: String?): String {
+    if (callerApp == null) return PAMPAI_CHAT_LABEL
+    return labelCache.computeIfAbsent(callerApp) { pkg ->
+      runCatching { resolveAppLabel(pkg) }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
+    }
+  }
+
+  private fun summarize(
+    period: UsagePeriod,
+    list: List<UsageEvent>,
+    geminiToday: Int,
+    capStatus: SpendCapStatus,
+  ): UsageSummary {
     val providers = list.groupBy { it.provider }.map { (provider, events) ->
       val latestLimit = events.maxByOrNull { it.atMillis }?.takeIf { it.remainingRequests != null }
       ProviderUsage(
@@ -114,10 +173,34 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
         remainingRequests = latestLimit?.remainingRequests,
         remainingTokens = latestLimit?.remainingTokens,
         models = events.groupBy { it.model to it.kind }.map { (key, byModel) ->
-          ModelUsage(key.first, key.second, byModel.size, byModel.sumOf { it.tokens }, byModel.sumOf { it.costUsd ?: 0.0 }, byModel.sumOf { it.audioSeconds ?: 0.0 }, byModel.count { it.error != null })
+          ModelUsage(
+            key.first,
+            key.second,
+            byModel.size,
+            byModel.sumOf { it.tokens },
+            byModel.sumOf { it.costUsd ?: 0.0 },
+            byModel.sumOf { it.audioSeconds ?: 0.0 },
+            byModel.count { it.error != null },
+          )
         }.sortedByDescending { it.requests },
       )
     }.sortedByDescending { it.requests }
+
+    val apps = list.groupBy { it.callerApp }.map { (callerApp, byApp) ->
+      AppUsage(
+        callerApp = callerApp,
+        label = appLabelOf(callerApp),
+        requests = byApp.size,
+        tokens = byApp.sumOf { it.tokens },
+        costUsd = byApp.sumOf { it.costUsd ?: 0.0 },
+        billedUsd = byApp.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
+      )
+    }.sortedWith(
+      compareByDescending<AppUsage> { it.requests }
+        .thenBy { it.callerApp != null }
+        .thenBy { it.label.lowercase() },
+    )
+
     val from = start(period)
     val buckets = if (period == UsagePeriod.DAY) 24 else period.days
     val series = FloatArray(buckets)
@@ -134,9 +217,15 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
       paidUsd = list.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
       rateLimited = list.count { it.rateLimited },
       providers = providers,
+      apps = apps,
+      spendCap = capStatus,
       series = series.toList(),
       seriesLabel = if (period == UsagePeriod.DAY) "token per ora" else "token per giorno",
       geminiToday = geminiToday,
     )
+  }
+
+  companion object {
+    const val PAMPAI_CHAT_LABEL = "PampAI (chat)"
   }
 }

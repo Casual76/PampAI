@@ -62,7 +62,9 @@ import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
 import dev.antigravity.fluidengine.ui.navigation.composable
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.tools.device.AppLauncher
+import dev.pampa.pampai.feature.assistant.assist.AssistAppsRoute
 import dev.pampa.pampai.feature.assistant.assist.AssistantRole
+import dev.pampa.pampai.feature.assistant.assist.FromAppsRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
@@ -154,11 +156,20 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
   // Ogni richiesta da fuori si consuma una volta sola. La home esce dalla composizione quando
   // un'altra rotta le sta sopra, e rientrando rilancerebbe l'ultima richiesta come fosse nuova.
   var consumedStamp by rememberSaveable { mutableStateOf(0L) }
+  var assistEntryApp by rememberSaveable { mutableStateOf<String?>(null) }
   val pending = entry?.takeIf { it.stamp != consumedStamp }
 
-  // La richiesta e' per la chat: se sopra c'e' un'altra pagina si torna alla home, che poi la
-  // consuma. Durante l'onboarding non c'e' nessuna chat in cui andare, e la richiesta cade.
-  EntryNavigationEffect(navController, pending, onDropped = { consumedStamp = it.stamp })
+  // La richiesta e' per la chat (o per «Dalle app» se porta extra assist): se sopra c'e' un'altra pagina si torna alla
+  // home o si apre «Dalle app». Durante l'onboarding non c'e' nessuna pagina in cui andare, e la richiesta cade.
+  EntryNavigationEffect(
+    navController = navController,
+    pending = pending,
+    onDropped = { consumedStamp = it.stamp },
+    onOpenFromApps = { request ->
+      assistEntryApp = request.assistApp
+      consumedStamp = request.stamp
+    },
+  )
 
   CompositionLocalProvider(
     LocalFluidGlassModalHostState provides modalHost,
@@ -182,6 +193,10 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
                 navController = navController,
                 entry = pending,
                 onConsumed = { consumedStamp = it.stamp },
+                onOpenFromApps = {
+                  assistEntryApp = null
+                  navController.navigate(Routes.FromApps)
+                },
                 backdrops = chatBackdrops,
                 drawerBackdrop = drawerBackdrop,
               )
@@ -190,6 +205,16 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
             composable(Routes.Usage) { UsageRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Memory) { MemoryRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Reminders) { RemindersRoute(onBack = { navController.popBackStack() }) }
+            composable(Routes.FromApps) {
+              FromAppsRoute(
+                onBack = { navController.popBackStack() },
+                onOpenApps = { navController.navigate(Routes.AssistApps) },
+                initialApp = assistEntryApp,
+              )
+            }
+            composable(Routes.AssistApps) {
+              AssistAppsRoute(onBack = { navController.popBackStack() })
+            }
             ProfilePage.entries.forEach { page ->
               composable(Routes.profile(page)) { entry ->
                 ProfileRoute(page = page, onBack = { navController.popBackStack() },
@@ -216,6 +241,7 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
                 onOpenMemory = { navController.navigate(Routes.Profile) },
                 onOpenMemoryPage = { navController.navigate(Routes.Memory) },
                 onOpenReminders = { navController.navigate(Routes.Reminders) },
+                onOpenAssistApps = { navController.navigate(Routes.AssistApps) },
               )
             }
           }
@@ -241,6 +267,7 @@ private fun Home(
   navController: NavHostController,
   entry: EntryRequest?,
   onConsumed: (EntryRequest) -> Unit,
+  onOpenFromApps: () -> Unit,
   backdrops: ChatBackdrops,
   drawerBackdrop: GlassBackdropState,
   chat: ChatViewModel = hiltViewModel(),
@@ -322,6 +349,7 @@ private fun Home(
             onOpenMemory = { scope.launch { drawer.close() }; navController.navigate(Routes.Profile) },
             onOpenMemoryPage = { scope.launch { drawer.close() }; navController.navigate(Routes.Memory) },
             onOpenReminders = { scope.launch { drawer.close() }; navController.navigate(Routes.Reminders) },
+            onOpenFromApps = { scope.launch { drawer.close() }; onOpenFromApps() },
           )
         }
       }
@@ -399,12 +427,28 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
  * richiesta cade ([onDropped]).
  */
 @Composable
-internal fun EntryNavigationEffect(navController: NavHostController, pending: EntryRequest?, onDropped: (EntryRequest) -> Unit) {
+internal fun EntryNavigationEffect(
+  navController: NavHostController,
+  pending: EntryRequest?,
+  onDropped: (EntryRequest) -> Unit,
+  onOpenFromApps: (EntryRequest) -> Unit = {},
+) {
   LaunchedEffect(pending?.stamp) {
     val request = pending ?: return@LaunchedEffect
-    when (navController.currentBackStackEntry?.destination?.route) {
+    val current = navController.currentBackStackEntry?.destination?.route
+    if (current == Routes.Onboarding) {
+      onDropped(request)
+      return@LaunchedEffect
+    }
+    if (request.assistChatId != null || request.assistApp != null) {
+      onOpenFromApps(request)
+      if (current != Routes.FromApps) {
+        navController.navigate(Routes.FromApps) { launchSingleTop = true }
+      }
+      return@LaunchedEffect
+    }
+    when (current) {
       Routes.Home, null -> Unit
-      Routes.Onboarding -> onDropped(request)
       else -> navController.popBackStack(Routes.Home, inclusive = false)
     }
   }

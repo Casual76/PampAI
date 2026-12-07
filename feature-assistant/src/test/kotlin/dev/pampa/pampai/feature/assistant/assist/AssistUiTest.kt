@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -157,7 +158,7 @@ class AssistUiTest {
     // Svuota tutto con conferma FluidAlert.
     rule.onNodeWithTag("from-apps-clear-all").performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("Svuota tutto").performClick()
+    rule.onNode(hasText("Svuota tutto") and !hasTestTag("from-apps-clear-all")).performClick()
     rule.waitForIdle()
     assertTrue(clearedAll)
   }
