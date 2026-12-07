@@ -162,6 +162,41 @@ class ResearchMemoryFixTest {
     )
   }
 
+  /** C12 prova 2: «Mantieni l'esclusione» senza fonti collegate: niente piu' unmapped, il profilo passa, e la memoria non impara da sola. */
+  @Test
+  fun c12KeepWithoutSourcesStopsAutoSave() = runBlocking {
+    db.memories().insert(MemoryEntity(text = "Suona il flauto di prova", createdAtMillis = 1_000L, sourceConversationId = null, pinned = false))
+    db.durable().exclusion(ProfileExclusion("ex-unmapped-1", null, null, null, unmapped = true))
+    val h = ResearchHarness(context, db, autoSave = true)
+    val step = stepFor(h)
+    step.migrateIfReady()
+    assertEquals(1, step.status.value.profileBlockedByUnmapped)
+    assertTrue(h.profile.keepExclusion("ex-unmapped-1"))
+    step.migrateIfReady()
+    assertEquals(0, step.status.value.profileBlockedByUnmapped)
+    assertTrue("Il profilo passa nella memoria", step.status.value.profileMigrated)
+    assertEquals("La protezione resta: niente apprendimento automatico", false, h.book().autoSave.value)
+  }
+
+  /** C12 prova 2: «Mantieni l'esclusione» con una fonte collegata: diventa un'esclusione concreta di quella fonte. */
+  @Test
+  fun c12KeepWithSourceExcludesGrant() = runBlocking {
+    db.memories().insert(MemoryEntity(text = "Suona il flauto di prova", createdAtMillis = 1_000L, sourceConversationId = null, pinned = false))
+    val h = ResearchHarness(context, db, autoSave = true)
+    // La fonte e' collegata prima: un'esclusione da chiarire ferma ogni lettura della ricerca, collegamento compreso.
+    h.sources.connect(h.read)
+    db.durable().exclusion(ProfileExclusion("ex-unmapped-2", null, null, null, unmapped = true))
+    assertTrue(h.profile.keepExclusion("ex-unmapped-2"))
+    val rows = db.durable().exclusions()
+    assertTrue("Niente piu' esclusioni da chiarire", rows.none { ProfileFieldLabels.isUnmappedForMigration(it) })
+    assertTrue("L'esclusione resta, per la fonte collegata", rows.any { it.grantId == h.grantId })
+    val step = stepFor(h)
+    step.migrateIfReady()
+    assertEquals(0, step.status.value.profileBlockedByUnmapped)
+    assertTrue(step.status.value.profileMigrated)
+    assertTrue("Nella memoria l'esclusione e' della fonte", h.book().exclusions.value.any { it.grant == h.grantId })
+  }
+
   @Test
   fun c12BlockedAppStopsResearch() = runBlocking {
     val h = ResearchHarness(context, db, autoSave = true)

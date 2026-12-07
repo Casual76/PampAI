@@ -32,6 +32,17 @@ class TurnPrivacy internal constructor(
       selected.any { ResearchQuestionPlanner.pertinent(it, query.fields) }
     } == true)
   val privateTurn: Boolean get() = profile.isNotEmpty() || consumed.isNotEmpty()
+
+  /**
+   * F12.pampai.3 (C2, Opus P12): il blocco del profilo senza i fatti che la memoria ha gia' messo nel prompt
+   * ([alreadyInPrompt]): lo stesso fatto non entra due volte. Le dipendenze e i controlli del turno restano quelli
+   * catturati (un fatto tolto dal testo resta comunque sotto la guardia del turno).
+   */
+  fun promptBlockWithout(alreadyInPrompt: (dev.pampa.pampai.core.assistant.durable.ProfileItem) -> Boolean): String {
+    if (profile.isEmpty()) return promptBlock
+    val kept = profile.filterNot { alreadyInPrompt(it.item) }
+    return if (kept.size == profile.size) promptBlock else renderProfile(kept)
+  }
   private fun dependencies(): List<ResearchRead> = (synchronized(consumed) { consumed.toList() } +
     profile.flatMap { it.evidence }.map { e ->
       researchJson.decodeFromJsonElement<ResearchRead>(researchJson.parseToJsonElement(e.provenance).jsonObject.getValue("read"))

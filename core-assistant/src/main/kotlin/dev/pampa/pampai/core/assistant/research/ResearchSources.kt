@@ -171,6 +171,18 @@ internal data class CapturedSourceRead(val read: ResearchRead, val host: RemoteH
     receipts.invalidate(grantId); captured.entries.removeAll { it.value.read.grantId == grantId }; foundation.revoke(grantId); forgetGrantInMemory(grantId)
   }
 
+  /**
+   * F12.pampai.3 (C3): fa [block] solo se le fonti [expected] valgono ancora (accese, stessa versione e stessa
+   * generazione), sotto lo stesso lucchetto di [revoke]: una revoca non cade mai fra il controllo e la scrittura nella
+   * memoria. Torna null (senza fare niente) se una fonte non vale piu'.
+   */
+  internal suspend fun <T> withLiveGrants(expected: List<SourceGrant>, block: suspend () -> T): T? = lock.withLock {
+    val live = expected.all { e ->
+      foundation.grant(e.id)?.let { it.enabled && it.version == e.version && it.generationProof == e.generationProof } == true
+    }
+    if (live) block() else null
+  }
+
   private suspend fun forgetGrantInMemory(grantId: String) {
     val memory = memoryProvider?.invoke() ?: return
     try {

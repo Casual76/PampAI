@@ -67,6 +67,7 @@ class ResearchMemoryIntegrationTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
   private lateinit var db: PampaiDatabase
+  private var lastMemory: MemoryRepository? = null
 
   @Before
   fun setUp() {
@@ -161,6 +162,7 @@ class ResearchMemoryIntegrationTest {
     val store = AiMemoryStore.inMemory()
     val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = autoSave)) }, Dispatchers.IO)
     val memory = MemoryRepository(vault, db.memories(), db.durable())
+    lastMemory = memory
     if (preExclude) {
       memory.exclude(AiMemoryExclusion(key = "fluidify.history_records"))
     }
@@ -257,7 +259,11 @@ class ResearchMemoryIntegrationTest {
 
   @Test
   fun researchRespectsBookExclusions() = runBlocking {
-    val (memory, _, _) = runResearchWith(autoSave = true, preExclude = true)
+    // F12.pampai.3 (C12): l'esclusione fatta dalla memoria vale anche per la ricerca (aria_exclusions), quindi la
+    // lettura dell'argomento escluso viene rifiutata prima di partire; in ogni caso niente entra nel book.
+    val refused = runCatching { runResearchWith(autoSave = true, preExclude = true) }.exceptionOrNull()
+    assertTrue("La ricerca sull'argomento escluso e' rifiutata: $refused", refused is dev.pampa.pampai.core.assistant.research.ResearchUnavailable && refused.code == "EXCLUDED")
+    val memory = lastMemory!!
     val book = (memory.ensureOpen() as MemoryVaultState.Ready).book
     assertTrue("Argomento escluso non entra in memories", book.memories.value.isEmpty())
     assertTrue("Argomento escluso non entra in pending", book.pending.value.isEmpty())
