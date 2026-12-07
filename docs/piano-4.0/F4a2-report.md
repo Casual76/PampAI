@@ -3,7 +3,7 @@
 - **Ramo:** `f12/4a2-consenso-dalle-app` (partito da `origin/main` `1a7ea23`, con `.1a`, `.1b`, `.3`, `.4a1` e **Fluid Engine R34 `31ca700`**)
 - **Ambiente di esecuzione:** VM Cloud Linux (`computeinstance-e07ygww4cvs71pb2ht`, `gradle-slots` Linux)
 - **Schema Room:** portato da **v9 a v10** (`usage_events.callerApp: String? = null` + `Index("callerApp")`, `@AutoMigration(9, 10)`, `10.json` esportato; `7.json`, `8.json`, `9.json` byte-identici)
-- **Stato in breve:** tutte le parti **A–F** di [F4a2-brief.md](F4a2-brief.md) implementate e provate; suite completa `pampai-f4a2-full-1` **verde (987/987 test su 147 XML freschi, 0 fallite, 0 errori, 0 saltate, 0 stale)**; `:app:assembleDebug`, `:app:processReleaseManifest` e `:app:assembleProva` (con R8 completo e `lintVitalProva`) riusciti; `engine/` (`31ca700`) ed `engine.properties` intatti; ramo pushato su `origin/f12/4a2-consenso-dalle-app` (`main` non toccato).
+- **Stato in breve:** tutte le parti **A–F** di [F4a2-brief.md](F4a2-brief.md) e il **giro 1 di correzioni (`K1–K11`)** di [F4a2-correzioni-brief.md](F4a2-correzioni-brief.md) implementati e provati; suite completa `pampai-f4a2-k1k11-full-1` **verde (1015/1015 test su 150 XML freschi, 0 fallite, 0 errori, 0 saltate, 0 stale)**; `:app:assembleDebug`, `:app:processReleaseManifest` e `:app:assembleProva` (con R8 completo e `lintVitalProva`) riusciti; `engine/` (`31ca700`) ed `engine.properties` intatti; schemi Room `7/8/9/10.json` invariati; ramo pushato su `origin/f12/4a2-consenso-dalle-app` (`main` non toccato).
 
 ---
 
@@ -137,3 +137,62 @@ In `10.json`, la tabella `usage_events` contiene `callerApp` (`affinity: TEXT`, 
 
 - **Firma Pampa reale (`pampa.jks`):** la VM Linux non contiene il keystore `pampa.jks`; gli APK `debug` e `prova` sono stati verificati nella compilazione e in R8 con firma debug di fallback. Gli APK da installare per il ponte inter-app vanno rigenerati/firmati in locale sul PC con `pampa.jks`.
 - **Verifica visiva e inter-processo su emulatore/dispositivo:** i flussi UI di «App che usano PampAI», «Dalle app», «Consumi» (sezione «Per app» + avviso 80% / blocco 100%) e deep-link `EXTRA_ASSIST_CHAT`/`EXTRA_ASSIST_APP` sono verificati con Robolectric + Compose UI Test; il lancio reale di «Apri in `<app>`» verso un'app Pampa installata e il rendering su schermo reale vanno verificati sull'emulatore/dispositivo.
+
+---
+
+## 8. Correzioni giro 1 · K1–K11
+
+Chiusi tutti gli 11 punti di [F4a2-correzioni-brief.md](F4a2-correzioni-brief.md) (da [F4a2-critica-sol.md](revisioni/F4a2-critica-sol.md) e [F4a2-critica-opus.md](revisioni/F4a2-critica-opus.md)) sulla VM Cloud Linux (`computeinstance-e07ygww4cvs71pb2ht`), con prove rosse verificate e committate prima delle correzioni.
+
+### Commit del giro 1 (`2ea39fc..HEAD`)
+
+| Commit | Contenuto |
+|---|---|
+| `42f440b` | **Prove rosse K1–K11** (`SpendCapK1K3Test`, `UpdatesIsolationTest`, `AssistViewModelsTest`, estensioni `AssistRevocationTest`, `ProfileViewModelTest`, `UsagePerAppTest`, `AssistUiTest`, `MainEntryTest`). Rosso verificato via `gradle-slots` (`pampai-f4a2-k1k11-red-1` + `pampai-f4a2-k1k11-red-feat`: 27/27 nuove prove K1–K11 rosse nei 3 moduli). |
+| `25b8bb9` | **Correzioni core (`:core-assistant`):** K1 (`USER_DAILY_CAP_ID` additivo in `BudgetLedger`, `DurableFoundation`, `ResearchScheduler`), K2 (rimozione `FOREGROUND_REQUEST_CAP_BOUNDS`/`foregroundFallbackBounds`, ammissione reale «solo richieste» in `BudgetLedger.reserve`), K3 (`SpendCapCoordinator` con `zoneProvider`, `syncLock` unico, ledger-before-DataStore, clock indietro/fuso, rollover live a mezzanotte `dayRolloverFlow` + `dayTicks`), K4 (`AssistHistoryStore` con guardia generazionale monotonica dentro il consumatore FIFO, zero clock civile, pulizia mappe e diagnostica senza testo), K6 (`AssistRevocationCoordinator` su scope applicativo `SupervisorJob` + `NonCancellable`, completamento di tutti i passi con `RevocationPartialException`), K8 (`revokeSourceGrant` delega una sola volta a `ResearchSources.revoke` sotto mutex), K9 (`AssistHistoryDao.observeAppCounts()` `COUNT(*) GROUP BY app`, schema v10 invariato). |
+| `32b6253` | **Correzioni UI e integrazione (`:feature-assistant`, `:app`):** K1 (`ProfileViewModel` e `UpdatesRoute` filtrano `USER_DAILY_CAP_ID` e scelgono `existing` per id esplicito), K3/K5/K6/K11 (`UsageViewModel` con rollover mezzanotte, `actionError`, etichetta «PampAI»; `UsageRoute` con `parseDailyCapInput` `0` o `1..100_000` su `FluidPromptAlert`, banner errori `FluidInlineMessage`, nota sui tentativi), K6/K7/K9/K11 (`AssistAppsViewModel` con `OnSharedPreferenceChangeListener` rimosso in `onCleared`, `refresh()` su `ON_RESUME`, `observeVaultProblem()`, `observeAppCounts()`, `setBlocked(false) -> NotAsked`, `actionError`; `FromAppsViewModel` con `actionError`; `AssistAppsRoute` e `FromAppsRoute` con `FluidStatusBadge`, via duplicazioni azioni/nomi, `untrusted == true` senza «Apri in `<app>`»), K10 (`MainActivity.entryOf` interamente in `runCatching` + `replaceExtras(null)`, `EntryHolderViewModel` + `PampaiRoot.onEntryConsumed`), K11 (`SafePageAddress` validato sullo stesso `android.net.Uri` + `CATEGORY_BROWSABLE`). |
+| *(commit report)* | Aggiornamento di `docs/piano-4.0/F4a2-report.md`. |
+
+### Tabella esito K1–K11
+
+| ID | Gravità | Stato | Prove dedicate (tutte verdi) |
+|---|---|---|---|
+| **K1** | Bloccante | **Chiuso** | `SpendCapK1K3Test.dailyCapDoesNotUnlockBackgroundResearch`, `dailyCapDoesNotBypassProfileWindow`, `dailyCapExhaustedSchedulesRetryAtMidnight`; `ProfileViewModelTest.profileExcludesDailyCapFromStateAndEditor`; `UpdatesIsolationTest.updatesSheetEditsProfileGlobalNotDailyCap` |
+| **K2** | Grave | **Chiuso** | `SpendCapK1K3Test.dailyCapPlusTokenCapStillRequiresBounds`, `dailyCapOnlyAdmitsNullMaxOutputTokens`, `dailyCapNoUsageStaysUncappedUnknown` |
+| **K3** | Bloccante | **Chiuso** | `SpendCapK1K3Test.concurrentCapChangeNeverResurrectsOldLimit`, `clockMovedBackwardRenewsWindow`, `roomErrorOnSetCapKeepsPreviousAndThrows`, `observeStatusResetsLiveAtMidnight`, `attemptStatesCountedCorrectlyByCap`; `UsagePerAppTest.usageVmExposesActionErrorOnCapFailure` |
+| **K4** | Bloccante | **Chiuso** | `AssistRevocationTest.suspendedRecordBeforeEnqueueNeverReappears`, `clockBackAfterForgetAllowsReauthorizedEntry`, `lateRecordAfterEndForgetLoggedInDiagnostics` |
+| **K5** | Grave | **Chiuso** | `UsagePerAppTest.customCapDialogRejectsInvalidKeepsActiveCap` |
+| **K6** | Grave | **Chiuso** | `AssistRevocationTest.forgetAppCompletesEvenIfCallerCancelled`, `forgetAppContinuesAfterDaoFailureAndReports`; `AssistViewModelsTest.viewModelsExposeActionErrorWithoutCrash`; `UsagePerAppTest.usageVmExposesActionErrorOnCapFailure` |
+| **K7** | Medio | **Chiuso** | `AssistViewModelsTest.unblockAppReturnsToNotAskedBlocksBackground` |
+| **K8** | Medio | **Chiuso** | `AssistRevocationTest.revokeSourceCallsForgetOnceViaResearchSources` |
+| **K9** | Medio | **Chiuso** | `AssistViewModelsTest.assistAppsReactsToExternalPrefsAndVaultError` |
+| **K10** | Medio | **Chiuso** | `MainEntryTest.poisonedIntentExtrasNeverCrashAndClearExtras`, `pendingEntrySurvivesRotationUntilConsumed` |
+| **K11** | Basso | **Chiuso** | `AssistUiTest.safePageAddressChecksUriIntentAndUntrusted`, `fromAppsGroups200EntriesAcross3Apps`; `UsagePerAppTest.pampaiChatLabelIsPlainPampai`, `usageGroupsByCallerApp` |
+
+### Verifica finale giro 1 via `gradle-slots` (sul commit di codice `32b6253`, `2026-12-07 16:55:35Z`)
+
+1. **Suite completa + Debug APK + Release Manifest (`pampai-f4a2-k1k11-full-1`):**
+   - Comando: `:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:assembleDebug :app:processReleaseManifest --max-workers=2`
+   - Esito: `PASS, exit 0` in 317 s (`BUILD SUCCESSFUL in 5m 16s`, picco RAM 3621 MB).
+   - `app-debug.apk`: 127.507.931 byte, SHA-256 `f1a2b12df567273cc4fc3117eb0e56af02b5f1e9d83a1b82088dafd56beb1608`.
+2. **Build Prova con R8 (`pampai-f4a2-k1k11-prova-r8-2`):**
+   - Comando: `:app:assembleProva --max-workers=2`
+   - Esito: `PASS, exit 0` in 618 s (`BUILD SUCCESSFUL in 10m 17s`, inclusi `:app:compileProvaKotlin`, `:app:minifyProvaWithR8`, `:app:lintVitalAnalyzeProva`, `:app:lintVitalProva`, `:app:packageProva`; picco RAM 6600 MB).
+   - `app-prova.apk`: 17.994.214 byte, SHA-256 `37d37bf498e6759473ee9f2edcb9cbd3d81dfb85f98991e679207592cd3d96a2`.
+
+### Conteggi XML finali (lettura diretta di tutti i `TEST-*.xml`)
+
+Tutti i 150 file XML sono stati scritti tra `2026-12-07 17:03:02Z` e `2026-12-07 17:03:47Z`, dopo l'ultimo commit di codice `32b6253` (`16:55:35Z`): **0 stale**.
+
+| Modulo | File XML | Test | Fallite | Errori | Saltate | Stale | Delta vs prima del giro 1 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `:core-assistant` | 104 | 757 | 0 | 0 | 0 | 0 | +17 test (+1 XML) |
+| `:feature-assistant` | 33 | 158 | 0 | 0 | 0 | 0 | +9 test (+2 XML) |
+| `:app` | 13 | 100 | 0 | 0 | 0 | 0 | +2 test |
+| **Totale** | **150** | **1015** | **0** | **0** | **0** | **0** | **+28 test (+3 XML)** |
+
+Integrità confermata al termine del giro 1:
+- `git diff origin/main -- engine engine.properties`: **vuoto**; `engine/` pulito su `31ca700a22961fd754039b8b94b7e4f98695a6f6`.
+- `git diff 2ea39fc -- core-assistant/schemas/`: **vuoto** (`7.json`, `8.json`, `9.json`, `10.json` byte-identici).
+- Tutti i nuovi metodi di test hanno nome `< 50` caratteri (massimo: 45 caratteri).
+- Nessun segreto nel diff (`gsk_`, `AIza`, `sk-or-`).
