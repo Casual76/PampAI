@@ -66,6 +66,7 @@ class MemoryDefensesTest {
     val rec = mockk<DatabaseRecovery>()
     every { rec.notice } returns MutableStateFlow(notice)
     every { rec.history } returns MutableStateFlow(history)
+    every { rec.persistentHistory() } returns history?.kind
     return rec
   }
 
@@ -96,8 +97,12 @@ class MemoryDefensesTest {
       assertEquals("Con $kind memoriaPassata resta 0", 0, s.memoriesMark())
       assertEquals("Con $kind profiloPassato resta 0", 0, s.profileMark())
       assertEquals(MemoryMigrationStartupStep.BLOCKED_RECOVERY_NOTICE, s.status.value.blockedReason)
-      val book = (vault.state.value as MemoryVaultState.Ready).book
+      // F12.pampai.3 C5: con un avviso aperto la cassaforte non si apre nemmeno.
+      assertEquals("Con $kind la cassaforte non si apre", MemoryVaultState.NotOpened, vault.state.value)
+      // E se qualcun altro la apre, il passaggio (preparativo) resta fermo lo stesso.
+      val book = (vault.ensureOpen() as MemoryVaultState.Ready).book
       assertTrue("Con $kind niente entra nel book", book.memories.value.isEmpty())
+      assertEquals(0, s.memoriesMark())
     }
   }
 
@@ -114,8 +119,11 @@ class MemoryDefensesTest {
     assertEquals(0, s.memoriesMark())
     assertEquals(0, s.profileMark())
     assertEquals(MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN, s.status.value.blockedReason)
-    val book = (vault.state.value as MemoryVaultState.Ready).book
+    // F12.pampai.3 C5: su un archivio sospetto la cassaforte non si apre nemmeno.
+    assertEquals(MemoryVaultState.NotOpened, vault.state.value)
+    val book = (vault.ensureOpen() as MemoryVaultState.Ready).book
     assertTrue(book.memories.value.isEmpty())
+    assertEquals(0, s.profileMark())
   }
 
   @Test

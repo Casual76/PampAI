@@ -130,6 +130,10 @@ interface DurableDao {
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE kind != 'USER_STATEMENT' AND id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE grantId=:grantId))") suspend fun forgetProfileByGrant(grantId: String)
   @Query("UPDATE aria_profile SET status='INVALID' WHERE kind != 'USER_STATEMENT' AND jobId IN (SELECT jobId FROM aria_job_grants WHERE grantId=:grant)") suspend fun invalidateProfile(grant: String)
   @Query("UPDATE aria_profile SET status='SUPERSEDED' WHERE field=:field") suspend fun supersede(field: String)
+  /** F12.pampai.3 (C2): un fatto della ricerca in attesa di conferma nella memoria diventa [status]. Solo una query, schema invariato. */
+  @Query("UPDATE aria_profile SET status=:status WHERE id=:id AND status='PENDING'") suspend fun settlePending(id: String, status: String)
+  /** F12.pampai.3 (C2): un fatto della ricerca corretto a mano nella memoria non torna dal profilo. Solo una query. */
+  @Query("UPDATE aria_profile SET status='SUPERSEDED' WHERE id=:id AND status IN ('ACTIVE','PENDING')") suspend fun supersedeItem(id: String)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE (:field IS NULL OR field=:field)") suspend fun forgetField(field: String?)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE (:field IS NULL OR field=:field) AND (:grant IS NULL OR grantId=:grant) AND (:record IS NULL OR recordKey=:record)))") suspend fun forgetDependents(field: String?, grant: String?, record: String?)
   @Query("DELETE FROM aria_evidence WHERE (:field IS NULL OR field=:field) AND (:grant IS NULL OR grantId=:grant) AND (:record IS NULL OR recordKey=:record)") suspend fun forgetEvidence(field: String?, grant: String?, record: String?)
