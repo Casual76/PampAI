@@ -196,3 +196,24 @@ Integrità confermata al termine del giro 1:
 - `git diff 2ea39fc -- core-assistant/schemas/`: **vuoto** (`7.json`, `8.json`, `9.json`, `10.json` byte-identici).
 - Tutti i nuovi metodi di test hanno nome `< 50` caratteri (massimo: 45 caratteri).
 - Nessun segreto nel diff (`gsk_`, `AIza`, `sk-or-`).
+
+---
+
+## 9. Rifiniture finali, doppio `SI UNISCE` e collaudo reale (emulatore + tablet SM-X710)
+
+### Verifiche indipendenti e fix chirurgici finali (`5730567..bd6dac2`)
+- **Critico 2 (Claude Opus 5.5 `high` primary):** **`SI UNISCE`** su `5730567` ([F4a2-verifica1-opus.md](revisioni/F4a2-verifica1-opus.md)), con due sole note basse da una riga (R1 `ResearchRunner.validatePlan`, R2 rilettura `host()` in `endForget`).
+- **Critico 1 (GPT-6.2 Sol `xhigh`):**
+  - Giro 1 ([F4a2-verifica1-sol.md](revisioni/F4a2-verifica1-sol.md)): 5 rilievi mirati su K3 (riserva a mezzanotte, rimozione/rollback/cancellazione, cambio fuso live), K4 (generazione catturata all'avvio sessione), K11 (sintassi URI RFC 3986) → chiusi dall'orchestratore in `8f5a313` insieme a R1/R2 (+7 prove mirate, **1.022 / 1.022 test verdi** su 150 XML locali freschi: `:core-assistant` 762, `:feature-assistant` 160, `:app` 100; 0 falliti/errori/saltati).
+  - Giro 2 ([F4a2-verifica2-sol.md](revisioni/F4a2-verifica2-sol.md)): 5/7 chiusi, individuati gli ultimi 2 casi limite (K3 rimozione + doppio fallimento al riavvio; K4 sessione scaduta prima di `execute` dopo consumo di `awaitingReauth`) → chiusi dall'orchestratore in `d0eb1f5` (rimozione Room-prima + DataStore-dopo + `pendingFailClosedLimit`; filtro `unstartedFailure` esteso a `minAcceptedOf(app) > 0L` + prove di riavvio e post-gate).
+  - Giro 3 ([F4a2-verifica3-sol.md](revisioni/F4a2-verifica3-sol.md)): **`SI UNISCE`** su `d0eb1f5`!
+
+### APK finali firmati `pampa.jks` (`d0eb1f5`, `apksigner` 37.0.0 v3 `exit=0`)
+- **Debug (Room v10):** `D:\pampai-build\f12-4a2\app\outputs\apk\debug\app-debug.apk` — SHA-256 `60693AF7FD77BBBED60837D5AD3CF12AE243889EAD37F6D6FA082D77AD990FFD` *(tenere come baseline v10 per `.4b`)*
+- **Prova R8 (Room v10):** `D:\pampai-build\f12-4a2\app\outputs\apk\prova\app-prova.apk` — SHA-256 `AB36F867E4ADDAFDEC09E4373BC830A089EAE5E5ADB7857F73CC2BC21C079BA5`
+
+### Collaudo su dispositivo reale + emulatore (Sol `xhigh`)
+1. **Emulatore `Medium_Phone` (Android 17 preview, [F4a2-emulatore-sol.md](revisioni/F4a2-emulatore-sol.md)):**
+   - **PASS** su migrazione in-place Room **`v9 → v10`** (dalla baseline `.4a1` `1A0ED698…`), backup `pampai.db.v9-backup` integro (`user_version = 9`, 290.816 B, `quick_check = ok`), colonna e indice `usage_events.callerApp`, chiave finta Groq preservata (identico SHA-256 DataStore cifrato), Home/Drawer/«Dalle app»/«App che usano PampAI»/Consumi (preset `20/giorno`), 0 crash/ANR/fughe su 53.374 righe di logcat. (L'host QEMU dell'emulatore API 37 si è spento al dialogo con tastiera «Altro…», confermato problema emulatore sul tablet vero.)
+2. **Tablet reale Samsung SM-X710 (`R52X50DKRBW`, Android 17.0, solo `dev.pampa.pampai.debug`, [F4a2-tablet-sol.md](revisioni/F4a2-tablet-sol.md)):**
+   - **PASS 21/21** su `debug` e `prova` R8: «Altro…» (`FluidPromptAlert`) si apre senza problemi su Android 17 reale in entrambe le build, input `abc` mostra errore, disabilita Salva e mantiene `20/giorno`; **K1** confermato in Profilo → Limiti degli aggiornamenti in entrambe le build; su R8 processo unico, 3 rifiuti Binder per firma diversa, `OPEN_ASSIST_CHAT` con ID inesistente torna alla Home; 16/16 PNG ispezionati (0 difetti bloccanti); 0 crash/ANR/errori di linkage/credenziali nei log; `dev.pampa.pampai.debug` disinstallata a fine collaudo, `dev.pampa.pampai` intatta.
