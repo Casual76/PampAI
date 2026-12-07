@@ -22,6 +22,10 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     require(cap.id.isNotBlank() && !cap.id.startsWith("area:") && cap.end > cap.start && cap.requests >= 0 && cap.tokens >= 0 && (cap.money == null || cap.money >= 0))
     dao.cap(cap)
   }
+  suspend fun removeCap(id: String) = db.withTransaction {
+    require(id.isNotBlank())
+    dao.deleteCap(id)
+  }
   suspend fun setForeground(execution: String, active: Boolean) = db.withTransaction {
     require(execution.isNotBlank()); if (active) dao.foreground(ForegroundActivity(execution)) else dao.endForeground(execution)
   }
@@ -82,10 +86,14 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     for (cap in caps) {
       val rows = dao.attempts(cap.start, cap.end).filter { (!cap.backgroundOnly || it.background) && (!cap.id.startsWith("area:") || it.area == request.area) }
       try {
-        if (rows.any { it.state == "UNCAPPED_UNKNOWN" }) return@withTransaction deny("UNKNOWN_PRIOR_TOKENS")
+        val enforceTokens = cap.tokens < Long.MAX_VALUE
+        if (enforceTokens && rows.any { it.state == "UNCAPPED_UNKNOWN" }) return@withTransaction deny("UNKNOWN_PRIOR_TOKENS")
         val usedRequests = rows.fold(0L) { acc, it -> Math.addExact(acc, it.chargedRequests) }
-        val usedTokens = rows.fold(0L) { acc, it -> Math.addExact(acc, it.chargedTokens) }
-        if (Math.addExact(usedRequests, 1) > cap.requests || Math.addExact(usedTokens, tokens) > cap.tokens) return@withTransaction deny("CAP_EXCEEDED")
+        if (Math.addExact(usedRequests, 1) > cap.requests) return@withTransaction deny("CAP_EXCEEDED")
+        if (enforceTokens) {
+          val usedTokens = rows.fold(0L) { acc, it -> Math.addExact(acc, it.chargedTokens) }
+          if (Math.addExact(usedTokens, tokens) > cap.tokens) return@withTransaction deny("CAP_EXCEEDED")
+        }
         val ceiling = cap.money
         if (ceiling != null) {
           if (rows.any { it.chargedMoney == null && it.chargedRequests != 0L }) return@withTransaction deny("UNKNOWN_PRIOR_MONEY")

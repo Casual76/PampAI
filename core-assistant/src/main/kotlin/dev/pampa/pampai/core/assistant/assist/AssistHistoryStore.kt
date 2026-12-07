@@ -1,11 +1,13 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import android.util.Log
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
 import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
 import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,7 +23,9 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -61,6 +65,10 @@ class AssistHistoryStore internal constructor(
   private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
   private val queued = AtomicInteger()
   private val lines = MutableStateFlow<List<String>>(emptyList())
+  /** Guardia contro riapparizione tardiva di `record()` di sessioni uccise da `forgetApp` (Sol #5 .4a1). */
+  private data class ForgetGuard(val cutoffMillis: Long, val isAllowed: () -> Boolean)
+  private val revoking = ConcurrentHashMap<String, AtomicInteger>()
+  private val forgotten = ConcurrentHashMap<String, ForgetGuard>()
 
   /** Le ultime righe della diagnostica del registro (al piu' [MAX_DIAGNOSTICS]): codici e tipi, mai testo dell'utente. */
   val diagnostics: StateFlow<List<String>> = lines
@@ -78,7 +86,26 @@ class AssistHistoryStore internal constructor(
     }
   }
 
+  internal fun beginForget(app: String) {
+    revoking.computeIfAbsent(app) { AtomicInteger() }.incrementAndGet()
+  }
+
+  internal fun endForget(app: String, cutoffMillis: Long, isAllowed: () -> Boolean) {
+    forgotten[app] = ForgetGuard(cutoffMillis, isAllowed)
+    revoking[app]?.decrementAndGet()
+  }
+
+  private fun suppressedByForget(entry: AiAssistHistoryEntry): Boolean {
+    if ((revoking[entry.app]?.get() ?: 0) > 0) return true
+    val guard = forgotten[entry.app] ?: return false
+    if (entry.atMillis < guard.cutoffMillis) return true
+    if (!guard.isAllowed()) return true
+    if (entry.atMillis == guard.cutoffMillis && entry.outcome == AiAssistError.ConsentRequired) return true
+    return false
+  }
+
   override fun record(entry: AiAssistHistoryEntry) {
+    if (suppressedByForget(entry)) return
     if (queued.incrementAndGet() > maxQueued) {
       queued.decrementAndGet()
       note("assist_history: coda piena, voce non salvata")
@@ -102,7 +129,9 @@ class AssistHistoryStore internal constructor(
     }
   }
 
-  fun observeAll(): Flow<List<AiAssistHistoryEntry>> = flowOf(emptyList())
+  fun observeAll(): Flow<List<AiAssistHistoryEntry>> = flow {
+    emitAll(dao().observeAll().map { rows -> rows.map { it.toEntry() } })
+  }
 
   suspend fun all(): List<AiAssistHistoryEntry> = inOrder { dao().listAll().map { it.toEntry() } }
 

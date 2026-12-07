@@ -5,6 +5,7 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -57,6 +58,8 @@ data class PampaiSettings(
    * subito, senza chiedere al modello: istantanei, gratuiti, funzionano anche offline.
    */
   val quickCommands: Boolean = true,
+  /** Tetto giornaliero opzionale di richieste (AI-06): null = nessun tetto extra configurato. */
+  val spendCapDailyRequests: Int? = null,
 )
 
 private val Context.pampaiStore: DataStore<Preferences> by preferencesDataStore(name = "pampai")
@@ -76,6 +79,14 @@ class PampaiSettingsStore(private val context: Context) {
   suspend fun setThinkingAuto(auto: Boolean) = edit { it[Keys.ThinkingAuto] = auto }
   suspend fun setFailoverEnabled(enabled: Boolean) = edit { it[Keys.FailoverEnabled] = enabled }
   suspend fun setQuickCommands(enabled: Boolean) = edit { it[Keys.QuickCommands] = enabled }
+  suspend fun setSpendCapDailyRequests(limit: Int?) = edit {
+    if (limit == null) {
+      it.remove(Keys.SpendCapDailyRequests)
+    } else {
+      require(limit > 0) { "Il tetto giornaliero deve essere positivo" }
+      it[Keys.SpendCapDailyRequests] = limit
+    }
+  }
   suspend fun setTrusted(tool: String, trusted: Boolean) = edit {
     val now = it[Keys.TrustedActions].orEmpty()
     it[Keys.TrustedActions] = if (trusted) now + tool else now - tool
@@ -98,6 +109,7 @@ class PampaiSettingsStore(private val context: Context) {
       thinkingAuto = this[Keys.ThinkingAuto] ?: defaults.thinkingAuto,
       failoverEnabled = this[Keys.FailoverEnabled] ?: defaults.failoverEnabled,
       quickCommands = this[Keys.QuickCommands] ?: defaults.quickCommands,
+      spendCapDailyRequests = this[Keys.SpendCapDailyRequests]?.takeIf { it > 0 },
     )
   }
 
@@ -112,5 +124,6 @@ class PampaiSettingsStore(private val context: Context) {
     val ThinkingAuto = booleanPreferencesKey("thinking_auto")
     val FailoverEnabled = booleanPreferencesKey("failover_enabled")
     val QuickCommands = booleanPreferencesKey("quick_commands")
+    val SpendCapDailyRequests = intPreferencesKey("spend_cap_daily_requests")
   }
 }

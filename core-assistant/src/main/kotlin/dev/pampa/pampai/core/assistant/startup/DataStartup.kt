@@ -360,6 +360,11 @@ abstract class DataStartupModule {
   @IntoSet
   abstract fun memoryMigration(step: MemoryMigrationStartupStep): DataStartupStep
 
+  /** F12.pampai.4a2 (AI-06): sincronizza il tetto giornaliero utente in `BudgetLedger` prima di ogni richiesta. */
+  @Binds
+  @IntoSet
+  abstract fun spendCap(step: dev.pampa.pampai.core.assistant.usage.SpendCapStartupStep): DataStartupStep
+
   @Binds
   abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }

@@ -48,13 +48,23 @@ class RuntimeBudgetCoordinator private constructor(
   private val stop = kotlinx.coroutines.flow.MutableStateFlow<RuntimeBudgetStop?>(null)
   val lastStop: kotlinx.coroutines.flow.StateFlow<RuntimeBudgetStop?> = stop
   @Volatile private var boundsPolicy: RuntimeAttemptPolicy = RuntimeAttemptPolicy.Deny
+  @Volatile private var foregroundFallbackBounds: RuntimeAttemptPolicy? = null
+  @Volatile private var beforeReserveHook: (suspend (Long) -> Unit)? = null
 
   /** Install only validated local model metadata/policy. Does not enable autonomous work. */
   fun configureBounds(policy: RuntimeAttemptPolicy) { boundsPolicy = policy }
 
+  /** Fallback bounds solo per chiamate foreground senza lease quando il tetto giornaliero utente e' attivo. */
+  internal fun configureForegroundFallbackBounds(policy: RuntimeAttemptPolicy?) { foregroundFallbackBounds = policy }
+
+  /** Hook prima della riserva (es. rinnovo finestra giornaliera del tetto utente a cambio data). */
+  internal fun setBeforeReserveHook(hook: (suspend (Long) -> Unit)?) { beforeReserveHook = hook }
+
   /** All global caps apply to foreground too; an expired configured cap closes dispatch.
    * Only absence of ANY configured global cap permits explicitly uncapped foreground telemetry. */
   suspend fun configure(cap: BudgetCap) = ledger.configure(cap)
+
+  suspend fun removeCap(id: String) = ledger.removeCap(id)
 
   suspend fun hasForeground(): Boolean = lock.withLock { ledger.foregroundExecutions().isNotEmpty() }
   suspend fun abandonedForeground(): List<String> = lock.withLock {
@@ -137,7 +147,9 @@ class RuntimeBudgetCoordinator private constructor(
         throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
       }
       if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
-      val bounds = boundsPolicy.bounds(attempt)
+      val now = System.currentTimeMillis()
+      beforeReserveHook?.invoke(now)
+      val bounds = boundsPolicy.bounds(attempt) ?: if (lease == null) foregroundFallbackBounds?.bounds(attempt) else null
       val output = attempt.maxOutputTokens?.toLong()
       // Policy must explicitly cover reasoning/media; the encoded limit cannot have been dropped.
       val valid = bounds?.takeIf { it.inputTokens >= 0 && output != null && output > 0 && it.totalOutputTokens >= output }
@@ -146,7 +158,7 @@ class RuntimeBudgetCoordinator private constructor(
         val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
           wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
           valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
-          allowUncappedForeground = uncapped), System.currentTimeMillis())
+          allowUncappedForeground = uncapped), now)
         if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
         admitted = true
         if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")

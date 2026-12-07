@@ -4,6 +4,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistOrigin
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRequest
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
@@ -137,7 +138,7 @@ class AssistExecutor internal constructor(
       FailoverPolicy(maxWaits = 0),
       config(call, streamText),
       clock,
-      usage.sink(record = call.history != AiAssistRequest.HistoryNone),
+      usage.sink(callerApp = call.caller.packageName, record = call.history != AiAssistRequest.HistoryNone),
     )
     val input = AskInput(
       question = turn.user,
@@ -181,7 +182,8 @@ class AssistExecutor internal constructor(
           }
         }
         try {
-          budgets.foreground(null, PURPOSE) { orchestrator.ask(input, state) }
+          val purpose = if (call.origin == AiAssistOrigin.Background) PURPOSE_BACKGROUND else PURPOSE
+          budgets.foreground(null, purpose) { orchestrator.ask(input, state) }
         } finally {
           progress.cancel()
         }
@@ -354,6 +356,7 @@ class AssistExecutor internal constructor(
     const val CONTRACT: Int = 1
 
     private const val PURPOSE = "assist"
+    private const val PURPOSE_BACKGROUND = "assist-background"
     private const val FREE_ONLY = "FREE_ONLY"
     private const val DEFAULT_LANGUAGE = "it"
     private const val MAX_LANGUAGE_CHARS = 16

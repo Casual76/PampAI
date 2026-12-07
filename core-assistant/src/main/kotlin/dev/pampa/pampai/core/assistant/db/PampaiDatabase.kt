@@ -122,7 +122,7 @@ data class RunEntity(
 )
 
 /** Una chiamata a un provider, per il tracker dei consumi. */
-@Entity(tableName = "usage_events", indices = [Index("atMillis"), Index("provider")])
+@Entity(tableName = "usage_events", indices = [Index("atMillis"), Index("provider"), Index("callerApp")])
 data class UsageEventEntity(
   @PrimaryKey(autoGenerate = true) val id: Long = 0L,
   val atMillis: Long,
@@ -140,6 +140,8 @@ data class UsageEventEntity(
   val rateLimited: Boolean,
   val remainingRequests: Int?,
   val remainingTokens: Int?,
+  /** Pacchetto dell'app esterna chiamante (null per le chat interne di PampAI). Solo pacchetto, mai testo utente. */
+  val callerApp: String? = null,
 )
 
 /** Un fatto che Aria ricorda dell'utente. */
@@ -439,7 +441,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 9
+const val PAMPAI_DB_VERSION = 10
 
 @Database(
   autoMigrations = [
@@ -449,6 +451,8 @@ const val PAMPAI_DB_VERSION = 9
     androidx.room.AutoMigration(from = 7, to = 8),
     // F12.pampai.4a1: la tabella `assist_history` («Dalle app»), solo aggiunta. Verificata da Migration8To9Test.
     androidx.room.AutoMigration(from = 8, to = 9),
+    // F12.pampai.4a2: colonna `callerApp` + indice in `usage_events`. Verificata da Migration9To10Test.
+    androidx.room.AutoMigration(from = 9, to = 10),
   ],
   entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class],
   version = PAMPAI_DB_VERSION,

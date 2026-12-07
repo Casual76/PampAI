@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRequest
+import dev.antigravity.fluidengine.ai.memory.AiMemory
 import dev.antigravity.fluidengine.ai.memory.AiMemoryBook
 import dev.antigravity.fluidengine.ai.memory.AiMemoryConfig
 import dev.antigravity.fluidengine.ai.memory.AiMemoryEvidence
@@ -271,6 +272,7 @@ class AssistRevocationTest {
     memory.remember(
       AiMemoryProposal(
         text = "Citta abituale Pisa",
+        origin = AiMemory.OriginInference,
         evidence = listOf(AiMemoryEvidence(id = "ev-1", grant = grantId, app = CALLER, field = "meteo.city")),
       ),
       AiMemorySource.research(CALLER, CALLER_LABEL),
