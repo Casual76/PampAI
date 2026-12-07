@@ -15,7 +15,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 
-/** F12.pampai.4a1 · Se PampAI puo' rispondere alle app (scheletro). */
+/**
+ * F12.pampai.4a1 · Se PampAI puo' rispondere alle app adesso (`AiAssistHost.ready`): l'avvio dei dati e' finito
+ * ([DataStartupState.Ready]) **e** Aria e' accesa con almeno una chiave verificata. Finche' non si sa ([enabled] null,
+ * le impostazioni non ancora lette) non e' pronta. Non sospende e non blocca: legge due stati gia' in memoria.
+ */
 @Singleton
 class AssistReadiness internal constructor(
   private val data: StateFlow<DataStartupState>,
@@ -27,5 +31,14 @@ class AssistReadiness internal constructor(
       .stateIn(CoroutineScope(SupervisorJob() + Dispatchers.Default), SharingStarted.Eagerly, null),
   )
 
-  fun state(): ReadyState = TODO("F12.pampai.4a1")
+  fun state(): ReadyState = when {
+    data.value != DataStartupState.Ready -> ReadyState(false, STARTING)
+    enabled.value != true -> ReadyState(false, NEEDS_ARIA)
+    else -> ReadyState(true)
+  }
+
+  private companion object {
+    const val STARTING = "PampAI si sta avviando"
+    const val NEEDS_ARIA = "Accendi Aria e aggiungi una chiave in PampAI"
+  }
 }

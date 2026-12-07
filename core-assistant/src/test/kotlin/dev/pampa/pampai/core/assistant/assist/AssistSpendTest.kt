@@ -86,15 +86,28 @@ class AssistSpendTest {
       "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":4,\"total_tokens\":11}}\n\n" +
       "data: [DONE]\n\n"
 
-  private fun answerOk() = server.handle("/chat/completions") { _, r ->
+  private val jsonOk =
+    "{\"choices\":[{\"message\":{\"role\":\"assistant\",\"content\":\"Risposta breve di prova.\"},\"finish_reason\":\"stop\"}]," +
+      "\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":4,\"total_tokens\":11}}"
+
+  /** Risponde nel formato chiesto: a flusso alle domande delle app, in un pezzo solo al `complete` della chat. */
+  private fun answerOk() = server.handle("/chat/completions") { req, r ->
     calls.incrementAndGet()
-    r.begin(200, mapOf("Content-Type" to "text/event-stream"))
-    r.write(streamOk)
+    if (Regex("\"stream\"\\s*:\\s*true").containsMatchIn(String(req.body, Charsets.UTF_8))) {
+      r.begin(200, mapOf("Content-Type" to "text/event-stream"))
+      r.write(streamOk)
+    } else {
+      r.reply(200, jsonOk)
+    }
   }
 
+  /**
+   * Un tetto globale di [requests] richieste. I gettoni non sono il limite: ogni richiesta riserva al piu' 10.000 + 10.000
+   * gettoni (i suoi limiti), e il tetto ne tiene 1.000.000.
+   */
   private suspend fun cap(requests: Long) {
     coordinator.configure(BudgetCap("global", false, 0, Long.MAX_VALUE, requests, 1_000_000, null))
-    coordinator.configureBounds(RuntimeAttemptPolicy { RuntimeAttemptBounds(1_000_000, 1_000_000) })
+    coordinator.configureBounds(RuntimeAttemptPolicy { RuntimeAttemptBounds(10_000, 10_000) })
   }
 
   private suspend fun code(block: suspend () -> Unit): String? = try {

@@ -2,9 +2,14 @@ package dev.pampa.pampai.core.assistant.assist
 
 import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
+import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -12,7 +17,14 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** F12.pampai.4a1 · L'ospite dell'assistenza di PampAI, uno per processo (scheletro). */
+/**
+ * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI, **uno per processo** (il processo principale): l'`AiAssistHost`
+ * dell'engine con l'esecutore effimero ([AssistExecutor]), i consensi in `SharedPreferences`, la tabella delle app di
+ * serie (`devBuild` solo nelle build di prova `debug` e `prova`), i limiti di serie, la prontezza ([AssistReadiness]) e
+ * il registro «Dalle app» ([AssistHistoryStore]). File, chat di testo e dettatura non ci sono ancora (null): .4a2 e oltre.
+ *
+ * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]).
+ */
 @Singleton
 class PampaiAssistHosting @Inject constructor(
   @ApplicationContext private val context: Context,
@@ -22,17 +34,40 @@ class PampaiAssistHosting @Inject constructor(
   private val variant: PampaiVariant,
   private val memoryInbox: dagger.Lazy<MemoryInboxHandle>,
 ) {
-  val host: AiAssistHost get() = TODO("F12.pampai.4a1")
+  val host: AiAssistHost by lazy {
+    build(context, LazyExecutor(executor), history, readiness::state, devBuild = variant.testBuild)
+  }
 
-  suspend fun memory(method: String, json: String, caller: AiMemoryCaller): String = TODO("F12.pampai.4a1")
+  /** Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. */
+  suspend fun memory(method: String, json: String, caller: AiMemoryCaller): String = memoryInbox.get().handle(method, json, caller)
+
+  /** L'esecutore vero alla prima domanda; il contratto si dichiara subito (l'ospite lo legge alla negoziazione). */
+  private class LazyExecutor(private val real: dagger.Lazy<AssistExecutor>) : AiAssistExecutor {
+    override val untrustedContract: Int get() = AssistExecutor.CONTRACT
+
+    override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) = real.get().execute(call, sink)
+  }
 
   companion object {
+    /** Il nome dei consensi: quello di serie dell'engine, cosi' le impostazioni di .4a2 li ritrovano. */
+    const val CONSENTS = "fluid-ai-assist-consents"
+
     fun build(
       context: Context,
       executor: AiAssistExecutor,
       history: AiAssistHistory?,
       ready: () -> ReadyState,
       devBuild: Boolean,
-    ): AiAssistHost = TODO("F12.pampai.4a1")
+    ): AiAssistHost = AiAssistHost(
+      executor = executor,
+      consents = SharedPreferencesAiAssistConsentStore(context.applicationContext, CONSENTS),
+      policy = AiAssistPolicy(devBuild = devBuild),
+      limits = AiAssistLimits(),
+      ready = ready,
+      history = history,
+      files = null,
+      texts = null,
+      dictation = null,
+    )
   }
 }

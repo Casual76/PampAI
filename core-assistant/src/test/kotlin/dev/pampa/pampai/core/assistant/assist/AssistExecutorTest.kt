@@ -131,8 +131,13 @@ class AssistExecutorTest {
     val request = kit.model.requests.first()
     val users = request.messages.filterIsInstance<Message.User>().map { it.text }
     assertTrue("la domanda e' il turno dell'engine, com'e': $users", users.any { it.startsWith(prompt.user) })
+    // La pagina e' incorniciata una volta sola, nel messaggio della domanda; le regole dell'engine nel sistema nominano il
+    // segno, ma PampAI non aggiunge nessun'altra cornice (ne' nella domanda ne' nel sistema).
+    val tag = Regex("<page-${prompt.fence}>")
+    assertEquals("una cornice sola nella domanda", 1, tag.findAll(users.joinToString("\n")).count())
     val all = kit.model.sent(0)
-    assertEquals("una cornice sola", 1, Regex("<page-${prompt.fence}>").findAll(all).count())
+    val engine = tag.findAll(prompt.system + "\n" + prompt.user).count()
+    assertEquals("nessuna cornice in piu' di quelle dell'engine", engine, tag.findAll(all).count())
     val system = request.messages.filterIsInstance<Message.System>().joinToString("\n") { it.text }
     assertTrue("le regole della pagina dell'engine nel sistema", system.contains(prompt.system!!))
   }

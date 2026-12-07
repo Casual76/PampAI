@@ -132,6 +132,36 @@
           android:name="android.service.quicksettings.ACTIVE_TILE"
           android:value="false" />
     </service>
+
+    <!-- F12.pampai.4a1 · L'ospite dell'assistenza (protocollo 3): le altre app Pampa chiedono a PampAI. Nel processo
+         principale e senza permesso: il cancello (stessa firma, un pacchetto solo, la tabella delle app) e' in
+         AiAssistHostProvider.trustedCaller, che risponde SecurityException a una firma diversa. -->
+    <provider
+        android:name=".assist.PampaiAssistHost"
+        android:authorities="${applicationId}.ai.assist"
+        android:exported="true">
+      <meta-data
+          android:name="dev.antigravity.fluidengine.ai.ASSIST_HOST"
+          android:value="3" />
+    </provider>
+
+    <!-- F12.pampai.4a1 · Il foglio del si' e il collegamento a una chat delle altre app. Non singleTask: chi chiama lo
+         dice il sistema (callingPackage), mai l'intent. -->
+    <activity
+        android:name=".assist.AssistGateActivity"
+        android:exported="true"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:theme="@style/Theme.PampAI.Transparent">
+      <intent-filter>
+        <action android:name="dev.antigravity.fluidengine.ai.action.ASSIST_CONSENT" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+      <intent-filter>
+        <action android:name="dev.antigravity.fluidengine.ai.action.OPEN_ASSIST_CHAT" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
   </application>
 
 </manifest>
