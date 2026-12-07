@@ -13,6 +13,7 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -156,10 +157,10 @@ class AssistUiTest {
     rule.onNodeWithText("Pampa Mail (66)").assertIsDisplayed()
     rule.onNodeWithText("ClasseViva Expressive (64)").assertIsDisplayed()
 
-    // Svuota tutto con conferma FluidAlert.
-    rule.onNodeWithTag("from-apps-clear-all").performClick()
+    // Svuota tutto dalla toolbar con conferma FluidAlert (nessuna azione duplicata).
+    rule.onNodeWithContentDescription("Svuota tutto").performClick()
     rule.waitForIdle()
-    rule.onNode(hasText("Svuota tutto") and !hasTestTag("from-apps-clear-all")).performClick()
+    rule.onNodeWithText("Svuota tutto").performClick()
     rule.waitForIdle()
     assertTrue(clearedAll)
   }

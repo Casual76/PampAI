@@ -41,7 +41,8 @@ internal fun UpdatesRoute(onBack: () -> Unit, viewModel: ProfileViewModel) {
           FluidListDivider()
           FluidListRow("Limiti degli aggiornamenti", "Un limite aggiuntivo per tutto il lavoro automatico", onClick = { caps = true })
         } }
-        state.caps.forEach { cap -> item(key = "cap-${cap.id}") { FluidListGroup {
+        val profileCaps = state.caps.filter { it.id != USER_DAILY_CAP_ID }
+        profileCaps.forEach { cap -> item(key = "cap-${cap.id}") { FluidListGroup {
           FluidListRow(if (cap.backgroundOnly) "Limite salvato per aggiornamenti" else "Limite globale salvato",
             "${cap.requests} richieste · ${cap.tokens} token\nDal ${dateLabel(cap.start)} al ${dateLabel(cap.end)}\n" +
               (cap.money?.let { "Tetto di spesa: ${java.math.BigDecimal.valueOf(it, 6).toPlainString()} · valuta da verificare" } ?: "Tetto di spesa disattivato esplicitamente"))
@@ -78,7 +79,11 @@ internal fun UpdatesRoute(onBack: () -> Unit, viewModel: ProfileViewModel) {
       item { ProfileButton("Chiudi", { picker = false }, style = FluidButtonStyle.Plain) }
     }
   }
-  caps?.let { background -> CapSheet(background, state.caps.filter { it.backgroundOnly == background }.maxByOrNull { it.start }, state.busy, state.message, { caps = null }) { viewModel.saveCap(it) } }
+  caps?.let { background ->
+    val targetId = if (background) PROFILE_BACKGROUND_CAP_ID else PROFILE_GLOBAL_CAP_ID
+    val existing = state.caps.firstOrNull { it.id == targetId && it.id != USER_DAILY_CAP_ID }
+    CapSheet(background, existing, state.busy, state.message, { caps = null }) { viewModel.saveCap(it) }
+  }
 }
 
 @Composable
@@ -152,12 +157,15 @@ private fun BudgetFields(requests: String, tokens: String, money: String, moneyD
   }
 }
 
+private const val PROFILE_GLOBAL_CAP_ID = "profile-global"
+private const val PROFILE_BACKGROUND_CAP_ID = "profile-background"
+
 @Composable
 private fun CapSheet(background: Boolean, existing: BudgetCap?, busy: Boolean, message: String?, onDismiss: () -> Unit, onSave: (BudgetCap) -> Unit) {
   fun date(value: Long?) = value?.let { java.time.Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalDate().toString() }.orEmpty()
-  var requests by rememberSaveable(background) { mutableStateOf(existing?.requests?.toString() ?: "0") }; var tokens by rememberSaveable(background) { mutableStateOf(existing?.tokens?.toString() ?: "0") }
-  var money by rememberSaveable(background) { mutableStateOf(existing?.money?.let { java.math.BigDecimal.valueOf(it, 6).toPlainString() } ?: "0") }; var noMoney by rememberSaveable(background) { mutableStateOf(existing != null && existing.money == null) }
-  var start by rememberSaveable(background) { mutableStateOf(date(existing?.start)) }; var end by rememberSaveable(background) { mutableStateOf(date(existing?.end)) }
+  var requests by rememberSaveable(background, existing?.id) { mutableStateOf(existing?.requests?.toString() ?: "0") }; var tokens by rememberSaveable(background, existing?.id) { mutableStateOf(existing?.tokens?.toString() ?: "0") }
+  var money by rememberSaveable(background, existing?.id) { mutableStateOf(existing?.money?.let { java.math.BigDecimal.valueOf(it, 6).toPlainString() } ?: "0") }; var noMoney by rememberSaveable(background, existing?.id) { mutableStateOf(existing != null && existing.money == null) }
+  var start by rememberSaveable(background, existing?.id) { mutableStateOf(date(existing?.start)) }; var end by rememberSaveable(background, existing?.id) { mutableStateOf(date(existing?.end)) }
   var error by remember { mutableStateOf<String?>(null) }
   FluidGlassModalPortal(visible = true, onDismissRequest = onDismiss, presentation = FluidGlassModalPresentation.Sheet, paneTitle = "Limiti di utilizzo") {
     androidx.compose.foundation.lazy.LazyColumn(Modifier.fillMaxWidth().heightIn(max = 680.dp).imePadding(), contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -170,7 +178,8 @@ private fun CapSheet(background: Boolean, existing: BudgetCap?, busy: Boolean, m
           fun date(value: String) = LocalDate.parse(value).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
           val r = requireNotNull(requests.toLongOrNull()); val t = requireNotNull(tokens.toLongOrNull())
           val s = date(start); val e = date(end); require(r > 0 && t > 0 && e > s)
-          onSave(BudgetCap(existing?.id ?: if (background) "profile-background" else "profile-global", background, s, e, r, t, if (noMoney) null else moneyUnits(money)))
+          val id = existing?.id?.takeIf { it != USER_DAILY_CAP_ID } ?: if (background) PROFILE_BACKGROUND_CAP_ID else PROFILE_GLOBAL_CAP_ID
+          onSave(BudgetCap(id, background, s, e, r, t, if (noMoney) null else moneyUnits(money)))
           error = null
         } catch (_: Exception) { error = "Controlla numeri positivi, date e tetto di spesa." }
       }, enabled = !busy) }

@@ -1,6 +1,7 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import android.content.Context
+import android.content.SharedPreferences
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -16,10 +17,12 @@ import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -44,10 +47,12 @@ data class AssistAppItem(
 )
 
 /**
- * ViewModel di «App che usano PampAI» (F12.pampai.4a2 § B):
- * unisce le app della policy (e varianti `.debug` su build di prova), i consensi dell'ospite, la cronologia
- * «Dalle app» e i blocchi memoria. Ogni cambio passa da [AiAssistHost], [MemoryRepository] o
- * [AssistRevocationCoordinator].
+ * ViewModel di «App che usano PampAI» (F12.pampai.4a2 § B, K6/K7/K9):
+ * - osserva live le `SharedPreferences` dei consensi (`PampaiAssistHosting.CONSENTS`) + `refresh()` su `ON_RESUME`;
+ * - usa la query aggregata `COUNT(*) GROUP BY app` di `AssistHistoryStore.observeAppCounts()` senza caricare testi;
+ * - osserva `memoryRepository.observeVaultProblem()` disabilitando il toggle memoria se il vault e' illeggibile;
+ * - sbloccare un'app la riporta a `NotAsked` (mai `Allowed`, K7);
+ * - gestisce sempre le eccezioni delle azioni utente esponendo [actionError] senza mai far crashare l'app (K6).
  */
 @HiltViewModel
 class AssistAppsViewModel internal constructor(
@@ -69,29 +74,45 @@ class AssistAppsViewModel internal constructor(
   ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant)
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
+  private val consentPrefs: SharedPreferences =
+    context.applicationContext.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
   private val revision = MutableStateFlow(0)
   private val _actionError = MutableStateFlow<String?>(null)
-  val actionError: StateFlow<String?> = _actionError
+  val actionError: StateFlow<String?> = _actionError.asStateFlow()
+
+  private val consentListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> bump() }
 
   private val host: AiAssistHost get() = hostProvider()
+
+  init {
+    consentPrefs.registerOnSharedPreferenceChangeListener(consentListener)
+    viewModelScope.launch {
+      runCatching { memoryRepository.ensureOpen() }
+    }
+  }
+
+  override fun onCleared() {
+    consentPrefs.unregisterOnSharedPreferenceChangeListener(consentListener)
+    super.onCleared()
+  }
+
+  fun refresh() {
+    bump()
+  }
 
   fun clearActionError() {
     _actionError.value = null
   }
 
-  fun refresh() {}
-
-  init {
-    viewModelScope.launch { memoryRepository.ensureOpen() }
-  }
-
   val apps: StateFlow<List<AssistAppItem>> = combine(
     revision,
-    historyStore.observeAll().survivingDatabaseErrors(emptyList(), "assist-apps-history"),
+    historyStore.observeAppCounts().survivingDatabaseErrors(emptyList(), "assist-apps-history"),
     memoryRepository.observeBlockedApps().survivingDatabaseErrors(emptySet(), "assist-apps-memory"),
-  ) { _, entries, blockedMemoryApps ->
+    memoryRepository.observeVaultProblem().survivingDatabaseErrors(null, "assist-apps-vault"),
+  ) { _, counts, blockedMemoryApps, vaultProblem ->
+    val memoryAvailable = vaultProblem == null
     val policy = host.policy
-    val historyByApp = entries.groupBy { it.app }
+    val historyByApp = counts.associateBy { it.app }
     val packages = linkedSetOf<String>()
     packages.addAll(policy.apps.keys)
     if (variant.testBuild) {
@@ -105,7 +126,7 @@ class AssistAppsViewModel internal constructor(
     packages.addAll(blockedMemoryApps)
 
     packages.map { pkg ->
-      val fallbackName = historyByApp[pkg]?.firstOrNull()?.appName
+      val fallbackName = historyByApp[pkg]?.appName
       val meta = metaCache.resolve(pkg, fallbackName)
       AssistAppItem(
         packageName = pkg,
@@ -118,8 +139,9 @@ class AssistAppsViewModel internal constructor(
         supportsPage = policy.allows(pkg, AiAssistPolicy.ScopePage),
         supportsFile = policy.allows(pkg, AiAssistPolicy.ScopeFile),
         fileHostReady = host.files != null,
-        memoryProposalAllowed = pkg !in blockedMemoryApps,
-        historyCount = historyByApp[pkg]?.size ?: 0,
+        memoryProposalAllowed = memoryAvailable && pkg !in blockedMemoryApps,
+        memoryAvailable = memoryAvailable,
+        historyCount = historyByApp[pkg]?.count ?: 0,
       )
     }.sortedWith(
       compareByDescending<AssistAppItem> { it.appConsent == AiAssistConsentState.Allowed || it.historyCount > 0 }
@@ -131,50 +153,81 @@ class AssistAppsViewModel internal constructor(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   fun setAppConsent(packageName: String, consent: AiAssistConsentState) {
-    host.setAppConsent(packageName, consent)
-    bump()
+    runSyncAction("Non sono riuscito ad aggiornare il permesso dell'app") {
+      host.setAppConsent(packageName, consent)
+    }
   }
 
   fun setBlocked(packageName: String, blocked: Boolean) {
-    host.setBlocked(packageName, blocked)
-    bump()
+    runSyncAction("Non sono riuscito ad aggiornare il blocco dell'app") {
+      if (blocked) {
+        host.setBlocked(packageName, true)
+      } else {
+        // K7: spegnere "Blocca app" riporta sempre a NotAsked, mai ad Allowed (evita consenso silenzioso in sottofondo).
+        host.setAppConsent(packageName, AiAssistConsentState.NotAsked)
+      }
+    }
   }
 
   fun setPageConsent(packageName: String, consent: AiAssistConsentState) {
-    host.setPageConsent(packageName, consent)
-    bump()
+    runSyncAction("Non sono riuscito ad aggiornare il permesso per la pagina") {
+      host.setPageConsent(packageName, consent)
+    }
   }
 
   fun setFileConsent(packageName: String, consent: AiAssistConsentState) {
-    host.setFileConsent(packageName, consent)
-    bump()
+    runSyncAction("Non sono riuscito ad aggiornare il permesso per i file") {
+      host.setFileConsent(packageName, consent)
+    }
   }
 
   fun setMemoryProposalAllowed(packageName: String, allowed: Boolean) {
-    viewModelScope.launch {
+    runAsyncAction("Non sono riuscito ad aggiornare il permesso memoria") {
       memoryRepository.setAppBlocked(packageName, !allowed)
-      bump()
     }
   }
 
   fun clearHistory(packageName: String) {
-    viewModelScope.launch {
+    runAsyncAction("Non sono riuscito a togliere la cronologia dell'app") {
       revocations.clearAppHistory(packageName)
-      bump()
     }
   }
 
   fun forgetMemories(packageName: String) {
-    viewModelScope.launch {
+    runAsyncAction("Non sono riuscito a togliere i ricordi dell'app") {
       revocations.forgetAppMemories(packageName)
-      bump()
     }
   }
 
   fun forgetApp(packageName: String) {
-    viewModelScope.launch {
+    runAsyncAction("Alcuni passi di «Dimentica l'app» non sono riusciti") {
       revocations.forgetApp(packageName)
+    }
+  }
+
+  private fun runSyncAction(fallbackMessage: String, block: () -> Unit) {
+    _actionError.value = null
+    try {
+      block()
+    } catch (e: Throwable) {
+      _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+    } finally {
       bump()
+    }
+  }
+
+  private fun runAsyncAction(fallbackMessage: String, block: suspend () -> Unit) {
+    viewModelScope.launch {
+      _actionError.value = null
+      try {
+        block()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+      } finally {
+        bump()
+      }
     }
   }
 

@@ -2,8 +2,11 @@ package dev.pampa.pampai.feature.assistant.profile
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
@@ -114,11 +117,11 @@ class UpdatesIsolationTest {
         rule.onAllNodes(hasText(Long.MAX_VALUE.toString(), substring = true)).fetchSemanticsNodes().isEmpty(),
       )
 
-      // Apre il foglio "Limiti globali" e salva: deve modificare SOLO profile-global, mai spend-cap-daily.
+      // Apre il foglio "Limiti globali" (precompilato con profile-global = 100, non spend-cap-daily = 20) e salva.
       rule.onNodeWithText("Limiti globali").performClick()
       rule.waitForIdle()
-      rule.onNodeWithText("Numero massimo di richieste").performTextReplacement("150")
-      rule.onNodeWithText("Token massimi totali").performTextReplacement("80000")
+      rule.onNode(hasSetTextAction() and hasText("100")).performTextReplacement("150")
+      rule.onAllNodes(hasScrollToIndexAction()).onLast().performScrollToNode(hasText("Salva questi limiti"))
       rule.onNode(hasText("Salva questi limiti")).performClick()
       rule.waitForIdle()
 

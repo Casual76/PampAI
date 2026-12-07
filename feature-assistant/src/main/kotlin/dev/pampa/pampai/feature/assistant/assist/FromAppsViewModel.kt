@@ -13,10 +13,12 @@ import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -31,9 +33,10 @@ data class FromAppsGroup(
 )
 
 /**
- * ViewModel di «Dalle app» (F12.pampai.4a2 § C):
+ * ViewModel di «Dalle app» (F12.pampai.4a2 § C, K6):
  * legge in tempo reale `AssistHistoryStore.observeAll()` e `AssistHistoryStore.diagnostics`, raggruppa le voci
- * per app con nome e icona caricati su `Dispatchers.IO` (cache in memoria), senza mai cancellare nulla da solo.
+ * per app con nome e icona caricati su `Dispatchers.IO` (cache in memoria), senza mai cancellare nulla da solo
+ * e gestendo sempre eventuali errori DB/vault esponendo [actionError] senza mai crashare.
  */
 @HiltViewModel
 class FromAppsViewModel internal constructor(
@@ -52,11 +55,7 @@ class FromAppsViewModel internal constructor(
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val _actionError = MutableStateFlow<String?>(null)
-  val actionError: StateFlow<String?> = _actionError
-
-  fun clearActionError() {
-    _actionError.value = null
-  }
+  val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
   val groups: StateFlow<List<FromAppsGroup>> = historyStore.observeAll()
     .survivingDatabaseErrors(emptyList(), "dalle-app")
@@ -80,15 +79,38 @@ class FromAppsViewModel internal constructor(
 
   val diagnostics: StateFlow<List<String>> = historyStore.diagnostics
 
+  fun clearActionError() {
+    _actionError.value = null
+  }
+
   fun deleteEntry(requestId: String) {
-    viewModelScope.launch { historyStore.delete(requestId) }
+    runAction("Non sono riuscito a eliminare questa voce") {
+      historyStore.delete(requestId)
+    }
   }
 
   fun deleteApp(app: String) {
-    viewModelScope.launch { revocations.clearAppHistory(app) }
+    runAction("Non sono riuscito a togliere le voci dell'app") {
+      revocations.clearAppHistory(app)
+    }
   }
 
   fun clearAll() {
-    viewModelScope.launch { historyStore.clear() }
+    runAction("Non sono riuscito a svuotare «Dalle app»") {
+      historyStore.clear()
+    }
+  }
+
+  private fun runAction(fallbackMessage: String, block: suspend () -> Unit) {
+    viewModelScope.launch {
+      _actionError.value = null
+      try {
+        block()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
+      }
+    }
   }
 }

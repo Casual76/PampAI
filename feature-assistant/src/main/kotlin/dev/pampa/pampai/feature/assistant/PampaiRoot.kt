@@ -104,6 +104,11 @@ internal object Routes {
   fun settings(section: String? = null): String = if (section.isNullOrBlank()) Settings else "settings?section=$section"
 }
 
+private val entryStampSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
+private fun nextEntryStamp(): Long =
+  entryStampSeq.updateAndGet { prev -> maxOf(prev + 1L, System.currentTimeMillis()) }
+
 /**
  * Cosa l'app chiede da fuori: aprire una conversazione (una notifica, la sessione che si espande),
  * la voce (una scorciatoia, il trampolino), una chat nuova, l'ultima, o un testo e dei file condivisi.
@@ -117,7 +122,7 @@ data class EntryRequest(
   val last: Boolean = false,
   val sharedText: String? = null,
   val sharedUris: List<Uri> = emptyList(),
-  val stamp: Long = System.currentTimeMillis(),
+  val stamp: Long = nextEntryStamp(),
   /**
    * F12.pampai.4a1 (C10): solo la home, senza aprire ne' cambiare conversazioni (l'Activity di passaggio dell'assistenza,
    * `AiAssistChatLink.Target.Home`): da Profilo, Impostazioni, Memoria o Consumi si torna alla chat.
@@ -138,7 +143,11 @@ data class EntryRequest(
  * contenuto, cioe' dietro al cassetto stesso.
  */
 @Composable
-fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
+fun PampaiRoot(
+  startAtOnboarding: Boolean,
+  entry: EntryRequest?,
+  onEntryConsumed: (Long) -> Unit = {},
+) {
   val navController = rememberNavController()
   val chrome = rememberFluidChromeController()
   val scrollToTop = remember { FluidScrollToTopBus() }
@@ -159,15 +168,20 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
   var assistEntryApp by rememberSaveable { mutableStateOf<String?>(null) }
   val pending = entry?.takeIf { it.stamp != consumedStamp }
 
+  val markConsumed: (EntryRequest) -> Unit = { req ->
+    consumedStamp = req.stamp
+    onEntryConsumed(req.stamp)
+  }
+
   // La richiesta e' per la chat (o per «Dalle app» se porta extra assist): se sopra c'e' un'altra pagina si torna alla
   // home o si apre «Dalle app». Durante l'onboarding non c'e' nessuna pagina in cui andare, e la richiesta cade.
   EntryNavigationEffect(
     navController = navController,
     pending = pending,
-    onDropped = { consumedStamp = it.stamp },
+    onDropped = markConsumed,
     onOpenFromApps = { request ->
       assistEntryApp = request.assistApp
-      consumedStamp = request.stamp
+      markConsumed(request)
     },
   )
 
@@ -192,7 +206,7 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
               Home(
                 navController = navController,
                 entry = pending,
-                onConsumed = { consumedStamp = it.stamp },
+                onConsumed = markConsumed,
                 onOpenFromApps = {
                   assistEntryApp = null
                   navController.navigate(Routes.FromApps)

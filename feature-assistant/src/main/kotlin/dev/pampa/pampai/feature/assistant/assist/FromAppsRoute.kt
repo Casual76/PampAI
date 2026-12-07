@@ -2,7 +2,6 @@ package dev.pampa.pampai.feature.assistant.assist
 
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -10,7 +9,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
@@ -27,7 +25,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -37,7 +34,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistOrigin
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
-import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
@@ -48,15 +44,14 @@ import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
-import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
-import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidButtonRole
 import dev.antigravity.fluidengine.ui.theme.FluidCard
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
+import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import java.text.DateFormat
 import java.util.Date
@@ -64,11 +59,11 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 /**
- * Pagina «Dalle app» v1 (F12.pampai.4a2 § C), costruita coi componenti Fluid Engine 4.0:
+ * Pagina «Dalle app» v1 (F12.pampai.4a2 § C, K6/K11), costruita coi componenti Fluid Engine 4.0:
  * - voci di `assist_history` raggruppate per app (PA-15, nessuna cancellazione automatica);
  * - testo semplice senza mai caricare link, anteprime o immagini remote (Promessa 6 `untrustedContract`);
- * - etichetta «In sottofondo» per `AiAssistOrigin.Background` (P-16);
- * - azione sicura «Apri in `<app>`» quando `pageAddress` supera [SafePageAddress.validate] (P-14);
+ * - badge `FluidStatusBadge` «In sottofondo» per `AiAssistOrigin.Background` (P-16);
+ * - azione sicura «Apri in `<app>`» quando `untrusted == false` e `pageAddress` supera [SafePageAddress.validate] (P-14);
  * - banner diagnostica errori di scrittura da `AssistHistoryStore.diagnostics` (senza testo utente);
  * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili.
  */
@@ -81,6 +76,7 @@ fun FromAppsRoute(
 ) {
   val groups by viewModel.groups.collectAsStateWithLifecycle()
   val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
+  val actionError by viewModel.actionError.collectAsStateWithLifecycle()
   val context = LocalContext.current
   val notifications = LocalFluidNotificationHostState.current
   val scope = rememberCoroutineScope()
@@ -91,7 +87,7 @@ fun FromAppsRoute(
     onBack = onBack,
     onOpenApps = onOpenApps,
     onOpenPage = { app, appName, uri ->
-      val intent = SafePageAddress.intentFor(uri.toString(), app)
+      val intent = SafePageAddress.intentFor(uri, app)
       val opened = intent != null && runCatching { context.startActivity(intent) }.isSuccess
       if (!opened) {
         val msg = "$appName non può aprire questo indirizzo su questo telefono."
@@ -118,6 +114,8 @@ fun FromAppsRoute(
     onDeleteApp = viewModel::deleteApp,
     onClearAll = viewModel::clearAll,
     initialApp = initialApp,
+    actionError = actionError,
+    onDismissError = viewModel::clearActionError,
   )
 }
 
@@ -132,6 +130,8 @@ internal fun FromAppsScreen(
   onDeleteApp: (String) -> Unit,
   onClearAll: () -> Unit,
   initialApp: String? = null,
+  actionError: String? = null,
+  onDismissError: () -> Unit = {},
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
@@ -168,38 +168,28 @@ internal fun FromAppsScreen(
       }
     },
   ) {
-    if (diagnostics.isNotEmpty()) {
-      item(key = "diagnostics-banner") {
+    if (actionError != null) {
+      item(key = "from-apps-action-error") {
         FluidInlineMessage(
-          title = "Alcune voci non sono state salvate",
-          message = "${diagnostics.size} errori di scrittura recenti (${diagnostics.last()}).",
-          tone = FluidTone.Warning,
+          title = "Operazione non completata",
+          message = actionError,
+          tone = FluidTone.Danger,
+          onDismiss = onDismissError,
           glass = true,
-          modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
+          modifier = Modifier.testTag(FROM_APPS_ERROR_TAG),
         )
       }
     }
 
-    item(key = "header-actions") {
-      Row(
-        modifier = Modifier
-          .fillMaxWidth()
-          .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-      ) {
-        FluidChip(
-          label = "App che usano PampAI",
-          selected = false,
-          onClick = onOpenApps,
+    if (diagnostics.isNotEmpty()) {
+      item(key = "diagnostics-banner") {
+        FluidInlineMessage(
+          title = "Alcune voci non sono state salvate",
+          message = "${diagnostics.size} avvisi di scrittura recenti (${diagnostics.last()}).",
+          tone = FluidTone.Warning,
+          glass = true,
+          modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
         )
-        if (totalCount > 0) {
-          FluidChip(
-            label = "Svuota tutto",
-            selected = false,
-            onClick = { confirmClearAll = true },
-            modifier = Modifier.testTag("from-apps-clear-all"),
-          )
-        }
       }
     }
 
@@ -239,12 +229,6 @@ internal fun FromAppsScreen(
     }
 
     visibleGroups.forEach { group ->
-      item(key = "group-header-${group.app}") {
-        FluidSectionHeader(
-          title = group.label,
-          detail = if (group.entries.size == 1) "1 richiesta" else "${group.entries.size} richieste",
-        )
-      }
       item(key = "group-bar-${group.app}") {
         FluidListGroup(glass = true) {
           FluidListRow(
@@ -317,7 +301,10 @@ private fun FromAppsEntryCard(
   onOpenPage: (app: String, appName: String, uri: Uri) -> Unit,
   onDelete: () -> Unit,
 ) {
-  val safeUri = remember(entry.pageAddress, entry.app) { SafePageAddress.validate(entry.pageAddress, entry.app) }
+  // K11 (Promessa 6): per voci untrusted == true omette sempre il pulsante "Apri in <app>".
+  val safeUri = remember(entry.pageAddress, entry.app, entry.untrusted) {
+    if (entry.untrusted) null else SafePageAddress.validate(entry.pageAddress, entry.app)
+  }
   val isBackground = entry.origin == AiAssistOrigin.Background
 
   FluidCard(glass = true) {
@@ -334,16 +321,10 @@ private fun FromAppsEntryCard(
           modifier = Modifier.weight(1f),
         )
         if (isBackground) {
-          Text(
-            text = "In sottofondo",
-            style = MaterialTheme.typography.labelSmall,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSecondaryContainer,
-            modifier = Modifier
-              .testTag("from-apps-bg-${entry.requestId}")
-              .clip(ContinuousCornerShape(FluidRadius.Control))
-              .background(MaterialTheme.colorScheme.secondaryContainer)
-              .padding(horizontal = 8.dp, vertical = 3.dp),
+          FluidStatusBadge(
+            label = "In sottofondo",
+            tone = FluidTone.Info,
+            modifier = Modifier.testTag("from-apps-bg-${entry.requestId}"),
           )
         }
         Text(

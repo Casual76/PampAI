@@ -96,7 +96,11 @@ class ProfileViewModel private constructor(
     reloadProfile()
     action { refreshExclusionsNow(); val rows = foundation.grants(); mutable.update { it.copy(grants = rows) } }
     viewModelScope.launch {
-      try { combine(setup.plans, setup.caps) { rows, caps -> rows to caps }.collect { (rows, caps) -> mutable.update { it.copy(plans = rows, caps = caps) } } }
+      try {
+        combine(setup.plans, setup.caps) { rows, caps ->
+          rows to caps.filter { it.id != USER_DAILY_CAP_ID }
+        }.collect { (rows, caps) -> mutable.update { it.copy(plans = rows, caps = caps) } }
+      }
       catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) { mutable.update { it.copy(message = profileFailure(error)) } }
     }
@@ -214,6 +218,7 @@ class ProfileViewModel private constructor(
     mutable.update { it.copy(message = "Aggiornamenti di quest’area disattivati.") }
   }
   internal fun saveCap(cap: BudgetCap) = action {
+    require(cap.id != USER_DAILY_CAP_ID) { "Il tetto giornaliero si modifica nella sezione Consumi." }
     require(cap.start > System.currentTimeMillis()) { "Scegli una finestra futura: il traffico precedente può avere un costo sconosciuto." }
     setup.configureCap(cap)
     scheduler.reconcile()

@@ -17,6 +17,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.db.AssistAppHistoryCount
 import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
 import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
@@ -26,14 +27,13 @@ import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.spyk
-import io.mockk.verify
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -77,6 +77,10 @@ class AssistViewModelsTest {
 
   private open class InMemoryHistoryDao : AssistHistoryDao {
     protected val rows = MutableStateFlow<List<AssistHistoryEntity>>(emptyList())
+    var observeAllCalls: Int = 0
+      private set
+    var observeAppCountsCalls: Int = 0
+      private set
 
     override suspend fun upsert(entity: AssistHistoryEntity) {
       rows.update { list -> (list.filterNot { it.requestId == entity.requestId } + entity).sortedByDescending { it.atMillis } }
@@ -88,7 +92,19 @@ class AssistViewModelsTest {
 
     override suspend fun get(requestId: String): AssistHistoryEntity? = rows.value.firstOrNull { it.requestId == requestId }
 
-    override fun observeAll(): Flow<List<AssistHistoryEntity>> = rows
+    override fun observeAll(): Flow<List<AssistHistoryEntity>> {
+      observeAllCalls++
+      return rows
+    }
+
+    override fun observeAppCounts(): Flow<List<AssistAppHistoryCount>> {
+      observeAppCountsCalls++
+      return rows.map { list ->
+        list.groupBy { it.app }.map { (app, entries) ->
+          AssistAppHistoryCount(app = app, count = entries.size, appName = entries.maxOfOrNull { it.appName })
+        }
+      }
+    }
 
     override suspend fun deleteById(requestId: String) {
       rows.update { list -> list.filterNot { it.requestId == requestId } }
@@ -224,8 +240,8 @@ class AssistViewModelsTest {
   @Test
   fun assistAppsReactsToExternalPrefsAndVaultError() = runBlocking {
     val mailPkg = AiAssistPolicy.MailPackage
-    val rawHistory = AssistHistoryStore(dagger.Lazy { InMemoryHistoryDao() })
-    val spyHistory = spyk(rawHistory)
+    val dao = InMemoryHistoryDao()
+    val rawHistory = AssistHistoryStore(dagger.Lazy { dao })
     rawHistory.record(
       AiAssistHistoryEntry(
         requestId = "k9-1", app = mailPkg, appName = "Pampa Mail", atMillis = 1_000L,
@@ -244,7 +260,7 @@ class AssistViewModelsTest {
 
     val store = ViewModelStore()
     try {
-      val vm = AssistAppsViewModel(context, { host }, spyHistory, memory, revocations, variant)
+      val vm = AssistAppsViewModel(context, { host }, rawHistory, memory, revocations, variant)
       store.put("apps-k9", vm)
 
       val initial = withTimeout(3_000L) {
@@ -274,8 +290,9 @@ class AssistViewModelsTest {
       assertFalse(mailUnreadable.memoryAvailable)
       assertFalse(mailUnreadable.memoryProposalAllowed)
 
-      // 3. AssistAppsViewModel non carica tutti i testi con observeAll() (usa COUNT(*) GROUP BY app).
-      verify(exactly = 0) { spyHistory.observeAll() }
+      // 3. AssistAppsViewModel usa la query aggregata observeAppCounts() e non carica mai tutti i testi con observeAll().
+      assertEquals(0, dao.observeAllCalls)
+      assertTrue(dao.observeAppCountsCalls >= 1)
     } finally {
       store.clear()
     }

@@ -89,7 +89,7 @@ class UsagePerAppTest {
         assertEquals(3, summary.apps.size)
         val byCaller = summary.apps.associateBy { it.callerApp }
         val chat = byCaller[null]!!
-        assertEquals("PampAI (chat)", chat.label)
+        assertEquals("PampAI", chat.label)
         assertEquals(2, chat.requests)
         assertEquals(450, chat.tokens)
 
@@ -114,7 +114,7 @@ class UsagePerAppTest {
   fun usageUiShowsWarning80AndBlocked100() {
     var status by mutableStateOf<SpendCapStatus>(SpendCapStatus.Warning80(used = 8, cap = 10, percent = 80))
     val apps = listOf(
-      AppUsage(null, "PampAI (chat)", requests = 5, tokens = 1200, costUsd = 0.004, billedUsd = 0.0),
+      AppUsage(null, "PampAI", requests = 5, tokens = 1200, costUsd = 0.004, billedUsd = 0.0),
       AppUsage("dev.pampa.fluidweather", "Fluid Weather", requests = 3, tokens = 600, costUsd = 0.002, billedUsd = 0.0),
     )
     rule.setContent {
@@ -134,7 +134,7 @@ class UsagePerAppTest {
     rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Per app", ignoreCase = true))
     rule.onAllNodesWithText("Per app", ignoreCase = true).onFirst().assertIsDisplayed()
     rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Fluid Weather"))
-    rule.onAllNodesWithText("PampAI (chat)").onFirst().assertIsDisplayed()
+    rule.onAllNodesWithText("PampAI").onFirst().assertIsDisplayed()
     rule.onAllNodesWithText("Fluid Weather").onFirst().assertIsDisplayed()
 
     rule.runOnIdle { status = SpendCapStatus.Blocked100(used = 10, cap = 10) }

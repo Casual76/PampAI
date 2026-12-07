@@ -12,6 +12,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,6 +24,9 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
@@ -36,7 +40,6 @@ import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
-import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.fluid.FluidToggleRow
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
@@ -49,7 +52,7 @@ private enum class AppActionKind { CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 private data class PendingAppAction(val app: AssistAppItem, val kind: AppActionKind)
 
 /**
- * Pagina «App che usano PampAI» (F12.pampai.4a2 § B), costruita con i componenti Fluid Engine 4.0.
+ * Pagina «App che usano PampAI» (F12.pampai.4a2 § B, K6/K7/K9/K11), costruita con i componenti Fluid Engine 4.0.
  */
 @Composable
 fun AssistAppsRoute(
@@ -58,6 +61,15 @@ fun AssistAppsRoute(
   viewModel: AssistAppsViewModel = hiltViewModel(),
 ) {
   val apps by viewModel.apps.collectAsStateWithLifecycle()
+  val actionError by viewModel.actionError.collectAsStateWithLifecycle()
+  val lifecycleOwner = LocalLifecycleOwner.current
+  DisposableEffect(lifecycleOwner, viewModel) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_RESUME) viewModel.refresh()
+    }
+    lifecycleOwner.lifecycle.addObserver(observer)
+    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+  }
   AssistAppsScreen(
     apps = apps,
     onBack = onBack,
@@ -70,6 +82,8 @@ fun AssistAppsRoute(
     onForgetMemories = viewModel::forgetMemories,
     onForgetApp = viewModel::forgetApp,
     initialExpanded = initialExpanded,
+    actionError = actionError,
+    onDismissError = viewModel::clearActionError,
   )
 }
 
@@ -86,6 +100,8 @@ internal fun AssistAppsScreen(
   onForgetMemories: (String) -> Unit,
   onForgetApp: (String) -> Unit,
   initialExpanded: String? = null,
+  actionError: String? = null,
+  onDismissError: () -> Unit = {},
 ) {
   var expandedPackage by rememberSaveable(initialExpanded) {
     mutableStateOf(initialExpanded ?: apps.singleOrNull()?.packageName)
@@ -100,6 +116,19 @@ internal fun AssistAppsScreen(
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
     modifier = Modifier.testTag("assist-app-list"),
   ) {
+    if (actionError != null) {
+      item(key = "assist-apps-action-error") {
+        FluidInlineMessage(
+          title = "Operazione non completata",
+          message = actionError,
+          tone = FluidTone.Danger,
+          onDismiss = onDismissError,
+          glass = true,
+          modifier = Modifier.testTag(ASSIST_APPS_ERROR_TAG),
+        )
+      }
+    }
+
     item(key = "d9-note") {
       FluidInlineMessage(
         title = "I tuoi ricordi restano privati",
@@ -121,17 +150,11 @@ internal fun AssistAppsScreen(
 
     apps.forEach { app ->
       val expanded = expandedPackage == app.packageName
-      item(key = "app-header-${app.packageName}") {
-        FluidSectionHeader(
-          title = app.label,
-          detail = appSummaryLine(app),
-        )
-      }
       item(key = "app-card-${app.packageName}") {
         FluidListGroup(glass = true) {
           FluidListRow(
             title = app.label,
-            subtitle = if (expanded) "Tocca per comprimere i permessi" else "${appSummaryLine(app)} · Tocca per gestire",
+            subtitle = if (expanded) "${appSummaryLine(app)} · Tocca per chiudere" else "${appSummaryLine(app)} · Tocca per gestire",
             meta = if (!app.installed) "non installata" else null,
             leading = { AppIconGlyph(app.icon, app.label) },
             leadingTile = app.icon == null,
@@ -163,7 +186,7 @@ internal fun AssistAppsScreen(
             FluidToggleRow(
               title = "Blocca app",
               subtitle = if (app.appConsent == AiAssistConsentState.Denied) {
-                "Bloccata: ogni domanda viene rifiutata subito e le domande in corso si fermano."
+                "Bloccata: ogni domanda viene rifiutata subito. Spegnerlo riporta l'app a «Da chiedere»."
               } else {
                 "Impedisce subito all'app di usare Aria e ferma eventuali domande in corso."
               },
@@ -215,8 +238,13 @@ internal fun AssistAppsScreen(
             FluidListDivider()
             FluidToggleRow(
               title = "Può proporre ricordi",
-              subtitle = "Permette solo di proporre nuovi ricordi in «Cosa ricordo di te». Non consente mai di leggere i tuoi ricordi personali.",
-              checked = app.memoryProposalAllowed,
+              subtitle = if (app.memoryAvailable) {
+                "Permette solo di proporre nuovi ricordi in «Cosa ricordo di te». Non consente mai di leggere i tuoi ricordi personali."
+              } else {
+                "Memoria temporaneamente non disponibile."
+              },
+              checked = app.memoryAvailable && app.memoryProposalAllowed,
+              enabled = app.memoryAvailable,
               onCheckedChange = { allowed -> onSetMemoryProposalAllowed(app.packageName, allowed) },
               modifier = Modifier.testTag("assist-app-memory-${app.packageName}"),
             )
@@ -347,5 +375,9 @@ private fun appSummaryLine(app: AssistAppItem): String = listOfNotNull(
     AiAssistConsentState.NotAsked -> "Da chiedere"
   },
   app.historyCount.takeIf { it > 0 }?.let { if (it == 1) "1 voce" else "$it voci" },
-  if (!app.memoryProposalAllowed) "ricordi bloccati" else null,
+  when {
+    !app.memoryAvailable -> "memoria non disponibile"
+    !app.memoryProposalAllowed -> "ricordi bloccati"
+    else -> null
+  },
 ).joinToString(" · ")

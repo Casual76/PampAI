@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -18,6 +19,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -30,6 +33,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidPromptValidation
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.theme.FluidCard
@@ -41,6 +45,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidMiniChart
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.usage.CostTable
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import dev.pampa.pampai.feature.assistant.assist.USAGE_ERROR_TAG
 import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_BLOCKED_TAG
 import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_WARNING_TAG
 import java.util.Locale
@@ -51,6 +56,30 @@ private fun cost(usd: Double): String = if (usd <= 0.0) "0 $" else String.format
 /** Il free tier di Gemini: circa mille richieste al giorno sui modelli flash, senza header di limite. La soglia dell'avviso. */
 private const val GEMINI_FREE_DAILY = 1_000
 private val DAILY_CAP_PRESETS = listOf(20, 50, 100, 200)
+internal const val MAX_DAILY_REQUEST_CAP = 100_000
+
+internal sealed interface DailyCapInputResult {
+  data object Remove : DailyCapInputResult
+  data class Set(val limit: Int) : DailyCapInputResult
+  data class Error(val message: String) : DailyCapInputResult
+}
+
+/** Validazione rigorosa del dialogo «Altro…» (K5): solo "0" rimuove il tetto, solo 1..100000 lo imposta. */
+internal fun parseDailyCapInput(raw: String): DailyCapInputResult {
+  val trimmed = raw.trim()
+  if (trimmed.isEmpty()) {
+    return DailyCapInputResult.Error("Scrivi 0 per togliere il tetto oppure un numero da 1 a $MAX_DAILY_REQUEST_CAP.")
+  }
+  if (trimmed == "0") return DailyCapInputResult.Remove
+  if (!trimmed.all { it in '0'..'9' }) {
+    return DailyCapInputResult.Error("Inserisci solo cifre: 0 per nessun tetto oppure un numero da 1 a $MAX_DAILY_REQUEST_CAP.")
+  }
+  val value = trimmed.toIntOrNull()
+  if (value == null || value !in 1..MAX_DAILY_REQUEST_CAP) {
+    return DailyCapInputResult.Error("Il tetto deve essere tra 1 e $MAX_DAILY_REQUEST_CAP (oppure 0 per toglierlo).")
+  }
+  return DailyCapInputResult.Set(value)
+}
 
 /**
  * Il tracker dei consumi: periodo, totali con grafico, tetto giornaliero (AI-06: 80% avviso, 100% blocco duro),
@@ -62,6 +91,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
   val summary = loaded ?: UsageSummary()
   val ready = loaded != null
   val period by viewModel.period.collectAsStateWithLifecycle()
+  val actionError by viewModel.actionError.collectAsStateWithLifecycle()
   UsageScreen(
     summary = summary,
     ready = ready,
@@ -70,6 +100,8 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     onSetDailyCap = viewModel::setDailyCap,
     onClear = viewModel::clear,
     onBack = onBack,
+    actionError = actionError,
+    onDismissError = viewModel::clearActionError,
   )
 }
 
@@ -82,6 +114,8 @@ internal fun UsageScreen(
   onSetDailyCap: (Int?) -> Unit,
   onClear: () -> Unit,
   onBack: () -> Unit,
+  actionError: String? = null,
+  onDismissError: () -> Unit = {},
 ) {
   var confirmClear by remember { mutableStateOf(false) }
   var editCapDialog by remember { mutableStateOf(false) }
@@ -100,6 +134,19 @@ internal fun UsageScreen(
     itemSpacing = 12.dp,
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
   ) {
+    if (actionError != null) {
+      item(key = "usage-action-error") {
+        FluidInlineMessage(
+          title = "Operazione non completata",
+          message = actionError,
+          tone = FluidTone.Danger,
+          onDismiss = onDismissError,
+          glass = true,
+          modifier = Modifier.testTag(USAGE_ERROR_TAG),
+        )
+      }
+    }
+
     item(key = "period-chips") {
       Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         UsagePeriod.entries.forEach { p -> FluidChip(label = p.label, selected = period == p, onClick = { onPeriod(p) }) }
@@ -110,7 +157,7 @@ internal fun UsageScreen(
       is SpendCapStatus.Warning80 -> item(key = "cap-warning-80") {
         FluidInlineMessage(
           title = "Vicino al tetto giornaliero",
-          message = "Usate ${cap.used} richieste su ${cap.cap} oggi (${cap.percent}%). Al 100% PampAI fermerà chat e domande dalle app prima di inviare richieste in rete.",
+          message = "Usati ${cap.used} tentativi su ${cap.cap} oggi (${cap.percent}%). Al 100% PampAI fermerà chat e domande dalle app prima di inviare richieste in rete.",
           tone = FluidTone.Warning,
           action = "Modifica tetto",
           onClick = { editCapDialog = true },
@@ -122,7 +169,7 @@ internal fun UsageScreen(
       is SpendCapStatus.Blocked100 -> item(key = "cap-blocked-100") {
         FluidInlineMessage(
           title = "Tetto giornaliero raggiunto",
-          message = "Raggiunte ${cap.used} richieste su ${cap.cap} oggi (100%). Chat e domande dalle app sono ferme fino a domani o finché non alzi o togli il tetto.",
+          message = "Raggiunti ${cap.used} tentativi su ${cap.cap} oggi (100%). Chat e domande dalle app sono ferme fino a domani o finché non alzi o togli il tetto.",
           tone = FluidTone.Danger,
           action = "Alza o togli il tetto",
           onClick = { editCapDialog = true },
@@ -161,9 +208,9 @@ internal fun UsageScreen(
         title = "Tetto giornaliero",
         detail = when (val cap = summary.spendCap) {
           SpendCapStatus.None -> "Nessun limite configurato"
-          is SpendCapStatus.Ok -> "${cap.used} / ${cap.cap} richieste oggi (${cap.percent}%)"
-          is SpendCapStatus.Warning80 -> "${cap.used} / ${cap.cap} richieste oggi (${cap.percent}%)"
-          is SpendCapStatus.Blocked100 -> "${cap.used} / ${cap.cap} richieste oggi (100% · bloccato)"
+          is SpendCapStatus.Ok -> "${cap.used} / ${cap.cap} tentativi oggi (${cap.percent}%)"
+          is SpendCapStatus.Warning80 -> "${cap.used} / ${cap.cap} tentativi oggi (${cap.percent}%)"
+          is SpendCapStatus.Blocked100 -> "${cap.used} / ${cap.cap} tentativi oggi (100% · bloccato)"
         },
       )
     }
@@ -173,6 +220,11 @@ internal fun UsageScreen(
           Text(
             "Vale per la chat di PampAI e per tutte le domande delle altre app (anche in sottofondo). Avvisa all'80% e blocca al 100% prima della rete.",
             style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+          )
+          Text(
+            "Il tetto conta ogni singolo tentativo verso i servizi IA (inclusi passaggi con strumenti o riprove).",
+            style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
           Row(
@@ -303,15 +355,30 @@ internal fun UsageScreen(
   if (editCapDialog) {
     FluidPromptAlert(
       title = "Tetto giornaliero di richieste",
-      message = "Scrivi un numero positivo (es. 50) oppure 0 per togliere il tetto.",
+      message = "Scrivi un numero da 1 a $MAX_DAILY_REQUEST_CAP (es. 50), oppure 0 per togliere il tetto.",
       onDismissRequest = { editCapDialog = false },
+      validate = { raw ->
+        when (val parsed = parseDailyCapInput(raw)) {
+          DailyCapInputResult.Remove, is DailyCapInputResult.Set -> FluidPromptValidation.Valid
+          is DailyCapInputResult.Error -> FluidPromptValidation.Invalid(parsed.message)
+        }
+      },
       onConfirm = { raw ->
-        val value = raw.trim().toIntOrNull()
-        if (value == null || value <= 0) onSetDailyCap(null) else onSetDailyCap(value)
-        editCapDialog = false
+        when (val parsed = parseDailyCapInput(raw)) {
+          DailyCapInputResult.Remove -> {
+            onSetDailyCap(null)
+            editCapDialog = false
+          }
+          is DailyCapInputResult.Set -> {
+            onSetDailyCap(parsed.limit)
+            editCapDialog = false
+          }
+          is DailyCapInputResult.Error -> Unit
+        }
       },
       initialValue = activeCap?.toString() ?: "",
       placeholder = "Richieste al giorno (0 = nessun tetto)",
+      keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
     )
   }
 }
