@@ -142,9 +142,18 @@ class AssistGateActivityTest {
 
   // ---- F12.pampai.4a1 · giro 1 di correzioni (C10) ----
 
-  /** Un intent i cui extra non si leggono (come un `Parcelable` sconosciuto nel processo di PampAI). */
+  /**
+   * Un intent i cui extra non si leggono (come un `Parcelable` sconosciuto nel processo di PampAI). Conta le letture: cosi'
+   * si vede che e' arrivato all'Activity, e chi l'ha letto.
+   */
   private class PoisonedIntent(action: String) : Intent(action) {
-    private fun boom(): Nothing = throw BadParcelableException("ClassNotFoundException when unmarshalling: dev.prova.Veleno")
+    @Volatile var touched = 0
+
+    private fun boom(): Nothing {
+      touched++
+      throw BadParcelableException("ClassNotFoundException when unmarshalling: dev.prova.Veleno")
+    }
+
     override fun getBooleanExtra(name: String?, defaultValue: Boolean): Boolean = boom()
     override fun getStringExtra(name: String?): String? = boom()
     override fun getExtras(): Bundle? = boom()
@@ -160,10 +169,13 @@ class AssistGateActivityTest {
   @Test
   fun consentPoisonedExtrasIsCancelled() {
     listOf(null, "dev.prova.fuori.tabella", table).forEach { caller ->
-      val activity = launch(PoisonedIntent(AiAssistConsent.ACTION), caller)
-      assertTrue("l'intent avvelenato arriva all'Activity", activity.intent is PoisonedIntent)
+      val poisoned = PoisonedIntent(AiAssistConsent.ACTION)
+      val activity = launch(poisoned, caller)
       assertTrue("$caller", activity.isFinishing)
       assertEquals("$caller", Activity.RESULT_CANCELED, shadowOf(activity).resultCode)
+      // Prima il chiamante: gli extra si toccano solo per un'app della tabella con la firma giusta.
+      if (caller == table) assertTrue("l'intent avvelenato arriva all'Activity", poisoned.touched > 0)
+      else assertEquals("$caller: niente extra letti", 0, poisoned.touched)
     }
     assertEquals(AiAssistConsentState.NotAsked, app.host.consents.appConsent(table))
   }
@@ -171,8 +183,10 @@ class AssistGateActivityTest {
   @Test
   fun chatPoisonedExtrasGoesHome() {
     listOf(null, "dev.prova.fuori.tabella", table, CV).forEach { caller ->
-      val activity = launch(PoisonedIntent(AiAssistChatLink.ACTION), caller)
-      assertTrue(activity.intent is PoisonedIntent)
+      val poisoned = PoisonedIntent(AiAssistChatLink.ACTION)
+      val activity = launch(poisoned, caller)
+      if (caller == table || caller == CV) assertTrue("l'intent avvelenato arriva all'Activity", poisoned.touched > 0)
+      else assertEquals("$caller: niente extra letti", 0, poisoned.touched)
       assertTrue("$caller", activity.isFinishing)
       val next = shadowOf(activity).nextStartedActivity
       assertNotNull("$caller", next)

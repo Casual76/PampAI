@@ -14,6 +14,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.foundation.FluidUntrusted
+import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
@@ -129,6 +130,17 @@ class AssistHostTest {
 
   private fun type(event: JsonObject) = event["type"]?.jsonPrimitive?.content
 
+  /** L'ospite dell'engine registra la voce **dopo** l'evento finale: la si aspetta (al piu' 5 s), poi si rilegge Room. */
+  private suspend fun savedRows(): List<AssistHistoryEntity> {
+    val deadline = System.currentTimeMillis() + 5_000
+    while (true) {
+      history.flush()
+      val rows = db.assistHistory().listAll()
+      if (rows.isNotEmpty() || System.currentTimeMillis() > deadline) return rows
+      kotlinx.coroutines.delay(20)
+    }
+  }
+
   @Test
   fun protocol3AnswerEndToEnd() {
     kit.model.stream = FakeModel.callThenAnswer(CALLER_READ, "Domani sereno su Pisa.")
@@ -175,8 +187,7 @@ class AssistHostTest {
     assertTrue("la pagina arriva incorniciata", Regex("<page-[0-9a-f]+>").containsMatchIn(sent))
     assertTrue(sent.contains("riga-segreta-pagina"))
     runBlocking {
-      history.flush()
-      val row = db.assistHistory().listAll().single()
+      val row = savedRows().single()
       assertEquals("Previsioni di Pisa", row.pageTitle)
       assertFalse("le righe della pagina non si salvano", row.toString().contains("riga-segreta-pagina"))
       // C5: una riga che la risposta non cita non entra mai nel registro; la risposta di Aria si', com'e' (F9.1c).
@@ -193,7 +204,7 @@ class AssistHostTest {
     val requestId = accepted["requestId"]!!.jsonPrimitive.content
     events(requestId)
     runBlocking {
-      history.flush()
+      savedRows()
       val row = db.assistHistory().get(requestId)
       assertNotNull(row)
       row!!
@@ -229,7 +240,7 @@ class AssistHostTest {
     assertEquals("la lettura dell'app che chiede e' passata dal catalogo filtrato", listOf("leggi"), kit.apps.callerBridge.runs.map { it.first })
     assertTrue("nessuno strumento di un'altra app", kit.apps.otherBridge.runs.isEmpty())
     runBlocking {
-      history.flush()
+      savedRows()
       assertTrue(db.assistHistory().get(requestId)!!.untrusted)
     }
   }

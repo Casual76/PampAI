@@ -14,7 +14,7 @@ import java.util.UUID
 
 /**
  * F12.pampai.4a1 · Il catalogo di una domanda di un'altra app, nell'ordine del contratto dell'engine (F8.123b/c/d):
- * 1. gli strumenti **grezzi** del catalogo montato ([MountedCatalog.rawLocal], [MountedCatalog.rawSets]) passano dalla
+ * 1. gli strumenti **grezzi** del catalogo montato ([MountedCatalog.rawLocal], [MountedCatalog.assistSets]) passano dalla
  *    tabella di PampAI ([AssistToolTable]);
  * 2. poi dalle regole dell'engine (`AiAssistCall.rules.registry`), che riconoscono gli strumenti remoti dell'app che
  *    chiede, li avvolgono nella loro guardia e, in una domanda non fidata, scrivono i nomi ammessi nel segno;
@@ -25,7 +25,8 @@ import java.util.UUID
 object AssistCatalog {
   fun registry(catalog: MountedCatalog, rules: AiAssistToolRules): ToolRegistry<PampaiToolContext> {
     if (rules.tools == AiAssistRequest.ToolsNone) return ToolRegistry(emptyList(), emptyList(), actionGroup = null)
-    val sets = catalog.rawSets
+    // C3: le app collegate come le vede l'assistenza (le fonti protette sul loro ponte di sola lettura).
+    val sets = catalog.assistSets
     val raw: List<AiTool<PampaiToolContext>> =
       catalog.rawLocal.filter { AssistToolTable.admits(rules, it) } +
         sets.flatMap { set -> set.tools.filter { AssistToolTable.admits(rules, it) } }

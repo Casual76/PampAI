@@ -22,14 +22,24 @@ import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
 import dev.pampa.pampai.core.assistant.tools.calc.pretty
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.net.HttpURLConnection
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.URI
+import java.net.URL
 import java.net.URLEncoder
+import java.nio.charset.Charset
+import java.util.zip.GZIPInputStream
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
-import org.jsoup.Connection
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
@@ -39,6 +49,21 @@ private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) PampAI/1.2 (assi
 private const val MAX_BODY_BYTES = 3 * 1024 * 1024
 
 private const val MAX_REDIRECTS = 5
+
+/** Il tempo per collegarsi e per ogni lettura di una pagina (come prima con Jsoup). */
+private const val TIMEOUT_MILLIS = 12_000
+
+/**
+ * Come `runCatching`, ma l'annullamento passa sempre (F12.pampai.4a1, C13): una domanda fermata (l'app, il tempo, il
+ * «no») non diventa mai «pagina non raggiungibile» ne' un altro risultato del tool.
+ */
+private inline fun <T> catchingNetwork(block: () -> T): Result<T> = try {
+  Result.success(block())
+} catch (e: CancellationException) {
+  throw e
+} catch (e: Throwable) {
+  Result.failure(e)
+}
 
 /**
  * La ricerca sul web con il meccanismo del provider in uso (Google Search su Gemini, plugin web su
@@ -95,10 +120,8 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
   }
 
   private suspend fun duckDuckGo(query: String): ToolOutput {
-    val doc = withContext(Dispatchers.IO) {
-      runCatching {
-        fetch("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
-      }
+    val doc = catchingNetwork {
+      fetch("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
     }.getOrElse { return ToolOutput.error("ricerca non riuscita: ${it.message ?: "rete"}") }
     val results = doc.select("div.result").take(6).mapNotNull { element ->
       val link = element.selectFirst("a.result__a") ?: return@mapNotNull null
@@ -127,7 +150,7 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val url = args.str("url")?.trim()?.let { if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it" } ?: return ToolOutput.error("manca l'url")
     val page = (args.int("pagina") ?: 1).coerceAtLeast(1)
-    val doc = withContext(Dispatchers.IO) { runCatching { fetch(url) } }
+    val doc = catchingNetwork { fetch(url) }
       .getOrElse { return ToolOutput.error(if (it is SafeFetch.Refused) it.message ?: "indirizzo non consentito" else "pagina non raggiungibile: ${it.message ?: "rete"}") }
     doc.select("script, style, nav, footer, header, aside, noscript, iframe, form, svg, [role=navigation], [aria-hidden=true]").remove()
     val main = doc.selectFirst("article") ?: doc.selectFirst("main") ?: doc.body()
@@ -158,10 +181,10 @@ class WikipediaTool : AiTool<PampaiToolContext> {
     val query = args.str("voce") ?: return ToolOutput.error("manca la voce")
     val lang = args.str("lingua")?.lowercase()?.take(2) ?: "it"
     val encoded = URLEncoder.encode(query, "UTF-8")
-    val search = runCatching { ctx.http.getJson("https://$lang.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search=$encoded", headers).body }
+    val search = catchingNetwork { ctx.http.getJson("https://$lang.wikipedia.org/w/api.php?action=opensearch&limit=1&format=json&search=$encoded", headers).body }
       .getOrElse { return ToolOutput.error("Wikipedia non raggiungibile: ${it.message ?: "rete"}") }
     val title = search.at(1).at(0).string() ?: return ToolOutput.error("nessuna voce per \"$query\" su $lang.wikipedia; prova con un altro nome o un'altra lingua")
-    val summary = runCatching { ctx.http.getJson("https://$lang.wikipedia.org/api/rest_v1/page/summary/" + URLEncoder.encode(title.replace(' ', '_'), "UTF-8"), headers).body }
+    val summary = catchingNetwork { ctx.http.getJson("https://$lang.wikipedia.org/api/rest_v1/page/summary/" + URLEncoder.encode(title.replace(' ', '_'), "UTF-8"), headers).body }
       .getOrElse { return ToolOutput.error("voce trovata ($title) ma il riassunto non arriva: ${it.message ?: "rete"}") }
     return ToolText.output(3_500) {
       line("voce", summary["title"].string() ?: title)
@@ -182,7 +205,7 @@ class DefinizioneTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val word = args.str("parola")?.lowercase() ?: return ToolOutput.error("manca la parola")
-    val body = runCatching { ctx.http.getJson("https://it.wiktionary.org/api/rest_v1/page/definition/" + URLEncoder.encode(word, "UTF-8"), mapOf("User-Agent" to USER_AGENT)).body }
+    val body = catchingNetwork { ctx.http.getJson("https://it.wiktionary.org/api/rest_v1/page/definition/" + URLEncoder.encode(word, "UTF-8"), mapOf("User-Agent" to USER_AGENT)).body }
       .getOrElse { return ToolOutput.error("nessuna definizione per \"$word\" (${it.message ?: "rete"}); prova al singolare o all'infinito") }
     val entries = body["it"].asArray().ifEmpty { (body as? JsonObject)?.values?.firstOrNull().asArray() }
     if (entries.isEmpty()) return ToolOutput.error("nessuna definizione per \"$word\"; prova al singolare o all'infinito")
@@ -211,7 +234,7 @@ class ValutaTool : AiTool<PampaiToolContext> {
     val from = Currencies.code(args.str("da") ?: return ToolOutput.error("manca la valuta di partenza")) ?: return ToolOutput.error("valuta sconosciuta: ${args.str("da")}")
     val to = Currencies.code(args.str("a") ?: return ToolOutput.error("manca la valuta di arrivo")) ?: return ToolOutput.error("valuta sconosciuta: ${args.str("a")}")
     if (from == to) return ToolText.output { line("risultato", "${amount.pretty(2)} $to") }
-    val body = runCatching { ctx.http.getJson("https://api.frankfurter.app/latest?amount=$amount&from=$from&to=$to", mapOf("User-Agent" to USER_AGENT)).body }
+    val body = catchingNetwork { ctx.http.getJson("https://api.frankfurter.app/latest?amount=$amount&from=$from&to=$to", mapOf("User-Agent" to USER_AGENT)).body }
       .getOrElse { return ToolOutput.error("cambio non disponibile: ${it.message ?: "rete"}") }
     val value = body["rates"][to].double() ?: return ToolOutput.error("cambio $from→$to non disponibile (la BCE non lo pubblica)")
     return ToolText.output {
@@ -252,35 +275,110 @@ internal object SafeFetch {
 
   class Refused(message: String) : Exception(message)
 
+  /** Una pagina del web pubblico, coi controlli di [check] a ogni salto. Cancellabile (C13). */
   suspend fun document(url: String): Document = fetch(url) { check(it) }
 
-  /** SCHELETRO (C13). */
-  suspend fun fetch(url: String, guard: (String) -> Unit): Document = blocking(url, guard)
-
-  private fun blocking(url: String, guard: (String) -> Unit): Document {
+  /**
+   * F12.pampai.4a1 · C13: la lettura **cancellabile** di una pagina. Gli stessi controlli di sempre: [guard] (in produzione
+   * [check], anche il DNS) prima di **ogni** salto, i redirect mai seguiti dal client ma uno per uno (al piu'
+   * [MAX_REDIRECTS]), al piu' [MAX_BODY_BYTES] letti, [TIMEOUT_MILLIS] per collegarsi e per ogni lettura. Annullare la
+   * coroutine chiude subito il trasporto (`disconnect` da un altro filo, come fa `AiHttp`): la lettura ferma si sblocca,
+   * l'annullamento arriva come `CancellationException` e non parte nessun altro salto.
+   */
+  suspend fun fetch(url: String, guard: (String) -> Unit): Document {
     // Gli spazi e i caratteri che il modello lascia negli URL: Jsoup li codificava da se', `URI` no.
     var current = url.trim().replace(" ", "%20").replace("|", "%7C").replace("\"", "%22")
     repeat(MAX_REDIRECTS + 1) {
-      guard(current)
-      val response = Jsoup.connect(current)
-        .userAgent(USER_AGENT)
-        .timeout(12_000)
-        .maxBodySize(MAX_BODY_BYTES)
-        .followRedirects(false)
-        .ignoreHttpErrors(true)
-        .method(Connection.Method.GET)
-        .execute()
-      val status = response.statusCode()
-      if (status in 300..399) {
-        val location = response.header("Location") ?: throw Refused("redirect senza destinazione")
-        current = URI(current).resolve(location).toString()
-        return@repeat
+      withContext(Dispatchers.IO) { guard(current) }
+      val hop = request(current)
+      when {
+        hop.status in 300..399 -> {
+          val location = hop.location ?: throw Refused("redirect senza destinazione")
+          current = URI(current).resolve(location).toString()
+        }
+        hop.status >= 400 || hop.status < 200 -> throw IllegalStateException("il sito ha risposto ${hop.status}")
+        else -> return Jsoup.parse(ByteArrayInputStream(hop.body), hop.charset, current)
       }
-      if (status >= 400) throw IllegalStateException("il sito ha risposto $status")
-      return response.parse()
     }
     throw Refused("troppi redirect")
   }
+
+  /** Un salto: lo stato, la destinazione di un redirect, il corpo (solo per un 2xx) e la sua codifica. */
+  private class Hop(val status: Int, val location: String?, val body: ByteArray, val charset: String?)
+
+  private suspend fun request(url: String): Hop {
+    val connection = URL(url).openConnection() as HttpURLConnection
+    connection.instanceFollowRedirects = false
+    connection.connectTimeout = TIMEOUT_MILLIS
+    connection.readTimeout = TIMEOUT_MILLIS
+    connection.useCaches = false
+    connection.requestMethod = "GET"
+    connection.setRequestProperty("User-Agent", USER_AGENT)
+    connection.setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+    return try {
+      cancellable(connection) {
+        val status = connection.responseCode
+        val location = connection.getHeaderField("Location")
+        if (status !in 200..299) {
+          Hop(status, location, ByteArray(0), null)
+        } else {
+          val type = connection.contentType
+          if (!readable(type)) throw IllegalStateException("non e' una pagina da leggere: ${type?.substringBefore(';')?.trim()}")
+          val raw = connection.inputStream
+          val input = if (connection.contentEncoding.equals("gzip", ignoreCase = true)) GZIPInputStream(raw) else raw
+          Hop(status, location, input.use { capped(it) }, charsetOf(type))
+        }
+      }
+    } finally {
+      connection.disconnect()
+    }
+  }
+
+  /**
+   * [block] (che blocca sul trasporto) su IO; se la coroutine si annulla, il trasporto si chiude da qui e l'annullamento
+   * passa appena la lettura ferma si sblocca.
+   */
+  private suspend fun <T> cancellable(connection: HttpURLConnection, block: () -> T): T = coroutineScope {
+    val work = async(Dispatchers.IO) {
+      try {
+        block()
+      } catch (e: Throwable) {
+        // La lettura fallita perche' il trasporto l'ha chiuso l'annullamento e' un annullamento, non un guasto di rete
+        // (altrimenti l'errore di I/O prenderebbe il posto della cancellazione del padre).
+        if (!isActive) throw CancellationException("lettura chiusa dall'annullamento").apply { initCause(e) }
+        throw e
+      }
+    }
+    try {
+      work.await()
+    } catch (e: CancellationException) {
+      connection.disconnect()
+      throw e
+    }
+  }
+
+  /** Al piu' [MAX_BODY_BYTES]: oltre, il resto non si scarica (come `maxBodySize` di Jsoup). */
+  private fun capped(input: InputStream): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (out.size() < MAX_BODY_BYTES) {
+      val n = input.read(buffer, 0, minOf(buffer.size, MAX_BODY_BYTES - out.size()))
+      if (n < 0) break
+      out.write(buffer, 0, n)
+    }
+    return out.toByteArray()
+  }
+
+  /** Un testo da leggere come pagina (come Jsoup): i tipi `text/...`, gli XML, o un tipo non detto. */
+  private fun readable(type: String?): Boolean {
+    val mime = type?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+    return mime.isEmpty() || mime.startsWith("text/") || Regex("^(application|text)/[a-z0-9.+-]*xml$").matches(mime)
+  }
+
+  /** La codifica dichiarata, se Java la conosce; altrimenti la sceglie Jsoup (dal documento, o UTF-8). */
+  private fun charsetOf(type: String?): String? =
+    type?.let { Regex("charset=\\s*\"?([^\";\\s]+)", RegexOption.IGNORE_CASE).find(it)?.groupValues?.get(1) }
+      ?.takeIf { runCatching { Charset.isSupported(it) }.getOrDefault(false) }
 
   fun check(url: String) {
     val uri = runCatching { URI(url) }.getOrNull() ?: throw Refused("indirizzo non valido")

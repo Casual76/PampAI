@@ -205,7 +205,10 @@ class MainActivity : ComponentActivity() {
   }
 
   companion object {
-    /** SCHELETRO (C10): torna alla home di PampAI (l'Activity di passaggio, `Target.Home`). */
+    /**
+     * F12.pampai.4a1 (C10): solo la home di PampAI, da qualunque pagina (l'Activity di passaggio dell'assistenza per
+     * `AiAssistChatLink.Target.Home`): nessuna conversazione si apre o cambia.
+     */
     const val EXTRA_HOME = "dev.pampa.pampai.extra.HOME"
 
     /**
@@ -223,8 +226,9 @@ class MainActivity : ComponentActivity() {
       if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return null
       val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
       val shared = sharedOf(intent)
-      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null) return null
-      listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
+      val home = runCatching { intent.getBooleanExtra(EXTRA_HOME, false) }.getOrDefault(false)
+      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home) return null
+      listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, EXTRA_HOME, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
         .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
         .forEach(intent::removeExtra)
       return EntryRequest(
@@ -236,6 +240,7 @@ class MainActivity : ComponentActivity() {
         last = last,
         sharedText = shared?.first,
         sharedUris = shared?.second.orEmpty(),
+        home = home,
       )
     }
 

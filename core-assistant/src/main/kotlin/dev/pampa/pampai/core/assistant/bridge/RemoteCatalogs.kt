@@ -128,7 +128,11 @@ class RemoteCatalogs @Inject constructor(
   }
 }
 
-/** SCHELETRO (C3): un'app collegata preparata. */
+/**
+ * Un'app collegata preparata: il set per la chat ([mounted], col ponte delle fonti), cosa mostrare nelle impostazioni
+ * ([app]) e, solo per le fonti protette, il set di sola lettura per le domande che l'app fa **sui propri dati**
+ * ([assistCaller], C3).
+ */
 internal data class PreparedHost<C>(
   val mounted: RemoteToolSet<C>?,
   val app: ConnectedApp,
@@ -147,6 +151,11 @@ internal fun <C> prepareHost(
 ): PreparedHost<C> {
   val gated = catalog?.let { SourceBridgePolicy.catalog(it, agreement) }
   val mounted = gated?.let { mount(SourceBridgeCalls(calls, it), it, host, variant, raw = catalog) }
+  val assistCaller = if (catalog != null && gated != null && SourceBridgePolicy.protectedSource(gated)) {
+    assistCallerSet(calls, gated, catalog, host, variant)
+  } else {
+    null
+  }
   val app = ConnectedApp(
     packageName = packageName,
     label = catalog?.appLabel ?: label,
@@ -156,7 +165,35 @@ internal fun <C> prepareHost(
     toolCount = mounted?.tools?.size ?: 0,
     hint = catalog?.hint,
   )
-  return PreparedHost(mounted, app)
+  return PreparedHost(mounted, app, assistCaller)
+}
+
+/**
+ * F12.pampai.4a1 · C3: il set di una fonte protetta (ClasseViva, Fluidify) per le domande che l'app fa ad Aria sui
+ * **propri** dati. Il ponte e' di sola lettura ([AssistCallerReadBridgeCalls]) dentro la guardia di PA-24
+ * ([ProvaWrites.guard]); i segni di scrittura del catalogo grezzo non si abbassano mai (`action`, `needsConfirmation`,
+ * `longRunning` del grezzo **o** del normalizzato): uno strumento nuovo che scrive resta una scrittura, e la tabella delle
+ * domande delle app lo tiene fuori. La chat di PampAI non lo usa (resta su [SourceBridgeCalls]).
+ */
+internal fun <C> assistCallerSet(
+  calls: BridgeCalls,
+  gated: RemoteCatalog,
+  raw: RemoteCatalog,
+  host: RemoteToolHost<C>,
+  variant: PampaiVariant,
+): RemoteToolSet<C> {
+  val flagged = gated.copy(
+    tools = gated.tools.map { tool ->
+      val original = raw.tools.firstOrNull { it.name == tool.name }
+      tool.copy(
+        action = tool.action || original?.action == true,
+        needsConfirmation = tool.needsConfirmation || original?.needsConfirmation == true,
+        longRunning = tool.longRunning || original?.longRunning == true,
+      )
+    },
+  )
+  val bridge = ProvaWrites.guard(AssistCallerReadBridgeCalls(calls, flagged, raw), flagged, variant, raw)
+  return RemoteToolSet.of(bridge, ProvaWrites.offered(variant, flagged, raw), host)
 }
 
 /**

@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -50,8 +51,15 @@ class PampaiAssistHosting internal constructor(
     build(context, LazyExecutor(executor), history, readiness::state, devBuild = variant.testBuild)
   }
 
-  /** Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. */
-  suspend fun memory(method: String, json: String, caller: AiMemoryCaller): String = memoryInbox.get().handle(method, json, caller)
+  /**
+   * Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. C12 (PA-22): prima
+   * che l'avvio dei dati sia usabile (o dopo un avvio fallito) la cassetta non si apre, e con lei il database: l'app riceve
+   * «non consentito», come quando la memoria e' spenta.
+   */
+  suspend fun memory(method: String, json: String, caller: AiMemoryCaller): String {
+    if (!dataUsable()) return AiMemoryProposalResult(AiMemoryProposalResult.OutcomeNotAllowed).toJson()
+    return memoryInbox.get().handle(method, json, caller)
+  }
 
   /** L'esecutore vero alla prima domanda; il contratto si dichiara subito (l'ospite lo legge alla negoziazione). */
   private class LazyExecutor(private val real: dagger.Lazy<AssistExecutor>) : AiAssistExecutor {

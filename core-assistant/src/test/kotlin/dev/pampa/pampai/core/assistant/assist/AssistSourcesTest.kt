@@ -90,8 +90,13 @@ class AssistSourcesTest {
     AiAssistRequest.ToolsCaller to true, AiAssistRequest.ToolsCallerOnly to true,
   )
 
-  private fun refusedInPrepare(rules: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistToolRules, name: String): Boolean = try {
-    runBlocking { AssistToolGuard(rules, holder.catalog.value.registry).prepare(ToolCall("c-1", name, JsonObject(emptyMap()))) }
+  /**
+   * `prepareToolExecution` per [name]: di serie sul registro **della domanda** (come in produzione); con [chat] vero sul
+   * registro della chat, cioe' anche per un nome che il modello conosce da li'.
+   */
+  private fun refusedInPrepare(rules: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistToolRules, name: String, chat: Boolean = false): Boolean = try {
+    val registry = if (chat) holder.catalog.value.registry else AssistCatalog.registry(holder.catalog.value, rules)
+    runBlocking { AssistToolGuard(rules, registry).prepare(ToolCall("c-1", name, JsonObject(emptyMap()))) }
     false
   } catch (e: AssistToolRefused) {
     true
@@ -124,6 +129,10 @@ class AssistSourcesTest {
       assertTrue(refusedInPrepare(rules, "cv_apri"))
       assertTrue(refusedInPrepare(rules, "cv_segna_tutto_letto"))
       assertFalse(refusedInPrepare(rules, "cv_voti"))
+      // Anche dal registro della chat: la scrittura nota non passa la tabella. (La scrittura col nome nuovo li' ha i
+      // segni abbassati dalle regole della chat, che restano com'erano: non e' nel catalogo della domanda, e il suo ponte
+      // senza il turno della chat non parte comunque.)
+      assertTrue(refusedInPrepare(rules, "cv_apri", chat = true))
     }
   }
 
@@ -163,7 +172,10 @@ class AssistSourcesTest {
       val admitted = AssistCatalog.registry(holder.catalog.value, rules).tools.map { it.name }
       assertTrue("$untrusted: $admitted", admitted.none { it.startsWith("cv_") || it.startsWith("fluidify_") })
       assertTrue("$untrusted: $admitted", CALLER_READ in admitted)
-      listOf("cv_voti", "fluidify_libreria_cerca").forEach { assertTrue("$untrusted $it", refusedInPrepare(rules, it)) }
+      listOf("cv_voti", "fluidify_libreria_cerca").forEach {
+        assertTrue("$untrusted $it", refusedInPrepare(rules, it))
+        assertTrue("$untrusted $it (registro della chat)", refusedInPrepare(rules, it, chat = true))
+      }
     }
   }
 

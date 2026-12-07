@@ -46,7 +46,12 @@ class MountedCatalog(
   val rawLocal: List<AiTool<PampaiToolContext>> = emptyList(),
   /** F12.pampai.4a1 · Le app collegate montate, coi loro `RemoteTool` grezzi (vedi [rawLocal]). */
   val rawSets: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
-  /** SCHELETRO (C3). */
+  /**
+   * F12.pampai.4a1 · C3: le app collegate come le vede l'esecutore delle domande delle altre app: [rawSets], con le fonti
+   * protette (ClasseViva, Fluidify) sul loro set di sola lettura per l'app che chiede sui propri dati
+   * (`RemoteCatalogs.assistCallerSet`). La tabella ([dev.pampa.pampai.core.assistant.assist.AssistToolTable]) le tiene
+   * comunque fuori per ogni altra app.
+   */
   val assistSets: List<RemoteToolSet<PampaiToolContext>> = rawSets,
 ) {
   val categories: List<AiToolCategory> get() = registry.categories
@@ -158,10 +163,13 @@ class RegistryHolder @Inject constructor(
 
   /** Le app collegate montano e smontano i loro tool da qui. */
   fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>, assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList()) {
-    current.value = build(sets)
+    current.value = build(sets, assistCallers)
   }
 
-  private fun build(offered: List<RemoteToolSet<PampaiToolContext>>): MountedCatalog {
+  private fun build(
+    offered: List<RemoteToolSet<PampaiToolContext>>,
+    assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+  ): MountedCatalog {
     val local: List<AiTool<PampaiToolContext>> = ariaTools() + calcTools() + webTools() + screenTools() +
       clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools() + musicTools(variant)
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
@@ -172,8 +180,12 @@ class RegistryHolder @Inject constructor(
     // menu' del modello e' una porta su una stanza vuota.
     val registry = ToolRegistry(tools, declaredGroups(tools, sets), actionGroup = null)
     // F12.pampai.4a1: gli stessi strumenti grezzi, per il catalogo delle domande delle altre app (AssistCatalog).
+    // C3: per una fonte protetta montata, le domande delle app usano il suo set di sola lettura (stessa app, stessa autorita').
+    val assistSets = sets.map { set ->
+      assistCallers.firstOrNull { it.catalog.packageName == set.catalog.packageName && it.catalog.authority == set.catalog.authority } ?: set
+    }
     return MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), preRules(sets), sets.map { it.catalog.packageName }.toSet(),
-      rawLocal = guarded, rawSets = sets)
+      rawLocal = guarded, rawSets = sets, assistSets = assistSets)
   }
 
   /**

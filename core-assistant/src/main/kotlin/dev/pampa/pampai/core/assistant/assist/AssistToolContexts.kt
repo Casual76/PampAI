@@ -47,7 +47,14 @@ class AssistToolContexts @Inject constructor(
   private val aiSettings: AiSettingsStore,
   private val variant: PampaiVariant,
 ) {
-  fun create(call: AiAssistCall, provider: ReadyProvider?, summary: String, connected: Set<String>): PampaiToolContext = PampaiToolContext(
+  fun create(
+    call: AiAssistCall,
+    provider: ReadyProvider?,
+    summary: String,
+    connected: Set<String>,
+    /** C1: la lingua gia' controllata ([AssistExecutor.safeLanguage]), la stessa della domanda e del sistema. */
+    language: String = AssistExecutor.safeLanguage(call.language),
+  ): PampaiToolContext = PampaiToolContext(
     app = context,
     zone = ZoneId.systemDefault(),
     locale = Locale.getDefault(),
@@ -63,7 +70,7 @@ class AssistToolContexts @Inject constructor(
     provider = provider,
     deepCapabilities = provider?.let { it.capabilities(it.model(ModelTier.DEEP)) } ?: ModelCapabilities.TEXT_ONLY,
     conversationId = NO_CONVERSATION,
-    language = call.language.ifBlank { "it" },
+    language = language,
     capabilitiesSummary = { summary },
     screen = null,
     permissions = permissions,
