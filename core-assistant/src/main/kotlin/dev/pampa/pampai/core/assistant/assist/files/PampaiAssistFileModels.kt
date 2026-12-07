@@ -3,6 +3,8 @@ package dev.pampa.pampai.core.assistant.assist.files
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileModels
+import dev.antigravity.fluidengine.ai.keys.AiDefaults
+import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -28,9 +30,11 @@ import kotlinx.coroutines.runBlocking
  * Il modello ([choose]):
  * - per una chat che c'e' gia', quello scelto per la chat (`selectedProvider`/`selectedModel`) se il servizio ha ancora la
  *   chiave verificata e «Solo modelli gratuiti» lo ammette;
- * - altrimenti il modello per i documenti e le domande difficili (il profondo, o quello della chat se il profondo non e'
- *   scelto) del primo servizio nell'ordine dell'utente con la chiave verificata e ammesso da «Solo modelli gratuiti»,
- *   come `ModelSelection` e `AssistExecutor.providersFor`.
+ * - altrimenti, servizio per servizio nell'ordine dell'utente (solo con la chiave verificata), il primo modello ammesso
+ *   da «Solo modelli gratuiti» fra: il profondo, quello della chat e, per OpenRouter, quelli che userebbe
+ *   `ProviderFactory` (L5): coi soli gratuiti i gratuiti del piano e il router dei gratuiti, senza l'interruttore la
+ *   riserva della chat. Cosi' OpenRouter con «Solo modelli gratuiti» e un profondo a pagamento (o i default) ha sempre un
+ *   modello, come la chat.
  * - Null: nessun servizio pronto, i file ora non si leggono.
  *
  * `officeVerified` resta spento (Office non e' provato su un servizio vero) e il «Supporto visivo» non entra: nessuna
@@ -76,10 +80,29 @@ class PampaiAssistFileModels internal constructor(
       }
     }
     for (provider in verified) {
-      val model = (current.deepModel(provider) ?: current.chatModel(provider))?.takeIf { it.isNotBlank() } ?: continue
-      choice(current, provider, model)?.let { return it }
+      for (model in candidates(current, provider)) {
+        choice(current, provider, model)?.let { return it }
+      }
     }
     return null
+  }
+
+  /** L5: i modelli da provare per [provider], nell'ordine, senza vuoti ne' doppioni (come `ProviderFactory`). */
+  private suspend fun candidates(current: AiSettings, provider: ProviderId): List<String> {
+    val out = LinkedHashSet<String>()
+    current.deepModel(provider)?.let(out::add)
+    current.chatModel(provider)?.let(out::add)
+    if (provider == ProviderId.OPENROUTER) {
+      if (AiFreeOnly.applies(current, provider)) {
+        val free = AiFreeOnly.limit(current, runCatching { catalogue(provider) }.getOrNull())
+        free.deep?.let(out::add)
+        free.chat?.let(out::add)
+        out += AiDefaults.OPENROUTER_FREE_ROUTER
+      } else {
+        out += AiDefaults.OPENROUTER_CHAT_FALLBACK
+      }
+    }
+    return out.filter { it.isNotBlank() }
   }
 
   override fun capabilities(caller: AiAssistCaller, chatId: String?): AiAssistFileCapabilities? = try {

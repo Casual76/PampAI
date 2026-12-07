@@ -19,10 +19,12 @@ import javax.inject.Singleton
  * - `tmp/` i temporanei dei file in arrivo (`.part`), `kept/` le copie tenute (`.bin`): **nomi a caso** in base64url,
  *   mai il nome del file dell'utente (SEC-35).
  * - [keep] sposta il temporaneo fra le copie; se la rinomina non riesce (filesystem diversi) copia, porta i byte sul
- *   disco, controlla la lunghezza e solo allora toglie il temporaneo.
- * - [delete] accetta solo percorsi dentro lo spazio delle copie (un percorso fuori, anche con `..`, e' una
- *   `IOException`); se il file non se ne va **segna il percorso** in `assist_pending_deletes` e lancia, cosi' l'ospite
- *   dell'engine conserva il percorso e riprova; una cancellazione riuscita (o un file gia' sparito) toglie il segno.
+ *   disco, controlla la lunghezza e solo allora toglie il temporaneo; una copia a meta' (un errore durante la copia) va
+ *   via subito (L9).
+ * - [delete] accetta solo file dentro lo spazio delle copie, col loro percorso vero (un percorso fuori, anche con `..`,
+ *   o una cartella come `kept/` e' una `IOException`, L9); se il file non se ne va **segna il percorso** in
+ *   `assist_pending_deletes` e lancia, cosi' l'ospite dell'engine conserva il percorso e riprova; se non si riesce
+ *   nemmeno a segnarlo lancia [CopyNotQueuedException]. Una cancellazione riuscita (o un file gia' sparito) toglie il segno.
  * - [retryPendingDeletes] riprova le cancellazioni segnate (anche dopo un riavvio), [sweepOrphans] toglie le copie che
  *   nessuna chat tiene piu', ma non quelle appena create (la grazia di [orphanGraceMillis]: la copia nasce un attimo
  *   prima della sua chat), [cleanTemps] i temporanei all'avvio.
@@ -60,18 +62,21 @@ class PampaiAssistFileStorage internal constructor(
     var target = File(keptDir, name() + ".bin")
     while (target.exists()) target = File(keptDir, name() + ".bin")
     if (!temp.renameTo(target)) {
-      val length = temp.length()
-      temp.inputStream().use { input ->
-        FileOutputStream(target).use { out ->
-          input.copyTo(out)
-          out.flush()
-          // Al disco se il filesystem lo permette; la lunghezza si controlla comunque prima di togliere il temporaneo.
-          runCatching { out.fd.sync() }
+      try {
+        val length = temp.length()
+        temp.inputStream().use { input ->
+          FileOutputStream(target).use { out ->
+            input.copyTo(out)
+            out.flush()
+            // Al disco se il filesystem lo permette; la lunghezza si controlla comunque prima di togliere il temporaneo.
+            runCatching { out.fd.sync() }
+          }
         }
-      }
-      if (target.length() != length) {
+        if (target.length() != length) throw IOException("copia incompleta")
+      } catch (t: Throwable) {
+        // L9: niente copie a meta' fra le tenute.
         runCatching { target.delete() }
-        throw IOException("copia incompleta")
+        throw t
       }
       runCatching { temp.delete() }
     }
@@ -90,7 +95,11 @@ class PampaiAssistFileStorage internal constructor(
       e
     }
     if (failure != null || f.exists()) {
-      pending.addPending(f.path, (failure ?: IOException()).let { it::class.java.simpleName })
+      try {
+        pending.addPending(f.path, (failure ?: IOException()).let { it::class.java.simpleName })
+      } catch (e: Exception) {
+        throw CopyNotQueuedException(e)
+      }
       throw IOException("copia non tolta: da riprovare", failure)
     }
     runCatching { pending.removePending(f.path) }
@@ -132,12 +141,16 @@ class PampaiAssistFileStorage internal constructor(
     return removed
   }
 
-  /** Il file di [path], solo se sta dentro lo spazio delle copie. */
+  /**
+   * Il file di [path] col suo percorso vero (L9: quello controllato e' quello che si usa), solo se sta dentro lo spazio
+   * delle copie e non e' una cartella.
+   */
   private fun inside(path: String): File {
     val base = root.canonicalFile
     val f = File(path).canonicalFile
     if (!f.path.startsWith(base.path + File.separator)) throw IOException("copia fuori dalla cartella")
-    return File(path)
+    if (f.isDirectory) throw IOException("una cartella non e' una copia")
+    return f
   }
 
   companion object {
@@ -149,3 +162,6 @@ class PampaiAssistFileStorage internal constructor(
     const val ORPHAN_GRACE_MILLIS: Long = 10L * 60_000L
   }
 }
+
+/** L9: una copia che non e' andata via e che non si e' riusciti nemmeno a segnare in `assist_pending_deletes`. */
+class CopyNotQueuedException(cause: Throwable) : IOException("copia non tolta e non segnata", cause)

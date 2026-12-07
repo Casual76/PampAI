@@ -74,9 +74,14 @@ class PampaiAssistHosting internal constructor(
     },
   )
 
-  val host: AiAssistHost by lazy {
+  private val hostLazy = lazy {
     build(context, LazyExecutor(executor, history), history, readiness::state, devBuild = variant.testBuild, files = files?.invoke())
   }
+
+  val host: AiAssistHost by hostLazy
+
+  /** L9: l'ospite c'e' gia' (la sua pulizia di quando nasce e' gia' passata). */
+  val hostBuilt: Boolean get() = hostLazy.isInitialized()
 
   /**
    * Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. C12 (PA-22): prima

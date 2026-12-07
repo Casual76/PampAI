@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -51,8 +52,21 @@ interface AssistPendingDeletes {
  * - [put] **sostituisce** la voce in una transazione e conserva i metadati di PampAI (gli strumenti, il modello scelto,
  *   il titolo, da dove viene) di una chat che c'era gia'.
  * - **PA-22**: niente database prima dell'avvio dei dati. Chi chiede prima aspetta al piu' qualche secondo (meno sul
- *   filo principale); se i dati non arrivano una lettura vede «nessuna chat» e una scrittura lancia. Il passo della
+ *   filo principale); se i dati non arrivano una lettura vede «nessuna chat» e una scrittura lancia. Le letture in tempo
+ *   reale ([observeChats], [observeChat], [observeTurns]) aspettano l'avvio prima di aprire il database. Il passo della
  *   pulizia dell'avvio lavora dentro [duringStartup], col database gia' aperto.
+ * - **Le scritture di PampAI** ([mutate]) passano su [io] prima di prendere il lucchetto: mai un blocco sul filo di chi
+ *   chiama (il filo principale di un ViewModel).
+ * - **La guardia delle revoche** (L2, come K4 di `AssistHistoryStore`, senza l'orologio): «Dimentica l'app»
+ *   ([beginOwnerRevoke], [endOwnerRevoke]), «Togli la cronologia» ([advanceOwnerGeneration]) e «Svuota tutto»
+ *   ([advanceAllGeneration]) alzano la generazione minima accettata sotto lo stesso lucchetto di [put]. Una chat nasce con
+ *   la generazione del suo primo [put]; un [put] di una chat tolta (anche dall'ospite: una chat in attesa fermata dalla
+ *   revoca), di una chat di prima della revoca, durante «Dimentica l'app» o prima che l'app abbia di nuovo il si' **non
+ *   scrive** e toglie subito la copia che porta (con l'archivio delle copie, [copies]; se non va via resta in
+ *   `assist_pending_deletes`). Cosi' un file arrivato a meta' di una revoca non fa riapparire ne' la chat ne' la copia.
+ * - **`last` non torna indietro** (L4): un [put] con un'ultima domanda piu' vecchia di quella salvata (l'ospite che
+ *   finisce tardi una domanda dell'app, dopo una scritta in PampAI) conta la domanda ma tiene la `last` piu' nuova;
+ *   l'ordine e' quello dei turni (`assist_chat_turns.seq`), poi l'ora.
  * - Mai nomi di file, `chatId`, percorsi o testi nei log (SEC-35): qui non si scrive nessun log.
  */
 @Singleton
@@ -66,10 +80,12 @@ class AssistChatStore internal constructor(
   private val copies: () -> dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage? = { null },
 ) : AiAssistChatStore, AssistPendingDeletes {
 
-  @Inject constructor(database: dagger.Lazy<PampaiDatabase>, startup: DataStartup) : this(
+  @Inject constructor(database: dagger.Lazy<PampaiDatabase>, startup: DataStartup, storage: dagger.Lazy<PampaiAssistFileStorage>) : this(
     database = { database.get() },
     ready = { startup.usable },
     awaitReady = { millis -> withTimeoutOrNull(millis) { startup.state.first { it.usable } } != null },
+    // L2/L9: l'archivio delle copie (pigro: l'archivio prende il registro per la coda delle cancellazioni).
+    copies = { storage.get() },
   )
 
   private val startupDepth = AtomicInteger()
@@ -98,10 +114,20 @@ class AssistChatStore internal constructor(
     return synchronized(this) { runBlocking(io) { dao().block() } }
   }
 
-  /** Una scrittura di PampAI (sospesa): lo stesso lucchetto dell'ospite, il lavoro su [io]. */
+  /**
+   * Una scrittura di PampAI (sospesa): prima su [io] (L7: mai il lucchetto o il database sul filo di chi chiama), poi lo
+   * stesso lucchetto dell'ospite.
+   */
   private suspend fun <T> mutate(block: suspend AssistChatDao.() -> T): T {
     if (!usable() && !awaitReady(WAIT_MILLIS)) error("dati non pronti")
-    return synchronized(this) { runBlocking(io) { dao().block() } }
+    return withContext(io) { synchronized(this@AssistChatStore) { runBlocking(io) { dao().block() } } }
+  }
+
+  /** L7 (PA-22): le letture in tempo reale aprono il database solo dopo l'avvio dei dati. */
+  private suspend fun awaitUsable() {
+    while (!usable()) {
+      if (awaitReady(WAIT_MILLIS)) break
+    }
   }
 
   private suspend fun <T> query(block: suspend AssistChatDao.() -> T): T {
@@ -114,16 +140,29 @@ class AssistChatStore internal constructor(
   override fun get(chatId: String): AiAssistChatRecord? = read(null) { get(chatId)?.toRecord() }
 
   override fun put(record: AiAssistChatRecord) {
-    write {
+    val refused = write {
       database().withTransaction {
         val old = get(record.chatId)
-        upsert(record.toEntity(old))
+        // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
+        if (refuses(record, old)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
+        upsert(record.toEntity(old, keepLast = old != null && olderLast(old, record)))
+        null
       }
     }
+    // La copia che la voce rifiutata portava non la tiene nessuno: via subito (fuori dalla transazione).
+    refused?.path?.let(::discard)
   }
 
   override fun remove(chatId: String) {
     write { removeChat(chatId) }
+  }
+
+  /** Un [put] rifiutato dalla guardia: la copia nuova che portava (null se nessuna, o se e' quella della riga). */
+  private class Refused(val path: String?)
+
+  /** Toglie una copia che nessuna chat tiene; una cancellazione fallita resta in `assist_pending_deletes`. */
+  private fun discard(path: String) {
+    runCatching { copies()?.delete(path) }
   }
 
   /**
@@ -165,24 +204,37 @@ class AssistChatStore internal constructor(
 
   suspend fun chatsOf(owner: String): List<AssistChatEntity> = query { byOwner(owner) }
 
-  fun observeChats(): Flow<List<AssistChatEntity>> = flow { emitAll(dao().observeAll()) }
+  fun observeChats(): Flow<List<AssistChatEntity>> = flow {
+    awaitUsable()
+    emitAll(dao().observeAll())
+  }
 
-  fun observeChat(chatId: String): Flow<AssistChatEntity?> = flow { emitAll(dao().observe(chatId)) }
+  fun observeChat(chatId: String): Flow<AssistChatEntity?> = flow {
+    awaitUsable()
+    emitAll(dao().observe(chatId))
+  }
 
   suspend fun turns(chatId: String): List<AssistChatTurnEntity> = query { turns(chatId) }
 
-  fun observeTurns(chatId: String): Flow<List<AssistChatTurnEntity>> = flow { emitAll(dao().observeTurns(chatId)) }
+  fun observeTurns(chatId: String): Flow<List<AssistChatTurnEntity>> = flow {
+    awaitUsable()
+    emitAll(dao().observeTurns(chatId))
+  }
 
   /**
-   * Il turno in coda alla chat, col numero dopo l'ultimo ([AssistChatTurnEntity.seq] si ignora). Null se la chat non c'e'
-   * piu' (tolta mentre la domanda finiva): un turno non resta mai senza la sua chat.
+   * Il turno in coda alla chat, col numero dopo l'ultimo ([AssistChatTurnEntity.seq] si ignora), e per una domanda
+   * scritta in PampAI ([last]) il contatore e l'ultima domanda della chat: **insieme o niente** (L6), in una transazione.
+   * Null se la chat non c'e' piu' (tolta mentre la domanda finiva): un turno non resta mai senza la sua chat. Un errore
+   * del database esce (chi chiama non conta un successo che non si e' salvato).
    */
-  suspend fun appendTurn(turn: AssistChatTurnEntity): AssistChatTurnEntity? = mutate {
+  suspend fun appendTurn(turn: AssistChatTurnEntity, last: AiAssistChatLast? = null): AssistChatTurnEntity? = mutate {
     database().withTransaction {
       if (get(turn.chatId) == null) return@withTransaction null
       val seq = lastSeq(turn.chatId) + 1
       val saved = turn.copy(id = 0L, seq = seq)
-      saved.copy(id = insertTurn(saved))
+      val id = insertTurn(saved)
+      last?.let { l -> recordLast(turn.chatId, l, turn.createdAtMillis) }
+      saved.copy(id = id)
     }
   }
 
@@ -196,27 +248,149 @@ class AssistChatStore internal constructor(
   /** Il termine nuovo della copia; falso se la copia non c'e' piu'. */
   suspend fun renewFileExpiry(chatId: String, untilMillis: Long): Boolean = mutate { renewFileExpiry(chatId, untilMillis) > 0 }
 
+  /**
+   * L9: la copia della chat non c'e' piu' (scaduta, o sparita dal disco): la riga lo dice subito ([atMillis]) e la chat
+   * continua come testo; la copia, se c'e' ancora, va via (o resta in `assist_pending_deletes`). Falso se non c'era.
+   */
+  suspend fun markFileExpired(chatId: String, atMillis: Long): Boolean {
+    val path = mutate {
+      database().withTransaction {
+        val path = get(chatId)?.filePath ?: return@withTransaction null
+        if (expireFile(chatId, atMillis) > 0) path else null
+      }
+    } ?: return false
+    withContext(io) { discard(path) }
+    return true
+  }
+
   suspend fun setFileTokens(chatId: String, tokens: Int) {
     mutate { setFileTokens(chatId, tokens) }
   }
 
-  /** Una domanda scritta in PampAI: il contatore e l'ultima domanda della chat (`AiAssistChatRecord.last`). */
+  /**
+   * Una domanda scritta in PampAI: il contatore e l'ultima domanda della chat (`AiAssistChatRecord.last`), che non torna
+   * mai indietro (L4).
+   */
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?) {
-    mutate { recordQuestion(chatId, question, answer, outcome, atMillis, requestId) }
+    mutate { database().withTransaction { recordLast(chatId, AiAssistChatLast(question, answer, outcome, requestId), atMillis) } }
   }
 
-  // ── L2 · la guardia delle revoche (scheletro: prove rosse) ─────────────────────────────────────────────────
+  /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4). */
+  private suspend fun AssistChatDao.recordLast(chatId: String, last: AiAssistChatLast, atMillis: Long) {
+    val old = get(chatId) ?: return
+    if (older(chatId, last.requestId, old.lastRequestId, atMillis, old.lastAtMillis)) {
+      countQuestion(chatId)
+    } else {
+      recordQuestion(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
+    }
+  }
 
-  fun beginOwnerRevoke(owner: String) = Unit
+  /** L4: la `last` di [record] e' piu' vecchia di quella di [old]? */
+  private suspend fun AssistChatDao.olderLast(old: AssistChatEntity, record: AiAssistChatRecord): Boolean {
+    val last = record.last ?: return false
+    return older(old.chatId, last.requestId, old.lastRequestId, record.lastAtMillis, old.lastAtMillis)
+  }
 
-  fun endOwnerRevoke(owner: String, isAllowed: () -> Boolean) = Unit
+  /**
+   * L4: la domanda [incoming] viene prima di quella salvata ([stored])? L'ordine dei turni della chat (`seq`), se ci sono
+   * tutti e due; se no l'ora. La stessa domanda non e' mai piu' vecchia di se'.
+   */
+  private suspend fun AssistChatDao.older(chatId: String, incoming: String?, stored: String?, atMillis: Long?, storedAtMillis: Long?): Boolean {
+    if (incoming != null && incoming == stored) return false
+    if (incoming != null && stored != null) {
+      val a = turnSeq(chatId, incoming)
+      val b = turnSeq(chatId, stored)
+      if (a != null && b != null) return a < b
+    }
+    return atMillis != null && storedAtMillis != null && atMillis < storedAtMillis
+  }
 
-  fun advanceOwnerGeneration(owner: String) = Unit
+  // ── L2 · la guardia delle revoche ─────────────────────────────────────────────────────────────────────────
+  //
+  // Lo stato vive in memoria, sotto [guardLock] (mai tenuto mentre si usa il database). Chi lo cambia prende prima anche
+  // il lucchetto delle scritture (lo stesso di [put]): un [put] gia' partito finisce prima, quelli dopo vedono il numero
+  // nuovo, e la lista delle chat da togliere letta dopo la contiene.
 
-  fun advanceAllGeneration() = Unit
+  private val guardLock = Any()
+  private var generation = 0L
+  private var minForAll = 0L
+  private val minByOwner = HashMap<String, Long>()
+  private val revoking = HashMap<String, Int>()
+  private val gates = HashMap<String, () -> Boolean>()
+  private val chatGenerations = bounded<Long>()
+  private val removed = bounded<Boolean>()
+
+  /** «Dimentica l'app» comincia: finche' non finisce, nessuna scrittura delle chat di [owner]. */
+  fun beginOwnerRevoke(owner: String) {
+    synchronized(this) {
+      synchronized(guardLock) { revoking[owner] = (revoking[owner] ?: 0) + 1 }
+    }
+  }
+
+  /**
+   * «Dimentica l'app» e' finita: le chat di [owner] di prima non tornano, e una chat nuova nasce solo quando l'app ha di
+   * nuovo il si' ([isAllowed]).
+   */
+  fun endOwnerRevoke(owner: String, isAllowed: () -> Boolean) {
+    synchronized(this) {
+      synchronized(guardLock) {
+        minByOwner[owner] = ++generation
+        gates[owner] = isAllowed
+        val left = (revoking[owner] ?: 1) - 1
+        if (left <= 0) revoking.remove(owner) else revoking[owner] = left
+      }
+    }
+  }
+
+  /** «Togli la cronologia» (e «Dimentica l'app»): le chat di [owner] di adesso non tornano. */
+  fun advanceOwnerGeneration(owner: String) {
+    synchronized(this) {
+      synchronized(guardLock) { minByOwner[owner] = ++generation }
+    }
+  }
+
+  /** «Svuota tutto»: nessuna chat di adesso torna. */
+  fun advanceAllGeneration() {
+    synchronized(this) {
+      synchronized(guardLock) { minForAll = ++generation }
+    }
+  }
 
   /** La generazione minima accettata per [owner] (per le prove). */
-  internal fun acceptedGeneration(owner: String): Long = 0L
+  internal fun acceptedGeneration(owner: String): Long = synchronized(guardLock) { minFor(owner) }
+
+  private fun minFor(owner: String): Long = maxOf(minByOwner[owner] ?: 0L, minForAll)
+
+  /**
+   * Sotto il lucchetto delle scritture: [record] non si scrive? Una chat nuova ([old] null) nasce solo se non e' stata
+   * tolta, se non c'e' una revoca in corso, se l'app ha il si' dopo una «Dimentica l'app» e se non e' di prima di una
+   * cancellazione; allora prende la generazione di adesso. Una chat che c'e' si aggiorna solo fuori da una revoca e se
+   * non e' di prima di una cancellazione (le chat di prima di questo processo valgono 0).
+   */
+  private fun refuses(record: AiAssistChatRecord, old: AssistChatEntity?): Boolean = synchronized(guardLock) {
+    val owner = record.owner
+    if ((revoking[owner] ?: 0) > 0) return true
+    val min = minFor(owner)
+    if (old != null) return (chatGenerations[record.chatId] ?: 0L) < min
+    if (removed.containsKey(record.chatId)) return true
+    val gate = gates[owner]
+    if (gate != null) {
+      if (!runCatching { gate() }.getOrDefault(false)) return true
+      gates.remove(owner)
+    }
+    val known = chatGenerations[record.chatId]
+    if (known != null && known < min) return true
+    if (known == null) chatGenerations[record.chatId] = generation
+    false
+  }
+
+  /** Una chat tolta non si ricrea piu' (i `chatId` sono a caso, uno per chat). */
+  private fun forget(chatId: String) {
+    synchronized(guardLock) {
+      removed[chatId] = true
+      chatGenerations.remove(chatId)
+    }
+  }
 
   /** I percorsi delle copie che una chat tiene: le altre in `kept/` sono orfane. */
   suspend fun referencedPaths(): Set<String> = query { filePaths().toSet() }
@@ -227,6 +401,7 @@ class AssistChatStore internal constructor(
   }
 
   private suspend fun AssistChatDao.removeChat(chatId: String) {
+    forget(chatId)
     database().withTransaction {
       deleteTurns(chatId)
       delete(chatId)
@@ -234,6 +409,13 @@ class AssistChatStore internal constructor(
   }
 
   internal companion object {
+    /** Quante chat la guardia ricorda (le generazioni e quelle tolte): poche centinaia bastano a una sessione. */
+    private const val MAX_TRACKED = 2_048
+
+    private fun <V> bounded(): LinkedHashMap<String, V> = object : LinkedHashMap<String, V>(64, 0.75f, false) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, V>?): Boolean = size > MAX_TRACKED
+    }
+
     /** Quanto aspetta l'avvio dei dati chi chiede da un filo qualunque. */
     const val WAIT_MILLIS = 10_000L
 
@@ -279,8 +461,11 @@ internal fun AssistChatEntity.toRecord(): AiAssistChatRecord {
   )
 }
 
-/** La riga di `assist_chats` dalla voce dell'engine, coi metadati di PampAI della riga di prima ([old]). */
-internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?): AssistChatEntity {
+/**
+ * La riga di `assist_chats` dalla voce dell'engine, coi metadati di PampAI della riga di prima ([old]). Con [keepLast]
+ * (L4: la voce porta un'ultima domanda piu' vecchia di quella salvata) l'ultima domanda resta quella di [old].
+ */
+internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boolean = false): AssistChatEntity {
   val f = file
   // Il segno non fidato non torna mai indietro, nemmeno se la voce dell'ospite e' di prima.
   val marked = untrusted || old?.untrusted == true
@@ -310,11 +495,11 @@ internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?): AssistChatEnti
     fileUntilMillis = f?.untilMillis,
     fileRemovedAtMillis = fileRemovedAtMillis,
     questions = questions,
-    lastAtMillis = lastAtMillis,
-    lastQuestion = last?.question,
-    lastAnswer = last?.answer,
-    lastOutcome = last?.outcome,
-    lastRequestId = last?.requestId,
+    lastAtMillis = if (keepLast) old?.lastAtMillis else lastAtMillis,
+    lastQuestion = if (keepLast) old?.lastQuestion else last?.question,
+    lastAnswer = if (keepLast) old?.lastAnswer else last?.answer,
+    lastOutcome = if (keepLast) old?.lastOutcome else last?.outcome,
+    lastRequestId = if (keepLast) old?.lastRequestId else last?.requestId,
     fileTokens = fileTokens,
   )
 }

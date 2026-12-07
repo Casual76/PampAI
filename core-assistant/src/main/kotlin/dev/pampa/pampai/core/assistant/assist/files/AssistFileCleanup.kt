@@ -26,13 +26,17 @@ import kotlinx.coroutines.withContext
 
 /**
  * F12.pampai.4b · La pulizia delle copie dei file delle chat (`filesDir/assist_attachments/`), all'avvio e ogni giorno:
- * 1. `host.sweepFiles` dell'engine: le copie scadute (30 giorni dall'ultima domanda che ha dato il file al modello, anche
+ * 1. le cancellazioni rimaste in `assist_pending_deletes` (anche da un processo di prima), riprovate finche' il file non
+ *    sparisce: **prima** (L9), cosi' una copia scaduta che va via adesso la segna subito il passo dopo nella sua chat,
+ *    invece di restare «attiva» fino al giro di domani;
+ * 2. `host.sweepFiles` dell'engine: le copie scadute (30 giorni dall'ultima domanda che ha dato il file al modello, anche
  *    da PampAI), le chat mai pronte e, all'avvio, i temporanei. Rispetta le chat occupate (la fila della chat,
  *    `tryWithChat`: una domanda in corso tiene la copia fino al giro dopo) e rilegge la voce prima di cancellare, cosi'
- *    una copia rinnovata nel frattempo non va via;
- * 2. le cancellazioni rimaste in `assist_pending_deletes` (anche da un processo di prima), riprovate finche' il file non
- *    sparisce;
+ *    una copia rinnovata nel frattempo non va via. Un ospite appena nato l'ha gia' fatto da se' (L9): non due volte;
  * 3. le copie senza chat (`sweepOrphans`), tranne quelle appena create.
+ *
+ * [Report.pendingLeft] conta le cancellazioni ancora in coda alla fine (-1 se non si sa): il lavoro periodico riprova
+ * presto finche' non sono zero.
  *
  * Un passo che non riesce non ferma gli altri; niente log con nomi o percorsi (SEC-35).
  */
@@ -41,17 +45,24 @@ class AssistFileCleanup internal constructor(
   private val host: () -> AiAssistHost,
   private val store: AssistChatStore,
   private val storage: PampaiAssistFileStorage,
+  /** Vero se l'ospite c'era gia' prima di questo giro (se nasce adesso, la sua pulizia l'ha gia' fatta). */
+  private val hostBuilt: () -> Boolean = { true },
 ) {
   @Inject constructor(hosting: PampaiAssistHosting, store: AssistChatStore, storage: PampaiAssistFileStorage) :
-    this({ hosting.host }, store, storage)
+    this({ hosting.host }, store, storage, { hosting.hostBuilt })
 
-  /** Quante cancellazioni restano da riprovare e quante copie senza chat sono state tolte. */
+  /** Quante cancellazioni restano da riprovare (-1: non si sa) e quante copie senza chat sono state tolte. */
   data class Report(val pendingLeft: Int, val orphansRemoved: Int)
 
   suspend fun run(startup: Boolean): Report = withContext(Dispatchers.IO) {
-    runCatching { host().sweepFiles(startup) }.onFailure { note("pulizia delle copie scadute non riuscita", it) }
-    val left = runCatching { storage.retryPendingDeletes() }.onFailure { note("cancellazioni da riprovare non riprovate", it) }.getOrDefault(-1)
+    val retried = runCatching { storage.retryPendingDeletes() }.onFailure { note("cancellazioni da riprovare non riprovate", it) }.isSuccess
+    val fresh = !hostBuilt()
+    runCatching {
+      val h = host()
+      if (!fresh) h.sweepFiles(startup)
+    }.onFailure { note("pulizia delle copie scadute non riuscita", it) }
     val orphans = runCatching { storage.sweepOrphans(store.referencedPaths()) }.onFailure { note("copie senza chat non controllate", it) }.getOrDefault(0)
+    val left = if (!retried) -1 else runCatching { store.pendingPaths().size }.onFailure { note("cancellazioni in coda non contate", it) }.getOrDefault(-1)
     Report(left, orphans)
   }
 
@@ -108,15 +119,16 @@ class AssistFileCleanupWorker internal constructor(
   constructor(context: Context, params: WorkerParameters) : this(
     context,
     params,
-    Provider { entryPoint(context).cleanup() },
+    Provider { entryPoint(context).cleanup().get() },
     Provider { entryPoint(context).dataStartup() },
   )
 
   override suspend fun doWork(): Result {
     if (!startup.get().ensureStarted().usable) return Result.retry()
     return try {
-      cleanup.get().run(startup = false)
-      Result.success()
+      val report = cleanup.get().run(startup = false)
+      // L9: con cancellazioni ancora in coda (o non contate) si riprova presto, non fra un giorno.
+      if (report.pendingLeft == 0) Result.success() else Result.retry()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -138,10 +150,13 @@ class AssistFileCleanupWorker internal constructor(
   }
 }
 
-/** Le dipendenze del lavoro periodico, dal grafo di Hilt. */
+/**
+ * Le dipendenze del lavoro periodico, dal grafo di Hilt. Il lavoro puo' far partire il processo da solo: la pulizia
+ * arriva pigra (L7, `DataStartupWiringTest`) e si usa dopo l'avvio dei dati.
+ */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface AssistFileCleanupEntryPoint {
-  fun cleanup(): AssistFileCleanup
+  fun cleanup(): dagger.Lazy<AssistFileCleanup>
   fun dataStartup(): DataStartup
 }

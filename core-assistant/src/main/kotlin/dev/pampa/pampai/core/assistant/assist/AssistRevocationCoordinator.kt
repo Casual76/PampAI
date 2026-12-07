@@ -26,7 +26,8 @@ class RevocationPartialException(
 /**
  * F12.pampai.4a2 · Tabella delle revoche (4 operazioni distinte, ognuna con il proprio perimetro esatto):
  * 1. [forgetApp] («Dimentica l'app»): revoca consensi + ferma subito le domande in corso (`host.forget`),
- *    cancella `assist_history` con guardia generazionale dentro la FIFO, chiama l'hook chat/file per `.4b`/`.4c`,
+ *    cancella `assist_history` con guardia generazionale dentro la FIFO, chiama l'hook chat/file per `.4b`/`.4c` (con la
+ *    guardia del registro delle chat dei file attorno alla revoca, F12.pampai.4b L2),
  *    cancella i ricordi proposti dall'app e resetta il blocco memoria. Non tocca **mai** le chat normali di PampAI.
  * 2. [clearAppHistory] («Togli la cronologia»): cancella solo `assist_history` + hook chat/file;
  *    lascia intatti consensi, domande in corso, ricordi proposti e chat normali.
@@ -46,8 +47,9 @@ class AssistRevocationCoordinator internal constructor(
   private val memoryRepository: MemoryRepository,
   private val revokeGrant: suspend (String) -> Unit,
   private val onForgetChats: suspend (String) -> Unit = {},
-  @Suppress("UNUSED_PARAMETER") onBeginForgetChats: (String) -> Unit = {},
-  @Suppress("UNUSED_PARAMETER") onEndForgetChats: (String, () -> Boolean) -> Unit = { _, _ -> },
+  /** L2: la guardia del registro delle chat dei file, per «Dimentica l'app». */
+  private val onBeginForgetChats: (String) -> Unit = {},
+  private val onEndForgetChats: (String, () -> Boolean) -> Unit = { _, _ -> },
   @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
   io: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -66,6 +68,8 @@ class AssistRevocationCoordinator internal constructor(
     // F12.pampai.4b: «Dimentica l'app» e «Togli la cronologia» tolgono subito le chat dei file dell'app, i turni e le
     // copie (le conversazioni normali di PampAI no).
     onForgetChats = { pkg -> chats.deleteAppChats(pkg) },
+    onBeginForgetChats = { pkg -> chats.beginOwnerRevoke(pkg) },
+    onEndForgetChats = { pkg, allowed -> chats.endOwnerRevoke(pkg, allowed) },
   )
 
   private val scope = CoroutineScope(SupervisorJob() + io)
@@ -83,6 +87,12 @@ class AssistRevocationCoordinator internal constructor(
       null
     }
     historyStore.beginForget(packageName)
+    // L2: durante la revoca nessuna chat dei file dell'app si scrive (un file arrivato a meta' non la fa riapparire).
+    try {
+      onBeginForgetChats(packageName)
+    } catch (t: Throwable) {
+      errors += "chats_guard" to t
+    }
     try {
       if (assistHost != null) {
         try {
@@ -92,8 +102,12 @@ class AssistRevocationCoordinator internal constructor(
         }
       }
     } finally {
-      historyStore.endForget(packageName) {
-        runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false)
+      val allowed = { runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false) }
+      historyStore.endForget(packageName, allowed)
+      try {
+        onEndForgetChats(packageName, allowed)
+      } catch (t: Throwable) {
+        errors += "chats_guard" to t
       }
     }
     try {

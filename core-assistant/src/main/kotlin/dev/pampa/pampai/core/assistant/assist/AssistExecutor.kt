@@ -1,7 +1,9 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatTurn
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileChecks
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
@@ -9,7 +11,10 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRedaction
 import dev.antigravity.fluidengine.ai.orchestrator.Exchange
 import dev.antigravity.fluidengine.ai.provider.AiFileTokens
 import dev.antigravity.fluidengine.ai.provider.ContentPart
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileChoice
+import dev.pampa.pampai.core.assistant.assist.files.AssistFilePersistenceException
 import dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns
+import java.util.concurrent.atomic.AtomicBoolean
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -86,7 +91,12 @@ import kotlinx.coroutines.launch
  * col loro sigillo (`Exchange.fence`), il file della chat a ogni domanda dalla copia locale (l'originale come parte del
  * messaggio con `nativeDocuments`, il testo nel blocco `<file-…>`), `fileTokens`, il servizio fissato sul modello dei
  * file, il turno salvato anche fermato o fallito. Dall'app **nessuno strumento** (lo decide l'ospite); scritte in PampAI
- * solo le letture, e solo se la chat fidata le ha accese. Mai ricordi, mai il dopo-turno.
+ * solo le letture dell'app (`caller_only`, niente web), e solo se la chat fidata le ha accese. Mai ricordi, mai il
+ * dopo-turno. Correzioni giro 1: una sola decisione del modello per domanda, ricontrollata qui prima del trasporto (L5);
+ * un PDF tagliato si manda solo se la copia ha davvero le pagine del taglio (L3); il turno si salva anche quando la
+ * preparazione fallisce, e un turno non salvato non e' un successo (L6); i gettoni del file si correggono senza il file
+ * stesso, senza lo scambio nuovo e senza strumenti (L8); il termine della copia di una domanda di PampAI si rinnova solo
+ * dopo che il modello ha risposto (L8); la `last` di PampAI e' redatta come quella dell'ospite (L4).
  *
  * Il contratto delle domande non fidate ([untrustedContract] = [CONTRACT], cioe' `AiAssistProtocol.UNTRUSTED_CONTRACT`): le sette promesse
  * di `AiAssistExecutor.untrustedContract`, provate in `AssistExecutorTest`, `AssistToolTableTest`, `AssistSourcesTest`,
@@ -118,6 +128,7 @@ class AssistExecutor internal constructor(
     history: AssistHistoryStore,
     chats: dev.pampa.pampai.core.assistant.assist.files.AssistChatStore,
     fileModels: dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels,
+    pdfPages: dagger.Lazy<dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages>,
   ) : this(
     catalog = { registry.catalog.value },
     providers = { providersFor(providers, keys, settingsStore.current(), freeOnly) },
@@ -130,6 +141,7 @@ class AssistExecutor internal constructor(
       chats = chats,
       model = { chatId -> fileModels.choose(chatId) },
       providers = { choice -> fileProvidersFor(providers, settingsStore.current(), freeOnly, choice) },
+      pdfPages = { file -> pdfPages.get().count(file) },
     ),
   )
 
@@ -144,23 +156,37 @@ class AssistExecutor internal constructor(
     }
     // F12.pampai.4b: una domanda di una chat dei file (protocollo 4), dall'app o scritta in PampAI.
     val parts = files ?: throw refusal(AiAssistError.Failed)
-    val plan = fileChatPlan(call, chat, parts)
     val text = TextForwarder(sink)
     var outcome = AiAssistHistoryEntry.OutcomeDone
+    var failure: Throwable? = null
+    var plan: FileChatPlan? = null
     try {
-      ask(call, sink, text, plan)
+      // L6: anche la preparazione (il modello, la copia, il taglio) sta qui dentro: un turno fallito prima del modello
+      // si salva lo stesso, con il suo esito.
+      val prepared = fileChatPlan(call, chat, parts)
+      plan = prepared
+      ask(call, sink, text, prepared)
     } catch (e: AiAssistException) {
       outcome = e.error.code
+      failure = e
       throw e
     } catch (e: CancellationException) {
       outcome = AiAssistError.Cancelled
+      failure = e
       throw e
     } catch (e: Throwable) {
       outcome = AiAssistError.Failed
+      failure = e
       throw e
     } finally {
-      // Il turno si salva sempre, anche fermato o fallito, prima di chiudere (la storia della chat sta in PampAI).
-      withContext(NonCancellable) { saveTurn(call, chat, plan, parts, text.sentText(), outcome) }
+      withContext(NonCancellable) {
+        // L8: una domanda di PampAI rinnova il termine della copia solo se il file e' arrivato al modello.
+        plan?.let { renewAfterAnswer(chat, it, parts) }
+        // Il turno si salva sempre, anche fermato o fallito, prima di chiudere (la storia della chat sta in PampAI).
+        val saved = saveTurn(call, chat, parts, text.sentText(), outcome)
+        // L6: una risposta senza il suo turno non e' un successo (il fornitore non si richiama).
+        if (!saved && failure == null) throw AssistFilePersistenceException()
+      }
     }
   }
 
@@ -183,7 +209,8 @@ class AssistExecutor internal constructor(
       throw refusal(AiAssistError.NotReady)
     }
     if (ready.isEmpty()) throw refusal(AiAssistError.NotReady)
-    val fence = SpendFence()
+    // L8: il modello ha risposto (un pezzo dello stream o una risposta intera): il file della chat e' arrivato.
+    val fence = SpendFence(onAnswer = { plan?.answered?.set(true) })
     val fenced = ready.map { it.copy(provider = fence.wrap(it.provider)) }
     val current = settings()
     // C1: la lingua del chiamante, una volta sola, uguale per la domanda, gli strumenti e il sistema.
@@ -259,7 +286,7 @@ class AssistExecutor internal constructor(
         }
       }
       text.finish(result.answer)
-      plan?.let { p -> correctFileTokens(p, result, system, input.question) }
+      plan?.let { p -> correctFileTokens(p, result, system, toolsOffered = !streamText) }
     } catch (e: AiAssistException) {
       throw e
     } catch (e: CancellationException) {
@@ -285,25 +312,33 @@ class AssistExecutor internal constructor(
 
   /**
    * F12.pampai.4b · Cosa va al modello in una domanda di una chat dei file:
-   * - il modello dei file della chat ([AssistFileTurns.model]) e il servizio fissato su di lui (niente riserve: un altro
-   *   modello potrebbe non leggere la forma della chat);
+   * - **una sola decisione del modello** (L5): quella gia' presa da «Continua in PampAI» ([AssistFileChoice] nel
+   *   contesto), o quella del modello dei file della chat ([AssistFileTurns.model]); la forma della chat si ricontrolla
+   *   su di lei **prima del trasporto** (`AiAssistFileChecks.formFor`: l'ospite l'ha controllata con la sua), il tetto del
+   *   testo e' il suo, e il servizio e' fissato su di lei (niente riserve: un altro modello potrebbe non leggere la forma);
    * - la storia dai turni salvati (`assist_chat_turns`, solo quelli riusciti), con il loro sigillo (`Exchange.fence`,
    *   promessa 7): la domanda di un turno non fidato torna nel suo blocco `<request-…>`, che l'orchestratore rifa' col
    *   sigillo di adesso;
    * - il file della chat **a ogni domanda**, letto dalla copia locale (promessa 6: nessuna rete): l'originale (PDF o foto)
-   *   come parte del messaggio, il testo tagliato a [AiAssistChatTurn.textChars] nel blocco `<file-…>`
-   *   ([AiAssistPrompt.file], col sigillo del turno). Fidata: prima l'introduzione dell'ospite ([AiAssistChatTurn.intro],
-   *   «il suo contenuto e' un dato»); non fidata: il nome solo dentro i blocchi (`FluidUntrusted`);
-   * - i gettoni del file ([AskInput.fileTokens]): quelli corretti salvati, o la stima dell'engine.
+   *   come parte del messaggio (un PDF tagliato solo se la copia ha davvero le pagine del taglio, L3), il testo tagliato
+   *   al tetto del modello nel blocco `<file-…>` ([AiAssistPrompt.file], col sigillo del turno). Fidata: prima
+   *   l'introduzione dell'ospite ([AiAssistChatTurn.intro], «il suo contenuto e' un dato»); non fidata: il nome solo
+   *   dentro i blocchi (`FluidUntrusted`). Una copia sparita dal disco si segna subito (L9) e la domanda finisce
+   *   `file_expired`: la prossima continua senza file;
+   * - i gettoni del file ([AskInput.fileTokens]): quelli corretti, se sono di questa stessa forma, modello e testo (L8),
+   *   altrimenti la stima dell'engine (e una correzione nuova dopo la risposta).
    */
   private suspend fun fileChatPlan(call: AiAssistCall, chat: AiAssistChatTurn, parts: AssistFileTurns): FileChatPlan {
-    val choice = try {
+    val choice = currentCoroutineContext()[AssistFileChoice]?.choice ?: try {
       parts.model(chat.chatId)
     } catch (e: CancellationException) {
       throw e
     } catch (ignored: Throwable) {
       null
     } ?: throw refusal(AiAssistError.NotReady)
+    val file = chat.file
+    // L5: la forma della chat per il modello che rispondera' davvero, prima di qualunque trasporto.
+    if (file != null) AiAssistFileChecks.formFor(file, choice.capabilities)?.let { throw AiAssistException(it) }
     val providers = try {
       parts.providers(choice)
     } catch (e: CancellationException) {
@@ -320,17 +355,36 @@ class AssistExecutor internal constructor(
       val question = t.fence?.takeIf { t.untrusted }?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
       conversation.exchanges += Exchange(question, t.answer, emptyList(), providerId, t.createdAtMillis, fence = t.fence?.takeIf { t.untrusted })
     }
+    // L8: la storia che va all'orchestratore, contata prima che lui ci aggiunga lo scambio nuovo.
+    val historyChars = conversation.exchanges.sumOf { it.question.length + it.answer.length }
     val turn = AiAssistWriting.turn(call)
-    val file = chat.file
     var attachments = emptyList<ContentPart>()
     var block: String? = null
     var native = false
     var tokens = 0
+    var tokensKey: FileTokensKey? = null
     if (file != null) {
       val local = java.io.File(file.path)
-      if (!local.isFile) throw refusal(AiAssistError.FileExpired)
+      if (!local.isFile) {
+        // L9: la copia non c'e' piu': la riga lo dice subito, cosi' la chat non resta bloccata e la domanda dopo
+        // continua senza il file.
+        runCatching { parts.chats.markFileExpired(chat.chatId, clock()) }
+        throw refusal(AiAssistError.FileExpired)
+      }
       val original = file.form == AiAssistFileForm.Original
+      var chars: Int? = null
       if (original) {
+        val pages = file.pages
+        if (AiAssistFileTypes.isPdf(file.mime) && pages != null && !pages.whole) {
+          // L3 (fail-closed): se la sostituzione col taglio non e' riuscita la copia e' il PDF intero; al modello va solo
+          // una copia con le pagine del taglio.
+          val counted = try {
+            parts.pdfPages(local)
+          } catch (ignored: Exception) {
+            -1
+          }
+          if (counted != pages.count) throw refusal(AiAssistError.FileUnreadable)
+        }
         val bytes = try {
           local.readBytes()
         } catch (ignored: java.io.IOException) {
@@ -343,52 +397,72 @@ class AssistExecutor internal constructor(
         // Nel turno non fidato il blocco del file davanti all'originale lo mette l'orchestratore, col nome dentro.
         if (!call.untrusted) block = turn.file(file.name)
       } else {
-        val limit = chat.textChars ?: choice.capabilities.text.chars
+        // L5: il tetto del testo della stessa decisione.
         val content = try {
-          local.readText(Charsets.UTF_8).take(limit)
+          local.readText(Charsets.UTF_8).take(choice.capabilities.text.chars)
         } catch (ignored: java.io.IOException) {
           throw refusal(AiAssistError.FileUnreadable)
         }
         block = turn.file(file.name, content)
+        chars = content.length
       }
-      tokens = entity?.fileTokens ?: AiFileTokens.estimate(
-        original,
-        file.mime,
-        file.pages?.count,
-        if (original) null else minOf(file.chars ?: Int.MAX_VALUE, chat.textChars ?: choice.capabilities.text.chars),
-        choice.provider,
-        choice.model,
-      )
+      val key = FileTokensKey(choice.provider, choice.model, file.form, file.path, chars)
+      val saved = entity?.fileTokens?.takeIf { synchronized(tokenKeys) { tokenKeys[chat.chatId] } == key }
+      tokens = saved ?: AiFileTokens.estimate(original, file.mime, file.pages?.count, chars, choice.provider, choice.model)
+      if (saved == null) tokensKey = key
     }
     val intro = chat.intro?.takeIf { file != null && !call.untrusted }
     val question = listOfNotNull(intro, block, turn.user).joinToString("\n\n")
-    return FileChatPlan(chat.chatId, question, attachments, native, tokens, conversation, providers, entity?.fileTokens == null && file != null)
+    // L8: quello che non e' il file (sulle chat di testo il blocco `<file-…>` e' il file stesso).
+    val nonFileChars = (intro?.length ?: 0) + turn.user.length
+    return FileChatPlan(chat.chatId, question, attachments, native, tokens, conversation, providers, tokensKey, nonFileChars, historyChars)
   }
 
-  /** Dopo la prima risposta col file: i gettoni veri del file (§ 11.3), dal numero del fornitore meno la stima del resto. */
-  private suspend fun correctFileTokens(plan: FileChatPlan, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult, system: String, question: String) {
+  /**
+   * L8 · Dopo una risposta col file: i gettoni veri del file (§ 11.3), dal numero del fornitore meno la stima del resto
+   * (il sistema, quello che non e' il file della domanda, la storia di **prima** della domanda). Non con gli strumenti
+   * (schemi e risultati falserebbero il conto), e solo quando i gettoni della domanda erano una stima. Il valore vale per
+   * la forma, il modello e il testo di questa domanda ([FileTokensKey]).
+   */
+  private suspend fun correctFileTokens(plan: FileChatPlan, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult, system: String, toolsOffered: Boolean) {
     val parts = files ?: return
-    if (!plan.estimateTokens) return
+    val key = plan.tokensKey ?: return
+    if (toolsOffered || result.toolsUsed.isNotEmpty()) return
     val prompt = result.lastCallUsage?.promptTokens ?: return
-    val history = plan.conversation.exchanges.sumOf { it.question.length + it.answer.length }
-    val rest = (system.length + question.length + history) / AiFileTokens.CharsPerToken
+    val rest = (system.length + plan.nonFileChars + plan.historyChars) / AiFileTokens.CharsPerToken
     val corrected = AiFileTokens.corrected(prompt, rest)
-    if (corrected > 0) runCatching { parts.chats.setFileTokens(plan.chatId, corrected) }
+    if (corrected <= 0) return
+    if (runCatching { parts.chats.setFileTokens(plan.chatId, corrected) }.isSuccess) {
+      synchronized(tokenKeys) { tokenKeys[plan.chatId] = key }
+    }
+  }
+
+  /** L8 · Una domanda di PampAI che ha dato il file al modello rinnova il termine della copia (quello della domanda). */
+  private suspend fun renewAfterAnswer(chat: AiAssistChatTurn, plan: FileChatPlan, parts: AssistFileTurns) {
+    if (chat.origin != AiAssistChatTurn.OriginPampai || !plan.answered.get()) return
+    val file = chat.file ?: return
+    runCatching { parts.chats.renewFileExpiry(chat.chatId, file.untilMillis) }
   }
 
   /**
    * Il turno nella storia della chat (`assist_chat_turns`): da dove viene, la domanda dell'utente com'era (non il turno
    * incorniciato), la risposta, l'esito, il segno non fidato e il suo sigillo. Una domanda scritta in PampAI conta anche
-   * nella chat (`questions`, `last`); quella dall'app la conta l'ospite.
+   * nella chat (`questions`, `last`, redatta come quella dell'ospite: L4) **insieme** al turno; quella dall'app la conta
+   * l'ospite. Falso se non si e' salvato (L6: chi chiama non lo conta come un successo).
    */
-  private suspend fun saveTurn(call: AiAssistCall, chat: AiAssistChatTurn, plan: FileChatPlan, parts: AssistFileTurns, answer: String, outcome: String) {
+  private suspend fun saveTurn(call: AiAssistCall, chat: AiAssistChatTurn, parts: AssistFileTurns, answer: String, outcome: String): Boolean {
     val now = clock()
     val fence = call.prompt?.fence?.takeIf { call.untrusted }
     val question = call.task.text
-    runCatching {
+    val last = if (chat.origin == AiAssistChatTurn.OriginPampai) {
+      AiAssistChatLast(AiAssistRedaction.scrub(question), AiAssistRedaction.scrub(answer), outcome, call.requestId)
+    } else {
+      null
+    }
+    return try {
       parts.chats.appendTurn(
         AssistChatTurnEntity(
-          chatId = plan.chatId,
+          chatId = chat.chatId,
           seq = 0,
           createdAtMillis = now,
           origin = chat.origin,
@@ -399,11 +473,21 @@ class AssistExecutor internal constructor(
           fence = fence,
           requestId = call.requestId,
         ),
+        last,
       )
+      // Null: la chat e' stata tolta mentre la domanda finiva; non c'e' piu' niente da contare.
+      true
+    } catch (ignored: Throwable) {
+      false
     }
-    if (chat.origin == AiAssistChatTurn.OriginPampai) {
-      runCatching { parts.chats.recordQuestion(plan.chatId, AiAssistRedaction.scrub(question), answer, outcome, now, call.requestId) }
-    }
+  }
+
+  /** L8: a cosa vale un numero di gettoni del file: la forma, il modello, la copia e (per il testo) quanto ne va. */
+  private data class FileTokensKey(val provider: dev.antigravity.fluidengine.ai.provider.ProviderId, val model: String, val form: String, val path: String, val chars: Int?)
+
+  /** I gettoni corretti in questo processo, per chat (pochi: le chat aperte di recente). */
+  private val tokenKeys = object : LinkedHashMap<String, FileTokensKey>(16, 0.75f, true) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FileTokensKey>?): Boolean = size > MAX_TOKEN_KEYS
   }
 
   /** Quello che una domanda di una chat dei file porta al modello ([fileChatPlan]). */
@@ -415,8 +499,14 @@ class AssistExecutor internal constructor(
     val fileTokens: Int,
     val conversation: Conversation,
     val providers: List<ReadyProvider>,
-    val estimateTokens: Boolean,
-  )
+    /** Non null: i gettoni del file erano una stima, e dopo la risposta si correggono per questa chiave. */
+    val tokensKey: FileTokensKey?,
+    val nonFileChars: Int,
+    val historyChars: Int,
+  ) {
+    /** L8: il modello ha risposto (il file e' arrivato). */
+    val answered = AtomicBoolean(false)
+  }
 
   /** I numeri della domanda: corti come la sessione, dentro il tempo dell'app; con strumenti niente preamboli a meta'. */
   private fun config(call: AiAssistCall, streamText: Boolean): AiOrchestratorConfig {
@@ -512,7 +602,7 @@ class AssistExecutor internal constructor(
    * piu' nessun fornitore, ne' con la riprova dell'orchestratore (anche quella per una risposta vuota), ne' con il cambio
    * di fornitore, ne' con la richiesta intera di riserva dopo uno stream spezzato. Uno per domanda.
    */
-  private class SpendFence {
+  private class SpendFence(private val onAnswer: () -> Unit = {}) {
     @Volatile private var broken = false
 
     fun wrap(inner: ChatProvider): ChatProvider = object : ChatProvider by inner {
@@ -524,6 +614,7 @@ class AssistExecutor internal constructor(
           mark(e)
           throw e
         }
+        onAnswer()
         val usableTools = request.tools.isNotEmpty() && turn.message.toolCalls.any { it.name.isNotBlank() }
         if (turn.message.text.isNullOrBlank() && !usableTools) broken = true
         return turn
@@ -535,6 +626,7 @@ class AssistExecutor internal constructor(
         val allowTools = request.tools.isNotEmpty()
         try {
           inner.stream(request).collect { delta ->
+            onAnswer()
             if (delta is ChatDelta.Text && delta.text.isNotBlank()) content = true
             if (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()) content = true
             emit(delta)
@@ -580,6 +672,7 @@ class AssistExecutor internal constructor(
     private const val MAX_BUDGET_MILLIS = 120_000L
     private const val TOOL_TIMEOUT_MILLIS = 30_000L
     private const val FINAL_RESERVE_MILLIS = 15_000L
+    private const val MAX_TOKEN_KEYS = 64
 
     /** Un'etichetta di lingua BCP-47 corta: `it`, `en`, `fil`, `en-GB`, `pt-BR`, `zh-Hant`. Niente altro. */
     private val LANGUAGE = Regex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$")

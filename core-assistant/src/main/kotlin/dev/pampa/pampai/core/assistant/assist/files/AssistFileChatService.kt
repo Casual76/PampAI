@@ -6,7 +6,6 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatTurn
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
-import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileChecks
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
@@ -34,12 +33,18 @@ import kotlinx.coroutines.withTimeout
  *
  * - **Una alla volta con quelle dell'app**: ogni domanda passa dalla fila della chat dell'ospite (`host.chatQueue`);
  *   `onQueued` dice alla pagina «In coda…» quando davanti c'e' un'altra domanda.
- * - **Prima del modello**, la forma della chat contro il modello di adesso (`AiAssistFileChecks.formFor`): se il modello
- *   non legge la chat cosi' com'e' la domanda non parte ([Outcome.Blocked], per `FluidAssistFileModelSwitch`).
- * - **Il file torna a ogni domanda** finche' la copia c'e', e il termine si rinnova (adesso + i giorni dell'ospite); a
- *   copia scaduta la chat continua come testo, senza allegato.
+ * - **Una sola decisione del modello per domanda** (L5): la forma della chat contro **quel** modello
+ *   (`AiAssistFileChecks.formFor`), prima del modello; se non legge la chat cosi' com'e' la domanda non parte
+ *   ([Outcome.Blocked], per `FluidAssistFileModelSwitch`). La stessa decisione va all'esecutore ([AssistFileChoice]):
+ *   il tetto del testo e il servizio sono i suoi.
+ * - **Il file torna a ogni domanda** finche' la copia c'e'; il termine (adesso + i giorni dell'ospite) si rinnova solo
+ *   quando il file arriva davvero al modello (L8, lo fa l'esecutore), mai per un tentativo fermato dal tetto, da «Solo
+ *   modelli gratuiti» o senza servizi. A copia scaduta, o sparita dal disco, la riga lo dice subito (L9) e la chat
+ *   continua come testo, senza allegato.
  * - **Strumenti spenti di serie** (`AiAssistRequest.ToolsNone`); accesi solo in una chat fidata (`toolsEnabled`), e
- *   comunque solo letture (l'esecutore non fa azioni). In una chat **non fidata** restano spenti e la domanda gira col
+ *   comunque solo le letture dell'app (`ToolsCallerOnly`, L10): niente web (`cerca_web`, `leggi_pagina`) finche' non
+ *   c'e' la conferma per i dati che escono (.4d), come promette `FluidAssistToolsNotice`. In una chat **non fidata**
+ *   restano spenti e la domanda gira col
  *   segno `FluidUntrusted` e il turno dell'engine per i dati esterni (`AiAssistWriting.promptFile`): niente azioni, rete,
  *   memoria o strumenti, il file solo nel suo blocco.
  * - **Niente ricordi**: l'esecutore delle chat dei file non chiama mai il dopo-turno. Il turno e il contatore della chat
@@ -84,26 +89,31 @@ class AssistFileChatService internal constructor(
 
     data object NotFound : Outcome
 
-    /** L6: la risposta e' arrivata ma il turno non si e' salvato (scheletro). */
+    /**
+     * L6: la risposta e' arrivata (la spesa c'e' stata) ma il turno non si e' salvato: non e' un successo, e la domanda
+     * non riparte da sola. [answer] e' quello che e' arrivato.
+     */
     data class PersistenceFailed(val answer: String) : Outcome
   }
 
-  private suspend fun capabilities(@Suppress("UNUSED_PARAMETER") owner: String, chatId: String): AiAssistFileCapabilities? =
-    choose(chatId)?.capabilities
-
-  /** Il modello di adesso legge la chat? Null se si'; l'errore di `formFor` se no. A copia scaduta, sempre (testo). */
+  /** Il modello di adesso legge la chat? Null se si'; l'errore di `formFor` se no. A copia scaduta o sparita, sempre (testo). */
   suspend fun check(chatId: String): AiAssistError? {
     val chat = store.chat(chatId) ?: return AiAssistError(AiAssistError.ChatNotFound)
-    val file = chat.toRecord().file?.takeUnless { it.untilMillis <= clock() } ?: return null
-    return AiAssistFileChecks.formFor(file, capabilities(chat.owner, chatId))
+    val file = chat.toRecord().file?.takeUnless { gone(it, clock()) } ?: return null
+    return AiAssistFileChecks.formFor(file, choose(chatId)?.capabilities)
   }
+
+  /** L9: la copia e' scaduta, o non c'e' piu' sul disco. */
+  private fun gone(file: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatFile, now: Long): Boolean =
+    file.untilMillis <= now || !java.io.File(file.path).isFile
 
   /** C'e' una domanda in corso nella chat (dall'app o da PampAI)? */
   fun busy(chatId: String): Boolean = host().chatQueue.busy(chatId)
 
   /**
-   * La domanda [question] scritta in PampAI nella chat [chatId]: aspetta il suo turno nella fila, controlla il modello,
-   * rinnova il termine della copia e chiama l'esecutore. [onText] riceve la risposta man mano (intera, non i pezzi).
+   * La domanda [question] scritta in PampAI nella chat [chatId]: aspetta il suo turno nella fila, decide una volta il
+   * modello e lo controlla, chiama l'esecutore con quella decisione (che rinnova il termine della copia se il file arriva
+   * al modello). [onText] riceve la risposta man mano (intera, non i pezzi).
    */
   suspend fun ask(chatId: String, question: String, onQueued: () -> Unit = {}, onText: (String) -> Unit = {}): Outcome {
     val text = question.trim()
@@ -111,17 +121,30 @@ class AssistFileChatService internal constructor(
     return host().chatQueue.withChat(chatId, onQueued = onQueued) {
       val chat = store.chat(chatId)?.takeIf { it.ready && !it.text } ?: return@withChat Outcome.NotFound
       val now = clock()
-      val current = chat.toRecord().file?.takeUnless { it.untilMillis <= now }
-      val caps = capabilities(chat.owner, chatId)
-      if (current != null) AiAssistFileChecks.formFor(current, caps)?.let { return@withChat Outcome.Blocked(it) }
-      // Ogni domanda che da' il file al modello rinnova il termine della copia (anche da PampAI).
+      var current = chat.toRecord().file
+      if (current != null && gone(current, now)) {
+        // L9: la riga lo dice subito (la copia, se c'e' ancora, va via): la chat continua come testo.
+        runCatching { store.markFileExpired(chatId, now) }
+        current = null
+      }
+      // L5: una sola decisione per la domanda.
+      val choice = try {
+        choose(chatId)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (ignored: Throwable) {
+        null
+      }
+      if (current != null) AiAssistFileChecks.formFor(current, choice?.capabilities)?.let { return@withChat Outcome.Blocked(it) }
+      choice ?: return@withChat Outcome.Failed(AiAssistError.NotReady)
+      // Il termine nuovo della copia va con la domanda; si scrive solo se il file arriva al modello (L8).
       val file = current?.copy(untilMillis = now + host().fileKeepDays * DAY_MILLIS)
-      if (file != null) store.renewFileExpiry(chatId, file.untilMillis)
       val caller = callerOf(chat.owner)
       val task = AiAssistTask.answer(text)
       val untrusted = chat.untrusted
       val prompt = if (untrusted) AiAssistWriting.promptFile(task, file?.name ?: chat.fileName) else null
-      val tools = if (chat.toolsEnabled && !untrusted) AiAssistRequest.ToolsCaller else AiAssistRequest.ToolsNone
+      // L10: accesi in una chat fidata, solo le letture dell'app; il web aspetta la conferma per i dati che escono.
+      val tools = if (chat.toolsEnabled && !untrusted) AiAssistRequest.ToolsCallerOnly else AiAssistRequest.ToolsNone
       val call = AiAssistCall(
         requestId = UUID.randomUUID().toString(),
         caller = caller,
@@ -134,7 +157,7 @@ class AssistFileChatService internal constructor(
           chatId = chatId,
           newChat = false,
           file = file,
-          textChars = if (file?.form == AiAssistFileForm.Text) caps?.text?.chars else null,
+          textChars = if (file?.form == AiAssistFileForm.Text) choice.capabilities.text.chars else null,
           intro = file?.let { AiAssistTexts.fileIntro(it.name, it.pages, LANGUAGE) },
           origin = AiAssistChatTurn.OriginPampai,
         ),
@@ -144,12 +167,14 @@ class AssistFileChatService internal constructor(
       val sink = CollectingSink(onText)
       try {
         withTimeout(TIMEOUT_MILLIS) {
+          // L5: l'esecutore usa questa decisione, non ne prende un'altra.
+          val decided = AssistFileChoice(choice)
           if (untrusted) {
             // Il segno della domanda non fidata, come lo mette l'ospite per le domande dell'app (promessa 3).
             val mark = FluidUntrusted(caller.packageName, caller.toolsAuthority, prompt?.fence ?: AiAssistWriting.newFence(), tools = false)
-            withContext(mark) { executor().execute(call, sink) }
+            withContext(decided + mark) { executor().execute(call, sink) }
           } else {
-            executor().execute(call, sink)
+            withContext(decided) { executor().execute(call, sink) }
           }
         }
         Outcome.Done(sink.text)
@@ -157,6 +182,8 @@ class AssistFileChatService internal constructor(
         Outcome.Failed(AiAssistError.Timeout)
       } catch (e: CancellationException) {
         throw e
+      } catch (e: AssistFilePersistenceException) {
+        Outcome.PersistenceFailed(sink.text)
       } catch (e: AiAssistException) {
         Outcome.Failed(e.error.code)
       } catch (e: Throwable) {

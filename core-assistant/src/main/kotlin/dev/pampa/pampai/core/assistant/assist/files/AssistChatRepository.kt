@@ -4,6 +4,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatQueue
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import android.util.Log
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -19,6 +20,12 @@ import kotlinx.coroutines.flow.Flow
  * - [deleteAppChats] tutte le chat di un'app e le loro copie, per «Togli la cronologia» e «Dimentica l'app»
  *   (`AssistRevocationCoordinator.onForgetChats`). **Mai** le conversazioni normali di PampAI;
  * - [renewFileExpiry] il termine della copia, `adesso + keepDays`, quando una domanda di PampAI da' il file al modello.
+ *
+ * L7 (K6): le eliminazioni girano su IO, mai sul filo di chi chiama, e su uno scope dell'applicazione ([AssistDurable]):
+ * finiscono anche se la pagina che le ha chieste si chiude. L2: «Togli la cronologia», «Dimentica l'app» e «Svuota tutto»
+ * alzano prima la generazione della guardia del registro, cosi' una chat con un file ancora in arrivo non riappare.
+ * L9: una copia che non va via e che non si riesce nemmeno a segnare finisce nel log (solo il tipo dell'errore, SEC-35);
+ * la ritrova la pulizia delle copie senza chat.
  */
 @Singleton
 class AssistChatRepository internal constructor(
@@ -31,7 +38,35 @@ class AssistChatRepository internal constructor(
     this(store, storage, { hosting.get().host.chatQueue }, { hosting.get().host.fileKeepDays })
 
   /** Toglie la chat, la sua copia e i suoi turni. Falso se non c'era. */
-  suspend fun deleteChat(chatId: String): Boolean = queue().withChat(chatId) {
+  suspend fun deleteChat(chatId: String): Boolean = AssistDurable.run { removeChat(chatId) }
+
+  /** Toglie tutte le chat di [packageName] con le copie e i turni. Restituisce quante. */
+  suspend fun deleteAppChats(packageName: String): Int = AssistDurable.run {
+    store.advanceOwnerGeneration(packageName)
+    var removed = 0
+    for (chat in store.chatsOf(packageName)) {
+      if (removeChat(chat.chatId)) removed++
+    }
+    removed
+  }
+
+  /** Toglie tutte le chat dei file di tutte le app («Svuota tutto» di «Dalle app»). Restituisce quante. */
+  suspend fun deleteAllChats(): Int = AssistDurable.run {
+    store.advanceAllGeneration()
+    var removed = 0
+    for (chat in store.chats()) {
+      if (removeChat(chat.chatId)) removed++
+    }
+    removed
+  }
+
+  /** L2: «Dimentica l'app» comincia (per `AssistRevocationCoordinator`). */
+  fun beginOwnerRevoke(packageName: String) = store.beginOwnerRevoke(packageName)
+
+  /** L2: «Dimentica l'app» e' finita; una chat nuova dell'app nasce solo col si' di nuovo ([isAllowed]). */
+  fun endOwnerRevoke(packageName: String, isAllowed: () -> Boolean) = store.endOwnerRevoke(packageName, isAllowed)
+
+  private suspend fun removeChat(chatId: String): Boolean = queue().withChat(chatId) {
     val chat = store.chat(chatId) ?: return@withChat false
     chat.filePath?.let { path ->
       // Se la copia non va via resta segnata (P-15): la pulizia la riprova. La chat si toglie comunque.
@@ -39,30 +74,21 @@ class AssistChatRepository internal constructor(
         storage.delete(path)
       } catch (e: CancellationException) {
         throw e
-      } catch (ignored: Exception) {
+      } catch (e: CopyNotQueuedException) {
+        // Ne' tolta ne' segnata: la ritrova la pulizia delle copie senza chat. Solo il tipo (SEC-35).
+        note("copia non tolta e non segnata (${e.cause?.let { it::class.java.simpleName } ?: "?"})")
+      } catch (e: java.io.IOException) {
         // gia' in assist_pending_deletes
+      } catch (e: Exception) {
+        note("copia non tolta (${e::class.java.simpleName})")
       }
     }
     store.deleteChatRow(chatId)
     true
   }
 
-  /** Toglie tutte le chat di [packageName] con le copie e i turni. Restituisce quante. */
-  suspend fun deleteAppChats(packageName: String): Int {
-    var removed = 0
-    for (chat in store.chatsOf(packageName)) {
-      if (deleteChat(chat.chatId)) removed++
-    }
-    return removed
-  }
-
-  /** Toglie tutte le chat dei file di tutte le app («Svuota tutto» di «Dalle app»). Restituisce quante. */
-  suspend fun deleteAllChats(): Int {
-    var removed = 0
-    for (chat in store.chats()) {
-      if (deleteChat(chat.chatId)) removed++
-    }
-    return removed
+  private fun note(line: String) {
+    runCatching { Log.w(TAG, line) }
   }
 
   /** Il termine nuovo della copia di [chatId]: [nowMillis] + [keepDays] giorni. Falso se la copia non c'e' piu'. */
@@ -73,5 +99,6 @@ class AssistChatRepository internal constructor(
 
   private companion object {
     const val DAY_MILLIS = 86_400_000L
+    const val TAG = "AssistChats"
   }
 }

@@ -160,6 +160,18 @@ interface AssistChatDao {
   )
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
 
+  /** L4: una domanda contata senza toccare `last` (ne e' gia' arrivata una piu' nuova). */
+  @Query("UPDATE assist_chats SET questions = questions + 1 WHERE chatId = :chatId")
+  suspend fun countQuestion(chatId: String)
+
+  /** L9: la copia non c'e' piu' (scaduta o sparita dal disco): la chat continua senza il file. */
+  @Query("UPDATE assist_chats SET filePath = NULL, fileRemovedAtMillis = :atMillis WHERE chatId = :chatId AND filePath IS NOT NULL")
+  suspend fun expireFile(chatId: String, atMillis: Long): Int
+
+  /** L4: il numero del turno della domanda [requestId] nella chat, se c'e'. */
+  @Query("SELECT MAX(seq) FROM assist_chat_turns WHERE chatId = :chatId AND requestId = :requestId")
+  suspend fun turnSeq(chatId: String, requestId: String): Int?
+
   @Query("SELECT * FROM assist_chat_turns WHERE chatId = :chatId ORDER BY seq ASC, id ASC")
   suspend fun turns(chatId: String): List<AssistChatTurnEntity>
 
