@@ -3,6 +3,8 @@ package dev.pampa.pampai.core.assistant.tools
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 
 import dev.antigravity.fluidengine.ai.tools.AiTool
+import dev.antigravity.fluidengine.ai.tools.ConfirmationText
+import dev.antigravity.fluidengine.ai.tools.DelegatingAiTool
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import java.text.Normalizer
@@ -193,8 +195,14 @@ data class PampaiToolTrace(
  * Avvolge uno strumento e annota ogni chiamata nel contesto della domanda. Le tracce finiscono
  * nella telemetria dello scambio e nei "passi" sotto la risposta: la diagnosi di una risposta
  * storta non deve richiedere un cavo.
+ *
+ * F12.pampai.4a1 · E' un [DelegatingAiTool]: dice cosa avvolge (`AiToolWrapper.wrapped`, cosi' l'orchestratore riconosce lo
+ * strumento ammesso in una domanda non fidata) e **delega davvero** `run` (a due e a tre argomenti, con la stessa
+ * identita' dell'operazione) e `describe` allo strumento avvolto (F8.123c/d).
  */
-class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: String? = null) : AiTool<PampaiToolContext> by inner {
+class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: String? = null) : DelegatingAiTool<PampaiToolContext>(inner) {
+
+  override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = inner.describe(args, ctx)
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     return traced(args, ctx) { inner.run(args, ctx) }

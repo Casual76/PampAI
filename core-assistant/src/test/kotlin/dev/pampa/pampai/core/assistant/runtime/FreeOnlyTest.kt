@@ -419,8 +419,12 @@ class FreeOnlyTest {
   }
 
   @Test fun `V1 - Whisper OpenRouter con tariffa solo audio nel parser R32 resta bloccato con freeOnly`() = runBlocking {
-    val parsed = ModelCatalog.openRouter(Json.parseToJsonElement(OPENROUTER_AUDIO_ONLY_JSON))
-    assertTrue("precondizione R32: il parser segna free=true su Whisper con audio>0", parsed.stt.any { it.id == AiDefaults.OPENROUTER_STT && it.free })
+    val fixed = ModelCatalog.openRouter(Json.parseToJsonElement(OPENROUTER_AUDIO_ONLY_JSON))
+    // Da R34 il parser dell'engine non segna piu' gratis un Whisper con tariffa audio. La prova tiene il caso peggiore di
+    // R32 (un catalogo salvato che lo dice gratis) e controlla che la guardia lo blocchi lo stesso.
+    assertTrue("R34: il parser non segna free Whisper con audio>0", fixed.stt.none { it.id == AiDefaults.OPENROUTER_STT && it.free })
+    val parsed = fixed.copy(stt = fixed.stt.map { if (it.id == AiDefaults.OPENROUTER_STT) it.copy(free = true) else it })
+    assertTrue("precondizione R32: Whisper con audio>0 segnato free nel catalogo", parsed.stt.any { it.id == AiDefaults.OPENROUTER_STT && it.free })
     World(freeOnly = true).use { w ->
       w.catalogs.save(ProviderId.OPENROUTER, parsed)
       w.settings.setSttOrder(listOf(ProviderId.OPENROUTER))

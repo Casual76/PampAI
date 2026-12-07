@@ -1,0 +1,129 @@
+package dev.pampa.pampai.assist
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.os.Bundle
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.pampa.pampai.MainActivity
+
+/**
+ * F12.pampai.4a1 · L'Activity di passaggio dell'assistenza, per le due azioni dell'engine:
+ * - `ASSIST_CONSENT` ([AiAssistConsent]): il foglio del sì per un'app della tabella. Chi chiede lo dice **il sistema**
+ *   (`callingPackage`, con la stessa firma o la firma di sviluppo della tabella), mai l'intent: un chiamante assente o
+ *   fuori tabella riceve `RESULT_CANCELED` senza vedere niente; un consenso gia' deciso torna subito; altrimenti si
+ *   chiede con i tasti dell'engine e si risponde `RESULT_OK` con la scelta.
+ * - `OPEN_ASSIST_CHAT` ([AiAssistChatLink]): apre PampAI. Sulla chat chiesta solo se e' davvero dell'app che chiede
+ *   (in .4a1 non ce ne sono: si apre la home, [MainActivity.EXTRA_HOME], qualunque pagina ci fosse davanti), e senza mai
+ *   dire se una chat d'altri esiste.
+ * - C10: il chiamante si verifica **prima** di leggere qualunque extra, e un extra illeggibile non fa cadere il processo.
+ *
+ * Trasparente, fuori dai recenti, senza storia e **non** `singleTask`: con `singleTask` il sistema non direbbe chi chiama.
+ */
+class AssistGateActivity : Activity() {
+
+  private var dialog: AlertDialog? = null
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    super.onCreate(savedInstanceState)
+    val host = (applicationContext as? AssistHostSource)?.assistHost()
+    when {
+      host == null -> close(RESULT_CANCELED)
+      AiAssistConsent.isRequest(intent) -> consent(host)
+      AiAssistChatLink.isRequest(intent) -> openChat(host)
+      else -> close(RESULT_CANCELED)
+    }
+  }
+
+  override fun onDestroy() {
+    dialog?.setOnCancelListener(null)
+    dialog?.dismiss()
+    dialog = null
+    super.onDestroy()
+  }
+
+  private fun consent(host: AiAssistHost) {
+    // C10: chi chiama prima di tutto, dal sistema; gli extra solo dopo, e solo se si leggono (un `Parcelable` sconosciuto
+    // al processo di PampAI li rende illeggibili: la richiesta e' rifiutata, il processo resta in piedi).
+    val caller = AiAssistConsent.callerOf(this, host.policy) ?: return close(RESULT_CANCELED)
+    val read = runCatching { AiAssistConsent.wantsPage(intent) to AiAssistConsent.wantsFile(intent) }
+    forgetExtras()
+    val (wantsPage, rawWantsFile) = read.getOrElse { return close(RESULT_CANCELED) }
+    // Senza l'ospite dei file (protocollo 3) non si chiede il si' per i file.
+    val wantsFile = host.files != null && rawWantsFile
+    val flow = AiAssistConsent(host)
+    when (val step = flow.begin(caller, wantsPage, wantsFile)) {
+      AiAssistConsent.Step.Refused -> close(RESULT_CANCELED)
+      is AiAssistConsent.Step.Decided -> {
+        setResult(RESULT_OK, AiAssistConsent.resultIntent(step))
+        finish()
+      }
+      is AiAssistConsent.Step.Ask -> ask(flow, step)
+    }
+  }
+
+  /** Il foglio del sì: la domanda e i tasti dell'engine (due o tre), nella lingua del telefono. */
+  private fun ask(flow: AiAssistConsent, step: AiAssistConsent.Step.Ask) {
+    val choices = step.choices
+    val builder = AlertDialog.Builder(this)
+      .setTitle(step.appName)
+      .setMessage(step.question)
+      .setCancelable(true)
+      .setOnCancelListener { close(RESULT_CANCELED) }
+    choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(flow, step, c) } }
+    if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(flow, step, c) } }
+    if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(flow, step, c) } }
+    dialog = builder.show()
+  }
+
+  private fun decide(flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice) {
+    val decided = flow.answer(step, choice)
+    setResult(RESULT_OK, AiAssistConsent.resultIntent(decided))
+    finish()
+  }
+
+  private fun openChat(host: AiAssistHost) {
+    // C10: prima chi chiama; la chat (un extra) si legge solo per un chiamante valido, e un extra illeggibile vale «nessuna».
+    val caller = AiAssistConsent.callerOf(this, host.policy)
+    val target = if (caller == null) {
+      AiAssistChatLink.Target.Home
+    } else {
+      val chatId = runCatching { intent?.getStringExtra(AiAssistChatLink.EXTRA_CHAT) }.getOrNull()
+      AiAssistChatLink(host).resolve(caller, chatId)
+    }
+    forgetExtras()
+    val next = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    when (target) {
+      is AiAssistChatLink.Target.Chat -> next.putExtra(EXTRA_ASSIST_CHAT, target.chatId).putExtra(EXTRA_ASSIST_APP, target.packageName)
+      // La home davvero: anche se in PampAI c'e' davanti Profilo, Impostazioni, Memoria o Consumi.
+      AiAssistChatLink.Target.Home -> next.putExtra(MainActivity.EXTRA_HOME, true)
+    }
+    startActivity(next)
+    finish()
+  }
+
+  /**
+   * C10: gli extra dell'app sono stati letti (o non si leggevano): l'Activity resta con un intent senza, perche' il
+   * framework li rilegge da se' (per esempio `startActivity` controlla l'intent dell'Activity per l'autofill) e un extra
+   * illeggibile farebbe cadere il processo li'.
+   */
+  private fun forgetExtras() {
+    setIntent(Intent(intent?.action))
+  }
+
+  private fun close(code: Int) {
+    forgetExtras()
+    setResult(code)
+    finish()
+  }
+
+  companion object {
+    /** La chat «Dalle app» da aprire in PampAI (solo una chat dell'app che chiede; .4a2 la legge). */
+    const val EXTRA_ASSIST_CHAT = "dev.pampa.pampai.extra.ASSIST_CHAT"
+
+    /** Il pacchetto dell'app di quella chat. */
+    const val EXTRA_ASSIST_APP = "dev.pampa.pampai.extra.ASSIST_APP"
+  }
+}

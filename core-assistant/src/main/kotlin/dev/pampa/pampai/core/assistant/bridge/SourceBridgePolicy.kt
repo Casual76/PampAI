@@ -118,3 +118,71 @@ internal class SourceBridgeCalls(private val delegate: BridgeCalls, private val 
     return result
   }
 }
+
+/**
+ * F12.pampai.4a1 · C3: il canale delle domande di un'app protetta (ClasseViva, Fluidify) **sui propri dati**, dall'esecutore
+ * dell'assistenza. Solo letture, senza il contesto del turno della chat ([TurnPrivacy] e le sue prove servono alle letture
+ * fatte per l'utente in PampAI; qui chiede l'app stessa, col suo consenso `assist` + `tools`, e legge solo i propri dati):
+ * - l'autorita' deve essere quella del catalogo;
+ * - niente scritture: ne' quelle note delle fonti ([SourceBridgePolicy.knownWrite]) ne' quelle del catalogo grezzo o
+ *   normalizzato ([ProvaWrites.writes]: flag, gruppi d'azione anche risalendo, nomi sconosciuti), mai una chiamata
+ *   confermata, mai una descrizione (si descrivono solo le scritture);
+ * - Fluidify tiene il controllo dell'account con `capabilities`, come nella chat;
+ * - una lettura che torna un lavoro lungo si annulla e non si segue.
+ * Nel set montato, sopra c'e' comunque la guardia di PA-24 ([ProvaWrites.guard]).
+ */
+internal class AssistCallerReadBridgeCalls(
+  private val delegate: BridgeCalls,
+  private val catalog: RemoteCatalog,
+  private val raw: RemoteCatalog,
+) : BridgeCalls by delegate {
+  private fun reads(name: String, args: JsonObject): Boolean =
+    !SourceBridgePolicy.knownWrite(catalog, name, args) && !SourceBridgePolicy.knownWrite(raw, name, args) &&
+      !ProvaWrites.writes(catalog, name, raw)
+
+  override suspend fun describe(authority: String, name: String, args: JsonObject, language: String): Pair<String?, String?>? = null
+
+  override suspend fun status(authority: String, jobId: String): RemoteResult = sourceFailure("UNBOUND_SOURCE_JOB")
+
+  override suspend fun cancel(authority: String, jobId: String) = Unit
+
+  override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
+    if (authority != catalog.authority) return sourceFailure("SOURCE_AUTHORITY_MISMATCH")
+    if (confirmed || !reads(name, args)) return sourceFailure(READ_ONLY, "solo letture nelle domande delle app")
+    val result = if (catalog.domain == "fluidify" && SourceBridgePolicy.requiresTyped(catalog.domain, name)) {
+      fluidifyRead(authority, name, args, requestId, language)
+    } else {
+      delegate.run(authority, name, args, false, requestId, language)
+    }
+    if (result is RemoteResult.Job) {
+      try {
+        delegate.cancel(authority, result.jobId)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // Il lavoro non si segue comunque.
+      }
+      return sourceFailure(READ_ONLY, "una lettura non apre lavori lunghi nelle domande delle app")
+    }
+    return result
+  }
+
+  /** Come nella chat ([SourceBridgeCalls]): l'account lo scopre l'ospite firmato, gli argomenti possono solo coincidere. */
+  private suspend fun fluidifyRead(authority: String, name: String, args: JsonObject, requestId: String, language: String): RemoteResult {
+    val discovery = delegate.run(authority, "capabilities", JsonObject(emptyMap()), false, "$requestId:capabilities", language)
+    val proof = (discovery as? RemoteResult.Done)?.result
+      ?: return sourceFailure("source_not_ready", "Fluidify non disponibile per scoprire l'account")
+    if (proof.outcome != ToolOutcome.COMPLETED || proof.error != null) return discovery
+    val account = (proof.data?.get("account") as? JsonPrimitive)?.contentOrNull
+    val source = (proof.data?.get("source") as? JsonPrimitive)?.contentOrNull
+    if (account.isNullOrBlank() || source != "spotify" || proof.sources.none { it.id == source && it.account == account })
+      return sourceFailure("invalid_capabilities")
+    if (name == "capabilities") return discovery
+    if ((args["account"] as? JsonPrimitive)?.contentOrNull != account) return sourceFailure("account_mismatch")
+    return delegate.run(authority, name, args, false, requestId, language)
+  }
+
+  private companion object {
+    const val READ_ONLY = "ASSIST_READ_ONLY"
+  }
+}

@@ -25,7 +25,7 @@ import kotlinx.coroutines.launch
  * Quello che lo legge arriva pigro ([dagger.Lazy]) e parte solo dopo l'avvio dei dati.
  */
 @HiltAndroidApp
-class PampaiApplication : Application(), androidx.work.Configuration.Provider {
+class PampaiApplication : Application(), androidx.work.Configuration.Provider, dev.pampa.pampai.assist.AssistHostSource {
   @Inject lateinit var researchWorkerFactory: dev.pampa.pampai.core.assistant.research.ResearchWorkerFactory
   @Inject lateinit var researchScheduler: dagger.Lazy<dev.pampa.pampai.core.assistant.research.ResearchScheduler>
   override val workManagerConfiguration: androidx.work.Configuration
@@ -38,6 +38,20 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider {
 
   /** Vive quanto il processo: niente di quello che parte qui ha qualcosa da cui essere cancellato. */
   private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+  /**
+   * F12.pampai.4a1 · L'ospite dell'assistenza, preso dal grafo solo quando un'altra app chiama (mai qui sopra fra i campi
+   * iniettati): `PampaiAssistHosting` tiene l'esecutore e la cassetta dei ricordi dietro `dagger.Lazy`, e l'ospite
+   * risponde «non pronto» finche' l'avvio dei dati non e' finito.
+   */
+  private val assistHosting by lazy {
+    dagger.hilt.android.EntryPointAccessors.fromApplication(this, dev.pampa.pampai.assist.AssistHostEntryPoint::class.java).hosting()
+  }
+
+  override fun assistHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost = assistHosting.host
+
+  override suspend fun assistMemory(method: String, json: String, caller: dev.antigravity.fluidengine.ai.memory.AiMemoryCaller): String =
+    assistHosting.memory(method, json, caller)
 
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {

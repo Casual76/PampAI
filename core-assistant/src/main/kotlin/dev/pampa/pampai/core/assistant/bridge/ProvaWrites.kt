@@ -66,7 +66,11 @@ internal object ProvaWrites {
       SourceBridgePolicy.actionFor("${raw.domain}_${rawTool.name}", false)
   }
 
-  private fun groupWrites(catalog: RemoteCatalog, groupId: String): Boolean {
+  /**
+   * Il gruppo [groupId] di [catalog] e' (o sta sotto) un gruppo d'azione, oppure non si sa: vuoto, assente dal catalogo,
+   * in una catena ciclica. Fail-closed: nel dubbio scrive. La usa anche la tabella delle domande delle app (C8).
+   */
+  internal fun groupWrites(catalog: RemoteCatalog, groupId: String): Boolean {
     if (groupId.isBlank()) return true
     val byId = catalog.groups.associateBy { it.id }
     val visited = HashSet<String>()

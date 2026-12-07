@@ -39,6 +39,20 @@ class MountedCatalog(
   val preRules: List<PreRouter.Rule>,
   /** I pacchetti delle app collegate che hanno montato dei tool. */
   val connectedPackages: Set<String>,
+  /**
+   * F12.pampai.4a1 · Gli strumenti locali **grezzi**, prima di [TracedTool]: le domande delle altre app li filtrano con
+   * le regole dell'engine (`AiAssistToolRules.registry`) prima di avvolgerli (contratto F8.123b/c).
+   */
+  val rawLocal: List<AiTool<PampaiToolContext>> = emptyList(),
+  /** F12.pampai.4a1 · Le app collegate montate, coi loro `RemoteTool` grezzi (vedi [rawLocal]). */
+  val rawSets: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+  /**
+   * F12.pampai.4a1 · C3: le app collegate come le vede l'esecutore delle domande delle altre app: [rawSets], con le fonti
+   * protette (ClasseViva, Fluidify) sul loro set di sola lettura per l'app che chiede sui propri dati
+   * (`RemoteCatalogs.assistCallerSet`). La tabella ([dev.pampa.pampai.core.assistant.assist.AssistToolTable]) le tiene
+   * comunque fuori per ogni altra app.
+   */
+  val assistSets: List<RemoteToolSet<PampaiToolContext>> = rawSets,
 ) {
   val categories: List<AiToolCategory> get() = registry.categories
 
@@ -148,20 +162,30 @@ class RegistryHolder @Inject constructor(
   val catalog: StateFlow<MountedCatalog> = current
 
   /** Le app collegate montano e smontano i loro tool da qui. */
-  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>) {
-    current.value = build(sets)
+  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>, assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList()) {
+    current.value = build(sets, assistCallers)
   }
 
-  private fun build(offered: List<RemoteToolSet<PampaiToolContext>>): MountedCatalog {
+  private fun build(
+    offered: List<RemoteToolSet<PampaiToolContext>>,
+    assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+  ): MountedCatalog {
     val local: List<AiTool<PampaiToolContext>> = ariaTools() + calcTools() + webTools() + screenTools() +
       clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools() + musicTools(variant)
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
     val sets = mountable(local, offered) { message -> runCatching { Log.w(TAG, message) } }
-    val tools = local.map { TracedTool(guardLegacySourceRead(it)) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel) } }
+    val guarded = local.map { guardLegacySourceRead(it) }
+    val tools = guarded.map { TracedTool(it) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel) } }
     // Solo i gruppi che hanno davvero dei tool (e i loro padri): una sottocategoria vuota nel
     // menu' del modello e' una porta su una stanza vuota.
     val registry = ToolRegistry(tools, declaredGroups(tools, sets), actionGroup = null)
-    return MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), preRules(sets), sets.map { it.catalog.packageName }.toSet())
+    // F12.pampai.4a1: gli stessi strumenti grezzi, per il catalogo delle domande delle altre app (AssistCatalog).
+    // C3: per una fonte protetta montata, le domande delle app usano il suo set di sola lettura (stessa app, stessa autorita').
+    val assistSets = sets.map { set ->
+      assistCallers.firstOrNull { it.catalog.packageName == set.catalog.packageName && it.catalog.authority == set.catalog.authority } ?: set
+    }
+    return MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), preRules(sets), sets.map { it.catalog.packageName }.toSet(),
+      rawLocal = guarded, rawSets = sets, assistSets = assistSets)
   }
 
   /**

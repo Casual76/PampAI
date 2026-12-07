@@ -93,4 +93,6 @@ dependencies {
   testImplementation "org.robolectric:robolectric:4.17"
   testImplementation "androidx.room:room-testing:${libs.versions.room.get()}"
   testImplementation "androidx.test:core:1.6.1"
+  // F12.pampai.4a1: i pezzi di prova dell'ospite dell'assistenza (P-01), senza rete.
+  testImplementation testFixtures(project(':engine-ai-bridge'))
 }

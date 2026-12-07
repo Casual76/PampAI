@@ -178,4 +178,6 @@ dependencies {
   testImplementation libs.datastore.preferences
   // Il servizio IA finto (PA-18): la rete e il client vero finti, che falliscono a ogni chiamata. Come feature-assistant.
   testImplementation "io.mockk:mockk-jvm:1.14.11"
+  // F12.pampai.4a1: i pezzi di prova dell'ospite dell'assistenza (P-01), senza rete.
+  testImplementation testFixtures(project(':engine-ai-bridge'))
 }

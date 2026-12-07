@@ -4,6 +4,7 @@ import dev.antigravity.fluidengine.ai.provider.ToolSpec
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Args.str
+import dev.antigravity.fluidengine.ai.tools.DelegatingAiTool
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
@@ -66,8 +67,12 @@ internal object LockscreenPolicy {
   /**
    * Il volume da bloccato tocca solo i media. Suoneria e notifiche a zero sono un silenzioso
    * mascherato (che da bloccato non si puo' mettere), la sveglia a zero una sveglia che non suona.
+   *
+   * F12.pampai.4a1 (C7): un [DelegatingAiTool] ([dev.antigravity.fluidengine.ai.tools.AiToolWrapper]): dice cosa avvolge e
+   * delega `describe`; i due `run` passano dal rifiuto e poi allo strumento vero, quello a tre argomenti con la stessa
+   * identita' dell'operazione.
    */
-  private class LockedVolume(private val inner: AiTool<PampaiToolContext>) : AiTool<PampaiToolContext> by inner {
+  internal class LockedVolume(private val inner: AiTool<PampaiToolContext>) : DelegatingAiTool<PampaiToolContext>(inner) {
     override val description = "Legge o imposta il volume dei media (musica, video). Livello in percento, oppure su/giu'/muto/massimo. Dal telefono bloccato solo questo volume."
     override val parameters = Schema.obj(mapOf("livello" to Schema.str("0-100, oppure \"su\", \"giu'\", \"muto\", \"massimo\" (senza: dice il livello)")))
 

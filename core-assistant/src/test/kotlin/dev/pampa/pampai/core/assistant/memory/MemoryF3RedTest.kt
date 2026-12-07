@@ -12,7 +12,6 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.startup.DataStartupModule
 import kotlinx.coroutines.runBlocking
-import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -25,9 +24,10 @@ class MemoryF3RedTest {
 
   private val context: Context = ApplicationProvider.getApplicationContext()
 
+  /** F3 ha portato lo schema a 8; da F12.pampai.4a1 e' 9 (`assist_history`). Qui conta che non torni indietro. */
   @Test
-  fun dbVersionIs8() {
-    assertEquals(8, PAMPAI_DB_VERSION)
+  fun dbVersionAtLeast8() {
+    assertTrue("PAMPAI_DB_VERSION = $PAMPAI_DB_VERSION", PAMPAI_DB_VERSION >= 8)
   }
 
   @Test

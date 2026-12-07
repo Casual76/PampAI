@@ -24,8 +24,12 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.Locale
 
-/** Da dove e' partita la domanda: la chat dell'app, o l'overlay di sistema sopra un'altra app. */
-enum class Surface { APP, SESSION }
+/**
+ * Da dove e' partita la domanda: la chat dell'app, l'overlay di sistema sopra un'altra app, o (F12.pampai.4a1)
+ * un'altra app Pampa che chiede ad Aria attraverso l'ospite dell'assistenza ([ASSIST]): una strada a parte, effimera,
+ * che non tocca la chat dell'utente.
+ */
+enum class Surface { APP, SESSION, ASSIST }
 
 /** Il tool che la domanda ha fatto partire deve dire dove sta girando: il suo nome per il cancello. */
 const val ACTIONS_OFF = "Le azioni sono disattivate. Puoi abilitarle nelle impostazioni di PampAI."

@@ -114,6 +114,11 @@ data class EntryRequest(
   val sharedText: String? = null,
   val sharedUris: List<Uri> = emptyList(),
   val stamp: Long = System.currentTimeMillis(),
+  /**
+   * F12.pampai.4a1 (C10): solo la home, senza aprire ne' cambiare conversazioni (l'Activity di passaggio dell'assistenza,
+   * `AiAssistChatLink.Target.Home`): da Profilo, Impostazioni, Memoria o Consumi si torna alla chat.
+   */
+  val home: Boolean = false,
 )
 
 /**
@@ -149,14 +154,7 @@ fun PampaiRoot(startAtOnboarding: Boolean, entry: EntryRequest?) {
 
   // La richiesta e' per la chat: se sopra c'e' un'altra pagina si torna alla home, che poi la
   // consuma. Durante l'onboarding non c'e' nessuna chat in cui andare, e la richiesta cade.
-  LaunchedEffect(pending?.stamp) {
-    val request = pending ?: return@LaunchedEffect
-    when (navController.currentBackStackEntry?.destination?.route) {
-      Routes.Home, null -> Unit
-      Routes.Onboarding -> consumedStamp = request.stamp
-      else -> navController.popBackStack(Routes.Home, inclusive = false)
-    }
-  }
+  EntryNavigationEffect(navController, pending, onDropped = { consumedStamp = it.stamp })
 
   CompositionLocalProvider(
     LocalFluidGlassModalHostState provides modalHost,
@@ -389,6 +387,23 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
   if (!importDraft(token, request.conversationId)) return false
   request.settingsSection?.let(openSection)
   return true
+}
+
+/**
+ * La richiesta da fuori e' per la chat: se sopra c'e' un'altra pagina (Profilo, Impostazioni, Memoria, Consumi) si torna
+ * alla home, che poi la consuma ([EntryRequestEffect]). Durante l'onboarding non c'e' nessuna chat in cui andare, e la
+ * richiesta cade ([onDropped]).
+ */
+@Composable
+internal fun EntryNavigationEffect(navController: NavHostController, pending: EntryRequest?, onDropped: (EntryRequest) -> Unit) {
+  LaunchedEffect(pending?.stamp) {
+    val request = pending ?: return@LaunchedEffect
+    when (navController.currentBackStackEntry?.destination?.route) {
+      Routes.Home, null -> Unit
+      Routes.Onboarding -> onDropped(request)
+      else -> navController.popBackStack(Routes.Home, inclusive = false)
+    }
+  }
 }
 
 @Composable
