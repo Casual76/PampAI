@@ -38,7 +38,10 @@ import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import dev.antigravity.fluidengine.ai.memory.AiMemoryExclusion
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.Executors
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
@@ -202,6 +205,56 @@ class MemoryFixUiTest {
       "MemoryViewModel deve preparare le etichette delle app fuori dal filo principale (appLabels)",
       MemoryViewModel::class.java.methods.any { it.name == "getAppLabels" },
     )
+  }
+
+  @Test
+  fun c14LabelsResolvedOffMain() {
+    val memory = quietMemory()
+    every { memory.observeBlockedApps() } returns MutableStateFlow(setOf("dev.prova.app"))
+    every { memory.observeExclusions() } returns MutableStateFlow(listOf(AiMemoryExclusion(app = "dev.prova.altra")))
+    val threads = CopyOnWriteArrayList<String>()
+    // Un filo suo per le etichette (mai il principale). Si aspetta la condizione, non un tempo: al massimo 5 s.
+    val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "etichette-prova") }
+    val offMain = executor.asCoroutineDispatcher()
+    try {
+      val vm = MemoryViewModel(memory, appLabel = { pkg -> threads += Thread.currentThread().name; "Etichetta $pkg" }, labelDispatcher = offMain)
+      var labels: Map<String, String>? = null
+      val job = vm.viewModelScope.launch { vm.appLabels.collect { labels = it } }
+      val deadline = System.nanoTime() + 5_000_000_000L
+      while (labels?.size != 2 && System.nanoTime() < deadline) {
+        idle()
+        if (labels?.size != 2) Thread.sleep(5)
+      }
+      assertEquals("Etichetta dev.prova.app", labels?.get("dev.prova.app"))
+      assertEquals("Etichetta dev.prova.altra", labels?.get("dev.prova.altra"))
+      assertEquals("La pagina legge dalla tabella, non dal PackageManager", "Etichetta dev.prova.app", vm.appLabel("dev.prova.app"))
+      job.cancel()
+      idle()
+      assertTrue("Il PackageManager si legge solo fuori dal filo principale: $threads", threads.isNotEmpty() && threads.all { it == "etichette-prova" })
+    } finally {
+      executor.shutdownNow()
+    }
+  }
+
+  @Test
+  fun c11VoiceFromSharedDraftIsShare() {
+    val rig = chatRig(quietMemory())
+    rig.vm.markNextShare()
+    rig.vm.startVoice()
+    idle()
+    io.mockk.verify { rig.runtime.startListening(any(), any(), any(), any(), any(), any(), "share") }
+  }
+
+  @Test
+  fun c11AfterSharedSendNextIsApp() {
+    val rig = chatRig(quietMemory())
+    every { rig.runtime.submitIfCurrent(any(), any(), any()) } returns true
+    rig.vm.markNextShare()
+    rig.vm.viewModelScope.launch { rig.vm.send("Testo condiviso di prova") }
+    idle()
+    rig.vm.viewModelScope.launch { rig.vm.send("Domanda scritta dalla persona") }
+    idle()
+    assertEquals(listOf("share", "app"), rig.preflights.map { it.source })
   }
 
   @Test

@@ -23,7 +23,7 @@ internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (Profil
     ProfilePage.HUB -> ProfileScreen(state, onBack, onOpen, onMemory, viewModel::detail, viewModel::reloadProfile, onReminders)
     ProfilePage.SOURCES -> SourcesScreen(state, onBack, viewModel)
     ProfilePage.UPDATES -> UpdatesRoute(onBack, viewModel)
-    ProfilePage.EXCLUSIONS -> ExclusionsScreen(state, onBack, viewModel::reenable, viewModel::refreshExclusions)
+    ProfilePage.EXCLUSIONS -> ExclusionsScreen(state, onBack, viewModel::reenable, viewModel::refreshExclusions, viewModel::keepExclusion)
   }
   state.detail?.let { detail -> ProfileDetail(detail, state.busy,
     onDismiss = { viewModel.dismissDetail() }, onCorrect = { viewModel.correct(detail.item, it) },
@@ -159,8 +159,12 @@ internal fun freshnessLabel(value: String) = when (value.uppercase()) {
   else -> "Freschezza non verificata"
 }
 
+internal const val KEEP_EXCLUSION_ACTION = "Mantieni l’esclusione"
+internal const val REENABLE_ACTION = "Consenti di apprendere di nuovo"
+
 @Composable
-private fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable: (String) -> Unit, onRefresh: () -> Unit) {
+internal fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable: (String) -> Unit, onRefresh: () -> Unit,
+  onKeep: (String) -> Unit = {}) {
   var pending by remember { mutableStateOf<ProfileExclusion?>(null) }
   ProfileScaffold("Informazioni escluse", "Queste informazioni non verranno apprese di nuovo.", onBack) {
     state.message?.let { item { Notice(it) } }
@@ -172,7 +176,19 @@ private fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable
         if (row.unmapped || dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels.isUnmappedForMigration(row)) "Passaggio profilo sospeso: esclusione da chiarire" else if (row.recordKey != null) "Singolo elemento escluso dai prossimi apprendimenti" else "Esclusa dai prossimi apprendimenti").joinToString("\n"), onClick = { pending = row })
     } } }
   }
-  pending?.let { row -> FluidAlert(onDismissRequest = { pending = null }, title = "Consenti di apprendere di nuovo?",
-    message = "Rimuove solo questa esclusione. Non ricollega fonti e non accende gli aggiornamenti automatici.",
-    actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }), FluidAlertAction("Consenti", onClick = { pending = null; onReenable(row.key) }))) }
+  pending?.let { row ->
+    // C12 (Opus M5): un'esclusione da chiarire si chiarisce senza rinunciare alla protezione. Due scelte esplicite:
+    // tenerla (diventa concreta e il profilo passa) o consentire di nuovo l'apprendimento (la rimozione di sempre).
+    if (row.unmapped || dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels.isUnmappedForMigration(row)) {
+      FluidAlert(onDismissRequest = { pending = null }, title = "Chiarisci questa esclusione",
+        message = "«Mantieni l’esclusione» continua a non far imparare Aria da qui e lascia passare il profilo in «Cosa ricordo di te». «Consenti di apprendere di nuovo» la toglie: non ricollega fonti e non accende gli aggiornamenti.",
+        actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }),
+          FluidAlertAction(REENABLE_ACTION, onClick = { pending = null; onReenable(row.key) }),
+          FluidAlertAction(KEEP_EXCLUSION_ACTION, onClick = { pending = null; onKeep(row.key) })))
+    } else {
+      FluidAlert(onDismissRequest = { pending = null }, title = "Consenti di apprendere di nuovo?",
+        message = "Rimuove solo questa esclusione. Non ricollega fonti e non accende gli aggiornamenti automatici.",
+        actions = listOf(FluidAlertAction("Annulla", onClick = { pending = null }), FluidAlertAction("Consenti", onClick = { pending = null; onReenable(row.key) })))
+    }
+  }
 }

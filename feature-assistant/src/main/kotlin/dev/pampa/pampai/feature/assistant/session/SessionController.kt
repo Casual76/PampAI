@@ -48,6 +48,12 @@ class SessionController(
   private val scope: CoroutineScope,
   /** PA-04: il permesso del microfono. L'overlay non lo puo' chiedere (non c'e' un'Activity): senza, la voce non parte. */
   private val microphoneGranted: () -> Boolean = { true },
+  /**
+   * F12.pampai.3 (C9): la sessione ha lasciato la conversazione [Long] (riapertura oltre i due minuti, telefono
+   * bloccato, cambio di conversazione). Chi la collega chiude lo snapshot della memoria D4 = B di quella chat
+   * (`AssistantEngine.closeConversation`), come fa la chat dell'app quando se ne apre un'altra.
+   */
+  private val onSessionClosed: (Long) -> Unit = {},
 ) {
 
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
@@ -98,6 +104,18 @@ class SessionController(
   val runs: StateFlow<List<Run>> = conversationId
     .flatMapLatest { id -> if (id == null) flowOf(emptyList()) else conversations.observeRuns(id).survivingDatabaseErrors(emptyList(), "sessione $id") }
     .stateIn(scope, SharingStarted.Eagerly, emptyList())
+
+  init {
+    // C9: ogni volta che la sessione lascia una conversazione (A -> nessuna, A -> B) se ne chiude lo snapshot D4 = B.
+    scope.launch {
+      var last: Long? = null
+      conversationId.collect { id ->
+        val left = last
+        if (left != null && id != left) runCatching { onSessionClosed(left) }
+        last = id
+      }
+    }
+  }
 
   private val attachmentsFlow = MutableStateFlow<List<PendingAttachment>>(emptyList())
   val attachments: StateFlow<List<PendingAttachment>> = attachmentsFlow

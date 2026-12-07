@@ -134,8 +134,15 @@ class ProfileViewModel private constructor(
   fun dismissDetail() { mutable.update { it.copy(detail = null) } }
   internal fun correct(item: ProfileItem, value: String) = action {
     require(value.isNotBlank()) { "Scrivi il valore corretto." }
-    profile.correct("correction:${java.util.UUID.randomUUID()}", item.field, value)
-    mutable.update { it.copy(detail = null, message = "Correzione salvata. La tua dichiarazione ha precedenza sulle deduzioni.") }
+    // C2: l'esito e' esplicito. Un valore che sembra un segreto o una memoria illeggibile non cambiano niente.
+    when (profile.correct("correction:${java.util.UUID.randomUUID()}", item.field, value)) {
+      ResearchProfile.Correction.Saved ->
+        mutable.update { it.copy(detail = null, message = "Correzione salvata. La tua dichiarazione ha precedenza sulle deduzioni.") }
+      ResearchProfile.Correction.RefusedSecret ->
+        mutable.update { it.copy(message = "Non salvo valori che sembrano dati sensibili (codici, PIN, password). La correzione non è stata salvata.") }
+      ResearchProfile.Correction.MemoryUnavailable ->
+        mutable.update { it.copy(message = "La memoria è in sola lettura: la correzione non è stata salvata. Riprova quando torna disponibile.") }
+    }
   }
   internal fun forget(item: ProfileItem) = action {
     profile.forget(item.field); refreshExclusionsNow()
@@ -148,6 +155,17 @@ class ProfileViewModel private constructor(
   internal fun reenable(key: String) = action {
     profile.reenable(key); refreshExclusionsNow()
     mutable.update { it.copy(message = "Esclusione rimossa. Fonti e aggiornamenti restano da autorizzare separatamente.") }
+  }
+  /**
+   * «Mantieni l'esclusione» su un'esclusione da chiarire (C12, Opus M5): diventa un'esclusione concreta per la fonte
+   * (o, senza fonti, l'apprendimento automatico si spegne), la protezione resta, e il profilo puo' passare nella memoria.
+   */
+  internal fun keepExclusion(key: String) = action {
+    val kept = profile.keepExclusion(key); refreshExclusionsNow()
+    mutable.update {
+      it.copy(message = if (kept) "Esclusione mantenuta: Aria continua a non imparare da qui, e il profilo può passare in «Cosa ricordo di te»."
+        else "Esclusione non cambiata: la memoria non è disponibile adesso. Riprova più tardi.")
+    }
   }
   private suspend fun refreshExclusionsNow() { val rows = profile.exclusions(); mutable.update { it.copy(exclusions = rows) } }
   fun refreshExclusions() = action { refreshExclusionsNow() }

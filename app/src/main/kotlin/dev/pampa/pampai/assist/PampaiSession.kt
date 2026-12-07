@@ -116,8 +116,10 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       startupFailure.value = (state as? DataStartupState.Failed)?.notice ?: "Le conversazioni non sono pronte."
       return
     }
+    val engine = entry.engine()
     val ready = controller ?: SessionController(lazyRuntime.get(), entry.conversations().get(), screen, scope,
-      microphoneGranted = { dev.pampa.pampai.feature.assistant.chat.Microphone.granted(context) }).also { controllerState.value = it }
+      microphoneGranted = { dev.pampa.pampai.feature.assistant.chat.Microphone.granted(context) },
+      onSessionClosed = { id -> engine.get().closeConversation(id) }).also { controllerState.value = it }
     val pending = pendingShow ?: return
     pendingShow = null
     if (showing != 0L) startShow(ready, pending.voice, pending.locked)

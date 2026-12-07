@@ -208,11 +208,17 @@ class ChatViewModel @Inject constructor(
    * momento comanda la conversazione, e questo flusso la segue soltanto.
    */
   private val temporaryNext = MutableStateFlow(false)
-  private var shareNext = false
+
+  /**
+   * La provenienza della bozza (F12.pampai.3, C11): «share» finche' la bozza arrivata da «Condividi con Aria» non e'
+   * partita. Segue la bozza, non il prossimo invio: torna con la coda rimessa nel campo («Ferma»), parte con la voce,
+   * e si spegne solo quando il testo condiviso e' stato mandato o il composer e' stato svuotato.
+   */
+  private var draftSource = SOURCE_APP
 
   /** Segna che la bozza corrente arriva da «Condividi con Aria»: senza conferma esplicita niente dopo-turno. */
   fun markNextShare() {
-    shareNext = true
+    draftSource = SOURCE_SHARE
   }
 
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
@@ -291,19 +297,40 @@ class ChatViewModel @Inject constructor(
         conversations.observeConversation(id),
         conversations.observeMessages(id),
         conversations.observeRuns(id),
-        memory.observeNotices(),
-      ) { c, m, r, liveNotices ->
-        val byId = liveNotices.associateBy { it.id }
-        val synced = if (byId.isEmpty()) m else m.map { msg ->
-          if (msg.memoryNotices.isEmpty()) msg
-          else msg.copy(
-            memoryNotices = msg.memoryNotices.map { persisted ->
-              byId[persisted.id]?.let { live -> PersistedMemoryNotice.from(live, persisted.statusNote) } ?: persisted
-            },
-          )
-        }
+        combine(memory.observeNotices(), memory.observePending(), memory.observeMemories()) { n, p, all -> MemoryCards(n, p, all) },
+      ) { c, m, r, cards ->
+        val synced = m.map { msg -> if (msg.memoryNotices.isEmpty()) msg else msg.copy(memoryNotices = msg.memoryNotices.map(cards::sync)) }
         Triple(c, synced, r)
       }.survivingDatabaseErrors(Triple(null, emptyList(), emptyList()), "chat $id")
+    }
+  }
+
+  /**
+   * Le card della memoria in chat contro lo stato durevole della cassaforte (F12.pampai.3, C10, Sol M9 + Opus P7).
+   * Gli avvisi vivi del book valgono per primi; dopo un riavvio il book non li ha piu', e allora:
+   * - una domanda («Ricorda / No») che non e' piu' fra quelle in attesa si chiude (ha avuto risposta altrove o e' scaduta);
+   * - un «Ho ricordato» il cui ricordo non c'e' piu' (dimenticato dalla pagina Memoria, «Dimentica tutto») perde «Annulla».
+   * Con la cassaforte illeggibile (o non ancora aperta) le card restano come sono salvate: non si chiude niente alla cieca.
+   */
+  private inner class MemoryCards(
+    live: List<AiMemoryNotice>,
+    pending: List<AiMemoryNotice>,
+    memories: List<dev.antigravity.fluidengine.ai.memory.AiMemory>?,
+  ) {
+    private val byId = live.associateBy { it.id }
+    private val pendingIds = pending.mapTo(HashSet()) { it.id }
+    private val memoryIds = memories?.mapTo(HashSet()) { it.id }
+    private val durable = memories != null && memory.currentVaultProblem() == null
+
+    fun sync(persisted: PersistedMemoryNotice): PersistedMemoryNotice {
+      byId[persisted.id]?.let { return PersistedMemoryNotice.from(it, persisted.statusNote) }
+      if (!durable) return persisted
+      val notice = persisted.toNotice()
+      return when {
+        notice.asking && persisted.id !in pendingIds -> persisted.copy(stale = true)
+        notice.canUndo && memoryIds != null && persisted.memoryId !in memoryIds -> persisted.copy(undone = true)
+        else -> persisted
+      }
     }
   }
 
@@ -446,12 +473,12 @@ class ChatViewModel @Inject constructor(
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
     val capturedDeep = deepNext.value
-    val capturedShare = shareNext
+    val capturedSource = draftSource
     val policy = selectedPolicy(capturedConversation)
     val request = AssistantRequest(
       capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
       plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
-      source = if (capturedShare) "share" else "app", shareConfirmed = false,
+      source = capturedSource, shareConfirmed = false,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value
@@ -462,7 +489,8 @@ class ChatViewModel @Inject constructor(
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false
-    shareNext = false
+    // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
+    if (draftSource == capturedSource) draftSource = SOURCE_APP
     return true
   }
 
@@ -515,6 +543,8 @@ class ChatViewModel @Inject constructor(
     draft.value = (listOfNotNull(draft.value) + questions.map { it.text }).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
     pendingAttachments.value = (questions.flatMap { it.attachments } + pendingAttachments.value).take(MAX_ATTACHMENTS)
     if (questions.any { it.deep }) deepNext.value = true
+    // C11: una domanda condivisa che torna nel campo resta condivisa.
+    if (questions.any { it.request?.source == SOURCE_SHARE }) draftSource = SOURCE_SHARE
   }
 
 
@@ -529,14 +559,16 @@ class ChatViewModel @Inject constructor(
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value
+    // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
+    val source = draftSource
     var admitted = false
     voicePreparation.start(preflight = {
-      try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy)); admitted = true }
+      try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)); admitted = true }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value && !runtime.isBusy }, listen = {
       pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
-      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy)
+      runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })
   }
 
@@ -656,7 +688,7 @@ class ChatViewModel @Inject constructor(
     draft.value = null
     handoffDraft.value = null
     handoffPolicy = null
-    shareNext = false
+    draftSource = SOURCE_APP
   }
 
   internal val handoffDraft = MutableStateFlow<String?>(null)
@@ -846,6 +878,8 @@ class ChatViewModel @Inject constructor(
     if (state.value.live?.isBusy == true) return@launch
     val conversationId = state.value.conversation?.id ?: runtime.activeConversationId.value ?: return@launch
     runCatching { conversations.selectVersion(conversationId, messageId) }
+    // C8: il ramo e' cambiato, il dopo-turno di una risposta rimasta fuori dal ramo attivo non scrive piu' niente.
+    runCatching { engine.invalidateAfterTurn(conversationId) }
   }
 
   /**
@@ -903,6 +937,8 @@ class ChatViewModel @Inject constructor(
 
   companion object {
     private const val TAG = "ChatViewModel"
+    private const val SOURCE_APP = "app"
+    private const val SOURCE_SHARE = "share"
     const val MAX_ATTACHMENTS = 5
     const val MAX_BYTES = 25 * 1024 * 1024
 

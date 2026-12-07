@@ -105,12 +105,31 @@ class ProfileViewModelTest {
   }
   @Test fun correctionForgetAndReenablePreserveCanonicalScope() = runTest {
     val item = ProfileItem("fixture", "fluidify.history_records", "old", "INFERENCE", null, 1)
+    coEvery { profile.correct(any(), any(), any(), any()) } returns ResearchProfile.Correction.Saved
     vm.correct(item, "La mia correzione").join()
     coVerify { profile.correct(any(), item.field, "La mia correzione", null) }
     vm.forget(item).join(); coVerify { profile.forget(item.field, null, null) }
     vm.reenable("canonical-key").join(); coVerify { profile.reenable("canonical-key") }
     coVerify(exactly = 0) { sources.connect(any(), any()) }
     coVerify(exactly = 0) { setup.configure(any(), any()) }
+  }
+  /** F12.pampai.3 (C2): l'esito della correzione arriva alla persona; un segreto o una memoria illeggibile non chiudono il dettaglio. */
+  @Test fun correctionOutcomeIsExplicit() = runTest {
+    val item = ProfileItem("fixture", "fluidify.history_records", "old", "INFERENCE", null, 1)
+    coEvery { profile.correct(any(), any(), any(), any()) } returns ResearchProfile.Correction.RefusedSecret
+    vm.correct(item, "Codice di prova 123456").join()
+    assertTrue(vm.state.value.message!!.contains("non è stata salvata"))
+    coEvery { profile.correct(any(), any(), any(), any()) } returns ResearchProfile.Correction.MemoryUnavailable
+    vm.correct(item, "Valore di prova").join()
+    assertTrue(vm.state.value.message!!.contains("sola lettura"))
+  }
+  /** F12.pampai.3 (C12): «Mantieni l'esclusione» passa da ResearchProfile.keepExclusion, non dalla rimozione. */
+  @Test fun keepExclusionKeepsProtection() = runTest {
+    coEvery { profile.keepExclusion("unmapped-key") } returns true
+    vm.keepExclusion("unmapped-key").join()
+    coVerify { profile.keepExclusion("unmapped-key") }
+    coVerify(exactly = 0) { profile.reenable(any()) }
+    assertTrue(vm.state.value.message!!.startsWith("Esclusione mantenuta"))
   }
   @Test fun partialAndInvalidDeductionsRemainHonestAndLoadingEnds() = runTest {
     assertFalse(vm.state.value.loading)
