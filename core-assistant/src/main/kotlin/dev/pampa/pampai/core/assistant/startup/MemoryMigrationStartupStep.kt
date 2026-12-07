@@ -129,9 +129,10 @@ class MemoryMigrationStartupStep internal constructor(
       val activeArchive = archive ?: archiveNameProvider()
       defense(dbProvider(), recoveryProvider(), activeArchive) {
         val prefs = prefsProvider()
-        activeArchive !in pendingMarkClear &&
-          prefs.getInt(memoriesMarkKey(activeArchive), 0) >= TARGET_VERSION &&
-          prefs.getInt(profileMarkKey(activeArchive), 0) >= TARGET_VERSION
+        activeArchive !in pendingMarkClear && (
+          prefs.getInt(memoriesMarkKey(activeArchive), 0) >= TARGET_VERSION ||
+            prefs.getInt(profileMarkKey(activeArchive), 0) >= TARGET_VERSION
+          )
       }
     }
     vault.addPreparer(KEY) { book ->
@@ -165,7 +166,7 @@ class MemoryMigrationStartupStep internal constructor(
         val prefs = prefsProvider()
         val memoriesDone = archive !in pendingMarkClear && prefs.getInt(memoriesMarkKey(archive), 0) >= TARGET_VERSION
         val profileDone = archive !in pendingMarkClear && prefs.getInt(profileMarkKey(archive), 0) >= TARGET_VERSION
-        defense(dbProvider(), recoveryProvider(), archive) { memoriesDone && profileDone }?.let { reason ->
+        defense(dbProvider(), recoveryProvider(), archive) { memoriesDone || profileDone }?.let { reason ->
           publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
         }
       }
@@ -230,7 +231,7 @@ class MemoryMigrationStartupStep internal constructor(
     var profileDone = prefs.getInt(profileKey, 0) >= TARGET_VERSION
 
     val db = dbProvider()
-    defense(db, recoveryProvider(), archive) { memoriesDone && profileDone }?.let { reason ->
+    defense(db, recoveryProvider(), archive) { memoriesDone || profileDone }?.let { reason ->
       return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
     }
 

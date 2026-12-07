@@ -110,7 +110,7 @@ class MemoryVault private constructor(
         archive = activeArchive,
         alreadyMigrated = {
           val prefs = context.getSharedPreferences(MemoryMigrationStartupStep.PREFS_NAME, Context.MODE_PRIVATE)
-          prefs.getInt(MemoryMigrationStartupStep.memoriesMarkKey(activeArchive), 0) >= MemoryMigrationStartupStep.TARGET_VERSION &&
+          prefs.getInt(MemoryMigrationStartupStep.memoriesMarkKey(activeArchive), 0) >= MemoryMigrationStartupStep.TARGET_VERSION ||
             prefs.getInt(MemoryMigrationStartupStep.profileMarkKey(activeArchive), 0) >= MemoryMigrationStartupStep.TARGET_VERSION
         },
       )
@@ -217,6 +217,11 @@ class MemoryVault private constructor(
     } catch (e: CancellationException) {
       throw e
     } catch (e: Throwable) {
+      // R4: se fallisce anche la scrittura del journal con book Ready, chiude subito la vista in memoria (Unreadable)
+      // cosi' l'estrattore non legge il vecchio indice dopo la revoca gia' scritta in Room.
+      if (stateFlow.value is MemoryVaultState.Ready) {
+        runCatching { markUnreadable(e.message ?: "journal_write_failed") }
+      }
       onUnreadable()
       throw e
     }

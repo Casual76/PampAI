@@ -213,12 +213,13 @@ class ResearchProfile private constructor(
    */
   suspend fun forget(field: String, grantId: String? = null, recordKey: String? = null) {
     foundation.forgetOnly(field, grantId, recordKey)
-    // R3: stessa portata di famiglia di `foundation.forgetOnly` anche nel book.
+    // R3: stessa portata di famiglia di `foundation.forgetOnly` anche nel book; ogni chiave ha il proprio catch
+    // cosi' un fallimento sulla prima chiave non impedisce alle altre di entrare nel journal.
     val family = ExclusionScopes.family(field) ?: setOf(field)
     val keys = family.mapNotNull { AiMemoryProposal.normalizeKey(it) }.distinct()
     if (keys.isEmpty()) return
-    syncMemory { memory ->
-      for (key in keys) memory.forgetKey(key, grantId, recordKey)
+    for (key in keys) {
+      syncMemory { memory -> memory.forgetKey(key, grantId, recordKey) }
     }
   }
 

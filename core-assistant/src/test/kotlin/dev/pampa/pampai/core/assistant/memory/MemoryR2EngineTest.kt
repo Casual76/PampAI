@@ -418,4 +418,65 @@ class MemoryR2EngineTest {
     h.awaitAfterTurn()
     assertEquals("Anche senza marcatore prefs, la prima domanda di una chat share resta protetta su Rigenera", 0, h.extractCalls.get())
   }
+
+  @Test
+  fun r9ReplayKeepsOutboxIfVaultDown() = runBlocking {
+    // Sol giro 3 R9: se il messaggio e' fuori ramo ma la cassaforte e' Unreadable, replayOutboxOnce NON cancella l'outbox!
+    val failOpen = AtomicBoolean(false)
+    val store = AiMemoryStore.inMemory()
+    val vault = MemoryVault({ if (failOpen.get()) throw IOException("cassaforte giu'") else AiMemoryBook.open(store, AiMemoryConfig(autoSave = false)) }, Dispatchers.IO)
+    val h = EngineHarness(context, db, bg, autoSave = false, store = store, vaultOverride = vault)
+    val cid = h.newChat()
+    assertNotNull(h.ask(cid, "Prima domanda").answer)
+    val msgA = db.messages().listByConversation(cid).last { it.role == MessageRole.ASSISTANT.name }.id
+    val out = h.memory.remember(
+      dev.antigravity.fluidengine.ai.memory.AiMemoryProposal("Suona il clarinetto di prova"),
+      dev.antigravity.fluidengine.ai.memory.AiMemorySource.chat(cid),
+      confirmed = false,
+    )
+    val notice = out.notice!!
+    h.memory.recordOutbox(msgA, listOf(PersistedMemoryNotice.from(notice)))
+    // Sposta msgA fuori dal ramo attivo.
+    assertNotNull(h.ask(cid, "Prima domanda") { it.copy(anchor = Anchor.Regenerate(msgA)) }.answer)
+
+    // Rende la cassaforte temporaneamente illeggibile su un nuovo motore:
+    failOpen.set(true)
+    val closedVault = MemoryVault({ if (failOpen.get()) throw IOException("cassaforte giu'") else AiMemoryBook.open(store, AiMemoryConfig(autoSave = false)) }, vault.journal, Dispatchers.IO)
+    val h2 = EngineHarness(context, db, bg, autoSave = false, store = store, vaultOverride = closedVault)
+    h2.engine.replayOutboxOnce()
+    assertEquals("Con cassaforte Unreadable l'outbox non va cancellato", 1, h2.memory.pendingOutbox().size)
+
+    // Quando la cassaforte torna leggibile, il replay successivo chiude la proposta pendente e svuota l'outbox.
+    failOpen.set(false)
+    val reopened = closedVault.retryOpen() as MemoryVaultState.Ready
+    assertEquals(1, reopened.book.pending.value.size)
+    h2.engine.replayOutboxOnce()
+    assertTrue("Alla ripresa con book Ready la proposta fuori ramo e' chiusa", reopened.book.pending.value.isEmpty())
+    assertTrue("E l'outbox ora e' vuoto", h2.memory.pendingOutbox().isEmpty())
+  }
+
+  @Test
+  fun r11EditSharedPreservesGuard() = runBlocking {
+    // Sol giro 3 R11: «Modifica e rinvia» (Anchor.Edit) su una domanda condivisa conserva la protezione share anche sulla successiva Rigenera!
+    val h = EngineHarness(context, db, bg, autoSave = true)
+    val first = h.ask(null, "Frequento la 4Z al liceo immaginario Volta") { it.copy(source = "share", shareConfirmed = false) }
+    assertNotNull(first.answer)
+    h.awaitAfterTurn()
+    val firstUser = db.messages().listByConversation(first.conversationId).first { it.role == MessageRole.USER.name }
+
+    val edited = h.ask(first.conversationId, "Frequento la 4Z al liceo immaginario Volta!") {
+      it.copy(anchor = Anchor.Edit(firstUser.id))
+    }
+    assertNotNull(edited.answer)
+    h.awaitAfterTurn()
+    assertEquals("Modifica e rinvia su testo condiviso non deve attivare l'estrattore", 0, h.extractCalls.get())
+
+    val editedAssistant = db.messages().listByConversation(first.conversationId).last { it.role == MessageRole.ASSISTANT.name }
+    val regenEdited = h.ask(first.conversationId, "Frequento la 4Z al liceo immaginario Volta!") {
+      it.copy(anchor = Anchor.Regenerate(editedAssistant.id))
+    }
+    assertNotNull(regenEdited.answer)
+    h.awaitAfterTurn()
+    assertEquals("Anche la rigenerazione della versione modificata resta protetta", 0, h.extractCalls.get())
+  }
 }

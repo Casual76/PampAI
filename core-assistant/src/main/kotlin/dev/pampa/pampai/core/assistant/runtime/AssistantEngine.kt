@@ -318,8 +318,13 @@ class AssistantEngine @Inject constructor(
       request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
       runtime.setActiveConversation(conversationId, request.surface, token)
       val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, now)
-      // R11: salva su disco la provenienza `share` della domanda per preservarla su «Rigenera» anche dopo riavvio.
-      if (request.source == "share" && !request.shareConfirmed && anchor !is Anchor.Regenerate) {
+      // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
+      // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
+      val editedShared = anchor is Anchor.Edit && (
+        withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, anchor.replacing) } ||
+          (conversations.conversation(conversationId)?.source == "share" && conversations.isFirstUserMessage(conversationId, anchor.replacing))
+        )
+      if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
         withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
       }
       val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
@@ -430,10 +435,11 @@ class AssistantEngine @Inject constructor(
       // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
       // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
       val stored = conversations.conversation(conversationId)
-      // C11/R11: la guardia protegge il turno condiviso non confermato e la sua rigenerazione (anche dopo riavvio o
-      // interruzione prima della scrittura del marcatore sulla prima domanda di una chat nata da condivisione).
+      // C11/R11: la guardia protegge il turno condiviso non confermato, «Modifica e rinvia» su quel messaggio e la
+      // sua rigenerazione (anche dopo riavvio o interruzione prima del marcatore sulla prima domanda di una chat share).
       val isShareUnconfirmed = !request.shareConfirmed && (
         request.source == "share" ||
+          editedShared ||
           (anchor is Anchor.Regenerate && (
             withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) } ||
               (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
@@ -1178,16 +1184,20 @@ class AssistantEngine @Inject constructor(
     job.start()
   }
 
-  /** R9: annulla subito nel book gli avvisi di un dopo-turno il cui messaggio/ramo non e' piu' attivo. Torna vero se tutti gli annullamenti sono riusciti. */
+  /** R9: annulla subito nel book gli avvisi di un dopo-turno il cui messaggio/ramo non e' piu' attivo. Torna vero solo se la cassaforte era pronta e tutti gli annullamenti sono riusciti. */
   private suspend fun rollbackAfterTurnNotices(notices: List<AiMemoryNotice>): Boolean {
+    if (!memory.bookReady()) return false
     var allOk = true
     for (notice in notices) {
       val ok = try {
         when {
-          notice.asking -> memory.answer(notice.id, accept = false)
-          notice.canUndo -> memory.undo(notice.id)
+          notice.asking -> memory.answer(notice.id, accept = false).result != dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult.OutcomeNotAllowed
+          notice.canUndo -> {
+            memory.undo(notice.id)
+            memory.bookReady()
+          }
+          else -> true
         }
-        true
       } catch (e: CancellationException) {
         throw e
       } catch (_: Throwable) {
@@ -1199,15 +1209,19 @@ class AssistantEngine @Inject constructor(
   }
 
   private suspend fun rollbackPersistedNotices(notices: List<PersistedMemoryNotice>): Boolean {
+    if (!memory.bookReady()) return false
     var allOk = true
     for (persisted in notices) {
       val ok = try {
         val notice = persisted.toNotice()
         when {
-          notice.asking -> memory.answer(persisted.id, accept = false)
-          notice.canUndo -> memory.undo(persisted.id)
+          notice.asking -> memory.answer(persisted.id, accept = false).result != dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult.OutcomeNotAllowed
+          notice.canUndo -> {
+            memory.undo(persisted.id)
+            memory.bookReady()
+          }
+          else -> true
         }
-        true
       } catch (e: CancellationException) {
         throw e
       } catch (_: Throwable) {

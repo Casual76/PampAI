@@ -897,4 +897,63 @@ class MemoryR2VaultTest {
     db.memories().updateTextIfActive(id2, "Non deve riattivarsi")
     assertTrue("La riga forgotten resta fuori da listAll", db.memories().listAll().none { it.id == id2 })
   }
+
+  @Test
+  fun r3FamilyForgetQueuesAllOnFail() = runBlocking {
+    // Sol giro 3 R3: se la prima chiave fallisce la scrittura del book, le chiavi successive della famiglia entrano comunque nel journal.
+    val toggle = ToggleableStore()
+    val h = ResearchHarness(context, db, autoSave = true, store = toggle)
+    h.book().remember(
+      AiMemoryProposal(MemoryRoomSync.researchText("fluidify.history_records", "Ascolta folk"), key = "fluidify.history_records", value = "Ascolta folk", origin = AiMemory.OriginInference),
+      AiMemorySource.research(h.pkg, "Fluidify"),
+      confirmed = true,
+    )
+    h.book().remember(
+      AiMemoryProposal(MemoryRoomSync.researchText("fluidify.history_artist_counts", "Artista folk"), key = "fluidify.history_artist_counts", value = "Artista folk", origin = AiMemory.OriginInference),
+      AiMemorySource.research(h.pkg, "Fluidify"),
+      confirmed = true,
+    )
+    toggle.failWrite.set(true)
+    h.profile.forget("fluidify.history_records")
+    toggle.failWrite.set(false)
+    val reopened = h.vault.retryOpen() as MemoryVaultState.Ready
+    assertTrue("Tutte le chiavi della famiglia devono essere rimosse alla retryOpen", reopened.book.memories.value.isEmpty())
+  }
+
+  @Test
+  fun r4JournalWriteFailClosesReady() = runBlocking {
+    // Sol giro 3 R4: se fallisce anche la scrittura preventiva del journal con book Ready, il book si chiude in Unreadable.
+    val journalTarget = File(tempDir, "journal-fail-target")
+    val store = AiMemoryStore.inMemory()
+    val seed = AiMemoryBook.open(store, AiMemoryConfig(autoSave = true))
+    seed.remember(
+      AiMemoryProposal("Fatto da revocare", key = "k.rev", origin = AiMemory.OriginInference, evidence = listOf(AiMemoryEvidence("e-r", grant = "g-r"))),
+      AiMemorySource.research("dev.a", "App A"),
+      confirmed = true,
+    )
+    seed.close()
+    val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, MemoryJournal(journalTarget), Dispatchers.IO)
+    val repo = MemoryRepository(vault, db.memories(), db.durable())
+    assertTrue(vault.ensureOpen() is MemoryVaultState.Ready)
+    // Ora rende non scrivibile la destinazione (directory non vuota -> writeAtomically fallisce su commit).
+    journalTarget.mkdirs()
+    File(journalTarget, "blocker").writeText("x")
+    assertTrue(runCatching { repo.forgetFromGrant("g-r") }.isFailure)
+    assertTrue("Fallimento journal su Ready deve chiudere il book in Unreadable", vault.state.value is MemoryVaultState.Unreadable)
+  }
+
+  @Test
+  fun r7PartialMigrationWithResetRetries() = runBlocking {
+    // Sol giro 3 R7/B1: archivio con storia RESET, memories vuota, Passaggio A marcato 7 e Passaggio B da completare -> puo' riaprire e completare B!
+    db.durable().profile(ProfileItem("p-rec", "music.artist", "Artista recuperato", "USER_STATEMENT", null, 1, MemoryRoomSync.ACTIVE))
+    val prefs = context.getSharedPreferences("r7-partial-${System.nanoTime()}", Context.MODE_PRIVATE)
+    prefs.edit().putInt(MemoryMigrationStartupStep.memoriesMarkKey(PAMPAI_DB_NAME), MemoryMigrationStartupStep.TARGET_VERSION).commit()
+    val vault = vaultOn(AiMemoryStore.inMemory())
+    val resetHistory = recoveryWith(history = RecoveryNotice(1_000L, "broken.db", "reset", RecoveryKind.RESET, PAMPAI_DB_NAME))
+    val step = stepFor(vault, recovery = resetHistory, prefs = prefs)
+    val status = step.migrateIfReady()
+    assertTrue("Passaggio A gia' a 7 consente di completare Passaggio B", vault.state.value is MemoryVaultState.Ready)
+    assertTrue(status.profileMigrated)
+    assertTrue((vault.state.value as MemoryVaultState.Ready).book.memories.value.any { it.text.contains("Artista recuperato") })
+  }
 }
