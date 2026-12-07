@@ -51,7 +51,7 @@ data class AssistFileChatUi(
   val streaming: String? = null,
   val error: String? = null,
   val missing: Boolean = false,
-  /** L11: un avviso che non e' un errore (le pagine scelte dall'app). */
+  /** L11: un avviso che non e' un errore (le pagine scelte dall'app): `FluidTone.Info`, mai «Domanda non riuscita». */
   val notice: String? = null,
   /** L11: il nome del modello di adesso, per «chiedi da <app>» in `FluidAssistFileModelSwitch`. */
   val modelName: String? = null,
@@ -61,8 +61,24 @@ data class AssistFileChatUi(
   val sent: Int = 0,
 )
 
-/** Le chat pronte di «Dalle app» (le chat in attesa e quelle di testo del protocollo 5 no), le piu' recenti prima. */
-internal fun fileChatSummaries(chats: List<AssistChatEntity>, @Suppress("UNUSED_PARAMETER") now: Long? = null): List<FromAppsFileChat> =
+/**
+ * L11: la copia c'e' ancora: c'e' il percorso e (con l'ora, [now]) il termine non e' passato. Scaduti i giorni la UI lo
+ * dice subito, anche prima che la pulizia giri (il servizio non manda piu' il file).
+ */
+private fun AssistChatEntity.copyActive(now: Long?): Boolean {
+  val until = fileUntilMillis
+  return filePath != null && (now == null || until == null || now < until)
+}
+
+/** L11: la copia c'era ed e' andata via (tolta, o scaduta per l'ora [now]). */
+private fun AssistChatEntity.copyExpired(now: Long?): Boolean =
+  !copyActive(now) && (fileRemovedAtMillis != null || filePath != null)
+
+/**
+ * Le chat pronte di «Dalle app» (le chat in attesa e quelle di testo del protocollo 5 no), le piu' recenti prima. Con
+ * [now] la copia scaduta per l'ora e' gia' scaduta.
+ */
+internal fun fileChatSummaries(chats: List<AssistChatEntity>, now: Long? = null): List<FromAppsFileChat> =
   chats.filter { it.ready && !it.text }
     .sortedWith(compareByDescending<AssistChatEntity> { it.lastAtMillis ?: it.createdAtMillis }.thenByDescending { it.chatId })
     .map { chat ->
@@ -72,8 +88,8 @@ internal fun fileChatSummaries(chats: List<AssistChatEntity>, @Suppress("UNUSED_
         fileName = chat.fileName?.takeIf { it.isNotBlank() } ?: DEFAULT_FILE_NAME,
         questions = chat.questions,
         lastAtMillis = chat.lastAtMillis ?: chat.createdAtMillis,
-        fileActive = chat.filePath != null,
-        fileExpired = chat.filePath == null && chat.fileRemovedAtMillis != null,
+        fileActive = chat.copyActive(now),
+        fileExpired = chat.copyExpired(now),
         untrusted = chat.untrusted,
       )
     }
@@ -89,9 +105,9 @@ internal fun assistFileChatUi(
   appLabel: String,
   keepDays: Int = 30,
   cost: String? = null,
-  @Suppress("UNUSED_PARAMETER") now: Long? = null,
+  now: Long? = null,
 ): AssistFileChatUi {
-  val active = chat.filePath != null
+  val active = chat.copyActive(now)
   val type = chat.fileType ?: chat.fileMime.orEmpty()
   val original = chat.fileForm == AiAssistFileForm.Original
   val from = chat.filePageFrom
@@ -118,9 +134,10 @@ internal fun assistFileChatUi(
     facts = facts,
     pages = if (active) pages else null,
     pageCount = chat.filePageOf,
-    fileExpired = !active && chat.fileRemovedAtMillis != null,
+    fileExpired = chat.copyExpired(now),
     untrusted = chat.untrusted,
     toolsOn = chat.toolsEnabled && !chat.untrusted,
+    keepDays = keepDays,
     turns = turns.sortedBy { it.seq }.map { t ->
       AssistFileChatTurnUi(
         seq = t.seq,
@@ -132,6 +149,13 @@ internal fun assistFileChatUi(
       )
     },
   )
+}
+
+/** L11: la pillola delle pagine solo per un PDF tagliato (non per tutte le pagine del file). */
+internal fun AssistFileChatUi.partialPages(): Boolean {
+  val p = pages ?: return false
+  val of = pageCount ?: return false
+  return facts?.pdf == true && !(p.first == 1 && p.last == of)
 }
 
 /** Il motivo di `FluidAssistFileModelSwitch` per un errore di `AiAssistFileChecks.formFor`, con le pagine. */

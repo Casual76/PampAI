@@ -25,6 +25,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileDisclosure
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileModelSwitch
@@ -53,28 +55,42 @@ fun AssistFileChatRoute(
   viewModel: AssistFileChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
+  // L7: una sola uscita, anche se il tasto indietro e la chat che sparisce arrivano insieme (due pop toglievano anche
+  // «Dalle app»).
+  var left by remember { mutableStateOf(false) }
+  val leave: () -> Unit = {
+    if (!left) {
+      left = true
+      onBack()
+    }
+  }
   // La chat non c'e' piu' (tolta qui, da una revoca o da «Togli la cronologia»): si torna indietro.
-  LaunchedEffect(state.missing) { if (state.missing) onBack() }
+  LaunchedEffect(state.missing) { if (state.missing) leave() }
+  // L11: tornando sulla pagina (dalle impostazioni) il modello e il costo si rileggono.
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
   AssistFileChatScreen(
     state = state,
-    onBack = onBack,
+    onBack = leave,
     onSend = viewModel::send,
     onToolsChange = viewModel::setTools,
-    onDelete = { viewModel.delete(onBack) },
+    onDelete = viewModel::delete,
     onChangePages = viewModel::explainPages,
     onDismissError = viewModel::clearError,
+    onDismissNotice = viewModel::clearNotice,
   )
 }
 
 /**
  * La pagina, coi componenti 4.0 dell'engine:
- * - «Cosa vede Aria» ([FluidAssistFileDisclosure]) e la pillola delle pagine tenute di un PDF ([FluidAssistPagesPill]),
- *   finche' la copia c'e'; a copia scaduta un avviso, e la chat resta leggibile e continua come testo;
+ * - «Cosa vede Aria» ([FluidAssistFileDisclosure]) e la pillola delle pagine tenute di un PDF tagliato
+ *   ([FluidAssistPagesPill], non per un PDF intero), finche' la copia c'e'; «cambia» mostra un avviso (`FluidTone.Info`);
+ *   a copia scaduta un avviso coi giorni dell'ospite, e la chat resta leggibile e continua come testo;
  * - gli strumenti ([FluidAssistToolsNotice]): spenti di serie, accendibili solo in una chat fidata; in una chat non
  *   fidata bloccati, con l'avviso e il segno «Non fidata»;
- * - [FluidAssistFileModelSwitch] quando il modello di adesso non legge la chat;
+ * - [FluidAssistFileModelSwitch] quando il modello di adesso non legge la chat, col suo nome («chiedi da <app>»);
  * - i turni: «Da <app>» per le domande arrivate dall'app, «In PampAI» per quelle scritte qui;
- * - il compositore in basso, spento con «In coda…» quando una domanda e' in corso nella stessa chat;
+ * - il compositore in basso, spento con «In coda…» quando una domanda e' in corso nella stessa chat; la bozza resta
+ *   finche' una domanda non parte davvero ([AssistFileChatUi.sent]);
  * - «Elimina chat», con la conferma.
  *
  * Testo semplice: niente link da aprire ne' contenuti remoti (promessa 6).
@@ -88,8 +104,17 @@ internal fun AssistFileChatScreen(
   onDelete: () -> Unit,
   onChangePages: () -> Unit = {},
   onDismissError: () -> Unit = {},
+  onDismissNotice: () -> Unit = {},
 ) {
   var draft by rememberSaveable(state.chatId) { mutableStateOf("") }
+  // L11: la bozza si svuota solo quando una domanda e' partita davvero (non per una bloccata o fallita).
+  var seenSent by rememberSaveable(state.chatId) { mutableStateOf(state.sent) }
+  LaunchedEffect(state.sent) {
+    if (state.sent != seenSent) {
+      seenSent = state.sent
+      draft = ""
+    }
+  }
   var confirmDelete by remember { mutableStateOf(false) }
   val canSend = !state.busy && draft.isNotBlank()
 
@@ -136,10 +161,7 @@ internal fun AssistFileChatScreen(
             text = "Invia",
             onClick = {
               val question = draft.trim()
-              if (question.isNotEmpty()) {
-                onSend(question)
-                draft = ""
-              }
+              if (question.isNotEmpty()) onSend(question)
             },
             enabled = canSend,
             size = FluidButtonSize.Small,
@@ -161,6 +183,18 @@ internal fun AssistFileChatScreen(
       }
     }
 
+    state.notice?.let { message ->
+      item(key = "notice") {
+        FluidInlineMessage(
+          title = "Pagine scelte dall'app",
+          message = message,
+          tone = FluidTone.Info,
+          onDismiss = onDismissNotice,
+          glass = true,
+        )
+      }
+    }
+
     if (state.untrusted) {
       item(key = "untrusted-badge") {
         FluidStatusBadge(label = "Non fidata", tone = FluidTone.Warning)
@@ -171,7 +205,7 @@ internal fun AssistFileChatScreen(
       item(key = "expired") {
         FluidInlineMessage(
           title = "La copia del file non c'è più",
-          message = "PampAI l'ha tolta ${KEEP_DAYS} giorni dopo l'ultima domanda col file. La chat resta qui e puoi continuarla come testo, " +
+          message = "PampAI l'ha tolta ${state.keepDays} giorni dopo l'ultima domanda col file. La chat resta qui e puoi continuarla come testo, " +
             "senza il file. Per rimandarlo, chiedi di nuovo da ${state.appLabel}.",
           tone = FluidTone.Info,
           glass = true,
@@ -188,7 +222,7 @@ internal fun AssistFileChatScreen(
 
     val pages = state.pages
     val pageCount = state.pageCount
-    if (pages != null && pageCount != null && state.facts?.pdf == true) {
+    if (pages != null && pageCount != null && state.partialPages()) {
       item(key = "pages") {
         FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
       }
@@ -198,6 +232,7 @@ internal fun AssistFileChatScreen(
       item(key = "switch") {
         FluidAssistFileModelSwitch(
           reason = reason,
+          modelName = state.modelName,
           appName = state.appLabel,
           pageLimit = state.pageLimit,
           glass = true,
@@ -309,7 +344,6 @@ private fun fileChatOutcomeLabel(outcome: String): String = when (outcome) {
 }
 
 private const val DONE = "done"
-private const val KEEP_DAYS = 30
 
 internal const val ASSIST_CHAT_LIST_TAG = "assist-chat-list"
 internal const val ASSIST_CHAT_DISCLOSURE_TAG = "assist-chat-disclosure"

@@ -50,11 +50,9 @@ import dev.pampa.pampai.feature.assistant.EntryRequestEffect
 import dev.pampa.pampai.feature.assistant.Routes
 import dev.pampa.pampai.feature.assistant.homeEntry
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -308,6 +306,8 @@ class AssistFileChatUiTest {
       deleteChat = deleteChat,
       costOf = { "free" },
       modelNameOf = modelNameOf,
+      // L'ora delle prove: prima del termine della copia inventata (fileUntilMillis = 9_000_000).
+      clock = { 5_000L },
     )
   }
 
@@ -324,12 +324,17 @@ class AssistFileChatUiTest {
     }
   }
 
-  /** L1: «Continua in PampAI» con la home montata (che consuma le sue richieste) e la chat cercata su IO. */
+  /**
+   * L1: «Continua in PampAI» con la home montata (che consuma le sue richieste) mentre la chat si cerca: la ricerca resta
+   * sospesa finche' la prova non la lascia andare (come la query su IO; nell'ambiente delle prove Compose la ripresa
+   * dopo un `withContext(IO)` non torna sul filo principale, quindi qui un `CompletableDeferred`).
+   */
   @Test
   fun assistChatOpensDespiteHomeEffect() {
     lateinit var nav: NavHostController
     var entry by mutableStateOf<EntryRequest?>(null)
     var consumed by mutableStateOf(0L)
+    val found = CompletableDeferred<Unit>()
     rule.setContent {
       nav = rememberNavController()
       val pending = entry?.takeIf { it.stamp != consumed }
@@ -337,7 +342,7 @@ class AssistFileChatUiTest {
       EntryNavigationEffect(
         nav, pending, onDropped = mark, onOpenFromApps = mark,
         resolveAssistChat = { id ->
-          withContext(Dispatchers.IO) { delay(50) }
+          found.await()
           id == "chatFintaArchive0001"
         },
       )
@@ -351,6 +356,10 @@ class AssistFileChatUiTest {
       }
     }
     rule.runOnIdle { entry = EntryRequest(assistChatId = "chatFintaArchive0001", assistApp = "dev.pampa.archive", stamp = 51L) }
+    // La home ha avuto il tempo di consumare la richiesta (prima della correzione lo faceva, e la ricerca si annullava).
+    rule.mainClock.advanceTimeBy(500)
+    rule.waitForIdle()
+    rule.runOnIdle { found.complete(Unit) }
     rule.waitUntil(5_000) { nav.currentDestination?.route == Routes.AssistChat }
     assertEquals("chatFintaArchive0001", nav.currentBackStackEntry?.arguments?.getString("chatId"))
     // PampaiRoot passa alla home solo le richieste della home.

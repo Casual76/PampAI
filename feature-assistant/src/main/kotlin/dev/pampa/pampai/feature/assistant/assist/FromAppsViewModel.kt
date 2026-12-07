@@ -107,7 +107,7 @@ class FromAppsViewModel internal constructor(
     }
   }
 
-  /** F12.pampai.4b: toglie una chat dei file, i suoi turni e subito la copia del file. */
+  /** F12.pampai.4b: toglie una chat dei file, i suoi turni e subito la copia del file (L7: durevole, su IO). */
   fun deleteFileChat(chatId: String) {
     runAction("Non sono riuscito a eliminare questa chat") {
       deleteChat(chatId)
@@ -122,9 +122,12 @@ class FromAppsViewModel internal constructor(
 
   fun clearAll() {
     runAction("Non sono riuscito a svuotare «Dalle app»") {
-      historyStore.clear()
-      // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
-      deleteAllChats()
+      // L7 (K6): durevole, su IO: finisce anche se la pagina si chiude a meta'.
+      dev.pampa.pampai.core.assistant.assist.files.AssistDurable.run {
+        historyStore.clear()
+        // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
+        deleteAllChats()
+      }
     }
   }
 

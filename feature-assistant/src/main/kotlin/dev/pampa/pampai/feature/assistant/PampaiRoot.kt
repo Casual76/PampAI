@@ -211,7 +211,9 @@ fun PampaiRoot(
             composable(Routes.Home) {
               Home(
                 navController = navController,
-                entry = pending,
+                // L1: alla home solo le sue richieste; «Continua in PampAI» (una chat, o «Dalle app» di un'app) lo porta
+                // EntryNavigationEffect, che deve poter cercare la chat su IO senza che la home la consumi prima.
+                entry = homeEntry(pending),
                 onConsumed = markConsumed,
                 onOpenFromApps = {
                   assistEntryApp = null
@@ -449,8 +451,12 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
   return true
 }
 
-/** L1: la richiesta che tocca alla home (scheletro: prove rosse). */
-internal fun homeEntry(pending: EntryRequest?): EntryRequest? = pending
+/**
+ * L1: la richiesta che tocca alla home. Quelle dell'assistenza (una chat dei file, «Dalle app» di un'app) le porta
+ * [EntryNavigationEffect]: se la home le consumasse, la ricerca della chat (su IO) verrebbe annullata e PampAI resterebbe
+ * sulla home.
+ */
+internal fun homeEntry(pending: EntryRequest?): EntryRequest? = pending?.takeIf { it.assistChatId == null && it.assistApp == null }
 
 /**
  * La richiesta da fuori e' per la chat: se sopra c'e' un'altra pagina (Profilo, Impostazioni, Memoria, Consumi) si torna
@@ -537,6 +543,8 @@ internal fun EntryRequestEffect(
   }
   LaunchedEffect(entry?.stamp) {
     val request = entry ?: return@LaunchedEffect
+    // L1: una richiesta dell'assistenza non e' della home: la consuma EntryNavigationEffect, a chat trovata.
+    if (request.assistChatId != null || request.assistApp != null) return@LaunchedEffect
     onCloseDrawer()
     if (request.handoffToken != null) {
       importEntryHandoff(request, acceptHandoff, openSettingsSection)

@@ -145,7 +145,10 @@ internal fun FromAppsScreen(
   var confirmClearAll by remember { mutableStateOf(false) }
   var confirmDeleteChat by remember { mutableStateOf<FromAppsFileChat?>(null) }
 
-  val totalCount = remember(groups) { groups.sumOf { it.entries.size } }
+  // L11: le voci del protocollo 3 e le chat dei file contano insieme (un'app con sole chat non e' «0»).
+  val entriesCount = remember(groups) { groups.sumOf { it.entries.size } }
+  val chatsCount = remember(groups) { groups.sumOf { it.chats.size } }
+  val totalCount = entriesCount + chatsCount
   val activeFilter = selectedApp?.takeIf { pkg -> groups.any { it.app == pkg } }
   val visibleGroups = remember(groups, activeFilter) {
     if (activeFilter == null) groups else groups.filter { it.app == activeFilter }
@@ -154,7 +157,14 @@ internal fun FromAppsScreen(
 
   FluidScreen(
     title = "Dalle app",
-    subtitle = if (totalCount == 0) "Le risposte chieste ad Aria dalle altre app restano qui." else "$totalCount risposte da ${groups.size} app.",
+    subtitle = if (totalCount == 0) {
+      "Le risposte chieste ad Aria dalle altre app restano qui."
+    } else {
+      listOfNotNull(
+        entriesCount.takeIf { it > 0 }?.let { if (it == 1) "1 risposta" else "$it risposte" },
+        chatsCount.takeIf { it > 0 }?.let { if (it == 1) "1 chat con un file" else "$it chat con un file" },
+      ).joinToString(" e ") + " da ${groups.size} app."
+    },
     onBack = onBack,
     itemSpacing = 12.dp,
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
@@ -165,7 +175,7 @@ internal fun FromAppsScreen(
         label = "App che usano PampAI",
         onClick = onOpenApps,
       )
-      if (totalCount > 0 || groups.any { it.chats.isNotEmpty() }) {
+      if (totalCount > 0) {
         button(
           id = "clear-all",
           icon = Icons.Rounded.DeleteSweep,
@@ -216,7 +226,7 @@ internal fun FromAppsScreen(
           )
           groups.forEach { group ->
             FluidChip(
-              label = "${group.label} (${group.entries.size})",
+              label = "${group.label} (${group.entries.size + group.chats.size})",
               selected = activeFilter == group.app,
               onClick = { selectedApp = if (activeFilter == group.app) null else group.app },
             )
@@ -242,7 +252,7 @@ internal fun FromAppsScreen(
           FluidListRow(
             title = group.label,
             subtitle = listOfNotNull(
-              if (group.entries.size == 1) "1 voce salvata" else "${group.entries.size} voci salvate",
+              group.entries.size.takeIf { it > 0 }?.let { if (it == 1) "1 voce salvata" else "$it voci salvate" },
               group.chats.size.takeIf { it > 0 }?.let { if (it == 1) "1 chat con un file" else "$it chat con un file" },
             ).joinToString(" · "),
             leading = { AppIconGlyph(group.icon, group.label) },
@@ -286,12 +296,8 @@ internal fun FromAppsScreen(
     FluidAlert(
       onDismissRequest = { confirmDeleteApp = null },
       title = "Togliere le voci di ${group.label}?",
-      message = if (group.chats.isEmpty()) {
-        "Cancella tutte le ${group.entries.size} voci di ${group.label} da «Dalle app». Consensi e ricordi restano intatti."
-      } else {
-        "Cancella tutte le ${group.entries.size} voci e le ${group.chats.size} chat dei file di ${group.label} da «Dalle app», " +
-          "con le copie dei file. Consensi e ricordi restano intatti."
-      },
+      message = "Cancella ${fromAppsWhat(group.entries.size, group.chats.size)} di ${group.label} da «Dalle app»" +
+        (if (group.chats.isNotEmpty()) ", con le copie dei file" else "") + ". Consensi e ricordi restano intatti.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDeleteApp = null }),
         FluidAlertAction("Togli cronologia", {
@@ -321,8 +327,8 @@ internal fun FromAppsScreen(
     FluidAlert(
       onDismissRequest = { confirmClearAll = false },
       title = "Svuotare «Dalle app»?",
-      message = "Cancella tutte le $totalCount voci salvate da tutte le app e le chat dei file, con le copie dei file. " +
-        "Non tocca consensi, ricordi né le chat normali di PampAI.",
+      message = "Cancella ${fromAppsWhat(entriesCount, chatsCount)} di tutte le app" +
+        (if (chatsCount > 0) ", con le copie dei file" else "") + ". Non tocca consensi, ricordi né le chat normali di PampAI.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClearAll = false }),
         FluidAlertAction("Svuota tutto", {
@@ -333,6 +339,12 @@ internal fun FromAppsScreen(
     )
   }
 }
+
+/** L11: cosa cancella una conferma, senza mai «0 voci»: le voci, le chat dei file, o tutte e due. */
+internal fun fromAppsWhat(entries: Int, chats: Int): String = listOfNotNull(
+  entries.takeIf { it > 0 }?.let { if (it == 1) "la voce salvata" else "tutte le $it voci salvate" },
+  chats.takeIf { it > 0 }?.let { if (it == 1) "la chat dei file" else "le $it chat dei file" },
+).joinToString(" e ").ifEmpty { "tutto" }
 
 /**
  * F12.pampai.4b · Una chat dei file in «Dalle app»: il nome del file, le domande, se la copia c'e' ancora, il segno
