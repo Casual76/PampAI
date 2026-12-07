@@ -6,6 +6,8 @@ Ramo `f12/4a1-ospite` nel worktree `D:\t3-worktrees\pampai\f12-4a1`, partito da 
 
 **Giro 1 di correzioni (C1–C13):** tutti e 13 i punti chiusi (sezione sotto); `untrustedContract = 1` confermato; suite finale `pampai-f4a1-fix1-finale` **verde** sul commit `7c244c9` (961 test, 0 fallite, 0 errori, 0 saltate; APK `debug` e `prova` firmati e verificati).
 
+**Chiusura finale (`7ffb245`):** dopo `SI UNISCE` di Neon (`F4a1-verifica1-neon.md`) e `PASS` dell'emulatore giro 2 (`F4a1-emulatore2-sol.md`), chiusi dall'orchestratore gli ultimi 4 micro-ritocchi di Sol (`F4a1-verifica1-sol.md`: `SpendFence` su `ToolCallPart` senza nome / tool non offerti, `fluidify_capabilities` + `cancel` chiuso + `assistCaller` per tutte le app collegate contro job inattesi per la promessa 3, `TextForwarder.stablePrefix` allineato byte per byte a `ChipParser.extract`, `SafeFetch` con pinning DNS HTTP/HTTPS, lookup DNS cancellabile, `raw.use` prima di `GZIPInputStream` e scadenza per salto; `forgetExtras()` in `AssistGateActivity.close()`). **969 / 969 prove verdi** su 141 XML freschi (`:core-assistant` 728, `:feature-assistant` 144, `:app` 97; 0 fallite, 0 errori, 0 saltate, 0 stale); APK v3 verificati (`apksigner` 37.0.0 exit 0): `app-debug.apk` SHA-256 `1A0ED69805FBCBE0629F81CC45529E87CC8D7C555044B22A3A82CC9AFC79C453`, `app-prova.apk` SHA-256 `AF2946E1C8B765299240CDCA8586144B209871BCC224F48CCFF3DF0E4F051408`; `7.json`/`8.json`/`9.json` ed `engine/` (`31ca700`) intatti.
+
 ---
 
 ## Correzioni giro 1 · C1–C13
