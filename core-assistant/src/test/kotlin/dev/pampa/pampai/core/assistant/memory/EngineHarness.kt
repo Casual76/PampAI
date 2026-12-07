@@ -209,7 +209,12 @@ internal class EngineHarness(
 
   private val fakeClock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L }
 
-  fun publicTurn(question: String, profile: List<RetrievedProfile> = emptyList(), block: String = ""): TurnPrivacy = TurnPrivacy(
+  fun publicTurn(
+    question: String,
+    profile: List<RetrievedProfile> = emptyList(),
+    block: String = "",
+    currentReads: suspend () -> List<dev.pampa.pampai.core.assistant.research.ResearchRead> = { emptyList() },
+  ): TurnPrivacy = TurnPrivacy(
     question = question,
     epoch = 0L,
     selected = emptyList(),
@@ -218,7 +223,7 @@ internal class EngineHarness(
     foundation = mockFoundation,
     sources = mockk<ResearchSources>(relaxed = true),
     clock = fakeClock,
-    currentReads = { emptyList() },
+    currentReads = currentReads,
   )
 
   private var token = 100L

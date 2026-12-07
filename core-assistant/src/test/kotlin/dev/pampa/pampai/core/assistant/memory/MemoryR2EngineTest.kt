@@ -109,13 +109,14 @@ class MemoryR2EngineTest {
 
     val eh = EngineHarness(context, db, bg, autoSave = true, memoryOverride = rh.memory, vaultOverride = rh.vault)
     val retrieved = rh.profile.retrieve(ProfileQuery(listOf(ev.field)))
-    eh.turnPrivacy = { q -> eh.publicTurn(q, profile = retrieved, block = rh.profile.render(retrieved)) }
+    eh.turnPrivacy = { q -> eh.publicTurn(q, profile = retrieved, block = rh.profile.render(retrieved), currentReads = { listOf(rh.read) }) }
     val cid = eh.newChat()
     val res = eh.ask(cid, "Che musica ascolto di solito?")
     assertNotNull(res.answer)
     val prompt = eh.streamPrompts.single()
     assertTrue("Il prompt contiene il valore ripristinato", prompt.contains("strumentale fittizia"))
     assertFalse("Il prompt del motore non reinserisce la versione annullata", prompt.contains("rock strumentale"))
+    assertTrue("retrieve non espone la versione annullata", retrieved.none { it.item.value.contains("rock strumentale") })
   }
 
   @Test

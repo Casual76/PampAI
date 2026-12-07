@@ -229,7 +229,7 @@ class MemoryAfterTurnAndD4Test {
       firstArg<suspend () -> Any?>().invoke()
     }
     coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers {
-      lastArg<suspend () -> Any?>().invoke()
+      arg<suspend () -> Any?>(5).invoke()
     }
     val mockSources = mockk<ResearchSources>(relaxed = true)
     val fakeClock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L }
@@ -351,7 +351,7 @@ class MemoryAfterTurnAndD4Test {
     // 6. Turno privato
     val privateFoundation = mockk<DurableFoundation>(relaxed = true)
     coEvery { privateFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers {
-      lastArg<suspend () -> Any?>().invoke()
+      arg<suspend () -> Any?>(5).invoke()
     }
     val privateItem = RetrievedProfile(
       ProfileItem("p-priv", "cv.grades", "8", "OBSERVATION", "job-1", 1_000L),
