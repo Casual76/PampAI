@@ -62,6 +62,8 @@ class AssistChatStore internal constructor(
   private val awaitReady: suspend (Long) -> Boolean = { true },
   private val io: CoroutineDispatcher = Dispatchers.IO,
   private val clock: () -> Long = System::currentTimeMillis,
+  /** L2/L9: l'archivio delle copie, per togliere la copia di una chat rifiutata o scaduta; null: nessuna copia si tocca. */
+  private val copies: () -> dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage? = { null },
 ) : AiAssistChatStore, AssistPendingDeletes {
 
   @Inject constructor(database: dagger.Lazy<PampaiDatabase>, startup: DataStartup) : this(
@@ -202,6 +204,19 @@ class AssistChatStore internal constructor(
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?) {
     mutate { recordQuestion(chatId, question, answer, outcome, atMillis, requestId) }
   }
+
+  // ── L2 · la guardia delle revoche (scheletro: prove rosse) ─────────────────────────────────────────────────
+
+  fun beginOwnerRevoke(owner: String) = Unit
+
+  fun endOwnerRevoke(owner: String, isAllowed: () -> Boolean) = Unit
+
+  fun advanceOwnerGeneration(owner: String) = Unit
+
+  fun advanceAllGeneration() = Unit
+
+  /** La generazione minima accettata per [owner] (per le prove). */
+  internal fun acceptedGeneration(owner: String): Long = 0L
 
   /** I percorsi delle copie che una chat tiene: le altre in `kept/` sono orfane. */
   suspend fun referencedPaths(): Set<String> = query { filePaths().toSet() }

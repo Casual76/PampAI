@@ -449,6 +449,9 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
   return true
 }
 
+/** L1: la richiesta che tocca alla home (scheletro: prove rosse). */
+internal fun homeEntry(pending: EntryRequest?): EntryRequest? = pending
+
 /**
  * La richiesta da fuori e' per la chat: se sopra c'e' un'altra pagina (Profilo, Impostazioni, Memoria, Consumi) si torna
  * alla home, che poi la consuma ([EntryRequestEffect]). Durante l'onboarding non c'e' nessuna chat in cui andare, e la

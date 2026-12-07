@@ -54,11 +54,15 @@ class MainEntryTest {
     assertTrue(entry.newChat)
   }
 
+  /** L1: come la manda l'Activity di passaggio, col biglietto una tantum. */
+  private fun gateIntent(chat: String, app: String): Intent = Intent()
+    .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, chat)
+    .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, app)
+    .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET, dev.pampa.pampai.assist.AssistGateHandoff.issue(chat, app))
+
   @Test
   fun assistExtrasReadAndRemoved() {
-    val intent = Intent()
-      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-weather-42")
-      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, "dev.pampa.fluidweather")
+    val intent = gateIntent("chat-weather-42", "dev.pampa.fluidweather")
     val entry = MainActivity.entryOf(intent)
     assertNotNull("gli extra assist producono una richiesta", entry)
     entry!!
@@ -66,7 +70,48 @@ class MainEntryTest {
     assertEquals("dev.pampa.fluidweather", entry.assistApp)
     assertFalse("tolto EXTRA_ASSIST_CHAT", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT))
     assertFalse("tolto EXTRA_ASSIST_APP", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP))
+    assertFalse("tolto il biglietto", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET))
     assertNull("una rotazione non lo ripete", MainActivity.entryOf(intent))
+  }
+
+  /** L1 (C10/K10): `MainActivity` e' esportata; senza il biglietto del passaggio la chat non si apre, si va alla home. */
+  @Test
+  fun directAssistExtrasWithoutTicketGoHome() {
+    val forged = listOf(
+      Intent()
+        .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-altrui-0001")
+        .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, "dev.pampa.archive"),
+      Intent()
+        .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-altrui-0001")
+        .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET, "biglietto-inventato"),
+    )
+    forged.forEach { intent ->
+      val entry = MainActivity.entryOf(intent)!!
+      assertNull("nessuna chat senza biglietto", entry.assistChatId)
+      assertNull(entry.assistApp)
+      assertTrue("la home", entry.home)
+      assertFalse(intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT))
+    }
+  }
+
+  /** L1: il biglietto vale una volta sola, per la sua chat, e scade. */
+  @Test
+  fun gateTicketIsOneShotAndExpires() {
+    val handoff = dev.pampa.pampai.assist.AssistGateHandoff
+    val clock = handoff.clock
+    try {
+      var now = 1_000L
+      handoff.clock = { now }
+      val token = handoff.issue("chat-weather-42", "dev.pampa.fluidweather")
+      val reused = Intent().putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET, token)
+      assertEquals("chat-weather-42", MainActivity.entryOf(Intent().putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET, token))?.assistChatId)
+      assertNull("una volta sola", MainActivity.entryOf(reused)?.assistChatId)
+      val late = handoff.issue("chat-weather-43", "dev.pampa.fluidweather")
+      now += 31_000L
+      assertNull("scaduto dopo 30 s", handoff.claim(late))
+    } finally {
+      handoff.clock = clock
+    }
   }
 
   @Test
@@ -89,9 +134,7 @@ class MainEntryTest {
 
   @Test
   fun pendingEntrySurvivesRotationUntilConsumed() {
-    val intent = Intent()
-      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-rot-1")
-      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, "dev.pampa.fluidweather")
+    val intent = gateIntent("chat-rot-1", "dev.pampa.fluidweather")
     val holder = EntryHolderViewModel()
 
     // 1. Prima onCreate durante DataStartup lento: entryOf legge e toglie gli extra dall'Intent.

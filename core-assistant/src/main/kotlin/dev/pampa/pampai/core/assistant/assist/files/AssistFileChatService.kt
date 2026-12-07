@@ -50,7 +50,7 @@ class AssistFileChatService internal constructor(
   private val host: () -> AiAssistHost,
   private val store: AssistChatStore,
   private val executor: () -> AiAssistExecutor,
-  private val capabilities: suspend (owner: String, chatId: String) -> AiAssistFileCapabilities?,
+  private val choose: suspend (chatId: String) -> PampaiAssistFileModels.Choice?,
   private val callerOf: (String) -> AiAssistCaller,
   private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -64,7 +64,7 @@ class AssistFileChatService internal constructor(
     host = { hosting.host },
     store = store,
     executor = { executor.get() },
-    capabilities = { _, chatId -> models.choose(chatId)?.capabilities },
+    choose = { chatId -> models.choose(chatId) },
     callerOf = { pkg ->
       // Gli strumenti dell'app (solo letture, solo se accesi in una chat fidata): l'autorita' dal catalogo montato.
       val authority = kotlin.runCatching { registry.catalog.value.assistSets.firstOrNull { it.catalog.packageName == pkg }?.catalog?.authority }.getOrNull()
@@ -83,7 +83,13 @@ class AssistFileChatService internal constructor(
     data class Failed(val code: String) : Outcome
 
     data object NotFound : Outcome
+
+    /** L6: la risposta e' arrivata ma il turno non si e' salvato (scheletro). */
+    data class PersistenceFailed(val answer: String) : Outcome
   }
+
+  private suspend fun capabilities(@Suppress("UNUSED_PARAMETER") owner: String, chatId: String): AiAssistFileCapabilities? =
+    choose(chatId)?.capabilities
 
   /** Il modello di adesso legge la chat? Null se si'; l'errore di `formFor` se no. A copia scaduta, sempre (testo). */
   suspend fun check(chatId: String): AiAssistError? {

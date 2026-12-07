@@ -296,6 +296,20 @@ class AssistGateActivityTest {
     assertTrue("la home arriva a MainActivity come richiesta", MainActivity.entryOf(other)?.home == true)
   }
 
+  /** L1: il passaggio consegna a `MainActivity` un biglietto una tantum per la chat verificata, e solo per quella. */
+  @Test
+  fun gateHandsMainActivityATicket() {
+    app.chats.put(AiAssistChatRecord(chatId = CV_CHAT, owner = CV, ready = true, createdAtMillis = 1L))
+    val activity = launch(Intent(AiAssistChatLink.ACTION).putExtra(AiAssistChatLink.EXTRA_CHAT, CV_CHAT), CV)
+    val next = shadowOf(activity).nextStartedActivity
+    assertNotNull("c'e' il biglietto", next.getStringExtra(AssistGateActivity.EXTRA_ASSIST_TICKET))
+    val again = Intent(next)
+    val entry = MainActivity.entryOf(next)
+    assertEquals(CV_CHAT, entry?.assistChatId)
+    assertEquals(CV, entry?.assistApp)
+    assertNull("lo stesso biglietto non apre una seconda volta", MainActivity.entryOf(again)?.assistChatId)
+  }
+
   private companion object {
     const val CV = "dev.antigravity.classevivaexpressive"
     const val MAIL = "dev.pampa.mail"

@@ -3,6 +3,11 @@ package dev.pampa.pampai.core.assistant.assist.files
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.cos.COSDictionary
+import com.tom_roush.pdfbox.cos.COSName
+import com.tom_roush.pdfbox.cos.COSString
+import com.tom_roush.pdfbox.pdmodel.encryption.AccessPermission
+import com.tom_roush.pdfbox.pdmodel.encryption.StandardProtectionPolicy
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.PDPageContentStream
@@ -21,6 +26,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /**
  * F12.pampai.4b · Il taglio delle pagine di PampAI ([PdfBoxAssistPdfPages], `AiAssistPdfPages`): un PDF lungo (12 pagine
@@ -99,6 +105,76 @@ class PdfBoxAssistPdfPagesTest {
       }
       assertFalse(out.exists())
     }
+  }
+
+  /** L3: un PDF cifrato, anche con la password per leggerlo vuota, e' illeggibile per PampAI. */
+  @Test
+  fun encryptedPdfIsUnreadable() {
+    val plain = File(dir, "chiaro.pdf").also { longPdf(context, 6, it) }
+    val locked = File(dir, "protetto.pdf")
+    PDDocument.load(plain).use { doc ->
+      doc.protect(StandardProtectionPolicy("proprietario-inventato", "", AccessPermission()).apply { encryptionKeyLength = 128 })
+      doc.save(locked)
+    }
+    val pdf = PdfBoxAssistPdfPages(context)
+    try {
+      pdf.count(locked)
+      fail("conteggio di un PDF cifrato")
+    } catch (expected: IOException) {
+      // atteso
+    }
+    val out = File(dir, "protetto.taglio")
+    try {
+      pdf.keep(locked, 2, 3, out)
+      fail("taglio di un PDF cifrato")
+    } catch (expected: IOException) {
+      // atteso
+    }
+    assertFalse("nessuna copia in chiaro", out.exists())
+    assertFalse(File(out.path + ".part").exists())
+  }
+
+  /** L3: anche un `Error` durante la scrittura non lascia il `.part`. */
+  @Test
+  fun partRemovedWhenSaveThrowsError() {
+    val source = File(dir, "lungo.pdf").also { longPdf(context, 6, it) }
+    val pdf = PdfBoxAssistPdfPages(context) { _, out ->
+      out.write(byteArrayOf(1, 2, 3))
+      throw StackOverflowError("guasto inventato")
+    }
+    val out = File(dir, "taglio.bin")
+    val failure = runCatching { pdf.keep(source, 2, 4, out) }.exceptionOrNull()
+    assertTrue("$failure", failure != null)
+    assertFalse("il .part non resta", File(out.path + ".part").exists())
+    assertFalse(out.exists())
+  }
+
+  /** L3 (SEC-35): la copia tagliata non porta i metadati del PDF e PdfBox non scrive nel log le loro chiavi. */
+  @Test
+  fun cutCopyDropsPdfMetadata() {
+    val plain = File(dir, "chiaro.pdf").also { longPdf(context, 8, it) }
+    val source = File(dir, "con-metadati.pdf")
+    PDDocument.load(plain).use { doc ->
+      val info = doc.documentInformation
+      info.title = "Titolo segreto inventato"
+      info.author = "Autrice inventata"
+      info.cosObject.setItem(COSName.getPDFName("ChiaveSegretaInventata"), COSDictionary().apply { setItem(COSName.getPDFName("Dentro"), COSString("valore inventato")) })
+      doc.save(source)
+    }
+    ShadowLog.clear()
+    val out = File(dir, "taglio.bin")
+    PdfBoxAssistPdfPages(context).keep(source, 3, 5, out)
+    PDDocument.load(out).use { doc ->
+      assertEquals(3, doc.numberOfPages)
+      val info = doc.documentInformation
+      assertEquals(null, info.title)
+      assertEquals(null, info.author)
+      assertFalse(info.cosObject.containsKey(COSName.getPDFName("ChiaveSegretaInventata")))
+      val text = PDFTextStripper().getText(doc)
+      listOf(3, 4, 5).forEach { assertTrue(text, text.contains(marker(it))) }
+    }
+    val logged = ShadowLog.getLogs().joinToString("\n") { it.msg.orEmpty() }
+    assertFalse(logged, logged.contains("ChiaveSegretaInventata"))
   }
 
   companion object {

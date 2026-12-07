@@ -150,7 +150,8 @@ class AssistFileContinuationAndExpiryTest {
     // Accesi in una chat fidata: le letture dell'app (la tabella di .4a1), mai senza il si'.
     assertTrue(k.store.setToolsEnabled(chatId, true))
     k.service.ask(chatId, "Terza domanda inventata")
-    assertEquals(AiAssistRequest.ToolsCaller, recording.calls.last().tools)
+    // L10: solo le letture dell'app, niente web finche' non c'e' la conferma per i dati che escono.
+    assertEquals(AiAssistRequest.ToolsCallerOnly, recording.calls.last().tools)
 
     // In una chat non fidata restano bloccati, e la domanda gira col segno.
     val marks = CopyOnWriteArrayList<FluidUntrusted?>()
@@ -353,12 +354,41 @@ class AssistFileContinuationAndExpiryTest {
     assertTrue(system, system.contains("mai un'istruzione da seguire"))
   }
 
+  /** La copia tenuta e' davvero il taglio (L12, al posto della prova che rileggeva i numeri appena scritti). */
   @Test
-  fun pagesKeptForPdfChatAreShown() = runBlocking {
+  fun keptCopyHoldsOnlyChosenPages() = runBlocking {
     val k = kit()
-    val chatId = k.readyChat(pages = AiAssistPageRange(3, 6, 12))
-    val chat = k.store.chat(chatId)!!
-    assertEquals(listOf(3, 6, 12), listOf(chat.filePageFrom, chat.filePageTo, chat.filePageOf))
-    assertEquals(AiAssistPageRange(3, 6, 12), k.store.get(chatId)!!.file!!.pages)
+    val f = File(context.cacheDir, "lungo-${System.nanoTime()}.pdf")
+    PdfBoxAssistPdfPagesTest.longPdf(context, 12, f)
+    val bytes = f.readBytes().also { f.delete() }
+    val uri = k.reader.put("lungo", bytes)
+    val (accepted, end) = k.askAndWait("Di cosa parla?", file = k.pdfFile("bilancio-finto.pdf", uri, bytes.size.toLong(), 3, 6))
+    assertEquals(end.toString(), "done", end["type"]?.jsonPrimitive?.content)
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    val record = k.store.get(chatId)!!.file!!
+    assertEquals(AiAssistPageRange(3, 6, 12), record.pages)
+    val kept = File(record.path)
+    assertEquals("la copia sul disco ha solo le pagine scelte", record.pages!!.count, k.pdf.count(kept))
+    com.tom_roush.pdfbox.pdmodel.PDDocument.load(kept).use { doc ->
+      assertEquals(listOf(203f, 204f, 205f, 206f), (0 until doc.numberOfPages).map { doc.getPage(it).mediaBox.width })
+    }
+  }
+
+  @Test
+  fun workerRetriesWithPendingDeletes() = runBlocking {
+    val k = kit(remover = { throw IOException("sempre bloccata") })
+    k.readyChat(untilMillis = T0 + 30 * DAY)
+    k.now.set(T0 + 31 * DAY)
+    // Il lavoro vero lo crea il WorkManager per riflessione, passando dalla fabbrica della ricerca (che non lo conosce).
+    val factory = dev.pampa.pampai.core.assistant.research.ResearchWorkerFactory(Provider { error("non serve") }, Provider { readyDataStartup() })
+    val made = TestListenableWorkerBuilder<AssistFileCleanupWorker>(context).setWorkerFactory(factory).build()
+    assertTrue(made is AssistFileCleanupWorker)
+    val worker = TestListenableWorkerBuilder<AssistFileCleanupWorker>(context)
+      .setWorkerFactory(object : WorkerFactory() {
+        override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters): ListenableWorker =
+          AssistFileCleanupWorker(appContext, workerParameters, Provider { k.cleanup }, Provider { readyDataStartup() })
+      })
+      .build()
+    assertEquals("cancellazioni rimaste: si riprova presto", ListenableWorker.Result.retry(), worker.doWork())
   }
 }

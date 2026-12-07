@@ -10,4 +10,6 @@ class AssistFileTurns(
   val chats: AssistChatStore,
   val model: suspend (chatId: String) -> PampaiAssistFileModels.Choice?,
   val providers: suspend (PampaiAssistFileModels.Choice) -> List<ReadyProvider>,
+  /** L3: le pagine di un PDF tenuto (scheletro). */
+  val pdfPages: (java.io.File) -> Int = { -1 },
 )

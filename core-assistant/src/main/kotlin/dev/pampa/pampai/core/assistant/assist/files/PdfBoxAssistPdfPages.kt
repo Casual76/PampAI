@@ -25,7 +25,13 @@ import javax.inject.Singleton
  * Le risorse di PdfBox si caricano una volta sola, al primo uso, in modo sicuro fra i fili.
  */
 @Singleton
-class PdfBoxAssistPdfPages @Inject constructor(@ApplicationContext private val context: Context) : AiAssistPdfPages {
+class PdfBoxAssistPdfPages internal constructor(
+  private val context: Context,
+  /** Come si scrive la copia tagliata (le prove ci mettono un guasto). */
+  private val save: (PDDocument, java.io.OutputStream) -> Unit,
+) : AiAssistPdfPages {
+
+  @Inject constructor(@ApplicationContext context: Context) : this(context, { doc, out -> doc.save(out) })
 
   private fun ensureLoaded() {
     if (loaded) return
@@ -60,7 +66,7 @@ class PdfBoxAssistPdfPages @Inject constructor(@ApplicationContext private val c
           val kept = pieces.singleOrNull() ?: throw IOException("taglio non riuscito")
           if (kept.numberOfPages != to - from + 1) throw IOException("taglio non riuscito")
           FileOutputStream(part).use { stream ->
-            kept.save(stream)
+            save(kept, stream)
             stream.flush()
             // Al disco se il filesystem lo permette; la copia vale comunque solo dopo la rinomina qui sotto.
             runCatching { stream.fd.sync() }

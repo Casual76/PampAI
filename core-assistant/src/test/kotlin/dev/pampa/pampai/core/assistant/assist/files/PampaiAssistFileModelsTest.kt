@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.assist.files
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
+import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.KeyState
@@ -13,6 +14,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
@@ -70,11 +72,38 @@ class PampaiAssistFileModelsTest {
     )
     val states = mapOf(ProviderId.OPENROUTER to verified, ProviderId.GEMINI to verified)
     val catalogue: (ProviderId) -> ModelCatalogue? = { if (it == ProviderId.OPENROUTER) ModelCatalogue(listOf(paid), emptyList()) else null }
-    assertEquals(ProviderId.GEMINI, models(settings, states, catalogue = catalogue).choose(null)!!.provider)
+    // L5: OpenRouter resta il primo nell'ordine, ma mai col modello a pagamento: il router dei gratuiti.
+    val free = models(settings, states, catalogue = catalogue).choose(null)!!
+    assertEquals(ProviderId.OPENROUTER, free.provider)
+    assertTrue(free.model, AiFreeOnly.isFree(free.model, catalogue(ProviderId.OPENROUTER)))
     // Spento l'interruttore, il modello profondo di OpenRouter torna buono.
     val open = models(settings.copy(modelStyle = AiModelStyleChoice(freeOnly = false)), states, catalogue = catalogue).choose(null)!!
     assertEquals(ProviderId.OPENROUTER, open.provider)
     assertNotNull(open.capabilities.original.type("application/pdf"))
+  }
+
+  /** L5: con solo OpenRouter verificato e «Solo modelli gratuiti», c'e' sempre un modello gratuito (come `ProviderFactory`). */
+  @Test
+  fun freeOnlyOpenRouterFindsFreeModel() = runBlocking {
+    val paid = ModelInfo("anthropic/modello-a-pagamento-finto", "A pagamento", ModelKind.CHAT, contextWindow = 200_000, pricePromptPerM = 3.0, priceCompletionPerM = 15.0, fileInput = true)
+    val states = mapOf(ProviderId.OPENROUTER to verified)
+    val catalogue: (ProviderId) -> ModelCatalogue? = { ModelCatalogue(listOf(paid), emptyList()) }
+    val withPaidDeep = AiSettings(
+      enabled = true, chatOrder = listOf(ProviderId.OPENROUTER),
+      deepModels = mapOf(ProviderId.OPENROUTER to paid.id), modelStyle = AiModelStyleChoice(freeOnly = true),
+    )
+    val chosen = models(withPaidDeep, states, catalogue = catalogue).choose(null)
+    assertNotNull("un deep a pagamento non lascia senza modello", chosen)
+    assertEquals(ProviderId.OPENROUTER, chosen!!.provider)
+    assertTrue(chosen.model, AiFreeOnly.isFree(chosen.model, catalogue(ProviderId.OPENROUTER)))
+    // Coi default (nessun modello salvato per OpenRouter) e senza catalogo.
+    val defaults = AiSettings(enabled = true, chatOrder = listOf(ProviderId.OPENROUTER), modelStyle = AiModelStyleChoice(freeOnly = true))
+    val plain = models(defaults, states).choose(null)
+    assertNotNull("i default nulli non lasciano senza modello", plain)
+    assertTrue(plain!!.model, AiFreeOnly.isFree(plain.model, null))
+    // Senza l'interruttore e senza modelli salvati: la riserva di OpenRouter, come la chat.
+    val open = models(defaults.copy(modelStyle = AiModelStyleChoice(freeOnly = false)), states).choose(null)
+    assertEquals(ProviderId.OPENROUTER, open!!.provider)
   }
 
   @Test

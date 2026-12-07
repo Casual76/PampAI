@@ -51,10 +51,18 @@ data class AssistFileChatUi(
   val streaming: String? = null,
   val error: String? = null,
   val missing: Boolean = false,
+  /** L11: un avviso che non e' un errore (le pagine scelte dall'app). */
+  val notice: String? = null,
+  /** L11: il nome del modello di adesso, per «chiedi da <app>» in `FluidAssistFileModelSwitch`. */
+  val modelName: String? = null,
+  /** L11: i giorni della copia dell'ospite. */
+  val keepDays: Int = 30,
+  /** L11: quante domande sono partite davvero da qui (la bozza si svuota solo allora). */
+  val sent: Int = 0,
 )
 
 /** Le chat pronte di «Dalle app» (le chat in attesa e quelle di testo del protocollo 5 no), le piu' recenti prima. */
-internal fun fileChatSummaries(chats: List<AssistChatEntity>): List<FromAppsFileChat> =
+internal fun fileChatSummaries(chats: List<AssistChatEntity>, @Suppress("UNUSED_PARAMETER") now: Long? = null): List<FromAppsFileChat> =
   chats.filter { it.ready && !it.text }
     .sortedWith(compareByDescending<AssistChatEntity> { it.lastAtMillis ?: it.createdAtMillis }.thenByDescending { it.chatId })
     .map { chat ->
@@ -81,6 +89,7 @@ internal fun assistFileChatUi(
   appLabel: String,
   keepDays: Int = 30,
   cost: String? = null,
+  @Suppress("UNUSED_PARAMETER") now: Long? = null,
 ): AssistFileChatUi {
   val active = chat.filePath != null
   val type = chat.fileType ?: chat.fileMime.orEmpty()

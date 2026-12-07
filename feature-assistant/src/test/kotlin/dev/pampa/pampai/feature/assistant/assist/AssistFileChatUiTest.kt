@@ -6,22 +6,30 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
@@ -32,12 +40,21 @@ import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileChatService
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.feature.assistant.EntryNavigationEffect
 import dev.pampa.pampai.feature.assistant.EntryRequest
+import dev.pampa.pampai.feature.assistant.EntryRequestEffect
 import dev.pampa.pampai.feature.assistant.Routes
+import dev.pampa.pampai.feature.assistant.homeEntry
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -261,5 +278,220 @@ class AssistFileChatUiTest {
     rule.waitForIdle()
     assertEquals(Routes.Home, nav.currentDestination?.route)
     rule.onNode(hasText("home")).assertExists()
+  }
+
+  // ── Correzioni giro 1 (L1, L7, L11) ──────────────────────────────────────────────────────────────────────
+
+  /** Il ViewModel vero della pagina, con il registro, il servizio e il modello finti. */
+  private fun viewModel(
+    rows: MutableStateFlow<AssistChatEntity?>,
+    check: suspend (String) -> AiAssistError? = { null },
+    deleteChat: suspend (String) -> Boolean = { true },
+    modelNameOf: suspend (String) -> String? = { null },
+  ): AssistFileChatViewModel {
+    val host = PampaiAssistHosting.build(
+      context = ApplicationProvider.getApplicationContext(),
+      executor = { _, _ -> },
+      history = null,
+      ready = { ReadyState(true) },
+      devBuild = true,
+    )
+    return AssistFileChatViewModel(
+      chatId = "chatFintaArchive0001",
+      context = ApplicationProvider.getApplicationContext(),
+      hostProvider = { host },
+      chatFlow = rows,
+      turnsFlow = flowOf(turns),
+      ask = { _, _, _, _ -> AssistFileChatService.Outcome.Done("Risposta inventata.") },
+      check = check,
+      setToolsEnabled = { _, _ -> true },
+      deleteChat = deleteChat,
+      costOf = { "free" },
+      modelNameOf = modelNameOf,
+    )
+  }
+
+  private fun showRoute(vm: AssistFileChatViewModel) {
+    rule.setContent {
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(settings = EngineSettings()) {
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          AssistFileChatRoute(onBack = {}, viewModel = vm)
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+  }
+
+  /** L1: «Continua in PampAI» con la home montata (che consuma le sue richieste) e la chat cercata su IO. */
+  @Test
+  fun assistChatOpensDespiteHomeEffect() {
+    lateinit var nav: NavHostController
+    var entry by mutableStateOf<EntryRequest?>(null)
+    var consumed by mutableStateOf(0L)
+    rule.setContent {
+      nav = rememberNavController()
+      val pending = entry?.takeIf { it.stamp != consumed }
+      val mark: (EntryRequest) -> Unit = { consumed = it.stamp }
+      EntryNavigationEffect(
+        nav, pending, onDropped = mark, onOpenFromApps = mark,
+        resolveAssistChat = { id ->
+          withContext(Dispatchers.IO) { delay(50) }
+          id == "chatFintaArchive0001"
+        },
+      )
+      NavHost(nav, startDestination = Routes.Home) {
+        composable(Routes.Home) {
+          Text("home")
+          EntryRequestEffect(entry = pending, onConsumed = mark)
+        }
+        composable(Routes.FromApps) { Text("dalle-app") }
+        composable(Routes.AssistChat) { Text("chat-file") }
+      }
+    }
+    rule.runOnIdle { entry = EntryRequest(assistChatId = "chatFintaArchive0001", assistApp = "dev.pampa.archive", stamp = 51L) }
+    rule.waitUntil(5_000) { nav.currentDestination?.route == Routes.AssistChat }
+    assertEquals("chatFintaArchive0001", nav.currentBackStackEntry?.arguments?.getString("chatId"))
+    // PampaiRoot passa alla home solo le richieste della home.
+    assertNull(homeEntry(EntryRequest(assistChatId = "chatFintaArchive0001", stamp = 52L)))
+    assertNull(homeEntry(EntryRequest(assistApp = "dev.pampa.archive", stamp = 53L)))
+    val home = EntryRequest(home = true, stamp = 54L)
+    assertEquals(home, homeEntry(home))
+  }
+
+  /** L7: eliminare la chat dalla sua pagina torna a «Dalle app» con un solo passo indietro. */
+  @Test
+  fun deleteFromChatPopsOnlyOnce() {
+    val rows = MutableStateFlow<AssistChatEntity?>(chat())
+    val vm = viewModel(rows, deleteChat = { rows.value = null; true })
+    lateinit var nav: NavHostController
+    rule.setContent {
+      nav = rememberNavController()
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(settings = EngineSettings()) {
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          NavHost(nav, startDestination = Routes.Home) {
+            composable(Routes.Home) { Text("home") }
+            composable(Routes.FromApps) { Text("dalle-app") }
+            composable(Routes.AssistChat) { AssistFileChatRoute(onBack = { nav.popBackStack() }, viewModel = vm) }
+          }
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+    rule.runOnIdle {
+      nav.navigate(Routes.FromApps)
+      nav.navigate(Routes.assistChat("chatFintaArchive0001"))
+    }
+    rule.waitForIdle()
+    scrollTo(ASSIST_CHAT_DELETE_TAG)
+    // Con l'azione di semantica: il tasto in fondo alla lista sta sotto il compositore, che prenderebbe il tocco.
+    rule.onNodeWithTag(ASSIST_CHAT_DELETE_TAG).performSemanticsAction(SemanticsActions.OnClick)
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina").performSemanticsAction(SemanticsActions.OnClick)
+    rule.waitUntil(5_000) { nav.currentDestination?.route != Routes.AssistChat }
+    rule.mainClock.advanceTimeBy(2_000)
+    rule.waitForIdle()
+    assertEquals("un solo passo indietro", Routes.FromApps, nav.currentDestination?.route)
+  }
+
+  /** L11: scaduti i 30 giorni la copia e' scaduta per la UI anche prima del giro della pulizia. */
+  @Test
+  fun expiredByClockShowsExpired() {
+    val due = assistFileChatUi(chat(), turns, appLabel = "Pampa Archive", now = 9_000_001L)
+    assertTrue(due.fileExpired)
+    assertNull(due.facts)
+    assertNull(due.pages)
+    assertFalse(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive", now = 8_999_999L).fileExpired)
+    val summary = fileChatSummaries(listOf(chat()), now = 9_000_001L).single()
+    assertFalse(summary.fileActive)
+    assertTrue(summary.fileExpired)
+    show(due)
+    rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertExists()
+    rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertDoesNotExist()
+  }
+
+  /** L11: una domanda bloccata (o fallita) non si porta via la bozza; una partita davvero si'. */
+  @Test
+  fun blockedQuestionKeepsDraft() {
+    var state by mutableStateOf(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive"))
+    rule.setContent {
+      PampaiTheme(settings = EngineSettings()) {
+        AssistFileChatScreen(state = state, onBack = {}, onSend = { state = state.copy(busy = true) }, onToolsChange = {}, onDelete = {})
+      }
+    }
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda da non perdere")
+    rule.onNodeWithTag(ASSIST_CHAT_SEND_TAG).performClick()
+    rule.runOnIdle { state = state.copy(busy = false, switchReason = FluidAssistSwitchReason.NeedsText) }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).assertTextContains("Domanda da non perdere")
+    rule.runOnIdle { state = state.copy(sent = state.sent + 1, switchReason = null) }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).assert(!hasText("Domanda da non perdere", substring = true))
+  }
+
+  /** L11: la pillola delle pagine solo per un PDF tagliato. */
+  @Test
+  fun wholePdfHidesPagesPill() {
+    show(assistFileChatUi(chat().copy(filePageFrom = 1, filePageTo = 12), turns, appLabel = "Pampa Archive"))
+    rule.onNodeWithTag(ASSIST_CHAT_DISCLOSURE_TAG).assertExists()
+    rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).assertDoesNotExist()
+  }
+
+  /** L11: «cambia» sulla pillola e' un avviso, non una domanda non riuscita. */
+  @Test
+  fun changePagesShowsInfoNotError() {
+    showRoute(viewModel(MutableStateFlow(chat())))
+    rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_PAGES_TAG).fetchSemanticsNodes().isNotEmpty() }
+    rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Pagine scelte dall'app").assertExists()
+    rule.onNodeWithText("Domanda non riuscita").assertDoesNotExist()
+  }
+
+  /** L11: col nome del modello, `FluidAssistFileModelSwitch` dice anche «chiedi da <app>». */
+  @Test
+  fun switchNamesModelAndAskFromApp() {
+    showRoute(viewModel(MutableStateFlow(chat()), check = { AiAssistError(AiAssistError.FileNeedsText) }, modelNameOf = { "Modello inventato" }))
+    rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_SWITCH_TAG).fetchSemanticsNodes().isNotEmpty() }
+    scrollTo(ASSIST_CHAT_SWITCH_TAG)
+    rule.onAllNodesWithText("chiedi da", substring = true, useUnmergedTree = true).onFirst().assertExists()
+  }
+
+  /** L11: un'app con sole chat dei file non dice «0 voci», e i conti contano anche le chat. */
+  @Test
+  fun fileChatsOnlyAppHasNoZeroEntries() {
+    val entry = AiAssistHistoryEntry(
+      requestId = "req-v3-mail-finta", app = "dev.pampa.mail", appName = "Pampa Mail", atMillis = 4_000L, kind = "answer", style = null,
+      question = "Domanda v3 inventata", inputChars = 19, pageTitle = null, answer = "Risposta v3 inventata", receipts = emptyList(),
+      outcome = AiAssistHistoryEntry.OutcomeDone, pageAddress = null, origin = "foreground", untrusted = false,
+    )
+    val archive = FromAppsGroup(
+      app = "dev.pampa.archive", label = "Pampa Archive", entries = emptyList(),
+      chats = fileChatSummaries(listOf(chat(), chat().copy(chatId = "chatFintaArchive0002"))),
+    )
+    val mail = FromAppsGroup(app = "dev.pampa.mail", label = "Pampa Mail", entries = listOf(entry))
+    rule.setContent {
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(settings = EngineSettings()) {
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          FromAppsScreen(
+            groups = listOf(archive, mail), diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
+            onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
+          )
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+    rule.onNodeWithText("Tutte (3)").assertExists()
+    rule.onNodeWithText("Pampa Archive (2)").assertExists()
+    rule.onAllNodesWithText("0 voci", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    rule.onNodeWithTag("from-apps-delete-app-dev.pampa.archive").performClick()
+    rule.waitForIdle()
+    rule.onAllNodesWithText("0 voci", substring = true, useUnmergedTree = true).assertCountEquals(0)
+    rule.onAllNodesWithText("2 chat dei file", substring = true, useUnmergedTree = true).onFirst().assertExists()
   }
 }

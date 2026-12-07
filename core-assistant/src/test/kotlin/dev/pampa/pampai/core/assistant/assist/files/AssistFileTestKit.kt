@@ -15,6 +15,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileModels
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistIncoming
@@ -25,9 +26,12 @@ import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.ExecutorKit
 import dev.pampa.pampai.core.assistant.assist.FakeModel
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import io.mockk.mockk
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileNotFoundException
@@ -121,25 +125,46 @@ internal class FileChatKit(
   remover: ((File) -> Unit)? = null,
   val now: AtomicLong = AtomicLong(T0),
 ) {
-  val store = AssistChatStore({ db })
-  val storage = if (remover == null) PampaiAssistFileStorage(root, store, clock = { now.get() })
+  /** Il registro, che toglie da se' la copia di una chat rifiutata (L2) o scaduta (L9) con l'archivio qui sotto. */
+  val store: AssistChatStore = AssistChatStore({ db }, copies = { storage })
+  val storage: PampaiAssistFileStorage = if (remover == null) PampaiAssistFileStorage(root, store, clock = { now.get() })
   else PampaiAssistFileStorage(root, store, clock = { now.get() }, remover = remover)
   val pdf = PdfBoxAssistPdfPages(context)
   val reader = FakeArchiveReader()
 
   /** Le capacita' del modello dei file di adesso: null = nessun modello pronto. */
   @Volatile var caps: AiAssistFileCapabilities? = GEMINI_CAPS
+
+  /**
+   * L5: se c'e', la decisione di PampAI (servizio ed esecutore) al posto di [caps]; l'ospite dell'engine resta su [caps].
+   * Gira dopo che [choices] e' cresciuto: `choices.get() == 1` e' la prima decisione.
+   */
+  @Volatile var choose: (() -> AiAssistFileCapabilities?)? = null
   val choices = AtomicInteger()
   val models = AiAssistFileModels { _, _ -> caps }
   private val fileProviders: suspend () -> List<ReadyProvider> = providers ?: { listOf(model.ready) }
   val turns = AssistFileTurns(
     store,
-    { _ -> choices.incrementAndGet(); caps?.let { PampaiAssistFileModels.Choice(ProviderId.GEMINI, "gemini-finto", GEMINI_READING, it) } },
+    { _ ->
+      choices.incrementAndGet()
+      val decided = choose?.let { it() } ?: caps
+      decided?.let { PampaiAssistFileModels.Choice(ProviderId.GEMINI, "gemini-finto", GEMINI_READING, it) }
+    },
     { _ -> fileProviders() },
+    pdfPages = { f -> pdf.count(f) },
   )
   val exec = ExecutorKit(context, db, scope, model = model, providers = providers, budgets = budgets, files = turns)
   val history = AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {})
-  val fileHost = AiAssistFileHost(store, storage, pdf, reader, models, openActivity = true)
+
+  /** L2: se c'e', gira dentro `keep` della copia (prima di spostarla fra le tenute): la prova la tiene ferma li'. */
+  @Volatile var beforeKeep: (() -> Unit)? = null
+  private val keeping = object : AiAssistFileStorage by storage {
+    override fun keep(temp: File): File {
+      beforeKeep?.invoke()
+      return storage.keep(temp)
+    }
+  }
+  val fileHost = AiAssistFileHost(store, keeping, pdf, reader, models, openActivity = true)
   val host: AiAssistHost = PampaiAssistHosting.build(context, exec.executor, history, { ReadyState(true) }, devBuild = true, files = fileHost, wallClock = { now.get() })
   val repository = AssistChatRepository(store, storage, { host.chatQueue })
 
@@ -149,11 +174,22 @@ internal class FileChatKit(
     host = { host },
     store = store,
     executor = { serviceExecutor },
-    capabilities = { _, _ -> caps },
+    choose = { chatId -> turns.model(chatId) },
     callerOf = { pkg -> AiAssistCaller(pkg, if (pkg == ARCHIVE) ARCHIVE_LABEL else "Pampa Mail", null) },
     clock = { now.get() },
   )
   val cleanup = AssistFileCleanup({ host }, store, storage)
+
+  /** Le revoche come le cabla PampAI: la cronologia, le chat dei file con la guardia del registro (L2). */
+  val revocations = AssistRevocationCoordinator(
+    host = { host },
+    historyStore = history,
+    memoryRepository = mockk<MemoryRepository>(relaxed = true),
+    revokeGrant = {},
+    onForgetChats = { pkg -> repository.deleteAppChats(pkg) },
+    onBeginForgetChats = { pkg -> store.beginOwnerRevoke(pkg) },
+    onEndForgetChats = { pkg, allowed -> store.endOwnerRevoke(pkg, allowed) },
+  )
   private lateinit var provider: FileGate
 
   fun mount(caller: String = ARCHIVE) {

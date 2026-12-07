@@ -88,4 +88,13 @@ class DataStartupWiringTest {
     val eager = methods.filter { it.returnType !in withoutDatabase }.map { "${it.name}(): ${it.returnType.simpleName}" }
     assertTrue("il worker prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
   }
+
+  /** L7 (Neon N1): il lavoro periodico della pulizia delle copie puo' far partire il processo da solo. */
+  @Test
+  fun `il worker delle copie non apre il database`() {
+    val methods = dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupEntryPoint::class.java.declaredMethods
+    assertTrue("AssistFileCleanupEntryPoint non ha metodi: la prova non guarda niente", methods.isNotEmpty())
+    val eager = methods.filter { it.returnType !in withoutDatabase }.map { "${it.name}(): ${it.returnType.simpleName}" }
+    assertTrue("il worker delle copie prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
+  }
 }

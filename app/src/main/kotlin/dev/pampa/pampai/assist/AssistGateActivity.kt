@@ -126,5 +126,8 @@ class AssistGateActivity : Activity() {
 
     /** Il pacchetto dell'app di quella chat. */
     const val EXTRA_ASSIST_APP = "dev.pampa.pampai.extra.ASSIST_APP"
+
+    /** L1: il biglietto una tantum di [AssistGateHandoff] (scheletro). */
+    const val EXTRA_ASSIST_TICKET = "dev.pampa.pampai.extra.ASSIST_TICKET"
   }
 }

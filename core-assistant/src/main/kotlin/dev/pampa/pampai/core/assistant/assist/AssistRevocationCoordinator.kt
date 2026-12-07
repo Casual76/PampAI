@@ -46,6 +46,8 @@ class AssistRevocationCoordinator internal constructor(
   private val memoryRepository: MemoryRepository,
   private val revokeGrant: suspend (String) -> Unit,
   private val onForgetChats: suspend (String) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onBeginForgetChats: (String) -> Unit = {},
+  @Suppress("UNUSED_PARAMETER") onEndForgetChats: (String, () -> Boolean) -> Unit = { _, _ -> },
   @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
   io: CoroutineDispatcher = Dispatchers.IO,
 ) {

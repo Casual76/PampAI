@@ -170,4 +170,22 @@ class PampaiAssistFileStorageTest {
     assertTrue(stuck.exists())
     assertEquals(listOf(stuck.path), AssistChatStore({ db }).pendingPaths())
   }
+
+  /** L9: le cartelle dello spazio delle copie non sono copie: non si tolgono e non finiscono in coda. */
+  @Test
+  fun deleteRejectsCopyFolders() {
+    val storage = storage()
+    storage.keptDir.mkdirs()
+    storage.tempDir.mkdirs()
+    listOf(storage.keptDir, storage.tempDir, root).forEach { dir ->
+      try {
+        storage.delete(dir.path)
+        fail("cartella tolta: ${dir.name}")
+      } catch (expected: IOException) {
+        // atteso
+      }
+      assertTrue("la cartella resta: ${dir.name}", dir.isDirectory)
+    }
+    assertTrue("nessuna cartella in coda", AssistChatStore({ db }).pendingPaths().isEmpty())
+  }
 }

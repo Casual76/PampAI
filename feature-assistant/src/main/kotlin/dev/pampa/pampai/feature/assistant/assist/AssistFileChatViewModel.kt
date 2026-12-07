@@ -48,6 +48,8 @@ class AssistFileChatViewModel internal constructor(
   private val setToolsEnabled: suspend (chatId: String, enabled: Boolean) -> Boolean,
   private val deleteChat: suspend (chatId: String) -> Boolean,
   private val costOf: suspend (chatId: String) -> String?,
+  @Suppress("UNUSED_PARAMETER") modelNameOf: suspend (chatId: String) -> String? = { null },
+  @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
   @Inject constructor(
@@ -142,6 +144,7 @@ class AssistFileChatViewModel internal constructor(
           is AssistFileChatService.Outcome.Blocked -> l.copy(switch = outcome.error)
           is AssistFileChatService.Outcome.Failed -> l.copy(error = failureText(outcome.code))
           AssistFileChatService.Outcome.NotFound -> l.copy(deleted = true)
+          is AssistFileChatService.Outcome.PersistenceFailed -> l.copy(error = failureText(AiAssistError.Failed))
         }.copy(busy = false, queued = false, streaming = null)
       }
     }

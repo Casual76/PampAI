@@ -1,0 +1,469 @@
+package dev.pampa.pampai.core.assistant.assist.files
+
+import android.content.Context
+import android.os.Looper
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileCapabilities
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPageRange
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRedaction
+import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
+import dev.antigravity.fluidengine.ai.provider.ContentPart
+import dev.antigravity.fluidengine.ai.provider.FinishReason
+import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.OpenAiCompatProvider
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
+import dev.antigravity.fluidengine.ai.provider.Transcript
+import dev.antigravity.fluidengine.ai.provider.Usage
+import dev.pampa.pampai.core.assistant.assist.FakeModel
+import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
+import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import dev.pampa.pampai.core.assistant.runtime.TinyHttpServer
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.JsonObjectBuilder
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.4b · Correzioni giro 1 (`L2–L10`, prove di `L12`): le corse fra revoche e file in arrivo, il taglio del PDF
+ * controllato prima del modello, `last` che non torna indietro ed e' redatto, una sola decisione del modello per domanda,
+ * i turni salvati onestamente, le eliminazioni lontano dal filo principale e durevoli, PA-22 sulle letture in tempo reale,
+ * i gettoni del file, il termine della copia solo dopo un invio vero, la copia scaduta che non blocca la chat, la pulizia
+ * che non lascia righe stantie, gli strumenti accesi senza il web.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AssistFileFixesTest {
+
+  private val context: Context = ApplicationProvider.getApplicationContext()
+  private val db: PampaiDatabase = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val kits = mutableListOf<FileChatKit>()
+  private var server: TinyHttpServer? = null
+
+  private fun kit(
+    remover: ((File) -> Unit)? = null,
+    providers: (suspend () -> List<ReadyProvider>)? = null,
+    budgets: RuntimeBudgetCoordinator? = null,
+  ): FileChatKit = FileChatKit(context, db, scope, providers = providers, budgets = budgets, remover = remover, now = AtomicLong(T0))
+    .also { kits += it; it.mount() }
+
+  @After fun close() {
+    kits.forEach { it.close() }
+    server?.close()
+    scope.cancel()
+    db.close()
+  }
+
+  private suspend fun until(what: String, check: suspend () -> Boolean) {
+    withTimeout(10_000) {
+      while (!check()) delay(10)
+    }
+    assertTrue(what, check())
+  }
+
+  private fun documents(k: FileChatKit, index: Int): Int =
+    k.model.requests[index].messages.filterIsInstance<Message.User>().flatMap { it.parts }.count { it is ContentPart.Document }
+
+  private fun pdfBytes(pages: Int): ByteArray {
+    val f = File(context.cacheDir, "lungo-${System.nanoTime()}.pdf")
+    PdfBoxAssistPdfPagesTest.longPdf(context, pages, f)
+    return f.readBytes().also { f.delete() }
+  }
+
+  private fun copies(k: FileChatKit): List<File> = k.storage.keptDir.listFiles()?.filter { it.isFile }.orEmpty()
+
+  /** Una domanda nuova dall'app con un file di testo, ferma dentro `keep` finche' la prova non la lascia andare. */
+  private fun heldNewChat(k: FileChatKit): Triple<String, String, CountDownLatch> {
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    k.beforeKeep = {
+      entered.countDown()
+      release.await(15, TimeUnit.SECONDS)
+    }
+    val text = "Nota inventata da leggere."
+    val uri = k.reader.put("nota", text.toByteArray())
+    val accepted = k.ask("Di cosa parla?", file = k.textFile("nota-finta.txt", uri, text.toByteArray().size.toLong(), type = "text/plain"))
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    assertTrue("la copia e' ferma dentro keep", entered.await(10, TimeUnit.SECONDS))
+    return Triple(chatId, accepted["requestId"]!!.jsonPrimitive.content, release)
+  }
+
+  // ── L2 · revoche contro i file in arrivo ─────────────────────────────────────────────────────────────────
+
+  @Test
+  fun forgetDuringKeepDropsChatAndCopy() = runBlocking {
+    val k = kit()
+    val (chatId, _, release) = heldNewChat(k)
+    k.revocations.forgetApp(ARCHIVE)
+    release.countDown()
+    until("la domanda ha lasciato la chat") { !k.host.chatQueue.busy(chatId) }
+    assertNull("la chat dimenticata non torna", k.store.chat(chatId))
+    assertTrue("nessuna chat dell'app", k.store.chatsOf(ARCHIVE).isEmpty())
+    assertTrue("la copia va via subito", copies(k).isEmpty())
+    assertTrue("nessuna chiamata al modello", k.model.requests.isEmpty())
+  }
+
+  @Test
+  fun clearHistoryDuringKeepDropsChat() = runBlocking {
+    val k = kit()
+    val (chatId, _, release) = heldNewChat(k)
+    val clearing = async(Dispatchers.IO) { k.revocations.clearAppHistory(ARCHIVE) }
+    until("la cancellazione e' partita") { k.store.acceptedGeneration(ARCHIVE) > 0L }
+    release.countDown()
+    clearing.await()
+    until("la domanda ha lasciato la chat") { !k.host.chatQueue.busy(chatId) }
+    assertNull(k.store.chat(chatId))
+    assertTrue(copies(k).isEmpty())
+    assertTrue("una chat tolta non arriva al modello", k.model.requests.isEmpty())
+  }
+
+  @Test
+  fun deleteAllDuringKeepDropsChat() = runBlocking {
+    val k = kit()
+    val (chatId, _, release) = heldNewChat(k)
+    val clearing = async(Dispatchers.IO) { k.repository.deleteAllChats() }
+    until("«Svuota tutto» e' partito") { k.store.acceptedGeneration(ARCHIVE) > 0L }
+    release.countDown()
+    clearing.await()
+    until("la domanda ha lasciato la chat") { !k.host.chatQueue.busy(chatId) }
+    assertNull(k.store.chat(chatId))
+    assertTrue(k.store.chats().isEmpty())
+    assertTrue(copies(k).isEmpty())
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  // ── L3 · il taglio del PDF controllato prima del modello ─────────────────────────────────────────────────
+
+  @Test
+  fun uncutPdfIsUnreadableBeforeModel() = runBlocking {
+    val k = kit()
+    // La sostituzione del taglio non e' riuscita: la copia ha ancora tutte le 12 pagine, la voce dice 3..6.
+    val chatId = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
+    val (_, end) = k.askAndWait("Di cosa parla?", chatId = chatId)
+    assertEquals(end.toString(), AiAssistError.FileUnreadable, end["code"]?.jsonPrimitive?.content)
+    assertTrue("zero chiamate al modello", k.model.requests.isEmpty())
+    val outcome = k.service.ask(chatId, "E da qui?")
+    assertEquals(AiAssistError.FileUnreadable, (outcome as AssistFileChatService.Outcome.Failed).code)
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  // ── L4 · `last` che non torna indietro, redatto ───────────────────────────────────────────────────────────
+
+  @Test
+  fun lateAppFinishKeepsNewerLast() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = T0, origin = "app", question = "Domanda dall'app", answer = "Risposta all'app", outcome = "done", untrusted = false, fence = null, requestId = "reqAppInventata01"),
+    )
+    assertTrue(k.service.ask(chatId, "Domanda scritta dopo") is AssistFileChatService.Outcome.Done)
+    val newer = k.store.turns(chatId).last()
+    // L'ospite finisce adesso la domanda dell'app (fuori dalla fila): rilegge, conta, riscrive `last`.
+    val record = k.store.get(chatId)!!
+    k.store.put(
+      record.copy(
+        questions = record.questions + 1,
+        lastAtMillis = k.now.get() + 1_000,
+        last = AiAssistChatLast("Domanda dall'app", "Risposta all'app", "done", requestId = "reqAppInventata01"),
+      ),
+    )
+    val chat = k.store.chat(chatId)!!
+    assertEquals("l'ultima resta quella piu' nuova", newer.requestId, chat.lastRequestId)
+    assertEquals("Domanda scritta dopo", chat.lastQuestion)
+    assertEquals("il conto non si perde", 2, chat.questions)
+  }
+
+  @Test
+  fun pampaiLastAnswerIsRedacted() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    val marker = "token: FintoMarcatore0123456789Abc"
+    k.model.stream = { listOf(FakeModel.text("Ecco il codice $marker"), FakeModel.finish()) }
+    assertTrue(k.service.ask(chatId, "Qual e' il codice?") is AssistFileChatService.Outcome.Done)
+    val answer = k.store.chat(chatId)!!.lastAnswer.orEmpty()
+    assertFalse(answer, answer.contains("FintoMarcatore0123456789Abc"))
+    assertTrue(answer, answer.contains(AiAssistRedaction.Hidden))
+    assertFalse(k.store.get(chatId)!!.last!!.answer.contains("FintoMarcatore0123456789Abc"))
+  }
+
+  // ── L5 · una sola decisione del modello ───────────────────────────────────────────────────────────────────
+
+  @Test
+  fun serviceDecidesModelOnce() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    // Il modello cambia fra un controllo e l'altro: la prima decisione legge il PDF, le dopo solo testo.
+    k.choose = { if (k.choices.get() == 1) GEMINI_CAPS else AiAssistFileCapabilities.textOnly() }
+    assertTrue(k.service.ask(chatId, "Di cosa parla?") is AssistFileChatService.Outcome.Done)
+    assertEquals("una decisione per domanda", 1, k.choices.get())
+    assertEquals(1, documents(k, 0))
+  }
+
+  @Test
+  fun executorRechecksItsOwnChoice() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    // L'ospite controlla con un modello che legge il PDF; quello che PampAI usera' davvero no.
+    k.choose = { AiAssistFileCapabilities.textOnly() }
+    val (_, end) = k.askAndWait("Di cosa parla?", chatId = chatId)
+    assertEquals(end.toString(), AiAssistError.FileNeedsText, end["code"]?.jsonPrimitive?.content)
+    assertTrue("bloccata prima del trasporto", k.model.requests.isEmpty())
+  }
+
+  // ── L6 · turni salvati onestamente ────────────────────────────────────────────────────────────────────────
+
+  @Test
+  fun planFailureSavesFailedTurn() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    File(k.store.chat(chatId)!!.filePath!!).delete()
+    val (_, end) = k.askAndWait("Di cosa parla?", chatId = chatId)
+    assertEquals(end.toString(), AiAssistError.FileExpired, end["code"]?.jsonPrimitive?.content)
+    val turn = k.store.turns(chatId).single()
+    assertEquals(AiAssistError.FileExpired, turn.outcome)
+    assertEquals("Di cosa parla?", turn.question)
+    assertTrue(k.model.requests.isEmpty())
+  }
+
+  @Test
+  fun turnWriteFailureIsNotSuccess() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER turno_rotto_finto BEFORE INSERT ON assist_chat_turns BEGIN SELECT RAISE(ABORT, 'guasto inventato'); END",
+    )
+    try {
+      val outcome = k.service.ask(chatId, "Domanda inventata")
+      assertTrue("$outcome", outcome is AssistFileChatService.Outcome.PersistenceFailed)
+      assertEquals("il fornitore non si richiama", 1, k.model.requests.size)
+      val chat = k.store.chat(chatId)!!
+      assertEquals("niente successo contato", 0, chat.questions)
+      assertNull(chat.lastQuestion)
+    } finally {
+      db.openHelper.writableDatabase.execSQL("DROP TRIGGER IF EXISTS turno_rotto_finto")
+    }
+  }
+
+  // ── L7 · eliminazioni lontano dal filo principale e durevoli; PA-22 ──────────────────────────────────────
+
+  @Test
+  fun deletesRunOffMainAndDurably() = runBlocking {
+    val onMain = AtomicInteger()
+    val k = kit(remover = { f ->
+      if (Looper.myLooper() == Looper.getMainLooper()) onMain.incrementAndGet()
+      Files.deleteIfExists(f.toPath())
+    })
+    val a = k.readyChat()
+    // Dal filo principale (come un ViewModel): la copia si toglie altrove.
+    assertTrue(Looper.myLooper() == Looper.getMainLooper())
+    assertTrue(k.repository.deleteChat(a))
+    assertEquals("nessuna cancellazione sul filo principale", 0, onMain.get())
+
+    val b = k.readyChat()
+    val c = k.readyChat()
+    val gate = CompletableDeferred<Unit>()
+    val holder = launch(Dispatchers.IO) { k.host.chatQueue.withChat(b) { gate.await() } }
+    until("la chat e' occupata") { k.host.chatQueue.busy(b) }
+    val page = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    page.launch { k.repository.deleteAllChats() }
+    delay(300)
+    // La pagina si chiude mentre «Svuota tutto» aspetta la chat occupata.
+    page.cancel()
+    gate.complete(Unit)
+    holder.join()
+    until("«Svuota tutto» finisce anche a pagina chiusa") { k.store.chats().isEmpty() }
+    assertNull(k.store.chat(c))
+    assertTrue(copies(k).isEmpty())
+  }
+
+  @Test
+  fun observeWaitsForDataStartup() = runBlocking {
+    val opened = AtomicInteger()
+    val usable = AtomicBoolean(false)
+    val started = CompletableDeferred<Unit>()
+    val store = AssistChatStore(
+      database = { opened.incrementAndGet(); db },
+      ready = { usable.get() },
+      awaitReady = { millis -> withTimeoutOrNull(millis) { started.await(); true } ?: false },
+    )
+    val first = async(Dispatchers.IO) { store.observeChats().first() }
+    val turns = async(Dispatchers.IO) { store.observeTurns("chatInventataPa22").first() }
+    delay(300)
+    assertEquals("niente database prima dell'avvio dei dati", 0, opened.get())
+    usable.set(true)
+    started.complete(Unit)
+    assertTrue(first.await().isEmpty())
+    assertTrue(turns.await().isEmpty())
+    assertTrue(opened.get() > 0)
+  }
+
+  // ── L8 · i gettoni del file e il termine della copia ──────────────────────────────────────────────────────
+
+  private fun usage(prompt: Int, answer: String = "Risposta breve."): suspend (ChatRequest) -> List<ChatDelta> = {
+    listOf(FakeModel.text(answer), ChatDelta.Finish(FinishReason.STOP, Usage(prompt, 20, prompt + 20), RateLimitInfo.EMPTY))
+  }
+
+  @Test
+  fun textFileTokensExcludeTheFile() = runBlocking {
+    val k = kit()
+    val text = "Riga inventata del verbale. ".repeat(900).take(24_000)
+    val chatId = k.readyChat(
+      form = AiAssistFileForm.Text, mime = AiAssistFileForm.TextMime, type = "text/plain",
+      bytes = text.toByteArray(), pages = null, chars = text.length, name = "verbale-finto.txt",
+    )
+    // 6.000 gettoni del file (24.000 caratteri) e circa 1.000 del resto.
+    k.model.stream = usage(7_000)
+    assertTrue(k.service.ask(chatId, "Riassumi") is AssistFileChatService.Outcome.Done)
+    val tokens = k.store.chat(chatId)!!.fileTokens
+    assertTrue("il file non si sottrae da se': $tokens", tokens != null && tokens in 6_000..7_000)
+  }
+
+  @Test
+  fun originalFileTokensIgnoreNewTurn() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    // Una risposta lunga: la storia di prima della domanda e' vuota, il nuovo scambio non conta.
+    k.model.stream = usage(2_000, answer = "Risposta inventata lunga. ".repeat(800))
+    assertTrue(k.service.ask(chatId, "Di cosa parla?") is AssistFileChatService.Outcome.Done)
+    val tokens = k.store.chat(chatId)!!.fileTokens
+    assertTrue("la correzione non sottrae la risposta appena scritta: $tokens", tokens != null && tokens in 1_000..2_000)
+  }
+
+  @Test
+  fun blockedAskDoesNotRenewCopy() = runBlocking {
+    val calls = AtomicInteger()
+    val http = TinyHttpServer().also { server = it }
+    http.handle("/chat/completions") { _, r ->
+      calls.incrementAndGet()
+      r.begin(200, mapOf("Content-Type" to "text/event-stream"))
+      r.write(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Risposta inventata.\"},\"finish_reason\":null}]}\n\n" +
+          "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":8,\"completion_tokens\":6,\"total_tokens\":14}}\n\n" +
+          "data: [DONE]\n\n",
+      )
+    }
+    val provider = object : OpenAiCompatProvider(AiHttp("fixture"), http.base, "chiave-di-prova") {
+      override val id = ProviderId.GROQ
+      override fun JsonObjectBuilder.providerFields(request: ChatRequest, stream: Boolean, dropped: Set<String>) = Unit
+      override suspend fun listModels() = ModelCatalogue(emptyList(), emptyList())
+      override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = error("non usato")
+    }
+    val ready = ReadyProvider(provider, "modello-file", "modello-file", "modello-file")
+    val coordinator = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+    val spendCap = SpendCapCoordinator(PampaiSettingsStore(context), coordinator, { db.durable() })
+    val k = kit(providers = { listOf(ready) }, budgets = coordinator)
+    try {
+      spendCap.setDailyRequestCap(1)
+      val chatId = k.readyChat(
+        form = AiAssistFileForm.Text, mime = AiAssistFileForm.TextMime, type = "text/plain",
+        bytes = "Testo inventato.".toByteArray(), pages = null, chars = 16, name = "testo-finto.txt",
+      )
+      assertTrue(k.service.ask(chatId, "Cosa dice?") is AssistFileChatService.Outcome.Done)
+      assertEquals(T0 + 30 * DAY, k.store.chat(chatId)!!.fileUntilMillis)
+      k.now.set(T0 + 2 * DAY)
+      val blocked = k.service.ask(chatId, "E poi?")
+      assertEquals(AiAssistError.LimitReached, (blocked as AssistFileChatService.Outcome.Failed).code)
+      assertEquals(1, calls.get())
+      assertEquals("un tentativo fermato dal tetto non rinnova la copia", T0 + 30 * DAY, k.store.chat(chatId)!!.fileUntilMillis)
+    } finally {
+      spendCap.setDailyRequestCap(null)
+    }
+  }
+
+  // ── L9 · copia scaduta o sparita, pulizia, lavoro periodico ───────────────────────────────────────────────
+
+  @Test
+  fun missingCopyHealsNextQuestion() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    File(k.store.chat(chatId)!!.filePath!!).delete()
+    k.service.ask(chatId, "Di cosa parla?")
+    val chat = k.store.chat(chatId)!!
+    assertNull("la copia sparita si segna subito", chat.filePath)
+    assertEquals(T0, chat.fileRemovedAtMillis)
+    assertTrue(k.service.ask(chatId, "E adesso?") is AssistFileChatService.Outcome.Done)
+    assertEquals("si continua senza allegato", 0, documents(k, k.model.requests.size - 1))
+  }
+
+  @Test
+  fun expiredCopyIsMarkedOnAsk() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat(untilMillis = T0 + DAY)
+    val path = k.store.chat(chatId)!!.filePath!!
+    k.now.set(T0 + 2 * DAY)
+    assertTrue(k.service.ask(chatId, "Ancora qui?") is AssistFileChatService.Outcome.Done)
+    assertEquals(0, documents(k, 0))
+    val chat = k.store.chat(chatId)!!
+    assertNull("scaduta: la riga lo dice subito, senza aspettare la pulizia", chat.filePath)
+    assertEquals(T0 + 2 * DAY, chat.fileRemovedAtMillis)
+    assertFalse(File(path).exists())
+  }
+
+  @Test
+  fun cleanupNeverLeavesStaleCopyRow() = runBlocking {
+    val failures = AtomicInteger(1)
+    val k = kit(remover = { f -> if (failures.getAndDecrement() > 0) throw IOException("bloccata") else Files.deleteIfExists(f.toPath()) })
+    val chatId = k.readyChat(untilMillis = T0 + 30 * DAY)
+    val path = k.store.chat(chatId)!!.filePath!!
+    k.now.set(T0 + 31 * DAY)
+    k.cleanup.run(startup = false)
+    assertEquals("riga e disco dicono la stessa cosa", File(path).exists(), k.store.chat(chatId)!!.filePath != null)
+    k.cleanup.run(startup = false)
+    assertFalse(File(path).exists())
+    assertNull(k.store.chat(chatId)!!.filePath)
+    assertTrue(k.store.get(chatId)!!.fileExpired)
+  }
+
+  // ── L10 · strumenti accesi senza il web ───────────────────────────────────────────────────────────────────
+
+  @Test
+  fun trustedToolsNeverReachTheWeb() = runBlocking {
+    val k = kit()
+    val chatId = k.readyChat()
+    assertTrue(k.store.setToolsEnabled(chatId, true))
+    assertTrue(k.service.ask(chatId, "Cerca qualcosa sul file") is AssistFileChatService.Outcome.Done)
+    val names = k.model.requests.single().tools.map { it.name }
+    listOf("cerca_web", "leggi_pagina").forEach { assertFalse("$it senza conferma: $names", it in names) }
+  }
+}

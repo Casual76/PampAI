@@ -31,6 +31,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -224,7 +226,10 @@ class AssistFileChatEndToEndTest {
     assertEquals(AiAssistError.FileUnreadable, end.str("code"))
     assertTrue("nessuna chiamata al modello", k.model.requests.isEmpty())
     runBlocking {
-      assertNull("la chat in attesa non resta", k.store.chat(accepted.str("chatId")!!))
+      // L'ospite toglie la chat in attesa subito dopo aver dato la fine all'app (`finish`, poi `recordChat`): si aspetta.
+      val chatId = accepted.str("chatId")!!
+      withTimeout(10_000) { while (k.store.chat(chatId) != null) delay(10) }
+      assertNull("la chat in attesa non resta", k.store.chat(chatId))
       assertTrue(k.store.chats().isEmpty())
     }
   }
