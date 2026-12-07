@@ -212,12 +212,13 @@ class MemoryFixUiTest {
     val memory = quietMemory()
     every { memory.observeBlockedApps() } returns MutableStateFlow(setOf("dev.prova.app"))
     every { memory.observeExclusions() } returns MutableStateFlow(listOf(AiMemoryExclusion(app = "dev.prova.altra")))
-    val threads = CopyOnWriteArrayList<String>()
+    val threads = CopyOnWriteArrayList<Thread>()
+    val mainThread = Thread.currentThread()
     // Un filo suo per le etichette (mai il principale). Si aspetta la condizione, non un tempo: al massimo 5 s.
     val executor = Executors.newSingleThreadExecutor { r -> Thread(r, "etichette-prova") }
     val offMain = executor.asCoroutineDispatcher()
     try {
-      val vm = MemoryViewModel(memory, appLabel = { pkg -> threads += Thread.currentThread().name; "Etichetta $pkg" }, labelDispatcher = offMain)
+      val vm = MemoryViewModel(memory, appLabel = { pkg -> threads += Thread.currentThread(); "Etichetta $pkg" }, labelDispatcher = offMain)
       var labels: Map<String, String>? = null
       val job = vm.viewModelScope.launch { vm.appLabels.collect { labels = it } }
       val deadline = System.nanoTime() + 5_000_000_000L
@@ -230,7 +231,11 @@ class MemoryFixUiTest {
       assertEquals("La pagina legge dalla tabella, non dal PackageManager", "Etichetta dev.prova.app", vm.appLabel("dev.prova.app"))
       job.cancel()
       idle()
-      assertTrue("Il PackageManager si legge solo fuori dal filo principale: $threads", threads.isNotEmpty() && threads.all { it == "etichette-prova" })
+      // Il nome si confronta per prefisso: col debug delle coroutine diventa «etichette-prova @coroutine#N».
+      assertTrue(
+        "Il PackageManager si legge solo fuori dal filo principale: ${threads.map { it.name }}",
+        threads.isNotEmpty() && threads.all { it !== mainThread && it.name.startsWith("etichette-prova") },
+      )
     } finally {
       executor.shutdownNow()
     }
