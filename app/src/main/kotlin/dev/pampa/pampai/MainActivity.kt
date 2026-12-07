@@ -9,7 +9,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.activity.viewModels
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
@@ -80,8 +84,8 @@ class MainActivity : ComponentActivity() {
     pendingPermissionId = null
   }
 
-  /** L'ultima richiesta arrivata da fuori (notifica, scorciatoia, condivisione, sessione): la home la consuma. */
-  private val entry = MutableStateFlow<EntryRequest?>(null)
+  /** Conserva la richiesta pendente attraverso rotazioni durante `DataStartup` lento fino al consumo (K10). */
+  private val entryHolder: EntryHolderViewModel by viewModels()
 
   /** PA-08: le risorse in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(newBase: Context) {
@@ -94,7 +98,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     navigationBarScrimOff()
     AppShortcuts.publish(this)
-    entry.value = entryOf(intent)
+    entryHolder.accept(entryOf(intent))
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
     // Se fallisce, il runtime aspetta il giro che riesce (il «Riprova» della pagina).
     lifecycleScope.launch {
@@ -126,7 +130,7 @@ class MainActivity : ComponentActivity() {
       val pampai by produceState<PampaiSettings?>(initialValue = null) {
         value = pampaiSettings.settings.first()
       }
-      val request by entry.collectAsState()
+      val request by entryHolder.pending.collectAsState()
       val notices by produceState<DatabaseRecovery?>(initialValue = null) { value = withContext(Dispatchers.IO) { recovery.get() } }
       // Il nome dell'archivio di adesso, per il dialogo di «Ricomincia»: si legge quando serve, e tutto su
       // IO, anche la costruzione (FreshStart porta con se' DatabaseRecovery, che legge dei file).
@@ -140,7 +144,13 @@ class MainActivity : ComponentActivity() {
         val screen = startupScreen(startup, waitedLong)
         if (screen == StartupScreen.Ready) {
           Box(Modifier.fillMaxSize()) {
-            pampai?.let { PampaiRoot(startAtOnboarding = !it.onboardingDone, entry = request) }
+            pampai?.let {
+              PampaiRoot(
+                startAtOnboarding = !it.onboardingDone,
+                entry = request,
+                onEntryConsumed = entryHolder::consume,
+              )
+            }
             notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
           }
         } else {
@@ -179,7 +189,7 @@ class MainActivity : ComponentActivity() {
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    entryOf(intent)?.let { entry.value = it }
+    entryOf(intent)?.let(entryHolder::accept)
   }
 
   override fun onStart() {
@@ -218,30 +228,51 @@ class MainActivity : ComponentActivity() {
      */
     internal fun entryOf(intent: Intent?): EntryRequest? {
       intent ?: return null
-      val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
-      val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
-      val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
-      val last = intent.getBooleanExtra(EXTRA_LAST, false)
-      val handoff = intent.getStringExtra(DraftHandoffs.EXTRA)
-      if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return null
-      val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
-      val shared = sharedOf(intent)
-      val home = runCatching { intent.getBooleanExtra(EXTRA_HOME, false) }.getOrDefault(false)
-      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home) return null
-      listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, EXTRA_HOME, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
-        .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
-        .forEach(intent::removeExtra)
-      return EntryRequest(
-        handoffToken = handoff,
-        settingsSection = settingsSection,
-        conversationId = conversation,
-        voice = voice,
-        newChat = newChat,
-        last = last,
-        sharedText = shared?.first,
-        sharedUris = shared?.second.orEmpty(),
-        home = home,
-      )
+      return runCatching {
+        val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
+        val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
+        val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
+        val last = intent.getBooleanExtra(EXTRA_LAST, false)
+        val handoff = intent.getStringExtra(DraftHandoffs.EXTRA)
+        if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return@runCatching null
+        val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
+        val shared = sharedOf(intent)
+        val home = intent.getBooleanExtra(EXTRA_HOME, false)
+        val assistChat = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT)?.takeIf { it.isNotBlank() }
+        val assistApp = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP)?.takeIf { it.isNotBlank() }
+        if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home && assistChat == null && assistApp == null) {
+          return@runCatching null
+        }
+        listOf(
+          AssistantNotifications.EXTRA_CONVERSATION,
+          EXTRA_VOICE,
+          EXTRA_NEW,
+          EXTRA_LAST,
+          EXTRA_HOME,
+          dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT,
+          dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP,
+          Intent.EXTRA_TEXT,
+          Intent.EXTRA_STREAM,
+        )
+          .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
+          .forEach(intent::removeExtra)
+        EntryRequest(
+          handoffToken = handoff,
+          settingsSection = settingsSection,
+          conversationId = conversation,
+          voice = voice,
+          newChat = newChat,
+          last = last,
+          sharedText = shared?.first,
+          sharedUris = shared?.second.orEmpty(),
+          home = home,
+          assistChatId = assistChat,
+          assistApp = assistApp,
+        )
+      }.getOrElse {
+        runCatching { intent.replaceExtras(null as Bundle?) }
+        null
+      }
     }
 
     /** "Condividi con Aria": il testo e i file dell'intent, se e' una condivisione. */
@@ -269,5 +300,29 @@ class MainActivity : ComponentActivity() {
     const val EXTRA_VOICE = "dev.pampa.pampai.extra.VOICE"
     const val EXTRA_NEW = "dev.pampa.pampai.extra.NEW"
     const val EXTRA_LAST = "dev.pampa.pampai.extra.LAST"
+  }
+}
+
+/**
+ * Conserva `EntryRequest` pendente in un `ViewModel` di Activity (nessuna dipendenza da Room/Hilt)
+ * cosi' la rotazione durante `DataStartup` lento non perde il deep-link, e dopo il consumo non lo riattiva (K10).
+ */
+internal class EntryHolderViewModel : ViewModel() {
+  private val _pending = MutableStateFlow<EntryRequest?>(null)
+  val pending: StateFlow<EntryRequest?> = _pending.asStateFlow()
+
+  private var consumedStamp: Long = 0L
+
+  fun accept(request: EntryRequest?) {
+    if (request != null && request.stamp != consumedStamp) {
+      _pending.value = request
+    }
+  }
+
+  fun consume(stamp: Long) {
+    consumedStamp = stamp
+    if (_pending.value?.stamp == stamp) {
+      _pending.value = null
+    }
   }
 }

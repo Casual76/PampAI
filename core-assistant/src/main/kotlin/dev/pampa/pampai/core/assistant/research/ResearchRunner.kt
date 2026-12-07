@@ -288,7 +288,7 @@ import javax.inject.Singleton
     val now = clock.wall()
     val caps = foundation.caps.first().filter { now >= it.start && now < it.end }
     requireResearch(config?.enabled == true && config.setupComplete && now >= config.windowStart && now < config.windowEnd &&
-      config.requestCap > 0 && config.tokenCap > 0 && caps.any { !it.backgroundOnly } && caps.any { it.backgroundOnly }, "BACKGROUND_LIMITS_REQUIRED")
+      config.requestCap > 0 && config.tokenCap > 0 && caps.any { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID } && caps.any { it.backgroundOnly }, "BACKGROUND_LIMITS_REQUIRED")
   }
   private fun validateSynthesis(text: String, evidence: List<ResearchEvidence>, job: ResearchJob): JsonObject {
     requireResearch(text.length <= 65536, "SYNTHESIS_TOO_LARGE")

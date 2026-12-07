@@ -73,6 +73,7 @@ fun SettingsRoute(
   onOpenMemory: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
+  onOpenAssistApps: (() -> Unit)? = null,
   section: String? = null,
   onOpenSection: (String) -> Unit = {},
   viewModel: AssistantSettingsViewModel = hiltViewModel(),
@@ -82,7 +83,7 @@ fun SettingsRoute(
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenMemory, onOpenUsage,
-    onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders,
+    onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
     content = {
       assistantSettingsItems(viewModel, state, onOpenConsent, page)
       if (page == SettingsPage.POLICY) item {
@@ -116,6 +117,7 @@ internal fun SettingsPageContent(
   onOpenSection: (String) -> Unit, onOpenMemory: () -> Unit, onOpenUsage: () -> Unit,
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
+  onOpenAssistApps: (() -> Unit)? = null,
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
   FluidScreen(title = page.title, onBack = onBack, extraBottomPadding = bottomInset, itemSpacing = 12.dp) {
@@ -133,6 +135,10 @@ internal fun SettingsPageContent(
           "azioni" to SettingsPage.ACTIONS, "aspetto" to SettingsPage.APPEARANCE,
           "informazioni" to SettingsPage.ABOUT)
         item { FluidListGroup(glass = true) {
+          if (onOpenAssistApps != null) {
+            FluidListRow(title = "App che usano PampAI", subtitle = "Consensi, blocco, cronologia e ricordi delle altre app", onClick = onOpenAssistApps)
+            FluidListDivider()
+          }
           if (onOpenMemoryPage != null) {
             FluidListRow(title = "Cosa ricordo di te", subtitle = "Ricordi, conferme e app", onClick = onOpenMemoryPage)
             FluidListDivider()
@@ -148,8 +154,15 @@ internal fun SettingsPageContent(
         links("chiavi" to SettingsPage.KEYS, "modelli" to SettingsPage.MODELS, "servizi" to SettingsPage.SERVICES, "preferenze" to SettingsPage.POLICY)
         item { FluidListGroup(glass = true) { FluidListRow(title = "Consumi", subtitle = "", onClick = onOpenUsage) } }
       }
-      SettingsPage.ACTIONS -> links("app" to SettingsPage.APPS,
-        "permessi" to SettingsPage.PERMISSIONS, "fidate" to SettingsPage.TRUSTED)
+      SettingsPage.ACTIONS -> {
+        links("app" to SettingsPage.APPS,
+          "permessi" to SettingsPage.PERMISSIONS, "fidate" to SettingsPage.TRUSTED)
+        if (onOpenAssistApps != null) {
+          item { FluidListGroup(glass = true) {
+            FluidListRow(title = "App che usano PampAI", subtitle = "Consensi, blocco e revoche", onClick = onOpenAssistApps)
+          } }
+        }
+      }
       else -> Unit
     }
     content()

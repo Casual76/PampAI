@@ -147,11 +147,14 @@ interface DurableDao {
   @Query("SELECT * FROM aria_exclusions") suspend fun exclusions(): List<ProfileExclusion>
   @Query("DELETE FROM aria_exclusions WHERE `key`=:key") suspend fun reenable(key: String)
   @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun cap(row: BudgetCap)
+  @Query("DELETE FROM aria_budget_caps WHERE id=:id") suspend fun deleteCap(id: String)
   @Query("SELECT * FROM aria_budget_caps") suspend fun caps(): List<BudgetCap>
   @Insert suspend fun reserve(row: BudgetAttempt)
   @Update suspend fun attempt(row: BudgetAttempt)
   @Query("SELECT * FROM aria_attempts WHERE attemptId=:id") suspend fun attempt(id: String): BudgetAttempt?
   @Query("SELECT * FROM aria_attempts WHERE windowAt>=:start AND windowAt<:end") suspend fun attempts(start: Long, end: Long): List<BudgetAttempt>
+  @Query("SELECT COALESCE(SUM(chargedRequests), 0) FROM aria_attempts WHERE windowAt>=:start AND windowAt<:end") suspend fun chargedRequests(start: Long, end: Long): Long
+  @Query("SELECT COALESCE(SUM(chargedRequests), 0) FROM aria_attempts WHERE windowAt>=:start AND windowAt<:end") fun observeChargedRequests(start: Long, end: Long): Flow<Long>
   @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun cooldown(row: ProviderCooldown)
   @Query("SELECT * FROM aria_cooldowns WHERE quotaKey=:key") suspend fun cooldown(key: String): ProviderCooldown?
   @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun foreground(row: ForegroundActivity)

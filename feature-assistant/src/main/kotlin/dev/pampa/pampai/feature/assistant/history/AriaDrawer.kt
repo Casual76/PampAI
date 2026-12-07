@@ -83,6 +83,7 @@ fun AriaDrawer(
   onOpenMemory: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
+  onOpenFromApps: (() -> Unit)? = null,
   viewModel: HistoryViewModel = hiltViewModel(),
 ) {
   val items by viewModel.items.collectAsStateWithLifecycle()
@@ -103,7 +104,7 @@ fun AriaDrawer(
     pin = { viewModel.pin(it.id, !it.pinned) },
   )
 
-  DrawerWorkspace(query, viewModel::setQuery, { onNewChat(); onOpenConversation() }, onOpenSettings, onOpenMemory, onOpenMemoryPage, onOpenReminders) {
+  DrawerWorkspace(query, viewModel::setQuery, { onNewChat(); onOpenConversation() }, onOpenSettings, onOpenMemory, onOpenMemoryPage, onOpenReminders, onOpenFromApps) {
     LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
       if (query.length >= 3) {
         item { SectionLabel(if (hits.isEmpty()) "Niente per \"$query\"" else "${hits.size} passaggi") }
@@ -332,6 +333,7 @@ internal fun DrawerWorkspace(
   onSettings: () -> Unit, onMemory: () -> Unit,
   onMemoryPage: (() -> Unit)? = null,
   onReminders: (() -> Unit)? = null,
+  onFromApps: (() -> Unit)? = null,
   history: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit,
 ) {
   Column(Modifier.fillMaxHeight().background(MaterialTheme.colorScheme.surface)
@@ -340,6 +342,10 @@ internal fun DrawerWorkspace(
     FluidTextField(value = query, onValueChange = onQuery, placeholder = "Cerca nelle conversazioni")
     history()
     dev.antigravity.fluidengine.ui.theme.FluidListGroup(glass = true) {
+      if (onFromApps != null) {
+        dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Dalle app", subtitle = "", onClick = onFromApps)
+        dev.antigravity.fluidengine.ui.theme.FluidListDivider()
+      }
       if (onMemoryPage != null) {
         dev.antigravity.fluidengine.ui.theme.FluidListRow(title = "Cosa ricordo di te", subtitle = "", onClick = onMemoryPage)
         dev.antigravity.fluidengine.ui.theme.FluidListDivider()

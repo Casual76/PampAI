@@ -1,24 +1,42 @@
 package dev.pampa.pampai.feature.assistant.usage
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
+import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
+import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import dev.pampa.pampai.core.assistant.usage.SpendCapSyncFailure
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import dev.pampa.pampai.feature.assistant.assist.AppMetaCache
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Il periodo del tracker. */
@@ -41,6 +59,16 @@ data class ProviderUsage(
   val models: List<ModelUsage>,
 )
 
+/** Consumi aggregati per app chiamante (`callerApp == null` indica le richieste interne di PampAI). */
+data class AppUsage(
+  val callerApp: String?,
+  val label: String,
+  val requests: Int,
+  val tokens: Int,
+  val costUsd: Double,
+  val billedUsd: Double = 0.0,
+)
+
 data class UsageSummary(
   val period: UsagePeriod = UsagePeriod.DAY,
   val requests: Int = 0,
@@ -51,6 +79,8 @@ data class UsageSummary(
   val paidUsd: Double = 0.0,
   val rateLimited: Int = 0,
   val providers: List<ProviderUsage> = emptyList(),
+  val apps: List<AppUsage> = emptyList(),
+  val spendCap: SpendCapStatus = SpendCapStatus.None,
   /** I token per intervallo (ore del giorno, o giorni), per il grafico. */
   val series: List<Float> = emptyList(),
   val seriesLabel: String = "",
@@ -59,25 +89,100 @@ data class UsageSummary(
 )
 
 /**
- * Il tracker dei consumi: gli eventi del periodo, aggregati per servizio e modello, piu' una serie
- * per il grafico. Gli avvisi (limiti, 429) li deduce la schermata dai numeri.
+ * Il tracker dei consumi: gli eventi del periodo, aggregati per servizio, modello e app chiamante, piu' una serie
+ * per il grafico e lo stato del tetto giornaliero (AI-06: avviso all'80%, blocco duro al 100%, rollover live a mezzanotte).
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
-class UsageViewModel @Inject constructor(private val usage: UsageRepository) : ViewModel() {
+class UsageViewModel internal constructor(
+  private val usage: UsageRepository,
+  private val spendCap: SpendCapCoordinator? = null,
+  private val resolveAppLabel: (String) -> String = { pkg -> AppMetaCache.knownPolicyName(pkg) ?: pkg },
+  private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
+  private val clock: () -> Long = System::currentTimeMillis,
+  private val rolloverDelay: suspend (Long) -> Unit = { ms -> delay(ms) },
+) : ViewModel() {
+
+  @Inject
+  constructor(
+    usage: UsageRepository,
+    spendCap: SpendCapCoordinator,
+    @ApplicationContext context: Context,
+  ) : this(
+    usage = usage,
+    spendCap = spendCap,
+    resolveAppLabel = { pkg ->
+      AppMetaCache.knownPolicyName(pkg) ?: ProfileFieldLabels.appLabel(context, pkg) ?: pkg
+    },
+    zoneProvider = ZoneId::systemDefault,
+  )
+
+  private val labelCache = ConcurrentHashMap<String, String>()
+  private val _actionError = MutableStateFlow<String?>(null)
+  val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
   val period = MutableStateFlow(UsagePeriod.DAY)
 
-  private val zone: ZoneId = ZoneId.systemDefault()
+  private fun start(period: UsagePeriod, nowMillis: Long, zone: ZoneId): ZonedDateTime =
+    Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().minusDays((period.days - 1).toLong()).atStartOfDay(zone)
 
-  private fun start(period: UsagePeriod): ZonedDateTime = ZonedDateTime.now(zone).toLocalDate().minusDays((period.days - 1).toLong()).atStartOfDay(zone)
+  private fun dayRolloverFlow(): Flow<Long> = flow {
+    var seq = 0L
+    emit(seq)
+    while (true) {
+      val now = clock()
+      val zone = zoneProvider()
+      val nextMidnight = Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+      val waitMs = (nextMidnight - now).coerceAtLeast(1L)
+      rolloverDelay(waitMs)
+      seq += 1L
+      emit(seq)
+    }
+  }
 
-  private val events = period.flatMapLatest { p -> usage.observeSince(start(p).toInstant().toEpochMilli()).map { p to it } }
+  private val localTimeTick = MutableStateFlow(0L)
+
+  fun refreshTimeWindow() {
+    spendCap?.notifyTimeOrZoneChanged()
+    localTimeTick.update { it + 1L }
+  }
+
+  private val timeChangeTicks: Flow<Long> = combine(
+    localTimeTick,
+    spendCap?.dayTicks ?: flowOf(0L),
+  ) { local, capTick -> local + capTick }
+
+  private val dayTrigger: Flow<Pair<Long, Long>> = timeChangeTicks.flatMapLatest { tick ->
+    dayRolloverFlow().map { seq -> tick to seq }
+  }
+
+  private val events = combine(period, dayTrigger) { p, _ ->
+    p to start(p, clock(), zoneProvider()).toInstant().toEpochMilli()
+  }
+    .distinctUntilChanged()
+    .flatMapLatest { (p, since) ->
+      usage.observeSince(since).map { p to it }
+    }
+
+  private val todayEvents = dayTrigger
+    .map {
+      val zone = zoneProvider()
+      Instant.ofEpochMilli(clock()).atZone(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli()
+    }
+    .distinctUntilChanged()
+    .flatMapLatest { todayStart ->
+      usage.observeSince(todayStart)
+    }
+
+  private val spendCapFlow = spendCap?.observeStatus()
+    ?.survivingDatabaseErrors(SpendCapStatus.None, "uso-tetto")
+    ?: flowOf(SpendCapStatus.None)
 
   /** Null finche' il database non ha risposto: la pagina mostra i trattini, non degli zeri che sembrano veri. */
-  val summary: StateFlow<UsageSummary?> = combine(events, usage.observeSince(ZonedDateTime.now(zone).toLocalDate().atStartOfDay(zone).toInstant().toEpochMilli())) { (p, list), today ->
-    summarize(p, list, today.count { it.provider == ProviderId.GEMINI })
+  val summary: StateFlow<UsageSummary?> = combine(events, todayEvents, spendCapFlow) { (p, list), today, capStatus ->
+    summarize(p, list, today.count { it.provider == ProviderId.GEMINI }, capStatus)
   }
+    .flowOn(Dispatchers.IO)
     // Senza risposta dal database restano i trattini: l'avviso e' alla radice.
     .survivingDatabaseErrors(null, "uso")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -86,9 +191,52 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
     period.value = p
   }
 
-  fun clear() = viewModelScope.launch { usage.clear() }
+  fun clearActionError() {
+    _actionError.value = null
+  }
 
-  private fun summarize(period: UsagePeriod, list: List<UsageEvent>, geminiToday: Int): UsageSummary {
+  fun setDailyCap(limit: Int?) {
+    viewModelScope.launch {
+      _actionError.value = null
+      try {
+        spendCap?.setDailyRequestCap(limit)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: SpendCapSyncFailure) {
+        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
+      } catch (e: Throwable) {
+        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero (${e::class.java.simpleName}). Il limite precedente resta attivo."
+      }
+    }
+  }
+
+  fun clear() {
+    viewModelScope.launch {
+      _actionError.value = null
+      try {
+        usage.clear()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        _actionError.value = "Non sono riuscito ad azzerare i consumi (${e::class.java.simpleName})."
+      }
+    }
+  }
+
+  private fun appLabelOf(callerApp: String?): String {
+    if (callerApp == null) return PAMPAI_CHAT_LABEL
+    return labelCache.computeIfAbsent(callerApp) { pkg ->
+      runCatching { resolveAppLabel(pkg) }.getOrNull()?.takeIf { it.isNotBlank() } ?: pkg
+    }
+  }
+
+  private fun summarize(
+    period: UsagePeriod,
+    list: List<UsageEvent>,
+    geminiToday: Int,
+    capStatus: SpendCapStatus,
+  ): UsageSummary {
+    val zone = zoneProvider()
     val providers = list.groupBy { it.provider }.map { (provider, events) ->
       val latestLimit = events.maxByOrNull { it.atMillis }?.takeIf { it.remainingRequests != null }
       ProviderUsage(
@@ -102,11 +250,35 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
         remainingRequests = latestLimit?.remainingRequests,
         remainingTokens = latestLimit?.remainingTokens,
         models = events.groupBy { it.model to it.kind }.map { (key, byModel) ->
-          ModelUsage(key.first, key.second, byModel.size, byModel.sumOf { it.tokens }, byModel.sumOf { it.costUsd ?: 0.0 }, byModel.sumOf { it.audioSeconds ?: 0.0 }, byModel.count { it.error != null })
+          ModelUsage(
+            key.first,
+            key.second,
+            byModel.size,
+            byModel.sumOf { it.tokens },
+            byModel.sumOf { it.costUsd ?: 0.0 },
+            byModel.sumOf { it.audioSeconds ?: 0.0 },
+            byModel.count { it.error != null },
+          )
         }.sortedByDescending { it.requests },
       )
     }.sortedByDescending { it.requests }
-    val from = start(period)
+
+    val apps = list.groupBy { it.callerApp }.map { (callerApp, byApp) ->
+      AppUsage(
+        callerApp = callerApp,
+        label = appLabelOf(callerApp),
+        requests = byApp.size,
+        tokens = byApp.sumOf { it.tokens },
+        costUsd = byApp.sumOf { it.costUsd ?: 0.0 },
+        billedUsd = byApp.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
+      )
+    }.sortedWith(
+      compareByDescending<AppUsage> { it.requests }
+        .thenBy { it.callerApp != null }
+        .thenBy { it.label.lowercase() },
+    )
+
+    val from = start(period, clock(), zone)
     val buckets = if (period == UsagePeriod.DAY) 24 else period.days
     val series = FloatArray(buckets)
     list.forEach { event ->
@@ -122,9 +294,15 @@ class UsageViewModel @Inject constructor(private val usage: UsageRepository) : V
       paidUsd = list.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
       rateLimited = list.count { it.rateLimited },
       providers = providers,
+      apps = apps,
+      spendCap = capStatus,
       series = series.toList(),
       seriesLabel = if (period == UsagePeriod.DAY) "token per ora" else "token per giorno",
       geminiToday = geminiToday,
     )
+  }
+
+  companion object {
+    const val PAMPAI_CHAT_LABEL = "PampAI"
   }
 }

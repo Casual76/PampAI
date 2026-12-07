@@ -29,13 +29,14 @@ class DurableFoundation(private val db: PampaiDatabase, private val proofs: Sour
   suspend fun backgroundBudgetReason(area: String, now: Long): String? = db.withTransaction {
     val c = dao.area(area) ?: return@withTransaction "SETUP_REQUIRED"
     val caps = dao.caps().filter { now >= it.start && now < it.end }
-    if (caps.none { !it.backgroundOnly } || caps.none { it.backgroundOnly }) return@withTransaction "NO_BUDGET_WINDOW"
+    if (caps.none { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID } || caps.none { it.backgroundOnly }) return@withTransaction "NO_BUDGET_WINDOW"
     for (cap in caps + BudgetCap("area:$area", true, c.windowStart, c.windowEnd, c.requestCap, c.tokenCap, c.moneyCap)) {
       val rows = dao.attempts(cap.start, cap.end).filter { (!cap.backgroundOnly || it.background) && (!cap.id.startsWith("area:") || it.area == area) }
-      if (rows.any { it.state == "UNCAPPED_UNKNOWN" }) return@withTransaction "UNKNOWN_PRIOR_TOKENS"
+      val enforceTokens = cap.tokens < Long.MAX_VALUE
+      if (enforceTokens && rows.any { it.state == "UNCAPPED_UNKNOWN" }) return@withTransaction "UNKNOWN_PRIOR_TOKENS"
       try {
-        if (rows.fold(0L) { a, r -> Math.addExact(a, r.chargedRequests) } >= cap.requests ||
-          rows.fold(0L) { a, r -> Math.addExact(a, r.chargedTokens) } >= cap.tokens) return@withTransaction "CAP_EXCEEDED"
+        if (rows.fold(0L) { a, r -> Math.addExact(a, r.chargedRequests) } >= cap.requests) return@withTransaction "CAP_EXCEEDED"
+        if (enforceTokens && rows.fold(0L) { a, r -> Math.addExact(a, r.chargedTokens) } >= cap.tokens) return@withTransaction "CAP_EXCEEDED"
       } catch (_: ArithmeticException) { return@withTransaction "OVERFLOW" }
       if (cap.money != null) return@withTransaction "UNTRUSTED_OR_UNBOUNDED_TARIFF"
     }

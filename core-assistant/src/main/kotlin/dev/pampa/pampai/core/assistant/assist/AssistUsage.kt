@@ -22,9 +22,11 @@ import kotlinx.coroutines.launch
 class AssistUsage(private val dao: UsageEventDao) {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-  fun sink(record: Boolean = true): AiUsageSink = AiUsageSink { event -> if (record) write(event) }
+  fun sink(callerApp: String? = null, record: Boolean = true): AiUsageSink = AiUsageSink { event ->
+    if (record) write(event, callerApp)
+  }
 
-  private fun write(event: AiUsageEvent) {
+  private fun write(event: AiUsageEvent, callerApp: String?) {
     scope.launch {
       try {
         dao.insert(
@@ -42,6 +44,7 @@ class AssistUsage(private val dao: UsageEventDao) {
             rateLimited = event.rateLimited,
             remainingRequests = event.rateLimit.remainingRequests,
             remainingTokens = event.rateLimit.remainingTokens,
+            callerApp = callerApp,
           ),
         )
       } catch (e: CancellationException) {

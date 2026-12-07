@@ -48,7 +48,7 @@ class PampaiAssistHosting internal constructor(
   ) : this(context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable })
 
   val host: AiAssistHost by lazy {
-    build(context, LazyExecutor(executor), history, readiness::state, devBuild = variant.testBuild)
+    build(context, LazyExecutor(executor, history), history, readiness::state, devBuild = variant.testBuild)
   }
 
   /**
@@ -62,10 +62,18 @@ class PampaiAssistHosting internal constructor(
   }
 
   /** L'esecutore vero alla prima domanda; il contratto si dichiara subito (l'ospite lo legge alla negoziazione). */
-  private class LazyExecutor(private val real: dagger.Lazy<AssistExecutor>) : AiAssistExecutor {
+  private class LazyExecutor(
+    private val real: dagger.Lazy<AssistExecutor>,
+    private val history: AssistHistoryStore,
+  ) : AiAssistExecutor {
     override val untrustedContract: Int get() = AssistExecutor.CONTRACT
 
-    override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) = real.get().execute(call, sink)
+    override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
+      if (call.chat == null && call.history == null) {
+        history.markSessionStarted(call.requestId, call.caller.packageName)
+      }
+      real.get().execute(call, sink)
+    }
   }
 
   companion object {
@@ -78,16 +86,31 @@ class PampaiAssistHosting internal constructor(
       history: AiAssistHistory?,
       ready: () -> ReadyState,
       devBuild: Boolean,
-    ): AiAssistHost = AiAssistHost(
-      executor = executor,
-      consents = SharedPreferencesAiAssistConsentStore(context.applicationContext, CONSENTS),
-      policy = AiAssistPolicy(devBuild = devBuild),
-      limits = AiAssistLimits(),
-      ready = ready,
-      history = history,
-      files = null,
-      texts = null,
-      dictation = null,
-    )
+    ): AiAssistHost {
+      val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
+        object : AiAssistExecutor {
+          override val untrustedContract: Int get() = executor.untrustedContract
+          override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
+            if (call.chat == null && call.history == null) {
+              history.markSessionStarted(call.requestId, call.caller.packageName)
+            }
+            executor.execute(call, sink)
+          }
+        }
+      } else {
+        executor
+      }
+      return AiAssistHost(
+        executor = trackedExecutor,
+        consents = SharedPreferencesAiAssistConsentStore(context.applicationContext, CONSENTS),
+        policy = AiAssistPolicy(devBuild = devBuild),
+        limits = AiAssistLimits(),
+        ready = ready,
+        history = history,
+        files = null,
+        texts = null,
+        dictation = null,
+      )
+    }
   }
 }

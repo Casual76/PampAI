@@ -47,7 +47,8 @@ interface ResearchWorkQueue {
   internal suspend fun policy(area: String): SchedulePolicy {
     val c = setup.configuration(area) ?: AreaConfiguration(area)
     val p = setup.plan(area)
-    val caps = setup.caps.first()
+    val allCaps = setup.caps.first()
+    val caps = allCaps.filter { it.id != USER_DAILY_CAP_ID }
     val grants = foundation.grants()
     val exclusions = foundation.exclusions()
     val models = setup.models(area)
@@ -166,6 +167,7 @@ interface ResearchWorkQueue {
       return@withLock
     }
     val completedSynthesis = job?.let { foundation.steps(it.id).lastOrNull()?.outcome == "COMPLETE" } == true
+    if (!completedSynthesis) budgets.prepareForReserve(now)
     val budgetReason = if (completedSynthesis) null else foundation.backgroundBudgetReason(area, now)
     if (budgetReason != null) {
       val eligible = futureBudgetEligibility(p, now)
