@@ -86,6 +86,12 @@ data class AssistantRequest(
   val research: dev.pampa.pampai.core.assistant.research.ResearchTask? = null,
   val retryResearch: Boolean = false,
   val profileQuery: dev.pampa.pampai.core.assistant.research.ProfileQuery? = null,
+  /** PA-21 / D9 = A: domanda arrivata da un'altra app (spegne memoria nel prompt e dopo-turno). */
+  val fromExternalApp: Boolean = false,
+  /** Provenienza della conversazione se nasce adesso ("app", "session", "share"). */
+  val source: String = "app",
+  /** Conferma esplicita dell'utente per una domanda arrivata da «Condividi»: se falso, niente dopo-turno. */
+  val shareConfirmed: Boolean = false,
 )
 
 /** Cosa e' successo a un ascolto che non ha prodotto una domanda: la barra decide cosa fare. */

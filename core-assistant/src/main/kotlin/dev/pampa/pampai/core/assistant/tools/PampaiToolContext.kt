@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.tools
 
 import android.content.Context
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
@@ -76,14 +77,30 @@ class PampaiToolContext(
   val webSearchViaProvider: Boolean = true,
   /** Che build e' questa: nella PampAI di prova le scritture locali verso app vere sono spente (PA-24). */
   val variant: PampaiVariant = PampaiVariant.Release,
+  /** Testo della domanda dell'utente in questo turno, per le regole esplicite della memoria (`AiMemoryTurn`). */
+  val userQuestion: String = "",
+  /** Telefono bloccato: nessuna lettura o scrittura di memoria. */
+  val locked: Boolean = false,
+  /** PA-21 / D9 = A: domanda arrivata da un'altra app. */
+  val fromExternalApp: Boolean = false,
+  /** Vero se l'input del turno viene da una condivisione non confermata o contenuto esterno non fidato. */
+  val untrustedInput: Boolean = false,
 ) {
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
+  private val memoryNoticeList = java.util.Collections.synchronizedList(mutableListOf<AiMemoryNotice>())
 
   /** Le chiamate agli strumenti di questa domanda, nell'ordine in cui sono finite. */
   val traces: List<PampaiToolTrace> get() = synchronized(traceList) { traceList.toList() }
 
+  /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */
+  val memoryNotices: List<AiMemoryNotice> get() = synchronized(memoryNoticeList) { memoryNoticeList.toList() }
+
   fun trace(trace: PampaiToolTrace) {
     traceList += trace
+  }
+
+  fun addMemoryNotice(notice: AiMemoryNotice) {
+    memoryNoticeList += notice
   }
 
   val today: LocalDate get() = LocalDate.now(zone)
