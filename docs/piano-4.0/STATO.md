@@ -9,7 +9,8 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 | 5/12 | R29 | `217c2d5` | base delle analisi |
 | 6/12 | R30 | `7b0c4af` | avvisi con pulsante dal basso; niente nei moduli IA |
 | 6/12 | R31 | `f00cba2` | titolo intero sul tablet, ritocchi per Mail e Archive, la fila degli allegati del campo dei messaggi in `engine-ui` (F8.113); nei moduli IA solo prove |
-| 6/12 | R32 | `610f78c` | 6 patch sopra R31 (`610f78c5cb09c16f31b7b37354e10be2e1ff4a08`): F8.116–F8.121 (parole di «Aspetto» e componenti dalle risorse Android, utile per PA-08). Le richieste PampAI (F8.122b, F8.123d, F8.124c, F8.130) pronte in coda per R33. **Base della .1b** |
+| 6/12 | R32 | `610f78c` | 6 patch sopra R31 (`610f78c5cb09c16f31b7b37354e10be2e1ff4a08`): F8.116–F8.121 (parole di «Aspetto» e componenti dalle risorse Android, utile per PA-08). **Base di .1b e .3** |
+| 7/12 | R33 | `13eab5e` | **pubblicata e spinta** (`13eab5e8c10a055486ad4172fbeb236d5aeaa786`): F8.122b (P-01, P-08, P-14, P-15, P-16, P-17), F8.123d (P-02 / M-15), F8.124c (P-03 schede `ToolCard`), F8.130 (P-18 `markVerified`), Chat Store + 5 fix UI; 568 suite / 3.689 prove `:sample` verdi, golden 13/13 + 38/38. **Da adottare su `main` subito prima di `.4a1`** |
 
 ## Richieste all'engine
 
