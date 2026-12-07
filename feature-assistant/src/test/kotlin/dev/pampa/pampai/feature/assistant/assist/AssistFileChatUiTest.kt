@@ -504,6 +504,43 @@ class AssistFileChatUiTest {
     rule.onNode(hasSetTextAction()).assert(!hasText("Domanda da non perdere", substring = true))
   }
 
+  /** L11/R8: stessa istanza VM con `sent` salito svuota la bozza dopo ricreazione UI; nuovo VM (morte processo) la conserva. */
+  @Test
+  fun draftClearsOnRotationAndSurvivesProcess() {
+    var mounted by mutableStateOf(true)
+    var state by mutableStateOf(assistFileChatUi(chat(), turns, appLabel = "Pampa Archive").copy(vmId = "vm-1", sent = 0))
+    rule.setContent {
+      val stateHolder = androidx.compose.runtime.saveable.rememberSaveableStateHolder()
+      PampaiTheme(settings = EngineSettings()) {
+        if (mounted) {
+          stateHolder.SaveableStateProvider("chat") {
+            AssistFileChatScreen(state = state, onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {})
+          }
+        }
+      }
+    }
+    // 1) Rotazione durante invio: la UI si smonta, il ViewModel (stesso vmId="vm-1") incrementa sent 0->1, la UI torna -> bozza svuotata.
+    rule.onNode(hasSetTextAction()).performTextInput("Bozza gia' inviata")
+    rule.runOnIdle { mounted = false }
+    rule.waitForIdle()
+    rule.runOnIdle {
+      state = state.copy(sent = 1)
+      mounted = true
+    }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).assert(!hasText("Bozza gia' inviata", substring = true))
+    // 2) Morte processo: seconda bozza digitata con sent=1, poi nuovo ViewModel (vmId="vm-2", sent=0) -> bozza conservata!
+    rule.onNode(hasSetTextAction()).performTextInput("Seconda bozza da salvare")
+    rule.runOnIdle { mounted = false }
+    rule.waitForIdle()
+    rule.runOnIdle {
+      state = state.copy(vmId = "vm-2", sent = 0)
+      mounted = true
+    }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).assertTextContains("Seconda bozza da salvare")
+  }
+
   /** L11: la pillola delle pagine solo per un PDF tagliato. */
   @Test
   fun wholePdfHidesPagesPill() {

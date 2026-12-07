@@ -401,9 +401,10 @@ class AssistExecutor internal constructor(
         // Nel turno non fidato il blocco del file davanti all'originale lo mette l'orchestratore, col nome dentro.
         if (!call.untrusted) block = turn.file(file.name)
       } else {
-        // L5: il tetto del testo della stessa decisione.
+        // L5/R4: il tetto del testo non supera ne' la scelta del modello ne' quanto annunciato in `attachment used`.
+        val maxChars = chat.textChars?.let { minOf(it, choice.capabilities.text.chars) } ?: choice.capabilities.text.chars
         val content = try {
-          local.readText(Charsets.UTF_8).take(choice.capabilities.text.chars)
+          local.readText(Charsets.UTF_8).take(maxChars)
         } catch (ignored: java.io.IOException) {
           throw refusal(AiAssistError.FileUnreadable)
         }
@@ -528,8 +529,11 @@ class AssistExecutor internal constructor(
 
     private fun carriesFile(request: ChatRequest): Boolean = when {
       attachments.isNotEmpty() -> request.messages.any { it is dev.antigravity.fluidengine.ai.provider.Message.User && it.hasBinaryParts }
-      fileTextBlock != null -> request.messages.lastOrNull { it is dev.antigravity.fluidengine.ai.provider.Message.User }
-        ?.let { (it as dev.antigravity.fluidengine.ai.provider.Message.User).text.contains(fileTextBlock) } == true
+      // L8/R6: `any` (non `lastOrNull`), cosi' il file di testo e' riconosciuto anche quando `forceFinal` o un retry
+      // accodano un ulteriore `Message.User` dopo il turno col blocco `<file-…>`.
+      fileTextBlock != null -> request.messages.any {
+        it is dev.antigravity.fluidengine.ai.provider.Message.User && it.text.contains(fileTextBlock)
+      }
       else -> false
     }
 

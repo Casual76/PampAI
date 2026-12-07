@@ -17,6 +17,7 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import java.util.UUID
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -105,6 +106,7 @@ class AssistFileChatViewModel internal constructor(
     val tick: Int = 0,
   )
 
+  private val vmId = UUID.randomUUID().toString()
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val keepDays = runCatching { hostProvider().fileKeepDays }.getOrDefault(AiAssistFileCapabilities.DefaultKeepDays)
   private val local = MutableStateFlow(Local())
@@ -115,7 +117,7 @@ class AssistFileChatViewModel internal constructor(
     local,
   ) { chat, turns, l ->
     if (chat == null || !chat.ready || l.deleted) {
-      AssistFileChatUi(chatId = chatId, app = chat?.owner.orEmpty(), appLabel = "", fileName = "", missing = true)
+      AssistFileChatUi(chatId = chatId, app = chat?.owner.orEmpty(), appLabel = "", fileName = "", missing = true, vmId = vmId)
     } else {
       val label = metaCache.resolve(chat.owner).label
       val switch = switchOf(l.switch)
@@ -129,11 +131,12 @@ class AssistFileChatViewModel internal constructor(
         notice = l.notice,
         modelName = l.modelName,
         sent = l.sent,
+        vmId = vmId,
       )
     }
   }
     .flowOn(Dispatchers.IO)
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssistFileChatUi(chatId = chatId, app = "", appLabel = "", fileName = ""))
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssistFileChatUi(chatId = chatId, app = "", appLabel = "", fileName = "", vmId = vmId))
 
   init {
     refresh()

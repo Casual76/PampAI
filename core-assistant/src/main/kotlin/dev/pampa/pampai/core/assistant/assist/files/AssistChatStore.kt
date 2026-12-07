@@ -7,9 +7,13 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatFile
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatRecord
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatStore
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPageRange
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPdfPages
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_FILE
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_TEXT
 import dev.pampa.pampai.core.assistant.db.AssistChatDao
@@ -68,7 +72,8 @@ interface AssistPendingDeletes {
  * - **`last` non torna indietro** (L4): un [put] con un'ultima domanda piu' vecchia di quella salvata (l'ospite che
  *   finisce tardi una domanda dell'app, dopo una scritta in PampAI) conta la domanda ma tiene la `last` piu' nuova;
  *   l'ordine e' quello dei turni (`assist_chat_turns.seq`), poi l'ora.
- * - Mai nomi di file, `chatId`, percorsi o testi nei log (SEC-35): qui non si scrive nessun log.
+ * - Mai nomi di file, `chatId`, percorsi o testi nei log (SEC-35): [discard] scrive al piu' un messaggio fisso col solo
+ *   tipo d'eccezione.
  */
 @Singleton
 class AssistChatStore internal constructor(
@@ -79,14 +84,22 @@ class AssistChatStore internal constructor(
   private val clock: () -> Long = System::currentTimeMillis,
   /** L2/L9: l'archivio delle copie, per togliere la copia di una chat rifiutata o scaduta; null: nessuna copia si tocca. */
   private val copies: () -> dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage? = { null },
+  /** L3/R2: conteggio pagine PDF al confine di [put], cosi' un PDF intero non tagliato non entra mai in Room. */
+  private val pdfPages: () -> AiAssistPdfPages? = { null },
 ) : AiAssistChatStore, AssistPendingDeletes {
 
-  @Inject constructor(database: dagger.Lazy<PampaiDatabase>, startup: DataStartup, storage: dagger.Lazy<PampaiAssistFileStorage>) : this(
+  @Inject constructor(
+    database: dagger.Lazy<PampaiDatabase>,
+    startup: DataStartup,
+    storage: dagger.Lazy<PampaiAssistFileStorage>,
+    pdfPages: dagger.Lazy<PdfBoxAssistPdfPages>,
+  ) : this(
     database = { database.get() },
     ready = { startup.usable },
     awaitReady = { millis -> withTimeoutOrNull(millis) { startup.state.first { it.usable } } != null },
     // L2/L9: l'archivio delle copie (pigro: l'archivio prende il registro per la coda delle cancellazioni).
     copies = { storage.get() },
+    pdfPages = { pdfPages.get() },
   )
 
   private val startupDepth = AtomicInteger()
@@ -151,6 +164,31 @@ class AssistChatStore internal constructor(
       null
     }
     beforePut?.invoke(record)
+    val file = record.file
+    val pages = file?.pages
+    val needsPageCheck = file != null &&
+      file.form == AiAssistFileForm.Original &&
+      AiAssistFileTypes.isPdf(file.mime) &&
+      pages != null &&
+      !pages.whole
+    val checker = if (needsPageCheck) pdfPages() else null
+    if (needsPageCheck && checker != null) {
+      val existingPath = get(record.chatId)?.file?.path
+      if (file!!.path != existingPath) {
+        val local = java.io.File(file.path)
+        val counted = try {
+          if (local.isFile) checker.count(local) else -1
+        } catch (ignored: Throwable) {
+          -1
+        }
+        if (counted != pages!!.count) {
+          // L3/R2: un PDF intero (o illeggibile) spacciato per taglio parziale non entra mai in Room e va via subito
+          // dal disco, anche se il modello diventa incompatibile prima che la domanda raggiunga l'esecutore.
+          discard(file.path)
+          throw AiAssistException(AiAssistError(AiAssistError.FileUnreadable))
+        }
+      }
+    }
     val refused = write {
       database().withTransaction {
         val old = get(record.chatId)

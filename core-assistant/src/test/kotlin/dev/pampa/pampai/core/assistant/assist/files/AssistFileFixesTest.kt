@@ -273,21 +273,42 @@ class AssistFileFixesTest {
   @Test
   fun uncutPdfIsUnreadableBeforeModel() = runBlocking {
     val k = kit()
-    // La sostituzione del taglio non e' riuscita: la copia ha ancora tutte le 12 pagine, la voce dice 3..6.
-    // Percorso app: rifiuta con FileUnreadable, 0 chiamate al modello, e rimuove subito il PDF intero (R2).
-    val appChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
+    // Seconda linea di difesa nell'esecutore se una riga gia' corrotta in Room avesse 12 pagine invece di 3..6.
+    val appChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12), bypassStoreValidation = true)
     val (_, end) = k.askAndWait("Di cosa parla?", chatId = appChat)
     assertEquals(end.toString(), AiAssistError.FileUnreadable, end["code"]?.jsonPrimitive?.content)
     assertTrue("zero chiamate al modello", k.model.requests.isEmpty())
     assertNull("il PDF intero sparisce subito da Room", k.store.chat(appChat)?.filePath)
     assertTrue("il PDF intero sparisce subito dal disco", copies(k).isEmpty())
     // Percorso PampAI: stessa difesa e pulizia immediata.
-    val pampaiChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12))
+    val pampaiChat = k.readyChat(bytes = pdfBytes(12), pages = AiAssistPageRange(3, 6, 12), bypassStoreValidation = true)
     val outcome = k.service.ask(pampaiChat, "E da qui?")
     assertEquals(AiAssistError.FileUnreadable, (outcome as AssistFileChatService.Outcome.Failed).code)
     assertTrue(k.model.requests.isEmpty())
     assertNull(k.store.chat(pampaiChat)?.filePath)
     assertTrue(copies(k).isEmpty())
+  }
+
+  /** L3/R2: P-27a lascia il PDF intero da 12 pagine E il modello cambia a solo testo durante la ricezione: rifiutato al commit. */
+  @Test
+  fun uncutPdfRejectedAtCommitWithTextModel() = runBlocking {
+    val k = kit()
+    val full12 = pdfBytes(12)
+    val uri = k.reader.put("lungo12", full12)
+    k.beforeKeepFile = { temp ->
+      // Simula P-27a (sostituzione fallita: il temporaneo conserva tutte le 12 pagine) + modello divenuto incompatibile.
+      temp.writeBytes(full12)
+      k.caps = AiAssistFileCapabilities.textOnly()
+    }
+    val (accepted, end) = k.askAndWait(
+      "Di cosa parlano le pagine 3-6?",
+      file = k.pdfFile("lungo12.pdf", uri, full12.size.toLong(), from = 3, to = 6),
+    )
+    val chatId = accepted["chatId"]!!.jsonPrimitive.content
+    assertEquals(end.toString(), AiAssistError.FileUnreadable, end["code"]?.jsonPrimitive?.content)
+    assertTrue("la copia intera va via subito dal disco", copies(k).isEmpty())
+    assertTrue("zero chiamate al modello", k.model.requests.isEmpty())
+    until("il PDF intero non entra mai in Room e la riga in attesa sparisce") { k.store.chat(chatId) == null }
   }
 
   // ── L4 · `last` che non torna indietro, redatto ───────────────────────────────────────────────────────────
@@ -590,6 +611,53 @@ class AssistFileFixesTest {
     assertTrue("la storia e' stata compattata", k.model.completes.get() >= 1)
     val tokens = k.store.chat(chatId)!!.fileTokens
     assertTrue("gettoni del file corretti anche con storia compattata: $tokens", tokens != null && tokens in 1_200..1_800)
+  }
+
+  /** L8/R6: file di testo con riepilogo + `forceFinal` (ultimo Message.User e' il prompt finale): rinnova e corregge gettoni. */
+  @Test
+  fun textFileForceFinalStillRenewsAndCorrects() = runBlocking {
+    val k = kit()
+    val body = "Contenuto del documento testuale inventato per la verifica forceFinal. ".repeat(120)
+    val chatId = k.readyChat(
+      form = AiAssistFileForm.Text, mime = AiAssistFileForm.TextMime, type = "text/plain",
+      bytes = body.toByteArray(), pages = null, chars = body.length, untilMillis = T0 + 30 * DAY,
+      name = "verbale-force-final.txt",
+    )
+    val filler = "Scambio di cronologia molto lungo inventato per forzare la compattazione. ".repeat(90)
+    repeat(28) { idx ->
+      k.store.appendTurn(
+        AssistChatTurnEntity(
+          chatId = chatId, seq = 0, createdAtMillis = T0 + idx, origin = "pampai",
+          question = "Domanda $idx $filler", answer = "Risposta $idx $filler",
+          outcome = "done", untrusted = false, fence = null, requestId = "reqForce$idx",
+        ),
+      )
+    }
+    k.now.set(T0 + 3 * DAY)
+    // Dopo il riepilogo storia avanza l'orologio dell'esecutore dentro la riserva finale (forceFinal = true).
+    k.model.onComplete = { k.execClock.addAndGet(110_000L) }
+    var sawTrailingForceFinal = false
+    k.model.stream = { req ->
+      val userMsgs = req.messages.filterIsInstance<Message.User>()
+      sawTrailingForceFinal = userMsgs.size >= 2 && !userMsgs.last().text.contains("Contenuto del documento testuale")
+      val sentChars = req.messages.sumOf { msg ->
+        when (msg) {
+          is Message.System -> msg.text.length
+          is Message.User -> msg.text.length
+          is Message.Assistant -> msg.text?.length ?: 0
+          is Message.ToolResult -> msg.content.length
+        }
+      }
+      val nonFileChars = (sentChars - body.length).coerceAtLeast(0)
+      val promptTokens = nonFileChars / 4 + 2_100
+      listOf(FakeModel.text("Risposta finale."), ChatDelta.Finish(FinishReason.STOP, Usage(promptTokens, 20, promptTokens + 20), RateLimitInfo.EMPTY))
+    }
+    assertTrue(k.service.ask(chatId, "Riassumi subito") is AssistFileChatService.Outcome.Done)
+    assertTrue("il riepilogo ha girato", k.model.completes.get() >= 1)
+    assertTrue("forceFinal ha accodato un secondo Message.User finale", sawTrailingForceFinal)
+    assertEquals("copia rinnovata anche con forceFinal", T0 + 33 * DAY, k.store.chat(chatId)!!.fileUntilMillis)
+    val tokens = k.store.chat(chatId)!!.fileTokens
+    assertTrue("gettoni corretti anche con forceFinal: $tokens", tokens != null && tokens in 1_800..2_400)
   }
 
   /** L9/R7: copia sparita dal disco guarisce in Room anche quando il modello attuale non legge il PDF originale. */

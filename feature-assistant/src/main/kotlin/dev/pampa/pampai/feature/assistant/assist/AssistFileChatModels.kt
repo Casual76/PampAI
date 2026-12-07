@@ -59,6 +59,8 @@ data class AssistFileChatUi(
   val keepDays: Int = 30,
   /** L11: quante domande sono partite davvero da qui (la bozza si svuota solo allora). */
   val sent: Int = 0,
+  /** L11/R8: identita' dell'istanza ViewModel, per distinguere rotazione (stesso VM) da morte processo (nuovo VM). */
+  val vmId: String = "",
 )
 
 /**

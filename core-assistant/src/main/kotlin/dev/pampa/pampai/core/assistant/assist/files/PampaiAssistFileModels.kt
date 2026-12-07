@@ -32,9 +32,8 @@ import kotlinx.coroutines.runBlocking
  *   chiave verificata e «Solo modelli gratuiti» lo ammette;
  * - altrimenti, servizio per servizio nell'ordine dell'utente (solo con la chiave verificata), il primo modello ammesso
  *   da «Solo modelli gratuiti» fra: il profondo, quello della chat e, per OpenRouter, quelli che userebbe
- *   `ProviderFactory` (L5): coi soli gratuiti i gratuiti del piano e il router dei gratuiti, senza l'interruttore la
- *   riserva della chat. Cosi' OpenRouter con «Solo modelli gratuiti» e un profondo a pagamento (o i default) ha sempre un
- *   modello, come la chat.
+ *   `ProviderFactory` (L5/R1): coi soli gratuiti i gratuiti del piano se `AiFreeOnly.limit.chat != null` (altrimenti
+ *   OpenRouter si salta per allinearsi a `FreeOnlyChatProvider`), senza l'interruttore la riserva della chat.
  * - Null: nessun servizio pronto, i file ora non si leggono.
  *
  * `officeVerified` resta spento (Office non e' provato su un servizio vero) e il «Supporto visivo» non entra: nessuna

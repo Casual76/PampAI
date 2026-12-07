@@ -124,12 +124,13 @@ internal class FileChatKit(
   val root: File = File(Files.createTempDirectory("assist-files").toFile(), PampaiAssistFileStorage.ROOT),
   remover: ((File) -> Unit)? = null,
   val now: AtomicLong = AtomicLong(T0),
+  val execClock: AtomicLong = AtomicLong(T0),
 ) {
-  /** Il registro, che toglie da se' la copia di una chat rifiutata (L2) o scaduta (L9) con l'archivio qui sotto. */
-  val store: AssistChatStore = AssistChatStore({ db }, copies = { storage })
+  val pdf = PdfBoxAssistPdfPages(context)
+  /** Il registro, che toglie da se' la copia di una chat rifiutata (L2), scaduta (L9) o PDF non tagliato (L3/R2). */
+  val store: AssistChatStore = AssistChatStore({ db }, copies = { storage }, pdfPages = { pdf })
   val storage: PampaiAssistFileStorage = if (remover == null) PampaiAssistFileStorage(root, store, clock = { now.get() })
   else PampaiAssistFileStorage(root, store, clock = { now.get() }, remover = remover)
-  val pdf = PdfBoxAssistPdfPages(context)
   val reader = FakeArchiveReader()
 
   /** Le capacita' del modello dei file di adesso: null = nessun modello pronto. */
@@ -153,14 +154,16 @@ internal class FileChatKit(
     { _ -> fileProviders() },
     pdfPages = { f -> pdf.count(f) },
   )
-  val exec = ExecutorKit(context, db, scope, model = model, providers = providers, budgets = budgets, files = turns)
+  val exec = ExecutorKit(context, db, scope, model = model, providers = providers, budgets = budgets, files = turns, clock = { execClock.get() })
   val history = AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {})
 
-  /** L2: se c'e', gira dentro `keep` della copia (prima di spostarla fra le tenute): la prova la tiene ferma li'. */
+  /** L2/R2: se c'e', gira dentro `keep` della copia (prima di spostarla fra le tenute). */
   @Volatile var beforeKeep: (() -> Unit)? = null
+  @Volatile var beforeKeepFile: ((File) -> Unit)? = null
   private val keeping = object : AiAssistFileStorage by storage {
     override fun keep(temp: File): File {
       beforeKeep?.invoke()
+      beforeKeepFile?.invoke(temp)
       return storage.keep(temp)
     }
   }
@@ -285,12 +288,40 @@ internal class FileChatKit(
     untilMillis: Long = now.get() + 30 * DAY,
     untrusted: Boolean = false,
     name: String = "documento-finto.pdf",
+    bypassStoreValidation: Boolean = false,
   ): String {
     val temp = storage.newTemp()
     temp.writeBytes(bytes)
     val kept = storage.keep(temp)
     val file = AiAssistChatFile(kept.path, name, type, form, mime, bytes.size.toLong(), "aa", pages, chars, untilMillis)
-    store.put(AiAssistChatRecord(chatId, owner, ready = true, createdAtMillis = now.get(), file = file, fileName = name, fileType = type, untrusted = untrusted))
+    val record = AiAssistChatRecord(chatId, owner, ready = true, createdAtMillis = now.get(), file = file, fileName = name, fileType = type, untrusted = untrusted)
+    if (bypassStoreValidation) {
+      kotlinx.coroutines.runBlocking(Dispatchers.IO) {
+        db.assistChats().upsert(
+          dev.pampa.pampai.core.assistant.db.AssistChatEntity(
+            chatId = chatId,
+            owner = owner,
+            ready = true,
+            createdAtMillis = now.get(),
+            untrusted = untrusted,
+            filePath = kept.path,
+            fileName = name,
+            fileType = type,
+            fileForm = form,
+            fileMime = mime,
+            fileBytes = bytes.size.toLong(),
+            fileSha256 = "aa",
+            filePageFrom = pages?.from,
+            filePageTo = pages?.to,
+            filePageOf = pages?.of,
+            fileChars = chars,
+            fileUntilMillis = untilMillis,
+          ),
+        )
+      }
+    } else {
+      store.put(record)
+    }
     return chatId
   }
 }

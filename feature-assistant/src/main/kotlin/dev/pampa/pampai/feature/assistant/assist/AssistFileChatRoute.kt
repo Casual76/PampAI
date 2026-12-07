@@ -107,11 +107,15 @@ internal fun AssistFileChatScreen(
   onDismissNotice: () -> Unit = {},
 ) {
   var draft by rememberSaveable(state.chatId) { mutableStateOf("") }
-  // L11/R8: `remember` (non `rememberSaveable`), cosi' alla ricreazione del processo riparte da `state.sent` (0)
-  // e non svuota una bozza ripristinata.
-  var seenSent by remember(state.chatId) { mutableStateOf(state.sent) }
-  LaunchedEffect(state.sent) {
-    if (state.sent != seenSent) {
+  // L11/R8: distingue stesso ViewModel (rotazione a invio finito -> svuota bozza) da nuovo ViewModel (morte processo ->
+  // mantiene la bozza ripristinata senza azzerarla).
+  var seenVm by rememberSaveable(state.chatId) { mutableStateOf(state.vmId) }
+  var seenSent by rememberSaveable(state.chatId) { mutableStateOf(state.sent) }
+  LaunchedEffect(state.vmId, state.sent) {
+    if (state.vmId != seenVm) {
+      seenVm = state.vmId
+      seenSent = state.sent
+    } else if (state.sent != seenSent) {
       seenSent = state.sent
       draft = ""
     }
