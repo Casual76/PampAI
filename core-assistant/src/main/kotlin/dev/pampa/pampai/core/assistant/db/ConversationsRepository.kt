@@ -315,6 +315,17 @@ class ConversationsRepository @Inject constructor(
     return MessageTree.leafOf(messageDao.listByConversation(conversationId), conversation.activeLeafId)
   }
 
+  /**
+   * F12.pampai.3 (C8): vero se il messaggio [messageId] esiste ancora ed e' sul ramo attivo della conversazione
+   * [conversationId]. Il dopo-turno della memoria non scrive niente per un messaggio cancellato, modificato,
+   * rigenerato o lasciato su un altro ramo.
+   */
+  suspend fun isOnActivePath(conversationId: Long, messageId: Long): Boolean = db.withTransaction {
+    val conversation = conversationDao.get(conversationId) ?: return@withTransaction false
+    val all = messageDao.listByConversation(conversationId)
+    MessageTree.path(all, conversation.activeLeafId).any { it.message.id == messageId }
+  }
+
   /** Gli allegati di un messaggio riletti dal disco, pronti per il modello; quelli spariti si saltano. */
   suspend fun pendingAttachmentsOf(messageId: Long): List<PendingAttachment> {
     val rows = attachmentDao.listByMessage(messageId)

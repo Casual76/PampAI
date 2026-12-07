@@ -305,6 +305,23 @@ class MemoryEngineFixTest {
     assertTrue("D4 = B: il turno privato non azzera lo snapshot della chat aperta", h.streamPrompts.last().contains(CLASS_FACT))
   }
 
+  /** C3 (D4 = B stretto): un ricordo dimenticato a mano esce dalla chat aperta se poi il suo argomento viene escluso. */
+  @Test
+  fun c3ExclusionDropsForgottenInOpenChat() = runBlocking {
+    val h = harness(autoSave = true)
+    h.extractHandler = { _, _ -> NO_FACT_REPLY }
+    val mem = h.memory.remember(AiMemoryProposal(CLASS_FACT, key = "scuola.classe", always = true), AiMemorySource.Manual, confirmed = true).memory!!
+    val cid = h.newChat()
+    h.ask(cid, "Che classe frequento?")
+    assertTrue(h.streamPrompts.last().contains(CLASS_FACT))
+    assertTrue(h.memory.forget(mem.id))
+    h.ask(cid, "E la mia classe?")
+    assertTrue("D4 = B: dimenticato a mano, resta nella chat aperta", h.streamPrompts.last().contains(CLASS_FACT))
+    h.memory.exclude(dev.antigravity.fluidengine.ai.memory.AiMemoryExclusion(key = "scuola.classe"))
+    h.ask(cid, "Quindi che classe frequento?")
+    assertFalse("Dopo l'esclusione non resta nemmeno nella chat aperta", h.streamPrompts.last().contains(CLASS_FACT))
+  }
+
   // --- C11 ---
 
   @Test

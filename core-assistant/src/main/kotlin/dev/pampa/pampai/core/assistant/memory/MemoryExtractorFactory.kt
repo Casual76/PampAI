@@ -3,8 +3,14 @@ package dev.pampa.pampai.core.assistant.memory
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryExtractor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryExtractorConfig
+import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
+import dev.antigravity.fluidengine.ai.provider.ChatTurn
+import dev.antigravity.fluidengine.ai.provider.ContentPart
+import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -16,6 +22,18 @@ import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
+
+/**
+ * Il cancello del dopo-turno (F12.pampai.3, C8/C11): [beforeDispatch] e [afterReply] lanciano una
+ * `CancellationException` quando il dopo-turno non vale piu' (il telefono si e' bloccato, la chat e' stata cancellata,
+ * il messaggio non e' piu' sul ramo attivo); [dispatch] fa girare l'invio dove serve (il lavoro del dopo-turno, che si
+ * puo' fermare).
+ */
+interface MemoryExtractorGate {
+  suspend fun beforeDispatch()
+  suspend fun afterReply()
+  suspend fun <T> dispatch(block: suspend () -> T): T = block()
+}
 
 /** Bersaglio pronto per il dopo-turno: provider effettivo, modello del router, policy di budget ed estrattore. */
 data class MemoryExtractorTarget(
@@ -45,6 +63,7 @@ class MemoryExtractorFactory @Inject constructor(
     preferred: ReadyProvider?,
     config: AiMemoryExtractorConfig = AiMemoryExtractorConfig(),
     zone: ZoneId = ZoneId.systemDefault(),
+    gate: MemoryExtractorGate? = null,
   ): MemoryExtractorTarget? {
     val base = preferred ?: providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull() ?: return null
     val settings = settingsStore.current()
@@ -52,7 +71,7 @@ class MemoryExtractorFactory @Inject constructor(
     val guarded = freeOnly.wrap(clean)
     val routerModel = guarded.model(ModelTier.ROUTER)
     val extractor = AiMemoryExtractor(
-      provider = guarded.provider,
+      provider = ExtractorShield(guarded.provider, gate),
       model = routerModel,
       config = config,
       usageSink = sanitizedUsageSink(usage),
@@ -66,7 +85,49 @@ class MemoryExtractorFactory @Inject constructor(
     )
   }
 
+  /**
+   * Lo scudo davanti al provider dell'estrattore (F12.pampai.3):
+   * - C4: nessuna riga che sembra un segreto parte mai verso il modello (difesa in piu' oltre ai filtri della memoria);
+   * - C8/C11: il [MemoryExtractorGate] decide prima dell'invio e a risposta arrivata se il dopo-turno vale ancora
+   *   (telefono bloccato, chat cancellata, ramo cambiato), e l'invio stesso gira dove il cancello vuole.
+   */
+  internal class ExtractorShield(private val inner: ChatProvider, private val gate: MemoryExtractorGate?) : ChatProvider by inner {
+    override suspend fun complete(request: ChatRequest): ChatTurn {
+      gate?.beforeDispatch()
+      val clean = scrub(request)
+      val reply = if (gate != null) gate.dispatch { inner.complete(clean) } else inner.complete(clean)
+      gate?.afterReply()
+      return reply
+    }
+  }
+
   companion object {
+    private const val HIDDEN = "[dato sensibile nascosto]"
+
+    /** La richiesta senza le righe che sembrano segreti (le virgolette del messaggio restano al loro posto). */
+    internal fun scrub(request: ChatRequest): ChatRequest = request.copy(
+      messages = request.messages.map { message ->
+        when (message) {
+          is Message.User -> Message.User(message.parts.map { part -> if (part is ContentPart.Text) ContentPart.Text(scrubText(part.text)) else part })
+          is Message.System -> Message.System(scrubText(message.text))
+          else -> message
+        }
+      },
+    )
+
+    internal fun scrubText(text: String): String = text.lines().joinToString("\n") { line ->
+      if (!AiMemoryPolicy.looksSecret(line)) {
+        line
+      } else {
+        buildString {
+          if (line.trimStart().startsWith("«")) append("«")
+          if (line.trimStart().startsWith("- [")) append(line.substringBefore("]") + "] ")
+          append(HIDDEN)
+          if (line.trimEnd().endsWith("»")) append("»")
+        }
+      }
+    }
+
     /**
      * Sink dei consumi per la memoria: solo numeri di gettoni/durata/limiti, mai testo dei ricordi
      * ne' `providerMessage` restituito dal fornitore.

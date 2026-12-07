@@ -83,6 +83,7 @@ import io.mockk.every
 import io.mockk.mockk
 import java.time.ZoneId
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -148,6 +149,8 @@ class MemoryAfterTurnAndD4Test {
     catalogue: ModelCatalogue? = null,
     extractReplyJson: String = """{"fatti":[{"testo":"Frequenta la 4Z al liceo immaginario Volta","chiave":"scuola.classe","argomenti":["scuola","classe"],"scade":null,"sempre":false}]}""",
     emitExternalTool: Boolean = false,
+    externalTool: String = "cerca_web",
+    extractorFactory: ((MemoryExtractorFactory) -> MemoryExtractorFactory)? = null,
   ): Harness {
     val store = AiMemoryStore.inMemory()
     val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = autoSave)) }, Dispatchers.IO)
@@ -203,7 +206,7 @@ class MemoryAfterTurnAndD4Test {
       val currentRound = ++round
       flow {
         if (emitExternalTool && currentRound == 1) {
-          emit(ChatDelta.ToolCallPart(0, "c1", "cerca_web", "{}"))
+          emit(ChatDelta.ToolCallPart(0, "c1", externalTool, "{}"))
           emit(ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY))
         } else {
           emit(ChatDelta.Text("Risposta di prova da Aria."))
@@ -247,7 +250,7 @@ class MemoryAfterTurnAndD4Test {
 
     val registry = if (emitExternalTool) {
       val ext = object : AiTool<PampaiToolContext> {
-        override val name = "cerca_web"
+        override val name = externalTool
         override val group = PampaiGroup.ARIA
         override val description = "lettura esterna finta"
         override val parameters = Schema.obj(emptyMap())
@@ -267,7 +270,8 @@ class MemoryAfterTurnAndD4Test {
       diagnostics, usage, AiHttp("test"), ScreenContextStore(), PermissionGate(context),
       ReminderRepository(context, db.reminders()), FluidifyClient(context), remote,
       mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, research,
-      freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),
+      freeOnly, PampaiVariant.Release,
+      MemoryExtractorFactory(factory, settingsStore, freeOnly, usage).let { real -> extractorFactory?.invoke(real) ?: real },
     )
     return Harness(store, vault, memory, conversations, diagnostics, usage, engine, streamPrompts, extractRequests, research)
   }
@@ -368,19 +372,70 @@ class MemoryAfterTurnAndD4Test {
     }
     h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 6L)
 
-    delay(150L)
+    // C11 (Opus P10): niente attese a tempo, si aspettano i dopo-turno partiti (nessuno, qui).
+    h.engine.awaitAfterTurn()
     assertEquals("Nessuna chiamata estrattore con le guardie accese", 0, h.extractRequests.size)
 
     // 7. Letture esterne non sicure nel turno (cerca_web)
-    val hExt = harness(autoSave = true, emitExternalTool = true)
-    val extRes = hExt.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 7L)
+    assertExternalReadBlocks("cerca_web", 7L)
+  }
+
+  /** Un turno con una lettura esterna [tool] finisce con la risposta, ma il dopo-turno non parte. */
+  private suspend fun assertExternalReadBlocks(tool: String, requestId: Long) {
+    val hExt = harness(autoSave = true, emitExternalTool = true, externalTool = tool)
+    val extRes = hExt.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), requestId)
     assertEquals("Risposta di prova da Aria.", extRes.answer)
     assertTrue(
-      "Il tool esterno cerca_web deve essere stato eseguito nel turno",
-      hExt.diagnostics.entries.value.single().tools.any { it.name == "cerca_web" },
+      "Il tool esterno $tool deve essere stato eseguito nel turno",
+      hExt.diagnostics.entries.value.single().tools.any { it.name == tool },
     )
-    delay(150L)
-    assertEquals("Nessun dopo-turno dopo lettura esterna", 0, hExt.extractRequests.size)
+    hExt.engine.awaitAfterTurn()
+    assertEquals("Nessun dopo-turno dopo la lettura esterna $tool", 0, hExt.extractRequests.size)
+  }
+
+  /** C11: le letture di contatti e promemoria contano come esterne, come cerca_web. */
+  @Test
+  fun contactAndReminderReadsBlockAfterTurn() = runBlocking {
+    assertExternalReadBlocks("contatto_dettaglio", 8L)
+    assertExternalReadBlocks("promemoria_elenco", 9L)
+  }
+
+  /** C11: un turno ordinario fa partire il dopo-turno (controllo positivo delle guardie, senza attese a tempo). */
+  @Test
+  fun plainTurnRunsAfterTurn() = runBlocking {
+    val h = harness(autoSave = true)
+    val res = h.engine.execute(AssistantRequest(null, "Frequento la 4Z al liceo immaginario Volta", AskMode.TEXT), 10L)
+    assertEquals("Risposta di prova da Aria.", res.answer)
+    h.engine.awaitAfterTurn()
+    assertEquals(1, h.extractRequests.size)
+  }
+
+  /** C11: il telefono si blocca fra la fine del turno e l'invio all'estrattore: nessuna richiesta parte. */
+  @Test
+  fun lockAtDispatchStopsExtractor() = runBlocking {
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val h = harness(autoSave = true, extractorFactory = { real ->
+      mockk<MemoryExtractorFactory> {
+        coEvery { create(any(), any(), any(), any()) } coAnswers {
+          entered.complete(Unit)
+          release.await()
+          real.create(firstArg(), secondArg(), thirdArg(), arg(3))
+        }
+      }
+    })
+    val res = h.engine.execute(AssistantRequest(null, "Frequento la 4Z al liceo immaginario Volta", AskMode.TEXT), 11L)
+    assertEquals("Risposta di prova da Aria.", res.answer)
+    withTimeout(5_000L) { entered.await() }
+    val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)
+    org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(true)
+    try {
+      release.complete(Unit)
+      h.engine.awaitAfterTurn()
+      assertEquals("Telefono bloccato all'invio: niente estrattore", 0, h.extractRequests.size)
+    } finally {
+      org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(false)
+    }
   }
 
   @Test

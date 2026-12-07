@@ -19,6 +19,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolError
+import android.app.KeyguardManager
 import android.content.Context
 import android.util.Log
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -40,7 +41,10 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.Conversation
 import dev.antigravity.fluidengine.ai.orchestrator.Exchange
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
+import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelCapabilities
@@ -61,7 +65,9 @@ import dev.pampa.pampai.core.assistant.db.Turn
 import dev.pampa.pampai.core.assistant.memory.MemoryExtractorFactory
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
-import dev.pampa.pampai.core.assistant.tools.aria.RicordaTool
+import dev.pampa.pampai.core.assistant.memory.MemoryExtractorGate
+import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
+import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.prompt.PreRouter
@@ -96,8 +102,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.sample
@@ -169,14 +178,40 @@ class AssistantEngine @Inject constructor(
     val leafId: Long?,
     val conversation: Conversation,
     val policy: ModelPolicy? = null,
-    /** D4 = B: ricordi gia' entrati nel prompt di questa conversazione finche' resta aperta. */
-    val sessionShownMemories: Map<String, AiMemory> = emptyMap(),
-    /** D4 = B: istantanea del libro memoria all'apertura di questa conversazione. */
-    val sessionBookSnapshot: List<AiMemory> = emptyList(),
+    /**
+     * C7: l'ultimo scambio di questa storia e' di un turno verificato sicuro (pubblico, senza letture esterne, senza
+     * allegati, non condiviso senza conferma). Solo allora la sua risposta puo' accompagnare il dopo-turno dopo.
+     */
+    val lastTurnSafe: Boolean = false,
   )
 
   /** Le conversazioni in memoria per processo: il traffico tool dell'ultima domanda vive qui, non su disco. */
   private val memoryConversations = ConcurrentHashMap<Long, CachedConversation>()
+
+  /**
+   * D4 = B stretto (C3/C9): i ricordi gia' entrati nel prompt di una conversazione aperta, separati dalla cache della
+   * storia e legati alla [generation] della sessione. Chiudere la conversazione fa crescere la generazione: un turno
+   * partito prima non puo' piu' riscrivere la sessione di una chat gia' chiusa.
+   */
+  private class SessionMemories(val generation: Long, val shown: Map<String, AiMemory>)
+
+  private val sessionMemories = ConcurrentHashMap<Long, SessionMemories>()
+  private val sessionGenerations = ConcurrentHashMap<Long, Long>()
+
+  private fun generationOf(conversationId: Long): Long = sessionGenerations[conversationId] ?: 0L
+
+  private fun closeSession(conversationId: Long) {
+    sessionGenerations.merge(conversationId, 1L, Long::plus)
+    sessionMemories.remove(conversationId)
+  }
+
+  /** C8: un dopo-turno in corso per il messaggio [messageId]. */
+  private class AfterTurnRun(val messageId: Long, val job: Job)
+
+  private val afterTurnRuns = ConcurrentHashMap<Long, MutableSet<AfterTurnRun>>()
+
+  /** C8: gli avvisi rimasti a meta' da un processo di prima si consegnano una volta sola per processo. */
+  private val outboxReplayed = java.util.concurrent.atomic.AtomicBoolean(false)
 
   private val turnContexts = MutableStateFlow<TurnContext?>(null)
 
@@ -256,6 +291,7 @@ class AssistantEngine @Inject constructor(
     try {
       // Guard current and replayed images before any user/assistant row is consumed.
       preflight(request)
+      replayOutboxOnce()
       val conversationId = request.conversationId?.takeIf { conversations.conversation(it) != null }
         // La temporanea si decide qui, alla nascita: dalla domanda dopo e' la riga su disco a dirlo.
         ?: conversations.createConversation(
@@ -269,11 +305,15 @@ class AssistantEngine @Inject constructor(
           temporary = request.temporary,
         )
       savedConversationId = conversationId
+      // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
+      val sessionGeneration = generationOf(conversationId)
       request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
       runtime.setActiveConversation(conversationId, request.surface, token)
       val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, now)
       val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
       turn = started
+      // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
+      if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
       // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
       // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
       if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { question = it }
@@ -348,7 +388,6 @@ class AssistantEngine @Inject constructor(
       } ?: planned }?.takeIf { it.fields.isNotEmpty() }
       val turnPrivacy = research.captureTurn(question, profileQuery, !locked && !temporaryConversation)
       privacy = turnPrivacy
-      val targetedProfile = turnPrivacy.promptBlock
       var parts = request.attachments.map { it.toPart() }
       val dispatchAttempt = java.util.UUID.randomUUID().toString()
       val ordered = orderedProviders(request, settings, parts).map { research.guarded(it.audited(dispatchAttempt, conversationId, messageId, request.modelPolicy, conversations::recordDispatch), turnPrivacy) }
@@ -367,14 +406,20 @@ class AssistantEngine @Inject constructor(
         conversation.exchanges.addAll(converted)
       }
       // Catturato PRIMA che `orchestrator.ask` aggiunga lo scambio di questo turno: solo contesto per il dopo-turno.
-      val previousAnswer = conversation.exchanges.lastOrNull()?.answer
+      // C7: solo se il turno di prima, su questo stesso ramo, e' verificato sicuro in questo processo; nel dubbio
+      // (storia riletta da Room, ramo diverso, letture esterne, allegati, condivisione) niente.
+      val previousAnswer = existingCache
+        ?.takeIf { it.leafId == started.historyLeafId && it.lastTurnSafe }
+        ?.let { conversation.exchanges.lastOrNull()?.answer }
+        ?.takeUnless { AiMemoryPolicy.looksSecret(it) }
       used = conversation
       conversation.lastActivityMillis = now
       val zone = ZoneId.systemDefault()
       // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
       // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
       val stored = conversations.conversation(conversationId)
-      val isShareUnconfirmed = (stored?.source == "share" || request.source == "share") && !request.shareConfirmed
+      // C11: la guardia protegge il turno condiviso non confermato, non i turni scritti dopo dall'utente nella stessa chat.
+      val isShareUnconfirmed = request.source == "share" && !request.shareConfirmed
       val toolContext = PampaiToolContext(
         app = context, zone = zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
         surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -408,18 +453,22 @@ class AssistantEngine @Inject constructor(
       }
 
       val storedKnowledgeAllowed = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.storedKnowledgeAllowed(question)
-      val memorySnapshot = if (locked || request.fromExternalApp || !storedKnowledgeAllowed) {
-        SessionMemoryResult("", existingCache?.sessionShownMemories.orEmpty(), existingCache?.sessionBookSnapshot.orEmpty())
+      val session = sessionMemories[conversationId]?.takeIf { it.generation == sessionGeneration }
+      val memoryUsed = !(locked || request.fromExternalApp || !storedKnowledgeAllowed)
+      val memorySnapshot = if (!memoryUsed) {
+        SessionMemoryResult("", emptyList(), session?.shown.orEmpty())
       } else {
-        resolveSessionMemory(existingCache, question, zone, now)
+        resolveSessionMemory(session, question, zone, now)
       }
+      // C2 (Opus P12): un fatto della ricerca che la memoria ha gia' messo nel prompt non torna dal profilo.
+      val profileBlock = turnPrivacy.promptBlockWithout { item -> memorySnapshot.memories.any { MemoryRoomSync.linked(it, item) } }
       val prompt = PromptBuilder.build(
         PromptContext(
           nowLabel = nowLabel(zone),
           language = "it",
           // La memoria parla del proprietario: dal telefono bloccato, da altra app (PA-21 / D9=A) o se esclusa non entra.
-          memoryBlock = if (locked || request.fromExternalApp || !storedKnowledgeAllowed) ""
-            else listOf(memorySnapshot.text, targetedProfile).filter { it.isNotBlank() }.joinToString("\n"),
+          memoryBlock = if (!memoryUsed) ""
+            else listOf(memorySnapshot.text, profileBlock).filter { it.isNotBlank() }.joinToString("\n"),
           connectedApps = catalog.summary,
           surface = request.surface,
           mode = request.mode,
@@ -460,12 +509,15 @@ class AssistantEngine @Inject constructor(
       }
       val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
       val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
+      // C3: i ricordi con una fonte (prove, app, ricerca) nel prompt devono esserci ancora a ogni invio: una revoca fra la
+      // costruzione del prompt e l'HTTP ferma il turno invece di mandare il fatto revocato.
+      val sourcedInPrompt = memorySnapshot.memories.filter { isSourced(it) }
       val input = AskInput(
         question = question,
         mode = request.mode,
         language = "it",
         settings = settings.copy(thinking = thinking),
-        providers = ordered,
+        providers = if (sourcedInPrompt.isEmpty()) ordered else ordered.map { memoryFenced(it, sourcedInPrompt) },
         toolContext = toolContext,
         systemPrompt = prompt,
         conversation = conversation,
@@ -532,25 +584,33 @@ class AssistantEngine @Inject constructor(
       }
       // Prima del Done: l'anello passa dalla stima al conto del servizio senza mostrare un numero di mezzo.
       context?.let { turnContexts.value = TurnContext(conversationId, it) }
-      if (turnPrivacy.privateTurn) memoryConversations.remove(conversationId)
-      else memoryConversations[conversationId] = CachedConversation(
-        leafId = messageId,
-        conversation = conversation,
-        policy = request.modelPolicy,
-        sessionShownMemories = memorySnapshot.shownMemories,
-        sessionBookSnapshot = memorySnapshot.bookSnapshot,
-      )
+      val isTemporary = stored?.temporary == true || request.temporary
+      // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
+      val hasExternalReads = toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
+        result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
+        result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+      val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
+      // C7: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
+      val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && parts.isEmpty() && !isShareUnconfirmed &&
+        !locked && !request.fromExternalApp && !isTemporary && !onlyProvided
+      if (turnPrivacy.privateTurn) {
+        // Un turno privato non resta nella storia in memoria; la sessione D4 = B della chat aperta resta com'e' (C9).
+        memoryConversations.remove(conversationId)
+      } else if (generationOf(conversationId) == sessionGeneration) {
+        memoryConversations[conversationId] = CachedConversation(
+          leafId = messageId,
+          conversation = conversation,
+          policy = request.modelPolicy,
+          lastTurnSafe = turnSafe,
+        )
+        if (memoryUsed) sessionMemories[conversationId] = SessionMemories(sessionGeneration, memorySnapshot.shown)
+      }
       live.value = AssistantState.Done(
         question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
         usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
         switches = result.log.switches,
       )
       // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
-      val isTemporary = stored?.temporary == true || request.temporary
-      val hasExternalReads = toolContext.traces.any { it.app != null || it.name in RicordaTool.EXTERNAL_READERS } ||
-        result.toolsUsed.any { it in RicordaTool.EXTERNAL_READERS } ||
-        result.log.tools.any { it.name in RicordaTool.EXTERNAL_READERS }
-      val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
       val canExtractAfterTurn = !isTemporary &&
         !locked &&
         !turnPrivacy.privateTurn &&
@@ -559,6 +619,7 @@ class AssistantEngine @Inject constructor(
         !onlyProvided &&
         !request.fromExternalApp &&
         !hasExternalReads &&
+        !deviceLocked() &&
         AiMemorySignals.mayCarryFacts(question)
       if (canExtractAfterTurn) {
         val memoryTurn = AiMemoryTurn(
@@ -575,24 +636,7 @@ class AssistantEngine @Inject constructor(
           language = "it",
         )
         val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
-        runtime.scope.launch(Dispatchers.IO) {
-          try {
-            val target = extractorFactory.create(preferred, zone = zone) ?: return@launch
-            val after = budgets.foreground(target.policy, "memory-extract") {
-              memory.afterTurn(memoryTurn, target.extractor)
-            }
-            if (after.notices.isNotEmpty()) {
-              conversations.appendMemoryNotices(
-                messageId,
-                after.notices.map { PersistedMemoryNotice.from(it) },
-              )
-            }
-          } catch (e: CancellationException) {
-            throw e
-          } catch (_: Throwable) {
-            // L'estrattore non fallisce mai la risposta e non scrive mai testo di memoria nei log.
-          }
-        }
+        launchAfterTurn(conversationId, messageId, memoryTurn, preferred, zone)
       }
       // Temporary conversations do not need a title in persistent history.
       if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary) {
@@ -699,8 +743,8 @@ class AssistantEngine @Inject constructor(
         leafId = turn.assistantId,
         conversation = used,
         policy = prev?.policy,
-        sessionShownMemories = prev?.sessionShownMemories.orEmpty(),
-        sessionBookSnapshot = prev?.sessionBookSnapshot.orEmpty(),
+        // Nessuno scambio nuovo: l'ultimo resta quello di prima, con la sua provenienza (C7).
+        lastTurnSafe = prev?.lastTurnSafe == true,
       )
     }
   }
@@ -792,8 +836,8 @@ class AssistantEngine @Inject constructor(
         leafId = turn.assistantId,
         conversation = cached.conversation,
         policy = cached.policy,
-        sessionShownMemories = cached.sessionShownMemories,
-        sessionBookSnapshot = cached.sessionBookSnapshot,
+        // Una risposta scritta qui (comando rapido, kill switch) non e' un turno verificato per il dopo-turno (C7).
+        lastTurnSafe = false,
       )
     }
     live.value = AssistantState.Done(
@@ -984,7 +1028,7 @@ class AssistantEngine @Inject constructor(
       PromptContext(
         nowLabel = nowLabel(ZoneId.systemDefault()),
         language = "it",
-        memoryBlock = readMemoryPrompt("", ZoneId.systemDefault()).text,
+        memoryBlock = memory.prompt("").text,
         connectedApps = catalog.summary,
         surface = Surface.APP,
         mode = AskMode.TEXT,
@@ -1007,106 +1051,181 @@ class AssistantEngine @Inject constructor(
     return withContext(Dispatchers.Default) { ContextMeter.estimate(prompt, conversation, "", attachments, specs, ready, tier) }
   }
 
-  /** D4 = B: chiude la conversazione in memoria (es. cambio chat o chiusura), azzerando lo snapshot ricordi. */
+  /**
+   * D4 = B (C9): chiude la conversazione in memoria (cambio chat, chiusura della sessione): la sessione dei ricordi si
+   * chiude e la sua generazione cresce, cosi' un turno ancora in streaming non la riapre.
+   */
   fun closeConversation(conversationId: Long) {
     memoryConversations.remove(conversationId)
+    closeSession(conversationId)
   }
 
-  /** Dimentica la conversazione in memoria: dopo una cancellazione, o una modifica che ne cambia la storia. */
+  /**
+   * Dimentica la conversazione in memoria: dopo una cancellazione, o una modifica che ne cambia la storia. Ferma anche
+   * i dopo-turno ancora in corso per i suoi messaggi (C8).
+   */
   fun forget(conversationId: Long) {
     memoryConversations.remove(conversationId)
+    closeSession(conversationId)
+    afterTurnRuns.remove(conversationId)?.forEach { it.job.cancel() }
     runtime.modelSelection.forget(conversationId)
+  }
+
+  /**
+   * C8: ferma i dopo-turno della conversazione [conversationId] il cui messaggio non e' piu' sul ramo attivo (cambio di
+   * versione, modifica, rigenerazione, messaggio cancellato). Da chiamare dopo aver cambiato la foglia attiva.
+   */
+  suspend fun invalidateAfterTurn(conversationId: Long) {
+    val runs = afterTurnRuns[conversationId]?.toList().orEmpty()
+    for (run in runs) {
+      if (!conversations.isOnActivePath(conversationId, run.messageId)) run.job.cancel()
+    }
+  }
+
+  /** Per le prove (C11, Opus P10): aspetta tutti i dopo-turno partiti finora, invece di un'attesa a tempo. */
+  internal suspend fun awaitAfterTurn() {
+    afterTurnRuns.values.flatMap { it.toList() }.forEach { it.job.join() }
+  }
+
+  private fun deviceLocked(): Boolean =
+    runCatching { context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == true }.getOrDefault(true)
+
+  /**
+   * Il dopo-turno della memoria per [messageId] (C8): tracciato per conversazione, si ferma con [forget] o
+   * [invalidateAfterTurn]; il cancello dell'estrattore ricontrolla prima dell'invio (telefono bloccato, C11) e a risposta
+   * arrivata (messaggio ancora sul ramo attivo). Da li' in poi la scrittura nella memoria, il registro degli avvisi e le
+   * card sul messaggio non si interrompono a meta'.
+   */
+  private fun launchAfterTurn(conversationId: Long, messageId: Long, memoryTurn: AiMemoryTurn, preferred: ReadyProvider?, zone: ZoneId) {
+    val job = runtime.scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+      val outer = currentCoroutineContext().job
+      val gate = object : MemoryExtractorGate {
+        override suspend fun beforeDispatch() {
+          if (!outer.isActive || deviceLocked() || !conversations.isOnActivePath(conversationId, messageId)) {
+            throw CancellationException("AFTER_TURN_INVALIDATED")
+          }
+        }
+
+        override suspend fun afterReply() {
+          if (!outer.isActive || !conversations.isOnActivePath(conversationId, messageId)) {
+            throw CancellationException("AFTER_TURN_INVALIDATED")
+          }
+        }
+
+        override suspend fun <T> dispatch(block: suspend () -> T): T = withContext(outer) { block() }
+      }
+      try {
+        val target = extractorFactory.create(preferred, zone = zone, gate = gate) ?: return@launch
+        withContext(NonCancellable) {
+          val after = budgets.foreground(target.policy, "memory-extract") {
+            memory.afterTurn(memoryTurn, target.extractor)
+          }
+          if (after.notices.isNotEmpty()) deliverNotices(messageId, after.notices.map { PersistedMemoryNotice.from(it) })
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        // L'estrattore non fallisce mai la risposta e non scrive mai testo di memoria nei log.
+      }
+    }
+    val run = AfterTurnRun(messageId, job)
+    afterTurnRuns.computeIfAbsent(conversationId) { ConcurrentHashMap.newKeySet() }.add(run)
+    job.invokeOnCompletion { afterTurnRuns[conversationId]?.remove(run) }
+    job.start()
+  }
+
+  /** C8: gli avvisi entrano prima nel registro, poi sul messaggio; il registro si pulisce solo a card scritte. */
+  private suspend fun deliverNotices(messageId: Long, notices: List<PersistedMemoryNotice>) {
+    memory.recordOutbox(messageId, notices)
+    conversations.appendMemoryNotices(messageId, notices)
+    memory.clearOutbox(messageId)
+  }
+
+  /** C8: gli avvisi rimasti a meta' da un processo morto fra la cassaforte e il messaggio arrivano alle loro card. */
+  private suspend fun replayOutboxOnce() {
+    if (!outboxReplayed.compareAndSet(false, true)) return
+    try {
+      for (entry in memory.pendingOutbox()) {
+        conversations.appendMemoryNotices(entry.messageId, entry.notices)
+        memory.clearOutbox(entry.messageId)
+      }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      // Un registro che non si legge non ferma la domanda: gli avvisi restano dove sono.
+    }
+  }
+
+  /** Un ricordo con una fonte (prove, un'app, la ricerca): una revoca lo toglie anche a chat aperta (C3). */
+  private fun isSourced(memory: AiMemory): Boolean = !MemoryRepository.isPersonal(memory)
+
+  /**
+   * C3: il provider con un controllo prima di ogni invio: i ricordi con una fonte che sono nel prompt devono esserci
+   * ancora nella memoria. Se una revoca li ha tolti, il turno si ferma come un turno privato invalidato.
+   */
+  private fun memoryFenced(ready: ReadyProvider, sourced: List<AiMemory>): ReadyProvider {
+    val ids = sourced.map { it.id }.toSet()
+    suspend fun check() {
+      val live = memory.listAiMemories().mapTo(HashSet()) { it.id }
+      if (!live.containsAll(ids)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+    }
+    val original = ready.provider
+    fun fencedRequest(request: ChatRequest) = request.copy(beforeDispatch = { wire ->
+      check()
+      request.beforeDispatch(wire)
+    })
+    return ready.copy(provider = object : ChatProvider by original {
+      override suspend fun complete(request: ChatRequest): ChatTurn {
+        check()
+        return original.complete(fencedRequest(request))
+      }
+
+      override fun stream(request: ChatRequest): Flow<ChatDelta> = flow {
+        check()
+        original.stream(fencedRequest(request)).collect { emit(it) }
+      }
+    })
   }
 
   private class SessionMemoryResult(
     val text: String,
-    val shownMemories: Map<String, AiMemory>,
-    val bookSnapshot: List<AiMemory>,
+    /** I ricordi davvero nel blocco del prompt di questo turno. */
+    val memories: List<AiMemory>,
+    /** D4 = B: la sessione dopo questo turno. */
+    val shown: Map<String, AiMemory>,
   )
 
   /**
-   * Costruisce il blocco ricordi rispettando D4 = B:
-   * - se la conversazione nasce o viene riaperta (`cached == null`), legge fresco dal book e cattura lo snapshot;
-   * - se la conversazione e' gia' aperta in `memoryConversations`, mantiene visibili i ricordi dello snapshot
-   *   anche se cancellati nel frattempo (unendo comunque eventuali ricordi nuovi aggiunti nel book).
+   * Costruisce il blocco ricordi rispettando D4 = B **stretto** (C3, Opus M1):
+   * - conversazione nuova o riaperta: ricordi freschi dal book;
+   * - conversazione aperta: in piu' restano solo i ricordi **gia' entrati in un prompt** di questa conversazione, nella
+   *   copia di adesso se ci sono ancora, oppure se l'utente li ha dimenticati a mano uno per uno ed erano personali.
+   *   Una fonte revocata, un'app revocata, un'esclusione o «Dimentica tutto» li tolgono subito.
    */
   private suspend fun resolveSessionMemory(
-    cached: CachedConversation?,
+    session: SessionMemories?,
     question: String,
     zone: ZoneId,
     now: Long,
   ): SessionMemoryResult {
-    val fresh = readMemoryPrompt(question, zone)
-    if (cached == null) {
-      val snapshot = readBookSnapshot()
-      val shown = fresh.memories.associateBy { it.id }
-      return SessionMemoryResult(fresh.text, shown, snapshot)
+    val fresh = memory.prompt(question)
+    if (session == null || session.shown.isEmpty()) {
+      return SessionMemoryResult(fresh.text, fresh.memories, fresh.memories.associateBy { it.id })
     }
-    if (cached.sessionShownMemories.isEmpty() && cached.sessionBookSnapshot.isEmpty()) {
-      return SessionMemoryResult(fresh.text, fresh.memories.associateBy { it.id }, emptyList())
+    val live = memory.listAiMemories().associateBy { it.id }
+    val forgottenByHand = memory.manuallyForgottenIds()
+    val merged = LinkedHashMap<String, AiMemory>()
+    fresh.memories.forEach { merged[it.id] = it }
+    val kept = LinkedHashMap<String, AiMemory>()
+    for (seen in session.shown.values) {
+      val current = live[seen.id] ?: seen.takeIf { it.id in forgottenByHand && MemoryRepository.isPersonal(it) } ?: continue
+      if (current.expired(now) || AiMemoryPolicy.looksSecret(current.text)) continue
+      kept[current.id] = current
+      merged.putIfAbsent(current.id, current)
     }
-    val mergedById = LinkedHashMap<String, AiMemory>()
-    // I ricordi freschi del book vincono su eventuali correzioni e portano dentro i ricordi appena aggiunti.
-    fresh.memories.forEach { mergedById[it.id] = it }
-    // I ricordi gia' visti in questa conversazione aperta restano finche' la conversazione non si chiude.
-    cached.sessionShownMemories.values
-      .filter { !it.expired(now) && !AiMemoryPolicy.looksSecret(it.text) }
-      .forEach { mergedById.putIfAbsent(it.id, it) }
-    // Anche altri ricordi presenti nello snapshot iniziale pertinenti alla nuova domanda restano in questa sessione.
-    val qWords = queryTokens(question)
-    cached.sessionBookSnapshot
-      .filter { !it.expired(now) && !AiMemoryPolicy.looksSecret(it.text) && it.id !in mergedById }
-      .filter { mem ->
-        mem.pinned || mem.always || (qWords.isNotEmpty() && memoryMatchesTokens(mem, qWords))
-      }
-      .forEach { mergedById[it.id] = it }
-
-    val ordered = mergedById.values.toList()
-    val prompt = if (ordered.isNotEmpty()) {
-      AiMemoryPrompt.build(ordered, AiMemoryPromptBudget(), "it", zone)
-    } else {
-      fresh
-    }
-    val nextShown = LinkedHashMap(cached.sessionShownMemories).apply {
-      prompt.memories.forEach { put(it.id, it) }
-    }
-    return SessionMemoryResult(prompt.text, nextShown, cached.sessionBookSnapshot)
-  }
-
-  private suspend fun readMemoryPrompt(question: String, zone: ZoneId): AiMemoryPrompt = try {
-    memory.prompt(question)
-  } catch (e: CancellationException) {
-    throw e
-  } catch (e: Throwable) {
-    if (e::class.java.name == "io.mockk.MockKException") {
-      val fallbackText = memory.promptBlock()
-      AiMemoryPrompt(fallbackText, 0, emptyList())
-    } else {
-      throw e
-    }
-  }
-
-  private suspend fun readBookSnapshot(): List<AiMemory> = try {
-    memory.listAiMemories()
-  } catch (e: CancellationException) {
-    throw e
-  } catch (e: Throwable) {
-    if (e::class.java.name == "io.mockk.MockKException") emptyList() else throw e
-  }
-
-  private fun queryTokens(question: String): Set<String> =
-    question.lowercase()
-      .split(Regex("[^\\p{L}\\p{N}]+"))
-      .filter { it.length >= 3 }
-      .toSet()
-
-  private fun memoryMatchesTokens(memory: AiMemory, tokens: Set<String>): Boolean {
-    val haystack = buildString {
-      append(memory.text.lowercase())
-      memory.key?.let { append(' ').append(it.lowercase()) }
-      if (memory.topics.isNotEmpty()) append(' ').append(memory.topics.joinToString(" ").lowercase())
-    }
-    return tokens.any { token -> haystack.contains(token) }
+    val prompt = if (merged.size == fresh.memories.size) fresh else AiMemoryPrompt.build(merged.values.toList(), AiMemoryPromptBudget(), "it", zone)
+    val nextShown = LinkedHashMap(kept).apply { prompt.memories.forEach { put(it.id, it) } }
+    return SessionMemoryResult(prompt.text, prompt.memories, nextShown)
   }
 
   /**

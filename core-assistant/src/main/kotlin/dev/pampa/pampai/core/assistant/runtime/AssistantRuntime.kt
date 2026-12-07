@@ -445,7 +445,11 @@ class AssistantRuntime @Inject constructor(
    * se fosse stata scritta. Se nessuno parla nei primi secondi esce [VoiceEvent.InitialSilence] e la
    * barra passa al testo; se si e' parlato senza esito, [VoiceEvent.HeardNothing].
    */
-  fun startListening(conversationId: Long?, surface: Surface = Surface.APP, attachments: List<PendingAttachment> = emptyList(), temporary: Boolean = false, locked: Boolean = false, modelPolicy: ModelPolicy? = null) {
+  /**
+   * [source]: da dove arriva la bozza (F12.pampai.3, C11). «share» porta la provenienza di «Condividi con Aria» anche
+   * sulla domanda a voce, cosi' il dopo-turno non impara da un testo condiviso senza conferma.
+   */
+  fun startListening(conversationId: Long?, surface: Surface = Surface.APP, attachments: List<PendingAttachment> = emptyList(), temporary: Boolean = false, locked: Boolean = false, modelPolicy: ModelPolicy? = null, source: String = "app") {
     val selectedPolicy = modelPolicy ?: modelSelection.state.value.selected(conversationId)
     if (isBusy) cancel()
     speaker.stop()
@@ -478,7 +482,7 @@ class AssistantRuntime @Inject constructor(
           mirror.cancel()
         }
         when {
-          result != null -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy), expected = token)
+          result != null -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
           stt.state.value == SttState.InitialSilence -> if (publish(token, AssistantState.Idle)) {
             stt.reset()
             voiceEventsFlow.tryEmit(VoiceEvent.InitialSilence)

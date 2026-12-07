@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.tools.aria
 
 import dev.antigravity.fluidengine.ai.memory.AiMemoryOutcome
+import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
@@ -14,6 +15,7 @@ import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.tools.Dates
@@ -52,9 +54,11 @@ class RicordaTool : AiTool<PampaiToolContext> {
     // Da una chat temporanea non esce niente: e' l'unica promessa che fa.
     if (ctx.temporary) return ToolOutput(TEMPORARY_NO_MEMORY)
     if (ctx.locked) return ToolOutput(LOCKED_NO_MEMORY)
+    // C11 (PA-21): una domanda arrivata da un'altra app non scrive mai nella memoria del proprietario.
+    if (ctx.fromExternalApp) return ToolText.output { line("rifiutato", EXTERNAL_APP_NO_MEMORY) }
     val turn = currentCoroutineContext()[TurnPrivacy]
     turn?.check()
-    val readExternal = ctx.traces.any { it.app != null || it.name in EXTERNAL_READERS }
+    val readExternal = ctx.traces.any { MemoryProvenance.readsExternal(it.name, it.app) }
     val isPrivate = turn?.privateTurn == true
     var safetyConfirmed = false
     if (isPrivate || readExternal || ctx.untrustedInput) {
@@ -124,11 +128,11 @@ class RicordaTool : AiTool<PampaiToolContext> {
   }
 
   internal companion object {
-    /** Gli strumenti che portano dentro testo scritto da altri. */
-    val EXTERNAL_READERS = setOf(
-      "cerca_web", "leggi_pagina", "wikipedia", "definizione",
-      "notifiche_recenti", "eventi_calendario", "schermo_leggi", "schermo_guarda", "traduci_schermo",
-    )
+    /** Gli strumenti che portano dentro testo scritto da altri: la lista unica di [MemoryProvenance] (C11). */
+    val EXTERNAL_READERS: Set<String> get() = MemoryProvenance.EXTERNAL_READERS
+
+    const val EXTERNAL_APP_NO_MEMORY =
+      "la domanda arriva da un'altra app: non posso cambiare la memoria personale da qui. Dillo all'utente in una riga: puo' farlo da Aria."
 
     const val TEMPORARY_NO_MEMORY =
       "questa e' una chat temporanea: non lascia tracce, quindi non si puo' ricordare niente da qui. Dillo all'utente in una riga: se vuole che tu lo ricordi, deve chiederlo in una chat normale."
@@ -153,6 +157,8 @@ class DimenticaTool : AiTool<PampaiToolContext> {
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     if (ctx.locked) return ToolOutput(RicordaTool.LOCKED_NO_MEMORY)
+    // C11 (PA-21): da un'altra app non si dimentica niente, nemmeno chiedendo conferma.
+    if (ctx.fromExternalApp) return ToolText.output { line("rifiutato", RicordaTool.EXTERNAL_APP_NO_MEMORY) }
     val all = (args["tutto"] as? kotlinx.serialization.json.JsonPrimitive)?.content == "true"
     val text = args.str("testo")
     if (!all && text == null) return ToolOutput.error("di' cosa dimenticare, o tutto=true")
@@ -182,7 +188,10 @@ class MemoriaElencoTool : AiTool<PampaiToolContext> {
       return ToolOutput.error("STORED_KNOWLEDGE_REFUSED: l'utente ha escluso la memoria per questa domanda")
     }
     return ToolText.output {
-      val all = ctx.memory.list()
+      val everything = ctx.memory.list()
+      // C4: un ricordo che sembra un segreto non va mai a un modello; l'utente lo vede nella pagina Memoria.
+      val all = everything.filterNot { AiMemoryPolicy.looksSecret(it.text) }
+      val hidden = everything.size - all.size
       if (all.isEmpty()) {
         line("memoria", "vuota")
       } else {
@@ -190,6 +199,9 @@ class MemoriaElencoTool : AiTool<PampaiToolContext> {
         all.forEach {
           line(Dates.label(Instant.ofEpochMilli(it.createdAtMillis).atZone(ctx.zone).toLocalDate()), it.text)
         }
+      }
+      if (hidden > 0) {
+        line("nota", "$hidden ricordi nascosti perché sembrano dati sensibili: li vedi nella pagina Memoria")
       }
     }
   }
