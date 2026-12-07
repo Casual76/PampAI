@@ -148,7 +148,10 @@ class MemoryRepository private constructor(
     }
   }
 
-  suspend fun list(): List<Memory> = listAiMemories().map { it.toLegacyMemory() }
+  suspend fun list(): List<Memory> {
+    val now = System.currentTimeMillis()
+    return listAiMemories().filter { !it.expired(now) }.map { it.toLegacyMemory() }
+  }
 
   /**
    * Il blocco dei ricordi per il prompt della domanda [question] (`book.prompt(question)`).

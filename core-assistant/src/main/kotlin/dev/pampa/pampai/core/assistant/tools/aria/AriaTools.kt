@@ -182,14 +182,13 @@ class MemoriaElencoTool : AiTool<PampaiToolContext> {
       return ToolOutput.error("STORED_KNOWLEDGE_REFUSED: l'utente ha escluso la memoria per questa domanda")
     }
     return ToolText.output {
-      val now = ctx.now()
-      val all = ctx.memory.listAiMemories().filter { !it.expired(now) }
+      val all = ctx.memory.list()
       if (all.isEmpty()) {
         line("memoria", "vuota")
       } else {
         line("fatti", all.size)
         all.forEach {
-          line(Dates.label(Instant.ofEpochMilli(it.observedAtMillis).atZone(ctx.zone).toLocalDate()), it.text)
+          line(Dates.label(Instant.ofEpochMilli(it.createdAtMillis).atZone(ctx.zone).toLocalDate()), it.text)
         }
       }
     }
