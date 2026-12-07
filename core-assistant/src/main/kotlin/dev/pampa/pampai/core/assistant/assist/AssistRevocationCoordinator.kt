@@ -54,12 +54,16 @@ class AssistRevocationCoordinator internal constructor(
     historyStore: AssistHistoryStore,
     memoryRepository: MemoryRepository,
     researchSources: ResearchSources,
+    chats: dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository,
   ) : this(
     host = { hosting.host },
     historyStore = historyStore,
     memoryRepository = memoryRepository,
     // K8: una sola cancellazione dei ricordi del grant, dentro ResearchSources.revoke sotto mutex.
     revokeGrant = { id -> researchSources.revoke(id) },
+    // F12.pampai.4b: «Dimentica l'app» e «Togli la cronologia» tolgono subito le chat dei file dell'app, i turni e le
+    // copie (le conversazioni normali di PampAI no).
+    onForgetChats = { pkg -> chats.deleteAppChats(pkg) },
   )
 
   private val scope = CoroutineScope(SupervisorJob() + io)

@@ -6,7 +6,6 @@ import androidx.test.core.app.ApplicationProvider
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
-import dev.antigravity.fluidengine.ai.provider.AiFileTokens
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.Message
@@ -146,12 +145,11 @@ class AssistFileChatEndToEndTest {
     assertEquals("done", turn.outcome)
     assertFalse(turn.untrusted)
     assertNull(turn.fence)
-    assertNotNull("i gettoni del file per il contatore", chat.fileTokens ?: AiFileTokens.estimate(true, "application/pdf", 4, null, ProviderId.GEMINI, "gemini-finto"))
 
     // `assist_chat`: la chat c'e', la copia anche, una domanda.
     val info = k.call("assist_chat", """{"chatId":"$chatId"}""")
     assertEquals(info.toString(), "true", info.str("exists"))
-    assertEquals("true", info.str("filePresent"))
+    assertEquals("present", info.str("file"))
 
     // La domanda dopo, nella stessa chat: il file torna al modello, e la storia porta il primo turno.
     val (_, second) = k.askAndWait("E il totale?", chatId = chatId)

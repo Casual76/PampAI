@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.assist
 import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
@@ -13,6 +14,10 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
+import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
+import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
+import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -24,9 +29,12 @@ import javax.inject.Singleton
  * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI, **uno per processo** (il processo principale): l'`AiAssistHost`
  * dell'engine con l'esecutore effimero ([AssistExecutor]), i consensi in `SharedPreferences`, la tabella delle app di
  * serie (`devBuild` solo nelle build di prova `debug` e `prova`), i limiti di serie, la prontezza ([AssistReadiness]) e
- * il registro «Dalle app» ([AssistHistoryStore]). File, chat di testo e dettatura non ci sono ancora (null): .4a2 e oltre.
+ * il registro «Dalle app» ([AssistHistoryStore]). F12.pampai.4b: i file e le chat del protocollo 4
+ * (`AiAssistFileHost`: il registro `assist_chats`, l'archivio delle copie di PampAI, il taglio di PdfBox, il lettore
+ * degli indirizzi dell'engine, il modello dei file). Chat di testo e dettatura non ci sono ancora (null): .4c.
  *
- * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]).
+ * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]); le parti dei
+ * file nascono con l'ospite, e il registro non tocca il database prima dell'avvio dei dati (PA-22).
  */
 @Singleton
 class PampaiAssistHosting internal constructor(
@@ -37,6 +45,8 @@ class PampaiAssistHosting internal constructor(
   private val variant: PampaiVariant,
   private val memoryInbox: dagger.Lazy<MemoryInboxHandle>,
   private val dataUsable: () -> Boolean,
+  /** F12.pampai.4b: le parti di PampAI per i file (protocollo 4), costruite solo con l'ospite; null: solo la 3. */
+  private val files: (() -> AiAssistFileHost)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -46,10 +56,26 @@ class PampaiAssistHosting internal constructor(
     variant: PampaiVariant,
     memoryInbox: dagger.Lazy<MemoryInboxHandle>,
     dataStartup: DataStartup,
-  ) : this(context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable })
+    chats: dagger.Lazy<AssistChatStore>,
+    storage: dagger.Lazy<PampaiAssistFileStorage>,
+    pdfPages: dagger.Lazy<PdfBoxAssistPdfPages>,
+    fileModels: dagger.Lazy<PampaiAssistFileModels>,
+  ) : this(
+    context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
+    files = {
+      AiAssistFileHost(
+        chats = chats.get(),
+        storage = storage.get(),
+        pdfPages = pdfPages.get(),
+        reader = AiAssistContentFileReader(context),
+        models = fileModels.get(),
+        openActivity = true,
+      )
+    },
+  )
 
   val host: AiAssistHost by lazy {
-    build(context, LazyExecutor(executor, history), history, readiness::state, devBuild = variant.testBuild)
+    build(context, LazyExecutor(executor, history), history, readiness::state, devBuild = variant.testBuild, files = files?.invoke())
   }
 
   /**
