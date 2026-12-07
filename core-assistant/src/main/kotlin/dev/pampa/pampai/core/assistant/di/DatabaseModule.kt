@@ -69,6 +69,7 @@ object DatabaseModule {
   @Provides fun usageEvents(db: PampaiDatabase): UsageEventDao = db.usageEvents()
   @Provides fun memories(db: PampaiDatabase): MemoryDao = db.memories()
   @Provides fun reminders(db: PampaiDatabase): ReminderDao = db.reminders()
+  @Provides fun assistHistory(db: PampaiDatabase): dev.pampa.pampai.core.assistant.db.AssistHistoryDao = db.assistHistory()
 
   @Provides
   @Singleton

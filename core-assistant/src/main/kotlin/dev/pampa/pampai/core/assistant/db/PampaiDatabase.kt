@@ -439,7 +439,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 8
+const val PAMPAI_DB_VERSION = 9
 
 @Database(
   autoMigrations = [
@@ -447,8 +447,10 @@ const val PAMPAI_DB_VERSION = 8
     androidx.room.AutoMigration(from = 5, to = 6),
     androidx.room.AutoMigration(from = 6, to = 7),
     androidx.room.AutoMigration(from = 7, to = 8),
+    // F12.pampai.4a1: la tabella `assist_history` («Dalle app»), solo aggiunta. Verificata da Migration8To9Test.
+    androidx.room.AutoMigration(from = 8, to = 9),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -463,4 +465,5 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun dispatches(): DispatchAuditDao
   abstract fun operations(): OperationDao
   abstract fun reminders(): ReminderDao
+  abstract fun assistHistory(): AssistHistoryDao
 }

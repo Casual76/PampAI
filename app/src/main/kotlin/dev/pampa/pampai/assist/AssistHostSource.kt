@@ -1,0 +1,28 @@
+package dev.pampa.pampai.assist
+
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.components.SingletonComponent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+
+/**
+ * F12.pampai.4a1 · Da dove [PampaiAssistHost] e [AssistGateActivity] prendono l'ospite dell'assistenza: l'applicazione.
+ * In PampAI e' [dev.pampa.pampai.PampaiApplication], che lo prende dal grafo di Hilt ([AssistHostEntryPoint]); nelle
+ * prove un'applicazione finta, senza Hilt.
+ */
+interface AssistHostSource {
+  /** L'ospite del processo, uno solo ([PampaiAssistHosting.host]). */
+  fun assistHost(): AiAssistHost
+
+  /** Una proposta di ricordo da un'altra app (`AiMemoryProtocol`), alla cassetta dei ricordi di F12.pampai.3. */
+  suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String
+}
+
+/** L'ospite dal grafo di Hilt, per il provider (che Hilt non inietta) e per l'Activity di passaggio. */
+@EntryPoint
+@InstallIn(SingletonComponent::class)
+interface AssistHostEntryPoint {
+  fun hosting(): PampaiAssistHosting
+}

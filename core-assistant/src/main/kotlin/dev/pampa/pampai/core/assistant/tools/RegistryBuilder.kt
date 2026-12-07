@@ -39,6 +39,13 @@ class MountedCatalog(
   val preRules: List<PreRouter.Rule>,
   /** I pacchetti delle app collegate che hanno montato dei tool. */
   val connectedPackages: Set<String>,
+  /**
+   * F12.pampai.4a1 · Gli strumenti locali **grezzi**, prima di [TracedTool]: le domande delle altre app li filtrano con
+   * le regole dell'engine (`AiAssistToolRules.registry`) prima di avvolgerli (contratto F8.123b/c).
+   */
+  val rawLocal: List<AiTool<PampaiToolContext>> = emptyList(),
+  /** F12.pampai.4a1 · Le app collegate montate, coi loro `RemoteTool` grezzi (vedi [rawLocal]). */
+  val rawSets: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
 ) {
   val categories: List<AiToolCategory> get() = registry.categories
 

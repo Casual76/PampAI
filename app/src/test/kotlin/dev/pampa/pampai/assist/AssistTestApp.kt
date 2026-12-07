@@ -1,0 +1,43 @@
+package dev.pampa.pampai.assist
+
+import android.app.Application
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
+import dev.antigravity.fluidengine.ai.bridge.assist.testing.ScriptedAiAssistExecutor
+import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * L'applicazione delle prove dell'ospite: niente Hilt, un ospite dell'engine con un esecutore a copione (i pezzi di prova
+ * P-01 di `engine-ai-bridge`) e una cassetta dei ricordi che ricorda le chiamate.
+ */
+class AssistTestApp : Application(), AssistHostSource {
+  val executor = ScriptedAiAssistExecutor { _, sink -> sink.text("Risposta a copione.") }
+  val host: AiAssistHost by lazy { AiAssistHost(executor, InMemoryAiAssistConsentStore()) }
+  val memoryCalls = CopyOnWriteArrayList<Triple<String, String, AiMemoryCaller>>()
+
+  override fun assistHost(): AiAssistHost = host
+
+  override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
+    memoryCalls += Triple(method, json, caller)
+    return """{"outcome":"saved"}"""
+  }
+}
+
+/**
+ * I nomi del filo dell'assistenza (protocollo 3), come li scrive un'app: `AiAssistProtocol` dell'engine e' `internal`,
+ * quindi le prove usano le stringhe del contratto pubblico (quelle che un'app vera manda).
+ */
+internal object Wire {
+  const val METHOD_NEGOTIATE = "negotiate"
+  const val METHOD_SCOPE = "assist_scope"
+  const val METHOD_ASK = "assist_ask"
+  const val METHOD_POLL = "assist_poll"
+  const val KEY_JSON = "json"
+  const val TYPE_STATUS = "status"
+  const val TYPE_TEXT = "text"
+  const val TYPE_DONE = "done"
+  const val CAP_UNTRUSTED = "assist_untrusted"
+  /** La versione del contratto delle domande non fidate (`AiAssistExecutor.untrustedContract`, F8.123b). */
+  const val UNTRUSTED_CONTRACT = 1
+}
