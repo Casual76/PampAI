@@ -72,9 +72,17 @@ class MemoryMigrationStartupStep internal constructor(
     dbDirProvider = { context.getDatabasePath(PAMPAI_DB_NAME).parentFile },
     archiveNameProvider = {
       val dir = context.getDatabasePath(PAMPAI_DB_NAME).parentFile
-      if (dir != null) runCatching { readArchiveState(dir).inUse }.getOrDefault(PAMPAI_DB_NAME) else PAMPAI_DB_NAME
+      if (dir != null) {
+        try {
+          readArchiveState(dir).inUse
+        } catch (_: Throwable) {
+          PAMPAI_DB_NAME
+        }
+      } else {
+        PAMPAI_DB_NAME
+      }
     },
-    prefsProvider = { context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) },
+    prefsProvider = { context.getSharedPreferences(MemoryMigrationStartupStep.PREFS_NAME, Context.MODE_PRIVATE) },
     appLabelProvider = { pkg -> ProfileFieldLabels.appLabel(context, pkg) },
   )
 

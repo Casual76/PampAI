@@ -36,8 +36,8 @@ class ResearchProfile private constructor(
   internal val sources: ResearchSources,
   internal val clock: ResearchClock,
   private val setup: ResearchSetup,
-  private val memoryProvider: (() -> MemoryRepository)?,
-  private val migrationProvider: (() -> MemoryMigrationStartupStep)?,
+  private val memoryProvider: () -> MemoryRepository?,
+  private val migrationProvider: () -> MemoryMigrationStartupStep?,
 ) {
   @Inject
   constructor(
@@ -54,7 +54,7 @@ class ResearchProfile private constructor(
     sources: ResearchSources,
     clock: ResearchClock,
     setup: ResearchSetup,
-  ) : this(foundation, sources, clock, setup, null, null)
+  ) : this(foundation, sources, clock, setup, { null }, { null })
 
   internal constructor(
     foundation: DurableFoundation,
@@ -63,7 +63,7 @@ class ResearchProfile private constructor(
     setup: ResearchSetup,
     memory: MemoryRepository?,
     migration: MemoryMigrationStartupStep? = null,
-  ) : this(foundation, sources, clock, setup, memory?.let { { it } }, migration?.let { { it } })
+  ) : this(foundation, sources, clock, setup, { memory }, { migration })
 
   val management: Flow<List<ProfileItem>> get() = foundation.profile
   val settings: Flow<List<AreaConfiguration>> get() = foundation.settings
@@ -205,7 +205,7 @@ class ResearchProfile private constructor(
     }
     // Se l'utente ha appena chiarito un'esclusione `unmapped`, sblocca subito il passaggio del profilo.
     try {
-      migrationProvider?.invoke()?.migrateIfReady()
+      migrationProvider()?.migrateIfReady()
     } catch (e: CancellationException) {
       throw e
     } catch (_: Throwable) {
@@ -214,7 +214,7 @@ class ResearchProfile private constructor(
   }
 
   private suspend fun syncMemory(block: suspend (MemoryRepository) -> Unit) {
-    val memory = memoryProvider?.invoke() ?: return
+    val memory = memoryProvider() ?: return
     try {
       block(memory)
     } catch (e: CancellationException) {

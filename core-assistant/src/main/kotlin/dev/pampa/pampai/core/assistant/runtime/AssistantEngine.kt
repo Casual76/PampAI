@@ -547,7 +547,9 @@ class AssistantEngine @Inject constructor(
       )
       // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
       val isTemporary = stored?.temporary == true || request.temporary
-      val hasExternalReads = toolContext.traces.any { it.app != null || it.name in RicordaTool.EXTERNAL_READERS }
+      val hasExternalReads = toolContext.traces.any { it.app != null || it.name in RicordaTool.EXTERNAL_READERS } ||
+        result.toolsUsed.any { it in RicordaTool.EXTERNAL_READERS } ||
+        result.log.tools.any { it.name in RicordaTool.EXTERNAL_READERS }
       val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
       val canExtractAfterTurn = !isTemporary &&
         !locked &&

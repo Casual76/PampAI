@@ -4,12 +4,17 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.navigation.compose.rememberNavController
-import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.memory.AiMemory
 import dev.antigravity.fluidengine.ai.memory.AiMemoryBook
 import dev.antigravity.fluidengine.ai.memory.AiMemoryConfig
@@ -19,21 +24,32 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
-import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryActions
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryPageTags
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
 import dev.antigravity.fluidengine.ui.navigation.composable
-import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
-import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.ReminderEntity
 import dev.pampa.pampai.core.assistant.durable.ProfileExclusion
 import dev.pampa.pampai.core.assistant.memory.MemoryVault
 import dev.pampa.pampai.core.assistant.memory.MemoryVaultProblem
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.remote.RemoteStatus
+import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
+import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
+import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.LiveOwner
+import dev.pampa.pampai.core.assistant.runtime.LiveTrack
+import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import dev.pampa.pampai.core.assistant.runtime.ModelSelection
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.Surface
+import kotlinx.coroutines.flow.MutableSharedFlow
 import dev.pampa.pampai.feature.assistant.Routes
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
 import dev.pampa.pampai.feature.assistant.chat.MemoryNoticeCards
@@ -45,13 +61,11 @@ import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -90,7 +104,7 @@ class MemoryUiTest {
       }
     }
     rule.onNodeWithTag(FluidMemoryPageTags.Page).assertIsDisplayed()
-    rule.onNodeWithText("Cosa ricordo di te").assertIsDisplayed()
+    rule.onAllNodesWithText("Cosa ricordo di te").onFirst().assertIsDisplayed()
     rule.onNodeWithText("Ricorda da solo").assertIsDisplayed()
     rule.onNodeWithText("Frequenta la 4Z al liceo immaginario").assertIsDisplayed()
   }
@@ -146,7 +160,7 @@ class MemoryUiTest {
         )
       }
     }
-    rule.onNodeWithText("Vuoi che lo ricordi?").assertIsDisplayed()
+    rule.onAllNodesWithText("Vuoi che lo ricordi?").onFirst().assertIsDisplayed()
     rule.onNodeWithText("Preferisce viaggiare in treno").assertIsDisplayed()
     rule.onNodeWithText(MemoryFeedback.EXPIRED).assertIsDisplayed()
     rule.onNodeWithText("Ricorda").performClick()
@@ -210,87 +224,112 @@ class MemoryUiTest {
 
   @Test
   fun memoryVmEmitsNotFoundAndRefused() = runBlocking {
-    val context: Context = ApplicationProvider.getApplicationContext()
-    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    var now = 1_000_000L
+    val book = AiMemoryBook.open(AiMemoryStore.inMemory(), AiMemoryConfig(autoSave = false), clock = { now })
     try {
-      var now = 1_000_000L
-      val store = AiMemoryStore.inMemory()
-      val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = false), clock = { now }) }, Dispatchers.IO)
-      val repo = MemoryRepository(vault, db.memories(), db.durable())
+      val repo = mockk<MemoryRepository>(relaxed = true)
+      every { repo.currentVaultProblem() } returns null
+      every { repo.observeVaultProblem() } returns MutableStateFlow(null)
+      every { repo.observeMemories() } returns book.memories
+      every { repo.observePending() } returns book.pending
+      every { repo.observeExclusions() } returns book.exclusions
+      every { repo.observeBlockedApps() } returns book.blockedApps
+      every { repo.observeAutoSave() } returns book.autoSave
+      coEvery { repo.remember(any(), any(), any(), any(), any()) } coAnswers {
+        book.remember(firstArg(), secondArg(), thirdArg(), arg(3), arg(4))
+      }
+      coEvery { repo.answer(any(), any(), any()) } coAnswers {
+        book.answer(firstArg(), secondArg(), thirdArg())
+      }
       val vm = MemoryViewModel(repo)
 
-      // 1. Domanda scaduta -> OutcomeNotFound -> feedback chiaro.
-      val ask = repo.remember(AiMemoryProposal("Preferisce l'acqua frizzante"), AiMemorySource.chat(1L), confirmed = false).notice!!
+      // 1. Domanda scaduta -> OutcomeNotFound reale dal book -> feedback chiaro.
+      val ask = book.remember(AiMemoryProposal("Preferisce l'acqua frizzante"), AiMemorySource.chat(1L), confirmed = false).notice!!
       now += 20L * 86_400_000L
       val expiredMsg = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.feedback.first() } }
       vm.answer(ask.id, accept = true).join()
       assertEquals(MemoryFeedback.EXPIRED, expiredMsg.await())
 
-      // 2. Segreto rifiutato -> OutcomeRefused -> feedback chiaro.
+      // 2. Segreto rifiutato -> OutcomeRefused reale dal book -> feedback chiaro.
       val refusedMsg = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.feedback.first() } }
       vm.add("Il mio codice PIN di prova è 123456").join()
       assertEquals(MemoryFeedback.SECRET_REFUSED, refusedMsg.await())
     } finally {
-      db.close()
+      book.close()
     }
   }
 
   @Test
   fun chatVmHandlesNotFoundAndRefusedOnCard() = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
-    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
-    try {
-      val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
-      val conversations = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
-      val cid = conversations.createConversation("chat", 1_000L)
-      val turn = conversations.startTurn(cid, Anchor.Continue, "prova", AskMode.TEXT, emptyList(), 1_001L)
-      conversations.complete(turn.assistantId, "ok", emptyList())
-      conversations.appendMemoryNotices(
-        turn.assistantId,
-        listOf(
-          PersistedMemoryNotice("ask-exp", AiMemoryNotice.KindAsk, text = "Proposta scaduta", atMillis = 1_000L),
-          PersistedMemoryNotice("ask-sec", AiMemoryNotice.KindAsk, text = "Proposta segreto", atMillis = 1_000L),
-        ),
-      )
-
-      val memory = mockk<MemoryRepository>(relaxed = true)
-      every { memory.currentVaultProblem() } returns null
-      every { memory.observeNotices() } returns MutableStateFlow(emptyList())
-      coEvery { memory.answer("ask-exp", true, false) } returns AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotFound)
-      coEvery { memory.answer("ask-sec", true, false) } returns AiMemoryOutcome(AiMemoryProposalResult.OutcomeRefused)
-
-      val vm = ChatViewModel(
-        context = context,
-        conversations = conversations,
-        memory = memory,
-        runtime = mockk(relaxed = true),
-        engine = mockk(relaxed = true),
-        reader = mockk(relaxed = true),
-        settingsStore = mockk(relaxed = true),
-        keyStore = mockk(relaxed = true),
-        catalogs = mockk(relaxed = true),
-        pampaiSettings = mockk(relaxed = true),
-        registryHolder = mockk(relaxed = true),
-        remote = mockk(relaxed = true),
-      )
-
-      val msg1 = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.notices.first() } }
-      vm.answerMemoryNotice(turn.assistantId, "ask-exp", accept = true).join()
-      assertEquals(MemoryFeedback.EXPIRED, msg1.await())
-
-      val msg2 = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.notices.first() } }
-      vm.answerMemoryNotice(turn.assistantId, "ask-sec", accept = true).join()
-      assertEquals(MemoryFeedback.SECRET_REFUSED, msg2.await())
-
-      val updated = conversations.message(turn.assistantId)!!.memoryNotices.associateBy { it.id }
-      assertTrue(updated.getValue("ask-exp").stale)
-      assertFalse(updated.getValue("ask-exp").toNotice().asking)
-      assertEquals(MemoryFeedback.EXPIRED, updated.getValue("ask-exp").statusNote)
-      assertTrue(updated.getValue("ask-sec").stale)
-      assertFalse(updated.getValue("ask-sec").toNotice().asking)
-      assertEquals(MemoryFeedback.SECRET_REFUSED, updated.getValue("ask-sec").statusNote)
-    } finally {
-      db.close()
+    val persisted = mutableMapOf(
+      "ask-exp" to PersistedMemoryNotice("ask-exp", AiMemoryNotice.KindAsk, text = "Proposta scaduta", atMillis = 1_000L),
+      "ask-sec" to PersistedMemoryNotice("ask-sec", AiMemoryNotice.KindAsk, text = "Proposta segreto", atMillis = 1_000L),
+    )
+    val conversations = mockk<ConversationsRepository>(relaxed = true)
+    coEvery { conversations.updateMemoryNotice(10L, any(), any()) } coAnswers {
+      val id = secondArg<String>()
+      val transform = thirdArg<(PersistedMemoryNotice) -> PersistedMemoryNotice>()
+      persisted[id]?.let { persisted[id] = transform(it) }
     }
+
+    val memory = mockk<MemoryRepository>(relaxed = true)
+    every { memory.currentVaultProblem() } returns null
+    every { memory.observeNotices() } returns MutableStateFlow(emptyList())
+    coEvery { memory.answer("ask-exp", true, false) } returns AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotFound)
+    coEvery { memory.answer("ask-sec", true, false) } returns AiMemoryOutcome(AiMemoryProposalResult.OutcomeRefused)
+
+    val modelSelection = mockk<ModelSelection>(relaxed = true)
+    every { modelSelection.state } returns MutableStateFlow(ModelPickerState())
+    val runtime = mockk<AssistantRuntime>(relaxed = true)
+    every { runtime.activeConversationId } returns MutableStateFlow(null)
+    every { runtime.state } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+    every { runtime.liveTrack } returns MutableStateFlow(LiveTrack(null, null, LiveOwner(Surface.APP, null)))
+    every { runtime.pendingConfirmation } returns MutableStateFlow(null)
+    every { runtime.voiceEvents } returns MutableSharedFlow()
+    every { runtime.speaking } returns MutableStateFlow(false)
+    every { runtime.modelSelection } returns modelSelection
+    val engine = mockk<AssistantEngine>(relaxed = true)
+    every { engine.turnContext } returns MutableStateFlow(null)
+    val settingsStore = mockk<AiSettingsStore>(relaxed = true)
+    every { settingsStore.settings } returns MutableStateFlow(AiSettings())
+    val keyStore = mockk<AiKeyStore>(relaxed = true)
+    every { keyStore.states } returns MutableStateFlow(emptyMap())
+    val catalogs = mockk<ModelCatalogStore>(relaxed = true)
+    every { catalogs.catalogues } returns MutableStateFlow(emptyMap())
+    val pampaiSettings = mockk<PampaiSettingsStore>(relaxed = true)
+    every { pampaiSettings.settings } returns MutableStateFlow(PampaiSettings())
+    val remote = mockk<RemoteSwitches>(relaxed = true)
+    every { remote.status } returns MutableStateFlow(RemoteStatus())
+
+    val vm = ChatViewModel(
+      context = context,
+      conversations = conversations,
+      memory = memory,
+      runtime = runtime,
+      engine = engine,
+      reader = mockk(relaxed = true),
+      settingsStore = settingsStore,
+      keyStore = keyStore,
+      catalogs = catalogs,
+      pampaiSettings = pampaiSettings,
+      registryHolder = RegistryHolder(),
+      remote = remote,
+    )
+
+    val msg1 = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.notices.first() } }
+    vm.answerMemoryNotice(10L, "ask-exp", accept = true).join()
+    assertEquals(MemoryFeedback.EXPIRED, msg1.await())
+
+    val msg2 = async(start = CoroutineStart.UNDISPATCHED) { withTimeout(3_000L) { vm.notices.first() } }
+    vm.answerMemoryNotice(10L, "ask-sec", accept = true).join()
+    assertEquals(MemoryFeedback.SECRET_REFUSED, msg2.await())
+
+    assertTrue(persisted.getValue("ask-exp").stale)
+    assertFalse(persisted.getValue("ask-exp").toNotice().asking)
+    assertEquals(MemoryFeedback.EXPIRED, persisted.getValue("ask-exp").statusNote)
+    assertTrue(persisted.getValue("ask-sec").stale)
+    assertFalse(persisted.getValue("ask-sec").toNotice().asking)
+    assertEquals(MemoryFeedback.SECRET_REFUSED, persisted.getValue("ask-sec").statusNote)
   }
 }

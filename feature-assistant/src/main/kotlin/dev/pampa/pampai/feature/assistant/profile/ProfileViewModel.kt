@@ -54,7 +54,7 @@ class ProfileViewModel private constructor(
   private val foundation: DurableFoundation,
   private val scheduler: ResearchScheduler,
   private val connections: ResearchConnections,
-  private val memoryVault: MemoryVault?,
+  private val memoryVaultProvider: () -> MemoryVault?,
 ) : ViewModel() {
 
   @Inject
@@ -67,7 +67,7 @@ class ProfileViewModel private constructor(
     scheduler: ResearchScheduler,
     connections: ResearchConnections,
     memoryVault: MemoryVault,
-  ) : this(profile, sources, models, setup, foundation, scheduler, connections, memoryVault as MemoryVault?)
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, { memoryVault })
 
   internal constructor(
     profile: ResearchProfile,
@@ -77,7 +77,7 @@ class ProfileViewModel private constructor(
     foundation: DurableFoundation,
     scheduler: ResearchScheduler,
     connections: ResearchConnections,
-  ) : this(profile, sources, models, setup, foundation, scheduler, connections, null)
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, { null })
   private val mutable = MutableStateFlow(ProfileState())
   private val actions = Mutex()
   internal val state: StateFlow<ProfileState> = mutable.asStateFlow()
@@ -100,7 +100,7 @@ class ProfileViewModel private constructor(
       catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) { mutable.update { it.copy(message = profileFailure(error)) } }
     }
-    memoryVault?.let { vault ->
+    memoryVaultProvider()?.let { vault ->
       viewModelScope.launch {
         vault.problemFlow.collect { problem -> mutable.update { it.copy(vaultProblem = problem) } }
       }

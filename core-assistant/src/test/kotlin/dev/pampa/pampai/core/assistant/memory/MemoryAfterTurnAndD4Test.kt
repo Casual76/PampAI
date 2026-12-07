@@ -3,11 +3,12 @@ package dev.pampa.pampai.core.assistant.memory
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
-import dev.antigravity.fluidengine.ai.keys.AiModelStyle
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryBook
 import dev.antigravity.fluidengine.ai.memory.AiMemoryConfig
+import dev.antigravity.fluidengine.ai.memory.AiMemoryExtractor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
@@ -35,11 +36,14 @@ import dev.antigravity.fluidengine.ai.provider.Usage
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.durable.DurableFoundation
+import dev.pampa.pampai.core.assistant.durable.ProfileItem
+import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
 import dev.pampa.pampai.core.assistant.durable.SourceProofValidator
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
@@ -64,10 +68,13 @@ import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.ariaRouter
+import kotlinx.coroutines.flow.MutableStateFlow
 import dev.pampa.pampai.core.assistant.tools.aria.RicordaTool
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -155,7 +162,7 @@ class MemoryAfterTurnAndD4Test {
     every { runtime.scope } returns bgScope
 
     val settingsStore = mockk<AiSettingsStore>()
-    val aiSettings = AiSettings(enabled = true, modelStyle = AiModelStyle(freeOnly = freeOnlyOn))
+    val aiSettings = AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = freeOnlyOn))
     coEvery { settingsStore.current() } returns aiSettings
 
     val appSettings = mockk<PampaiSettingsStore>()
@@ -170,16 +177,23 @@ class MemoryAfterTurnAndD4Test {
     every { provider.id } returns providerId
     coEvery { provider.complete(any()) } coAnswers {
       val req = firstArg<ChatRequest>()
-      if (req.jsonSchema != null) {
-        extractRequests += req
-        ChatTurn(
-          Message.Assistant(extractReplyJson),
-          FinishReason.STOP,
-          Usage(promptTokens = 40, completionTokens = 20),
-          RateLimitInfo.EMPTY,
-        )
-      } else {
-        ChatTurn(Message.Assistant("Titolo di prova"), FinishReason.STOP, null, RateLimitInfo.EMPTY)
+      when {
+        req.jsonSchema == AiMemoryExtractor.Schema -> {
+          extractRequests += req
+          ChatTurn(
+            Message.Assistant(extractReplyJson),
+            FinishReason.STOP,
+            Usage(promptTokens = 40, completionTokens = 20, totalTokens = 60),
+            RateLimitInfo.EMPTY,
+          )
+        }
+        req.jsonSchema != null -> {
+          val groups = if (emitExternalTool) """{"gruppi":["aria"]}""" else """{"gruppi":[]}"""
+          ChatTurn(Message.Assistant(groups), FinishReason.STOP, null, RateLimitInfo.EMPTY)
+        }
+        else -> {
+          ChatTurn(Message.Assistant("Titolo di prova"), FinishReason.STOP, null, RateLimitInfo.EMPTY)
+        }
       }
     }
     var round = 0
@@ -193,7 +207,7 @@ class MemoryAfterTurnAndD4Test {
           emit(ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY))
         } else {
           emit(ChatDelta.Text("Risposta di prova da Aria."))
-          emit(ChatDelta.Finish(FinishReason.STOP, Usage(10, 5), RateLimitInfo.EMPTY))
+          emit(ChatDelta.Finish(FinishReason.STOP, Usage(10, 5, 15), RateLimitInfo.EMPTY))
         }
       }
     }
@@ -206,17 +220,32 @@ class MemoryAfterTurnAndD4Test {
     val freeOnly = FreeOnlyGuard(settingsStore)
     val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly)
     val research = mockk<ResearchForeground>()
+    val mockFoundation = mockk<DurableFoundation>(relaxed = true)
+    coEvery { mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers {
+      firstArg<suspend () -> Any?>().invoke()
+    }
+    coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers {
+      lastArg<suspend () -> Any?>().invoke()
+    }
+    val mockSources = mockk<ResearchSources>(relaxed = true)
+    val fakeClock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L }
     coEvery { research.select(any(), any(), any()) } returns null
-    coEvery { research.captureTurn(any(), any(), any()) } returns TurnPrivacy(
-      0L, emptyList(), emptyList(), "", mockk<DurableFoundation>(relaxed = true),
-      mockk<ResearchSources>(relaxed = true),
-      object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L },
-      storedKnowledgeAllowed = true,
-    )
+    coEvery { research.captureTurn(any(), any(), any()) } answers {
+      TurnPrivacy(
+        question = firstArg(),
+        epoch = 0L,
+        selected = emptyList(),
+        profile = emptyList(),
+        promptBlock = "",
+        foundation = mockFoundation,
+        sources = mockSources,
+        clock = fakeClock,
+        currentReads = { emptyList() },
+      )
+    }
     every { research.guarded(any(), any()) } answers { firstArg() }
 
-    val registry = RegistryHolder()
-    if (emitExternalTool) {
+    val registry = if (emitExternalTool) {
       val ext = object : AiTool<PampaiToolContext> {
         override val name = "cerca_web"
         override val group = PampaiGroup.ARIA
@@ -224,7 +253,12 @@ class MemoryAfterTurnAndD4Test {
         override val parameters = Schema.obj(emptyMap())
         override suspend fun run(args: JsonObject, ctx: PampaiToolContext) = ToolOutput("testo pagina esterna")
       }
-      registry.setLocal(listOf(ext), listOf(PampaiGroup.ARIA))
+      val reg = ToolRegistry(listOf(ext), listOf(PampaiGroup.ARIA))
+      val holder = mockk<RegistryHolder>()
+      every { holder.catalog } returns MutableStateFlow(MountedCatalog(reg, ariaRouter(reg), "", emptyList(), emptySet()))
+      holder
+    } else {
+      RegistryHolder()
     }
 
     val engine = AssistantEngine(
@@ -264,11 +298,10 @@ class MemoryAfterTurnAndD4Test {
     assertTrue(notice.text.contains("4Z"))
     assertEquals(1, h.extractRequests.size)
 
-    // Mai in AiDiagnosticsLog.
-    assertTrue(
-      "L'estrattore non deve scrivere in AiDiagnosticsLog",
-      h.diagnostics.entries.value.none { it.question.contains("4Z") && it.modelsUsed.any { m -> m.model == "llama-router-finto" } },
-    )
+    // Mai in AiDiagnosticsLog: l'unico record presente e' quello del turno di chat (10+5), mai l'estrattore (40+20).
+    assertEquals("Solo il turno di chat in AiDiagnosticsLog, mai l'estrattore", 1, h.diagnostics.entries.value.size)
+    assertEquals(10, h.diagnostics.entries.value.single().usage?.promptTokens)
+    assertEquals(5, h.diagnostics.entries.value.single().usage?.completionTokens)
     // Consumi contabilizzati senza testo dei ricordi.
     val usageEvents = withTimeout(3_000L) {
       while (true) {
@@ -304,19 +337,35 @@ class MemoryAfterTurnAndD4Test {
     // 3. Condividi senza conferma
     h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, source = "share", shareConfirmed = false), 3L)
     // 4. Domanda senza memoria (!storedKnowledgeAllowed)
-    h.engine.execute(AssistantRequest(null, "Senza usare quello che sai di me, sono allergico alle fragole finte", AskMode.TEXT), 4L)
+    h.engine.execute(AssistantRequest(null, "Senza usare la mia memoria, sono allergico alle fragole finte", AskMode.TEXT), 4L)
     // 5. Domanda da altra app (PA-21 / D9 = A): ne' memoria nel prompt ne' dopo-turno!
     val promptsBefore = h.streamPrompts.size
     h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, fromExternalApp = true), 5L)
     assertFalse("fromExternalApp spegne il blocco memoria nel prompt", h.streamPrompts.last().contains("classe 4Z"))
     assertTrue(h.streamPrompts.size > promptsBefore)
     // 6. Turno privato
-    coEvery { h.research.captureTurn(any(), any(), any()) } returns TurnPrivacy(
-      0L, emptyList(), emptyList(), "dato privato", mockk<DurableFoundation>(relaxed = true),
-      mockk<ResearchSources>(relaxed = true),
-      object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L },
-      storedKnowledgeAllowed = true,
+    val privateFoundation = mockk<DurableFoundation>(relaxed = true)
+    coEvery { privateFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers {
+      lastArg<suspend () -> Any?>().invoke()
+    }
+    val privateItem = RetrievedProfile(
+      ProfileItem("p-priv", "cv.grades", "8", "OBSERVATION", "job-1", 1_000L),
+      emptyList(),
+      emptyList(),
     )
+    coEvery { h.research.captureTurn(any(), any(), any()) } answers {
+      TurnPrivacy(
+        question = firstArg(),
+        epoch = 0L,
+        selected = emptyList(),
+        profile = listOf(privateItem),
+        promptBlock = "dato privato",
+        foundation = privateFoundation,
+        sources = mockk<ResearchSources>(relaxed = true),
+        clock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L },
+        currentReads = { emptyList() },
+      )
+    }
     h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 6L)
 
     delay(150L)
@@ -324,7 +373,12 @@ class MemoryAfterTurnAndD4Test {
 
     // 7. Letture esterne non sicure nel turno (cerca_web)
     val hExt = harness(autoSave = true, emitExternalTool = true)
-    hExt.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 7L)
+    val extRes = hExt.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 7L)
+    assertEquals("Risposta di prova da Aria.", extRes.answer)
+    assertTrue(
+      "Il tool esterno cerca_web deve essere stato eseguito nel turno",
+      hExt.diagnostics.entries.value.single().tools.any { it.name == "cerca_web" },
+    )
     delay(150L)
     assertEquals("Nessun dopo-turno dopo lettura esterna", 0, hExt.extractRequests.size)
   }
@@ -345,7 +399,7 @@ class MemoryAfterTurnAndD4Test {
     }
     val paidReady = ReadyProvider(paidProvider, "openai/gpt-4o-mini", "openai/gpt-4o-mini", "openai/gpt-4o-mini", catalogue = paidCat)
     val settingsStore = mockk<AiSettingsStore>()
-    coEvery { settingsStore.current() } returns AiSettings(enabled = true, modelStyle = AiModelStyle(freeOnly = true))
+    coEvery { settingsStore.current() } returns AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = true))
     val pFactory = mockk<ProviderFactory>()
     coEvery { pFactory.build(any(), any()) } returns paidReady
     val guard = FreeOnlyGuard(settingsStore)

@@ -15,8 +15,11 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.ToolCoverage
+import dev.antigravity.fluidengine.ai.tools.ToolFreshness
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.research.ResearchReadPolicy
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.AreaConfiguration
@@ -46,6 +49,8 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -74,12 +79,13 @@ class ResearchMemoryIntegrationTest {
   }
 
   private class FakeTransport(private val clock: ResearchClock, private val pkg: String, private val authority: String) : ResearchTransport {
-    private val host = RemoteHost(pkg, authority, "Fluidify")
-    override fun hosts() = listOf(host)
-    override fun typed(host: RemoteHost) = true
+    private val host = RemoteHost(pkg, authority, "fluidify")
+    private val leases = mutableMapOf<String, JsonObject>()
+    override suspend fun hosts() = listOf(host)
+    override suspend fun typed(host: RemoteHost) = true
     override suspend fun call(host: RemoteHost, tool: String, args: JsonObject): RemoteResult.Done {
       val now = clock.wall()
-      val proof = buildJsonObject {
+      fun proof(lease: String): JsonObject = buildJsonObject {
         put("contract", "aria.source-proof")
         put("version", 1)
         put("authority", authority)
@@ -88,14 +94,13 @@ class ResearchMemoryIntegrationTest {
         put("incarnation", "inc-1")
         put("authorization", "auth-1")
         put("capability", "cap-1")
-        put("lease", "lease-1")
+        put("lease", lease)
         put("valid", true)
         put("checkedAtMillis", now)
         put("expiresAtMillis", now + 30_000L)
-        put("scope", buildJsonObject {
-          put("tool", "history_records")
-          put("arguments", buildJsonObject { put("account", "utente-prova"); put("limit", 50); put("from", "1000"); put("until", "2000") })
-        })
+        put("scope", leases[lease] ?: ResearchReadPolicy.scope("history_records", buildJsonObject {
+          put("account", "utente-prova"); put("from", "1000"); put("until", "2000")
+        }))
       }
       val data = when (tool) {
         "source_capabilities" -> buildJsonObject {
@@ -110,27 +115,36 @@ class ResearchMemoryIntegrationTest {
           put("capability", "cap-1")
           put("readTools", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive("history_records")) })
         }
-        "source_lease", "source_validate" -> proof
+        "source_lease" -> {
+          val leaseId = "lease-1"
+          val t = args["tool"]!!.jsonPrimitive.content
+          val a = args["arguments"]!!.jsonObject
+          leases[leaseId] = ResearchReadPolicy.scope(t, a)
+          proof(leaseId)
+        }
+        "source_validate" -> proof(args["lease"]!!.jsonPrimitive.content)
         "source_read" -> buildJsonObject {
-          put("sourceProof", proof)
-          put("coverage", "PARTIAL")
-          put("freshness", "FRESH")
-          put("timeZone", "Europe/Rome")
-          put("records", buildJsonArray {
+          put("sourceProof", proof(args["lease"]!!.jsonPrimitive.content))
+          put("items", buildJsonArray {
             add(buildJsonObject {
-              put("recordKey", "track-1")
-              put("periodKey", "2026-01")
-              put("field", "fluidify.history_records")
-              put("value", "Brano Inventato Alfa")
-              put("valueType", "TEXT")
-              put("observedAt", now - 100L)
-              put("syncedAt", now)
+              put("id", "track-1")
+              put("text", "Brano Inventato Alfa")
             })
           })
         }
         else -> error("unexpected tool $tool")
       }
-      return RemoteResult.Done("ok", false, emptyList(), ToolResultDetails(ToolOutcome.SUCCESS, data = data))
+      return RemoteResult.Done(
+        "ok",
+        false,
+        emptyList(),
+        ToolResultDetails(
+          ToolOutcome.COMPLETED,
+          data = data,
+          coverage = ToolCoverage(false),
+          freshness = ToolFreshness(observedAtMillis = now - 100L, syncedAtMillis = now),
+        ),
+      )
     }
   }
 
@@ -153,34 +167,40 @@ class ResearchMemoryIntegrationTest {
     val connections = ResearchConnections(context, foundation)
     val transport = FakeTransport(clock, pkg, authority)
     val sources = ResearchSources(transport, foundation, cache, clock, connections, memory)
-    val setup = ResearchSetup(context, foundation)
-    val profile = ResearchProfile(foundation, sources, clock, setup, memory)
     val budget = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = cache), db)
+    val setup = ResearchSetup(context, foundation, budget)
+    val profile = ResearchProfile(foundation, sources, clock, setup, memory)
     val policy = ModelPolicy(ExactModel(ProviderId.GROQ, "llama-3.1-8b-instant"))
     val selection = SourceSelection(pkg, authority, "fluidify", "utente-prova", null, null, "history_records")
     val read = ResearchRead(
       selection, "history_records",
-      buildJsonObject { put("account", "utente-prova"); put("limit", 50); put("from", "1000"); put("until", "2000") },
+      buildJsonObject { put("account", "utente-prova"); put("from", "1000"); put("until", "2000") },
       false,
     )
     sources.connect(read)
-    profile.savePlan(AreaResearchPlan(AreaConfiguration("history_records", enabled = false, setupComplete = true), policy, listOf(read)))
+    profile.savePlan(
+      AreaResearchPlan(
+        AreaConfiguration("history_records", enabled = true, setupComplete = true, windowStart = 0L, windowEnd = 1_000_000L),
+        policy,
+        listOf(read),
+      ),
+    )
 
     val model = object : ResearchModel {
-      override suspend fun generate(policy: ModelPolicy, objective: String, evidence: List<ResearchEvidence>, beforeDispatch: suspend () -> Unit): String {
-        beforeDispatch()
-        val evId = evidence.single().id
+      override suspend fun generate(policy: ModelPolicy, objective: String, evidence: List<ResearchEvidence>, guard: suspend () -> Unit): String {
+        guard()
+        val ev = evidence.single()
         return buildJsonObject {
-          put("answer", "Ascolta spesso Brano Inventato Alfa [$evId].")
-          put("evidenceIds", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(evId)) })
+          put("answer", "Ascolta spesso Brano Inventato Alfa [${ev.id}].")
+          put("evidenceIds", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(ev.id)) })
           put("profile", buildJsonArray {
             add(buildJsonObject {
-              put("field", "fluidify.history_records")
+              put("field", ev.field)
               put("kind", "INFERENCE")
               put("value", "Ascolta spesso musica strumentale fittizia")
               put("valueType", "TEXT")
-              put("periodKey", "2026-01")
-              put("evidenceIds", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(evId)) })
+              put("periodKey", ev.periodKey)
+              put("evidenceIds", buildJsonArray { add(kotlinx.serialization.json.JsonPrimitive(ev.id)) })
             })
           })
         }.toString()
@@ -192,11 +212,14 @@ class ResearchMemoryIntegrationTest {
     )
     val jobId = runner.admitForeground(ForegroundResearch(cid, "Analizza i miei ascolti", ResearchIntent.RESEARCH, policy, listOf(read)))
     // Tranche 1: acquisizione evidenze. Tranche 2: sintesi + pubblicazione in AiMemoryBook. Tranche 3: completamento.
-    repeat(3) {
-      val res = runner.resumeForeground(jobId, cid)
-      if (res is TrancheResult.Completed) return Triple(memory, sources, read.grantId)
+    repeat(10) {
+      when (val res = runner.resumeForeground(jobId, cid)) {
+        is TrancheResult.Completed -> return Triple(memory, sources, read.grantId)
+        is TrancheResult.Suspended -> error("Ricerca sospesa inaspettatamente: ${res.code}")
+        is TrancheResult.Progress -> Unit
+      }
     }
-    return Triple(memory, sources, read.grantId)
+    error("Ricerca non completata entro 10 tranche")
   }
 
   @Test
