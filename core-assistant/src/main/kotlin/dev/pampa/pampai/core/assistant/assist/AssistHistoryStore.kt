@@ -104,8 +104,12 @@ class AssistHistoryStore internal constructor(
     return false
   }
 
+  /** Hook di prova invocato prima dell'accodamento FIFO (nessun effetto in produzione). */
+  @Volatile internal var beforeEnqueueHook: ((AiAssistHistoryEntry) -> Unit)? = null
+
   override fun record(entry: AiAssistHistoryEntry) {
     if (suppressedByForget(entry)) return
+    beforeEnqueueHook?.invoke(entry)
     if (queued.incrementAndGet() > maxQueued) {
       queued.decrementAndGet()
       note("assist_history: coda piena, voce non salvata")

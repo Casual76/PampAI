@@ -9,7 +9,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
@@ -288,4 +290,11 @@ class MainActivity : ComponentActivity() {
     const val EXTRA_NEW = "dev.pampa.pampai.extra.NEW"
     const val EXTRA_LAST = "dev.pampa.pampai.extra.LAST"
   }
+}
+
+internal class EntryHolderViewModel : ViewModel() {
+  private val _pending = MutableStateFlow<EntryRequest?>(null)
+  val pending: StateFlow<EntryRequest?> = _pending
+  fun accept(request: EntryRequest?) {}
+  fun consume(stamp: Long) {}
 }

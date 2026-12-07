@@ -1,6 +1,8 @@
 package dev.pampa.pampai
 
 import android.content.Intent
+import android.os.BadParcelableException
+import android.os.Bundle
 import dev.pampa.pampai.assist.AssistTestApp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,5 +67,50 @@ class MainEntryTest {
     assertFalse("tolto EXTRA_ASSIST_CHAT", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT))
     assertFalse("tolto EXTRA_ASSIST_APP", intent.hasExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP))
     assertNull("una rotazione non lo ripete", MainActivity.entryOf(intent))
+  }
+
+  @Test
+  fun poisonedIntentExtrasNeverCrashAndClearExtras() {
+    var replaced = false
+    val poisoned = object : Intent() {
+      override fun getLongExtra(name: String?, defaultValue: Long): Long {
+        throw BadParcelableException("poisoned bundle")
+      }
+
+      override fun replaceExtras(extras: Bundle?): Intent {
+        replaced = true
+        return super.replaceExtras(extras)
+      }
+    }
+    val entry = MainActivity.entryOf(poisoned)
+    assertNull("un Intent avvelenato deve tornare null senza crash", entry)
+    assertTrue("gli extra avvelenati devono essere ripuliti", replaced)
+  }
+
+  @Test
+  fun pendingEntrySurvivesRotationUntilConsumed() {
+    val intent = Intent()
+      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT, "chat-rot-1")
+      .putExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP, "dev.pampa.fluidweather")
+    val holder = EntryHolderViewModel()
+
+    // 1. Prima onCreate durante DataStartup lento: entryOf legge e toglie gli extra dall'Intent.
+    val initial = MainActivity.entryOf(intent)
+    assertNotNull(initial)
+    holder.accept(initial)
+    assertEquals("chat-rot-1", holder.pending.value?.assistChatId)
+
+    // 2. Rotazione PRIMA che PampaiRoot consumi: lo stesso Intent ora restituisce null, ma il ViewModel conserva il pending!
+    holder.accept(MainActivity.entryOf(intent))
+    assertNotNull("il deep-link pendente deve sopravvivere alla rotazione durante DataStartup", holder.pending.value)
+    assertEquals("chat-rot-1", holder.pending.value?.assistChatId)
+
+    // 3. PampaiRoot consuma il deep-link.
+    holder.consume(initial!!.stamp)
+    assertNull("dopo il consumo il pending si azzera", holder.pending.value)
+
+    // 4. Rotazione DOPO il consumo: non riattiva il deep-link.
+    holder.accept(MainActivity.entryOf(intent))
+    assertNull(holder.pending.value)
   }
 }

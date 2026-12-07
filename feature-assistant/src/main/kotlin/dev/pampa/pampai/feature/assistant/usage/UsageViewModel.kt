@@ -108,6 +108,12 @@ class UsageViewModel internal constructor(
   )
 
   private val labelCache = ConcurrentHashMap<String, String>()
+  private val _actionError = MutableStateFlow<String?>(null)
+  val actionError: StateFlow<String?> = _actionError
+
+  fun clearActionError() {
+    _actionError.value = null
+  }
 
   val period = MutableStateFlow(UsagePeriod.DAY)
 

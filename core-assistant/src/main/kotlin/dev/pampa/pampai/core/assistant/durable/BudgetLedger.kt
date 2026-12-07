@@ -18,11 +18,11 @@ data class ObservedSettlement(val key: String, val certainty: String, val tokens
 
 open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
   private val dao get() = db.durable()
-  suspend fun configure(cap: BudgetCap) = db.withTransaction {
+  open suspend fun configure(cap: BudgetCap) = db.withTransaction {
     require(cap.id.isNotBlank() && !cap.id.startsWith("area:") && cap.end > cap.start && cap.requests >= 0 && cap.tokens >= 0 && (cap.money == null || cap.money >= 0))
     dao.cap(cap)
   }
-  suspend fun removeCap(id: String) = db.withTransaction {
+  open suspend fun removeCap(id: String) = db.withTransaction {
     require(id.isNotBlank())
     dao.deleteCap(id)
   }

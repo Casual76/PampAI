@@ -1,28 +1,39 @@
 package dev.pampa.pampai.feature.assistant.usage
 
+import android.database.sqlite.SQLiteException
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import androidx.lifecycle.ViewModelStore
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
+import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
+import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_BLOCKED_TAG
 import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_WARNING_TAG
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +47,9 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -128,5 +142,90 @@ class UsagePerAppTest {
     rule.waitForIdle()
     rule.onNodeWithTag(USAGE_SPEND_CAP_BLOCKED_TAG).assertIsDisplayed()
     rule.onNodeWithText("Tetto giornaliero raggiunto").assertIsDisplayed()
+  }
+
+  @Test
+  fun customCapDialogRejectsInvalidKeepsActiveCap() {
+    var activeCap by mutableStateOf<Int?>(20)
+    val updates = mutableListOf<Int?>()
+    rule.setContent {
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          val status = activeCap?.let { SpendCapStatus.Ok(used = 5, cap = it, percent = (5 * 100) / it) }
+            ?: SpendCapStatus.None
+          UsageScreen(
+            summary = UsageSummary(requests = 5, tokens = 1000, spendCap = status),
+            ready = true,
+            period = UsagePeriod.DAY,
+            onPeriod = {},
+            onSetDailyCap = { next ->
+              updates += next
+              activeCap = next
+            },
+            onClear = {},
+            onBack = {},
+          )
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+
+    rule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Altro…"))
+    rule.onNodeWithText("Altro…").performClick()
+    rule.waitForIdle()
+
+    // Valori invalidi: non devono mai chiamare onSetDailyCap(null), mantengono 20 e mostrano errore nel dialogo.
+    for (bad in listOf("", "-1", "abc", "999999999999")) {
+      rule.onNode(hasSetTextAction()).performTextReplacement(bad)
+      rule.waitForIdle()
+      // Anche provando a toccare "Salva", il dialogo resta aperto e il tetto resta 20.
+      rule.onAllNodesWithText("Salva").onFirst().performClick()
+      rule.waitForIdle()
+      assertEquals("input '$bad' non deve modificare il tetto attivo", 20, activeCap)
+      assertTrue("input '$bad' non deve chiamare onSetDailyCap", updates.isEmpty())
+      rule.onNodeWithText("Tetto giornaliero di richieste").assertIsDisplayed()
+    }
+
+    // Solo "0" esplicito rimuove il tetto.
+    rule.onNode(hasSetTextAction()).performTextReplacement("0")
+    rule.waitForIdle()
+    rule.onAllNodesWithText("Salva").onFirst().performClick()
+    rule.waitForIdle()
+    assertNull("0 esplicito deve rimuovere il tetto", activeCap)
+    assertEquals(listOf<Int?>(null), updates)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun usageVmExposesActionErrorOnCapFailure() {
+    Dispatchers.setMain(UnconfinedTestDispatcher())
+    val store = ViewModelStore()
+    try {
+      runBlocking {
+        val repo = mockk<UsageRepository>(relaxed = true)
+        every { repo.observeSince(any()) } returns MutableStateFlow(emptyList())
+        val spendCap = mockk<SpendCapCoordinator>(relaxed = true)
+        every { spendCap.observeStatus() } returns MutableStateFlow(SpendCapStatus.Ok(0, 20, 0))
+        coEvery { spendCap.setDailyRequestCap(any()) } throws SQLiteException("disk full")
+
+        val vm = UsageViewModel(repo, spendCap)
+        store.put("usage-err", vm)
+        vm.setDailyCap(5)
+
+        val err = withTimeout(3_000L) { vm.actionError.filterNotNull().first() }
+        assertNotNull(err)
+        assertTrue(err.contains("SQLiteException"))
+      }
+    } finally {
+      store.clear()
+      Dispatchers.resetMain()
+    }
+  }
+
+  @Test
+  fun pampaiChatLabelIsPlainPampai() {
+    assertEquals("PampAI", UsageViewModel.PAMPAI_CHAT_LABEL)
   }
 }

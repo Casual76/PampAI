@@ -39,6 +39,7 @@ data class AssistAppItem(
   val supportsFile: Boolean = false,
   val fileHostReady: Boolean = false,
   val memoryProposalAllowed: Boolean = true,
+  val memoryAvailable: Boolean = true,
   val historyCount: Int = 0,
 )
 
@@ -49,19 +50,36 @@ data class AssistAppItem(
  * [AssistRevocationCoordinator].
  */
 @HiltViewModel
-class AssistAppsViewModel @Inject constructor(
-  @ApplicationContext context: Context,
-  private val hosting: PampaiAssistHosting,
+class AssistAppsViewModel internal constructor(
+  context: Context,
+  private val hostProvider: () -> AiAssistHost,
   private val historyStore: AssistHistoryStore,
   private val memoryRepository: MemoryRepository,
   private val revocations: AssistRevocationCoordinator,
   private val variant: PampaiVariant,
 ) : ViewModel() {
 
-  private val metaCache = AppMetaCache(context, hosting.host.policy)
-  private val revision = MutableStateFlow(0)
+  @Inject constructor(
+    @ApplicationContext context: Context,
+    hosting: PampaiAssistHosting,
+    historyStore: AssistHistoryStore,
+    memoryRepository: MemoryRepository,
+    revocations: AssistRevocationCoordinator,
+    variant: PampaiVariant,
+  ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant)
 
-  private val host: AiAssistHost get() = hosting.host
+  private val metaCache = AppMetaCache(context, hostProvider().policy)
+  private val revision = MutableStateFlow(0)
+  private val _actionError = MutableStateFlow<String?>(null)
+  val actionError: StateFlow<String?> = _actionError
+
+  private val host: AiAssistHost get() = hostProvider()
+
+  fun clearActionError() {
+    _actionError.value = null
+  }
+
+  fun refresh() {}
 
   init {
     viewModelScope.launch { memoryRepository.ensureOpen() }

@@ -7,12 +7,14 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flowOn
@@ -34,14 +36,27 @@ data class FromAppsGroup(
  * per app con nome e icona caricati su `Dispatchers.IO` (cache in memoria), senza mai cancellare nulla da solo.
  */
 @HiltViewModel
-class FromAppsViewModel @Inject constructor(
-  @ApplicationContext context: Context,
-  hosting: PampaiAssistHosting,
+class FromAppsViewModel internal constructor(
+  context: Context,
+  hostProvider: () -> AiAssistHost,
   private val historyStore: AssistHistoryStore,
   private val revocations: AssistRevocationCoordinator,
 ) : ViewModel() {
 
-  private val metaCache = AppMetaCache(context, hosting.host.policy)
+  @Inject constructor(
+    @ApplicationContext context: Context,
+    hosting: PampaiAssistHosting,
+    historyStore: AssistHistoryStore,
+    revocations: AssistRevocationCoordinator,
+  ) : this(context, { hosting.host }, historyStore, revocations)
+
+  private val metaCache = AppMetaCache(context, hostProvider().policy)
+  private val _actionError = MutableStateFlow<String?>(null)
+  val actionError: StateFlow<String?> = _actionError
+
+  fun clearActionError() {
+    _actionError.value = null
+  }
 
   val groups: StateFlow<List<FromAppsGroup>> = historyStore.observeAll()
     .survivingDatabaseErrors(emptyList(), "dalle-app")

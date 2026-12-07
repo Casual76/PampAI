@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.assist
 
+import android.content.Intent
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
@@ -275,5 +276,62 @@ class AssistUiTest {
     } finally {
       book.close()
     }
+  }
+
+  @Test
+  fun safePageAddressChecksUriIntentAndUntrusted() {
+    val pkg = "dev.pampa.fluidweather"
+    val validIntent = SafePageAddress.intentFor("fluid://meteo/pisa", pkg)
+    assertNotNull(validIntent)
+    assertEquals(Intent.ACTION_VIEW, validIntent!!.action)
+    assertEquals(Uri.parse("fluid://meteo/pisa"), validIntent.data)
+    assertEquals(pkg, validIntent.`package`)
+    assertTrue(
+      "l'Intent deve includere CATEGORY_BROWSABLE",
+      validIntent.categories?.contains(Intent.CATEGORY_BROWSABLE) == true,
+    )
+
+    // Rifiuti rigorosi su android.net.Uri (K11).
+    assertNull("user@not_a_host deve essere rifiutato", SafePageAddress.validate("https://user@not_a_host/path", pkg))
+    assertNull("a@b@c deve essere rifiutato", SafePageAddress.validate("https://a@b@c/path", pkg))
+    assertNull("porta 99999 deve essere rifiutata", SafePageAddress.validate("https://weather.example:99999/path", pkg))
+    assertNull("%0A codificato nel path deve essere rifiutato", SafePageAddress.validate("https://weather.example/pisa%0Aevil", pkg))
+    assertNull("%0D codificato nella query deve essere rifiutato", SafePageAddress.validate("https://weather.example/pisa?q=a%0Db", pkg))
+    assertNull("http in chiaro deve essere rifiutato", SafePageAddress.validate("http://weather.example/pisa", pkg))
+
+    // Voce untrusted == true: omette il pulsante "Apri in <app>" anche se pageAddress e' valido.
+    val untrustedEntry = AiAssistHistoryEntry(
+      requestId = "req-untrusted-open",
+      app = pkg,
+      appName = "Fluid Weather",
+      atMillis = 2_000_000L,
+      kind = "answer",
+      style = null,
+      question = "Domanda da voce non fidata",
+      inputChars = 26,
+      pageTitle = "Meteo",
+      answer = "Risposta testuale",
+      receipts = emptyList(),
+      outcome = AiAssistHistoryEntry.OutcomeDone,
+      pageAddress = "https://meteo.example/pisa",
+      origin = AiAssistOrigin.Foreground,
+      untrusted = true,
+    )
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        FromAppsScreen(
+          groups = listOf(FromAppsGroup(pkg, "Fluid Weather", icon = null, entries = listOf(untrustedEntry))),
+          diagnostics = emptyList(),
+          onBack = {},
+          onOpenApps = {},
+          onOpenPage = { _, _, _ -> },
+          onDeleteEntry = {},
+          onDeleteApp = {},
+          onClearAll = {},
+        )
+      }
+    }
+    rule.waitForIdle()
+    rule.onNodeWithTag("from-apps-open-req-untrusted-open").assertDoesNotExist()
   }
 }

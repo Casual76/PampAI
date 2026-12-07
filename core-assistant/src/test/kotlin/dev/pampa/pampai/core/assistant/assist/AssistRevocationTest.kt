@@ -3,9 +3,12 @@ package dev.pampa.pampai.core.assistant.assist
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
+import android.database.sqlite.SQLiteException
 import android.os.Bundle
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.RemoteHost
+import dev.antigravity.fluidengine.ai.bridge.RemoteResult
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
@@ -18,6 +21,12 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryEvidence
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
+import dev.antigravity.fluidengine.ai.tools.ToolCoverage
+import dev.antigravity.fluidengine.ai.tools.ToolFreshness
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
+import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
 import dev.pampa.pampai.core.assistant.db.ConversationEntity
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.MessageEntity
@@ -25,10 +34,25 @@ import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.DurableFoundation
 import dev.pampa.pampai.core.assistant.durable.SourceGrant
 import dev.pampa.pampai.core.assistant.memory.MemoryVault
+import dev.pampa.pampai.core.assistant.research.ResearchClock
+import dev.pampa.pampai.core.assistant.research.ResearchConnections
+import dev.pampa.pampai.core.assistant.research.ResearchRead
+import dev.pampa.pampai.core.assistant.research.ResearchReadPolicy
+import dev.pampa.pampai.core.assistant.research.ResearchSources
+import dev.pampa.pampai.core.assistant.research.ResearchTransport
+import dev.pampa.pampai.core.assistant.research.SourceSelection
+import dev.pampa.pampai.core.assistant.research.VerifiedSourceReceiptCache
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import io.mockk.spyk
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -36,15 +60,23 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -305,5 +337,271 @@ class AssistRevocationTest {
     assertEquals(1, kit.model.requests.size)
     val sentToModel = kit.model.sent(0)
     assertFalse("D9/PA-21: i ricordi personali non entrano mai nel prompt delle app", sentToModel.contains(sentinel))
+  }
+
+  // ── K4 ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  fun suspendedRecordBeforeEnqueueNeverReappears() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    val paused = CountDownLatch(1)
+    val resume = CountDownLatch(1)
+    val armed = AtomicBoolean(true)
+    history.beforeEnqueueHook = { entry ->
+      if (entry.requestId == "suspended-before-enqueue" && armed.compareAndSet(true, false)) {
+        paused.countDown()
+        assertTrue(resume.await(5, TimeUnit.SECONDS))
+      }
+    }
+    try {
+      // Un callback di sessione passata entra in record(), viene sospeso PRIMA di queue.trySend.
+      val lateThread = Thread {
+        history.record(sampleEntry("suspended-before-enqueue", CALLER))
+      }
+      lateThread.start()
+      assertTrue("il callback deve fermarsi prima dell'accodamento", paused.await(5, TimeUnit.SECONDS))
+
+      // Nel frattempo forgetApp revoca e completa il DELETE.
+      coordinator().forgetApp(CALLER)
+      history.flush()
+
+      // Il callback riparte e accoda nella FIFO: NON deve riapparire.
+      resume.countDown()
+      lateThread.join(5_000L)
+      history.flush()
+      assertTrue("una voce sospesa prima di trySend non deve mai riapparire dopo forgetApp", history.byApp(CALLER).isEmpty())
+    } finally {
+      history.beforeEnqueueHook = null
+    }
+  }
+
+  @Test
+  fun clockBackAfterForgetAllowsReauthorizedEntry() = runBlocking {
+    val forgetAt = 10_000_000L
+    val customCoordinator = AssistRevocationCoordinator(
+      host = { host },
+      historyStore = history,
+      memoryRepository = memory,
+      revokeGrant = { foundation.revoke(it) },
+      onForgetChats = { forgottenChats += it },
+      clock = { forgetAt },
+    )
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    history.record(sampleEntry("before-forget", CALLER).copy(atMillis = forgetAt - 500L))
+    history.flush()
+
+    customCoordinator.forgetApp(CALLER)
+    history.flush()
+    assertTrue(history.byApp(CALLER).isEmpty())
+
+    // L'utente ri-autorizza l'app, ma l'orologio di sistema e' tornato indietro di 2 ore.
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    val twoHoursEarlier = forgetAt - 7_200_000L
+    history.record(sampleEntry("after-reauth-clock-back", CALLER).copy(atMillis = twoHoursEarlier))
+    history.flush()
+
+    assertEquals(
+      "una nuova domanda dopo ri-autorizzazione deve salvarsi anche con orologio indietro",
+      listOf("after-reauth-clock-back"),
+      history.byApp(CALLER).map { it.requestId },
+    )
+  }
+
+  @Test
+  fun lateRecordAfterEndForgetLoggedInDiagnostics() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    coordinator().forgetApp(CALLER)
+    history.flush()
+
+    val secretText = "SEGRETO-UTENTE-DIAGNOSTICA-K4"
+    val lateEntry = sampleEntry("late-after-end", CALLER).copy(
+      atMillis = System.currentTimeMillis() + 5_000L,
+      question = secretText,
+      answer = "Risposta segreta $secretText",
+    )
+    history.record(lateEntry)
+    history.flush()
+
+    assertTrue("voce tardiva con consenso revocato deve essere scartata", history.byApp(CALLER).isEmpty())
+    val diag = history.diagnostics.value
+    assertTrue("lo scarto deve essere tracciato in diagnostics", diag.isNotEmpty())
+    assertTrue("diagnostics non deve mai contenere testo utente", diag.none { secretText in it })
+  }
+
+  // ── K6 ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  fun forgetAppCompletesEvenIfCallerCancelled() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    memory.remember(AiMemoryProposal("Ricordo da rimuovere"), AiMemorySource.app(CALLER, CALLER_LABEL), confirmed = true)
+    memory.setAppBlocked(CALLER, true)
+
+    val deleteEntered = CompletableDeferred<Unit>()
+    val releaseDelete = CompletableDeferred<Unit>()
+    val realDao = db.assistHistory()
+    val blockingDao = object : AssistHistoryDao by realDao {
+      override suspend fun deleteByApp(app: String) {
+        deleteEntered.complete(Unit)
+        releaseDelete.await()
+        realDao.deleteByApp(app)
+      }
+    }
+    val customHistory = AssistHistoryStore({ blockingDao }, Dispatchers.IO, {})
+    val customCoordinator = AssistRevocationCoordinator(
+      host = { host },
+      historyStore = customHistory,
+      memoryRepository = memory,
+      revokeGrant = { foundation.revoke(it) },
+      onForgetChats = { forgottenChats += it },
+    )
+
+    // Simula viewModelScope cancellato mentre deleteByApp e' sospeso.
+    val callerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    callerScope.launch { customCoordinator.forgetApp(CALLER) }
+    withTimeout(5_000L) { deleteEntered.await() }
+    callerScope.cancel()
+    releaseDelete.complete(Unit)
+
+    // Attende completamento della revoca resiliente.
+    val deadline = System.currentTimeMillis() + 5_000L
+    while ((forgottenChats.isEmpty() || memory.listAiMemories().any { it.source.app == CALLER } || memory.isAppBlocked(CALLER)) &&
+      System.currentTimeMillis() < deadline
+    ) {
+      delay(20)
+    }
+
+    assertEquals("hook chat/file deve completare anche se il ViewModel muore", listOf(CALLER), forgottenChats.toList())
+    assertTrue("ricordi dell'app rimossi anche se il ViewModel muore", memory.listAiMemories().none { it.source.app == CALLER })
+    assertFalse("blocco memoria azzerato anche se il ViewModel muore", memory.isAppBlocked(CALLER))
+  }
+
+  @Test
+  fun forgetAppContinuesAfterDaoFailureAndReports() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    memory.remember(AiMemoryProposal("Ricordo dell'app con errore DAO"), AiMemorySource.app(CALLER, CALLER_LABEL), confirmed = true)
+    memory.setAppBlocked(CALLER, true)
+
+    val realDao = db.assistHistory()
+    val failingDao = object : AssistHistoryDao by realDao {
+      override suspend fun deleteByApp(app: String) {
+        throw SQLiteException("disk full")
+      }
+    }
+    val customHistory = AssistHistoryStore({ failingDao }, Dispatchers.IO, {})
+    val customCoordinator = AssistRevocationCoordinator(
+      host = { host },
+      historyStore = customHistory,
+      memoryRepository = memory,
+      revokeGrant = { foundation.revoke(it) },
+      onForgetChats = { forgottenChats += it },
+    )
+
+    var thrown: Throwable? = null
+    try {
+      customCoordinator.forgetApp(CALLER)
+    } catch (t: Throwable) {
+      thrown = t
+    }
+    assertNotNull("l'errore parziale deve essere segnalato al chiamante", thrown)
+    assertEquals(AiAssistConsentState.NotAsked, host.consents.appConsent(CALLER))
+    assertEquals("hook chat/file eseguito comunque", listOf(CALLER), forgottenChats.toList())
+    assertTrue("ricordi rimossi comunque dopo SQLiteException", memory.listAiMemories().none { it.source.app == CALLER })
+    assertFalse("blocco memoria resettato comunque dopo SQLiteException", memory.isAppBlocked(CALLER))
+  }
+
+  // ── K8 ───────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test
+  fun revokeSourceCallsForgetOnceViaResearchSources() = runBlocking {
+    val authGen = AtomicReference("auth-1")
+    val clock = object : ResearchClock {
+      override fun wall(): Long = 100_000L
+      override fun tick(): Long = 100_000L
+    }
+    val pkg = "dev.pampa.fluidify.prova"
+    val authority = "dev.pampa.fluidify.prova.tools"
+    val cache = VerifiedSourceReceiptCache(clock)
+    val realFoundation = DurableFoundation(db, cache)
+    val connections = ResearchConnections(context, realFoundation)
+    val spyMemory = spyk(memory)
+    val transport = object : ResearchTransport {
+      private val remoteHost = RemoteHost(pkg, authority, "fluidify")
+      private val leases = mutableMapOf<String, JsonObject>()
+      override suspend fun hosts() = listOf(remoteHost)
+      override suspend fun typed(host: RemoteHost) = true
+      override suspend fun call(host: RemoteHost, tool: String, args: JsonObject): RemoteResult.Done {
+        val now = clock.wall()
+        val auth = authGen.get()
+        fun proof(lease: String): JsonObject = buildJsonObject {
+          put("contract", "aria.source-proof"); put("version", 1); put("authority", authority); put("domain", "fluidify")
+          put("account", "utente-k8"); put("incarnation", "inc-1"); put("authorization", auth); put("capability", "cap-1")
+          put("lease", lease); put("valid", true); put("checkedAtMillis", now); put("expiresAtMillis", now + 30_000L)
+          put("scope", leases[lease] ?: ResearchReadPolicy.scope("history_records", buildJsonObject {
+            put("account", "utente-k8"); put("from", "1000"); put("until", "2000")
+          }))
+        }
+        val data = when (tool) {
+          "source_capabilities" -> buildJsonObject {
+            put("contract", "aria.source-proof"); put("version", 1); put("authority", authority); put("domain", "fluidify")
+            put("account", "utente-k8"); put("incarnation", "inc-1"); put("authorization", auth); put("ttlMillis", 30_000L)
+            put("capability", "cap-1"); put("readTools", buildJsonArray { add(JsonPrimitive("history_records")) })
+          }
+          "source_lease" -> {
+            val leaseId = "lease-$auth"
+            leases[leaseId] = ResearchReadPolicy.scope(args["tool"]!!.jsonPrimitive.content, args["arguments"]!!.jsonObject)
+            proof(leaseId)
+          }
+          "source_validate" -> proof(args["lease"]!!.jsonPrimitive.content)
+          else -> error("unexpected tool $tool")
+        }
+        return RemoteResult.Done(
+          "ok", false, emptyList(),
+          ToolResultDetails(ToolOutcome.COMPLETED, data = data, coverage = ToolCoverage(false), freshness = ToolFreshness(now, now)),
+        )
+      }
+    }
+    val realSources = ResearchSources(transport, realFoundation, cache, clock, connections, spyMemory)
+    val hosting = mockk<PampaiAssistHosting> { every { this@mockk.host } returns this@AssistRevocationTest.host }
+    // Costruttore @Inject di produzione: passa dal vero ResearchSources.revoke!
+    val prodCoordinator = AssistRevocationCoordinator(hosting, history, spyMemory, realSources)
+
+    val read = ResearchRead(
+      SourceSelection(pkg, authority, "fluidify", "utente-k8", null, null, "history_records"),
+      "history_records",
+      buildJsonObject { put("account", "utente-k8"); put("from", "1000"); put("until", "2000") },
+    )
+    val grant1 = realSources.connect(read)
+    assertTrue("ricevuta valida prima della revoca", cache.valid(grant1, clock.wall()))
+    spyMemory.remember(
+      AiMemoryProposal(
+        text = "Memoria vecchia generazione",
+        origin = AiMemory.OriginInference,
+        evidence = listOf(AiMemoryEvidence(id = "ev-old", grant = read.grantId, app = pkg, field = "fluidify.history_records")),
+      ),
+      AiMemorySource.research(pkg, "Fluidify"),
+      confirmed = true,
+    )
+
+    prodCoordinator.revokeSourceGrant(read.grantId)
+
+    coVerify(exactly = 1) { spyMemory.forgetFromGrant(read.grantId) }
+    assertFalse("cache ricevute invalidata", cache.valid(grant1, clock.wall()))
+    assertFalse("grant disabilitato", realFoundation.grant(read.grantId)!!.enabled)
+    assertTrue("memoria vecchia generazione rimossa", spyMemory.listAiMemories().none { it.text == "Memoria vecchia generazione" })
+
+    // Riconnette la stessa fonte con nuova generazione: i nuovi ricordi restano intatti.
+    authGen.set("auth-2")
+    val grant2 = realSources.connect(read, reconnect = true)
+    assertTrue(grant2.enabled)
+    spyMemory.remember(
+      AiMemoryProposal(
+        text = "Memoria nuova generazione",
+        origin = AiMemory.OriginInference,
+        evidence = listOf(AiMemoryEvidence(id = "ev-new", grant = read.grantId, app = pkg, field = "fluidify.history_records")),
+      ),
+      AiMemorySource.research(pkg, "Fluidify"),
+      confirmed = true,
+    )
+    assertTrue(spyMemory.listAiMemories().any { it.text == "Memoria nuova generazione" })
   }
 }

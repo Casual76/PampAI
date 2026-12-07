@@ -189,4 +189,22 @@ class ProfileViewModelTest {
     assertTrue(scheduleLabel(vm.state.value.schedules.single(), null).contains("nessuna ripetizione"))
     assertFalse(scheduleLabel(vm.state.value.schedules.single(), null).contains("RESULT_UNCERTAIN"))
   }
+
+  @Test fun profileExcludesDailyCapFromStateAndEditor() = runTest {
+    val capsFlow = MutableStateFlow(
+      listOf(
+        BudgetCap("profile-global", false, 1_000L, 2_000L, 100, 100_000, null),
+        BudgetCap("spend-cap-daily", false, 1_500L, 2_500L, 20, Long.MAX_VALUE, null),
+      ),
+    )
+    every { setup.caps } returns capsFlow
+    androidx.lifecycle.ViewModelStore().apply { put("old", vm); clear() }
+    vm = ProfileViewModel(
+      profile, sources, models, setup, foundation,
+      mockk<ResearchScheduler>(relaxed = true) { every { statuses } returns schedules },
+      connections,
+    )
+    assertEquals(listOf("profile-global"), vm.state.value.caps.map { it.id })
+    assertTrue(vm.state.value.caps.none { it.id == "spend-cap-daily" })
+  }
 }
