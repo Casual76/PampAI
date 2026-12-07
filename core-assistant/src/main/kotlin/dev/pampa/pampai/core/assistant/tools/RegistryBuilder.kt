@@ -46,6 +46,8 @@ class MountedCatalog(
   val rawLocal: List<AiTool<PampaiToolContext>> = emptyList(),
   /** F12.pampai.4a1 · Le app collegate montate, coi loro `RemoteTool` grezzi (vedi [rawLocal]). */
   val rawSets: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
+  /** SCHELETRO (C3). */
+  val assistSets: List<RemoteToolSet<PampaiToolContext>> = rawSets,
 ) {
   val categories: List<AiToolCategory> get() = registry.categories
 
@@ -155,7 +157,7 @@ class RegistryHolder @Inject constructor(
   val catalog: StateFlow<MountedCatalog> = current
 
   /** Le app collegate montano e smontano i loro tool da qui. */
-  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>) {
+  fun setRemote(sets: List<RemoteToolSet<PampaiToolContext>>, assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList()) {
     current.value = build(sets)
   }
 

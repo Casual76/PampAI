@@ -118,3 +118,10 @@ internal class SourceBridgeCalls(private val delegate: BridgeCalls, private val 
     return result
   }
 }
+
+/** SCHELETRO (C3). */
+internal class AssistCallerReadBridgeCalls(
+  private val delegate: BridgeCalls,
+  private val catalog: RemoteCatalog,
+  private val raw: RemoteCatalog,
+) : BridgeCalls by delegate

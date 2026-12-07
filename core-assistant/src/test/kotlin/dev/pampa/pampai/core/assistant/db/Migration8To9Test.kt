@@ -122,5 +122,14 @@ class Migration8To9Test {
     val v8 = File(dir, "8.json").readText()
     assertTrue(v8.contains("\"version\": 8"))
     assertFalse(v8.contains("assist_history"))
+    // C13: anche 7.json e' quello di prima (stessa identita' dello schema, stesse 24 tabelle, niente di .4a1).
+    val v7 = File(dir, "7.json").readText()
+    assertTrue(v7.contains("\"version\": 7"))
+    assertTrue(v7.contains("\"identityHash\": \"bc8b4520aa70d6dde0bd58e521cbff87\""))
+    assertTrue(v8.contains("\"identityHash\": \"9fb6bde5c02feab6d22dfd76e5856cd2\""))
+    assertFalse(v7.contains("assist_history"))
+    assertEquals(24, Regex("\"tableName\": ").findAll(v7).count())
+    assertEquals(24, Regex("\"tableName\": ").findAll(v8).count())
+    assertEquals(25, Regex("\"tableName\": ").findAll(v9).count())
   }
 }

@@ -2,6 +2,8 @@ package dev.pampa.pampai.assist
 
 import android.app.Application
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistChatStore
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.testing.ScriptedAiAssistExecutor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
@@ -13,7 +15,9 @@ import java.util.concurrent.CopyOnWriteArrayList
  */
 class AssistTestApp : Application(), AssistHostSource {
   val executor = ScriptedAiAssistExecutor { _, sink -> sink.text("Risposta a copione.") }
-  val host: AiAssistHost by lazy { AiAssistHost(executor, InMemoryAiAssistConsentStore()) }
+  /** Le chat «Dalle app» dell'ospite di prova (per l'Activity di passaggio: di chi e' una chat). */
+  val chats = InMemoryAiAssistChatStore()
+  val host: AiAssistHost by lazy { AiAssistHost(executor, InMemoryAiAssistConsentStore(), texts = AiAssistTextChats(chats)) }
   val memoryCalls = CopyOnWriteArrayList<Triple<String, String, AiMemoryCaller>>()
 
   override fun assistHost(): AiAssistHost = host

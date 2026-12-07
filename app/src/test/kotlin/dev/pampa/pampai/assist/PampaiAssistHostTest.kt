@@ -6,6 +6,8 @@ import android.os.Bundle
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProtocol
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -97,8 +99,17 @@ class PampaiAssistHostTest {
   @Test
   fun memoryGoesToInbox() {
     app.host.setAppConsent("dev.pampa.fluidweather", AiAssistConsentState.Allowed)
-    val method = "memory_propose"
-    runCatching { call(provider(), method, """{"text":"Preferisce il treno"}""") }
-    assertTrue("la memoria passa dalla cassetta dei ricordi: ${app.memoryCalls}", app.memoryCalls.any { it.third.packageName == "dev.pampa.fluidweather" })
+    val method = AiMemoryProtocol.MethodPropose
+    val out = call(provider(), method, """{"text":"Preferisce il treno"}""")
+    assertEquals("l'esito della cassetta torna all'app: $out", "saved", out["outcome"]?.jsonPrimitive?.content)
+    val sent = app.memoryCalls.single()
+    assertEquals(method, sent.first)
+    assertTrue(sent.second, sent.second.contains("Preferisce il treno"))
+    assertEquals("dev.pampa.fluidweather", sent.third.packageName)
+    // Un'app rifiutata: «non consentito» dall'ospite, senza arrivare alla cassetta.
+    app.host.setAppConsent("dev.pampa.fluidweather", AiAssistConsentState.Denied)
+    val refused = call(provider(), method, """{"text":"Altro"}""")
+    assertEquals(AiMemoryProposalResult.OutcomeNotAllowed, refused["outcome"]?.jsonPrimitive?.content)
+    assertEquals(1, app.memoryCalls.size)
   }
 }

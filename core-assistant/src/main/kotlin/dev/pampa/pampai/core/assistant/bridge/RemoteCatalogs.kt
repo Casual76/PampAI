@@ -110,21 +110,30 @@ class RemoteCatalogs @Inject constructor(
     try {
       val hosts = client.discover().filter { it.packageName != context.packageName }
       val sets = mutableListOf<RemoteToolSet<PampaiToolContext>>()
+      val assistCallers = mutableListOf<RemoteToolSet<PampaiToolContext>>()
       val apps = hosts.map { host ->
         val availability = client.availability(host)
         val catalog = if (availability == RemoteAvailability.NO_PERMISSION || availability == RemoteAvailability.NOT_INSTALLED) null else client.catalog(host)
         val agreement = catalog?.let { client.negotiation(it.authority) } ?: BridgeNegotiation()
-        val (mounted, app) = prepareHost(host.packageName, host.label, availability, catalog, agreement, client, this.host, variant)
-        if (mounted != null) sets += mounted
-        app
+        val prepared = prepareHost(host.packageName, host.label, availability, catalog, agreement, client, this.host, variant)
+        prepared.mounted?.let { sets += it }
+        prepared.assistCaller?.let { assistCallers += it }
+        prepared.app
       }
-      registryHolder.setRemote(sets)
+      registryHolder.setRemote(sets, assistCallers)
       stateFlow.value = apps.sortedBy { it.label }
     } finally {
       refreshing.value = false
     }
   }
 }
+
+/** SCHELETRO (C3): un'app collegata preparata. */
+internal data class PreparedHost<C>(
+  val mounted: RemoteToolSet<C>?,
+  val app: ConnectedApp,
+  val assistCaller: RemoteToolSet<C>? = null,
+)
 
 internal fun <C> prepareHost(
   packageName: String,
@@ -135,7 +144,7 @@ internal fun <C> prepareHost(
   calls: BridgeCalls,
   host: RemoteToolHost<C>,
   variant: PampaiVariant,
-): Pair<RemoteToolSet<C>?, ConnectedApp> {
+): PreparedHost<C> {
   val gated = catalog?.let { SourceBridgePolicy.catalog(it, agreement) }
   val mounted = gated?.let { mount(SourceBridgeCalls(calls, it), it, host, variant, raw = catalog) }
   val app = ConnectedApp(
@@ -147,7 +156,7 @@ internal fun <C> prepareHost(
     toolCount = mounted?.tools?.size ?: 0,
     hint = catalog?.hint,
   )
-  return mounted to app
+  return PreparedHost(mounted, app)
 }
 
 /**

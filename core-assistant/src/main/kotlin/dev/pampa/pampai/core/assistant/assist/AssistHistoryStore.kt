@@ -37,8 +37,14 @@ class AssistHistoryStore internal constructor(
   private val dao: () -> AssistHistoryDao,
   private val io: CoroutineDispatcher,
   private val log: (String) -> Unit,
+  private val maxQueued: Int,
 ) : AiAssistHistory {
+  internal constructor(dao: () -> AssistHistoryDao, io: CoroutineDispatcher, log: (String) -> Unit) : this(dao, io, log, 256)
+
   @Inject constructor(dao: dagger.Lazy<AssistHistoryDao>) : this({ dao.get() }, Dispatchers.IO, ::diagnostic)
+
+  /** SCHELETRO (C11). */
+  val diagnostics: kotlinx.coroutines.flow.StateFlow<List<String>> = kotlinx.coroutines.flow.MutableStateFlow(emptyList())
 
   private val scope = CoroutineScope(SupervisorJob() + io)
   private val pending: MutableSet<Job> = ConcurrentHashMap.newKeySet()

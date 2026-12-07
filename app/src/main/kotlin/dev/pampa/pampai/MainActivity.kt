@@ -204,60 +204,63 @@ class MainActivity : ComponentActivity() {
     if (dataStartup.usable) runtime.get().appInForeground = visible
   }
 
-  /**
-   * Legge la richiesta e la toglie dall'intent. Una rotazione ricrea l'Activity con lo stesso
-   * intent: senza questo ogni giro produrrebbe uno stamp nuovo, e il microfono ripartirebbe (o il
-   * testo condiviso si riallegherebbe) da solo.
-   */
-  private fun entryOf(intent: Intent?): EntryRequest? {
-    intent ?: return null
-    val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
-    val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
-    val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
-    val last = intent.getBooleanExtra(EXTRA_LAST, false)
-    val handoff = intent.getStringExtra(DraftHandoffs.EXTRA)
-    if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return null
-    val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
-    val shared = sharedOf(intent)
-    if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null) return null
-    listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
-      .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
-      .forEach(intent::removeExtra)
-    return EntryRequest(
-      handoffToken = handoff,
-      settingsSection = settingsSection,
-      conversationId = conversation,
-      voice = voice,
-      newChat = newChat,
-      last = last,
-      sharedText = shared?.first,
-      sharedUris = shared?.second.orEmpty(),
-    )
-  }
-
-  /** "Condividi con Aria": il testo e i file dell'intent, se e' una condivisione. */
-  private fun sharedOf(intent: Intent): Pair<String?, List<Uri>>? {
-    val single = intent.action == Intent.ACTION_SEND
-    val multiple = intent.action == Intent.ACTION_SEND_MULTIPLE
-    if (!single && !multiple) return null
-    val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
-    val uris: List<Uri> = when {
-      single -> listOfNotNull(streamOf(intent))
-      else -> streamsOf(intent)
-    }
-    if (text == null && uris.isEmpty()) return null
-    return text to uris.take(5)
-  }
-
-  @Suppress("DEPRECATION")
-  private fun streamOf(intent: Intent): Uri? =
-    if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM)
-
-  @Suppress("DEPRECATION")
-  private fun streamsOf(intent: Intent): List<Uri> =
-    (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)).orEmpty()
-
   companion object {
+    /** SCHELETRO (C10): torna alla home di PampAI (l'Activity di passaggio, `Target.Home`). */
+    const val EXTRA_HOME = "dev.pampa.pampai.extra.HOME"
+
+    /**
+     * Legge la richiesta e la toglie dall'intent. Una rotazione ricrea l'Activity con lo stesso
+     * intent: senza questo ogni giro produrrebbe uno stamp nuovo, e il microfono ripartirebbe (o il
+     * testo condiviso si riallegherebbe) da solo.
+     */
+    internal fun entryOf(intent: Intent?): EntryRequest? {
+      intent ?: return null
+      val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
+      val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
+      val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
+      val last = intent.getBooleanExtra(EXTRA_LAST, false)
+      val handoff = intent.getStringExtra(DraftHandoffs.EXTRA)
+      if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return null
+      val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
+      val shared = sharedOf(intent)
+      if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null) return null
+      listOf(AssistantNotifications.EXTRA_CONVERSATION, EXTRA_VOICE, EXTRA_NEW, EXTRA_LAST, Intent.EXTRA_TEXT, Intent.EXTRA_STREAM)
+        .filterNot { handoff != null && it == AssistantNotifications.EXTRA_CONVERSATION }
+        .forEach(intent::removeExtra)
+      return EntryRequest(
+        handoffToken = handoff,
+        settingsSection = settingsSection,
+        conversationId = conversation,
+        voice = voice,
+        newChat = newChat,
+        last = last,
+        sharedText = shared?.first,
+        sharedUris = shared?.second.orEmpty(),
+      )
+    }
+
+    /** "Condividi con Aria": il testo e i file dell'intent, se e' una condivisione. */
+    private fun sharedOf(intent: Intent): Pair<String?, List<Uri>>? {
+      val single = intent.action == Intent.ACTION_SEND
+      val multiple = intent.action == Intent.ACTION_SEND_MULTIPLE
+      if (!single && !multiple) return null
+      val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
+      val uris: List<Uri> = when {
+        single -> listOfNotNull(streamOf(intent))
+        else -> streamsOf(intent)
+      }
+      if (text == null && uris.isEmpty()) return null
+      return text to uris.take(5)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun streamOf(intent: Intent): Uri? =
+      if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableExtra(Intent.EXTRA_STREAM)
+
+    @Suppress("DEPRECATION")
+    private fun streamsOf(intent: Intent): List<Uri> =
+      (if (Build.VERSION.SDK_INT >= 33) intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM)).orEmpty()
+
     const val EXTRA_VOICE = "dev.pampa.pampai.extra.VOICE"
     const val EXTRA_NEW = "dev.pampa.pampai.extra.NEW"
     const val EXTRA_LAST = "dev.pampa.pampai.extra.LAST"

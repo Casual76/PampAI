@@ -12,6 +12,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
+import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -26,14 +27,25 @@ import javax.inject.Singleton
  * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]).
  */
 @Singleton
-class PampaiAssistHosting @Inject constructor(
-  @ApplicationContext private val context: Context,
+class PampaiAssistHosting internal constructor(
+  private val context: Context,
   private val executor: dagger.Lazy<AssistExecutor>,
   private val history: AssistHistoryStore,
   private val readiness: AssistReadiness,
   private val variant: PampaiVariant,
   private val memoryInbox: dagger.Lazy<MemoryInboxHandle>,
+  private val dataUsable: () -> Boolean,
 ) {
+  @Inject constructor(
+    @ApplicationContext context: Context,
+    executor: dagger.Lazy<AssistExecutor>,
+    history: AssistHistoryStore,
+    readiness: AssistReadiness,
+    variant: PampaiVariant,
+    memoryInbox: dagger.Lazy<MemoryInboxHandle>,
+    dataStartup: DataStartup,
+  ) : this(context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable })
+
   val host: AiAssistHost by lazy {
     build(context, LazyExecutor(executor), history, readiness::state, devBuild = variant.testBuild)
   }

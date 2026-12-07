@@ -67,7 +67,7 @@ internal object LockscreenPolicy {
    * Il volume da bloccato tocca solo i media. Suoneria e notifiche a zero sono un silenzioso
    * mascherato (che da bloccato non si puo' mettere), la sveglia a zero una sveglia che non suona.
    */
-  private class LockedVolume(private val inner: AiTool<PampaiToolContext>) : AiTool<PampaiToolContext> by inner {
+  internal class LockedVolume(private val inner: AiTool<PampaiToolContext>) : AiTool<PampaiToolContext> by inner {
     override val description = "Legge o imposta il volume dei media (musica, video). Livello in percento, oppure su/giu'/muto/massimo. Dal telefono bloccato solo questo volume."
     override val parameters = Schema.obj(mapOf("livello" to Schema.str("0-100, oppure \"su\", \"giu'\", \"muto\", \"massimo\" (senza: dice il livello)")))
 

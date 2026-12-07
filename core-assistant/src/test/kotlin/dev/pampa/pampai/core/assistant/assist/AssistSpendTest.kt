@@ -70,8 +70,8 @@ class AssistSpendTest {
     db.close()
   }
 
-  private fun provider() = object : OpenAiCompatProvider(AiHttp("fixture"), server.base, "chiave-di-prova-groq") {
-    override val id = ProviderId.GROQ
+  private fun provider(base: String = server.base, provider: ProviderId = ProviderId.GROQ) = object : OpenAiCompatProvider(AiHttp("fixture"), base, "chiave-di-prova") {
+    override val id = provider
     override fun JsonObjectBuilder.providerFields(request: ChatRequest, stream: Boolean, dropped: Set<String>) = Unit
     override suspend fun listModels() = ModelCatalogue(emptyList(), emptyList())
     override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = error("non usato")
@@ -200,5 +200,43 @@ class AssistSpendTest {
       assertEquals(AiAssistError.LimitReached, e.error.code)
     }
     assertEquals(0, calls.get())
+  }
+
+  /**
+   * C6: un 200 a flusso che si chiude subito, senza `[DONE]`, senza testo e senza consumi, ha una spesa incerta: la
+   * risposta vuota non fa ripartire una seconda chiamata HTTP.
+   */
+  @Test
+  fun empty200StreamIsNotRetried() = runBlocking {
+    server.handle("/chat/completions") { _, r ->
+      calls.incrementAndGet()
+      r.begin(200, mapOf("Content-Type" to "text/event-stream"))
+    }
+    val kit = kit()
+    assertEquals(AiAssistError.Failed, code { kit.executor.execute(call(), RecordingSink()) })
+    assertEquals("esattamente una richiesta HTTP", 1, calls.get())
+  }
+
+  /** C2: un 429 sul primo fornitore verificato passa al secondo (spesa certamente nulla), una chiamata ciascuno. */
+  @Test
+  fun http429FailsOverToSecond() = runBlocking {
+    val firstCalls = AtomicInteger()
+    server.handle("/primo/chat/completions") { _, r ->
+      firstCalls.incrementAndGet()
+      r.reply(429, "{\"error\":{\"message\":\"rate limit\"}}", mapOf("Retry-After" to "30"))
+    }
+    server.handle("/secondo/chat/completions") { _, r ->
+      calls.incrementAndGet()
+      r.begin(200, mapOf("Content-Type" to "text/event-stream"))
+      r.write(streamOk)
+    }
+    val first = ReadyProvider(provider("${server.base}/primo", ProviderId.GROQ), "modello-esatto", "modello-esatto", "modello-esatto")
+    val second = ReadyProvider(provider("${server.base}/secondo", ProviderId.GEMINI), "modello-esatto", "modello-esatto", "modello-esatto")
+    val kit = ExecutorKit(context, db, scope, providers = { listOf(first, second) }, budgets = coordinator)
+    val sink = RecordingSink()
+    assertEquals(null, code { kit.executor.execute(call(), sink) })
+    assertEquals("Risposta breve di prova.", sink.text)
+    assertEquals(1, firstCalls.get())
+    assertEquals(1, calls.get())
   }
 }

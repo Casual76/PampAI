@@ -13,8 +13,12 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -113,5 +117,90 @@ class AssistStoreTest {
     enabled.value = false
     assertFalse("Aria spenta o senza chiave verificata", readiness.state().ready)
     assertNotNull(readiness.state().reason)
+  }
+
+  // ---- F12.pampai.4a1 · giro 1 di correzioni (C11) ----
+
+  /** Una DAO che si ferma dentro `upsert` finche' la prova non apre il cancello. */
+  private class GatedDao(private val real: AssistHistoryDao) : AssistHistoryDao by real {
+    val gate = CountDownLatch(1)
+    val entered = CountDownLatch(1)
+
+    override suspend fun upsert(entity: AssistHistoryEntity) {
+      entered.countDown()
+      withContext(Dispatchers.IO) { gate.await(10, TimeUnit.SECONDS) }
+      real.upsert(entity)
+    }
+  }
+
+  @Test
+  fun deletesWaitForQueuedRecords() = runBlocking {
+    val wipes: List<Pair<String, suspend (AssistHistoryStore) -> Unit>> = listOf(
+      "delete" to { store -> store.delete("q-1") },
+      "deleteApp" to { store -> store.deleteApp(CALLER) },
+      "clear" to { store -> store.clear() },
+    )
+    wipes.forEach { (label, wipe) ->
+      val dao = GatedDao(db.assistHistory())
+      val store = AssistHistoryStore({ dao }, Dispatchers.IO, {})
+      store.record(entry("q-1"))
+      assertTrue("$label: la scrittura e' partita", dao.entered.await(5, TimeUnit.SECONDS))
+      val wiping = async(Dispatchers.Default) { wipe(store) }
+      // Con la DAO ferma, una cancellazione che non aspetta la scrittura gia' accodata finirebbe qui, prima dell'upsert.
+      delay(300)
+      dao.gate.countDown()
+      withTimeout(10_000) { wiping.await() }
+      store.flush()
+      assertTrue("$label: la voce cancellata non riappare", db.assistHistory().listAll().none { it.requestId == "q-1" })
+    }
+  }
+
+  @Test
+  fun writeErrorShowsInDiagnostics() = runBlocking {
+    var broken = true
+    val dao = object : AssistHistoryDao by db.assistHistory() {
+      override suspend fun upsert(entity: AssistHistoryEntity) {
+        if (broken) throw IllegalStateException("disco pieno: ${entity.question}")
+        db.assistHistory().upsert(entity)
+      }
+    }
+    val store = AssistHistoryStore({ dao }, Dispatchers.IO, {})
+    store.record(entry("d-1", question = "testo-privato-utente"))
+    store.flush()
+    val lines = store.diagnostics.value
+    assertEquals(lines.toString(), 1, lines.size)
+    assertTrue(lines.single(), lines.single().contains("IllegalStateException"))
+    assertFalse("nessun testo dell'utente: $lines", lines.single().contains("testo-privato-utente"))
+    broken = false
+    store.record(entry("d-2"))
+    store.flush()
+    assertEquals("dopo l'errore si salva di nuovo", listOf("d-2"), store.all().map { it.requestId })
+    assertEquals(1, store.diagnostics.value.size)
+  }
+
+  @Test
+  fun fullQueueDropsWithDiagnostic() = runBlocking {
+    val dao = GatedDao(db.assistHistory())
+    val store = AssistHistoryStore({ dao }, Dispatchers.IO, {}, maxQueued = 2)
+    val started = System.nanoTime()
+    (1..5).forEach { store.record(entry("s-$it", question = "privata-$it")) }
+    assertTrue("record non blocca nemmeno a coda piena", (System.nanoTime() - started) / 1_000_000 < 1_000)
+    val dropped = store.diagnostics.value.filter { it.contains("coda piena") }
+    assertEquals(store.diagnostics.value.toString(), 3, dropped.size)
+    assertTrue(store.diagnostics.value.none { it.contains("privata") })
+    dao.gate.countDown()
+    store.flush()
+    assertEquals(setOf("s-1", "s-2"), db.assistHistory().listAll().map { it.requestId }.toSet())
+  }
+
+  @Test
+  fun diagnosticsAreBounded() = runBlocking {
+    val dao = object : AssistHistoryDao by db.assistHistory() {
+      override suspend fun upsert(entity: AssistHistoryEntity) = throw IllegalStateException("guasto")
+    }
+    val store = AssistHistoryStore({ dao }, Dispatchers.IO, {})
+    repeat(50) { store.record(entry("b-$it")) }
+    store.flush()
+    assertEquals(32, store.diagnostics.value.size)
   }
 }

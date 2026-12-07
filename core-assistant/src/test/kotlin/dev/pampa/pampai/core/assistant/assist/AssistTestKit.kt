@@ -164,16 +164,20 @@ internal fun assistCall(
   untrusted: Boolean = false,
   page: AiAssistPage? = null,
   history: String? = null,
-  prompt: AiAssistPrompt? = AiAssistWriting.promptV3(AiAssistTask.answer(text), page, untrusted),
+  task: AiAssistTask = AiAssistTask.answer(text),
+  prompt: AiAssistPrompt? = AiAssistWriting.promptV3(task, page, untrusted),
   authority: String? = CALLER_AUTH,
   timeoutMillis: Long = 30_000L,
+  language: String = "it",
+  caller: String = CALLER,
+  callerLabel: String = CALLER_LABEL,
 ): AiAssistCall = AiAssistCall(
   requestId = "req-prova-${requestCounter.incrementAndGet()}",
-  caller = AiAssistCaller(CALLER, CALLER_LABEL, authority),
-  task = AiAssistTask.answer(text),
+  caller = AiAssistCaller(caller, callerLabel, authority),
+  task = task,
   page = page,
   tools = tools,
-  language = "it",
+  language = language,
   timeoutMillis = timeoutMillis,
   history = history,
   prompt = prompt,
@@ -199,7 +203,11 @@ internal class RecordingSink : AiAssistSink {
     events += "tool:$name:$app:$appName"
   }
 
+  /** Gira dentro [text], prima di registrare il pezzo (per tenere fermo chi raccoglie gli stati). */
+  @Volatile var onText: (String) -> Unit = {}
+
   override fun text(delta: String) {
+    onText(delta)
     synchronized(buffer) { buffer.append(delta) }
     events += "text"
   }
@@ -261,6 +269,8 @@ internal class ExecutorKit(
   val model: FakeModel = FakeModel(),
   providers: (suspend () -> List<ReadyProvider>)? = null,
   budgets: RuntimeBudgetCoordinator? = null,
+  /** Il catalogo montato, se non e' quello delle due app finte ([apps]). */
+  catalog: (() -> dev.pampa.pampai.core.assistant.tools.MountedCatalog)? = null,
 ) {
   val harness = EngineHarness(context, db, scope)
   val settingsStore: AiSettingsStore = mockk<AiSettingsStore>().also { s ->
@@ -274,7 +284,7 @@ internal class ExecutorKit(
     UsageRepository(db.usageEvents()), settingsStore, PampaiVariant.Release,
   )
   val executor = AssistExecutor(
-    catalog = { apps.holder.catalog.value },
+    catalog = catalog ?: { apps.holder.catalog.value },
     providers = providers ?: { listOf(model.ready) },
     settings = { settingsStore.current() },
     budgets = this.budgets,

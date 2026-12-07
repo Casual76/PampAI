@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRequest
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.net.AiError
@@ -83,13 +84,14 @@ class AssistExecutor internal constructor(
     registry: RegistryHolder,
     providers: ProviderFactory,
     settingsStore: AiSettingsStore,
+    keys: AiKeyStore,
     budgets: RuntimeBudgetCoordinator,
     freeOnly: FreeOnlyGuard,
     usageEvents: UsageEventDao,
     contexts: AssistToolContexts,
   ) : this(
     catalog = { registry.catalog.value },
-    providers = { providers.ordered(ProviderFactory.Kind.CHAT).map(freeOnly::wrap) },
+    providers = { providersFor(providers, keys, settingsStore.current(), freeOnly) },
     settings = { settingsStore.current() },
     budgets = budgets,
     usage = AssistUsage(usageEvents),
@@ -288,6 +290,9 @@ class AssistExecutor internal constructor(
     }
   }
 
+  /** SCHELETRO (C1): cosa diventa uno stato dell'orchestratore sul sink. */
+  internal enum class Progress { THINKING, TEXT, NONE }
+
   /** La nuova chiamata fermata da [SpendFence]: come le cancellazioni del coordinatore, passa l'orchestratore intatta. */
   private class SpendStopped : CancellationException("spesa incerta: nessuna nuova chiamata al fornitore")
 
@@ -297,6 +302,19 @@ class AssistExecutor internal constructor(
      * (1), scritto qui perche' `AiAssistProtocol` e' interno al modulo dell'engine.
      */
     const val CONTRACT: Int = 1
+
+    /** SCHELETRO (C1): la lingua della domanda. */
+    internal fun safeLanguage(raw: String?): String = raw.orEmpty().ifBlank { "it" }
+
+    internal fun progressOf(state: AssistantState, streamText: Boolean): Progress = when (state) {
+      is AssistantState.Classifying, is AssistantState.Working -> Progress.THINKING
+      is AssistantState.Answering -> Progress.TEXT
+      else -> Progress.NONE
+    }
+
+    /** SCHELETRO (C2): i fornitori delle domande delle app. */
+    internal suspend fun providersFor(factory: ProviderFactory, keys: AiKeyStore, settings: AiSettings, freeOnly: FreeOnlyGuard): List<ReadyProvider> =
+      factory.ordered(ProviderFactory.Kind.CHAT).map(freeOnly::wrap)
 
     private const val PURPOSE = "assist"
     private const val FREE_ONLY = "FREE_ONLY"
