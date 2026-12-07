@@ -28,6 +28,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import dev.pampa.pampai.core.assistant.usage.SpendCapSyncFailure
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_BLOCKED_TAG
@@ -36,8 +37,12 @@ import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.mockk
+import java.time.LocalDate
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
@@ -227,5 +232,78 @@ class UsagePerAppTest {
   @Test
   fun pampaiChatLabelIsPlainPampai() {
     assertEquals("PampAI", UsageViewModel.PAMPAI_CHAT_LABEL)
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun usageVmSyncFailureNeverClaimsOldCap() {
+    Dispatchers.setMain(UnconfinedTestDispatcher())
+    val store = ViewModelStore()
+    try {
+      runBlocking {
+        val repo = mockk<UsageRepository>(relaxed = true)
+        every { repo.observeSince(any()) } returns MutableStateFlow(emptyList())
+        val spendCap = mockk<SpendCapCoordinator>(relaxed = true)
+        every { spendCap.observeStatus() } returns MutableStateFlow(SpendCapStatus.Ok(0, 20, 0))
+        coEvery { spendCap.setDailyRequestCap(any()) } throws SpendCapSyncFailure(SQLiteException("disk"), java.io.IOException("ds"))
+
+        val vm = UsageViewModel(repo, spendCap)
+        store.put("usage-sync-err", vm)
+        vm.setDailyCap(null)
+
+        val err = withTimeout(3_000L) { vm.actionError.filterNotNull().first() }
+        assertTrue("deve segnalare il disallineamento", err.contains("non è allineato"))
+        assertTrue("non deve garantire che il limite precedente resta attivo", !err.contains("limite precedente resta attivo"))
+      }
+    } finally {
+      store.clear()
+      Dispatchers.resetMain()
+    }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
+  fun usageVmResetsWindowOnTimezoneRefresh() {
+    Dispatchers.setMain(UnconfinedTestDispatcher())
+    val store = ViewModelStore()
+    try {
+      runBlocking {
+        val zone = AtomicReference(ZoneId.of("UTC"))
+        val now = LocalDate.of(2026, 12, 7).atTime(23, 30).atZone(ZoneId.of("UTC")).toInstant().toEpochMilli()
+        // Evento delle 21:30 UTC (22:30 UTC+1): 7 dicembre in entrambi i fusi; a UTC+1 (00:30 dell'8) esce da "Oggi".
+        val oldEvent = UsageEvent(
+          atMillis = now - 2 * 3_600_000L, provider = ProviderId.GEMINI, model = "gemini-2.5-flash",
+          kind = "CHAT", promptTokens = 10, completionTokens = 5, costUsd = 0.0, audioSeconds = null,
+          durationMillis = 150L, error = null, rateLimited = false, remainingRequests = null,
+          remainingTokens = null, callerApp = null,
+        )
+        val repo = mockk<UsageRepository>(relaxed = true)
+        every { repo.observeSince(any()) } answers {
+          val since = firstArg<Long>()
+          MutableStateFlow(if (oldEvent.atMillis >= since) listOf(oldEvent) else emptyList())
+        }
+        val vm = UsageViewModel(
+          usage = repo,
+          spendCap = null,
+          zoneProvider = { zone.get() },
+          clock = { now },
+          rolloverDelay = { awaitCancellation() },
+        )
+        store.put("usage-tz", vm)
+
+        val before = withTimeout(3_000L) { vm.summary.filterNotNull().first { it.requests == 1 } }
+        assertEquals(1, before.requests)
+
+        // Cambio fuso da UTC (23:30) a UTC+1 (00:30 del giorno dopo) senza aspettare la vecchia mezzanotte.
+        zone.set(ZoneId.of("UTC+1"))
+        vm.refreshTimeWindow()
+
+        val after = withTimeout(3_000L) { vm.summary.filterNotNull().first { it.requests == 0 } }
+        assertEquals(0, after.requests)
+      }
+    } finally {
+      store.clear()
+      Dispatchers.resetMain()
+    }
   }
 }

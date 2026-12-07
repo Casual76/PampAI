@@ -105,6 +105,12 @@ object SafePageAddress {
     if (trimmed.length > MAX_LENGTH) return null
     if (CONTROL_CHARS.containsMatchIn(trimmed)) return null
 
+    // Verifica sintassi RFC 3986 (rifiuta spazi letterali nel path e IPv6 malformati come `[:::]`, Sol #5),
+    // mantenendo poi tutti i controlli sullo stesso `android.net.Uri` usato per l'Intent.
+    val javaUri = runCatching { java.net.URI(trimmed) }.getOrNull() ?: return null
+    if (!javaUri.isAbsolute || javaUri.isOpaque) return null
+    if (javaUri.rawUserInfo != null || javaUri.userInfo != null) return null
+
     val uri = runCatching { Uri.parse(trimmed) }.getOrNull() ?: return null
     if (!uri.isHierarchical || uri.isRelative) return null
     val scheme = uri.scheme?.lowercase() ?: return null
@@ -116,6 +122,7 @@ object SafePageAddress {
 
     val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
     if (!HOST_PATTERN.matches(host)) return null
+    if (javaUri.host?.equals(host, ignoreCase = true) != true) return null
 
     if (!hasValidPort(encodedAuth, uri.port)) return null
 

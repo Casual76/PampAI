@@ -68,6 +68,10 @@ class AssistHistoryStore internal constructor(
   private val appGen = ConcurrentHashMap<String, AtomicLong>()
   private val minAcceptedGen = ConcurrentHashMap<String, AtomicLong>()
   private val awaitingReauth = ConcurrentHashMap<String, ReauthGate>()
+  private val sessionLock = Any()
+  private val sessionStartGen = object : LinkedHashMap<String, Long>(64, 0.75f, false) {
+    override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?): Boolean = size > MAX_TRACKED_SESSIONS
+  }
 
   /** Hook di prova invocato tra la cattura della generazione e l'accodamento FIFO (nessun effetto in produzione). */
   @Volatile internal var beforeEnqueueHook: ((AiAssistHistoryEntry) -> Unit)? = null
@@ -115,8 +119,27 @@ class AssistHistoryStore internal constructor(
     }
   }
 
+  /**
+   * Registra la generazione dell'app all'avvio dell'esecuzione della sessione ([requestId]): una voce di quella
+   * sessione consegnata a [record] dopo `endForget` (anche dopo ri-autorizzazione) porta la generazione pre-revoca
+   * ed e' scartata nella FIFO (K4, Sol #3).
+   */
+  internal fun markSessionStarted(requestId: String, app: String) {
+    if (requestId.isBlank()) return
+    val gen = generationOf(app)
+    synchronized(sessionLock) {
+      sessionStartGen.putIfAbsent(requestId, gen)
+    }
+  }
+
+  private fun takeSessionStartGen(requestId: String): Long? = synchronized(sessionLock) {
+    sessionStartGen.remove(requestId)
+  }
+
   override fun record(entry: AiAssistHistoryEntry) {
-    val seenGen = generationOf(entry.app)
+    val startedGen = takeSessionStartGen(entry.requestId)
+    val seenGen = startedGen ?: generationOf(entry.app)
+    val unstartedFailure = startedGen == null && entry.outcome != AiAssistHistoryEntry.OutcomeDone && entry.answer.isEmpty()
     beforeEnqueueHook?.invoke(entry)
     if (queued.incrementAndGet() > maxQueued) {
       queued.decrementAndGet()
@@ -125,7 +148,7 @@ class AssistHistoryStore internal constructor(
     }
     val accepted = queue.trySend {
       try {
-        if (!shouldAcceptInFifo(entry.app, seenGen)) return@trySend
+        if (!shouldAcceptInFifo(entry.app, seenGen, unstartedFailure)) return@trySend
         dao().upsert(entry.toEntity())
       } catch (e: CancellationException) {
         throw e
@@ -143,7 +166,7 @@ class AssistHistoryStore internal constructor(
   }
 
   /** Valutato SOLO dentro il consumatore FIFO (stesso filo seriale di `deleteApp`). Zero dipendenza dal clock civile. */
-  private fun shouldAcceptInFifo(app: String, seenGen: Long): Boolean {
+  private fun shouldAcceptInFifo(app: String, seenGen: Long, unstartedFailure: Boolean): Boolean {
     if (isRevoking(app)) {
       note("assist_history: voce scartata durante Dimentica")
       return false
@@ -154,6 +177,10 @@ class AssistHistoryStore internal constructor(
     }
     val gate = awaitingReauth[app]
     if (gate != null) {
+      if (unstartedFailure) {
+        note("assist_history: voce scartata dopo Dimentica")
+        return false
+      }
       if (!gate.isAllowed()) {
         note("assist_history: voce scartata dopo Dimentica")
         return false
@@ -261,6 +288,9 @@ class AssistHistoryStore internal constructor(
 
     /** Le righe di diagnostica tenute in memoria. */
     const val MAX_DIAGNOSTICS = 32
+
+    /** Sessioni avviate tracciate per generazione d'ingresso (K4): molto oltre `AiAssistLimits.maxTotal`. */
+    const val MAX_TRACKED_SESSIONS = 512
 
     val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val RECEIPTS = ListSerializer(ReceiptRow.serializer())

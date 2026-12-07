@@ -82,6 +82,7 @@ class AssistExecutor internal constructor(
   private val usage: AssistUsage,
   private val contexts: AssistToolContexts,
   private val clock: () -> Long = System::currentTimeMillis,
+  private val onSessionStart: ((requestId: String, app: String) -> Unit)? = null,
 ) : AiAssistExecutor {
 
   @Inject constructor(
@@ -93,6 +94,7 @@ class AssistExecutor internal constructor(
     freeOnly: FreeOnlyGuard,
     usageEvents: UsageEventDao,
     contexts: AssistToolContexts,
+    history: AssistHistoryStore,
   ) : this(
     catalog = { registry.catalog.value },
     providers = { providersFor(providers, keys, settingsStore.current(), freeOnly) },
@@ -100,11 +102,15 @@ class AssistExecutor internal constructor(
     budgets = budgets,
     usage = AssistUsage(usageEvents),
     contexts = contexts,
+    onSessionStart = history::markSessionStarted,
   )
 
   override val untrustedContract: Int get() = CONTRACT
 
   override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
+    if (call.chat == null && call.history == null) {
+      onSessionStart?.invoke(call.requestId, call.caller.packageName)
+    }
     sink.thinking()
     // Promessa 1 e 5: il catalogo filtrato prima degli involucri, lo stesso per tutta la domanda.
     val mounted = catalog()

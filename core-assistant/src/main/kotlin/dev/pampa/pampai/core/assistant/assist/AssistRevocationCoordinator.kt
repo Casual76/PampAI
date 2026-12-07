@@ -87,7 +87,7 @@ class AssistRevocationCoordinator internal constructor(
       }
     } finally {
       historyStore.endForget(packageName) {
-        assistHost?.consents?.appConsent(packageName) == AiAssistConsentState.Allowed
+        runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false)
       }
     }
     try {

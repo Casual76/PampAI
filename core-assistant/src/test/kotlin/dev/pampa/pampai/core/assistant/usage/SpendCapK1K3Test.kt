@@ -1,7 +1,9 @@
 package dev.pampa.pampai.core.assistant.usage
 
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteException
+import android.os.Looper
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.net.AiHttp
@@ -14,6 +16,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.antigravity.fluidengine.ai.provider.Transcript
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.Admission
 import dev.pampa.pampai.core.assistant.durable.AreaConfiguration
 import dev.pampa.pampai.core.assistant.durable.AreaModel
 import dev.pampa.pampai.core.assistant.durable.AttemptReservation
@@ -45,14 +48,19 @@ import dev.pampa.pampai.core.assistant.runtime.TinyHttpServer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import io.mockk.mockk
 import java.io.File
+import java.io.IOException
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -72,6 +80,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 /**
@@ -585,5 +594,240 @@ class SpendCapK1K3Test {
     // Totale: 0 + 1 + 1 = 2 su 5 (40%).
     assertEquals(SpendCapStatus.Ok(2, 5, 40), spendCap.currentStatus())
     assertEquals(SpendCapStatus.Ok(2, 5, 40), spendCap.observeStatus().first())
+  }
+
+  @Test
+  fun midnightBarrierNeverExceedsSingleSlot() = runBlocking {
+    handleOk()
+    val zone = ZoneId.of("UTC")
+    val midnight = LocalDate.of(2026, 12, 8).atStartOfDay(zone).toInstant().toEpochMilli()
+    val currentTime = AtomicLong(midnight - 50L)
+
+    val firstReserveEntered = CompletableDeferred<Unit>()
+    val releaseFirstReserve = CompletableDeferred<Unit>()
+    val reserveCount = AtomicInteger()
+    val barrierLedger = object : BudgetLedger(db) {
+      override suspend fun reserve(request: AttemptReservation, now: Long): Admission {
+        if (reserveCount.incrementAndGet() == 1) {
+          firstReserveEntered.complete(Unit)
+          releaseFirstReserve.await()
+        }
+        return super.reserve(request, now)
+      }
+    }
+    val budgets = RuntimeBudgetCoordinator(barrierLedger, db)
+    val spendCap = SpendCapCoordinator(
+      settings = settings,
+      budgets = budgets,
+      durableDao = { db.durable() },
+      zoneProvider = { zone },
+      clock = { currentTime.get() },
+    )
+    spendCap.setDailyRequestCap(1)
+
+    // A entra alle 23:59:59.950 (finestra di ieri) e si ferma sulla barriera dentro reserve (sotto syncLock).
+    val reqA = async(Dispatchers.IO) {
+      budgets.foreground(null) {
+        provider().complete(ChatRequest("modello-esatto", listOf(Message.User("prima mezzanotte")), maxOutputTokens = 40))
+      }
+    }
+    withTimeout(5_000L) { firstReserveEntered.await() }
+
+    // Scatta la mezzanotte: B e C arrivano sul nuovo giorno con un solo slot disponibile (cap = 1).
+    currentTime.set(midnight + 50L)
+    val reqB = async(Dispatchers.IO) {
+      runCatching {
+        budgets.foreground(null) {
+          provider().complete(ChatRequest("modello-esatto", listOf(Message.User("nuovo giorno 1")), maxOutputTokens = 40))
+        }
+      }
+    }
+    val reqC = async(Dispatchers.IO) {
+      runCatching {
+        budgets.foreground(null) {
+          provider().complete(ChatRequest("modello-esatto", listOf(Message.User("nuovo giorno 2")), maxOutputTokens = 40))
+        }
+      }
+    }
+    delay(60)
+    releaseFirstReserve.complete(Unit)
+    reqA.await()
+    val resultsNewDay = listOf(reqB.await(), reqC.await())
+
+    // Esattamente 1 richiesta ammessa ieri + 1 nel nuovo giorno (totale 2 chiamate HTTP), la seconda del nuovo giorno negata.
+    assertEquals(1, resultsNewDay.count { it.isSuccess })
+    assertEquals(1, resultsNewDay.count { it.exceptionOrNull() is ProviderAdmissionDenied })
+    val denied = resultsNewDay.firstNotNullOf { it.exceptionOrNull() as? ProviderAdmissionDenied }
+    assertEquals("CAP_EXCEEDED", denied.reason)
+    assertEquals(2, calls.get())
+
+    // Difesa in profondita': una riserva diretta nel ledger con now stale rispetto al cap giornaliero non bypassa mai il tetto.
+    val staleAdmission = BudgetLedger(db).reserve(
+      AttemptReservation("stale-1", "exec-stale", null, "interactive", "GROQ", "modello-esatto", "chat", "GROQ/configured-account", false, null, null, allowUncappedForeground = true),
+      midnight - 10L,
+    )
+    assertFalse("un now fuori dalla finestra giornaliera non deve mai diventare UNCAPPED_NO_GUARANTEE", staleAdmission.admitted)
+    assertEquals("USER_CAP_WINDOW_STALE", staleAdmission.reason)
+  }
+
+  @Test
+  fun failedRemovalKeepsCapAndHonorsRollback() = runBlocking {
+    handleOk()
+    val now = System.currentTimeMillis()
+    val dsEntered = CompletableDeferred<Unit>()
+    val dsRelease = CompletableDeferred<Unit>()
+    var failDsWrite = false
+    var failRoomRemove = false
+    var failDsRollback = false
+    var suspendDsOnce = false
+
+    val flakyLedger = object : BudgetLedger(db) {
+      override suspend fun removeCap(id: String) {
+        if (failRoomRemove && id == SpendCapCoordinator.SPEND_CAP_ID) {
+          throw SQLiteException("room remove failed")
+        }
+        super.removeCap(id)
+      }
+    }
+    val budgets = RuntimeBudgetCoordinator(flakyLedger, db)
+    val spendCap = SpendCapCoordinator(
+      settings = settings,
+      budgets = budgets,
+      durableDao = { db.durable() },
+      clock = { now },
+      writePersistedCap = { next ->
+        if (suspendDsOnce && next == null) {
+          suspendDsOnce = false
+          dsEntered.complete(Unit)
+          dsRelease.await()
+        }
+        if (failDsWrite && next == null) throw IOException("datastore down")
+        if (failDsRollback && next != null) throw IOException("datastore rollback down")
+        settings.setSpendCapDailyRequests(next)
+      },
+    )
+    spendCap.setDailyRequestCap(1)
+    // Consuma l'unico slot (1/1).
+    budgets.foreground(null) {
+      provider().complete(ChatRequest("modello-esatto", listOf(Message.User("slot 1")), maxOutputTokens = 40))
+    }
+    assertEquals(1, calls.get())
+
+    // 1. Rimozione con DataStore sospeso e poi fallito: richiesta concorrente NON passa mai senza tetto.
+    suspendDsOnce = true
+    failDsWrite = true
+    val removeJob = async(Dispatchers.IO) { runCatching { spendCap.setDailyRequestCap(null) } }
+    withTimeout(5_000L) { dsEntered.await() }
+
+    val concurrentReq = async(Dispatchers.IO) {
+      runCatching {
+        budgets.foreground(null) {
+          provider().complete(ChatRequest("modello-esatto", listOf(Message.User("gara rimozione")), maxOutputTokens = 40))
+        }
+      }
+    }
+    delay(60)
+    dsRelease.complete(Unit)
+
+    val removeErr = removeJob.await().exceptionOrNull()
+    assertTrue("errore DataStore deve propagarsi", removeErr is IOException)
+    val reqErr = concurrentReq.await().exceptionOrNull() as? ProviderAdmissionDenied
+    assertNotNull("la richiesta concorrente deve restare bloccata dal tetto", reqErr)
+    assertEquals("CAP_EXCEEDED", reqErr!!.reason)
+    assertEquals("zero chiamate HTTP extra su rimozione fallita", 1, calls.get())
+    assertNotNull("la riga Room deve restare presente", db.durable().caps().firstOrNull { it.id == SpendCapCoordinator.SPEND_CAP_ID })
+
+    // 2. DataStore scrive null, Room removeCap fallisce E anche il rollback DataStore fallisce: SpendCapSyncFailure + fail-closed!
+    failDsWrite = false
+    failRoomRemove = true
+    failDsRollback = true
+    try {
+      spendCap.setDailyRequestCap(null)
+      fail("il doppio fallimento deve sollevare SpendCapSyncFailure")
+    } catch (e: SpendCapSyncFailure) {
+      assertTrue(e.primaryError is SQLiteException)
+      assertTrue(e.rollbackError is IOException)
+      assertTrue(e.cause is SQLiteException)
+    }
+    // Fail-closed: Room tiene ancora il tetto 1/1 e blocca la richiesta successiva!
+    try {
+      budgets.foreground(null) {
+        provider().complete(ChatRequest("modello-esatto", listOf(Message.User("dopo doppio errore")), maxOutputTokens = 40))
+      }
+      fail("dopo rimozione fallita il tetto deve restare fail-closed")
+    } catch (e: ProviderAdmissionDenied) {
+      assertEquals("CAP_EXCEEDED", e.reason)
+    }
+    assertEquals(1, calls.get())
+
+    // 3. Cancellazione del chiamante durante il commit Room: NonCancellable completa la coppia senza split.
+    failRoomRemove = false
+    failDsRollback = false
+    val commitEntered = CompletableDeferred<Unit>()
+    val commitRelease = CompletableDeferred<Unit>()
+    val cancelLedger = object : BudgetLedger(db) {
+      override suspend fun configure(cap: BudgetCap) {
+        super.configure(cap)
+        if (cap.requests == 7L) {
+          commitEntered.complete(Unit)
+          commitRelease.await()
+        }
+      }
+    }
+    val budgetsCancel = RuntimeBudgetCoordinator(cancelLedger, db)
+    val spendCapCancel = SpendCapCoordinator(settings, budgetsCancel, { db.durable() }, clock = { now })
+    val cancelJob = launch(Dispatchers.IO) { spendCapCancel.setDailyRequestCap(7) }
+    withTimeout(5_000L) { commitEntered.await() }
+    cancelJob.cancel()
+    delay(40)
+    commitRelease.complete(Unit)
+    cancelJob.join()
+    assertEquals("DataStore e Room devono restare allineati dopo cancellazione post-commit", 7, settings.current().spendCapDailyRequests)
+    assertEquals(7L, db.durable().caps().firstOrNull { it.id == SpendCapCoordinator.SPEND_CAP_ID }?.requests)
+  }
+
+  @Test
+  fun timezoneChangeResetsObserveStatusLive() = runBlocking {
+    val zone = AtomicReference(ZoneId.of("UTC"))
+    // 23:30 UTC del 7 dicembre -> passando a UTC+1 diventano gia' le 00:30 dell'8 dicembre!
+    val fixedNow = LocalDate.of(2026, 12, 7).atTime(23, 30).atZone(ZoneId.of("UTC")).toInstant().toEpochMilli()
+    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+    val spendCap = SpendCapCoordinator(
+      settings = settings,
+      budgets = budgets,
+      durableDao = { db.durable() },
+      zoneProvider = { zone.get() },
+      clock = { fixedNow },
+      // Simula il timer di 30 minuti ancora in attesa: NON scatta mai da solo.
+      rolloverDelay = { awaitCancellation() },
+      appContext = context,
+    )
+    spendCap.setDailyRequestCap(1)
+    // Tentativo delle 21:30 UTC (22:30 UTC+1): appartiene al 7 dicembre in entrambi i fusi,
+    // quindi al passaggio a UTC+1 (00:30 dell'8 dicembre) deve sparire subito dai conteggi di oggi.
+    db.durable().reserve(
+      BudgetAttempt(
+        "tz-1", "exec-tz", null, "interactive", "GROQ", "m", "chat", "GROQ/configured-account",
+        false, fixedNow - 2 * 3_600_000L, 0, null, chargedRequests = 1, chargedTokens = 0, chargedMoney = null, state = "UNCAPPED_OBSERVED",
+      ),
+    )
+
+    val gotBlocked = CompletableDeferred<Unit>()
+    val gotReset = CompletableDeferred<Unit>()
+    val collector = launch(Dispatchers.IO) {
+      spendCap.observeStatus().collect { st ->
+        if (st is SpendCapStatus.Blocked100) gotBlocked.complete(Unit)
+        if (gotBlocked.isCompleted && st is SpendCapStatus.Ok && st.used == 0) gotReset.complete(Unit)
+      }
+    }
+    try {
+      withTimeout(3_000L) { gotBlocked.await() }
+      zone.set(ZoneId.of("UTC+1"))
+      context.sendBroadcast(Intent(Intent.ACTION_TIMEZONE_CHANGED))
+      Shadows.shadowOf(Looper.getMainLooper()).idle()
+      withTimeout(3_000L) { gotReset.await() }
+    } finally {
+      collector.cancel()
+    }
   }
 }

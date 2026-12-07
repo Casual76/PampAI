@@ -56,12 +56,19 @@ class RuntimeBudgetCoordinator private constructor(
   val lastStop: kotlinx.coroutines.flow.StateFlow<RuntimeBudgetStop?> = stop
   @Volatile private var boundsPolicy: RuntimeAttemptPolicy = RuntimeAttemptPolicy.Deny
   @Volatile private var beforeReserveHook: (suspend (Long) -> Unit)? = null
+  @Volatile private var reserveGuard: (suspend (suspend (Long) -> Admission) -> Admission)? = null
 
   /** Install only validated local model metadata/policy. Does not enable autonomous work. */
   fun configureBounds(policy: RuntimeAttemptPolicy) { boundsPolicy = policy }
 
   /** Hook prima della riserva (es. rinnovo finestra giornaliera del tetto utente a cambio data). */
   internal fun setBeforeReserveHook(hook: (suspend (Long) -> Unit)?) { beforeReserveHook = hook }
+
+  /**
+   * Guardia atomica attorno a [BudgetLedger.reserve] (K3): serializza il rinnovo della finestra giornaliera e le
+   * modifiche del tetto utente con la riserva, passando a [BudgetLedger.reserve] l'istante coerente letto sotto lock.
+   */
+  internal fun setReserveGuard(guard: (suspend (suspend (Long) -> Admission) -> Admission)?) { reserveGuard = guard }
 
   /** Invoca l'eventuale hook di preparazione prima del preflight/riserva (es. cambio giorno a mezzanotte). */
   internal suspend fun prepareForReserve(now: Long = clock()) { beforeReserveHook?.invoke(now) }
@@ -153,18 +160,26 @@ class RuntimeBudgetCoordinator private constructor(
         throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
       }
       if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
-      val now = clock()
-      beforeReserveHook?.invoke(now)
       val bounds = boundsPolicy.bounds(attempt)
       val output = attempt.maxOutputTokens?.toLong()
       // Policy must explicitly cover reasoning/media; the encoded limit cannot have been dropped.
       val valid = bounds?.takeIf { it.inputTokens >= 0 && output != null && output > 0 && it.totalOutputTokens >= output }
       var admitted = false
       try {
-        val result = ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
-          wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
-          valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
-          allowUncappedForeground = uncapped), now)
+        val doReserve: suspend (Long) -> Admission = { attemptNow ->
+          ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
+            wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
+            valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
+            allowUncappedForeground = uncapped), attemptNow)
+        }
+        val guard = reserveGuard
+        val result = if (guard != null) {
+          guard(doReserve)
+        } else {
+          val now = clock()
+          beforeReserveHook?.invoke(now)
+          doReserve(now)
+        }
         if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
         admitted = true
         if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")

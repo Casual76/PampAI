@@ -63,6 +63,10 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     val activeResearchGlobals = caps.filter { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID }
     val uncappedByProfile = !request.background && request.allowUncappedForeground && researchGlobals.isEmpty()
     if (activeResearchGlobals.isEmpty() && !uncappedByProfile) return@withTransaction deny("NO_GLOBAL_WINDOW")
+    val userDaily = allCaps.firstOrNull { it.id == USER_DAILY_CAP_ID }
+    if (userDaily != null && (now < userDaily.start || now >= userDaily.end)) {
+      return@withTransaction deny("USER_CAP_WINDOW_STALE")
+    }
     if (uncappedByProfile && caps.isEmpty()) {
       // Zero is an internal storage placeholder, NEVER an observed token count or a bound.
       val row = BudgetAttempt(request.attemptId, request.executionId, request.jobId, request.area, request.provider, request.model,

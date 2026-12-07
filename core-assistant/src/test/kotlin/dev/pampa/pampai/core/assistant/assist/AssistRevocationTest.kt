@@ -604,4 +604,62 @@ class AssistRevocationTest {
     )
     assertTrue(spyMemory.listAiMemories().any { it.text == "Memoria nuova generazione" })
   }
+
+  @Test
+  fun preForgetSessionDroppedAfterReauth() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    // Sessione S1 avviata PRIMA di "Dimentica l'app": registra la generazione pre-revoca all'avvio.
+    history.markSessionStarted("req-pre-forget", CALLER)
+
+    // L'utente dimentica l'app e poi la ri-autorizza PRIMA che S1 consegni la sua voce a record().
+    coordinator().forgetApp(CALLER)
+    history.flush()
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+
+    // S1 (iniziata prima della revoca) consegna tardivamente: deve essere scartata anche se il consenso e' gia' Allowed!
+    history.record(sampleEntry("req-pre-forget", CALLER))
+    history.flush()
+    assertTrue("una sessione iniziata prima di Dimentica non deve riapparire dopo ri-autorizzazione", history.byApp(CALLER).isEmpty())
+
+    // Anche una voce fallita/annullata senza esecuzione avviata (cancellata prima di execute) resta scartata finche' il gate e' attivo.
+    history.record(sampleEntry("req-unstarted-cancel", CALLER).copy(outcome = "cancelled", answer = ""))
+    history.flush()
+    assertTrue("una voce non avviata e annullata non deve sbloccare il gate ne' riapparire", history.byApp(CALLER).isEmpty())
+
+    // Una sessione davvero nuova S2 avviata DOPO la ri-autorizzazione si salva regolarmente.
+    history.markSessionStarted("req-post-reauth", CALLER)
+    history.record(sampleEntry("req-post-reauth", CALLER))
+    history.flush()
+    assertEquals(listOf("req-post-reauth"), history.byApp(CALLER).map { it.requestId })
+  }
+
+  @Test
+  fun hostErrorInForgetAllowsLaterReauth() = runBlocking {
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    var failHost = true
+    val flakyCoordinator = AssistRevocationCoordinator(
+      host = {
+        if (failHost) throw IllegalStateException("host temporaneamente indisponibile")
+        host
+      },
+      historyStore = history,
+      memoryRepository = memory,
+      revokeGrant = { foundation.revoke(it) },
+      onForgetChats = { forgottenChats += it },
+    )
+    try {
+      flakyCoordinator.forgetApp(CALLER)
+      fail("l'errore host deve propagarsi come RevocationPartialException")
+    } catch (e: RevocationPartialException) {
+      assertTrue(e.failedSteps.any { it.startsWith("host:") })
+    }
+
+    // L'host torna disponibile e l'app viene ri-autorizzata: la cronologia non resta muta (Opus R2).
+    failHost = false
+    host.setAppConsent(CALLER, AiAssistConsentState.Allowed)
+    history.markSessionStarted("req-after-host-recovery", CALLER)
+    history.record(sampleEntry("req-after-host-recovery", CALLER))
+    history.flush()
+    assertEquals(listOf("req-after-host-recovery"), history.byApp(CALLER).map { it.requestId })
+  }
 }

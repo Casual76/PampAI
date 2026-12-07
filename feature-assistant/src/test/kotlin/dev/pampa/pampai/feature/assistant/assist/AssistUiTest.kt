@@ -299,6 +299,9 @@ class AssistUiTest {
     assertNull("%0A codificato nel path deve essere rifiutato", SafePageAddress.validate("https://weather.example/pisa%0Aevil", pkg))
     assertNull("%0D codificato nella query deve essere rifiutato", SafePageAddress.validate("https://weather.example/pisa?q=a%0Db", pkg))
     assertNull("http in chiaro deve essere rifiutato", SafePageAddress.validate("http://weather.example/pisa", pkg))
+    assertNull("spazio letterale nel path deve essere rifiutato", SafePageAddress.validate("https://weather.example/pisa domani", pkg))
+    assertNull("IPv6 malformato [:::] deve essere rifiutato", SafePageAddress.validate("https://[:::]/pisa", pkg))
+    assertNotNull("IPv6 valido deve restare accettato", SafePageAddress.validate("https://[2001:db8::1]:8443/pisa", pkg))
 
     // Voce untrusted == true: omette il pulsante "Apri in <app>" anche se pageAddress e' valido.
     val untrustedEntry = AiAssistHistoryEntry(

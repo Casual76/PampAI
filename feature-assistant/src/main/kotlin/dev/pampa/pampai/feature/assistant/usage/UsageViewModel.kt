@@ -10,6 +10,7 @@ import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import dev.pampa.pampai.core.assistant.usage.SpendCapSyncFailure
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.feature.assistant.assist.AppMetaCache
@@ -35,6 +36,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Il periodo del tracker. */
@@ -138,10 +140,21 @@ class UsageViewModel internal constructor(
     }
   }
 
-  private val dayTrigger: Flow<Long> = combine(
-    dayRolloverFlow(),
+  private val localTimeTick = MutableStateFlow(0L)
+
+  fun refreshTimeWindow() {
+    spendCap?.notifyTimeOrZoneChanged()
+    localTimeTick.update { it + 1L }
+  }
+
+  private val timeChangeTicks: Flow<Long> = combine(
+    localTimeTick,
     spendCap?.dayTicks ?: flowOf(0L),
-  ) { r, t -> r + t }
+  ) { local, capTick -> local + capTick }
+
+  private val dayTrigger: Flow<Pair<Long, Long>> = timeChangeTicks.flatMapLatest { tick ->
+    dayRolloverFlow().map { seq -> tick to seq }
+  }
 
   private val events = combine(period, dayTrigger) { p, _ ->
     p to start(p, clock(), zoneProvider()).toInstant().toEpochMilli()
@@ -189,6 +202,8 @@ class UsageViewModel internal constructor(
         spendCap?.setDailyRequestCap(limit)
       } catch (e: CancellationException) {
         throw e
+      } catch (_: SpendCapSyncFailure) {
+        _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero e il salvataggio non è allineato. Riprova a impostare il limite."
       } catch (e: Throwable) {
         _actionError.value = "Non sono riuscito ad aggiornare il tetto giornaliero (${e::class.java.simpleName}). Il limite precedente resta attivo."
       }

@@ -1,6 +1,13 @@
 package dev.pampa.pampai.core.assistant.usage
 
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.Admission
 import dev.pampa.pampai.core.assistant.durable.BudgetCap
 import dev.pampa.pampai.core.assistant.durable.DurableDao
 import dev.pampa.pampai.core.assistant.durable.USER_DAILY_CAP_ID
@@ -14,7 +21,9 @@ import javax.inject.Provider
 import javax.inject.Singleton
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -29,6 +38,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+
+/**
+ * Errore sollevato quando l'aggiornamento del tetto giornaliero fallisce e anche la compensazione dello stato
+ * precedente non riesce: la UI segnala che lo stato va verificato invece di garantire il limite precedente (K3).
+ */
+class SpendCapSyncFailure(
+  val primaryError: Throwable,
+  val rollbackError: Throwable,
+) : IllegalStateException(
+  "Aggiornamento del tetto giornaliero non allineato",
+  primaryError,
+)
 
 /**
  * Stato del tetto giornaliero di richieste (AI-06):
@@ -62,12 +83,16 @@ class SpendCapCoordinator internal constructor(
   private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
   private val clock: () -> Long = System::currentTimeMillis,
   private val rolloverDelay: suspend (Long) -> Unit = { ms -> delay(ms) },
+  appContext: Context? = null,
+  private val readPersistedCap: suspend () -> Int? = { settings.current().spendCapDailyRequests },
+  private val writePersistedCap: suspend (Int?) -> Unit = { settings.setSpendCapDailyRequests(it) },
 ) {
   @Inject constructor(
+    @ApplicationContext context: Context,
     settings: PampaiSettingsStore,
     budgets: RuntimeBudgetCoordinator,
     db: dagger.Lazy<PampaiDatabase>,
-  ) : this(settings, budgets, { db.get().durable() })
+  ) : this(settings, budgets, { db.get().durable() }, appContext = context.applicationContext)
 
   private val syncLock = Mutex()
   private var synced: Boolean = false
@@ -81,71 +106,98 @@ class SpendCapCoordinator internal constructor(
   /** Scatta a ogni cambio finestra (mezzanotte, orologio indietro, cambio fuso o aggiornamento del tetto). */
   val dayTicks: StateFlow<Long> = dayTick.asStateFlow()
 
+  init {
+    budgets.setReserveGuard(::guardReserve)
+    budgets.setBeforeReserveHook(::refreshIfDayChanged)
+    appContext?.let { ctx ->
+      val filter = IntentFilter().apply {
+        addAction(Intent.ACTION_TIMEZONE_CHANGED)
+        addAction(Intent.ACTION_TIME_CHANGED)
+        addAction(Intent.ACTION_DATE_CHANGED)
+      }
+      runCatching {
+        ContextCompat.registerReceiver(
+          ctx,
+          object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+              notifyTimeOrZoneChanged()
+            }
+          },
+          filter,
+          ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+      }
+    }
+  }
+
+  /** Segnala cambio di fuso, data o orologio di sistema: aggiorna subito i flussi reattivi e ricalcola la mezzanotte. */
+  fun notifyTimeOrZoneChanged() {
+    dayTick.update { it + 1L }
+  }
+
   /**
-   * Imposta (o rimuove se [limit] e' null) il tetto giornaliero di richieste, serializzato sotto [syncLock]:
-   * aggiorna **prima** il ledger e **solo se riesce** persiste su `PampaiSettingsStore` (ripristinando il ledger
-   * in caso di errore DataStore). Eventuali errori o cancellazioni si propagano al chiamante.
+   * Imposta (o rimuove se [limit] e' null) il tetto giornaliero di richieste, serializzato sotto [syncLock]
+   * insieme a tutte le riserve ([guardReserve]):
+   * 1. Scrive prima DataStore in `NonCancellable`: finche' DataStore e' sospeso o se fallisce, la riga Room
+   *    resta intatta (nessuna finestra scoperta su rimozione, nessun rollback Room necessario).
+   * 2. Aggiorna poi Room: se fallisce, ripristina DataStore e verifica Room; se la compensazione non riesce,
+   *    propaga [SpendCapSyncFailure] senza mai ingoiare l'errore.
+   * 3. L'intera coppia gira in `NonCancellable` dopo l'acquisizione del lock: una cancellazione dopo il commit
+   *    non puo' mai lasciare DataStore e Room disallineati.
    */
   suspend fun setDailyRequestCap(limit: Int?) {
     if (limit != null) require(limit > 0) { "Il tetto giornaliero deve essere maggiore di zero" }
     syncLock.withLock {
-      val now = clock()
-      val zone = zoneProvider()
-      val prevSynced = synced
-      val prevLimit = if (synced) activeLimit else runCatching { settings.current().spendCapDailyRequests }.getOrNull()
-      val prevStart = activeWindowStart
-      val prevEnd = activeWindowEnd
-      val prevZone = activeZone
-      applyLimitLocked(limit, now, zone)
-      try {
-        settings.setSpendCapDailyRequests(limit)
-      } catch (t: Throwable) {
-        withContext(NonCancellable) {
-          runCatching {
-            if (prevLimit == null) {
-              budgets.removeCap(USER_DAILY_CAP_ID)
-              budgets.setBeforeReserveHook(null)
-              activeLimit = null
-              activeWindowStart = Long.MIN_VALUE
-              activeWindowEnd = Long.MIN_VALUE
-              activeZone = null
-            } else {
-              val restoreZone = prevZone ?: zone
-              val (s, e) = if (prevStart != Long.MIN_VALUE && prevEnd > prevStart) prevStart to prevEnd else dayWindow(now, restoreZone)
-              budgets.configure(dailyCap(prevLimit, s, e))
-              activeLimit = prevLimit
-              activeWindowStart = s
-              activeWindowEnd = e
-              activeZone = restoreZone
-              budgets.setBeforeReserveHook { attemptNow -> refreshIfDayChanged(attemptNow) }
-            }
-            synced = prevSynced
+      currentCoroutineContext().ensureActive()
+      withContext(NonCancellable) {
+        val now = clock()
+        val zone = zoneProvider()
+        val prevLimit = if (synced) activeLimit else readPersistedCap()
+        writePersistedCap(limit)
+        try {
+          applyLimitLocked(limit, now, zone)
+        } catch (roomErr: Throwable) {
+          try {
+            writePersistedCap(prevLimit)
+          } catch (rollbackErr: Throwable) {
+            roomErr.addSuppressed(rollbackErr)
+            // Fail-closed: se stavamo rimuovendo un tetto attivo e DataStore ha scritto null,
+            // non marcare synced=false o la prossima riserva toglierebbe il tetto rimasto in Room.
+            if (limit != null) synced = false
+            throw SpendCapSyncFailure(roomErr, rollbackErr)
           }
+          try {
+            verifyOrRestoreRoomLocked(prevLimit, now, zone)
+          } catch (restoreErr: Throwable) {
+            roomErr.addSuppressed(restoreErr)
+            if (limit != null) synced = false
+            throw SpendCapSyncFailure(roomErr, restoreErr)
+          }
+          throw roomErr
         }
-        throw t
+        synced = true
+        dayTick.update { it + 1L }
       }
-      synced = true
-      dayTick.update { it + 1L }
     }
+    currentCoroutineContext().ensureActive()
   }
 
   /** Allinea `BudgetLedger` allo stato salvato in `PampaiSettingsStore` (chiamato all'avvio dei dati). */
   suspend fun syncFromSettings() = syncLock.withLock {
     val now = clock()
     val zone = zoneProvider()
-    val limit = settings.current().spendCapDailyRequests
+    val limit = readPersistedCap()
     applyLimitLocked(limit, now, zone)
     synced = true
     dayTick.update { it + 1L }
   }
 
-  /** Stato reattivo del tetto giornaliero nella finestra attiva, con aggiornamento live a mezzanotte. */
+  /** Stato reattivo del tetto giornaliero nella finestra attiva, con aggiornamento live a mezzanotte e su cambio fuso. */
   fun observeStatus(): Flow<SpendCapStatus> =
     combine(
       settings.settings.map { it.spendCapDailyRequests }.distinctUntilChanged(),
-      dayTick,
-      dayRolloverFlow(),
-    ) { cap, _, _ ->
+      dayTick.flatMapLatest { tick -> dayRolloverFlow().map { seq -> tick to seq } },
+    ) { cap, _ ->
       val (start, end) = dayWindow(clock(), zoneProvider())
       Triple(cap, start, end)
     }
@@ -162,17 +214,27 @@ class SpendCapCoordinator internal constructor(
 
   /** Lettura puntuale dello stato nella finestra attiva. */
   suspend fun currentStatus(): SpendCapStatus {
-    val cap = settings.current().spendCapDailyRequests ?: return SpendCapStatus.None
+    val cap = readPersistedCap() ?: return SpendCapStatus.None
     val (start, end) = dayWindow(clock(), zoneProvider())
     val used = durableDao().chargedRequests(start, end).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
     return evaluate(used, cap)
+  }
+
+  /**
+   * Serializza sotto [syncLock] il rinnovo della finestra giornaliera e la chiamata a `BudgetLedger.reserve`
+   * con lo stesso istante `now`: impedisce sia il salto del tetto al cambio giorno sia le riserve scoperte
+   * durante un cambio o rimozione del limite (K3).
+   */
+  private suspend fun guardReserve(reserve: suspend (Long) -> Admission): Admission = syncLock.withLock {
+    val now = clock()
+    refreshIfDayChangedLocked(now)
+    reserve(now)
   }
 
   /** Da chiamare solo sotto [syncLock]. Aggiorna prima Room e aggiorna lo stato in memoria solo se riesce. */
   private suspend fun applyLimitLocked(limit: Int?, now: Long, zone: ZoneId) {
     if (limit == null) {
       budgets.removeCap(USER_DAILY_CAP_ID)
-      budgets.setBeforeReserveHook(null)
       activeLimit = null
       activeWindowStart = Long.MIN_VALUE
       activeWindowEnd = Long.MIN_VALUE
@@ -184,7 +246,24 @@ class SpendCapCoordinator internal constructor(
       activeWindowStart = start
       activeWindowEnd = end
       activeZone = zone
-      budgets.setBeforeReserveHook { attemptNow -> refreshIfDayChanged(attemptNow) }
+    }
+  }
+
+  private suspend fun verifyOrRestoreRoomLocked(prevLimit: Int?, now: Long, zone: ZoneId) {
+    val current = durableDao().caps().firstOrNull { it.id == USER_DAILY_CAP_ID }
+    val matches = if (prevLimit == null) current == null else current != null && current.requests == prevLimit.toLong()
+    if (!matches) {
+      applyLimitLocked(prevLimit, now, zone)
+    } else {
+      activeLimit = prevLimit
+      if (current == null) {
+        activeWindowStart = Long.MIN_VALUE
+        activeWindowEnd = Long.MIN_VALUE
+        activeZone = null
+      } else {
+        activeWindowStart = current.start
+        activeWindowEnd = current.end
+      }
     }
   }
 
@@ -193,17 +272,21 @@ class SpendCapCoordinator internal constructor(
    * copre passaggio di mezzanotte (`now >= end`), orologio spostato indietro (`now < start`) e cambio fuso orario.
    */
   internal suspend fun refreshIfDayChanged(now: Long = clock()) = syncLock.withLock {
+    refreshIfDayChangedLocked(now)
+  }
+
+  private suspend fun refreshIfDayChangedLocked(now: Long) {
     val zone = zoneProvider()
     if (!synced) {
-      val limit = settings.current().spendCapDailyRequests
+      val limit = readPersistedCap()
       applyLimitLocked(limit, now, zone)
       synced = true
-      dayTick.update { it + 1L }
-      return@withLock
+      if (limit != null) dayTick.update { it + 1L }
+      return
     }
-    val limit = activeLimit ?: return@withLock
+    val limit = activeLimit ?: return
     val changed = now >= activeWindowEnd || now < activeWindowStart || zone != activeZone
-    if (!changed) return@withLock
+    if (!changed) return
     applyLimitLocked(limit, now, zone)
     dayTick.update { it + 1L }
   }
