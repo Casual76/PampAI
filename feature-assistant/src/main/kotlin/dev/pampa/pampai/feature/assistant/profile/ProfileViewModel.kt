@@ -142,11 +142,13 @@ class ProfileViewModel private constructor(
         mutable.update { it.copy(message = "Non salvo valori che sembrano dati sensibili (codici, PIN, password). La correzione non è stata salvata.") }
       ResearchProfile.Correction.MemoryUnavailable ->
         mutable.update { it.copy(message = "La memoria è in sola lettura: la correzione non è stata salvata. Riprova quando torna disponibile.") }
+      ResearchProfile.Correction.Failed ->
+        mutable.update { it.copy(message = "La correzione non è stata salvata nella memoria (limite raggiunto o errore di scrittura). Riprova più tardi.") }
     }
   }
   internal fun forget(item: ProfileItem) = action {
     profile.forget(item.field); refreshExclusionsNow()
-    mutable.update { it.copy(detail = null, message = "Informazione dimenticata ed esclusa dai prossimi apprendimenti. Le app sorgenti non cambiano.") }
+    mutable.update { it.copy(detail = null, message = "Informazione dimenticata dal profilo e dalla memoria. Le app sorgenti non cambiano.") }
   }
   internal fun exclude(grant: SourceGrant) = action {
     profile.exclude(ProfileExclusion("source:${grant.id}", null, grant.id, null, false)); refreshExclusionsNow()

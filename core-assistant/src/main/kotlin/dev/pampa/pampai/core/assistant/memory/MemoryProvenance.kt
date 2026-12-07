@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.memory
 
+import android.content.Context
+
 /**
  * F12.pampai.3 (C11): l'**unica** lista degli strumenti che portano nel turno testo non scritto dall'utente (pagine,
  * notifiche, contatti, promemoria, calendario, schermo, posizione, app, musica, conversazioni passate). La usano sia
@@ -23,4 +25,44 @@ object MemoryProvenance {
 
   /** Vero se lo strumento [name] (con l'app [app] di mezzo, se c'e') porta dentro testo che l'utente non ha scritto. */
   fun readsExternal(name: String, app: String? = null): Boolean = app != null || name in EXTERNAL_READERS
+}
+
+/**
+ * F12.pampai.3 (R11): tiene traccia su disco (in `SharedPreferences`, senza toccare lo schema Room v8) degli id dei
+ * messaggi utente arrivati da «Condividi con Aria» senza conferma, per conversazione. Così «Rigenera» mantiene la
+ * guardia anche dopo il riavvio del processo, e la cancellazione della chat pulisce le proprie voci.
+ */
+class SharedMessageProvenance(private val context: Context) {
+  private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+  fun markShared(conversationId: Long, questionId: Long) {
+    synchronized(LOCK) {
+      val p = prefs()
+      val key = keyFor(conversationId)
+      val next = (p.getStringSet(key, null).orEmpty() + questionId.toString()).toSet()
+      p.edit().putStringSet(key, next).commit()
+    }
+  }
+
+  fun isShared(conversationId: Long, questionId: Long): Boolean = synchronized(LOCK) {
+    prefs().getStringSet(keyFor(conversationId), null)?.contains(questionId.toString()) == true
+  }
+
+  fun clearConversation(conversationId: Long) {
+    synchronized(LOCK) {
+      prefs().edit().remove(keyFor(conversationId)).commit()
+    }
+  }
+
+  fun clearAll() {
+    synchronized(LOCK) {
+      prefs().edit().clear().commit()
+    }
+  }
+
+  companion object {
+    const val PREFS_NAME = "pampai_memory_provenance"
+    private val LOCK = Any()
+    private fun keyFor(conversationId: Long): String = "share_$conversationId"
+  }
 }

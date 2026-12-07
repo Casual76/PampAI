@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.memory.AiMemory
+import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
 import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
 import dev.antigravity.fluidengine.ai.memory.AiMemoryPrompt
 import dev.antigravity.fluidengine.ai.memory.AiMemoryPromptBudget
@@ -68,6 +69,7 @@ import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.memory.MemoryExtractorGate
 import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
 import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
+import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.prompt.PreRouter
@@ -111,6 +113,8 @@ import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.sample
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -210,8 +214,11 @@ class AssistantEngine @Inject constructor(
 
   private val afterTurnRuns = ConcurrentHashMap<Long, MutableSet<AfterTurnRun>>()
 
-  /** C8: gli avvisi rimasti a meta' da un processo di prima si consegnano una volta sola per processo. */
+  /** C8/R9: gli avvisi rimasti a meta' da un processo di prima si consegnano una volta sola a successo ottenuto. */
   private val outboxReplayed = java.util.concurrent.atomic.AtomicBoolean(false)
+  private val outboxReplayMutex = Mutex()
+  /** R11: id dei messaggi utente arrivati da «Condividi» senza conferma (SharedPreferences, schema Room v8 intatto). */
+  private val shareProvenance = SharedMessageProvenance(context)
 
   private val turnContexts = MutableStateFlow<TurnContext?>(null)
 
@@ -285,6 +292,7 @@ class AssistantEngine @Inject constructor(
     var traced: PampaiToolContext? = null
     var estimate: ContextEstimate? = null
     var researchPrivate = false
+    var sourcedMemoryFenced = false
     var privacy: dev.pampa.pampai.core.assistant.research.TurnPrivacy? = null
     val imageInterpretations = java.util.Collections.synchronizedList(mutableListOf<RunImageInterpretation>())
     val recordInterpretation: (RunImageInterpretation) -> Unit = { imageInterpretations.add(it); Unit }
@@ -310,6 +318,10 @@ class AssistantEngine @Inject constructor(
       request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
       runtime.setActiveConversation(conversationId, request.surface, token)
       val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, now)
+      // R11: salva su disco la provenienza `share` della domanda per preservarla su «Rigenera» anche dopo riavvio.
+      if (request.source == "share" && !request.shareConfirmed && anchor !is Anchor.Regenerate) {
+        withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
+      }
       val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
       turn = started
       // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
@@ -337,7 +349,7 @@ class AssistantEngine @Inject constructor(
           }
           .distinctUntilChanged()
           .sample(300)
-          .collect { if (privacy?.requiresPrivacyFence != true && !researchPrivate) conversations.updatePartial(messageId, it) }
+          .collect { if (privacy?.requiresPrivacyFence != true && !researchPrivate && !sourcedMemoryFenced) conversations.updatePartial(messageId, it) }
       }
       persister = saver
 
@@ -418,8 +430,12 @@ class AssistantEngine @Inject constructor(
       // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
       // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
       val stored = conversations.conversation(conversationId)
-      // C11: la guardia protegge il turno condiviso non confermato, non i turni scritti dopo dall'utente nella stessa chat.
-      val isShareUnconfirmed = request.source == "share" && !request.shareConfirmed
+      // C11/R11: la guardia protegge il turno condiviso non confermato e la sua rigenerazione (anche dopo riavvio),
+      // non i turni scritti dopo dall'utente nella stessa chat.
+      val isShareUnconfirmed = !request.shareConfirmed && (
+        request.source == "share" ||
+          (anchor is Anchor.Regenerate && withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) })
+        )
       val toolContext = PampaiToolContext(
         app = context, zone = zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
         surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -460,8 +476,15 @@ class AssistantEngine @Inject constructor(
       } else {
         resolveSessionMemory(session, question, zone, now)
       }
-      // C2 (Opus P12): un fatto della ricerca che la memoria ha gia' messo nel prompt non torna dal profilo.
-      val profileBlock = turnPrivacy.promptBlockWithout { item -> memorySnapshot.memories.any { MemoryRoomSync.linked(it, item) } }
+      // C2/R2: un fatto della ricerca gia' nel prompt della memoria non entra due volte; e quando la cassaforte e'
+      // pronta, `aria_profile` non reinserisce fatti assenti, sostituiti o corretti diversamente nel book vivo.
+      val liveBookMemories = if (memoryUsed && memory.bookReady()) memory.listAiMemories() else null
+      val profileBlock = turnPrivacy.promptBlockWithout { item ->
+        memorySnapshot.memories.any { MemoryRoomSync.linked(it, item) } ||
+          (liveBookMemories != null && liveBookMemories.none { m ->
+            MemoryRoomSync.linked(m, item) && (!m.edited || m.text == MemoryRoomSync.researchText(item.field, item.value))
+          })
+      }
       val prompt = PromptBuilder.build(
         PromptContext(
           nowLabel = nowLabel(zone),
@@ -509,9 +532,13 @@ class AssistantEngine @Inject constructor(
       }
       val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
       val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
-      // C3: i ricordi con una fonte (prove, app, ricerca) nel prompt devono esserci ancora a ogni invio: una revoca fra la
-      // costruzione del prompt e l'HTTP ferma il turno invece di mandare il fatto revocato.
+      // C3/R4: i ricordi con una fonte (prove, app, ricerca) nel prompt devono restare vivi e con grant abilitati in
+      // `aria_grants` a ogni invio, dopo lo stream e fino al commit della risposta.
       val sourcedInPrompt = memorySnapshot.memories.filter { isSourced(it) }
+      if (sourcedInPrompt.isNotEmpty()) {
+        sourcedMemoryFenced = true
+        if (!memory.verifySourcedLive(sourcedInPrompt)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+      }
       val input = AskInput(
         question = question,
         mode = request.mode,
@@ -557,15 +584,21 @@ class AssistantEngine @Inject constructor(
           deepOffered = false),
         first, startTier)
       turnContexts.value = TurnContext(conversationId, estimate!!)
-      // A captured public turn can stream; a turn with possible private acquisition buffers all output.
-      val progress = if (turnPrivacy.requiresPrivacyFence) MutableStateFlow(live.value) else live
+      // A captured public turn can stream; a turn with possible private acquisition or sourced memories buffers output.
+      val progress = if (turnPrivacy.requiresPrivacyFence || sourcedInPrompt.isNotEmpty()) MutableStateFlow(live.value) else live
       val result = withContext(turnPrivacy) { orchestrator.ask(input, progress) }
       turnPrivacy.check()
+      if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(sourcedInPrompt)) {
+        throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+      }
       // Aspettarlo, non solo fermarlo: `cancel()` torna prima che la sua ultima scrittura sia finita.
       saver.cancelAndJoin()
       val finished = System.currentTimeMillis()
       val context = finalContext(lastCall.get(), result.log, ordered, estimate, result.answer)
       turnPrivacy.commit {
+        if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(sourcedInPrompt)) {
+          throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+        }
         synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
           conversations.acceptRead(conversationId, started.questionId.toString(), messageId, dispatchAttempt, call, it, output, finished)
         } }
@@ -590,9 +623,10 @@ class AssistantEngine @Inject constructor(
         result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
         result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
       val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
-      // C7: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
+      // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
+      // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
       val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && parts.isEmpty() && !isShareUnconfirmed &&
-        !locked && !request.fromExternalApp && !isTemporary && !onlyProvided
+        !locked && !request.fromExternalApp && !isTemporary && !onlyProvided && sourcedInPrompt.isEmpty()
       if (turnPrivacy.privateTurn) {
         // Un turno privato non resta nella storia in memoria; la sessione D4 = B della chat aperta resta com'e' (C9).
         memoryConversations.remove(conversationId)
@@ -668,20 +702,22 @@ class AssistantEngine @Inject constructor(
       }
       if (e is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied || e is dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) {
         withContext(NonCancellable) { persister?.cancelAndJoin() }
-        val partial = if (privacy?.requiresPrivacyFence == true || researchPrivate) null else (live.value as? AssistantState.Answering)?.partial
-        turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { privacy?.requiresPrivacyFence == true || researchPrivate }, imageInterpretations = imageInterpretations.toList()) }
+        val fenced = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+        val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
+        turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { fenced }, imageInterpretations = imageInterpretations.toList()) }
         live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, null, null, partial)
         return@coroutineScope ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
       }
       // Il parziale di questa domanda, dal suo flusso: quello del runtime puo' essere gia' di un'altra.
-      val partial = if (privacy?.requiresPrivacyFence == true || researchPrivate) null else (live.value as? AssistantState.Answering)?.partial
+      val fencedCancel = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+      val partial = if (fencedCancel) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) {
         persister?.cancelAndJoin()
         turn?.let { started ->
           runCatching {
             if (closeCancelledTurn(conversations, started, anchor !is Anchor.Continue, partial,
                 now, System.currentTimeMillis(), traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, imageInterpretations.toList())) {
-              if (privacy?.requiresPrivacyFence != true && !researchPrivate) keepCached(started, used)
+              if (!fencedCancel) keepCached(started, used)
             }
           }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
         }
@@ -691,16 +727,18 @@ class AssistantEngine @Inject constructor(
       live.value = AssistantState.Cancelled(question, partial)
       ExecutionResult(savedConversationId ?: -1L, question, null, null, cancelled = true)
     } catch (e: AssistantFailure) {
-      val partial = if (privacy?.requiresPrivacyFence == true || researchPrivate) null else (live.value as? AssistantState.Answering)?.partial
+      val fencedFail = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+      val partial = if (fencedFail) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) { persister?.cancelAndJoin() }
       val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
-      turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { privacy?.requiresPrivacyFence == true || researchPrivate }, detail, e.switches, imageInterpretations.toList()) }
+      turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { fencedFail }, detail, e.switches, imageInterpretations.toList()) }
       live.value = AssistantState.Failed(question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
       ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false)
     } catch (e: Throwable) {
+      val fencedErr = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
       Log.w(TAG, "domanda fallita", e)
       withContext(NonCancellable) { persister?.cancelAndJoin() }
-      turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, now, e.message ?: e::class.simpleName, traced, used.takeUnless { privacy?.requiresPrivacyFence == true || researchPrivate }, imageInterpretations = imageInterpretations.toList()) }
+      turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, now, e.message ?: e::class.simpleName, traced, used.takeUnless { fencedErr }, imageInterpretations = imageInterpretations.toList()) }
       live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, e as? AiError, null, null)
       ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
     }
@@ -743,8 +781,8 @@ class AssistantEngine @Inject constructor(
         leafId = turn.assistantId,
         conversation = used,
         policy = prev?.policy,
-        // Nessuno scambio nuovo: l'ultimo resta quello di prima, con la sua provenienza (C7).
-        lastTurnSafe = prev?.lastTurnSafe == true,
+        // R4 (Neon P4): conserva `lastTurnSafe` solo se questo turno si attaccava proprio alla foglia di `prev`.
+        lastTurnSafe = prev != null && prev.leafId == turn.historyLeafId && prev.lastTurnSafe,
       )
     }
   }
@@ -1120,7 +1158,14 @@ class AssistantEngine @Inject constructor(
           val after = budgets.foreground(target.policy, "memory-extract") {
             memory.afterTurn(memoryTurn, target.extractor)
           }
-          if (after.notices.isNotEmpty()) deliverNotices(messageId, after.notices.map { PersistedMemoryNotice.from(it) })
+          if (after.notices.isNotEmpty()) {
+            // R9: se la chat e' stata eliminata o il ramo e' cambiato dopo afterReply(), annulla subito nel book.
+            if (!outer.isActive || !conversations.isOnActivePath(conversationId, messageId)) {
+              rollbackAfterTurnNotices(after.notices)
+            } else {
+              deliverNotices(conversationId, messageId, after.notices)
+            }
+          }
         }
       } catch (e: CancellationException) {
         throw e
@@ -1134,25 +1179,60 @@ class AssistantEngine @Inject constructor(
     job.start()
   }
 
-  /** C8: gli avvisi entrano prima nel registro, poi sul messaggio; il registro si pulisce solo a card scritte. */
-  private suspend fun deliverNotices(messageId: Long, notices: List<PersistedMemoryNotice>) {
-    memory.recordOutbox(messageId, notices)
-    conversations.appendMemoryNotices(messageId, notices)
+  /** R9: annulla subito nel book gli avvisi di un dopo-turno il cui messaggio/ramo non e' piu' attivo. */
+  private suspend fun rollbackAfterTurnNotices(notices: List<AiMemoryNotice>) {
+    for (notice in notices) {
+      runCatching {
+        when {
+          notice.asking -> memory.answer(notice.id, accept = false)
+          notice.canUndo -> memory.undo(notice.id)
+        }
+      }
+    }
+  }
+
+  private suspend fun rollbackPersistedNotices(notices: List<PersistedMemoryNotice>) {
+    for (persisted in notices) {
+      runCatching {
+        val notice = persisted.toNotice()
+        when {
+          notice.asking -> memory.answer(persisted.id, accept = false)
+          notice.canUndo -> memory.undo(persisted.id)
+        }
+      }
+    }
+  }
+
+  /** C8/R9: gli avvisi entrano nell'outbox, poi sul messaggio se ancora sul ramo attivo; se no si annullano nel book. */
+  private suspend fun deliverNotices(conversationId: Long, messageId: Long, rawNotices: List<AiMemoryNotice>) {
+    val persisted = rawNotices.map { PersistedMemoryNotice.from(it) }
+    memory.recordOutbox(messageId, persisted)
+    val written = conversations.appendMemoryNoticesIfOnActivePath(conversationId, messageId, persisted)
+    if (!written) rollbackAfterTurnNotices(rawNotices)
     memory.clearOutbox(messageId)
   }
 
-  /** C8: gli avvisi rimasti a meta' da un processo morto fra la cassaforte e il messaggio arrivano alle loro card. */
-  private suspend fun replayOutboxOnce() {
-    if (!outboxReplayed.compareAndSet(false, true)) return
-    try {
-      for (entry in memory.pendingOutbox()) {
-        conversations.appendMemoryNotices(entry.messageId, entry.notices)
-        memory.clearOutbox(entry.messageId)
+  /**
+   * C8/R9: gli avvisi rimasti a meta' da un processo morto fra la cassaforte e il messaggio arrivano alle loro card
+   * anche all'apertura della chat (senza dover inviare una nuova domanda); se un messaggio e' sparito annulla nel book.
+   * Marca completato solo a consegna riuscita, cosi' un errore transitorio consente il ritentativo.
+   */
+  suspend fun replayOutboxOnce() {
+    if (outboxReplayed.get()) return
+    outboxReplayMutex.withLock {
+      if (outboxReplayed.get()) return
+      try {
+        for (entry in memory.pendingOutbox()) {
+          val written = conversations.appendMemoryNotices(entry.messageId, entry.notices)
+          if (!written) rollbackPersistedNotices(entry.notices)
+          memory.clearOutbox(entry.messageId)
+        }
+        outboxReplayed.set(true)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        // Errore transitorio: lascia outboxReplayed = false per ritentare al prossimo giro.
       }
-    } catch (e: CancellationException) {
-      throw e
-    } catch (_: Throwable) {
-      // Un registro che non si legge non ferma la domanda: gli avvisi restano dove sono.
     }
   }
 
@@ -1160,14 +1240,12 @@ class AssistantEngine @Inject constructor(
   private fun isSourced(memory: AiMemory): Boolean = !MemoryRepository.isPersonal(memory)
 
   /**
-   * C3: il provider con un controllo prima di ogni invio: i ricordi con una fonte che sono nel prompt devono esserci
-   * ancora nella memoria. Se una revoca li ha tolti, il turno si ferma come un turno privato invalidato.
+   * C3/R4: il provider con un controllo prima di ogni invio: i ricordi con una fonte che sono nel prompt devono esserci
+   * ancora nella memoria **e** avere tutti i loro grant ancora abilitati in `aria_grants`.
    */
   private fun memoryFenced(ready: ReadyProvider, sourced: List<AiMemory>): ReadyProvider {
-    val ids = sourced.map { it.id }.toSet()
     suspend fun check() {
-      val live = memory.listAiMemories().mapTo(HashSet()) { it.id }
-      if (!live.containsAll(ids)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+      if (!memory.verifySourcedLive(sourced)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
     }
     val original = ready.provider
     fun fencedRequest(request: ChatRequest) = request.copy(beforeDispatch = { wire ->
@@ -1220,6 +1298,7 @@ class AssistantEngine @Inject constructor(
     for (seen in session.shown.values) {
       val current = live[seen.id] ?: seen.takeIf { it.id in forgottenByHand && MemoryRepository.isPersonal(it) } ?: continue
       if (current.expired(now) || AiMemoryPolicy.looksSecret(current.text)) continue
+      if (isSourced(current) && !memory.verifySourcedLive(listOf(current))) continue
       kept[current.id] = current
       merged.putIfAbsent(current.id, current)
     }

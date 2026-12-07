@@ -226,6 +226,8 @@ class SessionController(
   }
 
   fun onHide() {
+    // R10: nascondere l'overlay chiude lo snapshot D4 della conversazione attiva.
+    conversationId.value?.let { runCatching { onSessionClosed(it) } }
     voicePreparation.cancel()
     draftGeneration++
     modelSelection.imageChoiceNeeded.value = false
@@ -235,6 +237,11 @@ class SessionController(
     eventsJob = null
     runtime.cancelListening()
     selecting.value = false
+  }
+
+  /** R10: chiamato da `PampaiSession.onDestroy()` per chiudere sempre lo snapshot D4 prima della chiusura. */
+  fun onDestroy() {
+    conversationId.value?.let { runCatching { onSessionClosed(it) } }
   }
 
   /** Il tasto indietro: chiude la selezione, poi la tastiera, poi la sessione (torna false). */

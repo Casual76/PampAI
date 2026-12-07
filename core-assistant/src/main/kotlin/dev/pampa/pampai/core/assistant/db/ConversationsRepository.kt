@@ -20,6 +20,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import java.io.File
 import java.util.UUID
@@ -261,6 +262,7 @@ class ConversationsRepository @Inject constructor(
   private val json: Json,
   private val db: PampaiDatabase,
 ) {
+  private val shareProvenance = SharedMessageProvenance(context)
 
   fun observeConversations(): Flow<List<Conversation>> = conversationDao.observeAll().map { list -> list.map { it.toModel() } }
 
@@ -714,7 +716,10 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteByConversation(conversationId)
       conversationDao.delete(conversationId)
     }
-    withContext(Dispatchers.IO) { files.forEach { runCatching { File(it).delete() } } }
+    withContext(Dispatchers.IO) {
+      files.forEach { runCatching { File(it).delete() } }
+      shareProvenance.clearConversation(conversationId)
+    }
   }
 
   /**
@@ -741,7 +746,10 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteAll()
       conversationDao.deleteAll()
     }
-    withContext(Dispatchers.IO) { File(context.filesDir, "attachments").deleteRecursively() }
+    withContext(Dispatchers.IO) {
+      File(context.filesDir, "attachments").deleteRecursively()
+      shareProvenance.clearAll()
+    }
   }
 
   private fun userMessage(conversationId: Long, text: String, mode: AskMode, now: Long, parentId: Long?) = MessageEntity(
@@ -789,17 +797,48 @@ class ConversationsRepository @Inject constructor(
     withContext(Dispatchers.IO) { paths.forEach { runCatching { File(it).delete() } } }
   }
 
-  /** Aggiunge o sostituisce per id le card memoria legate a un messaggio assistente in `messages.memoryNoticesJson`. */
-  suspend fun appendMemoryNotices(messageId: Long, added: List<PersistedMemoryNotice>) {
-    if (added.isEmpty()) return
-    db.withTransaction {
-      val entity = messageDao.get(messageId) ?: return@withTransaction
+  /**
+   * Aggiunge o sostituisce per id le card memoria legate a un messaggio assistente in `messages.memoryNoticesJson`.
+   * R9: torna `true` se il messaggio esiste ed e' stato aggiornato (o [added] e' vuoto), `false` se e' sparito.
+   */
+  suspend fun appendMemoryNotices(messageId: Long, added: List<PersistedMemoryNotice>): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
       val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
       for (item in added) {
         val idx = existing.indexOfFirst { it.id == item.id }
         if (idx >= 0) existing[idx] = item else existing += item
       }
       messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
+    }
+  }
+
+  /**
+   * R9: aggiunge le card memoria su [messageId] nella stessa transazione in cui verifica che la conversazione e il
+   * messaggio esistano ancora sul ramo attivo. Torna `false` se la chat e' stata cancellata o il ramo e' cambiato.
+   */
+  suspend fun appendMemoryNoticesIfOnActivePath(
+    conversationId: Long,
+    messageId: Long,
+    added: List<PersistedMemoryNotice>,
+  ): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val conversation = conversationDao.get(conversationId) ?: return@withTransaction false
+      val all = messageDao.listByConversation(conversationId)
+      if (MessageTree.path(all, conversation.activeLeafId).none { it.message.id == messageId }) {
+        return@withTransaction false
+      }
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
     }
   }
 

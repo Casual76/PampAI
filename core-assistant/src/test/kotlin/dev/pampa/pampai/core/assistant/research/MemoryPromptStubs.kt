@@ -13,6 +13,8 @@ import io.mockk.every
 internal fun stubMemoryPrompt(memory: MemoryRepository, text: String) {
   coEvery { memory.prompt(any(), any(), any()) } returns AiMemoryPrompt(text, text.length / 4, emptyList())
   coEvery { memory.listAiMemories() } returns emptyList()
+  coEvery { memory.bookReady() } returns false
+  coEvery { memory.verifySourcedLive(any()) } returns true
   every { memory.manuallyForgottenIds() } returns emptySet()
   coEvery { memory.pendingOutbox() } returns emptyList()
 }

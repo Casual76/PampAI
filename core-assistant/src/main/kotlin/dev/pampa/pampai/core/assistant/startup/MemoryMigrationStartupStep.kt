@@ -12,13 +12,13 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
-import dev.pampa.pampai.core.assistant.db.RecoveryKind
 import dev.pampa.pampai.core.assistant.db.readArchiveState
 import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
 import dev.pampa.pampai.core.assistant.memory.MemoryVault
 import dev.pampa.pampai.core.assistant.memory.MemoryVaultState
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import java.io.File
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -68,6 +68,7 @@ class MemoryMigrationStartupStep internal constructor(
   private val archiveNameProvider: () -> String,
   private val prefsProvider: () -> SharedPreferences,
   private val appLabelProvider: (String) -> String?,
+  attachEagerly: Boolean = true,
 ) : DataStartupStep {
 
   @Inject
@@ -95,6 +96,7 @@ class MemoryMigrationStartupStep internal constructor(
     },
     prefsProvider = { context.getSharedPreferences(MemoryMigrationStartupStep.PREFS_NAME, Context.MODE_PRIVATE) },
     appLabelProvider = { pkg -> ProfileFieldLabels.appLabel(context, pkg) },
+    attachEagerly = false,
   )
 
   override val key: String = KEY
@@ -110,8 +112,26 @@ class MemoryMigrationStartupStep internal constructor(
 
   private val mutex = Mutex()
   private val statusFlow = MutableStateFlow(MemoryMigrationStatus())
+  private val preparerRuns = AtomicInteger(0)
 
   val status: StateFlow<MemoryMigrationStatus> = statusFlow.asStateFlow()
+
+  init {
+    if (attachEagerly) attachTo(vaultProvider())
+  }
+
+  private fun attachTo(vault: MemoryVault) {
+    vault.addBeforeOpenGuard(MemoryVault.ARCHIVE_DEFENSE_GUARD) {
+      defense(dbProvider(), recoveryProvider())
+    }
+    vault.addPreparer(KEY) { book ->
+      preparerRuns.incrementAndGet()
+      val outcome = migrateWith(book)
+      if (outcome.blockedReason in FATAL_PREPARE_REASONS) {
+        throw IllegalStateException(outcome.blockedReason)
+      }
+    }
+  }
 
   override suspend fun run() {
     migrateIfReady()
@@ -126,32 +146,36 @@ class MemoryMigrationStartupStep internal constructor(
    */
   suspend fun migrateIfReady(): MemoryMigrationStatus = withContext(Dispatchers.IO) {
     val vault = vaultProvider()
-    vault.addPreparer(KEY) { book -> migrateWith(book) }
+    attachTo(vault)
     val archive = archiveNameProvider()
 
-    // C5: le difese prima di aprire la cassaforte (se c'e' ancora qualcosa da passare).
+    // C5/R7: le difese prima di aprire la cassaforte (anche quando i segni nelle prefs dicono 7).
     val blocked = mutex.withLock {
       guarded {
         val prefs = prefsProvider()
         val memoriesDone = prefs.getInt(memoriesMarkKey(archive), 0) >= TARGET_VERSION
         val profileDone = prefs.getInt(profileMarkKey(archive), 0) >= TARGET_VERSION
-        if (memoriesDone && profileDone) {
-          null
-        } else {
-          defense(dbProvider(), recoveryProvider())?.let { reason ->
-            publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
-          }
+        defense(dbProvider(), recoveryProvider())?.let { reason ->
+          publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
         }
       }
     }
     if (blocked != null) return@withContext blocked
 
     vault.bindArchive(archive)
+    val runsBefore = preparerRuns.get()
     val vaultState = vault.ensureOpen()
     if (vaultState !is MemoryVaultState.Ready) {
+      // R7: preserva il motivo specifico pubblicato dal preparatore (es. write_failed / verify_failed).
+      val current = statusFlow.value
+      if (preparerRuns.get() != runsBefore && current.blockedReason != null) {
+        return@withContext current
+      }
       // Difesa cassaforte illeggibile: non migra, non segna nulla, non blocca DataStartup.
       return@withContext publish(MemoryMigrationStatus(blockedReason = BLOCKED_VAULT_UNREADABLE))
     }
+    // R6: se ensureOpen() ha appena eseguito il preparatore, non ripetere migrateWith nella stessa chiamata.
+    if (preparerRuns.get() != runsBefore) return@withContext statusFlow.value
     migrateWith(vaultState.book)
   }
 
@@ -180,12 +204,18 @@ class MemoryMigrationStartupStep internal constructor(
     var memoriesDone = prefs.getInt(memoriesKey, 0) >= TARGET_VERSION
     var profileDone = prefs.getInt(profileKey, 0) >= TARGET_VERSION
 
-    // C5: la cassaforte si e' persa da sola (segni a 7 intatti)? La sentinella del passaggio A non c'e' piu'.
-    if (memoriesDone || profileDone) {
-      val probe = book.importLegacy(listOf(SENTINEL))
-      if (probe.alreadyImported == 0) {
-        // Prima si tolgono i segni: se il nuovo passaggio si interrompe, si ritenta al prossimo avvio.
-        check(prefs.edit().remove(memoriesKey).remove(profileKey).commit()) { "segni del passaggio non aggiornati" }
+    val db = dbProvider()
+    defense(db, recoveryProvider())?.let { reason ->
+      return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
+    }
+
+    // C5/R6: rilevamento puramente in sola lettura della cassaforte persa da sola (nessuna sentinella mutante!).
+    if ((memoriesDone || profileDone) && book.memories.value.isEmpty() && book.exclusions.value.isEmpty()) {
+      if (hasMigratableRoomData(db)) {
+        // Prima si tolgono i segni: se commit() fallisce non si scrive niente nel book e si ritenta al prossimo giro.
+        if (!prefs.edit().remove(memoriesKey).remove(profileKey).commit()) {
+          return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = BLOCKED_WRITE_FAILED))
+        }
         memoriesDone = false
         profileDone = false
       }
@@ -195,13 +225,9 @@ class MemoryMigrationStartupStep internal constructor(
       return publish(MemoryMigrationStatus(memoriesMigrated = true, profileMigrated = true))
     }
 
-    val db = dbProvider()
-    defense(db, recoveryProvider())?.let { reason ->
-      return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
-    }
-
-    // Passaggio A: vecchi ricordi (`memories WHERE forgotten = 0` -> `book.importLegacy`), con la sentinella.
+    // Passaggio A: vecchi ricordi (`memories WHERE forgotten = 0` -> `book.importLegacy`), senza sentinella mutante.
     var verifyFailed = false
+    var writeFailed = false
     if (!memoriesDone) {
       val rows = db.memories().listActiveForMigration().map { entity ->
         AiMemoryLegacyRow(
@@ -211,7 +237,7 @@ class MemoryMigrationStartupStep internal constructor(
           sourceConversationId = entity.sourceConversationId,
           pinned = entity.pinned,
         )
-      } + SENTINEL
+      }
       val res = book.importLegacy(rows)
       val accounted = res.imported + res.alreadyImported + res.duplicates + res.empty
       // Opus P1: oltre al conto, ogni riga non vuota deve davvero esserci (con il suo id o come doppione di un testo).
@@ -226,6 +252,8 @@ class MemoryMigrationStartupStep internal constructor(
       if (accounted == rows.size && !verifyFailed) {
         if (prefs.edit().putInt(memoriesKey, TARGET_VERSION).commit()) {
           memoriesDone = true
+        } else {
+          writeFailed = true
         }
       }
     }
@@ -293,6 +321,8 @@ class MemoryMigrationStartupStep internal constructor(
         if (accounted == profileRows.size) {
           if (prefs.edit().putInt(profileKey, TARGET_VERSION).commit()) {
             profileDone = true
+          } else {
+            writeFailed = true
           }
         }
       }
@@ -304,6 +334,7 @@ class MemoryMigrationStartupStep internal constructor(
         profileMigrated = profileDone,
         profileBlockedByUnmapped = unmappedCount,
         blockedReason = when {
+          writeFailed -> BLOCKED_WRITE_FAILED
           verifyFailed -> BLOCKED_VERIFY_FAILED
           unmappedCount > 0 -> BLOCKED_UNMAPPED_EXCLUSIONS
           else -> null
@@ -312,22 +343,20 @@ class MemoryMigrationStartupStep internal constructor(
     )
   }
 
-  /**
-   * Le difese (C5): un avviso di recupero aperto; oppure `memories` vuota con una storia di recupero scritta su disco
-   * (anche se l'avviso e' gia' stato chiuso), un archivio messo da parte o file `broken-*`. Null se si puo' passare.
-   */
-  private suspend fun defense(db: PampaiDatabase, recovery: DatabaseRecovery): String? {
-    // Difesa 1a: avviso aperto di problema (CORRUPTION_SEEN / BACKUP_FAILED).
-    if (recovery.notice.value != null) return BLOCKED_RECOVERY_NOTICE
-    // Difesa 1b: tabella memories vuota con un archivio sospetto.
-    if (db.memories().countAll() != 0) return null
-    val history = recovery.persistentHistory()
-    val suspiciousHistory = history == RecoveryKind.RESET || history == RecoveryKind.KEPT_IN_PLACE || history == RecoveryKind.FRESH_START
-    val dir = dbDirProvider()
-    val setAside = dir != null && runCatching { readArchiveState(dir).setAside.isNotEmpty() }.getOrDefault(true)
-    if (suspiciousHistory || setAside || hasBrokenArchiveFiles(dir)) return BLOCKED_EMPTY_WITH_BROKEN
-    return null
+  /** R6: vero se Room contiene almeno un dato migrabile (ricordo attivo, fatto profilo attivo o esclusione mappata). */
+  private suspend fun hasMigratableRoomData(db: PampaiDatabase): Boolean {
+    if (db.memories().listActiveForMigration().any { AiMemoryProposal.cleanText(it.text) != null }) return true
+    val durable = db.durable()
+    if (durable.allProfile().any { it.status == MemoryRoomSync.ACTIVE && AiMemoryProposal.cleanText(it.value) != null }) return true
+    if (durable.exclusions().any { !ProfileFieldLabels.isUnmappedForMigration(it) }) return true
+    return false
   }
+
+  /**
+   * Le difese (C5/R7): delega all'unica verifica condivisa con [MemoryVault].
+   */
+  private suspend fun defense(db: PampaiDatabase, recovery: DatabaseRecovery): String? =
+    MemoryVault.archiveDefenseReason(db, recovery, dbDirProvider())
 
   private fun publish(status: MemoryMigrationStatus): MemoryMigrationStatus {
     statusFlow.value = status
@@ -353,11 +382,12 @@ class MemoryMigrationStartupStep internal constructor(
     /** C5 (Opus P1): il conto tornava ma qualche ricordo atteso non c'e': nessun segno. */
     const val BLOCKED_VERIFY_FAILED = "verify_failed"
 
-    /**
-     * La sentinella del passaggio A: una riga vuota (non diventa mai un ricordo) il cui segno resta nella cassaforte.
-     * Se i segni dicono 7 ma la sentinella non c'e', la cassaforte si e' persa da sola: si ripassa (C5).
-     */
-    private val SENTINEL = AiMemoryLegacyRow(id = -1L, text = "", createdAtMillis = 0L, sourceConversationId = null, pinned = false)
+    private val FATAL_PREPARE_REASONS = setOf(
+      BLOCKED_WRITE_FAILED,
+      BLOCKED_VERIFY_FAILED,
+      BLOCKED_RECOVERY_NOTICE,
+      BLOCKED_EMPTY_WITH_BROKEN,
+    )
 
     internal fun memoriesMarkKey(archive: String): String = "$archive|memoriaPassata"
     internal fun profileMarkKey(archive: String): String = "$archive|profiloPassato"

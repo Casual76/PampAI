@@ -134,6 +134,8 @@ interface DurableDao {
   @Query("UPDATE aria_profile SET status=:status WHERE id=:id AND status='PENDING'") suspend fun settlePending(id: String, status: String)
   /** F12.pampai.3 (C2): un fatto della ricerca corretto a mano nella memoria non torna dal profilo. Solo una query. */
   @Query("UPDATE aria_profile SET status='SUPERSEDED' WHERE id=:id AND status IN ('ACTIVE','PENDING')") suspend fun supersedeItem(id: String)
+  /** F12.pampai.3 (R2): riattiva un fatto del profilo superato da un aggiornamento annullato con «Annulla». Solo una query. */
+  @Query("UPDATE aria_profile SET status='ACTIVE' WHERE id=:id AND status='SUPERSEDED'") suspend fun reactivateSuperseded(id: String)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE (:field IS NULL OR field=:field)") suspend fun forgetField(field: String?)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE (:field IS NULL OR field=:field) AND (:grant IS NULL OR grantId=:grant) AND (:record IS NULL OR recordKey=:record)))") suspend fun forgetDependents(field: String?, grant: String?, record: String?)
   @Query("DELETE FROM aria_evidence WHERE (:field IS NULL OR field=:field) AND (:grant IS NULL OR grantId=:grant) AND (:record IS NULL OR recordKey=:record)") suspend fun forgetEvidence(field: String?, grant: String?, record: String?)

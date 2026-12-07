@@ -97,11 +97,9 @@ class MemoryDefensesTest {
       assertEquals("Con $kind memoriaPassata resta 0", 0, s.memoriesMark())
       assertEquals("Con $kind profiloPassato resta 0", 0, s.profileMark())
       assertEquals(MemoryMigrationStartupStep.BLOCKED_RECOVERY_NOTICE, s.status.value.blockedReason)
-      // F12.pampai.3 C5: con un avviso aperto la cassaforte non si apre nemmeno.
+      // F12.pampai.3 C5/R7: con un avviso aperto la cassaforte non si apre mai, nemmeno chiamando ensureOpen() direttamente.
       assertEquals("Con $kind la cassaforte non si apre", MemoryVaultState.NotOpened, vault.state.value)
-      // E se qualcun altro la apre, il passaggio (preparativo) resta fermo lo stesso.
-      val book = (vault.ensureOpen() as MemoryVaultState.Ready).book
-      assertTrue("Con $kind niente entra nel book", book.memories.value.isEmpty())
+      assertTrue("Con $kind ensureOpen() fallisce chiuso senza aprire il book", vault.ensureOpen() is MemoryVaultState.Unreadable)
       assertEquals(0, s.memoriesMark())
     }
   }
@@ -119,10 +117,9 @@ class MemoryDefensesTest {
     assertEquals(0, s.memoriesMark())
     assertEquals(0, s.profileMark())
     assertEquals(MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN, s.status.value.blockedReason)
-    // F12.pampai.3 C5: su un archivio sospetto la cassaforte non si apre nemmeno.
+    // F12.pampai.3 C5/R7: su un archivio sospetto la cassaforte non si apre mai, nemmeno con ensureOpen() diretto.
     assertEquals(MemoryVaultState.NotOpened, vault.state.value)
-    val book = (vault.ensureOpen() as MemoryVaultState.Ready).book
-    assertTrue(book.memories.value.isEmpty())
+    assertTrue("Su archivio sospetto ensureOpen() fallisce chiuso", vault.ensureOpen() is MemoryVaultState.Unreadable)
     assertEquals(0, s.profileMark())
   }
 
@@ -164,17 +161,21 @@ class MemoryDefensesTest {
     assertEquals(listOf("Suona la chitarra acustica"), observed.map { it.text })
     assertTrue(repo.prompt("che strumento suona?").text.contains("chitarra acustica"))
 
-    // Tutte le mutazioni vengono rifiutate senza scrivere su Room ne' sulla cassaforte.
+    // Le mutazioni ordinarie vengono rifiutate senza scrivere su Room ne' sulla cassaforte.
     assertEquals(
       AiMemoryProposalResult.OutcomeNotAllowed,
       repo.remember(AiMemoryProposal("Nuovo fatto"), AiMemorySource.Manual, confirmed = true).result,
     )
     assertFalse(repo.forget(observed.single().id))
-    assertEquals(0, repo.forgetAll())
     assertFalse(repo.setAutoSave(true))
     assertEquals(0, writeCalls)
     assertEquals(0, deleteCalls)
     assertEquals(1, db.memories().listAll().size)
+    // R4: forgetAll() a cassaforte illeggibile aggiorna subito Room (e resta nel journal) senza toccare il file cassaforte.
+    assertEquals(0, repo.forgetAll())
+    assertEquals(0, writeCalls)
+    assertEquals(0, deleteCalls)
+    assertTrue(db.memories().listAll().isEmpty())
   }
 
   @Test

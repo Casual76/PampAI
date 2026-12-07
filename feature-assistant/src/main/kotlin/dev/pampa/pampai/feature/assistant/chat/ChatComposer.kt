@@ -33,6 +33,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -81,8 +82,10 @@ import kotlinx.coroutines.flow.emptyFlow
  * messaggio intero, e dopo una rotazione ricominciare la correzione costa un tocco.
  */
 @Stable
-internal class ComposerState(text: String = "") {
+internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var text by mutableStateOf(text)
+  /** R11: la provenienza della bozza (`app` o `share`), salvata insieme al testo nel Saver. */
+  var source by mutableStateOf(source)
   var editing by mutableStateOf<Message?>(null)
     private set
 
@@ -90,28 +93,40 @@ internal class ComposerState(text: String = "") {
   fun startEditing(message: Message) {
     editing = message
     text = message.text
+    source = SOURCE_APP
   }
 
   /** Niente correzione: se il campo e' ancora la domanda di prima si svuota, se l'ha cambiata resta. */
   fun cancelEditing() {
     val original = editing?.text
     editing = null
-    if (text == original) text = ""
+    if (text == original) {
+      text = ""
+      source = SOURCE_APP
+    }
   }
 
   /** Un testo che arriva da fuori si aggiunge a quello gia' scritto, non lo cancella. */
-  fun fill(value: String) {
+  fun fill(value: String, source: String = SOURCE_APP) {
     text = if (text.isBlank()) value else text.trimEnd() + "\n\n" + value
+    if (source == SOURCE_SHARE) this.source = SOURCE_SHARE
   }
 
   /** La domanda e' partita (o e' in coda): campo vuoto, nessuna correzione in corso. */
   fun sent() {
     text = ""
     editing = null
+    source = SOURCE_APP
   }
 
   companion object {
-    val Saver: Saver<ComposerState, String> = Saver(save = { it.text }, restore = { ComposerState(it) })
+    const val SOURCE_APP = "app"
+    const val SOURCE_SHARE = "share"
+
+    val Saver: Saver<ComposerState, Any> = listSaver(
+      save = { listOf(it.text, it.source) },
+      restore = { saved -> ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }) },
+    )
   }
 }
 
@@ -266,7 +281,10 @@ internal fun Composer(
   AssistantComposer(
     modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
     value = text,
-    onValueChange = { composer.text = it },
+    onValueChange = {
+      composer.text = it
+      if (it.isEmpty() && state.attachments.isEmpty()) composer.source = ComposerState.SOURCE_APP
+    },
     backdrop = backdrop,
     action = if (preparingSend || model.preparingVoice) FluidComposerAction.Stop else fluidComposerAction(hasInput = hasInput, busy = busy, listening = voiceActive, speaking = model.speaking),
     preparing = preparingSend || model.preparingVoice,

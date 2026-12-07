@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.memory
 import android.content.Context
 import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.saveable.SaverScope
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -52,6 +53,7 @@ import dev.pampa.pampai.feature.assistant.profile.ProfileState
 import dev.pampa.pampai.feature.assistant.session.SessionController
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import java.util.concurrent.CopyOnWriteArrayList
@@ -102,6 +104,7 @@ class MemoryR2UiTest {
     conversations: ConversationsRepository = mockk(relaxed = true),
     engine: AssistantEngine = mockk(relaxed = true),
     active: Long? = null,
+    savedStateHandle: SavedStateHandle = SavedStateHandle(),
   ): ChatRig {
     val modelSelection = mockk<ModelSelection>(relaxed = true)
     every { modelSelection.state } returns MutableStateFlow(ModelPickerState())
@@ -132,6 +135,7 @@ class MemoryR2UiTest {
       context = context, conversations = conversations, memory = memory, runtime = runtime, engine = engine,
       reader = mockk(relaxed = true), settingsStore = settingsStore, keyStore = keyStore, catalogs = catalogs,
       pampaiSettings = pampaiSettings, registryHolder = RegistryHolder(), remote = remote,
+      savedStateHandle = savedStateHandle,
     )
     return ChatRig(vm, runtime, engine, preflights)
   }
@@ -171,10 +175,10 @@ class MemoryR2UiTest {
 
   @Test
   fun r9ChatLoadReplaysOutbox() {
-    assertTrue(
-      "AssistantEngine deve esporre replayOutboxOnce per la ripresa all'avvio/apertura chat",
-      AssistantEngine::class.java.methods.any { it.name == "replayOutboxOnce" },
-    )
+    val engine = mockk<AssistantEngine>(relaxed = true)
+    chatRig(quietMemory(), engine = engine)
+    idle()
+    coVerify(atLeast = 1) { engine.replayOutboxOnce() }
   }
 
   // --- R10 (onHide/onDestroy overlay + card corretta disattiva Annulla dopo riavvio) ---
@@ -201,10 +205,9 @@ class MemoryR2UiTest {
     controller.onHide()
     runCurrent()
     assertEquals("onHide chiude lo snapshot D4 della conversazione attiva", listOf(42L), closed)
-    assertTrue(
-      "SessionController deve esporre onDestroy per PampaiSession.onDestroy()",
-      SessionController::class.java.methods.any { it.name == "onDestroy" },
-    )
+    controller.onDestroy()
+    runCurrent()
+    assertEquals("onDestroy chiude lo snapshot D4 della conversazione attiva", listOf(42L, 42L), closed)
   }
 
   @Test
@@ -262,14 +265,25 @@ class MemoryR2UiTest {
 
   @Test
   fun r11DraftSourceSurvivesProcess() {
-    assertTrue(
-      "ChatViewModel deve salvare draftSource in SavedStateHandle",
-      ChatViewModel::class.java.constructors.any { c -> c.parameterTypes.any { it == SavedStateHandle::class.java } },
-    )
-    assertTrue(
-      "ComposerState deve conservare la provenienza (source) nel proprio Saver",
-      ComposerState::class.java.declaredFields.any { it.name == "source" },
-    )
+    // 1. SavedStateHandle conserva draftSource attraverso ricreazione del ChatViewModel (morte del processo).
+    val handle = SavedStateHandle()
+    val rig1 = chatRig(quietMemory(), savedStateHandle = handle)
+    rig1.vm.markNextShare()
+    val rig2 = chatRig(quietMemory(), savedStateHandle = handle)
+    every { rig2.runtime.submitIfCurrent(any(), any(), any()) } returns true
+    rig2.vm.viewModelScope.launch { rig2.vm.send("Bozza condivisa ripristinata") }
+    idle()
+    assertEquals("Dopo morte del processo SavedStateHandle conserva source=share", listOf("share"), rig2.preflights.map { it.source })
+
+    // 2. ComposerState.Saver conserva sia text sia source.
+    val original = ComposerState("Testo condiviso da salvare", ComposerState.SOURCE_SHARE)
+    val scope = SaverScope { true }
+    val saved = with(ComposerState.Saver) { scope.save(original) }
+    assertNotNull(saved)
+    val restored = ComposerState.Saver.restore(saved!!)
+    assertNotNull(restored)
+    assertEquals("Testo condiviso da salvare", restored!!.text)
+    assertEquals(ComposerState.SOURCE_SHARE, restored.source)
   }
 
   @Test

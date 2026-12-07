@@ -90,6 +90,9 @@ class MemoryRepository private constructor(
    */
   private val manuallyForgotten = ConcurrentHashMap<String, AiMemory>()
 
+  /** R12: le app delle prove delle domande di ricerca ancora `pending` (anche multi-app con `source.app == null`). */
+  private val pendingEvidenceApps = ConcurrentHashMap<String, Set<String>>()
+
   private val noProblem = MutableStateFlow<MemoryVaultProblem?>(null)
 
   /** Problema corrente di apertura della cassaforte, o null se pronta / non ancora aperta. */
@@ -191,6 +194,7 @@ class MemoryRepository private constructor(
   /**
    * Il blocco dei ricordi per il prompt della domanda [question] (`book.prompt(question)`).
    * Con cassaforte illeggibile ripiega in sola lettura sui ricordi non dimenticati e non segreti di Room.
+   * R4: filtra qualsiasi ricordo di fonte i cui `grant` in `aria_grants` non siano piu' `enabled == true`.
    */
   suspend fun prompt(
     question: String,
@@ -200,11 +204,34 @@ class MemoryRepository private constructor(
     val v = vault
     if (v != null) {
       return when (val state = v.ensureOpen()) {
-        is MemoryVaultState.Ready -> state.book.prompt(question, budget, language)
+        is MemoryVaultState.Ready -> {
+          val raw = state.book.prompt(question, budget, language)
+          val enabledGrants = activeGrants(raw.memories) ?: return raw
+          val kept = raw.memories.filter { isGrantAllowed(it, enabledGrants) }
+          when {
+            kept.size == raw.memories.size -> raw
+            kept.isEmpty() -> AiMemoryPrompt.Empty
+            else -> AiMemoryPrompt.build(kept, budget, language, zone)
+          }
+        }
         is MemoryVaultState.Unreadable, MemoryVaultState.NotOpened -> fallbackPrompt(budget, language)
       }
     }
     return fallbackPrompt(budget, language)
+  }
+
+  /**
+   * R4: verifica che tutti i ricordi di fonte [sourced] siano ancora vivi nella memoria **e** che tutti i loro grant
+   * risultino ancora `enabled == true` in `aria_grants`.
+   */
+  suspend fun verifySourcedLive(sourced: Collection<AiMemory>): Boolean {
+    if (sourced.isEmpty()) return true
+    val liveById = listAiMemories().associateBy { it.id }
+    val enabledGrants = activeGrants(sourced)
+    return sourced.all { m ->
+      val live = liveById[m.id] ?: return@all false
+      isGrantAllowed(live, enabledGrants) && isGrantAllowed(m, enabledGrants)
+    }
   }
 
   /** Compatibilita': restituisce il testo del blocco memoria per [question] (vuoto se nessun ricordo c'entra). */
@@ -239,23 +266,28 @@ class MemoryRepository private constructor(
    * Un fatto della ricerca (la riga `aria_profile` [itemId], ancora in attesa) entra nella memoria (C2): da qui in poi
    * l'unica autorita' e' la memoria. Salvato (o confermato con Ricorda) diventa usabile anche dalla ricerca; in attesa
    * resta invisibile a tutti; un doppione resta sostituito; un rifiuto lo dimentica. Un'app bloccata non propone
-   * nemmeno dalla ricerca sui suoi dati (C12).
+   * nemmeno dalla ricerca sui suoi dati, incluse le inferenze multi-app con `source.app == null` (C12/R12).
    */
   suspend fun rememberResearch(itemId: String, proposal: AiMemoryProposal, source: AiMemorySource): AiMemoryOutcome {
     val book = readyBookOrNull() ?: return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
-    val app = source.app
-    if (app != null && app in book.blockedApps.value) {
+    val apps = (listOfNotNull(source.app) + proposal.evidence.mapNotNull { it.app }).toSet()
+    val blocked = book.blockedApps.value
+    if (apps.any { it in blocked }) {
       sync.settle(itemId, MemoryRoomSync.FORGOTTEN)
       return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
     }
     val outcome = book.remember(proposal, source, confirmed = false)
+    if (outcome.result == AiMemoryProposalResult.OutcomePending && apps.isNotEmpty()) {
+      outcome.notice?.id?.let { pendingEvidenceApps[it] = apps }
+    }
+    val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
     val status = when (outcome.result) {
       AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated -> MemoryRoomSync.ACTIVE
       AiMemoryProposalResult.OutcomePending -> null
       AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept -> MemoryRoomSync.SUPERSEDED
       else -> MemoryRoomSync.FORGOTTEN
     }
-    status?.let { sync.settle(itemId, it) }
+    status?.let { sync.settle(itemId, it, updated = updated) }
     return outcome
   }
 
@@ -265,8 +297,8 @@ class MemoryRepository private constructor(
       if (book == null) return null
       val before = book.memories.value.firstOrNull { it.id == id }
       val fixed = book.correct(id, text) ?: return null
-      // C6 (Opus P8): il testo corretto vale anche in Room, cosi' in sola lettura o dopo un recupero non torna il vecchio.
-      sync.corrected(id, fixed.text)
+      // C6/R8: il testo corretto vale anche in Room, inclusi i gemelli deduplicati.
+      sync.corrected(id, fixed.text, previousText = before?.text)
       if (before != null && before.text != fixed.text) sync.supersededInResearch(before)
       return fixed
     }
@@ -322,7 +354,10 @@ class MemoryRepository private constructor(
       val after = book.memories.value.map { it.id }.toSet()
       val removed = all.filter { it.id !in after }
       sync.forgotten(removed.filter { r -> predicted.none { it.id == r.id } })
-      if (exclusion != null) sync.excludedInResearch(exclusion, removed)
+      if (exclusion != null) {
+        sync.excludedInResearch(exclusion, removed)
+        sync.forgetPendingMatching(exclusion)
+      }
       if (gone && !exclude && isPersonal(target)) manuallyForgotten[id] = target
       if (exclusion != null) dropManuallyForgotten(exclusion)
       return gone
@@ -335,65 +370,118 @@ class MemoryRepository private constructor(
   suspend fun forgetAndExclude(id: String): Boolean = forget(id, exclude = true)
 
   /**
-   * «Dimentica campo» dal Profilo della ricerca (C2): toglie dalla memoria **tutti** i ricordi con l'argomento [key]
+   * «Dimentica campo» dal Profilo della ricerca (C2/R3): toglie dalla memoria **tutti** i ricordi con l'argomento [key]
    * (anche quelli detti dall'utente), con la fonte [grant] e il dato [record] se dati, senza aggiungere un'esclusione
-   * che l'utente non ha chiesto.
+   * che l'utente non ha chiesto. Passa dal registro durevole anche se la cassaforte e' illeggibile (R3).
    */
   suspend fun forgetKey(key: String, grant: String? = null, record: String? = null): Int {
-    val book = readyBookOrNull() ?: return 0
-    val probe = AiMemoryExclusion(key = key, grant = grant, record = record)
-    val targets = book.memories.value.filter { probe.matches(it.key, it.source.app, it.evidence) }
-    sync.forgotten(targets)
-    var removed = 0
-    for (m in targets) if (book.forget(m.id)) removed++
-    return removed
+    val v = vault ?: run {
+      sync.forgetKeyInRoom(key, grant, record)
+      return 0
+    }
+    return v.withDurableIntent(
+      intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_KEY, key = key, grant = grant, record = record),
+      onUnreadable = {
+        sync.forgetKeyInRoom(key, grant, record)
+        0
+      },
+      onAlreadyApplied = { 0 },
+      applyOnReady = { book -> sync.forgetKey(book, key, grant, record) },
+    )
   }
 
   /**
    * Dimentica tutto nella cassaforte e marca dimenticate tutte le righe legacy in Room e `aria_profile` (prima Room).
-   * Con la cassaforte illeggibile la richiesta resta nel registro e vale alla riapertura (C3).
+   * Registra l'intento prima della scrittura sul book e aggiorna subito Room anche a cassaforte illeggibile (C3/R4/R5).
    */
   suspend fun forgetAll(): Int {
     val v = vault
     if (v != null) {
-      val book = readyBookOrNull() ?: run {
-        journal(MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_ALL))
-        return 0
-      }
       manuallyForgotten.clear()
-      return sync.forgetAll(book)
+      return v.withDurableIntent(
+        intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_ALL),
+        onUnreadable = {
+          sync.forgetAllInRoom()
+          0
+        },
+        onAlreadyApplied = { 0 },
+        applyOnReady = { book -> sync.forgetAll(book) },
+      )
     }
     val count = dao.listAll().size
-    dao.markAllForgotten()
-    durableDao?.forgetAllProfile()
+    sync.forgetAllInRoom()
     return count
   }
 
   suspend fun forgetFromApp(app: String, onlyProposed: Boolean = false): Int {
-    val book = readyBookOrNull() ?: run {
-      journal(MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_APP, app = app, onlyProposed = onlyProposed))
+    val v = vault ?: run {
+      sync.forgetFromAppInRoom(app, onlyProposed)
       return 0
     }
-    return sync.forgetFromApp(book, app, onlyProposed)
+    return v.withDurableIntent(
+      intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_APP, app = app, onlyProposed = onlyProposed),
+      onUnreadable = {
+        sync.forgetFromAppInRoom(app, onlyProposed)
+        0
+      },
+      onAlreadyApplied = { 0 },
+      applyOnReady = { book -> sync.forgetFromApp(book, app, onlyProposed) },
+    )
   }
 
   suspend fun forgetFromGrant(grantId: String, record: String? = null): Int {
-    val book = readyBookOrNull() ?: run {
-      journal(MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_GRANT, grant = grantId, record = record))
+    val v = vault ?: run {
+      sync.forgetFromGrantInRoom(grantId, record)
       return 0
     }
-    return sync.forgetFromGrant(book, grantId, record)
+    return v.withDurableIntent(
+      intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_GRANT, grant = grantId, record = record),
+      onUnreadable = {
+        sync.forgetFromGrantInRoom(grantId, record)
+        0
+      },
+      onAlreadyApplied = { 0 },
+      applyOnReady = { book -> sync.forgetFromGrant(book, grantId, record) },
+    )
   }
 
-  /** Con la cassaforte illeggibile il blocco resta nel registro e vale alla riapertura (C3): torna vero se e' accolto. */
+  /** Con la cassaforte illeggibile il blocco resta nel registro e vale alla riapertura (C3/R4/R5/R12): torna vero se accolto. */
   suspend fun setAppBlocked(app: String, blocked: Boolean): Boolean {
-    val book = readyBookOrNull() ?: run {
-      if (vault == null) return false
-      journal(MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.BLOCK_APP, app = app, blocked = blocked))
-      return true
+    val v = vault ?: return false
+    return v.withDurableIntent(
+      intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.BLOCK_APP, app = app, blocked = blocked),
+      onUnreadable = { true },
+      onAlreadyApplied = { true },
+      applyOnReady = { book ->
+        sync.setAppBlocked(book, app, blocked) { id -> pendingEvidenceApps[id].orEmpty() }
+        if (blocked) pendingEvidenceApps.entries.removeIf { app in it.value }
+        true
+      },
+    )
+  }
+
+  /**
+   * R12: dimentica i ricordi dell'app [app] e la blocca in un'unica operazione coordinata (Room + registro durevole +
+   * cassaforte), cosi' un errore a meta' non lascia l'app ancora libera di riproporre.
+   */
+  suspend fun forgetAndBlockApp(app: String): Int {
+    val v = vault ?: run {
+      sync.forgetFromAppInRoom(app, onlyProposed = false)
+      return 0
     }
-    sync.setAppBlocked(book, app, blocked)
-    return true
+    return v.withDurableIntent(
+      intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_AND_BLOCK_APP, app = app, blocked = true),
+      onUnreadable = {
+        sync.forgetFromAppInRoom(app, onlyProposed = false)
+        0
+      },
+      onAlreadyApplied = { 0 },
+      applyOnReady = { book ->
+        val removed = sync.forgetAndBlockApp(book, app) { id -> pendingEvidenceApps[id].orEmpty() }
+        pendingEvidenceApps.entries.removeIf { app in it.value }
+        removed
+      },
+    )
   }
 
   suspend fun setAutoSave(on: Boolean): Boolean {
@@ -417,6 +505,7 @@ class MemoryRepository private constructor(
     val removed = all.filter { it.id !in after }
     sync.forgotten(removed.filter { r -> predicted.none { it.id == r.id } })
     if (syncResearch) sync.excludedInResearch(exclusion, removed)
+    sync.forgetPendingMatching(exclusion)
     dropManuallyForgotten(exclusion)
     return count
   }
@@ -435,22 +524,38 @@ class MemoryRepository private constructor(
   }
 
   /**
-   * La risposta a «Vuoi che ricordi…?». Per un fatto della ricerca (C2): Ricorda lo rende usabile anche dalla ricerca,
-   * No lo dimentica anche li' (e con [exclude] la ricerca non impara piu' quel campo).
+   * La risposta a «Vuoi che ricordi…?». Per un fatto della ricerca (C2/R2/R12): Ricorda lo rende usabile anche dalla
+   * ricerca (rifiutandolo se una qualsiasi delle app di prova e' bloccata), No lo dimentica anche li' (e con [exclude]
+   * la ricerca non impara piu' quel campo).
    */
   suspend fun answer(noticeId: String, accept: Boolean, exclude: Boolean = false): AiMemoryOutcome {
     val book = readyBookOrNull() ?: return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
     val ask = book.pending.value.firstOrNull { it.id == noticeId }
+    if (ask != null && accept) {
+      val askApps = buildSet {
+        ask.source.app?.let(::add)
+        pendingEvidenceApps[noticeId]?.let(::addAll)
+        addAll(sync.appsForPendingText(ask.text))
+      }
+      if (askApps.any { it in book.blockedApps.value }) {
+        sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
+        book.answer(noticeId, accept = false)
+        pendingEvidenceApps.remove(noticeId)
+        return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+      }
+    }
     if (ask != null && !accept) {
       if (exclude) sync.excludeAskInResearch(ask.text)
       sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
     }
     val outcome = book.answer(noticeId, accept, exclude)
+    pendingEvidenceApps.remove(noticeId)
     if (ask != null && accept) {
       val saved = outcome.memory
+      val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
       when (outcome.result) {
         AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated ->
-          if (saved != null) sync.activated(saved) else sync.settleAsk(ask.text, MemoryRoomSync.ACTIVE)
+          if (saved != null) sync.activated(saved, updated = updated) else sync.settleAsk(ask.text, MemoryRoomSync.ACTIVE)
         AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept ->
           sync.settleAsk(ask.text, MemoryRoomSync.SUPERSEDED)
         else -> sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
@@ -464,8 +569,13 @@ class MemoryRepository private constructor(
     val before = book.memories.value
     val ok = book.undo(noticeId)
     if (ok) {
-      val after = book.memories.value.map { it.id }.toSet()
-      sync.forgotten(before.filter { it.id !in after })
+      val afterById = book.memories.value.associateBy { it.id }
+      sync.forgotten(before.filter { it.id !in afterById })
+      // R2: su OutcomeUpdated «Annulla» ripristina la versione precedente mantenendo lo stesso id nel book.
+      for (old in before) {
+        val now = afterById[old.id] ?: continue
+        if (now.text != old.text || now.value != old.value) sync.reverted(undone = old, restored = now)
+      }
     }
     return ok
   }
@@ -561,14 +671,28 @@ class MemoryRepository private constructor(
 
   private suspend fun archiveOf(v: MemoryVault): String? = withContext(Dispatchers.IO) { v.archive }
 
-  private suspend fun journal(intent: MemoryIntent) {
-    val v = vault ?: return
-    v.journal.addIntent(intent.copy(archive = archiveOf(v)))
+  /** R4: i grant attualmente abilitati in `aria_grants`, solo se almeno un ricordo ha prove con grant. */
+  private suspend fun activeGrants(memories: Collection<AiMemory>): Set<String>? {
+    val durable = durableDao ?: return null
+    val needsCheck = memories.any { m -> m.origin != AiMemory.OriginStatement && m.evidence.any { it.grant != null } }
+    if (!needsCheck) return null
+    return durable.grants().filter { it.enabled }.mapTo(HashSet()) { it.id }
   }
 
-  /** In sola lettura: niente ricordi di prima se c'e' un «Dimentica tutto» in attesa (C3). */
-  private suspend fun readOnly(v: MemoryVault, rows: List<MemoryEntity>): List<MemoryEntity> =
-    if (v.journal.forgetAllPending(null)) emptyList() else rows
+  private fun isGrantAllowed(memory: AiMemory, enabledGrants: Set<String>?): Boolean {
+    if (enabledGrants == null || memory.origin == AiMemory.OriginStatement) return true
+    val grants = memory.evidence.mapNotNull { it.grant }
+    return grants.isEmpty() || grants.all { it in enabledGrants }
+  }
+
+  /** In sola lettura: niente ricordi se c'e' un «Dimentica tutto» per quest'archivio (R4) o registro corrotto (R5). */
+  private suspend fun readOnly(v: MemoryVault, rows: List<MemoryEntity>): List<MemoryEntity> = try {
+    if (v.journal.forgetAllPending(archiveOf(v))) emptyList() else rows
+  } catch (e: kotlinx.coroutines.CancellationException) {
+    throw e
+  } catch (_: Throwable) {
+    emptyList()
+  }
 
   private suspend fun fallbackPrompt(budget: AiMemoryPromptBudget, language: String): AiMemoryPrompt {
     val all = dao.listAll()

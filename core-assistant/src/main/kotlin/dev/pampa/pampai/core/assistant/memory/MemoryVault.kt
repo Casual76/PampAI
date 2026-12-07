@@ -10,9 +10,12 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
 import dev.antigravity.fluidengine.vault.FluidVault
 import dev.antigravity.fluidengine.vault.VaultAccess
+import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.db.RecoveryKind
 import dev.pampa.pampai.core.assistant.db.readArchiveState
+import dev.pampa.pampai.core.assistant.startup.MemoryMigrationStartupStep
 import java.io.File
 import java.util.concurrent.ConcurrentSkipListMap
 import javax.inject.Inject
@@ -80,6 +83,7 @@ class MemoryVault private constructor(
     @ApplicationContext context: Context,
     config: AiMemoryConfig,
     database: Provider<PampaiDatabase>,
+    recovery: Provider<DatabaseRecovery>,
   ) : this(
     dispatcher = Dispatchers.IO,
     opener = { archive ->
@@ -95,7 +99,12 @@ class MemoryVault private constructor(
       }
     },
     roomSyncProvider = { database.get().let { db -> MemoryRoomSync(db.memories(), db.durable()) } },
-  )
+  ) {
+    // R7: difesa archivio sospetto attiva su tutti gli ingressi di MemoryVault, anche prima di MemoryMigrationStartupStep.run().
+    addBeforeOpenGuard(ARCHIVE_DEFENSE_GUARD) {
+      archiveDefenseReason(database.get(), recovery.get(), context.getDatabasePath(PAMPAI_DB_NAME).parentFile)
+    }
+  }
 
   /** Per le prove: una cassaforte su un deposito di prova, senza archivio e con il registro in memoria. */
   internal constructor(
@@ -103,9 +112,17 @@ class MemoryVault private constructor(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
   ) : this(dispatcher, { _: String? -> opener() }, MemoryJournal(null), null, null)
 
+  /** Per le prove: una cassaforte su un deposito di prova con registro personalizzato (es. su file reale). */
+  internal constructor(
+    opener: suspend () -> AiMemoryBook,
+    journal: MemoryJournal,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
+  ) : this(dispatcher, { _: String? -> opener() }, journal, null, null)
+
   private val mutex = Mutex()
   private val stateFlow = MutableStateFlow<MemoryVaultState>(MemoryVaultState.NotOpened)
   private val problemState = MutableStateFlow<MemoryVaultProblem?>(null)
+  private val beforeOpenGuards = ConcurrentSkipListMap<String, suspend (archive: String?) -> String?>()
   private val preparers = ConcurrentSkipListMap<String, suspend (AiMemoryBook) -> Unit>()
   @Volatile private var boundArchive: String? = null
   @Volatile private var openedFor: String? = null
@@ -152,11 +169,76 @@ class MemoryVault private constructor(
   private fun roomSync(): MemoryRoomSync? = roomSync ?: roomSyncProvider?.invoke()?.also { roomSync = it }
 
   /**
+   * R7: un guardiano che gira **prima** di `opener(archive)`. Se restituisce un motivo non nullo, la cassaforte non si
+   * apre (zero chiamate a `AiMemoryBook.open`) e resta `Unreadable`.
+   */
+  internal fun addBeforeOpenGuard(key: String, guard: suspend (archive: String?) -> String?) {
+    beforeOpenGuards[key] = guard
+  }
+
+  /**
    * Un preparativo da fare a ogni apertura, dopo le revoche in attesa e prima di pubblicare la cassaforte pronta (il
    * passaggio dei ricordi di prima). Gira dentro il lucchetto della cassaforte: non deve richiamare la cassaforte.
+   * Se lancia un'eccezione (es. `write_failed` o `verify_failed`, R7), la cassaforte si chiude e resta `Unreadable`.
    */
   internal fun addPreparer(key: String, block: suspend (AiMemoryBook) -> Unit) {
     preparers[key] = block
+  }
+
+  /**
+   * R4/R5: esegue una revoca durevole con scrittura preventiva sul registro ([MemoryJournal]) e chiusura della gara con
+   * [retryOpen]: l'intento entra nel registro prima di toccare il book e si rimuove solo a scrittura riuscita; se la
+   * cassaforte e' illeggibile (o in fase di `retryOpen`), [onUnreadable] allinea subito Room senza bloccarsi.
+   */
+  internal suspend fun <T> withDurableIntent(
+    intent: MemoryIntent,
+    onUnreadable: suspend () -> T,
+    onAlreadyApplied: () -> T,
+    applyOnReady: suspend (AiMemoryBook) -> T,
+  ): T {
+    if (stateFlow.value is MemoryVaultState.NotOpened) openLocked(retryIfUnreadable = false)
+    val currentArchive = withContext(dispatcher) { this@MemoryVault.archive }
+    val stamped = intent.copy(archive = currentArchive)
+    val observed = try {
+      journal.addIntentAndReadState(stamped) { stateFlow.value }
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Throwable) {
+      onUnreadable()
+      throw e
+    }
+    return when (observed) {
+      is MemoryVaultState.Ready -> withContext(dispatcher) {
+        mutex.withLock {
+          when (val cur = stateFlow.value) {
+            is MemoryVaultState.Ready -> {
+              if (!journal.hasIntent(stamped.id)) return@withLock onAlreadyApplied()
+              val result = applyOnReady(cur.book)
+              journal.removeIntent(stamped.id)
+              result
+            }
+            else -> onUnreadable()
+          }
+        }
+      }
+      MemoryVaultState.NotOpened -> {
+        val after = openLocked(retryIfUnreadable = false)
+        if (after is MemoryVaultState.Ready) {
+          withContext(dispatcher) {
+            mutex.withLock {
+              val cur = stateFlow.value as? MemoryVaultState.Ready ?: return@withLock onUnreadable()
+              if (!journal.hasIntent(stamped.id)) return@withLock onAlreadyApplied()
+              val result = applyOnReady(cur.book)
+              journal.removeIntent(stamped.id)
+              result
+            }
+          }
+        } else {
+          onUnreadable()
+        }
+      }
+      is MemoryVaultState.Unreadable -> onUnreadable()
+    }
   }
 
   /**
@@ -190,21 +272,40 @@ class MemoryVault private constructor(
       val archive = boundArchive ?: archiveProvider?.invoke()
       var opened: AiMemoryBook? = null
       try {
+        // R7: tutti i guardiani (es. archivio sospetto) girano prima di `opener(archive)`.
+        for (guard in beforeOpenGuards.values) {
+          val reason = guard(archive)
+          if (reason != null) throw IllegalStateException(reason)
+        }
+        // R5: un registro corrotto fallisce chiuso prima ancora di aprire il book.
+        val initialIntents = journal.intents(archive)
         val book = opener(archive)
         opened = book
-        // C3: le revoche chieste mentre la cassaforte era illeggibile valgono prima di tutto il resto.
+        // C3/R5: le revoche chieste mentre la cassaforte era illeggibile valgono prima di tutto il resto.
         val sync = roomSync()
-        for (intent in journal.intents(archive)) {
-          if (sync == null) break
-          sync.apply(book, intent)
-          journal.removeIntent(intent.id)
+        if (sync != null) {
+          for (intent in initialIntents) {
+            sync.apply(book, intent)
+            journal.removeIntent(intent.id)
+          }
         }
-        // C5: il passaggio dei ricordi di prima, prima che qualcuno veda la cassaforte (mai pronta e vuota).
+        // C5/R7: il passaggio dei ricordi di prima, prima che qualcuno veda la cassaforte (mai pronta e vuota/incompleta).
         for (prepare in preparers.values) prepare(book)
         val ready = MemoryVaultState.Ready(book, AiMemoryInbox(book))
-        openedFor = archive
-        problemState.value = null
-        stateFlow.value = ready
+        // R5: drena eventuali revoche arrivate durante l'apertura/preparativi e pubblica Ready atomicamente sul registro.
+        while (true) {
+          val remaining = journal.drainCheckOrPublish(archive) {
+            openedFor = archive
+            problemState.value = null
+            stateFlow.value = ready
+          }
+          if (remaining.isEmpty()) break
+          val currentSync = roomSync() ?: throw IllegalStateException("room_sync_unavailable")
+          for (intent in remaining) {
+            currentSync.apply(book, intent)
+            journal.removeIntent(intent.id)
+          }
+        }
         ready
       } catch (e: CancellationException) {
         opened?.close()
@@ -226,11 +327,28 @@ class MemoryVault private constructor(
   companion object {
     const val UNREADABLE_MESSAGE =
       "Non riesco a leggere la cassaforte della memoria. Nessun dato è stato cancellato o azzerato: puoi leggere i ricordi di prima in sola lettura finché il problema non si risolve."
+    internal const val ARCHIVE_DEFENSE_GUARD = "archive_defense"
 
     /** La sezione della cassaforte per l'archivio [archive]: quella di sempre per `pampai.db`, una sua per gli altri. */
     fun sectionFor(archive: String?): String =
       if (archive == null || archive == PAMPAI_DB_NAME) AiMemoryBook.VaultSectionName
       else AiMemoryBook.VaultSectionName + "-" + archive.removeSuffix(".db")
+
+    /**
+     * R7: le difese contro un archivio sospetto (avviso recupero aperto oppure `memories` vuota con storia di recupero,
+     * archivi messi da parte o file `broken-*`). Unica fonte di verita' per `MemoryVault` e `MemoryMigrationStartupStep`.
+     */
+    internal suspend fun archiveDefenseReason(db: PampaiDatabase, recovery: DatabaseRecovery, dbDir: File?): String? {
+      if (recovery.notice.value != null) return MemoryMigrationStartupStep.BLOCKED_RECOVERY_NOTICE
+      if (db.memories().countAll() != 0) return null
+      val history = recovery.persistentHistory()
+      val suspiciousHistory = history == RecoveryKind.RESET || history == RecoveryKind.KEPT_IN_PLACE || history == RecoveryKind.FRESH_START
+      val setAside = dbDir != null && runCatching { readArchiveState(dbDir).setAside.isNotEmpty() }.getOrDefault(true)
+      if (suspiciousHistory || setAside || MemoryMigrationStartupStep.hasBrokenArchiveFiles(dbDir)) {
+        return MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN
+      }
+      return null
+    }
   }
 }
 

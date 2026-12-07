@@ -100,6 +100,7 @@ import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -335,16 +336,16 @@ class MemoryAfterTurnAndD4Test {
     h.memory.remember(AiMemoryProposal("Studia nella classe 4Z", always = true), AiMemorySource.Manual, confirmed = true)
 
     // 1. Chat temporanea
-    h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, temporary = true), 1L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, temporary = true), 1L).answer)
     // 2. Schermo bloccato
-    h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, surface = Surface.SESSION, locked = true), 2L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, surface = Surface.SESSION, locked = true), 2L).answer)
     // 3. Condividi senza conferma
-    h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, source = "share", shareConfirmed = false), 3L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, source = "share", shareConfirmed = false), 3L).answer)
     // 4. Domanda senza memoria (!storedKnowledgeAllowed)
-    h.engine.execute(AssistantRequest(null, "Senza usare la mia memoria, sono allergico alle fragole finte", AskMode.TEXT), 4L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Senza usare la mia memoria, sono allergico alle fragole finte", AskMode.TEXT), 4L).answer)
     // 5. Domanda da altra app (PA-21 / D9 = A): ne' memoria nel prompt ne' dopo-turno!
     val promptsBefore = h.streamPrompts.size
-    h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, fromExternalApp = true), 5L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT, fromExternalApp = true), 5L).answer)
     assertFalse("fromExternalApp spegne il blocco memoria nel prompt", h.streamPrompts.last().contains("classe 4Z"))
     assertTrue(h.streamPrompts.size > promptsBefore)
     // 6. Turno privato
@@ -370,7 +371,7 @@ class MemoryAfterTurnAndD4Test {
         currentReads = { emptyList() },
       )
     }
-    h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 6L)
+    assertNotNull(h.engine.execute(AssistantRequest(null, "Sono allergico alle fragole finte", AskMode.TEXT), 6L).answer)
 
     // C11 (Opus P10): niente attese a tempo, si aspettano i dopo-turno partiti (nessuno, qui).
     h.engine.awaitAfterTurn()

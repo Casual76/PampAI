@@ -25,12 +25,15 @@ data class MemoryIntent(
   val record: String? = null,
   val onlyProposed: Boolean = false,
   val blocked: Boolean = false,
+  val key: String? = null,
 ) {
   companion object {
     const val FORGET_ALL = "forget_all"
     const val FORGET_APP = "forget_app"
     const val FORGET_GRANT = "forget_grant"
     const val BLOCK_APP = "block_app"
+    const val FORGET_KEY = "forget_key"
+    const val FORGET_AND_BLOCK_APP = "forget_and_block_app"
   }
 }
 
@@ -63,9 +66,11 @@ class MemoryJournal(private val file: File?) {
 
   private fun load(): JournalState {
     cached?.let { return it }
-    // Un registro che non si legge non blocca la memoria: si riparte vuoti (il caso e' nel report, F3-correzioni).
+    // R5: fail-closed. Se il file esiste ma e' illeggibile/corrotto non si riparte vuoti (potrebbero esserci revoche).
     val loaded = file?.takeIf { it.exists() }?.let { f ->
-      runCatching { json.decodeFromString<JournalState>(f.readText()) }.getOrNull()
+      val raw = f.readText()
+      if (raw.isBlank()) throw java.io.IOException("Registro memoria vuoto o troncato")
+      json.decodeFromString<JournalState>(raw)
     } ?: JournalState()
     cached = loaded
     return loaded
@@ -83,12 +88,38 @@ class MemoryJournal(private val file: File?) {
     load().intents.filter { archive == null || it.archive == null || it.archive == archive }
   }
 
+  /** Vero se la revoca [id] e' ancora nel registro. */
+  suspend fun hasIntent(id: String): Boolean = locked {
+    load().intents.any { it.id == id }
+  }
+
   /** Vero se c'e' un «Dimentica tutto» in attesa per [archive]: la sola lettura non mostra piu' i ricordi di prima. */
   suspend fun forgetAllPending(archive: String?): Boolean = intents(archive).any { it.op == MemoryIntent.FORGET_ALL }
 
   suspend fun addIntent(intent: MemoryIntent) = locked {
     val state = load()
     save(state.copy(intents = state.intents.filterNot { it.id == intent.id } + intent))
+  }
+
+  /**
+   * R4/R5: scrive [intent] nel registro e legge atomicamente lo stato della cassaforte sotto lo stesso lucchetto di
+   * [drainCheckOrPublish]. Senza prendere il lucchetto della cassaforte evita deadlock con una `retryOpen` in corso,
+   * garantendo che l'intento sia visto prima della pubblicazione di `Ready` oppure veda `Ready` gia' pubblicato.
+   */
+  suspend fun <S> addIntentAndReadState(intent: MemoryIntent, readState: () -> S): S = locked {
+    val state = load()
+    save(state.copy(intents = state.intents.filterNot { it.id == intent.id } + intent))
+    readState()
+  }
+
+  /**
+   * R5: controlla se restano revoche per [archive]; se non ne restano esegue [onEmpty] (pubblica `Ready`) dentro lo
+   * stesso lucchetto di [addIntentAndReadState], chiudendo la finestra di gara fra `retryOpen` e una revoca concorrente.
+   */
+  suspend fun drainCheckOrPublish(archive: String?, onEmpty: () -> Unit): List<MemoryIntent> = locked {
+    val pending = load().intents.filter { archive == null || it.archive == null || it.archive == archive }
+    if (pending.isEmpty()) onEmpty()
+    pending
   }
 
   suspend fun removeIntent(id: String) = locked {

@@ -149,8 +149,12 @@ fun ChatRoute(
   // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
   LaunchedEffect(draft) {
     val incoming = draft ?: return@LaunchedEffect
-    composer.fill(incoming)
+    composer.fill(incoming, viewModel.currentDraftSource())
     viewModel.draft.value = null
+  }
+  // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
+  LaunchedEffect(composer.source) {
+    if (composer.source == ComposerState.SOURCE_SHARE && composer.text.isNotBlank()) viewModel.markNextShare()
   }
 
   LaunchedEffect(handoffDraft, composer) {

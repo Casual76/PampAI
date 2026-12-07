@@ -193,8 +193,7 @@ class MemoryFixUiTest {
     val vm = MemoryViewModel(memory)
     vm.forgetFromApp("dev.prova.app")
     idle()
-    coVerify { memory.forgetFromApp("dev.prova.app", any()) }
-    coVerify { memory.setAppBlocked("dev.prova.app", true) }
+    coVerify { memory.forgetAndBlockApp("dev.prova.app") }
   }
 
   // --- C14 / C9 (3) ---

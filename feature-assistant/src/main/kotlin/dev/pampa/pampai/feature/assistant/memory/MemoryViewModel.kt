@@ -189,14 +189,13 @@ class MemoryViewModel private constructor(
   }
 
   /**
-   * «Dimentica l'app» (F12.pampai.3, C12): toglie i ricordi arrivati da quell'app **e** le toglie il permesso di
-   * proporne altri, cosi' la stessa app non li ripropone di nascosto al giro dopo. Per rimettere il permesso c'e'
-   * l'interruttore dell'app nella stessa pagina ([setAppBlocked]).
+   * «Dimentica l'app» (F12.pampai.3, C12/R12): toglie i ricordi arrivati da quell'app **e** le toglie il permesso di
+   * proporne altri in un'unica operazione coordinata (Room + registro durevole + cassaforte). Per rimettere il
+   * permesso c'e' l'interruttore dell'app nella stessa pagina ([setAppBlocked]).
    */
   fun forgetFromApp(app: String) = viewModelScope.launch {
     if (rejectIfReadOnly()) return@launch
-    memory.forgetFromApp(app)
-    memory.setAppBlocked(app, true)
+    memory.forgetAndBlockApp(app)
   }
 
   fun setAppBlocked(app: String, blocked: Boolean) = viewModelScope.launch {

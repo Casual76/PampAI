@@ -198,6 +198,10 @@ class MemoryVaultFixTest {
 
   @Test
   fun c5ArchiveSwitchSeparatesIds() = runBlocking {
+    // R12 (Neon P8): controllo diretto della nomenclatura sezioni per archivio.
+    assertEquals(AiMemoryBook.VaultSectionName, MemoryVault.sectionFor(null))
+    assertEquals(AiMemoryBook.VaultSectionName, MemoryVault.sectionFor(PAMPAI_DB_NAME))
+    assertEquals("${AiMemoryBook.VaultSectionName}-pampai-2", MemoryVault.sectionFor("pampai-2.db"))
     var archive = PAMPAI_DB_NAME
     val stores = mutableMapOf<String, AiMemoryStore>()
     val vault = MemoryVault({ AiMemoryBook.open(stores.getOrPut(archive) { AiMemoryStore.inMemory() }) }, Dispatchers.IO)

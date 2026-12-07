@@ -7,6 +7,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.util.Log
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -37,6 +38,7 @@ import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.feature.assistant.memory.MemoryFeedback
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
@@ -189,7 +191,27 @@ class ChatViewModel @Inject constructor(
   private val pampaiSettings: PampaiSettingsStore,
   registryHolder: RegistryHolder,
   remote: RemoteSwitches,
+  private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
+
+  internal constructor(
+    context: Context,
+    conversations: ConversationsRepository,
+    memory: MemoryRepository,
+    runtime: AssistantRuntime,
+    engine: AssistantEngine,
+    reader: AttachmentReader,
+    settingsStore: AiSettingsStore,
+    keyStore: AiKeyStore,
+    catalogs: ModelCatalogStore,
+    pampaiSettings: PampaiSettingsStore,
+    registryHolder: RegistryHolder,
+    remote: RemoteSwitches,
+  ) : this(
+    context, conversations, memory, runtime, engine, reader,
+    settingsStore, keyStore, catalogs, pampaiSettings, registryHolder, remote,
+    SavedStateHandle(),
+  )
 
   /** Il file di controllo remoto: kill switch e aggiornamenti, per il banner in cima alla chat. */
   val remoteStatus: StateFlow<RemoteStatus> = remote.status.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), RemoteStatus())
@@ -210,16 +232,20 @@ class ChatViewModel @Inject constructor(
   private val temporaryNext = MutableStateFlow(false)
 
   /**
-   * La provenienza della bozza (F12.pampai.3, C11): «share» finche' la bozza arrivata da «Condividi con Aria» non e'
-   * partita. Segue la bozza, non il prossimo invio: torna con la coda rimessa nel campo («Ferma»), parte con la voce,
-   * e si spegne solo quando il testo condiviso e' stato mandato o il composer e' stato svuotato.
+   * La provenienza della bozza (F12.pampai.3, C11/R11): «share» finche' la bozza arrivata da «Condividi con Aria» non e'
+   * partita. Salvata in [SavedStateHandle] cosi' sopravvive a morte del processo; si spegne quando il testo condiviso e'
+   * stato mandato (testo o voce) o il composer e' stato svuotato.
    */
-  private var draftSource = SOURCE_APP
+  private var draftSource: String
+    get() = savedStateHandle[KEY_DRAFT_SOURCE] ?: SOURCE_APP
+    set(value) { savedStateHandle[KEY_DRAFT_SOURCE] = value }
 
   /** Segna che la bozza corrente arriva da «Condividi con Aria»: senza conferma esplicita niente dopo-turno. */
   fun markNextShare() {
     draftSource = SOURCE_SHARE
   }
+
+  internal fun currentDraftSource(): String = draftSource
 
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
   val plugins: StateFlow<List<PluginOption>> = registryHolder.catalog
@@ -319,7 +345,7 @@ class ChatViewModel @Inject constructor(
   ) {
     private val byId = live.associateBy { it.id }
     private val pendingIds = pending.mapTo(HashSet()) { it.id }
-    private val memoryIds = memories?.mapTo(HashSet()) { it.id }
+    private val memoryById = memories?.associateBy { it.id }
     private val durable = memories != null && memory.currentVaultProblem() == null
 
     fun sync(persisted: PersistedMemoryNotice): PersistedMemoryNotice {
@@ -328,7 +354,15 @@ class ChatViewModel @Inject constructor(
       val notice = persisted.toNotice()
       return when {
         notice.asking && persisted.id !in pendingIds -> persisted.copy(stale = true)
-        notice.canUndo && memoryIds != null && persisted.memoryId !in memoryIds -> persisted.copy(undone = true)
+        notice.canUndo && memoryById != null -> {
+          val current = persisted.memoryId?.let { memoryById[it] }
+          when {
+            current == null -> persisted.copy(undone = true)
+            // R10: se il ricordo e' stato corretto, dopo riavvio «Annulla» verrebbe rifiutato per revisione cambiata.
+            current.edited || current.text != persisted.text -> persisted.copy(stale = true)
+            else -> persisted
+          }
+        }
         else -> persisted
       }
     }
@@ -408,6 +442,8 @@ class ChatViewModel @Inject constructor(
   val speaking = runtime.speaking
 
   init {
+    // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
+    viewModelScope.launch { engine.replayOutboxOnce() }
     viewModelScope.launch {
       runtime.activeConversationId.collect { voicePreparation.cancel() }
     }
@@ -567,6 +603,8 @@ class ChatViewModel @Inject constructor(
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value && !runtime.isBusy }, listen = {
+      // R11: la bozza condivisa e' stata consumata dall'avvio voce; il turno testuale successivo torna `app`.
+      if (draftSource == source) draftSource = SOURCE_APP
       pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
       runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })
@@ -859,8 +897,16 @@ class ChatViewModel @Inject constructor(
     val question = if (message.role == MessageRole.USER) message else message.parentId?.let { conversations.message(it) }
     if (question == null || epoch != textPreparationGeneration || message.conversationId != runtime.activeConversationId.value) return@launch
 
-    val request = AssistantRequest(message.conversationId, question.text, AskMode.TEXT, emptyList(), Surface.APP, completed, anchor = Anchor.Regenerate(message.id), modelPolicy = selected,
-      retryResearch = override == null && message.role == MessageRole.ASSISTANT && message.status != MessageStatus.DONE)
+    val sharedOrigin = withContext(Dispatchers.IO) {
+      SharedMessageProvenance(context).isShared(message.conversationId, question.id)
+    }
+    val request = AssistantRequest(
+      message.conversationId, question.text, AskMode.TEXT, emptyList(), Surface.APP, completed,
+      anchor = Anchor.Regenerate(message.id), modelPolicy = selected,
+      retryResearch = override == null && message.role == MessageRole.ASSISTANT && message.status != MessageStatus.DONE,
+      source = if (sharedOrigin) SOURCE_SHARE else SOURCE_APP,
+      shareConfirmed = false,
+    )
     try {
       SendAdmission(engine::preflight).dispatch(request, {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
@@ -939,6 +985,7 @@ class ChatViewModel @Inject constructor(
     private const val TAG = "ChatViewModel"
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
+    private const val KEY_DRAFT_SOURCE = "draft_source"
     const val MAX_ATTACHMENTS = 5
     const val MAX_BYTES = 25 * 1024 * 1024
 

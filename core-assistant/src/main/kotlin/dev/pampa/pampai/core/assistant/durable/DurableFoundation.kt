@@ -351,6 +351,26 @@ class DurableFoundation(private val db: PampaiDatabase, private val proofs: Sour
     dao.forgetEvidence(exclusion.field, exclusion.grantId, exclusion.recordKey)
   }
   suspend fun forget(field: String, grantId: String? = null, recordKey: String? = null) = exclude(ProfileExclusion("forget:" + listOf(field, grantId, recordKey).joinToString("|") { it?.let { s -> "${s.length}:$s" } ?: "null" }, field, grantId, recordKey, false))
+  /**
+   * F12.pampai.3 (R3): dimentica i fatti e le prove di [field] senza scrivere un'esclusione in `aria_exclusions`,
+   * così la categoria resta apprendibile in futuro se l'utente ha chiesto solo «Dimentica».
+   */
+  suspend fun forgetOnly(field: String, grantId: String? = null, recordKey: String? = null) = db.withTransaction {
+    require(field.isNotBlank())
+    fence(); dao.scrubCheckpoints(); dao.scrubCancelledObjectives()
+    val relatedFields = ExclusionScopes.family(field)
+    val probe = ProfileExclusion("forget-only:$field", field, grantId, recordKey, false)
+    val relatedGrants = if (grantId == null) listOf<String?>(null) else
+      (dao.grants().filter { ExclusionScopes.sourceMatches(probe, it.id, dao.grants()) }.map { it.id } + grantId).distinct()
+    if (relatedFields != null) for (related in relatedFields) for (grant in relatedGrants) {
+      dao.forgetDependents(related, grant, null)
+      if (grant == null) dao.forgetField(related)
+      dao.forgetEvidence(related, grant, null)
+    }
+    dao.forgetDependents(field, grantId, recordKey)
+    if (grantId == null && recordKey == null) dao.forgetField(field)
+    dao.forgetEvidence(field, grantId, recordKey)
+  }
   suspend fun reenable(key: String) = db.withTransaction { fence(); dao.reenable(key) }
   suspend fun retrieve(fields: List<String>, now: Long, sourceGrant: String? = null, evidenceIds: Set<String> = emptySet(), limit: Int = 12, maxCharacters: Int = 8000): List<RetrievedProfile> = db.withTransaction {
     require(fields.isNotEmpty() && fields.size <= 32 && limit in 1..100 && maxCharacters in 1..65536 && evidenceIds.size <= 100)

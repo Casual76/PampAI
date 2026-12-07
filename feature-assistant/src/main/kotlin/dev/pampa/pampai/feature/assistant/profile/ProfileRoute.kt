@@ -68,9 +68,9 @@ internal fun ProfileScreen(state: ProfileState, onBack: () -> Unit, onOpen: (Pro
     when {
       state.loading -> item { Notice("Caricamento del profilo…") }
       state.loadFailed -> item { Column { Notice("Profilo non disponibile. Non è possibile confermare se sia vuoto o aggiornato."); ProfileButton("Riprova", onRetry) } }
-      state.items.none { it.status != "FORGOTTEN" } -> item { Notice("Il profilo è ancora vuoto. Collega una fonte e scegli esplicitamente come aggiornare il profilo. Le chat temporanee restano escluse.") }
+      state.items.none { it.status !in HIDDEN_PROFILE_STATUSES } -> item { Notice("Il profilo è ancora vuoto. Collega una fonte e scegli esplicitamente come aggiornare il profilo. Le chat temporanee restano escluse.", title = "Come iniziare") }
       else -> listOf("USER_STATEMENT", "OBSERVATION", "INFERENCE").forEach { kind ->
-        val rows = state.items.filter { (if (kind == "INFERENCE") it.kind !in setOf("USER_STATEMENT", "OBSERVATION") else it.kind == kind) && it.status != "FORGOTTEN" }
+        val rows = state.items.filter { (if (kind == "INFERENCE") it.kind !in setOf("USER_STATEMENT", "OBSERVATION") else it.kind == kind) && it.status !in HIDDEN_PROFILE_STATUSES }
         if (rows.isNotEmpty()) {
           item { FluidSectionHeader(kindLabel(kind), detail = if (kind == "INFERENCE") "Interpretazioni da verificare. Le tue correzioni hanno precedenza." else null) }
           rows.forEach { item(key = it.id) { FluidListGroup(glass = true) {
@@ -92,8 +92,10 @@ internal fun ProfileScaffold(title: String, subtitle: String, onBack: () -> Unit
     content = content)
 }
 
-@Composable internal fun Notice(text: String) {
-  FluidInlineMessage(title = "Da sapere", message = text, tone = FluidTone.Info)
+private val HIDDEN_PROFILE_STATUSES = setOf("FORGOTTEN", "PENDING")
+
+@Composable internal fun Notice(text: String, title: String = "Da sapere") {
+  FluidInlineMessage(title = title, message = text, tone = FluidTone.Info)
 }
 
 @Composable
@@ -138,8 +140,8 @@ internal fun ProfileDetail(detail: RetrievedProfile, busy: Boolean, onDismiss: (
       item { ProfileButton("Chiudi", onDismiss, style = FluidButtonStyle.Plain) }
     }
   }
-  if (confirmForget) FluidAlert(onDismissRequest = { confirmForget = false }, title = "Dimenticare e non riapprendere?",
-    message = "Aria dimenticherà questa categoria e le deduzioni collegate. Non la apprenderà di nuovo finché non rimuovi l’esclusione. I dati nelle app sorgenti non cambiano.",
+  if (confirmForget) FluidAlert(onDismissRequest = { confirmForget = false }, title = "Dimenticare questa informazione?",
+    message = "Aria dimenticherà questa categoria dal profilo e dalla memoria. I dati nelle app sorgenti non cambiano.",
     actions = listOf(FluidAlertAction("Annulla", onClick = { confirmForget = false }),
       FluidAlertAction("Dimentica", onClick = { confirmForget = false; onForget() })))
 }

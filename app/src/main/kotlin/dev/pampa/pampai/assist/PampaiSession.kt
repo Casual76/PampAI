@@ -273,6 +273,15 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
   }
 
   override fun onDestroy() {
+    // R10: chiude sempre lo snapshot D4 della conversazione di sessione alla distruzione dell'overlay.
+    val currentController = controller
+    if (currentController != null) {
+      currentController.onDestroy()
+    } else {
+      runtimeOrNull()?.sessionConversationId?.value?.let { id ->
+        runCatching { entry.engine().get().closeConversation(id) }
+      }
+    }
     if (::host.isInitialized) host.dispose()
     scope.cancel()
     super.onDestroy()

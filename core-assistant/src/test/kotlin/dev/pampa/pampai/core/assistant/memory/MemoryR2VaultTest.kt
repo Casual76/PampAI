@@ -447,6 +447,12 @@ class MemoryR2VaultTest {
     val journal = MemoryJournal(file)
     val failed = runCatching { journal.intents(null) }.isFailure
     assertTrue("Un MemoryJournal corrotto su disco deve fallire (fail-closed), mai sembrare vuoto", failed)
+
+    val opens = AtomicInteger(0)
+    val vault = MemoryVault({ opens.incrementAndGet(); AiMemoryBook.open(AiMemoryStore.inMemory()) }, journal, Dispatchers.IO)
+    assertTrue("ensureOpen su journal corrotto fallisce chiuso (Unreadable)", vault.ensureOpen() is MemoryVaultState.Unreadable)
+    assertTrue("retryOpen su journal corrotto non pubblica Ready", vault.retryOpen() is MemoryVaultState.Unreadable)
+    assertEquals("Con journal corrotto opener non parte", 0, opens.get())
   }
 
   // --- R6 ---
@@ -622,10 +628,33 @@ class MemoryR2VaultTest {
   }
 
   @Test
-  fun r12ForgetAndBlockAppExists() {
-    assertTrue(
-      "MemoryRepository deve esporre forgetAndBlockApp(app) per rimozione+blocco atomici",
-      MemoryRepository::class.java.declaredMethods.any { it.name == "forgetAndBlockApp" },
+  fun r12ForgetAndBlockAppExists() = runBlocking {
+    val h = ResearchHarness(context, db, autoSave = true)
+    h.run()
+    assertEquals(1, h.book().memories.value.size)
+    val removed = h.memory.forgetAndBlockApp(h.pkg)
+    assertEquals(1, removed)
+    assertTrue("forgetAndBlockApp rimuove i ricordi dell'app", h.book().memories.value.isEmpty())
+    assertTrue("forgetAndBlockApp blocca anche l'app", h.memory.isAppBlocked(h.pkg))
+    assertTrue("forgetAndBlockApp pulisce anche Room", h.retrieved().isEmpty())
+
+    // Anche su cassaforte Unreadable: persiste l'intento atomico nel journal e lo applica alla retryOpen.
+    val store2 = AiMemoryStore.inMemory()
+    val seed = AiMemoryBook.open(store2, AiMemoryConfig(autoSave = true))
+    seed.remember(
+      AiMemoryProposal("Fatto da app bloccabile", key = "app.fatto", origin = AiMemory.OriginInference, evidence = listOf(AiMemoryEvidence("e-ab", app = "dev.prova.blocco"))),
+      AiMemorySource.app("dev.prova.blocco", "App Blocco"),
+      confirmed = true,
     )
+    seed.close()
+    val fail = AtomicBoolean(true)
+    val vault2 = MemoryVault({ if (fail.get()) throw IOException("illeggibile") else AiMemoryBook.open(store2) }, Dispatchers.IO)
+    val repo2 = MemoryRepository(vault2, db.memories(), db.durable())
+    assertTrue(vault2.ensureOpen() is MemoryVaultState.Unreadable)
+    repo2.forgetAndBlockApp("dev.prova.blocco")
+    fail.set(false)
+    val ready = vault2.retryOpen() as MemoryVaultState.Ready
+    assertTrue("Dopo retryOpen il ricordo e' rimosso", ready.book.memories.value.isEmpty())
+    assertTrue("Dopo retryOpen l'app e' bloccata", "dev.prova.blocco" in ready.book.blockedApps.value)
   }
 }

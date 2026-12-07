@@ -18,6 +18,7 @@ import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.ProfileItem
 import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
+import dev.pampa.pampai.core.assistant.durable.SourceGrant
 import dev.pampa.pampai.core.assistant.tools.aria.DimenticaTool
 import dev.pampa.pampai.core.assistant.tools.aria.MemoriaElencoTool
 import dev.pampa.pampai.core.assistant.tools.aria.RicordaTool
@@ -74,17 +75,20 @@ class MemoryEngineFixTest {
   private fun harness(autoSave: Boolean = true, tools: List<dev.antigravity.fluidengine.ai.tools.AiTool<dev.pampa.pampai.core.assistant.tools.PampaiToolContext>>? = null, memory: MemoryRepository? = null) =
     EngineHarness(context, db, bg, autoSave = autoSave, tools = tools, memoryOverride = memory)
 
-  private suspend fun EngineHarness.researchFact(always: Boolean = true) = memory.remember(
-    AiMemoryProposal(
-      "Ascolta spesso musica strumentale fittizia",
-      key = "musica.gusti",
-      always = always,
-      origin = dev.antigravity.fluidengine.ai.memory.AiMemory.OriginInference,
-      evidence = listOf(AiMemoryEvidence("ev-prova-1", grant = "g-prova", app = "dev.prova.fonte", field = "musica.gusti")),
-    ),
-    AiMemorySource.research("dev.prova.fonte", "Fonte di prova"),
-    confirmed = true,
-  ).memory!!
+  private suspend fun EngineHarness.researchFact(always: Boolean = true): dev.antigravity.fluidengine.ai.memory.AiMemory {
+    db.durable().grant(SourceGrant("g-prova", "dev.prova.fonte", "auth.prova", "utente", null, "history_records", null, 1, true, "gen-1", Long.MAX_VALUE))
+    return memory.remember(
+      AiMemoryProposal(
+        "Ascolta spesso musica strumentale fittizia",
+        key = "musica.gusti",
+        always = always,
+        origin = dev.antigravity.fluidengine.ai.memory.AiMemory.OriginInference,
+        evidence = listOf(AiMemoryEvidence("ev-prova-1", grant = "g-prova", app = "dev.prova.fonte", field = "musica.gusti")),
+      ),
+      AiMemorySource.research("dev.prova.fonte", "Fonte di prova"),
+      confirmed = true,
+    ).memory!!
+  }
 
   // --- C3 ---
 

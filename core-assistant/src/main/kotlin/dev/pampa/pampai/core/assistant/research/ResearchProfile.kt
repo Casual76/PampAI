@@ -4,6 +4,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemory
 import dev.antigravity.fluidengine.ai.memory.AiMemoryExclusion
 import dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.durable.*
@@ -138,7 +139,7 @@ class ResearchProfile private constructor(
 
   internal fun render(items: List<RetrievedProfile>): String = renderProfile(items)
 
-  /** L'esito di una correzione dal Profilo (C2). */
+  /** L'esito di una correzione dal Profilo (C2/R3). */
   enum class Correction {
     /** Corretto in Room e nella memoria. */
     Saved,
@@ -146,47 +147,83 @@ class ResearchProfile private constructor(
     RefusedSecret,
     /** La memoria e' illeggibile: non si tocca nemmeno Room, cosi' le due copie non divergono. */
     MemoryUnavailable,
+    /** La memoria ha rifiutato o fallito il salvataggio (es. limite raggiunto o errore di scrittura): Room resta invariato. */
+    Failed,
   }
 
   /**
-   * Corregge il campo [field] con [value] detto dall'utente. Con la memoria collegata, **prima** si verifica che la
-   * memoria possa accettarlo (non un segreto, cassaforte leggibile) e solo dopo si scrive Room (C2): mai Room corretta e
-   * memoria col vecchio fatto.
+   * Corregge il campo [field] con [value] detto dall'utente. Con la memoria collegata, **prima** scrive e verifica
+   * l'esito nel book (rifiuti, limiti o errori di scrittura non toccano Room) e solo dopo aggiorna Room (C2/R3); se
+   * Room fallisce, annulla nel book per mantenere i due store coerenti.
    */
   suspend fun correct(id: String, field: String, value: String, conversationId: Long? = null): Correction {
+    require(field.isNotBlank() && value.length in 1..16384)
     val memory = memoryProvider()
     val label = ProfileFieldLabels.label(field)
     val text = AiMemoryProposal.cleanText("$label: $value") ?: value
     if (memory != null) {
       if (AiMemoryPolicy.looksSecret(value) || AiMemoryPolicy.looksSecret(text)) return Correction.RefusedSecret
       if (!memory.bookReady()) return Correction.MemoryUnavailable
+      val outcome = try {
+        memory.remember(
+          proposal = AiMemoryProposal(
+            text = text,
+            key = AiMemoryProposal.normalizeKey(field),
+            topics = AiMemoryProposal.normalizeTopics(field.split('.', '_', '-')),
+            observedAtMillis = clock.wall(),
+            value = value,
+            origin = AiMemory.OriginStatement,
+          ),
+          source = AiMemorySource.Manual,
+          confirmed = true,
+        )
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        return Correction.Failed
+      }
+      when (outcome.result) {
+        AiMemoryProposalResult.OutcomeRemembered,
+        AiMemoryProposalResult.OutcomeUpdated,
+        AiMemoryProposalResult.OutcomeDuplicate,
+        AiMemoryProposalResult.OutcomeKept,
+        -> Unit
+        AiMemoryProposalResult.OutcomeRefused -> return Correction.RefusedSecret
+        AiMemoryProposalResult.OutcomeNotAllowed -> return Correction.MemoryUnavailable
+        else -> return Correction.Failed
+      }
+      try {
+        foundation.correct(id, field, value, conversationId)
+      } catch (e: Throwable) {
+        outcome.notice?.id?.let { noticeId -> runCatching { memory.undo(noticeId) } }
+        throw e
+      }
+      return Correction.Saved
     }
     foundation.correct(id, field, value, conversationId)
-    syncMemory { m ->
-      m.remember(
-        proposal = AiMemoryProposal(
-          text = text,
-          key = AiMemoryProposal.normalizeKey(field),
-          topics = AiMemoryProposal.normalizeTopics(field.split('.', '_', '-')),
-          observedAtMillis = clock.wall(),
-          value = value,
-          origin = AiMemory.OriginStatement,
-        ),
-        source = AiMemorySource.Manual,
-        confirmed = true,
-      )
-    }
     return Correction.Saved
   }
 
   /**
-   * «Dimentica campo» (C2): in Room come sempre; nella memoria toglie **tutti** i ricordi con quella chiave, anche quelli
-   * detti dall'utente (un'esclusione li lascerebbe vivi), senza aggiungere un'esclusione che l'utente non ha chiesto.
+   * «Dimentica campo» (C2/R3): dimentica i fatti e le prove in Room **senza** aggiungere un'esclusione in
+   * `aria_exclusions`, e toglie dalla memoria tutti i ricordi con quella chiave (anche via registro durevole se la
+   * cassaforte e' illeggibile). Il campo resta di nuovo apprendibile; per escluderlo usa [forgetAndExclude] o [exclude].
    */
   suspend fun forget(field: String, grantId: String? = null, recordKey: String? = null) {
-    foundation.forget(field, grantId, recordKey)
+    foundation.forgetOnly(field, grantId, recordKey)
     val key = AiMemoryProposal.normalizeKey(field) ?: return
     syncMemory { memory -> memory.forgetKey(key, grantId, recordKey) }
+  }
+
+  /** Dimentica il campo e aggiunge l'esclusione permanente sia in Room sia nella memoria (R3). */
+  suspend fun forgetAndExclude(field: String, grantId: String? = null, recordKey: String? = null) {
+    foundation.forget(field, grantId, recordKey)
+    val key = AiMemoryProposal.normalizeKey(field) ?: return
+    syncMemory { memory ->
+      val app = grantId?.let { foundation.grant(it)?.app }
+      memory.exclude(AiMemoryExclusion(key = key, app = app, grant = grantId, record = recordKey), syncResearch = false)
+      memory.forgetKey(key, grantId, recordKey)
+    }
   }
 
   suspend fun exclude(exclusion: ProfileExclusion) {
