@@ -15,6 +15,7 @@ internal fun stubMemoryPrompt(memory: MemoryRepository, text: String) {
   coEvery { memory.listAiMemories() } returns emptyList()
   coEvery { memory.bookReady() } returns false
   coEvery { memory.verifySourcedLive(any()) } returns true
+  coEvery { memory.verifySourcedLiveNoOpen(any()) } returns true
   every { memory.manuallyForgottenIds() } returns emptySet()
   coEvery { memory.pendingOutbox() } returns emptyList()
 }

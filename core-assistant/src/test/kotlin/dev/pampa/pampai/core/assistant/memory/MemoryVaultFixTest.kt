@@ -173,15 +173,34 @@ class MemoryVaultFixTest {
   }
 
   @Test
-  fun c5FreshStartNoOpenNoMark() = runBlocking {
+  fun b1FreshStartOpensOwnVault() = runBlocking {
+    // B1 (Opus giro 2): dopo «Ricomincia con un archivio nuovo» (`pampai-2.db`), la sua sezione dedicata
+    // (`ai-memory-pampai-2`) e' vergine e deve aprirsi ed essere usabile senza toccare l'archivio vecchio `pampai.db`.
     startFreshArchive(tempDir, "prova", 1_000L)
     val opens = AtomicInteger(0)
     val vault = MemoryVault({ opens.incrementAndGet(); AiMemoryBook.open(AiMemoryStore.inMemory()) }, Dispatchers.IO)
     val step = stepFor(vault, archive = { "pampai-2.db" })
     DataStartup(setOf(step), marks(), Dispatchers.IO).ensureStarted()
-    assertEquals("Archivio messo da parte: la cassaforte non si apre nemmeno", 0, opens.get())
+    assertEquals("Archivio nuovo isolato: apre la propria sezione dedicata", 1, opens.get())
+    assertTrue("La cassaforte del nuovo archivio e' Ready", vault.state.value is MemoryVaultState.Ready)
+    assertEquals(MemoryMigrationStartupStep.TARGET_VERSION, step.memoriesMark())
+    val repo = MemoryRepository(vault, db.memories(), db.durable())
+    assertTrue("Si possono salvare nuovi ricordi nel nuovo archivio", repo.add("Nuovo ricordo post-ricomincia", null, 2_000L) != -1L)
+    // I segni dell'archivio vecchio restano intatti (0).
+    assertEquals(0, context.getSharedPreferences(prefsName, Context.MODE_PRIVATE).getInt(MemoryMigrationStartupStep.memoriesMarkKey(PAMPAI_DB_NAME), 0))
+  }
+
+  @Test
+  fun c5SuspiciousOriginalNoOpen() = runBlocking {
+    // Sull'archivio originario (`pampai.db`) con memories vuota, segni a 0 e file broken-*, opener non parte mai.
+    File(tempDir, "broken-20261207.db").writeText("vecchio archivio rotto")
+    val opens = AtomicInteger(0)
+    val vault = MemoryVault({ opens.incrementAndGet(); AiMemoryBook.open(AiMemoryStore.inMemory()) }, Dispatchers.IO)
+    val step = stepFor(vault, archive = { PAMPAI_DB_NAME })
+    DataStartup(setOf(step), marks(), Dispatchers.IO).ensureStarted()
+    assertEquals("Archivio originario sospetto: la cassaforte non si apre nemmeno", 0, opens.get())
     assertEquals("E nessun 7 con 0 = 0", 0, step.memoriesMark())
-    assertNotNull(step.status.value.blockedReason)
+    assertEquals(MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN, step.status.value.blockedReason)
   }
 
   @Test

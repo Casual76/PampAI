@@ -393,6 +393,10 @@ interface MemoryDao {
   @Update
   suspend fun update(entity: MemoryEntity)
 
+  /** F12.pampai.3 (R8): aggiorna solo il testo di una riga ancora attiva, senza rischiare di riattivare `forgotten`. */
+  @Query("UPDATE memories SET text = :text WHERE id = :id AND forgotten = 0")
+  suspend fun updateTextIfActive(id: Long, text: String)
+
   @Query("UPDATE memories SET forgotten = 1 WHERE id = :id")
   suspend fun markForgotten(id: Long)
 

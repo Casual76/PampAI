@@ -35,13 +35,11 @@ object MemoryProvenance {
 class SharedMessageProvenance(private val context: Context) {
   private fun prefs() = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
-  fun markShared(conversationId: Long, questionId: Long) {
-    synchronized(LOCK) {
-      val p = prefs()
-      val key = keyFor(conversationId)
-      val next = (p.getStringSet(key, null).orEmpty() + questionId.toString()).toSet()
-      p.edit().putStringSet(key, next).commit()
-    }
+  fun markShared(conversationId: Long, questionId: Long): Boolean = synchronized(LOCK) {
+    val p = prefs()
+    val key = keyFor(conversationId)
+    val next = (p.getStringSet(key, null).orEmpty() + questionId.toString()).toSet()
+    p.edit().putStringSet(key, next).commit()
   }
 
   fun isShared(conversationId: Long, questionId: Long): Boolean = synchronized(LOCK) {

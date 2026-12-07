@@ -127,6 +127,22 @@ class MemoryJournal(private val file: File?) {
     if (state.intents.any { it.id == id }) save(state.copy(intents = state.intents.filterNot { it.id == id }))
   }
 
+  /**
+   * R5: esegue [onPending] su Room solo se l'intento [id] e' ancora presente nel registro e la cassaforte non e' gia'
+   * passata a `Ready` (evita che un `onUnreadable` tardivo cancelli dati nuovi dopo che `retryOpen` ha gia' drenato).
+   */
+  suspend fun <T> runIfIntentPending(
+    id: String,
+    isReady: () -> Boolean,
+    onPending: suspend () -> T,
+    onAlreadyApplied: () -> T,
+  ): T = withContext(Dispatchers.IO) {
+    mutex.withLock {
+      val stillPresent = load().intents.any { it.id == id }
+      if (!stillPresent || isReady()) onAlreadyApplied() else onPending()
+    }
+  }
+
   suspend fun outbox(archive: String?): List<MemoryOutboxEntry> = locked {
     load().outbox.filter { archive == null || it.archive == null || it.archive == archive }
   }

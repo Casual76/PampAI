@@ -124,6 +124,8 @@ interface DurableDao {
   @Query("SELECT * FROM aria_profile ORDER BY id") suspend fun allProfile(): List<ProfileItem>
   @Query("SELECT * FROM aria_dependencies ORDER BY itemId, evidenceId") suspend fun allDependencies(): List<ProfileDependency>
   @Query("SELECT * FROM aria_evidence WHERE valid != 0 ORDER BY id") suspend fun validEvidence(): List<ResearchEvidence>
+  /** F12.pampai.3 (R4): prove invalidate dopo una revoca (restano bloccate anche se il grant viene riconnesso). Solo query. */
+  @Query("SELECT id FROM aria_evidence WHERE valid = 0") suspend fun invalidatedEvidenceIds(): List<String>
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE id=:id") suspend fun forgetProfileItem(id: String)
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE status != 'FORGOTTEN'") suspend fun forgetAllProfile()
   @Query("UPDATE aria_profile SET status='FORGOTTEN', value='', limitations=NULL WHERE kind != 'USER_STATEMENT' AND id IN (SELECT itemId FROM aria_dependencies WHERE evidenceId IN (SELECT id FROM aria_evidence WHERE grantId IN (SELECT id FROM aria_grants WHERE app=:app)))") suspend fun forgetProfileByApp(app: String)

@@ -100,9 +100,20 @@ class MemoryVault private constructor(
     },
     roomSyncProvider = { database.get().let { db -> MemoryRoomSync(db.memories(), db.durable()) } },
   ) {
-    // R7: difesa archivio sospetto attiva su tutti gli ingressi di MemoryVault, anche prima di MemoryMigrationStartupStep.run().
-    addBeforeOpenGuard(ARCHIVE_DEFENSE_GUARD) {
-      archiveDefenseReason(database.get(), recovery.get(), context.getDatabasePath(PAMPAI_DB_NAME).parentFile)
+    // R7/B1: difesa archivio sospetto attiva su tutti gli ingressi di MemoryVault, anche prima di MemoryMigrationStartupStep.run().
+    addBeforeOpenGuard(ARCHIVE_DEFENSE_GUARD) { archive ->
+      val activeArchive = archive ?: PAMPAI_DB_NAME
+      archiveDefenseReason(
+        db = database.get(),
+        recovery = recovery.get(),
+        dbDir = context.getDatabasePath(PAMPAI_DB_NAME).parentFile,
+        archive = activeArchive,
+        alreadyMigrated = {
+          val prefs = context.getSharedPreferences(MemoryMigrationStartupStep.PREFS_NAME, Context.MODE_PRIVATE)
+          prefs.getInt(MemoryMigrationStartupStep.memoriesMarkKey(activeArchive), 0) >= MemoryMigrationStartupStep.TARGET_VERSION &&
+            prefs.getInt(MemoryMigrationStartupStep.profileMarkKey(activeArchive), 0) >= MemoryMigrationStartupStep.TARGET_VERSION
+        },
+      )
     }
   }
 
@@ -194,6 +205,8 @@ class MemoryVault private constructor(
     intent: MemoryIntent,
     onUnreadable: suspend () -> T,
     onAlreadyApplied: () -> T,
+    prepareRoom: suspend () -> Unit = {},
+    removeIntentOnPrepareFail: Boolean = false,
     applyOnReady: suspend (AiMemoryBook) -> T,
   ): T {
     if (stateFlow.value is MemoryVaultState.NotOpened) openLocked(retryIfUnreadable = false)
@@ -207,17 +220,38 @@ class MemoryVault private constructor(
       onUnreadable()
       throw e
     }
+    suspend fun runReady(cur: MemoryVaultState.Ready): T {
+      if (!journal.hasIntent(stamped.id)) return onAlreadyApplied()
+      if (openedFor != null && currentArchive != null && openedFor != currentArchive) {
+        return onAlreadyApplied()
+      }
+      try {
+        prepareRoom()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        if (removeIntentOnPrepareFail) runCatching { journal.removeIntent(stamped.id) }
+        throw e
+      }
+      val result = try {
+        applyOnReady(cur.book)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Throwable) {
+        // R4: scrittura di revoca fallita sul book Ready (dopo Room) -> chiude la vista in memoria (Unreadable),
+        // cosi' il vecchio indice non entra mai nell'estrattore ne' nel prompt mentre l'intento resta nel journal.
+        invalidateOnWriteFailureLocked(cur.book, e)
+        throw e
+      }
+      journal.removeIntent(stamped.id)
+      return result
+    }
     return when (observed) {
       is MemoryVaultState.Ready -> withContext(dispatcher) {
         mutex.withLock {
           when (val cur = stateFlow.value) {
-            is MemoryVaultState.Ready -> {
-              if (!journal.hasIntent(stamped.id)) return@withLock onAlreadyApplied()
-              val result = applyOnReady(cur.book)
-              journal.removeIntent(stamped.id)
-              result
-            }
-            else -> onUnreadable()
+            is MemoryVaultState.Ready -> runReady(cur)
+            else -> journal.runIfIntentPending(stamped.id, { stateFlow.value is MemoryVaultState.Ready }, onUnreadable, onAlreadyApplied)
           }
         }
       }
@@ -226,19 +260,42 @@ class MemoryVault private constructor(
         if (after is MemoryVaultState.Ready) {
           withContext(dispatcher) {
             mutex.withLock {
-              val cur = stateFlow.value as? MemoryVaultState.Ready ?: return@withLock onUnreadable()
-              if (!journal.hasIntent(stamped.id)) return@withLock onAlreadyApplied()
-              val result = applyOnReady(cur.book)
-              journal.removeIntent(stamped.id)
-              result
+              val cur = stateFlow.value as? MemoryVaultState.Ready
+                ?: return@withLock journal.runIfIntentPending(stamped.id, { stateFlow.value is MemoryVaultState.Ready }, onUnreadable, onAlreadyApplied)
+              runReady(cur)
             }
           }
         } else {
-          onUnreadable()
+          journal.runIfIntentPending(stamped.id, { stateFlow.value is MemoryVaultState.Ready }, onUnreadable, onAlreadyApplied)
         }
       }
-      is MemoryVaultState.Unreadable -> onUnreadable()
+      is MemoryVaultState.Unreadable ->
+        journal.runIfIntentPending(stamped.id, { stateFlow.value is MemoryVaultState.Ready }, onUnreadable, onAlreadyApplied)
     }
+  }
+
+  /**
+   * R7: porta la cassaforte in `Unreadable` se una seconda migrazione su book gia' `Ready` fallisce (es. `write_failed`
+   * durante Passaggio B dopo il chiarimento di un'esclusione `unmapped`), cosi' il book incompleto non resta esposto.
+   */
+  internal suspend fun markUnreadable(detail: String) = withContext(dispatcher) {
+    mutex.withLock {
+      val current = stateFlow.value
+      (current as? MemoryVaultState.Ready)?.book?.close()
+      val problem = MemoryVaultProblem(message = UNREADABLE_MESSAGE, detail = detail.take(200))
+      problemState.value = problem
+      stateFlow.value = MemoryVaultState.Unreadable(problem)
+    }
+  }
+
+  private fun invalidateOnWriteFailureLocked(book: AiMemoryBook, error: Throwable) {
+    runCatching { book.close() }
+    val problem = MemoryVaultProblem(
+      message = UNREADABLE_MESSAGE,
+      detail = error.message?.take(200) ?: error::class.java.simpleName,
+    )
+    problemState.value = problem
+    stateFlow.value = MemoryVaultState.Unreadable(problem)
   }
 
   /**
@@ -335,15 +392,37 @@ class MemoryVault private constructor(
       else AiMemoryBook.VaultSectionName + "-" + archive.removeSuffix(".db")
 
     /**
-     * R7: le difese contro un archivio sospetto (avviso recupero aperto oppure `memories` vuota con storia di recupero,
-     * archivi messi da parte o file `broken-*`). Unica fonte di verita' per `MemoryVault` e `MemoryMigrationStartupStep`.
+     * R7/B1: le difese contro un archivio sospetto.
+     * - Un avviso di recupero **aperto** (`CORRUPTION_SEEN` / `BACKUP_FAILED`) blocca sempre, anche con segni a 7.
+     * - Un archivio gia' migrato (`alreadyMigrated == true`, segni a 7) non viene mai bloccato dalla tabella `memories`
+     *   vuota (dopo la migrazione i ricordi nuovi vivono solo nella cassaforte).
+     * - Un archivio **nuovo** creato da «Ricomincia con un archivio nuovo» (`archive != PAMPAI_DB_NAME`, in uso e non in
+     *   `setAside`, senza file `broken-*` propri) ha la sua sezione dedicata `ai-memory-<archive>` vergine: puo' aprirsi
+     *   senza toccare l'archivio vecchio.
+     * - Sull'archivio originario (`pampai.db`, o archivio non noto nei test) con `memories` vuota, segni < 7 e storia di
+     *   recupero / archivi messi da parte / file `broken-*`, la cassaforte resta bloccata.
      */
-    internal suspend fun archiveDefenseReason(db: PampaiDatabase, recovery: DatabaseRecovery, dbDir: File?): String? {
+    internal suspend fun archiveDefenseReason(
+      db: PampaiDatabase,
+      recovery: DatabaseRecovery,
+      dbDir: File?,
+      archive: String? = null,
+      alreadyMigrated: () -> Boolean = { false },
+    ): String? {
       if (recovery.notice.value != null) return MemoryMigrationStartupStep.BLOCKED_RECOVERY_NOTICE
       if (db.memories().countAll() != 0) return null
+      if (alreadyMigrated()) return null
+      val archiveState = dbDir?.let { runCatching { readArchiveState(it) }.getOrNull() }
+      val isFreshIsolatedArchive = archive != null &&
+        archive != PAMPAI_DB_NAME &&
+        archiveState != null &&
+        archive == archiveState.inUse &&
+        archiveState.setAside.none { it.name == archive } &&
+        !MemoryMigrationStartupStep.hasBrokenArchiveFiles(dbDir, archive)
+      if (isFreshIsolatedArchive) return null
       val history = recovery.persistentHistory()
       val suspiciousHistory = history == RecoveryKind.RESET || history == RecoveryKind.KEPT_IN_PLACE || history == RecoveryKind.FRESH_START
-      val setAside = dbDir != null && runCatching { readArchiveState(dbDir).setAside.isNotEmpty() }.getOrDefault(true)
+      val setAside = dbDir != null && (archiveState?.setAside?.isNotEmpty() ?: true)
       if (suspiciousHistory || setAside || MemoryMigrationStartupStep.hasBrokenArchiveFiles(dbDir)) {
         return MemoryMigrationStartupStep.BLOCKED_EMPTY_WITH_BROKEN
       }

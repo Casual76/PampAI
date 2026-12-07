@@ -430,11 +430,14 @@ class AssistantEngine @Inject constructor(
       // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
       // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
       val stored = conversations.conversation(conversationId)
-      // C11/R11: la guardia protegge il turno condiviso non confermato e la sua rigenerazione (anche dopo riavvio),
-      // non i turni scritti dopo dall'utente nella stessa chat.
+      // C11/R11: la guardia protegge il turno condiviso non confermato e la sua rigenerazione (anche dopo riavvio o
+      // interruzione prima della scrittura del marcatore sulla prima domanda di una chat nata da condivisione).
       val isShareUnconfirmed = !request.shareConfirmed && (
         request.source == "share" ||
-          (anchor is Anchor.Regenerate && withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) })
+          (anchor is Anchor.Regenerate && (
+            withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) } ||
+              (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
+            ))
         )
       val toolContext = PampaiToolContext(
         app = context, zone = zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
@@ -596,7 +599,7 @@ class AssistantEngine @Inject constructor(
       val finished = System.currentTimeMillis()
       val context = finalContext(lastCall.get(), result.log, ordered, estimate, result.answer)
       turnPrivacy.commit {
-        if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(sourcedInPrompt)) {
+        if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLiveNoOpen(sourcedInPrompt)) {
           throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
         }
         synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
@@ -1159,12 +1162,8 @@ class AssistantEngine @Inject constructor(
             memory.afterTurn(memoryTurn, target.extractor)
           }
           if (after.notices.isNotEmpty()) {
-            // R9: se la chat e' stata eliminata o il ramo e' cambiato dopo afterReply(), annulla subito nel book.
-            if (!outer.isActive || !conversations.isOnActivePath(conversationId, messageId)) {
-              rollbackAfterTurnNotices(after.notices)
-            } else {
-              deliverNotices(conversationId, messageId, after.notices)
-            }
+            // R9: registra l'outbox subito dopo il commit del book (senza query prima), poi consegna sul ramo attivo o annulla.
+            deliverNotices(conversationId, messageId, after.notices, outerActive = outer.isActive)
           }
         }
       } catch (e: CancellationException) {
@@ -1179,42 +1178,72 @@ class AssistantEngine @Inject constructor(
     job.start()
   }
 
-  /** R9: annulla subito nel book gli avvisi di un dopo-turno il cui messaggio/ramo non e' piu' attivo. */
-  private suspend fun rollbackAfterTurnNotices(notices: List<AiMemoryNotice>) {
+  /** R9: annulla subito nel book gli avvisi di un dopo-turno il cui messaggio/ramo non e' piu' attivo. Torna vero se tutti gli annullamenti sono riusciti. */
+  private suspend fun rollbackAfterTurnNotices(notices: List<AiMemoryNotice>): Boolean {
+    var allOk = true
     for (notice in notices) {
-      runCatching {
+      val ok = try {
         when {
           notice.asking -> memory.answer(notice.id, accept = false)
           notice.canUndo -> memory.undo(notice.id)
         }
+        true
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        false
       }
+      if (!ok) allOk = false
     }
+    return allOk
   }
 
-  private suspend fun rollbackPersistedNotices(notices: List<PersistedMemoryNotice>) {
+  private suspend fun rollbackPersistedNotices(notices: List<PersistedMemoryNotice>): Boolean {
+    var allOk = true
     for (persisted in notices) {
-      runCatching {
+      val ok = try {
         val notice = persisted.toNotice()
         when {
           notice.asking -> memory.answer(persisted.id, accept = false)
           notice.canUndo -> memory.undo(persisted.id)
         }
+        true
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Throwable) {
+        false
       }
+      if (!ok) allOk = false
     }
+    return allOk
   }
 
-  /** C8/R9: gli avvisi entrano nell'outbox, poi sul messaggio se ancora sul ramo attivo; se no si annullano nel book. */
-  private suspend fun deliverNotices(conversationId: Long, messageId: Long, rawNotices: List<AiMemoryNotice>) {
+  /** C8/R9: gli avvisi entrano subito nell'outbox (se fallisce, annulla nel book), poi sul messaggio se sul ramo attivo; se no annulla e pulisce l'outbox solo a rollback riuscito. */
+  private suspend fun deliverNotices(
+    conversationId: Long,
+    messageId: Long,
+    rawNotices: List<AiMemoryNotice>,
+    outerActive: Boolean = true,
+  ) {
     val persisted = rawNotices.map { PersistedMemoryNotice.from(it) }
-    memory.recordOutbox(messageId, persisted)
-    val written = conversations.appendMemoryNoticesIfOnActivePath(conversationId, messageId, persisted)
-    if (!written) rollbackAfterTurnNotices(rawNotices)
-    memory.clearOutbox(messageId)
+    try {
+      memory.recordOutbox(messageId, persisted)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      rollbackAfterTurnNotices(rawNotices)
+      return
+    }
+    val written = outerActive && conversations.appendMemoryNoticesIfOnActivePath(conversationId, messageId, persisted)
+    if (written || rollbackAfterTurnNotices(rawNotices)) {
+      memory.clearOutbox(messageId)
+    }
   }
 
   /**
    * C8/R9: gli avvisi rimasti a meta' da un processo morto fra la cassaforte e il messaggio arrivano alle loro card
-   * anche all'apertura della chat (senza dover inviare una nuova domanda); se un messaggio e' sparito annulla nel book.
+   * anche all'apertura della chat (senza dover inviare una nuova domanda), solo se il messaggio e' ancora sul ramo
+   * attivo; altrimenti annulla nel book e pulisce l'outbox solo a rollback riuscito.
    * Marca completato solo a consegna riuscita, cosi' un errore transitorio consente il ritentativo.
    */
   suspend fun replayOutboxOnce() {
@@ -1222,12 +1251,16 @@ class AssistantEngine @Inject constructor(
     outboxReplayMutex.withLock {
       if (outboxReplayed.get()) return
       try {
+        var allSettled = true
         for (entry in memory.pendingOutbox()) {
-          val written = conversations.appendMemoryNotices(entry.messageId, entry.notices)
-          if (!written) rollbackPersistedNotices(entry.notices)
-          memory.clearOutbox(entry.messageId)
+          val written = conversations.appendMemoryNoticesIfOnActivePath(entry.messageId, entry.notices)
+          if (written || rollbackPersistedNotices(entry.notices)) {
+            memory.clearOutbox(entry.messageId)
+          } else {
+            allSettled = false
+          }
         }
-        outboxReplayed.set(true)
+        if (allSettled) outboxReplayed.set(true)
       } catch (e: CancellationException) {
         throw e
       } catch (_: Throwable) {

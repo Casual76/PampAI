@@ -9,11 +9,13 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryBook
 import dev.antigravity.fluidengine.ai.memory.AiMemoryConfig
 import dev.antigravity.fluidengine.ai.memory.AiMemoryEvidence
 import dev.antigravity.fluidengine.ai.memory.AiMemoryExclusion
+import dev.antigravity.fluidengine.ai.memory.AiMemoryExtractor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryLimits
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposal
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
+import dev.antigravity.fluidengine.ai.memory.AiMemoryTurn
 import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.MemoryDao
 import dev.pampa.pampai.core.assistant.db.MemoryEntity
@@ -23,10 +25,12 @@ import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.RecoveryKind
 import dev.pampa.pampai.core.assistant.db.RecoveryNotice
 import dev.pampa.pampai.core.assistant.durable.ProfileDependency
+import dev.pampa.pampai.core.assistant.durable.ProfileExclusion
 import dev.pampa.pampai.core.assistant.durable.ProfileItem
 import dev.pampa.pampai.core.assistant.durable.ResearchEvidence
 import dev.pampa.pampai.core.assistant.durable.SourceGrant
 import dev.pampa.pampai.core.assistant.research.ProfileQuery
+import dev.pampa.pampai.core.assistant.research.ResearchClock
 import dev.pampa.pampai.core.assistant.research.ResearchProfile
 import dev.pampa.pampai.core.assistant.research.ResearchRead
 import dev.pampa.pampai.core.assistant.research.SourceSelection
@@ -506,24 +510,34 @@ class MemoryR2VaultTest {
 
   @Test
   fun r7SuspiciousBlocksDirectEnsure() = runBlocking {
+    // 1. Su archivio originario sospetto non ancora migrato (segni 0), anche ensureOpen/prompt diretto resta bloccato.
     File(tempDir, "broken-20261207.db").writeText("archivio rotto")
-    val prefs = context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
-    prefs.edit()
-      .putInt(MemoryMigrationStartupStep.memoriesMarkKey(PAMPAI_DB_NAME), MemoryMigrationStartupStep.TARGET_VERSION)
-      .putInt(MemoryMigrationStartupStep.profileMarkKey(PAMPAI_DB_NAME), MemoryMigrationStartupStep.TARGET_VERSION)
-      .commit()
-
     val opens = AtomicInteger(0)
     val vault = MemoryVault({ opens.incrementAndGet(); AiMemoryBook.open(AiMemoryStore.inMemory()) }, Dispatchers.IO)
-    val step = stepFor(vault, prefs = prefs)
+    val step = stepFor(vault)
     step.run()
 
     val repo = MemoryRepository(vault, db.memories(), db.durable())
     repo.prompt("che classe frequento?")
     vault.ensureOpen()
 
-    assertEquals("Su archivio sospetto (anche con segni a 7) opener non deve mai partire", 0, opens.get())
+    assertEquals("Su archivio sospetto non migrato opener non deve mai partire", 0, opens.get())
     assertFalse("La cassaforte non deve diventare Ready su archivio sospetto", vault.state.value is MemoryVaultState.Ready)
+
+    // 2. Con avviso di recupero APERTO (CORRUPTION_SEEN), blocca anche con segni a 7 e su archivio nuovo.
+    val prefs2 = context.getSharedPreferences("r7-notice-${System.nanoTime()}", Context.MODE_PRIVATE)
+    prefs2.edit()
+      .putInt(MemoryMigrationStartupStep.memoriesMarkKey("pampai-2.db"), MemoryMigrationStartupStep.TARGET_VERSION)
+      .putInt(MemoryMigrationStartupStep.profileMarkKey("pampai-2.db"), MemoryMigrationStartupStep.TARGET_VERSION)
+      .commit()
+    val opens2 = AtomicInteger(0)
+    val vault2 = MemoryVault({ opens2.incrementAndGet(); AiMemoryBook.open(AiMemoryStore.inMemory()) }, Dispatchers.IO)
+    val activeNotice = recoveryWith(notice = RecoveryNotice(1_000L, "", "corruzione", RecoveryKind.CORRUPTION_SEEN, "pampai-2.db"))
+    val step2 = stepFor(vault2, recovery = activeNotice, prefs = prefs2, archive = { "pampai-2.db" })
+    step2.run()
+    vault2.ensureOpen()
+    assertEquals("Con avviso di recupero aperto opener resta bloccato anche con segni 7", 0, opens2.get())
+    assertTrue(vault2.state.value is MemoryVaultState.Unreadable)
   }
 
   @Test
@@ -656,5 +670,231 @@ class MemoryR2VaultTest {
     val ready = vault2.retryOpen() as MemoryVaultState.Ready
     assertTrue("Dopo retryOpen il ricordo e' rimosso", ready.book.memories.value.isEmpty())
     assertTrue("Dopo retryOpen l'app e' bloccata", "dev.prova.blocco" in ready.book.blockedApps.value)
+  }
+
+  // --- B1 + Rifiniture Sol giro 2 ---
+
+  @Test
+  fun b1MigratedResetArchiveOpens() = runBlocking {
+    // B1 (Opus giro 2): storia RESET + tabella memories Room vuota + book gia' popolato con segni a 7 -> si apre!
+    val store = AiMemoryStore.inMemory()
+    val seed = AiMemoryBook.open(store, AiMemoryConfig())
+    seed.remember(AiMemoryProposal("Ricordo gia' nella cassaforte"), AiMemorySource.Manual, confirmed = true)
+    seed.close()
+
+    val prefs = context.getSharedPreferences("b1-migrated-${System.nanoTime()}", Context.MODE_PRIVATE)
+    prefs.edit()
+      .putInt(MemoryMigrationStartupStep.memoriesMarkKey(PAMPAI_DB_NAME), MemoryMigrationStartupStep.TARGET_VERSION)
+      .putInt(MemoryMigrationStartupStep.profileMarkKey(PAMPAI_DB_NAME), MemoryMigrationStartupStep.TARGET_VERSION)
+      .commit()
+
+    val vault = vaultOn(store)
+    val resetHistory = recoveryWith(history = RecoveryNotice(1_000L, "broken.db", "reset", RecoveryKind.RESET, PAMPAI_DB_NAME))
+    val step = stepFor(vault, recovery = resetHistory, prefs = prefs)
+    step.run()
+
+    val state = vault.ensureOpen()
+    assertTrue("Archivio gia' migrato con vecchia storia RESET deve aprire la cassaforte", state is MemoryVaultState.Ready)
+    assertEquals(listOf("Ricordo gia' nella cassaforte"), (state as MemoryVaultState.Ready).book.memories.value.map { it.text })
+  }
+
+  @Test
+  fun r1UpgradeCleansSpuriousChatExcl() = runBlocking {
+    // Sol R1: un'esclusione spuria `memoria:cibo.dieta|||` rimasta dal ramo precedente viene ripulita all'avvio.
+    db.durable().exclusion(ProfileExclusion("memoria:cibo.dieta|||", "cibo.dieta", null, null, false))
+    val h = ResearchHarness(context, db, autoSave = true)
+    assertFalse("Prima della pulizia l'esclusione spuria blocca la lettura", h.foundation.readAllowed(h.read))
+
+    stepFor(h.vault).migrateIfReady()
+
+    assertTrue("Dopo la migrazione la riga spuria e' rimossa e Fluidify puo' leggere", h.foundation.readAllowed(h.read))
+  }
+
+  @Test
+  fun r2ExcludeOneGrantKeepsOtherPend() = runBlocking {
+    // Sol R2: escludere la fonte Fluidify (`field = null, grant = g-fl`) non cancella il PENDING di ClasseViva (`g-cv`).
+    val h = ResearchHarness(context, db, autoSave = false)
+    db.durable().grant(SourceGrant("g-fl", "com.prova.fl", "com.prova.fl.tools", "u1", null, "history_records", null, 1, true, "gen-fl", Long.MAX_VALUE))
+    db.durable().grant(SourceGrant("g-cv", "com.prova.cv", "com.prova.cv.tools", "u1", "s1", "grades", "2026-2027", 1, true, "gen-cv", Long.MAX_VALUE))
+    db.durable().evidence(ResearchEvidence("ev-fl", "j1", "g-fl", "r-fl", "p-fl", "fluidify.history_records", "{}", null, 1_000L, 2_000L, "UTC", 1_000L, 1_000L, "PARTIAL", "FRESH", "{}", "h1", true))
+    db.durable().evidence(ResearchEvidence("ev-cv", "j2", "g-cv", "r-cv", "p-cv", "cv.grades", "{}", null, 1_000L, 2_000L, "UTC", 1_000L, 1_000L, "PARTIAL", "FRESH", "{}", "h2", true))
+    db.durable().profile(ProfileItem("pend-fl", "fluidify.history_records", "Ascolta jazz", "INFERENCE", "j1", 1, MemoryRoomSync.PENDING))
+    db.durable().profile(ProfileItem("pend-cv", "cv.grades", "Media otto", "INFERENCE", "j2", 1, MemoryRoomSync.PENDING))
+    db.durable().dependency(ProfileDependency("pend-fl", "ev-fl"))
+    db.durable().dependency(ProfileDependency("pend-cv", "ev-cv"))
+
+    h.profile.exclude(ProfileExclusion("excl-fl", null, "g-fl", null, false))
+
+    assertEquals("Il PENDING di Fluidify viene dimenticato", MemoryRoomSync.FORGOTTEN, db.durable().profile("pend-fl")?.status)
+    assertEquals("Il PENDING di ClasseViva resta intatto", MemoryRoomSync.PENDING, db.durable().profile("pend-cv")?.status)
+  }
+
+  @Test
+  fun r3CorrectKeptFailsAndFamilyForget() = runBlocking {
+    // Sol R3 (a): se l'orologio torna indietro e il book restituisce OutcomeKept, correct NON deve dire Saved.
+    var now = 200_000L
+    val clock = object : ResearchClock {
+      override fun wall(): Long = now
+      override fun tick(): Long = now
+    }
+    val h = ResearchHarness(context, db, autoSave = true)
+    val profile = ResearchProfile(h.foundation, h.sources, clock, h.setup, h.memory)
+    assertEquals(ResearchProfile.Correction.Saved, profile.correct("p-a", "music.artist", "Valore A recente"))
+    now = 50_000L
+    val older = profile.correct("p-b", "music.artist", "Valore B vecchio")
+    assertEquals("OutcomeKept non deve diventare Saved", ResearchProfile.Correction.Failed, older)
+    assertTrue("Room conserva Valore A", db.durable().allProfile().any { it.status == MemoryRoomSync.ACTIVE && it.value == "Valore A recente" })
+    assertTrue("Room non salva Valore B", db.durable().allProfile().none { it.value == "Valore B vecchio" })
+
+    // Sol R3 (b): forget su un campo della famiglia dimentica l'intera famiglia anche nel book.
+    h.book().remember(
+      AiMemoryProposal(MemoryRoomSync.researchText("fluidify.history_records", "Ascolta folk"), key = "fluidify.history_records", value = "Ascolta folk", origin = AiMemory.OriginInference),
+      AiMemorySource.research(h.pkg, "Fluidify"),
+      confirmed = true,
+    )
+    h.book().remember(
+      AiMemoryProposal(MemoryRoomSync.researchText("fluidify.history_artist_counts", "Artista folk"), key = "fluidify.history_artist_counts", value = "Artista folk", origin = AiMemory.OriginInference),
+      AiMemorySource.research(h.pkg, "Fluidify"),
+      confirmed = true,
+    )
+    profile.forget("fluidify.history_records")
+    assertTrue("Anche history_artist_counts (stessa famiglia) e' rimosso dal book", h.book().memories.value.none { it.key == "fluidify.history_artist_counts" })
+  }
+
+  @Test
+  fun r4RevokeWriteFailInvalidatesBook() = runBlocking {
+    // Sol R4 + Opus m1: dopo errore di scrittura in revoca, il book in memoria si chiude (Unreadable) cosi' afterTurn
+    // non legge l'indice vecchio; inoltre una prova invalidata resta bloccata anche se il grant viene riconnesso.
+    val toggle = ToggleableStore()
+    val h = ResearchHarness(context, db, autoSave = true, store = toggle)
+    h.run()
+    val evId = h.book().memories.value.single().evidence.single().id
+
+    toggle.failWrite.set(true)
+    h.sources.revoke(h.grantId)
+
+    assertTrue("Scrittura revoca fallita porta la cassaforte in Unreadable", h.vault.state.value is MemoryVaultState.Unreadable)
+    val spyExtractor = mockk<AiMemoryExtractor>() // mock stretto: qualunque chiamata farebbe fallire il test!
+    val after = h.memory.afterTurn(
+      AiMemoryTurn(conversationId = 1L, userText = "Mi piace la musica strumentale", previousAnswer = null, atMillis = 1_000L),
+      spyExtractor,
+    )
+    assertEquals("Con book chiuso in Unreadable l'estrattore non parte con l'indice vecchio", dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy.SkipRefused, after.extraction.skipped)
+
+    // Anche se il grant torna enabled in Room ma la vecchia prova ha valid=0, il fatto vecchio resta bloccato.
+    db.durable().grant(db.durable().grant(h.grantId)!!.copy(enabled = true))
+    assertEquals(true, db.durable().invalidatedEvidenceIds().contains(evId))
+    toggle.failWrite.set(false)
+    val freshVault = MemoryVault({ AiMemoryBook.open(toggle, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
+    val freshRepo = MemoryRepository(freshVault, db.memories(), db.durable())
+    assertFalse("Prova invalidata resta filtrata dal prompt anche a grant riabilitato", freshRepo.prompt("Che musica ascolto?").text.contains("strumentale fittizia"))
+  }
+
+  @Test
+  fun r5LateUnreadableDoesNotDeleteNew() = runBlocking {
+    // Sol R5: se retryOpen ha gia' drenato l'intento e pubblicato Ready, un onUnreadable tardivo non tocca Room.
+    val journal = MemoryJournal(null)
+    val intent = MemoryIntent("i-late-1", MemoryIntent.FORGET_KEY, key = "music.artist")
+    journal.addIntent(intent)
+    journal.removeIntent(intent.id)
+    val ran = AtomicBoolean(false)
+    val res = journal.runIfIntentPending(
+      id = intent.id,
+      isReady = { true },
+      onPending = { ran.set(true); 1 },
+      onAlreadyApplied = { 0 },
+    )
+    assertEquals(0, res)
+    assertFalse("onUnreadable tardivo non deve eseguire dopo che l'intento e' gia' stato drenato", ran.get())
+  }
+
+  @Test
+  fun r6FailedMarkClearRetriesBeforeA() = runBlocking {
+    // Sol R6: se remove(segni).commit() fallisce (mutando la RAM di Android), al retry non parte Passaggio A finche' remove non riesce!
+    db.memories().insert(MemoryEntity(text = "Suona il pianoforte di prova", createdAtMillis = 1_000L, sourceConversationId = null))
+    val basePrefs = context.getSharedPreferences("r6-ram-${System.nanoTime()}", Context.MODE_PRIVATE)
+    val failRemove = AtomicBoolean(false)
+    // Simula SharedPreferencesImpl di Android: remove() muta la mappa in memoria anche se commit() torna false!
+    val ramMutatingPrefs = object : SharedPreferences by basePrefs {
+      override fun edit(): SharedPreferences.Editor {
+        val ed = basePrefs.edit()
+        var hasRemove = false
+        return object : SharedPreferences.Editor by ed {
+          override fun remove(key: String?): SharedPreferences.Editor {
+            hasRemove = true
+            ed.remove(key)
+            return this
+          }
+          override fun commit(): Boolean {
+            ed.commit() // muta RAM
+            return !(hasRemove && failRemove.get())
+          }
+        }
+      }
+    }
+    val initialStep = stepFor(vaultOn(AiMemoryStore.inMemory()), prefs = ramMutatingPrefs)
+    initialStep.migrateIfReady()
+    assertEquals(MemoryMigrationStartupStep.TARGET_VERSION, initialStep.memoriesMark())
+
+    // Cassaforte persa + rimozione segni fallisce su disco:
+    failRemove.set(true)
+    val lostVault = vaultOn(AiMemoryStore.inMemory())
+    val lostStep = stepFor(lostVault, prefs = ramMutatingPrefs)
+    val s1 = lostStep.migrateIfReady()
+    assertEquals(MemoryMigrationStartupStep.BLOCKED_WRITE_FAILED, s1.blockedReason)
+    assertTrue(lostVault.state.value is MemoryVaultState.Unreadable)
+
+    // Secondo tentativo via retryOpen con remove ancora in errore: NON deve far partire Passaggio A!
+    assertTrue("Passaggio A non parte finche' remove.commit() non riesce", lostVault.retryOpen() is MemoryVaultState.Unreadable)
+    assertEquals(MemoryMigrationStartupStep.BLOCKED_WRITE_FAILED, lostStep.status.value.blockedReason)
+
+    // Ora remove.commit() riesce -> retryOpen migra tutto pulitamente.
+    failRemove.set(false)
+    assertTrue(lostVault.retryOpen() is MemoryVaultState.Ready)
+    assertEquals(listOf("Suona il pianoforte di prova"), (lostVault.state.value as MemoryVaultState.Ready).book.memories.value.map { it.text })
+  }
+
+  @Test
+  fun r7SecondMigrationFailUnreadable() = runBlocking {
+    // Sol R7: dopo Passaggio A Ready con esclusione unmapped, chiarire l'esclusione e fallire Passaggio B chiude in Unreadable.
+    db.memories().insert(MemoryEntity(text = "Ricordo base A", createdAtMillis = 1_000L, sourceConversationId = null))
+    db.durable().exclusion(ProfileExclusion("u-1", "campo_ignoto", null, null, unmapped = true))
+    db.durable().profile(ProfileItem("p-b", "music.artist", "Artista B", "USER_STATEMENT", null, 1, MemoryRoomSync.ACTIVE))
+
+    val toggle = ToggleableStore()
+    val vault = vaultOn(toggle)
+    val step = stepFor(vault)
+    val s1 = step.migrateIfReady()
+    assertEquals(MemoryMigrationStartupStep.BLOCKED_UNMAPPED_EXCLUSIONS, s1.blockedReason)
+    assertTrue("Con solo unmapped in attesa la cassaforte resta Ready per Passaggio A", vault.state.value is MemoryVaultState.Ready)
+
+    // L'utente risolve l'esclusione ma la scrittura di Passaggio B fallisce:
+    db.durable().reenable("u-1")
+    toggle.failWrite.set(true)
+    val s2 = step.migrateIfReady()
+    assertEquals(MemoryMigrationStartupStep.BLOCKED_WRITE_FAILED, s2.blockedReason)
+    assertTrue("Seconda migrazione fallita chiude la cassaforte in Unreadable", vault.state.value is MemoryVaultState.Unreadable)
+  }
+
+  @Test
+  fun r8CorrectRoomFirstKeepsForgotten() = runBlocking {
+    // Sol R8: correct aggiorna Room prima del book (rollback se il book fallisce) e non riattiva righe gia' forgotten.
+    val id1 = db.memories().insert(MemoryEntity(text = "Corre tre volte a settimana", createdAtMillis = 1_000L, sourceConversationId = null))
+    val id2 = db.memories().insert(MemoryEntity(text = "Corre tre volte a settimana!", createdAtMillis = 2_000L, sourceConversationId = null))
+    val toggle = ToggleableStore()
+    val vault = vaultOn(toggle)
+    stepFor(vault).migrateIfReady()
+    val repo = MemoryRepository(vault, db.memories(), db.durable())
+
+    toggle.failWrite.set(true)
+    val failed = runCatching { repo.correct("legacy-$id1", "Corre cinque volte a settimana") }.isFailure
+    assertTrue(failed)
+    assertEquals("Dopo rollback Room conserva il testo originale", "Corre tre volte a settimana", db.memories().listAll().first { it.id == id1 }.text)
+    assertEquals("Anche il gemello conserva il testo originale", "Corre tre volte a settimana!", db.memories().listAll().first { it.id == id2 }.text)
+
+    // updateTextIfActive non riattiva mai una riga marcata forgotten = 1.
+    db.memories().markForgotten(id2)
+    db.memories().updateTextIfActive(id2, "Non deve riattivarsi")
+    assertTrue("La riga forgotten resta fuori da listAll", db.memories().listAll().none { it.id == id2 })
   }
 }

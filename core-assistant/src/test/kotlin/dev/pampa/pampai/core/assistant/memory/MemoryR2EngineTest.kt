@@ -368,4 +368,54 @@ class MemoryR2EngineTest {
     h.awaitAfterTurn()
     assertEquals("Rigenerare un turno condiviso non deve attivare l'estrattore", 0, h.extractCalls.get())
   }
+
+  @Test
+  fun r9OutboxReplayOffBranchRollsBack() = runBlocking {
+    // Sol R9 + Opus m5: se un messaggio nell'outbox e' finito fuori dal ramo attivo, replayOutboxOnce non appende la card e annulla nel book.
+    val store = AiMemoryStore.inMemory()
+    val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
+    val h = EngineHarness(context, db, bg, autoSave = true, store = store, vaultOverride = vault)
+    val cid = h.newChat()
+    assertNotNull(h.ask(cid, "Prima domanda sul ramo A").answer)
+    val msgA = db.messages().listByConversation(cid).last { it.role == MessageRole.ASSISTANT.name }.id
+
+    // Salva un ricordo reale nel book e mette la sua card nell'outbox per msgA.
+    val out = h.memory.remember(
+      dev.antigravity.fluidengine.ai.memory.AiMemoryProposal("Suona il violoncello di prova"),
+      dev.antigravity.fluidengine.ai.memory.AiMemorySource.chat(cid),
+      confirmed = true,
+    )
+    val notice = out.notice!!
+    h.memory.recordOutbox(msgA, listOf(PersistedMemoryNotice.from(notice)))
+
+    // Rigenera msgA cosi' msgA finisce fuori dal ramo attivo!
+    assertNotNull(h.ask(cid, "Prima domanda sul ramo A") { it.copy(anchor = Anchor.Regenerate(msgA)) }.answer)
+
+    // Un nuovo motore fa replay dell'outbox: msgA e' fuori ramo -> nessuna card su msgA e ricordo annullato nel book!
+    val h2 = EngineHarness(context, db, bg, autoSave = true, store = store, vaultOverride = vault)
+    h2.engine.replayOutboxOnce()
+
+    assertTrue("Nessuna card appesa su un messaggio fuori ramo", h2.conversations.message(msgA)!!.memoryNotices.isEmpty())
+    assertTrue("Il ricordo legato al messaggio fuori ramo viene annullato nel book", h2.memory.listAiMemories().isEmpty())
+    assertTrue(h2.memory.pendingOutbox().isEmpty())
+  }
+
+  @Test
+  fun r11RegenerateShareFallbackFirst() = runBlocking {
+    // Sol R11: se il processo si ferma prima di markShared sulla prima domanda di una chat condivisa, Rigenera resta protetto!
+    val h = EngineHarness(context, db, bg, autoSave = true)
+    val first = h.ask(null, "Frequento la 4Z al liceo immaginario Volta") { it.copy(source = "share", shareConfirmed = false) }
+    assertNotNull(first.answer)
+    h.awaitAfterTurn()
+    // Simula marcatore SharedPreferences mancante/non committato prima del riavvio:
+    SharedMessageProvenance(context).clearAll()
+
+    val assistantMsg = db.messages().listByConversation(first.conversationId).last { it.role == MessageRole.ASSISTANT.name }
+    val regen = h.ask(first.conversationId, "Frequento la 4Z al liceo immaginario Volta") {
+      it.copy(anchor = Anchor.Regenerate(assistantMsg.id))
+    }
+    assertNotNull(regen.answer)
+    h.awaitAfterTurn()
+    assertEquals("Anche senza marcatore prefs, la prima domanda di una chat share resta protetta su Rigenera", 0, h.extractCalls.get())
+  }
 }

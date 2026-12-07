@@ -494,7 +494,7 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null): Boolean {
     val epoch = textPreparationGeneration
     val attachments = pendingAttachments.value
     val sendTarget = runtime.activeConversationId.value
@@ -509,7 +509,8 @@ class ChatViewModel @Inject constructor(
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
     val capturedDeep = deepNext.value
-    val capturedSource = draftSource
+    // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
+    val capturedSource = if (sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val policy = selectedPolicy(capturedConversation)
     val request = AssistantRequest(
       capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
@@ -589,7 +590,9 @@ class ChatViewModel @Inject constructor(
     notices.tryEmit(Microphone.DENIED)
   }
 
-  fun startVoice() {
+  fun startVoice() = startVoice(hasComposerText = false)
+
+  fun startVoice(hasComposerText: Boolean) {
     if (runtime.isBusy) return
     val attached = pendingAttachments.value
     val id = runtime.activeConversationId.value
@@ -603,8 +606,8 @@ class ChatViewModel @Inject constructor(
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = { admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value && !runtime.isBusy }, listen = {
-      // R11: la bozza condivisa e' stata consumata dall'avvio voce; il turno testuale successivo torna `app`.
-      if (draftSource == source) draftSource = SOURCE_APP
+      // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
+      if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
       pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
       runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })

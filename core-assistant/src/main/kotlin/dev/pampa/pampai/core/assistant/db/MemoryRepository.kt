@@ -37,6 +37,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class Memory(val id: Long, val text: String, val createdAtMillis: Long, val sourceConversationId: Long?, val pinned: Boolean)
@@ -92,6 +94,9 @@ class MemoryRepository private constructor(
 
   /** R12: le app delle prove delle domande di ricerca ancora `pending` (anche multi-app con `source.app == null`). */
   private val pendingEvidenceApps = ConcurrentHashMap<String, Set<String>>()
+
+  /** R12: serializza pubblicazione/conferma ricerca con blocco app (`ResearchSources.lock -> researchBlockMutex -> vault.mutex -> journal.mutex`). */
+  private val researchBlockMutex = Mutex()
 
   private val noProblem = MutableStateFlow<MemoryVaultProblem?>(null)
 
@@ -206,8 +211,8 @@ class MemoryRepository private constructor(
       return when (val state = v.ensureOpen()) {
         is MemoryVaultState.Ready -> {
           val raw = state.book.prompt(question, budget, language)
-          val enabledGrants = activeGrants(raw.memories) ?: return raw
-          val kept = raw.memories.filter { isGrantAllowed(it, enabledGrants) }
+          val check = activeGrantCheck(raw.memories) ?: return raw
+          val kept = raw.memories.filter { isGrantAllowed(it, check) }
           when {
             kept.size == raw.memories.size -> raw
             kept.isEmpty() -> AiMemoryPrompt.Empty
@@ -222,15 +227,38 @@ class MemoryRepository private constructor(
 
   /**
    * R4: verifica che tutti i ricordi di fonte [sourced] siano ancora vivi nella memoria **e** che tutti i loro grant
-   * risultino ancora `enabled == true` in `aria_grants`.
+   * risultino ancora `enabled == true` in `aria_grants` e nessuna loro prova sia stata invalidata in `aria_evidence`.
    */
   suspend fun verifySourcedLive(sourced: Collection<AiMemory>): Boolean {
     if (sourced.isEmpty()) return true
     val liveById = listAiMemories().associateBy { it.id }
-    val enabledGrants = activeGrants(sourced)
+    val check = activeGrantCheck(sourced)
     return sourced.all { m ->
       val live = liveById[m.id] ?: return@all false
-      isGrantAllowed(live, enabledGrants) && isGrantAllowed(m, enabledGrants)
+      isGrantAllowed(live, check) && isGrantAllowed(m, check)
+    }
+  }
+
+  /**
+   * R4 (Opus m7): variante usabile dentro una transazione Room (`turnPrivacy.commit`): non apre mai la cassaforte
+   * (`ensureOpen` non viene chiamato, evitando inversioni di lock tra transazione Room e `vault.mutex`).
+   */
+  suspend fun verifySourcedLiveNoOpen(sourced: Collection<AiMemory>): Boolean {
+    if (sourced.isEmpty()) return true
+    val v = vault
+    val liveList = if (v == null) {
+      dao.listAll().map { it.toAiMemory() }
+    } else {
+      when (val state = v.state.value) {
+        is MemoryVaultState.Ready -> state.book.memories.value
+        else -> return false
+      }
+    }
+    val liveById = liveList.associateBy { it.id }
+    val check = activeGrantCheck(sourced)
+    return sourced.all { m ->
+      val live = liveById[m.id] ?: return@all false
+      isGrantAllowed(live, check) && isGrantAllowed(m, check)
     }
   }
 
@@ -268,47 +296,60 @@ class MemoryRepository private constructor(
    * resta invisibile a tutti; un doppione resta sostituito; un rifiuto lo dimentica. Un'app bloccata non propone
    * nemmeno dalla ricerca sui suoi dati, incluse le inferenze multi-app con `source.app == null` (C12/R12).
    */
-  suspend fun rememberResearch(itemId: String, proposal: AiMemoryProposal, source: AiMemorySource): AiMemoryOutcome {
-    val book = readyBookOrNull() ?: return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
-    val apps = (listOfNotNull(source.app) + proposal.evidence.mapNotNull { it.app }).toSet()
-    val blocked = book.blockedApps.value
-    if (apps.any { it in blocked }) {
-      sync.settle(itemId, MemoryRoomSync.FORGOTTEN)
-      return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+  suspend fun rememberResearch(itemId: String, proposal: AiMemoryProposal, source: AiMemorySource): AiMemoryOutcome =
+    researchBlockMutex.withLock {
+      val book = readyBookOrNull() ?: return@withLock AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+      val apps = (listOfNotNull(source.app) + proposal.evidence.mapNotNull { it.app }).toSet()
+      val blocked = book.blockedApps.value
+      if (apps.any { it in blocked }) {
+        sync.settle(itemId, MemoryRoomSync.FORGOTTEN)
+        return@withLock AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+      }
+      val outcome = book.remember(proposal, source, confirmed = false)
+      if (outcome.result == AiMemoryProposalResult.OutcomePending && apps.isNotEmpty()) {
+        outcome.notice?.id?.let { pendingEvidenceApps[it] = apps }
+      }
+      val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
+      val status = when (outcome.result) {
+        AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated -> MemoryRoomSync.ACTIVE
+        AiMemoryProposalResult.OutcomePending -> null
+        AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept -> MemoryRoomSync.SUPERSEDED
+        else -> MemoryRoomSync.FORGOTTEN
+      }
+      status?.let { sync.settle(itemId, it, updated = updated) }
+      outcome
     }
-    val outcome = book.remember(proposal, source, confirmed = false)
-    if (outcome.result == AiMemoryProposalResult.OutcomePending && apps.isNotEmpty()) {
-      outcome.notice?.id?.let { pendingEvidenceApps[it] = apps }
-    }
-    val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
-    val status = when (outcome.result) {
-      AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated -> MemoryRoomSync.ACTIVE
-      AiMemoryProposalResult.OutcomePending -> null
-      AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept -> MemoryRoomSync.SUPERSEDED
-      else -> MemoryRoomSync.FORGOTTEN
-    }
-    status?.let { sync.settle(itemId, it, updated = updated) }
-    return outcome
-  }
 
   suspend fun correct(id: String, text: String): AiMemory? {
     val book = readyBookOrNull()
     if (vault != null) {
       if (book == null) return null
-      val before = book.memories.value.firstOrNull { it.id == id }
-      val fixed = book.correct(id, text) ?: return null
-      // C6/R8: il testo corretto vale anche in Room, inclusi i gemelli deduplicati.
-      sync.corrected(id, fixed.text, previousText = before?.text)
-      if (before != null && before.text != fixed.text) sync.supersededInResearch(before)
+      val clean = AiMemoryProposal.cleanText(text) ?: return null
+      if (AiMemoryPolicy.looksSecret(clean)) return null
+      val before = book.memories.value.firstOrNull { it.id == id } ?: return null
+      // C6/R8: aggiorna Room prima del book (con `UPDATE ... WHERE forgotten = 0` e rollback se il book rifiuta/fallisce),
+      // cosi' un arresto fra le due scritture non spezza il legame con i gemelli deduplicati.
+      val priorRoom = sync.corrected(id, clean, previousText = before.text)
+      val fixed = try {
+        book.correct(id, text)
+      } catch (e: Throwable) {
+        runCatching { sync.restoreCorrected(priorRoom) }
+        throw e
+      }
+      if (fixed == null) {
+        sync.restoreCorrected(priorRoom)
+        return null
+      }
+      if (fixed.text != clean) sync.corrected(id, fixed.text, previousText = clean)
+      if (before.text != fixed.text) sync.supersededInResearch(before)
       return fixed
     }
     val legacyId = parseLegacyId(id) ?: return null
     val clean = AiMemoryProposal.cleanText(text) ?: return null
     if (AiMemoryPolicy.looksSecret(clean)) return null
     dao.listAll().firstOrNull { it.id == legacyId }?.let {
-      val updated = it.copy(text = clean)
-      dao.update(updated)
-      return updated.toAiMemory()
+      dao.updateTextIfActive(it.id, clean)
+      return it.copy(text = clean).toAiMemory()
     }
     return null
   }
@@ -405,7 +446,9 @@ class MemoryRepository private constructor(
           0
         },
         onAlreadyApplied = { 0 },
-        applyOnReady = { book -> sync.forgetAll(book) },
+        prepareRoom = { sync.forgetAllInRoom() },
+        removeIntentOnPrepareFail = true,
+        applyOnReady = { book -> book.forgetAll() },
       )
     }
     val count = dao.listAll().size
@@ -446,9 +489,9 @@ class MemoryRepository private constructor(
   }
 
   /** Con la cassaforte illeggibile il blocco resta nel registro e vale alla riapertura (C3/R4/R5/R12): torna vero se accolto. */
-  suspend fun setAppBlocked(app: String, blocked: Boolean): Boolean {
-    val v = vault ?: return false
-    return v.withDurableIntent(
+  suspend fun setAppBlocked(app: String, blocked: Boolean): Boolean = researchBlockMutex.withLock {
+    val v = vault ?: return@withLock false
+    v.withDurableIntent(
       intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.BLOCK_APP, app = app, blocked = blocked),
       onUnreadable = { true },
       onAlreadyApplied = { true },
@@ -461,15 +504,15 @@ class MemoryRepository private constructor(
   }
 
   /**
-   * R12: dimentica i ricordi dell'app [app] e la blocca in un'unica operazione coordinata (Room + registro durevole +
-   * cassaforte), cosi' un errore a meta' non lascia l'app ancora libera di riproporre.
+   * R12: blocca l'app [app] e dimentica i suoi ricordi in un'unica operazione coordinata (Room + registro durevole +
+   * cassaforte), serializzata con `rememberResearch` e `answer` cosi' nessuna pubblicazione concorrente puo' passare.
    */
-  suspend fun forgetAndBlockApp(app: String): Int {
+  suspend fun forgetAndBlockApp(app: String): Int = researchBlockMutex.withLock {
     val v = vault ?: run {
       sync.forgetFromAppInRoom(app, onlyProposed = false)
-      return 0
+      return@withLock 0
     }
-    return v.withDurableIntent(
+    v.withDurableIntent(
       intent = MemoryIntent(UUID.randomUUID().toString(), MemoryIntent.FORGET_AND_BLOCK_APP, app = app, blocked = true),
       onUnreadable = {
         sync.forgetFromAppInRoom(app, onlyProposed = false)
@@ -528,41 +571,42 @@ class MemoryRepository private constructor(
    * ricerca (rifiutandolo se una qualsiasi delle app di prova e' bloccata), No lo dimentica anche li' (e con [exclude]
    * la ricerca non impara piu' quel campo).
    */
-  suspend fun answer(noticeId: String, accept: Boolean, exclude: Boolean = false): AiMemoryOutcome {
-    val book = readyBookOrNull() ?: return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
-    val ask = book.pending.value.firstOrNull { it.id == noticeId }
-    if (ask != null && accept) {
-      val askApps = buildSet {
-        ask.source.app?.let(::add)
-        pendingEvidenceApps[noticeId]?.let(::addAll)
-        addAll(sync.appsForPendingText(ask.text))
+  suspend fun answer(noticeId: String, accept: Boolean, exclude: Boolean = false): AiMemoryOutcome =
+    researchBlockMutex.withLock {
+      val book = readyBookOrNull() ?: return@withLock AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+      val ask = book.pending.value.firstOrNull { it.id == noticeId }
+      if (ask != null && accept) {
+        val askApps = buildSet {
+          ask.source.app?.let(::add)
+          pendingEvidenceApps[noticeId]?.let(::addAll)
+          addAll(sync.appsForPendingText(ask.text))
+        }
+        if (askApps.any { it in book.blockedApps.value }) {
+          sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
+          book.answer(noticeId, accept = false)
+          pendingEvidenceApps.remove(noticeId)
+          return@withLock AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
+        }
       }
-      if (askApps.any { it in book.blockedApps.value }) {
+      if (ask != null && !accept) {
+        if (exclude) sync.excludeAskInResearch(ask.text)
         sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
-        book.answer(noticeId, accept = false)
-        pendingEvidenceApps.remove(noticeId)
-        return AiMemoryOutcome(AiMemoryProposalResult.OutcomeNotAllowed)
       }
-    }
-    if (ask != null && !accept) {
-      if (exclude) sync.excludeAskInResearch(ask.text)
-      sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
-    }
-    val outcome = book.answer(noticeId, accept, exclude)
-    pendingEvidenceApps.remove(noticeId)
-    if (ask != null && accept) {
-      val saved = outcome.memory
-      val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
-      when (outcome.result) {
-        AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated ->
-          if (saved != null) sync.activated(saved, updated = updated) else sync.settleAsk(ask.text, MemoryRoomSync.ACTIVE)
-        AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept ->
-          sync.settleAsk(ask.text, MemoryRoomSync.SUPERSEDED)
-        else -> sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
+      val outcome = book.answer(noticeId, accept, exclude)
+      pendingEvidenceApps.remove(noticeId)
+      if (ask != null && accept) {
+        val saved = outcome.memory
+        val updated = outcome.result == AiMemoryProposalResult.OutcomeUpdated
+        when (outcome.result) {
+          AiMemoryProposalResult.OutcomeRemembered, AiMemoryProposalResult.OutcomeUpdated ->
+            if (saved != null) sync.activated(saved, updated = updated) else sync.settleAsk(ask.text, MemoryRoomSync.ACTIVE)
+          AiMemoryProposalResult.OutcomeDuplicate, AiMemoryProposalResult.OutcomeKept ->
+            sync.settleAsk(ask.text, MemoryRoomSync.SUPERSEDED)
+          else -> sync.settleAsk(ask.text, MemoryRoomSync.FORGOTTEN)
+        }
       }
+      outcome
     }
-    return outcome
-  }
 
   suspend fun undo(noticeId: String): Boolean {
     val book = readyBookOrNull() ?: return false
@@ -671,18 +715,24 @@ class MemoryRepository private constructor(
 
   private suspend fun archiveOf(v: MemoryVault): String? = withContext(Dispatchers.IO) { v.archive }
 
-  /** R4: i grant attualmente abilitati in `aria_grants`, solo se almeno un ricordo ha prove con grant. */
-  private suspend fun activeGrants(memories: Collection<AiMemory>): Set<String>? {
+  private data class GrantCheck(val enabledGrants: Set<String>, val invalidatedEvidence: Set<String>)
+
+  /** R4: i grant attualmente abilitati in `aria_grants` e gli id di prove invalidate (`valid = 0`), solo se servono. */
+  private suspend fun activeGrantCheck(memories: Collection<AiMemory>): GrantCheck? {
     val durable = durableDao ?: return null
-    val needsCheck = memories.any { m -> m.origin != AiMemory.OriginStatement && m.evidence.any { it.grant != null } }
+    val needsCheck = memories.any { m -> m.origin != AiMemory.OriginStatement && m.evidence.any { it.grant != null || it.id.isNotBlank() } }
     if (!needsCheck) return null
-    return durable.grants().filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val enabled = durable.grants().filter { it.enabled }.mapTo(HashSet()) { it.id }
+    val invalidated = durable.invalidatedEvidenceIds().toHashSet()
+    return GrantCheck(enabled, invalidated)
   }
 
-  private fun isGrantAllowed(memory: AiMemory, enabledGrants: Set<String>?): Boolean {
-    if (enabledGrants == null || memory.origin == AiMemory.OriginStatement) return true
+  private fun isGrantAllowed(memory: AiMemory, check: GrantCheck?): Boolean {
+    if (check == null || memory.origin == AiMemory.OriginStatement) return true
     val grants = memory.evidence.mapNotNull { it.grant }
-    return grants.isEmpty() || grants.all { it in enabledGrants }
+    if (grants.any { it !in check.enabledGrants }) return false
+    if (memory.evidence.any { it.id.isNotBlank() && it.id in check.invalidatedEvidence }) return false
+    return true
   }
 
   /** In sola lettura: niente ricordi se c'e' un «Dimentica tutto» per quest'archivio (R4) o registro corrotto (R5). */

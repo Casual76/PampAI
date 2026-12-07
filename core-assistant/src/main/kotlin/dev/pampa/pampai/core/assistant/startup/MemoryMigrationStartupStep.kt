@@ -13,11 +13,13 @@ import dev.pampa.pampai.core.assistant.db.DatabaseRecovery
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.readArchiveState
+import dev.pampa.pampai.core.assistant.durable.ExclusionScopes
 import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
 import dev.pampa.pampai.core.assistant.memory.MemoryVault
 import dev.pampa.pampai.core.assistant.memory.MemoryVaultState
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Provider
@@ -113,6 +115,8 @@ class MemoryMigrationStartupStep internal constructor(
   private val mutex = Mutex()
   private val statusFlow = MutableStateFlow(MemoryMigrationStatus())
   private val preparerRuns = AtomicInteger(0)
+  /** R6: archivi per cui `remove(segni).commit()` ha fallito su disco (Android muta comunque la RAM: va ritentato prima di A). */
+  private val pendingMarkClear = ConcurrentHashMap.newKeySet<String>()
 
   val status: StateFlow<MemoryMigrationStatus> = statusFlow.asStateFlow()
 
@@ -121,8 +125,14 @@ class MemoryMigrationStartupStep internal constructor(
   }
 
   private fun attachTo(vault: MemoryVault) {
-    vault.addBeforeOpenGuard(MemoryVault.ARCHIVE_DEFENSE_GUARD) {
-      defense(dbProvider(), recoveryProvider())
+    vault.addBeforeOpenGuard(MemoryVault.ARCHIVE_DEFENSE_GUARD) { archive ->
+      val activeArchive = archive ?: archiveNameProvider()
+      defense(dbProvider(), recoveryProvider(), activeArchive) {
+        val prefs = prefsProvider()
+        activeArchive !in pendingMarkClear &&
+          prefs.getInt(memoriesMarkKey(activeArchive), 0) >= TARGET_VERSION &&
+          prefs.getInt(profileMarkKey(activeArchive), 0) >= TARGET_VERSION
+      }
     }
     vault.addPreparer(KEY) { book ->
       preparerRuns.incrementAndGet()
@@ -149,13 +159,13 @@ class MemoryMigrationStartupStep internal constructor(
     attachTo(vault)
     val archive = archiveNameProvider()
 
-    // C5/R7: le difese prima di aprire la cassaforte (anche quando i segni nelle prefs dicono 7).
+    // C5/R7/B1: le difese prima di aprire la cassaforte (avviso aperto blocca sempre; archivio gia' migrato o nuovo no).
     val blocked = mutex.withLock {
       guarded {
         val prefs = prefsProvider()
-        val memoriesDone = prefs.getInt(memoriesMarkKey(archive), 0) >= TARGET_VERSION
-        val profileDone = prefs.getInt(profileMarkKey(archive), 0) >= TARGET_VERSION
-        defense(dbProvider(), recoveryProvider())?.let { reason ->
+        val memoriesDone = archive !in pendingMarkClear && prefs.getInt(memoriesMarkKey(archive), 0) >= TARGET_VERSION
+        val profileDone = archive !in pendingMarkClear && prefs.getInt(profileMarkKey(archive), 0) >= TARGET_VERSION
+        defense(dbProvider(), recoveryProvider(), archive) { memoriesDone && profileDone }?.let { reason ->
           publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
         }
       }
@@ -176,7 +186,13 @@ class MemoryMigrationStartupStep internal constructor(
     }
     // R6: se ensureOpen() ha appena eseguito il preparatore, non ripetere migrateWith nella stessa chiamata.
     if (preparerRuns.get() != runsBefore) return@withContext statusFlow.value
-    migrateWith(vaultState.book)
+    val outcome = migrateWith(vaultState.book)
+    // R7: se una seconda migrazione su book gia' Ready fallisce (es. write_failed su Passaggio B dopo chiarimento
+    // esclusione), chiude la cassaforte in Unreadable cosi' il book incompleto non resta esposto.
+    if (outcome.blockedReason in FATAL_PREPARE_REASONS) {
+      vault.markUnreadable(outcome.blockedReason!!)
+    }
+    outcome
   }
 
   /** Il passaggio vero e proprio, sotto il lucchetto del passo; un errore diventa [BLOCKED_WRITE_FAILED] (C1). */
@@ -201,19 +217,32 @@ class MemoryMigrationStartupStep internal constructor(
     val archive = archiveNameProvider()
     val memoriesKey = memoriesMarkKey(archive)
     val profileKey = profileMarkKey(archive)
+
+    // R6: se una rimozione precedente dei segni ha fallito commit() su disco, ritenta prima di leggere la RAM di prefs.
+    if (archive in pendingMarkClear) {
+      if (!prefs.edit().remove(memoriesKey).remove(profileKey).commit()) {
+        return publish(MemoryMigrationStatus(memoriesMigrated = false, profileMigrated = false, blockedReason = BLOCKED_WRITE_FAILED))
+      }
+      pendingMarkClear.remove(archive)
+    }
+
     var memoriesDone = prefs.getInt(memoriesKey, 0) >= TARGET_VERSION
     var profileDone = prefs.getInt(profileKey, 0) >= TARGET_VERSION
 
     val db = dbProvider()
-    defense(db, recoveryProvider())?.let { reason ->
+    defense(db, recoveryProvider(), archive) { memoriesDone && profileDone }?.let { reason ->
       return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = reason))
     }
+
+    // R1: ripulisce eventuali esclusioni spurie di sola chat (senza grant/record e fuori famiglia ricerca) rimaste in Room.
+    cleanupSpuriousChatExclusions(db)
 
     // C5/R6: rilevamento puramente in sola lettura della cassaforte persa da sola (nessuna sentinella mutante!).
     if ((memoriesDone || profileDone) && book.memories.value.isEmpty() && book.exclusions.value.isEmpty()) {
       if (hasMigratableRoomData(db)) {
-        // Prima si tolgono i segni: se commit() fallisce non si scrive niente nel book e si ritenta al prossimo giro.
+        // Prima si tolgono i segni: se commit() fallisce non si scrive niente nel book e si ricorda di ritentare la rimozione.
         if (!prefs.edit().remove(memoriesKey).remove(profileKey).commit()) {
+          pendingMarkClear.add(archive)
           return publish(MemoryMigrationStatus(memoriesDone, profileDone, blockedReason = BLOCKED_WRITE_FAILED))
         }
         memoriesDone = false
@@ -352,11 +381,27 @@ class MemoryMigrationStartupStep internal constructor(
     return false
   }
 
+  /** R1: rimuove da `aria_exclusions` eventuali righe `memoria:*` senza grant/record e con campo non di ricerca. */
+  private suspend fun cleanupSpuriousChatExclusions(db: PampaiDatabase) {
+    val durable = db.durable()
+    for (e in durable.exclusions()) {
+      if (!e.unmapped && e.key.startsWith("memoria:") && e.grantId == null && e.recordKey == null &&
+        e.field != null && ExclusionScopes.family(e.field) == null
+      ) {
+        durable.reenable(e.key)
+      }
+    }
+  }
+
   /**
-   * Le difese (C5/R7): delega all'unica verifica condivisa con [MemoryVault].
+   * Le difese (C5/R7/B1): delega all'unica verifica condivisa con [MemoryVault].
    */
-  private suspend fun defense(db: PampaiDatabase, recovery: DatabaseRecovery): String? =
-    MemoryVault.archiveDefenseReason(db, recovery, dbDirProvider())
+  private suspend fun defense(
+    db: PampaiDatabase,
+    recovery: DatabaseRecovery,
+    archive: String,
+    alreadyMigrated: () -> Boolean,
+  ): String? = MemoryVault.archiveDefenseReason(db, recovery, dbDirProvider(), archive, alreadyMigrated)
 
   private fun publish(status: MemoryMigrationStatus): MemoryMigrationStatus {
     statusFlow.value = status
@@ -392,10 +437,14 @@ class MemoryMigrationStartupStep internal constructor(
     internal fun memoriesMarkKey(archive: String): String = "$archive|memoriaPassata"
     internal fun profileMarkKey(archive: String): String = "$archive|profiloPassato"
 
-    internal fun hasBrokenArchiveFiles(dir: File?): Boolean {
+    internal fun hasBrokenArchiveFiles(dir: File?, archive: String? = null): Boolean {
       if (dir == null || !dir.isDirectory) return false
+      val stem = archive?.removeSuffix(".db")
       return dir.listFiles()?.any { file ->
-        file.isFile && (file.name.startsWith("broken-") || file.name.contains(".broken-"))
+        if (!file.isFile) return@any false
+        val isBroken = file.name.startsWith("broken-") || file.name.contains(".broken-")
+        if (!isBroken) return@any false
+        stem == null || file.name.startsWith("$stem.broken-") || file.name.startsWith("broken-$stem")
       } == true
     }
   }

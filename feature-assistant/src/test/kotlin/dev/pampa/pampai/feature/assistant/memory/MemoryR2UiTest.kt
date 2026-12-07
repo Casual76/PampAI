@@ -297,4 +297,33 @@ class MemoryR2UiTest {
     idle()
     assertEquals("Dopo startVoice il turno testuale successivo torna app", listOf("app"), rig.preflights.map { it.source })
   }
+
+  @Test
+  fun r11VoiceWithComposerTextKeepsShare() {
+    // Sol R11 + Opus m6: se il testo condiviso resta nel composer mentre la voce viene avviata e annullata,
+    // l'invio di quella bozza deve comunque partire con source = "share".
+    val rig = chatRig(quietMemory())
+    every { rig.runtime.submitIfCurrent(any(), any(), any()) } returns true
+    val composer = ComposerState()
+    composer.fill("Sono nato a Firenze", ComposerState.SOURCE_SHARE)
+    rig.vm.markNextShare()
+
+    // Caso 1: voce avviata dal tasto assistente (senza parametro composer), poi annullata; il composer tiene ancora il testo.
+    rig.vm.startVoice()
+    idle()
+    rig.vm.cancelVoice()
+    idle()
+    rig.vm.viewModelScope.launch { rig.vm.send(composer.text, sourceOverride = composer.source.takeIf { composer.text.isNotBlank() }) }
+    idle()
+    assertEquals("La bozza condivisa rimasta nel composer parte ancora come share", listOf("share"), rig.preflights.map { it.source })
+
+    // Caso 2: voce avviata con hasComposerText = true conserva draftSource = share anche nel ViewModel.
+    rig.preflights.clear()
+    rig.vm.markNextShare()
+    rig.vm.startVoice(hasComposerText = true)
+    idle()
+    rig.vm.viewModelScope.launch { rig.vm.send("Altro testo condiviso nel campo") }
+    idle()
+    assertEquals("startVoice(hasComposerText=true) conserva draftSource=share", listOf("share"), rig.preflights.map { it.source })
+  }
 }

@@ -185,9 +185,11 @@ class ResearchProfile private constructor(
       when (outcome.result) {
         AiMemoryProposalResult.OutcomeRemembered,
         AiMemoryProposalResult.OutcomeUpdated,
-        AiMemoryProposalResult.OutcomeDuplicate,
-        AiMemoryProposalResult.OutcomeKept,
         -> Unit
+        AiMemoryProposalResult.OutcomeDuplicate -> {
+          val existing = outcome.memory
+          if (existing == null || (existing.value != value && existing.text != text)) return Correction.Failed
+        }
         AiMemoryProposalResult.OutcomeRefused -> return Correction.RefusedSecret
         AiMemoryProposalResult.OutcomeNotAllowed -> return Correction.MemoryUnavailable
         else -> return Correction.Failed
@@ -211,8 +213,13 @@ class ResearchProfile private constructor(
    */
   suspend fun forget(field: String, grantId: String? = null, recordKey: String? = null) {
     foundation.forgetOnly(field, grantId, recordKey)
-    val key = AiMemoryProposal.normalizeKey(field) ?: return
-    syncMemory { memory -> memory.forgetKey(key, grantId, recordKey) }
+    // R3: stessa portata di famiglia di `foundation.forgetOnly` anche nel book.
+    val family = ExclusionScopes.family(field) ?: setOf(field)
+    val keys = family.mapNotNull { AiMemoryProposal.normalizeKey(it) }.distinct()
+    if (keys.isEmpty()) return
+    syncMemory { memory ->
+      for (key in keys) memory.forgetKey(key, grantId, recordKey)
+    }
   }
 
   /** Dimentica il campo e aggiunge l'esclusione permanente sia in Room sia nella memoria (R3). */

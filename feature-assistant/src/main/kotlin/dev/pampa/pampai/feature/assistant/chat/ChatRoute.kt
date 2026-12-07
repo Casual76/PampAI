@@ -260,12 +260,13 @@ fun ChatRoute(
     ComposerActions(
       onSend = { text ->
         val target = composer.editing
-        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text)
+        val source = composer.source.takeIf { composer.text.isNotBlank() }
+        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text, source)
         if (accepted) scroll.revealLatest()
         accepted
       },
       onStop = viewModel::cancel,
-      onVoice = viewModel::startVoice,
+      onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
       onMicDenied = viewModel::microphoneDenied,
       onStopVoice = viewModel::stopVoice,
       onCancelVoice = viewModel::cancelVoice,

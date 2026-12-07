@@ -842,6 +842,39 @@ class ConversationsRepository @Inject constructor(
     }
   }
 
+  /**
+   * R9: variante per il replay dell'outbox (con il solo `messageId`): risale alla conversazione nella stessa transazione
+   * e scrive solo se il messaggio esiste ed e' ancora sul ramo attivo.
+   */
+  suspend fun appendMemoryNoticesIfOnActivePath(
+    messageId: Long,
+    added: List<PersistedMemoryNotice>,
+  ): Boolean {
+    if (added.isEmpty()) return true
+    return db.withTransaction {
+      val entity = messageDao.get(messageId) ?: return@withTransaction false
+      val conversation = conversationDao.get(entity.conversationId) ?: return@withTransaction false
+      val all = messageDao.listByConversation(entity.conversationId)
+      if (MessageTree.path(all, conversation.activeLeafId).none { it.message.id == messageId }) {
+        return@withTransaction false
+      }
+      val existing = MemoryNoticeCodec.decode(json, entity.memoryNoticesJson).toMutableList()
+      for (item in added) {
+        val idx = existing.indexOfFirst { it.id == item.id }
+        if (idx >= 0) existing[idx] = item else existing += item
+      }
+      messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
+      true
+    }
+  }
+
+  /** R11: vero se [messageId] e' la prima domanda utente (radice) della conversazione [conversationId]. */
+  suspend fun isFirstUserMessage(conversationId: Long, messageId: Long): Boolean {
+    val firstUser = messageDao.listByConversation(conversationId)
+      .firstOrNull { it.role == MessageRole.USER.name && it.parentId == null }
+    return firstUser?.id == messageId
+  }
+
   /** Aggiorna una singola card memoria persistita su [messageId] (es. dopo Annulla, Ricorda, No, scadenza o rifiuto). */
   suspend fun updateMemoryNotice(messageId: Long, noticeId: String, transform: (PersistedMemoryNotice) -> PersistedMemoryNotice) {
     db.withTransaction {

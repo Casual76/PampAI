@@ -43,15 +43,25 @@ internal class MemoryRoomSync(private val dao: MemoryDao, private val durable: D
     }
   }
 
-  /** Il testo corretto di un ricordo passato da Room torna anche in Room (C6/R8), inclusi i gemelli deduplicati. */
-  suspend fun corrected(id: String, text: String, previousText: String? = null) {
+  /**
+   * Il testo corretto di un ricordo passato da Room torna anche in Room (C6/R8), inclusi i gemelli deduplicati.
+   * Usa `UPDATE ... WHERE forgotten = 0` (mai `@Update` sull'entita' letta) cosi' una dimenticanza concorrente non
+   * viene mai sovrascritta. Restituisce le coppie `(id, vecchioTesto)` aggiornate per eventuale rollback.
+   */
+  suspend fun corrected(id: String, text: String, previousText: String? = null): List<Pair<Long, String>> {
     val legacy = MemoryRepository.parseLegacyId(id)
     val all = dao.listAll()
     val original = legacy?.let { lid -> all.firstOrNull { it.id == lid } }
     val oldKey = original?.let { textKey(it.text) } ?: previousText?.let(::textKey)
-    if (legacy == null && oldKey == null) return
-    all.filter { (legacy != null && it.id == legacy) || (oldKey != null && textKey(it.text) == oldKey) }
-      .forEach { dao.update(it.copy(text = text)) }
+    if (legacy == null && oldKey == null) return emptyList()
+    val targets = all.filter { (legacy != null && it.id == legacy) || (oldKey != null && textKey(it.text) == oldKey) }
+    targets.forEach { dao.updateTextIfActive(it.id, text) }
+    return targets.map { it.id to it.text }
+  }
+
+  /** R8: ripristina il vecchio testo su righe ancora attive se `book.correct` fallisce dopo l'aggiornamento Room-first. */
+  suspend fun restoreCorrected(prior: List<Pair<Long, String>>) {
+    for ((id, oldText) in prior) dao.updateTextIfActive(id, oldText)
   }
 
   /** Un ricordo della ricerca o una dichiarazione corretta dalla pagina Memoria supera il vecchio valore nel profilo (C2/R2). */
@@ -156,7 +166,11 @@ internal class MemoryRoomSync(private val dao: MemoryDao, private val durable: D
       }
       val app = proofs.mapNotNull { it.app }.distinct().singleOrNull()
       val matchesMemory = exclusion.matches(itemKey, app, proofs) || (exclusion.app != null && proofs.any { it.app == exclusion.app })
-      val matchesResearch = probe != null && ExclusionScopes.blocksValue(probe, item.field, exclusion.grant, exclusion.record, grants)
+      // R2: verifica ogni prova reale della proposta (mai il grant dell'esclusione al posto di quello della proposta!).
+      val matchesResearch = probe != null && (
+        if (proofs.isEmpty()) ExclusionScopes.blocksValue(probe, item.field, null, null, grants)
+        else proofs.any { p -> ExclusionScopes.blocksValue(probe, item.field, p.grant, p.record, grants) }
+      )
       if (matchesMemory || matchesResearch) profile.forgetProfileItem(item.id)
     }
   }
@@ -312,15 +326,14 @@ internal class MemoryRoomSync(private val dao: MemoryDao, private val durable: D
     }
   }
 
-  /** R12: dimentica i ricordi dell'app [app] e la blocca in un'unica operazione coordinata. */
+  /** R12: blocca prima l'app (chiudendo le domande e impedendo nuove pubblicazioni) e poi dimentica i suoi ricordi. */
   suspend fun forgetAndBlockApp(
     book: AiMemoryBook,
     app: String,
     extraAppsForAsk: (String) -> Set<String> = { emptySet() },
   ): Int {
-    val removed = forgetFromApp(book, app, onlyProposed = false)
     setAppBlocked(book, app, blocked = true, extraAppsForAsk = extraAppsForAsk)
-    return removed
+    return forgetFromApp(book, app, onlyProposed = false)
   }
 
   /** Applica una revoca rimasta in attesa (C3/R3/R12): la stessa strada di quando la cassaforte era pronta. */
