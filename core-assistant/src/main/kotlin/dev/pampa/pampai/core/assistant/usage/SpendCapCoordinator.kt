@@ -100,6 +100,8 @@ class SpendCapCoordinator internal constructor(
   private var activeWindowStart: Long = Long.MIN_VALUE
   private var activeWindowEnd: Long = Long.MIN_VALUE
   private var activeZone: ZoneId? = null
+  /** Limite fail-closed da ripristinare/applicare in Room dopo un doppio fallimento in-process (K3). */
+  private var pendingFailClosedLimit: Int? = null
 
   private val dayTick = MutableStateFlow(0L)
 
@@ -137,13 +139,13 @@ class SpendCapCoordinator internal constructor(
 
   /**
    * Imposta (o rimuove se [limit] e' null) il tetto giornaliero di richieste, serializzato sotto [syncLock]
-   * insieme a tutte le riserve ([guardReserve]):
-   * 1. Scrive prima DataStore in `NonCancellable`: finche' DataStore e' sospeso o se fallisce, la riga Room
-   *    resta intatta (nessuna finestra scoperta su rimozione, nessun rollback Room necessario).
-   * 2. Aggiorna poi Room: se fallisce, ripristina DataStore e verifica Room; se la compensazione non riesce,
-   *    propaga [SpendCapSyncFailure] senza mai ingoiare l'errore.
-   * 3. L'intera coppia gira in `NonCancellable` dopo l'acquisizione del lock: una cancellazione dopo il commit
-   *    non puo' mai lasciare DataStore e Room disallineati.
+   * insieme a tutte le riserve ([guardReserve]) e dentro `NonCancellable`:
+   * - **Rimozione (`limit == null`)**: rimuove prima Room, poi scrive `null` su DataStore. Se DataStore fallisce,
+   *   DataStore conserva il limite precedente sul disco (quindi anche al riavvio `syncFromSettings` lo ripristina);
+   *   tenta il ripristino di Room e, se fallisce anche quello, arma [pendingFailClosedLimit] e lancia [SpendCapSyncFailure].
+   * - **Impostazione/modifica (`limit != null`)**: scrive prima DataStore (cosi' su doppio errore al riavvio vige
+   *   comunque il limite positivo), poi aggiorna Room; su errore Room ripristina DataStore e verifica Room, o arma
+   *   [pendingFailClosedLimit] e lancia [SpendCapSyncFailure].
    */
   suspend fun setDailyRequestCap(limit: Int?) {
     if (limit != null) require(limit > 0) { "Il tetto giornaliero deve essere maggiore di zero" }
@@ -152,31 +154,64 @@ class SpendCapCoordinator internal constructor(
       withContext(NonCancellable) {
         val now = clock()
         val zone = zoneProvider()
-        val prevLimit = if (synced) activeLimit else readPersistedCap()
-        writePersistedCap(limit)
-        try {
-          applyLimitLocked(limit, now, zone)
-        } catch (roomErr: Throwable) {
+        val prevLimit = pendingFailClosedLimit ?: if (synced) activeLimit else readPersistedCap()
+        if (limit == null) {
+          // Rimozione fail-closed: DataStore scrive null SOLO dopo che Room ha rimosso la riga.
           try {
-            writePersistedCap(prevLimit)
-          } catch (rollbackErr: Throwable) {
-            roomErr.addSuppressed(rollbackErr)
-            // Fail-closed: se stavamo rimuovendo un tetto attivo e DataStore ha scritto null,
-            // non marcare synced=false o la prossima riserva toglierebbe il tetto rimasto in Room.
-            if (limit != null) synced = false
-            throw SpendCapSyncFailure(roomErr, rollbackErr)
+            applyLimitLocked(null, now, zone)
+          } catch (roomErr: Throwable) {
+            try {
+              verifyOrRestoreRoomLocked(prevLimit, now, zone)
+            } catch (restoreErr: Throwable) {
+              roomErr.addSuppressed(restoreErr)
+              pendingFailClosedLimit = prevLimit
+              throw SpendCapSyncFailure(roomErr, restoreErr)
+            }
+            throw roomErr
           }
           try {
-            verifyOrRestoreRoomLocked(prevLimit, now, zone)
-          } catch (restoreErr: Throwable) {
-            roomErr.addSuppressed(restoreErr)
-            if (limit != null) synced = false
-            throw SpendCapSyncFailure(roomErr, restoreErr)
+            writePersistedCap(null)
+          } catch (dsErr: Throwable) {
+            try {
+              applyLimitLocked(prevLimit, now, zone)
+            } catch (rollbackErr: Throwable) {
+              dsErr.addSuppressed(rollbackErr)
+              // DataStore ha ancora `prevLimit` sul disco (salvo anche al riavvio!); in-process resta fail-closed.
+              pendingFailClosedLimit = prevLimit
+              throw SpendCapSyncFailure(dsErr, rollbackErr)
+            }
+            throw dsErr
           }
-          throw roomErr
+          pendingFailClosedLimit = null
+          synced = true
+          dayTick.update { it + 1L }
+        } else {
+          // Impostazione/modifica: DataStore prima (positivo sul disco), poi Room.
+          writePersistedCap(limit)
+          try {
+            applyLimitLocked(limit, now, zone)
+          } catch (roomErr: Throwable) {
+            try {
+              writePersistedCap(prevLimit)
+            } catch (rollbackErr: Throwable) {
+              roomErr.addSuppressed(rollbackErr)
+              // DataStore tiene `limit` (>0) sul disco; in-process resta fail-closed finche' Room non si riallinea.
+              pendingFailClosedLimit = limit
+              throw SpendCapSyncFailure(roomErr, rollbackErr)
+            }
+            try {
+              verifyOrRestoreRoomLocked(prevLimit, now, zone)
+            } catch (restoreErr: Throwable) {
+              roomErr.addSuppressed(restoreErr)
+              pendingFailClosedLimit = prevLimit
+              throw SpendCapSyncFailure(roomErr, restoreErr)
+            }
+            throw roomErr
+          }
+          pendingFailClosedLimit = null
+          synced = true
+          dayTick.update { it + 1L }
         }
-        synced = true
-        dayTick.update { it + 1L }
       }
     }
     currentCoroutineContext().ensureActive()
@@ -188,6 +223,7 @@ class SpendCapCoordinator internal constructor(
     val zone = zoneProvider()
     val limit = readPersistedCap()
     applyLimitLocked(limit, now, zone)
+    pendingFailClosedLimit = null
     synced = true
     dayTick.update { it + 1L }
   }
@@ -227,6 +263,18 @@ class SpendCapCoordinator internal constructor(
    */
   private suspend fun guardReserve(reserve: suspend (Long) -> Admission): Admission = syncLock.withLock {
     val now = clock()
+    val failClosed = pendingFailClosedLimit
+    if (failClosed != null) {
+      val zone = zoneProvider()
+      try {
+        applyLimitLocked(failClosed, now, zone)
+        pendingFailClosedLimit = null
+        synced = true
+      } catch (_: Throwable) {
+        // Room non ha potuto ripristinare la riga del tetto dopo un doppio fallimento: fail-closed duro.
+        return@withLock Admission(false, "CAP_EXCEEDED")
+      }
+    }
     refreshIfDayChangedLocked(now)
     reserve(now)
   }

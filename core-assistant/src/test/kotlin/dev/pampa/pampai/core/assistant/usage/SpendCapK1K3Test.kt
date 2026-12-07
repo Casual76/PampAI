@@ -677,16 +677,15 @@ class SpendCapK1K3Test {
     val dsEntered = CompletableDeferred<Unit>()
     val dsRelease = CompletableDeferred<Unit>()
     var failDsWrite = false
-    var failRoomRemove = false
-    var failDsRollback = false
+    var failRoomConfigure = false
     var suspendDsOnce = false
 
     val flakyLedger = object : BudgetLedger(db) {
-      override suspend fun removeCap(id: String) {
-        if (failRoomRemove && id == SpendCapCoordinator.SPEND_CAP_ID) {
-          throw SQLiteException("room remove failed")
+      override suspend fun configure(cap: BudgetCap) {
+        if (failRoomConfigure && cap.id == SpendCapCoordinator.SPEND_CAP_ID) {
+          throw SQLiteException("room restore failed")
         }
-        super.removeCap(id)
+        super.configure(cap)
       }
     }
     val budgets = RuntimeBudgetCoordinator(flakyLedger, db)
@@ -702,7 +701,6 @@ class SpendCapK1K3Test {
           dsRelease.await()
         }
         if (failDsWrite && next == null) throw IOException("datastore down")
-        if (failDsRollback && next != null) throw IOException("datastore rollback down")
         settings.setSpendCapDailyRequests(next)
       },
     )
@@ -737,32 +735,49 @@ class SpendCapK1K3Test {
     assertEquals("zero chiamate HTTP extra su rimozione fallita", 1, calls.get())
     assertNotNull("la riga Room deve restare presente", db.durable().caps().firstOrNull { it.id == SpendCapCoordinator.SPEND_CAP_ID })
 
-    // 2. DataStore scrive null, Room removeCap fallisce E anche il rollback DataStore fallisce: SpendCapSyncFailure + fail-closed!
-    failDsWrite = false
-    failRoomRemove = true
-    failDsRollback = true
+    // 2. Doppio fallimento su rimozione: Room removeCap riesce, DataStore fallisce E anche il rollback Room fallisce!
+    //    Deve sollevare SpendCapSyncFailure, restare fail-closed in-process E ripristinare il tetto 1/1 al riavvio!
+    failDsWrite = true
+    failRoomConfigure = true
     try {
       spendCap.setDailyRequestCap(null)
       fail("il doppio fallimento deve sollevare SpendCapSyncFailure")
     } catch (e: SpendCapSyncFailure) {
-      assertTrue(e.primaryError is SQLiteException)
-      assertTrue(e.rollbackError is IOException)
-      assertTrue(e.cause is SQLiteException)
+      assertTrue(e.primaryError is IOException)
+      assertTrue(e.rollbackError is SQLiteException)
+      assertTrue(e.cause is IOException)
     }
-    // Fail-closed: Room tiene ancora il tetto 1/1 e blocca la richiesta successiva!
+    // Fail-closed nel processo corrente anche con Room ancora non scrivibile:
     try {
       budgets.foreground(null) {
         provider().complete(ChatRequest("modello-esatto", listOf(Message.User("dopo doppio errore")), maxOutputTokens = 40))
       }
-      fail("dopo rimozione fallita il tetto deve restare fail-closed")
+      fail("dopo doppio errore il processo corrente deve restare fail-closed")
     } catch (e: ProviderAdmissionDenied) {
       assertEquals("CAP_EXCEEDED", e.reason)
     }
     assertEquals(1, calls.get())
 
+    // Simula un RIAVVIO del processo quando il database torna scrivibile: DataStore ha ancora 1 sul disco,
+    // quindi syncFromSettings ripristina la riga Room e blocca le nuove richieste nello stesso giorno!
+    failDsWrite = false
+    failRoomConfigure = false
+    val budgetsRestart = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+    val spendCapRestart = SpendCapCoordinator(settings, budgetsRestart, { db.durable() }, clock = { now })
+    spendCapRestart.syncFromSettings()
+    assertEquals("DataStore deve conservare 1 sul disco", 1, settings.current().spendCapDailyRequests)
+    assertEquals(1L, db.durable().caps().firstOrNull { it.id == SpendCapCoordinator.SPEND_CAP_ID }?.requests)
+    try {
+      budgetsRestart.foreground(null) {
+        provider().complete(ChatRequest("modello-esatto", listOf(Message.User("dopo riavvio")), maxOutputTokens = 40))
+      }
+      fail("al riavvio dopo rimozione fallita il tetto 1/1 deve restare attivo nello stesso giorno")
+    } catch (e: ProviderAdmissionDenied) {
+      assertEquals("CAP_EXCEEDED", e.reason)
+    }
+    assertEquals("zero chiamate HTTP extra anche dopo riavvio", 1, calls.get())
+
     // 3. Cancellazione del chiamante durante il commit Room: NonCancellable completa la coppia senza split.
-    failRoomRemove = false
-    failDsRollback = false
     val commitEntered = CompletableDeferred<Unit>()
     val commitRelease = CompletableDeferred<Unit>()
     val cancelLedger = object : BudgetLedger(db) {

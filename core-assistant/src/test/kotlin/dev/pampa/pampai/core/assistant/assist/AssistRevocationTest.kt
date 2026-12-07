@@ -626,11 +626,30 @@ class AssistRevocationTest {
     history.flush()
     assertTrue("una voce non avviata e annullata non deve sbloccare il gate ne' riapparire", history.byApp(CALLER).isEmpty())
 
-    // Una sessione davvero nuova S2 avviata DOPO la ri-autorizzazione si salva regolarmente.
+    // Una sessione davvero nuova S2 avviata DOPO la ri-autorizzazione si salva regolarmente (e consuma awaitingReauth).
     history.markSessionStarted("req-post-reauth", CALLER)
     history.record(sampleEntry("req-post-reauth", CALLER))
     history.flush()
     assertEquals(listOf("req-post-reauth"), history.byApp(CALLER).map { it.requestId })
+
+    // Anche DOPO che awaitingReauth e' stato rimosso da S2, una voce pre-revoca scaduta prima di execute
+    // (senza markSessionStarted, risposta vuota, esito timeout) NON puo' tornare in cronologia (Sol V2).
+    history.record(sampleEntry("req-unstarted-after-gate-cleared", CALLER).copy(outcome = "timeout", answer = ""))
+    history.flush()
+    assertEquals(
+      "una voce non avviata e scaduta non deve riapparire nemmeno dopo il primo salvataggio post-riautorizzazione",
+      listOf("req-post-reauth"),
+      history.byApp(CALLER).map { it.requestId },
+    )
+
+    // Invece una sessione nuova S3 entrata in execute che poi fallisce si salva regolarmente.
+    history.markSessionStarted("req-post-failed", CALLER)
+    history.record(sampleEntry("req-post-failed", CALLER).copy(outcome = "failed", answer = ""))
+    history.flush()
+    assertEquals(
+      setOf("req-post-reauth", "req-post-failed"),
+      history.byApp(CALLER).map { it.requestId }.toSet(),
+    )
   }
 
   @Test

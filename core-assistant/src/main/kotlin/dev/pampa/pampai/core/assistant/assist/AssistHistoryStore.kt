@@ -175,12 +175,15 @@ class AssistHistoryStore internal constructor(
       note("assist_history: voce scartata dopo Dimentica")
       return false
     }
+    // Dopo almeno un "Dimentica l'app" (`minAcceptedOf(app) > 0`), una voce di errore/annullamento con risposta vuota
+    // la cui sessione non e' mai entrata nell'esecutore non puo' essere distinta da una pre-revoca scaduta prima di
+    // `execute`: si scarta anche dopo che una nuova voce post-riautorizzazione ha gia' rimosso `awaitingReauth`.
+    if (unstartedFailure && minAcceptedOf(app) > 0L) {
+      note("assist_history: voce scartata dopo Dimentica")
+      return false
+    }
     val gate = awaitingReauth[app]
     if (gate != null) {
-      if (unstartedFailure) {
-        note("assist_history: voce scartata dopo Dimentica")
-        return false
-      }
       if (!gate.isAllowed()) {
         note("assist_history: voce scartata dopo Dimentica")
         return false
@@ -290,7 +293,7 @@ class AssistHistoryStore internal constructor(
     const val MAX_DIAGNOSTICS = 32
 
     /** Sessioni avviate tracciate per generazione d'ingresso (K4): molto oltre `AiAssistLimits.maxTotal`. */
-    const val MAX_TRACKED_SESSIONS = 512
+    const val MAX_TRACKED_SESSIONS = 4_096
 
     val JSON = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     val RECEIPTS = ListSerializer(ReceiptRow.serializer())
