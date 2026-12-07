@@ -4,6 +4,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.pampa.pampai.core.assistant.durable.*
+import dev.pampa.pampai.core.assistant.memory.MemoryVault
+import dev.pampa.pampai.core.assistant.memory.MemoryVaultProblem
+import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.research.*
 import dev.pampa.pampai.core.assistant.runtime.ModelSelection
 import kotlinx.coroutines.CancellationException
@@ -23,7 +26,11 @@ internal data class ProfileState(
   val loadFailed: Boolean = false,
   val caps: List<BudgetCap> = emptyList(),
   val schedules: List<AreaScheduleStatus> = emptyList(),
-)
+  val vaultProblem: MemoryVaultProblem? = null,
+) {
+  /** Numero di esclusioni `unmapped` che tengono fermo il passaggio del profilo nella memoria unica. */
+  val unmappedExclusionsCount: Int get() = exclusions.count { ProfileFieldLabels.isUnmappedForMigration(it) }
+}
 
 internal fun profileFailure(error: Throwable): String = when ((error as? ResearchUnavailable)?.code) {
   "ACCOUNT_MISMATCH", "AUTHORIZATION_CHANGED", "SCHOOL_SCOPE_MISMATCH" -> "L’account o l’autorizzazione è cambiata. Scegli di nuovo la fonte; nessun account è stato sostituito."
@@ -39,7 +46,7 @@ internal fun profileFailure(error: Throwable): String = when ((error as? Researc
 
 /** No raw DAO, conversation draft or active-chat model writes are permitted here. */
 @HiltViewModel
-class ProfileViewModel @Inject constructor(
+class ProfileViewModel private constructor(
   private val profile: ResearchProfile,
   private val sources: ResearchSources,
   val models: ModelSelection,
@@ -47,7 +54,30 @@ class ProfileViewModel @Inject constructor(
   private val foundation: DurableFoundation,
   private val scheduler: ResearchScheduler,
   private val connections: ResearchConnections,
+  private val memoryVault: MemoryVault?,
 ) : ViewModel() {
+
+  @Inject
+  constructor(
+    profile: ResearchProfile,
+    sources: ResearchSources,
+    models: ModelSelection,
+    setup: ResearchSetup,
+    foundation: DurableFoundation,
+    scheduler: ResearchScheduler,
+    connections: ResearchConnections,
+    memoryVault: MemoryVault,
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, memoryVault as MemoryVault?)
+
+  internal constructor(
+    profile: ResearchProfile,
+    sources: ResearchSources,
+    models: ModelSelection,
+    setup: ResearchSetup,
+    foundation: DurableFoundation,
+    scheduler: ResearchScheduler,
+    connections: ResearchConnections,
+  ) : this(profile, sources, models, setup, foundation, scheduler, connections, null)
   private val mutable = MutableStateFlow(ProfileState())
   private val actions = Mutex()
   internal val state: StateFlow<ProfileState> = mutable.asStateFlow()
@@ -69,6 +99,11 @@ class ProfileViewModel @Inject constructor(
       try { combine(setup.plans, setup.caps) { rows, caps -> rows to caps }.collect { (rows, caps) -> mutable.update { it.copy(plans = rows, caps = caps) } } }
       catch (cancel: CancellationException) { throw cancel }
       catch (error: Exception) { mutable.update { it.copy(message = profileFailure(error)) } }
+    }
+    memoryVault?.let { vault ->
+      viewModelScope.launch {
+        vault.problemFlow.collect { problem -> mutable.update { it.copy(vaultProblem = problem) } }
+      }
     }
   }
   fun reloadProfile() {

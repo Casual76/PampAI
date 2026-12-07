@@ -17,6 +17,8 @@ import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.KeyState
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
+import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
+import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
@@ -28,11 +30,14 @@ import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.feature.assistant.memory.MemoryFeedback
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
@@ -174,6 +179,7 @@ private data class ComposerInputs(
 class ChatViewModel @Inject constructor(
   @ApplicationContext private val context: Context,
   private val conversations: ConversationsRepository,
+  private val memory: MemoryRepository,
   private val runtime: AssistantRuntime,
   private val engine: AssistantEngine,
   private val reader: AttachmentReader,
@@ -202,6 +208,12 @@ class ChatViewModel @Inject constructor(
    * momento comanda la conversazione, e questo flusso la segue soltanto.
    */
   private val temporaryNext = MutableStateFlow(false)
+  private var shareNext = false
+
+  /** Segna che la bozza corrente arriva da «Condividi con Aria»: senza conferma esplicita niente dopo-turno. */
+  fun markNextShare() {
+    shareNext = true
+  }
 
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
   val plugins: StateFlow<List<PluginOption>> = registryHolder.catalog
@@ -275,8 +287,23 @@ class ChatViewModel @Inject constructor(
       flowOf(Triple<Conversation?, List<Message>, List<Run>>(null, emptyList(), emptyList()))
     } else {
       // Un database che smette di rispondere non fa cadere la chat: mostra il vuoto, l'avviso e' alla radice.
-      combine(conversations.observeConversation(id), conversations.observeMessages(id), conversations.observeRuns(id)) { c, m, r -> Triple(c, m, r) }
-        .survivingDatabaseErrors(Triple(null, emptyList(), emptyList()), "chat $id")
+      combine(
+        conversations.observeConversation(id),
+        conversations.observeMessages(id),
+        conversations.observeRuns(id),
+        memory.observeNotices(),
+      ) { c, m, r, liveNotices ->
+        val byId = liveNotices.associateBy { it.id }
+        val synced = if (byId.isEmpty()) m else m.map { msg ->
+          if (msg.memoryNotices.isEmpty()) msg
+          else msg.copy(
+            memoryNotices = msg.memoryNotices.map { persisted ->
+              byId[persisted.id]?.let { live -> PersistedMemoryNotice.from(live, persisted.statusNote) } ?: persisted
+            },
+          )
+        }
+        Triple(c, synced, r)
+      }.survivingDatabaseErrors(Triple(null, emptyList(), emptyList()), "chat $id")
     }
   }
 
@@ -419,9 +446,13 @@ class ChatViewModel @Inject constructor(
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
     val capturedDeep = deepNext.value
+    val capturedShare = shareNext
     val policy = selectedPolicy(capturedConversation)
-    val request = AssistantRequest(capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
-      plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy)
+    val request = AssistantRequest(
+      capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
+      plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
+      source = if (capturedShare) "share" else "app", shareConfirmed = false,
+    )
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value
       }) return false }
@@ -431,6 +462,7 @@ class ChatViewModel @Inject constructor(
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false
+    shareNext = false
     return true
   }
 
@@ -526,6 +558,67 @@ class ChatViewModel @Inject constructor(
 
   fun resolve(id: Long, confirmed: Boolean) = runtime.resolveConfirmation(id, confirmed)
 
+  /** Annulla un ricordo dalla card in chat (funziona anche dopo riavvio) e aggiorna `messages.memoryNoticesJson`. */
+  fun undoMemoryNotice(messageId: Long, noticeId: String) = viewModelScope.launch {
+    if (memory.currentVaultProblem() != null) {
+      notices.tryEmit(MemoryFeedback.READ_ONLY)
+      return@launch
+    }
+    val undone = memory.undo(noticeId)
+    if (undone) {
+      runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(undone = true, statusNote = null) }
+      }
+    } else {
+      runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = MemoryFeedback.UNDO_EXPIRED) }
+      }
+      notices.tryEmit(MemoryFeedback.UNDO_EXPIRED)
+    }
+  }
+
+  /** Risponde Ricorda / No a una card domanda in chat, gestendo R29/R32 (`OutcomeNotFound` / `OutcomeRefused`) e persistendo in Room. */
+  fun answerMemoryNotice(messageId: Long, noticeId: String, accept: Boolean) = viewModelScope.launch {
+    if (memory.currentVaultProblem() != null) {
+      notices.tryEmit(MemoryFeedback.READ_ONLY)
+      return@launch
+    }
+    val outcome = memory.answer(noticeId, accept)
+    when (outcome.result) {
+      AiMemoryProposalResult.OutcomeRemembered,
+      AiMemoryProposalResult.OutcomeUpdated,
+      AiMemoryProposalResult.OutcomeKept,
+      -> {
+        val next = outcome.notice?.let { PersistedMemoryNotice.from(it) }
+        runCatching {
+          conversations.updateMemoryNotice(messageId, noticeId) { old ->
+            next ?: old.copy(
+              kind = AiMemoryNotice.KindRemembered,
+              memoryId = outcome.memory?.id ?: old.memoryId,
+              stale = false,
+              declined = false,
+              statusNote = null,
+            )
+          }
+        }
+      }
+
+      AiMemoryProposalResult.OutcomeDeclined -> {
+        runCatching {
+          conversations.updateMemoryNotice(messageId, noticeId) { it.copy(declined = true, stale = false, statusNote = null) }
+        }
+      }
+
+      else -> {
+        val feedback = MemoryFeedback.forAnswerOutcome(outcome.result) ?: MemoryFeedback.NOT_ALLOWED
+        runCatching {
+          conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = feedback) }
+        }
+        notices.tryEmit(feedback)
+      }
+    }
+  }
+
   /** L'avviso del database ripartito da zero e' stato letto. I file messi da parte restano. */
 
   /**
@@ -563,6 +656,7 @@ class ChatViewModel @Inject constructor(
     draft.value = null
     handoffDraft.value = null
     handoffPolicy = null
+    shareNext = false
   }
 
   internal val handoffDraft = MutableStateFlow<String?>(null)
@@ -570,11 +664,13 @@ class ChatViewModel @Inject constructor(
   private fun selectedPolicy(id: Long?) = handoffPolicy?.takeIf { it.first == id }?.second ?: runtime.modelSelection.state.value.selected(id)
 
   fun newConversation() {
+    val previousId = runtime.activeConversationId.value
     clearComposer()
     releaseQueue()
     plugin.value = null
     deepNext.value = false
     leaveCurrent()
+    previousId?.let(engine::closeConversation)
     temporaryNext.value = false
     dropTemporary()
     runtime.selectConversation(null)
@@ -596,10 +692,12 @@ class ChatViewModel @Inject constructor(
     // Aprire un'altra conversazione e' lasciare quella di adesso: se era temporanea, sparisce. Il
     // lavoro in corso invece continua, come per "Nuova chat": aprire nell'app quella dell'overlay
     // (il gesto "espandi", una notifica) la lascia finire, e aprirne un'altra non la interrompe.
-    if (conversationId != runtime.activeConversationId.value) {
+    val previousId = runtime.activeConversationId.value
+    if (conversationId != previousId) {
       clearComposer()
       releaseQueue()
       leaveCurrent()
+      previousId?.let(engine::closeConversation)
       temporaryNext.value = false
       dropTemporary()
     }
@@ -640,6 +738,8 @@ class ChatViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    // D4 = B: chiudendo la chat si azzera lo snapshot della memoria di quella conversazione.
+    runtime.activeConversationId.value?.let(engine::closeConversation)
     // L'app chiusa per davvero (non un giro di schermo, non le impostazioni sopra la chat): la
     // temporanea aperta se ne va. Nello scope del runtime, che a quest'ora e' l'unico ancora vivo.
     // Non mentre sta rispondendo: cancellarle il pavimento sotto i piedi lascerebbe messaggi

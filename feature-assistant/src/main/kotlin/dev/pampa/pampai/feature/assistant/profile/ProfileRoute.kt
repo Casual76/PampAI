@@ -17,10 +17,10 @@ internal enum class ProfilePage { HUB, SOURCES, UPDATES, EXCLUSIONS }
 
 @Composable
 internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (ProfilePage) -> Unit,
-  onMemory: () -> Unit, viewModel: ProfileViewModel = hiltViewModel()) {
+  onMemory: () -> Unit, onReminders: () -> Unit = {}, viewModel: ProfileViewModel = hiltViewModel()) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   when (page) {
-    ProfilePage.HUB -> ProfileScreen(state, onBack, onOpen, onMemory, viewModel::detail, viewModel::reloadProfile)
+    ProfilePage.HUB -> ProfileScreen(state, onBack, onOpen, onMemory, viewModel::detail, viewModel::reloadProfile, onReminders)
     ProfilePage.SOURCES -> SourcesScreen(state, onBack, viewModel)
     ProfilePage.UPDATES -> UpdatesRoute(onBack, viewModel)
     ProfilePage.EXCLUSIONS -> ExclusionsScreen(state, onBack, viewModel::reenable, viewModel::refreshExclusions)
@@ -32,16 +32,36 @@ internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (Profil
 
 @Composable
 internal fun ProfileScreen(state: ProfileState, onBack: () -> Unit, onOpen: (ProfilePage) -> Unit,
-  onMemory: () -> Unit, onDetail: (String) -> Unit, onRetry: () -> Unit = {}) {
+  onMemory: () -> Unit, onDetail: (String) -> Unit, onRetry: () -> Unit = {}, onReminders: () -> Unit = {}) {
   ProfileScaffold("Il tuo profilo", "Quello che hai detto, i fatti delle app e le deduzioni di Aria.", onBack) {
+    state.vaultProblem?.let { problem ->
+      item(key = "vault-problem") {
+        FluidInlineMessage(title = "Memoria in sola lettura", message = problem.message, tone = FluidTone.Warning, glass = true)
+      }
+    }
+    if (state.unmappedExclusionsCount > 0) {
+      item(key = "unmapped-migration-wait") {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          FluidInlineMessage(
+            title = "Passaggio del profilo in attesa",
+            message = "Ci sono ${state.unmappedExclusionsCount} esclusioni da chiarire: finché non le rivedi, il profilo della ricerca non viene spostato in «Cosa ricordo di te».",
+            tone = FluidTone.Warning,
+            glass = true,
+          )
+          ProfileButton("Chiarisci esclusioni", { onOpen(ProfilePage.EXCLUSIONS) }, style = FluidButtonStyle.Tinted)
+        }
+      }
+    }
     item { FluidListGroup(glass = true) {
+      FluidListRow("Cosa ricordo di te", "Fatti, preferenze e app da cui Aria può imparare", onClick = onMemory)
+      FluidListDivider()
+      FluidListRow("Promemoria", "I promemoria impostati con Aria", onClick = onReminders)
+      FluidListDivider()
       FluidListRow("Fonti collegate", "Account e sezioni che autorizzi a leggere", onClick = { onOpen(ProfilePage.SOURCES) })
       FluidListDivider()
       FluidListRow("Aggiornamenti del profilo", "Modelli, frequenza e limiti per ogni area · spenti finché non configurati", onClick = { onOpen(ProfilePage.UPDATES) })
       FluidListDivider()
       FluidListRow("Informazioni escluse", "${state.exclusions.size} esclusioni · controlla cosa non verrà appreso", onClick = { onOpen(ProfilePage.EXCLUSIONS) })
-      FluidListDivider()
-      FluidListRow("Memorie e promemoria", "I ricordi aggiunti da te e i promemoria esistenti", onClick = onMemory)
     } }
     state.message?.let { item { Notice(it) } }
     if (state.busy) item { Notice("Operazione in corso…") }
@@ -149,7 +169,7 @@ private fun ExclusionsScreen(state: ProfileState, onBack: () -> Unit, onReenable
     state.exclusions.forEach { row -> item(key = row.key) { FluidListGroup {
       FluidListRow(row.field?.let(::fieldLabel) ?: "Fonte esclusa", listOfNotNull(
         state.grants.firstOrNull { it.id == row.grantId }?.let(::sourceLabel),
-        if (row.unmapped) "Apprendimento sospeso: esclusione da chiarire" else if (row.recordKey != null) "Singolo elemento escluso dai prossimi apprendimenti" else "Esclusa dai prossimi apprendimenti").joinToString("\n"), onClick = { pending = row })
+        if (row.unmapped || dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels.isUnmappedForMigration(row)) "Passaggio profilo sospeso: esclusione da chiarire" else if (row.recordKey != null) "Singolo elemento escluso dai prossimi apprendimenti" else "Esclusa dai prossimi apprendimenti").joinToString("\n"), onClick = { pending = row })
     } } }
   }
   pending?.let { row -> FluidAlert(onDismissRequest = { pending = null }, title = "Consenti di apprendere di nuovo?",

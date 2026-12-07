@@ -102,6 +102,8 @@ fun ChatRoute(
   onOpenSettings: () -> Unit,
   /** La pagina del consenso, per "Aria e' spenta" quando il consenso non c'e' ancora. */
   onOpenConsent: () -> Unit = onOpenSettings,
+  /** Apre «Cosa ricordo di te» al tocco su una card memoria in chat. */
+  onOpenMemory: () -> Unit = {},
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -172,6 +174,7 @@ fun ChatRoute(
   val currentOnChip by rememberUpdatedState(onChip)
   val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
+  val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
@@ -188,6 +191,9 @@ fun ChatRoute(
       onShare = { message -> share(context, message.text) },
       onVersion = viewModel::selectVersion,
       onDetails = { details = it },
+      onUndoMemory = viewModel::undoMemoryNotice,
+      onAnswerMemory = viewModel::answerMemoryNotice,
+      onOpenMemory = { currentOnOpenMemory() },
       regenerateWith = readyProviders,
       locked = locked,
       versionsLocked = versionsLocked,
