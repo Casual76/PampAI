@@ -3,6 +3,7 @@ package dev.pampa.pampai.assist
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
@@ -21,6 +22,12 @@ interface AssistHostSource {
 
   /** Sol #3: azzera eventuali residui di ammissione sul filo Binder all'ingresso di una nuova chiamata del provider. */
   fun clearAssistThreadAdmission() = Unit
+
+  /**
+   * F12.pampai.19 · L'archivio delle conversazioni importate dalle altre app (`assist_import`, P-04); null: PampAI non
+   * annuncia l'import in `negotiate` e risponde `import_unsupported`. Non apre il database (PA-22).
+   */
+  fun assistChatImporter(): AiAssistChatImporter? = null
 }
 
 /** L'ospite dal grafo di Hilt, per il provider (che Hilt non inietta) e per l'Activity di passaggio. */

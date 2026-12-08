@@ -70,6 +70,8 @@ import kotlinx.coroutines.launch
  * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili;
  * - F12.pampai.4b: le chat dei file dell'app (protocollo 4) con il nome del file, le domande, la copia attiva o scaduta e
  *   «Non fidata»; un tocco apre la chat in PampAI, «Elimina» la toglie con la conferma (copia e turni subito).
+ * - F12.pampai.19: le conversazioni importate dall'app (`assist_import`) sotto l'app sorgente, contate a parte
+ *   («chat importate»), con «Chat importata · N domande» e conferme che non parlano mai di file.
  */
 @Composable
 fun FromAppsRoute(
@@ -150,10 +152,12 @@ internal fun FromAppsScreen(
   var confirmDeleteChat by remember { mutableStateOf<FromAppsFileChat?>(null) }
 
   // L11 + F12.pampai.4c: le voci v3, le chat dei file v4 e le chat di testo v5 contano insieme (mai «0»).
+  // F12.pampai.19: le conversazioni importate (anche loro chat di testo) contano a parte.
   val entriesCount = remember(groups) { groups.sumOf { it.entries.size } }
   val fileChatsCount = remember(groups) { groups.sumOf { g -> g.chats.count { !it.isText } } }
-  val textChatsCount = remember(groups) { groups.sumOf { g -> g.chats.count { it.isText } } }
-  val totalCount = entriesCount + fileChatsCount + textChatsCount
+  val textChatsCount = remember(groups) { groups.sumOf { g -> g.chats.count { it.isText && !it.isImported } } }
+  val importedChatsCount = remember(groups) { groups.sumOf { g -> g.chats.count { it.isImported } } }
+  val totalCount = entriesCount + fileChatsCount + textChatsCount + importedChatsCount
   val activeFilter = selectedApp?.takeIf { pkg -> groups.any { it.app == pkg } }
   val visibleGroups = remember(groups, activeFilter) {
     if (activeFilter == null) groups else groups.filter { it.app == activeFilter }
@@ -170,6 +174,7 @@ internal fun FromAppsScreen(
           entriesCount.takeIf { it > 0 }?.let { if (it == 1) "1 risposta" else "$it risposte" },
           fileChatsCount.takeIf { it > 0 }?.let { if (it == 1) "1 chat con un file" else "$it chat con un file" },
           textChatsCount.takeIf { it > 0 }?.let { if (it == 1) "1 chat di testo" else "$it chat di testo" },
+          importedChatsCount.takeIf { it > 0 }?.let { if (it == 1) "1 chat importata" else "$it chat importate" },
         ),
       ) + " da ${groups.size} app."
     },
@@ -257,7 +262,8 @@ internal fun FromAppsScreen(
     visibleGroups.forEach { group ->
       item(key = "group-bar-${group.app}") {
         val groupFileChats = group.chats.count { !it.isText }
-        val groupTextChats = group.chats.count { it.isText }
+        val groupTextChats = group.chats.count { it.isText && !it.isImported }
+        val groupImportedChats = group.chats.count { it.isImported }
         FluidListGroup(glass = true) {
           FluidListRow(
             title = group.label,
@@ -265,6 +271,7 @@ internal fun FromAppsScreen(
               group.entries.size.takeIf { it > 0 }?.let { if (it == 1) "1 voce salvata" else "$it voci salvate" },
               groupFileChats.takeIf { it > 0 }?.let { if (it == 1) "1 chat con un file" else "$it chat con un file" },
               groupTextChats.takeIf { it > 0 }?.let { if (it == 1) "1 chat di testo" else "$it chat di testo" },
+              groupImportedChats.takeIf { it > 0 }?.let { if (it == 1) "1 chat importata" else "$it chat importate" },
             ).joinToString(" · "),
             leading = { AppIconGlyph(group.icon, group.label) },
             leadingTile = group.icon == null,
@@ -305,7 +312,8 @@ internal fun FromAppsScreen(
 
   confirmDeleteApp?.let { group ->
     val gFileChats = group.chats.count { !it.isText }
-    val gTextChats = group.chats.count { it.isText }
+    val gTextChats = group.chats.count { it.isText && !it.isImported }
+    val gImportedChats = group.chats.count { it.isImported }
     FluidAlert(
       onDismissRequest = { confirmDeleteApp = null },
       title = when {
@@ -313,7 +321,7 @@ internal fun FromAppsScreen(
         group.entries.isNotEmpty() && group.chats.isNotEmpty() -> "Togliere la cronologia di ${group.label}?"
         else -> "Togliere le voci di ${group.label}?"
       },
-      message = "Cancella ${fromAppsWhat(group.entries.size, gFileChats, gTextChats)} di ${group.label} da «Dalle app»" +
+      message = "Cancella ${fromAppsWhat(group.entries.size, gFileChats, gTextChats, gImportedChats)} di ${group.label} da «Dalle app»" +
         (if (gFileChats > 0) ", con le copie dei file" else "") + ". Consensi e ricordi restano intatti.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDeleteApp = null }),
@@ -329,7 +337,9 @@ internal fun FromAppsScreen(
     FluidAlert(
       onDismissRequest = { confirmDeleteChat = null },
       title = if (chat.isText) "Eliminare questa chat?" else "Eliminare la chat di ${chat.fileName}?",
-      message = if (chat.isText) {
+      message = if (chat.isImported) {
+        "Toglie da PampAI questa chat importata e le sue domande. Consensi, ricordi e chat normali di PampAI restano."
+      } else if (chat.isText) {
         "Toglie da PampAI questa chat e le sue domande. Consensi, ricordi e chat normali di PampAI restano."
       } else {
         "Toglie da PampAI la chat, le sue domande e subito la copia del file. Consensi, ricordi e chat normali di PampAI restano."
@@ -348,7 +358,7 @@ internal fun FromAppsScreen(
     FluidAlert(
       onDismissRequest = { confirmClearAll = false },
       title = "Svuotare «Dalle app»?",
-      message = "Cancella ${fromAppsWhat(entriesCount, fileChatsCount, textChatsCount)} di tutte le app" +
+      message = "Cancella ${fromAppsWhat(entriesCount, fileChatsCount, textChatsCount, importedChatsCount)} di tutte le app" +
         (if (fileChatsCount > 0) ", con le copie dei file" else "") + ". Non tocca consensi, ricordi né le chat normali di PampAI.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClearAll = false }),
@@ -361,12 +371,16 @@ internal fun FromAppsScreen(
   }
 }
 
-/** L11 + F12.pampai.4c: cosa cancella una conferma, senza mai «0 voci»: voci, chat dei file e/o chat di testo. */
-internal fun fromAppsWhat(entries: Int, chats: Int, textChats: Int = 0): String = joinItalian(
+/**
+ * L11 + F12.pampai.4c: cosa cancella una conferma, senza mai «0 voci»: voci, chat dei file e/o chat di testo.
+ * F12.pampai.19: e le conversazioni importate ([importedChats]), senza parlare di file.
+ */
+internal fun fromAppsWhat(entries: Int, chats: Int, textChats: Int = 0, importedChats: Int = 0): String = joinItalian(
   listOfNotNull(
     entries.takeIf { it > 0 }?.let { if (it == 1) "la voce salvata" else "tutte le $it voci salvate" },
     chats.takeIf { it > 0 }?.let { if (it == 1) "la chat dei file" else "le $it chat dei file" },
     textChats.takeIf { it > 0 }?.let { if (it == 1) "la chat di testo" else "le $it chat di testo" },
+    importedChats.takeIf { it > 0 }?.let { if (it == 1) "la chat importata" else "le $it chat importate" },
   ),
 ).ifEmpty { "tutto" }
 
@@ -416,7 +430,9 @@ private fun FromAppsFileChatCard(
         color = MaterialTheme.colorScheme.onSurface,
       )
       val questions = if (chat.questions == 1) "1 domanda" else "${chat.questions} domande"
-      val metaLine = if (chat.isText) {
+      val metaLine = if (chat.isImported) {
+        "Chat importata · $questions"
+      } else if (chat.isText) {
         "Chat di testo · $questions"
       } else {
         val copy = when {

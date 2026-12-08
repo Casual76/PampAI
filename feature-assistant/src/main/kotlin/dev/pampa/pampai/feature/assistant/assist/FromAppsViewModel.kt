@@ -56,6 +56,9 @@ class FromAppsViewModel internal constructor(
   private val deleteChat: suspend (String) -> Boolean = { false },
   private val deleteAllChats: suspend () -> Unit = {},
   private val clock: () -> Long = System::currentTimeMillis,
+  /** F12.pampai.19: alza la guardia globale fin dall'inizio di «Svuota tutto» (prima di `historyStore.clear()`). */
+  private val beginAllClear: () -> Unit = {},
+  private val endAllClear: () -> Unit = {},
 ) : ViewModel() {
 
   @Inject constructor(
@@ -64,7 +67,17 @@ class FromAppsViewModel internal constructor(
     historyStore: AssistHistoryStore,
     revocations: AssistRevocationCoordinator,
     chats: AssistChatRepository,
-  ) : this(context, { hosting.host }, historyStore, revocations, chats.observeChats(), chats::deleteChat, { chats.deleteAllChats() })
+  ) : this(
+    context = context,
+    hostProvider = { hosting.host },
+    historyStore = historyStore,
+    revocations = revocations,
+    chats = chats.observeChats(),
+    deleteChat = chats::deleteChat,
+    deleteAllChats = { chats.deleteAllChats() },
+    beginAllClear = chats::beginAllClear,
+    endAllClear = chats::endAllClear,
+  )
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val refreshTick = MutableStateFlow(0)
@@ -132,10 +145,17 @@ class FromAppsViewModel internal constructor(
   fun clearAll() {
     runAction("Non sono riuscito a svuotare «Dalle app»") {
       // L7 (K6): durevole, su IO: finisce anche se la pagina si chiude a meta'.
+      // F12.pampai.19: la guardia globale parte PRIMA di `historyStore.clear()` e resta attiva fino alla fine di
+      // `deleteAllChats()`, cosi' nessun filo importato viene confermato in mezzo e poi cancellato subito dopo.
       dev.pampa.pampai.core.assistant.assist.files.AssistDurable.run {
-        historyStore.clear()
-        // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
-        deleteAllChats()
+        beginAllClear()
+        try {
+          historyStore.clear()
+          // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
+          deleteAllChats()
+        } finally {
+          endAllClear()
+        }
       }
     }
   }

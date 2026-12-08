@@ -50,6 +50,9 @@ class AssistRevocationCoordinator internal constructor(
   /** L2: la guardia del registro delle chat dei file, per «Dimentica l'app». */
   private val onBeginForgetChats: (String) -> Unit = {},
   private val onEndForgetChats: (String, () -> Boolean) -> Unit = { _, _ -> },
+  /** F12.pampai.19: guardia di cancellazione per app fin dall'inizio di «Togli la cronologia» (prima di `assist_history`). */
+  private val onBeginClearChats: (String) -> Unit = {},
+  private val onEndClearChats: (String) -> Unit = {},
   @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
   io: CoroutineDispatcher = Dispatchers.IO,
 ) {
@@ -70,6 +73,8 @@ class AssistRevocationCoordinator internal constructor(
     onForgetChats = { pkg -> chats.deleteAppChats(pkg) },
     onBeginForgetChats = { pkg -> chats.beginOwnerRevoke(pkg) },
     onEndForgetChats = { pkg, allowed -> chats.endOwnerRevoke(pkg, allowed) },
+    onBeginClearChats = { pkg -> chats.beginOwnerClear(pkg) },
+    onEndClearChats = { pkg -> chats.endOwnerClear(pkg) },
   )
 
   private val scope = CoroutineScope(SupervisorJob() + io)
@@ -93,32 +98,38 @@ class AssistRevocationCoordinator internal constructor(
     } catch (t: Throwable) {
       errors += "chats_guard" to t
     }
+    val allowed = { runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false) }
+    // F12.pampai.19: la guardia delle chat resta alzata fino a dopo la cancellazione delle chat ([onForgetChats]), cosi'
+    // fra `forget` e la cancellazione non c'e' una finestra in cui un filo importato si salva, si conferma all'app e
+    // sparisce un istante dopo.
     try {
-      if (assistHost != null) {
-        try {
-          assistHost.forget(packageName)
-        } catch (t: Throwable) {
-          errors += "consents" to t
+      try {
+        if (assistHost != null) {
+          try {
+            assistHost.forget(packageName)
+          } catch (t: Throwable) {
+            errors += "consents" to t
+          }
         }
+      } finally {
+        historyStore.endForget(packageName, allowed)
+      }
+      try {
+        historyStore.deleteApp(packageName)
+      } catch (t: Throwable) {
+        errors += "history" to t
+      }
+      try {
+        onForgetChats(packageName)
+      } catch (t: Throwable) {
+        errors += "chats" to t
       }
     } finally {
-      val allowed = { runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false) }
-      historyStore.endForget(packageName, allowed)
       try {
         onEndForgetChats(packageName, allowed)
       } catch (t: Throwable) {
         errors += "chats_guard" to t
       }
-    }
-    try {
-      historyStore.deleteApp(packageName)
-    } catch (t: Throwable) {
-      errors += "history" to t
-    }
-    try {
-      onForgetChats(packageName)
-    } catch (t: Throwable) {
-      errors += "chats" to t
     }
     try {
       memoryRepository.forgetFromApp(packageName)
@@ -140,15 +151,34 @@ class AssistRevocationCoordinator internal constructor(
   /** «Togli la cronologia»: solo `assist_history` dell'app + hook chat/file; consensi, domande in corso e ricordi intatti. */
   suspend fun clearAppHistory(packageName: String) = runDurable {
     val errors = mutableListOf<Pair<String, Throwable>>()
+    // F12.pampai.19: alza la guardia fin dall'inizio (prima di `assist_history`) fino alla fine di `onForgetChats`, cosi'
+    // nessun filo importato viene confermato in mezzo e poi cancellato subito dopo.
+    var guarded = false
     try {
-      historyStore.deleteApp(packageName)
+      onBeginClearChats(packageName)
+      guarded = true
     } catch (t: Throwable) {
-      errors += "history" to t
+      errors += "chats_guard" to t
     }
     try {
-      onForgetChats(packageName)
-    } catch (t: Throwable) {
-      errors += "chats" to t
+      try {
+        historyStore.deleteApp(packageName)
+      } catch (t: Throwable) {
+        errors += "history" to t
+      }
+      try {
+        onForgetChats(packageName)
+      } catch (t: Throwable) {
+        errors += "chats" to t
+      }
+    } finally {
+      if (guarded) {
+        try {
+          onEndClearChats(packageName)
+        } catch (t: Throwable) {
+          errors += "chats_guard" to t
+        }
+      }
     }
     if (errors.isNotEmpty()) {
       val first = errors.first().second

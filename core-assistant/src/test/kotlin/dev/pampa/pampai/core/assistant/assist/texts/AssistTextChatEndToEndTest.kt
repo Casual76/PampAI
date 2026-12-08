@@ -321,6 +321,7 @@ class AssistTextChatEndToEndTest {
       transcriber = dagger.Lazy { lazyTouched.set(true); mockk<PampaiAssistTranscriber>(relaxed = true) },
       audioTemps = dagger.Lazy { lazyTouched.set(true); PampaiAssistAudioTemps(context) },
       dictationReceipts = dagger.Lazy { lazyTouched.set(true); PampaiAssistDictationReceipts({ db }) },
+      importer = dagger.Lazy { lazyTouched.set(true); dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter(AssistChatStore({ db })) },
     )
     assertFalse("PA-22: host non costruito nel costruttore", hosting.hostBuilt)
     assertFalse("PA-22: nessuna dipendenza pigra risolta nel costruttore", lazyTouched.get())
@@ -978,6 +979,11 @@ class AssistTextChatEndToEndTest {
       transcriber = dagger.Lazy { realTranscriber },
       audioTemps = dagger.Lazy { PampaiAssistAudioTemps(context) },
       dictationReceipts = dagger.Lazy { PampaiAssistDictationReceipts({ dbLazy.get() }, ready = { dataUsable.get() }, awaitReady = { false }) },
+      importer = dagger.Lazy {
+        dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter(
+          AssistChatStore({ dbLazy.get() }, ready = { dataUsable.get() }, awaitReady = { false }),
+        )
+      },
     )
     val built = hosting.host
     val caller = AiAssistCaller(KEYBOARD, "Fluid Keyboard", null)

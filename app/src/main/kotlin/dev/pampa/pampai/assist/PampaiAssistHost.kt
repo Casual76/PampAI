@@ -1,6 +1,7 @@
 package dev.pampa.pampai.assist
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
@@ -14,7 +15,9 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
  * lo fa `AiAssistHostProvider.trustedCaller` prima di ogni metodo.
  *
  * Non tiene niente: l'ospite e' uno per processo e sta nell'applicazione ([AssistHostSource]); la memoria dalle altre
- * app (`AiMemoryProtocol`) va alla cassetta dei ricordi di F12.pampai.3.
+ * app (`AiMemoryProtocol`) va alla cassetta dei ricordi di F12.pampai.3. F12.pampai.19: le conversazioni importate
+ * (`assist_import`, P-04) vanno all'archivio dell'applicazione ([AssistHostSource.assistChatImporter]); `ASSIST_HOST`
+ * resta `5`, l'import e' una capacita' negoziata.
  */
 open class PampaiAssistHost : AiAssistHostProvider() {
 
@@ -28,4 +31,7 @@ open class PampaiAssistHost : AiAssistHostProvider() {
 
   override suspend fun memory(method: String, json: String, caller: AiAssistCaller): String? =
     source.assistMemory(method, json, AiMemoryCaller(caller.packageName, caller.label))
+
+  /** F12.pampai.19: l'archivio delle conversazioni importate, lo stesso per tutte le chiamate (dall'applicazione). */
+  override fun chatImporter(): AiAssistChatImporter? = source.assistChatImporter()
 }

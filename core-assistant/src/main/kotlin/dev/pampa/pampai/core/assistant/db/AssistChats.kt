@@ -93,7 +93,7 @@ data class AssistChatTurnEntity(
   val receiptsJson: String? = null,
   val requestId: String? = null,
 ) {
-  override fun toString(): String = "AssistChatTurnEntity(seq=$seq, origin=$origin, outcome=$outcome, untrusted=$untrusted)"
+  override fun toString(): String = "AssistChatTurnEntity(seq=$seq, origin=$origin, done=${outcome == "done"}, untrusted=$untrusted)"
 }
 
 /**
@@ -208,6 +208,10 @@ interface AssistChatDao {
 
   @Query("SELECT COUNT(*) FROM assist_chat_turns WHERE chatId = :chatId")
   suspend fun countTurns(chatId: String): Int
+
+  /** F12.pampai.19: controlla in O(1) se la chat ha gia' turni locali di PampAI senza caricarne il testo. */
+  @Query("SELECT EXISTS(SELECT 1 FROM assist_chat_turns WHERE chatId = :chatId AND origin = :origin)")
+  suspend fun hasTurnWithOrigin(chatId: String, origin: String): Boolean
 
   @Insert
   suspend fun insertTurn(turn: AssistChatTurnEntity): Long
