@@ -142,6 +142,9 @@ class MainActivity : ComponentActivity() {
       // Vero mentre «Ricomincia» lavora: i pulsanti si spengono, e un secondo tocco non parte.
       var switching by remember { mutableStateOf(false) }
       PampaiTheme(settings = engine) {
+        // F12.pampai.6a (PA-07, NB3): precompila il programma AGSL della Perla fuori schermo e a finestra ferma, sia
+        // durante StartupPage sia negli avvii a caldo (non disegna, non occupa spazio, non tocca il database).
+        FluidAriaWarmUp()
         val screen = startupScreen(startup, waitedLong)
         if (screen == StartupScreen.Ready) {
           Box(Modifier.fillMaxSize()) {
@@ -155,9 +158,6 @@ class MainActivity : ComponentActivity() {
             notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
           }
         } else {
-          // F12.pampai.6a (PA-07): mentre i dati si preparano, il programma della Perla di Aria si compila fuori schermo
-          // (non disegna e non occupa spazio, non tocca il database): la Perla della chat arriva senza un fotogramma vuoto.
-          FluidAriaWarmUp()
           StartupPage(
             screen = screen,
             busy = switching,

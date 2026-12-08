@@ -146,8 +146,13 @@ fun FromAppsRoute(
     onDeleteChat = viewModel::deleteFileChat,
     search = if (searchIndex != null) search.spec(prompt = "Cerca nelle app") else null,
     searchQuery = search.query,
-    // I risultati valgono solo per la domanda di adesso (null: si sta ancora cercando).
-    searchHits = if (!search.searching && searchResults.query == search.query) searchResults.hits.mapNotNull(::fromAppsHitKey) else null,
+    // I risultati valgono solo per la domanda di adesso (null: si sta ancora cercando); failure ha priorita'.
+    searchHits = if (!search.searching && search.failure == null && searchResults.query == search.query) {
+      searchResults.hits.mapNotNull(::fromAppsHitKey)
+    } else {
+      null
+    },
+    searchFailed = search.failure != null,
   )
 }
 
@@ -194,6 +199,8 @@ internal fun FromAppsScreen(
   searchQuery: String = "",
   /** I risultati per [searchQuery], dal piu' pertinente; null mentre si cerca. */
   searchHits: List<FromAppsHitKey>? = null,
+  /** Vero se l'indice di ricerca ha restituito un errore (NB5: mai mostrare «Nessun risultato» su un errore). */
+  searchFailed: Boolean = false,
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
@@ -287,6 +294,7 @@ internal fun FromAppsScreen(
       // F12.pampai.6a: cercando, le card delle voci e delle chat trovate, nell'ordine della pertinenza.
       item(key = "search-summary") {
         val summary = when {
+          searchFailed -> "Impossibile cercare adesso"
           searchHits == null -> "Cerco…"
           found.isEmpty() -> "Nessun risultato per «$asked»"
           found.size == 1 -> "1 risultato"

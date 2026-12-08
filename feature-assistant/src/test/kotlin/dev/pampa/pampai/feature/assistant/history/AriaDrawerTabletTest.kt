@@ -3,11 +3,13 @@ package dev.pampa.pampai.feature.assistant.history
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -20,10 +22,16 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.FluidAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.fluidDrawerObscured
+import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.SearchHit
@@ -131,7 +139,53 @@ class AriaDrawerTabletTest {
     rule.onNodeWithText("Il tuo profilo").assertIsDisplayed()
   }
 
-  /** PA-11: alla radice il cassetto sta dopo le pagine e prima degli host dei modali e delle notifiche. */
+  /** B1: con un modale aperto dal cassetto, il contenitore del cassetto si oscura a TalkBack (`fluidGlassModalObscured`). */
+  @Test
+  fun modalOverDrawerObscuresDrawerToTalkBack() {
+    var showAlert by mutableStateOf(false)
+    lateinit var drawer: FluidDrawerState
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val modalHost = rememberFluidGlassModalHostState()
+        drawer = rememberFluidDrawerState()
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
+          Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().testTag("drawer-host").fluidGlassModalObscured()) {
+              DrawerWorkspace(
+                query = "", onQuery = {}, onNewChat = {}, onSettings = {}, onMemory = {},
+                onFromApps = {}, onUsage = {}, state = drawer,
+              ) {
+                drawerHistory(
+                  items = conversations, active = 2L, query = "", results = HistorySearch(),
+                  actions = DrawerRowActions(open = {}, rename = {}, delete = {}, pin = {}),
+                )
+              }
+            }
+            if (showAlert) {
+              FluidAlert(
+                onDismissRequest = { showAlert = false },
+                title = "Eliminare la conversazione?",
+                message = "Conferma",
+                actions = listOf(FluidAlertAction("Annulla", { showAlert = false })),
+              )
+            }
+            FluidGlassModalHost(state = modalHost, backdrop = null)
+          }
+        }
+      }
+    }
+    rule.runOnIdle { drawer.open() }
+    rule.waitForIdle()
+    val hostBefore = rule.onNodeWithTag("drawer-host", useUnmergedTree = true).fetchSemanticsNode()
+    assertFalse(SemanticsProperties.HideFromAccessibility in hostBefore.config)
+    rule.runOnIdle { showAlert = true }
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare la conversazione?").assertIsDisplayed()
+    val hostDuring = rule.onNodeWithTag("drawer-host", useUnmergedTree = true).fetchSemanticsNode()
+    assertTrue("con modale aperto il cassetto va oscurato a TalkBack", SemanticsProperties.HideFromAccessibility in hostDuring.config)
+  }
+
+  /** PA-11 + B1: alla radice il cassetto sta dopo le pagine, e' oscurato dai modali e sta prima degli host. */
   @Test
   fun rootComposesDrawerBetweenNavAndModals() {
     val root = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/PampaiRoot.kt").readText()
@@ -142,6 +196,7 @@ class AriaDrawerTabletTest {
     val notifications = root.indexOf("FluidNotificationHost(state")
     assertTrue("ordine: pagine $nav, cassetto $drawer, modali $modals, notifiche $notifications", nav in 0 until drawer && drawer < modals && modals < notifications)
     assertTrue(root.contains(".fluidDrawerObscured(drawerState)"))
+    assertTrue(root.contains(".fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)"))
     assertTrue(root.contains("rememberFluidDrawerState()"))
   }
 }

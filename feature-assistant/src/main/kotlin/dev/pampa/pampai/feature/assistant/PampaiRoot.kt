@@ -288,8 +288,9 @@ fun PampaiRoot(
       // F12.pampai.6a (PA-11): il cassetto delle conversazioni, dopo le pagine (le copre) e prima degli host dei modali e
       // delle notifiche (il menu di una riga gli sta sopra). Sempre composto: chiuso non disegna e non prende tocchi.
       // Rifrange la chat (mai se stesso: niente auto-campionamento); il contenitore lo registra in `drawerBackdrop`,
-      // cosi' un menu aperto sopra il cassetto rifrange il cassetto e non la chat dietro.
-      Box(Modifier.fillMaxSize().glassBackdropSource(drawerBackdrop)) {
+      // cosi' un menu aperto sopra il cassetto rifrange il cassetto e non la chat dietro, e applica
+      // `fluidGlassModalObscured()` (B1) cosi' TalkBack non raggiunge le righe del cassetto sotto un menu o dialogo.
+      Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)) {
         AriaDrawer(
           state = drawerState,
           backdrop = chatBackdrops.chrome,

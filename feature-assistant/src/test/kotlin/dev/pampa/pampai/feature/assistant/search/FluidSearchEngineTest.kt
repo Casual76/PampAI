@@ -11,6 +11,7 @@ import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
+import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.AssistImportedThreadEntity
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -195,5 +196,85 @@ class FluidSearchEngineTest {
     )
     assertEquals(1_203, backend.ids(PampaiSearchKinds.Chat).size)
     assertEquals(602, backend.ids(PampaiSearchKinds.Chat, mapOf("conversationId" to setOf("7"))).size)
+  }
+
+  @Test
+  fun fts4LongTitleChatDoesNotStarveOthers() = runBlocking {
+    // B2 su FTS4 vero: 40 messaggi col titolo corrispondente + altra chat con match nel corpo, limit = 8 -> entrambe trovate.
+    val longId = repo.createConversation("Vacanze in montagna", tick())
+    repeat(20) { i ->
+      val t = repo.startTurn(longId, Anchor.Continue, "Domanda $i senza la parola", AskMode.TEXT, emptyList(), tick())
+      repo.complete(t.assistantId, "Risposta $i normale", emptyList())
+    }
+    val (otherId, _) = chat("Progetti", "Che facciamo ad agosto?", "Prenotiamo le vacanze in Sicilia.")
+    val hits = repo.search("vacanze", limit = 8)
+    assertEquals(setOf(longId, otherId), hits.map { it.conversationId }.toSet())
+    assertEquals(1, hits.count { it.conversationId == longId })
+    // E se nella stessa chat un messaggio matcha titolo+corpo e altri solo titolo, esce solo quello col corpo.
+    val mixedId = repo.createConversation("Esame", tick())
+    val m1 = repo.startTurn(mixedId, Anchor.Continue, "Come preparo l'esame di storia?", AskMode.TEXT, emptyList(), tick())
+    repo.complete(m1.assistantId, "Fai uno schema cronologico.", emptyList())
+    val m2 = repo.startTurn(mixedId, Anchor.Continue, "Che ore sono?", AskMode.TEXT, emptyList(), tick())
+    repo.complete(m2.assistantId, "Le quattro.", emptyList())
+    val mixedHits = repo.search("esame", limit = 10)
+    assertEquals(listOf(m1.userId), mixedHits.map { it.messageId })
+  }
+
+  @Test
+  fun fts4ClearsRecentsOnForgetClearAndRebuild() = runBlocking {
+    // B4: meta['recents'] azzerato su «Dimentica l'app» / «Togli la cronologia», «Svuota tutto» e rebuild («Ricomincia»).
+    engine.syncAll()
+    val appsIndex = backends.open(PampaiSearchCorpus.FromApps).index
+    val history = AssistHistoryStore(dagger.Lazy { db.assistHistory() }, dagger.Lazy<PampaiSearchEngine> { engine })
+    fun entry(id: String, app: String, q: String) = AiAssistHistoryEntry(
+      requestId = id, app = app, appName = "App", atMillis = tick(), kind = "answer", style = null, question = q,
+      inputChars = q.length, pageTitle = null, answer = "Ok", receipts = emptyList(), outcome = AiAssistHistoryEntry.OutcomeDone,
+    )
+    history.record(entry("r1", "dev.pampa.mail", "notaio"))
+    history.flush()
+    appsIndex.addRecent("notaio")
+    assertEquals(listOf("notaio"), appsIndex.recents())
+    history.deleteApp("dev.pampa.mail")
+    engine.flush()
+    assertTrue("deleteApp deve azzerare recents", appsIndex.recents().isEmpty())
+
+    history.record(entry("r2", "dev.pampa.notes", "spesa"))
+    history.flush()
+    appsIndex.addRecent("spesa")
+    assertEquals(listOf("spesa"), appsIndex.recents())
+    history.clear()
+    engine.flush()
+    assertTrue("clear deve azzerare recents", appsIndex.recents().isEmpty())
+
+    appsIndex.addRecent("archivio precedente")
+    assertEquals(listOf("archivio precedente"), appsIndex.recents())
+    backends.open(PampaiSearchCorpus.FromApps).deleteAll()
+    engine.syncAll()
+    assertTrue("rebuild deve azzerare recents", appsIndex.recents().isEmpty())
+  }
+
+  @Test
+  fun fts4HugeImportFindsLocalContinuation() = runBlocking {
+    // B3 su FTS4 vero: filo importato > 2,5 MiB + 70 turni dell'app + turno locale PampAI («Continua in PampAI»).
+    engine.syncAll()
+    val body = "🌿a\n\"\\à".repeat(1_500)
+    val turns = List(220) { i ->
+      AiAssistImportTurn(if (i % 2 == 0) AiAssistImportRole.User else AiAssistImportRole.Assistant, (if (i == 0) "Pagella di Anselmo. " else "$i ") + body, 1_000L + i)
+    }
+    val json = buildJsonArray {
+      turns.forEach { t ->
+        add(buildJsonObject { put("role", if (t.role == AiAssistImportRole.User) "user" else "assistant"); put("text", t.text); put("timestampMillis", t.timestampMillis) })
+      }
+    }.toString()
+    assertTrue(json.encodeToByteArray().size > 2_500_000)
+    db.assistChats().upsert(AssistChatEntity(chatId = "imp-b3", owner = "dev.pampa.classeviva", ready = true, createdAtMillis = 1_000, text = true, sourceKind = ASSIST_SOURCE_IMPORT, title = "Compiti di Anselmo"))
+    db.assistImportedThreads().upsert(AssistImportedThreadEntity("dev.pampa.classeviva", "cv-b3", "imp-b3", "Compiti di Anselmo", 1_000, 3_000, json))
+    repeat(70) { i ->
+      db.assistChats().insertTurn(AssistChatTurnEntity(chatId = "imp-b3", seq = i, createdAtMillis = tick(), origin = "app", question = "app q $i", answer = "app a $i", outcome = "ok", untrusted = false, fence = null))
+    }
+    db.assistChats().insertTurn(AssistChatTurnEntity(chatId = "imp-b3", seq = 70, createdAtMillis = tick(), origin = "pampai", question = "preparami l'interrogazione di geografia", answer = "Ecco le domande.", outcome = "done", untrusted = false, fence = null))
+    engine.indexAssistImport("imp-b3")
+    assertEquals("imp-b3", engine.searchFromApps("interrogazione", 5).single().key)
+    assertEquals("imp-b3", engine.searchFromApps("pagella", 5).single().key)
   }
 }

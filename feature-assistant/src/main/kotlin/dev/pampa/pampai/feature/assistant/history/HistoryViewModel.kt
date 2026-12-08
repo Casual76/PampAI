@@ -10,6 +10,7 @@ import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import javax.inject.Inject
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -66,7 +67,14 @@ class HistoryViewModel @Inject constructor(
         resultsFlow.value = if (q.length < DrawerSearchMinChars) {
           HistorySearch(q)
         } else {
-          HistorySearch(q, runCatching { conversations.search(q, limit = SearchLimit) }.getOrDefault(emptyList()))
+          val found = try {
+            conversations.search(q, limit = SearchLimit)
+          } catch (e: CancellationException) {
+            throw e
+          } catch (ignored: Exception) {
+            emptyList()
+          }
+          HistorySearch(q, found)
         }
       }
     }
@@ -86,7 +94,13 @@ class HistoryViewModel @Inject constructor(
    * piu' si apre lo stesso la conversazione del risultato.
    */
   fun openHit(hit: SearchHit, open: (Long) -> Unit) = viewModelScope.launch {
-    val id = runCatching { conversations.activateMessage(hit.messageId) }.getOrNull() ?: hit.conversationId
+    val id = try {
+      conversations.activateMessage(hit.messageId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (ignored: Exception) {
+      null
+    } ?: hit.conversationId
     open(id)
   }
 

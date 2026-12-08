@@ -76,13 +76,13 @@ class AriaIdentityResourcesTest {
 
   @Test
   fun startupPageWarmsUpThePerla() {
-    // Dentro PampaiTheme, nel ramo della pagina d'avvio (mentre DataStartup prepara il database), prima di StartupPage.
+    // Dentro PampaiTheme, prima sia di PampaiRoot sia di StartupPage (NB3: copre avvio a freddo e a caldo).
     val activity = res("src/main/kotlin/dev/pampa/pampai/MainActivity.kt")
     val theme = activity.indexOf("PampaiTheme(settings = engine)")
     val warmUp = activity.indexOf("FluidAriaWarmUp()")
     val startupPage = activity.indexOf("StartupPage(\n")
     val root = activity.indexOf("PampaiRoot(")
-    assertTrue("PampaiTheme $theme < PampaiRoot $root < FluidAriaWarmUp $warmUp < StartupPage $startupPage", theme in 0 until root && root < warmUp && warmUp < startupPage)
+    assertTrue("PampaiTheme $theme < FluidAriaWarmUp $warmUp < PampaiRoot $root < StartupPage $startupPage", theme in 0 until warmUp && warmUp < root && root < startupPage)
   }
 
   private fun pathsOf(xml: String): List<String> = Regex("android:pathData=\"([^\"]+)\"").findAll(xml).map { it.groupValues[1] }.toList()

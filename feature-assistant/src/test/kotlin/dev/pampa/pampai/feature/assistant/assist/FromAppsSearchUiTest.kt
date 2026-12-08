@@ -1,6 +1,9 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -56,14 +59,14 @@ class FromAppsSearchUiTest {
   private val imported = FromAppsFileChat("chat-imp", MAIL, "Compiti", 4, 2_500_000L, fileActive = false, fileExpired = false, untrusted = true, isText = true, isImported = true)
   private val groups = listOf(FromAppsGroup(MAIL, "Pampa Mail", icon = null, entries = listOf(notary, shopping), chats = listOf(fileChat, imported)))
 
-  private fun show(query: String, hits: List<FromAppsHitKey>?) {
+  private fun show(query: String, hits: List<FromAppsHitKey>?, failed: Boolean = false) {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         FromAppsScreen(
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
           search = FluidSearchSpec.search(query = query, onQueryChange = {}, prompt = "Cerca nelle app"),
-          searchQuery = query, searchHits = hits,
+          searchQuery = query, searchHits = hits, searchFailed = failed,
         )
       }
     }
@@ -109,8 +112,27 @@ class FromAppsSearchUiTest {
 
   @Test
   fun searchSaysPendingAndNoResults() {
-    show("zanzibar", emptyList())
+    // NB5 + NB7: verifica tutti e tre gli stati: in corso («Cerco…»), nessun risultato ed errore indice.
+    var hits by mutableStateOf<List<FromAppsHitKey>?>(null)
+    var failed by mutableStateOf(false)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        FromAppsScreen(
+          groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
+          onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
+          search = FluidSearchSpec.search(query = "zanzibar", onQueryChange = {}, prompt = "Cerca nelle app"),
+          searchQuery = "zanzibar", searchHits = hits, searchFailed = failed,
+        )
+      }
+    }
+    rule.waitForIdle()
+    rule.onNodeWithText("Cerco…").assertIsDisplayed()
+    rule.runOnIdle { hits = emptyList() }
+    rule.waitForIdle()
     rule.onNodeWithText("Nessun risultato per «zanzibar»").assertIsDisplayed()
+    rule.runOnIdle { failed = true }
+    rule.waitForIdle()
+    rule.onNodeWithText("Impossibile cercare adesso").assertIsDisplayed()
   }
 
   @Test

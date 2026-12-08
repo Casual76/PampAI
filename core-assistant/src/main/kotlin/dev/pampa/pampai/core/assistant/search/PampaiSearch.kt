@@ -87,6 +87,7 @@ data class PampaiSearchRequest(
   val kinds: Set<String> = emptySet(),
   val attributes: Map<String, Set<String>> = emptyMap(),
   val limit: Int = 50,
+  val offset: Int = 0,
   val typos: Boolean = true,
 )
 
@@ -123,6 +124,9 @@ interface PampaiSearchBackend {
   suspend fun delete(ids: Collection<String>)
 
   suspend fun deleteAll()
+
+  /** F12.pampai.6a (B4) · Dimentica le ricerche recenti salvate nell'indice (su «Svuota tutto», «Dimentica», «Ricomincia»). */
+  suspend fun clearRecents() {}
 
   suspend fun count(): Int
 

@@ -26,6 +26,8 @@ import io.mockk.every
 import io.mockk.mockk
 import java.io.DataInputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -323,5 +325,126 @@ class PampaiSearchIndexTest {
     val cut = json.substring(0, json.indexOf("che si"))
     assertEquals(listOf("Ciao \"Aria\"\nè lunedì 🌿", "Risposta lunga "), PampaiSearchIndex.importTexts(cut))
     assertEquals(listOf("Ciao \"Aria\"\nè lunedì 🌿", "Risposta lunga che si taglia"), PampaiSearchIndex.importTexts(json))
+  }
+
+  @Test
+  fun titleMatchLongChatDoesNotStarveOthers() = runBlocking {
+    // B2: una chat lunga (44 messaggi) col titolo corrispondente non deve esaurire i posti di `limit = 8` e nascondere altre chat.
+    val longId = repo.createConversation("Vacanze estive", tick())
+    repeat(22) { i ->
+      val turn = repo.startTurn(longId, Anchor.Continue, "Domanda generica $i", AskMode.TEXT, emptyList(), tick())
+      repo.complete(turn.assistantId, "Risposta generica $i", emptyList())
+    }
+    val (otherId, _) = chat("Altro", "Dove andiamo?", "Organizziamo le vacanze in Sicilia.")
+    val hits = repo.search("vacanze", limit = 8)
+    assertEquals(setOf(longId, otherId), hits.map { it.conversationId }.toSet())
+    assertEquals(1, hits.count { it.conversationId == longId })
+  }
+
+  @Test
+  fun titleAndBodyMatchEmitsNoExtraTitleHit() = runBlocking {
+    // B2: se nella stessa conversazione un messaggio matcha titolo+corpo, gli altri messaggi solo-titolo non escono.
+    val id = repo.createConversation("Vacanze", tick())
+    val t1 = repo.startTurn(id, Anchor.Continue, "Come organizzo le vacanze al mare?", AskMode.TEXT, emptyList(), tick())
+    repo.complete(t1.assistantId, "Scegli prima le date.", emptyList())
+    val t2 = repo.startTurn(id, Anchor.Continue, "Porto l'ombrello?", AskMode.TEXT, emptyList(), tick())
+    repo.complete(t2.assistantId, "Dipende dal meteo.", emptyList())
+    val hits = repo.search("vacanze", limit = 10)
+    assertEquals(listOf(t1.userId), hits.map { it.messageId })
+  }
+
+  @Test
+  fun mixedPrivateTitleHiddenFromToolSearch() = runBlocking {
+    // NB6: conversazione nata con una prima domanda privata (autoTitled = false) seguita da un turno pubblico.
+    val id = repo.createConversation("visita cardiologica urgente", tick())
+    val t1 = repo.startTurn(id, Anchor.Continue, "visita cardiologica urgente", AskMode.TEXT, emptyList(), tick())
+    repo.complete(t1.assistantId, "Chiedi al medico di base.", emptyList())
+    repo.addFailedRun(id, t1.assistantId, tick(), tick(), "private", null)
+    val t2 = repo.startTurn(id, Anchor.Continue, "che tempo fa domani?", AskMode.TEXT, emptyList(), tick())
+    repo.complete(t2.assistantId, "Soleggiato tutto il giorno.", emptyList())
+    assertTrue(repo.search("cardiologica", includePrivate = false).isEmpty())
+    val publicHits = repo.search("soleggiato", includePrivate = false)
+    assertEquals(1, publicHits.size)
+    assertFalse(publicHits.single().conversationTitle.contains("cardiologica", ignoreCase = true))
+  }
+
+  @Test
+  fun hugeImportKeepsLocalFollowUpTurns() = runBlocking {
+    // B3: filo importato con > 64 turni dell'app e fotografia > 32 KB, seguito da un turno locale «Continua in PampAI».
+    engine.syncAll()
+    val store = AssistChatStore({ db }, search = { engine })
+    val bigText = "contenuto scolastico ripetuto ".repeat(30)
+    val turns = List(140) { i ->
+      AiAssistImportTurn(
+        if (i % 2 == 0) AiAssistImportRole.User else AiAssistImportRole.Assistant,
+        (if (i == 0) "Pagella iniziale. " else "Turno $i: ") + bigText,
+        1_000L + i,
+        requestId = "imp-r-$i",
+        outcome = "ok",
+      )
+    }
+    val importer = PampaiAssistChatImporter(store)
+    importer.saveComplete("dev.pampa.classeviva", AiAssistImportThread("cv-b3", "Storia", 1_000, 3_000, turns))
+    val chatId = db.assistChats().all().single().chatId
+    // Inseriamo anche 70 turni `origin = "app"` prima della continuazione locale per coprire il taglio `LIMIT 64`.
+    repeat(70) { i ->
+      db.assistChats().insertTurn(
+        AssistChatTurnEntity(chatId = chatId, seq = i, createdAtMillis = tick(), origin = "app", question = "app q $i", answer = "app a $i", outcome = "ok", untrusted = false, fence = null),
+      )
+    }
+    store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 70, createdAtMillis = tick(), origin = "pampai", question = "fammi una sintesi per interrogazione", answer = "Ecco la sintesi di storia.", outcome = "done", untrusted = false, fence = null),
+    )
+    assertEquals(chatId, engine.searchFromApps("interrogazione", 10).single().key)
+    assertEquals(chatId, engine.searchFromApps("pagella", 10).single().key)
+    // Anche dopo ricostruzione completa da Room.
+    backends.open(PampaiSearchCorpus.FromApps).deleteAll()
+    engine.syncAll()
+    assertEquals(chatId, engine.searchFromApps("interrogazione", 10).single().key)
+  }
+
+  @Test
+  fun stagingUnreadyAssistChatNotIndexed() = runBlocking {
+    engine.syncAll()
+    db.assistChats().upsert(
+      AssistChatEntity(chatId = "staging-1", owner = "dev.pampa.archive", ready = false, createdAtMillis = tick(), text = false, title = "Segreto in preparazione"),
+    )
+    engine.indexAssistChat("staging-1")
+    assertTrue(engine.searchFromApps("preparazione", 10).isEmpty())
+    assertEquals(0, docs(PampaiSearchCorpus.FromApps))
+    db.assistChats().upsert(
+      AssistChatEntity(chatId = "staging-1", owner = "dev.pampa.archive", ready = true, createdAtMillis = tick(), text = false, title = "Segreto pronto"),
+    )
+    engine.indexAssistChat("staging-1")
+    assertEquals("staging-1", engine.searchFromApps("pronto", 10).single().key)
+  }
+
+  @Test
+  fun workerSurvivesLocalCancellation() = runBlocking {
+    // NB-1/NB1: una CancellationException spuria dal backend non deve uccidere il lavoratore della coda.
+    val base = PampaiSearchBackends.inMemory()
+    val throwOnce = AtomicBoolean(true)
+    val flaky = PampaiSearchBackends { corpus ->
+      val delegate = base.open(corpus)
+      object : PampaiSearchBackend by delegate {
+        override suspend fun put(documents: List<PampaiSearchDocument>) {
+          if (corpus == PampaiSearchCorpus.Conversations && documents.isNotEmpty() && throwOnce.compareAndSet(true, false)) {
+            throw CancellationException("cancellazione locale simulata")
+          }
+          delegate.put(documents)
+        }
+      }
+    }
+    val resilient = PampaiSearchIndex({ db }, flaky)
+    val flakyRepo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db, { resilient })
+    resilient.syncAll()
+    val id1 = flakyRepo.createConversation("Prima", tick())
+    val t1 = flakyRepo.startTurn(id1, Anchor.Continue, "domanda che provoca annullo", AskMode.TEXT, emptyList(), tick())
+    flakyRepo.complete(t1.assistantId, "risposta prima", emptyList())
+    val id2 = flakyRepo.createConversation("Seconda", tick())
+    val t2 = flakyRepo.startTurn(id2, Anchor.Continue, "domanda successiva viva", AskMode.TEXT, emptyList(), tick())
+    flakyRepo.complete(t2.assistantId, "risposta sopravvissuta", emptyList())
+    // Il lavoratore deve essere ancora vivo e rispondere subito.
+    assertEquals(id2, flakyRepo.search("sopravvissuta").single().conversationId)
   }
 }

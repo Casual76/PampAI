@@ -23,6 +23,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -59,7 +61,7 @@ class PampaiSearchIndex(
   private val scope = CoroutineScope(SupervisorJob() + dispatcher)
   private val ops = Channel<Op>(Channel.UNLIMITED)
   private val started = AtomicBoolean(false)
-  private val dirty = AtomicBoolean(false)
+  private val dirty: MutableSet<PampaiSearchCorpus> = ConcurrentHashMap.newKeySet()
   private val startLock = Mutex()
 
   /** Le scritture segnate dentro una transazione di Room, in attesa del commit per essere rilette (vedi [enqueue]). */
@@ -156,7 +158,7 @@ class PampaiSearchIndex(
    */
   private fun enqueue(op: Op) {
     if (!started.get()) {
-      dirty.set(true)
+      markDirty(op)
       // Ricontrolla: se l'avvio e' arrivato nel frattempo la sincronizzazione potrebbe aver gia' letto il segno.
       if (!started.get()) return
     }
@@ -168,7 +170,7 @@ class PampaiSearchIndex(
       try {
         database().withTransaction { }
       } catch (e: CancellationException) {
-        throw e
+        currentCoroutineContext().ensureActive()
       } catch (ignored: Exception) {
         // Il database chiuso o rifiutato: l'operazione si rilegge lo stesso, e al peggio la prossima sincronizzazione.
       }
@@ -178,6 +180,20 @@ class PampaiSearchIndex(
     job.invokeOnCompletion { afterCommit -= job }
     job.start()
   }
+
+  private fun markDirty(op: Op) {
+    val corpus = op.corpus
+    if (corpus != null) dirty += corpus else dirty += PampaiSearchCorpus.entries
+  }
+
+  private val Op.corpus: PampaiSearchCorpus?
+    get() = when (this) {
+      is Op.IndexConversation, is Op.IndexMessage, is Op.RemoveMessages, is Op.RemoveConversation, Op.ClearConversations ->
+        PampaiSearchCorpus.Conversations
+      is Op.IndexAssistHistory, is Op.RemoveAssistHistory, is Op.RemoveAssistApp, Op.ClearAssist, is Op.IndexAssistChat, is Op.RemoveAssistChat ->
+        PampaiSearchCorpus.FromApps
+      is Op.Sync, is Op.Run -> null
+    }
 
   private val Op.readsRoom: Boolean
     get() = this is Op.IndexConversation || this is Op.IndexMessage || this is Op.IndexAssistHistory || this is Op.IndexAssistChat
@@ -195,7 +211,8 @@ class PampaiSearchIndex(
           try {
             run(op)
           } catch (e: CancellationException) {
-            throw e
+            currentCoroutineContext().ensureActive()
+            note("operazione dell'indice annullata (${e::class.java.simpleName})")
           } catch (e: Throwable) {
             note("operazione dell'indice non riuscita (${e::class.java.simpleName})")
           }
@@ -232,7 +249,8 @@ class PampaiSearchIndex(
       is Op.RemoveConversation -> chats().let { it.delete(it.ids(PampaiSearchKinds.Chat, conversationFilter(op.id))) }
       Op.ClearConversations -> chats().let { backend ->
         backend.deleteAll()
-        backend.setMarker(Marker)
+        backend.clearRecents()
+        backend.setMarker(currentMarker())
       }
       is Op.IndexAssistHistory -> {
         val row = db().assistHistory().get(op.requestId)
@@ -241,8 +259,13 @@ class PampaiSearchIndex(
       is Op.RemoveAssistHistory -> apps().delete(listOf(historyDocId(op.requestId)))
       is Op.RemoveAssistApp -> apps().let {
         it.delete(it.ids(PampaiSearchKinds.AssistHistory, mapOf(PampaiSearchAttributes.App to setOf(op.app))))
+        // B4: «Dimentica l'app» e «Togli la cronologia» puliscono anche le ricerche recenti dell'indice.
+        it.clearRecents()
       }
-      Op.ClearAssist -> apps().let { it.delete(it.ids(PampaiSearchKinds.AssistHistory)) }
+      Op.ClearAssist -> apps().let {
+        it.delete(it.ids(PampaiSearchKinds.AssistHistory))
+        it.clearRecents()
+      }
       is Op.IndexAssistChat -> reindexAssistChat(op.chatId)
       is Op.RemoveAssistChat -> apps().delete(listOf(assistChatDocId(op.chatId), assistImportDocId(op.chatId)))
     }
@@ -259,17 +282,22 @@ class PampaiSearchIndex(
 
   // ── la sincronizzazione ────────────────────────────────────────────────────────────────────────────────────
 
+  /** Il segno legato anche al nome dell'archivio attivo: dopo «Ricomincia» l'indice si rifa' e pulisce le recenti. */
+  private fun currentMarker(): String = "$Marker:${db().openHelper.databaseName ?: "memory"}"
+
   private suspend fun sync(force: Boolean) {
-    val wasDirty = dirty.getAndSet(false)
+    val targetMarker = currentMarker()
     PampaiSearchCorpus.entries.forEach { corpus ->
+      val wasDirty = dirty.remove(corpus)
       try {
         val backend = backendOf(corpus)
         val fresh = freshChecked.add(corpus) && backend.rebuilt
         val expected = expectedCount(corpus)
-        val stale = force || wasDirty || fresh || backend.marker() != Marker || backend.count() != expected
-        if (stale) rebuild(corpus, backend)
+        val stale = force || wasDirty || fresh || backend.marker() != targetMarker || backend.count() != expected
+        if (stale) rebuild(corpus, backend, targetMarker)
       } catch (e: CancellationException) {
-        throw e
+        currentCoroutineContext().ensureActive()
+        note("sincronizzazione dell'indice annullata (${e::class.java.simpleName})")
       } catch (e: Throwable) {
         // Un indice che non si allinea resta com'e': ogni risultato si ricontrolla comunque su Room.
         note("sincronizzazione dell'indice non riuscita (${e::class.java.simpleName})")
@@ -282,8 +310,10 @@ class PampaiSearchIndex(
     PampaiSearchCorpus.FromApps -> db().assistHistory().count() + db().assistChats().count()
   }
 
-  private suspend fun rebuild(corpus: PampaiSearchCorpus, backend: PampaiSearchBackend) {
+  private suspend fun rebuild(corpus: PampaiSearchCorpus, backend: PampaiSearchBackend, marker: String) {
     backend.deleteAll()
+    // B4: una ricostruzione completa (incluso «Ricomincia con un archivio nuovo») pulisce anche le recenti.
+    backend.clearRecents()
     val batch = ArrayList<PampaiSearchDocument>(BatchSize)
     suspend fun add(docs: List<PampaiSearchDocument>) {
       batch += docs
@@ -301,12 +331,12 @@ class PampaiSearchIndex(
           db().assistHistory().get(requestId)?.let { add(listOf(historyDoc(it))) }
         }
         db().assistChats().chatIds().forEach { chatId ->
-          db().assistChats().get(chatId)?.let { add(listOf(assistChatDoc(it))) }
+          db().assistChats().get(chatId)?.takeIf { it.ready }?.let { add(listOf(assistChatDoc(it))) }
         }
       }
     }
     if (batch.isNotEmpty()) backend.put(batch.toList())
-    backend.setMarker(Marker)
+    backend.setMarker(marker)
   }
 
   // ── le conversazioni ───────────────────────────────────────────────────────────────────────────────────────
@@ -317,7 +347,8 @@ class PampaiSearchIndex(
     if (conversation.temporary) return null
     val messages = db().messages().listByConversation(conversationId)
     val private = privateMessageIds(conversationId, messages.associateBy { it.id })
-    return messages.filter(::searchable).map { chatDoc(conversation, it, it.id in private) }
+    val titlePrivate = hasPrivateDefaultTitle(conversation, messages, private)
+    return messages.filter(::searchable).map { chatDoc(conversation, it, it.id in private, titlePrivate) }
   }
 
   private suspend fun reindexConversation(conversationId: Long) {
@@ -346,11 +377,34 @@ class PampaiSearchIndex(
       return
     }
     val private = privateMessageIds(conversation.id, null)
+    val parent = message.parentId?.let { db().messages().get(it) }
+    // Se il primo turno e' appena diventato privato senza un titolo esplicito, rinfresca tutta la conversazione
+    // cosi' il titolo derivato dalla prima domanda privata non resta sui turni pubblici successivi.
+    if (!conversation.autoTitled && message.id in private && (parent == null || parent.parentId == null)) {
+      reindexConversation(conversation.id)
+      return
+    }
+    val titlePrivate = hasPrivateDefaultTitle(conversation, null, private)
     // La risposta e la sua domanda: la privacy di una domanda dipende dal turno della sua risposta.
-    val touched = listOfNotNull(message, message.parentId?.let { db().messages().get(it) })
+    val touched = listOfNotNull(message, parent)
     val (indexable, gone) = touched.partition(::searchable)
     backend.delete(gone.map { chatDocId(conversation.id, it.id) })
-    backend.put(indexable.map { chatDoc(conversation, it, it.id in private) })
+    backend.put(indexable.map { chatDoc(conversation, it, it.id in private, titlePrivate) })
+  }
+
+  /**
+   * Vero se il titolo della conversazione e' ancora quello grezzo della prima domanda (`!autoTitled`) e quella prima
+   * domanda appartiene a un turno privato: sui turni pubblici non deve esporre parole della domanda privata.
+   */
+  private suspend fun hasPrivateDefaultTitle(
+    conversation: ConversationEntity,
+    knownMessages: List<MessageEntity>?,
+    privateIds: Set<Long>,
+  ): Boolean {
+    if (conversation.autoTitled || privateIds.isEmpty()) return false
+    val messages = knownMessages ?: db().messages().listByConversation(conversation.id)
+    val firstUser = messages.firstOrNull { it.role == MessageRole.USER.name } ?: return false
+    return firstUser.id in privateIds
   }
 
   /** Le risposte dei turni privati e le loro domande. [known]: i messaggi gia' letti, se ci sono. */
@@ -363,11 +417,11 @@ class PampaiSearchIndex(
 
   private fun searchable(message: MessageEntity): Boolean = message.status == MessageStatus.DONE.name && message.text.isNotEmpty()
 
-  private fun chatDoc(conversation: ConversationEntity, message: MessageEntity, private: Boolean) = PampaiSearchDocument(
+  private fun chatDoc(conversation: ConversationEntity, message: MessageEntity, private: Boolean, titlePrivate: Boolean) = PampaiSearchDocument(
     id = chatDocId(conversation.id, message.id),
     kind = PampaiSearchKinds.Chat,
     fields = mapOf(
-      PampaiSearchFields.Title to conversation.title,
+      PampaiSearchFields.Title to if (!private && titlePrivate) "" else conversation.title,
       PampaiSearchFields.Body to message.text.take(BodyChars),
     ),
     timestamp = message.createdAtMillis,
@@ -380,40 +434,75 @@ class PampaiSearchIndex(
   )
 
   private suspend fun conversationsQuery(text: String, limit: Int, includePrivate: Boolean): List<SearchHit> {
-    val matches = chats().search(
-      PampaiSearchRequest(
-        text = text,
-        kinds = setOf(PampaiSearchKinds.Chat),
-        // Il filtro nell'indice viene prima del limite: i turni privati non mangiano i posti dei risultati.
-        attributes = if (includePrivate) emptyMap() else mapOf(PampaiSearchAttributes.Private to setOf(false.toString())),
-        limit = (limit * Overfetch).coerceIn(limit, MaxRequest),
-      ),
-    )
+    val attrs = if (includePrivate) emptyMap() else mapOf(PampaiSearchAttributes.Private to setOf(false.toString()))
     // La verita' e' Room: ogni risultato si ricontrolla (tolto, temporaneo, non concluso, diventato privato).
     val conversations = HashMap<Long, ConversationEntity?>()
     val privates = HashMap<Long, Set<Long>>()
-    val titleOnly = HashSet<Long>()
+    val privateTitles = HashMap<Long, Boolean>()
+    // B2: una conversazione con un match nel corpo non emette mai un secondo passaggio irrilevante solo-titolo;
+    // se un passaggio solo-titolo arriva prima di uno nel corpo, il passaggio nel corpo lo sostituisce sul posto.
+    val seenConversations = HashSet<Long>()
+    val titleOnlySlot = HashMap<Long, Int>()
     val out = ArrayList<SearchHit>()
-    for (match in matches) {
-      if (out.size >= limit) break
-      val conversationId = match.attribute(PampaiSearchAttributes.ConversationId)?.toLongOrNull() ?: continue
-      val messageId = match.attribute(PampaiSearchAttributes.MessageId)?.toLongOrNull() ?: continue
-      val conversation = conversations.getOrPut(conversationId) { db().conversations().get(conversationId) } ?: continue
-      if (conversation.temporary) continue
-      val message = db().messages().get(messageId) ?: continue
-      if (message.conversationId != conversationId || !searchable(message)) continue
-      if (!includePrivate && messageId in privates.getOrPut(conversationId) { privateMessageIds(conversationId, null) }) continue
-      // Una parola solo nel titolo trova tutta la conversazione: un risultato per conversazione, non uno per messaggio.
-      if (!match.bodyMatched && !titleOnly.add(conversationId)) continue
-      val snippet = (match.snippet ?: message.text.take(SnippetChars)).trim('…', ' ').replace('\n', ' ')
-      out += SearchHit(
-        conversationId = conversationId,
-        conversationTitle = conversation.title,
-        messageId = messageId,
-        role = MessageRole.entries.firstOrNull { it.name == message.role } ?: MessageRole.USER,
-        snippet = snippet,
-        atMillis = message.createdAtMillis,
+    var offset = 0
+    var pageSize = (limit * Overfetch).coerceIn(limit, MaxRequest)
+    while (out.size < limit && offset < MaxScanDocs) {
+      val matches = chats().search(
+        PampaiSearchRequest(
+          text = text,
+          kinds = setOf(PampaiSearchKinds.Chat),
+          // Il filtro nell'indice viene prima del limite: i turni privati non mangiano i posti dei risultati.
+          attributes = attrs,
+          limit = pageSize,
+          offset = offset,
+        ),
       )
+      if (matches.isEmpty()) break
+      for (match in matches) {
+        val conversationId = match.attribute(PampaiSearchAttributes.ConversationId)?.toLongOrNull() ?: continue
+        if (out.size >= limit && (!match.bodyMatched || conversationId !in titleOnlySlot)) continue
+        val messageId = match.attribute(PampaiSearchAttributes.MessageId)?.toLongOrNull() ?: continue
+        val conversation = conversations.getOrPut(conversationId) { db().conversations().get(conversationId) } ?: continue
+        if (conversation.temporary) continue
+        val message = db().messages().get(messageId) ?: continue
+        if (message.conversationId != conversationId || !searchable(message)) continue
+        var titleHidden = false
+        if (!includePrivate) {
+          val priv = privates.getOrPut(conversationId) { privateMessageIds(conversationId, null) }
+          if (messageId in priv) continue
+          titleHidden = privateTitles.getOrPut(conversationId) { hasPrivateDefaultTitle(conversation, null, priv) }
+          if (titleHidden && !match.bodyMatched) continue
+        }
+        val snippet = (match.snippet ?: message.text.take(SnippetChars)).trim('…', ' ').replace('\n', ' ')
+        val hit = SearchHit(
+          conversationId = conversationId,
+          conversationTitle = if (titleHidden) RedactedTitle else conversation.title,
+          messageId = messageId,
+          role = MessageRole.entries.firstOrNull { it.name == message.role } ?: MessageRole.USER,
+          snippet = snippet,
+          atMillis = message.createdAtMillis,
+        )
+        if (!match.bodyMatched) {
+          if (out.size >= limit) continue
+          // Una parola solo nel titolo trova la conversazione una sola volta, e mai se ha gia' un match nel corpo.
+          if (!seenConversations.add(conversationId)) continue
+          titleOnlySlot[conversationId] = out.size
+          out += hit
+        } else {
+          seenConversations.add(conversationId)
+          val slot = titleOnlySlot.remove(conversationId)
+          if (slot != null) {
+            out[slot] = hit
+          } else if (out.size < limit) {
+            out += hit
+          }
+        }
+        if (out.size >= limit && titleOnlySlot.isEmpty()) break
+      }
+      if (matches.size < pageSize) break
+      offset += matches.size
+      // B2: se la prima pagina non basta (es. chat lunga col titolo corrispondente), le pagine dopo avanzano a passo pieno.
+      pageSize = MaxRequest
     }
     return out
   }
@@ -442,7 +531,7 @@ class PampaiSearchIndex(
   private suspend fun reindexAssistChat(chatId: String) {
     val backend = apps()
     val chat = db().assistChats().get(chatId)
-    if (chat == null) {
+    if (chat == null || !chat.ready) {
       backend.delete(listOf(assistChatDocId(chatId), assistImportDocId(chatId)))
       return
     }
@@ -456,25 +545,39 @@ class PampaiSearchIndex(
     val imported = chat.sourceKind == ASSIST_SOURCE_IMPORT
     val chats = db().assistChats()
     val title: String
-    val body = StringBuilder()
+    val bodyText: String
     var timestamp = chat.lastAtMillis ?: chat.createdAtMillis
     if (imported) {
       val excerpt = db().assistImportedThreads().excerptByChatId(chat.chatId, ImportExcerptChars)
       title = excerpt?.title?.takeIf { it.isNotBlank() } ?: chat.title.orEmpty()
-      excerpt?.excerpt?.let { importTexts(it).forEach { text -> body.appendLine(text) } }
       excerpt?.let { timestamp = maxOf(timestamp, it.updatedAtMillis) }
-      // Le domande scritte dopo in PampAI («Continua in PampAI»): i turni importati sono gia' nella fotografia.
-      chats.turnExcerpts(chat.chatId, TurnChars, MaxTurns).filter { it.origin != OriginApp }.forEach { turn ->
-        body.appendLine(turn.question).appendLine(turn.answer)
+      // B3: i turni locali («Continua in PampAI») si filtrano in SQL (mai tagliati fuori da 64+ turni dell'app) e
+      // hanno una quota garantita nel testo indicizzato, prima del resto dello spazio destinato alla fotografia.
+      val local = StringBuilder()
+      chats.localTurnExcerpts(chat.chatId, OriginApp, TurnChars, MaxTurns).forEach { turn ->
+        if (local.length < ImportLocalChars) local.appendLine(turn.question).appendLine(turn.answer)
       }
+      val localPart = local.toString().trim().take(ImportLocalChars)
+      val snapshotBudget = (BodyChars - localPart.length - if (localPart.isEmpty()) 0 else 1).coerceAtLeast(0)
+      val snapshot = StringBuilder()
+      excerpt?.excerpt?.let {
+        for (text in importTexts(it)) {
+          if (snapshot.length >= snapshotBudget) break
+          snapshot.appendLine(text)
+        }
+      }
+      val snapshotPart = snapshot.toString().trim().take(snapshotBudget)
+      bodyText = listOf(localPart, snapshotPart).filter { it.isNotEmpty() }.joinToString("\n")
     } else {
       title = chat.title ?: chat.fileName.orEmpty()
+      val body = StringBuilder()
       val turns = chats.turnExcerpts(chat.chatId, TurnChars, MaxTurns)
       turns.forEach { turn -> body.appendLine(turn.question).appendLine(turn.answer) }
       if (turns.isEmpty()) {
         chat.lastQuestion?.let { body.appendLine(it.take(TurnChars)) }
         chat.lastAnswer?.let { body.appendLine(it.take(TurnChars)) }
       }
+      bodyText = body.toString().trim().take(BodyChars)
     }
     return PampaiSearchDocument(
       id = if (imported) assistImportDocId(chat.chatId) else assistChatDocId(chat.chatId),
@@ -482,7 +585,7 @@ class PampaiSearchIndex(
       fields = mapOf(
         PampaiSearchFields.Title to title,
         PampaiSearchFields.AppName to appNameOf(chat.owner),
-        PampaiSearchFields.Body to body.toString().trim().take(BodyChars),
+        PampaiSearchFields.Body to bodyText,
       ),
       timestamp = timestamp,
       attributes = mapOf(
@@ -494,25 +597,33 @@ class PampaiSearchIndex(
   }
 
   private suspend fun fromAppsQuery(text: String, limit: Int): List<FromAppsSearchHit> {
-    val matches = apps().search(
-      PampaiSearchRequest(text = text, kinds = PampaiSearchKinds.FromApps, limit = (limit * Overfetch).coerceIn(limit, MaxRequest)),
-    )
     val out = ArrayList<FromAppsSearchHit>()
-    for (match in matches) {
-      if (out.size >= limit) break
-      val snippet = (match.snippet ?: "").trim('…', ' ').replace('\n', ' ')
-      when (match.kind) {
-        PampaiSearchKinds.AssistHistory -> {
-          val requestId = match.attribute(PampaiSearchAttributes.RequestId) ?: continue
-          val row = db().assistHistory().get(requestId) ?: continue
-          out += FromAppsSearchHit(match.kind, requestId, row.app, row.pageTitle?.takeIf { it.isNotBlank() } ?: row.question.take(TitleChars), snippet, row.untrusted)
-        }
-        PampaiSearchKinds.AssistChat, PampaiSearchKinds.AssistImport -> {
-          val chatId = match.attribute(PampaiSearchAttributes.ChatId) ?: continue
-          val chat = db().assistChats().get(chatId) ?: continue
-          out += FromAppsSearchHit(match.kind, chatId, chat.owner, match.title ?: chat.title ?: chat.fileName.orEmpty(), snippet, chat.untrusted)
+    var offset = 0
+    var pageSize = (limit * Overfetch).coerceIn(limit, MaxRequest)
+    while (out.size < limit && offset < MaxScanDocs) {
+      val matches = apps().search(
+        PampaiSearchRequest(text = text, kinds = PampaiSearchKinds.FromApps, limit = pageSize, offset = offset),
+      )
+      if (matches.isEmpty()) break
+      for (match in matches) {
+        if (out.size >= limit) break
+        val snippet = (match.snippet ?: "").trim('…', ' ').replace('\n', ' ')
+        when (match.kind) {
+          PampaiSearchKinds.AssistHistory -> {
+            val requestId = match.attribute(PampaiSearchAttributes.RequestId) ?: continue
+            val row = db().assistHistory().get(requestId) ?: continue
+            out += FromAppsSearchHit(match.kind, requestId, row.app, row.pageTitle?.takeIf { it.isNotBlank() } ?: row.question.take(TitleChars), snippet, row.untrusted)
+          }
+          PampaiSearchKinds.AssistChat, PampaiSearchKinds.AssistImport -> {
+            val chatId = match.attribute(PampaiSearchAttributes.ChatId) ?: continue
+            val chat = db().assistChats().get(chatId)?.takeIf { it.ready } ?: continue
+            out += FromAppsSearchHit(match.kind, chatId, chat.owner, match.title ?: chat.title ?: chat.fileName.orEmpty(), snippet, chat.untrusted)
+          }
         }
       }
+      if (matches.size < pageSize) break
+      offset += matches.size
+      pageSize = MaxRequest
     }
     return out
   }
@@ -529,12 +640,14 @@ class PampaiSearchIndex(
     private const val TAG = "PampaiSearch"
 
     /** Il segno di una sincronizzazione completa: cambia se cambia il modo in cui si scrivono i documenti. */
-    const val Marker: String = "pampai-room-sync-1"
+    const val Marker: String = "pampai-room-sync-2"
 
     private const val BatchSize = 200
     private const val BodyChars = 32_000
+    private const val ImportLocalChars = BodyChars / 2
     private const val SnippetChars = 200
     private const val TitleChars = 120
+    private const val RedactedTitle = "Conversazione"
 
     /** Quanto di un turno di una chat dei file entra nell'indice (tagliato da `substr` in SQLite). */
     internal const val TurnChars = 4_000
@@ -547,6 +660,7 @@ class PampaiSearchIndex(
 
     private const val Overfetch = 4
     private const val MaxRequest = 500
+    private const val MaxScanDocs = 5_000
     private const val OriginApp = "app"
 
     fun chatDocId(conversationId: Long, messageId: Long): String = "chat:$conversationId:$messageId"

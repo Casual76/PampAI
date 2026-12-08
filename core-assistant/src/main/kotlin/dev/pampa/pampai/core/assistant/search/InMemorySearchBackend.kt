@@ -17,8 +17,11 @@ class InMemorySearchBackend(
   private val mutex = Mutex()
   private val documents = LinkedHashMap<String, Indexed>()
   private var markerValue: String? = null
+  private var recentsClearedCount: Int = 0
 
   override val rebuilt: Boolean = true
+
+  val recentsCleared: Int get() = recentsClearedCount
 
   private class Indexed(val document: PampaiSearchDocument, val tokens: Map<String, List<Token>>)
 
@@ -34,6 +37,10 @@ class InMemorySearchBackend(
   override suspend fun deleteAll() = mutex.withLock {
     documents.clear()
     markerValue = null
+  }
+
+  override suspend fun clearRecents() = mutex.withLock {
+    recentsClearedCount++
   }
 
   override suspend fun count(): Int = mutex.withLock { documents.size }
@@ -92,6 +99,7 @@ class InMemorySearchBackend(
     val chosen = if (complete.isNotEmpty()) complete else scored
     chosen
       .sortedWith(compareByDescending<Triple<Indexed, Float, List<Token>?>> { it.second }.thenByDescending { it.first.document.timestamp ?: Long.MIN_VALUE })
+      .drop(request.offset.coerceAtLeast(0))
       .take(request.limit)
       .map { (indexed, score, marks) ->
         val doc = indexed.document

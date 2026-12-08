@@ -42,6 +42,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawer
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidSidebarDefaults
 import dev.antigravity.fluidengine.ui.fluid.FluidSidebarRow
@@ -99,44 +100,49 @@ fun AriaDrawer(
 ) {
   val onScreen by remember(state) { derivedStateOf { state.isOnScreen } }
   // Il ViewModel della cronologia vive nell'Activity: preso una volta, resta lo stesso a ogni ritorno alla home.
+  // NB4: un solo call-site di DrawerWorkspace, cosi' navigare fuori dalla home non distrugge lo stato/scroll del cassetto.
   val viewModel: HistoryViewModel? = if (enabled || onScreen) hiltViewModel() else null
-  if (viewModel == null) {
-    DrawerWorkspace(query = "", onQuery = {}, onNewChat = {}, onSettings = {}, onMemory = {}, state = state, backdrop = backdrop, modifier = modifier) {}
-    return
-  }
-  val items by viewModel.items.collectAsStateWithLifecycle()
-  val active by viewModel.activeConversationId.collectAsStateWithLifecycle()
-  val query by viewModel.query.collectAsStateWithLifecycle()
-  val results by viewModel.results.collectAsStateWithLifecycle()
+  val items: List<Conversation> = if (viewModel != null) viewModel.items.collectAsStateWithLifecycle().value else emptyList()
+  val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
+  val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
+  val results: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
   var renaming by remember { mutableStateOf<Conversation?>(null) }
   var deleting by remember { mutableStateOf<Conversation?>(null) }
   var deletingAll by remember { mutableStateOf(false) }
   val closing: (() -> Unit) -> () -> Unit = { action -> { state.close(); action() } }
-  val rowActions = DrawerRowActions(
-    open = { id -> state.close(); onOpen(id) },
-    rename = { renaming = it },
-    delete = { deleting = it },
-    pin = { viewModel.pin(it.id, !it.pinned) },
-    openHit = { hit -> state.close(); viewModel.openHit(hit, onOpen) },
-    deleteAll = { deletingAll = true },
-  )
+  val rowActions = if (viewModel != null) {
+    DrawerRowActions(
+      open = { id -> state.close(); onOpen(id) },
+      rename = { renaming = it },
+      delete = { deleting = it },
+      pin = { viewModel.pin(it.id, !it.pinned) },
+      openHit = { hit -> state.close(); viewModel.openHit(hit, onOpen) },
+      deleteAll = { deletingAll = true },
+    )
+  } else {
+    null
+  }
 
   DrawerWorkspace(
     query = query,
-    onQuery = viewModel::setQuery,
-    onNewChat = closing(onNewChat),
-    onSettings = closing(onOpenSettings),
-    onMemory = closing(onOpenMemory),
-    onMemoryPage = onOpenMemoryPage?.let(closing),
-    onReminders = onOpenReminders?.let(closing),
-    onFromApps = onOpenFromApps?.let(closing),
-    onUsage = closing(onOpenUsage),
+    onQuery = { if (viewModel != null) viewModel.setQuery(it) },
+    onNewChat = if (viewModel != null) closing(onNewChat) else ({}),
+    onSettings = if (viewModel != null) closing(onOpenSettings) else ({}),
+    onMemory = if (viewModel != null) closing(onOpenMemory) else ({}),
+    onMemoryPage = if (viewModel != null) onOpenMemoryPage?.let(closing) else null,
+    onReminders = if (viewModel != null) onOpenReminders?.let(closing) else null,
+    onFromApps = if (viewModel != null) onOpenFromApps?.let(closing) else null,
+    onUsage = if (viewModel != null) closing(onOpenUsage) else null,
     state = state,
     backdrop = backdrop,
     modifier = modifier,
   ) {
-    drawerHistory(items = items, active = active, query = query, results = results, actions = rowActions)
+    if (rowActions != null) {
+      drawerHistory(items = items, active = active, query = query, results = results, actions = rowActions)
+    }
   }
+
+  if (viewModel == null) return
 
   renaming?.let { conversation ->
     FluidPromptAlert(
@@ -406,7 +412,7 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
         Modifier
           .size(40.dp)
           .fluidContextMenuAnchor(buttonMenu)
-          .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null),
+          .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
         contentAlignment = Alignment.Center,
       ) {
         Icon(Icons.Rounded.MoreHoriz, contentDescription = "Altre azioni", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))

@@ -73,6 +73,8 @@ class FluidSearchBackend(val index: FluidSearchIndex) : PampaiSearchBackend {
 
   override suspend fun deleteAll() = index.deleteAll()
 
+  override suspend fun clearRecents() = index.clearRecents()
+
   override suspend fun count(): Int = index.count()
 
   /** Sfoglia l'indice coi filtri (F8.30b: domanda vuota con un filtro), a pagine, e ne raccoglie gli id. */
@@ -96,6 +98,7 @@ class FluidSearchBackend(val index: FluidSearchIndex) : PampaiSearchBackend {
       limit = request.limit.coerceIn(1, FluidSearchQuery.MaxLimit),
       typos = request.typos,
       attributes = request.attributes,
+      offset = request.offset.coerceAtLeast(0),
     ),
   ).hits.map { it.toMatch() }
 
