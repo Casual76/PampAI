@@ -501,30 +501,31 @@ class AssistTextChatEndToEndTest {
     val mixedSuffix = "12_CD-EF"
     val longChainOnlyTarget = "Q7_M8-R9"
     val unicodeNumCode = "AB²-CD"
-    val doubleSepCode = "PRE--AXQRZ--POST"
+    val doubleSepCode = "PRE_-AXQRZ-_POST"
     val doubleSepFragment = "-AXQRZ-"
+    val doubleSepMixed = "PRE--BQWXY--POST"
     val longChainPrefix = (1..13).joinToString("-") { "x$it" }
     val decoyTokens = (1..15).joinToString(" ") { idx -> (1..11).joinToString("-") { "d${idx}s$it" } }
     k.model.stream = {
       listOf(
         FakeModel.text(
-          "Ho letto $mixedPrefix, $mixedSuffix, $longChainPrefix-$longChainOnlyTarget-y1, $unicodeNumCode, XXX--AXQRZ--YYY e $decoyTokens poi x1-$cancelPrefix-z1; AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda.",
+          "Ho letto $mixedPrefix, $mixedSuffix, $longChainPrefix-$longChainOnlyTarget-y1, $unicodeNumCode, XXX--AXQRZ--YYY, XXX_-BQWXY-_YYY e $decoyTokens poi x1-$cancelPrefix-z1; AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda.",
         ),
         FakeModel.finish(),
       )
     }
     val start4 = k.call(
       "assist_ask",
-      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField $longChainOnlyTarget-W0 $cancelField Nota $unicodeNumCode e $doubleSepCode prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField $longChainOnlyTarget-W0 $cancelField Nota $unicodeNumCode $doubleSepCode $doubleSepMixed prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
     )
     assertEquals("done", k.events(start4.str("requestId")!!).last().str("type"))
     val after4 = k.awaitChat(chatId) { it.questions == 4 }
     val turn4 = k.store.turns(chatId).last()
-    listOf(mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, cancelField, cancelPrefix, unicodeNumCode, doubleSepFragment, "AXQRZ").forEach { frag ->
+    listOf(mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, cancelField, cancelPrefix, unicodeNumCode, doubleSepFragment, "AXQRZ", "BQWXY").forEach { frag ->
       assertFalse("lastAnswer senza '$frag'", after4.lastAnswer.orEmpty().contains(frag))
       assertFalse("turn4.answer senza '$frag'", turn4.answer.contains(frag))
     }
-    assertTrue("lastAnswer conserva confini esterni XXX-...-YYY", after4.lastAnswer.orEmpty().contains("XXX-[testo del campo non salvato]-YYY"))
+    assertTrue("lastAnswer conserva confini esterni XXX-...-YYY e XXX_..._YYY", after4.lastAnswer.orEmpty().contains("XXX-[testo del campo non salvato]-YYY, XXX_[testo del campo non salvato]_YYY"))
     assertTrue("lastAnswer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", after4.lastAnswer.orEmpty().contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
     assertTrue("turn4.answer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", turn4.answer.contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
 
@@ -559,11 +560,15 @@ class AssistTextChatEndToEndTest {
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
         "Rispondi alla domanda",
       ),
-      field = "Nota AB²-CD e PRE--AXQRZ--POST interna",
+      field = "Nota AB²-CD PRE--AXQRZ--POST PRE_-KLMNO-_POST PRE_-AXQR--POST interna",
     )
     assertEquals(
-      "Ecco [testo del campo non salvato] e XXX-[testo del campo non salvato]-YYY.",
-      k.exec.executor.scrubFieldEcho("Ecco AB²-CD e XXX--AXQRZ--YYY.", promptUnicode, "Rispondi alla domanda"),
+      "Ecco [testo del campo non salvato] XXX-[testo del campo non salvato]-YYY XXX_[testo del campo non salvato]_YYY XXX-[testo del campo non salvato]-YYY XXX-[testo del campo non salvato]-YYY.",
+      k.exec.executor.scrubFieldEcho(
+        "Ecco AB²-CD XXX--AXQRZ--YYY XXX_-AXQRZ-_YYY XXX--KLMNO--YYY XXX--AXQR--YYY.",
+        promptUnicode,
+        "Rispondi alla domanda",
+      ),
     )
 
     val hugeSegmentedField = (1..5_000).joinToString("-") { if (it % 2 == 0) "a" else "b" }
@@ -582,6 +587,20 @@ class AssistTextChatEndToEndTest {
       "Ecco [testo del campo non salvato].",
       k.exec.executor.scrubFieldEcho("Ecco $hugeSegmentedField.", promptHuge, "Rispondi alla domanda"),
     )
+
+    // Intervalli sovrapposti (5.000 `a` nel campo, 10.000 `a` nella risposta) con domanda lunga (9.999 `z` e 9.999 `a-...-z`):
+    // zero allocazioni `substring` grazie al filtro domanda via `Sam<Int>`.
+    val fiveKAs = (1..5_000).joinToString("-") { "a" }
+    val tenKAs = (1..10_000).joinToString("-") { "a" }
+    val promptOverlap = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Domanda",
+      ),
+      field = "Nota $fiveKAs fine",
+    )
+    assertEquals("[testo del campo non salvato]", k.exec.executor.scrubFieldEcho(tenKAs, promptOverlap, "z".repeat(9_999)))
+    assertEquals("[testo del campo non salvato]", k.exec.executor.scrubFieldEcho(tenKAs, promptOverlap, fiveKAs.dropLast(1) + "z"))
 
     val numericField = (1000..5599).joinToString("-") // ~23.000 caratteri di cifre
     val promptNumeric = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
@@ -651,7 +670,7 @@ class AssistTextChatEndToEndTest {
     // 7. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
     val walFile = context.getDatabasePath("$dbName-wal")
     assertTrue("file WAL effettivamente presente su disco", walFile.isFile)
-    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix, mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, unicodeNumCode, doubleSepFragment, "AXQRZ")
+    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix, mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, unicodeNumCode, doubleSepFragment, "AXQRZ", "BQWXY")
     listOf(
       context.getDatabasePath(dbName),
       walFile,

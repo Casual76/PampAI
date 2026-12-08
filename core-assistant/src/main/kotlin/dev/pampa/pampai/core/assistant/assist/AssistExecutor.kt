@@ -639,7 +639,7 @@ class AssistExecutor internal constructor(
    * - qualunque token o sottosequenza identificativa (con cifre >= 4 char o composta su `-`/`_` >= 6 char) condivisa
    *   su confini di segmento fra campo e risposta (inclusi separatori misti `-`/`_` e token con un numero arbitrario di
    *   separatori, senza tetti di sonde o di segmenti): si costruisce un automa dei suffissi a livello di atomi
-   *   ([AtomSam]) sui soli atomi del campo condivisi con le sequenze candidate della risposta, e si sostituiscono tutti
+   *   ([Sam]) sui soli atomi del campo condivisi con le sequenze candidate della risposta, e si sostituiscono tutti
    *   gli intervalli trovati in un unico passaggio `StringBuilder` ([replaceSpans]), preservando le parole comuni (`D-05`).
    */
   internal fun scrubFieldEcho(
@@ -673,7 +673,7 @@ class AssistExecutor internal constructor(
     val outAtoms = HashSet<String>()
     outRuns.forEach { run -> run.forEach { outAtoms += it.text } }
     val fieldRuns = tokenizeFieldRuns(fieldText, onlyEligibleRuns = false)
-    val sam = AtomSam()
+    val sam = Sam<String>()
     var hasSharedAtom = false
     var hasSharedWord = false
     var needBreak = false
@@ -694,7 +694,8 @@ class AssistExecutor internal constructor(
       if (hasSharedAtom) needBreak = true
     }
     if (!hasSharedWord) return out
-    val spans = ArrayList<Long>()
+    val runCandidates = ArrayList<Pair<Long, ArrayList<Long>>>()
+    var needsQuestionFilter = false
     for (run in outRuns) {
       val runSize = run.size
       val wordPrefix = IntArray(runSize + 1)
@@ -711,15 +712,16 @@ class AssistExecutor internal constructor(
       var matched = 0
       for (k in 0 until runSize) {
         val packed = sam.step(state, matched, run[k].text)
-        state = AtomSam.stateOf(packed)
-        matched = AtomSam.matchedOf(packed)
+        state = Sam.stateOf(packed)
+        matched = Sam.matchedOf(packed)
         if (matched <= 0) continue
-        // Rimuove al piu' un separatore esterno per lato (cosi' `prefisso-AB-12_CD` e `s0-…-s12-extra` non mangiano
-        // il separatore esterno, mentre separatori consecutivi come `PRE--AXQRZ--POST` conservano `-AXQRZ-`).
+        // Rimuove un separatore al bordo del match solo se e' il delimitatore esterno della run o di una parola non
+        // combaciata (non se esiste gia' un altro separatore fuori dal match, cosi' i frammenti fra separatori
+        // consecutivi anche diversi come `PRE_-AXQRZ-_POST` / `XXX--AXQRZ--YYY` conservano `-AXQRZ-`).
         var startIdx = k - matched + 1
         var endIdx = k
-        if (startIdx <= endIdx && run[startIdx].isSep) startIdx++
-        if (startIdx <= endIdx && run[endIdx].isSep) endIdx--
+        if (startIdx <= endIdx && run[startIdx].isSep && (startIdx == 0 || !run[startIdx - 1].isSep)) startIdx++
+        if (startIdx <= endIdx && run[endIdx].isSep && (endIdx == runSize - 1 || !run[endIdx + 1].isSep)) endIdx--
         if (startIdx > endIdx) continue
         val hasWord = wordPrefix[endIdx + 1] > wordPrefix[startIdx]
         if (!hasWord) continue
@@ -730,27 +732,88 @@ class AssistExecutor internal constructor(
         val charLen = endChar - startChar
         val eligible = (hasNum && charLen >= FIELD_SHORT_MIN_CHARS) || (hasSep && charLen >= FIELD_SUBTOKEN_MIN_CHARS)
         if (!eligible) continue
-        // Mantiene solo gli intervalli massimali non annidati (evita qualsiasi `substring` quadratica su eco lunghe:
-        // se un intervallo piu' grande S2 contiene S1, o S2 e' nella domanda e allora anche S1 lo e', oppure S2 va
-        // redatto e copre gia' tutto S1).
         if (rawSpans.isNotEmpty()) {
           val last = rawSpans.last()
-          if (startChar >= AtomSam.stateOf(last) && endChar <= AtomSam.matchedOf(last)) continue
+          if (startChar >= Sam.stateOf(last) && endChar <= Sam.matchedOf(last)) continue
         }
-        while (rawSpans.isNotEmpty() && startChar <= AtomSam.stateOf(rawSpans.last())) {
+        while (rawSpans.isNotEmpty() && startChar <= Sam.stateOf(rawSpans.last())) {
           rawSpans.removeAt(rawSpans.lastIndex)
         }
-        rawSpans += AtomSam.pack(startChar, endChar)
+        rawSpans += Sam.pack(startChar, endChar)
+        if (question.isNotEmpty() && charLen <= question.length) needsQuestionFilter = true
       }
-      for (span in rawSpans) {
-        val s = AtomSam.stateOf(span)
-        val e = AtomSam.matchedOf(span)
-        if (question.isNotEmpty() && (e - s) <= question.length && question.contains(out.substring(s, e))) continue
+      if (rawSpans.isNotEmpty()) {
+        runCandidates += Sam.pack(run[0].start, run[runSize - 1].end) to rawSpans
+      }
+    }
+    if (runCandidates.isEmpty()) return out
+    val spans = filterOutQuestionSpans(out, question, runCandidates, needsQuestionFilter)
+    if (spans.isEmpty()) return out
+    return replaceSpans(out, spans)
+  }
+
+  /**
+   * Esclude gli intervalli gia' presenti in [question] senza alcuna allocazione `substring`: costruisce un automa dei
+   * suffissi a caratteri ([Sam] su `Int`, sentinella `-1` impossibile in UTF-16) sui soli caratteri di [question]
+   * condivisi con le run candidate, poi verifica ogni intervallo `[s, e)` in O(1) tramite `qMatched[e - 1] >= e - s`.
+   */
+  private fun filterOutQuestionSpans(
+    out: String,
+    question: String,
+    runCandidates: List<Pair<Long, ArrayList<Long>>>,
+    needsQuestionFilter: Boolean,
+  ): MutableList<Long> {
+    val spans = ArrayList<Long>()
+    if (!needsQuestionFilter) {
+      runCandidates.forEach { (_, raw) -> spans.addAll(raw) }
+      return spans
+    }
+    val neededChars = HashSet<Int>()
+    for ((bounds, _) in runCandidates) {
+      val rs = Sam.stateOf(bounds)
+      val re = Sam.matchedOf(bounds)
+      for (i in rs until re) neededChars += out[i].code
+    }
+    val qSam = Sam<Int>()
+    var qHasShared = false
+    var qNeedBreak = false
+    for (i in question.indices) {
+      val code = question[i].code
+      if (code in neededChars) {
+        if (qNeedBreak) {
+          qSam.extend(-1)
+          qNeedBreak = false
+        }
+        qSam.extend(code)
+        qHasShared = true
+      } else if (qHasShared) {
+        qNeedBreak = true
+      }
+    }
+    if (!qHasShared) {
+      runCandidates.forEach { (_, raw) -> spans.addAll(raw) }
+      return spans
+    }
+    for ((bounds, raw) in runCandidates) {
+      val rs = Sam.stateOf(bounds)
+      val re = Sam.matchedOf(bounds)
+      val qMatched = IntArray(re - rs)
+      var state = 0
+      var matched = 0
+      for (i in rs until re) {
+        val packed = qSam.step(state, matched, out[i].code)
+        state = Sam.stateOf(packed)
+        matched = Sam.matchedOf(packed)
+        qMatched[i - rs] = matched
+      }
+      for (span in raw) {
+        val s = Sam.stateOf(span)
+        val e = Sam.matchedOf(span)
+        if (e - s <= question.length && qMatched[e - 1 - rs] >= e - s) continue
         spans += span
       }
     }
-    if (spans.isEmpty()) return out
-    return replaceSpans(out, spans)
+    return spans
   }
 
   private data class FieldAtom(val text: String, val start: Int, val end: Int, val isSep: Boolean, val hasNumber: Boolean)
@@ -817,11 +880,11 @@ class AssistExecutor internal constructor(
     spans.sort()
     val sb = StringBuilder(text.length)
     var cursor = 0
-    var curStart = AtomSam.stateOf(spans[0])
-    var curEnd = AtomSam.matchedOf(spans[0])
+    var curStart = Sam.stateOf(spans[0])
+    var curEnd = Sam.matchedOf(spans[0])
     for (i in 1 until spans.size) {
-      val s = AtomSam.stateOf(spans[i])
-      val e = AtomSam.matchedOf(spans[i])
+      val s = Sam.stateOf(spans[i])
+      val e = Sam.matchedOf(spans[i])
       if (s <= curEnd) {
         if (e > curEnd) curEnd = e
       } else {
@@ -836,27 +899,27 @@ class AssistExecutor internal constructor(
     return sb.toString()
   }
 
-  /** Automa dei suffissi su atomi (segmenti alfanumerici + separatori `-`/`_`) per trovare ogni sottosequenza comune senza tetti. */
-  private class AtomSam {
-    private val next = ArrayList<HashMap<String, Int>>().apply { add(HashMap()) }
+  /** Automa dei suffissi generico usato per atomi del campo (`Sam<String>`) e caratteri della domanda (`Sam<Int>`). */
+  private class Sam<T> {
+    private val next = ArrayList<HashMap<T, Int>>().apply { add(HashMap()) }
     private val link = ArrayList<Int>().apply { add(-1) }
     private val len = ArrayList<Int>().apply { add(0) }
     private var last = 0
 
-    fun extend(atom: String) {
+    fun extend(symbol: T) {
       val cur = next.size
       next.add(HashMap())
       link.add(0)
       len.add(len[last] + 1)
       var p = last
-      while (p >= 0 && !next[p].containsKey(atom)) {
-        next[p][atom] = cur
+      while (p >= 0 && !next[p].containsKey(symbol)) {
+        next[p][symbol] = cur
         p = link[p]
       }
       if (p < 0) {
         link[cur] = 0
       } else {
-        val q = next[p][atom]!!
+        val q = next[p][symbol]!!
         if (len[p] + 1 == len[q]) {
           link[cur] = q
         } else {
@@ -864,8 +927,8 @@ class AssistExecutor internal constructor(
           next.add(HashMap(next[q]))
           link.add(link[q])
           len.add(len[p] + 1)
-          while (p >= 0 && next[p][atom] == q) {
-            next[p][atom] = clone
+          while (p >= 0 && next[p][symbol] == q) {
+            next[p][symbol] = clone
             p = link[p]
           }
           link[q] = clone
@@ -875,14 +938,14 @@ class AssistExecutor internal constructor(
       last = cur
     }
 
-    fun step(state: Int, matched: Int, atom: String): Long {
+    fun step(state: Int, matched: Int, symbol: T): Long {
       var v = state
       var l = matched
-      while (v > 0 && !next[v].containsKey(atom)) {
+      while (v > 0 && !next[v].containsKey(symbol)) {
         v = link[v]
         l = len[v]
       }
-      val to = next[v][atom]
+      val to = next[v][symbol]
       return if (to != null) pack(to, l + 1) else pack(0, 0)
     }
 
