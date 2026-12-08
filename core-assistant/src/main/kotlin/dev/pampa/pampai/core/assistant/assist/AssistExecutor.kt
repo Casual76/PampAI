@@ -44,6 +44,8 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.Conversation
 import dev.antigravity.fluidengine.ai.orchestrator.FailoverPolicy
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor
+import dev.antigravity.fluidengine.ai.orchestrator.HistorySummary
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
@@ -303,7 +305,7 @@ class AssistExecutor internal constructor(
     )
     val system = systemPrompt(call, turn, language, isTextChat = textPlan != null)
     val conversation = plan?.conversation
-      ?: textPlan?.toConversation(fenced.first().provider.id)
+      ?: textPlan?.toConversation(fenced.first().provider.id, language)
       ?: Conversation(AssistToolContexts.NO_CONVERSATION, clock())
     val input = AskInput(
       question = plan?.question ?: turn.user,
@@ -969,15 +971,15 @@ class AssistExecutor internal constructor(
     val doneTurns: List<AssistChatTurnEntity>,
   ) {
     /**
-     * F12.pampai.19: un turno importato puo' avere solo la domanda (un `User` senza risposta) o solo la risposta (un
-     * `Assistant` senza domanda). Perche' sia `HistoryCompactor.replay` sia `compact` e `shortened` (usati nei tagli per
-     * contesto lungo e nelle stime) non mandino mai `Message.User("")` o `Message.Assistant("")` e tengano sempre
-     * l'alternanza `User -> Assistant` (anche su Gemini), gli orfani si fondono con gli scambi vicini (un `User` orfano
-     * davanti alla domanda successiva; un `Assistant` orfano in coda alla risposta precedente; un orfano isolato in testa o
-     * in coda con un segnaposto neutro). I turni accoppiati di .4c restano identici.
+     * F12.pampai.19: costruisce la [Conversation] in memoria con uno scambio separato per turno non vuoto (segnaposto
+     * neutro se manca domanda o risposta, `trimStart()` in memoria senza alterare il DB) e pre-riassunto locale dei
+     * turni piu' vecchi quando la parte riassumibile supera [MAX_SUMMARY_INPUT_CHARS].
      */
-    fun toConversation(providerId: dev.antigravity.fluidengine.ai.provider.ProviderId): Conversation =
-      buildTextChatConversation(createdAtMillis, doneTurns, providerId)
+    fun toConversation(
+      providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
+      language: String = "it",
+    ): Conversation =
+      buildTextChatConversation(createdAtMillis, doneTurns, providerId, language)
   }
 
   /** L8: a cosa vale un numero di gettoni del file: la forma, il modello, la copia e (per il testo) quanto ne va. */
@@ -1357,16 +1359,29 @@ class AssistExecutor internal constructor(
     internal const val ORPHAN_ANSWER_PLACEHOLDER = "[Nessuna risposta salvata]"
 
     /**
-     * F12.pampai.19 (Sol #3 / G2-01 / G2-02, Opus N1/N2): ricostruisce la [Conversation] dai turni riusciti in O(N) con
-     * **uno scambio separato per turno** (mai accorpamenti non limitati che impedirebbero a `foldPoint`/`compact`/`shortened`
-     * di tagliare sotto budget) e `trimStart()` su domanda e risposta (cosi' `compact` con `answer.take(600)` non produce
-     * mai una stringa di soli spazi anche se una risposta importata comincia con 600 spazi, lasciando intatti DB e coppie v5).
+     * F12.pampai.19 (G3-02): tetto massimo di caratteri degli scambi lasciati scoperti prima dell'ultimo scambio
+     * nell'ingresso di `HistoryCompactor.transcript` durante `AiOrchestrator.summarize`. Oltre questa soglia il prefisso
+     * piu' vecchio viene pre-coperto con [HistoryCompactor.digest] locale (<= 2.400 caratteri), evitando che un filo
+     * importato P-04 fino a 8 MiB / 4.096 turni mandi una richiesta di riepilogo multi-megabyte al provider remoto.
+     */
+    internal const val MAX_SUMMARY_INPUT_CHARS = 16_000
+    private const val TRANSCRIPT_EXCHANGE_OVERHEAD = 24L
+    private const val DIGEST_TAIL_EXCHANGES = 200
+
+    /**
+     * F12.pampai.19 (Sol #3 / G2-01 / G2-02 / G3-02, Opus N1/N2/N3-b): ricostruisce la [Conversation] in memoria dai
+     * turni riusciti in O(N) con **uno scambio separato per turno** (mai accorpamenti non limitati) e `trimStart()` su
+     * domanda e risposta in memoria (cosi' `compact` con `answer.take(600)` non produce mai una stringa di soli spazi
+     * anche se una risposta importata comincia con 600 spazi; i turni Room e la fotografia `turnsJson` restano verbatim).
      * Ogni scambio ha domanda e risposta non vuote e alternanza `User -> Assistant` su `replay`, `compact` e `shortened`.
+     * Quando gli scambi prima dell'ultimo superano [MAX_SUMMARY_INPUT_CHARS], imposta [Conversation.summary] con il
+     * digest locale dell'engine cosi' anche `longHistory = true` mantiene strettamente limitato l'ingresso del riepilogo.
      */
     internal fun buildTextChatConversation(
       createdAtMillis: Long,
       doneTurns: List<AssistChatTurnEntity>,
       providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
+      language: String = "it",
     ): Conversation {
       val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
       doneTurns.forEach { t ->
@@ -1383,6 +1398,29 @@ class AssistExecutor internal constructor(
         }
         val answer = if (hasAnswer) cleanA else ORPHAN_ANSWER_PLACEHOLDER
         conversation.exchanges += Exchange(question, answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
+      }
+      val exchanges = conversation.exchanges
+      if (exchanges.size >= 2) {
+        var foldableChars = 0L
+        var keepFrom = exchanges.lastIndex
+        for (i in exchanges.lastIndex - 1 downTo 0) {
+          val cost = exchanges[i].question.length.toLong() + exchanges[i].answer.length.toLong() + TRANSCRIPT_EXCHANGE_OVERHEAD
+          if (foldableChars + cost > MAX_SUMMARY_INPUT_CHARS) break
+          foldableChars += cost
+          keepFrom = i
+        }
+        if (keepFrom > 0) {
+          val head = exchanges.subList(0, keepFrom)
+          val digest = HistoryCompactor.digest(previous = null, exchanges = head.takeLast(DIGEST_TAIL_EXCHANGES), language = language)
+          val lastCovered = head.last()
+          conversation.summary = HistorySummary(
+            text = digest,
+            exchanges = keepFrom,
+            lastAtMillis = lastCovered.atMillis,
+            lastQuestion = lastCovered.question,
+            byModel = false,
+          )
+        }
       }
       return conversation
     }

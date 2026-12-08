@@ -29,6 +29,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImportThread
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImportTurn
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
 import dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.assist.AssistExecutor
@@ -59,6 +60,7 @@ import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import io.mockk.every
 import io.mockk.mockk
+import java.io.DataInputStream
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
@@ -912,21 +914,17 @@ class AssistChatImportEndToEndTest {
 
   @Test
   fun largeThreadOver2MbReopensAndRetries() = runBlocking {
-    // Verifica strutturale reale (B1 / Sol #2 / Opus N-a): ispeziona sia le @Query SQL sia i parametri Continuation dei
-    // metodi `suspend` del DAO per garantire che nessuna query selezioni mai l'intera colonna `turnsJson` o `SELECT *`.
-    val queryMethods = AssistImportedThreadDao::class.java.declaredMethods
-    val badQueries = queryMethods.mapNotNull { m ->
-      val sql = m.getAnnotation(androidx.room.Query::class.java)?.value ?: return@mapNotNull null
-      val normalized = sql.replace(Regex("\\s+"), " ").trim()
-      val selectsAll = normalized.contains("SELECT *", ignoreCase = true)
-      val selectsRawTurnsJson = normalized.startsWith("SELECT ", ignoreCase = true) &&
-        Regex("(?i)(?:SELECT|,)\\s*turnsJson\\b").containsMatchIn(normalized)
-      val continuationReturnsEntity = m.genericParameterTypes.any { t ->
-        t.typeName.contains(AssistImportedThreadEntity::class.java.name) && t.typeName.contains("Continuation")
-      }
-      if (selectsAll || selectsRawTurnsJson || continuationReturnsEntity) "${m.name}: $normalized" else null
+    // Verifica strutturale reale (B1 / Sol #2 / Opus N-a / G3-02):
+    // 1) Nessun metodo del DAO (normale o `suspend` via `Continuation`) deve restituire `AssistImportedThreadEntity`,
+    //    senza dipendere da `getAnnotation(Query::class.java)` (che in Room ha retention BINARY/CLASS).
+    val daoMethods = AssistImportedThreadDao::class.java.declaredMethods.toList()
+    assertTrue("metodi AssistImportedThreadDao rilevati", daoMethods.any { it.name == "getMeta" })
+    val entityName = AssistImportedThreadEntity::class.java.name
+    val badMethods = daoMethods.filter { m ->
+      m.genericReturnType.typeName.contains(entityName) ||
+        m.genericParameterTypes.any { t -> t.typeName.contains("Continuation") && t.typeName.contains(entityName) }
     }
-    assertTrue("AssistImportedThreadDao non deve mai selezionare turnsJson intero: $badQueries", badQueries.isEmpty())
+    assertTrue("AssistImportedThreadDao non deve restituire AssistImportedThreadEntity: ${badMethods.map { it.name }}", badMethods.isEmpty())
 
     // Filo valido P-04 > 2,5 MiB con emoji a 4 byte (punti di codice != UTF-16 length) su piu' fette da 200K code points.
     val dbName = "import-19-big-${UUID.randomUUID()}.db"
@@ -936,6 +934,19 @@ class AssistChatImportEndToEndTest {
     assertTrue("JSON > 2,5 MiB (${encoded.encodeToByteArray().size} B)", encoded.encodeToByteArray().size > 2_500_000)
 
     val k1 = buildKit(dbName = dbName, deleteOnClose = false)
+    // 2) Legge davvero le stringhe SQL compilate nel bytecode del DAO e dell'implementazione Room KSP: nessuna SELECT
+    //    puo' proiettare `*` o la colonna `turnsJson` intera (solo `length`/`CAST`/`substr`).
+    val daoSql = (utf8ConstantsOf(AssistImportedThreadDao::class.java) + utf8ConstantsOf(k1.db.assistImportedThreads()::class.java))
+      .map { it.replace(Regex("\\s+"), " ").trim() }
+      .filter { it.startsWith("SELECT ", ignoreCase = true) && it.contains("assist_imported_threads", ignoreCase = true) }
+      .distinct()
+    assertTrue("attese almeno 4 SELECT su assist_imported_threads nel bytecode DAO, trovate ${daoSql.size}", daoSql.size >= 4)
+    val badSql = daoSql.filter { sql ->
+      Regex("(?i)SELECT\\s+(?:DISTINCT\\s+)?(?:[\\w`]+\\.)?\\*").containsMatchIn(sql) ||
+        Regex("(?i)(?:SELECT(?:\\s+DISTINCT)?|,)\\s*`?turnsJson`?\\b").containsMatchIn(sql)
+    }
+    assertTrue("AssistImportedThreadDao non deve mai selezionare turnsJson intero: $badSql", badSql.isEmpty())
+
     assertEquals(1, k1.import(huge).imported)
     val firstChatId = k1.chat("cv-gigante")!!.chatId
     k1.host.cancelAll()
@@ -1072,10 +1083,19 @@ class AssistChatImportEndToEndTest {
     // Caso 3 (G2-03): un byte NUL (U+0000) dopo un array JSON valido nasconde una coda corrotta a length()/substr() in SQLite!
     val validJson = PampaiAssistChatImporter.encodeTurns(existing.turns)
     k.db.assistImportedThreads().upsert(AssistImportedThreadEntity(CLASSEVIVA, "cv-vuoto", chatId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, validJson))
+    val chatBeforeNul = k.chat("cv-vuoto")!!
     k.db.openHelper.writableDatabase.execSQL(
       "UPDATE assist_imported_threads SET turnsJson = turnsJson || char(0) || 'junk' WHERE owner = ? AND externalId = ?",
       arrayOf(CLASSEVIVA, "cv-vuoto"),
     )
+    fun readTurnsBlob(): ByteArray = k.db.openHelper.readableDatabase.query(
+      "SELECT CAST(turnsJson AS BLOB) FROM assist_imported_threads WHERE owner = ? AND externalId = ?",
+      arrayOf(CLASSEVIVA, "cv-vuoto"),
+    ).use { c ->
+      assertTrue(c.moveToFirst())
+      c.getBlob(0)
+    }
+    val blobWithNul = readTurnsBlob()
     val metaWithNul = k.rowMeta("cv-vuoto")!!
     assertTrue("G2-03: hasNul deve rilevare U+0000 nella colonna SQLite", metaWithNul.hasNul)
     assertEquals("G2-03: turnsBytes include NUL + coda", validJson.encodeToByteArray().size + 5, metaWithNul.turnsBytes)
@@ -1088,8 +1108,10 @@ class AssistChatImportEndToEndTest {
     assertEquals(AiAssistImportStatus.Incomplete, resNulExt.threads.single().status)
     assertEquals("save_failed", resNulExt.threads.single().error?.reason)
     assertTrue(resNulExt.confirmedIds.isEmpty())
+    assertEquals("assist_chats intatta dopo rifiuto NUL", chatBeforeNul, k.chat("cv-vuoto"))
     assertEquals("turni intatti dopo rifiuto NUL", turnsBefore, k.turns(chatId))
     assertEquals("riga corrotta con NUL non sovrascritta", metaWithNul.turnsBytes, k.rowMeta("cv-vuoto")!!.turnsBytes)
+    assertTrue("byte esatti di turnsJson intatti dopo rifiuto NUL", blobWithNul.contentEquals(readTurnsBlob()))
 
     // Caso 4 (Opus N-b): metadati corrotti (updatedAtMillis < createdAtMillis) -> save_failed a dati intatti.
     k.db.assistImportedThreads().upsert(AssistImportedThreadEntity(CLASSEVIVA, "cv-vuoto", chatId, existing.title, 5_000L, 1_000L, validJson))
@@ -1283,8 +1305,22 @@ class AssistChatImportEndToEndTest {
 
   @Test
   fun massiveOrphanRunStaysBoundedInBudget() {
-    // G2-02: 4.096 turni orfani consecutivi (User o Assistant) restano scambi separati O(N), tagliabili sotto budget.
+    // G2-02 / G3-01 / N3-a: 4.096 turni orfani consecutivi (User o Assistant) restano scambi separati O(N), con
+    // prefisso vecchio pre-coperto dal digest locale e tagliati entro il budget token sia in `compact` sia in `shortened`.
     val chunk = "x".repeat(1_900)
+    fun assertNoBlanksAndKeepsTail(label: String, msgs: List<Message>, tailMarker: String) {
+      assertTrue("$label: nessun User vuoto", msgs.filterIsInstance<Message.User>().none { it.text.isBlank() })
+      assertTrue("$label: nessun Assistant vuoto", msgs.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() })
+      val lastText = msgs.joinToString("\n") { m ->
+        when (m) {
+          is Message.User -> m.text
+          is Message.Assistant -> m.text.orEmpty()
+          else -> ""
+        }
+      }
+      assertTrue("$label: coda piu' recente ($tailMarker) preservata", tailMarker in lastText)
+    }
+
     val userOrphans = List(4_096) { i ->
       AssistChatTurnEntity(
         id = i.toLong() + 1L, chatId = "c-big-u", seq = i + 1, createdAtMillis = i.toLong() + 1L,
@@ -1295,12 +1331,15 @@ class AssistChatImportEndToEndTest {
     val convU = AssistExecutor.buildTextChatConversation(1L, userOrphans, ProviderId.GROQ)
     assertEquals("4096 scambi separati", 4_096, convU.exchanges.size)
     assertTrue("nessuno scambio gigante", convU.exchanges.all { it.question.length < 2_000 && it.answer.length < 100 })
+    assertTrue("G3-02: prefisso vecchio pre-coperto (User)", HistoryCompactor.covered(convU) > 4_000)
     val compactU = HistoryCompactor.compact(convU, budgetTokens = 2_000)
     val shortU = HistoryCompactor.shortened(convU, budgetTokens = 2_000)
-    assertTrue("compact taglia sotto budget (${compactU.size} msg)", compactU.size in 2..8)
-    assertTrue("shortened taglia sotto budget (${shortU.size} msg)", shortU.size in 2..8)
-    assertTrue(compactU.filterIsInstance<Message.User>().none { it.text.isBlank() })
-    assertTrue(shortU.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() })
+    assertTrue("compact User sotto budget (${compactU.size} msg)", compactU.size in 2..8)
+    assertTrue("compact User gettoni <= 2000", HistoryCompactor.estimateTokens(compactU) <= 2_000)
+    assertTrue("shortened User sotto budget (${shortU.size} msg)", shortU.size in 2..8)
+    assertTrue("shortened User gettoni <= 2000", HistoryCompactor.estimateTokens(shortU) <= 2_000)
+    assertNoBlanksAndKeepsTail("compactU", compactU, "U4095-")
+    assertNoBlanksAndKeepsTail("shortU", shortU, "U4095-")
 
     val asstOrphans = List(4_096) { i ->
       AssistChatTurnEntity(
@@ -1312,10 +1351,82 @@ class AssistChatImportEndToEndTest {
     val convA = AssistExecutor.buildTextChatConversation(1L, asstOrphans, ProviderId.GROQ)
     assertEquals("4096 scambi separati Assistant", 4_096, convA.exchanges.size)
     assertTrue("nessuno scambio gigante Assistant", convA.exchanges.all { it.answer.length < 2_000 && it.question.length < 100 })
+    assertTrue("G3-02: prefisso vecchio pre-coperto (Assistant)", HistoryCompactor.covered(convA) > 4_000)
     val compactA = HistoryCompactor.compact(convA, budgetTokens = 2_000)
+    val compactA1k = HistoryCompactor.compact(convA, budgetTokens = 1_000)
     val shortA = HistoryCompactor.shortened(convA, budgetTokens = 2_000)
-    assertTrue("compact Assistant taglia sotto budget", compactA.size in 2..8)
-    assertTrue("shortened Assistant taglia sotto budget", shortA.size in 2..8)
+    // Con budget 2.000 e risposte vecchie accorciate a 600 char, tutte le MAX_PAIRS=8 coppie (~1.895 token) ci stanno.
+    assertTrue("compact Assistant entro MAX_PAIRS (${compactA.size} msg)", compactA.size in 2..(2 * HistoryCompactor.MAX_PAIRS))
+    assertTrue("compact Assistant gettoni <= 2000", HistoryCompactor.estimateTokens(compactA) <= 2_000)
+    assertTrue("compact Assistant 1000 taglia sotto 8 msg (${compactA1k.size} msg)", compactA1k.size in 2..8)
+    assertTrue("compact Assistant 1000 gettoni <= 1000", HistoryCompactor.estimateTokens(compactA1k) <= 1_000)
+    assertTrue("shortened Assistant sotto budget (${shortA.size} msg)", shortA.size in 2..8)
+    assertTrue("shortened Assistant gettoni <= 2000", HistoryCompactor.estimateTokens(shortA) <= 2_000)
+    assertNoBlanksAndKeepsTail("compactA", compactA, "A4095-")
+    assertNoBlanksAndKeepsTail("compactA1k", compactA1k, "A4095-")
+    assertNoBlanksAndKeepsTail("shortA", shortA, "A4095-")
+  }
+
+  @Test
+  fun massiveOrphansBoundSummaryRequest() = runBlocking {
+    // G3-02 (Sol): sul flusso reale di continuazione con `longHistory = true` e provider finto (`complete` + `stream`),
+    // un filo P-04 valido da 4.096 orfani (~8 MiB, User o Assistant) non spedisce mai ~8 MB al modello di riepilogo:
+    // sia la chiamata `complete` (riepilogo) sia la chiamata `stream` (risposta) restano strettamente limitate.
+    val k = buildKit()
+    val completeRequests = CopyOnWriteArrayList<ChatRequest>()
+    k.model.onComplete = { req -> completeRequests += req }
+    val chunk = "x".repeat(1_900)
+
+    fun totalChars(req: ChatRequest): Int = req.messages.sumOf { msg ->
+      when (msg) {
+        is Message.System -> msg.text.length
+        is Message.User -> msg.text.length
+        is Message.Assistant -> msg.text?.length ?: 0
+        is Message.ToolResult -> msg.content.length
+      }
+    }
+
+    for ((id, role, prefix) in listOf(
+      Triple("cv-sum-u", AiAssistImportRole.User, "U"),
+      Triple("cv-sum-a", AiAssistImportRole.Assistant, "A"),
+    )) {
+      completeRequests.clear()
+      val streamBefore = k.model.requests.size
+      val turns = List(4_096) { i ->
+        AiAssistImportTurn(role, "$prefix$i-$chunk", 1_000L + i, outcome = "ok")
+      }
+      val t = AiAssistImportThread(id, "Filo lungo $prefix", 1_000L, 5_095L, turns)
+      assertEquals(AiAssistImportSave.Imported, k.importer.saveComplete(CLASSEVIVA, t))
+      assertTrue("filo entro tetto P-04 8 MiB", k.rowMeta(id)!!.turnsBytes <= 8 * 1024 * 1024)
+      val chatId = k.chat(id)!!.chatId
+
+      val outcome = k.service.ask(chatId, "Riassumi l'ultimo turno $prefix")
+      assertTrue("esito Done per $id: $outcome", outcome is AssistFileChatService.Outcome.Done)
+
+      assertTrue("G3-02: il riepilogo remoto deve essere eseguito con longHistory=true per $id", completeRequests.isNotEmpty())
+      val maxSummaryChars = AssistExecutor.MAX_SUMMARY_INPUT_CHARS + 4_000
+      completeRequests.forEach { req ->
+        val chars = totalChars(req)
+        assertTrue("G3-02: richiesta riepilogo $id troppo grande ($chars char > $maxSummaryChars)", chars <= maxSummaryChars)
+      }
+
+      val streamReqs = k.model.requests.drop(streamBefore)
+      assertTrue("richiesta chat finale inviata per $id", streamReqs.isNotEmpty())
+      val finalReq = streamReqs.last()
+      val finalChars = totalChars(finalReq)
+      assertTrue("G3-02: richiesta finale $id sotto budget ($finalChars char)", finalChars <= 25_000)
+      assertTrue("nessun User vuoto in stream $id", finalReq.messages.filterIsInstance<Message.User>().none { it.text.isBlank() })
+      assertTrue("nessun Assistant vuoto in stream $id", finalReq.messages.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() })
+      val allFinalText = finalReq.messages.joinToString("\n") { m ->
+        when (m) {
+          is Message.User -> m.text
+          is Message.Assistant -> m.text.orEmpty()
+          else -> ""
+        }
+      }
+      assertTrue("coda piu' recente preservata in $id", "${prefix}4095-" in allFinalText)
+      assertEquals("tutti i 4.096 turni originali + 1 nuovo in Room per $id", 4_097, k.turns(chatId).size)
+    }
   }
 
   private companion object {
@@ -1339,6 +1450,38 @@ class AssistChatImportEndToEndTest {
 
     fun JsonObject.id(): String? = this["externalId"]?.jsonPrimitive?.content
     fun JsonObject.index(): Int = this["chunkIndex"]?.jsonPrimitive?.content?.toInt() ?: -1
+
+    /** Legge le stringhe `CONSTANT_Utf8` dal constant pool di un `.class` (JVMS §4.4, senza dipendenze esterne). */
+    fun utf8ConstantsOf(clazz: Class<*>): List<String> {
+      val path = clazz.name.replace('.', '/') + ".class"
+      val stream = checkNotNull(clazz.classLoader?.getResourceAsStream(path)) { "bytecode non trovato per $path" }
+      val out = mutableListOf<String>()
+      DataInputStream(stream).use { d ->
+        check(d.readInt() == 0xCAFEBABE.toInt()) { "header .class non valido per $path" }
+        d.readUnsignedShort() // minor
+        d.readUnsignedShort() // major
+        val count = d.readUnsignedShort()
+        var index = 1
+        while (index < count) {
+          when (val tag = d.readUnsignedByte()) {
+            1 -> out += d.readUTF()
+            3, 4, 9, 10, 11, 12, 17, 18 -> d.readInt()
+            5, 6 -> {
+              d.readLong()
+              index++
+            }
+            7, 8, 16, 19, 20 -> d.readUnsignedShort()
+            15 -> {
+              d.readByte()
+              d.readUnsignedShort()
+            }
+            else -> error("Tag constant pool sconosciuto $tag in $path")
+          }
+          index++
+        }
+      }
+      return out
+    }
 
     /** Un filo inventato di ClasseViva: domande e risposte alternate, esiti `ok` come nell'engine. */
     fun thread(id: String, turns: Int = 2, content: String = "testo"): AiAssistImportThread =
