@@ -293,3 +293,12 @@ Nel giro 9 su `59d683c`, [F4c-verifica8-opus.md](revisioni/F4c-verifica8-opus.md
 1. **Separatori esterni discordanti (Sol Giro 9):** un separatore ai bordi del match viene rimosso solo se è il delimitatore esterno della run o di una parola non combaciata (`startIdx == 0 || !run[startIdx - 1].isSep` e `endIdx == runSize - 1 || !run[endIdx + 1].isSep`). Quando esiste già un separatore esterno fuori dal match, il separatore interno resta nel candidato: tutte e tre le varianti (`PRE_-AXQRZ-_POST` / `XXX--AXQRZ--YYY`, `PRE--AXQRZ--POST` / `XXX_-AXQRZ-_YYY`, `PRE_-AXQR--POST` / `XXX--AXQR--YYY`) vengono ora redatte preservando i delimitatori esterni e tutti i casi D-05 (`_prenotazione_`, `prefisso-AB-12_CD`, `s0-…-s12-extra`, `---`, `AB-12x`/`xAB-12`).
 2. **Filtro domanda zero-`substring` (`filterOutQuestionSpans` con `Sam<Int>`, Sol nota media `N8-3` + Opus `N9-3`):** sostituito `question.contains(out.substring(s, e))` con un automa dei suffissi generico `Sam<Int>` sui soli caratteri di `question` condivisi con le run candidate (sentinella `-1` fuori da UTF-16) e lookup `qMatched[e - 1 - rs] >= e - s` in O(1) per intervallo — zero allocazioni `substring` anche con 5.001 intervalli sovrapposti da 9.999 caratteri e domanda da 9.999 caratteri (`"z".repeat(9_999)` e `fiveKAs.dropLast(1) + "z"`).
 3. **Regressione aggiornata (`fieldD24SentOnceNeverStored`):** coperte tutte le varianti con separatori esterni discordanti sia nel turno reale `assist_ask` → Room WAL + scansione binaria UTF-8/UTF-16LE (12 sentinelle) sia nella prova diretta, più entrambe le prove da 5.000/10.000 `a` con domanda da 9.999 caratteri.
+
+- **Suite completa 3 moduli su `70219c1` (`pampai-f4c-full-tests-g10`, XML freschi `--rerun`):**
+  - `:core-assistant`: **868/868** PASS (116 XML, 0 fail/err/skip/stale)
+  - `:feature-assistant`: **182/182** PASS (35 XML, 0 fail/err/skip/stale)
+  - `:app`: **105/105** PASS (13 XML, 0 fail/err/skip/stale)
+  - **Totale: 1.155/1.155 PASS** (164 XML freschi, 0 stale).
+- **Doppio `SI UNISCE` unanime sullo stesso commit `70219c16005888cde6ac0ba7ffda68d783db45f1`:**
+  - Critico indipendente n. 1 (Sol `xhigh`): **`SI UNISCE`** ([F4c-verifica9-sol.md](revisioni/F4c-verifica9-sol.md))
+  - Critico indipendente n. 2 (Opus 5.5 `high`): **`SI UNISCE`** ([F4c-verifica9-opus.md](revisioni/F4c-verifica9-opus.md))
