@@ -39,8 +39,8 @@ class InMemorySearchBackend(
     markerValue = null
   }
 
-  override suspend fun clearRecents() = mutex.withLock {
-    recentsClearedCount++
+  override suspend fun clearRecents() {
+    mutex.withLock { recentsClearedCount++ }
   }
 
   override suspend fun count(): Int = mutex.withLock { documents.size }

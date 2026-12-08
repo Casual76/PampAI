@@ -80,7 +80,7 @@ class AriaIdentityResourcesTest {
     val activity = res("src/main/kotlin/dev/pampa/pampai/MainActivity.kt")
     val theme = activity.indexOf("PampaiTheme(settings = engine)")
     val warmUp = activity.indexOf("FluidAriaWarmUp()")
-    val startupPage = activity.indexOf("StartupPage(\n")
+    val startupPage = activity.indexOf("StartupPage(")
     val root = activity.indexOf("PampaiRoot(")
     assertTrue("PampaiTheme $theme < FluidAriaWarmUp $warmUp < PampaiRoot $root < StartupPage $startupPage", theme in 0 until warmUp && warmUp < root && root < startupPage)
   }

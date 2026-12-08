@@ -460,6 +460,7 @@ class PampaiSearchIndex(
       if (matches.isEmpty()) break
       for (match in matches) {
         val conversationId = match.attribute(PampaiSearchAttributes.ConversationId)?.toLongOrNull() ?: continue
+        if (!match.bodyMatched && conversationId in seenConversations) continue
         if (out.size >= limit && (!match.bodyMatched || conversationId !in titleOnlySlot)) continue
         val messageId = match.attribute(PampaiSearchAttributes.MessageId)?.toLongOrNull() ?: continue
         val conversation = conversations.getOrPut(conversationId) { db().conversations().get(conversationId) } ?: continue
