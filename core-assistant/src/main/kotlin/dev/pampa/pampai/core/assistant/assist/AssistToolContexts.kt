@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.ai.provider.ModelCapabilities
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
@@ -26,7 +27,8 @@ import javax.inject.Inject
 
 /**
  * F12.pampai.4a1 · Il contesto degli strumenti di una domanda di un'altra app: la superficie [Surface.ASSIST], **nessuna
- * azione** ([PampaiToolContext.actionsEnabled] falso in .4a1), da un'altra app, temporanea (niente da ricordare), il
+ * azione** di serie ([PampaiToolContext.actionsEnabled] falso; F12.pampai.4d: vero solo per le scritture confermate
+ * dell'app che chiede, col sì chiesto da [PampaiToolContext.confirmOverride]), da un'altra app, temporanea (niente da ricordare), il
  * segno non fidato dalla domanda, **niente schermo** (PA-21), nessuna conversazione (id -1), nessuna ricerca web del
  * fornitore (si passa dagli strumenti ammessi dalla tabella), mai «telefono bloccato».
  *
@@ -54,6 +56,10 @@ class AssistToolContexts @Inject constructor(
     connected: Set<String>,
     /** C1: la lingua gia' controllata ([AssistExecutor.safeLanguage]), la stessa della domanda e del sistema. */
     language: String = AssistExecutor.safeLanguage(call.language),
+    /** F12.pampai.4d: le scritture confermate dell'app che chiede (solo domande fidate, in primo piano, senza chat). */
+    actionsEnabled: Boolean = false,
+    /** F12.pampai.4d: il sì passa dal broker delle domande delle app, mai dal cancello della chat. */
+    confirmOverride: (suspend (String, String, String?) -> ConfirmationOutcome)? = null,
   ): PampaiToolContext = PampaiToolContext(
     app = context,
     zone = ZoneId.systemDefault(),
@@ -61,7 +67,7 @@ class AssistToolContexts @Inject constructor(
     now = System::currentTimeMillis,
     surface = Surface.ASSIST,
     mode = AskMode.TEXT,
-    actionsEnabled = false,
+    actionsEnabled = actionsEnabled,
     gate = gate,
     memory = memory,
     conversations = conversations,
@@ -86,6 +92,7 @@ class AssistToolContexts @Inject constructor(
     locked = false,
     fromExternalApp = true,
     untrustedInput = call.untrusted,
+    confirmOverride = confirmOverride,
   )
 
   companion object {
