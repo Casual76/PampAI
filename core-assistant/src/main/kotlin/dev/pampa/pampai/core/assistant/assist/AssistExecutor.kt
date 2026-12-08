@@ -12,7 +12,6 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRedaction
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
-import kotlinx.coroutines.Job
 import dev.antigravity.fluidengine.ai.orchestrator.Exchange
 import dev.antigravity.fluidengine.ai.provider.AiFileTokens
 import dev.antigravity.fluidengine.ai.provider.ContentPart
@@ -59,6 +58,7 @@ import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.pampa.pampai.core.assistant.bridge.SourceBridgePolicy
 import dev.pampa.pampai.core.assistant.db.UsageEventDao
 import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
@@ -70,6 +70,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
@@ -314,7 +315,14 @@ class AssistExecutor internal constructor(
     // solo per uno strumento remoto dell'app che chiede.
     val confirmOverride: (suspend (String, String, String?) -> ConfirmationOutcome)? = if (!allowConfirmedWrites) null else { tool, title, detail ->
       val owner = owners[tool]
-      if (owner == null || owner.packageName != call.caller.packageName) {
+      val expectedAuthority = call.caller.toolsAuthority
+      if (
+        owner == null ||
+        expectedAuthority == null ||
+        owner.packageName != call.caller.packageName ||
+        owner.authority != expectedAuthority ||
+        SourceBridgePolicy.protectedSource(owner)
+      ) {
         ConfirmationOutcome.REJECTED
       } else {
         val label = call.caller.label.takeIf { it.isNotBlank() } ?: owner.appLabel
@@ -1113,7 +1121,7 @@ class AssistExecutor internal constructor(
     )
     val confirming = if (!hasConfirmableTools) base else base.copy(
       totalBudgetMillis = total + CONFIRMATION_BUDGET_HEADROOM_MILLIS,
-      confirmationTimeoutMillis = AssistConfirmationBroker.DEFAULT_TIMEOUT_MILLIS,
+      confirmationTimeoutMillis = confirmations.timeoutMillis,
     )
     // Con strumenti il testo prima di una chiamata e' un preambolo («controllo…»): all'app va solo la risposta finale.
     return if (streamText) confirming else confirming.copy(publishMinChars = Int.MAX_VALUE, publishMinMillis = Long.MAX_VALUE)

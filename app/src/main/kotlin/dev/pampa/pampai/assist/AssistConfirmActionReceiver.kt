@@ -19,7 +19,9 @@ class AssistConfirmActionReceiver : BroadcastReceiver() {
     val token = runCatching { intent?.getStringExtra(EXTRA_TOKEN) }.getOrNull()
     val confirmed = runCatching { intent?.getBooleanExtra(EXTRA_CONFIRMED, false) ?: false }.getOrDefault(false)
     if (id <= 0L || token.isNullOrEmpty()) return
-    if (broker.resolve(id, token, confirmed)) {
+    val resolved = broker.resolve(id, token, confirmed)
+    // Pulisce la notifica anche se era stantia (dopo riavvio/scadenza), mai se un gettone errato colpisce una attiva.
+    if (resolved || broker.active.value?.id != id) {
       runCatching {
         context.getSystemService(NotificationManager::class.java)?.cancel(AndroidAssistConfirmationPresenter.notificationId(id))
       }

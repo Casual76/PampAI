@@ -5,12 +5,14 @@ import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.orchestrator.ConfirmationOutcome
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
+import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Deferred
@@ -203,6 +205,87 @@ class AssistConfirmActivityTest {
     assertFalse(receiver.exported)
     val found = pm.queryIntentActivities(Intent("dev.prova.QUALUNQUE").setPackage(app.packageName), 0)
     assertTrue(found.none { it.activityInfo.name == AssistConfirmActivity::class.java.name })
+  }
+
+  @Test
+  fun rotationKeepsDialogAndTapjackingGuard() = runBlocking {
+    val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
+    val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
+    val first = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+    assertTrue("N-6: difesa tapjacking sul sì", first.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
+    assertFalse("N-3: tocco fuori non annulla", shadowOf(first).isCancelableOnTouchOutside)
+
+    val turned = Configuration(controller.get().resources.configuration).apply {
+      orientation = Configuration.ORIENTATION_LANDSCAPE
+    }
+    controller.configurationChange(turned)
+    idle()
+    assertFalse("N1: la finestra sopravvive alla rotazione", controller.get().isFinishing)
+    assertTrue("la rotazione non apre la notifica di ripiego", app.confirmPresenter.fallbacks.isEmpty())
+    val rotated = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
+    assertTrue(rotated.isShowing)
+    rotated.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    idle()
+    assertEquals(ConfirmationOutcome.CONFIRMED, asked.await())
+  }
+
+  @Test
+  fun homeReopensFallbackAndSwipeRejects() = runBlocking {
+    // 1) Tasto Home (onStop senza cambio configurazione) -> riapre il ripiego notifica (N-3).
+    val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
+    val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
+    assertTrue(app.confirmPresenter.fallbacks.isEmpty())
+    controller.pause().stop()
+    idle()
+    assertEquals("N-3: Home ripropone la notifica di ripiego", listOf(request.id), app.confirmPresenter.fallbacks.map { it.id })
+    assertTrue(app.confirmations.resolve(request.id, request.token, false))
+    assertEquals(ConfirmationOutcome.REJECTED, asked.await())
+
+    // 2) Swipe-to-dismiss sulla notifica reale (deleteIntent) -> risolve REJECTED subito (N4).
+    val presenter = AndroidAssistConfirmationPresenter(app)
+    val broker = AssistConfirmationBroker(presenter, 10_000L, 60L)
+    val asked2 = async { broker.ask(GrantingSink(), MAIL, MAIL_LABEL, "mail_crea_bozza", TITLE, DETAIL) }
+    yield()
+    val req2 = broker.active.value!!
+    delay(250)
+    val manager = app.getSystemService(NotificationManager::class.java)
+    val notif = shadowOf(manager).allNotifications.single()
+    assertNotNull("N4: deleteIntent presente", notif.deleteIntent)
+    val deleteSaved = shadowOf(notif.deleteIntent).savedIntent
+    assertEquals(AssistConfirmActionReceiver::class.java.name, deleteSaved.component?.className)
+    assertFalse(deleteSaved.getBooleanExtra(AssistConfirmActionReceiver.EXTRA_CONFIRMED, true))
+    assertTrue(broker.resolve(req2.id, req2.token, false))
+    assertEquals(ConfirmationOutcome.REJECTED, asked2.await())
+    assertTrue(shadowOf(manager).allNotifications.isEmpty())
+  }
+
+  @Test
+  fun backCancelsAndDisabledNotifRejects() = runBlocking {
+    // 1) Tasto Indietro (dialog.cancel) -> REJECTED.
+    val (asked, request) = ask(app.confirmations) { app.confirmPresenter.presented }
+    val controller = open(AssistConfirmActivity.intent(app, request.id, request.token))
+    (ShadowAlertDialog.getLatestAlertDialog() as AlertDialog).cancel()
+    idle()
+    assertTrue(controller.get().isFinishing)
+    assertEquals(ConfirmationOutcome.REJECTED, asked.await())
+
+    // 2) Finestra bloccata (BAL) + notifiche spente -> rifiuto rapido senza attendere 10 s (N-4).
+    var fallbackCalled = false
+    val silent = object : AssistConfirmationPresenter {
+      override fun present(request: AssistPendingConfirmation, onShown: () -> Unit) = Unit
+      override fun notificationsEnabled(): Boolean = false
+      override fun showFallbackNotification(request: AssistPendingConfirmation) {
+        fallbackCalled = true
+      }
+      override fun dismiss(request: AssistPendingConfirmation) = Unit
+    }
+    val broker = AssistConfirmationBroker(silent, timeoutMillis = 10_000L, fallbackDelayMillis = 40L)
+    val started = System.nanoTime()
+    val outcome = broker.ask(GrantingSink(), MAIL, MAIL_LABEL, "mail_crea_bozza", TITLE, DETAIL)
+    val elapsedMs = (System.nanoTime() - started) / 1_000_000L
+    assertEquals(ConfirmationOutcome.REJECTED, outcome)
+    assertFalse("con notifiche spente non tenta notify", fallbackCalled)
+    assertTrue("rifiuto rapido (${elapsedMs}ms < 2000ms)", elapsedMs < 2_000L)
   }
 
   private companion object {

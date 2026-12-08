@@ -54,6 +54,9 @@ interface AssistConfirmationPresenter {
   /** La finestra non si e' vista in tempo (Android ha bloccato l'avvio dallo sfondo): la notifica ad alta priorita'. */
   fun showFallbackNotification(request: AssistPendingConfirmation)
 
+  /** Vero se le notifiche di ripiego sono attive sul dispositivo; falso quando il permesso e' spento (N-4). */
+  fun notificationsEnabled(): Boolean = true
+
   /** [request] e' chiusa (sì, no, scaduta, annullata): via la finestra e la notifica. */
   fun dismiss(request: AssistPendingConfirmation)
 
@@ -145,9 +148,7 @@ class AssistConfirmationBroker(
         val fallback = launch {
           delay(fallbackDelayMillis)
           // Una transizione sola: o la finestra si e' vista (SHOWN), o parte il ripiego (FALLBACK), mai tutte e due.
-          if (current.state.compareAndSet(PENDING, FALLBACK) && slot.get() === current) {
-            runCatching { presenter.showFallbackNotification(request) }
-          }
+          triggerFallback(current, fromState = PENDING)
         }
         runCatching { presenter.present(request) { shown(current) } }
         try {
@@ -162,10 +163,13 @@ class AssistConfirmationBroker(
         null -> ConfirmationOutcome.TIMEOUT
       }
     } finally {
-      // Anche annullata: la richiesta si chiude (nessun sì tardivo vale piu'), e la superficie sparisce.
-      current.answer.cancel()
-      slot.compareAndSet(current, null)
-      activeFlow.compareAndSet(request, null)
+      // Anche annullata: la richiesta si chiude (nessun sì tardivo vale piu'), e la superficie sparisce senza corse.
+      synchronized(current.lock) {
+        current.closed = true
+        current.answer.cancel()
+        slot.compareAndSet(current, null)
+        activeFlow.compareAndSet(request, null)
+      }
       runCatching { presenter.dismiss(request) }
     }
   }
@@ -173,11 +177,21 @@ class AssistConfirmationBroker(
   /** La richiesta attiva [id] col suo gettone [token], se e' ancora da decidere; null altrimenti. */
   fun current(id: Long, token: String): AssistPendingConfirmation? = matching(id, token)?.request
 
-  /** La finestra di [id] si vede: il ripiego non parte piu' per lei. Falso per una richiesta chiusa o un gettone sbagliato. */
+  /** La finestra di [id] si vede: il ripiego non parte piu' (o si chiude se era gia' partito). */
   fun markShown(id: Long, token: String): Boolean {
     val current = matching(id, token) ?: return false
     shown(current)
     return true
+  }
+
+  /**
+   * F12.pampai.4d (N-3): la finestra si e' chiusa senza risposta (es. tasto Home con `noHistory`): ripropone la notifica
+   * di ripiego cosi' la persona puo' ancora rispondere senza attendere 60 s a schermo vuoto (o rifiuta subito se le
+   * notifiche sono spente).
+   */
+  fun reopenFallback(id: Long, token: String): Boolean {
+    val current = matching(id, token) ?: return false
+    return triggerFallback(current, fromState = SHOWN)
   }
 
   /** Il sì ([confirmed] vero) o il no della persona per [id]. Vale una volta sola: poi, e con un gettone sbagliato, falso. */
@@ -187,7 +201,27 @@ class AssistConfirmationBroker(
   }
 
   private fun shown(current: Slot) {
-    if (slot.get() === current) current.state.compareAndSet(PENDING, SHOWN)
+    var clearFallback = false
+    synchronized(current.lock) {
+      if (current.closed || current.answer.isCompleted || slot.get() !== current) return
+      if (current.state.compareAndSet(PENDING, SHOWN)) return
+      if (current.state.compareAndSet(FALLBACK, SHOWN)) clearFallback = true
+    }
+    if (clearFallback) runCatching { presenter.dismiss(current.request) }
+  }
+
+  private fun triggerFallback(current: Slot, fromState: Int): Boolean {
+    synchronized(current.lock) {
+      if (current.closed || current.answer.isCompleted || slot.get() !== current) return false
+      if (!current.state.compareAndSet(fromState, FALLBACK)) return false
+      val enabled = runCatching { presenter.notificationsEnabled() }.getOrDefault(true)
+      if (!enabled) {
+        current.answer.complete(false)
+        return true
+      }
+      runCatching { presenter.showFallbackNotification(current.request) }
+      return true
+    }
   }
 
   private fun matching(id: Long, token: String): Slot? {
@@ -199,6 +233,8 @@ class AssistConfirmationBroker(
   }
 
   private class Slot(val request: AssistPendingConfirmation) {
+    val lock = Any()
+    @Volatile var closed = false
     val answer = CompletableDeferred<Boolean>()
     val state = AtomicInteger(PENDING)
     override fun toString(): String = "Slot(id=${request.id})"

@@ -726,6 +726,35 @@ class AssistMailAndConfirmationTest {
     assertTrue(bridge.runs.isEmpty())
   }
 
+  /** N-7/N2 + N3: Surface.ASSIST senza override fallisce chiuso; markShown tardivo rimuove la notifica di ripiego. */
+  @Test
+  fun assistSafetyFailClosedAndLateShown() = runBlocking {
+    val kit = ExecutorKit(context, db, scope)
+    val ctx = kit.contexts.create(assistCall(), kit.model.ready, summary = "", connected = emptySet(), actionsEnabled = true, confirmOverride = null)
+    val denied = ctx.confirmSafety("mail_crea_bozza", "Titolo", "Dettaglio")
+    assertNotNull("N-7: ASSIST senza override non passa mai da PampaiConfirmationGate", denied)
+    assertEquals("confirmation_not_granted", denied!!.result?.error?.code)
+    assertNull("cancello chat principale mai toccato", kit.harness.gate.current.value)
+
+    val presenter = ScriptedPresenter().apply {
+      show = false
+      answer = { null }
+    }
+    val broker = AssistConfirmationBroker(presenter, timeoutMillis = 5_000L, fallbackDelayMillis = 40L)
+    presenter.broker = broker
+    val sink = ConfirmSink()
+    val asked = async { broker.ask(sink, MAIL_DEBUG, MAIL_LABEL, "mail_crea_bozza", "Titolo", null) }
+    var spins = 0
+    while (presenter.fallbacks.isEmpty() && spins++ < 500) kotlinx.coroutines.delay(10)
+    assertEquals(1, presenter.fallbacks.size)
+    val req = presenter.fallbacks.single()
+    val dismissedBefore = presenter.dismissed.size
+    assertTrue("N3: markShown tardivo valido", broker.markShown(req.id, req.token))
+    assertEquals("N3: markShown tardivo pulisce subito il ripiego", dismissedBefore + 1, presenter.dismissed.size)
+    assertTrue(broker.resolve(req.id, req.token, true))
+    assertEquals(ConfirmationOutcome.CONFIRMED, asked.await())
+  }
+
   private companion object {
     const val MAIL_DEBUG = "dev.pampa.mail.debug"
     const val MAIL_LABEL = "Pampa Mail"

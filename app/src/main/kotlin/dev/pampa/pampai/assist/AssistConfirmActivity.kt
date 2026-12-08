@@ -33,12 +33,23 @@ class AssistConfirmActivity : Activity() {
   private var dialog: AlertDialog? = null
   private var watcher: CoroutineScope? = null
 
+  private class Retained(val id: Long, val token: String)
+
+  @Suppress("DEPRECATION")
+  override fun onRetainNonConfigurationInstance(): Any? {
+    val r = request ?: return null
+    val t = token ?: return null
+    return Retained(r.id, t)
+  }
+
+  @Suppress("DEPRECATION")
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val source = applicationContext as? AssistHostSource
-    val id = runCatching { intent?.getLongExtra(EXTRA_ID, NO_ID) ?: NO_ID }.getOrDefault(NO_ID)
-    val given = runCatching { intent?.getStringExtra(EXTRA_TOKEN) }.getOrNull()
-    // Gli extra sono letti: l'Activity resta con un intent senza (il gettone non resta in giro).
+    val retained = lastNonConfigurationInstance as? Retained
+    val id = retained?.id ?: runCatching { intent?.getLongExtra(EXTRA_ID, NO_ID) ?: NO_ID }.getOrDefault(NO_ID)
+    val given = retained?.token ?: runCatching { intent?.getStringExtra(EXTRA_TOKEN) }.getOrNull()
+    // Ripulisce gli extra sull'istanza corrente dell'Activity (i dati per una rotazione restano solo in memoria in Retained).
     setIntent(Intent(intent?.action))
     val broker = source?.assistConfirmations()
     val found = if (broker != null && id > 0L && !given.isNullOrEmpty()) broker.current(id, given) else null
@@ -61,6 +72,20 @@ class AssistConfirmActivity : Activity() {
     if (!broker.markShown(request.id, token)) close()
   }
 
+  override fun onStop() {
+    super.onStop()
+    // N-3: se la persona preme Home o cambia app senza rispondere (e `noHistory` chiude l'Activity), riapre la notifica
+    // di ripiego cosi' puo' comunque rispondere senza attendere 60 s a schermo vuoto. Su rotazione non parte.
+    if (!isChangingConfigurations) {
+      val broker = broker
+      val request = request
+      val token = token
+      if (broker != null && request != null && token != null) {
+        broker.reopenFallback(request.id, token)
+      }
+    }
+  }
+
   override fun onDestroy() {
     watcher?.cancel()
     watcher = null
@@ -74,14 +99,20 @@ class AssistConfirmActivity : Activity() {
   private fun show(request: AssistPendingConfirmation) {
     val message = listOfNotNull(request.title.takeIf { it.isNotBlank() }, request.detail?.takeIf { it.isNotBlank() })
       .joinToString("\n\n")
-    dialog = AlertDialog.Builder(this)
+    val shown = AlertDialog.Builder(this)
       .setTitle("${request.appLabel}: conferma")
       .setMessage(message)
       .setCancelable(true)
       .setPositiveButton(CONFIRM) { _, _ -> answer(true) }
       .setNegativeButton(CANCEL) { _, _ -> answer(false) }
       .setOnCancelListener { answer(false) }
-      .show()
+      .create()
+    // N-3: un tocco fuori per errore sopra l'app chiamante non deve annullare (Indietro e «Annulla» restano attivi).
+    shown.setCanceledOnTouchOutside(false)
+    shown.show()
+    // N-6: difesa tapjacking sul pulsante del sì.
+    shown.getButton(AlertDialog.BUTTON_POSITIVE)?.filterTouchesWhenObscured = true
+    dialog = shown
   }
 
   /** Se la richiesta non e' piu' quella attiva (decisa dalla notifica, scaduta, annullata), la finestra se ne va. */

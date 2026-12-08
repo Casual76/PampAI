@@ -33,6 +33,9 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
     runCatching { context.startActivity(intent) }
   }
 
+  override fun notificationsEnabled(): Boolean =
+    runCatching { context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != false }.getOrDefault(true)
+
   override fun showFallbackNotification(request: AssistPendingConfirmation) {
     runCatching {
       val manager = context.getSystemService(NotificationManager::class.java) ?: return
@@ -56,6 +59,12 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
         AssistConfirmActionReceiver.intent(context, request.id, request.token, confirmed = false),
         flags,
       )
+      val dismissed = PendingIntent.getBroadcast(
+        context,
+        requestCode(request.id, SLOT_DISMISS),
+        AssistConfirmActionReceiver.intent(context, request.id, request.token, confirmed = false),
+        flags,
+      )
       val title = "${request.appLabel}: ${request.title}"
       val detail = request.detail?.takeIf { it.isNotBlank() }
       // Sullo schermo bloccato solo la versione pubblica: niente oggetto ne' destinatari di una mail.
@@ -76,6 +85,7 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
         .setAutoCancel(true)
         .setOnlyAlertOnce(true)
         .setContentIntent(open)
+        .setDeleteIntent(dismissed)
         .addAction(0, CONFIRM_LABEL, confirm)
         .addAction(0, CANCEL_LABEL, cancel)
       manager.notify(notificationId(request.id), builder.build())
@@ -112,11 +122,12 @@ class AndroidAssistConfirmationPresenter(context: Context) : AssistConfirmationP
     private const val SLOT_OPEN = 0
     private const val SLOT_CONFIRM = 1
     private const val SLOT_CANCEL = 2
+    private const val SLOT_DISMISS = 3
 
     /** L'id della notifica della conferma [id]. */
     fun notificationId(id: Long): Int = NOTIFICATION_BASE + (id and 0xFFFF).toInt()
 
-    /** Tre `PendingIntent` diversi per conferma (aprire, sì, no): codici distinti, mai riusati fra due conferme vicine. */
-    private fun requestCode(id: Long, slot: Int): Int = ((id and 0x0FFF_FFFF).toInt() * 3) + slot
+    /** Quattro `PendingIntent` diversi per conferma (apri, sì, no, swipe-dismiss): mai riusati fra conferme vicine. */
+    private fun requestCode(id: Long, slot: Int): Int = ((id and 0x0FFF_FFFF).toInt() * 4) + slot
   }
 }

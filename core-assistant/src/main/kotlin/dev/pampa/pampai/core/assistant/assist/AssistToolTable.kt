@@ -43,9 +43,6 @@ object AssistToolTable {
   /** Quanti involucri si attraversano al piu' (come l'orchestratore dell'engine); oltre, lo strumento non e' una lettura. */
   private const val MAX_DEPTH = 8
 
-  /** Le build di sviluppo di Pampa Mail (come `AiAssistPolicy.DEV_SUFFIXES`). */
-  private val MAIL_DEV_SUFFIXES = listOf(".debug", ".dev")
-
   /** Lo strumento vero sotto gli involucri (la traccia, la guardia dell'engine); [tool] se la catena non finisce. */
   fun base(tool: AiTool<*>): AiTool<*> = chain(tool)?.last() ?: tool
 
@@ -110,7 +107,7 @@ object AssistToolTable {
    * l'ospite accetta solo in una PampAI di sviluppo): niente web, niente contenuti remoti.
    */
   fun isMailCaller(packageName: String): Boolean =
-    packageName == AiAssistPolicy.MailPackage || MAIL_DEV_SUFFIXES.any { packageName == AiAssistPolicy.MailPackage + it }
+    packageName == AiAssistPolicy.MailPackage || AiAssistPolicy.DEV_SUFFIXES.any { packageName == AiAssistPolicy.MailPackage + it }
 
   /** Il gruppo [groupId] c'e' in [catalog], con una catena di padri che finisce senza cicli (C8). */
   private fun validGroupChain(catalog: RemoteCatalog, groupId: String): Boolean {

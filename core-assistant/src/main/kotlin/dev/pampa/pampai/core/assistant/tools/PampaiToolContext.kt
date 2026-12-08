@@ -133,9 +133,14 @@ class PampaiToolContext(
    * legarli voleva dire bloccare la memoria per un motivo che non c'entra.
    */
   suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? {
-    // F12.pampai.4d: con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni fidate).
+    // F12.pampai.4d (N-7/N2): con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni
+    // fidate). Su [Surface.ASSIST] senza override fallisce comunque chiuso (mai ricaduta su PampaiConfirmationGate).
     val override = confirmOverride
-    val outcome = if (override != null) override(tool, title, detail) else gate.ask(tool, title, detail)
+    val outcome = when {
+      override != null -> override(tool, title, detail)
+      surface == Surface.ASSIST -> ConfirmationOutcome.REJECTED
+      else -> gate.ask(tool, title, detail)
+    }
     return when (outcome) {
       ConfirmationOutcome.CONFIRMED -> null
       else -> ToolOutput(PampaiConfirmationGate.outcomeText(outcome), result = dev.antigravity.fluidengine.ai.tools.ToolResultDetails(
