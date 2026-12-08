@@ -634,10 +634,12 @@ class AssistExecutor internal constructor(
    * G2-01 (D-24): se il turno al modello includeva il blocco `<field-FENCE>…</field-FENCE>` montato dall'host in coda
    * a `prompt.user`, spoglia dalla risposta persistita prima di qualunque scrittura in Room/WAL:
    * - blocchi `<field-FENCE>…</field-FENCE>` completi, blocchi aperti e troncati (`<field-FENCE>…$`) e tag orfani;
-   * - eco letterali dell'intero campo (>= 4 char, con confini di parola sotto 8 char) e di ogni riga (>= 8 char);
-   * - token/prefissi identificativi esclusivi del campo (assenti da [question]): token con cifre >= 4 char e prefissi/
-   *   sottosequenze multi-segmento su `-`/`_` (es. `ALFA-8927` di `ALFA-8927-ZETA`) cosi' nemmeno una citazione parziale
-   *   del campo sul ramo `OutcomeDone` entra in Room o WAL, preservando il resto della risposta (`D-05`).
+   * - eco letterali dell'intero campo (>= 4 char, con confini alfanumerici sotto 8 char) e delle righe (>= 8 char)
+   *   presenti nella risposta ed esclusive del campo;
+   * - token identificativi (con cifre >= 4 char o composti con `-`/`_` >= 6 char) che compaiono nella risposta e nel
+   *   campo su confini di segmento (inclusi prefissi/sottosequenze con separatori misti `-` e `_`, es. `AB-12_CD` o
+   *   `12_CD-EF` di `AB-12_CD-EF`), lasciando intatte le parole comuni della risposta (`D-05`) e senza mai enumerare
+   *   coppie O(p^2) sui token del campo.
    */
   internal fun scrubFieldEcho(
     answer: String,
@@ -656,29 +658,41 @@ class AssistExecutor internal constructor(
     if (fieldText.length >= FIELD_SHORT_MIN_CHARS) {
       out = replaceFieldFragment(out, fieldText)
     }
-    if (fieldText.isNotEmpty()) {
+    if (fieldText.isNotEmpty() && out.isNotEmpty()) {
       val fragments = LinkedHashSet<String>()
       fieldText.lineSequence()
         .map { it.trim() }
-        .filter { it.length >= FIELD_LINE_MIN_CHARS && !question.contains(it) }
+        .filter { it.length >= FIELD_LINE_MIN_CHARS && out.contains(it) && !question.contains(it) }
         .forEach(fragments::add)
-      // Token identificativi / composti con `-` o `_` (e loro prefissi/sottosequenze multi-segmento) esclusivi del campo.
-      FIELD_TOKEN_REGEX.findAll(fieldText).map { it.value }.forEach { token ->
-        val hasDigit = token.any { it.isDigit() }
-        if ((hasDigit && token.length >= FIELD_SHORT_MIN_CHARS) || token.length >= FIELD_LINE_MIN_CHARS) {
-          if (!question.contains(token)) fragments += token
+      // Scansiona i token identificativi presenti in `out` verificandoli contro `fieldText` su confini di segmento:
+      // conserva i separatori originali misti (`-`/`_`), evita costi O(p^2) su campi con migliaia di segmenti e
+      // preserva le parole comuni della risposta (D-05).
+      val seenTokens = LinkedHashSet<String>()
+      val seenCands = LinkedHashSet<String>()
+      var subtokenProbes = 0
+      FIELD_TOKEN_REGEX.findAll(out).map { it.value }.forEach { token ->
+        if (!seenTokens.add(token) || question.contains(token)) return@forEach
+        if (isEligibleFieldToken(token) && occursAtSegmentBoundary(fieldText, token)) {
+          fragments += token
+          return@forEach
         }
-        val parts = token.split('-', '_')
-        if (parts.size >= 2) {
-          for (start in parts.indices) {
-            for (end in (start + 1) until parts.size) {
-              val sub = parts.subList(start, end + 1).joinToString("-")
-              val subUnd = parts.subList(start, end + 1).joinToString("_")
-              for (cand in listOf(sub, subUnd)) {
-                if (cand in token && cand.length >= FIELD_SUBTOKEN_MIN_CHARS && !question.contains(cand)) {
-                  fragments += cand
-                }
-              }
+        val seps = ArrayList<Int>()
+        for (i in token.indices) {
+          if (token[i] == '-' || token[i] == '_') seps += i
+        }
+        if (seps.isNotEmpty() && seps.size <= MAX_ANSWER_TOKEN_SEPS && subtokenProbes < MAX_SUBTOKEN_PROBES) {
+          val bounds = IntArray(seps.size + 2)
+          bounds[0] = -1
+          for (k in seps.indices) bounds[k + 1] = seps[k]
+          bounds[seps.size + 1] = token.length
+          for (i in 0 until bounds.size - 1) {
+            for (j in (i + 1) until bounds.size) {
+              if (subtokenProbes >= MAX_SUBTOKEN_PROBES) break
+              val cand = token.substring(bounds[i] + 1, bounds[j])
+              if (cand.length == token.length || !isEligibleFieldToken(cand) || question.contains(cand)) continue
+              if (!seenCands.add(cand)) continue
+              subtokenProbes++
+              if (occursAtSegmentBoundary(fieldText, cand)) fragments += cand
             }
           }
         }
@@ -690,11 +704,30 @@ class AssistExecutor internal constructor(
     return out
   }
 
+  private fun isEligibleFieldToken(token: String): Boolean {
+    if (token.length >= FIELD_SHORT_MIN_CHARS && token.any { it.isDigit() }) return true
+    return token.length >= FIELD_SUBTOKEN_MIN_CHARS && (token.indexOf('-') >= 0 || token.indexOf('_') >= 0)
+  }
+
+  private fun occursAtSegmentBoundary(fieldText: String, fragment: String): Boolean {
+    var from = 0
+    while (from <= fieldText.length - fragment.length) {
+      val idx = fieldText.indexOf(fragment, from)
+      if (idx < 0) return false
+      val leftOk = idx == 0 || !fieldText[idx - 1].isLetterOrDigit()
+      val end = idx + fragment.length
+      val rightOk = end == fieldText.length || !fieldText[end].isLetterOrDigit()
+      if (leftOk && rightOk) return true
+      from = idx + 1
+    }
+    return false
+  }
+
   private fun replaceFieldFragment(text: String, fragment: String): String =
     if (fragment.length >= FIELD_LINE_MIN_CHARS) {
       text.replace(fragment, FIELD_REDACTED_PLACEHOLDER)
     } else {
-      text.replace(Regex("(?<![\\p{L}\\p{N}_])${Regex.escape(fragment)}(?![\\p{L}\\p{N}_])"), FIELD_REDACTED_PLACEHOLDER)
+      text.replace(Regex("(?<![\\p{L}\\p{N}])${Regex.escape(fragment)}(?![\\p{L}\\p{N}])"), FIELD_REDACTED_PLACEHOLDER)
     }
 
   /** F12.pampai.4c: la storia dei turni riusciti di una chat di testo, pronta a ricostruire `Conversation` col sigillo. */
@@ -963,6 +996,8 @@ class AssistExecutor internal constructor(
     private const val FIELD_SHORT_MIN_CHARS = 4
     private const val FIELD_SUBTOKEN_MIN_CHARS = 6
     private const val FIELD_LINE_MIN_CHARS = 8
+    private const val MAX_ANSWER_TOKEN_SEPS = 12
+    private const val MAX_SUBTOKEN_PROBES = 512
     private const val FIELD_REDACTED_PLACEHOLDER = "[testo del campo non salvato]"
 
     /** Un'etichetta di lingua BCP-47 corta: `it`, `en`, `fil`, `en-GB`, `pt-BR`, `zh-Hant`. Niente altro. */

@@ -492,33 +492,83 @@ class AssistTextChatEndToEndTest {
     assertFalse("lastAnswer senza prefisso campo su Ferma", after3.lastAnswer.orEmpty().contains(cancelPrefix))
     assertEquals("risposta parziale di turno interrotto con campo non salvata", "", k.store.turns(chatId).last().answer)
 
-    // 5. G2-01 + G2-02 incrociati: campo `ALFA-8927-ZETA` con modello che chiude con `done` emettendo il solo prefisso
-    //    nudo `ALFA-8927` (`Ho letto ALFA-8927 e rispondo alla domanda.`) in entrambi gli ordini del watchdog:
-    //    (a) `put(timeout)` prima di `appendTurn(done)` e (b) `appendTurn(done)` prima di `put(timeout)` — ZERO tracce di
-    //    `ALFA-8927` in `assist_chat_turns`, `lastAnswer` o nel WAL!
+    // 5. G2-01 (separatori misti `AB-12_CD-EF`, prefissi `AB-12_CD` / `12_CD-EF`) + Opus R6-01 (D-05 parole comuni >= 8
+    //    lettere come `prenotazione` preservate) attraverso il percorso REALE `assist_ask` -> `saveTextTurn` ->
+    //    `scrubFieldEcho` -> `appendTurn` -> Room + WAL!
+    val mixedField = "AB-12_CD-EF"
+    val mixedPrefix = "AB-12_CD"
+    val mixedSuffix = "12_CD-EF"
+    k.model.stream = {
+      listOf(
+        FakeModel.text("Ho letto $mixedPrefix e $mixedSuffix, la prenotazione è confermata e rispondo alla domanda."),
+        FakeModel.finish(),
+      )
+    }
+    val start4 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    assertEquals("done", k.events(start4.str("requestId")!!).last().str("type"))
+    val after4 = k.awaitChat(chatId) { it.questions == 4 }
+    val turn4 = k.store.turns(chatId).last()
+    listOf(mixedField, mixedPrefix, mixedSuffix).forEach { frag ->
+      assertFalse("lastAnswer senza '$frag' (separatori misti)", after4.lastAnswer.orEmpty().contains(frag))
+      assertFalse("turn4.answer senza '$frag' (separatori misti)", turn4.answer.contains(frag))
+    }
+    assertTrue("lastAnswer conserva parola comune 'prenotazione' e risposta (D-05)", after4.lastAnswer.orEmpty().contains("la prenotazione è confermata e rispondo alla domanda."))
+    assertTrue("turn4.answer conserva parola comune 'prenotazione' e risposta (D-05)", turn4.answer.contains("la prenotazione è confermata e rispondo alla domanda."))
+
+    // Verifica diretta D-05 su `ALFA-8927-ZETA prenotazione` (R6-01) e assenza di blowup O(p^2) su token da 5.000 segmenti.
     val promptField = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
       dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
         "Rispondi alla domanda",
       ),
-      field = cancelField,
+      field = "$cancelField prenotazione",
     )
-    val scrubbedDone = k.exec.executor.scrubFieldEcho("Ho letto $cancelPrefix e rispondo alla domanda.", promptField, "Rispondi alla domanda")
+    val scrubbedDone = k.exec.executor.scrubFieldEcho("Ho letto $cancelPrefix, la prenotazione è confermata.", promptField, "Rispondi alla domanda")
     assertFalse("scrubFieldEcho toglie prefisso nudo anche su done", scrubbedDone.contains(cancelPrefix))
-    assertTrue("risposta di Aria conservata per D-05", scrubbedDone.contains("e rispondo alla domanda."))
+    assertTrue("scrubFieldEcho preserva parola comune >= 8 char (R6-01 D-05)", scrubbedDone.contains("la prenotazione è confermata."))
+
+    val hugeSegmentedField = (1..5_000).joinToString("-") { if (it % 2 == 0) "a" else "b" }
+    val promptHuge = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = hugeSegmentedField,
+    )
+    assertEquals(
+      "Va bene, procedi pure.",
+      k.exec.executor.scrubFieldEcho("Va bene, procedi pure.", promptHuge, "Rispondi alla domanda"),
+    )
+
+    // 6. G2-01 + G2-02 incrociati col watchdog in entrambi gli ordini (`put(timeout) -> appendTurn(done)` e
+    //    `appendTurn(done) -> put(timeout)`) su Room WAL reale — ZERO tracce di `ALFA-8927` o `AB-12_CD`!
+    val promptMixed = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = "$mixedField $cancelField prenotazione",
+    )
+    val scrubbedMixed = k.exec.executor.scrubFieldEcho("Ho letto $mixedPrefix e $cancelPrefix, la prenotazione è confermata.", promptMixed, "Rispondi alla domanda")
+    assertFalse("scrubFieldEcho toglie prefisso misto", scrubbedMixed.contains(mixedPrefix))
+    assertFalse("scrubFieldEcho toglie prefisso trattini", scrubbedMixed.contains(cancelPrefix))
+    assertTrue("scrubFieldEcho conserva risposta D-05", scrubbedMixed.contains("la prenotazione è confermata."))
 
     // (a) put(timeout) prima di appendTurn(done, clearAnswerOnTimeout = true)
     val reqWdBefore = "req-d24-wd-before"
     k.store.put(
       k.store.chat(chatId)!!.toRecord().copy(
-        questions = 4,
+        questions = 5,
         lastAtMillis = System.currentTimeMillis(),
-        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q4", "Ho letto $cancelPrefix", "timeout", reqWdBefore),
+        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", "Ho letto $mixedPrefix $cancelPrefix", "timeout", reqWdBefore),
       ),
     )
     k.store.appendTurn(
-      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis(), origin = "app", question = "Q4", answer = scrubbedDone, outcome = "done", untrusted = false, fence = null, requestId = reqWdBefore),
-      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q4", scrubbedDone, "done", reqWdBefore),
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis(), origin = "app", question = "Q5", answer = scrubbedMixed, outcome = "done", untrusted = false, fence = null, requestId = reqWdBefore),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", scrubbedMixed, "done", reqWdBefore),
       clearAnswerOnTimeout = true,
     )
     assertEquals("timeout", k.store.chat(chatId)!!.lastOutcome)
@@ -528,25 +578,27 @@ class AssistTextChatEndToEndTest {
     // (b) appendTurn(done) ripulito prima di put(timeout)
     val reqWdAfter = "req-d24-wd-after"
     k.store.appendTurn(
-      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis() + 10L, origin = "app", question = "Q5", answer = scrubbedDone, outcome = "done", untrusted = false, fence = null, requestId = reqWdAfter),
-      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", scrubbedDone, "done", reqWdAfter),
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis() + 10L, origin = "app", question = "Q6", answer = scrubbedMixed, outcome = "done", untrusted = false, fence = null, requestId = reqWdAfter),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q6", scrubbedMixed, "done", reqWdAfter),
       clearAnswerOnTimeout = true,
     )
     k.store.put(
       k.store.chat(chatId)!!.toRecord().copy(
-        questions = 6,
+        questions = 7,
         lastAtMillis = System.currentTimeMillis() + 10L,
-        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", "Ho letto $cancelPrefix", "timeout", reqWdAfter),
+        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q6", "Ho letto $mixedPrefix $cancelPrefix", "timeout", reqWdAfter),
       ),
     )
     assertEquals("timeout", k.store.chat(chatId)!!.lastOutcome)
-    assertFalse("lastAnswer senza prefisso in ordine append->put", k.store.chat(chatId)!!.lastAnswer.orEmpty().contains(cancelPrefix))
-    assertFalse("turn5.answer senza prefisso in ordine append->put", k.store.turns(chatId).last().answer.contains(cancelPrefix))
+    listOf(mixedPrefix, cancelPrefix).forEach { frag ->
+      assertFalse("lastAnswer senza '$frag' in ordine append->put", k.store.chat(chatId)!!.lastAnswer.orEmpty().contains(frag))
+      assertFalse("turn6.answer senza '$frag' in ordine append->put", k.store.turns(chatId).last().answer.contains(frag))
+    }
 
-    // 6. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
+    // 7. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
     val walFile = context.getDatabasePath("$dbName-wal")
     assertTrue("file WAL effettivamente presente su disco", walFile.isFile)
-    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix)
+    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix, mixedField, mixedPrefix, mixedSuffix)
     listOf(
       context.getDatabasePath(dbName),
       walFile,
