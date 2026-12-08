@@ -47,8 +47,9 @@ data class AssistImportedThreadEntity(
 
 /**
  * F12.pampai.19 · Metadati di un filo importato senza caricare `turnsJson` intero in una `CursorWindow` Android (2 MiB):
- * `turnsChars` e' il numero di caratteri Unicode (`length(turnsJson)` in SQLite) usato per leggere il JSON a fette con
- * [AssistImportedThreadDao.turnsSlice] dentro la stessa transazione.
+ * `turnsChars` e' il numero di caratteri Unicode (`length(turnsJson)` in SQLite), `turnsBytes` e' la lunghezza reale in
+ * byte (`length(CAST(turnsJson AS BLOB))`) e `hasNul` rileva eventuali byte `0x00` (che farebbero troncare `length`/`substr`
+ * in SQLite nascondendo una coda corrotta, G2-03).
  *
  * SEC-35: mai `externalId`, `chatId` o `title` in [toString].
  */
@@ -60,8 +61,11 @@ data class AssistImportedThreadMeta(
   val createdAtMillis: Long,
   val updatedAtMillis: Long,
   val turnsChars: Int,
+  val turnsBytes: Int,
+  val hasNul: Boolean,
 ) {
-  override fun toString(): String = "AssistImportedThreadMeta(createdAt=$createdAtMillis, updatedAt=$updatedAtMillis, chars=$turnsChars)"
+  override fun toString(): String =
+    "AssistImportedThreadMeta(createdAt=$createdAtMillis, updatedAt=$updatedAtMillis, chars=$turnsChars, bytes=$turnsBytes, hasNul=$hasNul)"
 }
 
 /**
@@ -72,19 +76,25 @@ data class AssistImportedThreadMeta(
 @Dao
 interface AssistImportedThreadDao {
   @Query(
-    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, " +
+      "length(turnsJson) AS turnsChars, length(CAST(turnsJson AS BLOB)) AS turnsBytes, " +
+      "(instr(CAST(turnsJson AS BLOB), X'00') > 0) AS hasNul " +
       "FROM assist_imported_threads WHERE owner = :owner AND externalId = :externalId",
   )
   suspend fun getMeta(owner: String, externalId: String): AssistImportedThreadMeta?
 
   @Query(
-    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, " +
+      "length(turnsJson) AS turnsChars, length(CAST(turnsJson AS BLOB)) AS turnsBytes, " +
+      "(instr(CAST(turnsJson AS BLOB), X'00') > 0) AS hasNul " +
       "FROM assist_imported_threads WHERE chatId = :chatId",
   )
   suspend fun metaByChatId(chatId: String): AssistImportedThreadMeta?
 
   @Query(
-    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, " +
+      "length(turnsJson) AS turnsChars, length(CAST(turnsJson AS BLOB)) AS turnsBytes, " +
+      "(instr(CAST(turnsJson AS BLOB), X'00') > 0) AS hasNul " +
       "FROM assist_imported_threads WHERE owner = :owner ORDER BY createdAtMillis ASC, externalId ASC",
   )
   suspend fun metaByOwner(owner: String): List<AssistImportedThreadMeta>

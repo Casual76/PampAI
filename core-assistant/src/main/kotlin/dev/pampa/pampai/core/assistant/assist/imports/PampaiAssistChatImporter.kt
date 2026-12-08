@@ -92,10 +92,10 @@ class PampaiAssistChatImporter internal constructor(
       return AiAssistImportSave.Imported
     }
 
-    if (existing.createdAtMillis < 0L || existing.updatedAtMillis < existing.createdAtMillis) {
+    if (existing.createdAtMillis < 0L || existing.updatedAtMillis < existing.createdAtMillis || existing.hasNul || existing.turnsBytes <= 0) {
       throw IllegalStateException("fotografia del filo illeggibile")
     }
-    val turnsJson = readTurnsJson(imported, owner, thread.externalId, existing.turnsChars)
+    val turnsJson = readTurnsJson(imported, owner, thread.externalId, existing.turnsChars, existing.turnsBytes)
     val existingTurns = decodeTurns(turnsJson)
     val stored = AiAssistImportThread(existing.externalId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, existingTurns)
     val hasLocalPampaiTurns = chats.hasTurnWithOrigin(existing.chatId, AiAssistChatTurn.OriginPampai)
@@ -180,12 +180,17 @@ class PampaiAssistChatImporter internal constructor(
     private const val MAX_ID_CHARS = 256
     private const val MAX_OUTCOME_CHARS = 64
 
-    /** Ricompone `turnsJson` a fette SQLite `substr` (indici 1-based in punti di codice Unicode) nella stessa transazione. */
+    /**
+     * Ricompone `turnsJson` a fette SQLite `substr` (indici 1-based in punti di codice Unicode) nella stessa transazione.
+     * Verifica sia i punti di codice (`length(turnsJson)`) sia la lunghezza reale in byte UTF-8
+     * (`length(CAST(turnsJson AS BLOB))`) e l'assenza di `U+0000` (G2-03).
+     */
     internal suspend fun readTurnsJson(
       dao: AssistImportedThreadDao,
       owner: String,
       externalId: String,
       totalCodePoints: Int,
+      expectedBytes: Int? = null,
       sliceCodePoints: Int = TURNS_SLICE_CODE_POINTS,
     ): String {
       if (totalCodePoints <= 0) throw IllegalStateException("fotografia del filo illeggibile")
@@ -201,7 +206,10 @@ class PampaiAssistChatImporter internal constructor(
         offset += cp
       }
       val out = sb.toString()
-      if (out.codePointCount(0, out.length) != totalCodePoints) {
+      if (out.codePointCount(0, out.length) != totalCodePoints || '\u0000' in out) {
+        throw IllegalStateException("fotografia del filo illeggibile")
+      }
+      if (expectedBytes != null && out.encodeToByteArray().size != expectedBytes) {
         throw IllegalStateException("fotografia del filo illeggibile")
       }
       return out

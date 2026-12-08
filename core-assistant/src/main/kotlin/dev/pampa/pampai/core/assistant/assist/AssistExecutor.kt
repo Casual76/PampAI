@@ -1357,11 +1357,11 @@ class AssistExecutor internal constructor(
     internal const val ORPHAN_ANSWER_PLACEHOLDER = "[Nessuna risposta salvata]"
 
     /**
-     * F12.pampai.19 (Sol #3, Opus N1/N2): ricostruisce la [Conversation] dai turni riusciti piegando eventuali turni
-     * orfani (`User` senza risposta o `Assistant` senza domanda) in scambi validi non vuoti e alternati `User -> Assistant`.
-     * Cosi' tutti e tre i percorsi dell'engine (`HistoryCompactor.replay`, `compact`, `shortened`) non emettono mai
-     * `Message.User("")` o `Message.Assistant("")` e rispettano l'alternanza dei ruoli dei fornitori; i turni accoppiati
-     * v5 restano identici.
+     * F12.pampai.19 (Sol #3 / G2-01 / G2-02, Opus N1/N2): ricostruisce la [Conversation] dai turni riusciti in O(N) con
+     * **uno scambio separato per turno** (mai accorpamenti non limitati che impedirebbero a `foldPoint`/`compact`/`shortened`
+     * di tagliare sotto budget) e `trimStart()` su domanda e risposta (cosi' `compact` con `answer.take(600)` non produce
+     * mai una stringa di soli spazi anche se una risposta importata comincia con 600 spazi, lasciando intatti DB e coppie v5).
+     * Ogni scambio ha domanda e risposta non vuote e alternanza `User -> Assistant` su `replay`, `compact` e `shortened`.
      */
     internal fun buildTextChatConversation(
       createdAtMillis: Long,
@@ -1369,68 +1369,21 @@ class AssistExecutor internal constructor(
       providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
     ): Conversation {
       val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
-      var pendingUser: String? = null
-      var pendingAt = createdAtMillis
-      var pendingFence: String? = null
-
-      fun flushPendingUser() {
-        val q = pendingUser ?: return
-        conversation.exchanges += Exchange(q, ORPHAN_ANSWER_PLACEHOLDER, emptyList(), providerId, pendingAt, fence = pendingFence)
-        pendingUser = null
-        pendingFence = null
-      }
-
       doneTurns.forEach { t ->
-        val hasQuestion = t.question.isNotBlank()
-        val hasAnswer = t.answer.isNotBlank()
+        val cleanQ = t.question.trimStart()
+        val cleanA = t.answer.trimStart()
+        val hasQuestion = cleanQ.isNotEmpty()
+        val hasAnswer = cleanA.isNotEmpty()
         if (!hasQuestion && !hasAnswer) return@forEach
         val fence = t.fence?.takeIf { t.untrusted }
-        val qText = if (hasQuestion) {
-          fence?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
+        val question = if (hasQuestion) {
+          fence?.let { f -> "<request-$f>\n$cleanQ\n</request-$f>" } ?: cleanQ
         } else {
-          ""
+          ORPHAN_USER_PLACEHOLDER
         }
-        when {
-          hasQuestion && hasAnswer -> {
-            val combinedQ = if (pendingUser != null && pendingFence == fence) {
-              val merged = "$pendingUser\n\n$qText"
-              pendingUser = null
-              pendingFence = null
-              merged
-            } else {
-              flushPendingUser()
-              qText
-            }
-            conversation.exchanges += Exchange(combinedQ, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
-          }
-          hasQuestion -> {
-            if (pendingUser != null && pendingFence == fence) {
-              pendingUser = "$pendingUser\n\n$qText"
-              pendingAt = maxOf(pendingAt, t.createdAtMillis)
-            } else {
-              flushPendingUser()
-              pendingUser = qText
-              pendingAt = t.createdAtMillis
-              pendingFence = fence
-            }
-          }
-          else -> {
-            if (pendingUser != null) {
-              val q = pendingUser!!
-              val f = pendingFence
-              pendingUser = null
-              pendingFence = null
-              conversation.exchanges += Exchange(q, t.answer, emptyList(), providerId, maxOf(pendingAt, t.createdAtMillis), fence = f)
-            } else if (conversation.exchanges.isNotEmpty() && conversation.exchanges.last().fence == fence) {
-              val prev = conversation.exchanges.removeAt(conversation.exchanges.lastIndex)
-              conversation.exchanges += prev.copy(answer = "${prev.answer}\n\n${t.answer}", atMillis = maxOf(prev.atMillis, t.createdAtMillis))
-            } else {
-              conversation.exchanges += Exchange(ORPHAN_USER_PLACEHOLDER, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
-            }
-          }
-        }
+        val answer = if (hasAnswer) cleanA else ORPHAN_ANSWER_PLACEHOLDER
+        conversation.exchanges += Exchange(question, answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
       }
-      flushPendingUser()
       return conversation
     }
   }
