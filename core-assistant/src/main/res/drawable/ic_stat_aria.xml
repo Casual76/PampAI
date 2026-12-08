@@ -1,15 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- L'icona piccola delle notifiche: l'orb di Aria, in bianco, come vuole la barra di stato. -->
+<!--
+  F12.pampai.6a (PA-07) · L'icona piccola delle notifiche: la Perla ferma di Aria in un colore solo, in bianco come vuole
+  la barra di stato. Sono le due gocce di `fluid_aria_mark_mono` di engine-ai-ui (la grande in (10,32; 13,68) col raggio
+  di 7,2 dp, la piccola in (19,2; 4,8) col raggio di 2,4 dp): :core-assistant non vede le risorse di engine-ai-ui, e la
+  prova `AriaIdentityResourcesTest` tiene i due disegni uguali.
+-->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-  <path
-      android:pathData="M12,12m-9,0a9,9 0,1 1,18 0a9,9 0,1 1,-18 0"
-      android:fillColor="#FFFFFFFF"
-      android:fillAlpha="0.35" />
-  <path
-      android:pathData="M12,12m-6,0a6,6 0,1 1,12 0a6,6 0,1 1,-12 0"
-      android:fillColor="#FFFFFFFF" />
+  <path android:fillColor="#FFFFFFFF"
+      android:pathData="M3.12,13.68a7.2,7.2 0,1 0,14.4 0a7.2,7.2 0,1 0,-14.4 0z" />
+  <path android:fillColor="#FFFFFFFF"
+      android:pathData="M16.8,4.8a2.4,2.4 0,1 0,4.8 0a2.4,2.4 0,1 0,-4.8 0z" />
 </vector>

@@ -39,6 +39,7 @@ import dev.pampa.pampai.core.assistant.startup.FreshStart
 import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.EntryRequest
+import dev.antigravity.fluidengine.aiui.aria.FluidAriaWarmUp
 import dev.pampa.pampai.feature.assistant.PampaiRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import javax.inject.Inject
@@ -154,6 +155,9 @@ class MainActivity : ComponentActivity() {
             notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
           }
         } else {
+          // F12.pampai.6a (PA-07): mentre i dati si preparano, il programma della Perla di Aria si compila fuori schermo
+          // (non disegna e non occupa spazio, non tocca il database): la Perla della chat arriva senza un fotogramma vuoto.
+          FluidAriaWarmUp()
           StartupPage(
             screen = screen,
             busy = switching,

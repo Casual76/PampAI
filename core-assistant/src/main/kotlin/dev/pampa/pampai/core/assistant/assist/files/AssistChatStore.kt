@@ -22,11 +22,13 @@ import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.AssistPendingFileDeleteEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.usable
 import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -89,6 +91,11 @@ class AssistChatStore internal constructor(
   private val copies: () -> dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileStorage? = { null },
   /** L3/R2: conteggio pagine PDF al confine di [put], cosi' un PDF intero non tagliato non entra mai in Room. */
   private val pdfPages: () -> AiAssistPdfPages? = { null },
+  /**
+   * F12.pampai.6a · La ricerca di «Dalle app» (`engine-search`): ogni chat scritta entra nell'indice, ogni chat tolta
+   * (anche da una revoca o da «Svuota tutto») ne esce subito. Null: nessun indice (le prove di .4b/.4c/.19).
+   */
+  private val search: () -> PampaiSearchEngine? = { null },
 ) : AiAssistChatStore, AssistPendingDeletes {
 
   @Inject constructor(
@@ -96,6 +103,7 @@ class AssistChatStore internal constructor(
     startup: DataStartup,
     storage: dagger.Lazy<PampaiAssistFileStorage>,
     pdfPages: dagger.Lazy<PdfBoxAssistPdfPages>,
+    search: dagger.Lazy<PampaiSearchEngine>,
   ) : this(
     database = { database.get() },
     ready = { startup.usable },
@@ -103,6 +111,7 @@ class AssistChatStore internal constructor(
     // L2/L9: l'archivio delle copie (pigro: l'archivio prende il registro per la coda delle cancellazioni).
     copies = { storage.get() },
     pdfPages = { pdfPages.get() },
+    search = { search.get() },
   )
 
   private val startupDepth = AtomicInteger()
@@ -256,6 +265,8 @@ class AssistChatStore internal constructor(
     }
     // La copia che la voce rifiutata portava non la tiene nessuno: via subito (fuori dalla transazione).
     refused?.path?.let(::discard)
+    // F12.pampai.6a: la chat scritta (fuori dalla transazione) entra nell'indice di ricerca.
+    if (refused == null) indexedNow { indexAssistChat(record.chatId) }
   }
 
   override fun remove(chatId: String) {
@@ -376,7 +387,7 @@ class AssistChatStore internal constructor(
       }
       saved.copy(id = id)
     }
-  }
+  }.also { saved -> if (saved != null) indexed { indexAssistChat(turn.chatId) } }
 
   /** Gli strumenti di una chat: si accendono solo in una chat fidata. Vero se il valore e' cambiato come chiesto. */
   suspend fun setToolsEnabled(chatId: String, enabled: Boolean): Boolean = mutate { setToolsEnabled(chatId, enabled) > 0 }
@@ -413,6 +424,7 @@ class AssistChatStore internal constructor(
    */
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?) {
     mutate { database().withTransaction { recordLast(chatId, AiAssistChatLast(question, answer, outcome, requestId), atMillis) } }
+    indexed { indexAssistChat(chatId) }
   }
 
   /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4) o gia' contato (G2-02). */
@@ -610,6 +622,29 @@ class AssistChatStore internal constructor(
       database().assistImportedThreads().deleteByChatId(chatId)
       delete(chatId)
     }
+    // F12.pampai.6a: fuori subito anche dall'indice di ricerca (elimina dalla pagina, revoca, «Svuota tutto»).
+    indexed { removeAssistChat(chatId) }
+  }
+
+  /** F12.pampai.6a · Un filo importato appena confermato ([runImportWrite]) entra nell'indice di ricerca. */
+  internal fun indexImported(chatId: String) = indexedNow { indexAssistImport(chatId) }
+
+  /**
+   * F12.pampai.6a · Segna una scrittura nell'indice di ricerca: si accoda e torna subito, e un indice che non risponde
+   * non ferma mai la scrittura in Room (solo il tipo dell'errore nel log, SEC-35).
+   */
+  private suspend fun indexed(block: suspend PampaiSearchEngine.() -> Unit) {
+    try {
+      search()?.block()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      runCatching { Log.w(TAG, "indice di ricerca non aggiornato (${e::class.java.simpleName})") }
+    }
+  }
+
+  private fun indexedNow(block: suspend PampaiSearchEngine.() -> Unit) {
+    runBlocking { indexed(block) }
   }
 
   // ── F12.pampai.19 · i fili importati (`assist_import`, P-04) ──────────────────────────────────────────────────

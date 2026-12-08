@@ -39,6 +39,14 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
+import dev.pampa.pampai.core.assistant.search.PampaiSearchIndex
+
+/** La ricerca in memoria di un repository costruito a mano: una sola, creata alla prima richiesta. */
+private fun inMemorySearch(db: PampaiDatabase): () -> PampaiSearchEngine {
+  val engine by lazy { PampaiSearchIndex.inMemory(db) }
+  return { engine }
+}
 
 enum class MessageRole { USER, ASSISTANT }
 
@@ -269,16 +277,64 @@ private class StagedFile(val kind: AttachmentKind, val mime: String, val name: S
  * transazione, cosi' un processo ucciso a meta' non lascia rami senza radice.
  */
 @Singleton
-class ConversationsRepository @Inject constructor(
-  @ApplicationContext private val context: Context,
+class ConversationsRepository internal constructor(
+  private val context: Context,
   private val conversationDao: ConversationDao,
   private val messageDao: MessageDao,
   private val attachmentDao: AttachmentDao,
   private val runDao: RunDao,
   private val json: Json,
   private val db: PampaiDatabase,
+  /**
+   * F12.pampai.6a · La ricerca (`engine-search`, derivata da Room): pigra, si chiede solo quando serve (una ricerca o una
+   * scrittura da segnare), mai costruendo il repository.
+   */
+  private val searchEngine: () -> PampaiSearchEngine,
 ) {
+  /** Hilt: la ricerca vera (`FluidSearchIndex`, legata da `:feature-assistant`), dietro [dagger.Lazy]. */
+  @Inject constructor(
+    @ApplicationContext context: Context,
+    conversationDao: ConversationDao,
+    messageDao: MessageDao,
+    attachmentDao: AttachmentDao,
+    runDao: RunDao,
+    json: Json,
+    db: PampaiDatabase,
+    search: dagger.Lazy<PampaiSearchEngine>,
+  ) : this(context, conversationDao, messageDao, attachmentDao, runDao, json, db, { search.get() })
+
+  /**
+   * Senza Hilt (le prove che costruiscono il repository a mano): la ricerca in memoria, pura Kotlin
+   * ([PampaiSearchIndex.inMemory]), derivata dallo stesso database alla prima ricerca.
+   */
+  constructor(
+    context: Context,
+    conversationDao: ConversationDao,
+    messageDao: MessageDao,
+    attachmentDao: AttachmentDao,
+    runDao: RunDao,
+    json: Json,
+    db: PampaiDatabase,
+  ) : this(context, conversationDao, messageDao, attachmentDao, runDao, json, db, inMemorySearch(db))
+
   private val shareProvenance = SharedMessageProvenance(context)
+
+  /** La ricerca, per chi la usa dal repository (lo strumento `conversazioni_cerca`, il cassetto). */
+  val search: PampaiSearchEngine get() = searchEngine()
+
+  /**
+   * Segna una scrittura nell'indice: si accoda e torna subito (anche dentro una transazione), e un indice che non
+   * risponde non ferma mai la scrittura in Room, che e' la verita'.
+   */
+  private suspend fun index(block: suspend PampaiSearchEngine.() -> Unit) {
+    try {
+      searchEngine().block()
+    } catch (e: kotlinx.coroutines.CancellationException) {
+      throw e
+    } catch (ignored: Exception) {
+      // L'indice si riallinea alla prossima sincronizzazione; ogni risultato si ricontrolla su Room.
+    }
+  }
 
   fun observeConversations(): Flow<List<Conversation>> = conversationDao.observeAll().map { list -> list.map { it.toModel() } }
 
@@ -418,7 +474,7 @@ class ConversationsRepository @Inject constructor(
         )
         conversationDao.setActiveLeaf(conversationId, assistantId)
         Turn(userId, assistantId, questionId, shownLeaf, conversationId, historyLeafId)
-      }
+      }.also { turn -> turn.userId?.let { id -> index { indexMessage(id) } } }
     } catch (e: Throwable) {
       // Le righe non ci sono (la transazione e' tornata indietro): nemmeno i file devono restare.
       withContext(NonCancellable + Dispatchers.IO) { staged.forEach { runCatching { File(it.path).delete() } } }
@@ -462,6 +518,7 @@ class ConversationsRepository @Inject constructor(
    * @return true se eliminata o gia' assente; false se conservata con testo o prove di scrittura.
    */
   suspend fun discardVersion(turn: Turn): Boolean {
+    var removed: List<Long> = emptyList()
     val (discarded, files) = db.withTransaction {
       val all = messageDao.listByConversation(turn.conversationId)
       val answer = all.firstOrNull { it.id == turn.assistantId } ?: return@withTransaction true to emptyList<String>()
@@ -480,10 +537,13 @@ class ConversationsRepository @Inject constructor(
       db.exchangeRecords().deleteByMessages(ids)
       db.branchSummaries().deleteByMessages(ids)
       messageDao.deleteByIds(ids)
+      removed = ids
       val back = turn.previousLeafId?.takeIf { previous -> previous !in ids && all.any { it.id == previous } }
       conversationDao.setActiveLeaf(turn.conversationId, back)
       true to paths
     }
+    // F12.pampai.6a: la versione buttata esce subito anche dall'indice di ricerca.
+    if (discarded && removed.isNotEmpty()) index { removeMessages(turn.conversationId, removed) }
     deleteFiles(files)
     return discarded
   }
@@ -526,8 +586,11 @@ class ConversationsRepository @Inject constructor(
   suspend fun updatePartial(messageId: Long, text: String) =
     messageDao.updatePartial(messageId, text, MessageStatus.STREAMING.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
 
-  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>) =
+  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>) {
     messageDao.complete(messageId, text, json.encodeToString(chips.map { ChipJson(it.id, it.value) }), MessageStatus.DONE.name)
+    // F12.pampai.6a: la risposta conclusa entra nell'indice (mai se la conversazione e' temporanea: lo decide l'indice).
+    index { indexMessage(messageId) }
+  }
 
   suspend fun fail(messageId: Long, kind: FailureKind, partial: String?) =
     messageDao.fail(messageId, partial, MessageStatus.FAILED.name, kind.name)
@@ -548,6 +611,8 @@ class ConversationsRepository @Inject constructor(
   suspend fun rename(conversationId: Long, title: String, auto: Boolean) {
     val clean = title.trim().take(80).ifEmpty { return }
     if (auto) conversationDao.renameAuto(conversationId, clean) else conversationDao.renameManual(conversationId, clean)
+    // F12.pampai.6a: il titolo nuovo si cerca subito.
+    index { indexConversation(conversationId) }
   }
 
   suspend fun setPinned(conversationId: Long, pinned: Boolean) = conversationDao.setPinned(conversationId, pinned)
@@ -567,7 +632,7 @@ class ConversationsRepository @Inject constructor(
 
   suspend fun addRun(conversationId: Long, messageId: Long, log: AiRequestLog, finishedAtMillis: Long, outcome: String, error: String?, traces: List<PampaiToolTrace>, contextTokens: Int?, contextWindow: Int?, imageInterpretations: List<RunImageInterpretation> = emptyList(),
     contextMeasured: Boolean? = null, contextModel: String? = null): Long =
-    runDao.insert(
+    runDao.insertIndexed(messageId, outcome,
       RunEntity(
         conversationId = conversationId,
         messageId = messageId,
@@ -596,6 +661,10 @@ class ConversationsRepository @Inject constructor(
       ),
     )
 
+  /** F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. */
+  private suspend fun RunDao.insertIndexed(messageId: Long, outcome: String, entity: RunEntity): Long =
+    insert(entity).also { if (outcome in PRIVATE_OUTCOMES) index { indexMessage(messageId) } }
+
   suspend fun addFailedRun(
     conversationId: Long,
     messageId: Long,
@@ -609,7 +678,7 @@ class ConversationsRepository @Inject constructor(
     imageInterpretations: List<RunImageInterpretation> = emptyList(),
     researchCheckpoint: Pair<Long, String>? = null,
   ): Long =
-    runDao.insert(
+    runDao.insertIndexed(messageId, outcome,
       RunEntity(
         conversationId = conversationId, messageId = messageId, startedAtMillis = startedAtMillis, finishedAtMillis = finishedAtMillis,
         steps = 0, provider = failure?.provider?.id, routerModel = null, chatModel = null, deepModel = null, tierReached = null,
@@ -810,32 +879,13 @@ class ConversationsRepository @Inject constructor(
   /** Per le prove: i byte di allegati riletti dal disco per rigiocare la storia (solo l'ultimo scambio li rilegge). */
   internal val replayFileBytes = java.util.concurrent.atomic.AtomicLong(0)
 
-  /** Cerca nelle conversazioni: le parole della domanda in qualsiasi messaggio, dal piu' recente. */
-  suspend fun search(query: String, limit: Int = 20, includePrivate: Boolean = true): List<SearchHit> {
-    val words = query.trim().split(Regex("\\s+")).filter { it.length > 2 }
-    if (words.isEmpty()) return emptyList()
-    val found = messageDao.search(words.first(), limit * 4)
-      .filter { message -> words.all { w -> message.text.contains(w, ignoreCase = true) } }
-    val hiddenByConversation = mutableMapOf<Long, Set<Long>>()
-    return found.mapNotNull { message ->
-      val conversation = conversationDao.get(message.conversationId) ?: return@mapNotNull null
-      // La chat temporanea non si cerca: non esiste per il cassetto e non deve esistere nemmeno
-      // per il tool `conversazioni_cerca`, che altrimenti la ripescherebbe finche' e' aperta.
-      if (conversation.temporary) return@mapNotNull null
-      // Visible user history is retained. Tool search cannot re-inject classified private
-      // answers after source/profile consent changes, bypassing fresh acquisition.
-      if (!includePrivate) {
-        val hidden = hiddenByConversation[conversation.id] ?: runDao.listByConversation(conversation.id)
-          .filter { it.outcome in setOf("private", "research", "privacy_invalidated") }.map { it.messageId }.toSet()
-          .also { hiddenByConversation[conversation.id] = it }
-        if (message.id in hidden) return@mapNotNull null
-      }
-      val index = message.text.indexOf(words.first(), ignoreCase = true).coerceAtLeast(0)
-      val start = (index - 80).coerceAtLeast(0)
-      val end = (index + 120).coerceAtMost(message.text.length)
-      SearchHit(conversation.id, conversation.title, message.id, MessageRole.valueOf(message.role), message.text.substring(start, end).replace('\n', ' '), message.createdAtMillis)
-    }.take(limit)
-  }
+  /**
+   * Cerca nelle conversazioni (F12.pampai.6a): l'indice di `engine-search` derivato da Room, mai piu' un `LIKE` sui
+   * messaggi. Titolo e testo, gli errori di battitura, da 2 lettere. Mai le temporanee; con [includePrivate] falso (lo
+   * strumento `conversazioni_cerca`) mai un turno privato. Ogni risultato e' ricontrollato su Room.
+   */
+  suspend fun search(query: String, limit: Int = 20, includePrivate: Boolean = true): List<SearchHit> =
+    searchEngine().searchConversations(query, limit, includePrivate)
 
   /** Una conversazione intera, con tutti i suoi rami: messaggi, passaggi, allegati e file. */
   suspend fun delete(conversationId: Long) {
@@ -850,6 +900,8 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteByConversation(conversationId)
       conversationDao.delete(conversationId)
     }
+    // F12.pampai.6a: fuori subito anche dall'indice di ricerca.
+    index { removeConversation(conversationId) }
     withContext(Dispatchers.IO) {
       files.forEach { runCatching { File(it).delete() } }
       shareProvenance.clearConversation(conversationId)
@@ -882,6 +934,7 @@ class ConversationsRepository @Inject constructor(
       messageDao.deleteAll()
       conversationDao.deleteAll()
     }
+    index { clearConversations() }
     withContext(Dispatchers.IO) {
       File(context.filesDir, "attachments").deleteRecursively()
       shareProvenance.clearAll()
@@ -1093,7 +1146,7 @@ class ConversationsRepository @Inject constructor(
 private class PathExchange(val exchange: Exchange, val questionId: Long, val answerId: Long)
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
-private val PRIVATE_OUTCOMES = setOf("private", "research", "privacy_invalidated")
+internal val PRIVATE_OUTCOMES = setOf("private", "research", "privacy_invalidated")
 
 /** Quanti id per `IN (...)`: sotto il tetto delle variabili di SQLite. */
 private const val SQL_CHUNK = 500

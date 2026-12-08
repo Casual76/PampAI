@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
 import dev.pampa.pampai.core.assistant.db.AssistAppHistoryCount
 import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
 import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -50,10 +51,20 @@ class AssistHistoryStore internal constructor(
   io: CoroutineDispatcher,
   private val log: (String) -> Unit,
   private val maxQueued: Int,
+  /**
+   * F12.pampai.6a · La ricerca di «Dalle app» (`engine-search`): ogni voce salvata entra nell'indice, ogni voce tolta
+   * ([delete], [deleteApp], [clear]) ne esce subito. Null: nessun indice (le prove di .4a).
+   */
+  private val search: () -> PampaiSearchEngine? = { null },
 ) : AiAssistHistory {
   internal constructor(dao: () -> AssistHistoryDao, io: CoroutineDispatcher, log: (String) -> Unit) : this(dao, io, log, MAX_QUEUED)
 
-  @Inject constructor(dao: dagger.Lazy<AssistHistoryDao>) : this({ dao.get() }, Dispatchers.IO, ::diagnostic)
+  /** Senza indice di ricerca: le prove degli altri moduli che costruiscono il registro da sole (.4a2). */
+  constructor(dao: dagger.Lazy<AssistHistoryDao>) : this({ dao.get() }, Dispatchers.IO, ::diagnostic)
+
+  /** PA-22: database e indice dietro [dagger.Lazy]; nessuno dei due si apre costruendo il registro. */
+  @Inject constructor(dao: dagger.Lazy<AssistHistoryDao>, search: dagger.Lazy<PampaiSearchEngine>) :
+    this({ dao.get() }, Dispatchers.IO, ::diagnostic, MAX_QUEUED, { search.get() })
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private val scope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
@@ -150,6 +161,7 @@ class AssistHistoryStore internal constructor(
       try {
         if (!shouldAcceptInFifo(entry.app, seenGen, unstartedFailure)) return@trySend
         dao().upsert(entry.toEntity())
+        indexed { indexAssistHistory(entry.requestId) }
       } catch (e: CancellationException) {
         throw e
       } catch (e: Throwable) {
@@ -210,14 +222,33 @@ class AssistHistoryStore internal constructor(
 
   suspend fun byApp(app: String): List<AiAssistHistoryEntry> = inOrder { dao().listByApp(app).map { it.toEntry() } }
 
-  suspend fun delete(requestId: String): Unit = inOrder { dao().deleteById(requestId) }
+  suspend fun delete(requestId: String): Unit = inOrder {
+    dao().deleteById(requestId)
+    indexed { removeAssistHistory(requestId) }
+  }
 
   suspend fun deleteApp(app: String): Unit = inOrder {
     dao().deleteByApp(app)
     advanceMinAccepted(app, generationOf(app))
+    // F12.pampai.6a: «Togli la cronologia» / «Dimentica l'app» tolgono subito le voci anche dall'indice di ricerca.
+    indexed { removeAssistApp(app) }
   }
 
-  suspend fun clear(): Unit = inOrder { dao().deleteAll() }
+  suspend fun clear(): Unit = inOrder {
+    dao().deleteAll()
+    indexed { clearAssist() }
+  }
+
+  /** Segna una scrittura nell'indice (si accoda e torna subito); un indice che non risponde non ferma il registro. */
+  private suspend fun indexed(block: suspend PampaiSearchEngine.() -> Unit) {
+    try {
+      search()?.block()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      note("assist_history: indice di ricerca non aggiornato (${e::class.java.simpleName})")
+    }
+  }
 
   /** Aspetta tutto cio' che e' in fila adesso (per le prove e per chi deve rileggere subito). */
   suspend fun flush() {

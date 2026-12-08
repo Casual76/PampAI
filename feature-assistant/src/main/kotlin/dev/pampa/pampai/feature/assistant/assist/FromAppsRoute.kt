@@ -27,6 +27,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
@@ -47,6 +50,11 @@ import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
+import dev.antigravity.fluidengine.search.FluidSearchHit
+import dev.antigravity.fluidengine.search.rememberFluidSearchState
+import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
+import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidButtonRole
 import dev.antigravity.fluidengine.ui.theme.FluidCard
@@ -73,6 +81,10 @@ import kotlinx.coroutines.launch
  *   «Non fidata»; un tocco apre la chat in PampAI, «Elimina» la toglie con la conferma (copia e turni subito).
  * - F12.pampai.19: le conversazioni importate dall'app (`assist_import`) sotto l'app sorgente, contate a parte
  *   («chat importate»), con «Chat importata · N domande» e conferme che non parlano mai di file.
+ * - F12.pampai.6a: la ricerca (`engine-search`, `rememberFluidSearchState` + `state.spec(...)` in `FluidScreen(search)`)
+ *   nell'indice di «Dalle app» (solo `assist_history`, `assist_chat`, `assist_import`). Cercando, la pagina mostra le
+ *   **stesse card** delle voci e delle chat trovate (riconosciute fra quelle lette da Room: una voce tolta non c'e'
+ *   piu'), in testo semplice come sempre (promessa 6); a campo vuoto la pagina e' quella di sempre.
  */
 @Composable
 fun FromAppsRoute(
@@ -90,6 +102,10 @@ fun FromAppsRoute(
   val scope = rememberCoroutineScope()
   // L11: al ritorno sulla pagina rilegge l'orologio cosi' una copia scaduta risulta subito scaduta.
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
+  // F12.pampai.6a: la ricerca nell'indice di «Dalle app» (null finche' l'indice non e' pronto).
+  val searchIndex by viewModel.searchIndex.collectAsStateWithLifecycle()
+  val search = rememberFluidSearchState(searchIndex)
+  val searchResults = search.results
 
   FromAppsScreen(
     groups = groups,
@@ -128,7 +144,33 @@ fun FromAppsRoute(
     onDismissError = viewModel::clearActionError,
     onOpenChat = onOpenChat,
     onDeleteChat = viewModel::deleteFileChat,
+    search = if (searchIndex != null) search.spec(prompt = "Cerca nelle app") else null,
+    searchQuery = search.query,
+    // I risultati valgono solo per la domanda di adesso (null: si sta ancora cercando).
+    searchHits = if (!search.searching && searchResults.query == search.query) searchResults.hits.mapNotNull(::fromAppsHitKey) else null,
   )
+}
+
+/** F12.pampai.6a · Un risultato della ricerca di «Dalle app»: il tipo e la chiave della voce (`requestId`) o della chat. */
+internal data class FromAppsHitKey(val kind: String, val key: String)
+
+/** La chiave di un risultato dell'indice: solo i tipi di «Dalle app» (una conversazione non c'e' in questo indice). */
+internal fun fromAppsHitKey(hit: FluidSearchHit): FromAppsHitKey? = when (hit.kind) {
+  PampaiSearchKinds.AssistHistory -> hit.attributes[PampaiSearchAttributes.RequestId]?.firstOrNull()?.let { FromAppsHitKey(hit.kind, it) }
+  PampaiSearchKinds.AssistChat, PampaiSearchKinds.AssistImport ->
+    hit.attributes[PampaiSearchAttributes.ChatId]?.firstOrNull()?.let { FromAppsHitKey(hit.kind, it) }
+  else -> null
+}
+
+/** Il segno del riassunto della ricerca (quanti risultati, o nessuno). */
+internal const val FROM_APPS_SEARCH_SUMMARY_TAG = "from-apps-search-summary"
+
+/** Una voce o una chat trovata, con la sua app (per il nome nelle card). */
+private sealed interface FromAppsFound {
+  val group: FromAppsGroup
+
+  data class Entry(override val group: FromAppsGroup, val entry: AiAssistHistoryEntry) : FromAppsFound
+  data class Chat(override val group: FromAppsGroup, val chat: FromAppsFileChat) : FromAppsFound
 }
 
 @Composable
@@ -146,6 +188,12 @@ internal fun FromAppsScreen(
   onDismissError: () -> Unit = {},
   onOpenChat: (String) -> Unit = {},
   onDeleteChat: (String) -> Unit = {},
+  /** F12.pampai.6a: il campo della ricerca (`FluidSearchState.spec`), o null senza indice. */
+  search: FluidSearchSpec? = null,
+  /** Il testo cercato: vuoto, la pagina di sempre. */
+  searchQuery: String = "",
+  /** I risultati per [searchQuery], dal piu' pertinente; null mentre si cerca. */
+  searchHits: List<FromAppsHitKey>? = null,
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
@@ -164,6 +212,15 @@ internal fun FromAppsScreen(
     if (activeFilter == null) groups else groups.filter { it.app == activeFilter }
   }
   val dateFormatter = remember { DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT, Locale.ITALIAN) }
+  val asked = searchQuery.trim()
+  // I risultati riconosciuti fra le voci e le chat lette da Room: quella tolta un istante fa non c'e' piu'.
+  val found = remember(groups, searchHits) {
+    val entries = groups.flatMap { g -> g.entries.map { it.requestId to FromAppsFound.Entry(g, it) } }.toMap()
+    val chats = groups.flatMap { g -> g.chats.map { it.chatId to FromAppsFound.Chat(g, it) } }.toMap()
+    searchHits.orEmpty().distinct().mapNotNull { key ->
+      if (key.kind == PampaiSearchKinds.AssistHistory) entries[key.key] else chats[key.key]
+    }
+  }
 
   FluidScreen(
     title = "Dalle app",
@@ -182,6 +239,7 @@ internal fun FromAppsScreen(
     onBack = onBack,
     itemSpacing = 12.dp,
     ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
+    search = search,
     toolbar = {
       button(
         id = "assist-apps",
@@ -223,6 +281,45 @@ internal fun FromAppsScreen(
           modifier = Modifier.testTag(FROM_APPS_DIAGNOSTICS_TAG),
         )
       }
+    }
+
+    if (asked.isNotEmpty()) {
+      // F12.pampai.6a: cercando, le card delle voci e delle chat trovate, nell'ordine della pertinenza.
+      item(key = "search-summary") {
+        val summary = when {
+          searchHits == null -> "Cerco…"
+          found.isEmpty() -> "Nessun risultato per «$asked»"
+          found.size == 1 -> "1 risultato"
+          else -> "${found.size} risultati"
+        }
+        Text(
+          text = summary,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG).semantics { liveRegion = LiveRegionMode.Polite },
+        )
+      }
+      items(
+        items = found,
+        key = { hit -> if (hit is FromAppsFound.Entry) "found-entry-${hit.entry.requestId}" else "found-chat-${(hit as FromAppsFound.Chat).chat.chatId}" },
+      ) { hit ->
+        when (hit) {
+          is FromAppsFound.Chat -> FromAppsFileChatCard(
+            chat = hit.chat,
+            formattedDate = remember(hit.chat.lastAtMillis) { hit.chat.lastAtMillis?.let { dateFormatter.format(Date(it)) }.orEmpty() },
+            onOpen = { onOpenChat(hit.chat.chatId) },
+            onDelete = { confirmDeleteChat = hit.chat },
+          )
+          is FromAppsFound.Entry -> FromAppsEntryCard(
+            entry = hit.entry,
+            appLabel = hit.group.label,
+            formattedDate = remember(hit.entry.atMillis) { dateFormatter.format(Date(hit.entry.atMillis)) },
+            onOpenPage = onOpenPage,
+            onDelete = { onDeleteEntry(hit.entry.requestId) },
+          )
+        }
+      }
+      return@FluidScreen
     }
 
     if (groups.size > 1) {

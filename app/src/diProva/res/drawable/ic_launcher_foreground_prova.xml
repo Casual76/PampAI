@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  Il primo piano delle build di prova: la lettera di sempre (ic_launcher_foreground, senza
-  copiarla) col segno «prova» sopra. Quando la lettera cambia, il segno la segue.
+  F12.pampai.6a (PA-07) · Il primo piano delle build di prova: la Perla di Aria di engine-ai-ui
+  (fluid_aria_launcher_foreground, senza copiarla) col segno «prova» sopra. Quando la Perla cambia, il segno la segue.
 -->
 <layer-list xmlns:android="http://schemas.android.com/apk/res/android">
-  <item android:drawable="@drawable/ic_launcher_foreground" />
+  <item android:drawable="@drawable/fluid_aria_launcher_foreground" />
   <item android:drawable="@drawable/ic_launcher_prova_badge" />
 </layer-list>

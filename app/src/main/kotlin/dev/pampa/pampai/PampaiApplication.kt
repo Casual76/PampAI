@@ -32,6 +32,12 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     get() = androidx.work.Configuration.Builder().setWorkerFactory(researchWorkerFactory).build()
 
   @Inject lateinit var dataStartup: DataStartup
+
+  /**
+   * F12.pampai.6a · La ricerca (`engine-search`, derivata da Room): pigra, si allinea a Room solo dopo l'avvio dei dati
+   * (mai sul filo principale, mai prima di `DataStartup.usable`: `DataStartupWiringTest`).
+   */
+  @Inject lateinit var search: dagger.Lazy<dev.pampa.pampai.core.assistant.search.PampaiSearchEngine>
   @Inject lateinit var remoteConfig: EngineRemoteConfig
   @Inject lateinit var remoteCatalogs: RemoteCatalogs
   @Inject lateinit var modelsMaintenance: ModelsMaintenance
@@ -100,6 +106,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
       // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.
       launch { runCatching { modelsMaintenance.runDaily() } }
+      // F12.pampai.6a: l'indice di ricerca si allinea a Room (lo rifa' solo se e' nuovo o rimasto indietro), su IO.
+      launch(kotlinx.coroutines.Dispatchers.IO) { runCatching { search.get().syncAll() } }
     }
 
     // Il file di controllo, se la copia in cache e' vecchia. Non blocca niente: finche' non

@@ -14,6 +14,10 @@ import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import dev.pampa.pampai.core.assistant.search.PampaiSearchCorpus
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
+import dev.pampa.pampai.feature.assistant.search.FluidPampaiSearchBackends
+import dev.antigravity.fluidengine.search.FluidSearchIndex
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -59,6 +63,11 @@ class FromAppsViewModel internal constructor(
   /** F12.pampai.19: alza la guardia globale fin dall'inizio di «Svuota tutto» (prima di `historyStore.clear()`). */
   private val beginAllClear: () -> Unit = {},
   private val endAllClear: () -> Unit = {},
+  /**
+   * F12.pampai.6a · L'indice di ricerca di «Dalle app» (`engine-search`, solo i tipi `assist_history`, `assist_chat`,
+   * `assist_import`), gia' allineato a Room; null: nessuna ricerca (le prove di .4a/.4b/.4c/.19).
+   */
+  private val openSearchIndex: suspend () -> FluidSearchIndex? = { null },
 ) : ViewModel() {
 
   @Inject constructor(
@@ -67,6 +76,8 @@ class FromAppsViewModel internal constructor(
     historyStore: AssistHistoryStore,
     revocations: AssistRevocationCoordinator,
     chats: AssistChatRepository,
+    search: dagger.Lazy<PampaiSearchEngine>,
+    searchBackends: FluidPampaiSearchBackends,
   ) : this(
     context = context,
     hostProvider = { hosting.host },
@@ -77,6 +88,11 @@ class FromAppsViewModel internal constructor(
     deleteAllChats = { chats.deleteAllChats() },
     beginAllClear = chats::beginAllClear,
     endAllClear = chats::endAllClear,
+    // Prima le scritture in fila e l'allineamento a Room (la fila parte dopo `DataStartup.usable`), poi l'indice.
+    openSearchIndex = {
+      search.get().flush()
+      searchBackends.open(PampaiSearchCorpus.FromApps).index
+    },
   )
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
@@ -113,6 +129,24 @@ class FromAppsViewModel internal constructor(
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   val diagnostics: StateFlow<List<String>> = historyStore.diagnostics
+
+  private val _searchIndex = MutableStateFlow<FluidSearchIndex?>(null)
+
+  /** F12.pampai.6a · L'indice di «Dalle app» per `rememberFluidSearchState` (null finche' si apre, o senza ricerca). */
+  val searchIndex: StateFlow<FluidSearchIndex?> = _searchIndex.asStateFlow()
+
+  init {
+    viewModelScope.launch(Dispatchers.IO) {
+      _searchIndex.value = try {
+        openSearchIndex()
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        // Senza indice la pagina resta quella di sempre: niente campo che cerca nel vuoto.
+        null
+      }
+    }
+  }
 
   /** L11: rilegge la scadenza delle copie con l'orologio di adesso (es. al ritorno sulla pagina). */
   fun refresh() {

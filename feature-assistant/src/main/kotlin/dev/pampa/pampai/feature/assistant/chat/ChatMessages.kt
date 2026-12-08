@@ -89,7 +89,8 @@ internal fun LazyItemScope.EmptyGreeting(onSuggestion: (String) -> Unit = {}) {
     suggestions = suggestions,
     onSuggestion = onSuggestion,
     modifier = Modifier.fillParentMaxHeight(),
-    mark = { AriaMark(size = 84.dp) },
+    // F12.pampai.6a (PA-07): la Perla grande e animata, la sola della pagina (non ci sono ancora risposte).
+    mark = { AriaGreetingMark() },
   )
 }
 

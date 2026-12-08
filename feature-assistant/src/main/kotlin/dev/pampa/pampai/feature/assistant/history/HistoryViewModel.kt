@@ -14,13 +14,23 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
-/** La lista delle conversazioni, dalla piu' recente, e la ricerca dentro di esse. */
+/** Il risultato di una ricerca nel cassetto: per quale domanda (gia' ripulita) e cosa ha trovato. */
+data class HistorySearch(val query: String = "", val hits: List<SearchHit> = emptyList())
+
+/**
+ * La lista delle conversazioni, dalla piu' recente, e la ricerca dentro di esse.
+ *
+ * F12.pampai.6a: la ricerca passa da `engine-search` ([ConversationsRepository.search]: l'indice derivato da Room, mai
+ * piu' un `LIKE`), aspetta che si smetta di scrivere ([SearchDebounceMillis]) e parte da [DrawerSearchMinChars] lettere,
+ * con gli errori di battitura.
+ */
 @OptIn(FlowPreview::class)
 @HiltViewModel
 class HistoryViewModel @Inject constructor(
@@ -41,12 +51,24 @@ class HistoryViewModel @Inject constructor(
   private val queryFlow = MutableStateFlow("")
   val query: StateFlow<String> = queryFlow
 
-  private val hitsFlow = MutableStateFlow<List<SearchHit>>(emptyList())
-  val hits: StateFlow<List<SearchHit>> = hitsFlow
+  private val resultsFlow = MutableStateFlow(HistorySearch())
+
+  /** L'ultima ricerca fatta: [HistorySearch.query] dice a quale domanda rispondono i risultati. */
+  val results: StateFlow<HistorySearch> = resultsFlow
+
+  /** I passaggi trovati dall'ultima ricerca. */
+  val hits: StateFlow<List<SearchHit>> = results.map { it.hits }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   init {
     viewModelScope.launch {
-      queryFlow.debounce(250).collect { q -> hitsFlow.value = if (q.length < 3) emptyList() else runCatching { conversations.search(q) }.getOrDefault(emptyList()) }
+      queryFlow.map { it.trim() }.debounce(SearchDebounceMillis).distinctUntilChanged().collectLatest { q ->
+        resultsFlow.value = if (q.length < DrawerSearchMinChars) {
+          HistorySearch(q)
+        } else {
+          HistorySearch(q, runCatching { conversations.search(q, limit = SearchLimit) }.getOrDefault(emptyList()))
+        }
+      }
     }
   }
 
@@ -86,3 +108,9 @@ class HistoryViewModel @Inject constructor(
     conversations.deleteAll()
   }
 }
+
+/** Quanto aspettare dopo l'ultima lettera prima di cercare. */
+internal const val SearchDebounceMillis = 200L
+
+/** Quanti passaggi al piu' nel cassetto. */
+private const val SearchLimit = 40

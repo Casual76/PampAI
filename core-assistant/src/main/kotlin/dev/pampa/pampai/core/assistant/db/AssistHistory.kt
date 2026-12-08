@@ -70,6 +70,18 @@ interface AssistHistoryDao {
   @Query("SELECT app, COUNT(*) AS count, MAX(appName) AS appName FROM assist_history GROUP BY app")
   fun observeAppCounts(): Flow<List<AssistAppHistoryCount>>
 
+  /** F12.pampai.6a · Gli id delle voci, per l'indice di ricerca (`PampaiSearchIndex`), senza caricarne i testi. */
+  @Query("SELECT requestId FROM assist_history ORDER BY atMillis DESC, requestId DESC")
+  suspend fun requestIds(): List<String>
+
+  /** F12.pampai.6a · Quante voci: l'indice di ricerca confronta il suo conto all'avvio. */
+  @Query("SELECT COUNT(*) FROM assist_history")
+  suspend fun count(): Int
+
+  /** F12.pampai.6a · Il nome dell'app piu' recente che l'ospite ha consegnato per [app] (per le chat nell'indice). */
+  @Query("SELECT appName FROM assist_history WHERE app = :app ORDER BY atMillis DESC LIMIT 1")
+  suspend fun latestAppName(app: String): String?
+
   @Query("DELETE FROM assist_history WHERE requestId = :requestId")
   suspend fun deleteById(requestId: String)
 

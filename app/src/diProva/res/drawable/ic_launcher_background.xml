@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Il fondo dell'icona delle build di prova (debug e prova): arancio da cantiere con le strisce, al
-  posto dell'ametista della PampAI vera. Due icone uguali si confondono, ed e' gia' successo: questa
-  si riconosce anche di sfuggita. Nella F12.pampai.6 l'icona vera diventa la Perla di Aria e questa
-  si rifa' (PA-07).
+  posto del fondo della PampAI vera. Due icone uguali si confondono, ed e' gia' successo: questa
+  si riconosce anche di sfuggita. Dalla F12.pampai.6a l'icona vera e' la Perla di Aria, e qui sopra questo fondo
+  c'e' la Perla col segno «prova» (PA-07).
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:aapt="http://schemas.android.com/aapt"

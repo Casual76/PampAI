@@ -59,6 +59,9 @@ dependencies {
   api project(":engine-ui")
   // L'interfaccia dell'assistente dell'engine (3.0): impostazioni, selettore dei modelli, Markdown, chat.
   implementation project(":engine-ai-ui")
+  // F12.pampai.6a: la ricerca (`FluidSearchIndex`, FTS4) per la cronologia, `conversazioni_cerca` e «Dalle app». Solo qui:
+  // engine-search porta Compose (engine-ui), che :core-assistant non deve vedere (li' c'e' solo `PampaiSearchEngine`).
+  implementation project(":engine-search")
   implementation project(":engine-update")
   implementation project(":engine-config")
 
@@ -77,6 +80,9 @@ dependencies {
   testImplementation "io.mockk:mockk-jvm:1.14.11"
   testImplementation libs.kotlinx.coroutines.test
   testImplementation "org.robolectric:robolectric:4.17"
+  // F12.pampai.6a: le prove della ricerca su Room vero (in memoria), come in :core-assistant.
+  testImplementation libs.room.runtime
+  testImplementation libs.room.ktx
   testImplementation platform(libs.compose.bom)
   testImplementation "androidx.compose.ui:ui-test-junit4"
   testImplementation "io.github.takahirom.roborazzi:roborazzi:1.46.1"

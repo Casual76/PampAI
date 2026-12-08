@@ -71,7 +71,10 @@ class AssistParallelTest {
     assertEquals("Risposta intera alla chat dell'utente.", result.answer)
     val saved = db.messages().listByConversation(result.conversationId).map { it.text }
     assertTrue(saved.toString(), saved.contains("Risposta intera alla chat dell'utente."))
-    val all = db.messages().search("Domanda dell'app", 10)
-    assertTrue("le domande delle app non entrano nelle chat: $all", all.isEmpty())
+    // F12.pampai.6a: niente piu' `MessageDao.search` (LIKE); si guardano tutti i messaggi salvati, temporanee comprese.
+    val all = db.openHelper.readableDatabase.query("SELECT text FROM messages").use { c ->
+      buildList { while (c.moveToNext()) add(c.getString(0)) }
+    }.filter { it.contains("Domanda dell'app") }
+    assertTrue("le domande delle app non entrano nelle chat: ${all.size}", all.isEmpty())
   }
 }
