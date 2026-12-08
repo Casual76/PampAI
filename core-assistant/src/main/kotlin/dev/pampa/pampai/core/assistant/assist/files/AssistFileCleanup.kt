@@ -11,8 +11,13 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistAudioTemps
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationReceipts
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupStep
 import dev.pampa.pampai.core.assistant.startup.usable
@@ -47,9 +52,17 @@ class AssistFileCleanup internal constructor(
   private val storage: PampaiAssistFileStorage,
   /** Vero se l'ospite c'era gia' prima di questo giro (se nasce adesso, la sua pulizia l'ha gia' fatta). */
   private val hostBuilt: () -> Boolean = { true },
+  private val audioTemps: AiAssistAudioTemps? = null,
+  private val dictationReceipts: AiAssistDictationReceipts? = null,
+  private val clock: () -> Long = System::currentTimeMillis,
 ) {
-  @Inject constructor(hosting: PampaiAssistHosting, store: AssistChatStore, storage: PampaiAssistFileStorage) :
-    this({ hosting.host }, store, storage, { hosting.hostBuilt })
+  @Inject constructor(
+    hosting: PampaiAssistHosting,
+    store: AssistChatStore,
+    storage: PampaiAssistFileStorage,
+    audioTemps: PampaiAssistAudioTemps,
+    dictationReceipts: PampaiAssistDictationReceipts,
+  ) : this({ hosting.host }, store, storage, { hosting.hostBuilt }, audioTemps, dictationReceipts)
 
   /** Quante cancellazioni restano da riprovare (-1: non si sa) e quante copie senza chat sono state tolte. */
   data class Report(val pendingLeft: Int, val orphansRemoved: Int)
@@ -62,6 +75,15 @@ class AssistFileCleanup internal constructor(
       if (!fresh) h.sweepFiles(startup)
     }.onFailure { note("pulizia delle copie scadute non riuscita", it) }
     val orphans = runCatching { storage.sweepOrphans(store.referencedPaths()) }.onFailure { note("copie senza chat non controllate", it) }.getOrDefault(0)
+    if (startup) {
+      audioTemps?.let { temps ->
+        runCatching { temps.cleanTemps() }.onFailure { note("temporanei audio non puliti", it) }
+      }
+    }
+    dictationReceipts?.let { receipts ->
+      val cutoff = clock() - AiAssistLimits().dictateReceiptMillis
+      runCatching { receipts.removeBefore(cutoff) }.onFailure { note("ricevute dettatura scadute non pulite", it) }
+    }
     val left = if (!retried) -1 else runCatching { store.pendingPaths().size }.onFailure { note("cancellazioni in coda non contate", it) }.getOrDefault(-1)
     Report(left, orphans)
   }
@@ -84,6 +106,7 @@ class AssistFileCleanup internal constructor(
 class AssistFileCleanupStartupStep @Inject constructor(
   private val cleanup: Provider<AssistFileCleanup>,
   private val store: Provider<AssistChatStore>,
+  private val dictationReceipts: Provider<PampaiAssistDictationReceipts>,
 ) : DataStartupStep {
   override val key: String = "assist_files_cleanup"
   override val order: Int = 35
@@ -91,7 +114,11 @@ class AssistFileCleanupStartupStep @Inject constructor(
 
   override suspend fun run() {
     try {
-      store.get().duringStartup { cleanup.get().run(startup = true) }
+      store.get().duringStartup {
+        dictationReceipts.get().duringStartup {
+          cleanup.get().run(startup = true)
+        }
+      }
     } catch (e: CancellationException) {
       throw e
     } catch (e: Throwable) {

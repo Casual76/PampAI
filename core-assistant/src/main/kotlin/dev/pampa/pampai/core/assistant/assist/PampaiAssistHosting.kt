@@ -4,6 +4,7 @@ import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
@@ -12,6 +13,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
@@ -121,6 +123,8 @@ class PampaiAssistHosting internal constructor(
       devBuild: Boolean,
       files: AiAssistFileHost? = null,
       wallClock: () -> Long = System::currentTimeMillis,
+      texts: AiAssistTextChats? = null,
+      dictation: AiAssistDictationHost? = null,
     ): AiAssistHost {
       val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
         object : AiAssistExecutor {
@@ -135,11 +139,13 @@ class PampaiAssistHosting internal constructor(
       } else {
         executor
       }
-      val chatStore = files?.chats as? AssistChatStore
-      val trackedReady: () -> ReadyState = if (chatStore != null) {
+      val chatStore = (files?.chats as? AssistChatStore) ?: (texts?.chats as? AssistChatStore)
+      val textStore = (texts?.chats as? AssistChatStore)?.takeIf { it !== chatStore }
+      val trackedReady: () -> ReadyState = if (chatStore != null || textStore != null) {
         {
           val state = ready()
-          chatStore.refreshAdmissionOnThread(state.ready)
+          chatStore?.refreshAdmissionOnThread(state.ready)
+          textStore?.refreshAdmissionOnThread(state.ready)
           state
         }
       } else {
@@ -165,8 +171,8 @@ class PampaiAssistHosting internal constructor(
         history = history,
         wallClock = wallClock,
         files = trackedFiles,
-        texts = null,
-        dictation = null,
+        texts = texts,
+        dictation = dictation,
       )
     }
   }

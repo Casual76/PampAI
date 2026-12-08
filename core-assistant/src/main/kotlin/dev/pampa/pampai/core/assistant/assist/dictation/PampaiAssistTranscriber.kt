@@ -1,0 +1,224 @@
+package dev.pampa.pampai.core.assistant.assist.dictation
+
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationCapabilities
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriber
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscript
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscription
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
+import dev.antigravity.fluidengine.ai.provider.ProviderFactory
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
+import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
+import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * F12.pampai.4c · Trascrittore cloud di PampAI per la dettatura delle altre app (`AiAssistDictationHost`):
+ * - [capabilities] verifica su [io] (con timeout prudente e fallback `null`) se Aria e' accesa e se esiste almeno un
+ *   provider STT verificato e ammesso da [FreeOnlyGuard]; senza, restituisce `null` cosi' la strada solo testo resta
+ *   attiva e le richieste audio ricevono `not_ready` prima di aprire l'URI.
+ * - [transcribe] chiama direttamente `ready.provider.transcribe(call.audio, call.mime, TranscribeOptions(...))` dentro
+ *   [RuntimeBudgetCoordinator.foregroundSpeech] (tetto giornaliero AI-06, cooldown 429, `FreeOnlyGuard`, solo numeri in
+ *   `aria_attempts`, zero `usage_events`), con failover su 429/cooldown, `SpendFence` sugli errori a spesa incerta,
+ *   cancellazione cooperativa e mapping pulito ad [AiAssistException] (mai `e.message`).
+ */
+@Singleton
+class PampaiAssistTranscriber internal constructor(
+  private val providers: suspend () -> List<ReadyProvider>,
+  private val settings: suspend () -> AiSettings,
+  private val freeOnly: FreeOnlyGuard,
+  private val budgets: RuntimeBudgetCoordinator,
+  private val dataUsable: () -> Boolean = { true },
+  private val io: CoroutineDispatcher = Dispatchers.IO,
+  private val capsTimeoutMillis: Long = CAPS_TIMEOUT_MILLIS,
+) : AiAssistTranscriber {
+
+  @Inject constructor(
+    providers: ProviderFactory,
+    settingsStore: AiSettingsStore,
+    freeOnly: FreeOnlyGuard,
+    budgets: RuntimeBudgetCoordinator,
+    dataStartup: DataStartup,
+  ) : this(
+    providers = { providers.ordered(ProviderFactory.Kind.STT) },
+    settings = { settingsStore.current() },
+    freeOnly = freeOnly,
+    budgets = budgets,
+    dataUsable = { dataStartup.usable },
+  )
+
+  override fun capabilities(caller: AiAssistCaller): AiAssistDictationCapabilities? {
+    if (!dataUsable()) return null
+    return runCatching {
+      runBlocking(io) {
+        withTimeoutOrNull(capsTimeoutMillis) {
+          val current = settings()
+          if (!current.enabled) return@withTimeoutOrNull null
+          val primary = providers().firstOrNull { ready ->
+            val model = ready.sttModel?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
+            freeOnly.blocksStt(ready.provider.id, model) == null
+          } ?: return@withTimeoutOrNull null
+          AiAssistDictationCapabilities(
+            audio = true,
+            formats = formatsFor(primary.provider.id),
+            maxBytes = AiAssistDictation.MaxWavBytes,
+            languages = emptyList(),
+            auto = true,
+            vocabularyTokens = AiAssistDictation.DefaultVocabularyTokens,
+            text = true,
+          )
+        }
+      }
+    }.getOrNull()
+  }
+
+  override suspend fun transcribe(call: AiAssistTranscription): AiAssistTranscript {
+    if (!dataUsable()) throw refusal(AiAssistError.NotReady)
+    val current = try {
+      settings()
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      throw refusal(AiAssistError.NotReady)
+    }
+    if (!current.enabled) throw refusal(AiAssistError.NotReady)
+
+    val mime = AiAssistDictation.mime(call.mime)
+    val ordered = try {
+      providers()
+        .filter { ready -> !ready.sttModel.isNullOrBlank() && supportsMime(ready.provider.id, mime) }
+        .map(freeOnly::wrap)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (_: Throwable) {
+      throw refusal(AiAssistError.NotReady)
+    }
+    if (ordered.isEmpty()) throw refusal(AiAssistError.NotReady)
+
+    var sawRateLimit = false
+    var retryAfterMillis: Long? = null
+    var sawUnauthorized = false
+    var sawFreeOnly = false
+
+    for (ready in ordered) {
+      val sttModel = ready.sttModel?.takeIf { it.isNotBlank() } ?: continue
+      try {
+        val transcript = budgets.foregroundSpeech(ready.provider.id, sttModel, PURPOSE_DICTATE) {
+          ready.provider.transcribe(
+            call.audio,
+            mime,
+            TranscribeOptions(
+              model = sttModel,
+              language = call.language,
+              prompt = call.hint.takeIf { it.isNotBlank() },
+            ),
+          )
+        }
+        val text = transcript.text.trim()
+        if (text.isEmpty()) throw refusal(AiAssistError.NoSpeech)
+        val detected = transcript.language?.trim()?.takeIf { AiAssistWriting.validLanguage(it) } ?: call.language
+        return AiAssistTranscript(text = text, language = detected)
+      } catch (e: AiAssistException) {
+        throw e
+      } catch (e: CancellationException) {
+        if (!currentCoroutineContext().isActive) throw e
+        if (e is ProviderAdmissionDenied) {
+          when (e.reason) {
+            COOLDOWN -> {
+              sawRateLimit = true
+              continue
+            }
+            FREE_ONLY -> {
+              sawFreeOnly = true
+              continue
+            }
+            in LIMIT_REASONS -> throw refusal(AiAssistError.LimitReached)
+            else -> throw refusal(AiAssistError.Failed)
+          }
+        }
+        throw refusal(AiAssistError.Failed)
+      } catch (e: AiError.RateLimited) {
+        if (e.freeModelCap && e.httpCode == null) {
+          sawFreeOnly = true
+          continue
+        }
+        sawRateLimit = true
+        e.retryAfterSec?.takeIf { it.isFinite() && it >= 0.0 }?.let { sec ->
+          val ms = (sec * 1_000.0).toLong()
+          retryAfterMillis = if (retryAfterMillis == null) ms else minOf(retryAfterMillis!!, ms)
+        }
+        continue
+      } catch (_: AiError.Unauthorized) {
+        sawUnauthorized = true
+        continue
+      } catch (e: AiError.BadRequest) {
+        if (call.language != null && isLanguageUnsupported(e)) {
+          throw refusal(AiAssistError.LanguageUnsupported)
+        }
+        throw refusal(AiAssistError.Failed)
+      } catch (_: AiError.Timeout) {
+        // SpendFence: errore a spesa incerta, NON riprovare altri provider.
+        throw refusal(AiAssistError.Timeout)
+      } catch (_: AiError.Network) {
+        throw refusal(AiAssistError.Failed)
+      } catch (_: AiError.Server) {
+        throw refusal(AiAssistError.Failed)
+      } catch (_: AiError.Parse) {
+        throw refusal(AiAssistError.Failed)
+      } catch (_: Throwable) {
+        throw refusal(AiAssistError.Failed)
+      }
+    }
+
+    if (sawRateLimit) throw refusal(AiAssistError.LimitReached, retryAfterMillis)
+    if (sawFreeOnly || sawUnauthorized) throw refusal(AiAssistError.NotReady)
+    throw refusal(AiAssistError.NotReady)
+  }
+
+  private fun refusal(code: String, retryAfterMillis: Long? = null): AiAssistException =
+    AiAssistException(AiAssistError(code, retryAfterMillis))
+
+  private fun isLanguageUnsupported(error: AiError.BadRequest): Boolean {
+    val raw = (error.providerMessage ?: error.message).orEmpty().lowercase()
+    return "language" in raw && ("unsupported" in raw || "not supported" in raw || "invalid" in raw || "unrecognized" in raw)
+  }
+
+  internal companion object {
+    const val CAPS_TIMEOUT_MILLIS = 2_500L
+    const val PURPOSE_DICTATE = "dictate"
+    private const val COOLDOWN = "COOLDOWN"
+    private const val FREE_ONLY = "FREE_ONLY"
+    private val LIMIT_REASONS = setOf("CAP_EXCEEDED", "MONEY_CAP_EXCEEDED", "UNKNOWN_PRIOR_TOKENS", "UNKNOWN_PRIOR_MONEY")
+
+    private val GROQ_FORMATS = listOf(AiAssistDictation.Wav)
+    private val GEMINI_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/flac", "audio/mp4", "audio/mpeg")
+    private val OPENROUTER_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/mp4", "audio/mpeg")
+
+    fun formatsFor(id: ProviderId): List<String> = when (id) {
+      ProviderId.GROQ -> GROQ_FORMATS
+      ProviderId.GEMINI -> GEMINI_FORMATS
+      ProviderId.OPENROUTER -> OPENROUTER_FORMATS
+    }
+
+    fun supportsMime(id: ProviderId, mime: String): Boolean =
+      AiAssistDictation.mime(mime) in formatsFor(id)
+  }
+}
