@@ -12,7 +12,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 | 6/12 | R32 | `610f78c` | 6 patch sopra R31 (`610f78c5cb09c16f31b7b37354e10be2e1ff4a08`): F8.116–F8.121 (parole di «Aspetto» e componenti dalle risorse Android, utile per PA-08). **Base di .1b e .3** |
 | 7/12 | R33 | `13eab5e` | **pubblicata e spinta** (`13eab5e8c10a055486ad4172fbeb236d5aeaa786`): F8.122b (P-01, P-08, P-14, P-15, P-16, P-17), F8.123d (P-02 / M-15), F8.124c (P-03 schede `ToolCard`), F8.130 (P-18 `markVerified`), Chat Store + 5 fix UI |
 | 7/12 | R34 | `31ca700` | **adottata su `main` locale** (`31ca700a22961fd754039b8b94b7e4f98695a6f6`): tutto il pacchetto pre-uscita (`F8.138` P-19/20/21 + `whisper-large-v3` non-free, `F8.147` P-05/06/07/09, `F8.148` P-04 `assist_import`, `F8.144`/`F8.150` UI). **Base di `.4a1`, `.4a2` e `.4b`** |
-| 7/12 | R35 | `5616b73` | pubblicata su `origin/t3/liquid-glass-engine` (`5616b73c29e1872aaee6a30436ce9ab4d1bf52db`): `P-19b`, `P-22`–`P-26`, 9 pacchetti Salto Estetico, fix CI Linux. **Adozione su `main` subito dopo `.4b`, prima di `.4c`** |
+| 7/12 | R35 | `5616b73` | **adottata su `main` l'8/12** (`5616b73c29e1872aaee6a30436ce9ab4d1bf52db`, `engine-doctor` 7/7 ok, **1.109/1.109 prove verdi** su 158 XML freschi, APK `debug` + `prova` R8 `lintVitalProva` verdi): `P-19b`, `P-22`–`P-26`, 9 pacchetti Salto Estetico, fix CI Linux. **Base di `.4c`** |
 
 ## Richieste all'engine
 

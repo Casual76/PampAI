@@ -114,6 +114,29 @@ class FreeOnlyTest {
         arg<(Int, Map<String, String>) -> Unit>(5).invoke(200, emptyMap())
         flowOf(CHUNK)
       }
+      // R35: OpenAiCompatProvider chiama l'overload internal a 7 parametri con `onDone`.
+      val internalStream = AiHttp::class.java.declaredMethods
+        .firstOrNull { it.name.startsWith("postJsonStream") && it.parameterCount == 7 }
+      if (internalStream != null) {
+        every {
+          internalStream.invoke(
+            http,
+            any<String>(),
+            any<Map<String, String>>(),
+            any<JsonObject>(),
+            anyNullable<Int>(),
+            any<(Map<String, String>) -> Unit>(),
+            any<(Int, Map<String, String>) -> Unit>(),
+            any<() -> Unit>(),
+          )
+        } answers {
+          urls += arg<String>(0)
+          bodies += arg<JsonObject>(2)
+          arg<(Int, Map<String, String>) -> Unit>(5).invoke(200, emptyMap())
+          arg<() -> Unit>(6).invoke()
+          flowOf(CHUNK)
+        }
+      }
     }
 
     /** Ogni modello che una richiesta ha nominato: `model` e le riserve di OpenRouter (`models`). */

@@ -156,7 +156,7 @@ class ModelStyleWiringTest {
     val row = compose.onAllNodes(hasText(AriaAiStrings.styleAccurate) and hasText(AriaAiStrings.styleAccurateDetail) and hasClickAction()).onFirst()
     row.performScrollTo()
     row.performClick()
-    waitMain { current().modelStyle.style == AiModelStyle.ACCURATE }
+    waitMain { vm.lastStyleJob?.isCompleted == true }
 
     val after = current()
     assertEquals("chat e domande difficili sono quelli di Accurata", accurateModels,
