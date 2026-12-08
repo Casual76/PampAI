@@ -164,6 +164,16 @@ interface AssistChatDao {
   )
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
 
+  /**
+   * G2-02: aggiorna `last*` senza incrementare `questions` quando `recordTextChat` dell'host (es. «Ferma»/watchdog)
+   * ha gia' contato questa `requestId` prima del `finally` di `saveTextTurn`.
+   */
+  @Query(
+    "UPDATE assist_chats SET lastAtMillis = :atMillis, lastQuestion = :question, lastAnswer = :answer, " +
+      "lastOutcome = :outcome, lastRequestId = :requestId WHERE chatId = :chatId",
+  )
+  suspend fun updateLastWithoutCount(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
+
   /** L4: una domanda contata senza toccare `last` (ne e' gia' arrivata una piu' nuova). */
   @Query("UPDATE assist_chats SET questions = questions + 1 WHERE chatId = :chatId")
   suspend fun countQuestion(chatId: String)

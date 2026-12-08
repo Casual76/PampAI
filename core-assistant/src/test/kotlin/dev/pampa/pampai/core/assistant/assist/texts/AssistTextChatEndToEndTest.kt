@@ -384,31 +384,43 @@ class AssistTextChatEndToEndTest {
   fun fieldD24SentOnceNeverStored() = runBlocking {
     val dbName = "assist-text-d24-${System.nanoTime()}.db"
     val k = buildKit(walDbName = dbName)
+    // 1. Il modello nel turno 1 HA ricevuto <field-…>SNT-FIELD-D24-SEGRETO-77</field-…>, e anche se il modello
+    //    riecheggia il blocco <field-…> e il testo nudo del campo nella risposta (G2-01), nulla entra in Room o WAL!
     val fieldSentinel = "SNT-FIELD-D24-SEGRETO-77"
-    k.model.stream = { listOf(FakeModel.text("Ecco una risposta pulita e gentile."), FakeModel.finish()) }
+    val fieldFullText = "Bozza privata $fieldSentinel da non salvare"
+    k.model.stream = { req ->
+      val sent = req.messages.filterIsInstance<Message.User>().last().parts.filterIsInstance<dev.antigravity.fluidengine.ai.provider.ContentPart.Text>().joinToString("") { it.text }
+      val fence = Regex("<field-([0-9a-f]{12})>").find(sent)?.groupValues?.get(1) ?: "000000000000"
+      listOf(
+        FakeModel.text("Ecco il consiglio: <field-$fence>\n$fieldFullText\n</field-$fence> e eco nuda: $fieldFullText."),
+        FakeModel.finish(),
+      )
+    }
 
     val send1 = newId()
     val start1 = k.call(
       "assist_ask",
-      """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"task":{"kind":"answer","input":"Come rispondo in modo cortese?"},"field":{"text":"Bozza privata $fieldSentinel da non salvare","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"task":{"kind":"answer","input":"Come rispondo in modo cortese?"},"field":{"text":"$fieldFullText","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
     )
     val chatId = start1.str("chatId")!!
     assertEquals("done", k.events(start1.str("requestId")!!).last().str("type"))
 
-    // 1. Il modello nel turno 1 HA ricevuto <field-…>SNT-FIELD-D24-SEGRETO-77</field-…>
     val req1Text = k.model.sent(0)
     assertTrue("modello riceve sentinella campo nel turno 1", req1Text.contains(fieldSentinel))
     assertTrue("modello riceve tag <field-...>", Regex("<field-[0-9a-f]+>").containsMatchIn(req1Text))
 
-    // 2. DB (assist_chats, assist_chat_turns, lastQuestion, title) ha ZERO tracce della sentinella
+    // 2. DB (assist_chats, assist_chat_turns, lastQuestion, lastAnswer, title) ha ZERO tracce della sentinella
     val chat = k.awaitChat(chatId) { it.questions == 1 && !it.lastQuestion.isNullOrBlank() }
     assertEquals("Come rispondo in modo cortese?", chat.lastQuestion)
     assertFalse("title senza campo", chat.title.orEmpty().contains(fieldSentinel))
     assertFalse("lastQuestion senza campo", chat.lastQuestion.orEmpty().contains(fieldSentinel))
+    assertFalse("lastAnswer senza eco campo (G2-01)", chat.lastAnswer.orEmpty().contains(fieldSentinel))
+    assertTrue("risposta di Aria conservata (D-05)", chat.lastAnswer.orEmpty().contains("Ecco il consiglio:"))
     val turns = k.store.turns(chatId)
     assertEquals(1, turns.size)
     assertEquals("Come rispondo in modo cortese?", turns.single().question)
     assertFalse("turn.question senza campo", turns.single().question.contains(fieldSentinel))
+    assertFalse("turn.answer senza eco campo (G2-01)", turns.single().answer.contains(fieldSentinel))
 
     // 3. Anche il turno 2 non vede MAI il testo del campo del turno 1
     k.model.stream = { listOf(FakeModel.text("Puoi aggiungere un saluto finale."), FakeModel.finish()) }
@@ -832,6 +844,86 @@ class AssistTextChatEndToEndTest {
     val withoutEllipsis = derived.dropLast(1)
     assertFalse("nessun high surrogate orfano", withoutEllipsis.last().isHighSurrogate())
     assertEquals(prefix, withoutEllipsis)
+  }
+
+  /** G2-02: «Ferma» durante lo stream scrive `recordTextChat` prima del `finally` di `saveTextTurn`: `questions` resta 1. */
+  @Test
+  fun cancelDuringModelCountsOnceAndUpdatesLast() = runBlocking {
+    val k = buildKit()
+    val entered = CountDownLatch(1)
+    k.model.stream = {
+      entered.countDown()
+      kotlinx.coroutines.awaitCancellation()
+    }
+    val start = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"new":true},"task":{"kind":"answer","input":"Domanda interrotta"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = start.str("chatId")!!
+    val reqId = start.str("requestId")!!
+    assertTrue("modello entrato", entered.await(5, TimeUnit.SECONDS))
+
+    // «Ferma»: AiAssistHost.stop -> finish -> recordTextChat scrive per primo (questions=1, lastRequestId=reqId),
+    // poi job.cancel() fa girare finally { saveTextTurn } -> appendTurn NON deve raddoppiare questions!
+    k.call("assist_cancel", """{"requestId":"$reqId"}""")
+    assertEquals("failed", k.events(reqId).last().str("type"))
+    val deadline = System.currentTimeMillis() + 5_000
+    while (k.store.turns(chatId).isEmpty() && System.currentTimeMillis() < deadline) delay(20)
+    // Attende un ulteriore tick per assicurarsi che ogni scrittura tardiva sia conclusa.
+    delay(100)
+    val entity = k.store.chat(chatId)!!
+    assertEquals("un solo turno persistito", 1, k.store.turns(chatId).size)
+    assertEquals("Ferma non raddoppia questions", 1, entity.questions)
+    assertEquals(reqId, entity.lastRequestId)
+    assertEquals("Domanda interrotta", entity.lastQuestion)
+  }
+
+  /** G2-03 (Opus N1): l'idempotenza v5 in `put` non altera il contatore delle chat file v4 (`record.text == false`). */
+  @Test
+  fun v4FileChatPutKeepsIncrementBehavior() = runBlocking {
+    val k = buildKit()
+    val chatId = newId()
+    val now = 1_700_000_000_000L
+    // Riga file v4 storica con questions=5 e solo 4 turni (es. dopo un fallimento precedente di saveTurn).
+    k.db.assistChats().upsert(
+      AssistChatEntity(
+        chatId = chatId,
+        owner = "dev.pampa.archive",
+        ready = true,
+        createdAtMillis = now,
+        text = false,
+        untrusted = false,
+        sourceKind = "assist_file",
+        filePath = "/tmp/finto.pdf",
+        fileName = "finto.pdf",
+        fileType = "application/pdf",
+        questions = 5,
+        lastAtMillis = now + 4_000L,
+        lastQuestion = "Q4",
+        lastAnswer = "A4",
+        lastOutcome = "done",
+        lastRequestId = "req-v4-4",
+      ),
+    )
+    for (i in 1..4) {
+      k.db.assistChats().insertTurn(
+        AssistChatTurnEntity(chatId = chatId, seq = i, createdAtMillis = now + i * 1_000L, origin = "app", question = "Q$i", answer = "A$i", outcome = "done", untrusted = false, fence = null, requestId = "req-v4-$i"),
+      )
+    }
+    // Nuovo turno 5 salvato da saveTurn (last = null per OriginApp v4), poi recordChat dell'ospite propone questions = 6.
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = now + 5_000L, origin = "app", question = "Q5", answer = "A5", outcome = "done", untrusted = false, fence = null, requestId = "req-v4-5"),
+      last = null,
+    )
+    val updatedRecord = k.store.chat(chatId)!!.toRecord().copy(
+      questions = 6,
+      lastAtMillis = now + 5_000L,
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", "A5", "done", "req-v4-5"),
+    )
+    k.store.put(updatedRecord)
+    val finalEntity = k.store.chat(chatId)!!
+    assertEquals("chat file v4 incrementa correttamente da 5 a 6", 6, finalEntity.questions)
+    assertEquals("req-v4-5", finalEntity.lastRequestId)
   }
 
   private fun newId(): String = "id" + UUID.randomUUID().toString().replace("-", "").take(20)

@@ -26,6 +26,7 @@ import javax.inject.Singleton
 class PampaiAssistAudioTemps internal constructor(
   val dir: File,
   private val deleteEntry: (Path) -> Boolean = { path -> Files.deleteIfExists(path); !Files.exists(path, LinkOption.NOFOLLOW_LINKS) },
+  private val lastModifiedOf: (Path) -> Long = { path -> Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).toMillis() },
 ) : AiAssistAudioTemps {
 
   @Inject constructor(@ApplicationContext context: Context) : this(File(context.noBackupFilesDir, DIR))
@@ -50,27 +51,34 @@ class PampaiAssistAudioTemps internal constructor(
   }
 
   override fun cleanTemps() {
-    cleanMatching { true }
+    cleanMatching { Match.YES }
   }
+
+  private enum class Match { YES, NO, ERROR }
 
   /**
    * Pulisce tutti i temporanei nella cartella e restituisce quanti file sono rimasti per errore di eliminazione
    * (`-1` se la cartella non e' elencabile). Mai log con percorsi (SEC-35).
    */
-  fun cleanTempsCount(): Int = cleanMatching { true }
+  fun cleanTempsCount(): Int = cleanMatching { Match.YES }
 
   /**
-   * Sol #7: riprova nel worker periodico i soli file audio orfani piu' vecchi di [minAgeMillis] (ben oltre il tetto
-   * massimo di 155 s di una dettatura attiva), lasciando intatti eventuali temporanei di dettature in corso.
+   * Sol #7 + G2-07: riprova nel worker periodico i soli file audio orfani piu' vecchi di [minAgeMillis] (ben oltre il
+   * tetto massimo di 155 s di una dettatura attiva), lasciando intatti eventuali temporanei di dettature in corso.
+   * Un errore di lettura metadati (`getLastModifiedTime`) conta come residuo da riprovare (mai `audioLeft = 0`).
    * Restituisce quanti orfani non si sono potuti rimuovere (`-1` se la cartella non e' elencabile).
    */
   fun cleanStaleOrphans(nowMillis: Long, minAgeMillis: Long = STALE_ORPHAN_MILLIS): Int = cleanMatching { entry ->
-    if (Files.isSymbolicLink(entry)) return@cleanMatching true
-    val modified = runCatching { Files.getLastModifiedTime(entry, LinkOption.NOFOLLOW_LINKS).toMillis() }.getOrElse { return@cleanMatching false }
-    nowMillis - modified >= minAgeMillis
+    if (Files.isSymbolicLink(entry)) return@cleanMatching Match.YES
+    val modified = try {
+      lastModifiedOf(entry)
+    } catch (_: Throwable) {
+      return@cleanMatching Match.ERROR
+    }
+    if (nowMillis - modified >= minAgeMillis) Match.YES else Match.NO
   }
 
-  private fun cleanMatching(predicate: (Path) -> Boolean): Int {
+  private fun cleanMatching(predicate: (Path) -> Match): Int {
     val root = dir.toPath()
     if (!Files.exists(root, LinkOption.NOFOLLOW_LINKS)) return 0
     if (Files.isSymbolicLink(root) || !Files.isDirectory(root, LinkOption.NOFOLLOW_LINKS)) return -1
@@ -82,7 +90,14 @@ class PampaiAssistAudioTemps internal constructor(
           if (entry.parent != root) continue
           val isSymlink = Files.isSymbolicLink(entry)
           if (!isSymlink && Files.isDirectory(entry, LinkOption.NOFOLLOW_LINKS)) continue
-          if (!predicate(entry)) continue
+          when (predicate(entry)) {
+            Match.NO -> continue
+            Match.ERROR -> {
+              remaining++
+              continue
+            }
+            Match.YES -> Unit
+          }
           val removed = try {
             deleteEntry(entry)
           } catch (_: Throwable) {

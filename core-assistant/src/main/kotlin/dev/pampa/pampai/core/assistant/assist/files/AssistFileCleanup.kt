@@ -88,10 +88,10 @@ class AssistFileCleanup internal constructor(
       }.onFailure { note("temporanei audio non puliti", it) }.getOrDefault(-1)
     } ?: 0
     dictationReceipts?.let { receipts ->
-      // Opus #4: se l'ospite era gia' nato prima di DataStartup, `AiAssistHost.init` aveva saltato la chiusura delle
-      // ricevute lasciate a meta' da un crash precedente (all() aveva lanciato). Qui, prima che DataStartup sia Ready,
-      // nessuna dettatura di questo processo e' ancora potuta partire: chiudiamo quelle rimaste in corso come interrotte.
-      if (startup && !fresh) {
+      // Opus #4 + G2-05: durante lo startup step (`startup = true`), DataStartup non e' ancora Ready quindi nessuna
+      // dettatura del processo corrente puo' essere stata accettata (`AssistReadiness` risponde non pronto). Chiudiamo
+      // sempre e idempotentemente ogni ricevuta `accepted && !finished` (anche se `hostLazy` era in costruzione).
+      if (startup) {
         runCatching {
           for (r in receipts.all()) {
             if (r.accepted && !r.finished) {

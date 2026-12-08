@@ -588,10 +588,13 @@ class AssistExecutor internal constructor(
     val now = clock()
     val fence = call.prompt?.fence?.takeIf { call.untrusted }
     val question = call.task.text
+    // G2-01 (D-24): spoglia dalla risposta salvata eventuali marcatori `<field-…>` o eco letterali del blocco campo.
+    val safeAnswer = scrubFieldEcho(answer, call.prompt)
     val title = AssistChatTitle.derive(AiAssistRedaction.scrub(question))
-    // Sol #6: aggiorna `questions` e `last` atomicamente col turno anche per `OriginApp` (sotto la fila `chatQueue` e
-    // prima di `done`); la successiva chiamata `recordTextChat` dell'ospite R35 e' idempotente in `AssistChatStore.put`.
-    val last = AiAssistChatLast(AiAssistRedaction.scrub(question), AiAssistRedaction.scrub(answer), outcome, call.requestId)
+    // Sol #6 + G2-02: aggiorna `questions` e `last` atomicamente col turno anche per `OriginApp` (sotto la fila
+    // `chatQueue` e prima di `done`); la successiva chiamata `recordTextChat` dell'ospite R35 e' idempotente in
+    // `AssistChatStore.put` (e se `recordTextChat` arriva prima su «Ferma», `recordLast` non raddoppia `questions`).
+    val last = AiAssistChatLast(AiAssistRedaction.scrub(question), AiAssistRedaction.scrub(safeAnswer), outcome, call.requestId)
     return try {
       store.appendTurn(
         AssistChatTurnEntity(
@@ -600,7 +603,7 @@ class AssistExecutor internal constructor(
           createdAtMillis = now,
           origin = chat.origin,
           question = question,
-          answer = answer,
+          answer = safeAnswer,
           outcome = outcome,
           untrusted = call.untrusted,
           fence = fence,
@@ -609,10 +612,45 @@ class AssistExecutor internal constructor(
         last = last,
         title = title,
       )
+      // Null: la chat e' stata tolta/revocata mentre la domanda finiva; non va ricreata ne' trattata come errore disco.
       true
     } catch (ignored: Throwable) {
       false
     }
+  }
+
+  /**
+   * G2-01 (D-24): se il turno al modello includeva un blocco `<field-FENCE>…</field-FENCE>`, spoglia dalla risposta
+   * persistita sia i marcatori `<field-FENCE>…</field-FENCE>` sia un'eventuale eco letterale del testo del campo
+   * (intero o singola riga >= 12 caratteri) cosi' il contenuto del campo non entra mai in Room, WAL o turni successivi.
+   */
+  private fun scrubFieldEcho(answer: String, prompt: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt?): String {
+    if (answer.isEmpty() || prompt == null) return answer
+    val user = prompt.user
+    val openMatch = FIELD_OPEN_REGEX.find(user) ?: return answer
+    val fence = openMatch.groupValues[1]
+    val closeTag = "</field-$fence>"
+    val bodyStart = openMatch.range.last + 1
+    val bodyEnd = user.indexOf(closeTag, bodyStart)
+    if (bodyEnd < 0) return answer
+    val fieldText = user.substring(bodyStart, bodyEnd).trim()
+    val escapedFence = Regex.escape(fence)
+    var out = answer
+      .replace(Regex("(?s)<field-$escapedFence>.*?</field-$escapedFence>"), FIELD_REDACTED_PLACEHOLDER)
+      .replace("<field-$fence>", "")
+      .replace(closeTag, "")
+    if (fieldText.length >= FIELD_ECHO_MIN_CHARS) {
+      out = out.replace(fieldText, FIELD_REDACTED_PLACEHOLDER)
+    }
+    if (fieldText.isNotEmpty()) {
+      fieldText.lineSequence()
+        .map { it.trim() }
+        .filter { it.length >= FIELD_ECHO_MIN_CHARS }
+        .distinct()
+        .sortedByDescending { it.length }
+        .forEach { line -> out = out.replace(line, FIELD_REDACTED_PLACEHOLDER) }
+    }
+    return out
   }
 
   /** F12.pampai.4c: la storia dei turni riusciti di una chat di testo, pronta a ricostruire `Conversation` col sigillo. */
@@ -876,6 +914,9 @@ class AssistExecutor internal constructor(
     private const val TOOL_TIMEOUT_MILLIS = 30_000L
     private const val FINAL_RESERVE_MILLIS = 15_000L
     private const val MAX_TOKEN_KEYS = 64
+    private val FIELD_OPEN_REGEX = Regex("<field-([0-9a-f]{12})>")
+    private const val FIELD_ECHO_MIN_CHARS = 12
+    private const val FIELD_REDACTED_PLACEHOLDER = "[testo del campo non salvato]"
 
     /** Un'etichetta di lingua BCP-47 corta: `it`, `en`, `fil`, `en-GB`, `pt-BR`, `zh-Hant`. Niente altro. */
     private val LANGUAGE = Regex("^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8})?$")

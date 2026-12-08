@@ -25,10 +25,17 @@ object TextLanguageDetector {
     'қ', 'Қ', 'ғ', 'Ғ', 'ұ', 'Ұ', 'ү', 'Ү', 'һ', 'Һ', 'ә', 'Ә', 'ө', 'Ө',
   )
   private val PERSIAN_URDU_ONLY_CHARS = setOf('پ', 'چ', 'ژ', 'گ', 'ک', 'ی', 'ے', 'ٹ', 'ڈ', 'ڑ', 'ں', 'ہ', 'ھ', 'ۂ', 'ۓ')
-  private val HINDI_WORDS = setOf(
-    "है", "हैं", "का", "की", "के", "में", "को", "से", "नहीं", "और", "यह", "वह",
-    "पर", "था", "थी", "थे", "हूँ", "हूं", "आप", "हम", "मैं", "नमस्ते", "धन्यवाद", "कृपया",
+  // G2-09: evidenza lessicale araba (esclude `من` condiviso col persiano `سلام دوست من`) e parole hindi distinte dal nepalese.
+  private val ARABIC_WORDS = setOf(
+    "في", "على", "إلى", "الى", "هذا", "هذه", "التي", "الذي", "كان", "كانت", "هو", "هي",
+    "ليس", "نحن", "أنتم", "انتم", "مرحبا", "شكرا", "كيف", "أين", "اين", "متى", "لماذا",
+    "حالك", "اليوم", "أتمنى", "اتمنى", "لك", "سعيدا", "جدا", "مع", "عن", "أو", "او", "لا", "نعم",
   )
+  private val HINDI_WORDS = setOf(
+    "है", "हैं", "में", "नहीं", "और", "यह", "वह", "था", "थी", "थे",
+    "हूँ", "हूं", "आप", "हम", "मैं", "कैसे", "क्या", "आज", "धन्यवाद", "कृपया",
+  )
+  private val CHINESE_HINT_CHARS = setOf('的', '是', '了', '不', '在', '我', '们', '这', '那', '个', '吗', '呢', '，', '。', '？', '！')
   private val UKRAINIAN_WORDS = setOf(
     "привіт", "справи", "це", "український", "текст", "літерами", "дякую", "будь", "ласка",
     "сьогодні", "завтра", "також", "але", "від", "для", "що", "як", "він", "вона", "вони",
@@ -248,8 +255,13 @@ object TextLanguageDetector {
     val japanese = kana + cjk
     if (kana >= 2 && japanese * 100 / total >= 55) return validated("ja")
     if (hangul >= 2 && (hangul + cjk) * 100 / total >= 55) return validated("ko")
-    // Sol #9: almeno 4 caratteri Han senza kana per evitare falsi `zh` su nomi giapponesi brevi (2-3 kanji).
-    if (cjk >= 4 && kana == 0 && hangul == 0 && cjk * 100 / total >= 55) return validated("zh")
+    // Sol #9 + G2-09: Han senza kana richiede >= 6 ideogrammi oppure >= 4 con particelle/punteggiatura cinese,
+    // cosi' cognomi giapponesi di 4-5 kanji (`勅使河原`) restano `null` mentre brevi frasi cinesi restano `zh`.
+    if (cjk >= 4 && kana == 0 && hangul == 0 && cjk * 100 / total >= 55 &&
+      (cjk >= 6 || cleaned.any { it in CHINESE_HINT_CHARS })
+    ) {
+      return validated("zh")
+    }
 
     val scriptCounts = listOf(
       "el" to greek,
@@ -263,7 +275,7 @@ object TextLanguageDetector {
     if (bestScript != null && bestScript.second >= 3 && bestScript.second * 100 / total >= 55) {
       val tag = when (bestScript.first) {
         "cyrillic" -> detectCyrillic(cleaned)
-        "ar" -> if (arabic >= 4 && cleaned.none { it in PERSIAN_URDU_ONLY_CHARS }) "ar" else null
+        "ar" -> detectArabic(cleaned, arabic)
         "hi" -> detectDevanagari(cleaned, devanagari)
         else -> bestScript.first
       }
@@ -310,7 +322,17 @@ object TextLanguageDetector {
     }
   }
 
-  /** Opus #5: devanagari condiviso da hindi, marathi e nepalese -> `hi` solo con parole funzione hindi. */
+  /** G2-09: script arabo condiviso da arabo, persiano e urdu -> `ar` solo senza segni persiani/urdu e con evidenza lessicale araba. */
+  private fun detectArabic(text: String, letters: Int): String? {
+    if (letters < 4 || text.any { it in PERSIAN_URDU_ONLY_CHARS }) return null
+    val words = text.split(Regex("\\s+")).map { it.trim('؟', '،', ',', '.', '!', '?', '"', '\'') }.filter { it.isNotEmpty() }
+    val hasEvidence = words.any { w ->
+      w in ARABIC_WORDS || (w.startsWith("ال") && w.length >= 4) || w.endsWith("ة")
+    }
+    return if (hasEvidence) "ar" else null
+  }
+
+  /** Opus #5 + G2-09: devanagari condiviso da hindi, marathi e nepalese -> `hi` solo con parole grammaticali hindi. */
   private fun detectDevanagari(text: String, letters: Int): String? {
     if (letters < 4) return null
     val words = text.split(Regex("\\s+")).map { it.trim('।', ',', '.', '!', '?', '"', '\'') }.filter { it.isNotEmpty() }

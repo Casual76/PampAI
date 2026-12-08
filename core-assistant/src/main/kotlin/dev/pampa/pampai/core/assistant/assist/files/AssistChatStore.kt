@@ -205,19 +205,24 @@ class AssistChatStore internal constructor(
         val old = get(record.chatId)
         // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
         if (refuses(record, old, admitted)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
-        // Sol #6: se il turno di `record.last.requestId` e' gia' persistito (es. `saveTextTurn` ha gia' aggiornato
-        // atomicamente turno + `questions` + `last` sotto la fila), `recordTextChat` dell'ospite diventa idempotente:
-        // nessun doppio incremento e nessun lost update tra due finalizzazioni concorrenti.
-        val incomingReq = record.last?.requestId
-        val alreadyPersisted = old != null && incomingReq != null && turnSeq(record.chatId, incomingReq) != null
-        val turnCount = if (old != null) countTurns(record.chatId) else 0
-        val effectiveQuestions = when {
-          old == null -> record.questions
-          alreadyPersisted -> maxOf(old.questions, turnCount)
-          else -> maxOf(record.questions, old.questions, turnCount)
+        // Sol #6 + G2-03 (Opus N1): l'idempotenza sul contatore si applica SOLO alle chat di testo v5 (`record.text`),
+        // dove `saveTextTurn` aggiorna atomicamente turno + `questions` + `last` sotto la fila; per le chat file v4
+        // (`!record.text`) resta invariato il comportamento originale (`maxOf(record.questions, old.questions)`).
+        val sanitizedRecord = if (record.text && record.last != null) {
+          val scrubbedAnswer = stripFieldBlocks(record.last!!.answer)
+          if (scrubbedAnswer != record.last!!.answer) record.copy(last = record.last!!.copy(answer = scrubbedAnswer)) else record
+        } else {
+          record
         }
-        val keepLast = old != null && (olderLast(old, record) || (incomingReq != null && incomingReq == old.lastRequestId))
-        upsert(record.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
+        val incomingReq = sanitizedRecord.last?.requestId
+        val alreadyPersisted = sanitizedRecord.text && old != null && incomingReq != null && turnSeq(sanitizedRecord.chatId, incomingReq) != null
+        val effectiveQuestions = when {
+          old == null -> sanitizedRecord.questions
+          alreadyPersisted -> maxOf(old.questions, countTurns(sanitizedRecord.chatId))
+          else -> maxOf(sanitizedRecord.questions, old.questions)
+        }
+        val keepLast = old != null && (olderLast(old, sanitizedRecord) || (sanitizedRecord.text && incomingReq != null && incomingReq == old.lastRequestId))
+        upsert(sanitizedRecord.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
         null
       }
     }
@@ -367,13 +372,18 @@ class AssistChatStore internal constructor(
     mutate { database().withTransaction { recordLast(chatId, AiAssistChatLast(question, answer, outcome, requestId), atMillis) } }
   }
 
-  /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4). */
+  /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4) o gia' contato (G2-02). */
   private suspend fun AssistChatDao.recordLast(chatId: String, last: AiAssistChatLast, atMillis: Long) {
     val old = get(chatId) ?: return
-    if (older(chatId, last.requestId, old.lastRequestId, atMillis, old.lastAtMillis)) {
-      countQuestion(chatId)
-    } else {
-      recordQuestion(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
+    val alreadyCounted = last.requestId != null && last.requestId == old.lastRequestId
+    when {
+      alreadyCounted -> {
+        // G2-02: «Ferma» / watchdog ha fatto scrivere `recordTextChat` prima del `finally` di `saveTextTurn`.
+        // Aggiorna `last` (con l'eventuale risposta ripulita D-24) senza incrementare `questions` una seconda volta.
+        updateLastWithoutCount(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
+      }
+      older(chatId, last.requestId, old.lastRequestId, atMillis, old.lastAtMillis) -> countQuestion(chatId)
+      else -> recordQuestion(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
     }
   }
 
@@ -565,6 +575,16 @@ class AssistChatStore internal constructor(
 
     /** Sul filo principale (l'Activity di passaggio): poco, poi «nessuna chat» e PampAI si apre sulla home. */
     const val MAIN_WAIT_MILLIS = 1_500L
+
+    private val FIELD_BLOCK_REGEX = Regex("(?s)<field-([0-9a-f]{12})>.*?</field-\\1>")
+    private val FIELD_TAG_REGEX = Regex("</?field-[0-9a-f]{12}>")
+    private const val FIELD_REDACTED = "[testo del campo non salvato]"
+
+    /** G2-01 (D-24): spoglia eventuali blocchi `<field-…>` da `last.answer` prima che entrino in Room via `put`. */
+    internal fun stripFieldBlocks(text: String): String {
+      if (!text.contains("field-")) return text
+      return FIELD_TAG_REGEX.replace(FIELD_BLOCK_REGEX.replace(text, FIELD_REDACTED), "")
+    }
   }
 }
 

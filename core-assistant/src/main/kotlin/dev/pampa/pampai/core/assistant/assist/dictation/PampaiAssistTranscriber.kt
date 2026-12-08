@@ -12,6 +12,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.BadReason
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.GeminiProvider
@@ -38,6 +39,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -159,14 +161,27 @@ class PampaiAssistTranscriber internal constructor(
             prompt = call.hint.takeIf { it.isNotBlank() },
           )
           budgetCoordinator.foregroundSpeech(ready.provider.id, sttModel, PURPOSE_DICTATE) { onDispatch ->
-            currentCoroutineContext().ensureActive()
-            onDispatch()
-            ready.provider.transcribe(call.audio, mime, options)
+            // G2-04: passa sul dispatcher IO prima del marker `onDispatch`, cosi' una cancellazione durante la
+            // preparazione o il cambio dispatcher rilascia la riserva a zero senza consumare il tetto AI-06.
+            withContext(io) {
+              currentCoroutineContext().ensureActive()
+              onDispatch()
+              ready.provider.transcribe(call.audio, mime, options)
+            }
           }
         }
         val text = transcript.text.trim()
         if (text.isEmpty()) throw refusal(AiAssistError.NoSpeech)
-        val detected = transcript.language?.trim()?.takeIf { AiAssistWriting.validLanguage(it) } ?: call.language
+        // G2-10: se il provider Whisper restituisce il solo codice primario della lingua chiesta (es. `en` per `en-GB`),
+        // preserva il tag regionale negoziato con la tastiera per il progresso e la pulizia.
+        val requestedLang = call.language
+        val rawDetected = transcript.language?.trim()?.takeIf { AiAssistWriting.validLanguage(it) }
+        val detected = when {
+          rawDetected == null -> requestedLang
+          requestedLang != null &&
+            AiAssistDictation.primaryLanguage(requestedLang).equals(rawDetected, ignoreCase = true) -> requestedLang
+          else -> rawDetected
+        }
         return AiAssistTranscript(text = text, language = detected)
       } catch (e: AiAssistException) {
         throw e
@@ -273,7 +288,11 @@ class PampaiAssistTranscriber internal constructor(
     return try {
       send(model)
     } catch (e: AiError.BadRequest) {
+      // G2-06 (Opus N2): HTTP 200 con `promptFeedback.blockReason` (filtro sicurezza) non ripete sul modello di ripiego
+      // e si comporta come `GeminiProvider.transcribe` R35 (trascrizione vuota -> `no_speech`).
+      if (e.reason == BadReason.BLOCKED) return Transcript(text = "", language = call.language)
       if (call.language != null && isLanguageUnsupported(e)) throw e
+      if (e.reason != BadReason.GENERIC) throw e
       if (model == GeminiProvider.FALLBACK_TRANSCRIBE_MODEL) throw e
       // Ripiego esplicito con una seconda prenotazione AI-06 separata: con cap residuo 0 viene bloccato prima della rete.
       send(GeminiProvider.FALLBACK_TRANSCRIBE_MODEL)
