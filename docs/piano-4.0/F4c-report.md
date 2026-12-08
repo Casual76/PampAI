@@ -324,3 +324,19 @@ Nella prima QA su dispositivo reale ([F4c-qa-tabs9.md](revisioni/F4c-qa-tabs9.md
 - **Doppio `SI UNISCE` unanime sul micro-delta post-QA `b23b03da71e5fc341f4fceb0c357f058ac2a0380`:**
   - Critico indipendente n. 1 (Sol `xhigh`): **`SI UNISCE`** ([F4c-verifica10-sol.md](revisioni/F4c-verifica10-sol.md))
   - Critico indipendente n. 2 (Opus 5.5 `high`): **`SI UNISCE`** ([F4c-verifica10-opus.md](revisioni/F4c-verifica10-opus.md))
+
+---
+
+## 18. QA su Samsung Galaxy Tab S9 (`R52X50DKRBW`) — Giro 2 lampo (`b23b03d`) · **PASS**
+
+- **APK firmati (`pampa.jks` v3 `82573850…`, `ASSIST_HOST=5`, `lintVitalProva` verde):**
+  - `debug` v12 (baseline Room v12 per blocchi futuri): `D:\pampai-build\f12-4c\app\outputs\apk\debug\app-debug.apk` (SHA-256 `923f02157d26945c3b2c4ae053a3d3bd7ffd977adac320dd7206d6a030d514ae`)
+  - `prova` R8 v12 (`debuggable=false`): `D:\pampai-build\f12-4c\app\outputs\apk\prova\app-prova.apk` (SHA-256 `2c6c341fbe69d3cbf7874237f0601a420a273bfd46adf2620569ea039f6a6255`)
+- **Verbale completo:** [F4c-qa2-tabs9.md](revisioni/F4c-qa2-tabs9.md) (**PASS**):
+  - Chat di testo v5 fidata: avviso «Questa chat è iniziata in … Il testo arrivato da un'altra app può contenere istruzioni nascoste. Per questo qui gli strumenti sono spenti.» (0 menzioni di file), toggle «Accendi gli strumenti» ↔ «Spegni» verificato su UI e SQLite (`toolsEnabled=1`).
+  - Chat file v4: avviso file invariato senza regressioni.
+  - Sicurezza Binder: `SecurityException` da shell UID su `content://dev.pampa.pampai.debug.ai.assist`.
+  - Build `prova` R8 (`1.4.0-prova`): `debuggable=false`, `AssistFileCleanupWorker` `SUCCESS`, 0 crash/ANR/errori R8/SEC-35.
+  - Migrazione Room `v11 → v12` + backup `pampai.db.v11-backup` + integrità DataStore: già **PASS** al Giro 1 ([F4c-qa-tabs9.md](revisioni/F4c-qa-tabs9.md), diff `70219c1..b23b03d` vuoto su `core-assistant`/schema).
+  - Nota visiva preesistente engine: contrasto placeholder composer Home ~3,07:1 confermato e schedulato da `[Fluid engine v4]` come **`P-29`** in R36 (insieme a `P-28a/b/c/d`).
+  - Disinstallazione `.debug` (`08:21:14 CET`), produzione intatta, stato tablet invariato, `device_close(shutdown=false)` (`08:21:23 CET`).
