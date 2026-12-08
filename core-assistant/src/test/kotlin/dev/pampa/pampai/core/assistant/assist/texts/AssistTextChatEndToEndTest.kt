@@ -437,14 +437,17 @@ class AssistTextChatEndToEndTest {
     assertFalse("lastAnswer senza eco del campo breve (G2-01)", after2.lastAnswer.orEmpty().contains(shortField))
     assertFalse("turn2.answer senza eco del campo breve (G2-01)", k.store.turns(chatId).last().answer.contains(shortField))
 
-    // 4. Annullamento («Ferma») DOPO emissione di eco nuda e blocco aperto troncato: nemmeno il primo `put` di
-    //    `recordTextChat` deve mai scrivere l'eco in Room o nel WAL (G2-01)!
-    val cancelField = "SEGRETO-CANCEL-88"
+    // 4. Annullamento («Ferma») DOPO emissione di un PREFISSO NUDO del campo (`ALFA-8927` di `ALFA-8927-ZETA`) senza tag:
+    //    ne' il primo `put` di `recordTextChat` ne' `appendTurn` devono mai scrivere il prefisso parziale in Room o WAL (G2-01)!
+    val cancelField = "ALFA-8927-ZETA"
+    val cancelPrefix = "ALFA-8927"
     val chunkOut = CountDownLatch(1)
-    k.model.stream = { req ->
-      val sent = req.messages.filterIsInstance<Message.User>().last().parts.filterIsInstance<dev.antigravity.fluidengine.ai.provider.ContentPart.Text>().joinToString("") { it.text }
-      val fence = Regex("<field-([0-9a-f]{12})>").findAll(sent).last().groupValues[1]
-      listOf(FakeModel.text("Eco parziale $cancelField e <field-$fence>\n$cancelField"))
+    k.model.stream = {
+      listOf(
+        FakeModel.text(
+          "Sto esaminando la bozza del tuo messaggio: ho letto $cancelPrefix e sto continuando a scrivere la risposta completa per spingere il testo oltre il buffer di redazione",
+        ),
+      )
     }
     k.model.afterStream = {
       chunkOut.countDown()
@@ -452,19 +455,29 @@ class AssistTextChatEndToEndTest {
     }
     val putSeenWithEcho = AtomicBoolean(false)
     k.store.beforePut = { rec ->
-      if (rec.chatId == chatId && rec.text && rec.last?.answer?.contains(cancelField) == true) {
+      if (rec.chatId == chatId && rec.text && rec.last?.answer?.contains(cancelPrefix) == true) {
         putSeenWithEcho.set(true)
       }
     }
     try {
       val start3 = k.call(
         "assist_ask",
-        """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Domanda fermata con campo"},"field":{"text":"$cancelField","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+        """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Domanda fermata con prefisso campo"},"field":{"text":"$cancelField","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
       )
       val req3 = start3.str("requestId")!!
-      assertTrue("chunk eco emesso verso s.sent", chunkOut.await(5, TimeUnit.SECONDS))
-      // Lascia che TextForwarder consegni il chunk a s.sent prima di chiamare assist_cancel.
-      delay(50)
+      assertTrue("chunk eco prefisso emesso verso s.sent", chunkOut.await(5, TimeUnit.SECONDS))
+      // Attende deterministicamente via assist_poll che il chunk `ALFA-8927` sia davvero arrivato a `s.sent` prima di «Ferma».
+      var seenText = false
+      var afterSeq = 0L
+      val pollDeadline = System.currentTimeMillis() + 5_000
+      while (!seenText && System.currentTimeMillis() < pollDeadline) {
+        val poll = k.call("assist_poll", """{"requestId":"$req3","after":$afterSeq}""")
+        val batch = (poll["events"] as JsonArray).map { it.jsonObject }
+        batch.lastOrNull()?.get("seq")?.jsonPrimitive?.content?.toLong()?.let { afterSeq = it }
+        if (batch.any { it.str("type") == "text" && it.str("delta")?.contains(cancelPrefix) == true }) seenText = true
+        if (!seenText) delay(20)
+      }
+      assertTrue("chunk prefisso effettivamente consegnato a s.sent prima di Ferma", seenText)
       k.call("assist_cancel", """{"requestId":"$req3"}""")
       assertEquals("failed", k.events(req3).last().str("type"))
       val d3 = System.currentTimeMillis() + 5_000
@@ -473,16 +486,19 @@ class AssistTextChatEndToEndTest {
       k.model.afterStream = null
       k.store.beforePut = null
     }
-    assertTrue("recordTextChat ha effettivamente passato l'eco nuda a put (e put non l'ha scritta)", putSeenWithEcho.get())
+    assertEquals("terzo turno effettivamente persistito", 3, k.store.turns(chatId).size)
+    assertTrue("recordTextChat ha effettivamente passato il prefisso a put (e put non l'ha scritto)", putSeenWithEcho.get())
     val after3 = k.store.chat(chatId)!!
-    assertFalse("lastAnswer senza eco su Ferma", after3.lastAnswer.orEmpty().contains(cancelField))
-    assertFalse("turn3.answer senza eco su Ferma", k.store.turns(chatId).last().answer.contains(cancelField))
+    assertFalse("lastAnswer senza prefisso campo su Ferma", after3.lastAnswer.orEmpty().contains(cancelPrefix))
+    assertEquals("risposta parziale di turno interrotto con campo non salvata", "", k.store.turns(chatId).last().answer)
 
-    // 5. File DB + WAL + SHM su disco contengono ZERO occorrenze di tutte e tre le sentinelle!
-    val allSentinels = listOf(fieldSentinel, shortField, cancelField)
+    // 5. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
+    val walFile = context.getDatabasePath("$dbName-wal")
+    assertTrue("file WAL effettivamente presente su disco", walFile.isFile)
+    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix)
     listOf(
       context.getDatabasePath(dbName),
-      context.getDatabasePath("$dbName-wal"),
+      walFile,
       context.getDatabasePath("$dbName-shm"),
     ).filter { it.isFile }.forEach { f ->
       val bytes = f.readBytes()
@@ -975,6 +991,41 @@ class AssistTextChatEndToEndTest {
     assertEquals("Watchdog timeout su turno C: questions == 3", 3, eC.questions)
     assertEquals("timeout", eC.lastOutcome)
     assertEquals("timeout", k.store.turns(chatId).last().outcome)
+
+    // 4. G2-02 (entrambi gli ordini con esito locale `done` a ridosso del watchdog):
+    //    (a) put(timeout) PRIMA di appendTurn(done) -> sia turno sia lastOutcome diventano `timeout` (mai `done`!).
+    val reqD = "req-watchdog-before-done"
+    val snapD = k.store.chat(chatId)!!.toRecord().copy(
+      questions = 4,
+      lastAtMillis = System.currentTimeMillis(),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Turno D", "Risposta D", "timeout", reqD),
+    )
+    k.store.put(snapD)
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis(), origin = "app", question = "Turno D", answer = "Risposta D", outcome = "done", untrusted = false, fence = null, requestId = reqD),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Turno D", "Risposta D", "done", reqD),
+    )
+    val eD = k.store.chat(chatId)!!
+    assertEquals(4, eD.questions)
+    assertEquals("put(timeout) prima di append(done) -> lastOutcome timeout", "timeout", eD.lastOutcome)
+    assertEquals("put(timeout) prima di append(done) -> turn.outcome timeout", "timeout", k.store.turns(chatId).last().outcome)
+
+    //    (b) appendTurn(done) PRIMA di put(timeout) -> sia turno sia lastOutcome aggiornati a `timeout`!
+    val reqE = "req-watchdog-after-done"
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis() + 10L, origin = "app", question = "Turno E", answer = "Risposta E", outcome = "done", untrusted = false, fence = null, requestId = reqE),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Turno E", "Risposta E", "done", reqE),
+    )
+    val snapE = k.store.chat(chatId)!!.toRecord().copy(
+      questions = 6,
+      lastAtMillis = System.currentTimeMillis() + 10L,
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Turno E", "Risposta E", "timeout", reqE),
+    )
+    k.store.put(snapE)
+    val eE = k.store.chat(chatId)!!
+    assertEquals(5, eE.questions)
+    assertEquals("append(done) prima di put(timeout) -> lastOutcome timeout", "timeout", eE.lastOutcome)
+    assertEquals("append(done) prima di put(timeout) -> turn.outcome timeout", "timeout", k.store.turns(chatId).last().outcome)
   }
 
   /** G2-03 (Opus N1): l'idempotenza v5 in `put` non altera il contatore delle chat file v4 (`record.text == false`). */

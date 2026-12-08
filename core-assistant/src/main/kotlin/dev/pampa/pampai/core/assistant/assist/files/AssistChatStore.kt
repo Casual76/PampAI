@@ -342,11 +342,11 @@ class AssistChatStore internal constructor(
       if (existing != null) return@withTransaction existing
       val seq = lastSeq(turn.chatId) + 1
       // G2-02: se il watchdog dell'host aveva gia' chiuso questa requestId con `timeout` prima del `finally` di
-      // `saveTextTurn`, allinea `outcome` a `timeout` anziche' `cancelled`.
+      // `saveTextTurn`, applica sempre `timeout` (anche se l'esecutore aveva appena finito con `done` a ridosso della scadenza).
       val watchdogTimedOut = turn.requestId?.let { reqId ->
         synchronized(hostTimeouts) { hostTimeouts.remove("${turn.chatId}|$reqId") == true }
       } == true
-      val effectiveOutcome = if (watchdogTimedOut && turn.outcome == AiAssistError.Cancelled) AiAssistError.Timeout else turn.outcome
+      val effectiveOutcome = if (watchdogTimedOut) AiAssistError.Timeout else turn.outcome
       val saved = turn.copy(id = 0L, seq = seq, outcome = effectiveOutcome)
       val id = insertTurn(saved)
       if (chat.text && chat.title == null && !title.isNullOrBlank()) {

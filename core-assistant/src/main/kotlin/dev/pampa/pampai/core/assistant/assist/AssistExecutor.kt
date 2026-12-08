@@ -588,8 +588,16 @@ class AssistExecutor internal constructor(
     val now = clock()
     val fence = call.prompt?.fence?.takeIf { call.untrusted }
     val question = call.task.text
-    // G2-01 (D-24): spoglia dalla risposta salvata eventuali marcatori `<field-…>` o eco letterali del blocco campo.
-    val safeAnswer = scrubFieldEcho(answer, call.prompt)
+    // G2-01 (D-24): per un turno con blocco `<field-…>`:
+    // - se il turno e' stato interrotto/fallito (Ferma, watchdog, errore a meta' stream), non persiste alcun testo
+    //   parziale (che potrebbe essersi troncato su un prefisso nudo del campo come `ALFA-8927` di `ALFA-8927-ZETA`);
+    // - se riuscito (`OutcomeDone`), spoglia blocchi `<field-…>`, blocchi aperti e eco letterali del campo (D-05 intatto).
+    val hasField = call.prompt != null && FIELD_TRAILING_BLOCK_REGEX.containsMatchIn(call.prompt!!.user)
+    val safeAnswer = if (hasField && outcome != AiAssistHistoryEntry.OutcomeDone) {
+      ""
+    } else {
+      scrubFieldEcho(answer, call.prompt)
+    }
     val title = AssistChatTitle.derive(AiAssistRedaction.scrub(question))
     // Sol #6 + G2-02: aggiorna `questions` e `last` atomicamente col turno anche per `OriginApp` (sotto la fila
     // `chatQueue` e prima di `done`); la successiva chiamata `recordTextChat` dell'ospite R35 e' idempotente in
