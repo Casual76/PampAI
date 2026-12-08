@@ -176,4 +176,35 @@ class RouterKeepTurnModelTest {
     served.note(ProviderId.OPENROUTER, "vendor/concreto:free", "vendor/intruso:free")
     assertFalse(served.allows(router, ProviderId.OPENROUTER, "vendor/intruso:free"))
   }
+
+  @Test fun routerServedModelsBoundPerRouterAndHelper() = runBlocking {
+    // B3: il modello servito dietro openrouter/auto non autorizza mai openrouter/free (e viceversa).
+    val served = RouterServedModels()
+    val freeRouter = ExactModel(ProviderId.OPENROUTER, "openrouter/free")
+    val autoRouter = ExactModel(ProviderId.OPENROUTER, "openrouter/auto")
+    served.note(ProviderId.OPENROUTER, "openrouter/auto", "vendor/modello-a-pagamento")
+    assertTrue(served.allows(autoRouter, ProviderId.OPENROUTER, "vendor/modello-a-pagamento"))
+    assertFalse(served.allows(freeRouter, ProviderId.OPENROUTER, "vendor/modello-a-pagamento"))
+    // NB-08: dietro openrouter/free un modello a pagamento non viene nemmeno annotato (difesa in profondita').
+    served.note(ProviderId.OPENROUTER, "openrouter/free", "vendor/costoso")
+    assertFalse(served.allows(freeRouter, ProviderId.OPENROUTER, "vendor/costoso"))
+    // B3: `budgets.helper(...)` gira con un `RouterServedModels` isolato dal `foreground` padre.
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+    try {
+      val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+      budgets.foreground(ModelPolicy(freeRouter)) {
+        val parentServed = kotlin.coroutines.coroutineContext[RouterServedModels]!!
+        parentServed.note(ProviderId.OPENROUTER, "openrouter/free", "vendor/padre:free")
+        budgets.helper(autoRouter) {
+          val helperServed = kotlin.coroutines.coroutineContext[RouterServedModels]!!
+          assertFalse("helper non eredita il padre", helperServed.allows(freeRouter, ProviderId.OPENROUTER, "vendor/padre:free"))
+          helperServed.note(ProviderId.OPENROUTER, "openrouter/auto", "vendor/helper-pagato")
+        }
+        assertFalse("padre non eredita l'helper", parentServed.allows(autoRouter, ProviderId.OPENROUTER, "vendor/helper-pagato"))
+        assertFalse("freeRouter resta isolato", parentServed.allows(freeRouter, ProviderId.OPENROUTER, "vendor/helper-pagato"))
+      }
+    } finally {
+      db.close()
+    }
+  }
 }

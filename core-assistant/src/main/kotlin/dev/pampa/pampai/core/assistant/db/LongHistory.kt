@@ -134,8 +134,15 @@ object ExchangeCodec {
   private const val VERSION = 1
   private val json = Json { ignoreUnknownKeys = true }
 
+  private val closingFence = Regex("""\n?</[a-z]+-[0-9a-f]+>\s*$""")
+
   /** Il JSON dello scambio, o null se non sta nel tetto nemmeno coi risultati accorciati. */
-  fun encode(messages: List<Message>, refOf: (ContentPart) -> AttachmentRef?, language: String = "it"): String? {
+  fun encode(
+    messages: List<Message>,
+    refOf: (ContentPart) -> AttachmentRef?,
+    language: String = "it",
+    untrusted: Boolean = false,
+  ): String? {
     val working = messages.map { message ->
       if (message is Message.Assistant && message.raw != null && message.raw.toString().length > MAX_RAW_CHARS) {
         message.copy(raw = null, rawProvider = null)
@@ -143,17 +150,39 @@ object ExchangeCodec {
         message
       }
     }.toMutableList()
+    var strippedResidualRaw = false
     while (true) {
-      val text = encodeAll(working, refOf, language)
+      val text = encodeAll(working, refOf, language, untrusted)
       if (text.toByteArray(Charsets.UTF_8).size <= MAX_EXCHANGE_JSON_BYTES) return text
+      // N5: prima di tagliare i risultati degli strumenti (o rinunciare al JSON), togli gli eventuali `raw` residui <= 4096 char.
+      if (!strippedResidualRaw && working.any { it is Message.Assistant && it.raw != null }) {
+        strippedResidualRaw = true
+        for (i in working.indices) {
+          val m = working[i]
+          if (m is Message.Assistant && m.raw != null) working[i] = m.copy(raw = null, rawProvider = null)
+        }
+        continue
+      }
       val longest = working.indices
         .filter { (working[it] as? Message.ToolResult)?.content?.let { c -> c.length > MIN_TOOL_CHARS } == true }
         .maxByOrNull { (working[it] as Message.ToolResult).content.length } ?: return null
       val result = working[longest] as Message.ToolResult
-      val target = (result.content.length / 2).coerceAtLeast(MIN_TOOL_CHARS)
-      val shorter = ToolText.limit(result.content, target).takeIf { it.length < result.content.length } ?: result.content.take(target)
+      val shorter = trimToolContent(result.content, (result.content.length / 2).coerceAtLeast(MIN_TOOL_CHARS))
+      if (shorter.length >= result.content.length) return null
       working[longest] = result.copy(content = shorter)
     }
+  }
+
+  /** Accorcia il contenuto di un risultato preservando l'eventuale tag di chiusura del sigillo (`</tool-…>`). */
+  private fun trimToolContent(content: String, target: Int): String {
+    val tail = closingFence.find(content)?.value
+    if (tail != null && target > tail.length + 16) {
+      val body = content.removeSuffix(tail)
+      val bodyTarget = target - tail.length
+      val cut = ToolText.limit(body, bodyTarget).takeIf { it.length < body.length } ?: body.take(bodyTarget)
+      return cut + tail
+    }
+    return ToolText.limit(content, target).takeIf { it.length < content.length } ?: content.take(target)
   }
 
   /**
@@ -175,13 +204,13 @@ object ExchangeCodec {
     }
   }.getOrDefault(emptyList())
 
-  private fun encodeAll(messages: List<Message>, refOf: (ContentPart) -> AttachmentRef?, language: String): String =
+  private fun encodeAll(messages: List<Message>, refOf: (ContentPart) -> AttachmentRef?, language: String, untrusted: Boolean): String =
     buildJsonObject {
       put("v", VERSION)
-      put("m", buildJsonArray { messages.forEach { add(encodeMessage(it, refOf, language)) } })
+      put("m", buildJsonArray { messages.forEach { add(encodeMessage(it, refOf, language, untrusted)) } })
     }.toString()
 
-  private fun encodeMessage(message: Message, refOf: (ContentPart) -> AttachmentRef?, language: String): JsonObject = when (message) {
+  private fun encodeMessage(message: Message, refOf: (ContentPart) -> AttachmentRef?, language: String, untrusted: Boolean): JsonObject = when (message) {
     is Message.System -> buildJsonObject {
       put("r", "system")
       put("text", message.text)
@@ -199,7 +228,11 @@ object ExchangeCodec {
                   put("attachmentId", ref.attachmentId)
                   ref.displayName?.let { put("displayName", it) }
                 }
-              } ?: buildJsonObject { put("kind", "text"); put("text", AiPrompts.attachmentEarlier(language, part.displayName)) }
+              } ?: buildJsonObject {
+                put("kind", "text")
+                // NB-03: su uno scambio non fidato non lasciare il nome del file fuori dal recinto.
+                put("text", AiPrompts.attachmentEarlier(language, if (untrusted) null else part.displayName))
+              }
             },
           )
         }

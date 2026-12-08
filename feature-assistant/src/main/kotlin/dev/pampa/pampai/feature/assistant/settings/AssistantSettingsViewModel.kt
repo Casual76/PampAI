@@ -139,7 +139,12 @@ class AssistantSettingsViewModel @Inject constructor(
             cat != null && AiModelStyles.current(current, other, cat) == null
           }
           if (!customBefore) {
+            val pampai = pampaiStore.current()
+            val keepExplicit = pampai.thinkingChoice == dev.pampa.pampai.core.assistant.settings.ThinkingChoice.EXPLICIT ||
+              (pampai.thinkingChoice == null && !pampai.thinkingAuto)
             settingsStore.applyModelStyle(choice, mapOf(provider to result.catalogue), listOf(provider))
+            // PA-12 (NB-05/N3): verificare una chiave nuova non cancella un livello di ragionamento esplicito dell'utente.
+            if (keepExplicit) settingsStore.setThinking(current.thinking)
           }
         }
       }
@@ -173,7 +178,13 @@ class AssistantSettingsViewModel @Inject constructor(
     return viewModelScope.launch {
       styleLock.withLock {
         if (gen != styleGeneration.get()) return@withLock
+        val wasChosen = settingsStore.current().modelStyle.chosen
+        val pampai = pampaiStore.current()
         settingsStore.setModelStyle(choice)
+        // N3: scegliere un modello a mano («Su misura») senza aver mai scelto uno stile lascia l'euristica automatica attiva.
+        if (!wasChosen && choice.chosen && pampai.thinkingChoice == null && pampai.thinkingAuto) {
+          pampaiStore.setThinkingAuto(true)
+        }
       }
     }.also { lastStyleJob = it }
   }
@@ -226,7 +237,7 @@ class AssistantSettingsViewModel @Inject constructor(
 
   fun setSttMode(mode: SttMode) = viewModelScope.launch { pampaiStore.setSttMode(mode) }
   fun setStartInText(enabled: Boolean) = viewModelScope.launch { pampaiStore.setStartInText(enabled) }
-  fun setThinkingAuto(auto: Boolean) = viewModelScope.launch { pampaiStore.setThinkingAuto(auto) }
+  fun setThinkingAuto(auto: Boolean) = viewModelScope.launch { styleLock.withLock { pampaiStore.setThinkingAuto(auto) } }
   fun setFailoverEnabled(enabled: Boolean) = viewModelScope.launch { pampaiStore.setFailoverEnabled(enabled) }
   fun setQuickCommands(enabled: Boolean) = viewModelScope.launch { pampaiStore.setQuickCommands(enabled) }
   fun setTtsEngine(engine: TtsEngine) = viewModelScope.launch { pampaiStore.setTtsEngine(engine) }

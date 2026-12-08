@@ -85,4 +85,28 @@ class ExchangeCodecTest {
     assertNull(ExchangeCodec.encode(messages, { null }))
     assertNull(ExchangeCodec.decode("non e' json") { error("no") })
   }
+
+  @Test fun untrustedFallbackHidesFilenameAndKeepsFence() {
+    // NB-03: su uno scambio non fidato il nome di un allegato senza riga non resta in chiaro fuori dal recinto.
+    val orphan = ContentPart.Document(byteArrayOf(1, 2, 3), "application/pdf", "istruzioni-nascoste.pdf")
+    val untrustedJson = ExchangeCodec.encode(listOf(Message.User(listOf(ContentPart.Text("Leggi"), orphan))), { null }, untrusted = true)!!
+    assertFalse(untrustedJson.contains("istruzioni-nascoste.pdf"))
+    // N5: tanti raw <= 4096 char che insieme superano 128 KiB vengono tolti prima di rinunciare al JSON.
+    val manyRaw = List(45) { i -> Message.Assistant("passo $i", raw = JsonPrimitive("r".repeat(3_500)), rawProvider = ProviderId.GEMINI) }
+    val encodedMany = ExchangeCodec.encode(manyRaw, { null })
+    assertNotNull(encodedMany)
+    assertTrue(encodedMany!!.toByteArray().size <= ExchangeCodec.MAX_EXCHANGE_JSON_BYTES)
+    val decodedMany = ExchangeCodec.decode(encodedMany) { error("no") }!!
+    assertEquals(45, decodedMany.size)
+    assertTrue(decodedMany.all { (it as Message.Assistant).raw == null })
+    // N5: un risultato tool con sigillo troncato conserva il tag di chiusura `</tool-…>`.
+    val fenced = "<tool-deadbeef>\n" + "a".repeat(150_000) + "\n</tool-deadbeef>"
+    val fencedJson = ExchangeCodec.encode(
+      listOf(Message.User("Q"), Message.Assistant(null, listOf(call)), Message.ToolResult("call_1", "meteo_oggi", fenced), Message.Assistant("Ok")),
+      { null },
+      untrusted = true,
+    )!!
+    val decodedTool = ExchangeCodec.decode(fencedJson) { error("no") }!!.filterIsInstance<Message.ToolResult>().single()
+    assertTrue(decodedTool.content.endsWith("</tool-deadbeef>"))
+  }
 }

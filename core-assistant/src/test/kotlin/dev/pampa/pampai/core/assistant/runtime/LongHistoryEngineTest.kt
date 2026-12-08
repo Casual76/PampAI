@@ -379,6 +379,104 @@ class LongHistoryEngineTest {
     assertTrue(upToPdf.exchanges.single().messages.any { m -> m is Message.User && m.parts.any { it is ContentPart.Document && it.bytes.size == pdf.bytes.size } })
   }
 
+  @Test fun fencedErrorNeverPollutesCachedBranch() = runBlocking {
+    // B1/B-01: un turno protetto da recinto (ricordi con fonte revocati prima del commit) che riusa la cache
+    // non lascia mai lo scambio non salvato nell'istanza condivisa di `memoryConversations`.
+    val db = database("storia-fenced-b1.db")
+    val h = HistoryHarness(context, db, scope)
+    val grant = SourceGrant("g-b1", "dev.prova.fonte", "auth.b1", "utente", null, "history_records", null, 1, true, "gen-1", Long.MAX_VALUE)
+    db.durable().grant(grant)
+    h.memory.remember(
+      AiMemoryProposal(
+        "Dato riservato RECINTO-B1", key = "musica.gusti", always = true, origin = AiMemory.OriginInference,
+        evidence = listOf(AiMemoryEvidence("ev-b1", grant = "g-b1", app = "dev.prova.fonte", field = "musica.gusti")),
+      ),
+      AiMemorySource.research("dev.prova.fonte", "Fonte di prova"),
+      confirmed = true,
+    )
+    val cid = h.newChat()
+    // Turno 1: pubblico, finisce in `memoryConversations` su `leaf1`.
+    h.streamHandler = { listOf(HistoryHarness.text("Risposta uno."), HistoryHarness.finish()) }
+    assertNotNull(h.ask(cid, "Prima domanda pubblica").answer)
+    val memField = AssistantEngine::class.java.getDeclaredField("memoryConversations").apply { isAccessible = true }
+    val memMap = memField.get(h.engine) as Map<*, *>
+    val cachedBefore = memMap[cid]!!
+    val cachedConv = cachedBefore.javaClass.getDeclaredField("conversation").apply { isAccessible = true }.get(cachedBefore) as Conversation
+    assertEquals(1, cachedConv.exchanges.size)
+    // Turno 2a: turno protetto (`sourcedMemoryFenced = true`) che fallisce con eccezione generica (catch Throwable, B1):
+    // l'oggetto in cache non viene mai mutato sul posto e la voce fenced viene rimossa da `memoryConversations`.
+    h.streamHandler = { throw IllegalStateException("errore rete finto su turno fenced") }
+    assertEquals(null, h.ask(cid, "DOMANDA-ERRORE-B1").answer)
+    assertEquals("oggetto in cache mutato da turno fallito", 1, cachedConv.exchanges.size)
+    assertNull("voce fenced rimasta in cache dopo errore", memMap[cid])
+    // Turno 2b: durante lo stream la fonte viene revocata dopo la risposta, cosi' `askWithRequestPreview` termina
+    // (accodando lo scambio) ma il controllo post-stream lancia `TurnPrivacyInvalidated`.
+    h.streamHandler = {
+      h.memory.forgetFromGrant("g-b1")
+      db.durable().grant(grant.copy(version = 2, enabled = false, generationProof = null, proofExpiresAt = null))
+      listOf(HistoryHarness.text("RISPOSTA-ABORTITA-B1"), HistoryHarness.finish())
+    }
+    val failed = h.ask(cid, "DOMANDA-ABORTITA-B1")
+    assertEquals(null, failed.answer)
+    assertNull("voce fenced rimasta in cache dopo invalidazione", memMap[cid])
+    // Turno 3: si aggancia con Rigenera allo stesso ramo: nessuno scambio abortito deve apparire mai.
+    h.streamHandler = { listOf(HistoryHarness.text("Risposta tre pulita."), HistoryHarness.finish()) }
+    val failedAnswer = db.messages().listByConversation(cid).last { it.role == "ASSISTANT" }
+    val sentBefore = h.streamRequests.size
+    assertNotNull(h.ask(cid, "DOMANDA-ABORTITA-B1") { it.copy(anchor = Anchor.Regenerate(failedAnswer.id)) }.answer)
+    val req3 = h.streamRequests.drop(sentBefore).single()
+    with(h) {
+      assertFalse("lo scambio abortito ha contaminato il ramo", req3.allText().contains("RISPOSTA-ABORTITA-B1"))
+      assertFalse("lo scambio fallito ha contaminato il ramo", req3.allText().contains("DOMANDA-ERRORE-B1"))
+    }
+    assertEquals(1, req3.messages.count { it is Message.User && it.text.contains("DOMANDA-ABORTITA-B1") })
+  }
+
+  @Test fun duplicateAttachmentsAndMissingLastFile() = runBlocking {
+    // N6 + NB-03: due allegati identici ottengono 2 attachmentId distinti; se il file dell'ultimo scambio sparisce dal disco
+    // il caricamento ripiega pulito su `attachmentEarlier`, e su scambio non fidato omette il nome del file.
+    val db = database("storia-duplicati.db")
+    val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
+    val cid = repo.createConversation("duplicati", 1)
+    val p1 = photo()
+    val p2 = photo()
+    val turn = repo.startTurn(cid, Anchor.Continue, "Due foto uguali", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, listOf(p1, p2), 10)
+    repo.complete(turn.assistantId, "Viste entrambe.", emptyList())
+    val part1 = p1.toPart()
+    val part2 = p2.toPart()
+    val ex = Exchange("Due foto uguali", "Viste entrambe.", emptyList(), ProviderId.GEMINI, 11,
+      messages = listOf(Message.User(listOf(ContentPart.Text("Due foto uguali"), part1, part2)), Message.Assistant("Viste entrambe.")), fence = "f99")
+    repo.saveExchange(cid, turn.questionId, turn.assistantId, ex)
+    val rec = db.exchangeRecords().listByMessages(listOf(turn.assistantId)).single()
+    val refs = ExchangeCodec.refs(rec.messagesJson!!)
+    assertEquals(2, refs.size)
+    assertEquals(2, refs.map { it.attachmentId }.distinct().size)
+    // Cancella i file su disco e rileggi: nessun crash, ripiego testuale e nessun nome file in chiaro (fence != null).
+    db.attachments().listByMessage(turn.questionId).forEach { File(it.path).delete() }
+    val reloaded = repo.branch(cid, null).exchanges.single()
+    val userParts = (reloaded.messages.first() as Message.User).parts
+    assertTrue(userParts.all { it is ContentPart.Text })
+    assertFalse(userParts.joinToString { (it as ContentPart.Text).text }.contains("foto.png"))
+  }
+
+  @Test fun ramCacheReleasesOldAttachmentBytes() = runBlocking {
+    // NB-10: dopo il turno 2, la `Conversation` in cache RAM non trattiene piu' i byte binari della foto del turno 1.
+    val db = database("storia-ram-nb10.db")
+    val catalogue = ModelCatalogue(listOf(ModelInfo("chat-finto", "Finto", ModelKind.CHAT, contextWindow = 1_000_000,
+      supportsVision = true, supportsDocuments = true, visionVerified = true)), emptyList())
+    val h = HistoryHarness(context, db, scope, catalogue = catalogue, providerId = ProviderId.GEMINI)
+    val cid = h.newChat()
+    assertNotNull(h.ask(cid, "Guarda la foto") { it.copy(attachments = listOf(photo())) }.answer)
+    assertNotNull(h.ask(cid, "E dimmi di piu'").answer)
+    val field = AssistantEngine::class.java.getDeclaredField("memoryConversations").apply { isAccessible = true }
+    val map = field.get(h.engine) as Map<*, *>
+    val cached = map[cid]!!
+    val conv = cached.javaClass.getDeclaredField("conversation").apply { isAccessible = true }.get(cached) as dev.antigravity.fluidengine.ai.orchestrator.Conversation
+    assertEquals(2, conv.exchanges.size)
+    assertTrue("allegati vecchi ancora in RAM", conv.exchanges[0].attachments.isEmpty())
+    assertTrue("parti binarie vecchie ancora in RAM", conv.exchanges[0].messages.none { m -> m is Message.User && m.hasBinaryParts })
+  }
+
   /** Un "PDF" inventato di [size] byte con venti pagine dichiarate e un riempitivo che non e' base64. */
   private fun bigPdf(size: Int): PendingAttachment {
     val head = buildString {

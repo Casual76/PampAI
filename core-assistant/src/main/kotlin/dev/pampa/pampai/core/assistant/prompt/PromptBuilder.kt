@@ -146,13 +146,53 @@ object PromptBuilder {
    * F12.pampai.2a (PA-09, D4 = B, C3) · Toglie il blocco dei ricordi da un testo che contiene il contesto della domanda:
    * il contesto da solo ([buildTurnContext]) o la domanda gia' partita col contesto incapsulato
    * (`question + AiPrompts.turnContext(...)`). Il blocco e' l'ultima sezione: si taglia dalla sua intestazione alla fine.
-   * Si cerca solo dopo l'ultima intestazione del contesto dell'engine, cosi' una domanda dell'utente che ne copia il testo
-   * non perde niente; senza blocco il testo torna identico.
+   * Si cerca solo dopo l'ultima intestazione del contesto dell'engine (`it` o `en`), cosi' una domanda dell'utente che ne
+   * copia il testo non perde niente; senza contesto l'input torna identico salvo contesto nudo (`Adesso:`).
    */
   fun stripMemoryFromTurnContext(text: String): String {
-    if (text.startsWith(MEMORY_HEADER + "\n") || text == MEMORY_HEADER) return ""
-    val head = "\n" + contextHeader + "\n"
-    val from = text.lastIndexOf(head).let { if (it < 0) 0 else it + head.length - 1 }
+    val headerEnd = lastContextHeaderEnd(text)
+    if (headerEnd != null) return stripHeaderBlock(text, headerEnd)
+    // Contesto nudo prodotto da `buildTurnContext`: inizia sempre con `Adesso:` (non tronca mai una domanda utente).
+    if (!text.startsWith("Adesso:")) return text
+    return stripHeaderBlock(text, 0)
+  }
+
+  /**
+   * F12.pampai.2a (PA-09, NB-01/NB-02/N1) · Rimozione esatta per suffisso sullo scambio appena concluso: toglie il suffisso
+   * `AiPrompts.turnContext(language, rawTurnContext)` dalla prima parte testuale del solo primo messaggio utente
+   * (`index == 0`), sostituendolo con [strippedTurnContext], senza toccare i `Message.User` secondari (allegati dei tool)
+   * ne' il testo della domanda anche se un ricordo conteneva piu' righe o la domanda citava [MEMORY_HEADER].
+   */
+  fun stripMemory(
+    messages: List<Message>,
+    rawTurnContext: String? = null,
+    strippedTurnContext: String? = null,
+    language: String = "it",
+  ): List<Message> {
+    val first = messages.firstOrNull() as? Message.User ?: return messages
+    val rawSuffix = rawTurnContext?.takeIf { it.isNotBlank() }?.let { AiPrompts.turnContext(language, it) }
+    val cleanSuffix = strippedTurnContext?.let { if (it.isBlank()) "" else AiPrompts.turnContext(language, it) }
+    var changed = false
+    val parts = first.parts.mapIndexed { partIndex, part ->
+      if (partIndex != 0 || part !is ContentPart.Text) return@mapIndexed part
+      val updated = when {
+        rawSuffix != null && cleanSuffix != null && rawTurnContext != strippedTurnContext && part.text.endsWith(rawSuffix) ->
+          part.text.removeSuffix(rawSuffix) + cleanSuffix
+        lastContextHeaderEnd(part.text) != null -> stripHeaderBlock(part.text, lastContextHeaderEnd(part.text)!!)
+        else -> part.text
+      }
+      if (updated != part.text) {
+        changed = true
+        ContentPart.Text(updated)
+      } else {
+        part
+      }
+    }
+    if (!changed) return messages
+    return messages.toMutableList().apply { this[0] = Message.User(parts) }
+  }
+
+  private fun stripHeaderBlock(text: String, from: Int): String {
     val at = text.indexOf("\n" + MEMORY_HEADER, from)
     if (at < 0) return text
     val end = at + 1 + MEMORY_HEADER.length
@@ -160,16 +200,22 @@ object PromptBuilder {
     return text.substring(0, at)
   }
 
-  /** [stripMemoryFromTurnContext] sui testi di ogni messaggio dell'utente; gli altri messaggi e le parti binarie restano. */
-  fun stripMemory(messages: List<Message>): List<Message> = messages.map { message ->
-    if (message !is Message.User) return@map message
-    val parts = message.parts.map { part -> if (part is ContentPart.Text) ContentPart.Text(stripMemoryFromTurnContext(part.text)) else part }
-    if (parts == message.parts) message else Message.User(parts)
+  private fun lastContextHeaderEnd(text: String): Int? {
+    var best = -1
+    for (header in contextHeaders) {
+      val needle = "\n" + header + "\n"
+      val idx = text.lastIndexOf(needle)
+      if (idx >= 0) {
+        val after = idx + needle.length - 1
+        if (after > best) best = after
+      }
+    }
+    return best.takeIf { it >= 0 }
   }
 
-  /** La riga che l'engine mette in testa al contesto della domanda (`AiPrompts.turnContext`). */
-  private val contextHeader: String by lazy {
-    AiPrompts.turnContext("it", "x").removePrefix("\n\n").removeSuffix("\nx")
+  /** Le righe che l'engine mette in testa al contesto della domanda (`AiPrompts.turnContext`, `it` ed `en`). */
+  private val contextHeaders: List<String> by lazy {
+    listOf("it", "en").map { lang -> AiPrompts.turnContext(lang, "x").removePrefix("\n\n").removeSuffix("\nx") }.distinct()
   }
 
   private fun memoryBody(block: String): String {
@@ -178,7 +224,11 @@ object PromptBuilder {
     val lines = trimmed.lines()
     val first = lines.first()
     val body = if (ENGINE_MEMORY_HEADERS.any { first.startsWith(it) }) lines.drop(1) else lines
-    return body.joinToString("\n").trim()
+    // NB-01/N1: nessuna riga dentro un ricordo (anche multilinea da Room) puo' imitare `contextHeaders` o `MEMORY_HEADER`.
+    return body.map { line ->
+      val t = line.trim()
+      if (t == MEMORY_HEADER || contextHeaders.any { t == it }) "- $t" else line
+    }.joinToString("\n").trim()
   }
 
   private fun oneLine(text: String): String = text.replace('\r', ' ').replace('\n', ' ').trim()

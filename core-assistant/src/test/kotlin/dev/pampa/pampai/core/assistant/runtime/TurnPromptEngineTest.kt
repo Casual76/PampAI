@@ -355,4 +355,63 @@ class TurnPromptEngineTest {
     val text = lastUser(request)
     assertTrue(text, text.contains(PdfBoxAssistPdfPagesTest.marker(1)) && text.contains(PdfBoxAssistPdfPagesTest.marker(2)))
   }
+
+  @Test fun lockscreenKeepsUnlockedStateAndHidesFiles() = runBlocking {
+    // B2/NB-09: su chat sbloccata con allegato, titolo auto-generato col nome di un'app collegata e strumenti caricati,
+    // un turno da bloccato non manda ne' l'allegato ne' il titolo e non svuota `loadedTools` su Room.
+    val db = database("bloccato-b2.db")
+    val holder = connected()
+    val catalogue = ModelCatalogue(listOf(ModelInfo("chat-finto", "Finto", ModelKind.CHAT, contextWindow = 1_000_000,
+      supportsVision = true, supportsDocuments = true, visionVerified = true)), emptyList())
+    val h = HistoryHarness(context, db, scope, holder = holder, catalogue = catalogue, providerId = ProviderId.GEMINI)
+    val cid = h.newChat()
+    val img = PendingAttachment(AttachmentKind.IMAGE, "image/png", "estratto.png", byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 1, 2, 3, 4))
+    h.streamHandler = { req ->
+      if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("Media del 7."), HistoryHarness.finish())
+      else HistoryHarness.toolCall("cerca_strumenti", """{"cosa":"voti media"}""")
+    }
+    assertNotNull(h.ask(cid, "Guarda i voti allegati") { it.copy(attachments = listOf(img)) }.answer)
+    h.conversations.rename(cid, "Voti su ClasseViva", auto = true)
+    assertTrue(h.conversations.conversation(cid)!!.loadedTools.contains("cv_voti_media"))
+    h.streamHandler = { listOf(HistoryHarness.text("Sono le 18."), HistoryHarness.finish()) }
+    val sentBefore = h.streamRequests.size
+    assertNotNull(h.ask(cid, "che ore sono?") { it.copy(surface = Surface.SESSION, locked = true) }.answer)
+    val lockedReq = h.streamRequests.drop(sentBefore).single()
+    assertTrue("allegato sbloccato passato da bloccato", lockedReq.messages.none { m -> m is Message.User && m.hasBinaryParts })
+    with(h) {
+      assertFalse("titolo sbloccato passato da bloccato", lockedReq.allText().contains("Voti su ClasseViva"))
+      assertFalse("app collegata passata da bloccato", lockedReq.allText().contains("ClasseViva"))
+    }
+    // Stato sbloccato su Room preservato dopo il commit da bloccato.
+    assertTrue("loadedTools sbloccato svuotato", h.conversations.conversation(cid)!!.loadedTools.contains("cv_voti_media"))
+  }
+
+  @Test fun uninstalledAppToolsFilteredAcrossReload() = runBlocking {
+    // NB-07/N5/N6: se un'app collegata viene disinstallata (a caldo o tra riavvii), i suoi strumenti spariscono da
+    // `turnContext` e dagli schemi senza errori.
+    val db = database("app-disinstallata.db")
+    val holder = connected()
+    val h = HistoryHarness(context, db, scope, holder = holder)
+    val cid = h.newChat()
+    h.streamHandler = { req ->
+      if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("Trovato."), HistoryHarness.finish())
+      else HistoryHarness.toolCall("cerca_strumenti", """{"cosa":"meteo adesso"}""")
+    }
+    assertNotNull(h.ask(cid, "Ciao").answer)
+    assertTrue(h.conversations.conversation(cid)!!.loadedTools.contains("meteo_adesso"))
+    // Rimozione a caldo dell'app Meteo (resta solo ClasseViva).
+    holder.setRemote(listOf(RemoteToolSet.of(Calls(), classeviva, host)))
+    h.streamHandler = { listOf(HistoryHarness.text("Ok."), HistoryHarness.finish()) }
+    val sentBefore = h.streamRequests.size
+    assertNotNull(h.ask(cid, "Ancora ciao").answer)
+    val hotReq = h.streamRequests.drop(sentBefore).single()
+    assertFalse("meteo_adesso" in hotReq.toolNames())
+    assertFalse(lastUser(hotReq).contains("meteo_adesso"))
+    // Riavvio senza alcuna app remota: nessun errore e nessuno strumento fantasma.
+    val restarted = HistoryHarness(context, db, scope, store = h.store, holder = RegistryHolder())
+    assertNotNull(restarted.ask(cid, "Dopo riavvio").answer)
+    val coldReq = restarted.streamRequests.single()
+    assertFalse("meteo_adesso" in coldReq.toolNames())
+    assertFalse(lastUser(coldReq).contains("meteo_adesso"))
+  }
 }

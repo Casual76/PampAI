@@ -288,7 +288,8 @@ class RuntimeBudgetCoordinator private constructor(
       val j = adapter.lease.job
       if (identity.provider.name != j.helperProvider || identity.model != j.helperModel) throw ProviderAdmissionDenied("HELPER_NOT_ALLOWED")
     }
-    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped)) { block() }
+    // B3: l'helper usa un RouterServedModels isolato, cosi' un modello servito dall'helper non autorizza il padre e viceversa.
+    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped) + RouterServedModels()) { block() }
   }
 
   private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean) =

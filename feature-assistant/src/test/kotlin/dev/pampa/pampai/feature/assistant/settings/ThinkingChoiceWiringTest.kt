@@ -119,4 +119,29 @@ class ThinkingChoiceWiringTest {
     pumpUntil { job.isCompleted }
     coVerify(exactly = 1) { pampai.setThinkingAuto(true) }
   }
+
+  @Test fun verifyNewKeyKeepsExplicitThinking() = runBlocking {
+    // NB-05/N3: verificare una nuova chiave non sovrascrive un livello esplicito dell'utente.
+    val verifier = mockk<AiKeyVerifier>(relaxed = true)
+    every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
+    val geminiCat = ModelCatalogue(listOf(ModelInfo("gemini-2.5-flash", "Gemini", ModelKind.CHAT, contextWindow = 1_000_000)), emptyList())
+    io.mockk.coEvery { verifier.verify(ProviderId.GEMINI) } returns dev.antigravity.fluidengine.ai.keys.VerifyResult.Ok(geminiCat)
+    settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, chosenAtMillis = 1L))
+    settings.setThinking(ThinkingLevel.HIGH)
+    io.mockk.coEvery { pampai.current() } returns PampaiSettings(thinkingAuto = false, thinkingChoice = dev.pampa.pampai.core.assistant.settings.ThinkingChoice.EXPLICIT)
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    val vm = AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+    vm.saveAndVerify(ProviderId.GEMINI, "chiave-gemini-finta")
+    assertEquals(ThinkingLevel.HIGH, settings.current().thinking)
+  }
+
+  @Test fun customModelKeepsAutomaticThinking() {
+    // N3: salvare un modello scelto a mano («Su misura») senza stile scelto prima mantiene l'euristica automatica.
+    io.mockk.coEvery { pampai.current() } returns PampaiSettings(thinkingAuto = true, thinkingChoice = null)
+    val vm = viewModel()
+    val job = vm.saveModelStyle(AiModelStyleChoice(style = AiModelStyle.BALANCED, chosenAtMillis = 42L))
+    pumpUntil { job.isCompleted }
+    coVerify(exactly = 1) { pampai.setThinkingAuto(true) }
+  }
 }

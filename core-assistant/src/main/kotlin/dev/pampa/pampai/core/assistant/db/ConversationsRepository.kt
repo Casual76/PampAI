@@ -681,10 +681,15 @@ class ConversationsRepository @Inject constructor(
    * altri non si apre nessun file, il riferimento diventa direttamente la riga `AiPrompts.attachmentEarlier`, come la
    * farebbe l'engine. Un PDF da 10 MB del primo turno non torna in memoria riaprendo una chat lunga.
    */
-  suspend fun branch(conversationId: Long, questionId: Long?, limit: Int = Int.MAX_VALUE): BranchHistory {
+  suspend fun branch(conversationId: Long, questionId: Long?, limit: Int = Int.MAX_VALUE, locked: Boolean = false): BranchHistory {
     val kept = pathExchanges(conversationId, questionId).takeLast(limit)
     if (kept.isEmpty()) return BranchHistory(emptyList(), null, emptyList())
     val answerIds = kept.map { it.answerId }
+    // B2: da bloccato solo domanda e risposta, senza rileggere allegati sbloccati, traffico tool ne' riassunti.
+    if (locked) {
+      val plain = kept.map { it.exchange.copy(attachments = emptyList(), messages = emptyList(), fence = null) }
+      return BranchHistory(plain, null, answerIds)
+    }
     val records = answerIds.chunked(SQL_CHUNK).flatMap { db.exchangeRecords().listByMessages(it) }.associateBy { it.messageId }
     val last = kept.last()
     // Solo l'ultimo scambio rilegge i suoi file: le righe di `attachments` della sua domanda.
@@ -698,7 +703,8 @@ class ConversationsRepository @Inject constructor(
       val restored = record?.messagesJson?.let { text ->
         ExchangeCodec.decode(text) { ref ->
           val part = if (isLast) lastParts[ref.attachmentId] else null
-          part ?: ContentPart.Text(AiPrompts.attachmentEarlier("it", ref.displayName))
+          // NB-03 (AI-50/F8.123c): su uno scambio non fidato il nome del file non torna in chiaro fuori dal recinto.
+          part ?: ContentPart.Text(AiPrompts.attachmentEarlier("it", if (record.fence != null) null else ref.displayName))
         }
       }.orEmpty()
       item.exchange.copy(
@@ -765,7 +771,7 @@ class ConversationsRepository @Inject constructor(
       used += row.id
       refs[part] = AttachmentRef(row.id, part.displayName)
     }
-    val encoded = if (exchange.messages.isEmpty()) null else ExchangeCodec.encode(exchange.messages, { refs[it] })
+    val encoded = if (exchange.messages.isEmpty()) null else ExchangeCodec.encode(exchange.messages, { refs[it] }, untrusted = exchange.fence != null)
     db.exchangeRecords().upsert(ExchangeRecordEntity(answerId, conversationId, encoded, exchange.fence))
   }
 

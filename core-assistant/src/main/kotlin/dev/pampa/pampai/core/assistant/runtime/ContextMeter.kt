@@ -89,11 +89,19 @@ object ContextMeter {
   /**
    * F12.pampai.2a (P-09) · La stima dal primo giro vero dell'engine (`AiOrchestrator.previewRequest` per la bozza,
    * `askWithRequestPreview` al primo invio): gli stessi messaggi, gli stessi schemi, la stessa storia (dopo router,
-   * precaricamento, riassunto e ripieghi degli allegati). La finestra e' quella del modello del giro, mai quella di un router:
-   * dietro `openrouter/free` non si sa quale modello rispondera'.
+   * precaricamento, riassunto e ripieghi degli allegati). La finestra e' quella del modello del giro (anche in caso di
+   * failover allo stadio 1), mai quella di un router: dietro `openrouter/free` non si sa quale modello rispondera'.
    */
-  fun fromPreview(preview: AiRequestPreview, ready: ReadyProvider): ContextEstimate =
-    ContextEstimate(preview.breakdown.total, window(ready, preview.modelId), measured = false, model = preview.modelId)
+  fun fromPreview(preview: AiRequestPreview, ready: ReadyProvider, candidates: List<ReadyProvider> = listOf(ready)): ContextEstimate {
+    val model = preview.modelId
+    val isRouterId = isRouter(ready.provider.id, model) || candidates.any { isRouter(it.provider.id, model) } || model.startsWith("openrouter/")
+    val resolvedWindow = if (isRouterId) null else {
+      preview.contextWindow?.takeIf { it > 0 }
+        ?: candidates.firstNotNullOfOrNull { window(it, model) }
+        ?: window(ready, model)
+    }
+    return ContextEstimate(preview.breakdown.total, resolvedWindow, measured = false, model = model)
+  }
 
   /**
    * F12.pampai.2a (PA-02) · Il conto a fine risposta dall'engine: l'uso dell'ultima chiamata ([AskResult.lastCallUsage]), il
@@ -173,18 +181,25 @@ object ContextMeter {
       count += size
     }
     val groups = kept.toSet()
-    val specs = registry.specsFor(groups)
+    val groupSpecs = registry.specsFor(groups)
+    val offered = groupSpecs.mapTo(HashSet()) { it.name }
+    val searched = conversation.loadedTools.mapNotNull { name ->
+      if (name in offered) null else registry.find(name)?.takeIf { actionsEnabled || it.group != registry.actionGroup }?.spec
+    }
+    val specs = groupSpecs + searched
+    val search = registry.searchTool.takeIf { registry.searchable }
     if (registry.hierarchical) {
       val categories = (conversation.loadedCategories + extraCategories).toSet()
       val categoriesMissing = registry.categories.any { it !in categories }
       return specs + listOfNotNull(
         registry.openCategoryTool.takeIf { categoriesMissing },
         registry.openGroupTool(categories, groups, actionsEnabled),
+        search,
         registry.deepTool.takeIf { deepOffered },
       )
     }
     val missing = registry.visibleGroups(actionsEnabled).any { it !in groups }
-    return specs + listOfNotNull(registry.moreTools.takeIf { missing }, registry.deepTool.takeIf { deepOffered })
+    return specs + listOfNotNull(registry.moreTools.takeIf { missing }, search, registry.deepTool.takeIf { deepOffered })
   }
 
   /**

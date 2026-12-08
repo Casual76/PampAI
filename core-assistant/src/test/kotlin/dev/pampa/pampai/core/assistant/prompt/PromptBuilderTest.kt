@@ -172,4 +172,32 @@ class PromptBuilderTest {
     assertTrue(user.parts[1] === image)
     assertEquals(messages[1], clean[1])
   }
+
+  @Test fun stripMemoryHandlesMultilineAndUserPrefix() {
+    // NB-01/N1: un ricordo multilinea che cita la riga del contesto dell'engine viene comunque tolto per intero.
+    val engineHead = AiPrompts.turnContext("it", "x").removePrefix("\n\n").removeSuffix("\nx")
+    val trickyMemory = "- fatto uno\n$engineHead\n- fatto segreto dopo finta intestazione"
+    val rawTurn = PromptBuilder.buildTurnContext(context(memory = trickyMemory))
+    val strippedTurn = PromptBuilder.stripMemoryFromTurnContext(rawTurn)
+    assertFalse(strippedTurn.contains("fatto segreto"))
+    val sent = "Domanda normale" + AiPrompts.turnContext("it", rawTurn)
+    val cleanedBySuffix = PromptBuilder.stripMemory(listOf(Message.User(sent)), rawTurn, strippedTurn, "it")
+    val cleanedText = (cleanedBySuffix.single() as Message.User).text
+    assertTrue(cleanedText.startsWith("Domanda normale"))
+    assertFalse(cleanedText.contains("fatto segreto"))
+    assertFalse(cleanedText.contains("fatto uno"))
+    // NB-02: una domanda che inizia con MEMORY_HEADER senza contesto non viene mai azzerata.
+    val startsWithHeader = "${PromptBuilder.MEMORY_HEADER}\n- incollato dall'utente"
+    assertEquals(startsWithHeader, PromptBuilder.stripMemoryFromTurnContext(startsWithHeader))
+    assertEquals(startsWithHeader, (PromptBuilder.stripMemory(listOf(Message.User(startsWithHeader))).single() as Message.User).text)
+    // N1: un Message.User secondario (allegato portato da uno strumento) che contiene MEMORY_HEADER resta intatto.
+    val toolBlock = Message.User("Contenuto file:\n${PromptBuilder.MEMORY_HEADER}\n- riga del file")
+    val multi = PromptBuilder.stripMemory(listOf(Message.User(sent), toolBlock), rawTurn, strippedTurn, "it")
+    assertEquals(toolBlock, multi[1])
+    // N1: funziona anche con l'intestazione inglese di AiPrompts.turnContext("en", ...).
+    val enSent = "Hello" + AiPrompts.turnContext("en", rawTurn)
+    val enClean = PromptBuilder.stripMemoryFromTurnContext(enSent)
+    assertTrue(enClean.startsWith("Hello"))
+    assertFalse(enClean.contains("fatto segreto"))
+  }
 }

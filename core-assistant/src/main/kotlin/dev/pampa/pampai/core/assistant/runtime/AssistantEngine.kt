@@ -423,19 +423,29 @@ class AssistantEngine @Inject constructor(
       // `lastToolNames`): la richiesta nuova comincia con quella di prima e i fornitori la riprendono dalla cache.
       val existingCache = memoryConversations[conversationId]
       val conversation = if (locked) {
-        // Da bloccato la storia resta domanda e risposta, come prima della storia lunga: niente traffico degli strumenti ne'
-        // riassunti di turni sbloccati (dati personali, nomi delle app collegate) davanti a chi ha il telefono in mano.
-        rebuild(conversationId, started.questionId, now, registry).also { history ->
-          for (index in history.exchanges.indices) history.exchanges[index] = history.exchanges[index].copy(messages = emptyList(), fence = null)
-          history.summary = null
-        }
+        // B2: da bloccato la storia resta solo domanda e risposta, senza allegati sbloccati, traffico strumenti ne' riassunti.
+        rebuild(conversationId, started.questionId, now, registry, locked = true)
       } else {
-        existingCache?.takeIf { it.leafId != null && it.leafId == started.historyLeafId }?.conversation
+        // B1/NB-04/NB-07: copia dei contenitori della `Conversation` in cache cosi' la copia viva non viene mai mutata sul posto
+        // durante il turno (niente leak su errori/cancellazioni fenced, niente gare con `estimateContext`, catalogo sempre allineato).
+        existingCache?.takeIf { it.leafId != null && it.leafId == started.historyLeafId }?.let { copyConversation(it.conversation, registry) }
           ?: rebuild(conversationId, started.questionId, now, registry)
       }
       if (request.modelPolicy?.helper != null) {
-        parts = runtime.modelSelection.interpretImages(parts, request.modelPolicy!!, started.conversationId, recordInterpretation)
-        val converted = conversation.exchanges.map { it.copy(attachments = runtime.modelSelection.interpretImages(it.attachments, request.modelPolicy!!, started.conversationId, recordInterpretation)) }
+        val helperPolicy = request.modelPolicy!!
+        parts = runtime.modelSelection.interpretImages(parts, helperPolicy, started.conversationId, recordInterpretation)
+        val converted = conversation.exchanges.map { ex ->
+          val convertedAttachments = runtime.modelSelection.interpretImages(ex.attachments, helperPolicy, started.conversationId, recordInterpretation)
+          // N2: con `longHistory = true`, `HistoryCompactor.replayOf` usa `ex.messages`: converti anche le immagini dentro `Message.User`.
+          val convertedMessages = ex.messages.map { message ->
+            if (message is Message.User && message.parts.any { it is ContentPart.Image }) {
+              Message.User(runtime.modelSelection.interpretImages(message.parts, helperPolicy, started.conversationId, recordInterpretation))
+            } else {
+              message
+            }
+          }
+          ex.copy(attachments = convertedAttachments, messages = convertedMessages)
+        }
         conversation.exchanges.clear()
         conversation.exchanges.addAll(converted)
       }
@@ -525,20 +535,22 @@ class AssistantEngine @Inject constructor(
         surface = request.surface,
         mode = request.mode,
         actionsEnabled = settings.actionsEnabled,
-        loadedCategories = conversation.loadedCategories.map { it.id },
+        loadedCategories = conversation.loadedCategories.filter { it in registry.categories || it in registry.deferredCategories }.map { it.id },
         maxSteps = config(request.surface).maxRounds,
         screenNote = screenNote(request),
         attachmentsNote = parts.takeIf { it.isNotEmpty() }?.let { list -> "l'utente ha allegato " + list.joinToString(", ") { it.displayName ?: "testo" } },
-        conversationTitle = stored?.title?.takeIf { stored.autoTitled },
+        // B2/NB-09: da bloccato il titolo auto-generato puo' citare un'app collegata o un dato personale: mai nel contesto.
+        conversationTitle = if (locked) null else stored?.title?.takeIf { stored.autoTitled },
         pluginLabel = pluginCategory?.label,
         temporary = stored?.temporary == true,
         lockscreen = locked,
         // Da bloccato nessuna app collegata, ne' nel prompt ne' in coda.
         reachableApps = if (locked) emptyList() else catalog.reachableApps,
-        loadedTools = conversation.loadedTools.toList(),
+        loadedTools = conversation.loadedTools.filter { registry.find(it) != null },
       )
       val prompt = PromptBuilder.buildSystem(promptContext)
       val turnContextText = PromptBuilder.buildTurnContext(promptContext)
+      val strippedTurnContextText = PromptBuilder.stripMemoryFromTurnContext(turnContextText)
       val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
       // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
       // passando dal pre-router.
@@ -609,10 +621,11 @@ class AssistantEngine @Inject constructor(
       // A captured public turn can stream; a turn with possible private acquisition or sourced memories buffers output.
       val progress = if (turnPrivacy.requiresPrivacyFence || sourcedInPrompt.isNotEmpty()) MutableStateFlow(live.value) else live
       turnBase = conversation.exchanges.size
+      val summaryBefore = conversation.summary
       // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
       val result = withContext(turnPrivacy) {
         orchestrator.askWithRequestPreview(input, progress) { preview ->
-          val prepared = ContextMeter.fromPreview(preview, first)
+          val prepared = ContextMeter.fromPreview(preview, first, ordered)
           estimate = prepared
           turnContexts.value = TurnContext(conversationId, prepared)
         }
@@ -620,7 +633,7 @@ class AssistantEngine @Inject constructor(
       // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
       // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
       // ne' nel riassunto.
-      stripTurnMemory(conversation, turnBase)
+      stripTurnMemory(conversation, turnBase, turnContextText, strippedTurnContextText)
       turnPrivacy.check()
       if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(sourcedInPrompt)) {
         throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
@@ -640,14 +653,20 @@ class AssistantEngine @Inject constructor(
         conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, toolContext.traces, context?.tokens, context?.window, imageInterpretations.toList(),
           contextMeasured = context?.measured, contextModel = context?.model)
         conversations.touch(conversationId, finished, result.provider)
-        conversations.setLoadedGroups(conversationId, conversation.loadedGroups.map { it.id })
-        // F12.pampai.2a: gli strumenti caricati dalla ricerca, lo scambio com'e' partito (senza ricordi, allegati per
-        // riferimento) e il riassunto del ramo. Mai per un turno privato: resta fuori dal replay e dal riassunto.
-        conversations.setLoadedTools(conversationId, conversation.loadedTools.toList())
+        // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
+        if (!locked) {
+          conversations.setLoadedGroups(conversationId, conversation.loadedGroups.map { it.id })
+          conversations.setLoadedTools(conversationId, conversation.loadedTools.toList())
+        }
+        // F12.pampai.2a: lo scambio com'e' partito (senza ricordi, allegati per riferimento) e il riassunto del ramo.
+        // Mai per un turno privato: resta fuori dal replay e dal riassunto.
         if (!turnPrivacy.privateTurn && conversation.exchanges.size > turnBase) {
           conversations.saveExchange(conversationId, started.questionId, messageId, conversation.exchanges.last())
-          conversation.summary?.takeIf { dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor.covered(conversation) > 0 }?.let { summary ->
-            conversations.saveBranchSummary(conversationId, messageId, summary, conversation.exchanges)
+          if (!locked) {
+            val summary = conversation.summary
+            if (summary != null && summary != summaryBefore && dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor.covered(conversation) > 0) {
+              conversations.saveBranchSummary(conversationId, messageId, summary, conversation.exchanges)
+            }
           }
         }
       } // Room must finish committing before either runtime publication or cache acceptance.
@@ -672,10 +691,12 @@ class AssistantEngine @Inject constructor(
       // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
       val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && parts.isEmpty() && !isShareUnconfirmed &&
         !locked && !request.fromExternalApp && !isTemporary && !onlyProvided && sourcedInPrompt.isEmpty()
-      if (turnPrivacy.privateTurn) {
-        // Un turno privato non resta nella storia in memoria; la sessione D4 = B della chat aperta resta com'e' (C9).
+      if (turnPrivacy.privateTurn || locked) {
+        // Un turno privato o da bloccato non resta nella storia in memoria (B2: non sovrascrive la storia sbloccata).
         memoryConversations.remove(conversationId)
       } else if (generationOf(conversationId) == sessionGeneration) {
+        // NB-10: libera i byte degli allegati degli scambi non ultimi dalla cache RAM (come fa il caricamento da Room).
+        releaseOldAttachments(conversation)
         memoryConversations[conversationId] = CachedConversation(
           leafId = messageId,
           conversation = conversation,
@@ -748,13 +769,17 @@ class AssistantEngine @Inject constructor(
       if (e is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied || e is dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) {
         withContext(NonCancellable) { persister?.cancelAndJoin() }
         val fenced = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+        used?.let { dropUncommitted(it, turnBase) }
+        if (fenced) savedConversationId?.let { memoryConversations.remove(it) }
         val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
-        turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { fenced }?.also { c -> dropUncommitted(c, turnBase) }, imageInterpretations = imageInterpretations.toList()) }
+        turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { fenced || locked }, imageInterpretations = imageInterpretations.toList()) }
         live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, null, null, partial)
         return@coroutineScope ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
       }
       // Il parziale di questa domanda, dal suo flusso: quello del runtime puo' essere gia' di un'altra.
       val fencedCancel = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+      used?.let { dropUncommitted(it, turnBase) }
+      if (fencedCancel) savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fencedCancel) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) {
         persister?.cancelAndJoin()
@@ -762,7 +787,7 @@ class AssistantEngine @Inject constructor(
           runCatching {
             if (closeCancelledTurn(conversations, started, anchor !is Anchor.Continue, partial,
                 now, System.currentTimeMillis(), traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, imageInterpretations.toList())) {
-              if (!fencedCancel) keepCached(started, used?.also { c -> dropUncommitted(c, turnBase) })
+              if (!fencedCancel && !locked) keepCached(started, used)
             }
           }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
         }
@@ -773,19 +798,25 @@ class AssistantEngine @Inject constructor(
       ExecutionResult(savedConversationId ?: -1L, question, null, null, cancelled = true)
     } catch (e: AssistantFailure) {
       val fencedFail = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+      used?.let { dropUncommitted(it, turnBase) }
+      if (fencedFail) savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fencedFail) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) { persister?.cancelAndJoin() }
       val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
-      turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { fencedFail }?.also { c -> dropUncommitted(c, turnBase) }, detail, e.switches, imageInterpretations.toList()) }
+      turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { fencedFail || locked }, detail, e.switches, imageInterpretations.toList()) }
       live.value = AssistantState.Failed(question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
       ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false)
     } catch (e: Throwable) {
       val fencedErr = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+      used?.let { dropUncommitted(it, turnBase) }
+      if (fencedErr) savedConversationId?.let { memoryConversations.remove(it) }
       Log.w(TAG, "domanda fallita", e)
       withContext(NonCancellable) { persister?.cancelAndJoin() }
-      turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, now, e.message ?: e::class.simpleName, traced, used.takeUnless { fencedErr }?.also { c -> dropUncommitted(c, turnBase) }, imageInterpretations = imageInterpretations.toList()) }
+      turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, now, e.message ?: e::class.simpleName, traced, used.takeUnless { fencedErr || locked }, imageInterpretations = imageInterpretations.toList()) }
       live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, e as? AiError, null, null)
       ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
+    } finally {
+      if (turnBase >= 0) used?.let { dropUncommitted(it, turnBase) }
     }
   }
 
@@ -914,10 +945,12 @@ class AssistantEngine @Inject constructor(
     val provider = selectedProvider ?: providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull()?.provider?.id ?: ProviderId.GROQ
     val cached = memoryConversations[conversationId]
     if (cached != null && cached.leafId == turn.historyLeafId) {
-      cached.conversation.exchanges += Exchange(request.question, answer, emptyList(), provider, finished)
+      val next = copyConversation(cached.conversation, registryHolder.catalog.value.registry)
+      next.exchanges += Exchange(request.question, answer, emptyList(), provider, finished)
+      releaseOldAttachments(next)
       memoryConversations[conversationId] = CachedConversation(
         leafId = turn.assistantId,
-        conversation = cached.conversation,
+        conversation = next,
         policy = cached.policy,
         // Una risposta scritta qui (comando rapido, kill switch) non e' un turno verificato per il dopo-turno (C7).
         lastTurnSafe = false,
@@ -999,11 +1032,17 @@ class AssistantEngine @Inject constructor(
    * La conversazione in memoria riletta dal disco: gli scambi del cammino sopra [questionId] (con
    * [questionId] nullo, tutto il cammino attivo) e i gruppi aperti.
    */
-  private suspend fun rebuild(conversationId: Long, questionId: Long?, now: Long, registry: ToolRegistry<PampaiToolContext>): Conversation {
+  private suspend fun rebuild(
+    conversationId: Long,
+    questionId: Long?,
+    now: Long,
+    registry: ToolRegistry<PampaiToolContext>,
+    locked: Boolean = false,
+  ): Conversation {
     val conversation = Conversation(conversationId, now)
     // F12.pampai.2a: tutto il ramo (niente piu' tetto di 8 scambi), coi messaggi com'erano partiti e il loro sigillo, e il
-    // riassunto piu' avanzato legato a questo cammino.
-    val branch = conversations.branch(conversationId, questionId)
+    // riassunto piu' avanzato legato a questo cammino. Da bloccato solo domanda/risposta, senza file ne' riassunti.
+    val branch = conversations.branch(conversationId, questionId, locked = locked)
     conversation.exchanges += branch.exchanges
     conversation.summary = branch.summary
     val stored = conversations.conversation(conversationId)
@@ -1014,6 +1053,47 @@ class AssistantEngine @Inject constructor(
     // Gli strumenti caricati dalla ricerca: quelli che il catalogo di adesso ha ancora.
     stored?.loadedTools?.filter { registry.find(it) != null }?.let { conversation.loadedTools += it }
     return conversation
+  }
+
+  /**
+   * B1/NB-04/NB-07 · Copia superficiale dei contenitori di una `Conversation` in cache, filtrata sul catalogo corrente:
+   * la copia viva in `memoryConversations` non viene mai mutata durante un turno ne' durante `estimateContext`, e gli
+   * strumenti/gruppi di un'app scollegata a caldo spariscono subito.
+   */
+  private fun copyConversation(source: Conversation, registry: ToolRegistry<PampaiToolContext>): Conversation =
+    Conversation(source.id, source.startedAtMillis).apply {
+      exchanges += source.exchanges
+      lastToolRound = source.lastToolRound
+      lastGroups = source.lastGroups.filterTo(LinkedHashSet()) { it in registry.groups }
+      lastToolNames = source.lastToolNames.filter { registry.find(it) != null }
+      val validGroups = source.loadedGroups.filter { it in registry.groups }
+      loadedGroups += validGroups
+      val validCategories = (registry.categories + registry.deferredCategories).toSet()
+      loadedCategories += source.loadedCategories.filter { it in validCategories }
+      loadedTools += source.loadedTools.filter { registry.find(it) != null }
+      summary = source.summary
+      lastActivityMillis = source.lastActivityMillis
+      provider = source.provider
+    }
+
+  /** NB-10 · Toglie i byte binari degli allegati dagli scambi non ultimi nella copia in cache RAM (come fa Room). */
+  private fun releaseOldAttachments(conversation: Conversation) {
+    if (conversation.exchanges.size <= 1) return
+    for (index in 0 until conversation.exchanges.lastIndex) {
+      val ex = conversation.exchanges[index]
+      val hasBinaryMessages = ex.messages.any { m -> m is Message.User && m.parts.any { !it.isText } }
+      if (ex.attachments.isEmpty() && !hasBinaryMessages) continue
+      val cleanedMessages = if (!hasBinaryMessages) ex.messages else ex.messages.map { message ->
+        if (message !is Message.User || message.parts.all { it.isText }) message else Message.User(
+          message.parts.map { part ->
+            if (part.isText) part else ContentPart.Text(
+              dev.antigravity.fluidengine.ai.orchestrator.AiPrompts.attachmentEarlier("it", if (ex.fence != null) null else part.displayName),
+            )
+          },
+        )
+      }
+      conversation.exchanges[index] = ex.copy(attachments = emptyList(), messages = cleanedMessages)
+    }
   }
 
   /** F12.pampai.2a · I gruppi con cui parte il primo giro: decisi in locale ([preselected]) o suggeriti ([routerHint]). */
@@ -1052,11 +1132,11 @@ class AssistantEngine @Inject constructor(
    * domanda torna nella storia col suo contesto (ora, schermo, allegati), ma senza ricordi. Deterministico
    * ([PromptBuilder.stripMemoryFromTurnContext]).
    */
-  private fun stripTurnMemory(conversation: Conversation, base: Int) {
+  private fun stripTurnMemory(conversation: Conversation, base: Int, rawTurnContext: String, strippedTurnContext: String) {
     if (base < 0) return
     for (index in base until conversation.exchanges.size) {
       val exchange = conversation.exchanges[index]
-      val clean = PromptBuilder.stripMemory(exchange.messages)
+      val clean = PromptBuilder.stripMemory(exchange.messages, rawTurnContext, strippedTurnContext, language = "it")
       if (clean != exchange.messages) conversation.exchanges[index] = exchange.copy(messages = clean)
     }
   }
@@ -1136,16 +1216,16 @@ class AssistantEngine @Inject constructor(
     val settings = settingsStore.current()
     val policy = runtime.modelSelection.state.value.selected(conversationId)
     val ready = policy?.let { chosen -> providers.build(chosen.identity.provider, settings.copy(openRouterFallbacks = emptyList()))?.pinTo(chosen.identity) }
-      ?: providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull() ?: return null
+      ?: preferReader(providers.ordered(ProviderFactory.Kind.CHAT), attachments).firstOrNull() ?: return null
     val catalog = registryHolder.catalog.value
     val registry = catalog.registry
     val now = System.currentTimeMillis()
     // La storia del ramo mostrato: quella in memoria se finisce li', altrimenti riletta (senza
-    // metterla in memoria: e' una stima, la domanda vera decide da se'). L'anteprima la copia, non la tocca.
+    // metterla in memoria: e' una stima, la domanda vera decide da se'). Si lavora su una copia, mai sul riferimento vivo.
     val cached = conversationId?.let { memoryConversations[it] }
     val conversation = when {
       conversationId == null -> Conversation(-1L, now)
-      cached != null && cached.leafId == conversations.activeLeaf(conversationId) -> cached.conversation
+      cached != null && cached.leafId == conversations.activeLeaf(conversationId) -> copyConversation(cached.conversation, registry)
       else -> rebuild(conversationId, null, now, registry)
     }
     val stored = conversationId?.let { conversations.conversation(it) }
