@@ -9,6 +9,9 @@ import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistChatStore
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.testing.ScriptedAiAssistExecutor
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
+import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
+import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -28,11 +31,36 @@ class AssistTestApp : Application(), AssistHostSource {
 
   override fun assistChatImporter(): AiAssistChatImporter? = if (importEnabled) importer else null
 
+  /** F12.pampai.4d: la superficie finta del sì (ricorda cosa mostra) e il broker che la finestra e il ricevitore leggono. */
+  val confirmPresenter = RecordingConfirmPresenter()
+  @Volatile var confirmations: AssistConfirmationBroker = AssistConfirmationBroker(confirmPresenter, 10_000L, 150L)
+
+  override fun assistConfirmations(): AssistConfirmationBroker = confirmations
+
   override fun assistHost(): AiAssistHost = host
 
   override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
     memoryCalls += Triple(method, json, caller)
     return """{"outcome":"saved"}"""
+  }
+}
+
+/** F12.pampai.4d · La superficie finta del sì: non apre niente, ricorda cosa le si chiede. */
+class RecordingConfirmPresenter : AssistConfirmationPresenter {
+  val presented = CopyOnWriteArrayList<AssistPendingConfirmation>()
+  val fallbacks = CopyOnWriteArrayList<AssistPendingConfirmation>()
+  val dismissed = CopyOnWriteArrayList<AssistPendingConfirmation>()
+
+  override fun present(request: AssistPendingConfirmation, onShown: () -> Unit) {
+    presented += request
+  }
+
+  override fun showFallbackNotification(request: AssistPendingConfirmation) {
+    fallbacks += request
+  }
+
+  override fun dismiss(request: AssistPendingConfirmation) {
+    dismissed += request
   }
 }
 

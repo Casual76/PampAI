@@ -89,6 +89,12 @@ class PampaiToolContext(
   val fromExternalApp: Boolean = false,
   /** Vero se l'input del turno viene da una condivisione non confermata o contenuto esterno non fidato. */
   val untrustedInput: Boolean = false,
+  /**
+   * F12.pampai.4d · Chi chiede il sì al posto del cancello della chat ([gate]): le domande delle altre app
+   * ([Surface.ASSIST]) passano dal loro broker, isolato dalla chat di PampAI e **senza** le azioni fidate. Null (di serie)
+   * nella chat e nella sessione di sistema: niente cambia.
+   */
+  val confirmOverride: (suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome)? = null,
 ) {
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
   private val memoryNoticeList = java.util.Collections.synchronizedList(mutableListOf<AiMemoryNotice>())
@@ -126,13 +132,22 @@ class PampaiToolContext(
    * quell'interruttore dice "non agire sul telefono e nelle app", non "non ricordare niente", e
    * legarli voleva dire bloccare la memoria per un motivo che non c'entra.
    */
-  suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? =
-    when (val outcome = gate.ask(tool, title, detail)) {
+  suspend fun confirmSafety(tool: String, title: String, detail: String?): ToolOutput? {
+    // F12.pampai.4d (N-7/N2): con [confirmOverride] il sì si chiede li', mai al cancello della chat (e mai con le azioni
+    // fidate). Su [Surface.ASSIST] senza override fallisce comunque chiuso (mai ricaduta su PampaiConfirmationGate).
+    val override = confirmOverride
+    val outcome = when {
+      override != null -> override(tool, title, detail)
+      surface == Surface.ASSIST -> ConfirmationOutcome.REJECTED
+      else -> gate.ask(tool, title, detail)
+    }
+    return when (outcome) {
       ConfirmationOutcome.CONFIRMED -> null
       else -> ToolOutput(PampaiConfirmationGate.outcomeText(outcome), result = dev.antigravity.fluidengine.ai.tools.ToolResultDetails(
         dev.antigravity.fluidengine.ai.tools.ToolOutcome.ERROR,
         error = dev.antigravity.fluidengine.ai.tools.ToolError("confirmation_not_granted", "Operazione non eseguita: conferma non concessa")))
     }
+  }
 
   /**
    * Per le azioni reversibili che restano sul telefono (una sveglia, un timer, la torcia): niente

@@ -163,6 +163,21 @@
         <category android:name="android.intent.category.DEFAULT" />
       </intent-filter>
     </activity>
+
+    <!-- F12.pampai.4d (P-02) · Il si' delle scritture confermate delle altre app: la finestra di PampAI sopra l'app che
+         chiede (trasparente, in un task suo, fuori dai recenti, senza storia) e i tasti della notifica di ripiego. Non
+         esportati: li apre solo PampAI, con l'id e il gettone una tantum. -->
+    <activity
+        android:name=".assist.AssistConfirmActivity"
+        android:exported="false"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:taskAffinity=""
+        android:theme="@style/Theme.PampAI.Transparent" />
+
+    <receiver
+        android:name=".assist.AssistConfirmActionReceiver"
+        android:exported="false" />
   </application>
 
 </manifest>

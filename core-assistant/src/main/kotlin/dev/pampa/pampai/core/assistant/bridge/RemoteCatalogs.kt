@@ -130,8 +130,9 @@ class RemoteCatalogs @Inject constructor(
 
 /**
  * Un'app collegata preparata: il set per la chat ([mounted], col ponte delle fonti), cosa mostrare nelle impostazioni
- * ([app]) e, solo per le fonti protette, il set di sola lettura per le domande che l'app fa **sui propri dati**
- * ([assistCaller], C3).
+ * ([app]) e il set per le domande che l'app fa ad Aria **sui propri dati** ([assistCaller]): per le fonti protette quello
+ * di sola lettura (C3, [assistCallerSet]); per le altre app (F12.pampai.4d) lo stesso ponte del set montato
+ * ([SourceBridgeCalls] dentro [ProvaWrites.guard]) con le sole scritture confermate in piu' ([assistAppSet]).
  */
 internal data class PreparedHost<C>(
   val mounted: RemoteToolSet<C>?,
@@ -151,10 +152,13 @@ internal fun <C> prepareHost(
 ): PreparedHost<C> {
   val gated = catalog?.let { SourceBridgePolicy.catalog(it, agreement) }
   val mounted = gated?.let { mount(SourceBridgeCalls(calls, it), it, host, variant, raw = catalog) }
-  val assistCaller = if (catalog != null && gated != null) {
-    assistCallerSet(calls, gated, catalog, host, variant)
-  } else {
-    null
+  val assistCaller = when {
+    catalog == null || gated == null -> null
+    // C3: ClasseViva e Fluidify restano di sola lettura nelle domande delle app, anche sui propri dati.
+    SourceBridgePolicy.protectedSource(catalog) || SourceBridgePolicy.protectedSource(gated) ->
+      assistCallerSet(calls, gated, catalog, host, variant)
+    // F12.pampai.4d: le altre app (Pampa Mail) riusano il ponte del set montato, sotto PA-24.
+    else -> assistAppSet(calls, gated, catalog, host, variant)
   }
   val app = ConnectedApp(
     packageName = packageName,
@@ -182,19 +186,43 @@ internal fun <C> assistCallerSet(
   host: RemoteToolHost<C>,
   variant: PampaiVariant,
 ): RemoteToolSet<C> {
-  val flagged = gated.copy(
-    tools = gated.tools.map { tool ->
-      val original = raw.tools.firstOrNull { it.name == tool.name }
-      tool.copy(
-        action = tool.action || original?.action == true,
-        needsConfirmation = tool.needsConfirmation || original?.needsConfirmation == true,
-        longRunning = tool.longRunning || original?.longRunning == true,
-      )
-    },
-  )
+  val flagged = flaggedForAssist(gated, raw)
   val bridge = ProvaWrites.guard(AssistCallerReadBridgeCalls(calls, flagged, raw), flagged, variant, raw)
   return RemoteToolSet.of(bridge, ProvaWrites.offered(variant, flagged, raw), host)
 }
+
+/**
+ * F12.pampai.4d (P-02, M-15) · Il set di un'app **non protetta** (Pampa Mail, Fluid Weather) per le domande che fa ad Aria
+ * sui propri dati. Il ponte e' quello del set montato della chat ([SourceBridgeCalls] dentro la guardia di PA-24,
+ * [ProvaWrites.guard]), cosi' `describe` e `run(confirmed = true)` arrivano davvero all'app quando la tabella delle
+ * domande ammette una scrittura confermata. Sopra c'e' [AssistCallerAppBridgeCalls]: le letture restano quelle di
+ * [AssistCallerReadBridgeCalls] (un lavoro lungo inatteso si annulla, promessa 3); delle scritture passano solo quelle
+ * confermate e non lunghe del catalogo. Nella PampAI di prova, verso un'app vera, le scritture restano fuori dal catalogo
+ * offerto e ferme sul ponte (PA-24); verso le build `.debug`/`.dev` vanno.
+ */
+internal fun <C> assistAppSet(
+  calls: BridgeCalls,
+  gated: RemoteCatalog,
+  raw: RemoteCatalog,
+  host: RemoteToolHost<C>,
+  variant: PampaiVariant,
+): RemoteToolSet<C> {
+  val flagged = flaggedForAssist(gated, raw)
+  val bridge = ProvaWrites.guard(AssistCallerAppBridgeCalls(SourceBridgeCalls(calls, gated), flagged, raw), flagged, variant, raw)
+  return RemoteToolSet.of(bridge, ProvaWrites.offered(variant, flagged, raw), host)
+}
+
+/** I segni di scrittura del catalogo grezzo non si abbassano mai (`action`, `needsConfirmation`, `longRunning`). */
+private fun flaggedForAssist(gated: RemoteCatalog, raw: RemoteCatalog): RemoteCatalog = gated.copy(
+  tools = gated.tools.map { tool ->
+    val original = raw.tools.firstOrNull { it.name == tool.name }
+    tool.copy(
+      action = tool.action || original?.action == true,
+      needsConfirmation = tool.needsConfirmation || original?.needsConfirmation == true,
+      longRunning = tool.longRunning || original?.longRunning == true,
+    )
+  },
+)
 
 /**
  * Il set di strumenti di un'app collegata, come si monta nel registry di Aria. Nella PampAI di prova (PA-24, [ProvaWrites]),

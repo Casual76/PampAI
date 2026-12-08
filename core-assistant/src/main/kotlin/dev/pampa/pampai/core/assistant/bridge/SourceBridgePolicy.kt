@@ -182,7 +182,53 @@ internal class AssistCallerReadBridgeCalls(
     return delegate.run(authority, name, args, false, requestId, language)
   }
 
-  private companion object {
+  internal companion object {
     const val READ_ONLY = "ASSIST_READ_ONLY"
+  }
+}
+
+/**
+ * F12.pampai.4d (P-02, M-15) · Il canale delle domande di un'app **non protetta** (Pampa Mail) sui propri dati, sopra il
+ * ponte del set montato ([SourceBridgeCalls], dentro la guardia di PA-24):
+ * - le letture come [AssistCallerReadBridgeCalls] (niente scritture senza conferma, un lavoro lungo inatteso si annulla);
+ * - le **scritture confermate** dell'app (`needsConfirmation` nel catalogo normalizzato **e** in quello grezzo, mai
+ *   `longRunning`) passano: `describe` (il titolo e il dettaglio del sì) e `run(confirmed = true)`;
+ * - qualunque altra chiamata confermata, o un'altra autorita', si ferma qui;
+ * - `status`/`cancel` solo per un lavoro aperto da una scrittura confermata di questo canale.
+ */
+internal class AssistCallerAppBridgeCalls(
+  private val delegate: BridgeCalls,
+  private val catalog: RemoteCatalog,
+  private val raw: RemoteCatalog,
+) : BridgeCalls by delegate {
+  private val reads = AssistCallerReadBridgeCalls(delegate, catalog, raw)
+  private val writeJobs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+  /** [name] e' una scrittura confermata, non lunga, nei due cataloghi. */
+  private fun confirmedWrite(name: String): Boolean {
+    val tool = catalog.tools.firstOrNull { it.name == name } ?: return false
+    val original = raw.tools.firstOrNull { it.name == name } ?: return false
+    return tool.needsConfirmation && original.needsConfirmation && !tool.longRunning && !original.longRunning
+  }
+
+  override suspend fun describe(authority: String, name: String, args: JsonObject, language: String): Pair<String?, String?>? {
+    if (authority != catalog.authority || !confirmedWrite(name)) return null
+    return delegate.describe(authority, name, args, language)
+  }
+
+  override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
+    if (!confirmed) return reads.run(authority, name, args, false, requestId, language)
+    if (authority != catalog.authority) return sourceFailure("SOURCE_AUTHORITY_MISMATCH")
+    if (!confirmedWrite(name)) return sourceFailure(AssistCallerReadBridgeCalls.READ_ONLY, "solo scritture confermate nelle domande delle app")
+    val result = delegate.run(authority, name, args, true, requestId, language)
+    if (result is RemoteResult.Job) writeJobs.add(result.jobId)
+    return result
+  }
+
+  override suspend fun status(authority: String, jobId: String): RemoteResult =
+    if (authority == catalog.authority && jobId in writeJobs) delegate.status(authority, jobId) else sourceFailure("UNBOUND_SOURCE_JOB")
+
+  override suspend fun cancel(authority: String, jobId: String) {
+    if (authority == catalog.authority && writeJobs.remove(jobId)) delegate.cancel(authority, jobId)
   }
 }

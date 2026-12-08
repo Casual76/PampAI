@@ -80,6 +80,8 @@ internal class FakeArchiveReader : AiAssistFileReader {
   override fun providerOwner(authority: String): String? = when (authority) {
     ARCHIVE_ATTACH -> ARCHIVE
     "$MAIL.ai.attach" -> MAIL
+    // F12.pampai.4d: la build di sviluppo di Pampa Mail (solo con una PampAI di sviluppo).
+    "$MAIL.debug.ai.attach" -> "$MAIL.debug"
     else -> null
   }
 

@@ -113,7 +113,9 @@ class AssistExecutorTest {
     assertEquals(Surface.ASSIST, ctx.surface)
     assertTrue(ctx.fromExternalApp)
     assertTrue(ctx.temporary)
-    assertFalse("nessuna azione in .4a1", ctx.actionsEnabled)
+    // F12.pampai.4d (P-02): una domanda fidata in primo piano, senza chat, accende le sole scritture confermate dell'app
+    // che chiede (col sì del broker delle domande delle app); non fidata, in sottofondo o senza strumenti restano spente.
+    assertTrue("scritture confermate in una domanda fidata in primo piano", ctx.actionsEnabled)
     assertFalse(ctx.untrustedInput)
     assertNull("niente schermo (PA-21)", ctx.screen)
     assertFalse(ctx.locked)

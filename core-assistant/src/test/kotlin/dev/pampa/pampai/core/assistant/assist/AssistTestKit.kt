@@ -283,6 +283,12 @@ internal class ExecutorKit(
   /** F12.pampai.4b: le chat dei file (protocollo 4), se la prova le usa. */
   files: dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns? = null,
   clock: () -> Long = System::currentTimeMillis,
+  /** F12.pampai.4d: il broker del sì (di serie senza superficie, come nell'esecutore). */
+  val confirmations: AssistConfirmationBroker = AssistConfirmationBroker(
+    AssistConfirmationPresenter.None,
+    AssistConfirmationBroker.DEFAULT_TIMEOUT_MILLIS,
+    AssistConfirmationBroker.DEFAULT_FALLBACK_DELAY_MILLIS,
+  ),
 ) {
   val harness = EngineHarness(context, db, scope)
   val settingsStore: AiSettingsStore = mockk<AiSettingsStore>().also { s ->
@@ -304,6 +310,7 @@ internal class ExecutorKit(
     contexts = contexts,
     clock = clock,
     files = files,
+    confirmations = confirmations,
   )
 }
 

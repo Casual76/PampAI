@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.assist
 
+import dev.antigravity.fluidengine.ai.bridge.RemoteCatalog
 import dev.antigravity.fluidengine.ai.bridge.RemoteTool
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistRequest
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistToolRules
 import dev.antigravity.fluidengine.ai.tools.AiTool
@@ -22,7 +24,11 @@ import java.util.IdentityHashMap
  * | `caller_only`                  | solo le letture dell'app che chiede                                             |
  * | `caller` (di serie)            | le letture dell'app che chiede e delle altre app collegate, e il web ([WebTools]) |
  *
- * Mai, in nessuna riga: scritture e azioni (neanche confermate), lavori lunghi, gli strumenti del telefono (contatti,
+ * F12.pampai.4d (P-02): in una domanda **fidata, in primo piano e senza chat** l'esecutore puo' ammettere in piu' le sole
+ * **scritture confermate dell'app che chiede** ([isConfirmedCallerWrite]), che partono solo dopo il sì della persona
+ * ([AssistConfirmationBroker]). AI-52: per Pampa Mail ([isMailCaller]) mai il web.
+ *
+ * Mai, in nessun'altra riga: scritture e azioni (neanche confermate), lavori lunghi, gli strumenti del telefono (contatti,
  * calendario, SMS, notifiche, sveglie, schermo, dispositivo), la memoria e il profilo di Aria (PA-21: chi chiede da
  * un'altra app non legge la persona), e le **fonti personali protette** di un'altra app (ClasseViva, Fluidify:
  * [SourceBridgePolicy.protectedSource], C3): un'app legge i propri dati, mai i voti o la libreria di un'altra. Nel dubbio:
@@ -55,10 +61,13 @@ object AssistToolTable {
     return true
   }
 
-  /** [tool] puo' girare per questa domanda? */
-  fun admits(rules: AiAssistToolRules, tool: AiTool<*>): Boolean {
+  /**
+   * [tool] puo' girare per questa domanda? F12.pampai.4d: con [allowConfirmedWrites] (una domanda fidata, in primo piano,
+   * senza chat: lo decide l'esecutore) anche le **scritture confermate dell'app che chiede** ([isConfirmedCallerWrite]).
+   */
+  fun admits(rules: AiAssistToolRules, tool: AiTool<*>, allowConfirmedWrites: Boolean = false): Boolean {
     if (rules.tools == AiAssistRequest.ToolsNone || !rules.allowsTools) return false
-    if (!isRead(tool)) return false
+    if (!isRead(tool)) return allowConfirmedWrites && isConfirmedCallerWrite(rules, tool)
     val base = base(tool)
     if (ownedByCaller(rules, base)) return true
     // Fuori dall'app che chiede: solo una domanda fidata con `caller`.
@@ -66,8 +75,52 @@ object AssistToolTable {
     return when (base) {
       // C3: le fonti personali protette di un'altra app restano fuori (PA-21, il confine dei `SourceGrant`).
       is RemoteTool<*> -> rules.allowsOtherApps && !SourceBridgePolicy.protectedSource(base.catalog)
-      else -> rules.allowsNetwork && base.name in WebTools
+      // AI-52: Pampa Mail non apre mai contenuti remoti, neanche in una domanda fidata con `caller`.
+      else -> rules.allowsNetwork && base.name in WebTools && !isMailCaller(rules.caller.packageName)
     }
+  }
+
+  /**
+   * F12.pampai.4d (P-02) · [tool] e' una **scrittura confermata dell'app che chiede**: la domanda e' fidata e concede
+   * azioni e conferme; la catena degli involucri finisce senza cicli entro [MAX_DEPTH]; lo strumento vero e' uno strumento
+   * remoto dell'app che chiede (autorita' e pacchetto dati dal sistema), non una fonte protetta (C3); lui e ogni
+   * involucro chiedono la conferma e nessuno e' un lavoro lungo; il suo gruppo c'e' nel catalogo con una catena di padri
+   * senza cicli (un gruppo d'azione va bene: e' una scrittura, e si conferma). Mai: scritture senza conferma, lavori
+   * lunghi, strumenti di altre app, del telefono o della memoria di PampAI, e niente in una domanda non fidata.
+   */
+  fun isConfirmedCallerWrite(rules: AiAssistToolRules, tool: AiTool<*>): Boolean {
+    if (rules.untrusted || !rules.allowsActions || !rules.allowsConfirmations) return false
+    if (rules.tools == AiAssistRequest.ToolsNone || !rules.allowsTools) return false
+    val chain = chain(tool) ?: return false
+    val base = chain.last() as? RemoteTool<*> ?: return false
+    if (!ownedByCaller(rules, base)) return false
+    if (SourceBridgePolicy.protectedSource(base.catalog)) return false
+    if (!base.needsConfirmation || !base.info.needsConfirmation) return false
+    if (!chain.all { it.needsConfirmation }) return false
+    if (chain.any { it.longRunning } || base.info.longRunning) return false
+    if (base.catalog.tools.none { it.name == base.info.name && it.needsConfirmation && !it.longRunning }) return false
+    return validGroupChain(base.catalog, base.info.group)
+  }
+
+  /**
+   * AI-52 · Una domanda di Pampa Mail ([AiAssistPolicy.MailPackage] o le sue build di sviluppo `.debug`/`.dev`, che
+   * l'ospite accetta solo in una PampAI di sviluppo): niente web, niente contenuti remoti.
+   */
+  fun isMailCaller(packageName: String): Boolean =
+    packageName == AiAssistPolicy.MailPackage || AiAssistPolicy.DEV_SUFFIXES.any { packageName == AiAssistPolicy.MailPackage + it }
+
+  /** Il gruppo [groupId] c'e' in [catalog], con una catena di padri che finisce senza cicli (C8). */
+  private fun validGroupChain(catalog: RemoteCatalog, groupId: String): Boolean {
+    if (groupId.isBlank()) return false
+    val byId = catalog.groups.associateBy { it.id }
+    val visited = HashSet<String>()
+    var current: String? = groupId
+    while (current != null) {
+      if (!visited.add(current)) return false
+      val group = byId[current] ?: return false
+      current = group.parent?.takeIf { it.isNotBlank() }
+    }
+    return true
   }
 
   /** Uno strumento remoto dell'app che chiede: l'autorita' e il pacchetto che il sistema ha dato per chi chiama. */
