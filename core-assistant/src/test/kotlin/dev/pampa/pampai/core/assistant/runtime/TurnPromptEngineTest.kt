@@ -370,7 +370,7 @@ class TurnPromptEngineTest {
       if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("Media del 7."), HistoryHarness.finish())
       else HistoryHarness.toolCall("cerca_strumenti", """{"cosa":"voti media"}""")
     }
-    assertNotNull(h.ask(cid, "Guarda i voti allegati") { it.copy(attachments = listOf(img)) }.answer)
+    assertNotNull(h.ask(cid, "Ciao, guarda l'allegato") { it.copy(attachments = listOf(img)) }.answer)
     h.conversations.rename(cid, "Voti su ClasseViva", auto = true)
     assertTrue(h.conversations.conversation(cid)!!.loadedTools.contains("cv_voti_media"))
     h.streamHandler = { listOf(HistoryHarness.text("Sono le 18."), HistoryHarness.finish()) }
