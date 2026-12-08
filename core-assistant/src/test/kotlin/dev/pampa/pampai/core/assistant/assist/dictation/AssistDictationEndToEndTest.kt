@@ -70,6 +70,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -393,6 +394,9 @@ class AssistDictationEndToEndTest {
     assertEquals("failed", evs.last().str("type"))
     assertEquals(AiAssistError.Cancelled, evs.last().str("code"))
     assertEquals("STT mai chiamato", 0, stt.calls.size)
+    // Su Windows il finally di receiveAudio chiude FileOutputStream e cancella il file un istante dopo finished=true.
+    val deadline = System.currentTimeMillis() + 5_000
+    while (k.tempsDir.listFiles().orEmpty().isNotEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(20)
     assertTrue("audio cancellato", k.tempsDir.listFiles().orEmpty().isEmpty())
     assertTrue("nessuna cronologia salvata", db.assistHistory().listAll().isEmpty())
   }
@@ -540,6 +544,12 @@ class AssistDictationEndToEndTest {
     assertEquals("done", evs.last().str("type"))
     assertEquals(1, stt.calls.size)
     assertEquals(1, k.model.requests.size)
+    // Sol #12: attende il commit della ricevuta finale (scritta da AiAssistHost.finish dopo l'evento done).
+    val deadline = System.currentTimeMillis() + 5_000
+    while (k.receipts.all().none { it.finished && it.outcome == AiAssistDictation.OutcomeClean } && System.currentTimeMillis() < deadline) {
+      Thread.sleep(15)
+    }
+    assertTrue("ricevuta finale clean committata", k.receipts.all().any { it.finished && it.outcome == AiAssistDictation.OutcomeClean })
 
     // Ricostruisce un nuovo host sullo stesso DB (simula riavvio processo).
     val (_, restartedProvider) = k.buildHost()
@@ -586,7 +596,10 @@ class AssistDictationEndToEndTest {
     k.receipts.put(AiAssistDictationReceipt(oldKey, T0 - ttl - 1_000L, accepted = true, finished = true, outcome = "clean", spent = true))
     k.receipts.put(AiAssistDictationReceipt(freshKey, T0 - 1_000L, accepted = true, finished = true, outcome = "clean", spent = true))
 
-    val activeTemp = k.temps.newTemp().apply { writeBytes(voicedWav(100)) }
+    val activeTemp = k.temps.newTemp().apply {
+      writeBytes(voicedWav(100))
+      setLastModified(T0)
+    }
     assertTrue(activeTemp.name.endsWith(".wav"))
     assertTrue(activeTemp.isFile)
 
@@ -703,6 +716,261 @@ class AssistDictationEndToEndTest {
     }
     assertEquals(AiAssistError.LanguageUnsupported, errLang.code)
     assertFalse("mai e.message", errLang.toString().contains("segreto"))
+  }
+
+  /** Sol #4: GeminiProvider reale su TinyHttpServer con HTTP 400 e cap residuo 1 invia ESATTAMENTE 1 POST (mai 2). */
+  @Test
+  fun gemini400WithCapOneSendsSinglePost() = runBlocking {
+    val primaryPosts = AtomicInteger()
+    val fallbackPosts = AtomicInteger()
+    val server = dev.pampa.pampai.core.assistant.runtime.TinyHttpServer()
+    server.handle("/models/gemini-3.5-transcribe:generateContent") { _, r ->
+      primaryPosts.incrementAndGet()
+      r.reply(400, """{"error":{"message":"model not found for key"}}""")
+    }
+    server.handle("/models/${dev.antigravity.fluidengine.ai.provider.GeminiProvider.FALLBACK_TRANSCRIBE_MODEL}:generateContent") { _, r ->
+      fallbackPosts.incrementAndGet()
+      r.reply(200, """{"candidates":[{"content":{"parts":[{"text":"mai chiamato"}]}}]}""")
+    }
+    try {
+      val now = AtomicLong(T0)
+      val ledger = BudgetLedger(db)
+      val settingsStore = mockk<AiSettingsStore>().also { coEvery { it.current() } returns AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = false)) }
+      val freeOnly = FreeOnlyGuard(settingsStore)
+      val budgets = RuntimeBudgetCoordinator(ledger, db, freeOnly, clock = { now.get() })
+      val cap = SpendCapCoordinator(
+        settings = mockk(relaxed = true),
+        budgets = budgets,
+        durableDao = { db.durable() },
+        clock = { now.get() },
+        readPersistedCap = { 1 },
+        writePersistedCap = {},
+      )
+      cap.setDailyRequestCap(1)
+
+      val realGemini = dev.antigravity.fluidengine.ai.provider.GeminiProvider(
+        http = dev.antigravity.fluidengine.ai.net.AiHttp("test-agent"),
+        apiKey = "chiave-di-prova-gemini",
+        baseUrl = server.base,
+      )
+      val ready = ReadyProvider(
+        provider = realGemini,
+        chatModel = "gemini-3.6-flash",
+        sttModel = "gemini-3.5-transcribe",
+        classifierModel = "gemini-3.6-flash",
+      )
+      val k = DictationKit(sttProviders = { listOf(ready) }, now = now, budgets = budgets)
+      val audioFile = k.temps.newTemp().apply { writeBytes(voicedWav()) }
+      val caller = AiAssistCaller(KEYBOARD, "Fluid Keyboard", null)
+      val call = AiAssistTranscription("r-gem", caller, audioFile, AiAssistDictation.Wav, audioFile.length(), "it", emptyList(), "", 30_000L)
+      val err = try {
+        k.transcriber.transcribe(call)
+        error("doveva fallire per cap esaurito sul fallback")
+      } catch (e: AiAssistException) {
+        e.error
+      }
+      assertEquals("secondo POST bloccato dal cap AI-06", AiAssistError.LimitReached, err.code)
+      assertEquals("esattamente 1 POST sul modello primario", 1, primaryPosts.get())
+      assertEquals("0 POST sul modello di fallback", 0, fallbackPosts.get())
+    } finally {
+      server.close()
+    }
+  }
+
+  /** Opus #3: Groq e OpenRouter ricevono il codice ISO-639-1 primario (en-GB -> en, it-IT -> it); Gemini il tag intero. */
+  @Test
+  fun whisperNormalizesRegionalLanguageTag() = runBlocking {
+    val caller = AiAssistCaller(KEYBOARD, "Fluid Keyboard", null)
+    val groq = FakeSttProvider(ProviderId.GROQ)
+    val openRouter = FakeSttProvider(ProviderId.OPENROUTER, sttModel = "openai/whisper:free")
+    val gemini = FakeSttProvider(ProviderId.GEMINI, sttModel = "gemini-2.5-flash")
+
+    val kGroq = DictationKit(sttProviders = { listOf(groq.ready) })
+    val f = kGroq.temps.newTemp().apply { writeBytes(voicedWav()) }
+    kGroq.transcriber.transcribe(AiAssistTranscription("rg", caller, f, AiAssistDictation.Wav, f.length(), "en-GB", emptyList(), "", 30_000L))
+    assertEquals("en", groq.calls.single().options.language)
+
+    val kOr = DictationKit(sttProviders = { listOf(openRouter.ready) })
+    kOr.transcriber.transcribe(AiAssistTranscription("ro", caller, f, AiAssistDictation.Wav, f.length(), "it-IT", emptyList(), "", 30_000L))
+    assertEquals("it", openRouter.calls.single().options.language)
+
+    val kGem = DictationKit(sttProviders = { listOf(gemini.ready) })
+    kGem.transcriber.transcribe(AiAssistTranscription("rm", caller, f, AiAssistDictation.Wav, f.length(), "en-GB", emptyList(), "", 30_000L))
+    assertEquals("en-GB", gemini.calls.single().options.language)
+  }
+
+  /** Sol #8: 429 mette Groq in cooldown durevole -> secondo WAV (stesso MIME audio/wav) salta Groq; errore DB blocca failover. */
+  @Test
+  fun cooldownSkipsProviderAndDbErrorStops() = runBlocking {
+    val caller = AiAssistCaller(KEYBOARD, "Fluid Keyboard", null)
+    val now = AtomicLong(T0)
+    val groq = FakeSttProvider(ProviderId.GROQ).apply {
+      handler = { _, _, _ -> throw AiError.RateLimited(60.0, RateLimitInfo.EMPTY, message = "429") }
+    }
+    val gemini = FakeSttProvider(ProviderId.GEMINI, sttModel = "gemini-2.5-flash").apply {
+      handler = { _, _, _ -> Transcript("da gemini", language = "it") }
+    }
+    val k = DictationKit(sttProviders = { listOf(groq.ready, gemini.ready) }, now = now)
+    val f = k.temps.newTemp().apply { writeBytes(voicedWav()) }
+    val c1 = AiAssistTranscription("c1", caller, f, AiAssistDictation.Wav, f.length(), "it", emptyList(), "", 30_000L)
+    assertEquals("da gemini", k.transcriber.transcribe(c1).text)
+    assertEquals(1, groq.calls.size)
+    assertEquals(1, gemini.calls.size)
+
+    // Secondo WAV 5 secondi dopo: Groq e' ancora in cooldown, quindi viene saltato senza chiamarlo!
+    now.addAndGet(5_000L)
+    val c2 = AiAssistTranscription("c2", caller, f, AiAssistDictation.Wav, f.length(), "it", emptyList(), "", 30_000L)
+    assertEquals("da gemini", k.transcriber.transcribe(c2).text)
+    assertEquals("Groq saltato dal cooldown sul secondo WAV", 1, groq.calls.size)
+    assertEquals(2, gemini.calls.size)
+
+    // Errore DB nella contabilizzazione cooldown su 429 -> ProviderObserverFailure ferma la catena (0 failover!).
+    val failingLedger = object : BudgetLedger(db) {
+      override suspend fun cooldown(quotaKey: String, eligibleAt: Long, reason: String) {
+        throw IllegalStateException("room rotto in cooldown")
+      }
+    }
+    val settingsStore = mockk<AiSettingsStore>().also { coEvery { it.current() } returns AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = false)) }
+    val brokenBudgets = RuntimeBudgetCoordinator(failingLedger, db, FreeOnlyGuard(settingsStore), clock = { now.get() })
+    val groq2 = FakeSttProvider(ProviderId.GROQ).apply {
+      handler = { _, _, _ -> throw AiError.RateLimited(30.0, RateLimitInfo.EMPTY, message = "429") }
+    }
+    val gemini2 = FakeSttProvider(ProviderId.GEMINI, sttModel = "gemini-2.5-flash")
+    val kBroken = DictationKit(sttProviders = { listOf(groq2.ready, gemini2.ready) }, now = now, budgets = brokenBudgets)
+    val err = try {
+      kBroken.transcriber.transcribe(c1)
+      error("doveva fallire su ProviderObserverFailure")
+    } catch (e: AiAssistException) {
+      e.error
+    }
+    assertEquals(AiAssistError.Failed, err.code)
+    assertEquals("nessun failover dopo errore Room in cooldown", 0, gemini2.calls.size)
+  }
+
+  /** Sol #5: cancellazione prima di onDispatch rilascia la riserva a zero senza consumare il cap AI-06. */
+  @Test
+  fun cancelBeforeDispatchKeepsCapIntact() = runBlocking {
+    val now = AtomicLong(T0)
+    val ledger = BudgetLedger(db)
+    val settingsStore = mockk<AiSettingsStore>().also { coEvery { it.current() } returns AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = false)) }
+    val budgets = RuntimeBudgetCoordinator(ledger, db, FreeOnlyGuard(settingsStore), clock = { now.get() })
+    val cap = SpendCapCoordinator(
+      settings = mockk(relaxed = true),
+      budgets = budgets,
+      durableDao = { db.durable() },
+      clock = { now.get() },
+      readPersistedCap = { 1 },
+      writePersistedCap = {},
+    )
+    cap.setDailyRequestCap(1)
+
+    val entered = CountDownLatch(1)
+    val bgScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    try {
+      val job = bgScope.launch {
+        budgets.foregroundSpeech(ProviderId.GROQ, "whisper-large-v3", "dictate") { _ ->
+          entered.countDown()
+          awaitCancellation()
+        }
+      }
+      assertTrue(entered.await(5, TimeUnit.SECONDS))
+      job.cancel()
+      job.join()
+    } finally {
+      bgScope.cancel()
+    }
+
+    // Il cap di 1 richiesta deve essere ancora libero!
+    val ok = budgets.foregroundSpeech(ProviderId.GROQ, "whisper-large-v3", "dictate") { onDispatch ->
+      onDispatch()
+      "trascritto"
+    }
+    assertEquals("trascritto", ok)
+  }
+
+  /** Sol #12: get riuscito (null) + primo put fallito -> Failed, 0 aperture URI, 0 chiamate STT. */
+  @Test
+  fun receiptPutFailureBlocksUriAndStt() {
+    val stt = FakeSttProvider(ProviderId.GROQ)
+    val k = DictationKit(sttProviders = { listOf(stt.ready) })
+    val failOnPut = object : dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationReceipts {
+      override fun get(key: String): AiAssistDictationReceipt? = null
+      override fun put(receipt: AiAssistDictationReceipt) { throw IllegalStateException("disco pieno in upsert") }
+      override fun all(): List<AiAssistDictationReceipt> = emptyList()
+      override fun removeBefore(millis: Long) = Unit
+    }
+    val hostFail = PampaiAssistHosting.build(
+      context = context,
+      executor = k.exec.executor,
+      history = k.history,
+      ready = { ReadyState(true) },
+      devBuild = true,
+      texts = AiAssistTextChats(k.chatStore),
+      dictation = AiAssistDictationHost(k.transcriber, k.reader, k.temps, failOnPut),
+      wallClock = { T0 },
+    )
+    hosts += hostFail
+    hostFail.setAppConsent(KEYBOARD, AiAssistConsentState.Allowed)
+    DictationGate.current = hostFail
+    val p = Robolectric.buildContentProvider(DictationGate::class.java)
+      .create(ProviderInfo().apply { authority = "${context.packageName}.ai.assist.putfail"; name = DictationGate::class.java.name; packageName = context.packageName; exported = true })
+      .get()
+    val wav = voicedWav()
+    val uri = k.reader.put("putfail.wav", wav)
+    val resp = k.dictateAudio(uri, wav.size.toLong(), p = p)
+    assertEquals(AiAssistError.Failed, resp.str("error"))
+    assertEquals("0 aperture URI", 0, k.reader.opened.get())
+    assertEquals("0 chiamate STT", 0, stt.calls.size)
+  }
+
+  /** Opus #4 + Sol #7: host nato prima di DataStartup -> startup chiude ricevute interrotte; worker riprova WAV orfani. */
+  @Test
+  fun coldStartupClosesReceiptAndRetriesWav() = runBlocking {
+    val now = AtomicLong(T0)
+    val stt = FakeSttProvider(ProviderId.GROQ)
+    val k = DictationKit(sttProviders = { listOf(stt.ready) }, now = now)
+    val orphanKey = "cccc0000cccc0000cccc0000cccc0000cccc0000cccc0000cccc0000cccc0000"
+    k.receipts.put(AiAssistDictationReceipt(orphanKey, T0 - 60_000L, accepted = true, finished = false, outcome = null, spent = false))
+
+    // Simula host gia' costruito a dati freddi (hostBuilt = true, dove AiAssistHost.init aveva saltato la chiusura).
+    val failDelete = AtomicBoolean(true)
+    val tempsDir = Files.createTempDirectory("assist-stale-wav").toFile().also { tempDirs += it }
+    val temps = PampaiAssistAudioTemps(tempsDir) { path ->
+      if (failDelete.get()) false else { Files.deleteIfExists(path); true }
+    }
+    val staleWav = temps.newTemp().apply {
+      writeBytes(voicedWav(100))
+      setLastModified(T0 - PampaiAssistAudioTemps.STALE_ORPHAN_MILLIS - 10_000L)
+    }
+    val freshWav = temps.newTemp().apply {
+      writeBytes(voicedWav(100))
+      setLastModified(T0 - 30_000L)
+    }
+    val fileRoot = File(Files.createTempDirectory("assist-files-orphan").toFile(), PampaiAssistFileStorage.ROOT).also { tempDirs += it.parentFile!! }
+    val storage = PampaiAssistFileStorage(fileRoot, k.chatStore, clock = { now.get() })
+    val cleanup = AssistFileCleanup({ k.host }, k.chatStore, storage, hostBuilt = { true }, audioTemps = temps, dictationReceipts = k.receipts, clock = { now.get() })
+
+    // 1. Worker periodico con cancellazione fallita: segnala audioLeft == 1 (Result.retry()), non tocca freshWav.
+    val rRetry = cleanup.run(startup = false)
+    assertEquals("orfano non cancellato segnala retry", 1, rRetry.audioLeft)
+    assertTrue(staleWav.exists())
+    assertTrue("WAV attivo intatto", freshWav.exists())
+
+    // 2. Secondo giro worker con cancellazione riuscita: elimina staleWav, tiene freshWav, audioLeft == 0.
+    failDelete.set(false)
+    val rOk = cleanup.run(startup = false)
+    assertEquals(0, rOk.audioLeft)
+    assertFalse("orfano vecchio rimosso", staleWav.exists())
+    assertTrue("WAV attivo ancora intatto", freshWav.exists())
+
+    // 3. Startup step su host gia' nato prima dei dati: chiude ricevuta interrotta e pulisce anche freshWav.
+    val rStart = cleanup.run(startup = true)
+    assertEquals(0, rStart.audioLeft)
+    assertFalse("freshWav pulito all'avvio", freshWav.exists())
+    val closed = k.receipts.get(orphanKey)!!
+    assertTrue("ricevuta marcata finita", closed.finished)
+    assertEquals(AiAssistError.Interrupted, closed.outcome)
+    assertTrue("ricevuta marcata spent=true", closed.spent)
   }
 
   private companion object {

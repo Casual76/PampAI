@@ -189,6 +189,9 @@ interface AssistChatDao {
   @Query("SELECT COALESCE(MAX(seq), 0) FROM assist_chat_turns WHERE chatId = :chatId")
   suspend fun lastSeq(chatId: String): Int
 
+  @Query("SELECT COUNT(*) FROM assist_chat_turns WHERE chatId = :chatId")
+  suspend fun countTurns(chatId: String): Int
+
   @Insert
   suspend fun insertTurn(turn: AssistChatTurnEntity): Long
 

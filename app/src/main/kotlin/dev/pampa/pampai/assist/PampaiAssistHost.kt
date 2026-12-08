@@ -21,7 +21,10 @@ open class PampaiAssistHost : AiAssistHostProvider() {
   private val source: AssistHostSource
     get() = context!!.applicationContext as AssistHostSource
 
-  override fun host(): AiAssistHost = source.assistHost()
+  override fun host(): AiAssistHost {
+    source.clearAssistThreadAdmission()
+    return source.assistHost()
+  }
 
   override suspend fun memory(method: String, json: String, caller: AiAssistCaller): String? =
     source.assistMemory(method, json, AiMemoryCaller(caller.packageName, caller.label))

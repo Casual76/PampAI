@@ -100,7 +100,8 @@ class AssistHistoryNoneTest {
 
   private fun occurrences(root: File, sentinels: List<String>): List<String> =
     root.walkTopDown().filter { it.isFile }.mapNotNull { file ->
-      val bytes = runCatching { file.readBytes() }.getOrNull() ?: return@mapNotNull null
+      // Sol #12: mai ignorare silenziosamente file illeggibili nell'audit delle sentinelle.
+      val bytes = file.readBytes()
       sentinels.firstOrNull { s ->
         indexOf(bytes, s.toByteArray(Charsets.UTF_8)) >= 0 || indexOf(bytes, s.toByteArray(Charsets.UTF_16LE)) >= 0
       }?.let { "${file.name}: $it" }
@@ -378,7 +379,17 @@ class AssistHistoryNoneTest {
       override fun JsonObjectBuilder.providerFields(request: ChatRequest, stream: Boolean, dropped: Set<String>) = Unit
       override suspend fun listModels() = ModelCatalogue(emptyList(), emptyList())
       override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript {
-        val resp = http.postJson("${server.base}/audio/transcriptions", emptyMap(), kotlinx.serialization.json.buildJsonObject {})
+        val fields = linkedMapOf("model" to options.model, "response_format" to "json", "temperature" to "0")
+        options.language?.let { fields["language"] = it }
+        options.prompt?.takeIf { it.isNotBlank() }?.let { fields["prompt"] = it }
+        val resp = http.postMultipart(
+          url = "${server.base}/audio/transcriptions",
+          headers = emptyMap(),
+          fields = fields,
+          file = audio,
+          fileMime = mime,
+          fileName = audio.name,
+        )
         val text = resp.body?.jsonObject?.get("text")?.jsonPrimitive?.content.orEmpty()
         return Transcript(text = text, language = options.language ?: "it")
       }

@@ -33,7 +33,7 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     require(execution.isNotBlank()); if (active) dao.foreground(ForegroundActivity(execution)) else dao.endForeground(execution)
   }
   /** Pass only verified provider/account Retry-After or reset eligibility. Never guesses midnight. */
-  suspend fun cooldown(quotaKey: String, eligibleAt: Long, reason: String) = db.withTransaction {
+  open suspend fun cooldown(quotaKey: String, eligibleAt: Long, reason: String) = db.withTransaction {
     val old = dao.cooldown(quotaKey)
     dao.cooldown(ProviderCooldown(quotaKey, maxOf(old?.eligibleAt ?: 0, eligibleAt), reason))
   }

@@ -158,12 +158,19 @@ class AssistChatStore internal constructor(
   @Volatile internal var beforePut: ((AiAssistChatRecord) -> Unit)? = null
 
   override fun put(record: AiAssistChatRecord) {
-    // L2/R1 + F12.pampai.4c: leggi e consuma la generazione di ammissione sul filo chiamante (prima di `write`, che
-    // cambia filo con `runBlocking(io)`). Per le chat di testo (v5) `owner` e' null perche' l'ammissione e' fissata
-    // in `ready()` dentro `v5Refusal`.
+    // L2/R1 + F12.pampai.4c (Opus #2, Sol #3): leggi e consuma la generazione di ammissione sul filo chiamante
+    // (prima di `write`, che cambia filo con `runBlocking(io)`). I due ThreadLocal sono separati: per chat di testo
+    // (v5) conta `lastReadyGeneration` (impostata da `ready()` in `v5Refusal` qualunque fosse un eventuale residuo v4
+    // sul filo Binder); per chat file (v4) `pendingFileAdmission` con fallback a `lastReadyGeneration`.
     val admitted = if (!record.ready) {
-      pendingAdmission.get()?.takeIf { it.owner == record.owner || (it.owner == null && record.text) }?.generation
-        .also { pendingAdmission.remove() }
+      val gen = if (record.text) {
+        lastReadyGeneration.get()
+      } else {
+        pendingFileAdmission.get()?.takeIf { it.owner == record.owner }?.generation ?: lastReadyGeneration.get()
+      }
+      pendingFileAdmission.remove()
+      lastReadyGeneration.remove()
+      gen
     } else {
       null
     }
@@ -198,7 +205,19 @@ class AssistChatStore internal constructor(
         val old = get(record.chatId)
         // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
         if (refuses(record, old, admitted)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
-        upsert(record.toEntity(old, keepLast = old != null && olderLast(old, record)))
+        // Sol #6: se il turno di `record.last.requestId` e' gia' persistito (es. `saveTextTurn` ha gia' aggiornato
+        // atomicamente turno + `questions` + `last` sotto la fila), `recordTextChat` dell'ospite diventa idempotente:
+        // nessun doppio incremento e nessun lost update tra due finalizzazioni concorrenti.
+        val incomingReq = record.last?.requestId
+        val alreadyPersisted = old != null && incomingReq != null && turnSeq(record.chatId, incomingReq) != null
+        val turnCount = if (old != null) countTurns(record.chatId) else 0
+        val effectiveQuestions = when {
+          old == null -> record.questions
+          alreadyPersisted -> maxOf(old.questions, turnCount)
+          else -> maxOf(record.questions, old.questions, turnCount)
+        }
+        val keepLast = old != null && (olderLast(old, record) || (incomingReq != null && incomingReq == old.lastRequestId))
+        upsert(record.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
         null
       }
     }
@@ -388,7 +407,7 @@ class AssistChatStore internal constructor(
   // il lucchetto delle scritture (lo stesso di [put]): un [put] gia' partito finisce prima, quelli dopo vedono il numero
   // nuovo, e la lista delle chat da togliere letta dopo la contiene.
 
-  private data class PendingAdmission(val owner: String?, val generation: Long)
+  private data class PendingAdmission(val owner: String, val generation: Long)
 
   private val guardLock = Any()
   private var generation = 0L
@@ -398,7 +417,8 @@ class AssistChatStore internal constructor(
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
-  private val pendingAdmission = ThreadLocal<PendingAdmission>()
+  private val pendingFileAdmission = ThreadLocal<PendingAdmission>()
+  private val lastReadyGeneration = ThreadLocal<Long>()
 
   /**
    * L2/R1: l'ospite apre l'ammissione di una chat con file su questo filo (`reader.providerOwner`). Fissa il proprietario
@@ -406,23 +426,30 @@ class AssistChatStore internal constructor(
    */
   internal fun markAdmissionStart(owner: String) {
     val gen = synchronized(guardLock) { generation }
-    pendingAdmission.set(PendingAdmission(owner, gen))
+    pendingFileAdmission.set(PendingAdmission(owner, gen))
   }
 
   /**
-   * L2/R1 + F12.pampai.4c: aggiorna la generazione dell'ammissione sul filo corrente subito prima di `sessions[id] = it`
-   * (`ready()`). Se c'e' gia' una [PendingAdmission] (chat file v4), aggiorna `generation` mantenendo `owner`; se non
-   * c'e' e `ready == true`, imposta `PendingAdmission(owner = null, generation = gen)` per l'eventuale chat di testo v5
-   * sullo stesso filo. Se `!ready`, la ripulisce.
+   * L2/R1 + F12.pampai.4c (Opus #2, Sol #3): aggiorna la generazione sul filo corrente subito prima di
+   * `sessions[id] = it` (`ready()`). Imposta sempre `lastReadyGeneration` (usato dalle chat di testo v5, indipendente
+   * da eventuali residui v4 sul filo Binder) e aggiorna anche `pendingFileAdmission` se presente. Se `!ready`, ripulisce.
    */
   internal fun refreshAdmissionOnThread(ready: Boolean) {
-    val current = pendingAdmission.get()
     if (ready) {
       val gen = synchronized(guardLock) { generation }
-      pendingAdmission.set(current?.copy(generation = gen) ?: PendingAdmission(owner = null, generation = gen))
+      lastReadyGeneration.set(gen)
+      pendingFileAdmission.get()?.let { current ->
+        pendingFileAdmission.set(current.copy(generation = gen))
+      }
     } else {
-      pendingAdmission.remove()
+      clearThreadAdmission()
     }
+  }
+
+  /** Sol #3: ripulisce eventuali residui di ammissione sul filo Binder all'ingresso di ogni nuova chiamata provider. */
+  fun clearThreadAdmission() {
+    pendingFileAdmission.remove()
+    lastReadyGeneration.remove()
   }
 
   /** «Dimentica l'app» comincia: finche' non finisce, nessuna scrittura delle chat di [owner]. */
@@ -582,7 +609,11 @@ internal fun AssistChatEntity.toRecord(): AiAssistChatRecord {
  * La riga di `assist_chats` dalla voce dell'engine, coi metadati di PampAI della riga di prima ([old]). Con [keepLast]
  * (L4: la voce porta un'ultima domanda piu' vecchia di quella salvata) l'ultima domanda resta quella di [old].
  */
-internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boolean = false): AssistChatEntity {
+internal fun AiAssistChatRecord.toEntity(
+  old: AssistChatEntity?,
+  keepLast: Boolean = false,
+  questionsOverride: Int = questions,
+): AssistChatEntity {
   val f = file
   // Il segno non fidato non torna mai indietro, nemmeno se la voce dell'ospite e' di prima.
   val marked = untrusted || old?.untrusted == true
@@ -611,7 +642,7 @@ internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boole
     fileChars = f?.chars,
     fileUntilMillis = f?.untilMillis,
     fileRemovedAtMillis = fileRemovedAtMillis,
-    questions = questions,
+    questions = questionsOverride,
     lastAtMillis = if (keepLast) old?.lastAtMillis else lastAtMillis,
     lastQuestion = if (keepLast) old?.lastQuestion else last?.question,
     lastAnswer = if (keepLast) old?.lastAnswer else last?.answer,

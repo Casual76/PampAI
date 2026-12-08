@@ -12,12 +12,21 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
+import dev.antigravity.fluidengine.ai.provider.ContentPart
+import dev.antigravity.fluidengine.ai.provider.GeminiProvider
+import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
+import dev.antigravity.fluidengine.ai.provider.Transcript
+import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
+import dev.pampa.pampai.core.assistant.runtime.ModelPolicy
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import javax.inject.Inject
@@ -26,42 +35,58 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * F12.pampai.4c · Trascrittore cloud di PampAI per la dettatura delle altre app (`AiAssistDictationHost`):
+ * - **PA-22 (costruzione pigra):** tutte le dipendenze che toccano il database ([RuntimeBudgetCoordinator],
+ *   [ProviderFactory], [FreeOnlyGuard], [AiSettingsStore]) arrivano dietro [dagger.Lazy] e si risolvono **solo** dopo
+ *   `dataUsable()`, cosi' costruire l'ospite sul filo Binder non apre mai Room prima di `DataStartup`.
  * - [capabilities] verifica su [io] (con timeout prudente e fallback `null`) se Aria e' accesa e se esiste almeno un
  *   provider STT verificato e ammesso da [FreeOnlyGuard]; senza, restituisce `null` cosi' la strada solo testo resta
  *   attiva e le richieste audio ricevono `not_ready` prima di aprire l'URI.
- * - [transcribe] chiama direttamente `ready.provider.transcribe(call.audio, call.mime, TranscribeOptions(...))` dentro
- *   [RuntimeBudgetCoordinator.foregroundSpeech] (tetto giornaliero AI-06, cooldown 429, `FreeOnlyGuard`, solo numeri in
- *   `aria_attempts`, zero `usage_events`), con failover su 429/cooldown, `SpendFence` sugli errori a spesa incerta,
- *   cancellazione cooperativa e mapping pulito ad [AiAssistException] (mai `e.message`).
+ * - [transcribe] per Groq/OpenRouter chiama `ready.provider.transcribe(...)` con lingua ISO-639-1 (`primaryLanguage`)
+ *   dentro [RuntimeBudgetCoordinator.foregroundSpeech]; per [GeminiProvider] usa `complete()` dentro
+ *   [RuntimeBudgetCoordinator.foreground] cosi' ogni singolo POST (incluso eventuale fallback a
+ *   [GeminiProvider.FALLBACK_TRANSCRIBE_MODEL]) ha una prenotazione AI-06 separata e non puo' mai sforare il tetto.
+ *   Nota R35: `OpenRouterProvider.transcribe` omette `options.prompt` sul wire (il vocabolario resta comunque usato nella
+ *   fase di pulizia di `AiAssistDictation.prompt` per tutti i provider; segnalato come P-28b per R36).
  */
 @Singleton
 class PampaiAssistTranscriber internal constructor(
   private val providers: suspend () -> List<ReadyProvider>,
   private val settings: suspend () -> AiSettings,
-  private val freeOnly: FreeOnlyGuard,
-  private val budgets: RuntimeBudgetCoordinator,
+  private val freeOnly: () -> FreeOnlyGuard,
+  private val budgets: () -> RuntimeBudgetCoordinator,
   private val dataUsable: () -> Boolean = { true },
   private val io: CoroutineDispatcher = Dispatchers.IO,
   private val capsTimeoutMillis: Long = CAPS_TIMEOUT_MILLIS,
 ) : AiAssistTranscriber {
 
-  @Inject constructor(
-    providers: ProviderFactory,
-    settingsStore: AiSettingsStore,
+  internal constructor(
+    providers: suspend () -> List<ReadyProvider>,
+    settings: suspend () -> AiSettings,
     freeOnly: FreeOnlyGuard,
     budgets: RuntimeBudgetCoordinator,
+    dataUsable: () -> Boolean = { true },
+    io: CoroutineDispatcher = Dispatchers.IO,
+    capsTimeoutMillis: Long = CAPS_TIMEOUT_MILLIS,
+  ) : this(providers, settings, { freeOnly }, { budgets }, dataUsable, io, capsTimeoutMillis)
+
+  @Inject constructor(
+    providers: dagger.Lazy<ProviderFactory>,
+    settingsStore: dagger.Lazy<AiSettingsStore>,
+    freeOnly: dagger.Lazy<FreeOnlyGuard>,
+    budgets: dagger.Lazy<RuntimeBudgetCoordinator>,
     dataStartup: DataStartup,
   ) : this(
-    providers = { providers.ordered(ProviderFactory.Kind.STT) },
-    settings = { settingsStore.current() },
-    freeOnly = freeOnly,
-    budgets = budgets,
+    providers = { providers.get().ordered(ProviderFactory.Kind.STT) },
+    settings = { settingsStore.get().current() },
+    freeOnly = { freeOnly.get() },
+    budgets = { budgets.get() },
     dataUsable = { dataStartup.usable },
   )
 
@@ -72,9 +97,10 @@ class PampaiAssistTranscriber internal constructor(
         withTimeoutOrNull(capsTimeoutMillis) {
           val current = settings()
           if (!current.enabled) return@withTimeoutOrNull null
+          val guard = freeOnly()
           val primary = providers().firstOrNull { ready ->
             val model = ready.sttModel?.takeIf { it.isNotBlank() } ?: return@firstOrNull false
-            freeOnly.blocksStt(ready.provider.id, model) == null
+            guard.blocksStt(ready.provider.id, model) == null
           } ?: return@withTimeoutOrNull null
           AiAssistDictationCapabilities(
             audio = true,
@@ -102,10 +128,11 @@ class PampaiAssistTranscriber internal constructor(
     if (!current.enabled) throw refusal(AiAssistError.NotReady)
 
     val mime = AiAssistDictation.mime(call.mime)
+    val guard = freeOnly()
     val ordered = try {
       providers()
         .filter { ready -> !ready.sttModel.isNullOrBlank() && supportsMime(ready.provider.id, mime) }
-        .map(freeOnly::wrap)
+        .map(guard::wrap)
     } catch (e: CancellationException) {
       throw e
     } catch (_: Throwable) {
@@ -113,6 +140,7 @@ class PampaiAssistTranscriber internal constructor(
     }
     if (ordered.isEmpty()) throw refusal(AiAssistError.NotReady)
 
+    val budgetCoordinator = budgets()
     var sawRateLimit = false
     var retryAfterMillis: Long? = null
     var sawUnauthorized = false
@@ -121,16 +149,20 @@ class PampaiAssistTranscriber internal constructor(
     for (ready in ordered) {
       val sttModel = ready.sttModel?.takeIf { it.isNotBlank() } ?: continue
       try {
-        val transcript = budgets.foregroundSpeech(ready.provider.id, sttModel, PURPOSE_DICTATE) {
-          ready.provider.transcribe(
-            call.audio,
-            mime,
-            TranscribeOptions(
-              model = sttModel,
-              language = call.language,
-              prompt = call.hint.takeIf { it.isNotBlank() },
-            ),
+        val transcript = if (ready.provider is GeminiProvider) {
+          transcribeGeminiSinglePost(ready.provider as GeminiProvider, sttModel, call, mime, budgetCoordinator)
+        } else {
+          val providerLang = providerLanguage(ready.provider.id, call.language)
+          val options = TranscribeOptions(
+            model = sttModel,
+            language = providerLang,
+            prompt = call.hint.takeIf { it.isNotBlank() },
           )
+          budgetCoordinator.foregroundSpeech(ready.provider.id, sttModel, PURPOSE_DICTATE) { onDispatch ->
+            currentCoroutineContext().ensureActive()
+            onDispatch()
+            ready.provider.transcribe(call.audio, mime, options)
+          }
         }
         val text = transcript.text.trim()
         if (text.isEmpty()) throw refusal(AiAssistError.NoSpeech)
@@ -138,6 +170,9 @@ class PampaiAssistTranscriber internal constructor(
         return AiAssistTranscript(text = text, language = detected)
       } catch (e: AiAssistException) {
         throw e
+      } catch (_: ProviderObserverFailure) {
+        // Errore di contabilizzazione Room: mai fare failover dopo una scrittura budget fallita.
+        throw refusal(AiAssistError.Failed)
       } catch (e: CancellationException) {
         if (!currentCoroutineContext().isActive) throw e
         if (e is ProviderAdmissionDenied) {
@@ -193,6 +228,58 @@ class PampaiAssistTranscriber internal constructor(
     throw refusal(AiAssistError.NotReady)
   }
 
+  /**
+   * Sol #4: [GeminiProvider.transcribe] in R35 su un 400 fa un secondo POST silenzioso verso
+   * [GeminiProvider.FALLBACK_TRANSCRIBE_MODEL] fuori dal budget. Qui usiamo [GeminiProvider.complete] con
+   * `ContentPart.Document` (che `GeminiCodec.userParts` serializza nello stesso `inlineData` base64) dentro
+   * [RuntimeBudgetCoordinator.foreground]: ogni singolo POST (incluso eventuale ripiego esplicito al fallback) viene
+   * prenotato separatamente sul `BudgetLedger` / tetto AI-06.
+   */
+  private suspend fun transcribeGeminiSinglePost(
+    provider: GeminiProvider,
+    model: String,
+    call: AiAssistTranscription,
+    mime: String,
+    budgetCoordinator: RuntimeBudgetCoordinator,
+  ): Transcript {
+    val prompt = buildString {
+      append("Transcribe the speech in this audio verbatim")
+      call.language?.let { append(" (language: $it)") }
+      append(". Reply with the transcript only, no comments.")
+      call.hint.takeIf { it.isNotBlank() }?.let { append(" Context: ").append(it) }
+    }
+    val audioBytes = call.audio.readBytes()
+    val timeoutMs = call.timeoutMillis.coerceIn(5_000L, 60_000L).toInt()
+    suspend fun send(targetModel: String): Transcript {
+      val request = ChatRequest(
+        model = targetModel,
+        messages = listOf(
+          Message.User(
+            listOf(
+              ContentPart.Text(prompt),
+              ContentPart.Document(audioBytes, mime, "audio"),
+            ),
+          ),
+        ),
+        reasoning = ReasoningLevel.NONE,
+        temperature = 0.0,
+        readTimeoutMillis = timeoutMs,
+      )
+      val turn = budgetCoordinator.foreground(ModelPolicy(ExactModel(ProviderId.GEMINI, targetModel)), PURPOSE_DICTATE) {
+        provider.complete(request)
+      }
+      return Transcript(text = turn.message.text.orEmpty().trim(), language = call.language)
+    }
+    return try {
+      send(model)
+    } catch (e: AiError.BadRequest) {
+      if (call.language != null && isLanguageUnsupported(e)) throw e
+      if (model == GeminiProvider.FALLBACK_TRANSCRIBE_MODEL) throw e
+      // Ripiego esplicito con una seconda prenotazione AI-06 separata: con cap residuo 0 viene bloccato prima della rete.
+      send(GeminiProvider.FALLBACK_TRANSCRIBE_MODEL)
+    }
+  }
+
   private fun refusal(code: String, retryAfterMillis: Long? = null): AiAssistException =
     AiAssistException(AiAssistError(code, retryAfterMillis))
 
@@ -206,11 +293,27 @@ class PampaiAssistTranscriber internal constructor(
     const val PURPOSE_DICTATE = "dictate"
     private const val COOLDOWN = "COOLDOWN"
     private const val FREE_ONLY = "FREE_ONLY"
-    private val LIMIT_REASONS = setOf("CAP_EXCEEDED", "MONEY_CAP_EXCEEDED", "UNKNOWN_PRIOR_TOKENS", "UNKNOWN_PRIOR_MONEY")
+    private val LIMIT_REASONS = setOf(
+      "CAP_EXCEEDED",
+      "MONEY_CAP_EXCEEDED",
+      "UNKNOWN_PRIOR_TOKENS",
+      "UNKNOWN_PRIOR_MONEY",
+      "UNBOUNDED_INPUT",
+      "NO_GLOBAL_WINDOW",
+    )
 
     private val GROQ_FORMATS = listOf(AiAssistDictation.Wav)
     private val GEMINI_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/flac", "audio/mp4", "audio/mpeg")
     private val OPENROUTER_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/mp4", "audio/mpeg")
+
+    /** Opus #3: Groq e OpenRouter (API Whisper) vogliono il codice lingua ISO-639-1 primario (`it`, `en`), non `it-IT`/`en-GB`. */
+    internal fun providerLanguage(id: ProviderId, language: String?): String? {
+      val clean = language?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+      return when (id) {
+        ProviderId.GROQ, ProviderId.OPENROUTER -> AiAssistDictation.primaryLanguage(clean)
+        ProviderId.GEMINI -> clean
+      }
+    }
 
     fun formatsFor(id: ProviderId): List<String> = when (id) {
       ProviderId.GROQ -> GROQ_FORMATS

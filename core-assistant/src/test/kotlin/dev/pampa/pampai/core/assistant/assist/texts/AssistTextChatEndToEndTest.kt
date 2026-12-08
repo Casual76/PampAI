@@ -48,6 +48,7 @@ import dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
+import dev.pampa.pampai.core.assistant.assist.files.toRecord
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.ConversationEntity
@@ -691,6 +692,146 @@ class AssistTextChatEndToEndTest {
     k.repo.deleteAllChats()
     assertTrue(k.store.chats().isEmpty())
     assertNotNull("conversations intatta dopo Svuota tutto", k.db.conversations().get(normalConvId))
+  }
+
+  /** PA-22 (Opus #1, Sol #1): costruire l'host col vero PampaiAssistTranscriber a dati freddi non apre mai Room. */
+  @Test
+  fun pa22RealTranscriberDoesNotOpenDb() {
+    val dbOpens = AtomicInteger()
+    val dataUsable = AtomicBoolean(false)
+    val dbLazy = dagger.Lazy<PampaiDatabase> {
+      dbOpens.incrementAndGet()
+      error("PA-22 violata: apertura DB a dati freddi")
+    }
+    val startup = mockk<DataStartup>().also { every { it.usable } answers { dataUsable.get() } }
+    val realTranscriber = PampaiAssistTranscriber(
+      providers = dagger.Lazy { dbOpens.incrementAndGet(); error("ProviderFactory non va toccato") },
+      settingsStore = dagger.Lazy { dbOpens.incrementAndGet(); error("AiSettingsStore non va toccato") },
+      freeOnly = dagger.Lazy { dbOpens.incrementAndGet(); error("FreeOnlyGuard non va toccato") },
+      budgets = dagger.Lazy { dbOpens.incrementAndGet(); error("RuntimeBudgetCoordinator apre Room!") },
+      dataStartup = startup,
+    )
+    val hosting = PampaiAssistHosting(
+      context = context,
+      executor = dagger.Lazy { dbOpens.incrementAndGet(); error("executor non va costruito") },
+      history = AssistHistoryStore({ dbLazy.get().assistHistory() }, Dispatchers.IO, {}),
+      readiness = mockk<AssistReadiness>().also { every { it.state() } returns ReadyState(false, "avvio") },
+      variant = PampaiVariant.Release,
+      memoryInbox = dagger.Lazy { dbOpens.incrementAndGet(); error("memoryInbox non va toccato") },
+      dataStartup = startup,
+      chats = dagger.Lazy { AssistChatStore({ dbLazy.get() }, ready = { dataUsable.get() }, awaitReady = { false }) },
+      storage = dagger.Lazy { mockk<PampaiAssistFileStorage>(relaxed = true) },
+      pdfPages = dagger.Lazy { PdfBoxAssistPdfPages(context) },
+      fileModels = dagger.Lazy { mockk<PampaiAssistFileModels>(relaxed = true) },
+      transcriber = dagger.Lazy { realTranscriber },
+      audioTemps = dagger.Lazy { PampaiAssistAudioTemps(context) },
+      dictationReceipts = dagger.Lazy { PampaiAssistDictationReceipts({ dbLazy.get() }, ready = { dataUsable.get() }, awaitReady = { false }) },
+    )
+    val built = hosting.host
+    val caller = AiAssistCaller(KEYBOARD, "Fluid Keyboard", null)
+    assertNull("capabilities null a dati freddi", built.dictation!!.transcriber.capabilities(caller))
+    TextGate.current = built
+    TextGate.caller = KEYBOARD
+    val info = ProviderInfo().apply {
+      authority = "${context.packageName}.ai.assist.pa22-${UUID.randomUUID()}"
+      name = TextGate::class.java.name
+      packageName = context.packageName
+      exported = true
+    }
+    val provider = Robolectric.buildContentProvider(TextGate::class.java).create(info).get()
+    val scopeOut = provider.call("assist_scope", null, Bundle().apply { putString("json", """{"protocol":5}""") })
+    val scopeResp = Json.parseToJsonElement(scopeOut.getString("json")!!).jsonObject
+    assertEquals("5", scopeResp.str("protocol"))
+    assertEquals("PA-22: 0 aperture DB o dipendenze DB a dati freddi", 0, dbOpens.get())
+    built.cancelAll()
+  }
+
+  /** Opus #2 + Sol #3: un'ammissione v4 di un'altra app rimasta sul filo Binder non spegne la guardia v5. */
+  @Test
+  fun reusedBinderThreadStillBlocksClear() = runBlocking {
+    val k = buildKit()
+    k.model.stream = { listOf(FakeModel.text("Non dovrebbe salvarsi"), FakeModel.finish()) }
+
+    val inPut = CountDownLatch(1)
+    val releasePut = CountDownLatch(1)
+    k.store.beforePut = { record ->
+      if (!record.ready && record.text) {
+        inPut.countDown()
+        releasePut.await(10, TimeUnit.SECONDS)
+      }
+    }
+    val sendId = newId()
+    // Mettiamo il residuo v4 (di Archive) proprio sul thread Binder che eseguira' ask v5 di Keyboard!
+    val reused = java.util.concurrent.Executors.newSingleThreadExecutor()
+    try {
+      reused.submit { k.store.markAdmissionStart("dev.pampa.archive") }.get(5, TimeUnit.SECONDS)
+      val future = reused.submit<JsonObject> {
+        k.call(
+          "assist_ask",
+          """{"protocol":5,"history":"full","sendId":"$sendId","chat":{"new":true},"task":{"kind":"answer","input":"Domanda dopo v4"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+        )
+      }
+      assertTrue("prima di put", inPut.await(5, TimeUnit.SECONDS))
+      k.repo.deleteAllChats()
+      releasePut.countDown()
+      val resp = future.get(5, TimeUnit.SECONDS)
+      val chatId = resp.str("chatId")
+      if (chatId != null) {
+        resp.str("requestId")?.let { k.events(it) }
+        assertNull("chat di testo post-v4 rifiutata dopo Svuota tutto", k.store.chat(chatId))
+      }
+      assertTrue("nessuna chat riapparsa", k.store.chats().isEmpty())
+    } finally {
+      k.store.beforePut = null
+      reused.shutdownNow()
+    }
+  }
+
+  /** Sol #6: finalizzazioni intercalate + recordTextChat stantio conservano questions=2 e last al turno 2. */
+  @Test
+  fun concurrentTextChatFinalizationsKeepCount() = runBlocking {
+    val k = buildKit()
+    k.model.stream = { listOf(FakeModel.text("Prima risposta"), FakeModel.finish()) }
+    val s1 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"new":true},"task":{"kind":"answer","input":"Prima domanda"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = s1.str("chatId")!!
+    val req1 = s1.str("requestId")!!
+    assertEquals("done", k.events(req1).last().str("type"))
+    val after1 = k.awaitChat(chatId) { it.questions == 1 }
+    assertEquals("Prima risposta", after1.lastAnswer)
+
+    // Seconda domanda scritta da PampAI
+    k.model.stream = { listOf(FakeModel.text("Seconda risposta"), FakeModel.finish()) }
+    val out2 = k.service.ask(chatId, "Seconda domanda")
+    assertTrue(out2 is AssistFileChatService.Outcome.Done)
+    val after2 = k.store.chat(chatId)!!
+    assertEquals(2, after2.questions)
+    assertEquals("Seconda risposta", after2.lastAnswer)
+
+    // Simula una riscrittura tardiva di recordTextChat dal turno 1 con snapshot vecchio (questions=1).
+    val stale = after1.toRecord().copy(
+      questions = 1,
+      lastAtMillis = after1.lastAtMillis,
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Prima domanda", "Prima risposta", "done", req1),
+    )
+    k.store.put(stale)
+    val finalEntity = k.store.chat(chatId)!!
+    assertEquals("questions non regredisce ne' raddoppia", 2, finalEntity.questions)
+    assertEquals("last resta il turno 2 piu' recente", "Seconda risposta", finalEntity.lastAnswer)
+  }
+
+  /** Opus #6: AssistChatTitle.derive non spezza una coppia surrogata (emoji) al confine del carattere 79. */
+  @Test
+  fun chatTitlePreservesEmojiAtCutoff() {
+    val prefix = "a".repeat(AssistChatTitle.MAX_CHARS - 2) // 78 caratteri
+    val withEmoji = "$prefix😀 fine"
+    val derived = AssistChatTitle.derive(withEmoji)!!
+    assertTrue("termina con ellissi", derived.endsWith("…"))
+    val withoutEllipsis = derived.dropLast(1)
+    assertFalse("nessun high surrogate orfano", withoutEllipsis.last().isHighSurrogate())
+    assertEquals(prefix, withoutEllipsis)
   }
 
   private fun newId(): String = "id" + UUID.randomUUID().toString().replace("-", "").take(20)

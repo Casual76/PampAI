@@ -118,6 +118,17 @@ class PampaiAssistHosting internal constructor(
   val hostBuilt: Boolean get() = hostLazy.isInitialized()
 
   /**
+   * Sol #3: ripulisce eventuali residui di ammissione sul filo Binder prima di una nuova chiamata del provider,
+   * senza mai forzare la costruzione dell'ospite o aprire il database (PA-22).
+   */
+  fun clearThreadAdmission() {
+    if (!hostLazy.isInitialized()) return
+    val h = hostLazy.value
+    (h.files?.chats as? AssistChatStore)?.clearThreadAdmission()
+    (h.texts?.chats as? AssistChatStore)?.clearThreadAdmission()
+  }
+
+  /**
    * Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. C12 (PA-22): prima
    * che l'avvio dei dati sia usabile (o dopo un avvio fallito) la cassetta non si apre, e con lei il database: l'app riceve
    * «non consentito», come quando la memoria e' spenta.

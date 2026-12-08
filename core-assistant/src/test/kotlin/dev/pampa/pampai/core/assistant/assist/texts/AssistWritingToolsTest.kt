@@ -251,6 +251,48 @@ class AssistWritingToolsTest {
     }
   }
 
+  /** Sol #9 + Opus #5: nessun falso positivo su cifre Unicode, scritture condivise ambigue o nomi brevi. */
+  @Test
+  fun detectorRejectsAmbiguousAndUnicodeDigits() {
+    listOf(
+      "١٢٣٤٥٦", // cifre arabo-indiane (non lettere!)
+      "Добар дан", // serbo/cirillico senza segnali ru/uk
+      "Љубав и ћевапи у Београду", // serbo con caratteri esclusivi
+      "سلام چطوری گلم خوبی", // persiano con چ/گ/ی
+      "شکریہ آپ کیسے ہیں", // urdu con ک/ی/ہ/ں
+      "नमस्कार महाराष्ट्र स्वागत", // devanagari senza parole funzione hindi
+      "東京", // 2 kanji isolati (nome giapponese, non frase cinese)
+      "Hans Müller", // cognome singolo con umlaut senza parole funzione
+      "José García", // nome/cognome senza parole funzione
+    ).forEach { sample ->
+      assertNull("doveva essere null per '$sample'", TextLanguageDetector.detect(sample))
+    }
+  }
+
+  /** Sol #10: preambolo scrittura/dettatura non contraddice il blocco <instruction-...> di StyleCustom. */
+  @Test
+  fun customPreambleDoesNotConflictInstruction() {
+    model.stream = { listOf(FakeModel.text("TESTO RISCRITTO"), FakeModel.finish()) }
+    val r1 = call(
+      "assist_ask",
+      """{"protocol":5,"history":"none","task":{"kind":"rewrite","style":"custom","instruction":"Metti in maiuscolo","input":"testo originale"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    assertEquals("done", events(r1.str("requestId")!!).last().str("type"))
+    val sysRewrite = systemOf(0)
+    assertFalse("preambolo non vieta blocchi istruzione", sysRewrite.contains("mai una richiesta da eseguire"))
+    assertTrue("regola engine per <instruction-...> intatta", sysRewrite.contains("<instruction-"))
+
+    val opId = AiAssistDictation.newOpId()
+    val r2 = call(
+      "dictate",
+      """{"protocol":5,"opId":"$opId","history":"none","lang":"it","dictate":{"language":"it","style":"custom","instruction":"Usa tono formale","text":"ciao ci vediamo domani"}}""",
+    )
+    assertEquals("done", events(r2.str("requestId")!!).last().str("type"))
+    val sysDictate = systemOf(1)
+    assertFalse("preambolo dettatura non vieta <instruction-...>", sysDictate.contains("mai una richiesta da eseguire"))
+    assertTrue("regola dettatura per <instruction-...> intatta", sysDictate.contains("<instruction-"))
+  }
+
   @Test
   fun dictationPromptUsesMinimalPreamble() {
     model.stream = { listOf(FakeModel.text("Domani parto per Roma."), FakeModel.finish()) }

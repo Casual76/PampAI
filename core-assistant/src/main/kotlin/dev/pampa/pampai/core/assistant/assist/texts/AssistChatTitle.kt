@@ -14,11 +14,15 @@ object AssistChatTitle {
     if (clean.isEmpty()) return null
     if (clean.length <= MAX_CHARS) return clean
     val limit = MAX_CHARS - 1
-    val slice = clean.substring(0, limit)
-    val lastSpace = slice.lastIndexOf(' ')
-    val cut = if (lastSpace >= limit / 2) slice.substring(0, lastSpace) else slice
+    var rawSlice = clean.substring(0, limit)
+    // Opus #6: non spezzare mai una coppia surrogata (emoji) al confine del taglio.
+    if (rawSlice.isNotEmpty() && rawSlice.last().isHighSurrogate()) {
+      rawSlice = rawSlice.dropLast(1)
+    }
+    val lastSpace = rawSlice.lastIndexOf(' ')
+    val cut = if (lastSpace >= limit / 2) rawSlice.substring(0, lastSpace) else rawSlice
     val trimmed = cut.trimEnd { it == ' ' || it == ',' || it == ';' || it == ':' || it == '-' }
-    val base = trimmed.ifEmpty { slice.trimEnd() }
+    val base = trimmed.ifEmpty { rawSlice.trimEnd() }
     return "$base…"
   }
 }

@@ -123,12 +123,16 @@ class RuntimeBudgetCoordinator private constructor(
    * F12.pampai.4c · Budget condiviso per la trascrizione vocale (STT), che non passa da `ProviderWireAttempt`:
    * controlla `FreeOnlyGuard.blocksStt`, prenota su `BudgetLedger` tramite `reserveGuard`/`beforeReserveHook`
    * (tetto giornaliero AI-06 + cooldown 429) e liquida in `NonCancellable` su `aria_attempts` (zero `usage_events`).
+   *
+   * Sol #5/#8: distingue la preparazione dal confine del trasporto tramite `onDispatch` (cancellazione prima dell'invio
+   * -> `releaseIfReserved` a spesa 0) e non assorbe mai errori Room in `cooldown`/`settle` sul ramo di fallimento
+   * (lancia [ProviderObserverFailure] bloccando eventuali ripieghi).
    */
   suspend fun <T> foregroundSpeech(
     provider: ProviderId,
     model: String,
     purpose: String = "dictate",
-    block: suspend () -> T,
+    block: suspend (onDispatch: () -> Unit) -> T,
   ): T {
     if (checkFreeOnlyStt?.invoke(provider, model) != null) {
       throw ProviderAdmissionDenied("FREE_ONLY")
@@ -184,8 +188,9 @@ class RuntimeBudgetCoordinator private constructor(
       throw t
     }
 
+    var dispatched = false
     try {
-      val value = block()
+      val value = block { dispatched = true }
       withContext(NonCancellable) {
         try {
           ledger.settle(attemptId, ObservedSettlement(attemptId, "RESPONSE_RECEIVED", null, null, null))
@@ -198,34 +203,46 @@ class RuntimeBudgetCoordinator private constructor(
     } catch (t: Throwable) {
       if (t is ProviderObserverFailure) throw t
       withContext(NonCancellable) {
-        if (t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.httpCode == 429) {
-          val now = clock()
-          val r = t.rateLimit
-          val observedDelay = listOfNotNull(
-            t.retryAfterSec,
-            r.resetRequestsSec?.takeIf { r.remainingRequests == 0 },
-            r.resetTokensSec?.takeIf { r.remainingTokens == 0 },
-          ).filter { it.isFinite() && it >= 0 }.maxOrNull()
-          val delay = observedDelay?.times(1000)?.coerceAtMost((Long.MAX_VALUE - now).toDouble())?.toLong()
-            ?: kotlin.random.Random.nextLong(30_000, 60_001)
-          runCatching {
+        if (!dispatched && t is CancellationException) {
+          try {
+            ledger.releaseIfReserved(attemptId, executionId, "CANCELLED_BEFORE_DISPATCH")
+          } catch (err: Throwable) {
+            stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+            throw ProviderObserverFailure(attemptId, err)
+          }
+          return@withContext
+        }
+        try {
+          if (t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.httpCode == 429) {
+            val now = clock()
+            val r = t.rateLimit
+            val observedDelay = listOfNotNull(
+              t.retryAfterSec,
+              r.resetRequestsSec?.takeIf { r.remainingRequests == 0 },
+              r.resetTokensSec?.takeIf { r.remainingTokens == 0 },
+            ).filter { it.isFinite() && it >= 0 }.maxOrNull()
+            val delay = observedDelay?.times(1000)?.coerceAtMost((Long.MAX_VALUE - now).toDouble())?.toLong()
+              ?: kotlin.random.Random.nextLong(30_000, 60_001)
             ledger.cooldown(
               quotaKey,
               Math.addExact(now, delay),
               if (observedDelay != null) "OBSERVED_RETRY_ELIGIBILITY" else "LOCAL_BACKOFF_UNKNOWN_RESET",
             )
           }
+          val localFreeOnly = t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.freeModelCap && t.httpCode == null
+          val certainty = when {
+            localFreeOnly || !dispatched -> "NOT_DISPATCHED"
+            t is dev.antigravity.fluidengine.ai.net.AiError && t.httpCode != null -> "RESPONSE_RECEIVED"
+            else -> "MAY_HAVE_DISPATCHED"
+          }
+          val tokens = if (localFreeOnly || !dispatched) 0L else null
+          val money = if (localFreeOnly || !dispatched) 0L else null
+          val errorType = if (t is CancellationException) "CANCELLED" else t::class.java.simpleName
+          ledger.settle(attemptId, ObservedSettlement(attemptId, certainty, tokens, money, errorType))
+        } catch (err: Throwable) {
+          stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+          throw ProviderObserverFailure(attemptId, err)
         }
-        val localFreeOnly = t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.freeModelCap && t.httpCode == null
-        val certainty = when {
-          localFreeOnly -> "NOT_DISPATCHED"
-          t is dev.antigravity.fluidengine.ai.net.AiError && t.httpCode != null -> "RESPONSE_RECEIVED"
-          else -> "MAY_HAVE_DISPATCHED"
-        }
-        val tokens = if (localFreeOnly) 0L else null
-        val money = if (localFreeOnly) 0L else null
-        val errorType = if (t is CancellationException) "CANCELLED" else t::class.java.simpleName
-        runCatching { ledger.settle(attemptId, ObservedSettlement(attemptId, certainty, tokens, money, errorType)) }
       }
       throw t
     } finally {

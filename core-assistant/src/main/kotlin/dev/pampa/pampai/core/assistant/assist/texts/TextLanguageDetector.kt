@@ -17,7 +17,18 @@ object TextLanguageDetector {
   private val WORD_SPLIT = Regex("[^\\p{L}’']+")
 
   private val UKRAINIAN_ONLY_CHARS = setOf('є', 'Є', 'і', 'І', 'ї', 'Ї', 'ґ', 'Ґ')
-  private val RUSSIAN_ONLY_CHARS = setOf('ы', 'Ы', 'э', 'Э', 'ъ', 'Ъ', 'ё', 'Ё')
+  // Sol #9 + Opus #5: esclude `ъ`/`Ъ` (presente anche in bulgaro) e blocca segni esclusivi di serbo/macedone/bielorusso/kazako.
+  private val RUSSIAN_ONLY_CHARS = setOf('ы', 'Ы', 'э', 'Э', 'ё', 'Ё')
+  private val OTHER_CYRILLIC_ONLY_CHARS = setOf(
+    'ј', 'Ј', 'љ', 'Љ', 'њ', 'Њ', 'ћ', 'Ћ', 'ђ', 'Ђ', 'џ', 'Џ',
+    'ѓ', 'Ѓ', 'ќ', 'Ќ', 'ѕ', 'Ѕ', 'ў', 'Ў',
+    'қ', 'Қ', 'ғ', 'Ғ', 'ұ', 'Ұ', 'ү', 'Ү', 'һ', 'Һ', 'ә', 'Ә', 'ө', 'Ө',
+  )
+  private val PERSIAN_URDU_ONLY_CHARS = setOf('پ', 'چ', 'ژ', 'گ', 'ک', 'ی', 'ے', 'ٹ', 'ڈ', 'ڑ', 'ں', 'ہ', 'ھ', 'ۂ', 'ۓ')
+  private val HINDI_WORDS = setOf(
+    "है", "हैं", "का", "की", "के", "में", "को", "से", "नहीं", "और", "यह", "वह",
+    "पर", "था", "थी", "थे", "हूँ", "हूं", "आप", "हम", "मैं", "नमस्ते", "धन्यवाद", "कृपया",
+  )
   private val UKRAINIAN_WORDS = setOf(
     "привіт", "справи", "це", "український", "текст", "літерами", "дякую", "будь", "ласка",
     "сьогодні", "завтра", "також", "але", "від", "для", "що", "як", "він", "вона", "вони",
@@ -213,6 +224,8 @@ object TextLanguageDetector {
     while (i < cleaned.length) {
       val cp = cleaned.codePointAt(i)
       i += Character.charCount(cp)
+      // Sol #9: conta SOLO vere lettere Unicode per script (esclude cifre come `١٢٣`, punteggiatura e simboli).
+      if (!Character.isLetter(cp)) continue
       when {
         isLatinLetter(cp) -> latin++
         cp in 0x0370..0x03FF || cp in 0x1F00..0x1FFF -> greek++
@@ -224,18 +237,19 @@ object TextLanguageDetector {
         cp in 0x3040..0x30FF || cp in 0x31F0..0x31FF -> kana++
         cp in 0x4E00..0x9FFF || cp in 0x3400..0x4DBF || cp in 0xF900..0xFAFF -> cjk++
         cp in 0x0E00..0x0E7F -> thai++
-        Character.isLetter(cp) -> otherLetters++
+        else -> otherLetters++
       }
     }
 
     val total = latin + greek + cyrillic + arabic + hebrew + devanagari + hangul + kana + cjk + thai + otherLetters
     if (total == 0) return null
 
-    // Scritture non latine: univoche o disambiguabili per script.
+    // Scritture non latine: univoche o disambiguabili con evidenza linguistica (Sol #9 + Opus #5).
     val japanese = kana + cjk
     if (kana >= 2 && japanese * 100 / total >= 55) return validated("ja")
     if (hangul >= 2 && (hangul + cjk) * 100 / total >= 55) return validated("ko")
-    if (cjk >= 2 && kana == 0 && hangul == 0 && cjk * 100 / total >= 55) return validated("zh")
+    // Sol #9: almeno 4 caratteri Han senza kana per evitare falsi `zh` su nomi giapponesi brevi (2-3 kanji).
+    if (cjk >= 4 && kana == 0 && hangul == 0 && cjk * 100 / total >= 55) return validated("zh")
 
     val scriptCounts = listOf(
       "el" to greek,
@@ -247,8 +261,13 @@ object TextLanguageDetector {
     )
     val bestScript = scriptCounts.maxByOrNull { it.second }
     if (bestScript != null && bestScript.second >= 3 && bestScript.second * 100 / total >= 55) {
-      val tag = if (bestScript.first == "cyrillic") detectCyrillic(cleaned) else bestScript.first
-      return validated(tag)
+      val tag = when (bestScript.first) {
+        "cyrillic" -> detectCyrillic(cleaned)
+        "ar" -> if (arabic >= 4 && cleaned.none { it in PERSIAN_URDU_ONLY_CHARS }) "ar" else null
+        "hi" -> detectDevanagari(cleaned, devanagari)
+        else -> bestScript.first
+      }
+      return tag?.let(::validated)
     }
 
     // Lingue latine: servono almeno 8 lettere latine e una netta dominanza dello script latino.
@@ -269,7 +288,9 @@ object TextLanguageDetector {
       (cp in 0x00C0..0x024F && cp != 0x00D7 && cp != 0x00F7) ||
       cp in 0x1E00..0x1EFF
 
-  private fun detectCyrillic(text: String): String {
+  /** Sol #9 + Opus #5: restituisce `uk`/`ru` solo con evidenza positiva e senza segni di altre lingue cirilliche. */
+  private fun detectCyrillic(text: String): String? {
+    if (text.any { it in OTHER_CYRILLIC_ONLY_CHARS }) return null
     var ukScore = 0
     var ruScore = 0
     for (ch in text) {
@@ -281,7 +302,19 @@ object TextLanguageDetector {
       if (w in UKRAINIAN_WORDS) ukScore += 2
       if (w in RUSSIAN_WORDS) ruScore += 2
     }
-    return if (ukScore > 0 && ukScore >= ruScore) "uk" else "ru"
+    return when {
+      ukScore == 0 && ruScore == 0 -> null
+      ukScore > ruScore -> "uk"
+      ruScore > ukScore -> "ru"
+      else -> null
+    }
+  }
+
+  /** Opus #5: devanagari condiviso da hindi, marathi e nepalese -> `hi` solo con parole funzione hindi. */
+  private fun detectDevanagari(text: String, letters: Int): String? {
+    if (letters < 4) return null
+    val words = text.split(Regex("\\s+")).map { it.trim('।', ',', '.', '!', '?', '"', '\'') }.filter { it.isNotEmpty() }
+    return if (words.any { it in HINDI_WORDS }) "hi" else null
   }
 
   private fun detectLatin(text: String): String? {
@@ -305,9 +338,12 @@ object TextLanguageDetector {
     }
 
     val scores = DoubleArray(LATIN_PROFILES.size)
+    val lexicalEvidence = IntArray(LATIN_PROFILES.size)
     for (pIdx in LATIN_PROFILES.indices) {
       val profile = LATIN_PROFILES[pIdx]
       var score = 0.0
+      var strongHits = 0
+      var softHits = 0
 
       // Diacritici e segni di punteggiatura tipici (es. ¿ ¡ ß ñ ł ă ã œ).
       for (ch in lower) {
@@ -322,25 +358,36 @@ object TextLanguageDetector {
       for (c in contractionTokens) {
         if (c in profile.contractions) {
           score += if (c == "l'" || c == "d'") 1.2 else 3.0
+          if (c != "l'" && c != "d'") strongHits++ else softHits++
         }
       }
 
       // Digramma olandese "ij" (es. wij, tijd, zijn, mijn).
       if (profile.tag == "nl") {
         for (w in words) {
-          if (w.contains("ij")) score += 2.0
+          if (w.contains("ij")) {
+            score += 2.0
+            softHits++
+          }
         }
       }
 
       // Parole funzione e comuni ad alta precisione.
       for (w in words) {
         when (w) {
-          in profile.strongWords -> score += 3.0
-          in profile.softWords -> score += 0.8
+          in profile.strongWords -> {
+            score += 3.0
+            strongHits++
+          }
+          in profile.softWords -> {
+            score += 0.8
+            softHits++
+          }
         }
       }
 
       scores[pIdx] = score
+      lexicalEvidence[pIdx] = strongHits * 2 + softHits
     }
 
     var bestIdx = -1
@@ -357,8 +404,8 @@ object TextLanguageDetector {
       }
     }
 
-    // Soglia minima e margine netto rispetto alla seconda lingua per evitare falsi positivi.
-    if (bestIdx < 0 || bestScore < 4.5) return null
+    // Sol #9: soglia minima, evidenza lessicale (non basta un solo diacritico in un cognome) e margine netto.
+    if (bestIdx < 0 || bestScore < 4.5 || lexicalEvidence[bestIdx] < 2) return null
     if (secondScore > 0.0 && (bestScore - secondScore < 2.0 || bestScore < secondScore * 1.25)) return null
     return LATIN_PROFILES[bestIdx].tag
   }

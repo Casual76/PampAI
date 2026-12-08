@@ -13,6 +13,7 @@ import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistAudioTemps
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationReceipts
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
@@ -65,7 +66,7 @@ class AssistFileCleanup internal constructor(
   ) : this({ hosting.host }, store, storage, { hosting.hostBuilt }, audioTemps, dictationReceipts)
 
   /** Quante cancellazioni restano da riprovare (-1: non si sa) e quante copie senza chat sono state tolte. */
-  data class Report(val pendingLeft: Int, val orphansRemoved: Int)
+  data class Report(val pendingLeft: Int, val orphansRemoved: Int, val audioLeft: Int = 0)
 
   suspend fun run(startup: Boolean): Report = withContext(Dispatchers.IO) {
     val retried = runCatching { storage.retryPendingDeletes() }.onFailure { note("cancellazioni da riprovare non riprovate", it) }.isSuccess
@@ -75,17 +76,35 @@ class AssistFileCleanup internal constructor(
       if (!fresh) h.sweepFiles(startup)
     }.onFailure { note("pulizia delle copie scadute non riuscita", it) }
     val orphans = runCatching { storage.sweepOrphans(store.referencedPaths()) }.onFailure { note("copie senza chat non controllate", it) }.getOrDefault(0)
-    if (startup) {
-      audioTemps?.let { temps ->
-        runCatching { temps.cleanTemps() }.onFailure { note("temporanei audio non puliti", it) }
-      }
-    }
+    // Sol #7: all'avvio pulisce tutti i temporanei audio; nel worker periodico riprova i soli orfani vecchi (> 15 min)
+    // lasciando intatti eventuali audio di dettature in corso, e segnala eventuali residui per Result.retry().
+    val audioLeft = audioTemps?.let { temps ->
+      runCatching {
+        if (startup) {
+          if (temps is PampaiAssistAudioTemps) temps.cleanTempsCount() else { temps.cleanTemps(); 0 }
+        } else {
+          if (temps is PampaiAssistAudioTemps) temps.cleanStaleOrphans(clock()) else 0
+        }
+      }.onFailure { note("temporanei audio non puliti", it) }.getOrDefault(-1)
+    } ?: 0
     dictationReceipts?.let { receipts ->
+      // Opus #4: se l'ospite era gia' nato prima di DataStartup, `AiAssistHost.init` aveva saltato la chiusura delle
+      // ricevute lasciate a meta' da un crash precedente (all() aveva lanciato). Qui, prima che DataStartup sia Ready,
+      // nessuna dettatura di questo processo e' ancora potuta partire: chiudiamo quelle rimaste in corso come interrotte.
+      if (startup && !fresh) {
+        runCatching {
+          for (r in receipts.all()) {
+            if (r.accepted && !r.finished) {
+              receipts.put(r.copy(finished = true, outcome = AiAssistError.Interrupted, spent = true))
+            }
+          }
+        }.onFailure { note("chiusura ricevute dettatura interrotte non riuscita", it) }
+      }
       val cutoff = clock() - AiAssistLimits().dictateReceiptMillis
       runCatching { receipts.removeBefore(cutoff) }.onFailure { note("ricevute dettatura scadute non pulite", it) }
     }
     val left = if (!retried) -1 else runCatching { store.pendingPaths().size }.onFailure { note("cancellazioni in coda non contate", it) }.getOrDefault(-1)
-    Report(left, orphans)
+    Report(left, orphans, audioLeft)
   }
 
   private fun note(line: String, error: Throwable) {
@@ -154,8 +173,8 @@ class AssistFileCleanupWorker internal constructor(
     if (!startup.get().ensureStarted().usable) return Result.retry()
     return try {
       val report = cleanup.get().run(startup = false)
-      // L9: con cancellazioni ancora in coda (o non contate) si riprova presto, non fra un giorno.
-      if (report.pendingLeft == 0) Result.success() else Result.retry()
+      // L9 + Sol #7: con cancellazioni o temporanei audio orfani ancora in coda (o non contati) si riprova presto.
+      if (report.pendingLeft == 0 && report.audioLeft == 0) Result.success() else Result.retry()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
