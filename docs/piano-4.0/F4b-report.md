@@ -272,3 +272,43 @@ Classi toccate: `AssistFileFixesTest` 19 (nuova), `AssistFileChatEndToEndTest` 6
 - Le prove Compose: nell'ambiente di prova la ripresa di un effetto dopo `withContext(IO)` non torna sul filo
   principale; nell'app (`AndroidUiDispatcher`) si'. Il riavvio del server T3 durante il lavoro ha fermato due lotti in
   coda (`red-2`, `red-4`), rifatti come `red-3`, `red-5`; nessuna build lasciata in coda.
+
+---
+
+## 12. Chiusura giri 2–3, doppio `SI UNISCE` e QA su dispositivo (`ba782dd`, `51bbe99`, `cdb6a06`)
+
+### 12.1 Correzioni chirurgiche giri 2 e 3
+
+- **Giro 2 (`ba782dd`, 12 file):** chiusi i residui della verifica giro 1 di Sol (`F4b-verifica1-sol.md`) e Neon (`F4b-verifica1-neon.md`):
+  - **R1 (L2, varco pre-primo-`put`):** `PampaiAssistHosting.build` traccia `providerOwner` e `ready()` sul filo chiamante (`ThreadLocal<PendingAdmission>`); `AssistChatStore.put` legge e consuma la generazione sul filo chiamante **prima** di `write { runBlocking(io) }` e rifiuta `!record.ready && admitted < min` marcando `removed[chatId] = true` (`MAX_TRACKED = 16_384`, pruning `chatGenerations` su `advanceAllGeneration`).
+  - **R2 (L3):** `AssistExecutor` rimuove subito la copia da Room e disco (`markFileExpired`) prima di lanciare `FileUnreadable` se il PDF parziale ha pagine errate.
+  - **R3 (L4/L6):** `AssistChatStore.older` dà priorità ai turni persistiti in `assist_chat_turns` (`a == null && b != null -> true`, `a != null && b == null -> false`).
+  - **R6 (L8):** `FileChatPlan.observeAnswer` verifica `carriesFile(request)` (binary parts / `fileTextBlock`) e cattura `sentNonFileChars` sui messaggi effettivamente inviati; `SpendFence` notifica una sola volta per stream/complete, così un riepilogo storia senza allegato non rinnova mai la copia e `correctFileTokens` resta esatto anche con storia compattata.
+  - **R7 (L9):** check `!local.isFile` → `markFileExpired` spostato prima di `formFor` in `AssistExecutor`; logging SEC-35 per tipo eccezione in `AssistChatStore.discard`.
+  - **R8 + Neon R2/R4 (L11):** `clock` + `refreshTick` + `ON_RESUME` in `FromAppsViewModel`/`FromAppsRoute`, `tick` + singola `models.choose` (`inspectModel`) in `AssistFileChatViewModel`, titolo dialogo «Togli app» differenziato.
+  - **Neon R1/R3 (L5):** `PampaiAssistFileModels` allineato 1:1 a `ProviderFactory.hasFreeChat` (`AiFreeOnly.limit.chat != null`), saltando OpenRouter verso `GEMINI`/`GROQ` quando il catalogo non ha gratuiti; `AssistFileChatService.ask` controlla `choice == null` (`NotReady`) prima di `formFor`.
+  - **Sol R9:** `trustedToolsNeverReachTheWeb` rafforzato con tool reali dell'app proprietaria (`archivio_leggi` ammesso, `archivio_salva`/`cerca_web`/`leggi_pagina` esclusi).
+- **Giro 3 (`51bbe99`, 10 file):** chiusi gli ultimi micro-rilievi di Sol (`F4b-verifica2-sol.md`) e le 2 note informative di Neon (`F4b-verifica2-neon.md`):
+  - **R2 al confine del registro (`AssistChatStore.put`):** verifica pagine via `dagger.Lazy<PdfBoxAssistPdfPages>` su nuovi PDF `Original` parziali (`!pages.whole`); in caso di mismatch (`P-27a`), chiama `discard(file.path)` e lancia `AiAssistException(FileUnreadable)` senza mai scrivere in Room (anche se il modello cambia prima dell'esecutore).
+  - **R6 (`carriesFile` su `forceFinal`):** `request.messages.any { ... }` su `fileTextBlock` (copre `forceFinal` e retry `tool_use_failed`).
+  - **R4:** clamp `minOf(chat.textChars, choice.capabilities.text.chars)` sulla lettura testo.
+  - **R8 (`vmId`):** `vmId` per istanza `AssistFileChatViewModel` + `seenVm`/`seenSent` in `rememberSaveable` così la bozza si svuota su rotazione durante invio e resta integra su morte processo.
+  - Richiesta **`P-27`** (`P-27a` `AiAssistFileGate` + `P-27b` `AiAssistHost.commit`) confermata nel backlog Engine **R36**.
+
+### 12.2 Doppio `SI UNISCE` su `51bbe99` e suite finale
+
+- **Critico 1 (GPT-6.2 Sol `xhigh`):** **`SI UNISCE`** (`docs/piano-4.0/revisioni/F4b-verifica3-sol.md`).
+- **Critico 2 (Gemini 4 Neon `xhigh`):** **`SI UNISCE`** (`docs/piano-4.0/revisioni/F4b-verifica3-neon.md`, 0 bloccanti, 0 gravi, 0 medi, 0 bassi).
+- **Suite unitaria finale** (`pampai-f4b-r3-final-and-apks`, `--rerun` per modulo, **PASS**): **1.109 / 1.109 test verdi** su **158 XML freschi** (`:core-assistant` 826 su 111 XML, `:feature-assistant` 179 su 34 XML, `:app` 104 su 13 XML; 0 falliti, 0 errori, 0 saltati, 0 stantii).
+- **APK locali firmati `pampa.jks` v3 (`CN=Pampa, O=PampaStore, C=IT`):**
+  - `app-debug.apk`: SHA-256 `B5DBB8379905918599626908412BBC2F1D99E1C500A66C3670A3664ED05CB996` (`apksigner` v3 OK)
+  - `app-prova.apk` (R8 + `lintVitalProva` + `processReleaseManifest` `ASSIST_HOST = 4`): SHA-256 `3EA89E57EBC9EFCCAA9B6E3FD40B7416A234E8546CC7DB3E4C0568E98EFDA233` (`apksigner` v3 OK)
+
+### 12.3 QA su dispositivo reale (`F4b-qa-dispositivo.md`)
+
+Collaudo eseguito da Sol `xhigh` su **Samsung SM-X710 (`R52X50DKRBW`, Android 17.0)** esclusivamente su `dev.pampa.pampai.debug` (con disinstallazione finale e verifica che `dev.pampa.pampai` reale non sia mai stata toccata):
+- **Parte A (`v10 → v11` in-place da baseline `f12-4a2` `60693AF7…`):** **PASS** — `pampai.db.v10-backup` valido (294.912 B, `user_version=10`), DB migrato `user_version=11`, `quick_check=ok`, presenti `assist_chats`, `assist_chat_turns`, `assist_pending_deletes` e indici, chiave finta Groq preservata (SHA-256 del DataStore cifrato identico prima/dopo).
+- **Parte B (`debug` v11):** tutte le verifiche app **PASS** — `ASSIST_HOST=4`, processo unico, `AssistFileCleanupWorker` `ENQUEUED` + `Worker result SUCCESS`, Binder `SecurityException`, extra forgiati senza ticket → Home (L1), `OPEN_ASSIST_CHAT` da shell → Home, 0 crash/ANR/`SQLiteException`, **0 fughe SEC-35 da PampAI** (le uniche occorrenze nel logcat grezzo erano di `adbd` che registrava i comandi CLI del collaudo, eliminate via stdin nella Parte C).
+- **Parte C (`prova` R8 minificata):** **PASS** — `debuggable=false`, `ASSIST_HOST=4`, processo unico, `AssistFileCleanupWorker` eseguito con `Worker result SUCCESS` dopo R8, difese Binder/L1/`OPEN_ASSIST_CHAT` OK, 0 crash/ANR/errori R8/occorrenze logcat.
+- **Ispezione visiva (17/17 PNG letti):** 0 tagli di testo, 0 sovrapposizioni, 0 difetti bloccanti (unica nota minore solo debug: doppia riga omonima «Fluid Keyboard» nella lista app). Resta `NV` il ciclo file end-to-end con una build reale di Pampa Archive installata sullo stesso dispositivo.
+
