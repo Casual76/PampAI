@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileFacts
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistSwitchReason
 import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
+import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 
@@ -21,6 +22,8 @@ data class FromAppsFileChat(
   val fileExpired: Boolean,
   val untrusted: Boolean,
   val isText: Boolean = false,
+  /** F12.pampai.19: una conversazione importata da un'altra app (`assist_import`): e' anche una chat di testo. */
+  val isImported: Boolean = false,
 )
 
 /** F12.pampai.4b · Un turno della chat dei file, come lo mostra PampAI: dall'app («Da <app>») o scritto in PampAI. */
@@ -64,6 +67,8 @@ data class AssistFileChatUi(
   /** L11/R8: identita' dell'istanza ViewModel, per distinguere rotazione (stesso VM) da morte processo (nuovo VM). */
   val vmId: String = "",
   val isText: Boolean = false,
+  /** F12.pampai.19: una conversazione importata da un'altra app (`assist_import`): e' anche una chat di testo. */
+  val isImported: Boolean = false,
 )
 
 /**
@@ -98,6 +103,7 @@ internal fun fileChatSummaries(chats: List<AssistChatEntity>, now: Long? = null)
           fileExpired = false,
           untrusted = chat.untrusted,
           isText = true,
+          isImported = chat.isImported(),
         )
       } else {
         FromAppsFileChat(
@@ -152,6 +158,7 @@ internal fun assistFileChatUi(
       keepDays = keepDays,
       turns = mappedTurns,
       isText = true,
+      isImported = chat.isImported(),
     )
   }
   val active = chat.copyActive(now)
@@ -190,11 +197,17 @@ internal fun assistFileChatUi(
   )
 }
 
-/** F12.pampai.4c: titolo visibile di una chat di testo (dal titolo salvato, dall'ultima domanda o ripiego fisso). */
+/**
+ * F12.pampai.4c: titolo visibile di una chat di testo (dal titolo salvato, dall'ultima domanda o ripiego fisso).
+ * F12.pampai.19: il ripiego di una conversazione importata e' «Chat importata».
+ */
 private fun AssistChatEntity.textTitle(): String =
   title?.takeIf { it.isNotBlank() }
     ?: AssistChatTitle.derive(lastQuestion)
-    ?: DEFAULT_TEXT_TITLE
+    ?: if (isImported()) DEFAULT_IMPORTED_TITLE else DEFAULT_TEXT_TITLE
+
+/** F12.pampai.19: la chat viene da `assist_import` (una conversazione importata da un'altra app). */
+private fun AssistChatEntity.isImported(): Boolean = sourceKind == ASSIST_SOURCE_IMPORT
 
 /** L11: la pillola delle pagine solo per un PDF tagliato (non per tutte le pagine del file). */
 internal fun AssistFileChatUi.partialPages(): Boolean {
@@ -213,3 +226,4 @@ internal fun switchOf(error: AiAssistError?): Pair<FluidAssistSwitchReason, Int?
 
 private const val DEFAULT_FILE_NAME = "File"
 private const val DEFAULT_TEXT_TITLE = "Chat di testo"
+private const val DEFAULT_IMPORTED_TITLE = "Chat importata"

@@ -127,7 +127,11 @@ internal fun AssistFileChatScreen(
 
   FluidScreen(
     title = state.fileName,
-    subtitle = if (state.isText) "Chat · ${state.appLabel}" else "Chat dei file · ${state.appLabel}",
+    subtitle = when {
+      state.isImported -> "Chat importata · ${state.appLabel}"
+      state.isText -> "Chat · ${state.appLabel}"
+      else -> "Chat dei file · ${state.appLabel}"
+    },
     onBack = onBack,
     modifier = Modifier.testTag(ASSIST_CHAT_LIST_TAG),
     itemSpacing = 12.dp,
@@ -353,7 +357,10 @@ private fun AssistFileChatTurnCard(turn: AssistFileChatTurnUi, appLabel: String,
           Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
         }
       }
-      Text(turn.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+      // F12.pampai.19: un turno importato con la sola risposta (un `Assistant` senza domanda) non ha la riga vuota sopra.
+      if (turn.question.isNotBlank()) {
+        Text(turn.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+      }
       if (turn.answer.isNotBlank()) Text(turn.answer, style = MaterialTheme.typography.bodyMedium)
     }
   }
