@@ -65,6 +65,7 @@ import kotlinx.coroutines.launch
  * - voci di `assist_history` raggruppate per app (PA-15, nessuna cancellazione automatica);
  * - testo semplice senza mai caricare link, anteprime o immagini remote (Promessa 6 `untrustedContract`);
  * - badge `FluidStatusBadge` «In sottofondo» per `AiAssistOrigin.Background` (P-16);
+ * - F12.pampai.4d (M-15): badge «Non fidata» anche sulle voci del protocollo 3 con `untrusted == true`;
  * - azione sicura «Apri in `<app>`» quando `untrusted == false` e `pageAddress` supera [SafePageAddress.validate] (P-14);
  * - banner diagnostica errori di scrittura da `AssistHistoryStore.diagnostics` (senza testo utente);
  * - fluida con 200+ voci su 3+ app grazie a item lazy con chiavi stabili;
@@ -493,6 +494,15 @@ private fun FromAppsEntryCard(
             label = "In sottofondo",
             tone = FluidTone.Info,
             modifier = Modifier.testTag("from-apps-bg-${entry.requestId}"),
+          )
+        }
+        // F12.pampai.4d (M-15): una domanda non fidata (una mail ricevuta) si riconosce anche nelle voci del protocollo 3,
+        // come nelle chat dei file.
+        if (entry.untrusted) {
+          FluidStatusBadge(
+            label = "Non fidata",
+            tone = FluidTone.Warning,
+            modifier = Modifier.testTag("from-apps-untrusted-${entry.requestId}"),
           )
         }
         Text(
