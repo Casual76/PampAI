@@ -6,8 +6,9 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 
 /**
- * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI (protocollo 3 di `engine-ai-bridge`; dal 4b il protocollo 4, coi file e
- * le chat di Archive, `ASSIST_HOST = 4`): le altre app Pampa chiedono
+ * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI (protocollo 3 di `engine-ai-bridge`; dal 4b il protocollo 4 coi
+ * file e le chat di Archive; dal 4c il protocollo 5 con la tastiera: chat di testo, scrittura e dettatura,
+ * `ASSIST_HOST = 5`): le altre app Pampa chiedono
  * ad Aria da qui. Sta **nel processo principale** (niente `android:process`: Room e DataStore di PampAI non reggono due
  * processi) ed e' esportato **senza permesso**: il cancello (la firma, il pacchetto dal sistema, la tabella delle app)
  * lo fa `AiAssistHostProvider.trustedCaller` prima di ogni metodo.

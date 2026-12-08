@@ -125,7 +125,7 @@ internal fun AssistFileChatScreen(
 
   FluidScreen(
     title = state.fileName,
-    subtitle = "Chat dei file · ${state.appLabel}",
+    subtitle = if (state.isText) "Chat · ${state.appLabel}" else "Chat dei file · ${state.appLabel}",
     onBack = onBack,
     modifier = Modifier.testTag(ASSIST_CHAT_LIST_TAG),
     itemSpacing = 12.dp,
@@ -155,7 +155,11 @@ internal fun AssistFileChatScreen(
             FluidTextField(
               value = draft,
               onValueChange = { draft = it },
-              placeholder = if (state.fileExpired) "Continua senza il file…" else "Chiedi del file…",
+              placeholder = when {
+                state.isText -> "Continua la chat…"
+                state.fileExpired -> "Continua senza il file…"
+                else -> "Chiedi del file…"
+              },
               singleLine = false,
               maxLines = 4,
               enabled = !state.busy,
@@ -206,7 +210,7 @@ internal fun AssistFileChatScreen(
       }
     }
 
-    if (state.fileExpired) {
+    if (!state.isText && state.fileExpired) {
       item(key = "expired") {
         FluidInlineMessage(
           title = "La copia del file non c'è più",
@@ -219,30 +223,32 @@ internal fun AssistFileChatScreen(
       }
     }
 
-    state.facts?.let { facts ->
-      item(key = "disclosure") {
-        FluidAssistFileDisclosure(facts = facts, glass = true, modifier = Modifier.testTag(ASSIST_CHAT_DISCLOSURE_TAG))
+    if (!state.isText) {
+      state.facts?.let { facts ->
+        item(key = "disclosure") {
+          FluidAssistFileDisclosure(facts = facts, glass = true, modifier = Modifier.testTag(ASSIST_CHAT_DISCLOSURE_TAG))
+        }
       }
-    }
 
-    val pages = state.pages
-    val pageCount = state.pageCount
-    if (pages != null && pageCount != null && state.partialPages()) {
-      item(key = "pages") {
-        FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
+      val pages = state.pages
+      val pageCount = state.pageCount
+      if (pages != null && pageCount != null && state.partialPages()) {
+        item(key = "pages") {
+          FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
+        }
       }
-    }
 
-    state.switchReason?.let { reason ->
-      item(key = "switch") {
-        FluidAssistFileModelSwitch(
-          reason = reason,
-          modelName = state.modelName,
-          appName = state.appLabel,
-          pageLimit = state.pageLimit,
-          glass = true,
-          modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
-        )
+      state.switchReason?.let { reason ->
+        item(key = "switch") {
+          FluidAssistFileModelSwitch(
+            reason = reason,
+            modelName = state.modelName,
+            appName = state.appLabel,
+            pageLimit = state.pageLimit,
+            glass = true,
+            modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
+          )
+        }
       }
     }
 
@@ -302,7 +308,11 @@ internal fun AssistFileChatScreen(
     FluidAlert(
       onDismissRequest = { confirmDelete = false },
       title = "Eliminare questa chat?",
-      message = "Toglie da PampAI la chat, le sue domande e subito la copia del file. In ${state.appLabel} il file resta.",
+      message = if (state.isText) {
+        "Toglie da PampAI questa chat e le sue domande."
+      } else {
+        "Toglie da PampAI la chat, le sue domande e subito la copia del file. In ${state.appLabel} il file resta."
+      },
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDelete = false }),
         FluidAlertAction("Elimina", {

@@ -6,6 +6,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileForm
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileFacts
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistSwitchReason
+import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 
@@ -19,6 +20,7 @@ data class FromAppsFileChat(
   val fileActive: Boolean,
   val fileExpired: Boolean,
   val untrusted: Boolean,
+  val isText: Boolean = false,
 )
 
 /** F12.pampai.4b · Un turno della chat dei file, come lo mostra PampAI: dall'app («Da <app>») o scritto in PampAI. */
@@ -61,6 +63,7 @@ data class AssistFileChatUi(
   val sent: Int = 0,
   /** L11/R8: identita' dell'istanza ViewModel, per distinguere rotazione (stesso VM) da morte processo (nuovo VM). */
   val vmId: String = "",
+  val isText: Boolean = false,
 )
 
 /**
@@ -77,29 +80,44 @@ private fun AssistChatEntity.copyExpired(now: Long?): Boolean =
   !copyActive(now) && (fileRemovedAtMillis != null || filePath != null)
 
 /**
- * Le chat pronte di «Dalle app» (le chat in attesa e quelle di testo del protocollo 5 no), le piu' recenti prima. Con
- * [now] la copia scaduta per l'ora e' gia' scaduta.
+ * Le chat pronte di «Dalle app» (sia chat dei file del protocollo 4 sia chat di testo del protocollo 5; le chat in
+ * attesa no), le piu' recenti prima. Con [now] la copia scaduta per l'ora e' gia' scaduta.
  */
 internal fun fileChatSummaries(chats: List<AssistChatEntity>, now: Long? = null): List<FromAppsFileChat> =
-  chats.filter { it.ready && !it.text }
+  chats.filter { it.ready }
     .sortedWith(compareByDescending<AssistChatEntity> { it.lastAtMillis ?: it.createdAtMillis }.thenByDescending { it.chatId })
     .map { chat ->
-      FromAppsFileChat(
-        chatId = chat.chatId,
-        app = chat.owner,
-        fileName = chat.fileName?.takeIf { it.isNotBlank() } ?: DEFAULT_FILE_NAME,
-        questions = chat.questions,
-        lastAtMillis = chat.lastAtMillis ?: chat.createdAtMillis,
-        fileActive = chat.copyActive(now),
-        fileExpired = chat.copyExpired(now),
-        untrusted = chat.untrusted,
-      )
+      if (chat.text) {
+        FromAppsFileChat(
+          chatId = chat.chatId,
+          app = chat.owner,
+          fileName = chat.textTitle(),
+          questions = chat.questions,
+          lastAtMillis = chat.lastAtMillis ?: chat.createdAtMillis,
+          fileActive = false,
+          fileExpired = false,
+          untrusted = chat.untrusted,
+          isText = true,
+        )
+      } else {
+        FromAppsFileChat(
+          chatId = chat.chatId,
+          app = chat.owner,
+          fileName = chat.fileName?.takeIf { it.isNotBlank() } ?: DEFAULT_FILE_NAME,
+          questions = chat.questions,
+          lastAtMillis = chat.lastAtMillis ?: chat.createdAtMillis,
+          fileActive = chat.copyActive(now),
+          fileExpired = chat.copyExpired(now),
+          untrusted = chat.untrusted,
+          isText = false,
+        )
+      }
     }
 
 /**
- * Lo stato della pagina dalla riga di `assist_chats` e dai suoi turni: «Cosa vede Aria» ([FluidAssistFileFacts]) solo
- * finche' la copia c'e'; a copia scaduta la chat resta leggibile ([AssistFileChatUi.fileExpired]). Gli strumenti si
- * vedono accesi solo in una chat fidata.
+ * Lo stato della pagina dalla riga di `assist_chats` e dai suoi turni: per una chat dei file «Cosa vede Aria»
+ * ([FluidAssistFileFacts]) solo finche' la copia c'e'; per una chat di testo (`text == true`) nessun dato di file e il
+ * titolo derivato dalla prima domanda. Gli strumenti si vedono accesi solo in una chat fidata.
  */
 internal fun assistFileChatUi(
   chat: AssistChatEntity,
@@ -109,6 +127,33 @@ internal fun assistFileChatUi(
   cost: String? = null,
   now: Long? = null,
 ): AssistFileChatUi {
+  val mappedTurns = turns.sortedBy { it.seq }.map { t ->
+    AssistFileChatTurnUi(
+      seq = t.seq,
+      fromApp = t.origin != AiAssistChatTurn.OriginPampai,
+      question = t.question,
+      answer = t.answer,
+      outcome = t.outcome,
+      atMillis = t.createdAtMillis,
+    )
+  }
+  if (chat.text) {
+    return AssistFileChatUi(
+      chatId = chat.chatId,
+      app = chat.owner,
+      appLabel = appLabel,
+      fileName = chat.textTitle(),
+      facts = null,
+      pages = null,
+      pageCount = null,
+      fileExpired = false,
+      untrusted = chat.untrusted,
+      toolsOn = chat.toolsEnabled && !chat.untrusted,
+      keepDays = keepDays,
+      turns = mappedTurns,
+      isText = true,
+    )
+  }
   val active = chat.copyActive(now)
   val type = chat.fileType ?: chat.fileMime.orEmpty()
   val original = chat.fileForm == AiAssistFileForm.Original
@@ -140,18 +185,16 @@ internal fun assistFileChatUi(
     untrusted = chat.untrusted,
     toolsOn = chat.toolsEnabled && !chat.untrusted,
     keepDays = keepDays,
-    turns = turns.sortedBy { it.seq }.map { t ->
-      AssistFileChatTurnUi(
-        seq = t.seq,
-        fromApp = t.origin != AiAssistChatTurn.OriginPampai,
-        question = t.question,
-        answer = t.answer,
-        outcome = t.outcome,
-        atMillis = t.createdAtMillis,
-      )
-    },
+    turns = mappedTurns,
+    isText = false,
   )
 }
+
+/** F12.pampai.4c: titolo visibile di una chat di testo (dal titolo salvato, dall'ultima domanda o ripiego fisso). */
+private fun AssistChatEntity.textTitle(): String =
+  title?.takeIf { it.isNotBlank() }
+    ?: AssistChatTitle.derive(lastQuestion)
+    ?: DEFAULT_TEXT_TITLE
 
 /** L11: la pillola delle pagine solo per un PDF tagliato (non per tutte le pagine del file). */
 internal fun AssistFileChatUi.partialPages(): Boolean {
@@ -169,3 +212,4 @@ internal fun switchOf(error: AiAssistError?): Pair<FluidAssistSwitchReason, Int?
 }
 
 private const val DEFAULT_FILE_NAME = "File"
+private const val DEFAULT_TEXT_TITLE = "Chat di testo"

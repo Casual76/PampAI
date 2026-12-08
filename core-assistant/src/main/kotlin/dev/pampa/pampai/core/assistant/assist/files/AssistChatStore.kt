@@ -14,6 +14,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPageRange
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPdfPages
+import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_FILE
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_TEXT
 import dev.pampa.pampai.core.assistant.db.AssistChatDao
@@ -157,9 +158,12 @@ class AssistChatStore internal constructor(
   @Volatile internal var beforePut: ((AiAssistChatRecord) -> Unit)? = null
 
   override fun put(record: AiAssistChatRecord) {
-    // L2/R1: leggi e consuma la generazione di ammissione sul filo chiamante (prima di `write`, che cambia filo con `runBlocking(io)`).
+    // L2/R1 + F12.pampai.4c: leggi e consuma la generazione di ammissione sul filo chiamante (prima di `write`, che
+    // cambia filo con `runBlocking(io)`). Per le chat di testo (v5) `owner` e' null perche' l'ammissione e' fissata
+    // in `ready()` dentro `v5Refusal`.
     val admitted = if (!record.ready) {
-      pendingAdmission.get()?.takeIf { it.owner == record.owner }?.generation.also { pendingAdmission.remove() }
+      pendingAdmission.get()?.takeIf { it.owner == record.owner || (it.owner == null && record.text) }?.generation
+        .also { pendingAdmission.remove() }
     } else {
       null
     }
@@ -282,15 +286,26 @@ class AssistChatStore internal constructor(
   /**
    * Il turno in coda alla chat, col numero dopo l'ultimo ([AssistChatTurnEntity.seq] si ignora), e per una domanda
    * scritta in PampAI ([last]) il contatore e l'ultima domanda della chat: **insieme o niente** (L6), in una transazione.
+   * Deduplica per `(chatId, requestId)` (F12.pampai.4c): se il turno con lo stesso `requestId` esiste gia', ritorna la
+   * riga esistente senza duplicare ne' ricontare. Alla prima domanda di una chat di testo senza titolo salva [title].
    * Null se la chat non c'e' piu' (tolta mentre la domanda finiva): un turno non resta mai senza la sua chat. Un errore
    * del database esce (chi chiama non conta un successo che non si e' salvato).
    */
-  suspend fun appendTurn(turn: AssistChatTurnEntity, last: AiAssistChatLast? = null): AssistChatTurnEntity? = mutate {
+  suspend fun appendTurn(
+    turn: AssistChatTurnEntity,
+    last: AiAssistChatLast? = null,
+    title: String? = null,
+  ): AssistChatTurnEntity? = mutate {
     database().withTransaction {
-      if (get(turn.chatId) == null) return@withTransaction null
+      val chat = get(turn.chatId) ?: return@withTransaction null
+      val existing = turn.requestId?.let { turnByRequestId(turn.chatId, it) }
+      if (existing != null) return@withTransaction existing
       val seq = lastSeq(turn.chatId) + 1
       val saved = turn.copy(id = 0L, seq = seq)
       val id = insertTurn(saved)
+      if (chat.text && chat.title == null && !title.isNullOrBlank()) {
+        setTitleIfAbsent(turn.chatId, title)
+      }
       last?.let { l -> recordLast(turn.chatId, l, turn.createdAtMillis) }
       saved.copy(id = id)
     }
@@ -373,7 +388,7 @@ class AssistChatStore internal constructor(
   // il lucchetto delle scritture (lo stesso di [put]): un [put] gia' partito finisce prima, quelli dopo vedono il numero
   // nuovo, e la lista delle chat da togliere letta dopo la contiene.
 
-  private data class PendingAdmission(val owner: String, val generation: Long)
+  private data class PendingAdmission(val owner: String?, val generation: Long)
 
   private val guardLock = Any()
   private var generation = 0L
@@ -395,14 +410,16 @@ class AssistChatStore internal constructor(
   }
 
   /**
-   * L2/R1: aggiorna la generazione dell'ammissione sul filo corrente subito prima di `sessions[id] = it` (`ready()`),
-   * solo se questo filo ha un'ammissione di chat file attiva. Se `!ready`, la ripulisce.
+   * L2/R1 + F12.pampai.4c: aggiorna la generazione dell'ammissione sul filo corrente subito prima di `sessions[id] = it`
+   * (`ready()`). Se c'e' gia' una [PendingAdmission] (chat file v4), aggiorna `generation` mantenendo `owner`; se non
+   * c'e' e `ready == true`, imposta `PendingAdmission(owner = null, generation = gen)` per l'eventuale chat di testo v5
+   * sullo stesso filo. Se `!ready`, la ripulisce.
    */
   internal fun refreshAdmissionOnThread(ready: Boolean) {
-    val current = pendingAdmission.get() ?: return
+    val current = pendingAdmission.get()
     if (ready) {
       val gen = synchronized(guardLock) { generation }
-      pendingAdmission.set(current.copy(generation = gen))
+      pendingAdmission.set(current?.copy(generation = gen) ?: PendingAdmission(owner = null, generation = gen))
     } else {
       pendingAdmission.remove()
     }
@@ -577,7 +594,7 @@ internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boole
     text = text,
     untrusted = marked,
     sourceKind = old?.sourceKind ?: if (text) ASSIST_SOURCE_TEXT else ASSIST_SOURCE_FILE,
-    title = old?.title,
+    title = old?.title ?: if (text) AssistChatTitle.derive(last?.question) else null,
     toolsEnabled = (old?.toolsEnabled ?: false) && !marked,
     selectedProvider = old?.selectedProvider,
     selectedModel = old?.selectedModel,

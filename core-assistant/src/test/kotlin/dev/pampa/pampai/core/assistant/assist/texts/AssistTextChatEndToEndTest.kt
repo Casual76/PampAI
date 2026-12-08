@@ -1,0 +1,702 @@
+package dev.pampa.pampai.core.assistant.assist.texts
+
+import android.content.Context
+import android.content.pm.PackageManager
+import android.content.pm.ProviderInfo
+import android.os.Bundle
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.ReadyState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCaller
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationCapabilities
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistIncoming
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriber
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscript
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscription
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistDictationReceipts
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
+import dev.pampa.pampai.core.assistant.assist.AssistReadiness
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.assist.CALLER_READ
+import dev.pampa.pampai.core.assistant.assist.ExecutorKit
+import dev.pampa.pampai.core.assistant.assist.FakeBridge
+import dev.pampa.pampai.core.assistant.assist.FakeModel
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.TwoApps
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileChatService
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns
+import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
+import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
+import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
+import dev.pampa.pampai.core.assistant.db.AssistChatEntity
+import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
+import dev.pampa.pampai.core.assistant.db.ConversationEntity
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import java.nio.file.Files
+import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.4c · Chat di testo protocollo 5 end-to-end (`texts = AiAssistTextChats`, `history = full`), D-24 (`field`),
+ * `untrusted` persistito + `Exchange.fence`, deduplicazione `requestId`, guardia revoche pre-primo-`put`,
+ * «Continua in PampAI» (`AssistFileChatService` + `host.chatQueue` senza `PampaiAssistFileModels`), revoche e `sweepFiles`.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AssistTextChatEndToEndTest {
+
+  class TextGate : AiAssistHostProvider() {
+    override fun host(): AiAssistHost = current!!
+    override fun compareSignatures(callingUid: Int, ownUid: Int): Int = PackageManager.SIGNATURE_MATCH
+    override fun packagesForUid(uid: Int): Array<String> = arrayOf(caller)
+    override fun toolsAuthorityOf(packageName: String): String? = authorityOf(packageName)
+    override fun labelOf(packageName: String): String = when (packageName) {
+      KEYBOARD -> "Fluid Keyboard"
+      NOTES -> "Pampa Notes"
+      else -> packageName
+    }
+
+    companion object {
+      @Volatile var current: AiAssistHost? = null
+      @Volatile var caller: String = KEYBOARD
+      @Volatile var authorityOf: (String) -> String? = { null }
+    }
+  }
+
+  private val context: Context = ApplicationProvider.getApplicationContext()
+  private val toClose = mutableListOf<() -> Unit>()
+
+  @After fun tearDown() {
+    toClose.reversed().forEach { runCatching { it() } }
+    toClose.clear()
+    TextGate.current = null
+    TextGate.caller = KEYBOARD
+    TextGate.authorityOf = { null }
+  }
+
+  private class Kit(
+    val db: PampaiDatabase,
+    val dbName: String?,
+    val store: AssistChatStore,
+    val repo: AssistChatRepository,
+    val revocations: AssistRevocationCoordinator,
+    val model: FakeModel,
+    val exec: ExecutorKit,
+    val host: AiAssistHost,
+    val provider: TextGate,
+    val service: AssistFileChatService,
+    val fileModelCalls: AtomicInteger,
+  ) {
+    fun call(method: String, json: String): JsonObject {
+      val out = provider.call(method, null, Bundle().apply { putString("json", json) })
+      return Json.parseToJsonElement(out.getString("json")!!).jsonObject
+    }
+
+    fun events(requestId: String): List<JsonObject> {
+      val seen = ArrayList<JsonObject>()
+      val deadline = System.currentTimeMillis() + 20_000
+      var after = 0L
+      while (System.currentTimeMillis() < deadline) {
+        val poll = call("assist_poll", """{"requestId":"$requestId","after":$after}""")
+        val batch = (poll["events"] as JsonArray).map { it.jsonObject }
+        seen += batch
+        batch.lastOrNull()?.get("seq")?.jsonPrimitive?.content?.toLong()?.let { after = it }
+        if (poll["finished"]?.jsonPrimitive?.content == "true") return seen
+        Thread.sleep(20)
+      }
+      error("non finita: $seen")
+    }
+
+    /** Attende il completamento di `AiAssistHost.recordTextChat` (che gira subito dopo `s.finished = true`). */
+    suspend fun awaitChat(chatId: String, predicate: (AssistChatEntity) -> Boolean): AssistChatEntity {
+      val deadline = System.currentTimeMillis() + 5_000
+      while (System.currentTimeMillis() < deadline) {
+        val row = store.chat(chatId)
+        if (row != null && predicate(row)) return row
+        delay(20)
+      }
+      return store.chat(chatId) ?: error("chat mancante: $chatId")
+    }
+  }
+
+  private fun buildKit(
+    walDbName: String? = null,
+    providers: (suspend () -> List<ReadyProvider>)? = null,
+    apps: TwoApps = TwoApps(),
+  ): Kit {
+    context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE).edit().clear().commit()
+    val db = if (walDbName != null) {
+      Room.databaseBuilder(context, PampaiDatabase::class.java, walDbName)
+        .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
+        .build()
+    } else {
+      Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    }
+    val tempDir = Files.createTempDirectory("text-chat-4c").toFile()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val model = FakeModel()
+    val store = AssistChatStore({ db })
+    val fileModelCalls = AtomicInteger()
+    val fileTurns = AssistFileTurns(
+      chats = store,
+      model = {
+        fileModelCalls.incrementAndGet()
+        error("PampaiAssistFileModels NON deve essere chiamato per chat di testo")
+      },
+      providers = { error("fileProviders NON deve essere chiamato per chat di testo") },
+      pdfPages = { -1 },
+    )
+    val exec = ExecutorKit(context, db, scope, apps = apps, model = model, providers = providers, files = fileTurns)
+    val history = AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {})
+    val storage = PampaiAssistFileStorage(File(tempDir, "files"), pending = store)
+    val dummyReader = object : AiAssistFileReader {
+      override fun providerOwner(authority: String): String? = null
+      override fun open(uri: String): AiAssistIncoming = error("non usato")
+    }
+    val transcriber = object : AiAssistTranscriber {
+      override fun capabilities(caller: AiAssistCaller) = AiAssistDictationCapabilities(
+        formats = listOf(AiAssistDictation.Wav),
+      )
+      override suspend fun transcribe(call: AiAssistTranscription): AiAssistTranscript = error("non usato")
+    }
+    val dummyModels = mockk<dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileModels>(relaxed = true)
+    val host = PampaiAssistHosting.build(
+      context = context,
+      executor = exec.executor,
+      history = history,
+      ready = { ReadyState(true) },
+      devBuild = true,
+      files = AiAssistFileHost(store, storage, PdfBoxAssistPdfPages(context), dummyReader, dummyModels, openActivity = true),
+      texts = AiAssistTextChats(store),
+      dictation = AiAssistDictationHost(transcriber, dummyReader, PampaiAssistAudioTemps(File(tempDir, "dict")), InMemoryAiAssistDictationReceipts()),
+    )
+    host.setAppConsent(KEYBOARD, AiAssistConsentState.Allowed)
+    host.setAppConsent(NOTES, AiAssistConsentState.Allowed)
+    val repo = AssistChatRepository(store, storage, { host.chatQueue })
+    val revocations = AssistRevocationCoordinator(
+      host = { host },
+      historyStore = history,
+      memoryRepository = MemoryRepository(db.memories()),
+      revokeGrant = {},
+      onForgetChats = { pkg -> repo.deleteAppChats(pkg) },
+      onBeginForgetChats = { pkg -> repo.beginOwnerRevoke(pkg) },
+      onEndForgetChats = { pkg, allowed -> repo.endOwnerRevoke(pkg, allowed) },
+    )
+    val service = AssistFileChatService(
+      host = { host },
+      store = store,
+      executor = { exec.executor },
+      choose = {
+        fileModelCalls.incrementAndGet()
+        error("PampaiAssistFileModels.choose NON deve essere chiamato per chat di testo")
+      },
+      callerOf = { pkg -> AiAssistCaller(pkg, if (pkg == KEYBOARD) "Fluid Keyboard" else pkg, TextGate.authorityOf(pkg)) },
+    )
+    TextGate.current = host
+    TextGate.caller = KEYBOARD
+    val info = ProviderInfo().apply {
+      authority = "${context.packageName}.ai.assist.txt-${UUID.randomUUID()}"
+      name = TextGate::class.java.name
+      packageName = context.packageName
+      exported = true
+    }
+    val provider = Robolectric.buildContentProvider(TextGate::class.java).create(info).get()
+    toClose += {
+      host.cancelAll()
+      scope.cancel()
+      db.close()
+      if (walDbName != null) context.deleteDatabase(walDbName)
+      tempDir.deleteRecursively()
+    }
+    return Kit(db, walDbName, store, repo, revocations, model, exec, host, provider, service, fileModelCalls)
+  }
+
+  private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.content
+
+  private fun systemOf(req: dev.antigravity.fluidengine.ai.provider.ChatRequest): String =
+    req.messages.filterIsInstance<Message.System>().joinToString("\n") { it.text }
+
+  private fun indexOf(haystack: ByteArray, needle: ByteArray): Int {
+    if (needle.isEmpty() || needle.size > haystack.size) return -1
+    outer@ for (i in 0..haystack.size - needle.size) {
+      for (j in needle.indices) if (haystack[i + j] != needle[j]) continue@outer
+      return i
+    }
+    return -1
+  }
+
+  @Test
+  fun negotiatesProtocol5AndScope() {
+    val k = buildKit()
+    val agreed = k.call(
+      "negotiate",
+      """{"versions":[5,4,3],"capabilities":["assist","assist_stream","assist_files","assist_history","assist_dictate","assist_untrusted"]}""",
+    )
+    assertEquals("5", agreed.str("protocol"))
+    val caps = agreed["capabilities"]!!.jsonArray.map { it.jsonPrimitive.content }.toSet()
+    assertTrue("assist_history: $caps", "assist_history" in caps)
+    assertTrue("assist_dictate: $caps", "assist_dictate" in caps)
+    assertTrue("assist_files: $caps", "assist_files" in caps)
+    assertTrue("assist_untrusted: $caps", "assist_untrusted" in caps)
+
+    val scope = k.call("assist_scope", """{"protocol":5}""")
+    assertEquals("5", scope.str("protocol"))
+    assertEquals("true", scope.str("history"))
+    assertEquals("true", scope.str("chats"))
+    assertNotNull("blocco dictate presente", scope["dictate"])
+
+    // PA-22: PampaiAssistHosting(@Inject) costruisce in modo pigro e, al primo accesso, espone protocollo 5 completo.
+    val lazyTouched = AtomicBoolean(false)
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    toClose += { db.close() }
+    val hosting = PampaiAssistHosting(
+      context = context,
+      executor = dagger.Lazy { lazyTouched.set(true); k.exec.executor },
+      history = AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {}),
+      readiness = mockk<AssistReadiness>().also { every { it.state() } returns ReadyState(true) },
+      variant = PampaiVariant.Release,
+      memoryInbox = dagger.Lazy { mockk<MemoryInboxHandle>(relaxed = true) },
+      dataStartup = mockk<DataStartup>().also { every { it.usable } returns true },
+      chats = dagger.Lazy { lazyTouched.set(true); AssistChatStore({ db }) },
+      storage = dagger.Lazy { lazyTouched.set(true); mockk<PampaiAssistFileStorage>(relaxed = true) },
+      pdfPages = dagger.Lazy { lazyTouched.set(true); PdfBoxAssistPdfPages(context) },
+      fileModels = dagger.Lazy { lazyTouched.set(true); mockk<PampaiAssistFileModels>(relaxed = true) },
+      transcriber = dagger.Lazy { lazyTouched.set(true); mockk<PampaiAssistTranscriber>(relaxed = true) },
+      audioTemps = dagger.Lazy { lazyTouched.set(true); PampaiAssistAudioTemps(context) },
+      dictationReceipts = dagger.Lazy { lazyTouched.set(true); PampaiAssistDictationReceipts({ db }) },
+    )
+    assertFalse("PA-22: host non costruito nel costruttore", hosting.hostBuilt)
+    assertFalse("PA-22: nessuna dipendenza pigra risolta nel costruttore", lazyTouched.get())
+    val built = hosting.host
+    assertTrue(hosting.hostBuilt)
+    assertNotNull("texts cablato nell'host di produzione", built.texts)
+    assertNotNull("dictation cablata nell'host di produzione", built.dictation)
+  }
+
+  @Test
+  fun multiTurnTextChatDerivesTitle() = runBlocking {
+    val k = buildKit()
+    k.model.stream = { listOf(FakeModel.text("Prima risposta di prova."), FakeModel.finish()) }
+    val send1 = newId()
+    val start1 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"task":{"kind":"answer","input":"  Come preparo\n   un risotto ai funghi perfetto per cena?  "},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = start1.str("chatId")!!
+    val end1 = k.events(start1.str("requestId")!!).last()
+    assertEquals(end1.toString(), "done", end1.str("type"))
+    assertEquals("zero chiamate a PampaiAssistFileModels", 0, k.fileModelCalls.get())
+
+    val entity1 = k.awaitChat(chatId) { it.questions == 1 }
+    assertTrue(entity1.ready && entity1.text)
+    assertEquals("Come preparo un risotto ai funghi perfetto per cena?", entity1.title)
+    assertEquals(1, entity1.questions)
+    assertFalse("systemPrompt chat testo non cita file", systemOf(k.model.requests[0]).contains("un file"))
+
+    // Turno 2: storia da assist_chat_turns e titolo conservato (non sovrascritto).
+    k.model.stream = { listOf(FakeModel.text("Aggiungi il brodo caldo poco alla volta."), FakeModel.finish()) }
+    val send2 = newId()
+    val start2 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send2","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Quanto brodo serve?"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    assertEquals("done", k.events(start2.str("requestId")!!).last().str("type"))
+    assertEquals(2, k.model.requests.size)
+    assertTrue("turno 2 riceve turno 1 in storia", k.model.sent(1).contains("Prima risposta di prova."))
+    assertTrue("turno 2 riceve domanda 2", k.model.sent(1).contains("Quanto brodo serve?"))
+
+    val entity2 = k.awaitChat(chatId) { it.questions == 2 }
+    assertEquals("titolo resta quello della prima domanda", "Come preparo un risotto ai funghi perfetto per cena?", entity2.title)
+    assertEquals(2, entity2.questions)
+    assertEquals(2, k.store.turns(chatId).size)
+
+    val info = k.call("assist_chat", """{"chatId":"$chatId"}""")
+    assertEquals("true", info.str("exists"))
+    assertEquals("true", info.str("text"))
+    assertEquals("2", info.str("questions"))
+
+    // AssistChatTitle: troncamento <= 80 caratteri con ellissi e compattamento spazi.
+    val longQuestion = "Questa e' una domanda molto lunga " + "parola ".repeat(20) + "finale"
+    val derived = AssistChatTitle.derive(longQuestion)!!
+    assertTrue("titolo <= 80: ${derived.length}", derived.length <= AssistChatTitle.MAX_CHARS)
+    assertTrue("termina con ellissi", derived.endsWith("…"))
+    assertNull(AssistChatTitle.derive("   \n\t  "))
+  }
+
+  @Test
+  fun fieldD24SentOnceNeverStored() = runBlocking {
+    val dbName = "assist-text-d24-${System.nanoTime()}.db"
+    val k = buildKit(walDbName = dbName)
+    val fieldSentinel = "SNT-FIELD-D24-SEGRETO-77"
+    k.model.stream = { listOf(FakeModel.text("Ecco una risposta pulita e gentile."), FakeModel.finish()) }
+
+    val send1 = newId()
+    val start1 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"task":{"kind":"answer","input":"Come rispondo in modo cortese?"},"field":{"text":"Bozza privata $fieldSentinel da non salvare","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = start1.str("chatId")!!
+    assertEquals("done", k.events(start1.str("requestId")!!).last().str("type"))
+
+    // 1. Il modello nel turno 1 HA ricevuto <field-…>SNT-FIELD-D24-SEGRETO-77</field-…>
+    val req1Text = k.model.sent(0)
+    assertTrue("modello riceve sentinella campo nel turno 1", req1Text.contains(fieldSentinel))
+    assertTrue("modello riceve tag <field-...>", Regex("<field-[0-9a-f]+>").containsMatchIn(req1Text))
+
+    // 2. DB (assist_chats, assist_chat_turns, lastQuestion, title) ha ZERO tracce della sentinella
+    val chat = k.awaitChat(chatId) { it.questions == 1 && !it.lastQuestion.isNullOrBlank() }
+    assertEquals("Come rispondo in modo cortese?", chat.lastQuestion)
+    assertFalse("title senza campo", chat.title.orEmpty().contains(fieldSentinel))
+    assertFalse("lastQuestion senza campo", chat.lastQuestion.orEmpty().contains(fieldSentinel))
+    val turns = k.store.turns(chatId)
+    assertEquals(1, turns.size)
+    assertEquals("Come rispondo in modo cortese?", turns.single().question)
+    assertFalse("turn.question senza campo", turns.single().question.contains(fieldSentinel))
+
+    // 3. Anche il turno 2 non vede MAI il testo del campo del turno 1
+    k.model.stream = { listOf(FakeModel.text("Puoi aggiungere un saluto finale."), FakeModel.finish()) }
+    val send2 = newId()
+    val start2 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send2","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Aggiungo altro?"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    assertEquals("done", k.events(start2.str("requestId")!!).last().str("type"))
+    assertFalse("turno 2 non riceve il campo del turno 1", k.model.sent(1).contains(fieldSentinel))
+
+    // 4. File DB + WAL + SHM su disco contengono ZERO occorrenze della sentinella!
+    listOf(
+      context.getDatabasePath(dbName),
+      context.getDatabasePath("$dbName-wal"),
+      context.getDatabasePath("$dbName-shm"),
+    ).filter { it.isFile }.forEach { f ->
+      val bytes = f.readBytes()
+      assertEquals("${f.name} senza sentinella UTF-8", -1, indexOf(bytes, fieldSentinel.toByteArray(Charsets.UTF_8)))
+      assertEquals("${f.name} senza sentinella UTF-16LE", -1, indexOf(bytes, fieldSentinel.toByteArray(Charsets.UTF_16LE)))
+    }
+  }
+
+  @Test
+  fun untrustedPersistedAndToolsOff() = runBlocking {
+    val k = buildKit()
+    k.model.stream = { listOf(FakeModel.text("Risposta non fidata."), FakeModel.finish()) }
+    val send1 = newId()
+    val start1 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"untrusted":true,"task":{"kind":"answer","input":"Riassumi questo messaggio esterno"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = start1.str("chatId")!!
+    assertEquals("done", k.events(start1.str("requestId")!!).last().str("type"))
+
+    val entity = k.store.chat(chatId)!!
+    assertTrue("untrusted persistito su chat", entity.untrusted)
+    assertFalse("strumenti non si accendono su chat non fidata", k.store.setToolsEnabled(chatId, true))
+    assertFalse(k.store.chat(chatId)!!.toolsEnabled)
+    val t1 = k.store.turns(chatId).single()
+    assertTrue("untrusted persistito su turno", t1.untrusted)
+    assertNotNull("fence salvato sul turno non fidato", t1.fence)
+
+    // Turno 2 SENZA untrusted nel JSON eredita untrusted=true dalla chat e risigilla il turno 1!
+    val send2 = newId()
+    val start2 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"$send2","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Chi ha scritto?"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    assertEquals("done", k.events(start2.str("requestId")!!).last().str("type"))
+    assertTrue("turno 2 eredita untrusted", k.store.turns(chatId).last().untrusted)
+    assertTrue("tools sempre vuoti", k.model.requests[1].tools.isEmpty())
+    assertTrue("domanda 2 chiusa in <request-...>", Regex("<request-[0-9a-f]+>").containsMatchIn(k.model.sent(1)))
+  }
+
+  @Test
+  fun deduplicatesTurnByRequestId() = runBlocking {
+    val k = buildKit()
+    val chatId = newId()
+    k.db.assistChats().upsert(
+      AssistChatEntity(chatId = chatId, owner = KEYBOARD, ready = true, createdAtMillis = 1_000L, text = true),
+    )
+    val turn = AssistChatTurnEntity(
+      chatId = chatId, seq = 0, createdAtMillis = 2_000L, origin = "pampai",
+      question = "Domanda duplicata?", answer = "Risposta unica.", outcome = "done",
+      untrusted = false, fence = null, requestId = "req-dup-1",
+    )
+    val last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Domanda duplicata?", "Risposta unica.", "done", "req-dup-1")
+    val first = k.store.appendTurn(turn, last)
+    val second = k.store.appendTurn(turn, last)
+    assertNotNull(first)
+    assertEquals("stesso id riga sul duplicato", first!!.id, second!!.id)
+    assertEquals("una sola riga in assist_chat_turns", 1, k.store.turns(chatId).size)
+    assertEquals("questions contato una sola volta", 1, k.store.chat(chatId)!!.questions)
+  }
+
+  @Test
+  fun clearBeforeFirstPutDropsTextChat() = runBlocking {
+    val k = buildKit()
+    // 1. «Togli la cronologia» concorrente fra ready() e il primo put(ready=false, text=true) blocca la chat di testo!
+    val entered = CountDownLatch(1)
+    val release = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready && rec.text) {
+        entered.countDown()
+        release.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val send1 = newId()
+    val asking = async(Dispatchers.IO) {
+      k.call(
+        "assist_ask",
+        """{"protocol":5,"history":"full","sendId":"$send1","chat":{"new":true},"task":{"kind":"answer","input":"Prima domanda pre-put"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      )
+    }
+    assertTrue("askV5 fermo prima del primo put", entered.await(10, TimeUnit.SECONDS))
+    k.revocations.clearAppHistory(KEYBOARD)
+    release.countDown()
+    val accepted = asking.await()
+    val chatId = accepted.str("chatId")!!
+    val end = k.events(accepted.str("requestId")!!).last()
+    assertEquals("failed", end.str("type"))
+    assertNull("chat di testo pre-svuotamento mai apparsa", k.store.chat(chatId))
+    assertTrue("modello mai chiamato", k.model.requests.isEmpty())
+
+    // 2. «Svuota tutto» globale concorrente nello stesso varco blocca la chat di testo!
+    val entered2 = CountDownLatch(1)
+    val release2 = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready && rec.text) {
+        entered2.countDown()
+        release2.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val send2 = newId()
+    val asking2 = async(Dispatchers.IO) {
+      k.call(
+        "assist_ask",
+        """{"protocol":5,"history":"full","sendId":"$send2","chat":{"new":true},"task":{"kind":"answer","input":"Seconda domanda pre-put"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      )
+    }
+    assertTrue(entered2.await(10, TimeUnit.SECONDS))
+    k.repo.deleteAllChats()
+    release2.countDown()
+    val accepted2 = asking2.await()
+    val chatId2 = accepted2.str("chatId")!!
+    assertEquals("failed", k.events(accepted2.str("requestId")!!).last().str("type"))
+    assertNull(k.store.chat(chatId2))
+    assertTrue(k.model.requests.isEmpty())
+
+    // 3. Svuotare un'ALTRA app (NOTES) nello stesso varco lascia intatta la nuova chat di KEYBOARD!
+    val entered3 = CountDownLatch(1)
+    val release3 = CountDownLatch(1)
+    k.store.beforePut = { rec ->
+      if (!rec.ready && rec.text) {
+        entered3.countDown()
+        release3.await(15, TimeUnit.SECONDS)
+      }
+    }
+    val send3 = newId()
+    val asking3 = async(Dispatchers.IO) {
+      k.call(
+        "assist_ask",
+        """{"protocol":5,"history":"full","sendId":"$send3","chat":{"new":true},"task":{"kind":"answer","input":"Domanda intatta"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      )
+    }
+    assertTrue(entered3.await(10, TimeUnit.SECONDS))
+    k.revocations.clearAppHistory(NOTES)
+    release3.countDown()
+    val accepted3 = asking3.await()
+    val chatId3 = accepted3.str("chatId")!!
+    assertEquals("done", k.events(accepted3.str("requestId")!!).last().str("type"))
+    assertTrue(k.store.chat(chatId3)?.ready == true)
+    assertEquals(1, k.model.requests.size)
+  }
+
+  @Test
+  fun continuesTextChatInPampai() = runBlocking {
+    val first = FakeModel(ProviderId.GROQ)
+    val second = FakeModel(ProviderId.GEMINI)
+    val apps = TwoApps(callerBridge = FakeBridge("risultato strumento caller"))
+    val k = buildKit(providers = { listOf(first.ready, second.ready) }, apps = apps)
+    // Crea chat fidata dalla tastiera (turno 1 su first)
+    first.stream = { listOf(FakeModel.text("Prima risposta tastiera."), FakeModel.finish()) }
+    val start1 = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"new":true},"task":{"kind":"answer","input":"Domanda iniziale"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val chatId = start1.str("chatId")!!
+    assertEquals("done", k.events(start1.str("requestId")!!).last().str("type"))
+
+    // 1. check(chatId) == null senza MAI chiamare PampaiAssistFileModels!
+    assertNull(k.service.check(chatId))
+    assertEquals(0, k.fileModelCalls.get())
+
+    // 2. Continua in PampAI: failover su 429 verso second, strumenti spenti di serie, niente "un file" nel systemPrompt, zero memorie!
+    first.stream = { throw AiError.RateLimited(retryAfterSec = 10.0, rateLimit = RateLimitInfo.EMPTY, message = "429") }
+    second.stream = { listOf(FakeModel.text("Continuata in PampAI."), FakeModel.finish()) }
+    val out1 = k.service.ask(chatId, "Seconda domanda da PampAI")
+    assertEquals(AssistFileChatService.Outcome.Done("Continuata in PampAI."), out1)
+    assertEquals("zero chiamate a PampaiAssistFileModels", 0, k.fileModelCalls.get())
+    assertTrue("strumenti spenti di serie", second.requests.last().tools.isEmpty())
+    assertFalse("systemPrompt PampAI non cita file", systemOf(second.requests.last()).contains("un file"))
+    assertEquals("zero memorie create", 0, k.db.memories().observeAll().first().size)
+    assertEquals(2, k.store.turns(chatId).size)
+    assertEquals("pampai", k.store.turns(chatId).last().origin)
+
+    // 3. Chat fidata con strumenti accesi -> ToolsCallerOnly (solo letture app chiamante, niente web)
+    val trustedAppChat = newId()
+    k.db.assistChats().upsert(
+      AssistChatEntity(chatId = trustedAppChat, owner = dev.pampa.pampai.core.assistant.assist.CALLER, ready = true, createdAtMillis = 1_000L, text = true, toolsEnabled = true),
+    )
+    TextGate.authorityOf = { pkg -> if (pkg == dev.pampa.pampai.core.assistant.assist.CALLER) dev.pampa.pampai.core.assistant.assist.CALLER_AUTH else null }
+    first.stream = FakeModel.callThenAnswer(CALLER_READ, "Letto dall'app.")
+    val outTools = k.service.ask(trustedAppChat, "Controlla meteo")
+    assertEquals(AssistFileChatService.Outcome.Done("Letto dall'app."), outTools)
+    assertTrue("strumento caller offerto", first.requests.last().tools.any { it.name == CALLER_READ })
+
+    // 4. Chat non fidata continuata in PampAI: strumenti sempre spenti + promptV3 (<request-…>) + FluidUntrusted
+    val untrustedChat = newId()
+    k.db.assistChats().upsert(
+      AssistChatEntity(chatId = untrustedChat, owner = dev.pampa.pampai.core.assistant.assist.CALLER, ready = true, createdAtMillis = 1_000L, text = true, untrusted = true, toolsEnabled = true),
+    )
+    first.stream = { listOf(FakeModel.text("Risposta sicura."), FakeModel.finish()) }
+    val outUntrusted = k.service.ask(untrustedChat, "Che dice questo testo?")
+    assertEquals(AssistFileChatService.Outcome.Done("Risposta sicura."), outUntrusted)
+    assertTrue("tools sempre vuoti su untrusted", first.requests.last().tools.isEmpty())
+    assertTrue("promptV3 incornicia in <request-...>", Regex("<request-[0-9a-f]+>").containsMatchIn(first.sent(first.requests.lastIndex)))
+
+    // 5. Fila host.chatQueue serializza turno app e turno PampAI (`onQueued` scatta)
+    val gate = CompletableDeferred<Unit>()
+    first.stream = { listOf(FakeModel.text("Fine app."), FakeModel.finish()) }
+    first.onStream = { gate.await() }
+    val queued = AtomicBoolean(false)
+    val appTurn = k.call(
+      "assist_ask",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Turno app lento"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+    )
+    val appReqId = appTurn.str("requestId")!!
+    // Aspetta che la chat sia occupata nella fila
+    val waitDeadline = System.currentTimeMillis() + 5_000
+    while (!k.service.busy(chatId) && System.currentTimeMillis() < waitDeadline) delay(15)
+    assertTrue(k.service.busy(chatId))
+    val pampaiJob = async(Dispatchers.IO) {
+      k.service.ask(chatId, "Turno PampAI in coda", onQueued = { queued.set(true) })
+    }
+    val queueDeadline = System.currentTimeMillis() + 5_000
+    while (!queued.get() && System.currentTimeMillis() < queueDeadline) delay(15)
+    assertTrue("onQueued chiamato", queued.get())
+    first.onStream = {}
+    gate.complete(Unit)
+    assertEquals("done", k.events(appReqId).last().str("type"))
+    assertTrue(pampaiJob.await() is AssistFileChatService.Outcome.Done)
+  }
+
+  @Test
+  fun revocationsAndSweepCleanTextChats() = runBlocking {
+    val k = buildKit()
+    // Conversazione normale di PampAI: non deve MAI essere toccata da nessuna revoca o svuotamento!
+    val normalConvId = k.db.conversations().insert(ConversationEntity(title = "Chat normale", createdAtMillis = 1_000L, updatedAtMillis = 1_000L))
+
+    fun insertTextChat(id: String, owner: String, ready: Boolean = true) = runBlocking {
+      k.db.assistChats().upsert(AssistChatEntity(chatId = id, owner = owner, ready = ready, createdAtMillis = 2_000L, text = true, title = "Titolo $id"))
+      k.db.assistChats().insertTurn(AssistChatTurnEntity(chatId = id, seq = 1, createdAtMillis = 2_000L, origin = "app", question = "D", answer = "R", outcome = "done", untrusted = false, fence = null))
+    }
+
+    // 1. sweepFiles(startup = true) elimina chat text=true ready=false e tiene ready=true
+    val unreadyId = newId()
+    val keepId = newId()
+    insertTextChat(unreadyId, KEYBOARD, ready = false)
+    insertTextChat(keepId, KEYBOARD, ready = true)
+    k.host.sweepFiles(startup = true)
+    assertNull("sweep rimuove text chat non pronta", k.store.chat(unreadyId))
+    assertNotNull("sweep tiene text chat pronta", k.store.chat(keepId))
+
+    // 2. deleteChat rimuove singola text chat e i suoi turni
+    assertTrue(k.repo.deleteChat(keepId))
+    assertNull(k.store.chat(keepId))
+    assertTrue(k.store.turns(keepId).isEmpty())
+
+    // 3. clearAppHistory («Togli la cronologia») rimuove text chat dell'app, lascia altre app e conversations
+    val kb1 = newId()
+    val notes1 = newId()
+    insertTextChat(kb1, KEYBOARD)
+    insertTextChat(notes1, NOTES)
+    k.revocations.clearAppHistory(KEYBOARD)
+    assertNull(k.store.chat(kb1))
+    assertNotNull(k.store.chat(notes1))
+    assertNotNull("conversations intatta", k.db.conversations().get(normalConvId))
+
+    // 4. forgetApp («Dimentica l'app») rimuove text chat dell'app e revoca consensi
+    val kb2 = newId()
+    insertTextChat(kb2, KEYBOARD)
+    k.revocations.forgetApp(KEYBOARD)
+    assertNull(k.store.chat(kb2))
+    assertNotNull("conversations intatta", k.db.conversations().get(normalConvId))
+
+    // 5. deleteAllChats («Svuota tutto») rimuove tutte le text chat senza toccare conversations
+    val kb3 = newId()
+    insertTextChat(kb3, KEYBOARD)
+    k.repo.deleteAllChats()
+    assertTrue(k.store.chats().isEmpty())
+    assertNotNull("conversations intatta dopo Svuota tutto", k.db.conversations().get(normalConvId))
+  }
+
+  private fun newId(): String = "id" + UUID.randomUUID().toString().replace("-", "").take(20)
+
+  private companion object {
+    const val KEYBOARD = AiAssistPolicy.KeyboardPackage
+    const val NOTES = "dev.pampa.pampanotes"
+  }
+}

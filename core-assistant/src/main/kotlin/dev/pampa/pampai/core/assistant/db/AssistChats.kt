@@ -154,6 +154,10 @@ interface AssistChatDao {
   @Query("UPDATE assist_chats SET fileTokens = :tokens WHERE chatId = :chatId")
   suspend fun setFileTokens(chatId: String, tokens: Int)
 
+  /** F12.pampai.4c: salva il titolo di una chat di testo una sola volta, alla prima domanda (se ancora assente). */
+  @Query("UPDATE assist_chats SET title = :title WHERE chatId = :chatId AND title IS NULL")
+  suspend fun setTitleIfAbsent(chatId: String, title: String): Int
+
   @Query(
     "UPDATE assist_chats SET questions = questions + 1, lastAtMillis = :atMillis, lastQuestion = :question, lastAnswer = :answer, " +
       "lastOutcome = :outcome, lastRequestId = :requestId WHERE chatId = :chatId",
@@ -171,6 +175,10 @@ interface AssistChatDao {
   /** L4: il numero del turno della domanda [requestId] nella chat, se c'e'. */
   @Query("SELECT MAX(seq) FROM assist_chat_turns WHERE chatId = :chatId AND requestId = :requestId")
   suspend fun turnSeq(chatId: String, requestId: String): Int?
+
+  /** F12.pampai.4c: deduplicazione turno per `(chatId, requestId)` dentro la transazione di `appendTurn`. */
+  @Query("SELECT * FROM assist_chat_turns WHERE chatId = :chatId AND requestId = :requestId LIMIT 1")
+  suspend fun turnByRequestId(chatId: String, requestId: String): AssistChatTurnEntity?
 
   @Query("SELECT * FROM assist_chat_turns WHERE chatId = :chatId ORDER BY seq ASC, id ASC")
   suspend fun turns(chatId: String): List<AssistChatTurnEntity>

@@ -20,7 +20,7 @@ import org.robolectric.annotation.Config
 
 /**
  * F12.pampai.4a1 · Il manifest dell'ospite: il `<provider>` nel processo principale, esportato **senza** permesso, col
- * meta-data `ASSIST_HOST = 4` (F12.pampai.4b); l'Activity di passaggio esportata, trasparente, fuori dai recenti, senza storia, **non**
+ * meta-data `ASSIST_HOST = 5` (F12.pampai.4c); l'Activity di passaggio esportata, trasparente, fuori dai recenti, senza storia, **non**
  * `singleTask` (il sistema deve dire chi chiama), con le due azioni dell'engine. Il manifest letto e' quello fuso della
  * build di prova (debug); le varianti `prova` e `release` non toccano questi elementi (lo dice [manifestOverlays]) e i
  * loro manifest fusi si controllano dopo la build (rapporto F4a1).
@@ -43,8 +43,8 @@ class AssistManifestTest {
     assertNull("nessun permesso: il cancello e' in trustedCaller", info.readPermission)
     assertNull(info.writePermission)
     assertEquals("nel processo principale", context.applicationInfo.processName, info.processName)
-    // F12.pampai.4b: il protocollo 4 (i file e le chat di Archive).
-    assertEquals(4, info.metaData?.getInt("dev.antigravity.fluidengine.ai.ASSIST_HOST", -1))
+    // F12.pampai.4c: il protocollo 5 (la tastiera: chat di testo, scrittura, dettatura).
+    assertEquals(5, info.metaData?.getInt("dev.antigravity.fluidengine.ai.ASSIST_HOST", -1))
   }
 
   @Test

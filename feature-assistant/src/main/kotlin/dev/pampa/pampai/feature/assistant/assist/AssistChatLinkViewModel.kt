@@ -9,13 +9,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * F12.pampai.4b · `OPEN_ASSIST_CHAT`: la chat che l'Activity di passaggio chiede di aprire c'e' ed e' pronta? (L'Activity
- * ha gia' controllato che sia dell'app che chiede.) Una chat di testo del protocollo 5 non si apre qui.
+ * F12.pampai.4b/4c · `OPEN_ASSIST_CHAT`: la chat che l'Activity di passaggio chiede di aprire c'e' ed e' pronta?
+ * (L'Activity ha gia' controllato che sia dell'app che chiede.) Accetta sia chat con file (v4) sia chat di testo (v5).
  */
 @HiltViewModel
 class AssistChatLinkViewModel @Inject constructor(private val store: AssistChatStore) : ViewModel() {
   suspend fun ready(chatId: String): Boolean = try {
-    withContext(Dispatchers.IO) { store.chat(chatId)?.let { it.ready && !it.text } == true }
+    withContext(Dispatchers.IO) { store.chat(chatId)?.ready == true }
   } catch (e: CancellationException) {
     throw e
   } catch (ignored: Exception) {

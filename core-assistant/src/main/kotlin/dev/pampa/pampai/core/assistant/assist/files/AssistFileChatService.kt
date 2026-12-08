@@ -96,12 +96,19 @@ class AssistFileChatService internal constructor(
     data class PersistenceFailed(val answer: String) : Outcome
   }
 
-  /** Il modello di adesso legge la chat? Null se si' (o se nessun servizio e' verificato); l'errore di `formFor` se no. */
-  suspend fun check(chatId: String): AiAssistError? = check(chatId, choose(chatId))
+  /** Il modello di adesso legge la chat? Null se si' (o per chat di testo, o se nessun servizio e' verificato). */
+  suspend fun check(chatId: String): AiAssistError? {
+    val chat = store.chat(chatId) ?: return AiAssistError(AiAssistError.ChatNotFound)
+    if (chat.text) return null
+    val file = chat.toRecord().file?.takeUnless { gone(it, clock()) } ?: return null
+    val caps = choose(chatId)?.capabilities ?: return null
+    return AiAssistFileChecks.formFor(file, caps)
+  }
 
   /** Variante con decisione [choice] gia' presa (evita scelte ripetute in `refresh`). */
   suspend fun check(chatId: String, choice: PampaiAssistFileModels.Choice?): AiAssistError? {
     val chat = store.chat(chatId) ?: return AiAssistError(AiAssistError.ChatNotFound)
+    if (chat.text) return null
     val file = chat.toRecord().file?.takeUnless { gone(it, clock()) } ?: return null
     val caps = choice?.capabilities ?: return null
     return AiAssistFileChecks.formFor(file, caps)
@@ -123,7 +130,10 @@ class AssistFileChatService internal constructor(
     val text = question.trim()
     if (text.isEmpty()) return Outcome.Failed(AiAssistError.Failed)
     return host().chatQueue.withChat(chatId, onQueued = onQueued) {
-      val chat = store.chat(chatId)?.takeIf { it.ready && !it.text } ?: return@withChat Outcome.NotFound
+      val chat = store.chat(chatId)?.takeIf { it.ready } ?: return@withChat Outcome.NotFound
+      if (chat.text) {
+        return@withChat askTextChat(chat, text, onText)
+      }
       val now = clock()
       var current = chat.toRecord().file
       if (current != null && gone(current, now)) {
@@ -193,6 +203,65 @@ class AssistFileChatService internal constructor(
       } catch (e: Throwable) {
         Outcome.Failed(AiAssistError.Failed)
       }
+    }
+  }
+
+  /**
+   * F12.pampai.4c · «Continua in PampAI» per una **chat di testo** (`chat.text == true`, protocollo 5): nessuna chiamata
+   * a `PampaiAssistFileModels`, `formFor`, `fileKeepDays` o `AssistFileChoice`. Strumenti spenti di serie; solo se fidata
+   * e accesi `ToolsCallerOnly`. In una chat non fidata usa `AiAssistWriting.promptV3` + `FluidUntrusted(..., tools = false)`.
+   */
+  private suspend fun askTextChat(
+    chat: dev.pampa.pampai.core.assistant.db.AssistChatEntity,
+    text: String,
+    onText: (String) -> Unit,
+  ): Outcome {
+    val caller = callerOf(chat.owner)
+    val task = AiAssistTask.answer(text)
+    val untrusted = chat.untrusted
+    val prompt = if (untrusted) AiAssistWriting.promptV3(task, page = null, untrusted = true) else null
+    val tools = if (chat.toolsEnabled && !untrusted) AiAssistRequest.ToolsCallerOnly else AiAssistRequest.ToolsNone
+    val call = AiAssistCall(
+      requestId = UUID.randomUUID().toString(),
+      caller = caller,
+      task = task,
+      page = null,
+      tools = tools,
+      language = LANGUAGE,
+      timeoutMillis = TIMEOUT_MILLIS,
+      chat = AiAssistChatTurn(
+        chatId = chat.chatId,
+        newChat = false,
+        file = null,
+        textChars = null,
+        intro = null,
+        origin = AiAssistChatTurn.OriginPampai,
+      ),
+      history = AiAssistRequest.HistoryFull,
+      prompt = prompt,
+      untrusted = untrusted,
+    )
+    val sink = CollectingSink(onText)
+    return try {
+      withTimeout(TIMEOUT_MILLIS) {
+        if (untrusted) {
+          val mark = FluidUntrusted(caller.packageName, caller.toolsAuthority, prompt?.fence ?: AiAssistWriting.newFence(), tools = false)
+          withContext(mark) { executor().execute(call, sink) }
+        } else {
+          executor().execute(call, sink)
+        }
+      }
+      Outcome.Done(sink.text)
+    } catch (e: TimeoutCancellationException) {
+      Outcome.Failed(AiAssistError.Timeout)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: AssistFilePersistenceException) {
+      Outcome.PersistenceFailed(sink.text)
+    } catch (e: AiAssistException) {
+      Outcome.Failed(e.error.code)
+    } catch (e: Throwable) {
+      Outcome.Failed(AiAssistError.Failed)
     }
   }
 

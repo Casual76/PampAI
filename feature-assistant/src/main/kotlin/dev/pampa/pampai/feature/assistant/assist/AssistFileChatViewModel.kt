@@ -26,11 +26,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * F12.pampai.4b · La pagina della chat dei file: la riga di `assist_chats` e i turni dal database, in tempo reale; le
@@ -58,6 +60,7 @@ class AssistFileChatViewModel internal constructor(
   private val modelNameOf: suspend (chatId: String) -> String? = { null },
   private val clock: () -> Long = System::currentTimeMillis,
   private val inspectModel: (suspend (chatId: String) -> ModelSnapshot)? = null,
+  private val isTextChat: (suspend (chatId: String) -> Boolean)? = null,
 ) : ViewModel() {
 
   internal data class ModelSnapshot(val switch: AiAssistError?, val cost: String?, val modelName: String?)
@@ -83,12 +86,18 @@ class AssistFileChatViewModel internal constructor(
     costOf = { id -> models.choose(id)?.capabilities?.cost },
     modelNameOf = { id -> models.choose(id)?.let { it.info?.displayName?.takeIf { name -> name.isNotBlank() } ?: it.model } },
     inspectModel = { id ->
-      val choice = models.choose(id)
-      val switch = service.check(id, choice)
-      val cost = choice?.capabilities?.cost
-      val name = choice?.let { it.info?.displayName?.takeIf { n -> n.isNotBlank() } ?: it.model }
-      ModelSnapshot(switch, cost, name)
+      val chat = store.chat(id)
+      if (chat == null || chat.text) {
+        ModelSnapshot(null, null, null)
+      } else {
+        val choice = models.choose(id)
+        val switch = service.check(id, choice)
+        val cost = choice?.capabilities?.cost
+        val name = choice?.let { it.info?.displayName?.takeIf { n -> n.isNotBlank() } ?: it.model }
+        ModelSnapshot(switch, cost, name)
+      }
     },
+    isTextChat = { id -> store.chat(id)?.text == true },
   )
 
   /** Quello che la pagina sa oltre al database: la domanda in corso, l'errore, il modello che non legge la chat. */
@@ -106,6 +115,7 @@ class AssistFileChatViewModel internal constructor(
     val tick: Int = 0,
   )
 
+  private val chatFlowRef = chatFlow
   private val vmId = UUID.randomUUID().toString()
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val keepDays = runCatching { hostProvider().fileKeepDays }.getOrDefault(AiAssistFileCapabilities.DefaultKeepDays)
@@ -120,8 +130,8 @@ class AssistFileChatViewModel internal constructor(
       AssistFileChatUi(chatId = chatId, app = chat?.owner.orEmpty(), appLabel = "", fileName = "", missing = true, vmId = vmId)
     } else {
       val label = metaCache.resolve(chat.owner).label
-      val switch = switchOf(l.switch)
-      assistFileChatUi(chat, turns, label, keepDays, l.cost, now = clock()).copy(
+      val switch = if (chat.text) null else switchOf(l.switch)
+      assistFileChatUi(chat, turns, label, keepDays, if (chat.text) null else l.cost, now = clock()).copy(
         switchReason = switch?.first,
         pageLimit = switch?.second,
         busy = l.busy,
@@ -129,7 +139,7 @@ class AssistFileChatViewModel internal constructor(
         streaming = l.streaming,
         error = l.error,
         notice = l.notice,
-        modelName = l.modelName,
+        modelName = if (chat.text) null else l.modelName,
         sent = l.sent,
         vmId = vmId,
       )
@@ -148,7 +158,15 @@ class AssistFileChatViewModel internal constructor(
    */
   fun refresh() {
     viewModelScope.launch {
-      val snapshot = if (inspectModel != null) {
+      // F12.pampai.4c: una chat di testo non ha allegati ne' modello file — non interroga PampaiAssistFileModels.
+      val textOnly = if (isTextChat != null) {
+        runCatching { withContext(Dispatchers.IO) { isTextChat.invoke(chatId) } }.getOrDefault(false)
+      } else {
+        runCatching { withTimeoutOrNull(200L) { chatFlowRef.first() }?.text == true }.getOrDefault(false)
+      }
+      val snapshot = if (textOnly) {
+        ModelSnapshot(null, null, null)
+      } else if (inspectModel != null) {
         runCatching { withContext(Dispatchers.IO) { inspectModel.invoke(chatId) } }.getOrNull()
       } else {
         val switch = runCatching { withContext(Dispatchers.IO) { check(chatId) } }.getOrNull()
@@ -187,7 +205,7 @@ class AssistFileChatViewModel internal constructor(
         when (outcome) {
           is AssistFileChatService.Outcome.Done -> l.copy(switch = null, sent = l.sent + 1)
           is AssistFileChatService.Outcome.Blocked -> l.copy(switch = outcome.error)
-          is AssistFileChatService.Outcome.Failed -> l.copy(error = failureText(outcome.code))
+          is AssistFileChatService.Outcome.Failed -> l.copy(error = failureText(outcome.code, isText = state.value.isText))
           AssistFileChatService.Outcome.NotFound -> l.copy(deleted = true)
           is AssistFileChatService.Outcome.PersistenceFailed -> l.copy(error = PERSISTENCE_FAILED)
         }.copy(busy = false, queued = false, streaming = null)
@@ -234,9 +252,13 @@ class AssistFileChatViewModel internal constructor(
     /** L'argomento della rotta (`assist-chat/{chatId}`). */
     const val CHAT_ID = "chatId"
 
-    internal fun failureText(code: String): String = when (code) {
+    internal fun failureText(code: String, isText: Boolean = false): String = when (code) {
       AiAssistError.LimitReached -> "Hai raggiunto il limite di spesa o di domande: riprova più tardi."
-      AiAssistError.NotReady -> "Aria non è pronta: controlla le chiavi e il modello per i documenti."
+      AiAssistError.NotReady -> if (isText) {
+        "Aria non è pronta: controlla le chiavi nelle impostazioni."
+      } else {
+        "Aria non è pronta: controlla le chiavi e il modello per i documenti."
+      }
       AiAssistError.Timeout -> "Aria ci ha messo troppo: riprova."
       AiAssistError.FileExpired -> "La copia del file non c'è più: la chat continua senza il file."
       else -> "Aria non è riuscita a rispondere: riprova."
