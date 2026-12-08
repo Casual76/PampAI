@@ -45,6 +45,7 @@ import dev.pampa.pampai.core.assistant.assist.files.AssistFileChatService
 import dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
+import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_TEXT
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
@@ -262,6 +263,7 @@ class AssistChatImportEndToEndTest {
     dbName: String = "import-19-${UUID.randomUUID()}.db",
     deleteOnClose: Boolean = true,
     clock: () -> Long = System::currentTimeMillis,
+    providerId: ProviderId = ProviderId.GROQ,
   ): Kit {
     context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE).edit().clear().commit()
     val db = Room.databaseBuilder(context, PampaiDatabase::class.java, dbName)
@@ -278,7 +280,7 @@ class AssistChatImportEndToEndTest {
       clock = clock,
     )
     val importer = PampaiAssistChatImporter(store, clock = clock)
-    val model = FakeModel()
+    val model = FakeModel(providerId)
     val fileTurns = AssistFileTurns(
       chats = store,
       model = { error("PampaiAssistFileModels non serve alle chat importate") },
@@ -633,7 +635,7 @@ class AssistChatImportEndToEndTest {
 
     // Sol #3 + Opus N1/N2: verifica TUTTI e 3 i percorsi dell'engine (`replay`, `compact`, `shortened`) sullo stesso filo.
     val doneStored = stored.filter { it.outcome == "done" }
-    val conv = AssistExecutor.buildTextChatConversation(chat.createdAtMillis, doneStored, ProviderId.GROQ)
+    val conv = AssistExecutor.buildTextChatConversation(chat.createdAtMillis, doneStored, ProviderId.GROQ, sourceKind = chat.sourceKind)
     val expectedTokens = listOf("A0", "U1", "A1", "U1", "A1", "U2", "U3", "A3", "A4", "U5")
     fun checkHistoryMessages(label: String, msgs: List<Message>) {
       assertTrue("$label: mai User vuoto: $msgs", msgs.filterIsInstance<Message.User>().none { it.text.isBlank() })
@@ -934,18 +936,30 @@ class AssistChatImportEndToEndTest {
     assertTrue("JSON > 2,5 MiB (${encoded.encodeToByteArray().size} B)", encoded.encodeToByteArray().size > 2_500_000)
 
     val k1 = buildKit(dbName = dbName, deleteOnClose = false)
-    // 2) Legge davvero le stringhe SQL compilate nel bytecode del DAO e dell'implementazione Room KSP: nessuna SELECT
-    //    puo' proiettare `*` o la colonna `turnsJson` intera (solo `length`/`CAST`/`substr`).
-    val daoSql = (utf8ConstantsOf(AssistImportedThreadDao::class.java) + utf8ConstantsOf(k1.db.assistImportedThreads()::class.java))
-      .map { it.replace(Regex("\\s+"), " ").trim() }
-      .filter { it.startsWith("SELECT ", ignoreCase = true) && it.contains("assist_imported_threads", ignoreCase = true) }
-      .distinct()
-    assertTrue("attese almeno 4 SELECT su assist_imported_threads nel bytecode DAO, trovate ${daoSql.size}", daoSql.size >= 4)
-    val badSql = daoSql.filter { sql ->
-      Regex("(?i)SELECT\\s+(?:DISTINCT\\s+)?(?:[\\w`]+\\.)?\\*").containsMatchIn(sql) ||
-        Regex("(?i)(?:SELECT(?:\\s+DISTINCT)?|,)\\s*`?turnsJson`?\\b").containsMatchIn(sql)
+    // 2) Legge davvero le stringhe SQL compilate sia nel bytecode del DAO sia nell'implementazione generata da Room KSP:
+    //    entrambe devono esporre le 4 SELECT attese, e nella lista proiezioni `SELECT … FROM` sono ammesse solo le
+    //    espressioni limitate (`length`/`CAST … AS BLOB` dentro `length`/`instr`/`substr`), mai `*` ne' `turnsJson` nudo
+    //    (chiude anche N4-a: `t.turnsJson`, `owner, t.*`, `CAST(turnsJson AS BLOB)` o `turnsJson || ''`).
+    fun checkDaoSelects(label: String, clazz: Class<*>) {
+      val selects = utf8ConstantsOf(clazz)
+        .map { it.replace(Regex("\\s+"), " ").trim() }
+        .filter { it.startsWith("SELECT ", ignoreCase = true) && it.contains("assist_imported_threads", ignoreCase = true) }
+        .distinct()
+      assertTrue("$label: attese almeno 4 SELECT su assist_imported_threads, trovate ${selects.size}", selects.size >= 4)
+      val selectHead = Regex("(?i)^SELECT\\s+(.+?)\\s+FROM\\s+")
+      val badSql = selects.filter { sql ->
+        val projection = selectHead.find(sql)?.groupValues?.get(1) ?: return@filter true
+        val stripped = projection
+          .replace(Regex("(?i)length\\s*\\(\\s*CAST\\s*\\(\\s*`?turnsJson`?\\s+AS\\s+BLOB\\s*\\)\\s*\\)"), "<ok>")
+          .replace(Regex("(?i)instr\\s*\\(\\s*CAST\\s*\\(\\s*`?turnsJson`?\\s+AS\\s+BLOB\\s*\\)\\s*,\\s*X'00'\\s*\\)"), "<ok>")
+          .replace(Regex("(?i)length\\s*\\(\\s*`?turnsJson`?\\s*\\)"), "<ok>")
+          .replace(Regex("(?i)substr\\s*\\(\\s*`?turnsJson`?\\s*,\\s*(?::\\w+|\\?|\\d+)\\s*,\\s*(?::\\w+|\\?|\\d+)\\s*\\)"), "<ok>")
+        "*" in stripped || stripped.contains("turnsJson", ignoreCase = true)
+      }
+      assertTrue("$label non deve mai proiettare * o turnsJson intero: $badSql", badSql.isEmpty())
     }
-    assertTrue("AssistImportedThreadDao non deve mai selezionare turnsJson intero: $badSql", badSql.isEmpty())
+    checkDaoSelects("AssistImportedThreadDao", AssistImportedThreadDao::class.java)
+    checkDaoSelects("AssistImportedThreadDao_Impl", k1.db.assistImportedThreads()::class.java)
 
     assertEquals(1, k1.import(huge).imported)
     val firstChatId = k1.chat("cv-gigante")!!.chatId
@@ -1294,7 +1308,7 @@ class AssistChatImportEndToEndTest {
     assertEquals("DB conserva risposta verbatim", padded, storedTurns.first().answer)
     assertEquals("fotografia conserva risposta verbatim", padded, PampaiAssistChatImporter.decodeTurns(k.row("cv-spazi")!!.turnsJson).first().text)
 
-    val conv = AssistExecutor.buildTextChatConversation(chat.createdAtMillis, storedTurns, ProviderId.GROQ)
+    val conv = AssistExecutor.buildTextChatConversation(chat.createdAtMillis, storedTurns, ProviderId.GROQ, sourceKind = chat.sourceKind)
     val compacted = HistoryCompactor.compact(conv, budgetTokens = 100_000)
     val assistants = compacted.filterIsInstance<Message.Assistant>()
     assertEquals(2, assistants.size)
@@ -1328,7 +1342,7 @@ class AssistChatImportEndToEndTest {
         untrusted = false, fence = null,
       )
     }
-    val convU = AssistExecutor.buildTextChatConversation(1L, userOrphans, ProviderId.GROQ)
+    val convU = AssistExecutor.buildTextChatConversation(1L, userOrphans, ProviderId.GROQ, sourceKind = ASSIST_SOURCE_IMPORT)
     assertEquals("4096 scambi separati", 4_096, convU.exchanges.size)
     assertTrue("nessuno scambio gigante", convU.exchanges.all { it.question.length < 2_000 && it.answer.length < 100 })
     assertTrue("G3-02: prefisso vecchio pre-coperto (User)", HistoryCompactor.covered(convU) > 4_000)
@@ -1348,7 +1362,7 @@ class AssistChatImportEndToEndTest {
         untrusted = false, fence = null,
       )
     }
-    val convA = AssistExecutor.buildTextChatConversation(1L, asstOrphans, ProviderId.GROQ)
+    val convA = AssistExecutor.buildTextChatConversation(1L, asstOrphans, ProviderId.GROQ, sourceKind = ASSIST_SOURCE_IMPORT)
     assertEquals("4096 scambi separati Assistant", 4_096, convA.exchanges.size)
     assertTrue("nessuno scambio gigante Assistant", convA.exchanges.all { it.answer.length < 2_000 && it.question.length < 100 })
     assertTrue("G3-02: prefisso vecchio pre-coperto (Assistant)", HistoryCompactor.covered(convA) > 4_000)
@@ -1412,9 +1426,11 @@ class AssistChatImportEndToEndTest {
 
       val streamReqs = k.model.requests.drop(streamBefore)
       assertTrue("richiesta chat finale inviata per $id", streamReqs.isNotEmpty())
+      streamReqs.forEach { req ->
+        val reqChars = totalChars(req)
+        assertTrue("G3-02: ogni richiesta stream $id sotto budget ($reqChars char)", reqChars <= 25_000)
+      }
       val finalReq = streamReqs.last()
-      val finalChars = totalChars(finalReq)
-      assertTrue("G3-02: richiesta finale $id sotto budget ($finalChars char)", finalChars <= 25_000)
       assertTrue("nessun User vuoto in stream $id", finalReq.messages.filterIsInstance<Message.User>().none { it.text.isBlank() })
       assertTrue("nessun Assistant vuoto in stream $id", finalReq.messages.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() })
       val allFinalText = finalReq.messages.joinToString("\n") { m ->
@@ -1427,6 +1443,103 @@ class AssistChatImportEndToEndTest {
       assertTrue("coda piu' recente preservata in $id", "${prefix}4095-" in allFinalText)
       assertEquals("tutti i 4.096 turni originali + 1 nuovo in Room per $id", 4_097, k.turns(chatId).size)
     }
+  }
+
+  @Test
+  fun textChatPreservesContextWithinBudget() = runBlocking {
+    // G4-01 (Sol + Opus): una chat di testo `.4c` (`sourceKind = assist_text`, senza import) NON deve mai subire il
+    // pre-digest locale a 16.000 caratteri: quando la storia sta nel budget del fornitore, i riferimenti oltre il
+    // carattere 400 (o testi incollati da 12.000 char su Gemini) devono arrivare interi al modello con `summary == null`.
+    fun messagesText(req: ChatRequest): String = req.messages.joinToString("\n") { m ->
+      when (m) {
+        is Message.User -> m.text
+        is Message.Assistant -> m.text.orEmpty()
+        else -> ""
+      }
+    }
+
+    // 1) Controesempio Groq (Sol): 11 scambi x (450 D + 1.000 R) + 12o scambio (10 + 10) = ~4.655 token <= 5.000 Groq,
+    //    ma 11 x 1.474 = 16.214 > MAX_SUMMARY_INPUT_CHARS. Il riferimento al char 800 del 1o turno deve arrivare intero.
+    val kGroq = buildKit(providerId = ProviderId.GROQ)
+    val groqCompletes = CopyOnWriteArrayList<ChatRequest>()
+    kGroq.model.onComplete = { req -> groqCompletes += req }
+    val groqChatId = "text-4c-groq"
+    kGroq.db.assistChats().upsert(
+      AssistChatEntity(
+        chatId = groqChatId, owner = KEYBOARD, ready = true, createdAtMillis = 1_000L,
+        text = true, untrusted = false, sourceKind = ASSIST_SOURCE_TEXT, title = "Chat .4c Groq", questions = 12,
+      ),
+    )
+    val groqAnswerWithMarker = "a".repeat(790) + "RIF-GROQ-800" + "b".repeat(198)
+    assertEquals(1_000, groqAnswerWithMarker.length)
+    repeat(11) { i ->
+      kGroq.db.assistChats().insertTurn(
+        AssistChatTurnEntity(
+          chatId = groqChatId, seq = i + 1, createdAtMillis = 1_000L + i,
+          origin = AiAssistChatTurn.OriginApp,
+          question = "q".repeat(450),
+          answer = if (i == 0) groqAnswerWithMarker else "r".repeat(1_000),
+          outcome = "done", untrusted = false, fence = null,
+        ),
+      )
+    }
+    kGroq.db.assistChats().insertTurn(
+      AssistChatTurnEntity(
+        chatId = groqChatId, seq = 12, createdAtMillis = 1_012L,
+        origin = AiAssistChatTurn.OriginApp, question = "q".repeat(10), answer = "r".repeat(10),
+        outcome = "done", untrusted = false, fence = null,
+      ),
+    )
+    val groqConv = AssistExecutor.buildTextChatConversation(
+      1_000L, kGroq.turns(groqChatId), ProviderId.GROQ, sourceKind = ASSIST_SOURCE_TEXT,
+    )
+    assertNull("G4-01: .4c non deve avere summary pre-popolato su Groq", groqConv.summary)
+    val groqOutcome = kGroq.service.ask(groqChatId, "Qual era il riferimento?")
+    assertTrue("esito Done .4c Groq: $groqOutcome", groqOutcome is AssistFileChatService.Outcome.Done)
+    assertTrue("G4-01: nessun riepilogo remoto quando .4c sta nel budget Groq", groqCompletes.isEmpty())
+    assertTrue(
+      "G4-01: riferimento al char 800 del 1o turno intatto nella richiesta Groq",
+      "RIF-GROQ-800" in messagesText(kGroq.model.requests.last()),
+    )
+
+    // 2) Controesempio Gemini / finestra ampia (Opus): 1o turno con 12.000 char incollati + 4.000 risposta, 2o turno
+    //    200 + 3.000 (~5.500 token << 60.000 Gemini). Tutto il 1o turno deve arrivare intatto senza pre-digest.
+    val kGem = buildKit(providerId = ProviderId.GEMINI)
+    val gemCompletes = CopyOnWriteArrayList<ChatRequest>()
+    kGem.model.onComplete = { req -> gemCompletes += req }
+    val gemChatId = "text-4c-gemini"
+    kGem.db.assistChats().upsert(
+      AssistChatEntity(
+        chatId = gemChatId, owner = KEYBOARD, ready = true, createdAtMillis = 2_000L,
+        text = true, untrusted = false, sourceKind = ASSIST_SOURCE_TEXT, title = "Chat .4c Gemini", questions = 2,
+      ),
+    )
+    val pasted = "t".repeat(11_900) + "RIF-GEMINI-INCOLLATO" + "t".repeat(80)
+    val longAns = "r".repeat(3_900) + "RIF-GEMINI-RISPOSTA" + "r".repeat(81)
+    kGem.db.assistChats().insertTurn(
+      AssistChatTurnEntity(
+        chatId = gemChatId, seq = 1, createdAtMillis = 2_001L,
+        origin = AiAssistChatTurn.OriginApp, question = pasted, answer = longAns,
+        outcome = "done", untrusted = false, fence = null,
+      ),
+    )
+    kGem.db.assistChats().insertTurn(
+      AssistChatTurnEntity(
+        chatId = gemChatId, seq = 2, createdAtMillis = 2_002L,
+        origin = AiAssistChatTurn.OriginApp, question = "d".repeat(200), answer = "s".repeat(3_000),
+        outcome = "done", untrusted = false, fence = null,
+      ),
+    )
+    val gemConv = AssistExecutor.buildTextChatConversation(
+      2_000L, kGem.turns(gemChatId), ProviderId.GEMINI, sourceKind = ASSIST_SOURCE_TEXT,
+    )
+    assertNull("G4-01: .4c non deve avere summary pre-popolato su Gemini", gemConv.summary)
+    val gemOutcome = kGem.service.ask(gemChatId, "Cosa dice nel secondo paragrafo?")
+    assertTrue("esito Done .4c Gemini: $gemOutcome", gemOutcome is AssistFileChatService.Outcome.Done)
+    assertTrue("G4-01: nessun riepilogo remoto quando .4c sta nel budget Gemini", gemCompletes.isEmpty())
+    val gemSent = messagesText(kGem.model.requests.last())
+    assertTrue("G4-01: testo incollato 12k intatto su Gemini", "RIF-GEMINI-INCOLLATO" in gemSent)
+    assertTrue("G4-01: risposta 4k del 1o turno intatta su Gemini", "RIF-GEMINI-RISPOSTA" in gemSent)
   }
 
   private companion object {

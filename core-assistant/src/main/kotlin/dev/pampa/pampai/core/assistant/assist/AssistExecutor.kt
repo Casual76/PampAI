@@ -18,6 +18,7 @@ import dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns
 import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
 import dev.pampa.pampai.core.assistant.assist.texts.TextLanguageDetector
 import java.util.concurrent.atomic.AtomicBoolean
+import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -568,7 +569,7 @@ class AssistExecutor internal constructor(
   private suspend fun textChatPlan(chat: AiAssistChatTurn, store: AssistChatStore): TextChatPlan {
     val entity = store.chat(chat.chatId)
     val doneTurns = store.turns(chat.chatId).filter { it.outcome == AiAssistHistoryEntry.OutcomeDone }
-    return TextChatPlan(entity?.createdAtMillis ?: clock(), doneTurns)
+    return TextChatPlan(entity?.createdAtMillis ?: clock(), doneTurns, sourceKind = entity?.sourceKind)
   }
 
   /**
@@ -969,17 +970,19 @@ class AssistExecutor internal constructor(
   internal class TextChatPlan(
     val createdAtMillis: Long,
     val doneTurns: List<AssistChatTurnEntity>,
+    val sourceKind: String? = null,
   ) {
     /**
      * F12.pampai.19: costruisce la [Conversation] in memoria con uno scambio separato per turno non vuoto (segnaposto
-     * neutro se manca domanda o risposta, `trimStart()` in memoria senza alterare il DB) e pre-riassunto locale dei
-     * turni piu' vecchi quando la parte riassumibile supera [MAX_SUMMARY_INPUT_CHARS].
+     * neutro se manca domanda o risposta, `trimStart()` in memoria senza alterare il DB). Solo per i fili importati
+     * (`sourceKind == ASSIST_SOURCE_IMPORT`, G4-01) applica il pre-riassunto locale dei turni piu' vecchi quando la parte
+     * riassumibile supera [MAX_SUMMARY_INPUT_CHARS]; le chat di testo .4c restano governate dal budget dell'engine.
      */
     fun toConversation(
       providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
       language: String = "it",
     ): Conversation =
-      buildTextChatConversation(createdAtMillis, doneTurns, providerId, language)
+      buildTextChatConversation(createdAtMillis, doneTurns, providerId, language, sourceKind)
   }
 
   /** L8: a cosa vale un numero di gettoni del file: la forma, il modello, la copia e (per il testo) quanto ne va. */
@@ -1369,19 +1372,21 @@ class AssistExecutor internal constructor(
     private const val DIGEST_TAIL_EXCHANGES = 200
 
     /**
-     * F12.pampai.19 (Sol #3 / G2-01 / G2-02 / G3-02, Opus N1/N2/N3-b): ricostruisce la [Conversation] in memoria dai
-     * turni riusciti in O(N) con **uno scambio separato per turno** (mai accorpamenti non limitati) e `trimStart()` su
-     * domanda e risposta in memoria (cosi' `compact` con `answer.take(600)` non produce mai una stringa di soli spazi
-     * anche se una risposta importata comincia con 600 spazi; i turni Room e la fotografia `turnsJson` restano verbatim).
-     * Ogni scambio ha domanda e risposta non vuote e alternanza `User -> Assistant` su `replay`, `compact` e `shortened`.
-     * Quando gli scambi prima dell'ultimo superano [MAX_SUMMARY_INPUT_CHARS], imposta [Conversation.summary] con il
-     * digest locale dell'engine cosi' anche `longHistory = true` mantiene strettamente limitato l'ingresso del riepilogo.
+     * F12.pampai.19 (Sol #3 / G2-01 / G2-02 / G3-02 / G4-01, Opus N1/N2/N3-b): ricostruisce la [Conversation] in
+     * memoria dai turni riusciti in O(N) con **uno scambio separato per turno** (mai accorpamenti non limitati) e
+     * `trimStart()` su domanda e risposta in memoria (cosi' `compact` con `answer.take(600)` non produce mai una stringa
+     * di soli spazi anche se una risposta importata comincia con 600 spazi; i turni Room e la fotografia `turnsJson`
+     * restano verbatim). Ogni scambio ha domanda e risposta non vuote e le coppie alternano `User -> Assistant`.
+     * Solo per i fili importati (`sourceKind == ASSIST_SOURCE_IMPORT`), quando gli scambi prima dell'ultimo superano
+     * [MAX_SUMMARY_INPUT_CHARS], imposta [Conversation.summary] con il digest locale dell'engine cosi' anche
+     * `longHistory = true` mantiene strettamente limitato l'ingresso del riepilogo senza alterare le chat `.4c`.
      */
     internal fun buildTextChatConversation(
       createdAtMillis: Long,
       doneTurns: List<AssistChatTurnEntity>,
       providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
       language: String = "it",
+      sourceKind: String? = null,
     ): Conversation {
       val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
       doneTurns.forEach { t ->
@@ -1400,7 +1405,7 @@ class AssistExecutor internal constructor(
         conversation.exchanges += Exchange(question, answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
       }
       val exchanges = conversation.exchanges
-      if (exchanges.size >= 2) {
+      if (sourceKind == ASSIST_SOURCE_IMPORT && exchanges.size >= 2) {
         var foldableChars = 0L
         var keepFrom = exchanges.lastIndex
         for (i in exchanges.lastIndex - 1 downTo 0) {
