@@ -492,33 +492,39 @@ class AssistTextChatEndToEndTest {
     assertFalse("lastAnswer senza prefisso campo su Ferma", after3.lastAnswer.orEmpty().contains(cancelPrefix))
     assertEquals("risposta parziale di turno interrotto con campo non salvata", "", k.store.turns(chatId).last().answer)
 
-    // 5. G2-01 (separatori misti `AB-12_CD-EF`, prefissi `AB-12_CD` / `12_CD-EF`) + Opus R6-01 (D-05 parole comuni >= 8
-    //    lettere come `prenotazione` preservate) attraverso il percorso REALE `assist_ask` -> `saveTextTurn` ->
-    //    `scrubFieldEcho` -> `appendTurn` -> Room + WAL!
+    // 5. G2-01 (separatori misti `AB-12_CD-EF`, prefissi `AB-12_CD` / `12_CD-EF`, token con > 12 separatori e oltre
+    //    512 sottointervalli decoys senza alcun tetto) + Opus R6-01 (D-05 parole comuni >= 8 lettere come `prenotazione`
+    //    preservate) attraverso il percorso REALE `assist_ask` -> `saveTextTurn` -> `scrubFieldEcho` -> `appendTurn` ->
+    //    Room + WAL!
     val mixedField = "AB-12_CD-EF"
     val mixedPrefix = "AB-12_CD"
     val mixedSuffix = "12_CD-EF"
+    val longChainPrefix = (1..13).joinToString("-") { "x$it" }
+    val decoyTokens = (1..15).joinToString(" ") { idx -> (1..11).joinToString("-") { "d${idx}s$it" } }
     k.model.stream = {
       listOf(
-        FakeModel.text("Ho letto $mixedPrefix e $mixedSuffix, la prenotazione è confermata e rispondo alla domanda."),
+        FakeModel.text(
+          "Ho letto $mixedPrefix, $mixedSuffix, $longChainPrefix-$mixedPrefix-y1 e $decoyTokens poi $longChainPrefix-$cancelPrefix-z1; AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda.",
+        ),
         FakeModel.finish(),
       )
     }
     val start4 = k.call(
       "assist_ask",
-      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField $cancelField prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
     )
     assertEquals("done", k.events(start4.str("requestId")!!).last().str("type"))
     val after4 = k.awaitChat(chatId) { it.questions == 4 }
     val turn4 = k.store.turns(chatId).last()
-    listOf(mixedField, mixedPrefix, mixedSuffix).forEach { frag ->
-      assertFalse("lastAnswer senza '$frag' (separatori misti)", after4.lastAnswer.orEmpty().contains(frag))
-      assertFalse("turn4.answer senza '$frag' (separatori misti)", turn4.answer.contains(frag))
+    listOf(mixedField, mixedPrefix, mixedSuffix, cancelField, cancelPrefix).forEach { frag ->
+      assertFalse("lastAnswer senza '$frag' (separatori misti / >12 sep / >512 sonde)", after4.lastAnswer.orEmpty().contains(frag))
+      assertFalse("turn4.answer senza '$frag' (separatori misti / >12 sep / >512 sonde)", turn4.answer.contains(frag))
     }
-    assertTrue("lastAnswer conserva parola comune 'prenotazione' e risposta (D-05)", after4.lastAnswer.orEmpty().contains("la prenotazione è confermata e rispondo alla domanda."))
-    assertTrue("turn4.answer conserva parola comune 'prenotazione' e risposta (D-05)", turn4.answer.contains("la prenotazione è confermata e rispondo alla domanda."))
+    assertTrue("lastAnswer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", after4.lastAnswer.orEmpty().contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
+    assertTrue("turn4.answer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", turn4.answer.contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
 
-    // Verifica diretta D-05 su `ALFA-8927-ZETA prenotazione` (R6-01) e assenza di blowup O(p^2) su token da 5.000 segmenti.
+    // Verifica diretta D-05 su `ALFA-8927-ZETA prenotazione` (R6-01), catena 13+ separatori con suffisso (N7-1),
+    // campo da 5.000 segmenti e caso da 23.000 cifre con risposta lunga (N7-2).
     val promptField = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
       dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
@@ -529,6 +535,18 @@ class AssistTextChatEndToEndTest {
     val scrubbedDone = k.exec.executor.scrubFieldEcho("Ho letto $cancelPrefix, la prenotazione è confermata.", promptField, "Rispondi alla domanda")
     assertFalse("scrubFieldEcho toglie prefisso nudo anche su done", scrubbedDone.contains(cancelPrefix))
     assertTrue("scrubFieldEcho preserva parola comune >= 8 char (R6-01 D-05)", scrubbedDone.contains("la prenotazione è confermata."))
+
+    val thirteenSegCode = (0..12).joinToString("-") { "s$it" }
+    val promptThirteen = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = thirteenSegCode,
+    )
+    val scrubbedThirteen = k.exec.executor.scrubFieldEcho("Ecco $thirteenSegCode-extra!", promptThirteen, "Rispondi alla domanda")
+    assertFalse("codice 13 segmenti con suffisso incollato redatto senza tetto", scrubbedThirteen.contains(thirteenSegCode))
+    assertTrue("suffisso non del campo preservato", scrubbedThirteen.contains("-extra!"))
 
     val hugeSegmentedField = (1..5_000).joinToString("-") { if (it % 2 == 0) "a" else "b" }
     val promptHuge = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
@@ -542,6 +560,19 @@ class AssistTextChatEndToEndTest {
       "Va bene, procedi pure.",
       k.exec.executor.scrubFieldEcho("Va bene, procedi pure.", promptHuge, "Rispondi alla domanda"),
     )
+
+    val numericField = (1000..5599).joinToString("-") // ~23.000 caratteri di cifre
+    val promptNumeric = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = numericField,
+    )
+    val longNumericAnswer = (1000..2579).joinToString(" ") { "n=$it" }
+    val scrubbedNumeric = k.exec.executor.scrubFieldEcho(longNumericAnswer, promptNumeric, "Rispondi alla domanda")
+    assertFalse("campione 23k cifre redatto in un passaggio", scrubbedNumeric.contains("1000"))
+    assertFalse("campione 23k cifre redatto fino in fondo", scrubbedNumeric.contains("2579"))
 
     // 6. G2-01 + G2-02 incrociati col watchdog in entrambi gli ordini (`put(timeout) -> appendTurn(done)` e
     //    `appendTurn(done) -> put(timeout)`) su Room WAL reale — ZERO tracce di `ALFA-8927` o `AB-12_CD`!

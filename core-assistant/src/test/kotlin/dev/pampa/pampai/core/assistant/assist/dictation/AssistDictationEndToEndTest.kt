@@ -361,7 +361,13 @@ class AssistDictationEndToEndTest {
     assertTrue("nessun file audio residuo", k.tempsDir.listFiles().orEmpty().isEmpty())
 
     // Ricevuta senza contenuto salvata in Room v12; zero usage_events; tentativi in aria_attempts.
-    val saved = db.dictationReceipts().all()
+    // `AiAssistHost.finish` aggiorna la ricevuta subito dopo aver emesso `done`: attende la scrittura finale.
+    val receiptDeadline = System.currentTimeMillis() + 3_000L
+    var saved = db.dictationReceipts().all()
+    while (System.currentTimeMillis() < receiptDeadline && saved.singleOrNull()?.finished != true) {
+      kotlinx.coroutines.delay(20)
+      saved = db.dictationReceipts().all()
+    }
     assertEquals(1, saved.size)
     assertTrue(saved.single().accepted && saved.single().finished && saved.single().spent)
     assertEquals(AiAssistDictation.OutcomeClean, saved.single().outcome)

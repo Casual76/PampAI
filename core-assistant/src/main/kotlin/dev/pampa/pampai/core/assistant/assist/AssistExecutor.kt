@@ -636,10 +636,11 @@ class AssistExecutor internal constructor(
    * - blocchi `<field-FENCE>…</field-FENCE>` completi, blocchi aperti e troncati (`<field-FENCE>…$`) e tag orfani;
    * - eco letterali dell'intero campo (>= 4 char, con confini alfanumerici sotto 8 char) e delle righe (>= 8 char)
    *   presenti nella risposta ed esclusive del campo;
-   * - token identificativi (con cifre >= 4 char o composti con `-`/`_` >= 6 char) che compaiono nella risposta e nel
-   *   campo su confini di segmento (inclusi prefissi/sottosequenze con separatori misti `-` e `_`, es. `AB-12_CD` o
-   *   `12_CD-EF` di `AB-12_CD-EF`), lasciando intatte le parole comuni della risposta (`D-05`) e senza mai enumerare
-   *   coppie O(p^2) sui token del campo.
+   * - qualunque token o sottosequenza identificativa (con cifre >= 4 char o composta su `-`/`_` >= 6 char) condivisa
+   *   su confini di segmento fra campo e risposta (inclusi separatori misti `-`/`_` e token con un numero arbitrario di
+   *   separatori, senza tetti di sonde o di segmenti): si costruisce un automa dei suffissi a livello di atomi
+   *   ([AtomSam]) sui soli atomi del campo condivisi con le sequenze candidate della risposta, e si sostituiscono tutti
+   *   gli intervalli trovati in un unico passaggio `StringBuilder` ([replaceSpans]), preservando le parole comuni (`D-05`).
    */
   internal fun scrubFieldEcho(
     answer: String,
@@ -658,69 +659,193 @@ class AssistExecutor internal constructor(
     if (fieldText.length >= FIELD_SHORT_MIN_CHARS) {
       out = replaceFieldFragment(out, fieldText)
     }
-    if (fieldText.isNotEmpty() && out.isNotEmpty()) {
-      val fragments = LinkedHashSet<String>()
-      fieldText.lineSequence()
-        .map { it.trim() }
-        .filter { it.length >= FIELD_LINE_MIN_CHARS && out.contains(it) && !question.contains(it) }
-        .forEach(fragments::add)
-      // Scansiona i token identificativi presenti in `out` verificandoli contro `fieldText` su confini di segmento:
-      // conserva i separatori originali misti (`-`/`_`), evita costi O(p^2) su campi con migliaia di segmenti e
-      // preserva le parole comuni della risposta (D-05).
-      val seenTokens = LinkedHashSet<String>()
-      val seenCands = LinkedHashSet<String>()
-      var subtokenProbes = 0
-      FIELD_TOKEN_REGEX.findAll(out).map { it.value }.forEach { token ->
-        if (!seenTokens.add(token) || question.contains(token)) return@forEach
-        if (isEligibleFieldToken(token) && occursAtSegmentBoundary(fieldText, token)) {
-          fragments += token
-          return@forEach
+    if (fieldText.isEmpty() || out.isEmpty()) return out
+    val matchedLines = LinkedHashSet<String>()
+    fieldText.lineSequence()
+      .map { it.trim() }
+      .filter { it.length >= FIELD_LINE_MIN_CHARS && out.contains(it) && !question.contains(it) }
+      .forEach(matchedLines::add)
+    matchedLines
+      .sortedByDescending { it.length }
+      .forEach { line -> out = out.replace(line, FIELD_REDACTED_PLACEHOLDER) }
+    val outRuns = tokenizeFieldRuns(out, onlyEligibleRuns = true)
+    if (outRuns.isEmpty()) return out
+    val outAtoms = HashSet<String>()
+    outRuns.forEach { run -> run.forEach { outAtoms += it.text } }
+    val fieldRuns = tokenizeFieldRuns(fieldText, onlyEligibleRuns = false)
+    val sam = AtomSam()
+    var hasSharedAtom = false
+    var hasSharedWord = false
+    var needBreak = false
+    for (run in fieldRuns) {
+      for (atom in run) {
+        if (atom.text in outAtoms) {
+          if (needBreak) {
+            sam.extend(SAM_BREAK_ATOM)
+            needBreak = false
+          }
+          sam.extend(atom.text)
+          hasSharedAtom = true
+          if (!atom.isSep) hasSharedWord = true
+        } else if (hasSharedAtom) {
+          needBreak = true
         }
-        val seps = ArrayList<Int>()
-        for (i in token.indices) {
-          if (token[i] == '-' || token[i] == '_') seps += i
-        }
-        if (seps.isNotEmpty() && seps.size <= MAX_ANSWER_TOKEN_SEPS && subtokenProbes < MAX_SUBTOKEN_PROBES) {
-          val bounds = IntArray(seps.size + 2)
-          bounds[0] = -1
-          for (k in seps.indices) bounds[k + 1] = seps[k]
-          bounds[seps.size + 1] = token.length
-          for (i in 0 until bounds.size - 1) {
-            for (j in (i + 1) until bounds.size) {
-              if (subtokenProbes >= MAX_SUBTOKEN_PROBES) break
-              val cand = token.substring(bounds[i] + 1, bounds[j])
-              if (cand.length == token.length || !isEligibleFieldToken(cand) || question.contains(cand)) continue
-              if (!seenCands.add(cand)) continue
-              subtokenProbes++
-              if (occursAtSegmentBoundary(fieldText, cand)) fragments += cand
-            }
+      }
+      if (hasSharedAtom) needBreak = true
+    }
+    if (!hasSharedWord) return out
+    val spans = ArrayList<Long>()
+    for (run in outRuns) {
+      var state = 0
+      var matched = 0
+      for (k in run.indices) {
+        val atom = run[k]
+        val packed = sam.step(state, matched, atom.text)
+        state = AtomSam.stateOf(packed)
+        matched = AtomSam.matchedOf(packed)
+        if (!atom.isSep && matched > 0) {
+          var startIdx = k - matched + 1
+          while (startIdx < k && run[startIdx].isSep) startIdx++
+          val startChar = run[startIdx].start
+          val endChar = atom.end
+          val cand = out.substring(startChar, endChar)
+          if (isEligibleFieldToken(cand) && !question.contains(cand)) {
+            spans += AtomSam.pack(startChar, endChar)
           }
         }
       }
-      fragments
-        .sortedByDescending { it.length }
-        .forEach { frag -> out = replaceFieldFragment(out, frag) }
     }
-    return out
+    if (spans.isEmpty()) return out
+    return replaceSpans(out, spans)
   }
+
+  private data class FieldAtom(val text: String, val start: Int, val end: Int, val isSep: Boolean)
+
+  private fun tokenizeFieldRuns(text: String, onlyEligibleRuns: Boolean): List<List<FieldAtom>> {
+    val runs = ArrayList<List<FieldAtom>>()
+    val n = text.length
+    var i = 0
+    while (i < n) {
+      val cp = Character.codePointAt(text, i)
+      val step = Character.charCount(cp)
+      if (!isFieldRunChar(cp)) {
+        i += step
+        continue
+      }
+      val atoms = ArrayList<FieldAtom>()
+      var hasDigit = false
+      var hasSep = false
+      while (i < n) {
+        val c = Character.codePointAt(text, i)
+        if (!isFieldRunChar(c)) break
+        if (c == '-'.code || c == '_'.code) {
+          hasSep = true
+          atoms += FieldAtom(text.substring(i, i + 1), i, i + 1, isSep = true)
+          i += 1
+        } else {
+          val wordStart = i
+          while (i < n) {
+            val w = Character.codePointAt(text, i)
+            if (!Character.isLetterOrDigit(w)) break
+            if (Character.isDigit(w)) hasDigit = true
+            i += Character.charCount(w)
+          }
+          atoms += FieldAtom(text.substring(wordStart, i), wordStart, i, isSep = false)
+        }
+      }
+      if (!onlyEligibleRuns || hasDigit || hasSep) {
+        runs += atoms
+      }
+    }
+    return runs
+  }
+
+  private fun isFieldRunChar(codePoint: Int): Boolean =
+    codePoint == '-'.code || codePoint == '_'.code || Character.isLetterOrDigit(codePoint)
 
   private fun isEligibleFieldToken(token: String): Boolean {
     if (token.length >= FIELD_SHORT_MIN_CHARS && token.any { it.isDigit() }) return true
     return token.length >= FIELD_SUBTOKEN_MIN_CHARS && (token.indexOf('-') >= 0 || token.indexOf('_') >= 0)
   }
 
-  private fun occursAtSegmentBoundary(fieldText: String, fragment: String): Boolean {
-    var from = 0
-    while (from <= fieldText.length - fragment.length) {
-      val idx = fieldText.indexOf(fragment, from)
-      if (idx < 0) return false
-      val leftOk = idx == 0 || !fieldText[idx - 1].isLetterOrDigit()
-      val end = idx + fragment.length
-      val rightOk = end == fieldText.length || !fieldText[end].isLetterOrDigit()
-      if (leftOk && rightOk) return true
-      from = idx + 1
+  private fun replaceSpans(text: String, spans: MutableList<Long>): String {
+    spans.sort()
+    val sb = StringBuilder(text.length)
+    var cursor = 0
+    var curStart = AtomSam.stateOf(spans[0])
+    var curEnd = AtomSam.matchedOf(spans[0])
+    for (i in 1 until spans.size) {
+      val s = AtomSam.stateOf(spans[i])
+      val e = AtomSam.matchedOf(spans[i])
+      if (s <= curEnd) {
+        if (e > curEnd) curEnd = e
+      } else {
+        sb.append(text, cursor, curStart).append(FIELD_REDACTED_PLACEHOLDER)
+        cursor = curEnd
+        curStart = s
+        curEnd = e
+      }
     }
-    return false
+    sb.append(text, cursor, curStart).append(FIELD_REDACTED_PLACEHOLDER)
+    sb.append(text, curEnd, text.length)
+    return sb.toString()
+  }
+
+  /** Automa dei suffissi su atomi (segmenti alfanumerici + separatori `-`/`_`) per trovare ogni sottosequenza comune senza tetti. */
+  private class AtomSam {
+    private val next = ArrayList<HashMap<String, Int>>().apply { add(HashMap()) }
+    private val link = ArrayList<Int>().apply { add(-1) }
+    private val len = ArrayList<Int>().apply { add(0) }
+    private var last = 0
+
+    fun extend(atom: String) {
+      val cur = next.size
+      next.add(HashMap())
+      link.add(0)
+      len.add(len[last] + 1)
+      var p = last
+      while (p >= 0 && !next[p].containsKey(atom)) {
+        next[p][atom] = cur
+        p = link[p]
+      }
+      if (p < 0) {
+        link[cur] = 0
+      } else {
+        val q = next[p][atom]!!
+        if (len[p] + 1 == len[q]) {
+          link[cur] = q
+        } else {
+          val clone = next.size
+          next.add(HashMap(next[q]))
+          link.add(link[q])
+          len.add(len[p] + 1)
+          while (p >= 0 && next[p][atom] == q) {
+            next[p][atom] = clone
+            p = link[p]
+          }
+          link[q] = clone
+          link[cur] = clone
+        }
+      }
+      last = cur
+    }
+
+    fun step(state: Int, matched: Int, atom: String): Long {
+      var v = state
+      var l = matched
+      while (v > 0 && !next[v].containsKey(atom)) {
+        v = link[v]
+        l = len[v]
+      }
+      val to = next[v][atom]
+      return if (to != null) pack(to, l + 1) else pack(0, 0)
+    }
+
+    companion object {
+      fun pack(first: Int, second: Int): Long = (first.toLong() shl 32) or (second.toLong() and 0xFFFF_FFFFL)
+      fun stateOf(packed: Long): Int = (packed ushr 32).toInt()
+      fun matchedOf(packed: Long): Int = packed.toInt()
+    }
   }
 
   private fun replaceFieldFragment(text: String, fragment: String): String =
@@ -992,12 +1117,10 @@ class AssistExecutor internal constructor(
     private const val FINAL_RESERVE_MILLIS = 15_000L
     private const val MAX_TOKEN_KEYS = 64
     private val FIELD_TRAILING_BLOCK_REGEX = Regex("\\n\\n<field-([0-9a-f]{12})>\\n([\\s\\S]*)\\n</field-\\1>\\z")
-    private val FIELD_TOKEN_REGEX = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}_-]{2,}[\\p{L}\\p{N}]")
     private const val FIELD_SHORT_MIN_CHARS = 4
     private const val FIELD_SUBTOKEN_MIN_CHARS = 6
     private const val FIELD_LINE_MIN_CHARS = 8
-    private const val MAX_ANSWER_TOKEN_SEPS = 12
-    private const val MAX_SUBTOKEN_PROBES = 512
+    private const val SAM_BREAK_ATOM = "\u0000"
     private const val FIELD_REDACTED_PLACEHOLDER = "[testo del campo non salvato]"
 
     /** Un'etichetta di lingua BCP-47 corta: `it`, `en`, `fil`, `en-GB`, `pt-BR`, `zh-Hant`. Niente altro. */
