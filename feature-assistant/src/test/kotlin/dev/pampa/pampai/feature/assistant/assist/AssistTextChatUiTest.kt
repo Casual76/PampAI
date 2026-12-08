@@ -260,6 +260,10 @@ class AssistTextChatUiTest {
     rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).assertDoesNotExist()
     rule.onNodeWithTag(ASSIST_CHAT_SWITCH_TAG).assertDoesNotExist()
     rule.onNodeWithTag(ASSIST_CHAT_EXPIRED_TAG).assertDoesNotExist()
+    // QA Tab S9: l'avviso strumenti della chat di testo NON cita alcun file.
+    rule.onNodeWithTag(ASSIST_CHAT_TOOLS_TAG).assertExists()
+    rule.onAllNodesWithText("Questa chat è iniziata in ", substring = true, useUnmergedTree = true).onFirst().assertExists()
+    rule.onAllNodesWithText("file", substring = true, ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
 
     // Invio domanda
     rule.onNode(hasSetTextAction()).performTextInput("Riscrivi il finale")

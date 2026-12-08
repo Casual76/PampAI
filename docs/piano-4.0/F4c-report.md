@@ -302,3 +302,17 @@ Nel giro 9 su `59d683c`, [F4c-verifica8-opus.md](revisioni/F4c-verifica8-opus.md
 - **Doppio `SI UNISCE` unanime sullo stesso commit `70219c16005888cde6ac0ba7ffda68d783db45f1`:**
   - Critico indipendente n. 1 (Sol `xhigh`): **`SI UNISCE`** ([F4c-verifica9-sol.md](revisioni/F4c-verifica9-sol.md))
   - Critico indipendente n. 2 (Opus 5.5 `high`): **`SI UNISCE`** ([F4c-verifica9-opus.md](revisioni/F4c-verifica9-opus.md))
+
+---
+
+## 17. QA su Samsung Galaxy Tab S9 (`R52X50DKRBW`) — Giro 1 (`70219c1`) e correzione UI chat di testo
+
+Nella prima QA su dispositivo reale ([F4c-qa-tabs9.md](revisioni/F4c-qa-tabs9.md)):
+- **Parte A (Migrazione Room `v11 → v12`):** **PASS** (`pampai.db.v11-backup` identico al v11, `user_version=12`, `dictation_receipts` + `index_dictation_receipts_atMillis`, righe v11 intatte, SHA-256 DataStore invariati).
+- **Parte B (`debug` v12):** `ASSIST_HOST=5`, 1 PID, rifiuto `SecurityException` da shell UID su `content://dev.pampa.pampai.debug.ai.assist`, `AssistFileCleanupWorker` `SUCCESS`, 0 crash/ANR/SEC-35, **MA un difetto UI reale rilevato in [04-debug-text-chat.png](revisioni/qa-4c/04-debug-text-chat.png)**: in una chat di testo fidata `FluidAssistToolsNotice` mostrava il testo predefinito da chat file («Questa chat ha un file arrivato da …»).
+- **Parte C (`prova` R8):** **PASS** (`debuggable=false`, `ASSIST_HOST=5`, `AssistFileCleanupWorker` `SUCCESS`, 0 crash/ANR/errori R8).
+- **Nota visiva preesistente (engine):** contrasto placeholder composer Home ~3,07:1 in `engine-ai-ui` (segnalata a `[Fluid engine v4]` per R36).
+
+**Correzione applicata:**
+- In `AssistFileChatRoute.kt`, per `state.isText == true`, passato a `FluidAssistToolsNotice` un `FluidAssistFileStrings` dedicato (IT/EN via `fluidLanguage()`) che spiega il blocco strumenti sul testo proveniente da un'altra app senza mai citare alcun file.
+- In `AssistTextChatUiTest.textChatRouteHidesFileUiAndSends`, aggiunta l'asserzione che l'avviso strumenti mostri «Questa chat è iniziata in …» e che la parola `"file"` abbia **0 occorrenze** in tutta la schermata.

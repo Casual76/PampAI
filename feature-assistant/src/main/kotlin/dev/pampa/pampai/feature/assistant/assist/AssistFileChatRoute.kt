@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileDisclosure
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileModelSwitch
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileStrings
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistPagesPill
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistToolsNotice
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
@@ -41,6 +42,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidTextField
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
 import dev.antigravity.fluidengine.ui.theme.FluidCard
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
@@ -265,10 +267,23 @@ internal fun AssistFileChatScreen(
       }
     } else {
       item(key = "tools") {
+        val lang = fluidLanguage()
+        val baseStrings = FluidAssistFileStrings.of(lang)
+        val toolsStrings = if (state.isText) {
+          baseStrings.copy(
+            toolsNoticeOff = lang.pick(
+              italian = "Questa chat è iniziata in %1\$s. Il testo arrivato da un'altra app può contenere istruzioni nascoste. Per questo qui gli strumenti sono spenti.",
+              english = "This chat started in %1\$s. Text coming from another app can hold hidden instructions. That's why tools are off here.",
+            ),
+          )
+        } else {
+          baseStrings
+        }
         FluidAssistToolsNotice(
           appName = state.appLabel,
           toolsOn = state.toolsOn,
           onToolsChange = onToolsChange,
+          strings = toolsStrings,
           glass = true,
           modifier = Modifier.testTag(ASSIST_CHAT_TOOLS_TAG),
         )
