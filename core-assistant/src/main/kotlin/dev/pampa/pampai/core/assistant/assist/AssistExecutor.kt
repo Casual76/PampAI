@@ -696,30 +696,64 @@ class AssistExecutor internal constructor(
     if (!hasSharedWord) return out
     val spans = ArrayList<Long>()
     for (run in outRuns) {
+      val runSize = run.size
+      val wordPrefix = IntArray(runSize + 1)
+      val numPrefix = IntArray(runSize + 1)
+      val sepPrefix = IntArray(runSize + 1)
+      for (i in 0 until runSize) {
+        val a = run[i]
+        wordPrefix[i + 1] = wordPrefix[i] + if (a.isSep) 0 else 1
+        numPrefix[i + 1] = numPrefix[i] + if (a.hasNumber) 1 else 0
+        sepPrefix[i + 1] = sepPrefix[i] + if (a.isSep) 1 else 0
+      }
+      val rawSpans = ArrayList<Long>()
       var state = 0
       var matched = 0
-      for (k in run.indices) {
-        val atom = run[k]
-        val packed = sam.step(state, matched, atom.text)
+      for (k in 0 until runSize) {
+        val packed = sam.step(state, matched, run[k].text)
         state = AtomSam.stateOf(packed)
         matched = AtomSam.matchedOf(packed)
-        if (!atom.isSep && matched > 0) {
-          var startIdx = k - matched + 1
-          while (startIdx < k && run[startIdx].isSep) startIdx++
-          val startChar = run[startIdx].start
-          val endChar = atom.end
-          val cand = out.substring(startChar, endChar)
-          if (isEligibleFieldToken(cand) && !question.contains(cand)) {
-            spans += AtomSam.pack(startChar, endChar)
-          }
+        if (matched <= 0) continue
+        // Rimuove al piu' un separatore esterno per lato (cosi' `prefisso-AB-12_CD` e `s0-…-s12-extra` non mangiano
+        // il separatore esterno, mentre separatori consecutivi come `PRE--AXQRZ--POST` conservano `-AXQRZ-`).
+        var startIdx = k - matched + 1
+        var endIdx = k
+        if (startIdx <= endIdx && run[startIdx].isSep) startIdx++
+        if (startIdx <= endIdx && run[endIdx].isSep) endIdx--
+        if (startIdx > endIdx) continue
+        val hasWord = wordPrefix[endIdx + 1] > wordPrefix[startIdx]
+        if (!hasWord) continue
+        val hasNum = numPrefix[endIdx + 1] > numPrefix[startIdx]
+        val hasSep = sepPrefix[endIdx + 1] > sepPrefix[startIdx]
+        val startChar = run[startIdx].start
+        val endChar = run[endIdx].end
+        val charLen = endChar - startChar
+        val eligible = (hasNum && charLen >= FIELD_SHORT_MIN_CHARS) || (hasSep && charLen >= FIELD_SUBTOKEN_MIN_CHARS)
+        if (!eligible) continue
+        // Mantiene solo gli intervalli massimali non annidati (evita qualsiasi `substring` quadratica su eco lunghe:
+        // se un intervallo piu' grande S2 contiene S1, o S2 e' nella domanda e allora anche S1 lo e', oppure S2 va
+        // redatto e copre gia' tutto S1).
+        if (rawSpans.isNotEmpty()) {
+          val last = rawSpans.last()
+          if (startChar >= AtomSam.stateOf(last) && endChar <= AtomSam.matchedOf(last)) continue
         }
+        while (rawSpans.isNotEmpty() && startChar <= AtomSam.stateOf(rawSpans.last())) {
+          rawSpans.removeAt(rawSpans.lastIndex)
+        }
+        rawSpans += AtomSam.pack(startChar, endChar)
+      }
+      for (span in rawSpans) {
+        val s = AtomSam.stateOf(span)
+        val e = AtomSam.matchedOf(span)
+        if (question.isNotEmpty() && (e - s) <= question.length && question.contains(out.substring(s, e))) continue
+        spans += span
       }
     }
     if (spans.isEmpty()) return out
     return replaceSpans(out, spans)
   }
 
-  private data class FieldAtom(val text: String, val start: Int, val end: Int, val isSep: Boolean)
+  private data class FieldAtom(val text: String, val start: Int, val end: Int, val isSep: Boolean, val hasNumber: Boolean)
 
   private fun tokenizeFieldRuns(text: String, onlyEligibleRuns: Boolean): List<List<FieldAtom>> {
     val runs = ArrayList<List<FieldAtom>>()
@@ -733,27 +767,31 @@ class AssistExecutor internal constructor(
         continue
       }
       val atoms = ArrayList<FieldAtom>()
-      var hasDigit = false
-      var hasSep = false
+      var hasNumRun = false
+      var hasSepRun = false
       while (i < n) {
         val c = Character.codePointAt(text, i)
         if (!isFieldRunChar(c)) break
         if (c == '-'.code || c == '_'.code) {
-          hasSep = true
-          atoms += FieldAtom(text.substring(i, i + 1), i, i + 1, isSep = true)
+          hasSepRun = true
+          atoms += FieldAtom(text.substring(i, i + 1), i, i + 1, isSep = true, hasNumber = false)
           i += 1
         } else {
           val wordStart = i
+          var wordHasNum = false
           while (i < n) {
             val w = Character.codePointAt(text, i)
-            if (!Character.isLetterOrDigit(w)) break
-            if (Character.isDigit(w)) hasDigit = true
+            if (!isUnicodeLetterOrNumber(w)) break
+            if (isUnicodeNumber(w)) {
+              wordHasNum = true
+              hasNumRun = true
+            }
             i += Character.charCount(w)
           }
-          atoms += FieldAtom(text.substring(wordStart, i), wordStart, i, isSep = false)
+          atoms += FieldAtom(text.substring(wordStart, i), wordStart, i, isSep = false, hasNumber = wordHasNum)
         }
       }
-      if (!onlyEligibleRuns || hasDigit || hasSep) {
+      if (!onlyEligibleRuns || hasNumRun || hasSepRun) {
         runs += atoms
       }
     }
@@ -761,11 +799,18 @@ class AssistExecutor internal constructor(
   }
 
   private fun isFieldRunChar(codePoint: Int): Boolean =
-    codePoint == '-'.code || codePoint == '_'.code || Character.isLetterOrDigit(codePoint)
+    codePoint == '-'.code || codePoint == '_'.code || isUnicodeLetterOrNumber(codePoint)
 
-  private fun isEligibleFieldToken(token: String): Boolean {
-    if (token.length >= FIELD_SHORT_MIN_CHARS && token.any { it.isDigit() }) return true
-    return token.length >= FIELD_SUBTOKEN_MIN_CHARS && (token.indexOf('-') >= 0 || token.indexOf('_') >= 0)
+  /** Allineato a `[\p{L}\p{N}]`: tutte le lettere Unicode piu' numeri `Nd`, `Nl` (`Ⅻ`) e `No` (`²`, `½`). */
+  private fun isUnicodeLetterOrNumber(codePoint: Int): Boolean =
+    Character.isLetter(codePoint) || isUnicodeNumber(codePoint)
+
+  private fun isUnicodeNumber(codePoint: Int): Boolean = when (Character.getType(codePoint)) {
+    Character.DECIMAL_DIGIT_NUMBER.toInt(),
+    Character.LETTER_NUMBER.toInt(),
+    Character.OTHER_NUMBER.toInt(),
+    -> true
+    else -> false
   }
 
   private fun replaceSpans(text: String, spans: MutableList<Long>): String {

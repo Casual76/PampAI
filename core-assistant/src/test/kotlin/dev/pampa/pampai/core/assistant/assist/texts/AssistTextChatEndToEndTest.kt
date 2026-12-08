@@ -493,38 +493,44 @@ class AssistTextChatEndToEndTest {
     assertEquals("risposta parziale di turno interrotto con campo non salvata", "", k.store.turns(chatId).last().answer)
 
     // 5. G2-01 (separatori misti `AB-12_CD-EF`, prefissi `AB-12_CD` / `12_CD-EF`, token con > 12 separatori e oltre
-    //    512 sottointervalli decoys senza alcun tetto) + Opus R6-01 (D-05 parole comuni >= 8 lettere come `prenotazione`
-    //    preservate) attraverso il percorso REALE `assist_ask` -> `saveTextTurn` -> `scrubFieldEcho` -> `appendTurn` ->
-    //    Room + WAL!
+    //    512 sottointervalli decoys isolati separatamente, numeri Unicode `\p{N}` come `AB²-CD`, separatori consecutivi
+    //    `PRE--AXQRZ--POST`) + Opus R6-01 (D-05 parole comuni >= 8 lettere come `prenotazione` preservate) attraverso
+    //    il percorso REALE `assist_ask` -> `saveTextTurn` -> `scrubFieldEcho` -> `appendTurn` -> Room + WAL!
     val mixedField = "AB-12_CD-EF"
     val mixedPrefix = "AB-12_CD"
     val mixedSuffix = "12_CD-EF"
+    val longChainOnlyTarget = "Q7_M8-R9"
+    val unicodeNumCode = "AB²-CD"
+    val doubleSepCode = "PRE--AXQRZ--POST"
+    val doubleSepFragment = "-AXQRZ-"
     val longChainPrefix = (1..13).joinToString("-") { "x$it" }
     val decoyTokens = (1..15).joinToString(" ") { idx -> (1..11).joinToString("-") { "d${idx}s$it" } }
     k.model.stream = {
       listOf(
         FakeModel.text(
-          "Ho letto $mixedPrefix, $mixedSuffix, $longChainPrefix-$mixedPrefix-y1 e $decoyTokens poi $longChainPrefix-$cancelPrefix-z1; AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda.",
+          "Ho letto $mixedPrefix, $mixedSuffix, $longChainPrefix-$longChainOnlyTarget-y1, $unicodeNumCode, XXX--AXQRZ--YYY e $decoyTokens poi x1-$cancelPrefix-z1; AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda.",
         ),
         FakeModel.finish(),
       )
     }
     val start4 = k.call(
       "assist_ask",
-      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField $cancelField prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
+      """{"protocol":5,"history":"full","sendId":"${newId()}","chat":{"id":"$chatId"},"task":{"kind":"answer","input":"Rispondi alla domanda"},"field":{"text":"$mixedField $longChainOnlyTarget-W0 $cancelField Nota $unicodeNumCode e $doubleSepCode prenotazione","yes":"question"},"tools":"none","lang":"it","timeoutMillis":20000}""",
     )
     assertEquals("done", k.events(start4.str("requestId")!!).last().str("type"))
     val after4 = k.awaitChat(chatId) { it.questions == 4 }
     val turn4 = k.store.turns(chatId).last()
-    listOf(mixedField, mixedPrefix, mixedSuffix, cancelField, cancelPrefix).forEach { frag ->
-      assertFalse("lastAnswer senza '$frag' (separatori misti / >12 sep / >512 sonde)", after4.lastAnswer.orEmpty().contains(frag))
-      assertFalse("turn4.answer senza '$frag' (separatori misti / >12 sep / >512 sonde)", turn4.answer.contains(frag))
+    listOf(mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, cancelField, cancelPrefix, unicodeNumCode, doubleSepFragment, "AXQRZ").forEach { frag ->
+      assertFalse("lastAnswer senza '$frag'", after4.lastAnswer.orEmpty().contains(frag))
+      assertFalse("turn4.answer senza '$frag'", turn4.answer.contains(frag))
     }
+    assertTrue("lastAnswer conserva confini esterni XXX-...-YYY", after4.lastAnswer.orEmpty().contains("XXX-[testo del campo non salvato]-YYY"))
     assertTrue("lastAnswer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", after4.lastAnswer.orEmpty().contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
     assertTrue("turn4.answer conserva AB-12x/xAB-12 e parola comune 'prenotazione' (D-05)", turn4.answer.contains("AB-12x e xAB-12 ok, la prenotazione è confermata e rispondo alla domanda."))
 
-    // Verifica diretta D-05 su `ALFA-8927-ZETA prenotazione` (R6-01), catena 13+ separatori con suffisso (N7-1),
-    // campo da 5.000 segmenti e caso da 23.000 cifre con risposta lunga (N7-2).
+    // Verifica diretta D-05 su `ALFA-8927-ZETA prenotazione` (R6-01), catena 13+ separatori avvolta in testo (N8-1),
+    // numeri Unicode `AB²-CD`, separatori consecutivi `XXX--AXQRZ--YYY`, campo da 5.000 segmenti (sia breve sia eco
+    // lunga senza substring quadratiche) e campione da ~23.000 cifre (N7-2).
     val promptField = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
       dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
@@ -542,11 +548,23 @@ class AssistTextChatEndToEndTest {
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
         "Rispondi alla domanda",
       ),
-      field = thirteenSegCode,
+      field = "Codice $thirteenSegCode grazie",
     )
     val scrubbedThirteen = k.exec.executor.scrubFieldEcho("Ecco $thirteenSegCode-extra!", promptThirteen, "Rispondi alla domanda")
-    assertFalse("codice 13 segmenti con suffisso incollato redatto senza tetto", scrubbedThirteen.contains(thirteenSegCode))
+    assertFalse("codice 13 segmenti con suffisso incollato redatto dall'automa (N8-1)", scrubbedThirteen.contains(thirteenSegCode))
     assertTrue("suffisso non del campo preservato", scrubbedThirteen.contains("-extra!"))
+
+    val promptUnicode = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = "Nota AB²-CD e PRE--AXQRZ--POST interna",
+    )
+    assertEquals(
+      "Ecco [testo del campo non salvato] e XXX-[testo del campo non salvato]-YYY.",
+      k.exec.executor.scrubFieldEcho("Ecco AB²-CD e XXX--AXQRZ--YYY.", promptUnicode, "Rispondi alla domanda"),
+    )
 
     val hugeSegmentedField = (1..5_000).joinToString("-") { if (it % 2 == 0) "a" else "b" }
     val promptHuge = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
@@ -554,11 +572,15 @@ class AssistTextChatEndToEndTest {
         dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
         "Rispondi alla domanda",
       ),
-      field = hugeSegmentedField,
+      field = "Nota $hugeSegmentedField fine",
     )
     assertEquals(
       "Va bene, procedi pure.",
       k.exec.executor.scrubFieldEcho("Va bene, procedi pure.", promptHuge, "Rispondi alla domanda"),
+    )
+    assertEquals(
+      "Ecco [testo del campo non salvato].",
+      k.exec.executor.scrubFieldEcho("Ecco $hugeSegmentedField.", promptHuge, "Rispondi alla domanda"),
     )
 
     val numericField = (1000..5599).joinToString("-") // ~23.000 caratteri di cifre
@@ -629,7 +651,7 @@ class AssistTextChatEndToEndTest {
     // 7. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
     val walFile = context.getDatabasePath("$dbName-wal")
     assertTrue("file WAL effettivamente presente su disco", walFile.isFile)
-    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix, mixedField, mixedPrefix, mixedSuffix)
+    val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix, mixedField, mixedPrefix, mixedSuffix, longChainOnlyTarget, unicodeNumCode, doubleSepFragment, "AXQRZ")
     listOf(
       context.getDatabasePath(dbName),
       walFile,

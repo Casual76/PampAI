@@ -260,3 +260,20 @@ Nel giro 7 su `efe6a09`, [F4c-verifica6-opus.md](revisioni/F4c-verifica6-opus.md
    - sostituisce tutti gli intervalli trovati (fusi se sovrapposti) in un **unico passaggio `StringBuilder` (`replaceSpans`)**, eliminando anche la serie di `String.replace` segnalata in `N7-2`.
 2. **Regressione end-to-end e stress (`AssistTextChatEndToEndTest.fieldD24SentOnceNeverStored`):** esteso il turno reale `assist_ask` → `saveTextTurn` → Room WAL con token a 15 separatori (`x1-…-x13-AB-12_CD-y1`) e 15 token decoys da 10 separatori (> 800 sottointervalli) seguiti da `x1-…-x13-ALFA-8927-z1`, verificando 0 tracce in `assist_chats`, `assist_chat_turns` e DB/WAL/SHM (UTF-8 + UTF-16LE), `AB-12x`/`xAB-12` e `prenotazione` intatti (D-05), più le prove dirette su codice a 13 segmenti con suffisso (`s0-…-s12-extra`), campo da 5.000 segmenti e campione da ~23.000 cifre (`N7-2`).
 3. **Stabilizzazione test (`AssistDictationEndToEndTest.wavDictateFlowsRawToClean`):** aggiunta attesa deterministica della scrittura finale della ricevuta (`finished == true`) che `AiAssistHost.finish` esegue subito dopo l'evento `done` (eliminando la corsa di 1 ms emersa sotto carico parallelo).
+
+- **Suite completa 3 moduli su `e160a08` (`pampai-f4c-full-tests-g8`, XML freschi `--rerun`):**
+  - `:core-assistant`: **868/868** PASS (116 XML, 0 fail/err/skip/stale)
+  - `:feature-assistant`: **182/182** PASS (35 XML, 0 fail/err/skip/stale)
+  - `:app`: **105/105** PASS (13 XML, 0 fail/err/skip/stale)
+  - **Totale: 1.155/1.155 PASS** (164 XML freschi, 0 stale).
+
+---
+
+## 15. Giro 8 di revisione indipendente (`e160a08`) — Parità `\p{N}`, separatori consecutivi e zero `substring` quadratiche
+
+Nel giro 8 su `e160a08`, [F4c-verifica7-opus.md](revisioni/F4c-verifica7-opus.md) ha confermato **`SI UNISCE`** (con note non bloccanti `N8-1`..`N8-4`, precisando che `N7-2` riguardava `occursAtSegmentBoundary`, ormai rimosso), mentre [F4c-verifica7-sol.md](revisioni/F4c-verifica7-sol.md) ha confermato la rimozione di tutti i tetti, la correttezza dell'automa `AtomSam` e la stabilizzazione della ricevuta, segnalando due regressioni chirurgiche su `G2-01` (`AB²-CD` e `XXX--AXQRZ--YYY`) più la nota sulle `substring` quadratiche (`N8-3` di Opus). Tutte e quattro chiuse insieme:
+
+1. **Parità completa `\p{N}` Unicode (Sol Giro 8 + Opus `N8-4`):** `isUnicodeLetterOrNumber` / `isUnicodeNumber` ora coprono `Character.isLetter` più tutte e tre le categorie numeriche Unicode (`DECIMAL_DIGIT_NUMBER`, `LETTER_NUMBER` `Ⅻ`, `OTHER_NUMBER` `²`/`½`), in modo uniforme tra tokenizer e idoneità del token (`AB²-CD` di nuovo redatto).
+2. **Separatori consecutivi (Sol Giro 8):** nella selezione dei candidati di `AtomSam`, si rimuove al più un separatore esterno per lato (e si verifica che resti almeno un atomo parola): così `prefisso-AB-12_CD`, `s0-…-s12-extra` e `_prenotazione_` preservano i delimitatori esterni e le parole comuni, mentre `PRE--AXQRZ--POST` in `XXX--AXQRZ--YYY` redige `-AXQRZ-` lasciando `XXX-[testo del campo non salvato]-YYY`.
+3. **Zero `substring` quadratiche su eco lunghe (Sol nota media + Opus `N8-3`):** idoneità calcolata in O(1) con somme prefisse (`wordPrefix`, `numPrefix`, `sepPrefix`) e potatura immediata degli intervalli annidati prima del filtro su `question` (che inoltre salta qualsiasi intervallo più lungo di `question`); su un'eco da 5.000 segmenti resta un solo intervallo massimale con zero allocazioni `substring` nel ciclo.
+4. **Regressioni rafforzate (`fieldD24SentOnceNeverStored`, Sol Giro 8 + Opus `N8-1`):** `AB²-CD`, `PRE--AXQRZ--POST` (`XXX--AXQRZ--YYY`), bersaglio isolato `< 12` separatori dopo i 15 decoys (`x1-ALFA-8927-z1`) e bersaglio isolato `> 12` separatori (`Q7_M8-R9` non citato altrove) sul turno reale `assist_ask` → Room WAL + scansione binaria UTF-8/UTF-16LE (11 sentinelle); codice da 13 segmenti avvolto in `"Codice s0-…-s12 grazie"` (`N8-1`); eco completa del campo da 5.000 segmenti.
