@@ -70,6 +70,7 @@ object DatabaseModule {
   @Provides fun memories(db: PampaiDatabase): MemoryDao = db.memories()
   @Provides fun reminders(db: PampaiDatabase): ReminderDao = db.reminders()
   @Provides fun assistHistory(db: PampaiDatabase): dev.pampa.pampai.core.assistant.db.AssistHistoryDao = db.assistHistory()
+  @Provides fun dictationReceipts(db: PampaiDatabase): dev.pampa.pampai.core.assistant.db.DictationReceiptDao = db.dictationReceipts()
 
   @Provides
   @Singleton

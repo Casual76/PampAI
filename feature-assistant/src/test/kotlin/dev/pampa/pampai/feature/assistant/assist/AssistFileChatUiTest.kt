@@ -556,8 +556,8 @@ class AssistFileChatUiTest {
     rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_PAGES_TAG).fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("Pagine scelte dall'app").assertExists()
-    rule.onNodeWithText("Domanda non riuscita").assertDoesNotExist()
+    rule.onNodeWithText("Pagine scelte dall'app", useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("Domanda non riuscita", useUnmergedTree = true).assertDoesNotExist()
   }
 
   /** L11: col nome del modello, `FluidAssistFileModelSwitch` dice anche «chiedi da <app>». */

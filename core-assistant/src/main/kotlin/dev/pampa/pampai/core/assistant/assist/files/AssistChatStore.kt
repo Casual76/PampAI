@@ -14,6 +14,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileTypes
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPageRange
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPdfPages
+import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_FILE
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_TEXT
 import dev.pampa.pampai.core.assistant.db.AssistChatDao
@@ -157,9 +158,19 @@ class AssistChatStore internal constructor(
   @Volatile internal var beforePut: ((AiAssistChatRecord) -> Unit)? = null
 
   override fun put(record: AiAssistChatRecord) {
-    // L2/R1: leggi e consuma la generazione di ammissione sul filo chiamante (prima di `write`, che cambia filo con `runBlocking(io)`).
+    // L2/R1 + F12.pampai.4c (Opus #2, Sol #3): leggi e consuma la generazione di ammissione sul filo chiamante
+    // (prima di `write`, che cambia filo con `runBlocking(io)`). I due ThreadLocal sono separati: per chat di testo
+    // (v5) conta `lastReadyGeneration` (impostata da `ready()` in `v5Refusal` qualunque fosse un eventuale residuo v4
+    // sul filo Binder); per chat file (v4) `pendingFileAdmission` con fallback a `lastReadyGeneration`.
     val admitted = if (!record.ready) {
-      pendingAdmission.get()?.takeIf { it.owner == record.owner }?.generation.also { pendingAdmission.remove() }
+      val gen = if (record.text) {
+        lastReadyGeneration.get()
+      } else {
+        pendingFileAdmission.get()?.takeIf { it.owner == record.owner }?.generation ?: lastReadyGeneration.get()
+      }
+      pendingFileAdmission.remove()
+      lastReadyGeneration.remove()
+      gen
     } else {
       null
     }
@@ -194,7 +205,40 @@ class AssistChatStore internal constructor(
         val old = get(record.chatId)
         // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
         if (refuses(record, old, admitted)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
-        upsert(record.toEntity(old, keepLast = old != null && olderLast(old, record)))
+        // G2-01 + G2-02 + G2-03 (Opus N1):
+        // - Per le chat di testo v5 (`record.text`) su una riga gia' creata (`old != null`), `AssistExecutor.saveTextTurn`
+        //   (via `appendTurn`, sempre in `NonCancellable`) e' l'UNICO proprietario di `turns`, `questions`, `title` e
+        //   `last*` (gia' ripuliti da D-24). Qui `put` aggiorna solo `ready`/`untrusted` senza mai incrementare
+        //   `questions` (impossibile raddoppiare su «Ferma»/watchdog anche con turni precedenti) e senza mai scrivere
+        //   `record.last.answer` grezzo di `recordTextChat` in Room o nel WAL (impossibile far filtrare eco D-24!).
+        // - Se il watchdog dell'host segnala `timeout` su una `requestId`, lo annotiamo (solo codice, zero testo) e lo
+        //   allineiamo sia se il turno esiste gia' sia quando `appendTurn` lo salvera' un istante dopo.
+        // - Per le chat dei file v4 (`!record.text`) resta invariato il comportamento originale di `.4b`.
+        val incomingReq = record.last?.requestId
+        val incomingOutcome = record.last?.outcome
+        if (record.text && old != null) {
+          val promotedReady = record.ready || old.ready
+          val merged = record.toEntity(old, keepLast = true, questionsOverride = old.questions).copy(ready = promotedReady)
+          upsert(merged)
+          if (incomingReq != null && incomingOutcome == AiAssistError.Timeout) {
+            if (turnSeq(record.chatId, incomingReq) != null) {
+              updateTurnOutcome(record.chatId, incomingReq, AiAssistError.Timeout)
+              updateLastOutcome(record.chatId, incomingReq, AiAssistError.Timeout)
+            } else {
+              synchronized(hostTimeouts) { hostTimeouts["${record.chatId}|$incomingReq"] = true }
+            }
+          }
+        } else {
+          val sanitized = if (record.text && record.last != null) {
+            val cleaned = stripFieldBlocks(record.last!!.answer)
+            if (cleaned != record.last!!.answer) record.copy(last = record.last!!.copy(answer = cleaned)) else record
+          } else {
+            record
+          }
+          val effectiveQuestions = if (old == null) sanitized.questions else maxOf(sanitized.questions, old.questions)
+          val keepLast = old != null && olderLast(old, sanitized)
+          upsert(sanitized.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
+        }
         null
       }
     }
@@ -282,16 +326,42 @@ class AssistChatStore internal constructor(
   /**
    * Il turno in coda alla chat, col numero dopo l'ultimo ([AssistChatTurnEntity.seq] si ignora), e per una domanda
    * scritta in PampAI ([last]) il contatore e l'ultima domanda della chat: **insieme o niente** (L6), in una transazione.
+   * Deduplica per `(chatId, requestId)` (F12.pampai.4c): se il turno con lo stesso `requestId` esiste gia', ritorna la
+   * riga esistente senza duplicare ne' ricontare. Alla prima domanda di una chat di testo senza titolo salva [title].
    * Null se la chat non c'e' piu' (tolta mentre la domanda finiva): un turno non resta mai senza la sua chat. Un errore
    * del database esce (chi chiama non conta un successo che non si e' salvato).
    */
-  suspend fun appendTurn(turn: AssistChatTurnEntity, last: AiAssistChatLast? = null): AssistChatTurnEntity? = mutate {
+  suspend fun appendTurn(
+    turn: AssistChatTurnEntity,
+    last: AiAssistChatLast? = null,
+    title: String? = null,
+    clearAnswerOnTimeout: Boolean = false,
+  ): AssistChatTurnEntity? = mutate {
     database().withTransaction {
-      if (get(turn.chatId) == null) return@withTransaction null
+      val chat = get(turn.chatId) ?: return@withTransaction null
+      val existing = turn.requestId?.let { turnByRequestId(turn.chatId, it) }
+      if (existing != null) return@withTransaction existing
       val seq = lastSeq(turn.chatId) + 1
-      val saved = turn.copy(id = 0L, seq = seq)
+      // G2-02 + G2-01: se il watchdog dell'host aveva gia' chiuso questa requestId con `timeout` prima del `finally`
+      // di `saveTextTurn`, applica sempre `timeout` (anche su esito locale `done`) e, se il turno includeva un blocco
+      // `<field-…>` (`clearAnswerOnTimeout`), non persiste alcuna risposta parziale ne' in turno ne' in `lastAnswer`.
+      val watchdogTimedOut = turn.requestId?.let { reqId ->
+        synchronized(hostTimeouts) { hostTimeouts.remove("${turn.chatId}|$reqId") == true }
+      } == true
+      val effectiveOutcome = if (watchdogTimedOut) AiAssistError.Timeout else turn.outcome
+      val effectiveAnswer = if (watchdogTimedOut && clearAnswerOnTimeout) "" else turn.answer
+      val saved = turn.copy(id = 0L, seq = seq, answer = effectiveAnswer, outcome = effectiveOutcome)
       val id = insertTurn(saved)
-      last?.let { l -> recordLast(turn.chatId, l, turn.createdAtMillis) }
+      if (chat.text && chat.title == null && !title.isNullOrBlank()) {
+        setTitleIfAbsent(turn.chatId, title)
+      }
+      last?.let { l ->
+        val effectiveLast = l.copy(
+          answer = if (watchdogTimedOut && clearAnswerOnTimeout) "" else l.answer,
+          outcome = effectiveOutcome,
+        )
+        recordLast(turn.chatId, effectiveLast, turn.createdAtMillis)
+      }
       saved.copy(id = id)
     }
   }
@@ -333,13 +403,18 @@ class AssistChatStore internal constructor(
     mutate { database().withTransaction { recordLast(chatId, AiAssistChatLast(question, answer, outcome, requestId), atMillis) } }
   }
 
-  /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4). */
+  /** Conta la domanda; `last` diventa [last] solo se non c'e' gia' un turno piu' nuovo (L4) o gia' contato (G2-02). */
   private suspend fun AssistChatDao.recordLast(chatId: String, last: AiAssistChatLast, atMillis: Long) {
     val old = get(chatId) ?: return
-    if (older(chatId, last.requestId, old.lastRequestId, atMillis, old.lastAtMillis)) {
-      countQuestion(chatId)
-    } else {
-      recordQuestion(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
+    val alreadyCounted = last.requestId != null && last.requestId == old.lastRequestId
+    when {
+      alreadyCounted -> {
+        // G2-02: «Ferma» / watchdog ha fatto scrivere `recordTextChat` prima del `finally` di `saveTextTurn`.
+        // Aggiorna `last` (con l'eventuale risposta ripulita D-24) senza incrementare `questions` una seconda volta.
+        updateLastWithoutCount(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
+      }
+      older(chatId, last.requestId, old.lastRequestId, atMillis, old.lastAtMillis) -> countQuestion(chatId)
+      else -> recordQuestion(chatId, last.question, last.answer, last.outcome, atMillis, last.requestId)
     }
   }
 
@@ -383,7 +458,10 @@ class AssistChatStore internal constructor(
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
-  private val pendingAdmission = ThreadLocal<PendingAdmission>()
+  /** G2-02: requestId chiuse dal watchdog con `timeout` prima del `finally` di `saveTextTurn` (solo ID, zero contenuto). */
+  private val hostTimeouts = bounded<Boolean>()
+  private val pendingFileAdmission = ThreadLocal<PendingAdmission>()
+  private val lastReadyGeneration = ThreadLocal<Long>()
 
   /**
    * L2/R1: l'ospite apre l'ammissione di una chat con file su questo filo (`reader.providerOwner`). Fissa il proprietario
@@ -391,21 +469,30 @@ class AssistChatStore internal constructor(
    */
   internal fun markAdmissionStart(owner: String) {
     val gen = synchronized(guardLock) { generation }
-    pendingAdmission.set(PendingAdmission(owner, gen))
+    pendingFileAdmission.set(PendingAdmission(owner, gen))
   }
 
   /**
-   * L2/R1: aggiorna la generazione dell'ammissione sul filo corrente subito prima di `sessions[id] = it` (`ready()`),
-   * solo se questo filo ha un'ammissione di chat file attiva. Se `!ready`, la ripulisce.
+   * L2/R1 + F12.pampai.4c (Opus #2, Sol #3): aggiorna la generazione sul filo corrente subito prima di
+   * `sessions[id] = it` (`ready()`). Imposta sempre `lastReadyGeneration` (usato dalle chat di testo v5, indipendente
+   * da eventuali residui v4 sul filo Binder) e aggiorna anche `pendingFileAdmission` se presente. Se `!ready`, ripulisce.
    */
   internal fun refreshAdmissionOnThread(ready: Boolean) {
-    val current = pendingAdmission.get() ?: return
     if (ready) {
       val gen = synchronized(guardLock) { generation }
-      pendingAdmission.set(current.copy(generation = gen))
+      lastReadyGeneration.set(gen)
+      pendingFileAdmission.get()?.let { current ->
+        pendingFileAdmission.set(current.copy(generation = gen))
+      }
     } else {
-      pendingAdmission.remove()
+      clearThreadAdmission()
     }
+  }
+
+  /** Sol #3: ripulisce eventuali residui di ammissione sul filo Binder all'ingresso di ogni nuova chiamata provider. */
+  fun clearThreadAdmission() {
+    pendingFileAdmission.remove()
+    lastReadyGeneration.remove()
   }
 
   /** «Dimentica l'app» comincia: finche' non finisce, nessuna scrittura delle chat di [owner]. */
@@ -521,6 +608,16 @@ class AssistChatStore internal constructor(
 
     /** Sul filo principale (l'Activity di passaggio): poco, poi «nessuna chat» e PampAI si apre sulla home. */
     const val MAIN_WAIT_MILLIS = 1_500L
+
+    private val FIELD_BLOCK_REGEX = Regex("(?s)<field-([0-9a-f]{12})>.*?</field-\\1>")
+    private val FIELD_TAG_REGEX = Regex("</?field-[0-9a-f]{12}>")
+    private const val FIELD_REDACTED = "[testo del campo non salvato]"
+
+    /** G2-01 (D-24): spoglia eventuali blocchi `<field-…>` da `last.answer` prima che entrino in Room via `put`. */
+    internal fun stripFieldBlocks(text: String): String {
+      if (!text.contains("field-")) return text
+      return FIELD_TAG_REGEX.replace(FIELD_BLOCK_REGEX.replace(text, FIELD_REDACTED), "")
+    }
   }
 }
 
@@ -565,7 +662,11 @@ internal fun AssistChatEntity.toRecord(): AiAssistChatRecord {
  * La riga di `assist_chats` dalla voce dell'engine, coi metadati di PampAI della riga di prima ([old]). Con [keepLast]
  * (L4: la voce porta un'ultima domanda piu' vecchia di quella salvata) l'ultima domanda resta quella di [old].
  */
-internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boolean = false): AssistChatEntity {
+internal fun AiAssistChatRecord.toEntity(
+  old: AssistChatEntity?,
+  keepLast: Boolean = false,
+  questionsOverride: Int = questions,
+): AssistChatEntity {
   val f = file
   // Il segno non fidato non torna mai indietro, nemmeno se la voce dell'ospite e' di prima.
   val marked = untrusted || old?.untrusted == true
@@ -577,7 +678,7 @@ internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boole
     text = text,
     untrusted = marked,
     sourceKind = old?.sourceKind ?: if (text) ASSIST_SOURCE_TEXT else ASSIST_SOURCE_FILE,
-    title = old?.title,
+    title = old?.title ?: if (text) AssistChatTitle.derive(last?.question) else null,
     toolsEnabled = (old?.toolsEnabled ?: false) && !marked,
     selectedProvider = old?.selectedProvider,
     selectedModel = old?.selectedModel,
@@ -594,7 +695,7 @@ internal fun AiAssistChatRecord.toEntity(old: AssistChatEntity?, keepLast: Boole
     fileChars = f?.chars,
     fileUntilMillis = f?.untilMillis,
     fileRemovedAtMillis = fileRemovedAtMillis,
-    questions = questions,
+    questions = questionsOverride,
     lastAtMillis = if (keepLast) old?.lastAtMillis else lastAtMillis,
     lastQuestion = if (keepLast) old?.lastQuestion else last?.question,
     lastAnswer = if (keepLast) old?.lastAnswer else last?.answer,

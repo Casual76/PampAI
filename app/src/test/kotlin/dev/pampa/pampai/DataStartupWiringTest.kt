@@ -97,4 +97,37 @@ class DataStartupWiringTest {
     val eager = methods.filter { it.returnType !in withoutDatabase }.map { "${it.name}(): ${it.returnType.simpleName}" }
     assertTrue("il worker delle copie prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
   }
+
+  /** PA-22 (Opus #1, Sol #1): nessun costruttore @Inject della catena `PampaiAssistHosting.hostLazy` apre Room. */
+  @Test
+  fun assistHostPartsDoNotOpenDb() {
+    val forbidden = setOf(
+      dev.pampa.pampai.core.assistant.db.PampaiDatabase::class.java,
+      dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator::class.java,
+      dev.pampa.pampai.core.assistant.durable.BudgetLedger::class.java,
+      dev.pampa.pampai.core.assistant.durable.DurableFoundation::class.java,
+      dev.pampa.pampai.core.assistant.db.AssistHistoryDao::class.java,
+      dev.pampa.pampai.core.assistant.db.AssistChatDao::class.java,
+      dev.pampa.pampai.core.assistant.db.DictationReceiptDao::class.java,
+      dev.pampa.pampai.core.assistant.db.UsageEventDao::class.java,
+    )
+    val checked = listOf(
+      dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting::class.java,
+      dev.pampa.pampai.core.assistant.assist.AssistHistoryStore::class.java,
+      dev.pampa.pampai.core.assistant.assist.AssistReadiness::class.java,
+      dev.pampa.pampai.core.assistant.assist.files.AssistChatStore::class.java,
+      dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage::class.java,
+      dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages::class.java,
+      dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels::class.java,
+      dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber::class.java,
+      dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps::class.java,
+      dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts::class.java,
+    )
+    checked.forEach { clazz ->
+      val ctor = clazz.declaredConstructors.firstOrNull { it.isAnnotationPresent(Inject::class.java) }
+        ?: error("${clazz.simpleName} non ha costruttore @Inject")
+      val bad = ctor.parameterTypes.filter { it in forbidden }.map { it.simpleName }
+      assertTrue("${clazz.simpleName} inietta subito $bad: va dietro dagger.Lazy (PA-22)", bad.isEmpty())
+    }
+  }
 }

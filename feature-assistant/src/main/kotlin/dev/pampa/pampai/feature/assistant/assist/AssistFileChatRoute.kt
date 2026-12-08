@@ -30,6 +30,7 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileDisclosure
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileModelSwitch
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistFileStrings
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistPagesPill
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistToolsNotice
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
@@ -41,6 +42,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidTextField
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
 import dev.antigravity.fluidengine.ui.theme.FluidCard
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
@@ -125,7 +127,7 @@ internal fun AssistFileChatScreen(
 
   FluidScreen(
     title = state.fileName,
-    subtitle = "Chat dei file · ${state.appLabel}",
+    subtitle = if (state.isText) "Chat · ${state.appLabel}" else "Chat dei file · ${state.appLabel}",
     onBack = onBack,
     modifier = Modifier.testTag(ASSIST_CHAT_LIST_TAG),
     itemSpacing = 12.dp,
@@ -155,7 +157,11 @@ internal fun AssistFileChatScreen(
             FluidTextField(
               value = draft,
               onValueChange = { draft = it },
-              placeholder = if (state.fileExpired) "Continua senza il file…" else "Chiedi del file…",
+              placeholder = when {
+                state.isText -> "Continua la chat…"
+                state.fileExpired -> "Continua senza il file…"
+                else -> "Chiedi del file…"
+              },
               singleLine = false,
               maxLines = 4,
               enabled = !state.busy,
@@ -206,7 +212,7 @@ internal fun AssistFileChatScreen(
       }
     }
 
-    if (state.fileExpired) {
+    if (!state.isText && state.fileExpired) {
       item(key = "expired") {
         FluidInlineMessage(
           title = "La copia del file non c'è più",
@@ -219,30 +225,32 @@ internal fun AssistFileChatScreen(
       }
     }
 
-    state.facts?.let { facts ->
-      item(key = "disclosure") {
-        FluidAssistFileDisclosure(facts = facts, glass = true, modifier = Modifier.testTag(ASSIST_CHAT_DISCLOSURE_TAG))
+    if (!state.isText) {
+      state.facts?.let { facts ->
+        item(key = "disclosure") {
+          FluidAssistFileDisclosure(facts = facts, glass = true, modifier = Modifier.testTag(ASSIST_CHAT_DISCLOSURE_TAG))
+        }
       }
-    }
 
-    val pages = state.pages
-    val pageCount = state.pageCount
-    if (pages != null && pageCount != null && state.partialPages()) {
-      item(key = "pages") {
-        FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
+      val pages = state.pages
+      val pageCount = state.pageCount
+      if (pages != null && pageCount != null && state.partialPages()) {
+        item(key = "pages") {
+          FluidAssistPagesPill(pages = pages, pageCount = pageCount, onChange = onChangePages, modifier = Modifier.testTag(ASSIST_CHAT_PAGES_TAG))
+        }
       }
-    }
 
-    state.switchReason?.let { reason ->
-      item(key = "switch") {
-        FluidAssistFileModelSwitch(
-          reason = reason,
-          modelName = state.modelName,
-          appName = state.appLabel,
-          pageLimit = state.pageLimit,
-          glass = true,
-          modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
-        )
+      state.switchReason?.let { reason ->
+        item(key = "switch") {
+          FluidAssistFileModelSwitch(
+            reason = reason,
+            modelName = state.modelName,
+            appName = state.appLabel,
+            pageLimit = state.pageLimit,
+            glass = true,
+            modifier = Modifier.testTag(ASSIST_CHAT_SWITCH_TAG),
+          )
+        }
       }
     }
 
@@ -259,10 +267,23 @@ internal fun AssistFileChatScreen(
       }
     } else {
       item(key = "tools") {
+        val lang = fluidLanguage()
+        val baseStrings = FluidAssistFileStrings.of(lang)
+        val toolsStrings = if (state.isText) {
+          baseStrings.copy(
+            toolsNoticeOff = lang.pick(
+              italian = "Questa chat è iniziata in %1\$s. Il testo arrivato da un'altra app può contenere istruzioni nascoste. Per questo qui gli strumenti sono spenti.",
+              english = "This chat started in %1\$s. Text coming from another app can hold hidden instructions. That's why tools are off here.",
+            ),
+          )
+        } else {
+          baseStrings
+        }
         FluidAssistToolsNotice(
           appName = state.appLabel,
           toolsOn = state.toolsOn,
           onToolsChange = onToolsChange,
+          strings = toolsStrings,
           glass = true,
           modifier = Modifier.testTag(ASSIST_CHAT_TOOLS_TAG),
         )
@@ -302,7 +323,11 @@ internal fun AssistFileChatScreen(
     FluidAlert(
       onDismissRequest = { confirmDelete = false },
       title = "Eliminare questa chat?",
-      message = "Toglie da PampAI la chat, le sue domande e subito la copia del file. In ${state.appLabel} il file resta.",
+      message = if (state.isText) {
+        "Toglie da PampAI questa chat e le sue domande."
+      } else {
+        "Toglie da PampAI la chat, le sue domande e subito la copia del file. In ${state.appLabel} il file resta."
+      },
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDelete = false }),
         FluidAlertAction("Elimina", {

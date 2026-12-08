@@ -34,21 +34,29 @@ class RuntimeBudgetCoordinator private constructor(
   private val ledger: BudgetLedger,
   private val db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
   private val checkFreeOnly: (suspend (ProviderAttempt) -> String?)?,
+  private val checkFreeOnlyStt: (suspend (ProviderId, String) -> String?)? = null,
   private val clock: () -> Long = System::currentTimeMillis,
 ) {
   @Inject constructor(
     ledger: BudgetLedger,
     db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
     freeOnly: FreeOnlyGuard,
-  ) : this(ledger, db, freeOnly::blocksAttempt)
+  ) : this(ledger, db, freeOnly::blocksAttempt, freeOnly::blocksStt)
 
-  constructor(ledger: BudgetLedger, db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) : this(ledger, db, null)
+  constructor(ledger: BudgetLedger, db: dev.pampa.pampai.core.assistant.db.PampaiDatabase) : this(ledger, db, null, null)
 
   internal constructor(
     ledger: BudgetLedger,
     db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
     clock: () -> Long,
-  ) : this(ledger, db, null, clock)
+  ) : this(ledger, db, null, null, clock)
+
+  internal constructor(
+    ledger: BudgetLedger,
+    db: dev.pampa.pampai.core.assistant.db.PampaiDatabase,
+    freeOnly: FreeOnlyGuard,
+    clock: () -> Long,
+  ) : this(ledger, db, freeOnly::blocksAttempt, freeOnly::blocksStt, clock)
   private val process = UUID.randomUUID().toString()
   private val lock = Mutex()
   private val active = mutableSetOf<String>()
@@ -108,6 +116,139 @@ class RuntimeBudgetCoordinator private constructor(
       throw e
     } finally {
       withContext(NonCancellable) { lock.withLock { ledger.setForeground(id, false); active.remove(id) } }
+    }
+  }
+
+  /**
+   * F12.pampai.4c · Budget condiviso per la trascrizione vocale (STT), che non passa da `ProviderWireAttempt`:
+   * controlla `FreeOnlyGuard.blocksStt`, prenota su `BudgetLedger` tramite `reserveGuard`/`beforeReserveHook`
+   * (tetto giornaliero AI-06 + cooldown 429) e liquida in `NonCancellable` su `aria_attempts` (zero `usage_events`).
+   *
+   * Sol #5/#8: distingue la preparazione dal confine del trasporto tramite `onDispatch` (cancellazione prima dell'invio
+   * -> `releaseIfReserved` a spesa 0) e non assorbe mai errori Room in `cooldown`/`settle` sul ramo di fallimento
+   * (lancia [ProviderObserverFailure] bloccando eventuali ripieghi).
+   */
+  suspend fun <T> foregroundSpeech(
+    provider: ProviderId,
+    model: String,
+    purpose: String = "dictate",
+    block: suspend (onDispatch: () -> Unit) -> T,
+  ): T {
+    if (checkFreeOnlyStt?.invoke(provider, model) != null) {
+      throw ProviderAdmissionDenied("FREE_ONLY")
+    }
+    val executionId = "$process/stt/${UUID.randomUUID()}"
+    val attemptId = UUID.randomUUID().toString()
+    val quotaKey = quota(provider)
+    lock.withLock { ledger.setForeground(executionId, true); active.add(executionId) }
+    var admitted = false
+    try {
+      val doReserve: suspend (Long) -> Admission = { attemptNow ->
+        ledger.reserve(
+          AttemptReservation(
+            attemptId = attemptId,
+            executionId = executionId,
+            jobId = null,
+            area = "interactive",
+            provider = provider.name,
+            model = model,
+            purpose = purpose,
+            quotaKey = quotaKey,
+            background = false,
+            inputTokenBound = null,
+            outputTokenBound = null,
+            allowUncappedForeground = true,
+          ),
+          attemptNow,
+        )
+      }
+      val guard = reserveGuard
+      val result = if (guard != null) {
+        guard(doReserve)
+      } else {
+        val now = clock()
+        beforeReserveHook?.invoke(now)
+        doReserve(now)
+      }
+      if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+      admitted = true
+      if (checkFreeOnlyStt?.invoke(provider, model) != null) throw ProviderAdmissionDenied("FREE_ONLY")
+      currentCoroutineContext().ensureActive()
+    } catch (t: Throwable) {
+      val reason = when (t) {
+        is ProviderAdmissionDenied -> t.reason
+        is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
+        else -> "BEFORE_ATTEMPT_ERROR"
+      }
+      if (admitted || t !is ProviderAdmissionDenied) {
+        withContext(NonCancellable) { ledger.releaseIfReserved(attemptId, executionId, reason) }
+      }
+      if (t is ProviderAdmissionDenied) stop.value = RuntimeBudgetStop(executionId, t.reason, false)
+      withContext(NonCancellable) { lock.withLock { ledger.setForeground(executionId, false); active.remove(executionId) } }
+      throw t
+    }
+
+    var dispatched = false
+    try {
+      val value = block { dispatched = true }
+      withContext(NonCancellable) {
+        try {
+          ledger.settle(attemptId, ObservedSettlement(attemptId, "RESPONSE_RECEIVED", null, null, null))
+        } catch (err: Throwable) {
+          stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+          throw ProviderObserverFailure(attemptId, err)
+        }
+      }
+      return value
+    } catch (t: Throwable) {
+      if (t is ProviderObserverFailure) throw t
+      withContext(NonCancellable) {
+        if (!dispatched && t is CancellationException) {
+          try {
+            ledger.releaseIfReserved(attemptId, executionId, "CANCELLED_BEFORE_DISPATCH")
+          } catch (err: Throwable) {
+            stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+            throw ProviderObserverFailure(attemptId, err)
+          }
+          return@withContext
+        }
+        try {
+          if (t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.httpCode == 429) {
+            val now = clock()
+            val r = t.rateLimit
+            val observedDelay = listOfNotNull(
+              t.retryAfterSec,
+              r.resetRequestsSec?.takeIf { r.remainingRequests == 0 },
+              r.resetTokensSec?.takeIf { r.remainingTokens == 0 },
+            ).filter { it.isFinite() && it >= 0 }.maxOrNull()
+            val delay = observedDelay?.times(1000)?.coerceAtMost((Long.MAX_VALUE - now).toDouble())?.toLong()
+              ?: kotlin.random.Random.nextLong(30_000, 60_001)
+            ledger.cooldown(
+              quotaKey,
+              Math.addExact(now, delay),
+              if (observedDelay != null) "OBSERVED_RETRY_ELIGIBILITY" else "LOCAL_BACKOFF_UNKNOWN_RESET",
+            )
+          }
+          val localFreeOnly = t is dev.antigravity.fluidengine.ai.net.AiError.RateLimited && t.freeModelCap && t.httpCode == null
+          val certainty = when {
+            localFreeOnly || !dispatched -> "NOT_DISPATCHED"
+            t is dev.antigravity.fluidengine.ai.net.AiError && t.httpCode != null -> "RESPONSE_RECEIVED"
+            else -> "MAY_HAVE_DISPATCHED"
+          }
+          val tokens = if (localFreeOnly || !dispatched) 0L else null
+          val money = if (localFreeOnly || !dispatched) 0L else null
+          val errorType = if (t is CancellationException) "CANCELLED" else t::class.java.simpleName
+          ledger.settle(attemptId, ObservedSettlement(attemptId, certainty, tokens, money, errorType))
+        } catch (err: Throwable) {
+          stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+          throw ProviderObserverFailure(attemptId, err)
+        }
+      }
+      throw t
+    } finally {
+      withContext(NonCancellable) {
+        lock.withLock { ledger.setForeground(executionId, false); active.remove(executionId) }
+      }
     }
   }
 

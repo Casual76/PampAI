@@ -443,7 +443,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 11
+const val PAMPAI_DB_VERSION = 12
 
 @Database(
   autoMigrations = [
@@ -458,8 +458,11 @@ const val PAMPAI_DB_VERSION = 11
     // F12.pampai.4b: `assist_chats`, `assist_chat_turns` (FK CASCADE) e `assist_pending_deletes`, solo aggiunte.
     // Verificata da Migration10To11Test.
     androidx.room.AutoMigration(from = 10, to = 11),
+    // F12.pampai.4c: `dictation_receipts` (ricevute senza contenuto per dettatura), solo aggiunta.
+    // Verificata da Migration11To12Test.
+    androidx.room.AutoMigration(from = 11, to = 12),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -476,4 +479,5 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun reminders(): ReminderDao
   abstract fun assistHistory(): AssistHistoryDao
   abstract fun assistChats(): AssistChatDao
+  abstract fun dictationReceipts(): DictationReceiptDao
 }

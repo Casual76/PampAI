@@ -230,6 +230,9 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
   /** Gira dentro la raccolta dello stream, quindi nella coroutine dell'esecutore. */
   @Volatile var onStream: suspend (ChatRequest) -> Unit = {}
 
+  /** Gira dopo l'emissione dei pezzi di [stream], prima di [failAfter], per sospendere lo stream a meta'. */
+  @Volatile var afterStream: (suspend (ChatRequest) -> Unit)? = null
+
   /** Se c'e', l'errore che rompe lo stream **dopo** i pezzi di [stream] (una rete che cade a meta'). */
   @Volatile var failAfter: (() -> Throwable)? = null
 
@@ -247,6 +250,7 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
       flow {
         onStream(req)
         stream(req).forEach { emit(it) }
+        afterStream?.invoke(req)
         failAfter?.let { throw it() }
       }
     }

@@ -154,11 +154,32 @@ interface AssistChatDao {
   @Query("UPDATE assist_chats SET fileTokens = :tokens WHERE chatId = :chatId")
   suspend fun setFileTokens(chatId: String, tokens: Int)
 
+  /** F12.pampai.4c: salva il titolo di una chat di testo una sola volta, alla prima domanda (se ancora assente). */
+  @Query("UPDATE assist_chats SET title = :title WHERE chatId = :chatId AND title IS NULL")
+  suspend fun setTitleIfAbsent(chatId: String, title: String): Int
+
   @Query(
     "UPDATE assist_chats SET questions = questions + 1, lastAtMillis = :atMillis, lastQuestion = :question, lastAnswer = :answer, " +
       "lastOutcome = :outcome, lastRequestId = :requestId WHERE chatId = :chatId",
   )
   suspend fun recordQuestion(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
+
+  /**
+   * G2-02: aggiorna `last*` senza incrementare `questions` quando `recordTextChat` dell'host (es. «Ferma»/watchdog)
+   * ha gia' contato questa `requestId` prima del `finally` di `saveTextTurn`.
+   */
+  @Query(
+    "UPDATE assist_chats SET lastAtMillis = :atMillis, lastQuestion = :question, lastAnswer = :answer, " +
+      "lastOutcome = :outcome, lastRequestId = :requestId WHERE chatId = :chatId",
+  )
+  suspend fun updateLastWithoutCount(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
+
+  /** G2-02: allinea `lastOutcome` e l'esito del turno a `timeout` quando il watchdog dell'host arriva dopo `saveTextTurn`. */
+  @Query("UPDATE assist_chats SET lastOutcome = :outcome WHERE chatId = :chatId AND lastRequestId = :requestId")
+  suspend fun updateLastOutcome(chatId: String, requestId: String, outcome: String)
+
+  @Query("UPDATE assist_chat_turns SET outcome = :outcome WHERE chatId = :chatId AND requestId = :requestId")
+  suspend fun updateTurnOutcome(chatId: String, requestId: String, outcome: String)
 
   /** L4: una domanda contata senza toccare `last` (ne e' gia' arrivata una piu' nuova). */
   @Query("UPDATE assist_chats SET questions = questions + 1 WHERE chatId = :chatId")
@@ -172,6 +193,10 @@ interface AssistChatDao {
   @Query("SELECT MAX(seq) FROM assist_chat_turns WHERE chatId = :chatId AND requestId = :requestId")
   suspend fun turnSeq(chatId: String, requestId: String): Int?
 
+  /** F12.pampai.4c: deduplicazione turno per `(chatId, requestId)` dentro la transazione di `appendTurn`. */
+  @Query("SELECT * FROM assist_chat_turns WHERE chatId = :chatId AND requestId = :requestId LIMIT 1")
+  suspend fun turnByRequestId(chatId: String, requestId: String): AssistChatTurnEntity?
+
   @Query("SELECT * FROM assist_chat_turns WHERE chatId = :chatId ORDER BY seq ASC, id ASC")
   suspend fun turns(chatId: String): List<AssistChatTurnEntity>
 
@@ -180,6 +205,9 @@ interface AssistChatDao {
 
   @Query("SELECT COALESCE(MAX(seq), 0) FROM assist_chat_turns WHERE chatId = :chatId")
   suspend fun lastSeq(chatId: String): Int
+
+  @Query("SELECT COUNT(*) FROM assist_chat_turns WHERE chatId = :chatId")
+  suspend fun countTurns(chatId: String): Int
 
   @Insert
   suspend fun insertTurn(turn: AssistChatTurnEntity): Long

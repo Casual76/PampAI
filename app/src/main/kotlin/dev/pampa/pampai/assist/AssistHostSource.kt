@@ -18,6 +18,9 @@ interface AssistHostSource {
 
   /** Una proposta di ricordo da un'altra app (`AiMemoryProtocol`), alla cassetta dei ricordi di F12.pampai.3. */
   suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String
+
+  /** Sol #3: azzera eventuali residui di ammissione sul filo Binder all'ingresso di una nuova chiamata del provider. */
+  fun clearAssistThreadAdmission() = Unit
 }
 
 /** L'ospite dal grafo di Hilt, per il provider (che Hilt non inietta) e per l'Activity di passaggio. */

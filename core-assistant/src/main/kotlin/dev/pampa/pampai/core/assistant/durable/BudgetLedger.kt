@@ -33,7 +33,7 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     require(execution.isNotBlank()); if (active) dao.foreground(ForegroundActivity(execution)) else dao.endForeground(execution)
   }
   /** Pass only verified provider/account Retry-After or reset eligibility. Never guesses midnight. */
-  suspend fun cooldown(quotaKey: String, eligibleAt: Long, reason: String) = db.withTransaction {
+  open suspend fun cooldown(quotaKey: String, eligibleAt: Long, reason: String) = db.withTransaction {
     val old = dao.cooldown(quotaKey)
     dao.cooldown(ProviderCooldown(quotaKey, maxOf(old?.eligibleAt ?: 0, eligibleAt), reason))
   }
@@ -136,7 +136,7 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     dao.reserve(row); Admission(true, "RESERVED", row)
   }
   /** Unknown usage keeps every reserved bound. NOT_DISPATCHED releases only with no observed charge. */
-  suspend fun settle(attemptId: String, settlement: ObservedSettlement): BudgetAttempt = db.withTransaction {
+  open suspend fun settle(attemptId: String, settlement: ObservedSettlement): BudgetAttempt = db.withTransaction {
     require(settlement.key.isNotBlank() && settlement.certainty in setOf("NOT_DISPATCHED", "MAY_HAVE_DISPATCHED", "RESPONSE_RECEIVED"))
     require(settlement.tokens == null || settlement.tokens >= 0); require(settlement.money == null || settlement.money >= 0)
     val old = requireNotNull(dao.attempt(attemptId))

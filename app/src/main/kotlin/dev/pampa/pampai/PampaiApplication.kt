@@ -44,14 +44,19 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
    * iniettati): `PampaiAssistHosting` tiene l'esecutore e la cassetta dei ricordi dietro `dagger.Lazy`, e l'ospite
    * risponde «non pronto» finche' l'avvio dei dati non e' finito.
    */
-  private val assistHosting by lazy {
+  private val assistHostingLazy = lazy {
     dagger.hilt.android.EntryPointAccessors.fromApplication(this, dev.pampa.pampai.assist.AssistHostEntryPoint::class.java).hosting()
   }
+  private val assistHosting by assistHostingLazy
 
   override fun assistHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost = assistHosting.host
 
   override suspend fun assistMemory(method: String, json: String, caller: dev.antigravity.fluidengine.ai.memory.AiMemoryCaller): String =
     assistHosting.memory(method, json, caller)
+
+  override fun clearAssistThreadAdmission() {
+    if (assistHostingLazy.isInitialized()) assistHosting.clearThreadAdmission()
+  }
 
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {

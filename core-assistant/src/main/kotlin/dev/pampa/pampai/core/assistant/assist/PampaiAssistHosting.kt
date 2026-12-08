@@ -4,6 +4,7 @@ import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
@@ -12,9 +13,13 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber
 import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
@@ -32,10 +37,13 @@ import javax.inject.Singleton
  * serie (`devBuild` solo nelle build di prova `debug` e `prova`), i limiti di serie, la prontezza ([AssistReadiness]) e
  * il registro «Dalle app» ([AssistHistoryStore]). F12.pampai.4b: i file e le chat del protocollo 4
  * (`AiAssistFileHost`: il registro `assist_chats`, l'archivio delle copie di PampAI, il taglio di PdfBox, il lettore
- * degli indirizzi dell'engine, il modello dei file). Chat di testo e dettatura non ci sono ancora (null): .4c.
+ * degli indirizzi dell'engine, il modello dei file). F12.pampai.4c: il protocollo 5 completo — chat di testo
+ * (`AiAssistTextChats` sullo stesso [AssistChatStore]) e dettatura (`AiAssistDictationHost`: [PampaiAssistTranscriber],
+ * [PampaiAssistAudioTemps], [PampaiAssistDictationReceipts]).
  *
  * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]); le parti dei
- * file nascono con l'ospite, e il registro non tocca il database prima dell'avvio dei dati (PA-22).
+ * file, delle chat di testo e della dettatura nascono solo con l'ospite, e i registri non toccano il database prima
+ * dell'avvio dei dati (PA-22).
  */
 @Singleton
 class PampaiAssistHosting internal constructor(
@@ -48,6 +56,10 @@ class PampaiAssistHosting internal constructor(
   private val dataUsable: () -> Boolean,
   /** F12.pampai.4b: le parti di PampAI per i file (protocollo 4), costruite solo con l'ospite; null: solo la 3. */
   private val files: (() -> AiAssistFileHost)? = null,
+  /** F12.pampai.4c: le chat di testo (protocollo 5), costruite solo con l'ospite; null: niente 5. */
+  private val texts: (() -> AiAssistTextChats)? = null,
+  /** F12.pampai.4c: la dettatura (protocollo 5), costruita solo con l'ospite; null: niente dettatura. */
+  private val dictation: (() -> AiAssistDictationHost)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -61,6 +73,9 @@ class PampaiAssistHosting internal constructor(
     storage: dagger.Lazy<PampaiAssistFileStorage>,
     pdfPages: dagger.Lazy<PdfBoxAssistPdfPages>,
     fileModels: dagger.Lazy<PampaiAssistFileModels>,
+    transcriber: dagger.Lazy<PampaiAssistTranscriber>,
+    audioTemps: dagger.Lazy<PampaiAssistAudioTemps>,
+    dictationReceipts: dagger.Lazy<PampaiAssistDictationReceipts>,
   ) : this(
     context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
     files = {
@@ -73,16 +88,45 @@ class PampaiAssistHosting internal constructor(
         openActivity = true,
       )
     },
+    texts = { AiAssistTextChats(chats.get()) },
+    dictation = {
+      AiAssistDictationHost(
+        transcriber = transcriber.get(),
+        reader = AiAssistContentFileReader(context),
+        temps = audioTemps.get(),
+        receipts = dictationReceipts.get(),
+      )
+    },
   )
 
   private val hostLazy = lazy {
-    build(context, LazyExecutor(executor, history), history, readiness::state, devBuild = variant.testBuild, files = files?.invoke())
+    build(
+      context,
+      LazyExecutor(executor, history),
+      history,
+      readiness::state,
+      devBuild = variant.testBuild,
+      files = files?.invoke(),
+      texts = texts?.invoke(),
+      dictation = dictation?.invoke(),
+    )
   }
 
   val host: AiAssistHost by hostLazy
 
   /** L9: l'ospite c'e' gia' (la sua pulizia di quando nasce e' gia' passata). */
   val hostBuilt: Boolean get() = hostLazy.isInitialized()
+
+  /**
+   * Sol #3: ripulisce eventuali residui di ammissione sul filo Binder prima di una nuova chiamata del provider,
+   * senza mai forzare la costruzione dell'ospite o aprire il database (PA-22).
+   */
+  fun clearThreadAdmission() {
+    if (!hostLazy.isInitialized()) return
+    val h = hostLazy.value
+    (h.files?.chats as? AssistChatStore)?.clearThreadAdmission()
+    (h.texts?.chats as? AssistChatStore)?.clearThreadAdmission()
+  }
 
   /**
    * Le chiamate della memoria delle altre app (`memory_*`): vanno alla cassetta dei ricordi di PampAI. C12 (PA-22): prima
@@ -121,6 +165,8 @@ class PampaiAssistHosting internal constructor(
       devBuild: Boolean,
       files: AiAssistFileHost? = null,
       wallClock: () -> Long = System::currentTimeMillis,
+      texts: AiAssistTextChats? = null,
+      dictation: AiAssistDictationHost? = null,
     ): AiAssistHost {
       val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
         object : AiAssistExecutor {
@@ -135,11 +181,13 @@ class PampaiAssistHosting internal constructor(
       } else {
         executor
       }
-      val chatStore = files?.chats as? AssistChatStore
-      val trackedReady: () -> ReadyState = if (chatStore != null) {
+      val chatStore = (files?.chats as? AssistChatStore) ?: (texts?.chats as? AssistChatStore)
+      val textStore = (texts?.chats as? AssistChatStore)?.takeIf { it !== chatStore }
+      val trackedReady: () -> ReadyState = if (chatStore != null || textStore != null) {
         {
           val state = ready()
-          chatStore.refreshAdmissionOnThread(state.ready)
+          chatStore?.refreshAdmissionOnThread(state.ready)
+          textStore?.refreshAdmissionOnThread(state.ready)
           state
         }
       } else {
@@ -165,8 +213,8 @@ class PampaiAssistHosting internal constructor(
         history = history,
         wallClock = wallClock,
         files = trackedFiles,
-        texts = null,
-        dictation = null,
+        texts = texts,
+        dictation = dictation,
       )
     }
   }

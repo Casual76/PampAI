@@ -175,6 +175,14 @@ class FreeOnlyGuard internal constructor(
     return FreeOnly.blocksAttempt(current, provider, attempt.dispatch.model, attempt.modelCandidates, attempt.webSearch, cat)
   }
 
+  /** Verifica un tentativo STT contro «Solo modelli gratuiti» (OpenRouter STT richiede `:free` esplicito). */
+  suspend fun blocksStt(provider: ProviderId, model: String?): String? {
+    if (provider != ProviderId.OPENROUTER) return null
+    val cat = catalogue(provider)
+    val current = settings()
+    return FreeOnly.blocksStt(current, provider, model, cat)
+  }
+
   /** Lo stesso [ready], col client di OpenRouter avvolto dal limite (gli altri servizi restano com'erano). */
   fun wrap(ready: ReadyProvider): ReadyProvider =
     if (ready.provider.id != ProviderId.OPENROUTER || ready.provider is Guarded) ready
