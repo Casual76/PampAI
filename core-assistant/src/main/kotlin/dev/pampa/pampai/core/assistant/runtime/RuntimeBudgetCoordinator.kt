@@ -107,7 +107,8 @@ class RuntimeBudgetCoordinator private constructor(
     val id = "$process/${UUID.randomUUID()}"
     lock.withLock { ledger.setForeground(id, true); active.add(id) }
     try {
-      return withContext(context(id, purpose, policy?.identity, null, true)) { block() }
+      // F12.pampai.2a: i modelli serviti dietro un router in questa domanda (keepTurnModel), per l'Adapter e per l'audit.
+      return withContext(context(id, purpose, policy?.identity, null, true) + RouterServedModels()) { block() }
     } catch (e: ProviderAdmissionDenied) {
       stop.value = RuntimeBudgetStop(id, e.reason, false)
       throw e
@@ -287,7 +288,8 @@ class RuntimeBudgetCoordinator private constructor(
       val j = adapter.lease.job
       if (identity.provider.name != j.helperProvider || identity.model != j.helperModel) throw ProviderAdmissionDenied("HELPER_NOT_ALLOWED")
     }
-    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped)) { block() }
+    // B3: l'helper usa un RouterServedModels isolato, cosi' un modello servito dall'helper non autorizza il padre e viceversa.
+    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped) + RouterServedModels()) { block() }
   }
 
   private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean) =
@@ -296,8 +298,15 @@ class RuntimeBudgetCoordinator private constructor(
   private inner class Adapter(val id: String, val purpose: String, val identity: ExactModel?, val lease: JobLease?, val uncapped: Boolean) : ProviderAttemptLifecycle {
     override suspend fun beforeAttempt(attempt: ProviderAttempt) {
       val wire = attempt.dispatch
-      if (attempt.modelCandidates.isEmpty() || attempt.modelCandidates.any { it != (identity?.model ?: wire.model) } ||
-        (identity != null && (wire.provider != identity.provider || wire.model != identity.model))) {
+      // F12.pampai.2a: dietro un router scelto dall'utente, anche il modello che il router ha servito al primo giro di
+      // questa domanda (keepTurnModel), sullo stesso servizio; un modello concreto resta l'unico ammesso.
+      val served = currentCoroutineContext()[RouterServedModels]
+      fun allowed(model: String): Boolean = when (identity) {
+        null -> model == wire.model
+        else -> model == identity.model || served?.allows(identity, wire.provider, model) == true
+      }
+      if (attempt.modelCandidates.isEmpty() || attempt.modelCandidates.any { !allowed(it) } ||
+        (identity != null && (wire.provider != identity.provider || !allowed(wire.model)))) {
         throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
       }
       if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")

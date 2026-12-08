@@ -1,0 +1,210 @@
+package dev.pampa.pampai.core.assistant.runtime
+
+import android.content.Context
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.memory.AiMemoryBook
+import dev.antigravity.fluidengine.ai.memory.AiMemoryConfig
+import dev.antigravity.fluidengine.ai.memory.AiMemoryExtractor
+import dev.antigravity.fluidengine.ai.memory.AiMemoryStore
+import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
+import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ChatRequest
+import dev.antigravity.fluidengine.ai.provider.ChatTurn
+import dev.antigravity.fluidengine.ai.provider.FinishReason
+import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ProviderFactory
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
+import dev.antigravity.fluidengine.ai.provider.Usage
+import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
+import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
+import dev.pampa.pampai.core.assistant.durable.DurableFoundation
+import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
+import dev.pampa.pampai.core.assistant.durable.SourceProofValidator
+import dev.pampa.pampai.core.assistant.memory.MemoryExtractorFactory
+import dev.pampa.pampai.core.assistant.memory.MemoryVault
+import dev.pampa.pampai.core.assistant.music.FluidifyClient
+import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.receipts.OperationLedger
+import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
+import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
+import dev.pampa.pampai.core.assistant.research.ResearchClock
+import dev.pampa.pampai.core.assistant.research.ResearchForeground
+import dev.pampa.pampai.core.assistant.research.ResearchSources
+import dev.pampa.pampai.core.assistant.research.TurnPrivacy
+import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.job
+import kotlinx.serialization.json.Json
+
+/**
+ * F12.pampai.2a · Il motore vero ([AssistantEngine]) su Room (anche su file, per i riavvii), con un servizio finto che
+ * registra ogni richiesta: per le prove della storia lunga, del prompt fermo, del contesto in coda, della ricerca degli
+ * strumenti e del contatore. Un "riavvio" e' un altro [HistoryHarness] sullo stesso database e sullo stesso [store]: un
+ * motore nuovo, con `memoryConversations` vuota.
+ */
+internal class HistoryHarness(
+  val context: Context,
+  val db: PampaiDatabase,
+  val scope: CoroutineScope,
+  val store: AiMemoryStore = AiMemoryStore.inMemory(),
+  catalogue: ModelCatalogue? = null,
+  val holder: RegistryHolder = RegistryHolder(),
+  val providerId: ProviderId = ProviderId.GROQ,
+  chatModel: String = "chat-finto",
+  attachmentReader: AttachmentReader = mockk(relaxed = true),
+) {
+  val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+  val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
+  val memory = MemoryRepository(vault, db.memories(), db.durable())
+  val conversations = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
+
+  /** Ogni giro di chat, com'e' partito. */
+  val streamRequests = CopyOnWriteArrayList<ChatRequest>()
+
+  /** Le chiamate senza stream: router, riassunto, titolo, estrattore. */
+  val completeRequests = CopyOnWriteArrayList<ChatRequest>()
+  val routerCalls = AtomicInteger()
+  val summaryCalls = AtomicInteger()
+
+  @Volatile var streamHandler: suspend (ChatRequest) -> List<ChatDelta> = { listOf(text("Risposta di prova."), finish()) }
+
+  /** Il riassunto finto ripete tutto quello che riceve: se un ricordo ci entrasse, si vedrebbe. */
+  @Volatile var summaryHandler: (ChatRequest) -> String = { req -> "Riassunto finto. " + req.messages.joinToString(" ") { (it as? Message.User)?.text.orEmpty() }.takeLast(1_500) }
+  @Volatile var pampai = PampaiSettings(quickCommands = false)
+  @Volatile var ai = AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = true))
+  @Volatile var turnPrivacy: (String) -> TurnPrivacy = { q -> publicTurn(q) }
+
+  val mockFoundation: DurableFoundation = mockk(relaxed = true)
+  val engine: AssistantEngine
+
+  init {
+    val appSettings = mockk<PampaiSettingsStore>()
+    coEvery { appSettings.current() } answers { pampai }
+    every { appSettings.settings } answers { MutableStateFlow(pampai) }
+    val gate = PampaiConfirmationGate(AiConfirmationGate(), appSettings)
+    val runtime = mockk<AssistantRuntime>(relaxed = true)
+    val selection = mockk<ModelSelection>(relaxed = true)
+    every { selection.state } returns MutableStateFlow(ModelPickerState())
+    every { runtime.modelSelection } returns selection
+    every { runtime.attach(any(), any()) } returns true
+    coEvery { runtime.preflight(any()) } returns Unit
+    every { runtime.scope } returns scope
+    val settingsStore = mockk<AiSettingsStore>()
+    coEvery { settingsStore.current() } answers { ai }
+    val remote = mockk<RemoteSwitches>(relaxed = true)
+    coEvery { remote.stopMessage() } returns null
+
+    val provider = mockk<ChatProvider>()
+    every { provider.id } returns providerId
+    coEvery { provider.complete(any()) } coAnswers {
+      val req = firstArg<ChatRequest>()
+      completeRequests += req
+      val reply = when {
+        req.jsonSchema == AiMemoryExtractor.Schema -> """{"fatti":[]}"""
+        req.jsonSchema != null -> { routerCalls.incrementAndGet(); """{"gruppi":[]}""" }
+        req.maxOutputTokens == 24 -> "Titolo di prova"
+        else -> { summaryCalls.incrementAndGet(); summaryHandler(req) }
+      }
+      ChatTurn(Message.Assistant(reply), FinishReason.STOP, Usage(30, 10, 40), RateLimitInfo.EMPTY)
+    }
+    every { provider.stream(any()) } answers {
+      val req = firstArg<ChatRequest>()
+      streamRequests += req
+      flow { streamHandler(req).forEach { emit(it) } }
+    }
+    val ready = ReadyProvider(provider, chatModel, null, "router-finto", chatModel, catalogue)
+    val factory = mockk<ProviderFactory>()
+    coEvery { factory.ordered(any()) } returns listOf(ready)
+    coEvery { factory.build(any(), any()) } returns ready
+
+    val freeOnly = FreeOnlyGuard(settingsStore)
+    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly)
+    coEvery { mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers { firstArg<suspend () -> Any?>().invoke() }
+    coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers { arg<suspend () -> Any?>(5).invoke() }
+    val research = mockk<ResearchForeground>()
+    coEvery { research.select(any(), any(), any()) } returns null
+    coEvery { research.captureTurn(any(), any(), any()) } answers { turnPrivacy(firstArg()) }
+    every { research.guarded(any(), any()) } answers { firstArg() }
+    val usage = UsageRepository(db.usageEvents())
+    engine = AssistantEngine(
+      context, runtime, holder, factory, settingsStore, appSettings, conversations, memory,
+      attachmentReader, gate,
+      AiDiagnosticsLog(capacity = 30), usage, AiHttp("test"), ScreenContextStore(), PermissionGate(context),
+      ReminderRepository(context, db.reminders()), FluidifyClient(context), remote,
+      mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, research,
+      freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),
+    )
+  }
+
+  private val fakeClock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L }
+
+  fun publicTurn(question: String, profile: List<RetrievedProfile> = emptyList(), block: String = ""): TurnPrivacy = TurnPrivacy(
+    question = question, epoch = 0L, selected = emptyList(), profile = profile, promptBlock = block,
+    foundation = mockFoundation, sources = mockk<ResearchSources>(relaxed = true), clock = fakeClock, currentReads = { emptyList() },
+  )
+
+  private var token = 100L
+
+  suspend fun ask(conversationId: Long?, question: String, configure: (AssistantRequest) -> AssistantRequest = { it }): ExecutionResult =
+    engine.execute(configure(AssistantRequest(conversationId, question, AskMode.TEXT)), ++token)
+
+  suspend fun newChat(title: String = "prova"): Long {
+    val id = conversations.createConversation(title, 1_000L)
+    conversations.rename(id, title, auto = true)
+    return id
+  }
+
+  /** Aspetta il lavoro lanciato nello scope del runtime (titoli, dopo-turno). */
+  suspend fun settle() {
+    while (true) {
+      val running = scope.coroutineContext.job.children.filter { it.isActive }.toList()
+      if (running.isEmpty()) return
+      running.forEach { it.join() }
+    }
+  }
+
+  /** Tutto il testo dei messaggi di una richiesta (sistema, storia, domanda, risultati). */
+  fun ChatRequest.allText(): String = messages.joinToString("\n") { m ->
+    when (m) {
+      is Message.System -> m.text
+      is Message.User -> m.text
+      is Message.Assistant -> m.text.orEmpty() + m.toolCalls.joinToString { it.name + it.arguments }
+      is Message.ToolResult -> m.content
+    }
+  }
+
+  companion object {
+    fun text(value: String): ChatDelta = ChatDelta.Text(value)
+    fun finish(usage: Usage? = Usage(10, 5, 15), served: String? = null): ChatDelta =
+      ChatDelta.Finish(FinishReason.STOP, usage, RateLimitInfo.EMPTY, servedModel = served)
+    fun toolCall(name: String, args: String = "{}", id: String = "c-$name"): List<ChatDelta> = listOf(
+      ChatDelta.ToolCallPart(0, id, name, args),
+      ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY),
+    )
+  }
+}

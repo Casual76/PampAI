@@ -568,7 +568,8 @@ suspend fun preflightAssistantRequest(
   conversations: ConversationsRepository,
   modelSelection: ModelSelection,
 ) {
-    val replay = request.conversationId?.let { conversations.replayContext(it, request.anchor, request.attachments) }
+    // N2-2: da bloccato non rileggere mai gli allegati della storia sbloccata durante il preflight.
+    val replay = request.conversationId?.takeUnless { request.locked }?.let { conversations.replayContext(it, request.anchor, request.attachments) }
     val parts = (replay?.second ?: request.attachments).map { it.toPart() } + replay?.first.orEmpty().flatMap { it.attachments }
     check(modelSelection.accepts(request.modelPolicy, parts.any { it is dev.antigravity.fluidengine.ai.provider.ContentPart.Image })) { "Scegli un modello con immagini verificate o un supporto visivo esplicito. La bozza e' conservata." }
     request.modelPolicy?.takeIf { it.helper != null }?.let { modelSelection.interpretImages(parts, it, request.conversationId) }

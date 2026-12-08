@@ -20,9 +20,15 @@ class PreRouter(private val extraRules: List<Rule> = emptyList()) {
     val confident: Boolean,
     /** La domanda chiede di leggere un allegato, uno schermo o un testo lungo: si parte dal livello profondo. */
     val deep: Boolean,
+    /**
+     * F12.pampai.2a (per .18) · I gruppi delle app che la domanda nomina per nome ("chiedi a ClasseViva..."): si aprono
+     * subito, anche quando il verdetto e' incerto.
+     */
+    val named: Set<AiToolGroup> = emptySet(),
   )
 
-  class Rule(val group: AiToolGroup, pattern: String, val weight: Int = 2, val action: Boolean = false) {
+  /** [named]: la regola riconosce il nome di un'app collegata, e il suo gruppo si apre sempre (F12.pampai.2a). */
+  class Rule(val group: AiToolGroup, pattern: String, val weight: Int = 2, val action: Boolean = false, val named: Boolean = false) {
     val regex = Regex(pattern)
   }
 
@@ -52,19 +58,23 @@ class PreRouter(private val extraRules: List<Rule> = emptyList()) {
   fun decide(question: String, actionsEnabled: Boolean, hasAttachments: Boolean = false): Verdict {
     val text = Text.normalize(question)
     val scores = linkedMapOf<AiToolGroup, Int>()
+    val named = LinkedHashSet<AiToolGroup>()
     rules.forEach { rule ->
       val hits = rule.regex.findAll(text).count()
-      if (hits > 0) scores[rule.group] = (scores[rule.group] ?: 0) + rule.weight * hits
+      if (hits > 0) {
+        scores[rule.group] = (scores[rule.group] ?: 0) + rule.weight * hits
+        if (rule.named) named += rule.group
+      }
     }
     val deep = hasAttachments || deepSignals.containsMatchIn(text) && scores.keys.any { it == PampaiGroup.SCHERMO || it == PampaiGroup.WEB } ||
       heavySignals.containsMatchIn(text) || question.length > 400
-    if (scores.isEmpty()) return Verdict(emptySet(), confident = false, deep = deep)
+    if (scores.isEmpty()) return Verdict(emptySet(), confident = false, deep = deep, named = named)
     val ranked = scores.entries.sortedByDescending { it.value }
     val top = ranked.first()
     val second = ranked.getOrNull(1)
     val actionRule = rules.any { it.group == top.key && it.action }
     val confident = top.value >= 2 && (second == null || second.value == 0) && !(actionRule && !actionsEnabled)
     val groups = if (confident) setOf(top.key) else ranked.map { it.key }.take(4).toSet()
-    return Verdict(groups, confident, deep)
+    return Verdict(groups, confident, deep, named)
   }
 }

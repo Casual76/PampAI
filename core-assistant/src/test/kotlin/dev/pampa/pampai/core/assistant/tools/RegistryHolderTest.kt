@@ -69,10 +69,12 @@ class RegistryHolderTest {
     holder.setRemote(listOf(RemoteToolSet.of(NoCalls, catalog, host)))
     val mounted = holder.catalog.value
     assertNotNull(mounted.registry.find("cv_voti_media"))
-    assertTrue(mounted.categories.any { it.id == "classeviva" })
+    // F12.pampai.2a: l'app collegata e' differita: fuori dalle categorie di casa, raggiungibile con la ricerca.
+    assertFalse(mounted.categories.any { it.id == "classeviva" })
+    assertTrue(mounted.deferredCategories.any { it.id == "classeviva" })
     assertEquals(setOf("dev.antigravity.classevivaexpressive"), mounted.connectedPackages)
-    // Due regole per app: le parole del mestiere e il vocabolario che manda l'app.
-    assertEquals(2, mounted.preRules.size)
+    // Tre regole per app: le parole del mestiere, il vocabolario che manda l'app e il suo nome (F12.pampai.2a).
+    assertEquals(3, mounted.preRules.size)
     // La regola del vocabolario decide il gruppo remoto senza il router: "la media di matematica".
     val verdict = PreRouter(mounted.preRules).decide("che media ho in matematica?", actionsEnabled = true)
     assertTrue(verdict.groups.any { it.id == "cv_voti" })

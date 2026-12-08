@@ -10,7 +10,7 @@ import dev.antigravity.fluidengine.ai.tools.AiToolGroup
  */
 enum class PampaiCategory(override val id: String, override val label: String, override val hint: String) : AiToolCategory {
   ARIA("aria", "Aria", "la memoria di Aria (cose da ricordare), le conversazioni passate, le impostazioni di PampAI, cosa sa fare"),
-  DISPOSITIVO("dispositivo", "Dispositivo", "il telefono: sveglie, timer, promemoria, calendario, contatti e chiamate, messaggi, notifiche, torcia, volume, luminosita', non disturbare, aprire app e link, batteria, posizione"),
+  DISPOSITIVO("dispositivo", "Dispositivo", "il telefono: sveglie, timer, promemoria, calendario, contatti e chiamate, messaggi, email, notifiche, torcia, volume, luminosita', non disturbare, aprire app e link, batteria, posizione"),
   WEB("web", "Web", "il web e la conoscenza: ricerca, lettura di pagine, Wikipedia, definizioni; calcoli, conversioni di unita', valute, fusi orari, date"),
   SCHERMO("schermo", "Schermo", "cosa c'e' sullo schermo del telefono adesso: il testo e lo screenshot dell'app in primo piano"),
   MUSICA("musica", "Fluidify", "la musica su Fluidify: riproduci, pausa, avanti, coda, playlist, recenti, download, cerca, volume"),

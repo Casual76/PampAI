@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.Flow
  * L'unica eccezione (F12.pampai.4b) sono i turni delle chat delle altre app (`assist_chat_turns`, `AssistChats.kt`):
  * cascata su `assist_chats`, e il repository li toglie comunque per primo. F12.pampai.19: anche i fili importati
  * (`assist_imported_threads`, `AssistImportedThreads.kt`), con la stessa cascata e la stessa cancellazione esplicita.
+ * F12.pampai.2a: la storia lunga (`exchange_records`, `branch_summaries`, `LongHistory.kt`), in cascata sui messaggi e
+ * tolta comunque per prima dal repository.
  */
 @Entity(tableName = "conversations", indices = [Index("updatedAtMillis")])
 data class ConversationEntity(
@@ -52,6 +54,11 @@ data class ConversationEntity(
    * nessuna scelta salvata: vale la foglia scelta per ultima.
    */
   val activeLeafId: Long? = null,
+  /**
+   * F12.pampai.2a · Gli strumenti caricati uno per uno nella conversazione (`cerca_strumenti`, il precaricamento), per
+   * nome, come `loadedGroupsJson`: si ridanno all'orchestratore (`Conversation.loadedTools`) quando si ricostruisce.
+   */
+  @ColumnInfo(defaultValue = "NULL") val loadedToolsJson: String? = null,
 )
 
 /**
@@ -232,6 +239,10 @@ interface ConversationDao {
   /** I gruppi aperti, scritti solo se cambiano: una colonna, non la riga intera. */
   @Query("UPDATE conversations SET loadedGroupsJson = :json WHERE id = :id AND (loadedGroupsJson IS NULL OR loadedGroupsJson != :json)")
   suspend fun setLoadedGroups(id: Long, json: String)
+
+  /** F12.pampai.2a · Gli strumenti caricati dalla ricerca, scritti solo se cambiano. */
+  @Query("UPDATE conversations SET loadedToolsJson = :json WHERE id = :id AND (loadedToolsJson IS NULL OR loadedToolsJson != :json)")
+  suspend fun setLoadedTools(id: Long, json: String)
 
   @Query("DELETE FROM conversations")
   suspend fun deleteAll()
@@ -444,7 +455,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 13
+const val PAMPAI_DB_VERSION = 14
 
 @Database(
   autoMigrations = [
@@ -465,8 +476,11 @@ const val PAMPAI_DB_VERSION = 13
     // F12.pampai.19: `assist_imported_threads` (fili importati con `assist_import`, P-04; FK CASCADE su `assist_chats`),
     // solo aggiunta. Verificata da Migration12To13Test.
     androidx.room.AutoMigration(from = 12, to = 13),
+    // F12.pampai.2a: `exchange_records` (FK CASCADE su `messages`), `branch_summaries` (FK CASCADE su `messages` e
+    // `conversations`) e la colonna `conversations.loadedToolsJson`, solo aggiunte. Verificata da Migration13To14Test.
+    androidx.room.AutoMigration(from = 13, to = 14),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -485,4 +499,6 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun assistChats(): AssistChatDao
   abstract fun dictationReceipts(): DictationReceiptDao
   abstract fun assistImportedThreads(): AssistImportedThreadDao
+  abstract fun exchangeRecords(): ExchangeRecordDao
+  abstract fun branchSummaries(): BranchSummaryDao
 }
