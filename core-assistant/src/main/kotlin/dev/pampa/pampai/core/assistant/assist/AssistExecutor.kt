@@ -964,43 +964,20 @@ class AssistExecutor internal constructor(
     }
 
   /** F12.pampai.4c: la storia dei turni riusciti di una chat di testo, pronta a ricostruire `Conversation` col sigillo. */
-  private class TextChatPlan(
+  internal class TextChatPlan(
     val createdAtMillis: Long,
     val doneTurns: List<AssistChatTurnEntity>,
   ) {
     /**
      * F12.pampai.19: un turno importato puo' avere solo la domanda (un `User` senza risposta) o solo la risposta (un
-     * `Assistant` senza domanda). Allora lo scambio porta i suoi messaggi ([Exchange.messages]) e la storia non manda mai
-     * al modello un `Message.User("")` o un `Message.Assistant("")`; un turno vuoto del tutto si salta.
+     * `Assistant` senza domanda). Perche' sia `HistoryCompactor.replay` sia `compact` e `shortened` (usati nei tagli per
+     * contesto lungo e nelle stime) non mandino mai `Message.User("")` o `Message.Assistant("")` e tengano sempre
+     * l'alternanza `User -> Assistant` (anche su Gemini), gli orfani si fondono con gli scambi vicini (un `User` orfano
+     * davanti alla domanda successiva; un `Assistant` orfano in coda alla risposta precedente; un orfano isolato in testa o
+     * in coda con un segnaposto neutro). I turni accoppiati di .4c restano identici.
      */
-    fun toConversation(providerId: dev.antigravity.fluidengine.ai.provider.ProviderId): Conversation {
-      val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
-      doneTurns.forEach { t ->
-        val hasQuestion = t.question.isNotBlank()
-        val hasAnswer = t.answer.isNotBlank()
-        if (!hasQuestion && !hasAnswer) return@forEach
-        val fence = t.fence?.takeIf { t.untrusted }
-        val question = if (!hasQuestion) {
-          ""
-        } else {
-          fence?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
-        }
-        conversation.exchanges += when {
-          hasQuestion && hasAnswer -> Exchange(question, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
-          hasQuestion -> Exchange(
-            question, "", emptyList(), providerId, t.createdAtMillis,
-            messages = listOf(dev.antigravity.fluidengine.ai.provider.Message.User(question)),
-            fence = fence,
-          )
-          else -> Exchange(
-            "", t.answer, emptyList(), providerId, t.createdAtMillis,
-            messages = listOf(dev.antigravity.fluidengine.ai.provider.Message.Assistant(text = t.answer)),
-            fence = fence,
-          )
-        }
-      }
-      return conversation
-    }
+    fun toConversation(providerId: dev.antigravity.fluidengine.ai.provider.ProviderId): Conversation =
+      buildTextChatConversation(createdAtMillis, doneTurns, providerId)
   }
 
   /** L8: a cosa vale un numero di gettoni del file: la forma, il modello, la copia e (per il testo) quanto ne va. */
@@ -1374,6 +1351,87 @@ class AssistExecutor internal constructor(
       return settings.chatOrder.filter { states[it]?.verified == true }
         .mapNotNull { factory.build(it, plain) }
         .map(freeOnly::wrap)
+    }
+
+    internal const val ORPHAN_USER_PLACEHOLDER = "[Messaggio precedente dell'assistente]"
+    internal const val ORPHAN_ANSWER_PLACEHOLDER = "[Nessuna risposta salvata]"
+
+    /**
+     * F12.pampai.19 (Sol #3, Opus N1/N2): ricostruisce la [Conversation] dai turni riusciti piegando eventuali turni
+     * orfani (`User` senza risposta o `Assistant` senza domanda) in scambi validi non vuoti e alternati `User -> Assistant`.
+     * Cosi' tutti e tre i percorsi dell'engine (`HistoryCompactor.replay`, `compact`, `shortened`) non emettono mai
+     * `Message.User("")` o `Message.Assistant("")` e rispettano l'alternanza dei ruoli dei fornitori; i turni accoppiati
+     * v5 restano identici.
+     */
+    internal fun buildTextChatConversation(
+      createdAtMillis: Long,
+      doneTurns: List<AssistChatTurnEntity>,
+      providerId: dev.antigravity.fluidengine.ai.provider.ProviderId,
+    ): Conversation {
+      val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
+      var pendingUser: String? = null
+      var pendingAt = createdAtMillis
+      var pendingFence: String? = null
+
+      fun flushPendingUser() {
+        val q = pendingUser ?: return
+        conversation.exchanges += Exchange(q, ORPHAN_ANSWER_PLACEHOLDER, emptyList(), providerId, pendingAt, fence = pendingFence)
+        pendingUser = null
+        pendingFence = null
+      }
+
+      doneTurns.forEach { t ->
+        val hasQuestion = t.question.isNotBlank()
+        val hasAnswer = t.answer.isNotBlank()
+        if (!hasQuestion && !hasAnswer) return@forEach
+        val fence = t.fence?.takeIf { t.untrusted }
+        val qText = if (hasQuestion) {
+          fence?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
+        } else {
+          ""
+        }
+        when {
+          hasQuestion && hasAnswer -> {
+            val combinedQ = if (pendingUser != null && pendingFence == fence) {
+              val merged = "$pendingUser\n\n$qText"
+              pendingUser = null
+              pendingFence = null
+              merged
+            } else {
+              flushPendingUser()
+              qText
+            }
+            conversation.exchanges += Exchange(combinedQ, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
+          }
+          hasQuestion -> {
+            if (pendingUser != null && pendingFence == fence) {
+              pendingUser = "$pendingUser\n\n$qText"
+              pendingAt = maxOf(pendingAt, t.createdAtMillis)
+            } else {
+              flushPendingUser()
+              pendingUser = qText
+              pendingAt = t.createdAtMillis
+              pendingFence = fence
+            }
+          }
+          else -> {
+            if (pendingUser != null) {
+              val q = pendingUser!!
+              val f = pendingFence
+              pendingUser = null
+              pendingFence = null
+              conversation.exchanges += Exchange(q, t.answer, emptyList(), providerId, maxOf(pendingAt, t.createdAtMillis), fence = f)
+            } else if (conversation.exchanges.isNotEmpty() && conversation.exchanges.last().fence == fence) {
+              val prev = conversation.exchanges.removeAt(conversation.exchanges.lastIndex)
+              conversation.exchanges += prev.copy(answer = "${prev.answer}\n\n${t.answer}", atMillis = maxOf(prev.atMillis, t.createdAtMillis))
+            } else {
+              conversation.exchanges += Exchange(ORPHAN_USER_PLACEHOLDER, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
+            }
+          }
+        }
+      }
+      flushPendingUser()
+      return conversation
     }
   }
 }

@@ -121,6 +121,16 @@ class AssistChatStore internal constructor(
     return waited || usable()
   }
 
+  /**
+   * F12.pampai.19 (PA-22): aspetta esclusivamente `DataStartup.usable` ([ready]), ignorando [startupDepth] che vale solo
+   * per i passi interni della pulizia d'avvio: un import da Binder non puo' mai confermare mentre l'avvio e' in corso.
+   */
+  private fun ensureDataStartupReady(): Boolean {
+    if (ready()) return true
+    val waited = runBlocking { awaitReady(if (onMainThread()) MAIN_WAIT_MILLIS else WAIT_MILLIS) }
+    return waited && ready()
+  }
+
   private fun <T> read(fallback: T, wait: Boolean = true, block: suspend AssistChatDao.() -> T): T {
     if (!(if (wait) ensureUsable() else usable())) return fallback
     return runBlocking(io) { dao().block() }
@@ -460,6 +470,8 @@ class AssistChatStore internal constructor(
   /** F12.pampai.19: le cancellazioni delle chat in corso, per app e di tutte (sotto [guardLock]). */
   private val clearingOwner = HashMap<String, Int>()
   private var clearingAll = 0
+  /** F12.pampai.19: domande locali di PampAI in corso per `chatId` (dalla lettura storia al salvataggio turno). */
+  private val activeLocalAsks = HashMap<String, Int>()
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
@@ -634,16 +646,47 @@ class AssistChatStore internal constructor(
   }
 
   /**
-   * La scrittura di un filo importato di [owner] (`PampaiAssistChatImporter.saveComplete`): dopo l'avvio dei dati (PA-22:
-   * se non arrivano lancia, e l'engine risponde `save_failed`), sotto il lucchetto delle scritture (lo stesso di [put],
-   * [appendTurn], [deleteChatRow] e della guardia delle revoche) e in **una** transazione. Lancia anche durante una
-   * revoca («Dimentica l'app») o una cancellazione delle chat di [owner] o di tutte: un filo che verrebbe tolto un istante
-   * dopo non si conferma mai all'app. Il si' dell'app ([gates]) non conta: l'engine ammette l'import con `ScopeImport`
-   * purche' l'app non sia bloccata, anche dopo «Dimentica l'app».
+   * F12.pampai.19: segnala l'inizio di una domanda locale («Continua in PampAI») su [chatId], prima di leggere la storia
+   * e fino al `finally` dopo il salvataggio del turno ([endLocalAsk]). Serializzato sotto il monitor delle scritture: un
+   * reimport sostitutivo in questa finestra non conferma e non riscrive la storia sotto i piedi di Aria, mentre un retry
+   * identico resta `AlreadyImported`. Nessun'attesa su `chatQueue` dentro il monitor (zero deadlock).
+   */
+  fun beginLocalAsk(chatId: String) {
+    synchronized(this) {
+      synchronized(guardLock) { activeLocalAsks[chatId] = (activeLocalAsks[chatId] ?: 0) + 1 }
+    }
+  }
+
+  /** Fine di [beginLocalAsk] (in un `finally`). */
+  fun endLocalAsk(chatId: String) {
+    synchronized(this) {
+      synchronized(guardLock) {
+        val left = (activeLocalAsks[chatId] ?: 1) - 1
+        if (left <= 0) activeLocalAsks.remove(chatId) else activeLocalAsks[chatId] = left
+      }
+    }
+  }
+
+  /** Vero se su [chatId] e' in corso una domanda locale di PampAI (chiamabile sotto il monitor delle scritture). */
+  internal fun hasActiveLocalAsk(chatId: String): Boolean = synchronized(guardLock) { (activeLocalAsks[chatId] ?: 0) > 0 }
+
+  /**
+   * La scrittura di un filo importato di [owner] (`PampaiAssistChatImporter.saveComplete`):
+   * - **PA-22**: verifica esclusivamente `DataStartup.usable` ([ensureDataStartupReady] prima e [ready] di nuovo sotto
+   *   il monitor, prima di aprire `database()`), ignorando [startupDepth]; se l'avvio e' in corso o fallito lancia, e
+   *   l'engine risponde `save_failed` senza mai confermare;
+   * - gira sotto il monitor delle scritture (lo stesso di [put], [appendTurn], [deleteChatRow] e della guardia delle
+   *   revoche) e in **una** transazione Room;
+   * - lancia durante una revoca («Dimentica l'app») o una cancellazione («Togli la cronologia» / «Svuota tutto»): un filo
+   *   che verrebbe tolto un istante dopo non si conferma mai;
+   * - ignora [gates] (l'engine ammette `ScopeImport` purche' l'app non sia `Denied`, anche dopo «Dimentica l'app»);
+   * - le chat importate non entrano in [chatGenerations]: il loro `chatId` e' generato a caso in PampAI e non torna mai
+   *   all'app chiamante, e le continuazioni locali usano [appendTurn] (non [put]).
    */
   internal fun <T> runImportWrite(owner: String, block: suspend (PampaiDatabase) -> T): T {
-    check(ensureUsable()) { "dati non pronti" }
+    check(ensureDataStartupReady()) { "dati non pronti" }
     return synchronized(this) {
+      check(ready()) { "dati non pronti" }
       val busy = synchronized(guardLock) {
         (revoking[owner] ?: 0) > 0 || (clearingOwner[owner] ?: 0) > 0 || clearingAll > 0
       }

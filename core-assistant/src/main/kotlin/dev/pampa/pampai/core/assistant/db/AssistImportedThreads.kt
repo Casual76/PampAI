@@ -45,17 +45,53 @@ data class AssistImportedThreadEntity(
   override fun toString(): String = "AssistImportedThreadEntity(createdAt=$createdAtMillis, updatedAt=$updatedAtMillis)"
 }
 
-/** F12.pampai.19 · I fili importati (`assist_imported_threads`). */
+/**
+ * F12.pampai.19 · Metadati di un filo importato senza caricare `turnsJson` intero in una `CursorWindow` Android (2 MiB):
+ * `turnsChars` e' il numero di caratteri Unicode (`length(turnsJson)` in SQLite) usato per leggere il JSON a fette con
+ * [AssistImportedThreadDao.turnsSlice] dentro la stessa transazione.
+ *
+ * SEC-35: mai `externalId`, `chatId` o `title` in [toString].
+ */
+data class AssistImportedThreadMeta(
+  val owner: String,
+  val externalId: String,
+  val chatId: String,
+  val title: String,
+  val createdAtMillis: Long,
+  val updatedAtMillis: Long,
+  val turnsChars: Int,
+) {
+  override fun toString(): String = "AssistImportedThreadMeta(createdAt=$createdAtMillis, updatedAt=$updatedAtMillis, chars=$turnsChars)"
+}
+
+/**
+ * F12.pampai.19 · I fili importati (`assist_imported_threads`). Nessuna query seleziona l'intera colonna `turnsJson`
+ * (che puo' arrivare a 8 MiB secondo P-04, superando i 2 MiB della `CursorWindow` Android): si leggono prima i metadati
+ * ([getMeta], [metaByChatId], [metaByOwner]) e poi il JSON a fette con [turnsSlice].
+ */
 @Dao
 interface AssistImportedThreadDao {
-  @Query("SELECT * FROM assist_imported_threads WHERE owner = :owner AND externalId = :externalId")
-  suspend fun get(owner: String, externalId: String): AssistImportedThreadEntity?
+  @Query(
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+      "FROM assist_imported_threads WHERE owner = :owner AND externalId = :externalId",
+  )
+  suspend fun getMeta(owner: String, externalId: String): AssistImportedThreadMeta?
 
-  @Query("SELECT * FROM assist_imported_threads WHERE chatId = :chatId")
-  suspend fun byChatId(chatId: String): AssistImportedThreadEntity?
+  @Query(
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+      "FROM assist_imported_threads WHERE chatId = :chatId",
+  )
+  suspend fun metaByChatId(chatId: String): AssistImportedThreadMeta?
 
-  @Query("SELECT * FROM assist_imported_threads WHERE owner = :owner ORDER BY createdAtMillis ASC, externalId ASC")
-  suspend fun byOwner(owner: String): List<AssistImportedThreadEntity>
+  @Query(
+    "SELECT owner, externalId, chatId, title, createdAtMillis, updatedAtMillis, length(turnsJson) AS turnsChars " +
+      "FROM assist_imported_threads WHERE owner = :owner ORDER BY createdAtMillis ASC, externalId ASC",
+  )
+  suspend fun metaByOwner(owner: String): List<AssistImportedThreadMeta>
+
+  /** Fetta 1-based in caratteri Unicode (`substr` SQLite), sempre sotto il limite di `CursorWindow`. */
+  @Query("SELECT substr(turnsJson, :offset, :limit) FROM assist_imported_threads WHERE owner = :owner AND externalId = :externalId")
+  suspend fun turnsSlice(owner: String, externalId: String, offset: Int, limit: Int): String?
 
   /** Inserisce o aggiorna **senza cancellare** la riga (un `REPLACE` sarebbe un DELETE + INSERT). */
   @Upsert

@@ -78,6 +78,18 @@ class AssistChatRepository internal constructor(
   /** L2: «Dimentica l'app» e' finita; una chat nuova dell'app nasce solo col si' di nuovo ([isAllowed]). */
   fun endOwnerRevoke(packageName: String, isAllowed: () -> Boolean) = store.endOwnerRevoke(packageName, isAllowed)
 
+  /** F12.pampai.19: alza la guardia di cancellazione per [packageName] prima della fase `assist_history` («Togli la cronologia»). */
+  fun beginOwnerClear(packageName: String) = store.beginOwnerClear(packageName)
+
+  /** Fine di [beginOwnerClear] (in un `finally`). */
+  fun endOwnerClear(packageName: String) = store.endOwnerClear(packageName)
+
+  /** F12.pampai.19: alza la guardia globale prima della fase `assist_history` («Svuota tutto»). */
+  fun beginAllClear() = store.beginAllClear()
+
+  /** Fine di [beginAllClear] (in un `finally`). */
+  fun endAllClear() = store.endAllClear()
+
   private suspend fun removeChat(chatId: String): Boolean = queue().withChat(chatId) {
     val chat = store.chat(chatId) ?: return@withChat false
     chat.filePath?.let { path ->

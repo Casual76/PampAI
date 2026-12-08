@@ -28,8 +28,12 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImportStatus
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImportThread
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImportTurn
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
+import dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor
 import dev.antigravity.fluidengine.ai.provider.Message
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.assist.AssistExecutor
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
+import dev.pampa.pampai.core.assistant.assist.AssistReadiness
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.ExecutorKit
 import dev.pampa.pampai.core.assistant.assist.FakeModel
@@ -42,11 +46,19 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
+import dev.pampa.pampai.core.assistant.db.AssistHistoryDao
+import dev.pampa.pampai.core.assistant.db.AssistImportedThreadDao
 import dev.pampa.pampai.core.assistant.db.AssistImportedThreadEntity
+import dev.pampa.pampai.core.assistant.db.AssistImportedThreadMeta
 import dev.pampa.pampai.core.assistant.db.ConversationEntity
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.MessageEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import io.mockk.every
+import io.mockk.mockk
 import java.io.File
 import java.nio.file.Files
 import java.util.UUID
@@ -55,13 +67,18 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -185,6 +202,7 @@ class AssistChatImportEndToEndTest {
   }
 
   private class Kit(
+    val dbName: String,
     val db: PampaiDatabase,
     val store: AssistChatStore,
     val importer: PampaiAssistChatImporter,
@@ -212,24 +230,39 @@ class AssistChatImportEndToEndTest {
       return Json.parseToJsonElement(out.getString(KEY_JSON)!!).jsonObject
     }
 
-    fun row(externalId: String, owner: String = CLASSEVIVA): AssistImportedThreadEntity? =
-      runBlocking { db.assistImportedThreads().get(owner, externalId) }
+    fun rowMeta(externalId: String, owner: String = CLASSEVIVA): AssistImportedThreadMeta? =
+      runBlocking { db.assistImportedThreads().getMeta(owner, externalId) }
+
+    fun row(externalId: String, owner: String = CLASSEVIVA): AssistImportedThreadEntity? = runBlocking {
+      val dao = db.assistImportedThreads()
+      val meta = dao.getMeta(owner, externalId) ?: return@runBlocking null
+      val json = PampaiAssistChatImporter.readTurnsJson(dao, owner, externalId, meta.turnsChars)
+      AssistImportedThreadEntity(meta.owner, meta.externalId, meta.chatId, meta.title, meta.createdAtMillis, meta.updatedAtMillis, json)
+    }
 
     fun chat(externalId: String, owner: String = CLASSEVIVA): AssistChatEntity? =
-      row(externalId, owner)?.let { runBlocking { db.assistChats().get(it.chatId) } }
+      rowMeta(externalId, owner)?.let { runBlocking { db.assistChats().get(it.chatId) } }
 
     fun turns(chatId: String): List<AssistChatTurnEntity> = runBlocking { db.assistChats().turns(chatId) }
 
     fun counts(): Triple<Int, Int, Int> = runBlocking {
       val chats = db.assistChats().all().filter { it.sourceKind == ASSIST_SOURCE_IMPORT }
-      Triple(chats.size, chats.sumOf { db.assistChats().countTurns(it.chatId) }, db.assistImportedThreads().byOwner(CLASSEVIVA).size + db.assistImportedThreads().byOwner(CLASSEVIVA_DEV).size)
+      Triple(
+        chats.size,
+        chats.sumOf { db.assistChats().countTurns(it.chatId) },
+        db.assistImportedThreads().metaByOwner(CLASSEVIVA).size + db.assistImportedThreads().metaByOwner(CLASSEVIVA_DEV).size,
+      )
     }
   }
 
-  private fun buildKit(ready: Boolean = true): Kit {
+  private fun buildKit(
+    ready: Boolean = true,
+    dbName: String = "import-19-${UUID.randomUUID()}.db",
+    deleteOnClose: Boolean = true,
+    clock: () -> Long = System::currentTimeMillis,
+  ): Kit {
     context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE).edit().clear().commit()
-    val name = "import-19-${UUID.randomUUID()}.db"
-    val db = Room.databaseBuilder(context, PampaiDatabase::class.java, name)
+    val db = Room.databaseBuilder(context, PampaiDatabase::class.java, dbName)
       .setJournalMode(RoomDatabase.JournalMode.WRITE_AHEAD_LOGGING)
       .build()
     val tempDir = Files.createTempDirectory("import-19").toFile()
@@ -240,8 +273,9 @@ class AssistChatImportEndToEndTest {
       { dbOpens.incrementAndGet(); db },
       ready = { readyFlag.get() },
       awaitReady = { readyFlag.get() },
+      clock = clock,
     )
-    val importer = PampaiAssistChatImporter(store)
+    val importer = PampaiAssistChatImporter(store, clock = clock)
     val model = FakeModel()
     val fileTurns = AssistFileTurns(
       chats = store,
@@ -269,6 +303,8 @@ class AssistChatImportEndToEndTest {
       onForgetChats = { pkg -> repo.deleteAppChats(pkg) },
       onBeginForgetChats = { pkg -> repo.beginOwnerRevoke(pkg) },
       onEndForgetChats = { pkg, allowed -> repo.endOwnerRevoke(pkg, allowed) },
+      onBeginClearChats = { pkg -> repo.beginOwnerClear(pkg) },
+      onEndClearChats = { pkg -> repo.endOwnerClear(pkg) },
     )
     val service = AssistFileChatService(
       host = { host },
@@ -276,6 +312,7 @@ class AssistChatImportEndToEndTest {
       executor = { exec.executor },
       choose = { error("PampaiAssistFileModels non serve alle chat importate") },
       callerOf = { pkg -> AiAssistCaller(pkg, if (pkg == CLASSEVIVA) "ClasseViva Expressive" else pkg, null) },
+      clock = clock,
     )
     ImportGate.current = host
     ImportGate.importer = importer
@@ -303,10 +340,10 @@ class AssistChatImportEndToEndTest {
       host.cancelAll()
       scope.cancel()
       db.close()
-      context.deleteDatabase(name)
+      if (deleteOnClose) context.deleteDatabase(dbName)
       tempDir.deleteRecursively()
     }
-    return Kit(db, store, importer, repo, revocations, model, host, gate, service, readyFlag, dbOpens)
+    return Kit(dbName, db, store, importer, repo, revocations, model, host, gate, service, readyFlag, dbOpens)
   }
 
   // ── le prove ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -572,6 +609,7 @@ class AssistChatImportEndToEndTest {
     assertEquals(1, k.import(orphan).imported)
     val chat = k.chat("cv-orfani")!!
     assertEquals("titolo dalla prima domanda", "Turno-U1 domanda doppia", chat.title)
+    assertEquals("N4: solo i turni con domanda utente (esclusi A0 e A4 orfani)", 6, chat.questions)
     assertEquals("", k.row("cv-orfani")!!.title)
     val stored = k.turns(chat.chatId)
     assertEquals(
@@ -591,20 +629,40 @@ class AssistChatImportEndToEndTest {
     assertEquals(listOf(10L, 30L, 30L, 40L, 60L, 70L, 90L, 100L), stored.map { it.createdAtMillis })
     assertEquals(turns, PampaiAssistChatImporter.decodeTurns(k.row("cv-orfani")!!.turnsJson))
 
+    // Sol #3 + Opus N1/N2: verifica TUTTI e 3 i percorsi dell'engine (`replay`, `compact`, `shortened`) sullo stesso filo.
+    val doneStored = stored.filter { it.outcome == "done" }
+    val conv = AssistExecutor.buildTextChatConversation(chat.createdAtMillis, doneStored, ProviderId.GROQ)
+    val expectedTokens = listOf("A0", "U1", "A1", "U1", "A1", "U2", "U3", "A3", "A4", "U5")
+    fun checkHistoryMessages(label: String, msgs: List<Message>) {
+      assertTrue("$label: mai User vuoto: $msgs", msgs.filterIsInstance<Message.User>().none { it.text.isBlank() })
+      assertTrue("$label: mai Assistant vuoto: $msgs", msgs.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() && it.toolCalls.isEmpty() })
+      val dialog = msgs.filter { it is Message.User || it is Message.Assistant }
+      assertTrue("$label: deve iniziare con User e alternare User/Assistant", dialog.size % 2 == 0)
+      dialog.forEachIndexed { idx, m ->
+        if (idx % 2 == 0) assertTrue("$label: indice pari User", m is Message.User)
+        else assertTrue("$label: indice dispari Assistant", m is Message.Assistant)
+      }
+      val seen = Regex("Turno-([UA]\\d+)").findAll(dialog.joinToString("\n") {
+        when (it) {
+          is Message.User -> it.text
+          is Message.Assistant -> it.text.orEmpty()
+          else -> ""
+        }
+      }).map { it.groupValues[1] }.toList()
+      assertEquals("$label: ordine e integrita' turni (timeout escluso)", expectedTokens, seen)
+    }
+    checkHistoryMessages("replay", HistoryCompactor.replay(conv))
+    checkHistoryMessages("compact", HistoryCompactor.compact(conv, budgetTokens = 100_000))
+    checkHistoryMessages("shortened", HistoryCompactor.shortened(conv, budgetTokens = 100_000))
+
     val outcome = k.service.ask(chat.chatId, "Nuova domanda finta per Aria")
     assertTrue(outcome.toString(), outcome is AssistFileChatService.Outcome.Done)
     val request = k.model.requests.last()
     val messages = request.messages
     assertTrue("mai User vuoto: $messages", messages.filterIsInstance<Message.User>().none { it.text.isBlank() })
     assertTrue("mai Assistant vuoto: $messages", messages.filterIsInstance<Message.Assistant>().none { it.text.isNullOrBlank() && it.toolCalls.isEmpty() })
-    val history = messages.mapNotNull { m ->
-      when (m) {
-        is Message.User -> m.text.takeIf { "Turno-" in it }?.let { "U:" + it.substringAfter("Turno-").substringBefore(' ') }
-        is Message.Assistant -> m.text?.takeIf { "Turno-" in it }?.let { "A:" + it.substringAfter("Turno-").substringBefore(' ') }
-        else -> null
-      }
-    }
-    assertEquals(listOf("A:A0", "U:U1", "A:A1", "U:U1", "A:A1", "U:U2", "U:U3", "A:A3", "A:A4", "U:U5"), history)
+    val sentHistory = messages.filter { it is Message.User || it is Message.Assistant }.dropLast(1)
+    checkHistoryMessages("live-ask", sentHistory)
     assertTrue(messages.filterIsInstance<Message.User>().last().text.contains("Nuova domanda finta per Aria"))
     val after = k.turns(chat.chatId)
     assertEquals(9, after.size)
@@ -783,7 +841,7 @@ class AssistChatImportEndToEndTest {
     val conversation = k.db.conversations().insert(ConversationEntity(title = "Chat normale finta", createdAtMillis = 1, updatedAtMillis = 1))
     k.db.messages().insert(MessageEntity(conversationId = conversation, role = "USER", text = "Domanda normale finta", status = "DONE", createdAtMillis = 1))
     fun gone(id: String, chatId: String, owner: String = CLASSEVIVA) = runBlocking {
-      assertNull(id, k.db.assistImportedThreads().get(owner, id))
+      assertNull(id, k.db.assistImportedThreads().getMeta(owner, id))
       assertNull(id, k.db.assistChats().get(chatId))
       assertEquals(id, 0, k.db.assistChats().countTurns(chatId))
     }
@@ -824,6 +882,325 @@ class AssistChatImportEndToEndTest {
     // Le chat normali di PampAI restano.
     assertEquals("Chat normale finta", k.db.conversations().get(conversation)?.title)
     assertEquals(1, k.db.messages().listByConversation(conversation).size)
+  }
+
+  // ── prove giro 2 (Sol #1–#10 + Opus B1/N1–N5) ─────────────────────────────────────────────────────────────
+
+  @Test
+  fun startupDepthStillBlocksImport() = runBlocking {
+    val k = buildKit(ready = false)
+    val entered = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val cleanupJob = launch(Dispatchers.IO) {
+      k.store.duringStartup {
+        entered.complete(Unit)
+        release.await()
+      }
+    }
+    withTimeout(5_000L) { entered.await() }
+    val during = k.import(thread("cv-durante-avvio"))
+    assertTrue("PA-22: nessuna conferma mentre DataStartup e' Running (anche con startupDepth > 0)", during.confirmedIds.isEmpty())
+    assertEquals(AiAssistImportStatus.Incomplete, during.threads.single().status)
+    assertEquals("save_failed", during.threads.single().error?.reason)
+    assertEquals("zero aperture DB dall'import durante avvio", 0, k.dbOpens.get())
+    release.complete(Unit)
+    cleanupJob.join()
+
+    k.ready.set(true)
+    assertEquals(setOf("cv-durante-avvio"), k.import(thread("cv-durante-avvio")).confirmedIds)
+  }
+
+  @Test
+  fun largeThreadOver2MbReopensAndRetries() = runBlocking {
+    // Verifica strutturale (B1 / Sol #2): nessuna query del DAO restituisce la riga intera AssistImportedThreadEntity.
+    val fullRowQueries = AssistImportedThreadDao::class.java.declaredMethods.filter { m ->
+      m.returnType == AssistImportedThreadEntity::class.java ||
+        m.genericReturnType.typeName.contains(AssistImportedThreadEntity::class.java.name)
+    }
+    assertTrue("AssistImportedThreadDao non deve mai fare SELECT * su turnsJson: $fullRowQueries", fullRowQueries.isEmpty())
+
+    // Filo valido P-04 > 2,5 MiB con emoji a 4 byte (punti di codice != UTF-16 length) su piu' fette da 200K code points.
+    val dbName = "import-19-big-${UUID.randomUUID()}.db"
+    val body = "🌿a\n\"\\à".repeat(1_500) // ~10.500 char UTF-16 (~13.500 byte UTF-8)
+    val huge = thread("cv-gigante", turns = 220, content = body)
+    val encoded = PampaiAssistChatImporter.encodeTurns(huge.turns)
+    assertTrue("JSON > 2,5 MiB (${encoded.encodeToByteArray().size} B)", encoded.encodeToByteArray().size > 2_500_000)
+
+    val k1 = buildKit(dbName = dbName, deleteOnClose = false)
+    assertEquals(1, k1.import(huge).imported)
+    val firstChatId = k1.chat("cv-gigante")!!.chatId
+    k1.host.cancelAll()
+    k1.db.close()
+
+    // Riapre Room dallo stesso file WAL: retry esatto, ACK perso ed estensione rileggono a fette senza CursorWindow > 2 MiB.
+    val k2 = buildKit(dbName = dbName, deleteOnClose = true)
+    assertEquals(1, k2.import(huge).alreadyImported)
+    val extended = huge.copy(
+      updatedAtMillis = huge.updatedAtMillis + 10,
+      turns = huge.turns + AiAssistImportTurn(AiAssistImportRole.User, "Ultimo turno 🌿", 9_999, outcome = "ok"),
+    )
+    val lost = AtomicBoolean(false)
+    ImportWire.dropAfter = { _, reply ->
+      (!lost.get() && reply["status"]?.jsonPrimitive?.content == "imported").also { if (it) lost.set(true) }
+    }
+    val afterLoss = k2.import(extended)
+    assertTrue("ACK perso simulato sul filo > 2,5 MiB", lost.get())
+    assertEquals(1, afterLoss.alreadyImported)
+    assertEquals(setOf("cv-gigante"), afterLoss.confirmedIds)
+    assertEquals(firstChatId, k2.chat("cv-gigante")!!.chatId)
+    assertEquals(extended.turns, PampaiAssistChatImporter.decodeTurns(k2.row("cv-gigante")!!.turnsJson))
+  }
+
+  @Test
+  fun localAskBlocksReplaceAllowsRetry() = runBlocking {
+    val k = buildKit()
+    val original = thread("cv-corsa-ask", turns = 2)
+    assertEquals(1, k.import(original).imported)
+    val chatId = k.chat("cv-corsa-ask")!!.chatId
+
+    val modelEntered = CompletableDeferred<Unit>()
+    val releaseModel = CompletableDeferred<Unit>()
+    k.model.onStream = {
+      modelEntered.complete(Unit)
+      releaseModel.await()
+    }
+    val askJob = async(Dispatchers.IO) { k.service.ask(chatId, "Domanda locale in corso") }
+    withTimeout(5_000L) { modelEntered.await() }
+
+    // Mentre Aria sta rispondendo alla storia A:
+    // 1) il retry esatto resta AlreadyImported;
+    assertEquals(1, k.import(original).alreadyImported)
+    // 2) una sostituzione/correzione NON puo' confermare ne' riscrivere A con B sotto i piedi di Aria!
+    val corrected = original.copy(
+      updatedAtMillis = original.updatedAtMillis + 5,
+      turns = listOf(original.turns[0], original.turns[1].copy(text = "Risposta B diversa")),
+    )
+    val mid = k.import(corrected)
+    assertTrue("sostituzione non confermata durante domanda locale", mid.confirmedIds.isEmpty())
+    assertEquals(AiAssistImportStatus.Incomplete, mid.threads.single().status)
+    assertEquals("save_failed", mid.threads.single().error?.reason)
+    assertEquals(original.turns, PampaiAssistChatImporter.decodeTurns(k.row("cv-corsa-ask")!!.turnsJson))
+
+    releaseModel.complete(Unit)
+    val outcome = askJob.await()
+    assertTrue(outcome.toString(), outcome is AssistFileChatService.Outcome.Done)
+    // Dopo il commit del turno OriginPampai, la sostituzione diventa Conflict (turni PampAI intatti).
+    val after = k.import(corrected)
+    assertEquals(AiAssistImportStatus.Rejected, after.threads.single().status)
+    assertEquals("conflict", after.threads.single().error?.reason)
+    assertEquals(2, k.turns(chatId).size)
+    assertEquals(AiAssistChatTurn.OriginPampai, k.turns(chatId).last().origin)
+  }
+
+  @Test
+  fun clearAppHistoryGuardBlocksDuringHistory() = runBlocking {
+    val k = buildKit()
+    assertEquals(1, k.import(thread("cv-prima-clear")).imported)
+    val inDeleteApp = CompletableDeferred<Unit>()
+    val releaseDeleteApp = CompletableDeferred<Unit>()
+    val realDao = k.db.assistHistory()
+    val gatedDao = object : AssistHistoryDao by realDao {
+      override suspend fun deleteByApp(app: String) {
+        inDeleteApp.complete(Unit)
+        releaseDeleteApp.await()
+        realDao.deleteByApp(app)
+      }
+    }
+    val gatedHistory = AssistHistoryStore({ gatedDao }, Dispatchers.IO, {})
+    val coord = AssistRevocationCoordinator(
+      host = { k.host },
+      historyStore = gatedHistory,
+      memoryRepository = MemoryRepository(k.db.memories()),
+      revokeGrant = {},
+      onForgetChats = { pkg -> k.repo.deleteAppChats(pkg) },
+      onBeginClearChats = { pkg -> k.repo.beginOwnerClear(pkg) },
+      onEndClearChats = { pkg -> k.repo.endOwnerClear(pkg) },
+    )
+    val clearJob = launch(Dispatchers.IO) { coord.clearAppHistory(CLASSEVIVA) }
+    withTimeout(5_000L) { inDeleteApp.await() }
+    val during = k.import(thread("cv-in-mezzo-history"))
+    assertTrue("nessuna conferma durante assist_history.deleteByApp", during.confirmedIds.isEmpty())
+    assertEquals(AiAssistImportStatus.Incomplete, during.threads.single().status)
+    assertEquals("save_failed", during.threads.single().error?.reason)
+    assertNull(k.rowMeta("cv-in-mezzo-history"))
+    releaseDeleteApp.complete(Unit)
+    clearJob.join()
+    assertNull(k.rowMeta("cv-prima-clear"))
+    assertEquals(setOf("cv-in-mezzo-history"), k.import(thread("cv-in-mezzo-history")).confirmedIds)
+  }
+
+  @Test
+  fun corruptEmptyAndInvalidJsonFailClosed() = runBlocking {
+    val k = buildKit()
+    val existing = thread("cv-vuoto", turns = 2)
+    assertEquals(1, k.import(existing).imported)
+    val chatId = k.chat("cv-vuoto")!!.chatId
+    val turnsBefore = k.turns(chatId)
+
+    // Caso 1: turnsJson corrotto semanticamente a `[]` (mai trattato come prefisso vuoto da sostituire!).
+    k.db.assistImportedThreads().upsert(AssistImportedThreadEntity(CLASSEVIVA, "cv-vuoto", chatId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, "[]"))
+    val resEmpty = k.import(existing)
+    assertEquals(AiAssistImportStatus.Incomplete, resEmpty.threads.single().status)
+    assertEquals("save_failed", resEmpty.threads.single().error?.reason)
+    assertTrue(resEmpty.confirmedIds.isEmpty())
+    assertEquals(turnsBefore, k.turns(chatId))
+
+    // Caso 2: JSON ben formato ma turno fuori dominio P-04 (testo vuoto / timestamp negativo).
+    val badTurn = """[{"role":"user","text":"   ","timestampMillis":100}]"""
+    k.db.assistImportedThreads().upsert(AssistImportedThreadEntity(CLASSEVIVA, "cv-vuoto", chatId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, badTurn))
+    val resBlank = k.import(existing)
+    assertEquals(AiAssistImportStatus.Incomplete, resBlank.threads.single().status)
+    assertEquals("save_failed", resBlank.threads.single().error?.reason)
+    assertEquals(turnsBefore, k.turns(chatId))
+
+    val negTs = """[{"role":"user","text":"Ciao","timestampMillis":-1}]"""
+    k.db.assistImportedThreads().upsert(AssistImportedThreadEntity(CLASSEVIVA, "cv-vuoto", chatId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, negTs))
+    val resNeg = k.import(existing)
+    assertEquals(AiAssistImportStatus.Incomplete, resNeg.threads.single().status)
+    assertEquals("save_failed", resNeg.threads.single().error?.reason)
+    assertEquals(turnsBefore, k.turns(chatId))
+  }
+
+  @Test
+  fun reopenLostAckAndRollbackOnThirdWrite() = runBlocking {
+    // 1) Durevolezza reale dopo chiusura e riapertura Room sul caso di ACK perso dopo il commit.
+    val dbName = "import-19-reopen-${UUID.randomUUID()}.db"
+    val t = thread("cv-durevole", turns = 4)
+    val k1 = buildKit(dbName = dbName, deleteOnClose = false)
+    assertEquals(AiAssistImportSave.Imported, k1.importer.saveComplete(CLASSEVIVA, t))
+    val savedChatId = k1.chat("cv-durevole")!!.chatId
+    k1.host.cancelAll()
+    k1.db.close()
+
+    val k2 = buildKit(dbName = dbName, deleteOnClose = true)
+    val retry = k2.import(t)
+    assertEquals(1, retry.alreadyImported)
+    assertEquals(setOf("cv-durevole"), retry.confirmedIds)
+    assertEquals(savedChatId, k2.chat("cv-durevole")!!.chatId)
+    assertEquals(2, k2.turns(savedChatId).size)
+
+    // 2) Guasto sull'ultima scrittura (assist_imported_threads.upsert): rollback atomico di TUTTE e 3 le tabelle.
+    val realDb = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+    try {
+      val failingImportedDao = object : AssistImportedThreadDao by realDb.assistImportedThreads() {
+        override suspend fun upsert(entity: AssistImportedThreadEntity) {
+          throw IllegalStateException("guasto disco simulato")
+        }
+      }
+      val spyDb = io.mockk.spyk(realDb) {
+        every { assistImportedThreads() } returns failingImportedDao
+      }
+      val store = AssistChatStore({ spyDb })
+      val importer = PampaiAssistChatImporter(store)
+      val attempt = runCatching { importer.saveComplete(CLASSEVIVA, thread("cv-rollback", turns = 4)) }
+      assertTrue("eccezione propagata", attempt.isFailure)
+      assertTrue("assist_chats vuota dopo rollback", realDb.assistChats().all().isEmpty())
+      val turnsLeft = realDb.openHelper.readableDatabase.query("SELECT COUNT(*) FROM assist_chat_turns").use { c ->
+        assertTrue(c.moveToFirst())
+        c.getLong(0)
+      }
+      assertEquals("assist_chat_turns vuota dopo rollback", 0L, turnsLeft)
+      assertTrue("assist_imported_threads vuota dopo rollback", realDb.assistImportedThreads().metaByOwner(CLASSEVIVA).isEmpty())
+    } finally {
+      realDb.close()
+    }
+  }
+
+  @Test
+  fun futureSourceClockClampedOnContinue() = runBlocking {
+    val now = AtomicLong(100_000L)
+    val k = buildKit(clock = { now.get() })
+    val futureUpdated = now.get() + 864_000_000L // +10 giorni nel futuro
+    val futureThread = thread("cv-futuro", turns = 2).copy(createdAtMillis = 50_000L, updatedAtMillis = futureUpdated)
+    assertEquals(1, k.import(futureThread).imported)
+    val chat = k.chat("cv-futuro")!!
+    assertEquals("N5: lastAtMillis limitato all'orologio di PampAI", now.get(), chat.lastAtMillis)
+    assertEquals("fotografia conserva updatedAtMillis verbatim", futureUpdated, k.rowMeta("cv-futuro")!!.updatedAtMillis)
+
+    // Continuando in PampAI un istante dopo, lastQuestion si aggiorna regolarmente.
+    now.addAndGet(5_000L)
+    val outcome = k.service.ask(chat.chatId, "Domanda di oggi in PampAI")
+    assertTrue(outcome.toString(), outcome is AssistFileChatService.Outcome.Done)
+    val updatedChat = k.chat("cv-futuro")!!
+    assertEquals("Domanda di oggi in PampAI", updatedChat.lastQuestion)
+  }
+
+  @Test
+  fun realHostingColdDataStartupNoDbOpen() {
+    val startupState = MutableStateFlow<DataStartupState>(DataStartupState.Running)
+    val startup = mockk<DataStartup> {
+      every { state } returns startupState
+      every { usable } answers { startupState.value == DataStartupState.Ready }
+    }
+    val dbOpens = AtomicInteger()
+    val lazyDb = dagger.Lazy<PampaiDatabase> {
+      dbOpens.incrementAndGet()
+      error("Room non puo' aprirsi prima di DataStartup.Ready")
+    }
+    val store = AssistChatStore(
+      database = { lazyDb.get() },
+      ready = { startup.usable },
+      awaitReady = { false },
+    )
+    val importer = PampaiAssistChatImporter(store)
+    val tempDir = Files.createTempDirectory("cold-hosting-19").toFile()
+    val hosting = PampaiAssistHosting(
+      context = context,
+      executor = dagger.Lazy { error("executor pigro") },
+      history = AssistHistoryStore({ lazyDb.get().assistHistory() }, Dispatchers.IO, {}),
+      readiness = AssistReadiness(startupState, MutableStateFlow<Boolean?>(true)),
+      variant = PampaiVariant(testBuild = true),
+      memoryInbox = dagger.Lazy { error("memoryInbox pigro") },
+      dataStartup = startup,
+      chats = dagger.Lazy { store },
+      storage = dagger.Lazy { PampaiAssistFileStorage(File(tempDir, "files"), pending = store) },
+      pdfPages = dagger.Lazy { mockk(relaxed = true) },
+      fileModels = dagger.Lazy { mockk(relaxed = true) },
+      transcriber = dagger.Lazy { mockk(relaxed = true) },
+      audioTemps = dagger.Lazy { mockk(relaxed = true) },
+      dictationReceipts = dagger.Lazy { mockk(relaxed = true) },
+      importer = dagger.Lazy { importer },
+    )
+    toClose += { tempDir.deleteRecursively() }
+    // 1) Costruzione: 0 aperture DB.
+    assertEquals(0, dbOpens.get())
+    ImportGate.current = hosting.host
+    ImportGate.importer = hosting.chatImporter
+    ImportGate.caller = CLASSEVIVA
+    val gate = Robolectric.buildContentProvider(ImportGate::class.java).create(
+      ProviderInfo().apply {
+        authority = "${context.packageName}.ai.assist.cold-${UUID.randomUUID()}"
+        name = ImportGate::class.java.name
+        packageName = context.packageName
+        exported = true
+      },
+    ).get()
+    // 2) Negoziazione: annuncia import v1 con 0 aperture DB.
+    val neg = Json.parseToJsonElement(
+      gate.call(METHOD_NEGOTIATE, null, Bundle().apply { putString(KEY_JSON, NEGOTIATE_ALL) }).getString(KEY_JSON)!!,
+    ).jsonObject
+    assertEquals("1", neg["import"]?.jsonObject?.get("version")?.jsonPrimitive?.content)
+    assertEquals("negotiate con 0 aperture DB", 0, dbOpens.get())
+    // 3) Import a DataStartup non pronto (Running, poi Failed): save_failed con 0 aperture DB.
+    assertTrue(runCatching { hosting.chatImporter!!.saveComplete(CLASSEVIVA, thread("cv-cold")) }.isFailure)
+    startupState.value = DataStartupState.Failed(step = "database", notice = "archivio non leggibile")
+    assertTrue(runCatching { hosting.chatImporter!!.saveComplete(CLASSEVIVA, thread("cv-cold")) }.isFailure)
+    assertEquals("nessuna apertura DB con DataStartup Running o Failed", 0, dbOpens.get())
+    hosting.host.cancelAll()
+  }
+
+  @Test
+  fun sec35ToStringHidesImportContent() {
+    val turn = AssistChatTurnEntity(
+      chatId = "SENT-CHAT", seq = 1, createdAtMillis = 1L, origin = "app",
+      question = "SENT-Q", answer = "SENT-A", outcome = "SENT-OUTCOME", untrusted = false, fence = null,
+    )
+    val entity = AssistImportedThreadEntity("SENT-OWNER", "SENT-EXT", "SENT-CHAT", "SENT-TITLE", 1L, 2L, "SENT-JSON")
+    val meta = AssistImportedThreadMeta("SENT-OWNER", "SENT-EXT", "SENT-CHAT", "SENT-TITLE", 1L, 2L, 9)
+    val combined = listOf(turn.toString(), entity.toString(), meta.toString()).joinToString("\n")
+    listOf("SENT-CHAT", "SENT-Q", "SENT-A", "SENT-OUTCOME", "SENT-OWNER", "SENT-EXT", "SENT-TITLE", "SENT-JSON").forEach { s ->
+      assertFalse("SEC-35: $s non deve comparire in $combined", s in combined)
+    }
   }
 
   private companion object {

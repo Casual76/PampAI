@@ -180,6 +180,7 @@ class AssistImportUiTest {
       },
       setToolsEnabled = { _, on ->
         tools += on
+        rows.value = rows.value?.copy(toolsEnabled = on)
         true
       },
       deleteChat = { id ->
@@ -244,11 +245,13 @@ class AssistImportUiTest {
     rule.onAllNodes(hasAnyAncestor(hasTestTag("assist-chat-turn-3")) and hasText("In PampAI"), useUnmergedTree = true).assertCountEquals(1)
     rule.onAllNodesWithText("file", substring = true, ignoreCase = true, useUnmergedTree = true).assertCountEquals(0)
 
-    // Gli strumenti si accendono solo a richiesta.
+    // Gli strumenti si accendono solo a richiesta e la schermata aggiorna lo stato (Sol #11).
     rule.onNode(hasTestTag(ASSIST_CHAT_LIST_TAG)).performScrollToNode(hasTestTag(ASSIST_CHAT_TOOLS_TAG))
     rule.onAllNodesWithText("Accendi gli strumenti", useUnmergedTree = true).onFirst().performClick()
-    rule.waitUntil(5_000) { tools.isNotEmpty() }
+    rule.waitUntil(5_000) { tools.isNotEmpty() && vm.state.value.toolsOn }
     assertEquals(listOf(true), tools.toList())
+    rule.waitUntil(5_000) { rule.onAllNodesWithText("Gli strumenti sono accesi", substring = true, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
+    rule.onAllNodesWithText("Spegni", useUnmergedTree = true).onFirst().assertExists()
 
     // Elimina chat: la conferma delle chat di testo, senza file.
     rule.onNode(hasTestTag(ASSIST_CHAT_LIST_TAG)).performScrollToNode(hasTestTag(ASSIST_CHAT_DELETE_TAG))
@@ -259,6 +262,75 @@ class AssistImportUiTest {
     rule.onNodeWithText("Elimina").performSemanticsAction(SemanticsActions.OnClick)
     rule.waitUntil(5_000) { deleted.isNotEmpty() }
     assertEquals(listOf(CHAT), deleted.toList())
+  }
+
+  @Test
+  fun uiModelsToStringHideSecrets() {
+    val summary = FromAppsFileChat(
+      chatId = "SENT-CHAT-ID", app = "SENT-APP-PKG", fileName = "SENT-TITOLO",
+      questions = 2, lastAtMillis = 100L, fileActive = false, fileExpired = false,
+      untrusted = false, isText = true, isImported = true,
+    )
+    val turn = AssistFileChatTurnUi(
+      seq = 1, fromApp = true, question = "SENT-DOMANDA", answer = "SENT-RISPOSTA",
+      outcome = "SENT-ESITO", atMillis = 100L,
+    )
+    val detail = AssistFileChatUi(
+      chatId = "SENT-CHAT-ID", app = "SENT-APP-PKG", appLabel = "SENT-APP-LABEL",
+      fileName = "SENT-TITOLO", turns = listOf(turn), streaming = "SENT-STREAM",
+      error = "SENT-ERRORE", notice = "SENT-AVVISO", isText = true, isImported = true,
+    )
+    val combined = listOf(summary.toString(), turn.toString(), detail.toString()).joinToString("\n")
+    listOf(
+      "SENT-CHAT-ID", "SENT-APP-PKG", "SENT-APP-LABEL", "SENT-TITOLO",
+      "SENT-DOMANDA", "SENT-RISPOSTA", "SENT-ESITO", "SENT-STREAM", "SENT-ERRORE", "SENT-AVVISO",
+    ).forEach { sentinel ->
+      assertFalse("SEC-35: $sentinel non deve comparire in $combined", sentinel in combined)
+    }
+  }
+
+  @Test
+  fun clearAllGuardBlocksDuringHistory() {
+    val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+    val host = PampaiAssistHosting.build(context, { _, _ -> }, null, { ReadyState(true) }, devBuild = true)
+    val guardDepth = AtomicInteger(0)
+    val depthDuringHistoryClear = AtomicInteger(-1)
+    val depthDuringChatsClear = AtomicInteger(-1)
+    val inClear = java.util.concurrent.CountDownLatch(1)
+    val releaseClear = java.util.concurrent.CountDownLatch(1)
+    val done = java.util.concurrent.CountDownLatch(1)
+    val history = io.mockk.mockk<dev.pampa.pampai.core.assistant.assist.AssistHistoryStore>(relaxed = true) {
+      io.mockk.every { observeAll() } returns flowOf(emptyList())
+      io.mockk.every { diagnostics } returns MutableStateFlow(emptyList())
+      io.mockk.coEvery { clear() } coAnswers {
+        depthDuringHistoryClear.set(guardDepth.get())
+        inClear.countDown()
+        assertTrue(releaseClear.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      }
+    }
+    val revocations = io.mockk.mockk<dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator>(relaxed = true)
+    val vm = FromAppsViewModel(
+      context = context,
+      hostProvider = { host },
+      historyStore = history,
+      revocations = revocations,
+      chats = flowOf(emptyList()),
+      deleteChat = { false },
+      deleteAllChats = { depthDuringChatsClear.set(guardDepth.get()) },
+      beginAllClear = { guardDepth.incrementAndGet() },
+      endAllClear = {
+        guardDepth.decrementAndGet()
+        done.countDown()
+      },
+    )
+    vm.clearAll()
+    assertTrue("clearAll deve entrare in historyStore.clear", inClear.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals("guardia globale gia' attiva durante historyStore.clear()", 1, depthDuringHistoryClear.get())
+    assertEquals("guardia globale ancora attiva finche' clear() e' fermo", 1, guardDepth.get())
+    releaseClear.countDown()
+    assertTrue("endAllClear deve completare", done.await(5, java.util.concurrent.TimeUnit.SECONDS))
+    assertEquals("guardia globale attiva anche durante deleteAllChats()", 1, depthDuringChatsClear.get())
+    assertEquals("guardia globale azzerata alla fine", 0, guardDepth.get())
   }
 
   private companion object {

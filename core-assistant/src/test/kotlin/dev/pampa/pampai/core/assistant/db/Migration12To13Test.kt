@@ -113,6 +113,18 @@ class Migration12To13Test {
         assertEquals(122L, c.getLong(1))
       }
       assertEquals(2L, m.count("SELECT COUNT(*) FROM messages WHERE conversationId = 12"))
+      m.prepare("SELECT id, role, text, parentId FROM messages WHERE conversationId = 12 ORDER BY id ASC").use { c ->
+        assertTrue(c.step())
+        assertEquals(121L, c.getLong(0))
+        assertEquals("USER", c.getText(1))
+        assertEquals("Quanto costa il treno finto?", c.getText(2))
+        assertTrue(c.isNull(3))
+        assertTrue(c.step())
+        assertEquals(122L, c.getLong(0))
+        assertEquals("ASSISTANT", c.getText(1))
+        assertEquals("Circa otto euro inventati.", c.getText(2))
+        assertEquals(121L, c.getLong(3))
+      }
       m.prepare("SELECT app, question, answer FROM assist_history WHERE requestId = 'req-v12-1'").use { c ->
         assertTrue(c.step())
         assertEquals("dev.antigravity.classevivaexpressive", c.getText(0))
@@ -206,14 +218,17 @@ class Migration12To13Test {
         chats.upsert(AssistChatEntity("chatImportFinta02", "dev.antigravity.classevivaexpressive", ready = true, createdAtMillis = 100L, text = true, sourceKind = ASSIST_SOURCE_IMPORT))
         val first = AssistImportedThreadEntity("dev.antigravity.classevivaexpressive", "filo-finto-2", "chatImportFinta02", "Compiti finti", 100L, 200L, """[{"role":"user","text":"Ciao","timestampMillis":1}]""")
         dao.upsert(first)
-        dao.upsert(first.copy(updatedAtMillis = 300L, turnsJson = """[{"role":"user","text":"Ciao","timestampMillis":1},{"role":"assistant","text":"Ciao!","timestampMillis":2}]"""))
-        assertEquals("upsert aggiorna senza duplicare", 1, dao.byOwner("dev.antigravity.classevivaexpressive").size)
-        val updated = dao.get("dev.antigravity.classevivaexpressive", "filo-finto-2")!!
+        val updatedJson = """[{"role":"user","text":"Ciao","timestampMillis":1},{"role":"assistant","text":"Ciao!","timestampMillis":2}]"""
+        dao.upsert(first.copy(updatedAtMillis = 300L, turnsJson = updatedJson))
+        assertEquals("upsert aggiorna senza duplicare", 1, dao.metaByOwner("dev.antigravity.classevivaexpressive").size)
+        val updated = dao.getMeta("dev.antigravity.classevivaexpressive", "filo-finto-2")!!
         assertEquals(300L, updated.updatedAtMillis)
-        assertEquals("chatImportFinta02", dao.byChatId("chatImportFinta02")?.chatId)
+        assertEquals(updatedJson.codePointCount(0, updatedJson.length), updated.turnsChars)
+        assertEquals(updatedJson, dao.turnsSlice("dev.antigravity.classevivaexpressive", "filo-finto-2", 1, updated.turnsChars))
+        assertEquals("chatImportFinta02", dao.metaByChatId("chatImportFinta02")?.chatId)
         assertFalse("toString senza dati (SEC-35)", updated.toString().contains("filo-finto-2") || updated.toString().contains("Compiti"))
         chats.delete("chatImportFinta02")
-        assertNull("cascata via Room", dao.get("dev.antigravity.classevivaexpressive", "filo-finto-2"))
+        assertNull("cascata via Room", dao.getMeta("dev.antigravity.classevivaexpressive", "filo-finto-2"))
         assertNotNull("chat v12 intatta", chats.get("chatFintaV12Tastiera"))
       }
     } finally {

@@ -13,6 +13,7 @@ import dev.pampa.pampai.core.assistant.assist.texts.AssistChatTitle
 import dev.pampa.pampai.core.assistant.db.ASSIST_SOURCE_IMPORT
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.AssistChatTurnEntity
+import dev.pampa.pampai.core.assistant.db.AssistImportedThreadDao
 import dev.pampa.pampai.core.assistant.db.AssistImportedThreadEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import java.util.Locale
@@ -52,9 +53,12 @@ import kotlinx.serialization.json.put
  * - **SEC-35**: niente log; mai `externalId`, `chatId`, titoli o testi in un messaggio d'eccezione.
  */
 @Singleton
-class PampaiAssistChatImporter @Inject constructor(
+class PampaiAssistChatImporter internal constructor(
   private val store: AssistChatStore,
+  private val clock: () -> Long = System::currentTimeMillis,
 ) : AiAssistChatImporter {
+
+  @Inject constructor(store: AssistChatStore) : this(store, System::currentTimeMillis)
 
   /**
    * Un filo intero e verificato dall'engine (SHA-256 su tutti i blocchi), di [callerPackage] verificato dal sistema.
@@ -76,7 +80,7 @@ class PampaiAssistChatImporter @Inject constructor(
   ): AiAssistImportSave {
     val chats = db.assistChats()
     val imported = db.assistImportedThreads()
-    val existing = imported.get(owner, thread.externalId)
+    val existing = imported.getMeta(owner, thread.externalId)
     val existingChat = existing?.let { chats.get(it.chatId) }
     if (existing == null || existingChat == null) {
       // Un filo nuovo (o una riga rimasta senza la sua chat: si rifa' pulita).
@@ -88,11 +92,17 @@ class PampaiAssistChatImporter @Inject constructor(
       return AiAssistImportSave.Imported
     }
 
-    val existingTurns = decodeTurns(existing.turnsJson)
+    if (existing.createdAtMillis < 0L || existing.updatedAtMillis < existing.createdAtMillis) {
+      throw IllegalStateException("fotografia del filo illeggibile")
+    }
+    val turnsJson = readTurnsJson(imported, owner, thread.externalId, existing.turnsChars)
+    val existingTurns = decodeTurns(turnsJson)
     val stored = AiAssistImportThread(existing.externalId, existing.title, existing.createdAtMillis, existing.updatedAtMillis, existingTurns)
-    val hasLocalPampaiTurns = chats.turns(existing.chatId).any { it.origin == AiAssistChatTurn.OriginPampai }
+    val hasLocalPampaiTurns = chats.hasTurnWithOrigin(existing.chatId, AiAssistChatTurn.OriginPampai)
     return when {
       canReplace(stored, thread) && !hasLocalPampaiTurns -> {
+        // Sol #4: mentre PampAI sta rispondendo sulla storia attuale, lascia la sostituzione senza conferma.
+        check(!store.hasActiveLocalAsk(existing.chatId)) { "domanda locale in corso" }
         val paired = pairImportTurns(existing.chatId, thread.turns)
         chats.deleteTurns(existing.chatId)
         paired.forEach { chats.insertTurn(it) }
@@ -119,8 +129,10 @@ class PampaiAssistChatImporter @Inject constructor(
       title = chatTitle(thread),
       // Strumenti spenti di serie, come in tutte le chat arrivate dalle altre app.
       toolsEnabled = false,
-      questions = paired.size,
-      lastAtMillis = thread.updatedAtMillis,
+      // N4: conta solo i turni che contengono una domanda dell'utente (non le risposte orfane).
+      questions = paired.count { it.question.isNotBlank() },
+      // N5: limita un orologio futuro dell'app sorgente (la fotografia in `assist_imported_threads` resta verbatim).
+      lastAtMillis = minOf(thread.updatedAtMillis, clock()),
       lastQuestion = AiAssistRedaction.scrub(last.question),
       lastAnswer = AiAssistRedaction.scrub(last.answer),
       lastOutcome = last.outcome,
@@ -132,8 +144,8 @@ class PampaiAssistChatImporter @Inject constructor(
     val last = paired.last()
     return copy(
       title = chatTitle(thread),
-      questions = paired.size,
-      lastAtMillis = thread.updatedAtMillis,
+      questions = paired.count { it.question.isNotBlank() },
+      lastAtMillis = minOf(thread.updatedAtMillis, clock()),
       lastQuestion = AiAssistRedaction.scrub(last.question),
       lastAnswer = AiAssistRedaction.scrub(last.answer),
       lastOutcome = last.outcome,
@@ -157,6 +169,43 @@ class PampaiAssistChatImporter @Inject constructor(
     private const val ROLE_USER = "user"
     private const val ROLE_ASSISTANT = "assistant"
     private val Done = setOf("done", "ok", "completed", "success")
+
+    /**
+     * F12.pampai.19 (B1 / Sol #2): 200.000 punti di codice per fetta `substr` (al piu' 800 KiB UTF-8 anche con soli
+     * caratteri a 4 byte / emoji), ben sotto il tetto di 2 MiB della `CursorWindow` Android.
+     */
+    internal const val TURNS_SLICE_CODE_POINTS = 200_000
+    private const val MAX_TURNS = 4096
+    private const val MAX_TEXT_CHARS = 16 * 1024
+    private const val MAX_ID_CHARS = 256
+    private const val MAX_OUTCOME_CHARS = 64
+
+    /** Ricompone `turnsJson` a fette SQLite `substr` (indici 1-based in punti di codice Unicode) nella stessa transazione. */
+    internal suspend fun readTurnsJson(
+      dao: AssistImportedThreadDao,
+      owner: String,
+      externalId: String,
+      totalCodePoints: Int,
+      sliceCodePoints: Int = TURNS_SLICE_CODE_POINTS,
+    ): String {
+      if (totalCodePoints <= 0) throw IllegalStateException("fotografia del filo illeggibile")
+      val sb = StringBuilder(totalCodePoints)
+      var offset = 1
+      while (offset <= totalCodePoints) {
+        val part = dao.turnsSlice(owner, externalId, offset, sliceCodePoints)
+          ?: throw IllegalStateException("fotografia del filo illeggibile")
+        if (part.isEmpty()) break
+        sb.append(part)
+        val cp = part.codePointCount(0, part.length)
+        if (cp <= 0) break
+        offset += cp
+      }
+      val out = sb.toString()
+      if (out.codePointCount(0, out.length) != totalCodePoints) {
+        throw IllegalStateException("fotografia del filo illeggibile")
+      }
+      return out
+    }
 
     /**
      * Il titolo della chat in «Dalle app»: quello del filo, se c'e'; se no la prima domanda dell'utente (ripulita come le
@@ -262,13 +311,19 @@ class PampaiAssistChatImporter @Inject constructor(
       }
     }.toString()
 
-    /** Il contrario di [encodeTurns]; un JSON illeggibile lancia (mai una perdita silenziosa). */
+    /**
+     * Il contrario di [encodeTurns]; un JSON illeggibile o fuori dal dominio P-04 (array vuoto, oltre 4096 turni,
+     * timestamp negativo, testo vuoto/NUL/oltre 16K, etichette con caratteri di controllo) lancia (mai perdita silenziosa).
+     */
     fun decodeTurns(json: String): List<AiAssistImportTurn> {
       val array = try {
         Json.parseToJsonElement(json) as? JsonArray
       } catch (e: Exception) {
         null
       } ?: throw IllegalStateException("fotografia del filo illeggibile")
+      if (array.isEmpty() || array.size > MAX_TURNS) {
+        throw IllegalStateException("fotografia del filo illeggibile")
+      }
       return array.map { element ->
         val obj = element as? JsonObject ?: throw IllegalStateException("turno illeggibile")
         val role = when (obj.string("role")) {
@@ -279,9 +334,29 @@ class PampaiAssistChatImporter @Inject constructor(
         val text = obj.string("text") ?: throw IllegalStateException("testo illeggibile")
         val at = (obj["timestampMillis"] as? JsonPrimitive)?.takeUnless { it.isString }?.longOrNull
           ?: throw IllegalStateException("ora illeggibile")
-        AiAssistImportTurn(role, text, at, obj.string("requestId"), obj.string("outcome"))
+        val requestId = obj.string("requestId")
+        val outcome = obj.string("outcome")
+        if (!validStoredTurn(text, at, requestId, outcome)) {
+          throw IllegalStateException("turno non valido")
+        }
+        AiAssistImportTurn(role, text, at, requestId, outcome)
       }
     }
+
+    private fun validStoredTurn(text: String, timestampMillis: Long, requestId: String?, outcome: String?): Boolean =
+      timestampMillis >= 0L &&
+        text.length in 1..MAX_TEXT_CHARS &&
+        text.isNotBlank() &&
+        '\u0000' !in text &&
+        text.validUnicode() &&
+        (requestId == null || validLabel(requestId, MAX_ID_CHARS)) &&
+        (outcome == null || validLabel(outcome, MAX_OUTCOME_CHARS))
+
+    private fun validLabel(text: String, max: Int): Boolean =
+      text.length in 1..max && text.isNotBlank() && text.none { it.isISOControl() } && text.validUnicode()
+
+    private fun String.validUnicode(): Boolean =
+      runCatching { encodeToByteArray(throwOnInvalidSequence = true) }.isSuccess
 
     private fun JsonObject.string(key: String): String? {
       val value = this[key] ?: return null

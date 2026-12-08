@@ -24,7 +24,11 @@ data class FromAppsFileChat(
   val isText: Boolean = false,
   /** F12.pampai.19: una conversazione importata da un'altra app (`assist_import`): e' anche una chat di testo. */
   val isImported: Boolean = false,
-)
+) {
+  /** SEC-35: mai `chatId`, nome file o titolo nei log. */
+  override fun toString(): String =
+    "FromAppsFileChat(questions=$questions, fileActive=$fileActive, fileExpired=$fileExpired, isText=$isText, isImported=$isImported, untrusted=$untrusted)"
+}
 
 /** F12.pampai.4b · Un turno della chat dei file, come lo mostra PampAI: dall'app («Da <app>») o scritto in PampAI. */
 data class AssistFileChatTurnUi(
@@ -34,7 +38,10 @@ data class AssistFileChatTurnUi(
   val answer: String,
   val outcome: String,
   val atMillis: Long,
-)
+) {
+  /** SEC-35: mai domanda, risposta o esito grezzo nei log. */
+  override fun toString(): String = "AssistFileChatTurnUi(seq=$seq, fromApp=$fromApp, done=${outcome == "done"})"
+}
 
 /** F12.pampai.4b · Lo stato della pagina della chat dei file. */
 data class AssistFileChatUi(
@@ -69,7 +76,11 @@ data class AssistFileChatUi(
   val isText: Boolean = false,
   /** F12.pampai.19: una conversazione importata da un'altra app (`assist_import`): e' anche una chat di testo. */
   val isImported: Boolean = false,
-)
+) {
+  /** SEC-35: mai `chatId`, titolo, turni, streaming o testo utente nei log. */
+  override fun toString(): String =
+    "AssistFileChatUi(turns=${turns.size}, isText=$isText, isImported=$isImported, untrusted=$untrusted, toolsOn=$toolsOn, busy=$busy, missing=$missing)"
+}
 
 /**
  * L11: la copia c'e' ancora: c'e' il percorso e (con l'ora, [now]) il termine non e' passato. Scaduti i giorni la UI lo

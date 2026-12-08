@@ -130,78 +130,85 @@ class AssistFileChatService internal constructor(
     val text = question.trim()
     if (text.isEmpty()) return Outcome.Failed(AiAssistError.Failed)
     return host().chatQueue.withChat(chatId, onQueued = onQueued) {
-      val chat = store.chat(chatId)?.takeIf { it.ready } ?: return@withChat Outcome.NotFound
-      if (chat.text) {
-        return@withChat askTextChat(chat, text, onText)
-      }
-      val now = clock()
-      var current = chat.toRecord().file
-      if (current != null && gone(current, now)) {
-        // L9: la riga lo dice subito (la copia, se c'e' ancora, va via): la chat continua come testo.
-        runCatching { store.markFileExpired(chatId, now) }
-        current = null
-      }
-      // L5: una sola decisione per la domanda.
-      val choice = try {
-        choose(chatId)
-      } catch (e: CancellationException) {
-        throw e
-      } catch (ignored: Throwable) {
-        null
-      }
-      choice ?: return@withChat Outcome.Failed(AiAssistError.NotReady)
-      if (current != null) AiAssistFileChecks.formFor(current, choice.capabilities)?.let { return@withChat Outcome.Blocked(it) }
-      // Il termine nuovo della copia va con la domanda; si scrive solo se il file arriva al modello (L8).
-      val file = current?.copy(untilMillis = now + host().fileKeepDays * DAY_MILLIS)
-      val caller = callerOf(chat.owner)
-      val task = AiAssistTask.answer(text)
-      val untrusted = chat.untrusted
-      val prompt = if (untrusted) AiAssistWriting.promptFile(task, file?.name ?: chat.fileName) else null
-      // L10: accesi in una chat fidata, solo le letture dell'app; il web aspetta la conferma per i dati che escono.
-      val tools = if (chat.toolsEnabled && !untrusted) AiAssistRequest.ToolsCallerOnly else AiAssistRequest.ToolsNone
-      val call = AiAssistCall(
-        requestId = UUID.randomUUID().toString(),
-        caller = caller,
-        task = task,
-        page = null,
-        tools = tools,
-        language = LANGUAGE,
-        timeoutMillis = TIMEOUT_MILLIS,
-        chat = AiAssistChatTurn(
-          chatId = chatId,
-          newChat = false,
-          file = file,
-          textChars = if (file?.form == AiAssistFileForm.Text) choice.capabilities.text.chars else null,
-          intro = file?.let { AiAssistTexts.fileIntro(it.name, it.pages, LANGUAGE) },
-          origin = AiAssistChatTurn.OriginPampai,
-        ),
-        prompt = prompt,
-        untrusted = untrusted,
-      )
-      val sink = CollectingSink(onText)
+      // F12.pampai.19: finche' PampAI legge la storia, chiama il modello e salva il turno locale, un reimport sostitutivo
+      // sullo stesso filo non puo' rimpiazzare la storia sotto i piedi di Aria (i retry gia' coperti restano `AlreadyImported`).
+      store.beginLocalAsk(chatId)
       try {
-        withTimeout(TIMEOUT_MILLIS) {
-          // L5: l'esecutore usa questa decisione, non ne prende un'altra.
-          val decided = AssistFileChoice(choice)
-          if (untrusted) {
-            // Il segno della domanda non fidata, come lo mette l'ospite per le domande dell'app (promessa 3).
-            val mark = FluidUntrusted(caller.packageName, caller.toolsAuthority, prompt?.fence ?: AiAssistWriting.newFence(), tools = false)
-            withContext(decided + mark) { executor().execute(call, sink) }
-          } else {
-            withContext(decided) { executor().execute(call, sink) }
-          }
+        val chat = store.chat(chatId)?.takeIf { it.ready } ?: return@withChat Outcome.NotFound
+        if (chat.text) {
+          return@withChat askTextChat(chat, text, onText)
         }
-        Outcome.Done(sink.text)
-      } catch (e: TimeoutCancellationException) {
-        Outcome.Failed(AiAssistError.Timeout)
-      } catch (e: CancellationException) {
-        throw e
-      } catch (e: AssistFilePersistenceException) {
-        Outcome.PersistenceFailed(sink.text)
-      } catch (e: AiAssistException) {
-        Outcome.Failed(e.error.code)
-      } catch (e: Throwable) {
-        Outcome.Failed(AiAssistError.Failed)
+        val now = clock()
+        var current = chat.toRecord().file
+        if (current != null && gone(current, now)) {
+          // L9: la riga lo dice subito (la copia, se c'e' ancora, va via): la chat continua come testo.
+          runCatching { store.markFileExpired(chatId, now) }
+          current = null
+        }
+        // L5: una sola decisione per la domanda.
+        val choice = try {
+          choose(chatId)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (ignored: Throwable) {
+          null
+        }
+        choice ?: return@withChat Outcome.Failed(AiAssistError.NotReady)
+        if (current != null) AiAssistFileChecks.formFor(current, choice.capabilities)?.let { return@withChat Outcome.Blocked(it) }
+        // Il termine nuovo della copia va con la domanda; si scrive solo se il file arriva al modello (L8).
+        val file = current?.copy(untilMillis = now + host().fileKeepDays * DAY_MILLIS)
+        val caller = callerOf(chat.owner)
+        val task = AiAssistTask.answer(text)
+        val untrusted = chat.untrusted
+        val prompt = if (untrusted) AiAssistWriting.promptFile(task, file?.name ?: chat.fileName) else null
+        // L10: accesi in una chat fidata, solo le letture dell'app; il web aspetta la conferma per i dati che escono.
+        val tools = if (chat.toolsEnabled && !untrusted) AiAssistRequest.ToolsCallerOnly else AiAssistRequest.ToolsNone
+        val call = AiAssistCall(
+          requestId = UUID.randomUUID().toString(),
+          caller = caller,
+          task = task,
+          page = null,
+          tools = tools,
+          language = LANGUAGE,
+          timeoutMillis = TIMEOUT_MILLIS,
+          chat = AiAssistChatTurn(
+            chatId = chatId,
+            newChat = false,
+            file = file,
+            textChars = if (file?.form == AiAssistFileForm.Text) choice.capabilities.text.chars else null,
+            intro = file?.let { AiAssistTexts.fileIntro(it.name, it.pages, LANGUAGE) },
+            origin = AiAssistChatTurn.OriginPampai,
+          ),
+          prompt = prompt,
+          untrusted = untrusted,
+        )
+        val sink = CollectingSink(onText)
+        try {
+          withTimeout(TIMEOUT_MILLIS) {
+            // L5: l'esecutore usa questa decisione, non ne prende un'altra.
+            val decided = AssistFileChoice(choice)
+            if (untrusted) {
+              // Il segno della domanda non fidata, come lo mette l'ospite per le domande dell'app (promessa 3).
+              val mark = FluidUntrusted(caller.packageName, caller.toolsAuthority, prompt?.fence ?: AiAssistWriting.newFence(), tools = false)
+              withContext(decided + mark) { executor().execute(call, sink) }
+            } else {
+              withContext(decided) { executor().execute(call, sink) }
+            }
+          }
+          Outcome.Done(sink.text)
+        } catch (e: TimeoutCancellationException) {
+          Outcome.Failed(AiAssistError.Timeout)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: AssistFilePersistenceException) {
+          Outcome.PersistenceFailed(sink.text)
+        } catch (e: AiAssistException) {
+          Outcome.Failed(e.error.code)
+        } catch (e: Throwable) {
+          Outcome.Failed(AiAssistError.Failed)
+        }
+      } finally {
+        store.endLocalAsk(chatId)
       }
     }
   }

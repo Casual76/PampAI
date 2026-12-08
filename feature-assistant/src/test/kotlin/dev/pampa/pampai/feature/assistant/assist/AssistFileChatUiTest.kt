@@ -555,7 +555,7 @@ class AssistFileChatUiTest {
     showRoute(viewModel(MutableStateFlow(chat())))
     rule.waitUntil(5_000) { rule.onAllNodesWithTag(ASSIST_CHAT_PAGES_TAG).fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithTag(ASSIST_CHAT_PAGES_TAG).performClick()
-    rule.waitForIdle()
+    rule.waitUntil(5_000) { rule.onAllNodesWithText("Pagine scelte dall'app", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     rule.onNodeWithText("Pagine scelte dall'app", useUnmergedTree = true).assertExists()
     rule.onNodeWithText("Domanda non riuscita", useUnmergedTree = true).assertDoesNotExist()
   }
