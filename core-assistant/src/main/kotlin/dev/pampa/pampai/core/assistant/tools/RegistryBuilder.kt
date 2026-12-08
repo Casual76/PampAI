@@ -53,8 +53,24 @@ class MountedCatalog(
    * comunque fuori per ogni altra app.
    */
   val assistSets: List<RemoteToolSet<PampaiToolContext>> = rawSets,
+  /**
+   * F12.pampai.2a · Le altre app collegate, differite (`ToolRegistry.deferred`) e raggiungibili con `cerca_strumenti`: una
+   * riga ciascuna, il nome e i verbi del mestiere ("ClasseViva Expressive: voti, medie, compiti..."). Vanno nel prompt di
+   * sistema; da bloccato sono vuote.
+   */
+  val reachableApps: List<String> = emptyList(),
 ) {
+  /** Le categorie di casa (le aree di PampAI): le altre app stanno in [deferredCategories]. */
   val categories: List<AiToolCategory> get() = registry.categories
+
+  /** F12.pampai.2a · Le categorie delle altre app, raggiungibili solo con la ricerca degli strumenti. */
+  val deferredCategories: List<AiToolCategory> get() = registry.deferredCategories
+
+  /** Le altre app in una riga, per `aiuto` e per chi vuole tutto in un testo. */
+  val deferredSummary: String get() = reachableApps.joinToString("; ")
+
+  /** Le aree di casa e le altre app insieme: cosa sa fare Aria, per il tool `aiuto`. */
+  val capabilities: String get() = if (reachableApps.isEmpty()) summary else "$summary. Altre app (con cerca_strumenti): $deferredSummary"
 
   /**
    * Lo stesso catalogo visto dal telefono bloccato ([LockscreenPolicy]): solo gli strumenti
@@ -68,13 +84,17 @@ class MountedCatalog(
   }
 }
 
-/** Il router di Aria su un registry: lo stesso per il catalogo intero e per quello da bloccato. */
+/**
+ * Il router di Aria su un registry: lo stesso per il catalogo intero e per quello da bloccato. F12.pampai.2a: vede solo i
+ * gruppi di casa (`homeGroups`); le altre app, differite, le trova la ricerca degli strumenti (il precaricamento e
+ * `cerca_strumenti`), mai il router.
+ */
 internal fun ariaRouter(registry: ToolRegistry<PampaiToolContext>): AiRouter = AiRouter(
-  groups = registry.groups,
+  groups = registry.homeGroups,
   actionGroup = null,
   domainHint = "un assistente personale, Aria, che controlla il telefono, cerca sul web e usa le app Pampa collegate",
   // Il ripiego quando il router non risponde; da bloccato `aria` non c'e', e il ripiego resta vuoto.
-  defaultGroups = listOf(PampaiGroup.ARIA).filter { it in registry.groups },
+  defaultGroups = listOf(PampaiGroup.ARIA).filter { it in registry.homeGroups },
   categories = registry.categories,
 )
 
@@ -178,14 +198,44 @@ class RegistryHolder @Inject constructor(
     val tools = guarded.map { TracedTool(it) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel) } }
     // Solo i gruppi che hanno davvero dei tool (e i loro padri): una sottocategoria vuota nel
     // menu' del modello e' una porta su una stanza vuota.
-    val registry = ToolRegistry(tools, declaredGroups(tools, sets), actionGroup = null)
+    val declared = declaredGroups(tools, sets)
+    // F12.pampai.2a: le altre app sono differite. Fuori dal router e da `apri_categoria`, le trova `cerca_strumenti` (e il
+    // precaricamento) con le parole del mestiere; i gruppi di casa hanno le loro parole d'uso quotidiano.
+    val deferred = sets.flatMap { it.groups }.filterTo(LinkedHashSet()) { it in declared }
+    val registry = ToolRegistry(tools, declared, actionGroup = null, deferred = deferred, searchTerms = searchTerms(sets, declared))
     // F12.pampai.4a1: gli stessi strumenti grezzi, per il catalogo delle domande delle altre app (AssistCatalog).
     // C3: per una fonte protetta montata, le domande delle app usano il suo set di sola lettura (stessa app, stessa autorita').
     val assistSets = sets.map { set ->
       assistCallers.firstOrNull { it.catalog.packageName == set.catalog.packageName && it.catalog.authority == set.catalog.authority } ?: set
     }
     return MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), preRules(sets), sets.map { it.catalog.packageName }.toSet(),
-      rawLocal = guarded, rawSets = sets, assistSets = assistSets)
+      rawLocal = guarded, rawSets = sets, assistSets = assistSets, reachableApps = reachableApps(sets))
+  }
+
+  /** Una riga per app collegata: il nome e i verbi del mestiere (o la riga che l'app da' di se'). */
+  private fun reachableApps(sets: List<RemoteToolSet<PampaiToolContext>>): List<String> = sets.map { set ->
+    val verbs = TRADE_LINES[set.catalog.domain] ?: set.catalog.hint?.takeIf { it.isNotBlank() } ?: set.catalog.categories.firstOrNull()?.hint.orEmpty()
+    val line = if (verbs.isBlank()) set.catalog.appLabel else "${set.catalog.appLabel}: $verbs"
+    line.replace('\n', ' ').take(REACHABLE_LINE_CHARS)
+  }
+
+  /**
+   * Le parole in piu' della ricerca degli strumenti (F12.pampai.2a, come nel banco di F9.2): per ogni gruppo di un'app
+   * collegata le parole del mestiere del suo dominio, quelle del gruppo (i giorni per le previsioni), il nome dell'app, il
+   * dominio e il suo vocabolario; per i gruppi di casa le parole d'uso quotidiano.
+   */
+  private fun searchTerms(sets: List<RemoteToolSet<PampaiToolContext>>, declared: List<AiToolGroup>): Map<AiToolGroup, List<String>> {
+    val terms = LinkedHashMap<AiToolGroup, List<String>>()
+    HOME_WORDS.forEach { (group, words) -> if (group in declared) terms[group] = words.split(' ') }
+    sets.forEach { set ->
+      val trade = TRADE_WORDS[set.catalog.domain]?.split(' ').orEmpty()
+      val own = (listOf(set.catalog.appLabel, set.catalog.domain) + set.catalog.vocabulary).flatMap { it.split(' ') }
+      set.groups.filter { it in declared }.forEach { group ->
+        val groupWords = GROUP_WORDS.entries.firstOrNull { (suffix, _) -> group.id == suffix || group.id.endsWith("_$suffix") }?.value?.split(' ').orEmpty()
+        terms[group] = (trade + groupWords + own).map { it.trim() }.filter { it.length >= 2 }.distinct().take(MAX_TERMS)
+      }
+    }
+    return terms
   }
 
   /**
@@ -207,11 +257,84 @@ class RegistryHolder @Inject constructor(
     val vocabulary = words.takeIf { it.isNotEmpty() }?.let { list ->
       PreRouter.Rule(group, "\\b(" + list.joinToString("|") { w -> Regex.escape(w) } + ")\\b", weight = 1)
     }
-    listOfNotNull(trade, vocabulary)
+    // F12.pampai.2a (per .18): l'app chiamata per nome ("chiedi a ClasseViva") apre subito il suo gruppo.
+    val names = appNames(set.catalog.appLabel)
+    val named = names.takeIf { it.isNotEmpty() }?.let { list ->
+      PreRouter.Rule(group, "\\b(" + list.joinToString("|") { w -> Regex.escape(w) } + ")\\b", weight = 2, named = true)
+    }
+    listOfNotNull(trade, vocabulary, named)
+  }
+
+  /** Come si chiama un'app a voce: il nome intero e, se distintivo, senza "Fluid"/"Pampa" davanti ("ClasseViva", "Weather"). */
+  private fun appNames(label: String): List<String> {
+    val full = Text.normalize(label).trim()
+    val short = full.split(' ').filter { it.isNotBlank() && it !in GENERIC_NAME_WORDS }.joinToString(" ")
+    return listOf(full, short).map { it.trim() }.filter { it.length >= 4 }.distinct()
   }
 
   private companion object {
     const val TAG = "RegistryHolder"
+    const val REACHABLE_LINE_CHARS = 110
+
+    /** Parole che da sole non nominano un'app. */
+    val GENERIC_NAME_WORDS = setOf("fluid", "pampa", "debug", "app", "to", "it", "expressive")
+    const val MAX_TERMS = 120
+
+    /**
+     * Le parole del mestiere delle app collegate, per la ricerca degli strumenti (F12.pampai.2a): le stesse di
+     * [DOMAIN_WORDS], come parole, piu' quelle del banco di F9.2.
+     */
+    val TRADE_WORDS: Map<String, String> = mapOf(
+      "cv" to "voti voto media medie compiti verifiche verifica interrogazioni interrogazione professore professoressa prof scuola scolastico registro circolari bacheca assenze ritardi giustificazioni materia materie lezioni orario agenda pagella classe",
+      "meteo" to "meteo tempo piove piovera pioggia nevica neve temperatura gradi vento umidita nuvole nuvoloso sole previsioni radar allerta ombrello tramonto alba freddo caldo",
+      "bus" to "bus autobus pullman fermata fermate passaggi passa corsa corse tram arrivo capolinea mezzi linea orari percorso",
+      "store" to "store installa installare disinstalla aggiornamento aggiornamenti aggiorna app catalogo apk",
+      "convert" to "conversione converti convertire trasforma formato formati file pdf jpg png mp3 mp4 docx word heic",
+      "mail" to "mail email posta casella messaggi messaggio inbox scrivi rispondi allegati mittente oggetto",
+      "archive" to "archivio file documenti documento cartelle cartella scansioni ricevute fatture",
+      "notes" to "note nota appunti appunto quaderno trascrizione",
+      "fy" to "spotify ascoltati ascolti storia playlist artisti brani album",
+    )
+
+    /** La riga del prompt di ogni app collegata: i verbi del mestiere, corti (F12.pampai.2a; serve anche a .18). */
+    val TRADE_LINES: Map<String, String> = mapOf(
+      "cv" to "voti, medie, compiti, verifiche, assenze, agenda, orario, circolari",
+      "meteo" to "previsioni di oggi e dei prossimi giorni, pioggia, temperature, allerte",
+      "bus" to "fermate, passaggi in tempo reale, linee, orari, come arrivare",
+      "store" to "installare e aggiornare le app Pampa",
+      "convert" to "convertire file (documenti, immagini, audio, video)",
+      "mail" to "leggere, cercare e preparare la posta",
+      "archive" to "cercare e aprire i file e i documenti dell'archivio",
+      "notes" to "leggere e cercare le note",
+      "fy" to "storia degli ascolti, playlist, artisti",
+    )
+
+    /** Le parole di un gruppo solo (F9.2b): "che tempo fa sabato" trova le previsioni dei giorni. */
+    val GROUP_WORDS: Map<String, String> = mapOf(
+      "giornaliero" to "lunedi martedi mercoledi giovedi venerdi sabato domenica domani dopodomani weekend settimana",
+      "orario" to "ora ore oggi stasera stanotte prossime",
+    )
+
+    /**
+     * Le parole d'uso quotidiano dei gruppi di casa (F12.pampai.2a): con `skipRouter` la ricerca fa da router anche per
+     * casa, e "manda una mail a Luca" deve trovare i contatti come "scrivi a Luca".
+     */
+    val HOME_WORDS: Map<AiToolGroup, String> = mapOf(
+      PampaiGroup.ARIA to "ricorda ricordi memoria dimentica conversazioni passate impostazioni consumi token aiuto",
+      PampaiGroup.OROLOGIO to "sveglia sveglie svegliami timer conto rovescia allarme orologio",
+      PampaiGroup.PROMEMORIA to "promemoria ricordami avvisami scadenza",
+      PampaiGroup.CALENDARIO to "calendario appuntamento appuntamenti evento eventi riunione impegni agenda libero",
+      PampaiGroup.CONTATTI to "contatti contatto chiama chiamata telefona numero messaggio sms whatsapp email mail posta scrivi condividi",
+      PampaiGroup.NOTIFICHE to "notifiche notifica arrivato scritto avvisi",
+      PampaiGroup.SISTEMA to "torcia volume suoneria silenzioso vibrazione luminosita rotazione disturbare",
+      PampaiGroup.APRI to "apri aprimi lancia avvia link impostazioni installate",
+      PampaiGroup.INFO to "batteria carica spazio memoria posizione dove sono telefono dispositivo",
+      PampaiGroup.WEB to "cerca web google notizie wikipedia definizione significa pagina sito link",
+      PampaiGroup.CALCOLO to "calcola calcolo quanto fa percentuale conversione converti unita valuta cambio euro dollari fuso giorni date",
+      PampaiGroup.SCHERMO to "schermo schermata pagina vedi scritto traduci app aperta",
+      PampaiGroup.RIPRODUZIONE to "musica canzone brano riproduci suona metti pausa salta prossima volume radio shuffle fluidify",
+      PampaiGroup.LIBRERIA to "playlist album artista recenti scaricati download dispositivi libreria fluidify",
+    )
 
     /**
      * Come si chiede una cosa a ciascuna app, con le parole di tutti i giorni. Le sovrapposizioni

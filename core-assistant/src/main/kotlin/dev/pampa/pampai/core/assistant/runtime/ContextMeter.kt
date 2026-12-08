@@ -1,10 +1,13 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import dev.antigravity.fluidengine.ai.orchestrator.AiRequestPreview
+import dev.antigravity.fluidengine.ai.orchestrator.AskResult
 import dev.antigravity.fluidengine.ai.orchestrator.Conversation
 import dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelCapabilities
+import dev.antigravity.fluidengine.ai.provider.ModelRouting
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
@@ -76,11 +79,39 @@ object ContextMeter {
     ready: ReadyProvider,
     tier: ModelTier = ModelTier.CHAT,
     historyBudget: Int = historyBudget(ready),
+    longHistory: Boolean = true,
   ): ContextEstimate {
     val model = ready.model(tier)
-    val parts = parts(systemPrompt, conversation, question, attachments, specs, ready, tier, historyBudget)
+    val parts = parts(systemPrompt, conversation, question, attachments, specs, ready, tier, historyBudget, longHistory)
     return ContextEstimate(parts.total, window(ready, model), measured = false, model = model)
   }
+
+  /**
+   * F12.pampai.2a (P-09) · La stima dal primo giro vero dell'engine (`AiOrchestrator.previewRequest` per la bozza,
+   * `askWithRequestPreview` al primo invio): gli stessi messaggi, gli stessi schemi, la stessa storia (dopo router,
+   * precaricamento, riassunto e ripieghi degli allegati). La finestra e' quella del modello del giro, mai quella di un router:
+   * dietro `openrouter/free` non si sa quale modello rispondera'.
+   */
+  fun fromPreview(preview: AiRequestPreview, ready: ReadyProvider): ContextEstimate =
+    ContextEstimate(preview.breakdown.total, window(ready, preview.modelId), measured = false, model = preview.modelId)
+
+  /**
+   * F12.pampai.2a (PA-02) · Il conto a fine risposta dall'engine: l'uso dell'ultima chiamata ([AskResult.lastCallUsage]), il
+   * modello che ha risposto davvero ([AskResult.lastCallModel], dietro un router quello servito) e la sua finestra
+   * ([AskResult.lastCallContextWindow]), che resta null se l'ultimo modello e' ancora un router (il servizio non ha detto
+   * chi c'era dietro). Senza uso dal servizio, la stima [fallback] piu' la risposta, che da adesso e' nella storia.
+   */
+  fun fromResult(result: AskResult, fallback: ContextEstimate?): ContextEstimate? {
+    val model = result.lastCallModel
+    if (model != null) {
+      val window = result.lastCallContextWindow?.takeIf { it > 0 && !isRouter(result.provider, model) }
+      measured(result.lastCallUsage, model, window)?.let { return it }
+    }
+    return fallback?.copy(tokens = fallback.tokens + HistoryCompactor.estimateTokens(result.answer))
+  }
+
+  /** Un id che non e' un modello ma un instradatore ([ModelRouting], piu' gli id noti di [ROUTERS]). */
+  fun isRouter(provider: ProviderId, model: String?): Boolean = model != null && (model in ROUTERS || ModelRouting.isRouter(provider, model))
 
   fun parts(
     systemPrompt: String,
@@ -91,13 +122,15 @@ object ContextMeter {
     ready: ReadyProvider,
     tier: ModelTier = ModelTier.CHAT,
     historyBudget: Int = historyBudget(ready),
+    longHistory: Boolean = true,
   ): ContextParts {
     val provider = ready.provider.id
     val model = ready.model(tier)
     val capabilities = ready.capabilities(model)
-    // La storia esattamente come la manda l'orchestratore: stesse coppie, stesse risposte accorciate, e gli allegati
-    // dell'ultima domanda finche' stanno nel budget. Qui si pesano meglio: il compattatore conta ogni allegato uguale.
-    val history = HistoryCompactor.compact(conversation, historyBudget)
+    // La storia esattamente come la manda l'orchestratore: con la storia lunga (F12.pampai.2a, di serie) il riassunto e
+    // ogni scambio com'e' partito ([HistoryCompactor.replay]); senza, le coppie compattate di prima. Gli allegati che si
+    // rimandano si pesano per servizio e per dimensione.
+    val history = if (longHistory) HistoryCompactor.replay(conversation) else HistoryCompactor.compact(conversation, historyBudget)
     var historyText = 0
     var historyFiles = 0
     history.forEach { message ->
@@ -191,7 +224,7 @@ object ContextMeter {
    * router non e' quello del modello che rispondera'.
    */
   fun window(ready: ReadyProvider, model: String = ready.model(ModelTier.CHAT)): Int? {
-    if (model in ROUTERS) return null
+    if (isRouter(ready.provider.id, model)) return null
     return ready.catalogue?.chat(model)?.contextWindow?.takeIf { it > 0 }
   }
 

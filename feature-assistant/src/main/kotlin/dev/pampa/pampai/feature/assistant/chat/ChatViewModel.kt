@@ -249,7 +249,8 @@ class ChatViewModel @Inject constructor(
 
   /** I plugin fra cui scegliere: le categorie del catalogo, app collegate e aree del telefono. */
   val plugins: StateFlow<List<PluginOption>> = registryHolder.catalog
-    .map { catalog -> catalog.categories.map { PluginOption(it.id, it.label, it.hint) } }
+    // F12.pampai.2a: le altre app collegate sono differite (fuori da `categories`), ma restano plugin sceglibili.
+    .map { catalog -> (catalog.categories + catalog.deferredCategories).map { PluginOption(it.id, it.label, it.hint) } }
     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
   val thinkingAuto: StateFlow<Boolean> = pampaiSettings.settings
@@ -311,7 +312,11 @@ class ChatViewModel @Inject constructor(
   }
 
   fun setThinking(level: ThinkingLevel) {
-    viewModelScope.launch { settingsStore.setThinking(level) }
+    viewModelScope.launch {
+      settingsStore.setThinking(level)
+      // PA-12: il livello scelto dal composer e' una scelta esplicita dell'utente.
+      pampaiSettings.markThinkingExplicit()
+    }
   }
 
   private val conversationFlow = runtime.activeConversationId.flatMapLatest { id ->

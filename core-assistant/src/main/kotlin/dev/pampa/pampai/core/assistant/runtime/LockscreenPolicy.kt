@@ -57,10 +57,14 @@ internal object LockscreenPolicy {
       var group: AiToolGroup? = tool.group
       while (group != null && kept.add(group)) group = group.parent
     }
+    // F12.pampai.2a: da bloccato niente e' differito (le app collegate non ci sono): le parole della ricerca restano per i
+    // soli gruppi ammessi, e `cerca_strumenti` non si offre (niente da cercare).
     return ToolRegistry(
       tools = tools,
       groups = registry.groups.filter { it in kept },
       actionGroup = registry.actionGroup?.takeIf { it in kept },
+      deferred = emptySet(),
+      searchTerms = registry.searchTerms.filterKeys { it in kept },
     )
   }
 

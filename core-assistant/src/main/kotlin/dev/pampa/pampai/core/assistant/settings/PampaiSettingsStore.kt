@@ -20,6 +20,13 @@ enum class SttMode { DUAL, WHISPER, SYSTEM }
 enum class TtsEngine { SYSTEM, GEMINI, GROQ_EN }
 
 /**
+ * F12.pampai.2a (PA-12) · L'ultima scelta dell'utente sul ragionamento: un livello fisso ([EXPLICIT]), quello dello stile
+ * ([STYLE]) o «Automatico» ([AUTO], l'euristica di PampAI). Null per chi non ha mai scelto dopo la 2a: vale quello che era
+ * salvato prima (`thinkingAuto` spento = un livello esplicito), poi lo stile se c'e', poi l'euristica.
+ */
+enum class ThinkingChoice { EXPLICIT, STYLE, AUTO }
+
+/**
  * Le impostazioni di PampAI che non stanno nell'engine (quelle dell'assistente — chiavi, ordine
  * dei provider, modelli — sono di `AiSettingsStore`, e restano li').
  */
@@ -45,6 +52,8 @@ data class PampaiSettings(
    * il livello fisso di `AiSettings.thinking`.
    */
   val thinkingAuto: Boolean = true,
+  /** F12.pampai.2a (PA-12) · Chi decide il ragionamento, secondo l'ultima scelta dell'utente ([ThinkingChoice]). */
+  val thinkingChoice: ThinkingChoice? = null,
   /**
    * Riserva automatica: se il servizio scelto e' al limite o non risponde, Aria passa al
    * successivo nell'ordine invece di far aspettare o fallire la domanda. Accesa di default: su un
@@ -76,7 +85,26 @@ class PampaiSettingsStore(private val context: Context) {
   suspend fun setTtsEngine(engine: TtsEngine) = edit { it[Keys.TtsEngine] = engine.name }
   suspend fun setTtsVoice(voice: String?) = edit { if (voice == null) it.remove(Keys.TtsVoice) else it[Keys.TtsVoice] = voice }
   suspend fun setSuggestionsSeen() = edit { it[Keys.SuggestionsSeen] = true }
-  suspend fun setThinkingAuto(auto: Boolean) = edit { it[Keys.ThinkingAuto] = auto }
+  /**
+   * PA-12: «Automatico» acceso passa all'euristica di PampAI (anche sopra lo stile); spento, vale il livello fisso salvato,
+   * come scelta esplicita dell'utente.
+   */
+  suspend fun setThinkingAuto(auto: Boolean) = edit {
+    it[Keys.ThinkingAuto] = auto
+    it[Keys.ThinkingChoice] = (if (auto) ThinkingChoice.AUTO else ThinkingChoice.EXPLICIT).name
+  }
+
+  /** PA-12: l'utente ha scelto un livello fisso: resta finche' non sceglie uno stile o passa ad «Automatico». */
+  suspend fun markThinkingExplicit() = edit {
+    it[Keys.ThinkingAuto] = false
+    it[Keys.ThinkingChoice] = ThinkingChoice.EXPLICIT.name
+  }
+
+  /** PA-12: l'utente ha scelto uno stile: il ragionamento torna allo stile, e un livello esplicito di prima cade. */
+  suspend fun useStyleThinking() = edit {
+    it[Keys.ThinkingAuto] = true
+    it[Keys.ThinkingChoice] = ThinkingChoice.STYLE.name
+  }
   suspend fun setFailoverEnabled(enabled: Boolean) = edit { it[Keys.FailoverEnabled] = enabled }
   suspend fun setQuickCommands(enabled: Boolean) = edit { it[Keys.QuickCommands] = enabled }
   suspend fun setSpendCapDailyRequests(limit: Int?) = edit {
@@ -107,6 +135,7 @@ class PampaiSettingsStore(private val context: Context) {
       trustedActions = this[Keys.TrustedActions] ?: defaults.trustedActions,
       suggestionsSeen = this[Keys.SuggestionsSeen] ?: defaults.suggestionsSeen,
       thinkingAuto = this[Keys.ThinkingAuto] ?: defaults.thinkingAuto,
+      thinkingChoice = this[Keys.ThinkingChoice]?.let { name -> runCatching { ThinkingChoice.valueOf(name) }.getOrNull() },
       failoverEnabled = this[Keys.FailoverEnabled] ?: defaults.failoverEnabled,
       quickCommands = this[Keys.QuickCommands] ?: defaults.quickCommands,
       spendCapDailyRequests = this[Keys.SpendCapDailyRequests]?.takeIf { it > 0 },
@@ -122,6 +151,7 @@ class PampaiSettingsStore(private val context: Context) {
     val TrustedActions = stringSetPreferencesKey("trusted_actions")
     val SuggestionsSeen = booleanPreferencesKey("suggestions_seen")
     val ThinkingAuto = booleanPreferencesKey("thinking_auto")
+    val ThinkingChoice = stringPreferencesKey("thinking_choice")
     val FailoverEnabled = booleanPreferencesKey("failover_enabled")
     val QuickCommands = booleanPreferencesKey("quick_commands")
     val SpendCapDailyRequests = intPreferencesKey("spend_cap_daily_requests")

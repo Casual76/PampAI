@@ -1,0 +1,122 @@
+package dev.pampa.pampai.feature.assistant.settings
+
+import android.os.Looper
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
+import dev.antigravity.fluidengine.ai.keys.AiModelStyle
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
+import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ModelInfo
+import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.2a (PA-12) · Le impostazioni collegate alla precedenza del ragionamento: un livello scelto a mano e' una scelta
+ * esplicita, uno stile riporta il ragionamento allo stile (sopra un livello esplicito di prima), «Automatico» passa
+ * all'euristica. Il ViewModel vero con gli store veri dell'engine; quello di PampAI e' finto e si guarda cosa riceve.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ThinkingChoiceWiringTest {
+  @get:Rule val tmp = TemporaryFolder()
+
+  private class FakeCipher : SecretCipher {
+    override fun encrypt(plain: String): String = "cifrata:$plain"
+    override fun decrypt(blob: String): String? = blob.removePrefix("cifrata:").takeIf { blob.startsWith("cifrata:") }
+  }
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private lateinit var settings: AiSettingsStore
+  private lateinit var keys: AiKeyStore
+  private lateinit var catalogs: ModelCatalogStore
+  private val pampai = mockk<PampaiSettingsStore>(relaxed = true)
+
+  @Before fun setUp() {
+    setUpStores()
+    every { pampai.settings } returns MutableStateFlow(PampaiSettings())
+  }
+
+  private fun setUpStores() = runBlocking {
+    val dir = tmp.newFolder()
+    keys = AiKeyStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "keys.preferences_pb") }), FakeCipher())
+    settings = AiSettingsStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "ai.preferences_pb") }))
+    catalogs = ModelCatalogStore(File(dir, "models"))
+    keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+    keys.markVerified(ProviderId.GROQ, 1L)
+    catalogs.save(ProviderId.GROQ, ModelCatalogue(listOf(ModelInfo("openai/gpt-oss-20b", "oss", ModelKind.CHAT, contextWindow = 131_072)), emptyList()))
+  }
+
+  @After fun tearDown() = scope.cancel()
+
+  private fun viewModel(): AssistantSettingsViewModel {
+    val verifier = mockk<AiKeyVerifier>(relaxed = true)
+    every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+  }
+
+  private fun pumpUntil(condition: () -> Boolean) {
+    val deadline = System.nanoTime() + 10_000_000_000L
+    while (!condition()) {
+      shadowOf(Looper.getMainLooper()).idle()
+      if (condition()) return
+      if (System.nanoTime() > deadline) throw AssertionError("timeout")
+      Thread.sleep(5)
+    }
+  }
+
+  @Test fun fixedLevelIsAnExplicitChoice() {
+    val job = viewModel().setThinking(ThinkingLevel.HIGH)
+    pumpUntil { job.isCompleted }
+    assertEquals(ThinkingLevel.HIGH, runBlocking { settings.current() }.thinking)
+    coVerify(exactly = 1) { pampai.markThinkingExplicit() }
+  }
+
+  @Test fun styleResetsAnExplicitLevel() {
+    val vm = viewModel()
+    val job = vm.setThinking(ThinkingLevel.LOW)
+    pumpUntil { job.isCompleted }
+    vm.applyModelStyle(AiModelStyleChoice(style = AiModelStyle.ACCURATE, chosenAtMillis = 1L))
+    pumpUntil { vm.lastStyleJob?.isCompleted == true }
+    coVerify(exactly = 1) { pampai.useStyleThinking() }
+    assertEquals(ThinkingLevel.HIGH, runBlocking { settings.current() }.thinking)
+  }
+
+  @Test fun automaticGoesToHeuristic() {
+    val job = viewModel().setThinkingAuto(true)
+    pumpUntil { job.isCompleted }
+    coVerify(exactly = 1) { pampai.setThinkingAuto(true) }
+  }
+}

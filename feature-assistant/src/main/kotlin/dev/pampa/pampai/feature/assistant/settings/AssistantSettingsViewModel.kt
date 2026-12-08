@@ -161,6 +161,8 @@ class AssistantSettingsViewModel @Inject constructor(
         val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
         if (gen != styleGeneration.get()) return@withLock
         settingsStore.applyModelStyle(choice, catalogues, verified)
+        // PA-12: scegliere uno stile riporta il ragionamento allo stile, sopra un livello esplicito di prima.
+        pampaiStore.useStyleThinking()
       }
     }.also { lastStyleJob = it }
   }
@@ -190,8 +192,12 @@ class AssistantSettingsViewModel @Inject constructor(
   fun setOpenRouterFallbacks(models: List<String>) = viewModelScope.launch { settingsStore.setOpenRouterFallbacks(models) }
   fun setOpenRouterDataPolicy(policy: OpenRouterDataPolicy) = viewModelScope.launch { settingsStore.setOpenRouterDataPolicy(policy) }
 
+  /** PA-12: un livello scelto a mano e' una scelta esplicita: vale sopra lo stile e l'euristica finche' non si cambia. */
   fun setThinking(level: ThinkingLevel) = viewModelScope.launch {
-    styleLock.withLock { settingsStore.setThinking(level) }
+    styleLock.withLock {
+      settingsStore.setThinking(level)
+      pampaiStore.markThinkingExplicit()
+    }
   }
   fun setSpeakReplies(speak: Boolean) = viewModelScope.launch { settingsStore.setSpeakReplies(speak) }
   fun setActionsEnabled(enabled: Boolean) = viewModelScope.launch { settingsStore.setActionsEnabled(enabled) }

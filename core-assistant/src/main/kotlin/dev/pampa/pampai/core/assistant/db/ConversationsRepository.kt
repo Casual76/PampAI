@@ -12,6 +12,9 @@ import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.Exchange
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.orchestrator.AiPrompts
+import dev.antigravity.fluidengine.ai.orchestrator.HistorySummary
+import dev.antigravity.fluidengine.ai.provider.displayName
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -57,6 +60,19 @@ data class Conversation(
   val plugin: String? = null,
   /** La chat temporanea: fuori dalla cronologia, senza titolo automatico, cancellata quando la si lascia. */
   val temporary: Boolean = false,
+  /** F12.pampai.2a · Gli strumenti caricati dalla ricerca nella conversazione, per nome. */
+  val loadedTools: List<String> = emptyList(),
+)
+
+/**
+ * F12.pampai.2a · Il ramo come lo rilegge il modello: gli scambi conclusi dalla radice (con i loro messaggi salvati e il
+ * sigillo), il riassunto piu' avanzato fra quelli legati a questo cammino (se vale ancora), e gli id delle risposte, in
+ * ordine, per legare a ogni scambio il suo riassunto.
+ */
+data class BranchHistory(
+  val exchanges: List<Exchange>,
+  val summary: HistorySummary?,
+  val answerIds: List<Long>,
 )
 
 data class Attachment(
@@ -460,6 +476,9 @@ class ConversationsRepository @Inject constructor(
       db.operations().deleteMessages(ids)
       attachmentDao.deleteByMessages(ids)
       runDao.deleteByMessages(ids)
+      // F12.pampai.2a: la storia lunga della versione buttata, esplicita (oltre alla cascata).
+      db.exchangeRecords().deleteByMessages(ids)
+      db.branchSummaries().deleteByMessages(ids)
       messageDao.deleteByIds(ids)
       val back = turn.previousLeafId?.takeIf { previous -> previous !in ids && all.any { it.id == previous } }
       conversationDao.setActiveLeaf(turn.conversationId, back)
@@ -541,6 +560,10 @@ class ConversationsRepository @Inject constructor(
   /** Una colonna sola: riscrivere la riga intera riportava indietro la foglia scelta nel frattempo. */
   suspend fun setLoadedGroups(conversationId: Long, groupIds: List<String>) =
     conversationDao.setLoadedGroups(conversationId, json.encodeToString(groupIds))
+
+  /** F12.pampai.2a · Gli strumenti caricati dalla ricerca: una colonna sola, scritta solo se cambia. */
+  suspend fun setLoadedTools(conversationId: Long, toolNames: List<String>) =
+    conversationDao.setLoadedTools(conversationId, json.encodeToString(toolNames))
 
   suspend fun addRun(conversationId: Long, messageId: Long, log: AiRequestLog, finishedAtMillis: Long, outcome: String, error: String?, traces: List<PampaiToolTrace>, contextTokens: Int?, contextWindow: Int?, imageInterpretations: List<RunImageInterpretation> = emptyList(),
     contextMeasured: Boolean? = null, contextModel: String? = null): Long =
@@ -636,17 +659,59 @@ class ConversationsRepository @Inject constructor(
     }
     val current = if (anchor is Anchor.Regenerate || (anchor is Anchor.Edit && supplied.isEmpty()))
       pendingAttachmentsOf(requireNotNull(questionId)) else supplied
-    return exchanges(conversationId, questionId, 8) to current
+    // F12.pampai.2a: niente piu' tetto di 8 scambi, il ramo intero.
+    return exchanges(conversationId, questionId) to current
   }
 
   /**
-   * Le coppie domanda/risposta concluse, per ricostruire la conversazione in memoria del modello.
-   * Solo il cammino sopra [questionId] (la domanda esclusa): le altre versioni e la risposta che si
-   * sta rigenerando non esistono, per il modello. Con [questionId] nullo, tutto il cammino attivo.
-   * Gli allegati si rileggono dal disco solo per l'ultima coppia: e' l'unica che il compattatore
-   * ripropone al modello.
+   * Le coppie domanda/risposta concluse, per ricostruire la conversazione in memoria del modello ([branch]). Solo il
+   * cammino sopra [questionId] (la domanda esclusa): le altre versioni e la risposta che si sta rigenerando non esistono,
+   * per il modello. Con [questionId] nullo, tutto il cammino attivo. F12.pampai.2a: tutto il ramo, di serie; [limit] resta
+   * per chi ne vuole solo gli ultimi.
    */
-  suspend fun exchanges(conversationId: Long, questionId: Long?, limit: Int): List<Exchange> {
+  suspend fun exchanges(conversationId: Long, questionId: Long?, limit: Int = Int.MAX_VALUE): List<Exchange> =
+    branch(conversationId, questionId, limit).exchanges
+
+  /**
+   * F12.pampai.2a · Il ramo per la storia lunga: gli scambi del cammino (senza i turni privati, `private`, `research`,
+   * `privacy_invalidated`), ciascuno coi messaggi salvati in `exchange_records` e il suo sigillo, e il riassunto piu'
+   * avanzato legato a questo cammino in `branch_summaries`, se copre ancora esattamente quegli scambi.
+   *
+   * Gli allegati: per l'ultimo scambio si rileggono dal disco (se il file c'e' ancora, se no la riga di testo); per gli
+   * altri non si apre nessun file, il riferimento diventa direttamente la riga `AiPrompts.attachmentEarlier`, come la
+   * farebbe l'engine. Un PDF da 10 MB del primo turno non torna in memoria riaprendo una chat lunga.
+   */
+  suspend fun branch(conversationId: Long, questionId: Long?, limit: Int = Int.MAX_VALUE): BranchHistory {
+    val kept = pathExchanges(conversationId, questionId).takeLast(limit)
+    if (kept.isEmpty()) return BranchHistory(emptyList(), null, emptyList())
+    val answerIds = kept.map { it.answerId }
+    val records = answerIds.chunked(SQL_CHUNK).flatMap { db.exchangeRecords().listByMessages(it) }.associateBy { it.messageId }
+    val last = kept.last()
+    // Solo l'ultimo scambio rilegge i suoi file: le righe di `attachments` della sua domanda.
+    val lastRows = attachmentDao.listByMessage(last.questionId)
+    val lastParts = withContext(Dispatchers.IO) {
+      lastRows.associate { row -> row.id to row.toModel().toPart()?.also { replayFileBytes.addAndGet(row.bytes) } }
+    }
+    val exchanges = kept.mapIndexed { index, item ->
+      val isLast = index == kept.lastIndex
+      val record = records[item.answerId]
+      val restored = record?.messagesJson?.let { text ->
+        ExchangeCodec.decode(text) { ref ->
+          val part = if (isLast) lastParts[ref.attachmentId] else null
+          part ?: ContentPart.Text(AiPrompts.attachmentEarlier("it", ref.displayName))
+        }
+      }.orEmpty()
+      item.exchange.copy(
+        attachments = if (isLast) lastRows.mapNotNull { lastParts[it.id] } else emptyList(),
+        messages = restored,
+        fence = record?.fence,
+      )
+    }
+    return BranchHistory(exchanges, branchSummary(answerIds, exchanges), answerIds)
+  }
+
+  /** Gli scambi conclusi e non privati del cammino, senza leggere ne' la storia lunga ne' i file. */
+  private suspend fun pathExchanges(conversationId: Long, questionId: Long?): List<PathExchange> {
     val all = messageDao.listByConversation(conversationId)
     val stored = conversationDao.get(conversationId)
     val messages = if (questionId != null) MessageTree.ancestors(all, questionId).dropLast(1) else MessageTree.path(all, stored?.activeLeafId).map { it.message }
@@ -655,9 +720,9 @@ class ConversationsRepository @Inject constructor(
     val fallbackProvider = stored?.lastProvider?.let { ProviderId.fromId(it) } ?: ProviderId.defaultOrder.first()
     val runs = runDao.listByConversation(conversationId)
     // Keep the visible history; private evidence is reacquired through the current turn guard.
-    val privateMessages = runs.filter { it.outcome in setOf("private", "research", "privacy_invalidated") }.map { it.messageId }.toSet()
+    val privateMessages = runs.filter { it.outcome in PRIVATE_OUTCOMES }.map { it.messageId }.toSet()
     val providerByMessage = runs.mapNotNull { run -> ProviderId.fromId(run.provider)?.let { run.messageId to it } }.toMap()
-    val exchanges = mutableListOf<Pair<Exchange, Long>>()
+    val found = mutableListOf<PathExchange>()
     var pendingQuestion: MessageEntity? = null
     messages.forEach { message ->
       when (message.role) {
@@ -665,18 +730,79 @@ class ConversationsRepository @Inject constructor(
         MessageRole.ASSISTANT.name -> {
           val question = pendingQuestion
           if (question != null && message.status == MessageStatus.DONE.name && message.text.isNotBlank() && message.id !in privateMessages) {
-            exchanges += Exchange(question.text, message.text, decodeChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis) to question.id
+            found += PathExchange(Exchange(question.text, message.text, decodeChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis), question.id, message.id)
           }
           pendingQuestion = null
         }
       }
     }
-    val kept = exchanges.takeLast(limit)
-    if (kept.isEmpty()) return emptyList()
-    val (last, lastQuestionId) = kept.last()
-    val attachments = withContext(Dispatchers.IO) { attachmentDao.listByMessage(lastQuestionId).mapNotNull { it.toModel().toPart() } }
-    return kept.dropLast(1).map { it.first } + last.copy(attachments = attachments)
+    return found
   }
+
+  /** Il riassunto piu' avanzato legato a una risposta di questo cammino, se copre ancora esattamente quegli scambi. */
+  private suspend fun branchSummary(answerIds: List<Long>, exchanges: List<Exchange>): HistorySummary? {
+    val rows = answerIds.chunked(SQL_CHUNK).flatMap { db.branchSummaries().listByMessages(it) }
+    return rows.mapNotNull { row ->
+      val index = answerIds.indexOf(row.coveredMessageId)
+      val covered = exchanges.getOrNull(index) ?: return@mapNotNull null
+      if (row.exchanges != index + 1 || row.lastQuestion != covered.question) return@mapNotNull null
+      // Il riassunto vale per gli scambi come si rileggono da qui: l'ultimo coperto ha l'ora della sua risposta su disco.
+      HistorySummary(row.text, row.exchanges, covered.atMillis, covered.question, row.byModel)
+    }.maxByOrNull { it.exchanges }
+  }
+
+  /**
+   * F12.pampai.2a · Salva lo scambio appena concluso ([exchange], la risposta [answerId] alla domanda [questionId]) per la
+   * storia lunga, secondo [ExchangeCodec]: gli allegati della domanda per riferimento alla loro riga in `attachments`, mai
+   * byte. Chi chiama ha gia' tolto il blocco dei ricordi (PA-09).
+   */
+  suspend fun saveExchange(conversationId: Long, questionId: Long, answerId: Long, exchange: Exchange) {
+    val rows = attachmentDao.listByMessage(questionId)
+    val refs = java.util.IdentityHashMap<ContentPart, AttachmentRef>()
+    val used = HashSet<Long>()
+    exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.User>().flatMap { it.parts }.filter { !it.isText }.forEach { part ->
+      val row = matchRow(part, rows, used) ?: return@forEach
+      used += row.id
+      refs[part] = AttachmentRef(row.id, part.displayName)
+    }
+    val encoded = if (exchange.messages.isEmpty()) null else ExchangeCodec.encode(exchange.messages, { refs[it] })
+    db.exchangeRecords().upsert(ExchangeRecordEntity(answerId, conversationId, encoded, exchange.fence))
+  }
+
+  /**
+   * F12.pampai.2a · Salva il riassunto [summary] del ramo che finisce in [leafAnswerId], legato alla risposta dell'ultimo
+   * scambio coperto. [inMemory] sono gli scambi della conversazione in memoria: si salva solo se il cammino su disco ha gli
+   * stessi scambi, nello stesso ordine (se no, alla ricostruzione l'engine lo rifa').
+   */
+  suspend fun saveBranchSummary(conversationId: Long, leafAnswerId: Long, summary: HistorySummary, inMemory: List<Exchange>): Boolean {
+    val leaf = messageDao.get(leafAnswerId) ?: return false
+    val questionId = leaf.parentId ?: return false
+    // Il ramo fino a questa risposta compresa: gli scambi sopra la sua domanda, piu' lei.
+    val above = pathExchanges(conversationId, questionId).map { it.answerId to it.exchange.question }
+    val question = messageDao.get(questionId)?.text ?: return false
+    val path = above + (leafAnswerId to question)
+    if (path.size != inMemory.size || path.map { it.second } != inMemory.map { it.question }) return false
+    val index = summary.exchanges - 1
+    val (coveredId, coveredQuestion) = path.getOrNull(index) ?: return false
+    if (coveredQuestion != summary.lastQuestion) return false
+    val coveredAt = messageDao.get(coveredId)?.createdAtMillis ?: return false
+    db.branchSummaries().upsert(BranchSummaryEntity(coveredId, conversationId, summary.text, summary.exchanges, coveredAt, coveredQuestion, summary.byModel))
+    return true
+  }
+
+  /** La riga di `attachments` di una parte binaria: stesso tipo, stessa grandezza; a parita' il nome. */
+  private fun matchRow(part: ContentPart, rows: List<AttachmentEntity>, used: Set<Long>): AttachmentEntity? {
+    val (kind, size, name) = when (part) {
+      is ContentPart.Image -> Triple(AttachmentKind.IMAGE.name, part.bytes.size.toLong(), null)
+      is ContentPart.Document -> Triple(AttachmentKind.DOCUMENT.name, part.bytes.size.toLong(), part.name)
+      is ContentPart.Text -> return null
+    }
+    val candidates = rows.filter { it.id !in used && it.kind == kind && it.bytes == size }
+    return candidates.firstOrNull { name != null && it.name == name } ?: candidates.firstOrNull()
+  }
+
+  /** Per le prove: i byte di allegati riletti dal disco per rigiocare la storia (solo l'ultimo scambio li rilegge). */
+  internal val replayFileBytes = java.util.concurrent.atomic.AtomicLong(0)
 
   /** Cerca nelle conversazioni: le parole della domanda in qualsiasi messaggio, dal piu' recente. */
   suspend fun search(query: String, limit: Int = 20, includePrivate: Boolean = true): List<SearchHit> {
@@ -711,6 +837,8 @@ class ConversationsRepository @Inject constructor(
     db.withTransaction {
       db.dispatches().deleteConversation(conversationId)
       db.operations().deleteConversation(conversationId)
+      db.exchangeRecords().deleteByConversation(conversationId)
+      db.branchSummaries().deleteByConversation(conversationId)
       attachmentDao.deleteByConversation(conversationId)
       runDao.deleteByConversation(conversationId)
       messageDao.deleteByConversation(conversationId)
@@ -741,6 +869,8 @@ class ConversationsRepository @Inject constructor(
     db.withTransaction {
       db.dispatches().deleteAll()
       db.operations().deleteAll()
+      db.exchangeRecords().deleteAll()
+      db.branchSummaries().deleteAll()
       attachmentDao.deleteAll()
       runDao.deleteAll()
       messageDao.deleteAll()
@@ -896,6 +1026,7 @@ class ConversationsRepository @Inject constructor(
     autoTitled = autoTitled,
     plugin = plugin,
     temporary = temporary,
+    loadedTools = loadedToolsJson?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrNull() } ?: emptyList(),
   )
 
   private fun AttachmentEntity.toModel() = Attachment(id, messageId, AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.DOCUMENT, mime, name, path, bytes)
@@ -951,6 +1082,15 @@ class ConversationsRepository @Inject constructor(
     runCatching { json.decodeFromString<GroupsJson>(raw) }.getOrNull()
       ?: runCatching { GroupsJson(groups = json.decodeFromString<List<String>>(raw)) }.getOrNull()
 }
+
+/** Uno scambio del cammino: lo scambio com'e' su disco, la sua domanda e la sua risposta. */
+private class PathExchange(val exchange: Exchange, val questionId: Long, val answerId: Long)
+
+/** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
+private val PRIVATE_OUTCOMES = setOf("private", "research", "privacy_invalidated")
+
+/** Quanti id per `IN (...)`: sotto il tetto delle variabili di SQLite. */
+private const val SQL_CHUNK = 500
 
 /** Quanto restano le tracce complete degli strumenti di un passaggio. */
 private const val TRACE_RETENTION_MILLIS = 30L * 24 * 60 * 60 * 1000
