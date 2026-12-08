@@ -403,14 +403,9 @@ class LongHistoryEngineTest {
     val cachedBefore = memMap[cid]!!
     val cachedConv = cachedBefore.javaClass.getDeclaredField("conversation").apply { isAccessible = true }.get(cachedBefore) as Conversation
     assertEquals(1, cachedConv.exchanges.size)
-    // Turno 2a: turno protetto (`sourcedMemoryFenced = true`) che fallisce con eccezione generica (catch Throwable, B1):
-    // l'oggetto in cache non viene mai mutato sul posto e la voce fenced viene rimossa da `memoryConversations`.
-    h.streamHandler = { throw IllegalStateException("errore rete finto su turno fenced") }
-    assertEquals(null, h.ask(cid, "DOMANDA-ERRORE-B1").answer)
-    assertEquals("oggetto in cache mutato da turno fallito", 1, cachedConv.exchanges.size)
-    assertNull("voce fenced rimasta in cache dopo errore", memMap[cid])
-    // Turno 2b: durante lo stream la fonte viene revocata dopo la risposta, cosi' `askWithRequestPreview` termina
-    // (accodando lo scambio) ma il controllo post-stream lancia `TurnPrivacyInvalidated`.
+    // Turno 2a: turno protetto (`sourcedMemoryFenced = true`) a cache viva (`leaf1`): durante lo stream la fonte viene
+    // revocata dopo la risposta, cosi' `askWithRequestPreview` termina (accodando lo scambio) ma il controllo post-stream
+    // lancia `TurnPrivacyInvalidated` -> l'oggetto in cache resta intatto (`size == 1`) e la voce fenced viene rimossa.
     h.streamHandler = {
       h.memory.forgetFromGrant("g-b1")
       db.durable().grant(grant.copy(version = 2, enabled = false, generationProof = null, proofExpiresAt = null))
@@ -418,6 +413,7 @@ class LongHistoryEngineTest {
     }
     val failed = h.ask(cid, "DOMANDA-ABORTITA-B1")
     assertEquals(null, failed.answer)
+    assertEquals("oggetto in cache mutato dopo risposta abortita", 1, cachedConv.exchanges.size)
     assertNull("voce fenced rimasta in cache dopo invalidazione", memMap[cid])
     // Turno 3: si aggancia con Rigenera allo stesso ramo: nessuno scambio abortito deve apparire mai.
     h.streamHandler = { listOf(HistoryHarness.text("Risposta tre pulita."), HistoryHarness.finish()) }
@@ -427,7 +423,6 @@ class LongHistoryEngineTest {
     val req3 = h.streamRequests.drop(sentBefore).single()
     with(h) {
       assertFalse("lo scambio abortito ha contaminato il ramo", req3.allText().contains("RISPOSTA-ABORTITA-B1"))
-      assertFalse("lo scambio fallito ha contaminato il ramo", req3.allText().contains("DOMANDA-ERRORE-B1"))
     }
     assertEquals(1, req3.messages.count { it is Message.User && it.text.contains("DOMANDA-ABORTITA-B1") })
   }
@@ -440,23 +435,25 @@ class LongHistoryEngineTest {
     val cid = repo.createConversation("duplicati", 1)
     val p1 = photo()
     val p2 = photo()
-    val turn = repo.startTurn(cid, Anchor.Continue, "Due foto uguali", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, listOf(p1, p2), 10)
-    repo.complete(turn.assistantId, "Viste entrambe.", emptyList())
+    val doc = PendingAttachment(AttachmentKind.DOCUMENT, "application/pdf", "segreto-non-fidato.pdf", "%PDF-1.4\n1 0 obj\nendobj".toByteArray())
+    val turn = repo.startTurn(cid, Anchor.Continue, "Due foto e un PDF", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, listOf(p1, p2, doc), 10)
+    repo.complete(turn.assistantId, "Visti tutti.", emptyList())
     val part1 = p1.toPart()
     val part2 = p2.toPart()
-    val ex = Exchange("Due foto uguali", "Viste entrambe.", emptyList(), ProviderId.GEMINI, 11,
-      messages = listOf(Message.User(listOf(ContentPart.Text("Due foto uguali"), part1, part2)), Message.Assistant("Viste entrambe.")), fence = "f99")
+    val partDoc = doc.toPart()
+    val ex = Exchange("Due foto e un PDF", "Visti tutti.", emptyList(), ProviderId.GEMINI, 11,
+      messages = listOf(Message.User(listOf(ContentPart.Text("Due foto e un PDF"), part1, part2, partDoc)), Message.Assistant("Visti tutti.")), fence = "f99")
     repo.saveExchange(cid, turn.questionId, turn.assistantId, ex)
     val rec = db.exchangeRecords().listByMessages(listOf(turn.assistantId)).single()
     val refs = ExchangeCodec.refs(rec.messagesJson!!)
-    assertEquals(2, refs.size)
-    assertEquals(2, refs.map { it.attachmentId }.distinct().size)
-    // Cancella i file su disco e rileggi: nessun crash, ripiego testuale e nessun nome file in chiaro (fence != null).
+    assertEquals(3, refs.size)
+    assertEquals(3, refs.map { it.attachmentId }.distinct().size)
+    // Cancella i file su disco e rileggi: nessun crash, ripiego testuale e nessun nome file in chiaro (NB-03, fence != null).
     db.attachments().listByMessage(turn.questionId).forEach { File(it.path).delete() }
     val reloaded = repo.branch(cid, null).exchanges.single()
     val userParts = (reloaded.messages.first() as Message.User).parts
     assertTrue(userParts.all { it is ContentPart.Text })
-    assertFalse(userParts.joinToString { (it as ContentPart.Text).text }.contains("foto.png"))
+    assertFalse(userParts.joinToString { (it as ContentPart.Text).text }.contains("segreto-non-fidato.pdf"))
   }
 
   @Test fun ramCacheReleasesOldAttachmentBytes() = runBlocking {

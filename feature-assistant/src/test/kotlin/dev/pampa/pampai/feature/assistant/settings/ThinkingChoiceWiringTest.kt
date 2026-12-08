@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiModelStyle
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.applyModelStyle
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.SecretCipher
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
@@ -121,19 +122,28 @@ class ThinkingChoiceWiringTest {
   }
 
   @Test fun verifyNewKeyKeepsExplicitThinking() = runBlocking {
-    // NB-05/N3: verificare una nuova chiave non sovrascrive un livello esplicito dell'utente.
+    // NB-05/N3/B2-1: verificare una nuova chiave applica i modelli dello stile scelto senza sovrascrivere il livello esplicito.
     val verifier = mockk<AiKeyVerifier>(relaxed = true)
     every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
+    val groqCat = ModelCatalogue(listOf(ModelInfo("openai/gpt-oss-20b", "oss", ModelKind.CHAT, contextWindow = 131_072)), emptyList())
     val geminiCat = ModelCatalogue(listOf(ModelInfo("gemini-2.5-flash", "Gemini", ModelKind.CHAT, contextWindow = 1_000_000)), emptyList())
-    io.mockk.coEvery { verifier.verify(ProviderId.GEMINI) } returns dev.antigravity.fluidengine.ai.keys.VerifyResult.Ok(geminiCat)
-    settings.setModelStyle(AiModelStyleChoice(style = AiModelStyle.FAST, chosenAtMillis = 1L))
+    io.mockk.coEvery { verifier.verify(ProviderId.GEMINI) } returns dev.antigravity.fluidengine.ai.keys.VerifyResult.Ok(
+      catalogue = geminiCat,
+      keyInfo = null,
+      chosenDefault = "gemini-2.5-flash",
+      chosenIsFree = true,
+    )
+    // Allinea GROQ al piano FAST cosi' `customBefore == false` e `saveAndVerify` esegue davvero `applyModelStyle` su GEMINI.
+    val fastChoice = AiModelStyleChoice(style = AiModelStyle.FAST, chosenAtMillis = 1L)
+    settings.applyModelStyle(fastChoice, mapOf(ProviderId.GROQ to groqCat), setOf(ProviderId.GROQ))
     settings.setThinking(ThinkingLevel.HIGH)
     io.mockk.coEvery { pampai.current() } returns PampaiSettings(thinkingAuto = false, thinkingChoice = dev.pampa.pampai.core.assistant.settings.ThinkingChoice.EXPLICIT)
     val engine = mockk<EngineSettingsStore>(relaxed = true)
     every { engine.settings } returns MutableStateFlow(EngineSettings())
     val vm = AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
     vm.saveAndVerify(ProviderId.GEMINI, "chiave-gemini-finta")
-    assertEquals(ThinkingLevel.HIGH, settings.current().thinking)
+    assertEquals("applyModelStyle ha scritto il modello GEMINI", "gemini-2.5-flash", settings.current().chatModel(ProviderId.GEMINI))
+    assertEquals("il livello esplicito HIGH resta intatto", ThinkingLevel.HIGH, settings.current().thinking)
   }
 
   @Test fun customModelKeepsAutomaticThinking() {

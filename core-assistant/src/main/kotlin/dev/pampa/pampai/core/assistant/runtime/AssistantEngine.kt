@@ -296,14 +296,15 @@ class AssistantEngine @Inject constructor(
     var estimate: ContextEstimate? = null
     // F12.pampai.2a: quanti scambi aveva la storia prima di questo turno: un turno che non si salva non lascia il suo in RAM.
     var turnBase = -1
+    var summaryBefore: dev.antigravity.fluidengine.ai.orchestrator.HistorySummary? = null
     var researchPrivate = false
     var sourcedMemoryFenced = false
     var privacy: dev.pampa.pampai.core.assistant.research.TurnPrivacy? = null
     val imageInterpretations = java.util.Collections.synchronizedList(mutableListOf<RunImageInterpretation>())
     val recordInterpretation: (RunImageInterpretation) -> Unit = { imageInterpretations.add(it); Unit }
     try {
-      // Guard current and replayed images before any user/assistant row is consumed.
-      preflight(request)
+      // Guard current and replayed images before any user/assistant row is consumed (N2-2: propaga `locked`).
+      preflight(if (locked && !request.locked) request.copy(locked = true) else request)
       replayOutboxOnce()
       val conversationId = request.conversationId?.takeIf { conversations.conversation(it) != null }
         // La temporanea si decide qui, alla nascita: dalla domanda dopo e' la riga su disco a dirlo.
@@ -621,7 +622,7 @@ class AssistantEngine @Inject constructor(
       // A captured public turn can stream; a turn with possible private acquisition or sourced memories buffers output.
       val progress = if (turnPrivacy.requiresPrivacyFence || sourcedInPrompt.isNotEmpty()) MutableStateFlow(live.value) else live
       turnBase = conversation.exchanges.size
-      val summaryBefore = conversation.summary
+      summaryBefore = conversation.summary
       // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
       val result = withContext(turnPrivacy) {
         orchestrator.askWithRequestPreview(input, progress) { preview ->
@@ -769,7 +770,7 @@ class AssistantEngine @Inject constructor(
       if (e is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied || e is dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) {
         withContext(NonCancellable) { persister?.cancelAndJoin() }
         val fenced = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-        used?.let { dropUncommitted(it, turnBase) }
+        used?.let { dropUncommitted(it, turnBase, summaryBefore) }
         if (fenced) savedConversationId?.let { memoryConversations.remove(it) }
         val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
         turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { fenced || locked }, imageInterpretations = imageInterpretations.toList()) }
@@ -778,7 +779,7 @@ class AssistantEngine @Inject constructor(
       }
       // Il parziale di questa domanda, dal suo flusso: quello del runtime puo' essere gia' di un'altra.
       val fencedCancel = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase) }
+      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
       if (fencedCancel) savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fencedCancel) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) {
@@ -798,7 +799,7 @@ class AssistantEngine @Inject constructor(
       ExecutionResult(savedConversationId ?: -1L, question, null, null, cancelled = true)
     } catch (e: AssistantFailure) {
       val fencedFail = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase) }
+      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
       if (fencedFail) savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fencedFail) null else (live.value as? AssistantState.Answering)?.partial
       withContext(NonCancellable) { persister?.cancelAndJoin() }
@@ -808,7 +809,7 @@ class AssistantEngine @Inject constructor(
       ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false)
     } catch (e: Throwable) {
       val fencedErr = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase) }
+      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
       if (fencedErr) savedConversationId?.let { memoryConversations.remove(it) }
       Log.w(TAG, "domanda fallita", e)
       withContext(NonCancellable) { persister?.cancelAndJoin() }
@@ -816,7 +817,7 @@ class AssistantEngine @Inject constructor(
       live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, e as? AiError, null, null)
       ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
     } finally {
-      if (turnBase >= 0) used?.let { dropUncommitted(it, turnBase) }
+      if (turnBase >= 0) used?.let { dropUncommitted(it, turnBase, summaryBefore) }
     }
   }
 
@@ -1065,7 +1066,8 @@ class AssistantEngine @Inject constructor(
       exchanges += source.exchanges
       lastToolRound = source.lastToolRound
       lastGroups = source.lastGroups.filterTo(LinkedHashSet()) { it in registry.groups }
-      lastToolNames = source.lastToolNames.filter { registry.find(it) != null }
+      // N2-1: conserva anche i built-in (`apri_categoria`, `cerca_strumenti`, ...) per mantenere stabile il prefisso degli schemi.
+      lastToolNames = source.lastToolNames.filter { it in ToolRegistry.BUILT_IN || registry.find(it) != null }
       val validGroups = source.loadedGroups.filter { it in registry.groups }
       loadedGroups += validGroups
       val validCategories = (registry.categories + registry.deferredCategories).toSet()
@@ -1141,10 +1143,15 @@ class AssistantEngine @Inject constructor(
     }
   }
 
-  /** F12.pampai.2a · Un turno che non si salva non lascia il suo scambio nella conversazione in memoria. */
-  private fun dropUncommitted(conversation: Conversation, base: Int) {
+  /** F12.pampai.2a · Un turno che non si salva non lascia ne' il suo scambio ne' un riassunto non persistito in memoria (NB-A). */
+  private fun dropUncommitted(
+    conversation: Conversation,
+    base: Int,
+    previousSummary: dev.antigravity.fluidengine.ai.orchestrator.HistorySummary?,
+  ) {
     if (base < 0) return
     while (conversation.exchanges.size > base) conversation.exchanges.removeAt(conversation.exchanges.lastIndex)
+    conversation.summary = previousSummary
   }
 
   /**
