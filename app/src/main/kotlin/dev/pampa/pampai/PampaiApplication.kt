@@ -61,6 +61,17 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
   /** F12.pampai.19: l'archivio delle conversazioni importate (`assist_import`); costruirlo non apre il database (PA-22). */
   override fun assistChatImporter(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter? = assistHosting.chatImporter
 
+  /**
+   * F12.pampai.4d · Il broker del sì delle scritture confermate delle altre app, col presentatore Android
+   * (`AndroidAssistConfirmationPresenter`, da `AssistConfirmModule`): dal grafo solo quando serve, mai fra i campi
+   * iniettati, e senza aprire il database.
+   */
+  private val assistConfirmationsLazy = lazy {
+    dagger.hilt.android.EntryPointAccessors.fromApplication(this, dev.pampa.pampai.assist.AssistHostEntryPoint::class.java).confirmations()
+  }
+
+  override fun assistConfirmations(): dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker = assistConfirmationsLazy.value
+
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {
     super.attachBaseContext(PampaiLanguage.wrap(base))
