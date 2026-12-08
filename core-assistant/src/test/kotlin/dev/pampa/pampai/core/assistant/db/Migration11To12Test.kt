@@ -188,7 +188,8 @@ class Migration11To12Test {
 
   @Test
   fun schemasV7ToV11KeptAndV12Exported() {
-    assertEquals(12, PAMPAI_DB_VERSION)
+    // F12.pampai.19: la versione corrente e' andata avanti (13, Migration12To13Test).
+    assertTrue(PAMPAI_DB_VERSION >= 12)
     val dir = File("schemas/dev.pampa.pampai.core.assistant.db.PampaiDatabase")
     assertTrue("manca la cartella degli schemi: ${dir.absolutePath}", dir.isDirectory)
     val v12File = File(dir, "12.json")
