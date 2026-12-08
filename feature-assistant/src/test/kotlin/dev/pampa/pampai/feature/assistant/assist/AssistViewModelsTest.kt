@@ -147,7 +147,7 @@ class AssistViewModelsTest {
   ): AssistRevocationCoordinator {
     val hosting = mockk<PampaiAssistHosting> { every { this@mockk.host } returns host }
     val sources = mockk<ResearchSources>(relaxed = true)
-    return AssistRevocationCoordinator(hosting, history, memory, sources)
+    return AssistRevocationCoordinator(hosting, history, memory, sources, mockk<dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository>(relaxed = true))
   }
 
   // ── K6 ───────────────────────────────────────────────────────────────────────────────────────────────

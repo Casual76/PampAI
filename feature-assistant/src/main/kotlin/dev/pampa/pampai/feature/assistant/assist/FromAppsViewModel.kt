@@ -11,17 +11,22 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository
+import dev.pampa.pampai.core.assistant.db.AssistChatEntity
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.flowOn
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /** Un gruppo di voci «Dalle app» per una singola app (PA-15). */
@@ -30,10 +35,12 @@ data class FromAppsGroup(
   val label: String,
   val icon: ImageBitmap? = null,
   val entries: List<AiAssistHistoryEntry>,
+  /** F12.pampai.4b: le chat dei file (protocollo 4) dell'app, pronte. */
+  val chats: List<FromAppsFileChat> = emptyList(),
 )
 
 /**
- * ViewModel di «Dalle app» (F12.pampai.4a2 § C, K6):
+ * ViewModel di «Dalle app» (F12.pampai.4a2 § C, K6; F12.pampai.4b: anche le chat dei file di `assist_chats`):
  * legge in tempo reale `AssistHistoryStore.observeAll()` e `AssistHistoryStore.diagnostics`, raggruppa le voci
  * per app con nome e icona caricati su `Dispatchers.IO` (cache in memoria), senza mai cancellare nulla da solo
  * e gestendo sempre eventuali errori DB/vault esponendo [actionError] senza mai crashare.
@@ -44,6 +51,11 @@ class FromAppsViewModel internal constructor(
   hostProvider: () -> AiAssistHost,
   private val historyStore: AssistHistoryStore,
   private val revocations: AssistRevocationCoordinator,
+  /** F12.pampai.4b: le chat dei file (`assist_chats`); vuoto nelle prove di .4a2. */
+  chats: Flow<List<AssistChatEntity>> = flowOf(emptyList()),
+  private val deleteChat: suspend (String) -> Boolean = { false },
+  private val deleteAllChats: suspend () -> Unit = {},
+  private val clock: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
 
   @Inject constructor(
@@ -51,33 +63,48 @@ class FromAppsViewModel internal constructor(
     hosting: PampaiAssistHosting,
     historyStore: AssistHistoryStore,
     revocations: AssistRevocationCoordinator,
-  ) : this(context, { hosting.host }, historyStore, revocations)
+    chats: AssistChatRepository,
+  ) : this(context, { hosting.host }, historyStore, revocations, chats.observeChats(), chats::deleteChat, { chats.deleteAllChats() })
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
+  private val refreshTick = MutableStateFlow(0)
   private val _actionError = MutableStateFlow<String?>(null)
   val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
-  val groups: StateFlow<List<FromAppsGroup>> = historyStore.observeAll()
-    .survivingDatabaseErrors(emptyList(), "dalle-app")
-    .map { entries ->
-      entries
-        .groupBy { it.app }
-        .map { (pkg, list) ->
-          val sorted = list.sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
-          val meta = metaCache.resolve(pkg, sorted.firstOrNull()?.appName)
-          FromAppsGroup(
-            app = pkg,
-            label = meta.label,
-            icon = meta.icon,
-            entries = sorted,
-          )
-        }
-        .sortedByDescending { it.entries.firstOrNull()?.atMillis ?: 0L }
-    }
+  val groups: StateFlow<List<FromAppsGroup>> = combine(
+    historyStore.observeAll().survivingDatabaseErrors(emptyList(), "dalle-app"),
+    // F12.pampai.4b (L11): le chat dei file pronte con l'orologio corrente (scadenza immediata anche prima del worker).
+    chats.survivingDatabaseErrors(emptyList(), "dalle-app-chat"),
+    refreshTick,
+  ) { entries, rawChats, _ ->
+    val fileChats = fileChatSummaries(rawChats, now = clock())
+    val byApp = entries.groupBy { it.app }
+    val chatsByApp = fileChats.groupBy { it.app }
+    (byApp.keys + chatsByApp.keys)
+      .map { pkg ->
+        val sorted = byApp[pkg].orEmpty().sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
+        val meta = metaCache.resolve(pkg, sorted.firstOrNull()?.appName)
+        FromAppsGroup(
+          app = pkg,
+          label = meta.label,
+          icon = meta.icon,
+          entries = sorted,
+          chats = chatsByApp[pkg].orEmpty(),
+        )
+      }
+      .sortedByDescending { group ->
+        maxOf(group.entries.firstOrNull()?.atMillis ?: 0L, group.chats.firstOrNull()?.lastAtMillis ?: 0L)
+      }
+  }
     .flowOn(Dispatchers.IO)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
   val diagnostics: StateFlow<List<String>> = historyStore.diagnostics
+
+  /** L11: rilegge la scadenza delle copie con l'orologio di adesso (es. al ritorno sulla pagina). */
+  fun refresh() {
+    refreshTick.update { it + 1 }
+  }
 
   fun clearActionError() {
     _actionError.value = null
@@ -89,6 +116,13 @@ class FromAppsViewModel internal constructor(
     }
   }
 
+  /** F12.pampai.4b: toglie una chat dei file, i suoi turni e subito la copia del file (L7: durevole, su IO). */
+  fun deleteFileChat(chatId: String) {
+    runAction("Non sono riuscito a eliminare questa chat") {
+      deleteChat(chatId)
+    }
+  }
+
   fun deleteApp(app: String) {
     runAction("Non sono riuscito a togliere le voci dell'app") {
       revocations.clearAppHistory(app)
@@ -97,7 +131,12 @@ class FromAppsViewModel internal constructor(
 
   fun clearAll() {
     runAction("Non sono riuscito a svuotare «Dalle app»") {
-      historyStore.clear()
+      // L7 (K6): durevole, su IO: finisce anche se la pagina si chiude a meta'.
+      dev.pampa.pampai.core.assistant.assist.files.AssistDurable.run {
+        historyStore.clear()
+        // F12.pampai.4b: anche le chat dei file, coi turni e subito le copie.
+        deleteAllChats()
+      }
     }
   }
 

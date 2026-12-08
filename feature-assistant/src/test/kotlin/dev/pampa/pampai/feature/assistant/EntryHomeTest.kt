@@ -82,6 +82,10 @@ class EntryHomeTest {
     assertEquals(listOf("cassetto", "consumata"), events)
   }
 
+  /**
+   * F12.pampai.4b: una richiesta con la sola app apre «Dalle app» su quell'app; con una chat la apre se e' pronta, se no
+   * la home (`AssistFileChatUiTest.openAssistChatEntryRoutes`).
+   */
   @Test
   fun assistExtrasOpenFromAppsRoute() {
     lateinit var nav: NavHostController
@@ -96,7 +100,7 @@ class EntryHomeTest {
       EntryNavigationEffect(nav, pending, onDropped = { dropped += it.stamp })
     }
     rule.runOnIdle {
-      pending = EntryRequest(assistChatId = "chat-1", assistApp = "dev.pampa.fluidweather", stamp = 99L)
+      pending = EntryRequest(assistApp = "dev.pampa.fluidweather", stamp = 99L)
     }
     rule.waitForIdle()
     assertEquals(Routes.FromApps, nav.currentDestination?.route)

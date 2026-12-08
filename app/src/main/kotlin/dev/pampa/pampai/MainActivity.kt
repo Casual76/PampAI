@@ -237,9 +237,16 @@ class MainActivity : ComponentActivity() {
         if (handoff != null && !DraftHandoffs.canClaim(handoff, conversation)) return@runCatching null
         val settingsSection = intent.getStringExtra(DraftHandoffs.SETTINGS_EXTRA)
         val shared = sharedOf(intent)
-        val home = intent.getBooleanExtra(EXTRA_HOME, false)
-        val assistChat = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT)?.takeIf { it.isNotBlank() }
-        val assistApp = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP)?.takeIf { it.isNotBlank() }
+        val rawChat = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT)?.takeIf { it.isNotBlank() }
+        val rawApp = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP)?.takeIf { it.isNotBlank() }
+        val ticket = intent.getStringExtra(dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET)?.takeIf { it.isNotBlank() }
+        // L1 (C10/K10): la chat solo col biglietto una tantum dell'Activity di passaggio, che ha verificato chi chiama e la
+        // chat; gli extra da soli (un'app che apre direttamente questa Activity esportata) portano alla home.
+        val claimed = dev.pampa.pampai.assist.AssistGateHandoff.claim(ticket)
+        val assistChat = claimed?.chatId
+        val assistApp = claimed?.app
+        val forged = claimed == null && (rawChat != null || rawApp != null || ticket != null)
+        val home = intent.getBooleanExtra(EXTRA_HOME, false) || forged
         if (conversation == null && !voice && !newChat && !last && shared == null && handoff == null && !home && assistChat == null && assistApp == null) {
           return@runCatching null
         }
@@ -251,6 +258,7 @@ class MainActivity : ComponentActivity() {
           EXTRA_HOME,
           dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_CHAT,
           dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_APP,
+          dev.pampa.pampai.assist.AssistGateActivity.EXTRA_ASSIST_TICKET,
           Intent.EXTRA_TEXT,
           Intent.EXTRA_STREAM,
         )

@@ -365,6 +365,11 @@ abstract class DataStartupModule {
   @IntoSet
   abstract fun spendCap(step: dev.pampa.pampai.core.assistant.usage.SpendCapStartupStep): DataStartupStep
 
+  /** F12.pampai.4b: la pulizia delle copie dei file delle chat (scadute, da riprovare, senza chat), a ogni avvio. */
+  @Binds
+  @IntoSet
+  abstract fun assistFilesCleanup(step: dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupStartupStep): DataStartupStep
+
   @Binds
   abstract fun marks(implementation: FileDataStartupMarks): DataStartupMarks
 }

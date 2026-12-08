@@ -16,8 +16,11 @@ import dev.pampa.pampai.MainActivity
  *   fuori tabella riceve `RESULT_CANCELED` senza vedere niente; un consenso gia' deciso torna subito; altrimenti si
  *   chiede con i tasti dell'engine e si risponde `RESULT_OK` con la scelta.
  * - `OPEN_ASSIST_CHAT` ([AiAssistChatLink]): apre PampAI. Sulla chat chiesta solo se e' davvero dell'app che chiede
- *   (in .4a1 non ce ne sono: si apre la home, [MainActivity.EXTRA_HOME], qualunque pagina ci fosse davanti), e senza mai
- *   dire se una chat d'altri esiste.
+ *   (F12.pampai.4b: la chat dei file pronta si apre dentro «Dalle app»; altrimenti la home, [MainActivity.EXTRA_HOME],
+ *   qualunque pagina ci fosse davanti), e senza mai dire se una chat d'altri esiste. La query del registro gira su IO,
+ *   ma questa Activity aspetta la risposta sul filo principale (prima dell'avvio dei dati al piu' 1,5 s, poi la home).
+ *   L1: la chat verificata va a `MainActivity` con un biglietto una tantum ([AssistGateHandoff]): `MainActivity` e'
+ *   esportata, e senza il biglietto non apre nessuna chat.
  * - C10: il chiamante si verifica **prima** di leggere qualunque extra, e un extra illeggibile non fa cadere il processo.
  *
  * Trasparente, fuori dai recenti, senza storia e **non** `singleTask`: con `singleTask` il sistema non direbbe chi chiama.
@@ -97,6 +100,7 @@ class AssistGateActivity : Activity() {
     val next = Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     when (target) {
       is AiAssistChatLink.Target.Chat -> next.putExtra(EXTRA_ASSIST_CHAT, target.chatId).putExtra(EXTRA_ASSIST_APP, target.packageName)
+        .putExtra(EXTRA_ASSIST_TICKET, AssistGateHandoff.issue(target.chatId, target.packageName))
       // La home davvero: anche se in PampAI c'e' davanti Profilo, Impostazioni, Memoria o Consumi.
       AiAssistChatLink.Target.Home -> next.putExtra(MainActivity.EXTRA_HOME, true)
     }
@@ -125,5 +129,8 @@ class AssistGateActivity : Activity() {
 
     /** Il pacchetto dell'app di quella chat. */
     const val EXTRA_ASSIST_APP = "dev.pampa.pampai.extra.ASSIST_APP"
+
+    /** L1: il biglietto una tantum di [AssistGateHandoff]: senza, `MainActivity` non apre la chat. */
+    const val EXTRA_ASSIST_TICKET = "dev.pampa.pampai.extra.ASSIST_TICKET"
   }
 }

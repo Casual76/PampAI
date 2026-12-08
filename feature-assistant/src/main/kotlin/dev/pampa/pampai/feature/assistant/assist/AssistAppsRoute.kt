@@ -286,7 +286,8 @@ internal fun AssistAppsScreen(
       AppActionKind.CLEAR_HISTORY -> FluidAlert(
         onDismissRequest = { pendingAction = null },
         title = "Togliere la cronologia di ${pending.app.label}?",
-        message = "Cancella le voci in «Dalle app» di quest'app. Consensi, domande in corso, ricordi e chat di PampAI restano intatti.",
+        message = "Cancella le voci in «Dalle app» di quest'app e le sue chat dei file, con le copie dei file. " +
+          "Consensi, domande in corso, ricordi e chat normali di PampAI restano intatti.",
         actions = listOf(
           FluidAlertAction("Annulla", { pendingAction = null }),
           FluidAlertAction("Togli cronologia", {
@@ -312,7 +313,8 @@ internal fun AssistAppsScreen(
       AppActionKind.FORGET_APP -> FluidAlert(
         onDismissRequest = { pendingAction = null },
         title = "Dimenticare ${pending.app.label}?",
-        message = "Revoca tutti i consensi, ferma eventuali domande in corso, cancella le voci in «Dalle app» e i ricordi proposti da quest'app. Le tue chat normali in PampAI non vengono toccate.",
+        message = "Revoca tutti i consensi, ferma eventuali domande in corso, cancella le voci in «Dalle app», le chat dei file " +
+          "con le loro copie e i ricordi proposti da quest'app. Le tue chat normali in PampAI non vengono toccate.",
         actions = listOf(
           FluidAlertAction("Annulla", { pendingAction = null }),
           FluidAlertAction("Dimentica", {

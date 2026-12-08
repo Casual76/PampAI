@@ -16,6 +16,8 @@ import kotlinx.coroutines.flow.Flow
 /**
  * Le tabelle di PampAI. Nessuna chiave esterna: le cancellazioni le fa il repository, in ordine,
  * e i messaggi non hanno mai bisogno di sapere della conversazione piu' di quanto dica l'indice.
+ * L'unica eccezione (F12.pampai.4b) sono i turni delle chat delle altre app (`assist_chat_turns`, `AssistChats.kt`):
+ * cascata su `assist_chats`, e il repository li toglie comunque per primo.
  */
 @Entity(tableName = "conversations", indices = [Index("updatedAtMillis")])
 data class ConversationEntity(
@@ -441,7 +443,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 10
+const val PAMPAI_DB_VERSION = 11
 
 @Database(
   autoMigrations = [
@@ -453,8 +455,11 @@ const val PAMPAI_DB_VERSION = 10
     androidx.room.AutoMigration(from = 8, to = 9),
     // F12.pampai.4a2: colonna `callerApp` + indice in `usage_events`. Verificata da Migration9To10Test.
     androidx.room.AutoMigration(from = 9, to = 10),
+    // F12.pampai.4b: `assist_chats`, `assist_chat_turns` (FK CASCADE) e `assist_pending_deletes`, solo aggiunte.
+    // Verificata da Migration10To11Test.
+    androidx.room.AutoMigration(from = 10, to = 11),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -470,4 +475,5 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun operations(): OperationDao
   abstract fun reminders(): ReminderDao
   abstract fun assistHistory(): AssistHistoryDao
+  abstract fun assistChats(): AssistChatDao
 }

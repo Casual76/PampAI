@@ -97,6 +97,10 @@ internal object Routes {
   const val Profile = "profile"
   const val FromApps = "from-apps"
   const val AssistApps = "assist-apps"
+
+  /** F12.pampai.4b: la chat dei file di un'altra app («Continua in PampAI»). */
+  const val AssistChat = "assist-chat/{chatId}"
+  fun assistChat(chatId: String): String = "assist-chat/$chatId"
   fun profile(page: ProfilePage): String = if (page == ProfilePage.HUB) Profile else "profile/${page.name.lowercase()}"
 
   /** Le impostazioni, aperte su una sezione (il chip `[[impostazioni:azioni]]`) o in cima. */
@@ -175,6 +179,7 @@ fun PampaiRoot(
 
   // La richiesta e' per la chat (o per «Dalle app» se porta extra assist): se sopra c'e' un'altra pagina si torna alla
   // home o si apre «Dalle app». Durante l'onboarding non c'e' nessuna pagina in cui andare, e la richiesta cade.
+  val assistLinks: dev.pampa.pampai.feature.assistant.assist.AssistChatLinkViewModel = hiltViewModel()
   EntryNavigationEffect(
     navController = navController,
     pending = pending,
@@ -183,6 +188,7 @@ fun PampaiRoot(
       assistEntryApp = request.assistApp
       markConsumed(request)
     },
+    resolveAssistChat = assistLinks::ready,
   )
 
   CompositionLocalProvider(
@@ -205,7 +211,9 @@ fun PampaiRoot(
             composable(Routes.Home) {
               Home(
                 navController = navController,
-                entry = pending,
+                // L1: alla home solo le sue richieste; «Continua in PampAI» (una chat, o «Dalle app» di un'app) lo porta
+                // EntryNavigationEffect, che deve poter cercare la chat su IO senza che la home la consumi prima.
+                entry = homeEntry(pending),
                 onConsumed = markConsumed,
                 onOpenFromApps = {
                   assistEntryApp = null
@@ -224,7 +232,15 @@ fun PampaiRoot(
                 onBack = { navController.popBackStack() },
                 onOpenApps = { navController.navigate(Routes.AssistApps) },
                 initialApp = assistEntryApp,
+                onOpenChat = { chatId -> navController.navigate(Routes.assistChat(chatId)) },
               )
+            }
+            // F12.pampai.4b: la chat dei file di un'altra app («Continua in PampAI»).
+            composable(
+              Routes.AssistChat,
+              arguments = listOf(navArgument("chatId") { type = NavType.StringType }),
+            ) {
+              dev.pampa.pampai.feature.assistant.assist.AssistFileChatRoute(onBack = { navController.popBackStack() })
             }
             composable(Routes.AssistApps) {
               AssistAppsRoute(onBack = { navController.popBackStack() })
@@ -436,6 +452,13 @@ internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Lon
 }
 
 /**
+ * L1: la richiesta che tocca alla home. Quelle dell'assistenza (una chat dei file, «Dalle app» di un'app) le porta
+ * [EntryNavigationEffect]: se la home le consumasse, la ricerca della chat (su IO) verrebbe annullata e PampAI resterebbe
+ * sulla home.
+ */
+internal fun homeEntry(pending: EntryRequest?): EntryRequest? = pending?.takeIf { it.assistChatId == null && it.assistApp == null }
+
+/**
  * La richiesta da fuori e' per la chat: se sopra c'e' un'altra pagina (Profilo, Impostazioni, Memoria, Consumi) si torna
  * alla home, che poi la consuma ([EntryRequestEffect]). Durante l'onboarding non c'e' nessuna chat in cui andare, e la
  * richiesta cade ([onDropped]).
@@ -446,6 +469,8 @@ internal fun EntryNavigationEffect(
   pending: EntryRequest?,
   onDropped: (EntryRequest) -> Unit,
   onOpenFromApps: (EntryRequest) -> Unit = {},
+  /** F12.pampai.4b: la chat dei file esiste ed e' pronta? (`OPEN_ASSIST_CHAT`) */
+  resolveAssistChat: suspend (String) -> Boolean = { false },
 ) {
   LaunchedEffect(pending?.stamp) {
     val request = pending ?: return@LaunchedEffect
@@ -454,7 +479,33 @@ internal fun EntryNavigationEffect(
       onDropped(request)
       return@LaunchedEffect
     }
-    if (request.assistChatId != null || request.assistApp != null) {
+    // F12.pampai.4b (`OPEN_ASSIST_CHAT`): la chat dei file si apre dentro «Dalle app» se c'e' ed e' pronta; un nome che
+    // non c'e' (o non pronto) porta alla home, senza dire altro (C10).
+    val chatId = request.assistChatId
+    if (chatId != null) {
+      val ready = try {
+        resolveAssistChat(chatId)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (ignored: Exception) {
+        false
+      }
+      onOpenFromApps(request)
+      if (ready) {
+        if (current == Routes.AssistChat) navController.popBackStack()
+        if (navController.currentBackStackEntry?.destination?.route != Routes.FromApps) {
+          navController.navigate(Routes.FromApps) { launchSingleTop = true }
+        }
+        navController.navigate(Routes.assistChat(chatId))
+      } else {
+        when (current) {
+          Routes.Home, null -> Unit
+          else -> navController.popBackStack(Routes.Home, inclusive = false)
+        }
+      }
+      return@LaunchedEffect
+    }
+    if (request.assistApp != null) {
       onOpenFromApps(request)
       if (current != Routes.FromApps) {
         navController.navigate(Routes.FromApps) { launchSingleTop = true }
@@ -492,6 +543,8 @@ internal fun EntryRequestEffect(
   }
   LaunchedEffect(entry?.stamp) {
     val request = entry ?: return@LaunchedEffect
+    // L1: una richiesta dell'assistenza non e' della home: la consuma EntryNavigationEffect, a chat trovata.
+    if (request.assistChatId != null || request.assistApp != null) return@LaunchedEffect
     onCloseDrawer()
     if (request.handoffToken != null) {
       importEntryHandoff(request, acceptHandoff, openSettingsSection)

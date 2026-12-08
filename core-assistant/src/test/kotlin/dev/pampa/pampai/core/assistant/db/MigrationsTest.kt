@@ -20,9 +20,10 @@ class MigrationsTest {
 
   @Test
   fun `le migrazioni coprono ogni passo fino alla versione del database`() {
-    // 4 -> 10 sono Room AutoMigration (solo tabelle/colonne additive), registrate dal database stesso.
-    val steps = PAMPAI_MIGRATIONS.map { it.startVersion to it.endVersion } + listOf(4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10)
-    assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10), steps)
+    // 4 -> 11 sono Room AutoMigration (solo tabelle/colonne additive), registrate dal database stesso.
+    // F12.pampai.4b: 10 -> 11 aggiunge `assist_chats`, `assist_chat_turns`, `assist_pending_deletes` (Migration10To11Test).
+    val steps = PAMPAI_MIGRATIONS.map { it.startVersion to it.endVersion } + listOf(4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11)
+    assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11), steps)
     assertEquals(PAMPAI_DB_VERSION, steps.last().second)
     // Nessun salto: ogni migrazione riparte da dove finisce quella prima.
     steps.zipWithNext().forEach { (before, after) -> assertEquals(before.second, after.first) }

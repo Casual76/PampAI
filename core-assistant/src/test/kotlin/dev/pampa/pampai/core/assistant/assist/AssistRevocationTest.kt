@@ -563,7 +563,7 @@ class AssistRevocationTest {
     val realSources = ResearchSources(transport, realFoundation, cache, clock, connections, spyMemory)
     val hosting = mockk<PampaiAssistHosting> { every { this@mockk.host } returns this@AssistRevocationTest.host }
     // Costruttore @Inject di produzione: passa dal vero ResearchSources.revoke!
-    val prodCoordinator = AssistRevocationCoordinator(hosting, history, spyMemory, realSources)
+    val prodCoordinator = AssistRevocationCoordinator(hosting, history, spyMemory, realSources, mockk<dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository>(relaxed = true))
 
     val read = ResearchRead(
       SourceSelection(pkg, authority, "fluidify", "utente-k8", null, null, "history_records"),

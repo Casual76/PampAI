@@ -224,6 +224,9 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
 
   @Volatile var stream: suspend (ChatRequest) -> List<ChatDelta> = { listOf(text("Risposta di prova."), finish()) }
 
+  /** Gira dentro `complete`, per avanzare l'orologio dopo il riepilogo storia nei test `forceFinal`. */
+  @Volatile var onComplete: suspend (ChatRequest) -> Unit = {}
+
   /** Gira dentro la raccolta dello stream, quindi nella coroutine dell'esecutore. */
   @Volatile var onStream: suspend (ChatRequest) -> Unit = {}
 
@@ -233,7 +236,9 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
   val provider: ChatProvider = mockk<ChatProvider>().also { p ->
     every { p.id } returns id
     coEvery { p.complete(any()) } coAnswers {
+      val req = firstArg<ChatRequest>()
       completes.incrementAndGet()
+      onComplete(req)
       ChatTurn(Message.Assistant("risposta di riserva"), FinishReason.STOP, null, RateLimitInfo.EMPTY)
     }
     every { p.stream(any()) } answers {
@@ -271,6 +276,9 @@ internal class ExecutorKit(
   budgets: RuntimeBudgetCoordinator? = null,
   /** Il catalogo montato, se non e' quello delle due app finte ([apps]). */
   catalog: (() -> dev.pampa.pampai.core.assistant.tools.MountedCatalog)? = null,
+  /** F12.pampai.4b: le chat dei file (protocollo 4), se la prova le usa. */
+  files: dev.pampa.pampai.core.assistant.assist.files.AssistFileTurns? = null,
+  clock: () -> Long = System::currentTimeMillis,
 ) {
   val harness = EngineHarness(context, db, scope)
   val settingsStore: AiSettingsStore = mockk<AiSettingsStore>().also { s ->
@@ -290,6 +298,8 @@ internal class ExecutorKit(
     budgets = this.budgets,
     usage = AssistUsage(db.usageEvents()),
     contexts = contexts,
+    clock = clock,
+    files = files,
   )
 }
 
