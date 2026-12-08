@@ -174,6 +174,13 @@ interface AssistChatDao {
   )
   suspend fun updateLastWithoutCount(chatId: String, question: String, answer: String, outcome: String, atMillis: Long, requestId: String?)
 
+  /** G2-02: allinea `lastOutcome` e l'esito del turno a `timeout` quando il watchdog dell'host arriva dopo `saveTextTurn`. */
+  @Query("UPDATE assist_chats SET lastOutcome = :outcome WHERE chatId = :chatId AND lastRequestId = :requestId")
+  suspend fun updateLastOutcome(chatId: String, requestId: String, outcome: String)
+
+  @Query("UPDATE assist_chat_turns SET outcome = :outcome WHERE chatId = :chatId AND requestId = :requestId")
+  suspend fun updateTurnOutcome(chatId: String, requestId: String, outcome: String)
+
   /** L4: una domanda contata senza toccare `last` (ne e' gia' arrivata una piu' nuova). */
   @Query("UPDATE assist_chats SET questions = questions + 1 WHERE chatId = :chatId")
   suspend fun countQuestion(chatId: String)

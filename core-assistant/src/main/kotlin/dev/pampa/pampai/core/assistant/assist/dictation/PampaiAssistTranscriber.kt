@@ -174,12 +174,17 @@ class PampaiAssistTranscriber internal constructor(
         if (text.isEmpty()) throw refusal(AiAssistError.NoSpeech)
         // G2-10: se il provider Whisper restituisce il solo codice primario della lingua chiesta (es. `en` per `en-GB`),
         // preserva il tag regionale negoziato con la tastiera per il progresso e la pulizia.
+        // G2-10: se il provider Whisper restituisce il solo codice primario/mappato della lingua chiesta (es. `en` per
+        // `en-GB`, o `tl` per `fil`), preserva il tag negoziato con la tastiera per il progresso e la pulizia.
         val requestedLang = call.language
         val rawDetected = transcript.language?.trim()?.takeIf { AiAssistWriting.validLanguage(it) }
+        val sentLang = providerLanguage(ready.provider.id, requestedLang)
         val detected = when {
           rawDetected == null -> requestedLang
-          requestedLang != null &&
-            AiAssistDictation.primaryLanguage(requestedLang).equals(rawDetected, ignoreCase = true) -> requestedLang
+          requestedLang != null && (
+            AiAssistDictation.primaryLanguage(requestedLang).equals(rawDetected, ignoreCase = true) ||
+              (sentLang != null && sentLang.equals(rawDetected, ignoreCase = true))
+            ) -> requestedLang
           else -> rawDetected
         }
         return AiAssistTranscript(text = text, language = detected)
@@ -292,7 +297,8 @@ class PampaiAssistTranscriber internal constructor(
       // e si comporta come `GeminiProvider.transcribe` R35 (trascrizione vuota -> `no_speech`).
       if (e.reason == BadReason.BLOCKED) return Transcript(text = "", language = call.language)
       if (call.language != null && isLanguageUnsupported(e)) throw e
-      if (e.reason != BadReason.GENERIC) throw e
+      // R3-01 (Opus giro 3): HTTP 404 Gemini ("models/... is not found for API version v1beta") e' `MODEL_UNAVAILABLE`.
+      if (e.reason != BadReason.GENERIC && e.reason != BadReason.MODEL_UNAVAILABLE) throw e
       if (model == GeminiProvider.FALLBACK_TRANSCRIBE_MODEL) throw e
       // Ripiego esplicito con una seconda prenotazione AI-06 separata: con cap residuo 0 viene bloccato prima della rete.
       send(GeminiProvider.FALLBACK_TRANSCRIBE_MODEL)
@@ -325,11 +331,22 @@ class PampaiAssistTranscriber internal constructor(
     private val GEMINI_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/flac", "audio/mp4", "audio/mpeg")
     private val OPENROUTER_FORMATS = listOf(AiAssistDictation.Wav, "audio/ogg", "audio/mp4", "audio/mpeg")
 
-    /** Opus #3: Groq e OpenRouter (API Whisper) vogliono il codice lingua ISO-639-1 primario (`it`, `en`), non `it-IT`/`en-GB`. */
+    /**
+     * Opus #3 + G2-10: Groq e OpenRouter (API Whisper) vogliono il codice ISO-639-1 a 2 lettere (`it`, `en`, `tl`),
+     * non tag regionali (`it-IT`/`en-GB`) ne' codici a 3 lettere (`fil` -> `tl`; altri 3-lettere -> `null` auto-detect).
+     * Gemini riceve il tag BCP-47 intero nel testo della richiesta.
+     */
     internal fun providerLanguage(id: ProviderId, language: String?): String? {
       val clean = language?.trim()?.takeIf { it.isNotEmpty() } ?: return null
       return when (id) {
-        ProviderId.GROQ, ProviderId.OPENROUTER -> AiAssistDictation.primaryLanguage(clean)
+        ProviderId.GROQ, ProviderId.OPENROUTER -> {
+          val primary = AiAssistDictation.primaryLanguage(clean).lowercase()
+          when {
+            primary == "fil" -> "tl"
+            primary.length == 2 -> primary
+            else -> null
+          }
+        }
         ProviderId.GEMINI -> clean
       }
     }

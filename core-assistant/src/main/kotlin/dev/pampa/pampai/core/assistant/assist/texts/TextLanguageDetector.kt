@@ -33,9 +33,10 @@ object TextLanguageDetector {
   )
   private val HINDI_WORDS = setOf(
     "है", "हैं", "में", "नहीं", "और", "यह", "वह", "था", "थी", "थे",
-    "हूँ", "हूं", "आप", "हम", "मैं", "कैसे", "क्या", "आज", "धन्यवाद", "कृपया",
+    "हूँ", "हूं", "आप", "हम", "मैं", "कैसे", "क्या", "कृपया",
   )
-  private val CHINESE_HINT_CHARS = setOf('的', '是', '了', '不', '在', '我', '们', '这', '那', '个', '吗', '呢', '，', '。', '？', '！')
+  // G2-09 + Opus N3-3: solo particelle grammaticali cinesi (senza punteggiatura CJK `，。？！` condivisa col giapponese).
+  private val CHINESE_HINT_CHARS = setOf('的', '是', '了', '不', '在', '我', '们', '这', '那', '个', '吗', '呢')
   private val UKRAINIAN_WORDS = setOf(
     "привіт", "справи", "це", "український", "текст", "літерами", "дякую", "будь", "ласка",
     "сьогодні", "завтра", "також", "але", "від", "для", "що", "як", "він", "вона", "вони",

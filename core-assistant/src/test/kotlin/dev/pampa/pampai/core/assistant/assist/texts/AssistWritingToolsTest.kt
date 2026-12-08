@@ -263,8 +263,10 @@ class AssistWritingToolsTest {
       "شکریہ آپ کیسے ہیں", // urdu con ک/ی/ہ/ں
       "नमस्कार महाराष्ट्र स्वागत", // devanagari senza parole funzione hindi
       "नमस्ते नेपाल", // nepalese col saluto condiviso (G2-09)
+      "धन्यवाद नेपाल", // nepalese col ringraziamento condiviso (G2-09)
       "東京", // 2 kanji isolati (nome giapponese, non frase cinese)
       "勅使河原", // cognome giapponese di 4 kanji senza kana ne' particelle cinesi (G2-09)
+      "勅使河原。", // cognome giapponese di 4 kanji col punto ideografico condiviso (G2-09 / N3-3)
       "Hans Müller", // cognome singolo con umlaut senza parole funzione
       "José García", // nome/cognome senza parole funzione
     ).forEach { sample ->

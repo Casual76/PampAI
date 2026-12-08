@@ -205,24 +205,40 @@ class AssistChatStore internal constructor(
         val old = get(record.chatId)
         // L2: una chat tolta, di prima di una revoca o durante «Dimentica l'app» non si scrive (ne' si ricrea).
         if (refuses(record, old, admitted)) return@withTransaction Refused(record.file?.path?.takeIf { it != old?.filePath })
-        // Sol #6 + G2-03 (Opus N1): l'idempotenza sul contatore si applica SOLO alle chat di testo v5 (`record.text`),
-        // dove `saveTextTurn` aggiorna atomicamente turno + `questions` + `last` sotto la fila; per le chat file v4
-        // (`!record.text`) resta invariato il comportamento originale (`maxOf(record.questions, old.questions)`).
-        val sanitizedRecord = if (record.text && record.last != null) {
-          val scrubbedAnswer = stripFieldBlocks(record.last!!.answer)
-          if (scrubbedAnswer != record.last!!.answer) record.copy(last = record.last!!.copy(answer = scrubbedAnswer)) else record
+        // G2-01 + G2-02 + G2-03 (Opus N1):
+        // - Per le chat di testo v5 (`record.text`) su una riga gia' creata (`old != null`), `AssistExecutor.saveTextTurn`
+        //   (via `appendTurn`, sempre in `NonCancellable`) e' l'UNICO proprietario di `turns`, `questions`, `title` e
+        //   `last*` (gia' ripuliti da D-24). Qui `put` aggiorna solo `ready`/`untrusted` senza mai incrementare
+        //   `questions` (impossibile raddoppiare su «Ferma»/watchdog anche con turni precedenti) e senza mai scrivere
+        //   `record.last.answer` grezzo di `recordTextChat` in Room o nel WAL (impossibile far filtrare eco D-24!).
+        // - Se il watchdog dell'host segnala `timeout` su una `requestId`, lo annotiamo (solo codice, zero testo) e lo
+        //   allineiamo sia se il turno esiste gia' sia quando `appendTurn` lo salvera' un istante dopo.
+        // - Per le chat dei file v4 (`!record.text`) resta invariato il comportamento originale di `.4b`.
+        val incomingReq = record.last?.requestId
+        val incomingOutcome = record.last?.outcome
+        if (record.text && old != null) {
+          val promotedReady = record.ready || old.ready
+          val merged = record.toEntity(old, keepLast = true, questionsOverride = old.questions).copy(ready = promotedReady)
+          upsert(merged)
+          if (incomingReq != null && incomingOutcome == AiAssistError.Timeout) {
+            if (turnSeq(record.chatId, incomingReq) != null) {
+              updateTurnOutcome(record.chatId, incomingReq, AiAssistError.Timeout)
+              updateLastOutcome(record.chatId, incomingReq, AiAssistError.Timeout)
+            } else {
+              synchronized(hostTimeouts) { hostTimeouts["${record.chatId}|$incomingReq"] = true }
+            }
+          }
         } else {
-          record
+          val sanitized = if (record.text && record.last != null) {
+            val cleaned = stripFieldBlocks(record.last!!.answer)
+            if (cleaned != record.last!!.answer) record.copy(last = record.last!!.copy(answer = cleaned)) else record
+          } else {
+            record
+          }
+          val effectiveQuestions = if (old == null) sanitized.questions else maxOf(sanitized.questions, old.questions)
+          val keepLast = old != null && olderLast(old, sanitized)
+          upsert(sanitized.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
         }
-        val incomingReq = sanitizedRecord.last?.requestId
-        val alreadyPersisted = sanitizedRecord.text && old != null && incomingReq != null && turnSeq(sanitizedRecord.chatId, incomingReq) != null
-        val effectiveQuestions = when {
-          old == null -> sanitizedRecord.questions
-          alreadyPersisted -> maxOf(old.questions, countTurns(sanitizedRecord.chatId))
-          else -> maxOf(sanitizedRecord.questions, old.questions)
-        }
-        val keepLast = old != null && (olderLast(old, sanitizedRecord) || (sanitizedRecord.text && incomingReq != null && incomingReq == old.lastRequestId))
-        upsert(sanitizedRecord.toEntity(old, keepLast = keepLast, questionsOverride = effectiveQuestions))
         null
       }
     }
@@ -325,12 +341,21 @@ class AssistChatStore internal constructor(
       val existing = turn.requestId?.let { turnByRequestId(turn.chatId, it) }
       if (existing != null) return@withTransaction existing
       val seq = lastSeq(turn.chatId) + 1
-      val saved = turn.copy(id = 0L, seq = seq)
+      // G2-02: se il watchdog dell'host aveva gia' chiuso questa requestId con `timeout` prima del `finally` di
+      // `saveTextTurn`, allinea `outcome` a `timeout` anziche' `cancelled`.
+      val watchdogTimedOut = turn.requestId?.let { reqId ->
+        synchronized(hostTimeouts) { hostTimeouts.remove("${turn.chatId}|$reqId") == true }
+      } == true
+      val effectiveOutcome = if (watchdogTimedOut && turn.outcome == AiAssistError.Cancelled) AiAssistError.Timeout else turn.outcome
+      val saved = turn.copy(id = 0L, seq = seq, outcome = effectiveOutcome)
       val id = insertTurn(saved)
       if (chat.text && chat.title == null && !title.isNullOrBlank()) {
         setTitleIfAbsent(turn.chatId, title)
       }
-      last?.let { l -> recordLast(turn.chatId, l, turn.createdAtMillis) }
+      last?.let { l ->
+        val effectiveLast = if (effectiveOutcome != l.outcome) l.copy(outcome = effectiveOutcome) else l
+        recordLast(turn.chatId, effectiveLast, turn.createdAtMillis)
+      }
       saved.copy(id = id)
     }
   }
@@ -427,6 +452,8 @@ class AssistChatStore internal constructor(
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
+  /** G2-02: requestId chiuse dal watchdog con `timeout` prima del `finally` di `saveTextTurn` (solo ID, zero contenuto). */
+  private val hostTimeouts = bounded<Boolean>()
   private val pendingFileAdmission = ThreadLocal<PendingAdmission>()
   private val lastReadyGeneration = ThreadLocal<Long>()
 

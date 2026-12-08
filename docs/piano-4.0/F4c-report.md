@@ -185,3 +185,22 @@ Nel giro 2 di revisione indipendente, [F4c-verifica1-opus.md](revisioni/F4c-veri
 | **UI (`AssistFileChatUiTest.changePagesShowsInfoNotError`)** | **Chiuso** | Allineata l'asserzione su `FluidInlineMessage` a `useUnmergedTree = true` (come nella prova successiva dello stesso file): 19/19 PASS. |
 
 - **Audit nomi `@Test` dopo Giro 2:** **46** metodi `@Test` aggiunti complessivamente rispetto a `origin/main`; lunghezza massima **41 caratteri** (`cancelDuringModelCountsOnceAndUpdatesLast`, tutti `< 50` caratteri).
+- **Suite completa 3 moduli su `2f37d82` (`pampai-f4c-full-tests-g3`, XML freschi `--rerun`):**
+  - `:core-assistant`: **868/868** PASS (116 XML, 0 fail/err/skip/stale)
+  - `:feature-assistant`: **182/182** PASS (35 XML, 0 fail/err/skip/stale)
+  - `:app`: **105/105** PASS (13 XML, 0 fail/err/skip/stale)
+  - **Totale: 1.155/1.155 PASS** (164 XML freschi, 0 stale).
+
+---
+
+## 10. Giro 3 di revisione indipendente (`2f37d82`) — Chiusura finale (`R3-01`, `G2-01`, `G2-02`)
+
+Nel giro 3, [F4c-verifica2-opus.md](revisioni/F4c-verifica2-opus.md) ha confermato la chiusura di tutti i punti `G2-01`..`G2-10` segnalando un solo regresso chirurgico (**`R3-01`**), mentre [F4c-verifica2-sol.md](revisioni/F4c-verifica2-sol.md) ha chiuso staticamente `G2-03`–`G2-08` lasciando aperti due soli bloccanti (**`G2-01`** eco D-24 su campo breve / «Ferma» e **`G2-02`** «Ferma» su chat con turno precedente) più due rifiniture (`G2-09`, `G2-10`). Tutte chiuse in questo commit:
+
+| Rilievo | Esito | Intervento e verifica |
+|---|---|---|
+| **Opus R3-01 (Regresso, Gemini 404 `MODEL_UNAVAILABLE`)** | **Chiuso** | In `PampaiAssistTranscriber.transcribeGeminiSinglePost`, il ripiego esplicito su `FALLBACK_TRANSCRIBE_MODEL` accetta ora `BadReason.GENERIC` **e** `BadReason.MODEL_UNAVAILABLE` (HTTP 404 reale di Gemini `models/… is not found for API version v1beta`), continuando a bloccare `BLOCKED` (`NoSpeech`, 1 POST), `CONTEXT_TOO_LONG` e `TOOL_USE_FAILED`. Estesa `gemini400WithCapOneSendsSinglePost` con prova HTTP 404 reale di Gemini e cap 2 (1 POST primario + 1 POST fallback → trascrizione riuscita). |
+| **Sol G2-01 + G2-02 (Unico proprietario per chat testo v5: 0 eco nel WAL, 0 doppio conteggio, coerenza `timeout`)** | **Chiuso** | In `AssistChatStore.put`, per una chat di testo v5 già creata (`record.text && old != null`), `put` aggiorna **solo** `ready`/`untrusted` senza mai incrementare `questions` né scrivere `record.last` grezzo di `recordTextChat` in Room o nel WAL (`AssistExecutor.saveTextTurn` → `appendTurn` in `NonCancellable` è l'unico proprietario di `turns`, `questions`, `title` e `last*`). Per il watchdog `Timeout`, `AssistChatStore` allinea `outcome`/`lastOutcome = "timeout"` in entrambi gli ordini (`hostTimeouts` + `updateTurnOutcome`/`updateLastOutcome`). In `AssistExecutor.scrubFieldEcho`: estrazione ancorata in coda `FIELD_TRAILING_BLOCK_REGEX` (immune a tag `<field-…>` esca nella domanda), redazione di blocchi aperti/troncati (`<field-FENCE>…$`), soglia campo intero ridotta a 4 char (con confini di parola sotto 8 char; righe ≥ 8 char) così anche `"Codice 347"` è spogliato. Prove estese: `fieldD24SentOnceNeverStored` (campo breve + tag esca + «Ferma» con eco nuda/troncata su WAL reale + verifica `beforePut`) e `cancelDuringModelCountsOnceAndUpdatesLast` (chat nuova `0→1`, chat con turno A `1→2`, watchdog `timeout` `2→3`). |
+| **Sol G2-09 + Opus N3-3 (`TextLanguageDetector`)** | **Chiuso** | Rimossi `，。？！` da `CHINESE_HINT_CHARS` e `धन्यवाद`/`आज` da `HINDI_WORDS`. Aggiunti `"勅使河原。"` e `"धन्यवाद नेपाल"` in `detectorRejectsAmbiguousAndUnicodeDigits`. |
+| **Sol G2-10 (`fil` a 3 lettere verso Whisper)** | **Chiuso** | `PampaiAssistTranscriber.providerLanguage` mappa `fil → tl` (ISO-639-1 2 lettere) e restituisce `null` per altri codici non a 2 lettere su Groq/OpenRouter, preservando `call.language` (`"fil"`) in `AiAssistTranscript.language`. Verificato in `whisperNormalizesRegionalLanguageTag`. |
+| **Sol G2-04 + Opus N3-4 (Barriera test + commento)** | **Chiuso** | Aggiunta `assertTrue` sulla riserva committata in `cancelBeforeDispatchKeepsCapIntact` e allineato il commento su `inserted == null` in `AssistExecutor.saveTextTurn`. |

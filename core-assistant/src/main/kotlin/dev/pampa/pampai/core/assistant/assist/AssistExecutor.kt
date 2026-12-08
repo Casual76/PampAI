@@ -596,7 +596,7 @@ class AssistExecutor internal constructor(
     // `AssistChatStore.put` (e se `recordTextChat` arriva prima su «Ferma», `recordLast` non raddoppia `questions`).
     val last = AiAssistChatLast(AiAssistRedaction.scrub(question), AiAssistRedaction.scrub(safeAnswer), outcome, call.requestId)
     return try {
-      store.appendTurn(
+      val inserted = store.appendTurn(
         AssistChatTurnEntity(
           chatId = chat.chatId,
           seq = 0,
@@ -612,7 +612,9 @@ class AssistExecutor internal constructor(
         last = last,
         title = title,
       )
-      // Null: la chat e' stata tolta/revocata mentre la domanda finiva; non va ricreata ne' trattata come errore disco.
+      // Opus N3-4: `inserted == null` significa che la chat e' stata tolta/revocata mentre la domanda finiva;
+      // non va ricreata ne' trattata come errore disco (coerente con `saveTurn` v4).
+      if (inserted == null) return true
       true
     } catch (ignored: Throwable) {
       false
@@ -620,32 +622,33 @@ class AssistExecutor internal constructor(
   }
 
   /**
-   * G2-01 (D-24): se il turno al modello includeva un blocco `<field-FENCE>…</field-FENCE>`, spoglia dalla risposta
-   * persistita sia i marcatori `<field-FENCE>…</field-FENCE>` sia un'eventuale eco letterale del testo del campo
-   * (intero o singola riga >= 12 caratteri) cosi' il contenuto del campo non entra mai in Room, WAL o turni successivi.
+   * G2-01 (D-24): se il turno al modello includeva il blocco `<field-FENCE>…</field-FENCE>` montato dall'host in coda
+   * a `prompt.user`, spoglia dalla risposta persistita:
+   * - blocchi `<field-FENCE>…</field-FENCE>` completi, blocchi aperti e troncati (`<field-FENCE>…$`) e tag orfani;
+   * - eco letterali dell'intero campo (anche breve, >= 4 caratteri, con confini di parola sotto 8 caratteri) e di ogni
+   *   sua riga significativa (>= 8 caratteri), cosi' il contenuto del campo non entra mai in Room, WAL o turni successivi.
    */
   private fun scrubFieldEcho(answer: String, prompt: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt?): String {
     if (answer.isEmpty() || prompt == null) return answer
-    val user = prompt.user
-    val openMatch = FIELD_OPEN_REGEX.find(user) ?: return answer
-    val fence = openMatch.groupValues[1]
-    val closeTag = "</field-$fence>"
-    val bodyStart = openMatch.range.last + 1
-    val bodyEnd = user.indexOf(closeTag, bodyStart)
-    if (bodyEnd < 0) return answer
-    val fieldText = user.substring(bodyStart, bodyEnd).trim()
+    val match = FIELD_TRAILING_BLOCK_REGEX.find(prompt.user) ?: return answer
+    val fence = match.groupValues[1]
+    val fieldText = match.groupValues[2].trim()
     val escapedFence = Regex.escape(fence)
     var out = answer
       .replace(Regex("(?s)<field-$escapedFence>.*?</field-$escapedFence>"), FIELD_REDACTED_PLACEHOLDER)
-      .replace("<field-$fence>", "")
-      .replace(closeTag, "")
-    if (fieldText.length >= FIELD_ECHO_MIN_CHARS) {
-      out = out.replace(fieldText, FIELD_REDACTED_PLACEHOLDER)
+      .replace(Regex("(?s)<field-$escapedFence>.*$"), FIELD_REDACTED_PLACEHOLDER)
+      .replace("</field-$fence>", "")
+    if (fieldText.length >= FIELD_SHORT_MIN_CHARS) {
+      out = if (fieldText.length >= FIELD_LINE_MIN_CHARS) {
+        out.replace(fieldText, FIELD_REDACTED_PLACEHOLDER)
+      } else {
+        out.replace(Regex("(?<![\\p{L}\\p{N}_])${Regex.escape(fieldText)}(?![\\p{L}\\p{N}_])"), FIELD_REDACTED_PLACEHOLDER)
+      }
     }
     if (fieldText.isNotEmpty()) {
       fieldText.lineSequence()
         .map { it.trim() }
-        .filter { it.length >= FIELD_ECHO_MIN_CHARS }
+        .filter { it.length >= FIELD_LINE_MIN_CHARS }
         .distinct()
         .sortedByDescending { it.length }
         .forEach { line -> out = out.replace(line, FIELD_REDACTED_PLACEHOLDER) }
@@ -914,8 +917,9 @@ class AssistExecutor internal constructor(
     private const val TOOL_TIMEOUT_MILLIS = 30_000L
     private const val FINAL_RESERVE_MILLIS = 15_000L
     private const val MAX_TOKEN_KEYS = 64
-    private val FIELD_OPEN_REGEX = Regex("<field-([0-9a-f]{12})>")
-    private const val FIELD_ECHO_MIN_CHARS = 12
+    private val FIELD_TRAILING_BLOCK_REGEX = Regex("\\n\\n<field-([0-9a-f]{12})>\\n([\\s\\S]*)\\n</field-\\1>\\z")
+    private const val FIELD_SHORT_MIN_CHARS = 4
+    private const val FIELD_LINE_MIN_CHARS = 8
     private const val FIELD_REDACTED_PLACEHOLDER = "[testo del campo non salvato]"
 
     /** Un'etichetta di lingua BCP-47 corta: `it`, `en`, `fil`, `en-GB`, `pt-BR`, `zh-Hant`. Niente altro. */

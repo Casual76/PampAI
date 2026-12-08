@@ -809,6 +809,46 @@ class AssistDictationEndToEndTest {
         dbBlocked.close()
         serverBlocked.close()
       }
+
+      // R3-01 (Opus giro 3): HTTP 404 reale di Gemini (`BadReason.MODEL_UNAVAILABLE`) ripiega su FALLBACK_TRANSCRIBE_MODEL con cap >= 2!
+      val notFoundPrimary = AtomicInteger()
+      val notFoundFallback = AtomicInteger()
+      val server404 = dev.pampa.pampai.core.assistant.runtime.TinyHttpServer()
+      server404.handle("/models/gemini-3.5-transcribe:generateContent") { _, r ->
+        notFoundPrimary.incrementAndGet()
+        r.reply(404, """{"error":{"code":404,"message":"models/gemini-3.5-transcribe is not found for API version v1beta","status":"NOT_FOUND"}}""")
+      }
+      server404.handle("/models/${dev.antigravity.fluidengine.ai.provider.GeminiProvider.FALLBACK_TRANSCRIBE_MODEL}:generateContent") { _, r ->
+        notFoundFallback.incrementAndGet()
+        r.reply(200, """{"candidates":[{"content":{"parts":[{"text":"trascritto dal ripiego flash"}]}}]}""")
+      }
+      val db404 = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+      try {
+        val budgets404 = RuntimeBudgetCoordinator(BudgetLedger(db404), db404, freeOnly, clock = { now.get() })
+        val cap404 = SpendCapCoordinator(
+          settings = mockk(relaxed = true),
+          budgets = budgets404,
+          durableDao = { db404.durable() },
+          clock = { now.get() },
+          readPersistedCap = { 2 },
+          writePersistedCap = {},
+        )
+        cap404.setDailyRequestCap(2)
+        val gem404 = dev.antigravity.fluidengine.ai.provider.GeminiProvider(
+          http = dev.antigravity.fluidengine.ai.net.AiHttp("test-agent"),
+          apiKey = "chiave-di-prova-gemini",
+          baseUrl = server404.base,
+        )
+        val ready404 = ReadyProvider(gem404, "gemini-3.6-flash", "gemini-3.5-transcribe", "gemini-3.6-flash")
+        val k404 = DictationKit(sttProviders = { listOf(ready404) }, now = now, budgets = budgets404)
+        val ok404 = k404.transcriber.transcribe(call)
+        assertEquals("trascritto dal ripiego flash", ok404.text)
+        assertEquals("1 POST sul primario 404", 1, notFoundPrimary.get())
+        assertEquals("1 POST sul fallback flash", 1, notFoundFallback.get())
+      } finally {
+        db404.close()
+        server404.close()
+      }
     } finally {
       server.close()
     }
@@ -837,6 +877,13 @@ class AssistDictationEndToEndTest {
     val trGem = kGem.transcriber.transcribe(AiAssistTranscription("rm", caller, f, AiAssistDictation.Wav, f.length(), "en-GB", emptyList(), "", 30_000L))
     assertEquals("en-GB", gemini.calls.single().options.language)
     assertEquals("en-GB", trGem.language)
+
+    // G2-10: codice a 3 lettere `fil` -> Whisper riceve `tl` (ISO-639-1 a 2 lettere), ma la risposta preserva `fil`.
+    val groqFil = FakeSttProvider(ProviderId.GROQ)
+    val kFil = DictationKit(sttProviders = { listOf(groqFil.ready) })
+    val trFil = kFil.transcriber.transcribe(AiAssistTranscription("rf", caller, f, AiAssistDictation.Wav, f.length(), "fil", emptyList(), "", 30_000L))
+    assertEquals("tl", groqFil.calls.single().options.language)
+    assertEquals("fil", trFil.language)
   }
 
   /** Sol #8: 429 mette Groq in cooldown durevole -> secondo WAV (stesso MIME audio/wav) salta Groq; errore DB blocca failover. */
@@ -994,6 +1041,7 @@ class AssistDictationEndToEndTest {
       // Lascia che reserve() committi e la coroutine si accodi su blockingIo prima di cancellare.
       val deadline = System.currentTimeMillis() + 5_000
       while (db.durable().attempts(0L, Long.MAX_VALUE).size < 2 && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      assertTrue("seconda riserva committata prima del cancel", db.durable().attempts(0L, Long.MAX_VALUE).size >= 2)
       trJob.cancel()
       releaseDispatch.countDown()
       trJob.join()
