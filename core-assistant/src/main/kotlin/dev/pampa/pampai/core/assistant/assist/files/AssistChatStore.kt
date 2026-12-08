@@ -75,6 +75,8 @@ interface AssistPendingDeletes {
  *   l'ordine e' quello dei turni (`assist_chat_turns.seq`), poi l'ora.
  * - Mai nomi di file, `chatId`, percorsi o testi nei log (SEC-35): [discard] scrive al piu' un messaggio fisso col solo
  *   tipo d'eccezione.
+ * - **F12.pampai.19 · i fili importati** ([runImportWrite]): stesso lucchetto, una transazione, e nessun import durante
+ *   una revoca o una cancellazione delle chat dell'app ([beginOwnerClear]) o di tutte ([beginAllClear]).
  */
 @Singleton
 class AssistChatStore internal constructor(
@@ -455,6 +457,9 @@ class AssistChatStore internal constructor(
   private var minForAll = 0L
   private val minByOwner = HashMap<String, Long>()
   private val revoking = HashMap<String, Int>()
+  /** F12.pampai.19: le cancellazioni delle chat in corso, per app e di tutte (sotto [guardLock]). */
+  private val clearingOwner = HashMap<String, Int>()
+  private var clearingAll = 0
   private val gates = HashMap<String, () -> Boolean>()
   private val chatGenerations = bounded<Long>()
   private val removed = bounded<Boolean>()
@@ -589,7 +594,64 @@ class AssistChatStore internal constructor(
     forget(chatId)
     database().withTransaction {
       deleteTurns(chatId)
+      // F12.pampai.19: anche il filo importato della chat (difesa in profondita' oltre a `ON DELETE CASCADE`).
+      database().assistImportedThreads().deleteByChatId(chatId)
       delete(chatId)
+    }
+  }
+
+  // ── F12.pampai.19 · i fili importati (`assist_import`, P-04) ──────────────────────────────────────────────────
+
+  /**
+   * «Togli la cronologia» / «Dimentica l'app» di [owner] comincia a togliere le chat (`AssistChatRepository.deleteAppChats`):
+   * finche' non finisce ([endOwnerClear]) nessun filo di [owner] si importa. Prende il lucchetto delle scritture: un import
+   * gia' in transazione finisce prima, e la lista delle chat da togliere letta dopo lo contiene.
+   */
+  fun beginOwnerClear(owner: String) {
+    synchronized(this) {
+      synchronized(guardLock) { clearingOwner[owner] = (clearingOwner[owner] ?: 0) + 1 }
+    }
+  }
+
+  /** Fine di [beginOwnerClear] (in un `finally`). */
+  fun endOwnerClear(owner: String) {
+    synchronized(guardLock) {
+      val left = (clearingOwner[owner] ?: 1) - 1
+      if (left <= 0) clearingOwner.remove(owner) else clearingOwner[owner] = left
+    }
+  }
+
+  /** «Svuota tutto» comincia (`AssistChatRepository.deleteAllChats`): nessun filo di nessuna app si importa. */
+  fun beginAllClear() {
+    synchronized(this) {
+      synchronized(guardLock) { clearingAll++ }
+    }
+  }
+
+  /** Fine di [beginAllClear] (in un `finally`). */
+  fun endAllClear() {
+    synchronized(guardLock) { if (clearingAll > 0) clearingAll-- }
+  }
+
+  /**
+   * La scrittura di un filo importato di [owner] (`PampaiAssistChatImporter.saveComplete`): dopo l'avvio dei dati (PA-22:
+   * se non arrivano lancia, e l'engine risponde `save_failed`), sotto il lucchetto delle scritture (lo stesso di [put],
+   * [appendTurn], [deleteChatRow] e della guardia delle revoche) e in **una** transazione. Lancia anche durante una
+   * revoca («Dimentica l'app») o una cancellazione delle chat di [owner] o di tutte: un filo che verrebbe tolto un istante
+   * dopo non si conferma mai all'app. Il si' dell'app ([gates]) non conta: l'engine ammette l'import con `ScopeImport`
+   * purche' l'app non sia bloccata, anche dopo «Dimentica l'app».
+   */
+  internal fun <T> runImportWrite(owner: String, block: suspend (PampaiDatabase) -> T): T {
+    check(ensureUsable()) { "dati non pronti" }
+    return synchronized(this) {
+      val busy = synchronized(guardLock) {
+        (revoking[owner] ?: 0) > 0 || (clearingOwner[owner] ?: 0) > 0 || clearingAll > 0
+      }
+      check(!busy) { "revoca o cancellazione in corso" }
+      runBlocking(io) {
+        val db = database()
+        db.withTransaction { block(db) }
+      }
     }
   }
 

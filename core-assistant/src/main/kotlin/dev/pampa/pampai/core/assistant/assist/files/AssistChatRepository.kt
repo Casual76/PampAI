@@ -42,22 +42,34 @@ class AssistChatRepository internal constructor(
 
   /** Toglie tutte le chat di [packageName] con le copie e i turni. Restituisce quante. */
   suspend fun deleteAppChats(packageName: String): Int = AssistDurable.run {
-    store.advanceOwnerGeneration(packageName)
-    var removed = 0
-    for (chat in store.chatsOf(packageName)) {
-      if (removeChat(chat.chatId)) removed++
+    // F12.pampai.19: finche' le chat dell'app vanno via nessun suo filo si importa (e si conferma) in mezzo.
+    store.beginOwnerClear(packageName)
+    try {
+      store.advanceOwnerGeneration(packageName)
+      var removed = 0
+      for (chat in store.chatsOf(packageName)) {
+        if (removeChat(chat.chatId)) removed++
+      }
+      removed
+    } finally {
+      store.endOwnerClear(packageName)
     }
-    removed
   }
 
   /** Toglie tutte le chat dei file di tutte le app («Svuota tutto» di «Dalle app»). Restituisce quante. */
   suspend fun deleteAllChats(): Int = AssistDurable.run {
-    store.advanceAllGeneration()
-    var removed = 0
-    for (chat in store.chats()) {
-      if (removeChat(chat.chatId)) removed++
+    // F12.pampai.19: anche i fili importati, e nessun import confermato mentre si svuota.
+    store.beginAllClear()
+    try {
+      store.advanceAllGeneration()
+      var removed = 0
+      for (chat in store.chats()) {
+        if (removeChat(chat.chatId)) removed++
+      }
+      removed
+    } finally {
+      store.endAllClear()
     }
-    removed
   }
 
   /** L2: «Dimentica l'app» comincia (per `AssistRevocationCoordinator`). */

@@ -93,32 +93,38 @@ class AssistRevocationCoordinator internal constructor(
     } catch (t: Throwable) {
       errors += "chats_guard" to t
     }
+    val allowed = { runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false) }
+    // F12.pampai.19: la guardia delle chat resta alzata fino a dopo la cancellazione delle chat ([onForgetChats]), cosi'
+    // fra `forget` e la cancellazione non c'e' una finestra in cui un filo importato si salva, si conferma all'app e
+    // sparisce un istante dopo.
     try {
-      if (assistHost != null) {
-        try {
-          assistHost.forget(packageName)
-        } catch (t: Throwable) {
-          errors += "consents" to t
+      try {
+        if (assistHost != null) {
+          try {
+            assistHost.forget(packageName)
+          } catch (t: Throwable) {
+            errors += "consents" to t
+          }
         }
+      } finally {
+        historyStore.endForget(packageName, allowed)
+      }
+      try {
+        historyStore.deleteApp(packageName)
+      } catch (t: Throwable) {
+        errors += "history" to t
+      }
+      try {
+        onForgetChats(packageName)
+      } catch (t: Throwable) {
+        errors += "chats" to t
       }
     } finally {
-      val allowed = { runCatching { host().consents.appConsent(packageName) == AiAssistConsentState.Allowed }.getOrDefault(false) }
-      historyStore.endForget(packageName, allowed)
       try {
         onEndForgetChats(packageName, allowed)
       } catch (t: Throwable) {
         errors += "chats_guard" to t
       }
-    }
-    try {
-      historyStore.deleteApp(packageName)
-    } catch (t: Throwable) {
-      errors += "history" to t
-    }
-    try {
-      onForgetChats(packageName)
-    } catch (t: Throwable) {
-      errors += "chats" to t
     }
     try {
       memoryRepository.forgetFromApp(packageName)

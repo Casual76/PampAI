@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.assist
 import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistExecutor
@@ -24,6 +25,7 @@ import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
+import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -39,7 +41,8 @@ import javax.inject.Singleton
  * (`AiAssistFileHost`: il registro `assist_chats`, l'archivio delle copie di PampAI, il taglio di PdfBox, il lettore
  * degli indirizzi dell'engine, il modello dei file). F12.pampai.4c: il protocollo 5 completo — chat di testo
  * (`AiAssistTextChats` sullo stesso [AssistChatStore]) e dettatura (`AiAssistDictationHost`: [PampaiAssistTranscriber],
- * [PampaiAssistAudioTemps], [PampaiAssistDictationReceipts]).
+ * [PampaiAssistAudioTemps], [PampaiAssistDictationReceipts]). F12.pampai.19: l'archivio delle conversazioni importate
+ * (`assist_import`, P-04: [PampaiAssistChatImporter]) per il provider ([chatImporter]).
  *
  * Costruirlo non apre il database ne' costruisce l'esecutore: il primo `assist_ask` lo fa ([dagger.Lazy]); le parti dei
  * file, delle chat di testo e della dettatura nascono solo con l'ospite, e i registri non toccano il database prima
@@ -60,6 +63,8 @@ class PampaiAssistHosting internal constructor(
   private val texts: (() -> AiAssistTextChats)? = null,
   /** F12.pampai.4c: la dettatura (protocollo 5), costruita solo con l'ospite; null: niente dettatura. */
   private val dictation: (() -> AiAssistDictationHost)? = null,
+  /** F12.pampai.19: l'archivio delle conversazioni importate (`assist_import`), costruito alla prima chiamata; null: niente import. */
+  private val importer: (() -> AiAssistChatImporter)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -76,6 +81,7 @@ class PampaiAssistHosting internal constructor(
     transcriber: dagger.Lazy<PampaiAssistTranscriber>,
     audioTemps: dagger.Lazy<PampaiAssistAudioTemps>,
     dictationReceipts: dagger.Lazy<PampaiAssistDictationReceipts>,
+    importer: dagger.Lazy<PampaiAssistChatImporter>,
   ) : this(
     context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
     files = {
@@ -97,6 +103,7 @@ class PampaiAssistHosting internal constructor(
         receipts = dictationReceipts.get(),
       )
     },
+    importer = { importer.get() },
   )
 
   private val hostLazy = lazy {
@@ -113,6 +120,14 @@ class PampaiAssistHosting internal constructor(
   }
 
   val host: AiAssistHost by hostLazy
+
+  private val importerLazy = lazy { importer?.invoke() }
+
+  /**
+   * F12.pampai.19 · L'archivio delle conversazioni importate, per `negotiate` e `assist_import` del provider: si
+   * costruisce alla prima chiamata e non apre il database (PA-22: lo apre la prima scrittura, dopo l'avvio dei dati).
+   */
+  val chatImporter: AiAssistChatImporter? by importerLazy
 
   /** L9: l'ospite c'e' gia' (la sua pulizia di quando nasce e' gia' passata). */
   val hostBuilt: Boolean get() = hostLazy.isInitialized()

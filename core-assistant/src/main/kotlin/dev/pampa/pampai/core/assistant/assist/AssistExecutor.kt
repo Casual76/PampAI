@@ -968,11 +968,36 @@ class AssistExecutor internal constructor(
     val createdAtMillis: Long,
     val doneTurns: List<AssistChatTurnEntity>,
   ) {
+    /**
+     * F12.pampai.19: un turno importato puo' avere solo la domanda (un `User` senza risposta) o solo la risposta (un
+     * `Assistant` senza domanda). Allora lo scambio porta i suoi messaggi ([Exchange.messages]) e la storia non manda mai
+     * al modello un `Message.User("")` o un `Message.Assistant("")`; un turno vuoto del tutto si salta.
+     */
     fun toConversation(providerId: dev.antigravity.fluidengine.ai.provider.ProviderId): Conversation {
       val conversation = Conversation(AssistToolContexts.NO_CONVERSATION, createdAtMillis)
       doneTurns.forEach { t ->
-        val question = t.fence?.takeIf { t.untrusted }?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
-        conversation.exchanges += Exchange(question, t.answer, emptyList(), providerId, t.createdAtMillis, fence = t.fence?.takeIf { t.untrusted })
+        val hasQuestion = t.question.isNotBlank()
+        val hasAnswer = t.answer.isNotBlank()
+        if (!hasQuestion && !hasAnswer) return@forEach
+        val fence = t.fence?.takeIf { t.untrusted }
+        val question = if (!hasQuestion) {
+          ""
+        } else {
+          fence?.let { f -> "<request-$f>\n${t.question}\n</request-$f>" } ?: t.question
+        }
+        conversation.exchanges += when {
+          hasQuestion && hasAnswer -> Exchange(question, t.answer, emptyList(), providerId, t.createdAtMillis, fence = fence)
+          hasQuestion -> Exchange(
+            question, "", emptyList(), providerId, t.createdAtMillis,
+            messages = listOf(dev.antigravity.fluidengine.ai.provider.Message.User(question)),
+            fence = fence,
+          )
+          else -> Exchange(
+            "", t.answer, emptyList(), providerId, t.createdAtMillis,
+            messages = listOf(dev.antigravity.fluidengine.ai.provider.Message.Assistant(text = t.answer)),
+            fence = fence,
+          )
+        }
       }
       return conversation
     }
