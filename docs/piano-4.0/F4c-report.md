@@ -316,3 +316,11 @@ Nella prima QA su dispositivo reale ([F4c-qa-tabs9.md](revisioni/F4c-qa-tabs9.md
 **Correzione applicata:**
 - In `AssistFileChatRoute.kt`, per `state.isText == true`, passato a `FluidAssistToolsNotice` un `FluidAssistFileStrings` dedicato (IT/EN via `fluidLanguage()`) che spiega il blocco strumenti sul testo proveniente da un'altra app senza mai citare alcun file.
 - In `AssistTextChatUiTest.textChatRouteHidesFileUiAndSends`, aggiunta l'asserzione che l'avviso strumenti mostri «Questa chat è iniziata in …» e che la parola `"file"` abbia **0 occorrenze** in tutta la schermata.
+- **Suite completa 3 moduli su `b23b03d` (`pampai-f4c-full-tests-b23b03d`, XML freschi `--rerun`):**
+  - `:core-assistant`: **868/868** PASS (116 XML, 0 fail/err/skip/stale)
+  - `:feature-assistant`: **182/182** PASS (35 XML, 0 fail/err/skip/stale)
+  - `:app`: **105/105** PASS (13 XML, 0 fail/err/skip/stale)
+  - **Totale: 1.155/1.155 PASS** (164 XML freschi, 0 stale).
+- **Doppio `SI UNISCE` unanime sul micro-delta post-QA `b23b03da71e5fc341f4fceb0c357f058ac2a0380`:**
+  - Critico indipendente n. 1 (Sol `xhigh`): **`SI UNISCE`** ([F4c-verifica10-sol.md](revisioni/F4c-verifica10-sol.md))
+  - Critico indipendente n. 2 (Opus 5.5 `high`): **`SI UNISCE`** ([F4c-verifica10-opus.md](revisioni/F4c-verifica10-opus.md))
