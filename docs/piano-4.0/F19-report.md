@@ -136,7 +136,7 @@ Tutto da `gradle-slots`, `--max-workers=2`, `-Ppampai.buildRoot=D:/pampai-build/
 | Giro | Esito |
 |---|---|
 | Compilazione `:core-assistant`, `:feature-assistant`, `:app` (main + test) | PASS (`13.json` esportato) |
-| Mirati (11 classi nei 3 moduli) | 104 prove, **103 PASS, 1 FAIL**: `AssistImportUiTest.fromAppsShowsImportedChatWithoutFiles` (il sottotitolo di `FluidScreen` compare due volte: `onNodeWithText` → `onAllNodesWithText(...).onFirst()`, corretto nella prova) |
+| Mirati (11 classi nei 3 moduli: 51 + 24 + 16) | 91 prove, **90 PASS, 1 FAIL**: `AssistImportUiTest.fromAppsShowsImportedChatWithoutFiles` (il sottotitolo di `FluidScreen` compare due volte: `onNodeWithText` → `onAllNodesWithText(...).onFirst()`, corretto nella prova) |
 | Suite completa `:app` | **109/109 PASS** |
 | Suite completa `:feature-assistant` | 184 prove, **183 PASS, 1 FAIL**: `AssistFileChatUiTest.changePagesShowsInfoNotError` (prova di .4b, verde nel giro mirato con lo stesso codice) |
 | Rigiro `AssistFileChatUiTest` | **19/19 PASS** |
