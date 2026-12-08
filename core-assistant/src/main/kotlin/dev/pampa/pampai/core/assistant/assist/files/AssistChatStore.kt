@@ -335,25 +335,31 @@ class AssistChatStore internal constructor(
     turn: AssistChatTurnEntity,
     last: AiAssistChatLast? = null,
     title: String? = null,
+    clearAnswerOnTimeout: Boolean = false,
   ): AssistChatTurnEntity? = mutate {
     database().withTransaction {
       val chat = get(turn.chatId) ?: return@withTransaction null
       val existing = turn.requestId?.let { turnByRequestId(turn.chatId, it) }
       if (existing != null) return@withTransaction existing
       val seq = lastSeq(turn.chatId) + 1
-      // G2-02: se il watchdog dell'host aveva gia' chiuso questa requestId con `timeout` prima del `finally` di
-      // `saveTextTurn`, applica sempre `timeout` (anche se l'esecutore aveva appena finito con `done` a ridosso della scadenza).
+      // G2-02 + G2-01: se il watchdog dell'host aveva gia' chiuso questa requestId con `timeout` prima del `finally`
+      // di `saveTextTurn`, applica sempre `timeout` (anche su esito locale `done`) e, se il turno includeva un blocco
+      // `<field-…>` (`clearAnswerOnTimeout`), non persiste alcuna risposta parziale ne' in turno ne' in `lastAnswer`.
       val watchdogTimedOut = turn.requestId?.let { reqId ->
         synchronized(hostTimeouts) { hostTimeouts.remove("${turn.chatId}|$reqId") == true }
       } == true
       val effectiveOutcome = if (watchdogTimedOut) AiAssistError.Timeout else turn.outcome
-      val saved = turn.copy(id = 0L, seq = seq, outcome = effectiveOutcome)
+      val effectiveAnswer = if (watchdogTimedOut && clearAnswerOnTimeout) "" else turn.answer
+      val saved = turn.copy(id = 0L, seq = seq, answer = effectiveAnswer, outcome = effectiveOutcome)
       val id = insertTurn(saved)
       if (chat.text && chat.title == null && !title.isNullOrBlank()) {
         setTitleIfAbsent(turn.chatId, title)
       }
       last?.let { l ->
-        val effectiveLast = if (effectiveOutcome != l.outcome) l.copy(outcome = effectiveOutcome) else l
+        val effectiveLast = l.copy(
+          answer = if (watchdogTimedOut && clearAnswerOnTimeout) "" else l.answer,
+          outcome = effectiveOutcome,
+        )
         recordLast(turn.chatId, effectiveLast, turn.createdAtMillis)
       }
       saved.copy(id = id)

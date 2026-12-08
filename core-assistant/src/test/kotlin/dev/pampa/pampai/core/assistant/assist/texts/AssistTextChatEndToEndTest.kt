@@ -492,7 +492,58 @@ class AssistTextChatEndToEndTest {
     assertFalse("lastAnswer senza prefisso campo su Ferma", after3.lastAnswer.orEmpty().contains(cancelPrefix))
     assertEquals("risposta parziale di turno interrotto con campo non salvata", "", k.store.turns(chatId).last().answer)
 
-    // 5. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
+    // 5. G2-01 + G2-02 incrociati: campo `ALFA-8927-ZETA` con modello che chiude con `done` emettendo il solo prefisso
+    //    nudo `ALFA-8927` (`Ho letto ALFA-8927 e rispondo alla domanda.`) in entrambi gli ordini del watchdog:
+    //    (a) `put(timeout)` prima di `appendTurn(done)` e (b) `appendTurn(done)` prima di `put(timeout)` — ZERO tracce di
+    //    `ALFA-8927` in `assist_chat_turns`, `lastAnswer` o nel WAL!
+    val promptField = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistWriting.prompt(
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask(
+        dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTask.KindAnswer,
+        "Rispondi alla domanda",
+      ),
+      field = cancelField,
+    )
+    val scrubbedDone = k.exec.executor.scrubFieldEcho("Ho letto $cancelPrefix e rispondo alla domanda.", promptField, "Rispondi alla domanda")
+    assertFalse("scrubFieldEcho toglie prefisso nudo anche su done", scrubbedDone.contains(cancelPrefix))
+    assertTrue("risposta di Aria conservata per D-05", scrubbedDone.contains("e rispondo alla domanda."))
+
+    // (a) put(timeout) prima di appendTurn(done, clearAnswerOnTimeout = true)
+    val reqWdBefore = "req-d24-wd-before"
+    k.store.put(
+      k.store.chat(chatId)!!.toRecord().copy(
+        questions = 4,
+        lastAtMillis = System.currentTimeMillis(),
+        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q4", "Ho letto $cancelPrefix", "timeout", reqWdBefore),
+      ),
+    )
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis(), origin = "app", question = "Q4", answer = scrubbedDone, outcome = "done", untrusted = false, fence = null, requestId = reqWdBefore),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q4", scrubbedDone, "done", reqWdBefore),
+      clearAnswerOnTimeout = true,
+    )
+    assertEquals("timeout", k.store.chat(chatId)!!.lastOutcome)
+    assertEquals("", k.store.chat(chatId)!!.lastAnswer)
+    assertEquals("", k.store.turns(chatId).last().answer)
+
+    // (b) appendTurn(done) ripulito prima di put(timeout)
+    val reqWdAfter = "req-d24-wd-after"
+    k.store.appendTurn(
+      AssistChatTurnEntity(chatId = chatId, seq = 0, createdAtMillis = System.currentTimeMillis() + 10L, origin = "app", question = "Q5", answer = scrubbedDone, outcome = "done", untrusted = false, fence = null, requestId = reqWdAfter),
+      last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", scrubbedDone, "done", reqWdAfter),
+      clearAnswerOnTimeout = true,
+    )
+    k.store.put(
+      k.store.chat(chatId)!!.toRecord().copy(
+        questions = 6,
+        lastAtMillis = System.currentTimeMillis() + 10L,
+        last = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast("Q5", "Ho letto $cancelPrefix", "timeout", reqWdAfter),
+      ),
+    )
+    assertEquals("timeout", k.store.chat(chatId)!!.lastOutcome)
+    assertFalse("lastAnswer senza prefisso in ordine append->put", k.store.chat(chatId)!!.lastAnswer.orEmpty().contains(cancelPrefix))
+    assertFalse("turn5.answer senza prefisso in ordine append->put", k.store.turns(chatId).last().answer.contains(cancelPrefix))
+
+    // 6. File DB + WAL (presenza asserita!) + SHM su disco contengono ZERO occorrenze di tutte le sentinelle e prefissi!
     val walFile = context.getDatabasePath("$dbName-wal")
     assertTrue("file WAL effettivamente presente su disco", walFile.isFile)
     val allSentinels = listOf(fieldSentinel, shortField, cancelField, cancelPrefix)

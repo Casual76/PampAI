@@ -219,3 +219,19 @@ Nel giro 4 su `b905e40`, [F4c-verifica3-opus.md](revisioni/F4c-verifica3-opus.md
 
 1. **Sol G2-01 (prefisso nudo del campo su turno interrotto da «Ferma»/watchdog):** in `AssistExecutor.saveTextTurn`, quando il turno include `<field-…>` (`FIELD_TRAILING_BLOCK_REGEX.containsMatchIn(call.prompt.user)`) e termina con esito non riuscito (`outcome != OutcomeDone`), la risposta parziale non viene persistita (`safeAnswer = ""`): nessun prefisso parziale (es. `ALFA-8927` di `ALFA-8927-ZETA`) può mai finire in `assist_chat_turns`, `lastAnswer` o nel WAL. Estesa `fieldD24SentOnceNeverStored` con il controesempio esatto `ALFA-8927-ZETA` / `Ho letto ALFA-8927`, attesa esplicita del 3° turno e asserzione di presenza del file `-wal`.
 2. **Sol G2-02 (watchdog `put(timeout)` prima di `appendTurn(done)`):** in `AssistChatStore.appendTurn`, tolta la restrizione `&& turn.outcome == Cancelled` su `watchdogTimedOut`: se l'host ha chiuso la richiesta per `timeout` prima dell'append, turno e `lastOutcome` diventano sempre `"timeout"` anche se il modello aveva appena chiuso con `done`. Estesa `cancelDuringModelCountsOnceAndUpdatesLast` verificando entrambi gli ordini (`put(timeout)` prima di `append(done)` e `append(done)` prima di `put(timeout)`).
+
+- **Suite completa 3 moduli su `02c2a97` (`pampai-f4c-full-tests-signoff`, XML freschi `--rerun`):**
+  - `:core-assistant`: **868/868** PASS (116 XML, 0 fail/err/skip/stale)
+  - `:feature-assistant`: **182/182** PASS (35 XML, 0 fail/err/skip/stale)
+  - `:app`: **105/105** PASS (13 XML, 0 fail/err/skip/stale)
+  - **Totale: 1.155/1.155 PASS** (164 XML freschi, 0 stale).
+
+---
+
+## 12. Giro 5 di revisione indipendente (`02c2a97`) — Chiusura incrocio watchdog+done su G2-01
+
+Nel giro 5 su `02c2a97`, [F4c-verifica4-opus.md](revisioni/F4c-verifica4-opus.md) ha confermato **`SI UNISCE`** e [F4c-verifica4-sol.md](revisioni/F4c-verifica4-sol.md) ha chiuso `G2-02`, lasciando un unico caso incrociato su `G2-01` (campo `ALFA-8927-ZETA`, modello che chiude con `done` emettendo il prefisso nudo `ALFA-8927` a ridosso del watchdog). Chiuso in entrambi gli ordini:
+
+- **`AssistExecutor.scrubFieldEcho`:** oltre a blocchi `<field-…>`, campo intero e righe, redige prima di qualunque scrittura (anche sul ramo `OutcomeDone`!) i token identificativi con cifre (≥ 4 char) e i prefissi/sottosequenze multi-segmento su `-`/`_` (≥ 6 char, es. `ALFA-8927` di `ALFA-8927-ZETA`) esclusivi del campo (assenti da `call.task.text`), preservando il resto della risposta di Aria (`D-05`).
+- **`AssistChatStore.appendTurn(..., clearAnswerOnTimeout = hasField)`:** quando il watchdog ha registrato `timeout` prima dell'append (`put(timeout) → appendTurn(done)`), azzera anche `answer` e `last.answer` (`""`) prima del primo commit Room.
+- **Prova aggiornata (`fieldD24SentOnceNeverStored`):** esercita esattamente `ALFA-8927-ZETA` / `"Ho letto ALFA-8927 e rispondo alla domanda."` in entrambi gli ordini del watchdog sul DB WAL reale (con `D-05` preservato sul successo ordinario e 0 occorrenze in DB/WAL/SHM).

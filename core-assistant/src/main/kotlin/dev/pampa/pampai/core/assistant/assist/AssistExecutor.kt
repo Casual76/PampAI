@@ -596,7 +596,7 @@ class AssistExecutor internal constructor(
     val safeAnswer = if (hasField && outcome != AiAssistHistoryEntry.OutcomeDone) {
       ""
     } else {
-      scrubFieldEcho(answer, call.prompt)
+      scrubFieldEcho(answer, call.prompt, question)
     }
     val title = AssistChatTitle.derive(AiAssistRedaction.scrub(question))
     // Sol #6 + G2-02: aggiorna `questions` e `last` atomicamente col turno anche per `OriginApp` (sotto la fila
@@ -619,6 +619,7 @@ class AssistExecutor internal constructor(
         ),
         last = last,
         title = title,
+        clearAnswerOnTimeout = hasField,
       )
       // Opus N3-4: `inserted == null` significa che la chat e' stata tolta/revocata mentre la domanda finiva;
       // non va ricreata ne' trattata come errore disco (coerente con `saveTurn` v4).
@@ -631,12 +632,18 @@ class AssistExecutor internal constructor(
 
   /**
    * G2-01 (D-24): se il turno al modello includeva il blocco `<field-FENCE>…</field-FENCE>` montato dall'host in coda
-   * a `prompt.user`, spoglia dalla risposta persistita:
+   * a `prompt.user`, spoglia dalla risposta persistita prima di qualunque scrittura in Room/WAL:
    * - blocchi `<field-FENCE>…</field-FENCE>` completi, blocchi aperti e troncati (`<field-FENCE>…$`) e tag orfani;
-   * - eco letterali dell'intero campo (anche breve, >= 4 caratteri, con confini di parola sotto 8 caratteri) e di ogni
-   *   sua riga significativa (>= 8 caratteri), cosi' il contenuto del campo non entra mai in Room, WAL o turni successivi.
+   * - eco letterali dell'intero campo (>= 4 char, con confini di parola sotto 8 char) e di ogni riga (>= 8 char);
+   * - token/prefissi identificativi esclusivi del campo (assenti da [question]): token con cifre >= 4 char e prefissi/
+   *   sottosequenze multi-segmento su `-`/`_` (es. `ALFA-8927` di `ALFA-8927-ZETA`) cosi' nemmeno una citazione parziale
+   *   del campo sul ramo `OutcomeDone` entra in Room o WAL, preservando il resto della risposta (`D-05`).
    */
-  private fun scrubFieldEcho(answer: String, prompt: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt?): String {
+  internal fun scrubFieldEcho(
+    answer: String,
+    prompt: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt?,
+    question: String = "",
+  ): String {
     if (answer.isEmpty() || prompt == null) return answer
     val match = FIELD_TRAILING_BLOCK_REGEX.find(prompt.user) ?: return answer
     val fence = match.groupValues[1]
@@ -647,22 +654,48 @@ class AssistExecutor internal constructor(
       .replace(Regex("(?s)<field-$escapedFence>.*$"), FIELD_REDACTED_PLACEHOLDER)
       .replace("</field-$fence>", "")
     if (fieldText.length >= FIELD_SHORT_MIN_CHARS) {
-      out = if (fieldText.length >= FIELD_LINE_MIN_CHARS) {
-        out.replace(fieldText, FIELD_REDACTED_PLACEHOLDER)
-      } else {
-        out.replace(Regex("(?<![\\p{L}\\p{N}_])${Regex.escape(fieldText)}(?![\\p{L}\\p{N}_])"), FIELD_REDACTED_PLACEHOLDER)
-      }
+      out = replaceFieldFragment(out, fieldText)
     }
     if (fieldText.isNotEmpty()) {
+      val fragments = LinkedHashSet<String>()
       fieldText.lineSequence()
         .map { it.trim() }
-        .filter { it.length >= FIELD_LINE_MIN_CHARS }
-        .distinct()
+        .filter { it.length >= FIELD_LINE_MIN_CHARS && !question.contains(it) }
+        .forEach(fragments::add)
+      // Token identificativi / composti con `-` o `_` (e loro prefissi/sottosequenze multi-segmento) esclusivi del campo.
+      FIELD_TOKEN_REGEX.findAll(fieldText).map { it.value }.forEach { token ->
+        val hasDigit = token.any { it.isDigit() }
+        if ((hasDigit && token.length >= FIELD_SHORT_MIN_CHARS) || token.length >= FIELD_LINE_MIN_CHARS) {
+          if (!question.contains(token)) fragments += token
+        }
+        val parts = token.split('-', '_')
+        if (parts.size >= 2) {
+          for (start in parts.indices) {
+            for (end in (start + 1) until parts.size) {
+              val sub = parts.subList(start, end + 1).joinToString("-")
+              val subUnd = parts.subList(start, end + 1).joinToString("_")
+              for (cand in listOf(sub, subUnd)) {
+                if (cand in token && cand.length >= FIELD_SUBTOKEN_MIN_CHARS && !question.contains(cand)) {
+                  fragments += cand
+                }
+              }
+            }
+          }
+        }
+      }
+      fragments
         .sortedByDescending { it.length }
-        .forEach { line -> out = out.replace(line, FIELD_REDACTED_PLACEHOLDER) }
+        .forEach { frag -> out = replaceFieldFragment(out, frag) }
     }
     return out
   }
+
+  private fun replaceFieldFragment(text: String, fragment: String): String =
+    if (fragment.length >= FIELD_LINE_MIN_CHARS) {
+      text.replace(fragment, FIELD_REDACTED_PLACEHOLDER)
+    } else {
+      text.replace(Regex("(?<![\\p{L}\\p{N}_])${Regex.escape(fragment)}(?![\\p{L}\\p{N}_])"), FIELD_REDACTED_PLACEHOLDER)
+    }
 
   /** F12.pampai.4c: la storia dei turni riusciti di una chat di testo, pronta a ricostruire `Conversation` col sigillo. */
   private class TextChatPlan(
@@ -926,7 +959,9 @@ class AssistExecutor internal constructor(
     private const val FINAL_RESERVE_MILLIS = 15_000L
     private const val MAX_TOKEN_KEYS = 64
     private val FIELD_TRAILING_BLOCK_REGEX = Regex("\\n\\n<field-([0-9a-f]{12})>\\n([\\s\\S]*)\\n</field-\\1>\\z")
+    private val FIELD_TOKEN_REGEX = Regex("[\\p{L}\\p{N}][\\p{L}\\p{N}_-]{2,}[\\p{L}\\p{N}]")
     private const val FIELD_SHORT_MIN_CHARS = 4
+    private const val FIELD_SUBTOKEN_MIN_CHARS = 6
     private const val FIELD_LINE_MIN_CHARS = 8
     private const val FIELD_REDACTED_PLACEHOLDER = "[testo del campo non salvato]"
 
