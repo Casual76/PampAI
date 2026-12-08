@@ -58,6 +58,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     if (assistHostingLazy.isInitialized()) assistHosting.clearThreadAdmission()
   }
 
+  /** F12.pampai.19: l'archivio delle conversazioni importate (`assist_import`); costruirlo non apre il database (PA-22). */
+  override fun assistChatImporter(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter? = assistHosting.chatImporter
+
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {
     super.attachBaseContext(PampaiLanguage.wrap(base))

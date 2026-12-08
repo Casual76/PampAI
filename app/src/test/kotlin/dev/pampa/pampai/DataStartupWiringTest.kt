@@ -110,6 +110,8 @@ class DataStartupWiringTest {
       dev.pampa.pampai.core.assistant.db.AssistChatDao::class.java,
       dev.pampa.pampai.core.assistant.db.DictationReceiptDao::class.java,
       dev.pampa.pampai.core.assistant.db.UsageEventDao::class.java,
+      // F12.pampai.19: i fili importati.
+      dev.pampa.pampai.core.assistant.db.AssistImportedThreadDao::class.java,
     )
     val checked = listOf(
       dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting::class.java,
@@ -122,6 +124,8 @@ class DataStartupWiringTest {
       dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber::class.java,
       dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps::class.java,
       dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts::class.java,
+      // F12.pampai.19: l'archivio delle conversazioni importate (assist_import, P-04).
+      dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter::class.java,
     )
     checked.forEach { clazz ->
       val ctor = clazz.declaredConstructors.firstOrNull { it.isAnnotationPresent(Inject::class.java) }
