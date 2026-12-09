@@ -3,7 +3,8 @@
 Proposta unica del 9/12/2026, scritta dal lato PampAI per il thread del Fluid Engine. Mette insieme i bisogni di
 **PampAI**, **Pampa Notes**, **Fluid Keyboard** e **MyCloud Gallery**. Non cambia codice.
 
-- **Vincoli:** le decisioni di Alessio del 9/12 (`decisioni-9-12.md`, A1–A8, B1–B10, C1–C5, D1–D6). Dove un allegato dice
+- **Vincoli:** le decisioni di Alessio del 9/12 (`decisioni-9-12.md`, A1–A8, B1–B10, C1–C5, D1–D6, e E1–E7: le
+  risposte alle domande del § 4) e quello che ha scritto Pampa Notes lo stesso giorno (sezione F). Dove un allegato dice
   altro, vale la decisione.
 - **Allegati tecnici** (aggiornati con le decisioni, stessa cartella):
   - **Allegato A** = `assist-image-edit.md` (la modifica delle foto, P-32);
@@ -48,7 +49,8 @@ dispositivo. Le app non chiamano mai un servizio IA.
    valori, bianco = da cambiare). Per tutti gli altri PampAI usa la maschera **ritagliando e ricomponendo** (P-32 § 4).
 3. **Nessun servizio che PampAI usa dà immagini dalla ricerca web.** Il plugin `web` (e lo strumento
    `openrouter:web_search`) di OpenRouter, la ricerca Google di Gemini e la ricerca di Groq danno solo testo e
-   citazioni. Serve un servizio a parte: propongo **Openverse**, gratuito e senza chiave (P-35).
+   citazioni. Serve un servizio a parte: **Brave Search** (una vera ricerca di immagini, circa 1.000 ricerche gratis al
+   mese per chiave) con **Openverse** (gratuito, senza chiave) come riserva. Scelta e numeri in P-35 § 3.
 4. **Il nano (Cohere Transcribe 2 nano):** 450 milioni di parametri, **Apache-2.0**, **14 lingue con l'italiano**,
    modalità `clean` e `verbatim`, tempi per parola, lingua automatica. **Non accetta né vocabolario né prompt.** Il
    riferimento taglia l'audio oltre **35 s** nelle pause; la scheda non dice se è un limite del modello. **Non esiste
@@ -249,6 +251,8 @@ Quelli di A § 3.8, con queste differenze:
   (`reason: "mask"` o `"mask_size"`);
 - `image_no_result` ha anche `reason: "misaligned"`;
 - con «Solo gratuiti» acceso, **oggi** la risposta è sempre `image_free_only`, prima della rete (§ 1.2, fatto 1).
+  **Deciso il 9/12 (domanda 2 del § 4): va bene così**: la modifica resta spenta, con il motivo e il tasto «Apri
+  PampAI». Nessuna eccezione per le foto.
 
 #### 5. Cosa resta all'app
 
@@ -374,8 +378,9 @@ né PampAI.
 - Il motore è la libreria **MediaPipe Tasks Vision** (Apache-2.0), che usa LiteRT. **Da misurare:** il peso della sua
   parte nativa per ABI e la compatibilità con Kotlin 2.2.20 dell'engine (lo stesso problema avuto con LiteRT-LM,
   `engine-search-semantic/build.gradle:31`).
-- **Il file del modello** si scarica al primo uso (con l'avviso del peso, come B4) o sta nell'APK: è la domanda 5 del
-  § 4.
+- **Il file del modello si scarica al primo uso di «Seleziona»**, con l'avviso del peso (30,5 MB), come B4 (deciso il
+  9/12, domanda 5 del § 4). Viene da Hugging Face con la revisione fissata e lo SHA-256 nel manifesto dentro la galleria
+  (domanda 4). Finché non c'è, «Seleziona» ha solo il pennello.
 - Il modello lavora a 768×768: la maschera si ingrandisce alla misura della foto con un passo di rifinitura sui bordi
   (soglia e sfumatura), poi l'utente corregge col pennello.
 
@@ -461,7 +466,7 @@ Un evento nuovo sul canale di ritorno della domanda, senza byte:
   tastiera li mostra.
 - Il testo della risposta di Aria arriva come oggi; l'evento `images` sta prima del `done`.
 
-#### 3. La ricerca sul web: Openverse
+#### 3. La ricerca sul web: Brave Search e Openverse
 
 **Verifica sul web (D2).** Nessun servizio che PampAI usa già dà immagini dalla ricerca:
 
@@ -471,30 +476,59 @@ Un evento nuovo sul canale di ritorno della domanda, senza byte:
 | Gemini, ricerca Google | citazioni `url_citation` e un pezzo di HTML coi suggerimenti; nessuna immagine. Nel livello gratuito la ricerca **non c'è** per Gemini 3 e successivi |
 | Groq | `compound` spento il 21/09/2026; `browser_search` sui modelli `gpt-oss` dà testo e citazioni |
 
-Quindi, per D2, **solo un servizio gratuito**. Quelli veri il 9/12:
+**Deciso da Alessio il 9/12 (domanda 1 del § 4): Openverse più uno fra Brave Search e Tavily**, con la chiave
+dell'utente in PampAI come le altre. Il criterio: «ci basta trovare che ci siano le immagini, e che la quota basti per 5
+persone». L'uso stimato: **5 persone per circa 10 ricerche al giorno, cioè circa 1.500 al mese.**
 
-| Servizio | Gratis? | Chiave | Limiti | Cosa copre | Nota |
-|---|---|---|---|---|---|
-| **Openverse** | **sì** | **nessuna** | **100 al minuto e 1.000 al giorno per indirizzo** (intestazioni `x-ratelimit-*-anon_*` della risposta, lette il 9/12) | immagini con licenza aperta (Creative Commons e pubblico dominio): Flickr, Wikimedia Commons, musei… | ogni risultato ha `url`, `thumbnail`, misure, `license`, `creator`, `source`, `foreign_landing_url`, `attribution`; filtro dei contenuti per adulti di serie |
-| Wikimedia Commons (API MediaWiki) | sì | nessuna | 10 al minuto senza un User-Agent descrittivo, 200 con | solo Commons (già dentro Openverse) | vuole un User-Agent con un contatto |
-| Tavily | 1.000 crediti al mese gratis, senza carta | sì, una per utente | i crediti | **tutto il web**, con `include_images` | quanti crediti costa una ricerca con le immagini non è scritto sulla pagina ufficiale |
-| Brave Search | 5 $ di crediti al mese (circa 1.000 ricerche) | sì | — | tutto il web | **serve la carta di credito**: non è «solo gratuito» |
-| Google Custom Search | chiusa ai clienti nuovi; finisce il 1/1/2027 | — | — | — | non usabile |
-| Pexels, Pixabay | sì | sì | 200 all'ora; 100 al minuto | **solo le loro foto** | una chiave nell'APK sarebbe di tutti |
+| | **Brave Search** | **Tavily** |
+|---|---|---|
+| Come trova le immagini | **un endpoint di ricerca immagini vero** (`/res/v1/images/search`, «un indice completo delle immagini del web»): i risultati sono immagini che corrispondono alla domanda | **nessun endpoint di immagini**: con `include_images` restituisce le immagini **raccolte dalle pagine che la ricerca ha trovato** («visuals found on the same page as the source result», blog del 24/3/2026) |
+| Cosa dà per ogni immagine | titolo, pagina d'origine (`url`), dominio (`source`), miniatura già pronta (`thumbnail.src`, larga 500 px, passa da Brave), immagine intera (`properties.url`), misure quando ci sono, `confidence`; `safesearch` `strict` di serie | solo l'`url` dell'immagine, e una descrizione se la si chiede; niente misure, niente miniatura, niente pagina sull'immagine stessa |
+| Quanto costa una ricerca | 5 $ ogni 1.000 richieste (le immagini stanno nel piano «Search», senza un prezzo a parte) | **1 credito** (profondità `basic`) o 2 (`advanced`); nessun supplemento documentato per le immagini |
+| Gratis al mese | **5 $ di crediti ogni mese = circa 1.000 ricerche** (pagina dei piani; la pagina principale dice «fino a 20 $»: vale il numero più basso) | **1.000 crediti al mese = 1.000 ricerche**, senza carta; poi 0,008 $ a credito |
+| Carta di credito | **sì**, per abbonarsi. Il pagamento è anticipato e la ricarica automatica è facoltativa | no |
+| Regole d'uso | i risultati si usano nelle app del cliente; si tengono solo per il tempo che serve (la nostra ora va bene); vietato usarli per addestrare modelli; l'utente finale va legato a delle condizioni | uso «per scopi interni del cliente»; nel blog Tavily dice di stare **ancora valutando** i diritti d'uso delle immagini nelle app per il pubblico |
+| 1.500 ricerche al mese | 1.000 gratis + 500 × 0,005 $ = **2,50 $ al mese**, oppure **0 $** con il tetto di PampAI (sotto) o con una chiave a persona | finisce il **20 del mese**; poi 500 × 0,008 $ = 4 $ (con la carta) |
 
-**Proposta: Openverse nella v1.** È gratuito, senza account e senza chiave da custodire; il limite è per indirizzo, quindi
-per telefono, e per un uso basso basta largo. Ha già la licenza e il sito da mostrare. **Il limite vero è cosa copre:**
-solo immagini con licenza aperta, niente foto di notizie o di prodotti. Se serve «tutto il web», è la domanda 1 del § 4.
+**Scelta: Brave Search**, con Openverse come riserva gratuita. Perché:
+
+1. **Trova davvero l'immagine cercata**: è una ricerca di immagini, non una raccolta di quello che sta nelle pagine
+   trovate. Per «a noi basta trovare che ci siano le immagini» è la differenza che conta;
+2. **dà già quello che serve a D3**: la miniatura, il sito e la pagina d'origine per ogni immagine;
+3. **la quota basta**: 1.000 ricerche gratis al mese per chiave. Con **una chiave a persona** (sono gratis), 10 ricerche
+   al giorno sono 300 al mese: un terzo della quota. Con **una chiave in comune** per 5 persone (1.500 al mese) le prime
+   1.000 passano da Brave e il resto da Openverse (sotto): **0 $**;
+4. la carta serve, ma con il tetto di PampAI non si spende niente. Le regole d'uso di Brave sono chiare; quelle di
+   Tavily per le immagini no.
+
+**Come lavora `cerca_immagini`:**
+
+- **Brave per primo**, finché il contatore del mese di PampAI sta sotto il **tetto: 1.000 ricerche al mese di serie**
+  (i 5 $ gratuiti), modificabile in PampAI. Il contatore riparte il primo del mese. Brave non ha un tetto di spesa che
+  abbiamo potuto verificare: **il tetto lo tiene PampAI**, così la carta non viene mai toccata se l'utente non alza il
+  tetto;
+- **Openverse** quando Brave non ha la chiave, ha finito il tetto, risponde con un errore o non trova niente. Openverse è
+  gratuito, senza chiave, con **100 ricerche al minuto e 1.000 al giorno per indirizzo** (intestazioni
+  `x-ratelimit-*-anon_*` della risposta, lette il 9/12), e dà licenza, autore e sito. Copre solo immagini con licenza
+  aperta (Creative Commons e pubblico dominio: Flickr, Wikimedia Commons, musei…);
+- **una chiave in comune** fra più telefoni: il contatore di ogni PampAI vede solo le sue ricerche. In «Chiavi» PampAI lo
+  dice: «Se usi la stessa chiave su più telefoni, dividi il tetto, o usa una chiave a testa».
+
+Gli altri servizi visti il 9/12 restano fuori: Wikimedia Commons (già dentro Openverse), Google Custom Search (chiusa ai
+clienti nuovi, finisce il 1/1/2027), Pexels e Pixabay (solo le loro foto, e una chiave nell'APK sarebbe di tutti).
 
 **Come PampAI scarica:**
 
-- la richiesta va a `api.openverse.org` con un User-Agent generico, `mature=false`, e scarta i risultati segnati
-  sensibili;
-- le immagini vengono dai **siti d'origine** (per esempio Flickr), con le regole di `SafeFetch` di oggi: solo `https`,
-  niente indirizzi privati, al più 5 rinvii, al più 20 MiB;
+- Brave: la richiesta con la chiave dell'utente, `safesearch=strict`, `count=12`; Openverse: un User-Agent generico,
+  `mature=false`, e scarta i risultati segnati sensibili;
+- **le miniature**: quella di Brave (che passa dal suo proxy, quindi il sito d'origine non vede il telefono) o il
+  `thumbnail` di Openverse, ricodificate a 320 px;
+- **l'immagine intera** viene dal **sito d'origine** (`properties.url` di Brave, `url` di Openverse), solo quando
+  l'utente la sceglie, con le regole di `SafeFetch` di oggi: solo `https`, niente indirizzi privati, al più 5 rinvii, al
+  più 20 MiB;
 - PampAI **decodifica e ricodifica** tutto (al più 50 MP in ingresso; JPEG, o PNG se c'è trasparenza; nessun metadato),
   così un file malformato non arriva alla tastiera;
-- le miniature si fanno da `thumbnail` di Openverse o, se manca, dall'immagine.
+- `site` è il dominio e la pagina d'origine; `credit` (autore e licenza) c'è solo per Openverse: Brave non dà la licenza.
 
 #### 4. La ricerca nella galleria: MyCloud Gallery
 
@@ -522,6 +556,10 @@ foto, dimmi di una foto), ma restituirebbero testo, non immagini. Per le immagin
 **Cosa vede il modello.** Il modello di Aria è nel cloud: **non vede mai i pixel delle foto della galleria** e nemmeno le
 loro descrizioni. Lo strumento gli restituisce solo «trovate N foto», con la data e l'album di ognuna, e un
 identificativo opaco. Le miniature vanno solo alla tastiera.
+
+**Il permesso (deciso il 9/12, domanda 6 del § 4): un sì una volta in PampAI**, la prima volta che Aria vuole cercare
+nella galleria: «Aria può cercare nelle tue foto di MyCloud Gallery. Le foto non vanno al servizio di Aria: vedi solo tu
+le miniature». Si toglie in «App che usano PampAI». Senza il sì, `cerca_foto` non parte e lo dice ad Aria.
 
 **Se la galleria è bloccata** (`Locked`) o non c'è: lo strumento lo dice ad Aria («MyCloud Gallery è bloccata: aprila
 per sbloccarla»), e Aria lo dice all'utente.
@@ -551,7 +589,7 @@ per sbloccarla»), e Aria lo dice all'utente.
 
 | Strumento | Cosa fa | Quando lo usa Aria |
 |---|---|---|
-| `cerca_immagini(domanda, quante ≤ 6)` | Openverse (§ 3) | di serie (D1) |
+| `cerca_immagini(domanda, quante ≤ 6)` | Brave Search, poi Openverse (§ 3) | di serie (D1) |
 | `cerca_foto(domanda, quante ≤ 6)` | MyCloud Gallery (§ 4) | quando la domanda parla di foto dell'utente («mie», «che ho fatto», «della mia galleria», un luogo o una data della sua vita) |
 | `modifica_immagine(immagine, istruzione)` | P-32 | quando l'utente chiede di cambiare un'immagine della conversazione |
 
@@ -564,7 +602,8 @@ di Alessio, nomi e testi passano da lui prima dell'unione (lavoro della fase di 
 |---|---|
 | Immagini per risposta | al più 6 |
 | Ricerche per domanda | al più 3 (web e galleria insieme) |
-| Ricerche per app | 20 al minuto, 200 al giorno (sotto i 1.000 di Openverse) |
+| Ricerche per app | 20 al minuto, 200 al giorno (sotto i 1.000 al giorno di Openverse) |
+| Ricerche con Brave | il tetto del mese di PampAI: **1.000 di serie** (i 5 $ gratuiti), modificabile; oltre, Openverse |
 | `images_fetch` | 10 al minuto per app; uno alla volta per app |
 | Vita delle immagini in PampAI | **al più 1 ora** (D3), o prima con `result_release`, con la morte dell'app, all'avvio di PampAI |
 | Peso | 20 MiB scaricati, 50 MP decodificati; l'immagine intera esce al più con 4.096 px sul lato lungo |
@@ -591,9 +630,12 @@ di Alessio, nomi e testi passano da lui prima dell'unione (lavoro della fase di 
 
 #### 11. Cosa resta a PampAI
 
-- i tre strumenti, il client di Openverse, il lettore della galleria;
-- **il consenso**: «Quando cerchi immagini, la ricerca va a Openverse e le immagini arrivano dai siti d'origine, che
-  vedono l'indirizzo del telefono»; per la galleria, la domanda 6 del § 4;
+- i tre strumenti, i client di Brave Search e di Openverse, il lettore della galleria;
+- in «Chiavi», **la chiave di Brave Search dell'utente** (come le altre), con il collegamento alle condizioni di Brave,
+  il tetto del mese e il contatore («312 ricerche su 1.000 questo mese»);
+- **il consenso**: «Quando cerchi immagini, la ricerca va a Brave Search (o a Openverse) e le immagini intere arrivano
+  dai siti d'origine, che vedono l'indirizzo del telefono. Le immagini del web possono avere diritti d'autore»; per la
+  galleria, un sì una volta (decisione 6 del § 4);
 - in «App che usano PampAI», per la tastiera: «Immagini nelle risposte» sì o no.
 
 #### 12. Prove
@@ -610,6 +652,12 @@ di Alessio, nomi e testi passano da lui prima dell'unione (lavoro della fase di 
    acceso: `image_free_only`.
 10. Le risposte registrate di Openverse: i campi arrivano in `site` e `credit`.
 11. Un indirizzo privato o un rinvio a `http` vengono rifiutati.
+12. Le risposte registrate di Brave (`/res/v1/images/search`): miniatura, immagine intera, sito e pagina arrivano negli
+    elementi; `credit` manca.
+13. Il tetto del mese: la ricerca numero 1.001 va a Openverse, **zero chiamate** a Brave; il primo del mese il contatore
+    riparte.
+14. Senza chiave di Brave, o con un errore di Brave, la ricerca va a Openverse e la domanda finisce bene.
+15. La chiave di Brave non compare mai nei registri, negli eventi né nel testo dello strumento.
 
 ---
 
@@ -628,12 +676,13 @@ sono le decisioni e le parti nuove.
 | B1, B2: il computer di casa resta in Notes, diretto (il full di Cohere e WhisperX nel companion di Notes) | invariato: PampAI non chiama mai il PC |
 | B3: sul telefono solo il nano, via PampAI | il campo nuovo **`where`**: `cloud` o `device` (§ 3) |
 | **B5: tutto il cloud di Notes passa da PampAI** | i servizi sono **Groq, Mistral, tutta la suite di trascrizione di OpenRouter e Gemini** (P-37). Le chiavi e il registro delle spese stanno in PampAI; Notes toglie le sue chiavi quando vede PampAI pronta (B § 2) |
-| B5: `budget` per lavoro mandato da Notes | `budget` ha anche un tetto in denaro (§ 2) |
+| B5: `budget` per lavoro mandato da Notes | `budget` ha anche un tetto in denaro e la regola del pezzo forse pagato (§ 2, § 5) |
 | B7: «Su questo dispositivo»; «Trascrivi qui» parte solo se l'utente tocca | `where = device`; i motivi espliciti quando non si può (§ 3) |
-| C2: un pezzo forse pagato senza risposta si decide in Notes | come B § 5.4: `paused` / `uncertain_spend`, poi `transcribe_resume` |
-| **C3: prezzo sconosciuto senza tetto: chiede prima**, una volta per lavoro, **anche per i lavori in coda**, con «Non chiedere più» | lo stato `paused` / `price_confirm` e il foglio di PampAI (§ 4) |
-| **C4: finita la quota del servizio coi tempi per parola, una notifica fa scegliere** | `onWordsQuota` (di serie `ask`) e lo stato `paused` / `words_quota` con le scelte (§ 5) |
-| **C5: l'avanzamento lo mostra Notes** | PampAI **nessuna notifica di avanzamento**: solo quella muta del servizio in primo piano, quando Android la pretende (§ 6) |
+| C2: un pezzo forse pagato senza risposta si decide in Notes | **`onUnknownCharge`** per lavoro, con la regola del `SpendingLedger` di Notes (§ 5); la decisione con `transcribe_resume` |
+| **C3: prezzo sconosciuto senza tetto: chiede prima**, una volta per lavoro, **anche per i lavori in coda**, con «Non chiedere più» | lo stato `paused` / `price_confirm`; il sì sta in PampAI (§ 6) |
+| **C4: finita la quota del servizio coi tempi per parola, una notifica fa scegliere** | `onWordsQuota` (di serie `ask`) e lo stato `paused` / `words_quota` con tre scelte, fra cui il nano (§ 7) |
+| **C5: l'avanzamento lo mostra Notes** | PampAI **nessuna notifica di avanzamento**: solo quella muta del servizio in primo piano, quando Android la pretende (§ 8) |
+| Notes, 9/12: le scelte le mostra l'app che chiama | il campo **`ui.choices`** e lo stato **`needsChoice`** (§ 4) |
 
 #### 2. Il blocco e la richiesta
 
@@ -676,7 +725,9 @@ sono le decisioni e le parti nuove.
  "vocabulary": ["Mazzini", "Statuto albertino"],
  "timestamps": "word",
  "onWordsQuota": "ask",
- "budget": {"key": "f:42", "label": "Storia", "maxMicros": 2000000, "currency": "EUR"},
+ "budget": {"key": "f:42", "label": "Storia", "maxMicros": 2000000, "currency": "EUR",
+            "onUnknownCharge": "stop"},
+ "ui": {"choices": "app"},
  "uiLanguage": "it"}
 ```
 
@@ -690,12 +741,16 @@ sono le decisioni e le parti nuove.
 - **`budget.maxMicros`** e **`budget.currency`**: il tetto in denaro di **questo lavoro**, in micro-unità. Facoltativo.
   Con una valuta diversa da `currency` del blocco: `refused` con `budget_invalid`. Si somma ai tetti di PampAI per app e
   per cartella: vale il più basso.
+- **`budget.onUnknownCharge`**: `stop` o `continue` (in Notes `on_unknown_charge`): cosa fare con un pezzo forse pagato
+  (§ 5). Di serie `stop`, il più prudente.
+- **`ui.choices`**: `app` se l'app mostra da sé le scelte all'utente (§ 4), `pampai` (di serie) se le deve mostrare
+  PampAI. Notes manda `app`.
 
 #### 3. `where = device`: il nano in PampAI
 
 - **Il modello** è il nano installato col gestore di P-38. Se manca: `refused` con **`model_not_installed`** e
   `install` (il collegamento), **prima di leggere l'audio**.
-- **Il servizio in primo piano di PampAI** porta avanti il lavoro, con la notifica muta (§ 6):
+- **Il servizio in primo piano di PampAI** porta avanti il lavoro, con la notifica muta (§ 8):
   - Android 15 e successivi: tipo **`mediaProcessing`**, fatto per «lavori lunghi su file multimediali»; Android lo
     ferma dopo 6 ore in 24 ore;
   - Android 14 e precedenti: `dataSync`, già dichiarato per `AssistantForegroundService`
@@ -707,9 +762,12 @@ sono le decisioni e le parti nuove.
 - **I pezzi.** Il lavoro tiene i pezzi durevoli da 10 minuti di B § 4 (i punti di ripresa). Dentro ogni pezzo il motore
   lavora a finestre **al più di 30 s**, tagliate nelle pause, sotto i 35 s del riferimento (P-38). I tempi si cuciono come
   in cloud.
-- **I tempi per parola** vengono dalle teste del nano (griglia di 10 ms). **Cohere li ha controllati solo per inglese,
-  francese e olandese**: per l'italiano li misuriamo noi (prova 10 qui sotto). Il risultato dice `timingSource` = il
-  modello, così Notes sa da dove vengono.
+- **Il silenzio in testa si taglia** prima di dare una finestra al nano (avvertenza di Notes, 9/12: con circa 5 s di
+  silenzio all'inizio **il nano mette le prime parole dentro il silenzio**, il full no). Il taglio lo fa il motore di
+  P-38 per tutte le finestre, e sposta i tempi della parte tagliata: le parole restano al loro posto nel file.
+- **I tempi per parola** vengono dalle teste del nano (griglia di 10 ms), **solo se il motore ha caricato il tokenizer
+  dei tempi** (P-38 § 4). **Cohere li ha controllati solo per inglese, francese e olandese**: per l'italiano li misuriamo
+  noi (prova 12 qui sotto). Il risultato dice `timingSource` = il modello, così Notes sa da dove vengono.
 - **Niente spesa, niente rete**: `budget`, «Solo gratuiti» e C3 qui non valgono.
 - **I motivi delle pause** (stato `paused`):
 
@@ -724,67 +782,111 @@ sono le decisioni e le parti nuove.
 - **Rifiuti prima di leggere:** `model_not_installed`, `device_unsupported` (niente arm64, o meno di 6 GB di memoria),
   `foreground_not_allowed`, `language_unsupported` (fuori dalle 14 lingue).
 
-#### 4. Il prezzo sconosciuto (C3)
+#### 4. Le scelte dell'utente: chi le mostra
+
+Tre pause aspettano una scelta della persona: il pezzo forse pagato (§ 5), il prezzo sconosciuto (§ 6) e la quota
+finita (§ 7). Notes ha chiesto (9/12) che **per i suoi lavori la scheda nell'app e la notifica del telefono siano di
+Notes**, così per la stessa lezione non arrivano due notifiche. Nel contratto:
+
+- **Lo stato lo dice sempre PampAI**, nello stesso modo per le tre pause:
+
+```json
+{"state": "paused", "reason": "words_quota", "needsChoice": true,
+ "choices": ["wait", "continue_without_words", "device"], "answerIn": "app",
+ "eligibleAt": 1765324800000}
+```
+
+  `answerIn` dice dove si risponde: `app` (con `transcribe_resume`) o `pampai` (nel foglio di PampAI, aperto con
+  `confirmUri`).
+- **Con `ui.choices = app`** (Notes): **PampAI non mostra notifiche** per queste pause. Avvisa Notes col campanello di
+  B § 3.8 e aspetta. Notes mostra la sua scheda o la sua notifica.
+- **Con `ui.choices = pampai`** (di serie, per un'app che non mostra scelte): PampAI mostra **una sua notifica**, che apre
+  un suo foglio con le stesse scelte.
+- **Il sì a una spesa resta in PampAI**, anche con `ui.choices = app`: per il prezzo sconosciuto (§ 6) `answerIn` vale
+  sempre `pampai`. Notes mostra la sua notifica o il suo tasto «Conferma in PampAI», che apre il foglio di PampAI con
+  `confirmUri`. Un'app non può dire sì a una spesa al posto della persona (la regola di P-02).
+
+#### 5. Il pezzo forse pagato (C2, con la regola di Notes)
+
+Un pezzo è **forse pagato** quando la richiesta è partita e la risposta non è arrivata (B § 5.4). Notes manda la sua
+regola per ogni lavoro in `budget.onUnknownCharge` (quella del suo `SpendingLedger.check`, errore
+`cloud_charge_unresolved`):
+
+| `onUnknownCharge` | Cosa fa PampAI |
+|---|---|
+| **`stop`** (Notes lo manda quando il lavoro ha un tetto) | il pezzo **resta contato come speso** nel registro; il lavoro va in `paused` / `uncertain_spend` con `needsChoice`; **anche gli altri lavori a pagamento di quell'app si fermano**, con `paused` / `charge_unresolved`, finché non si chiarisce; i lavori gratuiti e quelli `device` vanno avanti. **Niente si rimanda da solo** |
+| **`continue`** (Notes lo manda senza tetto) | il lavoro **va avanti** coi pezzi dopo; il pezzo resta nel risultato con `status: "unresolved"` e il suo intervallo, e conta in `receipt.uncertainChunks`. Niente si rimanda da solo |
+
+- **Le scelte** (`choices`): `retry` (rimanda il pezzo: può costare due volte) o `skip` (lascia il buco; Notes rifà quel
+  tratto più tardi). La risposta torna con `transcribe_resume(jobId, uncertain = "retry" | "skip")`. Con `stop`, alla
+  risposta ripartono anche i lavori fermi con `charge_unresolved`.
+- Un pezzo `unresolved` di un lavoro già finito si chiarisce con un lavoro nuovo sul suo intervallo.
+
+#### 6. Il prezzo sconosciuto (C3)
 
 - **Quando:** al momento in cui PampAI **accetta** il lavoro, **anche se il lavoro aspetta in coda**: è lì che l'utente
   c'è. Se fra i servizi che il lavoro potrebbe usare c'è un modello a pagamento **con il prezzo sconosciuto** e non c'è
   un tetto in denaro (dell'app, della cartella o del lavoro), PampAI chiede.
-- **Come:** con il meccanismo della conferma di oggi (P-02): `AssistConfirmActivity` se si può, altrimenti la notifica
-  di riserva (`AssistConfirmationBroker.showFallbackNotification`, `C/assist/AssistConfirmationBroker.kt:55`). Notes
-  vede lo stato `paused` / `price_confirm` e l'evento `confirm` (`waiting`, poi `done`), e mostra «Conferma in PampAI».
+- **Come:** con il meccanismo della conferma di oggi (P-02). Lo stato è `paused` / `price_confirm` con
+  `answerIn: "pampai"` e `confirmUri`, più l'evento `confirm` (`waiting`, poi `done`).
+  - Con `ui.choices = app`: Notes apre `confirmUri` subito se è in primo piano, altrimenti mette **la sua** notifica, che
+    apre il foglio di PampAI. PampAI non mette la sua;
+  - con `ui.choices = pampai`: `AssistConfirmActivity` se si può, altrimenti la notifica di riserva
+    (`AssistConfirmationBroker.showFallbackNotification`, `C/assist/AssistConfirmationBroker.kt:55`).
 - **Il foglio** dice: il servizio, il modello, «il prezzo di questo modello non è noto», la durata dell'audio. Tasti:
   «Trascrivi», «Annulla», e la casella **«Non chiedere più»** per Pampa Notes, che si toglie in «App che usano PampAI».
 - **Una volta per lavoro.** Se a metà un ripiego passa a un altro modello dal prezzo sconosciuto, PampAI chiede di nuovo
   solo se quel modello non era già nel sì.
 - Un «no» chiude il lavoro con `cancelled` / `price_refused`, **senza spesa**.
-- Il caso è frequente: l'elenco delle trascrizioni di OpenRouter non porta i prezzi (§ 5, fatti non verificati), e il
+- Il caso è frequente: l'elenco delle trascrizioni di OpenRouter non porta i prezzi (§ 5.3, fatti non verificati), e il
   costo vero arriva solo dopo, nella risposta (`usage.cost`).
 
-#### 5. Finita la quota del servizio coi tempi per parola (C4)
+#### 7. Finita la quota del servizio coi tempi per parola (C4)
 
 - Con `onWordsQuota = ask`, quando il servizio che dà le parole finisce la quota (429 vero, con `Retry-After`), il lavoro
-  va in `paused` / **`words_quota`** con:
+  va in `paused` / **`words_quota`** con `needsChoice` (§ 4) e queste scelte:
 
-```json
-{"state": "paused", "reason": "words_quota", "eligibleAt": 1765324800000,
- "choices": ["wait", "continue_without_words"], "fallback": {"service": "Gemini", "timing": "word"}}
-```
+| Scelta | Quando c'è | Cosa fa |
+|---|---|---|
+| `wait` | sempre | riparte da solo a `eligibleAt`. Con «Solo gratuiti» acceso l'attesa può essere di un giorno |
+| `continue_without_words` | sempre | continua con un servizio senza parole. Per Notes costa poco: poi chiede i tempi al computer di casa (`forced_alignment_v1`) |
+| **`device`** («Trascrivi qui col nano», chiesta da Notes il 9/12) | **solo se il nano è installato** (`device.ready` o solo un motivo passeggero come `battery`) | i pezzi che mancano passano al nano, come `where = device` (§ 3), con le parole del nano. Parte **solo al tocco**, mai da solo (coerente con B7) |
+| `other_service` | quando un altro servizio della lista dà le parole (per esempio `gemini-3.5-transcribe` dopo Groq); `fallback` dice quale | continua con quel servizio |
 
-- `choices` può avere anche **`other_service`** quando un altro servizio della lista dà le parole (per esempio
-  `gemini-3.5-transcribe` dopo Groq): allora `fallback` dice quale.
-- **Chi mostra la scelta: Notes** (C5): dentro l'app se è aperta, altrimenti una notifica del telefono di Notes. PampAI
-  non notifica.
-- La risposta torna con `transcribe_resume(jobId, words = "wait" | "continue_without_words" | "other_service")`.
-- `wait` riparte da solo a `eligibleAt`. Con «Solo gratuiti» acceso l'attesa può essere di un giorno.
+- La risposta torna con `transcribe_resume(jobId, words = "wait" | "continue_without_words" | "device" | "other_service")`.
+- **Chi mostra la scelta:** con `ui.choices = app`, **Notes** (C5): dentro l'app se è aperta, altrimenti una notifica del
+  telefono di Notes. PampAI non notifica (§ 4).
 
-#### 6. Le notifiche (C5)
+#### 8. Le notifiche (C5)
 
 - **L'avanzamento lo mostra Notes** (il suo aggiornamento dal vivo). PampAI non ha una notifica di avanzamento.
 - PampAI mostra **solo la notifica muta** che Android pretende per il servizio in primo piano: «PampAI trascrive per
   Pampa Notes». Niente titolo, niente cartella, niente numero dei pezzi, niente testo. Canale a importanza minima.
-- Le uniche altre notifiche di PampAI: la conferma di C3 (se non si può aprire il foglio) e il consenso.
+- Le uniche altre notifiche di PampAI: il consenso, e le scelte del § 4 **solo** per un'app con `ui.choices = pampai`.
 
-#### 7. Limiti, stati, ripresa, risultato
+#### 9. Limiti, stati, ripresa, risultato
 
-Come l'Allegato B (§ 3.6–§ 5, § 6), con i motivi nuovi dei §§ 3–5 qui sopra. La R36 ha già messo la trascrizione
+Come l'Allegato B (§ 3.6–§ 5, § 6), con i motivi nuovi dei §§ 3–7 qui sopra. La R36 ha già messo la trascrizione
 dentro l'ammissione di `ProviderWireAttempt` (`beginTranscription`, `…/provider/ProviderAttemptLifecycle.kt:150`):
 il budget per pezzo parte da lì.
 
-#### 8. Errori nuovi
+#### 10. Errori nuovi
 
 `model_not_installed` (con `install`), `device_unsupported`, `foreground_not_allowed`, `budget_invalid`,
-`price_refused` (motivo di `cancelled`). Gli altri sono in B § 3.5–§ 3.6.
+`price_refused` (motivo di `cancelled`). I motivi di pausa nuovi: `price_confirm`, `words_quota`, `charge_unresolved`,
+`battery`, `thermal`, `device_busy`, `device_time_limit`. Gli altri sono in B § 3.5–§ 3.6.
 
-#### 9. Cosa resta a Notes e a PampAI
+#### 11. Cosa resta a Notes e a PampAI
 
-- **Notes:** «Chi trascrive» con «Su questo dispositivo»; «Trascrivi qui» solo al tocco (B7); la scelta del pezzo
-  incerto (C2) e quella della quota (C4); l'avanzamento; la stima delle parole che mancano; la correzione con P-40
-  (spenta di serie, B6).
+- **Notes:** «Chi trascrive» con «Su questo dispositivo»; «Trascrivi qui» solo al tocco (B7); la regola
+  `onUnknownCharge` per lavoro; **le schede e le notifiche delle scelte** (§ 4), anche «Conferma in PampAI» per il prezzo;
+  l'avanzamento; i tempi dal computer di casa dopo `continue_without_words`; la stima delle parole che mancano; la
+  correzione con P-40 (spenta di serie, B6).
 - **PampAI:** in «Modelli» la voce «Trascrizione» con l'ordine dei servizi (Groq, Mistral, OpenRouter, Gemini) e il
-  nano; il registro delle spese per app, cartella e lavoro; il foglio di C3 con «Non chiedere più»; il servizio in primo
-  piano e la sua notifica muta; il resto di B § 2.
+  nano; il registro delle spese per app, cartella e lavoro, con i lavori fermi per `charge_unresolved`; il foglio di C3
+  con «Non chiedere più»; il servizio in primo piano e la sua notifica muta; il resto di B § 2.
 
-#### 10. Prove
+#### 12. Prove
 
 Quelle di B § 10, più:
 
@@ -794,13 +896,20 @@ Quelle di B § 10, più:
 4. Batteria bassa e stato termico simulati: le pause giuste, e la ripresa.
 5. C3: un modello a pagamento con prezzo sconosciuto e nessun tetto: `price_confirm` **all'accettazione**, anche con il
    lavoro in coda dietro un altro; nessuna spesa prima del sì; «Non chiedere più» vale per i lavori dopo.
-6. C3: il «no» dà `cancelled` / `price_refused` e zero spesa.
-7. C4: 429 del servizio con le parole e `onWordsQuota = ask`: `words_quota` con le scelte; ogni scelta fa la cosa
-   giusta; nessuna notifica di PampAI.
-8. `budget.maxMicros` più basso del tetto della cartella: vale il più basso; una valuta sbagliata dà `budget_invalid`.
-9. La notifica del servizio in primo piano non contiene titolo, cartella né numeri.
-10. Sul Tab S9: un'ora di lezione in italiano col nano; tempo totale, batteria usata, temperatura, e i tempi per parola
+6. C3: il «no» dà `cancelled` / `price_refused` e zero spesa. Con `ui.choices = app`, PampAI non mette nessuna notifica.
+7. C4: 429 del servizio con le parole e `onWordsQuota = ask`: `words_quota` con `needsChoice`; `device` c'è fra le
+   scelte solo col nano installato; ogni scelta fa la cosa giusta; con `ui.choices = app`, nessuna notifica di PampAI.
+8. Pezzo forse pagato con `onUnknownCharge = stop`: il lavoro e **gli altri lavori a pagamento** della stessa app si
+   fermano (`charge_unresolved`), quelli gratuiti e `device` no; il pezzo resta contato come speso; **zero rinvii** finché
+   non arriva `transcribe_resume`.
+9. Pezzo forse pagato con `onUnknownCharge = continue`: il lavoro finisce `done` con il pezzo `unresolved` e il suo
+   intervallo; zero rinvii.
+10. `budget.maxMicros` più basso del tetto della cartella: vale il più basso; una valuta sbagliata dà `budget_invalid`.
+11. La notifica del servizio in primo piano non contiene titolo, cartella né numeri.
+12. Sul Tab S9: un'ora di lezione in italiano col nano; tempo totale, batteria usata, temperatura, e i tempi per parola
     confrontati con quelli di Groq sulla stessa registrazione.
+13. Un pezzo che comincia con 5 s di silenzio: col taglio in testa la prima parola ha un tempo dopo il silenzio, non
+    dentro (confronto con lo stesso pezzo senza silenzio).
 
 ---
 
@@ -896,9 +1005,14 @@ modello (lo dice la scheda di PatrykT).
     va compilato per Android (nel progetto c'è `build-android.sh`, non letto) e serve uno strato JNI. Un solo autore.
 - **Cosa misurare:** fattore di tempo reale su 30 s, memoria, tempo di caricamento, errore sulle registrazioni italiane
   vere di Notes, tempi per parola contro Groq, peso della libreria nativa.
-- **La mia raccomandazione:** A, se la velocità è simile. È il motore più usato su Android, ha la sua AAR e non va
-  compilato da noi. B se è molto più veloce o molto più leggero. In tutti e due i casi il modulo nasconde il motore
-  dietro la stessa interfaccia, così si può cambiare.
+- **Deciso da Alessio il 9/12 (domanda 3 del § 4): A, ONNX Runtime**, salvo che la prova dia numeri diversi (B molto
+  più veloce o molto più leggero). È il motore più usato su Android, ha la sua AAR e non va compilato da noi. In tutti e
+  due i casi il modulo nasconde il motore dietro la stessa interfaccia, così si può cambiare.
+- **La conversione deve contenere il tokenizer dei tempi** (`alignment_tokenizer/` del repo ufficiale), non solo le
+  teste. Avvertenza di Notes (9/12, dalle prove col companion): se il tokenizer dei tempi non si carica, Transformers
+  ripiega **in silenzio** su quello del testo e **i tempi per parola sbagliano di secondi, senza nessun errore**. Fra le
+  conversioni del § 2, solo `mmahdi-sz/…-GGUF` dichiara di portarlo; la nostra conversione lo porta, e il motore
+  **rifiuta i tempi per parola** (`timing: "segment"`) se non c'è, invece di dare tempi sbagliati.
 - **Requisito per P-39:** fattore di tempo reale **sotto 1** (cioè più veloce del parlato) sul Tab S9, con un margine:
   l'obiettivo è **sotto 0,2**.
 
@@ -906,10 +1020,10 @@ modello (lo dice la scheda di PatrykT).
 
 | Pezzo | Cosa fa |
 |---|---|
-| `LocalSpeechModel` | `load()`, `transcribe(pcm16k, language?, mode, timestamps): LocalTranscript(text, words, durationMillis)` (`mode` = `verbatim` o `clean`), `close()`. Una finestra **al più di 35 s** (rifiuta oltre); i fili di calcolo e la memoria regolabili |
+| `LocalSpeechModel` | `load()`, `transcribe(pcm16k, language?, mode, timestamps): LocalTranscript(text, words, durationMillis)` (`mode` = `verbatim` o `clean`), `close()`. Una finestra **al più di 35 s** (rifiuta oltre); i fili di calcolo e la memoria regolabili. **Taglia il silenzio in testa** prima del modello (sotto il picco di silenzio per più di 300 ms; ne lascia 200 ms) e sposta i tempi della parte tagliata: col silenzio in testa il nano mette le prime parole dentro il silenzio (avvertenza di Notes, 9/12). **Carica il tokenizer dei tempi**: senza, niente parole (`timing: "segment"`) |
 | `LocalSpeechCutter` | taglia un audio lungo in finestre **≤ 30 s nelle pause** (per P-36) |
 | `LocalModelStore` | i modelli in una cartella dell'app ospite (`noBackupFilesDir/models/`): elenco, versione, impronta SHA-256, peso, verifica, rimozione, spazio libero. **Non scarica**: riceve un flusso già scaricato (sotto) |
-| `LocalModelManifest` | la descrizione di un modello: id, versione, URL, SHA-256 di ogni file, peso, licenza, lingue, modalità, finestra |
+| `LocalModelManifest` | la descrizione di un modello: id, versione, URL, SHA-256 di **ogni** file (anche quelli di `alignment_tokenizer/`), peso, licenza, lingue, modalità, finestra |
 | `LocalSpeechBenchmark` | una misura breve dopo l'installazione: il fattore di tempo reale su questo telefono |
 | `LocalDeviceGate` | i controlli prima di partire: batteria, stato termico, memoria, ABI. Dà i motivi di P-36 § 3 e P-39 |
 
@@ -938,7 +1052,10 @@ Una pagina di PampAI, dentro «Modelli»:
 - **Il collegamento** `pampai://modelli/trascrizione` apre questa pagina: lo usano Notes e la tastiera («Installa in
   PampAI», B10). La tastiera non ha impostazioni sue.
 - **Solo il nano.** Nessun altro modello nella v1.
-- **Da dove si scarica:** domanda 4 del § 4.
+- **Da dove si scarica (deciso il 9/12, domanda 4 del § 4): Hugging Face**, con la **revisione fissata** (l'hash del
+  commit nel URL) e lo **SHA-256 di ogni file nel manifesto** dentro PampAI. La conversione nostra sta in un repo di
+  Hugging Face di Pampa, con la licenza Apache-2.0 e la `NOTICE` di Cohere. Un manifesto nuovo arriva con un
+  aggiornamento di PampAI.
 
 #### 6. Cosa vedono le app
 
@@ -954,6 +1071,11 @@ vede la cartella o i file del modello.
 5. `LocalSpeechCutter` su un audio sintetico con silenzi noti: nessuna finestra oltre i 30 s, tagli nei silenzi.
 6. `LocalDeviceGate`: batteria, temperatura e ABI simulati danno i motivi giusti.
 7. Sul Tab S9 (prova di scelta): i numeri del § 3, scritti in un rapporto.
+8. **Il tokenizer dei tempi:** su clip con tempi di riferimento (dal modello ufficiale in Python), lo scarto mediano delle
+   parole sta sotto i 100 ms e nessuna parola supera i 500 ms. Lo stesso controllo **togliendo** `alignment_tokenizer/`:
+   il motore deve dare `timing: "segment"`, mai tempi spostati di secondi.
+9. **Il silenzio in testa:** una clip con 5 s di silenzio prima della voce; la prima parola ha l'inizio dopo il
+   silenzio (entro 200 ms dal vero), e il testo è uguale a quello della stessa clip senza silenzio.
 
 ---
 
@@ -1072,7 +1194,10 @@ tiene finché il 3 non è uscito.
   - se non arriva, si taglia a `maxMillis` (**30 s**, sotto i 35 s della finestra del nano) nei 100 ms più silenziosi
     degli ultimi 2 s;
   - mai un pezzo sotto `minMillis` (1 s), tranne l'ultimo;
-  - allo stop si manda subito quello che resta, con `last: true`.
+  - allo stop si manda subito quello che resta, con `last: true`;
+  - **il silenzio in testa non si manda**: il pezzo comincia al più 200 ms prima della voce, e `startMillis` è il tempo
+    del primo campione mandato. In più PampAI lo ritaglia comunque (P-38 § 4): col silenzio in testa il nano mette le
+    prime parole dentro il silenzio (avvertenza di Notes, 9/12).
 - **Quanto lungo:** è il punto che fa stare l'ultimo pezzo **entro 1–2 s dallo stop**. Il tempo dell'ultimo pezzo è circa
   la sua durata per il fattore di tempo reale. Con pezzi da 30 s e un fattore 0,2 servirebbero 6 s: troppi. Quindi PampAI
   dice nella risposta di apertura un **`targetMillis` calcolato** dalla velocità misurata su quel telefono (P-38):
@@ -1137,6 +1262,7 @@ piano; va misurato sul Tab S9.** Se Android ferma o congela PampAI, si aggiunge.
 9. Una sessione apre e mette in pausa un lavoro di Notes con `device`; alla chiusura il lavoro riprende.
 10. Sul Tab S9: un minuto di dettatura italiana; il tempo dallo stop all'ultimo `clean` (obiettivo ≤ 2 s); il fattore di
     tempo reale; la temperatura dopo 10 minuti.
+11. Un pezzo dopo una pausa lunga: `AiAssistChunker` non mette il silenzio in testa al pezzo dopo.
 
 ---
 
@@ -1300,54 +1426,22 @@ D6 vuole **tutte e due le idee prima dell'uscita**. Propongo quattro corsie che 
 
 ---
 
-## 4. Domande ancora aperte
+## 4. Le domande del 9/12: decise
 
-Solo quelle che le decisioni del 9/12 non coprono.
+Alessio ha risposto il 9/12 verso le 15. Le risposte sono applicate nelle richieste e scritte in `decisioni-9-12.md`
+(sezione E).
 
-**1. Ricerca delle immagini sul web: basta Openverse?**
+| # | Domanda | Decisione | Dove |
+|---|---|---|---|
+| 1 | Ricerca delle immagini sul web | **Openverse più uno fra Brave Search e Tavily**, da scegliere coi numeri; la chiave dell'utente in PampAI. **Scelto Brave Search**, Openverse come riserva | P-35 § 3 |
+| 2 | «Solo gratuiti» acceso e modifica delle foto | **resta spenta**, col motivo e «Apri PampAI» | P-32 § 4 |
+| 3 | Il motore del nano | **ONNX Runtime**, salvo numeri diversi dalla prova sul Tab S9 | P-38 § 3 |
+| 4 | Da dove si scaricano i modelli | **Hugging Face**, revisione fissata e SHA-256 nel manifesto | P-38 § 5, P-34 |
+| 5 | MagicTouch | **al primo uso**, con l'avviso del peso | P-34 |
+| 6 | Aria cerca nella galleria | **un sì una volta in PampAI** | P-35 § 4 |
+| 7 | Trascrizione nella PampAI di prova | **come la vera**. «Per il testo non dovrebbe davvero cambiare se selezioniamo a pagamento o gratuito»: le prove di trascrizione usano **modelli gratuiti**; le sole prove a pagamento sono quelle delle foto, con Gemini | P-36 (Allegato B § 8.5) |
 
-- **A. Solo Openverse** — *raccomandata*. Gratis, senza chiave né account, 1.000 ricerche al giorno per telefono, con
-  licenza e sito già pronti. Copre solo immagini con licenza aperta: niente notizie, niente prodotti.
-- B. Openverse, più **Tavily con una chiave dell'utente** in PampAI per «tutto il web» (1.000 crediti al mese gratis,
-  senza carta; quanto costano le immagini in crediti non è scritto sulla pagina ufficiale).
-- C. Brave Search: tutto il web, 5 $ di crediti al mese, ma serve la carta di credito (non è «solo gratuito»).
-
-**2. Con «Solo modelli gratuiti» acceso (di serie), la modifica delle foto oggi è sempre spenta: va bene?**
-
-- **A. Sì: spenta, con il motivo e il tasto «Apri PampAI»** — *raccomandata*. È la regola di PA-06 e di A2: si paga solo
-  con l'interruttore spento.
-- B. Un'eccezione solo per le foto: anche con l'interruttore acceso, a pagamento con la conferma e il costo ogni volta.
-
-**3. Il motore del nano, se la prova sul Tab S9 dà numeri simili.**
-
-- **A. ONNX Runtime, con una conversione nostra** — *raccomandata*: più diffuso, si aggiorna da solo, nessuna
-  compilazione nostra.
-- B. CrispASR col GGUF: più leggero (284–504 MB) e con la parità misurata, ma da compilare e con un solo autore.
-
-**4. Da dove si scaricano il nano e il modello di MagicTouch?**
-
-- **A. Hugging Face**, con la revisione fissata e lo SHA-256 nel manifesto dentro PampAI (e dentro la galleria per
-  MagicTouch) — *raccomandata*: gratis, veloce, senza un server nostro.
-- B. Un server Pampa (per esempio lo stesso dello Store): più controllo, ma banda e manutenzione nostre.
-
-**5. Il modello della selezione automatica (30,5 MB) in MyCloud Gallery.**
-
-- **A. Scaricato al primo uso di «Seleziona», con l'avviso del peso** — *raccomandata*: l'APK resta leggero, come B4.
-- B. Dentro l'APK: funziona subito anche senza rete.
-
-**6. Aria può cercare nelle foto di MyCloud Gallery: si chiede il permesso?**
-
-- **A. Un sì una volta in PampAI**: «Aria può cercare nelle tue foto di MyCloud Gallery. Le foto non vanno al servizio
-  di Aria: vedi solo tu le miniature» — *raccomandata*. Le foto sono la cosa più personale del telefono.
-- B. Nessuna domanda: le app Pampa si fidano fra loro, e il contratto lo permette già.
-
-**7. La trascrizione nella PampAI di prova.**
-
-- **A. Come la vera**, come A6 per le foto — *raccomandata*. Per le prove a pagamento, modelli Gemini (gratuito il
-  `gemini-3.5-transcribe`) e solo le prove necessarie.
-- B. Sempre «Solo gratuiti», qualunque cosa dica l'impostazione (era la proposta di B § 8.5).
-
----
+**Domande aperte: nessuna.** Restano le cose da misurare o da verificare del § 5.3, che non sono decisioni di prodotto.
 
 ## 5. Fatti verificati sul web, fonti e cosa non ho potuto verificare
 
@@ -1402,10 +1496,22 @@ segmenti).
   (`x-ratelimit-limit-anon_burst: 100/min`, `x-ratelimit-limit-anon_sustained: 1000/day`) e i campi dei risultati;
   <https://docs.openverse.org/api/reference/authentication_and_throttling.html>.
 - Wikimedia: <https://www.mediawiki.org/wiki/Wikimedia_APIs/Rate_limits>, <https://www.mediawiki.org/wiki/API:Etiquette>.
-- Pixabay <https://pixabay.com/api/docs/>; Pexels <https://www.pexels.com/api/documentation/>; Brave
-  <https://brave.com/search/api/>; Google <https://developers.google.com/custom-search/v1/overview>; SerpApi
-  <https://serpapi.com/pricing>; Tavily <https://tavily.com/pricing> e
-  <https://docs.tavily.com/documentation/api-reference/endpoint/search.md>.
+- **Brave Search:** i piani <https://api-dashboard.search.brave.com/app/plans> («$5.00 per 1,000 requests», «Free
+  credits: $5 every month», carta richiesta, 50 richieste al secondo; le immagini nel piano «Search»); la ricerca
+  immagini <https://api-dashboard.search.brave.com/app/documentation/image-search/get-started> (indice delle immagini
+  del web, campi, miniature a 500 px, `safesearch`, `count` fino a 200); le condizioni
+  <https://api-dashboard.search.brave.com/terms-of-service> (aggiornate l'1/9/2026: uso nelle app del cliente,
+  conservazione solo transitoria, niente addestramento) e quelle dei crediti
+  <https://api-dashboard.search.brave.com/terms-of-service/credit-terms> (ricarica automatica facoltativa). La pagina
+  <https://brave.com/search/api/> dice invece «fino a 20 $» gratis al mese: vale il numero più basso.
+- **Tavily:** i crediti <https://docs.tavily.com/documentation/api-credits.md> (1.000 al mese senza carta; 1 credito
+  `basic`, 2 `advanced`; 0,008 $ a credito), la ricerca
+  <https://docs.tavily.com/documentation/api-reference/endpoint/search.md> (`include_images`, nessun endpoint di
+  immagini), il blog <https://www.tavily.com/blog/better-image-retrieval> (le immagini vengono dalle pagine trovate; i
+  diritti d'uso nelle app «ancora in valutazione»), i limiti <https://docs.tavily.com/documentation/rate-limits>, le
+  condizioni <https://www.tavily.com/terms>.
+- Pixabay <https://pixabay.com/api/docs/>; Pexels <https://www.pexels.com/api/documentation/>; Google
+  <https://developers.google.com/custom-search/v1/overview>; SerpApi <https://serpapi.com/pricing>.
 
 **Segmentazione**
 
@@ -1442,7 +1548,9 @@ Gli articoli sull'uscita (per esempio TechCrunch del 7/12) non sono serviti per 
 6. **I limiti del piano gratuito di Groq per Whisper**: la tabella letta era del piano Developer.
 7. **Un livello gratuito di Mistral** e i tempi per parola sui modelli Voxtral più vecchi (le pagine di Mistral si
    contraddicono).
-8. **Quanti crediti di Tavily costa una ricerca con le immagini.**
+8. **Brave:** se esiste un tetto di spesa da mettere sulla chiave, e cosa succede quando i 5 $ finiscono senza
+   ricarica automatica (le pagine non lo dicono; per questo il tetto lo tiene PampAI). E quale dei due numeri sui crediti
+   gratuiti vale (5 $ sui piani, «fino a 20 $» sulla pagina principale).
 9. **Lo stato delle righe gratuite di Gemini** sulla pagina dei prezzi: alcune le ho lette dal riassunto della pagina,
    non dalla riga esatta.
 10. **Il peso della libreria nativa di MediaPipe Tasks Vision** e quello di ONNX Runtime per Android.
@@ -1452,11 +1560,14 @@ Gli articoli sull'uscita (per esempio TechCrunch del 7/12) non sono serviti per 
 
 ---
 
-## 6. Cosa è cambiato negli allegati
+## 6. Cosa è cambiato negli allegati e nelle decisioni
 
 - **Allegato A** (`assist-image-edit.md`): lo stato in testa; le app (A8); la maschera nella v1 (A7) nel § 3.3, § 3.5 e
-  § 3.8; i fatti del catalogo del 9/12 nel § 5.1; la conferma (A2, A3) nel § 6.2; la variante di prova (A6) nel § 6.6;
-  la storia (A4) nel § 8; il § 9 è diventato «Decisioni»; prove nuove nel § 10.
+  § 3.8; i fatti del catalogo del 9/12 e la decisione su «Solo gratuiti» nel § 5.1; la conferma (A2, A3) nel § 6.2; la
+  variante di prova (A6) nel § 6.6; la storia (A4) nel § 8; il § 9 è diventato «Decisioni»; prove nuove nel § 10.
 - **Allegato B** (`P-10-trascrizione-lunga.md`): lo stato in testa; tutto il cloud di Notes (B5) nel § 2 e nel § 7; i
-  campi `where`, `mode`, `budget.maxMicros`, `onWordsQuota` nel § 3.5; gli stati nuovi nel § 3.6; il prezzo sconosciuto
-  (C3) nel § 7.4; la notifica (C5) nel § 8.1; il § 9 è diventato «Decisioni».
+  campi `where`, `mode`, `budget.maxMicros`, `budget.onUnknownCharge`, `onWordsQuota`, `ui.choices` nel § 3.5; gli stati
+  nuovi e `needsChoice` nel § 3.6; il pezzo forse pagato con la regola di Notes nel § 5.4; il prezzo sconosciuto (C3)
+  nel § 7.4; la notifica (C5) nel § 8.1; la variante di prova (decisione 7) nel § 8.5; il § 9 è diventato «Decisioni».
+- **`decisioni-9-12.md`**: corretto il «fatto» della sezione A (oggi OpenRouter non ha modelli `:free` che modificano
+  immagini); aggiunte la sezione E (le risposte al § 4) e la sezione F (cosa ha scritto Pampa Notes il 9/12).

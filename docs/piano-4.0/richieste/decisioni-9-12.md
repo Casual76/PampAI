@@ -18,8 +18,10 @@ non coincide con la raccomandazione delle bozze, vale la decisione.
 | A7 | Maschera | **sì nella versione 1**, e se si può la **selezione automatica dei bordi** (soggetto/oggetto, come la gomma magica) |
 | A8 | App | MyCloud Gallery **e Fluid Keyboard** (dalla tastiera solo istruzione di testo, senza pennello) |
 
-Fatto: oggi Gemini non ha un livello gratuito per l'uscita immagini; OpenRouter ha alcuni modelli `:free` che
-modificano immagini (da verificare sul catalogo del momento).
+Fatto (verificato il 9/12 per la proposta): Gemini non ha un livello gratuito per l'uscita immagini, e **oggi OpenRouter
+non ha nessun modello `:free` che modifica immagini** (78 modelli con uscita immagine nel catalogo del 9/12, nessuno
+gratuito). Quello che c'era scritto qui prima («OpenRouter ha alcuni modelli `:free`») non è vero. Con «Solo gratuiti»
+acceso la modifica delle foto resta spenta (E2).
 
 ## B. Cohere Transcribe 2 (idea 1)
 
@@ -60,3 +62,37 @@ modificano immagini (da verificare sul catalogo del momento).
 Accordo tecnico con Fluid Keyboard (9/12): la tastiera legge una volta l'URI di `<pampai>.ai.result`, controlla lo
 SHA-256, copia l'immagine nella sua cache e la espone dal suo provider in sola lettura per `commitContent` o per la
 pillola degli appunti, poi chiama `image_edit_release`.
+
+## E. Risposte di Alessio alle domande della proposta (9/12, verso le 15)
+
+Le domande del § 4 di `proposta-r37-ia.md`.
+
+| # | Domanda | Decisione |
+|---|---|---|
+| E1 | Ricerca immagini sul web | **Openverse più uno fra Brave Search e Tavily**, scelto verificando sul web. Il criterio: «a noi basta trovare che ci siano le immagini, e che la quota basti per 5 persone» (circa 10 ricerche al giorno a testa, circa 1.500 al mese). La carta di Brave va bene, purché i 5 $ al mese bastino per molte ricerche. La chiave è dell'utente, in PampAI, come le altre. **Scelto Brave Search** (proposta, P-35 § 3) |
+| E2 | «Solo gratuiti» acceso e modifica delle foto | **resta spenta** (A) |
+| E3 | Motore del nano | **ONNX Runtime**, salvo numeri diversi dalla prova |
+| E4 | Scaricamento dei modelli | **Hugging Face**, revisione fissata e SHA-256 nel manifesto |
+| E5 | MagicTouch | **al primo uso**, con l'avviso del peso |
+| E6 | Ricerca nelle foto di MyCloud Gallery | **un sì una volta in PampAI** (A) |
+| E7 | Trascrizione nella PampAI di prova | **come la vera**. «Per il testo non dovrebbe davvero cambiare se selezioniamo a pagamento o gratuito»: le prove di trascrizione usano modelli gratuiti; le prove a pagamento restano solo quelle delle foto, con Gemini |
+
+## F. Da Pampa Notes (9/12)
+
+- **Pezzo forse pagato:** per ogni lavoro Notes passa `on_unknown_charge: "stop" | "continue"` insieme al `budget` (la
+  regola del suo `SpendingLedger.check`, errore `cloud_charge_unresolved`). Con un tetto: il pezzo resta contato come
+  speso, i lavori a pagamento si fermano finché non si chiarisce, niente si rimanda da solo. Senza tetto: si va avanti
+  col pezzo segnato «non chiarito». Nel contratto: `budget.onUnknownCharge` (proposta, P-36 § 5).
+- **Quota finita (C4):** una terza scelta, **«Trascrivi qui col nano»**, solo se il nano è installato, coerente con «a un
+  tocco, mai da solo». «Continua senza tempi per parola» costa poco a Notes: poi i tempi li chiede al computer di casa
+  (`forced_alignment_v1`). Nel contratto: la scelta `device` (P-36 § 7).
+- **Chi mostra la scelta:** per i lavori di Notes, la scheda nell'app e la notifica del telefono sono **di Notes**. PampAI
+  espone lo stato con le scelte e accetta la risposta, così non arrivano due notifiche per la stessa lezione; PampAI
+  mostra una sua notifica solo se l'app che chiama non lo fa. Nel contratto: `ui.choices` e `needsChoice` (P-36 § 4); il
+  sì a una spesa resta comunque nel foglio di PampAI.
+- **Due avvertenze sul nano**, dalle prove di Notes con Cohere sul companion:
+  - i tempi per parola sbagliano di secondi, senza errori, se il tokenizer dei tempi (`alignment_tokenizer/`) non viene
+    caricato: Transformers ripiega in silenzio su quello del testo. La conversione per Android deve includerlo (P-38 § 3,
+    prova 8);
+  - il nano mette le prime parole dentro il silenzio quando il pezzo comincia con circa 5 s di silenzio (il full no): per
+    la dettatura e per i pezzi si taglia il silenzio in testa (P-38 § 4, P-39 § 3, P-36 § 3).

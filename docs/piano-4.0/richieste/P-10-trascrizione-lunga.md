@@ -204,7 +204,9 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
  "vocabulary": ["Mazzini", "Statuto albertino"],
  "timestamps": "word",
  "onWordsQuota": "ask",
- "budget": {"key": "f:42", "label": "Storia", "maxMicros": 2000000, "currency": "EUR"},
+ "budget": {"key": "f:42", "label": "Storia", "maxMicros": 2000000, "currency": "EUR",
+            "onUnknownCharge": "stop"},
+ "ui": {"choices": "app"},
  "uiLanguage": "it"}
 ```
 
@@ -234,6 +236,12 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
   (B5) anche **il tetto di questo lavoro**: `maxMicros` in micro-unità della valuta `currency` del blocco. Una valuta
   diversa dà `refused` con `budget_invalid`. Vale il più basso fra il tetto del lavoro, quello della cartella e quello
   dell'app. Tutto facoltativo: senza, vale il budget dell'app.
+- **`budget.onUnknownCharge`** (Notes, 9/12; in Notes `on_unknown_charge`): `stop` (di serie) o `continue`, cosa fare
+  con un pezzo forse pagato. È la regola del `SpendingLedger.check` di Notes (§ 5.4).
+- **`ui.choices`** (Notes, 9/12): `app` se l'app mostra da sé le scelte all'utente (Notes), `pampai` (di serie) se le
+  deve mostrare PampAI. Con `app` PampAI non mette notifiche per le pause che aspettano una scelta: le annuncia col
+  campanello (§ 3.8) e con lo stato `needsChoice` (§ 3.6). Il sì a una spesa (`price_confirm`) resta comunque nel foglio
+  di PampAI (proposta P-36 § 4).
 - **Niente pulizia, niente stile.** Non c'è un campo `style`. PampAI restituisce quello che il servizio ha dato, senza
   filtri. I filtri, se li vuole, li fa Notes (`HallucinationFilter`).
 - **Niente «chi parla».** La separazione delle voci resta a WhisperX, in Notes.
@@ -261,12 +269,16 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
 | `paused` | `uncertain_spend` | un pezzo forse pagato senza risposta (§ 5.4); `uncertainChunks` | `transcribe_resume` con la decisione, o annulla |
 | `paused` | `no_space` | il disco si è riempito mentre preparava | da solo, quando c'è spazio |
 | `paused` | `price_confirm` | C3: un modello a pagamento col prezzo sconosciuto e nessun tetto in denaro. Si chiede **all'accettazione**, anche se il lavoro è in coda, con l'evento `confirm` e il foglio di PampAI (con «Non chiedere più») | il sì in PampAI; il no chiude con `cancelled` / `price_refused`, senza spesa |
-| `paused` | `words_quota` | C4: il servizio con le parole ha finito la quota; `choices`, `eligibleAt`, `fallback` | `transcribe_resume` con `words` |
+| `paused` | `words_quota` | C4: il servizio con le parole ha finito la quota; `choices` fra `wait`, `continue_without_words`, **`device`** («Trascrivi qui col nano», solo col nano installato, Notes 9/12) e `other_service`; `eligibleAt`, `fallback` | `transcribe_resume` con `words` |
+| `paused` | `charge_unresolved` | un altro lavoro a pagamento della stessa app ha un pezzo forse pagato, con `onUnknownCharge = stop` (§ 5.4) | da solo, quando quel pezzo si chiarisce |
 | `paused` | `battery`, `thermal`, `device_busy`, `device_time_limit`, `model_not_installed` | solo con `where = device` (proposta P-36 § 3) | da soli, tranne `model_not_installed` |
 | `done` | — | il risultato è pronto (§ 3.7) | `transcribe_release` |
 | `failed` | il codice | `audio_unreadable`, `audio_changed`, `audio_too_long`, `language_unsupported`, `expired`, `failed` | — |
 | `cancelled` | `by_app`, `consent_revoked`, `price_refused` | — | — |
 
+- **Le pause che aspettano una scelta** (`uncertain_spend`, `price_confirm`, `words_quota`) hanno nello stato
+  `needsChoice: true`, `choices` e `answerIn` (`app`: si risponde con `transcribe_resume`; `pampai`: nel foglio di
+  PampAI, con `confirmUri`). Proposta, P-36 § 4.
 - `eligibleAt` viene solo da un `Retry-After` vero del servizio. Il registro dei budget non indovina mai la mezzanotte
   (`BudgetLedger.kt:35–39`).
 - `no_speech` non è un fallimento. Un pezzo muto è un pezzo senza segmenti. Se tutti i pezzi sono muti, il lavoro finisce
@@ -415,6 +427,16 @@ Quando un lavoro riparte e trova un pezzo in `sending`:
   `failed` / `language_unsupported`; 413 → il pezzo si taglia in due, una volta sola (è un nostro errore di stima).
 
 **Deciso il 9/12 (C2): la decisione si prende in Notes**, che la passa a PampAI con `transcribe_resume`.
+
+**La regola di Notes per ogni lavoro** (9/12, `budget.onUnknownCharge`, dal suo `SpendingLedger.check`, errore
+`cloud_charge_unresolved`):
+
+- **`stop`** (Notes lo manda quando c'è un tetto): il pezzo **resta contato come speso**; il lavoro va in `paused` /
+  `uncertain_spend`; **anche gli altri lavori a pagamento dell'app si fermano** (`paused` / `charge_unresolved`) finché
+  non si chiarisce; quelli gratuiti e `device` vanno avanti. Niente si rimanda da solo.
+- **`continue`** (senza tetto): il lavoro va avanti coi pezzi dopo; il pezzo resta nel risultato con
+  `status: "unresolved"` e il suo intervallo, e conta in `receipt.uncertainChunks`. Niente si rimanda da solo; Notes lo
+  rifà più tardi con un lavoro nuovo sul tratto.
 
 ### 5.5 L'annullamento
 
@@ -626,13 +648,14 @@ una chiave letta da PampAI. Decide l'engine; se lo tiene, deve segnare i segment
 
 PA-24 spegne le scritture **verso le app vere** (`C/bridge/ProvaWrites.kt`). Qui PampAI **legge** l'audio (una lettura:
 D7 la permette) e **consegna** un file all'app che l'ha chiesto, che lo salva da sé. Alla lettera PA-24 non la tocca.
-Restano la spesa e l'audio vero che va al servizio. Per le foto Alessio ha deciso «come la vera» (A6, bozza gemella,
-§ 6.6). Per la trascrizione la proposta è la stessa, **da confermare**: è la domanda 7 del § 4 della proposta.
+Restano la spesa e l'audio vero che va al servizio. **Deciso da Alessio il 9/12 (E7): come la PampAI vera**, come per le
+foto (A6, bozza gemella, § 6.6):
 
 - nella PampAI di prova la trascrizione è **accesa**, con le impostazioni dell'utente;
 - il foglio del consenso dice «PampAI di prova»;
-- per le prove a pagamento, modelli Gemini (`gemini-3.5-transcribe` è gratuito nel livello gratuito) e solo le prove
-  necessarie.
+- **le prove di trascrizione usano modelli gratuiti** (Groq, `gemini-3.5-transcribe` nel livello gratuito, il nano):
+  «per il testo non dovrebbe davvero cambiare se selezioniamo a pagamento o gratuito». Le sole prove a pagamento sono
+  quelle delle foto, con Gemini.
 
 ---
 
@@ -651,8 +674,10 @@ paragrafi qui sopra e nella proposta (P-36):
 | B5 | Il cloud di Notes | tutto da PampAI: Groq, Mistral, OpenRouter, Gemini; chiavi e spese in PampAI; `budget` per lavoro | § 2, § 3.5, § 7; proposta P-37 |
 | B6 | Correzione con Aria | spenta di serie; solo sostituzioni `{segmento, da, a}` | proposta P-40 |
 | B7 | «Su questo dispositivo» | il nano via PampAI; «Trascrivi qui» parte solo al tocco | § 3.5 (`where`); proposta P-36 § 3 |
+| E7 | La variante di prova | come la vera; le prove di trascrizione con modelli gratuiti | § 8.5 |
+| Notes 9/12 | Pezzo forse pagato, terza scelta col nano, chi mostra le scelte, avvertenze sul nano | `budget.onUnknownCharge`, `device` fra le scelte di `words_quota`, `ui.choices` e `needsChoice`, tokenizer dei tempi e silenzio in testa | § 3.5, § 3.6, § 5.4; proposta P-36, P-38 |
 
-Resta aperta solo la variante di prova (§ 8.5): domanda 7 del § 4 della proposta.
+Nessuna domanda resta aperta.
 
 ## 10. Prove che l'engine dovrebbe avere
 
@@ -740,3 +765,6 @@ Resta aperta solo la variante di prova (§ 8.5): domanda 7 del § 4 della propos
   giusta; nessuna notifica di PampAI.
 - C5: la notifica del servizio in primo piano non ha titolo, cartella né numeri.
 - B5: `budget.maxMicros` più basso del tetto della cartella vince; una valuta sbagliata dà `budget_invalid`.
+- Notes 9/12: `onUnknownCharge = stop` ferma anche gli altri lavori a pagamento dell'app (`charge_unresolved`) e zero
+  rinvii; `continue` finisce `done` col pezzo `unresolved`; con `ui.choices = app` PampAI non mette notifiche per le
+  scelte; `device` compare fra le scelte di `words_quota` solo col nano installato.

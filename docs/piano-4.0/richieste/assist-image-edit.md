@@ -357,7 +357,8 @@ Quindi **oggi PampAI non può modificare una foto con nessun servizio**. Prima d
   `v1beta`, PNG a due valori, bianco = da cambiare).
 
 Il «fatto» di `decisioni-9-12.md` («OpenRouter ha alcuni modelli `:free` che modificano immagini») **il 9/12 non è
-vero**. Con «Solo gratuiti» acceso la modifica resta spenta con il suo motivo (domanda 2 del § 4 della proposta).
+vero**. Con «Solo gratuiti» acceso la modifica resta spenta con il suo motivo: **deciso da Alessio il 9/12** (E2 in
+`decisioni-9-12.md`), nessuna eccezione per le foto.
 
 ### 5.2 Cosa va aggiunto
 
@@ -532,8 +533,8 @@ già nei paragrafi qui sopra e nella proposta (P-32):
 | A7 | Maschera | sì nella v1, e la selezione automatica dei bordi | § 3.3, § 3.5; proposta P-32 § 3 e P-34 |
 | A8 | App | MyCloud Gallery e Fluid Keyboard (dalla tastiera solo testo) | § 2, § 3.2; proposta P-35 § 6 |
 
-Le domande nuove nate dalle verifiche del 9/12 (per esempio «Solo gratuiti» acceso con nessun modello gratuito) sono nel
-§ 4 della proposta.
+Le domande nuove nate dalle verifiche del 9/12 (per esempio «Solo gratuiti» acceso con nessun modello gratuito) sono
+state decise anche loro il 9/12 verso le 15 (E1–E7 in `decisioni-9-12.md`; § 4 della proposta).
 
 ## 10. Prove che l'engine dovrebbe avere
 
