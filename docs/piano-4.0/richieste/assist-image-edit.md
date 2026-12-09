@@ -425,7 +425,17 @@ vero**. Con «Solo gratuiti» acceso la modifica resta spenta con il suo motivo:
 
 La modifica produce un file nuovo, ma **non scrive niente nell'app**: è l'app che salva, dopo il «Salva»
 dell'utente. Quindi non è una «scrittura» nel senso di P-02 e PA-24. La foto però lascia il telefono, e la modifica
-può costare. **Deciso da Alessio il 9/12 (A2, A3):**
+può costare. **Due regole, decise da Alessio il 9/12, diverse di proposito** (Alessio può uniformarle più avanti):
+
+- **per Fluid Keyboard (H2, verso le 16:30):** dopo il sì all'app (il foglio della tastiera, proposta P-35 § 1), **PampAI
+  non chiede più**, nemmeno coi modelli a pagamento («l'utente ha già accettato di pagare»). Chiede solo per **una
+  raffica** (più di 3 modifiche in 5 minuti: dalla quarta), per **un contenuto non fidato** (la richiesta `untrusted`, o
+  una domanda di Aria «toccata» da un contenuto del web, anche un'istruzione che viene da una pagina) e per **una
+  richiesta in secondo piano**. Vale per tutte le modifiche della tastiera: i seguiti avviati da Aria e il tasto
+  «Modifica»;
+- **per MyCloud Gallery (A2, A3)**, come sotto.
+
+**MyCloud Gallery:**
 
 - **la prima volta per ogni app** c'è il foglio del consenso del § 6.1 (`needs = [image_edit]`);
 - dopo, **nessuna conferma in PampAI** per una richiesta fidata con un modello **gratuito**: l'utente ha già
