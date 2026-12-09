@@ -1,6 +1,27 @@
 package dev.pampa.pampai.feature.assistant.assist
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusRow
+import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
+import dev.antigravity.fluidengine.ui.fluid.FluidRevealingText
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
+import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
+import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
+import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
+import dev.pampa.pampai.core.assistant.language.PampaiLanguage
+import dev.pampa.pampai.feature.assistant.chat.AriaArrival
+import dev.pampa.pampai.feature.assistant.chat.AriaUserBubble
+import dev.pampa.pampai.feature.assistant.chat.chatWash
+import dev.pampa.pampai.feature.assistant.chat.copy
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -125,6 +146,29 @@ internal fun AssistFileChatScreen(
   var confirmDelete by remember { mutableStateOf(false) }
   val canSend = !state.busy && draft.isNotBlank()
 
+  // F12.pampai.6b1 (§ 8) · L'aptica: niente tick per carattere (e' una chat nata in un'altra app). Qui non c'e' un
+  // `AssistantState`: gli eventi nascono dal passaggio di `busy` da vero a falso visto con la pagina aperta, mai al
+  // montaggio, con l'esito dell'ultimo turno.
+  val haptics = rememberFluidHaptics()
+  var wasBusy by remember { mutableStateOf(state.busy) }
+  LaunchedEffect(state.busy) {
+    if (wasBusy && !state.busy) haptics.play(assistChatEndEvent(state.turns.lastOrNull()?.outcome))
+    wasBusy = state.busy
+  }
+
+  // F12.pampai.6b1 (§ 8, G7) · Lo stesso fondale della chat (fondo + velatura, senza aurora), passato alla schermata come
+  // canvas ereditato: i fondi delle due pagine erano diversi.
+  val canvas = rememberGlassBackdrop()
+  Box(Modifier.fillMaxSize()) {
+  Box(
+    Modifier
+      .fillMaxSize()
+      .glassBackdropSource(canvas, frozen = { true })
+      .background(MaterialTheme.colorScheme.background)
+      .chatWash()
+      .testTag(ASSIST_CHAT_CANVAS_TAG),
+  )
+  CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas) {
   FluidScreen(
     title = state.fileName,
     subtitle = when {
@@ -136,7 +180,6 @@ internal fun AssistFileChatScreen(
     modifier = Modifier.testTag(ASSIST_CHAT_LIST_TAG),
     itemSpacing = 12.dp,
     extraBottomPadding = 120.dp,
-    ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
     overlay = {
       Column(
         modifier = Modifier
@@ -149,12 +192,17 @@ internal fun AssistFileChatScreen(
         verticalArrangement = Arrangement.spacedBy(6.dp),
       ) {
         if (state.busy) {
-          Text(
-            text = if (state.queued) "In coda… prima finisce l'altra domanda di questa chat." else "Aria sta rispondendo…",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = if (state.queued) Modifier.testTag(ASSIST_CHAT_QUEUED_TAG) else Modifier,
-          )
+          if (state.queued) {
+            Text(
+              text = "In coda… prima finisce l'altra domanda di questa chat.",
+              style = MaterialTheme.typography.labelMedium,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.testTag(ASSIST_CHAT_QUEUED_TAG),
+            )
+          } else {
+            // F12.pampai.6b1 (§ 8): la riga di stato dell'engine, col passo fisso «scrivo» (la .6c decide se scende nella lista).
+            FluidAssistantStatusRow(step = remember { assistWritingStep() }, modifier = Modifier.testTag(ASSIST_CHAT_STATUS_TAG))
+          }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
           Column(Modifier.weight(1f)) {
@@ -295,17 +343,13 @@ internal fun AssistFileChatScreen(
     }
 
     items(items = state.turns, key = { "turn-${it.seq}" }) { turn ->
-      AssistFileChatTurnCard(turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
+      AssistFileChatTurn(turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
     }
 
+    // F12.pampai.6b1 (§ 8): il testo che arriva cresce come nella chat, senza card.
     state.streaming?.takeIf { it.isNotBlank() }?.let { partial ->
       item(key = "streaming") {
-        FluidCard(glass = true) {
-          Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("In PampAI", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-            Text(partial, style = MaterialTheme.typography.bodyMedium)
-          }
-        }
+        AssistPlainAnswer(partial, arriving = true, modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
       }
     }
 
@@ -321,6 +365,9 @@ internal fun AssistFileChatScreen(
         )
       }
     }
+  }
+
+  }
   }
 
   if (confirmDelete) {
@@ -343,27 +390,59 @@ internal fun AssistFileChatScreen(
   }
 }
 
-/** Un turno: da dove viene la domanda («Da <app>» o «In PampAI»), la domanda, la risposta, l'esito se non e' riuscito. */
+/**
+ * Un turno, allineato alla chat (F12.pampai.6b1, § 8): sopra, piccolo, da dove viene la domanda («Da <app>» o «In
+ * PampAI»); la domanda nella stessa bolla della chat ([AriaUserBubble], poi `FluidUserBubble` con P-63); la risposta a
+ * tutta larghezza senza card, **in testo semplice** (promessa 6: niente link attivi); sotto, in rosso, l'esito se non e'
+ * riuscito.
+ */
 @Composable
-private fun AssistFileChatTurnCard(turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
-  FluidCard(glass = true, modifier = modifier) {
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        FluidStatusBadge(
-          label = if (turn.fromApp) "Da $appLabel" else "In PampAI",
-          tone = if (turn.fromApp) FluidTone.Info else FluidTone.Primary,
-        )
-        if (turn.outcome != DONE) {
-          Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
-        }
-      }
-      // F12.pampai.19: un turno importato con la sola risposta (un `Assistant` senza domanda) non ha la riga vuota sopra.
-      if (turn.question.isNotBlank()) {
-        Text(turn.question, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
-      }
-      if (turn.answer.isNotBlank()) Text(turn.answer, style = MaterialTheme.typography.bodyMedium)
+private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
+  val context = LocalContext.current
+  Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+      FluidStatusBadge(
+        label = if (turn.fromApp) "Da $appLabel" else "In PampAI",
+        tone = if (turn.fromApp) FluidTone.Info else FluidTone.Primary,
+      )
+    }
+    // F12.pampai.19: un turno importato con la sola risposta (un `Assistant` senza domanda) non ha la bolla vuota sopra.
+    if (turn.question.isNotBlank()) {
+      AriaUserBubble(text = turn.question, actions = listOf(FluidMessageAction("Copia") { copy(context, turn.question) }))
+    }
+    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer)
+    if (turn.outcome != DONE) {
+      Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
     }
   }
+}
+
+/**
+ * La risposta di «Dalle app» in testo semplice, col testo che arriva della chat ([AriaArrival]). **Non**
+ * `FluidAssistantBubble`: il suo Markdown apre i link col gestore di sistema e trasforma in link anche gli indirizzi nudi,
+ * e qui vale la promessa 6. Con P-43 (i link spenti) si passa alla bolla col Markdown, nella .6b2.
+ */
+@Composable
+internal fun AssistPlainAnswer(text: String, arriving: Boolean = false, modifier: Modifier = Modifier) {
+  FluidRevealingText(
+    text = AnnotatedString(text),
+    style = MaterialTheme.typography.bodyLarge,
+    color = MaterialTheme.colorScheme.onSurface,
+    modifier = modifier.fillMaxWidth(),
+    animateFirst = arriving,
+    arrival = AriaArrival,
+  )
+}
+
+/** Il passo «scrivo» della riga di stato, con la frase fissa dell'engine in italiano. */
+internal fun assistWritingStep(): AiStatusStep =
+  AiStatusPhrases.tool(name = AiStatusPhrases.StepWrite, language = PampaiLanguage.TAG).let { AiStatusStep(kind = it.kind, line = it.line, icon = it.icon) }
+
+/** Il colpo alla fine di una domanda di «Dalle app», dall'esito dell'ultimo turno. */
+internal fun assistChatEndEvent(outcome: String?): FluidHapticEvent = when (outcome) {
+  DONE -> FluidHapticEvent.ReplyReady
+  "cancelled" -> FluidHapticEvent.Stop
+  else -> FluidHapticEvent.Error
 }
 
 /** Le parole di un esito non riuscito (mai il messaggio di un errore). */
@@ -393,3 +472,6 @@ internal const val ASSIST_CHAT_QUEUED_TAG = "assist-chat-queued"
 internal const val ASSIST_CHAT_INPUT_TAG = "assist-chat-input"
 internal const val ASSIST_CHAT_SEND_TAG = "assist-chat-send"
 internal const val ASSIST_CHAT_DELETE_TAG = "assist-chat-delete"
+internal const val ASSIST_CHAT_STREAMING_TAG = "assist-chat-streaming"
+internal const val ASSIST_CHAT_STATUS_TAG = "assist-chat-status"
+internal const val ASSIST_CHAT_CANVAS_TAG = "assist-chat-canvas"
