@@ -1323,7 +1323,7 @@ Il testo delle domande, com'era:
   ClasseViva di .18 non si chiudono senza. Se le schede (P-03) arrivano tardi, Aria resta «a metà» sui domini delle app.
 - **Le altre app dipendono da PampAI**: Archive non esce senza .4b; la tastiera senza .4c; le app di F9.9 tengono le
   chiavi proprie finché non c'è .4a1.
-- **Le stime**: 40–44 pacchetti; .4 è cresciuta di cinque; il ritmo vero si misura su .1.
+- **Le stime**: 40–44 pacchetti nel piano del 6/12, **77–81** con la chat moderna e il lato PampAI della R38 (§ 1, punto 10); .4 è cresciuta di cinque; il ritmo vero si misura su .1.
 - **Il costo delle prove vere**: il banco costa poco a giro, ma i piani gratuiti si fermano; OpenRouter coi modelli
   gratuiti vuole almeno 10 $ di crediti; il tetto di spesa si fissa prima (.2b).
 - **Aria che si riscrive da sola** (DC-9/10): è il meccanismo che negli esperimenti sugli agenti fa salire molto gli
