@@ -32,7 +32,9 @@ di riagganciarsi, per non avere due meccanismi.
 - **Tre passi corti.** 60 s per ricevere, 60 s per trascrivere, 30 s per pulire (`AiAssistDictation.kt:409–411`,
   `…/assist/AiAssistHost.kt:71–73`). Una lezione di due ore non ci sta.
 - **Sempre la pulizia.** Il testo passa da un modello di chat che lo ripulisce (`AiAssistDictation.kt:255–279`).
-  Notes invece vuole il grezzo: non filtra né riscrive mai il testo pagato (`N/transcription/TranscriptStitcher.kt:79`).
+  Notes non vuole una riscrittura di un modello: non filtra né riscrive mai il testo pagato
+  (`N/transcription/TranscriptStitcher.kt:79`). La modalità `clean` del nano non è una riscrittura: è il modello stesso
+  che non scrive «ehm» e ripetizioni, e Notes la usa di serie (rilievo Notes 1, § 3.5).
 - **Niente tempi.** Il ponte restituisce `AiAssistTranscript(text, language)` (`AiAssistDictation.kt:527`); sotto,
   `engine-ai` restituisce `Transcript(text, language)` (`…/ai/provider/Model.kt:250`). Groq è chiamato con
   `response_format=json` (`…/ai/provider/GroqProvider.kt:50`), OpenRouter pure (`OpenRouterProvider.kt:200`), Gemini
@@ -70,9 +72,11 @@ di riagganciarsi, per non avere due meccanismi.
 - **Altre app:** nessuna nella R37. Lo scope è per app: aggiungerne una è una riga della tabella.
 - Lo scope nuovo è **separato da `ScopeFile`** (`AiAssistPolicy.kt:64`). Notes ha deciso di non mandare file delle chat a
   PampAI, e l'audio di un lavoro non passa da quel trasporto.
-- **Il passaggio:** Notes finisce col vecchio percorso i lavori già cominciati, poi passa a PampAI. Cancella le sue
-  chiavi solo quando vede PampAI pronta (piano di Notes, rischi «Le richieste pagate durante il cambio» e «Le chiavi
-  tolte troppo presto»). Il blocco `transcribe` del § 3.2 serve proprio a vederlo.
+- **Il passaggio:** Notes finisce col vecchio percorso i lavori già cominciati, poi passa a PampAI (piano di Notes,
+  rischi «Le richieste pagate durante il cambio» e «Le chiavi tolte troppo presto»). **Notes non cancella mai da sola le
+  sue chiavi** (rilievo S-15): quando vede PampAI pronta propone all'utente «Usa PampAI e togli le chiavi da Notes», e
+  dice cosa succede dopo («Se togli PampAI, dovrai rimettere le chiavi in Notes»). Il blocco `transcribe` del § 3.2, con
+  `reason`, serve proprio a vederlo.
 
 **Nell'engine (R37):**
 
@@ -212,7 +216,12 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
 
 - **`where`** (B3, B7): `cloud` (di serie) o `device` (il nano in PampAI). Con `device` e il nano non installato:
   `refused` con `model_not_installed` e il collegamento `install`, prima di leggere l'audio (proposta P-36 § 3).
-- **`mode`**: `verbatim` (di serie) o `clean`; vale solo con `device`.
+- **`mode`**: `verbatim` (di serie per le app che non lo dicono) o `clean`. Notes lo manda sempre, e di serie `clean`
+  (piano di Notes, T-08; rilievo Notes 1). Vale col nano e coi servizi cloud che hanno le due modalità.
+- **`language`**: anche `auto`, solo per un servizio con `auto: true`. Il risultato dice `languageSource`: `service`,
+  `requested`, `detected_text` (ricavata dal testo, sul telefono, con `TextClassifier.detectLanguage` di Android) o
+  `unknown` (rilievo Notes 2; il nano non restituisce la lingua).
+- **`ui`**: `choices` (`app` o `pampai`) e `bell` (proposta P-36 § 4).
 
 - **`jobId`**: lo sceglie Notes **prima** di mandare, e lo salva prima di chiamare (come `opId` della dettatura,
   `AiAssistDictation.kt:369`). Da 16 a 64 caratteri `[A-Za-z0-9_-]`. Lo stesso `jobId` è lo stesso lavoro: non riparte
@@ -230,8 +239,9 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
 - **`timestamps`**: `word` (di serie), `segment` o `none`.
 - **`onWordsQuota`** (C4, al posto di `withoutWords`): cosa fare se il servizio che dà le parole finisce la quota.
   `ask` (di serie): il lavoro va in `paused` / `words_quota` con le scelte, e **Notes** fa scegliere l'utente (dentro
-  l'app se è aperta, altrimenti con una notifica del telefono); `wait` aspetta; `continue` passa a un servizio senza
-  parole. La risposta torna con `transcribe_resume(jobId, words = …)` (proposta P-36 § 5).
+  l'app se è aperta, altrimenti con una notifica del telefono); `wait` aspetta; `continue_without_words` passa a un
+  servizio senza parole (un nome solo, uguale alla scelta; rilievo R-20). La risposta torna con
+  `transcribe_resume(jobId, words = …)` (proposta P-36 § 7).
 - **`budget`**: la chiave della cartella (opaca e stabile) e il suo nome, mostrato solo nei Consumi di PampAI. Dal 9/12
   (B5) anche **il tetto di questo lavoro**: `maxMicros` in micro-unità della valuta `currency` del blocco. Una valuta
   diversa dà `refused` con `budget_invalid`. Vale il più basso fra il tetto del lavoro, quello della cartella e quello
@@ -271,7 +281,7 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
 | `paused` | `price_confirm` | C3: un modello a pagamento col prezzo sconosciuto e nessun tetto in denaro. Si chiede **all'accettazione**, anche se il lavoro è in coda, con l'evento `confirm` e il foglio di PampAI (con «Non chiedere più») | il sì in PampAI; il no chiude con `cancelled` / `price_refused`, senza spesa |
 | `paused` | `words_quota` | C4: il servizio con le parole ha finito la quota; `choices` fra `wait`, `continue_without_words`, **`device`** («Trascrivi qui col nano», solo col nano installato, Notes 9/12) e `other_service`; `eligibleAt`, `fallback` | `transcribe_resume` con `words` |
 | `paused` | `charge_unresolved` | un altro lavoro a pagamento della stessa app ha un pezzo forse pagato, con `onUnknownCharge = stop` (§ 5.4) | da solo, quando quel pezzo si chiarisce |
-| `paused` | `battery`, `thermal`, `device_busy`, `device_time_limit`, `model_not_installed` | solo con `where = device` (proposta P-36 § 3) | da soli, tranne `model_not_installed` |
+| `paused` | `battery`, `thermal`, `device_busy`, `device_time_limit`, `waiting_foreground`, `model_not_installed` | solo con `where = device` (proposta P-36 § 3) | da soli `battery`, `thermal`, `device_busy`; al tocco in Notes `device_time_limit` e `waiting_foreground`; dopo l'installazione `model_not_installed` |
 | `done` | — | il risultato è pronto (§ 3.7) | `transcribe_release` |
 | `failed` | il codice | `audio_unreadable`, `audio_changed`, `audio_too_long`, `language_unsupported`, `expired`, `failed` | — |
 | `cancelled` | `by_app`, `consent_revoked`, `price_refused` | — | — |
@@ -306,7 +316,9 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
   lo stato dice `done` con `resultGone: true`, come `textGone` della dettatura (`AiAssistDictation.kt:444`).
 - **L'impronta.** Il cliente dell'engine ricalcola lo sha256 mentre legge. Se non coincide, scarta con `file_changed`.
 - **Il contenuto**: § 6.
-- **`receipt`**: `spent`, `cost` (`free`, `paid` o `unknown`), il numero dei pezzi. Mai cifre: quelle stanno in PampAI.
+- **`receipt`**: `spent`, `cost` (`free`, `paid` o `unknown`), il numero dei pezzi, e **le cifre** della spesa dell'app:
+  `spentMicros`, `uncertainMicros`, `currency` (rilievo S-12: è la spesa dell'app che l'ha generata; prima c'era «mai
+  cifre»). La stima prima di partire: `transcribe_estimate`; la cartella: `budget_status` (proposta P-36 § 9).
 - **Il risultato parziale (facoltativo).** `transcribe_status(partial = true)` durante `transcribing` dà lo stesso file
   con i soli pezzi finiti e `complete: false`. Notes mostra la lezione mentre arriva, come già fa col computer di casa
   (`PARTIAL`, `N/transcription/TranscriptionProvider.kt:255`). Se costa troppo, si rimanda alla versione 2.
@@ -339,10 +351,10 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
 | Formato dei pezzi | AAC-LC mono 16 kHz a 48 kbps in M4A (circa 6,2 KB/s): 10 minuti ≈ 3,7 MB | Come Notes (`ChunkPlanner.kt:237`). Sta sotto i 25 MB di Groq gratis (`N/transcription/GroqWhisperProvider.kt:113`) e di OpenRouter (`N/transcription/OpenRouterTranscriptionProvider.kt:65`). Un pezzo non supera il 90% del tetto del servizio (`ChunkPlanner.kt:266`); WAV solo per un servizio che legge solo WAV |
 | Cucitura dei tempi | tempo nel pezzo + inizio del pezzo nel file originale | Come `stitchCloud` di Notes (`TranscriptStitcher.kt:80–95`). L'inizio del pezzo è il tempo vero del taglio (dal decodificatore), non una stima. Niente confronto di testi |
 | Lavori per app | 1 al lavoro, al più 20 in coda (`queue_full`) | Notes manda comunque una parte alla volta |
-| Lavori in tutto | 1 al lavoro in tutta PampAI; un pezzo alla volta per lavoro | Le quote dei servizi sono della chiave, non dell'app |
+| Lavori in tutto | 1 al lavoro in tutta PampAI; un pezzo alla volta per lavoro. **Un lavoro in pausa per attesa o per scelta cede il posto** al successivo (rilievo S-10) | Le quote dei servizi sono della chiave, non dell'app |
 | Tempo di una richiesta | 5 minuti | Come Notes per Groq (`GroqWhisperProvider.kt:130`) |
 | Preparazione ferma | 2 minuti senza avanzare | L'URI non si apre → `uri_lost`; altrimenti un nuovo giro |
-| Vita di un lavoro | 7 giorni dall'accettazione | Poi `expired`: pezzi cancellati, niente più spesa |
+| Vita di un lavoro | **7 giorni dall'ultimo avanzamento** (`expiresAt` nello stato, si sposta a ogni pezzo finito; rilievo S-10) | Poi `expired`: niente più spesa, pezzi audio cancellati, **ma il testo dei pezzi `done` si consegna come risultato parziale** (`complete: false`): è già pagato |
 | Vita del risultato | 7 giorni dopo la fine, o fino al rilascio | § 3.7 |
 | Spazio su disco | prima di preparare: liberi almeno i pezzi stimati (durata × 6,2 KB/s) più 200 MB | 24 ore ≈ 540 MB; una lezione di 2 ore ≈ 45 MB. Se manca: `no_space` |
 
@@ -378,7 +390,9 @@ risultato è salvato. Tutto si cancella a `done`, `failed`, `cancelled` e alla r
 
 ### 5.2 Le due fasi e i punti di ripresa
 
-**Fase 1, «preparo» (costa zero).** PampAI legge dall'URI, decodifica, trova i tagli, ricodifica i pezzi.
+**Fase 1, «preparo» (costa zero).** PampAI legge dall'URI, decodifica, trova i tagli, ricodifica i pezzi. **Si fa
+all'accettazione, anche se il lavoro aspetta in coda per la trascrizione** (una preparazione alla volta; rilievo S-9,
+proposta P-31b): così l'indirizzo dell'audio serve poco e subito, e un lavoro in coda per ore non finisce in `uri_lost`.
 
 - Ogni pezzo si scrive in un file temporaneo, poi si rinomina. Nello stesso passo si registra nella tabella: indice,
   `startMillis`, `endMillis`, peso, sha256.
@@ -416,8 +430,9 @@ Quando un lavoro riparte e trova un pezzo in `sending`:
 - **Prenotato ma mai partito** (l'invio non è stato segnato): si chiude come `NOT_DISPATCHED` (`releaseIfReserved`,
   `BudgetLedger.kt:161–168`). Niente è uscito da PampAI: il pezzo **si riprova da solo**.
 - **Partito, senza risposta salvata:** si chiude come `MAY_HAVE_DISPATCHED`, che nel registro diventa `UNCERTAIN`
-  (`BudgetLedger.kt:152`). Il pezzo diventa `uncertain` e il lavoro va in `paused` / `uncertain_spend`. **Non si
-  rimanda mai da solo.** È la stessa regola della dettatura: con `spent` non riparte da sola (`AiAssistDictation.kt:442`).
+  (`BudgetLedger.kt:152`). Il pezzo diventa `uncertain`; cosa fa il lavoro lo dice **la regola di Notes**
+  (`budget.onUnknownCharge`, più sotto e proposta P-36 § 5): con `stop` va in `paused` / `uncertain_spend`, con
+  `continue` va avanti col pezzo `unresolved` (rilievo R-20). **Non si rimanda mai da solo.** È la stessa regola della dettatura: con `spent` non riparte da sola (`AiAssistDictation.kt:442`).
 - **Lo stesso** per una richiesta che scade dopo aver mandato l'audio.
 - **La decisione** arriva con `transcribe_resume(jobId, uncertain = "retry" | "skip")`:
   - `retry` rimanda il pezzo. Può costare due volte: il foglio lo dice.
@@ -515,14 +530,16 @@ Le regole:
    `timing: "segment"`. La stima, e il suo segno `wordsEstimated`, restano in Notes, che conosce la provenienza.
 3. **`timing`** c'è per ogni pezzo e per il risultato intero (il più debole fra i pezzi). Un ripiego può cambiare
    servizio fra un pezzo e l'altro.
-4. **`confidence`** (da 0 a 1) è facoltativa, per parola. Le API di Whisper oggi non la danno (le `words` hanno solo
+4. **`confidence`** (da 0 a 1) è **facoltativa**, per parola (rilievo Notes 8: sì, facoltativa; i segmenti del computer
+   di casa non ce l'hanno, e non serve). Le API di Whisper oggi non la danno (le `words` hanno solo
    parola, inizio e fine): c'è per i servizi che la daranno. **`noSpeechProb` e `avgLogProb`** sono facoltativi, per
    segmento: Notes li usa per scartare le invenzioni (`TranscriptStitcher.kt:101–103`, `HallucinationFilter`).
 5. **`text`** è il testo di ogni pezzo **esattamente come il servizio l'ha dato** (il `text` della risposta), uniti con
    `"\n\n"` come fa Notes (`TranscriptStitcher.kt:85–86`). Mai ricostruito dai segmenti. Notes tiene distinti il testo
    attestato e i segmenti coi tempi (`VerboseJson.kt:26–27`).
 6. **`language`** in BCP-47. Va normalizzata: la risposta `verbose_json` di Whisper dà il nome della lingua, non il
-   codice. `languageDetected` è vero solo se la lingua viene dal servizio.
+   codice. `languageDetected` è vero solo se la lingua viene dal servizio; `languageSource` dice da dove viene
+   (`service`, `requested`, `detected_text`, `unknown`).
 7. **`speaker`** non c'è: niente separazione delle voci qui.
 8. **Niente HTML, niente Markdown.** Il testo grezzo.
 
@@ -568,8 +585,11 @@ Le regole:
 
 ### 7.3 Con «Solo modelli gratuiti» acceso (di serie)
 
-- `AiFreeOnly` vale **solo per OpenRouter**: Groq e Gemini sono gratuiti fino al tetto del giorno della chiave
-  (`…/ai/keys/AiModelStyle.kt:270`).
+- Oggi `AiFreeOnly` vale **solo per OpenRouter**: Groq e Gemini sono gratuiti fino al tetto del giorno della chiave
+  (`…/ai/keys/AiModelStyle.kt:270`). **Dal 9/12 (decisione G3, rilievo R-4)** per i lavori lunghi conta anche la
+  fatturazione della chiave, che l'utente dice una volta in «Chiavi»: una chiave Groq o Gemini **con** fatturazione conta
+  a pagamento (stima, tetto, conferma; «Solo gratuiti» acceso la esclude); **senza** vale la regola di oggi; **«non so»**
+  vale la regola di oggi, ma al primo lavoro lungo PampAI chiede.
 - Su OpenRouter la trascrizione passa solo con un modello che il catalogo dichiara gratuito (`isFreeStt`,
   `AiModelStyle.kt:300`; catalogo in `ModelCatalog.kt:121–132`). Il provider rifiuta **prima della rete**
   (`FreeOnlyChatProvider.transcribe`, `ProviderFactory.kt:158`).
@@ -599,6 +619,12 @@ Le regole:
   foglio di PampAI (proposta P-36 § 4). Il caso è frequente: l'elenco delle trascrizioni di OpenRouter non porta i
   prezzi.
 - **Dal 9/12 (B5) il lavoro può portare il suo tetto** in denaro (`budget.maxMicros`, § 3.5).
+- **Prezzo sconosciuto con un tetto** (rilievo R-5): il registro lo rifiuterebbe (`BudgetLedger.kt:114`). Quindi
+  all'accettazione i servizi dal prezzo sconosciuto si saltano e il lavoro usa il primo con un prezzo noto; se non ce
+  n'è nessuno, `refused` con `price_unknown_with_cap`, prima di leggere l'audio. `usage.cost` di ogni risposta di
+  OpenRouter va nel registro: dopo il primo pezzo il prezzo diventa noto (proposta P-36 § 6, P-37).
+- **La fatturazione delle chiavi** (decisione G3): in «Chiavi» l'utente dice se la chiave Gemini o Groq ha la
+  fatturazione; «sì» conta a pagamento per i lavori lunghi, «non so» fa chiedere PampAI al primo lavoro lungo (§ 7.3).
 - La R36 ha messo la trascrizione dentro l'ammissione di `ProviderWireAttempt` (`beginTranscription`,
   `…/ai/provider/ProviderAttemptLifecycle.kt:150`): la prenotazione per pezzo parte da lì.
 
@@ -668,9 +694,9 @@ paragrafi qui sopra e nella proposta (P-36):
 |---|---|---|---|
 | C1 | Durata massima | **24 ore** | § 4 |
 | C2 | Pezzo forse pagato senza risposta | si decide **in Notes**, che passa la scelta a PampAI | § 5.4 (`transcribe_resume`) |
-| C3 | Prezzo sconosciuto senza tetto | **chiede prima**, una volta per lavoro, anche per i lavori in coda, con «Non chiedere più» | § 3.6 (`price_confirm`), § 7.4; proposta P-36 § 4 |
-| C4 | Finita la quota del servizio con le parole | **una notifica che fa scegliere** (dentro l'app se è aperta, altrimenti del telefono) | § 3.5 (`onWordsQuota`), § 3.6 (`words_quota`); proposta P-36 § 5 |
-| C5 | Chi mostra l'avanzamento | **Notes**; PampAI solo la notifica muta quando Android la pretende | § 8.1; proposta P-36 § 6 |
+| C3 | Prezzo sconosciuto senza tetto | **chiede prima**, una volta per lavoro, anche per i lavori in coda, con «Non chiedere più» (G2: resta anche senza tetto, col foglio chiaro e l'impostazione da spegnere) | § 3.6 (`price_confirm`), § 7.4; proposta P-36 § 6 |
+| C4 | Finita la quota del servizio con le parole | **una notifica che fa scegliere** (dentro l'app se è aperta, altrimenti del telefono) | § 3.5 (`onWordsQuota`), § 3.6 (`words_quota`); proposta P-36 § 7 |
+| C5 | Chi mostra l'avanzamento | **Notes**; PampAI solo la notifica muta quando Android la pretende | § 8.1; proposta P-36 § 8 |
 | B5 | Il cloud di Notes | tutto da PampAI: Groq, Mistral, OpenRouter, Gemini; chiavi e spese in PampAI; `budget` per lavoro | § 2, § 3.5, § 7; proposta P-37 |
 | B6 | Correzione con Aria | spenta di serie; solo sostituzioni `{segmento, da, a}` | proposta P-40 |
 | B7 | «Su questo dispositivo» | il nano via PampAI; «Trascrivi qui» parte solo al tocco | § 3.5 (`where`); proposta P-36 § 3 |

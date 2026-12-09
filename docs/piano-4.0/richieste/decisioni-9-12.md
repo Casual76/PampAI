@@ -96,3 +96,16 @@ Le domande del § 4 di `proposta-r37-ia.md`.
     prova 8);
   - il nano mette le prime parole dentro il silenzio quando il pezzo comincia con circa 5 s di silenzio (il full no): per
     la dettatura e per i pezzi si taglia il silenzio in testa (P-38 § 4, P-39 § 3, P-36 § 3).
+
+## G. Decisioni di Alessio sulle revisioni della proposta (9/12, verso le 16)
+
+Dopo le revisioni di Opus e Sonnet e i rilievi delle app (cartella `revisioni/`).
+
+| # | Domanda | Decisione |
+|---|---|---|
+| G1 | Brave con più persone (R-3, S-8) | **una chiave a testa**: ognuno ha la sua chiave gratuita, quindi 0 $. In più il **limite di spesa nel pannello di Brave** (trovato da Opus su un forum del personale: **da verificare nel pannello**). PampAI tiene il tetto di **1.000 al mese per telefono**. Niente scenario «chiave in comune a 0 $»: con una chiave in comune il costo può salire |
+| G2 | «Non chiedere più» sul prezzo sconosciuto senza tetto (S-13, R-11) | **resta anche senza tetto**: è una scelta consapevole. Il foglio di PampAI dice chiaro che da quel momento la spesa non ha limite, e l'impostazione si rivede e si spegne in PampAI |
+| G3 | «Solo gratuiti» e le chiavi Gemini e Groq con la fatturazione (R-4) | **la fatturazione si dice in «Chiavi»**: per ogni chiave Gemini o Groq l'utente dice una volta se ha la fatturazione attiva. Se sì, per i lavori lunghi e per le immagini conta come a pagamento (stima, tetto, conferma) e «Solo gratuiti» la tratta di conseguenza. Se non lo dice, vale la regola di oggi, ma per i lavori lunghi PampAI fa la domanda la prima volta |
+| G4 | Il taglio della R37 (R-8) | **accolto**: P-38a è la prova del nano con i criteri di sì o no, P-38b il modulo; P-36 si divide in cloud (P-36a) e dispositivo (P-36b) |
+| G5 | MyCloud Gallery: Aria cerca anche per persona? (rilievi della galleria) | **sì**, anche per persona («foto con Marco»): le foto trovate le vede solo l'utente, il servizio di Aria non riceve né volti né foto. La galleria non spegne i chip «Persona» per le richieste di Aria |
+| G6 | MyCloud Gallery: la posizione nelle foto consegnate ad Aria | **strada (b) più (a)**: `withoutLocation` (o uno scopo «assistente») in `FluidMediaRequest` nella R37, rispettato sempre dalla galleria, e la ricodifica di PampAI come seconda cintura |

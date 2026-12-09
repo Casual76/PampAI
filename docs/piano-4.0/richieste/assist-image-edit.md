@@ -79,13 +79,13 @@ La modifica delle foto segue la dettatura:
 ### 3.2 Lo scope `ScopeImageEdit`
 
 - La costante è `ScopeImageEdit = "image_edit"` in `AiAssistPolicy`, accanto a `ScopeFile` e `ScopeImport`
-  (`…/assist/AiAssistPolicy.kt:64,119`).
-- **Non entra in `AllScopes`** (`AiAssistPolicy.kt:125`). Si concede app per app, come `ScopeFile`.
+  (`…/assist/AiAssistPolicy.kt:65`, `:123` della R36; rilievo R-20: tutte le righe di questo paragrafo sono della R36).
+- **Non entra in `AllScopes`** (`AiAssistPolicy.kt:129`). Si concede app per app, come `ScopeFile`.
 - **Di serie va a MyCloud Gallery e a Fluid Keyboard** (A8). Nella R36 la galleria ha `Answering + ScopeFile`
   (`AiAssistPolicy.kt:156` della R36) e passerebbe a `Answering + ScopeFile + ScopeImageEdit`; la tastiera
   (`AiAssistPolicy.kt:162` della R36) aggiunge `ScopeImageEdit` ai suoi ambiti. La `.debug` vale solo con un PampAI di
   sviluppo, come per le altre app (`AiAssistPolicy.kt:17`, `:137`).
-- `scopeFor(kind)` (`AiAssistPolicy.kt:128`) non cambia: la modifica delle foto non è un compito di `assist_ask`, ha
+- `scopeFor(kind)` (`AiAssistPolicy.kt:132`) non cambia: la modifica delle foto non è un compito di `assist_ask`, ha
   i suoi metodi. L'ospite controlla `policy.allows(pkg, ScopeImageEdit)` direttamente in `image_edit` e in
   `assist_scope`.
 
@@ -107,7 +107,7 @@ il blocco `imageEdit`:
   "cost": "paid",
   "service": "Gemini",
   "model": "Nano Banana 3",
-  "phases": {"transferMillis": 60000, "editMillis": 120000, "deliverMillis": 300000}
+  "phases": {"transferMillis": 60000, "editMillis": 120000, "deliverMillis": 3600000}
 }
 ```
 
@@ -135,7 +135,7 @@ cancello**: firma, pacchetto dato dal sistema, tabella, blocco, consenso (`AiAss
 | Metodo | Cosa fa | Somiglia a |
 |---|---|---|
 | `image_edit` | parte la modifica, con il canale di ritorno (`callback`) e il gettone (`token`) | `dictate` |
-| `image_edit_status` | lo stato da un `opId`, per riagganciarsi dopo una morte dell'app o di PampAI | `dictate_status` |
+| `image_edit_status` | lo stato da un `opId`, per riagganciarsi dopo una morte dell'app o di PampAI; a modifica finita **riconsegna il risultato con un permesso nuovo**, per tutta la sua ora (proposta P-31a) | `dictate_status` |
 | `image_edit_cancel` | annulla, anche prima che PampAI l'abbia presa | `dictate_cancel` |
 | `image_edit_release` | l'app ha copiato il risultato: PampAI toglie il permesso e cancella il file | nuovo |
 
@@ -210,10 +210,10 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
 | Evento | Quando | Campi |
 |---|---|---|
 | `phase` `accepted` | PampAI ha preso la richiesta | — |
-| `phase` `queued` | c'è già un'altra modifica in corso (§ 4): la richiesta aspetta il suo turno | `position` |
-| `confirm` `waiting` / `done` | PampAI aspetta il sì dell'utente (§ 6.2). Intanto il tempo della richiesta è fermo, come per gli strumenti (`AiAssistProtocol.kt:148`, `:853–855`; `confirmMillis` in `AiAssistHost.kt:75`) | `remainingMillis`, `confirmRemainingMillis` |
-| `phase` `receiving` | PampAI legge la foto | — |
-| `image` `received` | la foto è arrivata e controllata | `bytes`, `width`, `height` |
+| `phase` `receiving` | PampAI legge foto e maschera **subito dopo l'accettazione** (rilievo R-2: l'indirizzo dell'app scade 60 s dopo il permesso) | — |
+| `image` `received` | la foto è arrivata e controllata (copia locale: non ha ancora lasciato il telefono) | `bytes`, `width`, `height` |
+| `confirm` `waiting` / `done` | PampAI aspetta il sì dell'utente (§ 6.2), con la sua attesa propria. Intanto il tempo della richiesta è fermo (`confirmMillis` in `AiAssistHost.kt:75`) | `remainingMillis`, `confirmRemainingMillis` |
+| `phase` `queued` | c'è già un'altra modifica in corso (§ 4): la richiesta aspetta il suo turno **dopo il sì** | `position` |
 | `phase` `editing` | il servizio sta per essere chiamato. **Da qui la richiesta può essere costata** | `spent: true` |
 | `image` `deleted` | PampAI ha cancellato la sua copia della foto in arrivo | — |
 | `phase` `delivering` | il risultato è pronto da leggere | — |
@@ -226,17 +226,17 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
 {"type": "done", "seq": 9,
  "result": {"uri": "content://dev.pampa.pampai.ai.result/r/<gettone>",
             "mime": "image/png", "bytes": 3120044, "width": 2048, "height": 1536,
-            "sha256": "9f2c…64 esadecimali", "expiresInMillis": 300000},
+            "sha256": "9f2c…64 esadecimali", "expiresInMillis": 3600000},
  "text": "Ho tolto la persona e ricostruito il muro dietro.",
  "receipt": {"service": "Gemini", "model": "…", "cost": "free", "spent": true}}
 ```
 
 - **Il file nuovo sta in PampAI**, nel provider nuovo `<pampai>.ai.result`: non esportato, con
   `grantUriPermissions="true"` e un gettone a caso. Il permesso di **sola lettura** va al **solo pacchetto che ha
-  chiesto**, verificato dal sistema. Il meccanismo è quello di `AiAssistAttachmentRegistry`, girato al contrario: qui
-  scrive PampAI e legge l'app. Il registro è già senza Android e prende `grant` e `revoke` come parametri
-  (`AiAssistAttachment.kt:113–122`). Va solo esposto per i due versi, insieme a un provider gemello di
-  `AiAssistAttachmentProvider` (`AiAssistAttachment.kt:430`). Il `FileProvider` di AndroidX non serve.
+  chiesto**, verificato dal sistema. L'idea viene da `AiAssistAttachmentRegistry` girato al contrario (qui scrive
+  PampAI e legge l'app), ma **non basta esporlo** (rilievo S-29): il registro di oggi copia una sorgente su una pipe,
+  una volta, con i gettoni solo in memoria e `query` a `null`. Qui servono un file vero, le aperture ripetute del modo
+  `ttl`, `getType` e `query`: è un **componente nuovo**, P-31a della proposta. Il `FileProvider` di AndroidX non serve.
 - **Formato**: PNG o JPEG, come chiesto in `output.mime`. **Nessun EXIF**: PampAI ricodifica sempre l'immagine.
 - **Dimensioni**: quelle vere del file, rilette da PampAI. Senza maschera possono essere più piccole dell'originale;
   **con la maschera sono quelle dell'originale** (la ricomposizione, proposta P-32 § 3). La ricevuta dice
@@ -250,8 +250,11 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
 - **`receipt`**: il servizio, il modello, `cost` (`free`, `paid` o `unknown`) e `spent`. Non contiene mai cifre di
   spesa. Le cifre stanno in PampAI (§ 8).
 - **Una lettura sola**, poi l'app chiama `image_edit_release`. Il permesso e il file spariscono alla prima di queste
-  cose: `release`, fine della lettura più 30 s, `expiresInMillis` (5 minuti), morte dell'app (`linkToDeath`,
-  `AiAssistHostProvider.kt:287`), revoca del consenso, `image_edit_cancel`.
+  cose: `release`, fine della lettura più 30 s, `expiresInMillis` (**1 ora**: la modifica è pagata; rilievo S-3),
+  revoca del consenso, `image_edit_cancel`. **La morte dell'app non cancella** (rilievi R-1, S-2): dopo `accepted` la
+  modifica va avanti, come oggi una dettatura presa (`AiAssistHost.callerGone`, `AiAssistHost.kt:493–498` della R36), e
+  `image_edit_status` riconsegna il risultato quando l'app torna. Solo prima di `accepted` la morte dell'app chiude
+  tutto (niente letto, niente speso).
 - **Nessun byte di immagine passa mai in un `Bundle` o in un evento.** Il buffer di Binder è di 1 MB per processo
   (`AiAssistHost.kt:26`).
 
@@ -300,13 +303,13 @@ cambiarlo in PampAI». Con `not_ready` direbbe solo «Apri PampAI».
 | Byte in ingresso | **20 MiB** | Sta sotto i 25 MiB dei file di oggi (`…/assist/AiAssistFiles.kt:97`). Una foto da 50 MP in JPEG ci sta |
 | Pixel in ingresso | **50 MP**, lato lungo al massimo 12.000 px | Serve per decodificare senza esaurire la memoria. PampAI poi riduce l'immagine a quello che il modello accetta (di solito 2.048 px sul lato lungo) |
 | Formati in ingresso | JPEG, PNG, WebP, HEIC, HEIF | Sono i MIME immagine che l'engine conosce già (`…/assist/AiAssistFileTypes.kt:12–16`). PampAI converte HEIC e HEIF in JPEG prima del servizio. Niente GIF animate, RAW o video |
-| Byte in uscita | **20 MiB** | |
+| Byte in uscita | **20 MiB**. Un PNG che li supererebbe esce in JPEG qualità 95, con `recompressed: true` nella ricevuta: mai un rifiuto dopo la spesa (rilievo S-16, proposta P-32 § 8) | |
 | Pixel in uscita | quelli del modello (`longSide` in `assist_scope`) | |
 | Formati in uscita | PNG, JPEG | |
-| Modifiche in corso | **1 per app, 1 in tutto**; **in coda** al massimo 1 per app e 2 in tutto, per non più di 60 s di attesa; oltre, `busy` | Una modifica costa e dura decine di secondi. I limiti di oggi (2 per app, 4 in tutto: `AiAssistHost.kt:59–60`) restano per le domande e **contano anche le modifiche in corso** |
+| Modifiche in corso | **1 per app, 1 in tutto**, preso **dopo il sì** (rilievo S-21); **in coda** al massimo 1 per app e 2 in tutto, per non più di 60 s di attesa contati da dopo il sì; oltre, `busy` | Una modifica costa e dura decine di secondi. I limiti di oggi (2 per app, 4 in tutto: `AiAssistHost.kt:59–60`) restano per le domande e **contano anche le modifiche in corso** |
 | Partenze | **6 al minuto per app** | I 30 al minuto di oggi (`AiAssistHost.kt:61`, `:1890`) vanno bene per il testo, non per immagini che possono costare |
 | Tetto del giorno | **30 modifiche al giorno per app**, che l'utente può cambiare in PampAI | Freno contro un'app che gira a vuoto |
-| Tempi | trasferimento 60 s (come `dictateTransferMillis`, `AiAssistHost.kt:71`); modifica 120 s (`maxTimeoutMillis`, `AiAssistHost.kt:63`); consegna 5 min; attese del sì 120 s in tutto (`confirmMillis`) | Fasi separate, come nella dettatura |
+| Tempi | trasferimento 60 s (come `dictateTransferMillis`, `AiAssistHost.kt:71`); modifica 120 s (`maxTimeoutMillis`, `AiAssistHost.kt:63`); consegna **1 ora** (la modifica è pagata: il risultato resta finché l'app non torna a prenderlo, proposta P-31a); attese del sì 120 s in tutto (`confirmMillis`) | Fasi separate, come nella dettatura |
 | Ricevute senza contenuto | 24 ore (come `dictateReceiptMillis`, `AiAssistHost.kt:74`) | Per i doppioni dopo un riavvio |
 
 I numeri vanno in `AiAssistLimits` con nomi propri (`imageEditMaxBytes`, `imageEditMaxPixels`, `imageEditPerMinute`,
@@ -319,7 +322,8 @@ possono cambiarli.
   `DirectoryAiAssistAudioTemps` (`…/assist/AiAssistDictation.kt:562`).
   - La foto in arrivo si cancella **appena il servizio risponde**, sia per una risposta buona sia per un errore
     (evento `image deleted`).
-  - Il risultato si cancella con `release`, alla scadenza, alla morte dell'app o con l'annullamento.
+  - Il risultato si cancella con `release`, alla scadenza (1 ora) o con l'annullamento; **non** alla morte dell'app
+    (§ 3.7).
   - All'avvio di PampAI (`cleanTemps`) si svuotano tutte e due le cartelle.
   - **Niente copie altrove**: nessuna cache del servizio, nessun file nella storia.
 - **Nell'app**: l'indirizzo dell'originale si chiude da solo dopo la lettura (`AiAssistAttachmentHandle.close`,
@@ -430,7 +434,14 @@ può costare. **Deciso da Alessio il 9/12 (A2, A3):**
   e l'evento `confirm`) in tre casi:
   - il modello effettivo è **a pagamento** o di costo `unknown` (possibile solo con «Solo gratuiti» spento);
   - la richiesta è `untrusted`;
-  - l'app ha chiesto in **secondo piano** (`AiAssistOrigin`, `…/assist/AiAssistModel.kt:300–304`);
+  - l'app ha chiesto in **secondo piano** (`AiAssistOrigin`, `…/assist/AiAssistModel.kt:300–304`). È una
+    dichiarazione dell'app, di cui ci si fida (stessa firma); per la tastiera vale `foreground` solo per una richiesta
+    nata da un tocco dell'utente (rilievo R-15);
+- **un'attesa del sì propria**, non quella degli strumenti delle domande (rilievo S-7): il broker delle scritture di oggi
+  **rifiuta** in silenzio le richieste non fidate (`AssistConfirmationBroker.kt:126–128`), mentre qui una richiesta
+  `untrusted` **chiede sempre**. È il pezzo `AiAssistImageEditHost.confirm`, implementato da PampAI con la sua attività e
+  la notifica di riserva. L'attesa avviene **dopo la lettura della foto e prima di prendere il posto** (proposta P-32
+  § 7);
 - la conferma e la notifica di riserva (`AssistConfirmationBroker.showFallbackNotification`,
   `core-assistant/.../assist/AssistConfirmationBroker.kt:55`) mostrano **solo testo**:
   «MyCloud Gallery vuole modificare una foto con Gemini. Può costare». Niente miniatura e niente istruzione nella
@@ -446,14 +457,25 @@ può costare. **Deciso da Alessio il 9/12 (A2, A3):**
 
 ### 6.4 Foto nascoste, cassaforte, AppLock (lato MyCloud Gallery)
 
-- **Mai** una foto sotto `HiddenMask` o nella cassaforte. L'app costruisce la sorgente con
+- In MyCloud Gallery **la «cassaforte» delle foto è l'area Nascosti** (`engine-vault` lo usa solo l'engine al suo
+  interno): qui le due parole sono sinonimi (rilievo MyCloud Gallery 1).
+- **Mai** una foto sotto `HiddenMask` o nei Nascosti. L'app costruisce la sorgente con
   `AiAssistFileSource(sensitive = true)` per ogni elemento nascosto, e l'engine rifiuta con `file_sensitive` **prima
   di creare l'indirizzo** (`AiAssistAttachment.kt:34`, `:162`). In più l'app **non mostra il tasto** su quegli elementi. Se
-  `HiddenMask` non si può leggere (fail-closed), la foto conta come nascosta.
-- Con l'AppLock chiuso, l'app non avvia modifiche. Se l'app si blocca durante una modifica, chiama
-  `image_edit_cancel` e cancella la copia in cache.
-- Prima di offrire la foto, l'app **toglie la posizione** e gli altri EXIF, coerente con «Rimuovi la posizione» che ha
-  già. PampAI ricodifica comunque l'immagine e così toglie tutti i metadati. Sono due cinture.
+  `HiddenMask` non si può leggere (fail-closed), la foto conta come nascosta. Il tasto non compare **mai** nel visore
+  aperto dai Nascosti (`ViewerRequest.secure`), come «Chiedi ad Aria». Subito prima di `offer()` la foto ripassa da
+  `HiddenMask.hiddenAmong`: un errore conta come nascosta, anche per i membri di un gruppo di copie con un nascosto.
+- **Se la foto viene nascosta durante la modifica**, l'app chiama `image_edit_cancel` e butta copia e maschera; il
+  risultato non si mostra e non si salva.
+- Con l'AppLock chiuso l'interfaccia è smontata (`AppLockGate`) e l'app non avvia modifiche. Se il blocco scatta durante
+  una modifica: `image_edit_cancel` e cache cancellata. Un `done` che arriva a blocco chiuso si rilascia
+  (`image_edit_release`) senza anteprima né salvataggio.
+- **L'immagine offerta è già dritta** (rilievi S-25 e MyCloud Gallery 3): rotazione applicata ai pixel, `Orientation`
+  = 1 o assente, ricodificata **senza EXIF, XMP né GPS**; `width` e `height` sono quelli della copia dritta e la maschera
+  è nelle stesse coordinate. **La posizione si toglie sempre** per questa funzione, anche con «Rimuovi la posizione»
+  spento; se non si riesce, l'app non manda niente (fail-closed). PampAI ricodifica comunque e, se arriva un
+  `Orientation`, lo applica prima di usare la maschera. Sono due cinture.
+- Ultra HDR e HEIC tornano JPEG o PNG **SDR** (si perde il gainmap): l'app lo dice prima di «Applica».
 
 ### 6.5 Consumi per app
 
@@ -494,8 +516,12 @@ prove a pagamento si usano **modelli Gemini**, e solo le prove necessarie: è un
   `image_edit_release`.
 - **Gli errori**: un messaggio per ogni codice, con i testi di `AiAssistError.message(...)`. Per `image_free_only` e
   `image_no_model` c'è il tasto «Apri PampAI».
-- **Il manifest**: il provider `<app>.ai.attach` dell'engine, come in F9.13 (`AiAssistAttachment.kt:419–430`). Non
-  servono permessi di rete per questa funzione.
+- **Il manifest**: il provider `<app>.ai.attach` dell'engine, come in F9.13 (`AiAssistAttachment.kt:419–430`); entra nel
+  manifest della galleria con l'adozione della R37 (rilievo MyCloud Gallery 6). Non servono permessi di rete per questa
+  funzione.
+- **Il salvataggio riusa quello dell'editor** (rilievo MyCloud Gallery 6): «Salva copia» è il salvataggio non distruttivo
+  di oggi (elemento nuovo, data dell'originale, senza posizione). Per un originale **solo sul NAS** la copia nasce sul
+  telefono (`Pictures/MyCloud Gallery`) e il backup la porta sul NAS.
 
 ## 8. Cosa resta lato PampAI
 
@@ -580,7 +606,7 @@ risultato scritto a mano, un errore a scelta, un ritardo e un contatore delle ch
 22. Il risultato si legge una volta sola. Una seconda apertura fallisce.
 23. L'impronta sbagliata dà `file_changed` nel cliente.
 24. Dopo `release` il permesso non c'è più e il file è sparito.
-25. Alla scadenza dei 5 minuti, il file e il permesso spariscono da soli.
+25. Alla scadenza dell'ora, il file e il permesso spariscono da soli.
 26. Il permesso va solo al pacchetto che ha chiesto: un altro uid non legge.
 27. Nessun byte di immagine compare in un `Bundle` o in un evento: si controlla la lunghezza di ogni invio.
 28. Il risultato non ha EXIF.
@@ -591,7 +617,8 @@ risultato scritto a mano, un errore a scelta, un ritardo e un contatore delle ch
 30. Lo stesso `opId` due volte dà `duplicate: true`, con una sola chiamata al falso.
 31. PampAI riavviata a metà: `image_edit_status` dà `interrupted` con `spent: true` se era in `editing`, e le cartelle
     si svuotano all'avvio.
-32. Morte dell'app: la modifica si ferma, i file spariscono e il permesso viene tolto.
+32. Morte dell'app **dopo `accepted`**: la modifica va avanti; quando l'app torna, `image_edit_status` riconsegna il
+    risultato con un permesso nuovo, per un'ora. Morte dell'app **prima di `accepted`**: si chiude tutto, niente speso.
 
 **Limiti**
 33. Una seconda modifica dalla stessa app con una in corso va `queued`; la terza dà `busy`.
