@@ -1,0 +1,435 @@
+# Rapporto F12.pampai.6b1 — La pagina, la risposta e l'aptica
+
+- **Ramo:** `f12/6b1-pagina-risposta-aptica` (da `origin/main` @ `43de632`, sopra la base del brief `9e7f6f1`: solo
+  documenti in mezzo). Push sul ramo dopo ogni tappa (eccezione voluta del § 12); **niente unione su `main`**.
+- **Worktree:** `/home/builder/worktrees/pampai-f12-6a` (VM Cloud), ramo nuovo; nessun worktree in piu'.
+- **Engine:** `engine/` a `9ef28de445ab9ddf9c867226cbbfad3e2a9e6981` (R36), **non modificato**; `engine.properties`
+  invariato.
+- **Room:** **invariato a v14** (`7.json..14.json` intatti; una query nuova in `MessageDao`, nessuna tabella o colonna). Una
+  chiave nuova nel DataStore `pampai`: `typing_haptics`.
+- **Invariati:** `docs/piano-4.0/piano.md`, `STATO.md`, i permessi dei manifest. `VIBRATE` arriva gia' con `engine-ui`
+  (`engine/engine-ui/src/main/AndroidManifest.xml:11`, ricordato in `app/src/main/AndroidManifest.xml:4`): nessun
+  `uses-permission` nuovo nel diff.
+- **Tutte e sette le tappe del codice sono consegnate** (1–6); la tappa 7, il collaudo, la organizza l'orchestratore: nel
+  ramo c'e' tutto quello che serve (§ 6). Nessun taglio verso una `.6b1-bis`.
+
+## 0. I commit
+
+| Tappa | Commit | Cosa |
+|---|---|---|
+| 1 | `1474f58` | gli errori a parole: `AriaFailures`, notifica, riprovo da solo, copioni |
+| 2 | `1d9c6ee` | l'aptica: `ReplyTicker`, `ReplyHaptics`, tracker nel ViewModel, DC-1b, registro `AriaHaptics` |
+| 3 | `ac7e627` | le bolle, il testo che arriva e lo stato (anche la chat nuova), il taglio di «Rigenera» |
+| 3 (corr.) | `0ca4bbf` | il taglio senza fotogrammi doppi (`MessageSlot` con la chiave, non `AnimatedContent`) |
+| 4 | `6f86c90` | la chat su `FluidScreen`, la radice dei vetri, `ChatTopBar` tolto |
+| 5 | `935caeb` | il modello in parole e il consiglio |
+| 6 | `84765d7` | «Dalle app» allineata |
+| report | (questo) | `docs/piano-4.0/F6b1-report.md` |
+
+---
+
+## 1. Tappa 1 — Gli errori dei piani gratuiti, a parole (§ 6)
+
+- **`AriaFailures`** (`core-assistant/.../chat/AriaFailures.kt:67`), Kotlin puro: `classify(kind, retryAfterSec, provider,
+  httpCode, providerMessage, freeModelCap)` (`:82`), piu' le forme per lo stato vivo (`:100`), per un `AiError` (`:108`) e
+  per una risposta salvata col suo `FailureDetail` (`:122`). I casi (`AriaFailureCase`): `LIMIT_SHORT`, `LIMIT_DAY`,
+  `LIMIT_UNKNOWN`, `KEY_REFUSED`, `OFFLINE`, `OTHER`. La regola (`limitCase`, `:177`): prima `freeModelCap` (giorno), poi
+  **Gemini sempre «tipo non noto»** (il `quotaId` non arriva, P-62), poi le parole del giorno (`free-models-per-day`, «per
+  day», `RPD`, `TPD`, `daily`), poi oltre 15 minuti = giorno, poi le parole del minuto (`free-models-per-min`, «per
+  minute», `RPM`, `TPM`), altrimenti tipo non noto. Per una risposta salvata l'attesa si rilegge dal messaggio («try
+  again in 7m12s», con la regola dell'engine) **solo per scegliere il caso**: nella frase non si ridice un'attesa vecchia.
+- **Le frasi** (`text`, `:134`), una tabella sola: «Groq è al limite per un minuto: riprova fra 75 s.»; «Hai finito le
+  domande gratuite di oggi con Groq. Tornano fra circa 7 min.» (senza attesa: «Tornano più tardi, di solito domani.»);
+  «Gemini è al limite: riprova fra 40 s.» / «… riprova più tardi.»; «Groq ha rifiutato la chiave: forse è scaduta o è
+  stata tolta.»; «Niente rete: controlla la connessione. La domanda resta qui.»; gli altri `FailureKind` con le frasi di
+  prima, ripulite; con due o piu' servizi provati «Sono al limite Groq e Gemini: riprova …». **Nessuna frase contiene il
+  testo del servizio.** `AssistantTexts.failure` (`feature-assistant/.../chat/AssistantTexts.kt`) e
+  `AssistantNotifications.failureText`/`resultFailureText` passano tutti da qui: le due copie di prima sono sparite.
+- **La notifica** (`core-assistant/.../service/AssistantNotifications.kt`): `ExecutionResult`
+  (`core-assistant/.../runtime/AssistantEngine.kt`) porta anche `provider`, `retryAfterSec`, `freeModelCap` e `failureCase`
+  (il caso lo sceglie il motore dove c'e' ancora l'errore; mai il messaggio), e `ariaFailure()`; il titolo resta «Aria ha
+  risposto» / «Aria si è fermata».
+- **I tasti** (`FailureActionRow`, `ChatMessages.kt:415`): «Usa ‹servizio›» per il limite del giorno e per quello di tipo
+  non noto (`alternativeProvider`, `FailureActions.kt`: un servizio verificato, diverso da chi ha fallito e da chi la
+  domanda ha gia' provato; con «Solo modelli gratuiti» solo se ha un modello gratuito, `AiFreeOnly.limit`), che fa
+  `onRegenerateWith`; «Apri le chiavi» per il giorno e la chiave rifiutata (`openSettingsSection("chiavi")`).
+- **Il riprovo da solo** (`AutoRetry.kt`; nel `ChatViewModel` `considerAutoRetry`, `ChatViewModel.kt:499`):
+  `AutoRetryPolicy.delaySec` (`AutoRetry.kt:42`) riprova **solo** il limite breve o di tipo non noto, con l'attesa detta dal
+  servizio, se e' **fra 61 e 90 s** o **fino a 90 s dopo le due attese dell'engine** (`LiveQuestionFacts` le conta dagli
+  stati `WaitingRateLimit`); mai dopo un'azione (una ricevuta, uno strumento che scrive, una conferma chiesta), mai con
+  la chat dietro o l'app in secondo piano, una volta per domanda. Il primo stato visto quando il ViewModel nasce non fa
+  partire niente. Sotto la risposta «Riprovo fra 75 s» che conta, con **Annulla**; a zero la stessa strada di «Riprova»
+  (`regenerate`, quindi l'`AskInput` del motore con `strictToolExecution = true`). Annulla, una domanda nuova, l'uscita
+  dalla chat, un'altra conversazione o un tocco su «Riprova» fermano il conto. Ogni secondo un `WaitTick` (tappa 2).
+- **I copioni** (`app/src/diProva/.../prova/ScriptedProvider.kt`, `CopioneAi.kt`): `lungo`, `limite_breve`, `limite`,
+  `limite_giorno`, col contatore delle chiamate nel `CopioneState` azzerato a ogni cambio di copione (§ 6.1). I 429 passano
+  da `AiErrorMapper.map`, come al telefono.
+- **Lo slot delle azioni della risposta** e' una riga nell'engine: card delle ricevute, card della memoria, tasti
+  dell'errore e riga delle azioni ora stanno in una colonna (in una riga il primo pezzo a tutta larghezza lasciava zero
+  spazio agli altri).
+
+## 2. Tappa 2 — L'aptica della risposta (§ 7, DC-1, DC-1b)
+
+- **`ReplyTicker`** (`chat/ReplyTicker.kt`), puro con l'orologio passato: conta i code point visibili nuovi (gli spazi no,
+  un accento staccato fa parte della lettera); ogni carattere e' dovuto dopo 250 ms (il ritardo di `AriaArrival`, dalla
+  costante di `AriaMarkdown`), sparso come l'engine (16 ms per carattere, stretti nei 200 ms); al piu' **uno ogni 84 ms**
+  (12 in ogni secondo); i dovuti in piu' si perdono (un dovuto che non trova posto entro 40 ms sparisce), quindi i tick
+  si fermano entro mezzo secondo dall'ultimo pezzo. Con il testo intero (`immediate`) niente ritardo.
+- **`ReplyHaptics`** (`chat/ReplyHaptics.kt:44`), montato in `ChatRoute`: gli eventi del ViewModel solo con la chat
+  `RESUMED` (`repeatOnLifecycle`), anche con «Riduci animazioni»; il tick per carattere (`runReplyTicks`, `:80`: una
+  coroutine che dorme fino al prossimo tick o a un pezzo nuovo, mai un ciclo di fotogrammi) solo con l'interruttore, la
+  chat `RESUMED`, lo schermo acceso (`PowerManager.isInteractive` al tick) e Aria che non legge ad alta voce. Tutto passa
+  da `rememberFluidHaptics()`. Risparmio energetico e aptica di sistema li decide l'engine.
+- **Il tracker nel `ChatViewModel`** (`ChatViewModel.kt:534`): `FluidAssistantHapticTracker` riceve gli stati del runtime
+  della chat aperta; **il primo stato visto non suona**, poi solo gli stati che cambiano davvero; gli eventi escono da
+  `hapticEvents` (`:538`), un flusso senza memoria (chi non ascolta li perde). Tornare dalle impostazioni, ruotare o
+  ricreare il ViewModel non rivibra. `ActionConfirmed`/`Reject` al «Sì»/«No» del foglio (`resolve`, `:828`); una ricevuta
+  nuova di una scrittura riuscita (`ToolReceipt.isWrite`, nuovo, e `COMPLETED`/`ACCEPTED`) sulla risposta viva suona
+  `ActionConfirmed` una volta per azione, salvo se il «Sì» l'ha gia' suonato. Il conto del riprovo da solo da' un
+  `WaitTick` al secondo.
+- **DC-1b**: `TypingHaptics` (`Auto`/`On`/`Off`, chiave `typing_haptics`, assente = `Auto`) in `PampaiSettingsStore`;
+  `allowsTicks(reducedMotion)`. La riga «Vibrazione mentre scrive» in Impostazioni › **Voce e assistente**
+  (`AssistantSettingsItems.kt`, `TypingHapticsRow`): mostra lo stato effettivo e scrive `On`/`Off`; con `Auto` e «Riduci
+  animazioni» dice «Spenta perché nel telefono è acceso «Riduci animazioni»: accendila qui per averla lo stesso».
+- **Il registro `AriaHaptics`** (`AriaHapticLog`, `ReplyHaptics.kt:127`), acceso da `MainActivity` solo con
+  `BuildConfig.TEST_VARIANT` (debug e prova): un `FluidHapticTrace` dell'engine sopra l'aptica del tema, e ogni evento nel
+  logcat con l'ora e l'esito, senza contenuto.
+
+## 3. Tappa 3 — Le bolle, il testo che arriva e lo stato (§§ 2, 3, 4)
+
+- **`AriaUserBubble`** (`chat/AriaUserBubble.kt`, ripiego di P-63, col commento in testa): lo stesso contratto di
+  `FluidUserBubble`; la forma `ContinuousCornerShape(22, 22, 6, 22)` (beccuccio in basso alla fine della riga, specchiato in
+  RTL); il vetro `glassSurface(state = canvas, role = Content, tint = primaryContainer Fixed)` solo con
+  `LocalFluidCanvasBackdrop` e Android 12+, opaco senza; con l'aurora (`LocalChatAuroraPresent`) `sampleOnce = false` e
+  `resampleIntervalMillis = 100`, a riposo il campione unico. Una chiave di semantica (`AriaUserBubbleKey`) dice alle prove
+  com'e' fatta. La matita «Modifica e rinvia» sta nello slot `below`, a destra accanto alle frecce, solo sull'ultima domanda.
+- **`AriaMarkdown`** (`chat/AriaMarkdown.kt`): `AriaArrival = Streaming.copy(lagMillis = 250, exit = Cut)` [O],
+  `AriaMarkdownOptions`, `MathText.rewrite` e il taglio del `[[` aperto (`shown`/`cutOpenChip`: solo mentre arriva, negli
+  ultimi 80 caratteri; anche una «[» sola in coda aspetta il pezzo dopo, cosi' il testo mostrato non si accorcia mai).
+  **Decisione dei due posti [O]**: la bolla dell'engine (chat e chat nuova) e `ResponseBody` (card dell'overlay) restano due
+  fino alla `.8`, ma le regole stanno in questo file e le usano tutti e due (`AnswerBody.kt`: `arrival = AriaArrival`).
+- **«Rigenera» taglia** in `MessageSlot` (`VersionSwitcher.kt:99`): `ChatRoute` passa `cut = message.id == liveId`. Con il
+  taglio (e col moto ridotto) il posto cambia contenuto **con la chiave del messaggio** (`key(message.id)`, `:109`), non con
+  `AnimatedContent`: anche con le transizioni nulle `AnimatedContent` tiene la versione che esce per il fotogramma della
+  transizione. Le frecce ‹ › restano col crossfade di prima. `exit = Cut` dell'arrivo resta per la bolla che torna vuota.
+- **Lo stato e il ragionamento** (P-05): `ChatSteps.stepOf` (`chat/ChatSteps.kt`) con `toAiStatusStep(language =
+  PampaiLanguage.TAG, resolveToolApp)` (l'app dal registro: `MountedCatalog.toolApp`/`appPackage` in `RegistryBuilder.kt`) e
+  le due eccezioni [O] (attesa e cambio di servizio con la frase di PampAI); `LiveSteps` li raccoglie con
+  `AiStatusStep.append` e aggiorna l'ultimo passo per lo stesso stato ripetuto (ogni `Answering`, ogni secondo d'attesa);
+  `ChatUiState.liveSteps` (`ChatViewModel.kt:416, 460`). `AnswerHeader` (`chat/AnswerHeader.kt`): mentre lavora la Perla
+  piccola e `FluidAssistantReasoning(working = true, headerModifier = liveRegion Polite)`; a risposta finita i passi
+  ricostruiti dal `Run` (`ChatSteps.fromRun`: uno per strumento con l'app; una risposta col modello e senza strumenti ha il
+  suo ragionamento; un comando rapido nessun passo) chiusi in «Ci ho lavorato N s». La regola dei 400 ms resta. `RunSteps`
+  esce dalla chat (resta nel foglio «Dettagli» e nella card della sessione).
+- **La chat nuova** (`LiveBubble`, `ChatMessages.kt:471`): non usa piu' `FluidLiveBubble`. `AriaUserBubble` per la domanda,
+  `FluidAssistantBubble` con `header` (Perla e passi), `AriaMarkdown.shown`, `AriaArrival`, chiave `"live"`; esito e riga
+  del cambio dalle stesse funzioni dei messaggi salvati (`answerOutcome`, `answerSwitchLine`).
+
+## 4. Tappa 4 — La pagina su `FluidScreen` e la radice dei vetri (§ 1)
+
+- **`ChatRoute` su `FluidScreen`** (`chat/ChatRoute.kt:336`) con la barra dichiarata: `button("menu", Menu,
+  "Conversazioni", Navigation)`, `title(Inline | None, subtitle = "Temporanea")`, l'occhio sbarrato per la temporanea (al
+  tocco «Questa chat non resta: sparisce quando ne apri un'altra.», notifica della pagina o toast) e `button("nuova", Edit,
+  "Nuova conversazione")` quando la chat c'e'. `ChatTopBar.kt` e' cancellato; `ChatListPadding`, `headerHeight`,
+  `barIntensity`, `ChatBarRamp`, `smoothStep` e la qualita' del vetro di PampAI non ci sono piu' (li fa la schermata, anche
+  per l'overlay); `fluidReadingWidth()` resta solo sul composer.
+- **Il fondale** resta di PampAI (fondo, `chatWash`, aurora) registrato per primo in `backdrops.canvas` e passato con
+  `LocalFluidCanvasBackdrop` (la schermata non dipinge il suo e non si rende opaca). `ChatBackdrops` ha solo il `canvas`.
+- **Il composer** nell'`overlay` (`:357`), ancorato in basso col **suo** `imePadding` e la misura (`onSizeChanged`), che
+  rifrange la pila che riceve. `extraBottomPadding` = solo l'altezza del composer. **La tastiera** e' l'ultimo item
+  (`KEYBOARD_ITEM_KEY`, `:459`): `Spacer(windowInsetsBottomHeight(WindowInsets.ime.exclude(navigationBars)))`, senza
+  semantica: letta nella misura, la schermata non si ricompone a ogni passo dell'IME. Mai `imePadding` sulla schermata.
+- **Il fondo**: `listState = scroll.list`, `FluidFollowBottom(scroll)` com'era, il `drawWithContent { if (scroll.positioned)
+  … }` sul `modifier` della schermata (nasconde anche l'overlay nei primi fotogrammi: da guardare nel collaudo, passo 1).
+  Il tocco sulla riga dei controlli porta in cima con `animateScrollToItem(0)`: la regola dell'engine (`FluidFollowRule`,
+  «scrolling → segue solo se in fondo») stacca gia' il seguito durante quello scorrimento, senza codice di PampAI.
+- **La radice** (`PampaiRoot.kt:172–174, 303`): `chatStack = chrome.activeBackdrop ?: chatBackdrops.canvas`;
+  `homeBackdrop = combine(chatStack, drawerBackdrop)`; `rootBackdrop = if (Home) homeBackdrop else chatStack`; il cassetto
+  rifrange `chatStack` (mai se stesso), un menu sopra il cassetto rifrange il cassetto (`drawerBackdrop`), sulle altre
+  pagine la pagina.
+
+## 5. Tappe 5 e 6 — Il modello in parole, il consiglio, «Dalle app» (§ 5, § 8)
+
+- **`FluidModelWords`** (`ExactModelPicker.kt`: `AriaModelStrings` italiane, `modelName`, `modelDetail`): il chip dice il
+  nome umano col catalogo del servizio (`state.catalogues`, passato da `ChatComposer`); nel foglio il nome in grande, sotto
+  i tratti, il prezzo a parole (`cost(info, quota = null)`), le immagini e **in coda** il codice `provider/model`. «Tentativo
+  attivo», «Supporto visivo scelto» e «Selezionato» col nome umano.
+- **Il consiglio** (`ChatViewModel.kt:566`, `chat/ModelTip.kt`): `FluidModelTip.shouldShow(choice, answers)` con le risposte
+  riuscite contate una volta all'apertura (`MessageDao.countAnswers`, `ConversationsRepository.answeredCount`); sotto
+  l'ultima risposta finita (`modelTipMessageId`, `ChatMessages.kt:450`: mai mentre Aria scrive, mai sotto una card della
+  memoria, dopo le card della memoria nello slot delle azioni); alla prima comparsa `tipShown = true` (resta per quella
+  visita); «Scegli» e «No, grazie» la tolgono per sempre. «Scegli» apre `FluidAiStyleGuide(inSheet = true)` in un foglio:
+  `onDone` applica lo stile con la strada comune delle impostazioni (`settings/ModelStyles.kt`, `applyModelStyleNow`,
+  usata anche da `AssistantSettingsViewModel.applyModelStyle`), `onManual` apre «Modelli» (`openSettingsSection("modelli")`).
+  La card e' opaca mentre l'aurora c'e' (il vetro del contenuto campiona una volta).
+- **«Dalle app»** (`assist/AssistFileChatRoute.kt`): la domanda in `AriaUserBubble` col segno «Da ‹app›» / «In PampAI»
+  sopra (un turno importato senza domanda resta senza bolla); la risposta in testo semplice (`AssistPlainAnswer`, `:426`:
+  `FluidRevealingText(color = onSurface, arrival = AriaArrival)`, niente link attivi); il testo che arriva senza card; la
+  riga di stato `FluidAssistantStatusRow` col passo `StepWrite` nell'overlay («In coda…» e il suo tag restano); il fondale
+  della chat come canvas ereditato al posto di `FluidAmbient(Primary)` (`:171`); l'aptica al passaggio di `busy` da vero a
+  falso (`assistChatEndEvent`, `:442`: `done` → `ReplyReady`, `cancelled` → `Stop`, gli altri → `Error`), mai al montaggio.
+  Tag ed etichette di prima invariati; nessuna asserzione delle prove di «Dalle app» cambiata.
+
+---
+
+## 6. Prove
+
+### 6.1 Suite completa
+
+Lotto finale `pampai-6b1-finale` (gradle-slots, **PASS**, 883 s): `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:compileProvaKotlin :app:minifyProvaWithR8
+--max-workers=2 --continue`, dopo aver cancellato le tre cartelle `build/test-results/testDebugUnitTest`.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 130 | 1017 | 0 | 0 | 0 |
+| `:feature-assistant` | 54 | 312 | 0 | 0 | 0 |
+| `:app` | 16 | 129 | 0 | 0 | 0 |
+| **Totale** | **200** | **1458** | **0** | **0** | **0** |
+
+Su `main` erano 1.370: **88 prove nuove** (core +14, feature +69, app +5). `:app:compileProvaKotlin` e
+`:app:minifyProvaWithR8` riusciti nello stesso lotto (firma DEBUG: nel worktree non c'e' `local.properties`). Gli APK
+`debug` e `prova` firmati e verificati per il Tab li prepara l'orchestratore. Gli screenshot Roborazzi restano esclusi come
+sempre (solo con `-Pscreenshots`).
+
+### 6.2 Prove nuove (nomi `@Test` sotto i 50 caratteri)
+
+- `core-assistant`: `AriaFailuresTest` (12: i 429 veri di Groq/OpenRouter/Gemini passati da `AiErrorMapper.map`, giorno e
+  minuto, `freeModelCap`, Gemini col `quotaId …PerDay…` = tipo non noto, 20 min senza indizi = giorno, nessun indizio =
+  neutra, chiave e rete, salvata come viva, nessuna frase col messaggio del servizio, il risultato porta il caso e mai il
+  messaggio), `TypingHapticsStoreTest` (2).
+- `app` (`testDebug`): `CopioneLimitTest` (5: `lungo` a pezzi da 12 ogni 15 ms con elenco, tabella e codice; `limite_breve`
+  20 s poi risposta; `limite` 75 s poi risposta, il router non conta; `limite_giorno` sempre giorno con «circa 7 min»; il
+  contatore riparte al cambio di copione).
+- `feature-assistant`:
+  - `AutoRetryTest` (12): riprova una volta dopo il conto (75 s) e non la seconda; Annulla; un tocco su «Riprova» lo
+    ferma; niente a 30 s, oltre 90 s, per il giorno, dopo un'azione, con la chat dietro o l'app in secondo piano; riprova a
+    30 s **dopo le due attese**; il primo stato visto non riprova; la tabella della regola; la domanda riprovata passa
+    dall'`AskInput` con `strictToolExecution = true`.
+  - `ReplyTickerTest` (5): mai piu' di 12 in un secondo e mai a meno di 84 ms (4.000 caratteri a 12/15 ms, tempo finto);
+    fermi entro 500 ms; il primo tick segue il testo visibile (dopo 250 ms) e col testo intero subito; gli spazi e gli
+    accenti; una risposta nuova conta da capo.
+  - `ReplyHapticsTest` (10, col `FluidHapticTrace` dell'engine): al piu' 12 al secondo nel registro; `Off` → niente tick ma
+    `ReplyReady`; chat `CREATED` → niente; Aria che legge → niente tick; schermo spento → niente tick; DC-1b `Auto` +
+    «Riduci animazioni» → niente tick, `ReplyReady` ed `Error` si'; `On` → i tick tornano; la riga delle impostazioni
+    (stato effettivo, frase, tocco → `On`, sta in «Voce e assistente»); risparmio energetico con `FluidHapticsImpl` e una
+    `HapticPort` finta (tacciono `FrequentTick` e `WaitTick`, suonano `ReplyReady` ed `Error`).
+  - `ChatHapticsTest` (5): ogni momento una volta (fine, attese, cambio, errore, stop, ascolto, «Sì»/«No»), sulla chat
+    salvata e sulla chat nuova; una ricevuta di un'azione fidata `ActionConfirmed` una volta; «Sì» + ricevuta = uno;
+    tornare nella chat (ViewModel ricreato su `Done`/`Failed`, impostazioni) non rivibra; il conto del riprovo da'
+    `WaitTick`.
+  - `AriaMarkdownTest` (5), `ChatBubblesTest` (11), `ChatStepsTest` (5): nessun `[[` aperto in nessun fotogramma e il testo
+    mostrato che non si accorcia; il testo salvato invariato; il ritardo `lag + spread ≤ 450`; i due posti con le stesse
+    regole; la bolla (azioni, 86%, forma 22/22/22/6, vetro solo col canvas, 100 ms con l'aurora); la matita sotto, solo
+    sull'ultima; «Rigenera» senza fotogrammi doppi e le frecce che sfumano; il moto ridotto immediato; la chat nuova con
+    bolla, Perla e niente `[[`; l'icona dell'app collegata nel passo (`FluidAssistantStatusAppIcon`); «Ci ho lavorato»
+    e il comando rapido senza blocco; una sola Perla animata; le frasi d'errore della chat nuova; i passi in italiano su un
+    telefono inglese, l'attesa e il cambio per nome, lo stesso stato che aggiorna l'ultimo passo, i passi dal `Run`.
+  - `ChatPageTest` (5): la barra (Conversazioni, Nuova conversazione, «Temporanea» e l'occhio con la frase); il titolo in
+    linea; il seguito sulla lista della schermata (struttura); la tastiera ultimo item, senza semantica, mai `imePadding`
+    sulla schermata; la radice dei vetri (le tre garanzie, `ChatBackdrops` col solo canvas, `ChatTopBar` tolto).
+  - `ModelWordsTest` (3), `ModelTipTest` (4), `AssistChatAlignTest` (4: `assistAnswerHasNoLinks` con un link Markdown e
+    un indirizzo nudo, il testo che arriva senza card e la riga di stato, il fondale della chat, l'aptica a fine domanda e
+    mai al montaggio).
+
+### 6.3 Prove esistenti toccate (asserzioni cambiate per forza, motivate)
+
+- `UiCorrectionsTest`: il chip del modello si cerca col nome umano (`"Modello: ${modelName(model, emptyMap())}"` al posto di
+  `"Modello: groq / text-fixture"`): § 5.1 vuole proprio che `provider / model` sparisca dal chip.
+- `ContextRingUiTest`: il composer di prova rifrange `rememberChatBackdrops().canvas` (la pila `chrome` non c'e' piu').
+- `ChatScreenshots` (Roborazzi, fuori dal giro normale): senza `ChatTopBar` (una barra coi due tasti) e senza
+  `ChatListPadding`; **non** sono ancora su `FluidScreen` (la lista resta quella delle fotografie, perche' le prove del flusso
+  scorrono `flow-conversation`). Compilano; non le ho fatte girare (`-Pscreenshots`).
+- Tutte le prove di oggi verdi, in particolare `DataStartupWiringTest`, `StartupScreenTest`, `EntryHomeTest`,
+  `ExperienceArchitectureTest`, `NavigationInputTest`, `ItalianOnEnglishPhoneTest`, `AriaPearlTest`, `AriaDrawerTabletTest`,
+  `FromAppsSearchUiTest`, `AssistUiTest`, `AssistFileChatUiTest`, `AssistTextChatUiTest`, `AssistImportUiTest`,
+  `AssistMailUiTest`, `RunEvidenceRenderTest`, `ToolResultCardsTest`, `UiCorrectionsTest`, `MigrationsTest`.
+
+### 6.4 Cose che le prove al PC non coprono (e perche')
+
+- **§ 9.1.3–5, il seguito dentro `FluidScreen` in movimento** (40 messaggi aperti in fondo al primo fotogramma, la risposta
+  che cresce e il dito che stacca, la riga dei controlli che riporta in cima e stacca): **non si possono pilotare in
+  Robolectric**. Col dispatcher di serie delle prove Compose l'effetto di `FluidFollowBottom` riprende **dentro la misura
+  della lista** quando un item si compone (`performMeasureAndLayout called during measure layout`, da
+  `FluidFollowBottom.jumpToEnd`, `FluidFollowBottom.kt:206, 261`); col `StandardTestDispatcher` come contesto degli effetti
+  lo stato del ViewModel non arriva piu' alla pagina. Sul telefono gli effetti riprendono al fotogramma dopo, quindi non e'
+  un difetto dell'app; restano: la prova strutturale (`followBottomRunsOnTheScreenList`), il collaudo (passi 1 e 2) e la
+  **richiesta di prova P-45** all'engine (le prove di `FluidFollowBottom` dentro `FluidScreen`, oggi assenti).
+- **Il ritardo del testo** (§ 9.2.5) si prova sulla costante (`lag + spread ≤ 450`) e sul percorso (`AriaArrival` nei due
+  posti): la misura vera carattere per carattere e' del collaudo (video, passo 2).
+- **Le ricomposizioni della schermata con l'IME** (§ 9.1.6): Robolectric non fa salire la tastiera; e' provata la strada
+  (l'ultimo item misurato, niente `imePadding` sulla schermata, niente letture dell'IME in composizione).
+- **L'aptica di sistema spenta** e la **scala delle animazioni di One UI**: solo sul Tab S9 (passi 3 e 4).
+- `FromAppsSearchUiTest` (indice FTS vero e tempi veri) e' caduto una volta per giro in due suite col PC molto carico
+  (ogni volta una prova diversa, sempre «1 risultato» non ancora visibile) e passa 22/22 da solo e nella suite finale:
+  instabilita' di tempi della prova, non di questo pacchetto (il codice di «Dalle app»/ricerca non e' toccato).
+  `MemoryClassificationIntegrationTest.actualEngineNeverPublishes…` e' caduto **una volta** in un giro intermedio (cambia le
+  chiavi esterne di SQLite mentre un'altra transazione e' aperta, prima di toccare codice di PampAI) ed e' verde in tutti gli
+  altri; `core-assistant` in quel giro non era cambiato.
+
+---
+
+## 7. Il collaudo (§ 10): cosa e' pronto nel ramo
+
+Il collaudo sul Tab S9 e sull'emulatore **non l'ho fatto io**: lo organizza l'orchestratore (finestra chiesta al thread
+dell'engine, col copione). Nel ramo c'e' tutto quello che serve.
+
+### 7.1 I copioni del servizio finto (`app/src/diProva/.../prova/ScriptedProvider.kt`)
+
+Senza rete e senza chiavi, come PA-18. Il contatore delle chiamate sta nel `CopioneState` (le preferenze del copione) e
+riparte a ogni cambio di copione. Contano solo le domande vere (non quelle del router con `jsonSchema`).
+
+| Copione | Cosa fa | Cosa mostra |
+|---|---|---|
+| `lungo` | una risposta di ~4.000 caratteri (titolo, elenco, tabella, blocco di codice, chip `[[impostazioni:chiavi]]` in coda), a pezzi da 12 caratteri ogni 15 ms | il testo che arriva, il tick per carattere, i fotogrammi |
+| `limite_breve` | 1ª chiamata: 429 «tokens per minute (TPM)», `retry-after: 20`; 2ª: la risposta | l'attesa **dell'engine** («Groq è al limite: riprovo fra 20 s») coi `WaitTick` |
+| `limite` | 1ª chiamata: 429 «requests per minute (RPM)», `retry-after: 75`; 2ª: la risposta | il **riprovo di PampAI** («Riprovo fra 75 s · Annulla»), il conto, i `WaitTick` |
+| `limite_giorno` | sempre un 429 «requests per day (RPD)», «try again in 7m12s» | «Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min.», «Apri le chiavi» |
+| `errore`, `testo`, `strumento` | come prima | |
+
+```
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione lungo
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_breve
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_giorno
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione spento
+```
+
+Nota per i copioni del limite: il copione vale per **ogni** servizio. Con la riserva automatica accesa e due chiavi
+verificate, la seconda chiamata la prende l'altro servizio («Ha risposto Gemini: Groq era al limite») e il riprovo di
+PampAI non si vede. Per i passi 5 e 6 la PampAI di prova deve avere **una sola** chiave verificata (quella finta del copione)
+oppure la riserva automatica spenta; «Usa ‹servizio›» si vede solo con due chiavi verificate (vedi il passo 6).
+
+### 7.2 Il registro dell'aptica (`AriaHaptics`)
+
+Solo nelle build di prova (`BuildConfig.TEST_VARIANT`, `debug` e `prova`): `MainActivity` avvolge la radice in
+`AriaHapticLog(enabled = true)`, che installa un `FluidHapticTrace` dell'engine sopra l'aptica del tema e scrive ogni
+evento nel logcat, senza contenuto:
+
+```
+adb logcat -s AriaHaptics
+I AriaHaptics: t=123456 evento=FrequentTick esito=Played
+I AriaHaptics: t=123540 evento=FrequentTick esito=Played
+I AriaHaptics: t=124020 evento=ReplyReady esito=Played
+```
+
+`t` e' l'orologio monotono in millisecondi (per le differenze), `esito` la stima del registro dell'engine (`Played`,
+`Merged`, `Dropped`). E' la misura principale delle vibrazioni; `dumpsys vibrator_manager` e' il controllo incrociato e
+**prima del collaudo** va provato una volta sul Tab S9 per vedere cosa stampa (storico corto, vibrazioni vicine forse
+raggruppate). Nella release il registro non c'e' (il ramo e' spento da una costante).
+
+### 7.3 I passi (variante `debug`, poi `prova` con R8)
+
+Regole di `brief-comune.md`: mai `dev.pampa.pampai`; `--user 0`; niente strumenti che scrivono; i video analizzati con
+`google/gemini-4-neon`, con la sezione «Difetti visivi in tutta l'app». **I passi 3 e 4 toccano impostazioni del Tab
+condiviso** (aptica di sistema, «Riduci animazioni»): nel copione della finestra, col valore letto prima e rimesso alla
+fine, e col sì di chi da' la finestra.
+
+1. **La chat aperta.** La barra coi tasti di vetro come «Dalle app» (G1): «Conversazioni» a sinistra, la matita «Nuova
+   conversazione» a destra, il titolo piccolo; in una chat temporanea il sottotitolo «Temporanea» e l'occhio sbarrato
+   (al tocco: «Questa chat non resta: sparisce quando ne apri un'altra.»). Il fumetto 22/22/22/6 a una, due e sei righe, in
+   chiaro e in scuro (G2), **anche nella prima domanda di una chat nuova**; la matita sotto la bolla, a destra, accanto
+   alle frecce. I fondi di chat e «Dalle app» uguali (G7). All'apertura di una chat lunga, cosa si vede nei primi
+   fotogrammi (**il composer compreso**, che resta nascosto finche' la lista non e' in fondo). Nella riga di stato i due
+   segni accanto (la Perla e l'icona dell'app o il glifo).
+2. **Copione `lungo`, con l'aurora accesa e le bolle di vetro in vista.** Il testo arriva morbido, l'elenco nasce elenco,
+   nessun `[[`, nessun salto. Fotogrammi a 120 Hz: `adb shell dumpsys gfxinfo dev.pampa.pampai.debug reset` prima,
+   `adb shell dumpsys gfxinfo dev.pampa.pampai.debug framestats` dopo (nel report: percentili e fotogrammi oltre 8,3 ms).
+   Un video della risposta per misurare il ritardo del testo (**entro 450 ms + un fotogramma**, esclusa l'ultima parola a
+   meta'). «Rigenera» taglia (nessun fotogramma con le due risposte), le frecce ‹ › sfumano.
+3. **L'aptica**, dal registro `AriaHaptics` (e `dumpsys vibrator_manager` accanto): durante la risposta mai piu' di 12
+   `FrequentTick` in un secondo e mai due a meno di 84 ms; alla fine `ReplyReady` (un colpo diverso); tornare dalle
+   impostazioni non rivibra; con l'aptica di sistema spenta da One UI niente vibrazioni (il registro scrive lo stesso: qui
+   conta `dumpsys`).
+4. **DC-1b.** Con «Riduci animazioni» acceso (controllare `adb shell settings get global animator_duration_scale` = 0)
+   niente `FrequentTick` e `ReplyReady` si'; in Impostazioni › Voce e assistente la riga «Vibrazione mentre scrive» e'
+   spenta e dice «Spenta perché nel telefono è acceso «Riduci animazioni»: accendila qui per averla lo stesso»;
+   accendendola i tick tornano (sempre al piu' 12 al secondo).
+5. **Copione `limite_breve`:** «Groq è al limite: riprovo fra 20 s» coi `WaitTick` (uno al secondo nel registro), poi la
+   risposta. **Copione `limite`:** «Groq è al limite per un minuto: riprova fra 75 s.» e sotto «Riprovo fra 75 s · Annulla»
+   che conta, i `WaitTick`, la risposta dopo il riprovo; un secondo giro (rimettere il copione `limite` per azzerare il
+   contatore) con «Annulla».
+6. **Copione `limite_giorno`:** la frase del giorno con «Apri le chiavi» (e «Usa ‹servizio›» se ci sono due chiavi
+   verificate; altrimenti si prova solo al PC, `AutoRetryTest`/`AriaFailuresTest`). **Copione `errore`:** la frase
+   dell'errore e il colpo `Error`.
+7. **Uscire a meta' risposta (Home):** la notifica a fine risposta con la frase nuova (la stessa della chat); il tocco
+   riapre la chat.
+8. **«Dalle app»** con i dati di prova della `.6a` («App di prova», «Altra app»): una chat dei file e una di testo con la
+   domanda nella bolla, la risposta in testo semplice (nessun link attivo), il testo che arriva senza card, la riga di stato
+   sopra il campo, il colpo a fine domanda.
+9. **`prova` (R8):** gli stessi passi 1, 2, 5 uguali alla `debug`; 0 crash, ANR, SEC-35; `.debug` disinstallata alla fine,
+   produzione intatta, le impostazioni del Tab rimesse com'erano.
+
+**Emulatore con la CPU limitata (obbligatorio):** il passo 2 su `Medium_Phone` con `-gpu host -cores 2`, col lucchetto
+comune (`emu-lock.ps1`); il testo non resta indietro piu' che sul Tab, nessun salto, i fotogrammi nel report; disinstallare
+prima di rilasciare il lucchetto.
+
+---
+
+## 8. Decisioni [O] prese qui, ripieghi, richieste all'engine
+
+### 8.1 Decisioni [O]
+
+- **I due posti del Markdown** restano due fino alla `.8`, con le regole in `AriaMarkdown.kt` (§ 3.3 del brief).
+- **`lagMillis` 250** (non 300): ogni carattere comincia a comparire entro 450 ms + un fotogramma dal suo arrivo (esclusa
+  l'ultima parola a meta'). Se nel collaudo un elenco o una tabella nascono male, si torna a 300.
+- **Le frasi del limite e del riprovo**: quelle del § 1 qui sopra; nella riga di stato dell'attesa e del cambio di servizio
+  la frase di PampAI (coi servizi per nome) al posto di quella dell'engine.
+- **La strada della tastiera**: l'ultimo item misurato con `windowInsetsBottomHeight(ime − barre di navigazione)`, il
+  composer col suo `imePadding` nell'overlay, `extraBottomPadding` = solo il composer. Nessuna misura delle ricomposizioni
+  al PC (vedi § 6.4).
+- **Il riprovo da solo**: una domanda «ha fatto un'azione» se ha una ricevuta qualunque, uno strumento che il registro dice
+  azione, o una conferma chiesta.
+- **La risposta salvata senza strumenti** ha un passo di ragionamento (cosi' «Ci ho lavorato N s» c'e' anche riaprendo la
+  chat, come dal vivo); un comando rapido nessuno.
+- **G3** (nessun segno «Aria» su ogni risposta: il segno e' la Perla mentre lavora e «Ci ho lavorato …» dopo) e **G4** (il
+  contrasto delle icone sotto la risposta e' della `.6b2`): decisioni del brief, applicate.
+- **Il taglio di «Rigenera»** con la chiave del messaggio: quando la versione viva smette di esserlo (alla domanda dopo) il
+  posto torna su `AnimatedContent` e il contenuto si ricrea una volta, senza movimento (il testo e' gia' tutto).
+
+### 8.2 Ripieghi in attesa dell'engine
+
+| Ripiego | File | Lo toglie |
+|---|---|---|
+| `AriaUserBubble` (forma 22/22/22/6 e vetro) | `chat/AriaUserBubble.kt` | P-63, nella `.6b3` (la matita resta in `below`) |
+| «Dalle app» in testo semplice (`AssistPlainAnswer`) | `assist/AssistFileChatRoute.kt` | P-43, nella `.6b2` |
+| il `[[` aperto in coda nascosto mentre arriva | `chat/AriaMarkdown.kt` | P-60 (il difetto del codice), nella `.6b2` |
+| `FluidFollowBottom` dentro `FluidScreen` provato solo nella struttura | `ChatPageTest` | P-45, nella `.6b3` |
+| il tipo del limite di Gemini non noto (frase neutra) | `core-assistant/.../chat/AriaFailures.kt` | P-62 (gruppo 3) |
+| il tick per carattere stimato coi numeri di `FluidTextArrival` | `chat/ReplyTicker.kt` | nessuna richiesta |
+
+`FluidQueuedBubble` (la domanda in coda) resta dell'engine: quando parte, la bolla cambia forma (sono due item diversi). Lo
+chiude P-63.
+
+### 8.3 Note per l'engine (nessun difetto bloccante trovato)
+
+- **P-45 (gia' nel gruppo 1):** `FluidFollowBottom` dentro `FluidScreen` non e' provato dall'engine, e al PC non si riesce a
+  provarlo da fuori: l'effetto riparte dentro la misura della lista col dispatcher delle prove Compose
+  (`FluidFollowBottom.kt:206` → `jumpToEnd`, `:261–262`). Servirebbe una prova dell'engine (o un modo di pilotarlo, per
+  esempio un `FluidChatScroll` che salti in fondo nella misura invece che in un effetto).
+- **`AnimatedContent` col taglio:** per una sostituzione «di colpo» l'engine potrebbe dare un `MessageSlot`/`FluidSlot` che
+  tagli senza tenere la versione che esce (oggi la `exit = Cut` di `FluidTextArrival` vale solo dentro la stessa bolla).
+- **`FluidAssistantBubble.actions`** e' una `RowScope`: card e righe a tutta larghezza dentro si schiacciano. Una `Column`
+  (o uno slot `below` a colonna) eviterebbe a ogni app di avvolgerlo.
+
+---
+
+## 9. Dubbi aperti per l'orchestratore
+
+1. **Copioni del limite e chiavi**: valgono per ogni servizio; con la riserva accesa e due chiavi verificate la seconda
+   chiamata la prende l'altro servizio e il riprovo di PampAI non si vede. Nel copione della finestra: **una sola** chiave
+   verificata (quella finta) o la riserva spenta; «Usa ‹servizio›» al Tab solo con due chiavi.
+2. **Il consiglio del modello** compare dopo 5 risposte riuscite **in tutte le conversazioni** (non temporanee): sul Tab
+   la PampAI di prova ne avra' poche; per vederlo servono 5 domande col copione `testo`.
+3. **«Vibrazione mentre scrive»** sta in Impostazioni › **Voce e assistente** (la sezione dell'assistente del brief): la
+   `.9` la sposta nella pagina nuova.
+4. **Il composer nascosto nei primi fotogrammi** di una chat lunga: e' voluto (§ 1.5), ma va guardato nel passo 1; se si
+   vede la cima della conversazione serve un `positioned` nella schermata (richiesta all'engine).
+5. Le **schermate Roborazzi** della chat non sono ancora su `FluidScreen` (§ 6.3): vanno rifatte quando si rifanno le
+   fotografie.
+
+## 10. Risorse
+
+Nessun dispositivo ne' emulatore usato. Build solo da `gradle-slots`, `--max-workers=2`, `--rerun` sulle prove. Nessuna
+chiave vera; nessuna lettura di `local.properties` (nel worktree non c'e': le varianti `prova`/`release` si firmano DEBUG, il
+che basta per compilare e per R8, non per installare la `prova` sul Tab: l'APK firmato lo prepara l'orchestratore).
