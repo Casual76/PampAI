@@ -49,6 +49,16 @@ class FromAppsHighlightsTest {
     assertEquals(listOf(listOf(12..16, 24..28), emptyList()), found)
   }
 
+  /** Giro 5: la stessa parola nella domanda e nella risposta: ogni occorrenza torna nel suo testo. */
+  @Test
+  fun sameWordInQuestionAndAnswer() {
+    val texts = listOf("riassumi la mail del notaio", "Il notaio ha risposto")
+    val piece = "riassumi la mail del notaio Il notaio ha risposto"
+    val ranges = Regex("notaio").findAll(piece).map { it.range }.toList()
+    assertEquals(2, ranges.size)
+    assertEquals(listOf(listOf(21..26), listOf(3..8)), highlightsIn(texts, FluidSearchSnippet(piece, ranges)))
+  }
+
   @Test
   fun rangeAcrossQuestionAndAnswerIsDropped() {
     val found = highlightsIn(listOf("notaio", "risposta"), FluidSearchSnippet("notaio risposta", listOf(0..14)))

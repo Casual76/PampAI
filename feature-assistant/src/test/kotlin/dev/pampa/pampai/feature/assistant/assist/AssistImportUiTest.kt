@@ -107,6 +107,7 @@ class AssistImportUiTest {
       PampaiTheme(settings = EngineSettings()) {
         CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
           FromAppsScreen(
+            search = null, searchQuery = "", searchHits = null, searchFailed = false, searchOpen = false, onShowAll = {},
             groups = listOf(group),
             diagnostics = emptyList(),
             onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },

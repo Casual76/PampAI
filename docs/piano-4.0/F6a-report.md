@@ -334,3 +334,54 @@ ora passa da `rememberFromAppsSearch`. La sola cosa che Robolectric non sa fare 
 
 16 prove nuove. Guardie: Room fermo a v14, `engine/` a `5616b73c` e `engine.properties` invariati, nessun permesso
 nuovo, `docs/piano-4.0/piano.md` invariato, nomi dei metodi `@Test` sotto i 50 caratteri.
+
+## 7. Giro 5: rifinitura dopo le verifiche del giro 4 (SI UNISCE)
+
+Le due verifiche del giro 4 hanno detto SI UNISCE. Qui si correggono solo le note non bloccanti. Il sottomodulo `engine/`
+non e' toccato (`5616b73c`).
+
+1. **Contrasto dell'estratto nel cassetto** (`AriaDrawer.kt`, `DrawerHitRow`): il testo usa `onSurface` **pieno**, lo stesso
+   di `FluidSidebarRow`. Con l'alfa 0,85 sul vetro faceva circa 3,8:1, sotto i 4,5:1 dell'engine. La costante
+   `DrawerHitInkAlpha` e' stata tolta. Prova: `searchHitRowsMatchEngineRows` ora controlla il colore vero del testo
+   misurato (`onSurface`, alfa 1) e non piu' la costante contro se stessa.
+2. **Card «Risultati per «…»» col testo grande** (`FromAppsRoute.kt`, `FromAppsSearchRecap`): dal 130% (la stessa soglia del
+   cassetto, ora la costante `LargeTextScale` in `AriaDrawer.kt`) il tasto «Mostra tutto» sta **sotto** il testo e il
+   titolo puo' andare a capo fino a quattro righe; al testo di serie resta accanto. Prova: `recapTitleNotCutAtDoubleText`
+   (`fontScale` 2 su `w360dp`: titolo che puo' andare a capo, ultima riga visibile fino alla fine del testo, titolo a tutta larghezza e tasto sotto; Robolectric misura il testo a ~1 px per carattere, quindi `hasVisualOverflow` non vale) e `recapButtonBesideAtNormalText`.
+3. **Zero risultati:** col campo chiuso la card dice una frase sola, «Nessun risultato per «x»», con «Mostra tutto»; non c'e'
+   piu' «Risultati per» sopra. Prova: `zeroResultsClosedSayOneSentence`. Col campo aperto il testo era gia' quello.
+4. **TalkBack:** il titolo della card e' un'intestazione (`heading()`); la regione viva legge anche la parola cercata
+   («1 risultato per Pescia», «Nessun risultato per x»), col campo chiuso e aperto. Prove: `recapIsHeadingAndSpeaksTheWord`,
+   `openSummarySpeaksTheWord`.
+5. **«Mostra tutto» da 48 dp:** `FluidButtonSize.Small` e' alto 40 dp, quindi il tasto sta in un riquadro
+   `minimumInteractiveComponentSize()`. Prove: `showAllHasA48dpTarget` e `showAllTargetAtDoubleText` (bersaglio di tocco
+   almeno 48 dp per lato).
+6. **Prove piu' strette:**
+   - `FromAppsScreen` non ha piu' valori di serie per `search`, `searchQuery`, `searchHits`, `searchFailed`, `searchOpen` e
+     `onShowAll`: una prova che li dimentica non compila. Le prove delle altre pagine passano «nessuna ricerca» in modo
+     esplicito. Le prove della ricerca dal vivo passano da `rememberFromAppsSearch`, la stessa funzione di `FromAppsRoute`.
+   - `enterShowAllThenCloseKeyClears`: Invio → «Mostra tutto» → riscrivo → X con la tastiera su → la pagina torna intera
+     (il segno dell'invio si azzera).
+   - `sameWordInQuestionAndAnswer` in `FromAppsHighlightsTest`: la stessa parola nella domanda e nella risposta.
+
+### 7.1 Limiti noti da provare sul tablet
+
+- **Tastiera flottante o divisa del Tab S9** e **tastiera cover**: l'altezza dell'IME puo' essere zero (o non coprire il
+  campo) anche mentre si scrive. In quei casi la X «Chiudi la ricerca» **tiene i risultati** invece di svuotare la
+  domanda; per tornare alla pagina intera resta il tasto «Mostra tutto». Da controllare a mano con le tre tastiere.
+- Robolectric non fa salire ne' scendere la tastiera vera: il comportamento con l'IME vero resta da vedere sul dispositivo.
+
+### 7.2 Suite completa
+
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+--max-workers=2` (gradle-slots), XML vecchi cancellati prima:
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 128 | 1003 | 0 | 0 | 0 |
+| `:feature-assistant` | 43 | 243 | 0 | 0 | 0 |
+| `:app` | 15 | 124 | 0 | 0 | 0 |
+| **Totale** | **186** | **1370** | **0** | **0** | **0** |
+
+9 prove nuove. Guardie: Room fermo a v14, `engine/` a `5616b73c` e `engine.properties` invariati, nessun permesso nuovo,
+`docs/piano-4.0/piano.md` invariato, nomi dei metodi `@Test` sotto i 50 caratteri.

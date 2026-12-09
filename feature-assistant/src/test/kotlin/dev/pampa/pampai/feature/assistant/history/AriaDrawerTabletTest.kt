@@ -132,7 +132,7 @@ class AriaDrawerTabletTest {
 
   /**
    * Giro 3: il titolo della conversazione trovata e' alto 48 dp come le altre righe; il passaggio ha il ruolo delle
-   * righe dell'engine (Tab, non scelta), due righe e l'inchiostro attenuato dell'engine, non il grigio del tema.
+   * righe dell'engine (Tab, non scelta), due righe e l'inchiostro `onSurface` pieno, non il grigio del tema.
    */
   @Test
   fun searchHitRowsMatchEngineRows() {
@@ -145,7 +145,9 @@ class AriaDrawerTabletTest {
     assertEquals(false, row.config[SemanticsProperties.Selected])
     val layout = hitLayout()
     assertEquals(2, layout.layoutInput.maxLines)
-    assertEquals(onSurface.copy(alpha = DrawerHitInkAlpha), layout.layoutInput.style.color)
+    // Giro 5: il colore vero del testo e' `onSurface` pieno, come il testo principale di `FluidSidebarRow` (con 0,85 era ~3,8:1).
+    assertEquals(onSurface, layout.layoutInput.style.color)
+    assertEquals(1f, layout.layoutInput.style.color.alpha, 0f)
   }
 
   /** Giro 3: col testo grande (130%) il passaggio va fino a tre righe, come `FluidSidebarRow`. */

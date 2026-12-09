@@ -112,6 +112,7 @@ class AssistUiTest {
       PampaiTheme(EngineSettings()) {
         CompositionLocalProvider(LocalFluidGlassModalHostState provides modalHost) {
           FromAppsScreen(
+            search = null, searchQuery = "", searchHits = null, searchFailed = false, searchOpen = false, onShowAll = {},
             groups = entriesByApp,
             diagnostics = listOf("assist_history: voce non salvata (SQLiteFullException)"),
             onBack = {},
@@ -324,6 +325,7 @@ class AssistUiTest {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         FromAppsScreen(
+          search = null, searchQuery = "", searchHits = null, searchFailed = false, searchOpen = false, onShowAll = {},
           groups = listOf(FromAppsGroup(pkg, "Fluid Weather", icon = null, entries = listOf(untrustedEntry))),
           diagnostics = emptyList(),
           onBack = {},

@@ -422,7 +422,8 @@ internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
  *
  * Giro 3, come `FluidSidebarRow`:
  * - due righe al testo di serie, **tre** col testo grande (dal 130%, la soglia dell'engine `fluidSidebarWrapLines`);
- * - l'inchiostro pieno attenuato ([DrawerHitInkAlpha]) e non il grigio del tema, che sul vetro scuro scendeva a ~2,2:1;
+ * - l'inchiostro `onSurface` **pieno**, lo stesso del testo principale di `FluidSidebarRow`: con l'alfa 0,85 sul vetro
+ *   faceva circa 3,8:1, sotto i 4,5:1 che l'engine promette (e il grigio del tema scendeva a ~2,2:1);
  * - il ruolo e lo stato delle righe dell'engine: `Role.Tab`, non scelta.
  */
 @Composable
@@ -442,7 +443,7 @@ private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier
     Text(
       text = text,
       style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurface.copy(alpha = DrawerHitInkAlpha),
+      color = MaterialTheme.colorScheme.onSurface,
       maxLines = drawerHitLines(LocalDensity.current.fontScale),
       overflow = TextOverflow.Ellipsis,
     )
@@ -450,16 +451,16 @@ private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier
 }
 
 /**
- * L'inchiostro dei passaggi trovati: `onSurface` attenuato come il testo secondario dell'engine sul vetro
- * (`FluidSecondaryInkOnBusy` = 0,85 in `FluidGlassAdaptive.kt`, che e' `internal`: qui lo stesso valore).
- */
-internal const val DrawerHitInkAlpha = 0.85f
-
-/**
  * Le righe di un passaggio trovato alla scala del testo [fontScale]: due, tre col testo grande. La soglia e' quella di
  * `FluidSidebarRow` (`FluidSidebarLargeTextScale` = 1,3 in `FluidWordFit.kt`, `internal`).
  */
-internal fun drawerHitLines(fontScale: Float): Int = if (fontScale >= 1.3f) 3 else 2
+internal fun drawerHitLines(fontScale: Float): Int = if (fontScale >= LargeTextScale) 3 else 2
+
+/**
+ * La soglia del testo grande dell'engine (`FluidSidebarLargeTextScale` = 1,3 in `FluidWordFit.kt`, `internal`): dal 130% le
+ * righe del cassetto vanno a capo e il riepilogo di «Dalle app» mette il tasto sotto il testo.
+ */
+internal const val LargeTextScale = 1.3f
 
 @Composable
 private fun DrawerNote(text: String) {

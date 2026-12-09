@@ -19,6 +19,7 @@ import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -35,6 +36,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -69,6 +72,7 @@ import dev.antigravity.fluidengine.search.rememberFluidSearchState
 import dev.antigravity.fluidengine.search.toAnnotatedString
 import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
 import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
+import dev.pampa.pampai.feature.assistant.history.LargeTextScale
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidButtonRole
 import dev.antigravity.fluidengine.ui.theme.FluidCard
@@ -369,20 +373,20 @@ internal fun FromAppsScreen(
   onOpenChat: (String) -> Unit = {},
   onDeleteChat: (String) -> Unit = {},
   /** F12.pampai.6a: il campo della ricerca (`FluidSearchState.spec`), o null senza indice. */
-  search: FluidSearchSpec? = null,
+  search: FluidSearchSpec?,
   /** Il testo cercato: vuoto, la pagina di sempre. */
-  searchQuery: String = "",
+  searchQuery: String,
   /** I risultati per [searchQuery], dal piu' pertinente; null mentre si cerca. */
-  searchHits: List<FromAppsHitKey>? = null,
+  searchHits: List<FromAppsHitKey>?,
   /** Vero se l'indice di ricerca ha restituito un errore (NB5: mai mostrare «Nessun risultato» su un errore). */
-  searchFailed: Boolean = false,
+  searchFailed: Boolean,
   /**
    * Giro 3: vero col campo aperto. Chiuso con una domanda rimasta (Invio, tastiera scesa) la barra mostra solo la
    * lente: il riepilogo in cima dice la parola, quanti risultati e «Mostra tutto».
    */
-  searchOpen: Boolean = true,
+  searchOpen: Boolean,
   /** «Mostra tutto»: svuota la domanda ([FromAppsSearch.showAll]). */
-  onShowAll: () -> Unit = {},
+  onShowAll: () -> Unit,
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
@@ -479,24 +483,42 @@ internal fun FromAppsScreen(
     if (asked.isNotEmpty()) {
       // F12.pampai.6a: cercando, le card delle voci e delle chat trovate, nell'ordine della pertinenza.
       item(key = "search-summary") {
-        val summary = when {
+        // Giro 5: con zero risultati una frase sola, «Nessun risultato per «x»» (senza «Risultati per» sopra).
+        val noResults = !searchFailed && searchHits != null && found.isEmpty()
+        val summary: String? = when {
           searchFailed -> "Impossibile cercare adesso"
           searchHits == null -> "Cerco…"
-          found.isEmpty() -> if (searchOpen) "Nessun risultato per «$asked»" else "Nessun risultato"
+          found.isEmpty() -> null
           found.size == 1 -> "1 risultato"
           else -> "${found.size} risultati"
         }
+        val noResultsText = "Nessun risultato per «$asked»"
+        // Giro 5: la regione viva legge anche la parola cercata («1 risultato per Pescia»).
+        val spoken = when {
+          searchFailed -> "Impossibile cercare adesso"
+          searchHits == null -> "Cerco $asked"
+          found.isEmpty() -> noResultsText
+          else -> "$summary per $asked"
+        }
         if (searchOpen) {
           Text(
-            text = summary,
+            text = summary ?: noResultsText,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG).semantics {
+              liveRegion = LiveRegionMode.Polite
+              contentDescription = spoken
+            },
           )
         } else {
           // Giro 3: il campo chiuso non mostra la parola, quindi la dice il riepilogo, ben visibile, con il modo di
           // tornare alla pagina intera.
-          FromAppsSearchRecap(asked = asked, summary = summary, onShowAll = onShowAll)
+          FromAppsSearchRecap(
+            title = if (noResults) noResultsText else "Risultati per «$asked»",
+            summary = summary,
+            spoken = spoken,
+            onShowAll = onShowAll,
+          )
         }
       }
       items(
@@ -698,31 +720,48 @@ private fun joinItalian(parts: List<String>): String = when (parts.size) {
 /**
  * Giro 3 · Il riepilogo della ricerca col campo chiuso: «Risultati per «Pescia»», quanti sono, e «Mostra tutto» che
  * svuota la domanda. Una card di vetro dell'engine come le altre della pagina, colori del tema.
+ *
+ * Giro 5:
+ * - dal testo grande (130%, la soglia del cassetto, [LargeTextScale]) il tasto sta **sotto** il testo, cosi' la parola
+ *   cercata si legge intera invece di finire sotto i puntini;
+ * - con zero risultati [title] e' la frase sola «Nessun risultato per «x»» e [summary] e' null;
+ * - il titolo e' un'intestazione per TalkBack; la regione viva legge [spoken] (anche la parola cercata);
+ * - «Mostra tutto» ha un bersaglio di tocco di almeno 48 dp (`FluidButtonSize.Small` e' alto 40 dp).
  */
 @Composable
-private fun FromAppsSearchRecap(asked: String, summary: String, onShowAll: () -> Unit) {
-  FluidCard(glass = true, modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG)) {
-    Row(
-      modifier = Modifier.fillMaxWidth(),
-      horizontalArrangement = Arrangement.spacedBy(12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-    ) {
-      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(
-          text = "Risultati per «$asked»",
-          style = MaterialTheme.typography.titleSmall,
-          fontWeight = FontWeight.SemiBold,
-          color = MaterialTheme.colorScheme.onSurface,
-          maxLines = 2,
-          overflow = TextOverflow.Ellipsis,
-        )
+private fun FromAppsSearchRecap(title: String, summary: String?, spoken: String, onShowAll: () -> Unit) {
+  val stacked = LocalDensity.current.fontScale >= LargeTextScale
+  val texts: @Composable () -> Unit = {
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+      Text(
+        text = title,
+        style = MaterialTheme.typography.titleSmall,
+        fontWeight = FontWeight.SemiBold,
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = if (stacked) 4 else 2,
+        overflow = TextOverflow.Ellipsis,
+        // Impilato, il titolo ha tutta la larghezza della card: la parola cercata non resta mai in una colonna stretta.
+        modifier = (if (stacked) Modifier.fillMaxWidth() else Modifier).semantics {
+          heading()
+          // Senza la riga dei numeri, e' il titolo stesso la regione viva.
+          if (summary == null) liveRegion = LiveRegionMode.Polite
+        },
+      )
+      if (summary != null) {
         Text(
           text = summary,
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+          modifier = Modifier.semantics {
+            liveRegion = LiveRegionMode.Polite
+            contentDescription = spoken
+          },
         )
       }
+    }
+  }
+  val showAll: @Composable () -> Unit = {
+    Box(Modifier.minimumInteractiveComponentSize(), contentAlignment = Alignment.Center) {
       FluidButton(
         text = "Mostra tutto",
         onClick = onShowAll,
@@ -730,6 +769,23 @@ private fun FromAppsSearchRecap(asked: String, summary: String, onShowAll: () ->
         size = FluidButtonSize.Small,
         modifier = Modifier.testTag(FROM_APPS_SHOW_ALL_TAG),
       )
+    }
+  }
+  FluidCard(glass = true, modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG)) {
+    if (stacked) {
+      Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        texts()
+        showAll()
+      }
+    } else {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+      ) {
+        Box(Modifier.weight(1f)) { texts() }
+        showAll()
+      }
     }
   }
 }

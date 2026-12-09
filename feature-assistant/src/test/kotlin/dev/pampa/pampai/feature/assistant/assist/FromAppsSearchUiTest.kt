@@ -1,10 +1,14 @@
 package dev.pampa.pampai.feature.assistant.assist
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasSetTextAction
@@ -22,6 +26,7 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -71,15 +76,26 @@ class FromAppsSearchUiTest {
   private val imported = FromAppsFileChat("chat-imp", MAIL, "Compiti", 4, 2_500_000L, fileActive = false, fileExpired = false, untrusted = true, isText = true, isImported = true)
   private val groups = listOf(FromAppsGroup(MAIL, "Pampa Mail", icon = null, entries = listOf(notary, shopping), chats = listOf(fileChat, imported)))
 
-  private fun show(query: String, hits: List<FromAppsHitKey>?, failed: Boolean = false, groups: List<FromAppsGroup> = this.groups) {
+  /** [open] e' il campo aperto (di serie si', come mentre si scrive); [fontScale] la scala del testo della prova. */
+  private fun show(
+    query: String,
+    hits: List<FromAppsHitKey>?,
+    failed: Boolean = false,
+    groups: List<FromAppsGroup> = this.groups,
+    open: Boolean = true,
+    fontScale: Float? = null,
+  ) {
     rule.setContent {
+      val base = LocalDensity.current
+      CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale ?: base.fontScale)) {
       PampaiTheme(EngineSettings()) {
         FromAppsScreen(
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
           search = FluidSearchSpec.search(query = query, onQueryChange = {}, prompt = "Cerca nelle app"),
-          searchQuery = query, searchHits = hits, searchFailed = failed,
+          searchQuery = query, searchHits = hits, searchFailed = failed, searchOpen = open, onShowAll = {},
         )
+      }
       }
     }
     rule.waitForIdle()
@@ -166,7 +182,7 @@ class FromAppsSearchUiTest {
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
           search = FluidSearchSpec.search(query = "zanzibar", onQueryChange = {}, prompt = "Cerca nelle app"),
-          searchQuery = "zanzibar", searchHits = hits, searchFailed = failed,
+          searchQuery = "zanzibar", searchHits = hits, searchFailed = failed, searchOpen = true, onShowAll = {},
         )
       }
     }
@@ -178,6 +194,86 @@ class FromAppsSearchUiTest {
     rule.runOnIdle { failed = true }
     rule.waitForIdle()
     rule.onNodeWithText("Impossibile cercare adesso").assertIsDisplayed()
+  }
+
+  /** Giro 5: col campo chiuso e zero risultati, una frase sola con «Mostra tutto»: niente «Risultati per» sopra. */
+  @Test
+  fun zeroResultsClosedSayOneSentence() {
+    show("zanzibar", emptyList(), open = false)
+    rule.onNodeWithText("Nessun risultato per «zanzibar»").assertIsDisplayed()
+    rule.onNodeWithText("Risultati per «zanzibar»").assertDoesNotExist()
+    rule.onNodeWithText("Nessun risultato").assertDoesNotExist()
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).assertIsDisplayed()
+  }
+
+  /** Giro 5: il titolo del riepilogo e' un'intestazione, e la regione viva legge anche la parola cercata. */
+  @Test
+  fun recapIsHeadingAndSpeaksTheWord() {
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")), open = false)
+    val title = rule.onNodeWithText("Risultati per «notaio»", useUnmergedTree = true).fetchSemanticsNode()
+    assertTrue(SemanticsProperties.Heading in title.config)
+    val live = rule.onNodeWithText("1 risultato", useUnmergedTree = true).fetchSemanticsNode()
+    assertEquals(LiveRegionMode.Polite, live.config[SemanticsProperties.LiveRegion])
+    assertEquals(listOf("1 risultato per notaio"), live.config[SemanticsProperties.ContentDescription])
+  }
+
+  /** Giro 5: anche col campo aperto la regione viva dice la parola. */
+  @Test
+  fun openSummarySpeaksTheWord() {
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")))
+    val live = rule.onNodeWithTag(FROM_APPS_SEARCH_SUMMARY_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    assertEquals(listOf("1 risultato per notaio"), live.config[SemanticsProperties.ContentDescription])
+  }
+
+  /** Giro 5: testo al 200% su un telefono stretto: il tasto va sotto e il titolo si legge intero, senza puntini. */
+  @Test
+  @Config(sdk = [35], qualifiers = "w360dp-h740dp-xxhdpi")
+  fun recapTitleNotCutAtDoubleText() {
+    val hit = listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio"))
+    show("Pescia", hit, open = false, fontScale = 2f)
+    // Robolectric misura il testo a ~1 px per carattere: `hasVisualOverflow` non dice niente qui. Si controlla che il
+    // titolo possa andare a capo (almeno 3 righe), che l'ultima riga visibile finisca alla fine del testo, e che il
+    // titolo abbia la larghezza della card (non una colonna stretta accanto al tasto).
+    val title = layoutOf("Risultati per «Pescia»")
+    assertTrue("righe ammesse ${title.layoutInput.maxLines}", title.layoutInput.maxLines >= 3)
+    assertEquals("Risultati per «Pescia»".length, title.getLineEnd(title.lineCount - 1, visibleEnd = true))
+    assertFalse("titolo troncato in altezza", title.didOverflowHeight)
+    val node = rule.onNodeWithText("Risultati per «Pescia»", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    assertTrue("titolo largo ${node.width} su ${screen.width} px", node.width >= screen.width * 0.6f)
+    val titleBottom = node.bottom
+    val button = rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).fetchSemanticsNode().boundsInRoot
+    assertTrue("il tasto sta sotto il testo", button.top >= titleBottom)
+  }
+
+  /** Giro 5: al testo di serie il tasto resta accanto al titolo (stessa riga). */
+  @Test
+  fun recapButtonBesideAtNormalText() {
+    show("Pescia", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")), open = false)
+    val titleBounds = rule.onNodeWithText("Risultati per «Pescia»", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val button = rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).fetchSemanticsNode().boundsInRoot
+    assertTrue("il tasto sta accanto", button.left >= titleBounds.right)
+  }
+
+  /** Giro 5: «Mostra tutto» ha un bersaglio di tocco di almeno 48 dp (`FluidButtonSize.Small` e' alto 40 dp). */
+  @Test
+  fun showAllHasA48dpTarget() {
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")), open = false)
+    assertShowAllTarget48()
+  }
+
+  /** Giro 5: lo stesso bersaglio da 48 dp col tasto sotto il testo (200%). */
+  @Test
+  fun showAllTargetAtDoubleText() {
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")), open = false, fontScale = 2f)
+    assertShowAllTarget48()
+  }
+
+  private fun assertShowAllTarget48() {
+    val density = rule.activity.resources.displayMetrics.density
+    val touch = rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).fetchSemanticsNode().touchBoundsInRoot
+    assertTrue("alto ${touch.height / density} dp", touch.height / density >= 48f - 0.5f)
+    assertTrue("largo ${touch.width / density} dp", touch.width / density >= 48f - 0.5f)
   }
 
   /** L'indice vero di «Dalle app» (Room in memoria + engine-search in memoria) con la voce del notaio e quella della spesa. */
@@ -332,6 +428,26 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
+  /**
+   * Giro 5: in sequenza, Invio → «Mostra tutto» → riscrivo → X con la tastiera su: la pagina torna intera. Vede che il
+   * segno dell'invio si azzera: senza, la X dopo il secondo giro terrebbe i risultati.
+   */
+  @Test
+  fun enterShowAllThenCloseKeyClears() {
+    val live = liveIndex()
+    val search = showLive(live.index) { true }
+    typeInField(search, "notaro")
+    rule.onNode(hasSetTextAction()).performImeAction()
+    assertKeptResults(search, "notaro")
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).performClick()
+    assertWholePage(search)
+    typeInField(search, "notaro")
+    rule.onNodeWithContentDescription("Chiudi la ricerca").performClick()
+    assertWholePage(search)
+    rule.runOnIdle { assertFalse(search().open) }
+    live.close()
+  }
+
   /** Giro 3: la X con la tastiera gia' giu' (tastiera fisica) chiude il campo e tiene i risultati, come la tastiera che scende. */
   @Test
   fun closeKeyWithoutKeyboardKeepsResults() {
@@ -394,7 +510,7 @@ class FromAppsSearchUiTest {
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
           search = FluidSearchSpec.search(query = "notaio", onQueryChange = {}, prompt = "Cerca nelle app"),
-          searchQuery = "notaio", searchHits = listOf(hit),
+          searchQuery = "notaio", searchHits = listOf(hit), searchFailed = false, searchOpen = true, onShowAll = {},
         )
       }
     }
