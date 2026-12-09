@@ -34,3 +34,25 @@
    `AriaDrawerTabletTest.searchHitTitleOpensConversation`.
 
 L'analisi visiva delle 10 catture è in `F6a-qa-tabs9-visivo.md`.
+
+## Giro 3 · collaudo lampo (9/12, finestra 18:28–18:48)
+
+Claude Opus 5.5 `high` (account terziario), dalle 18:28:02 alle 18:32:14; `device_close` alle 18:32:10, «tablet libero»
+mandato dall'agente. Codice `cd14fa1` (= `b4cc4a3` + verbali). Copione `D:\pampai-build\f12-6a\qa\copione-tabs9-giro3.md`.
+APK: base v14 `d4eabdba…7be7d3`; `f12-6a` debug `a62cc353…21bcb` (131.536.604 B); `prova` R8 `d1c05723…3655f`
+(18.918.383 B), firmati v3 `CN=Pampa, O=PampaStore, C=IT` (`82573850…25637e43`). Sul tablet era aperta una schermata di
+Google Play Services (`OctarineActivity`): mai toccata, rimasta sotto.
+
+| Passo | Esito | Prova |
+|---|---|---|
+| 1. Base v14 + dati (anche `qa6a-2`, «Altra app») | PASS | `.db` + `-wal` + `-shm` copiati insieme; `user_version` 14; MD5 locale = tablet |
+| 2. Aggiornamento a `f12-6a` debug | PASS | `user_version` 14, `integrity_check` ok, righe intatte |
+| Cassetto, `torat`, tocco sul **titolo** | PASS | si apre «Ricetta della torta di mele» |
+| «Dalle app», X con la tastiera su | PASS | pagina intera con «App di prova» e «Altra app» |
+| «Dalle app», Invio (`Pistoia`) | PASS | restano «Risultati per «Pistoia»», «1 risultato», «Mostra tutto»; «Mostra tutto» → pagina intera |
+| «Dalle app», tastiera che scende (`treno`, una Back) | PASS | restano «Risultati per «treno»» e «Mostra tutto»; la pagina non si chiude |
+| 3. `prova` R8: titolo nel cassetto, X in «Dalle app» | PASS | |
+| 4. Registri (`-T '12-09 18:28:41.000'`, ~49.000 righe) | PASS | 0 FATAL/crash/ANR; 0 testi delle chat. Rumore: `E SQLiteLog … LOCK … failed due to (9)` a ogni avvio (già visto al giro 2, non da Room/R8/FTS) |
+| 5. Ripristino | PASS | resta solo `dev.pampa.pampai`; `OctarineActivity` ancora davanti; copie locali cancellate |
+
+Evidenza della parola, «Nuova chat» allineata e aspetto: nell'analisi visiva `F6a-qa3-tabs9-visivo.md`.
