@@ -3,6 +3,8 @@ package dev.pampa.pampai.feature.assistant.assist
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,16 +20,18 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -57,6 +61,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.antigravity.fluidengine.search.FluidSearchHit
+import dev.antigravity.fluidengine.search.FluidSearchIndex
 import dev.antigravity.fluidengine.search.FluidSearchSnippet
 import dev.antigravity.fluidengine.search.FluidSearchState
 import dev.antigravity.fluidengine.search.fluidSearchHighlight
@@ -94,6 +99,9 @@ import kotlinx.coroutines.launch
  *   nell'indice di «Dalle app» (solo `assist_history`, `assist_chat`, `assist_import`). Cercando, la pagina mostra le
  *   **stesse card** delle voci e delle chat trovate (riconosciute fra quelle lette da Room: una voce tolta non c'e'
  *   piu'), in testo semplice come sempre (promessa 6); a campo vuoto la pagina e' quella di sempre.
+ * - F12.pampai.6a (giro 3): la X premuta scrivendo svuota la domanda e riporta la pagina intera; Invio, tastiera che
+ *   scende e Back lasciano i risultati, e il riepilogo in cima dice la parola con «Mostra tutto»
+ *   ([rememberFromAppsSearch]).
  */
 @Composable
 fun FromAppsRoute(
@@ -111,11 +119,10 @@ fun FromAppsRoute(
   val scope = rememberCoroutineScope()
   // L11: al ritorno sulla pagina rilegge l'orologio cosi' una copia scaduta risulta subito scaduta.
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refresh() }
-  // F12.pampai.6a: la ricerca nell'indice di «Dalle app» (null finche' l'indice non e' pronto).
+  // F12.pampai.6a: la ricerca nell'indice di «Dalle app» (null finche' l'indice non e' pronto). Giro 3: tutto quello che
+  // la pagina sa della ricerca arriva da rememberFromAppsSearch, la stessa funzione che usano le prove.
   val searchIndex by viewModel.searchIndex.collectAsStateWithLifecycle()
-  val search = rememberFluidSearchState(searchIndex)
-  search.ClearQueryOnClose()
-  val searchResults = search.results
+  val search = rememberFromAppsSearch(searchIndex)
 
   FromAppsScreen(
     groups = groups,
@@ -154,29 +161,103 @@ fun FromAppsRoute(
     onDismissError = viewModel::clearActionError,
     onOpenChat = onOpenChat,
     onDeleteChat = viewModel::deleteFileChat,
-    search = if (searchIndex != null) search.spec(prompt = "Cerca nelle app") else null,
+    search = search.spec,
     searchQuery = search.query,
-    // I risultati valgono solo per la domanda di adesso (null: si sta ancora cercando); failure ha priorita'.
-    searchHits = if (!search.searching && search.failure == null && searchResults.query == search.query) {
-      searchResults.hits.mapNotNull(::fromAppsHitKey)
-    } else {
-      null
-    },
-    searchFailed = search.failure != null,
+    searchHits = search.hits,
+    searchFailed = search.failed,
+    searchOpen = search.open,
+    onShowAll = search::showAll,
   )
 }
 
 /**
- * Collaudo Tab S9 (9/12): «Chiudi la ricerca» e il Back dell'engine chiudono solo il campo (`active = false`) e lasciano
- * il testo, cosi' la pagina restava filtrata («1 risultato», senza i gruppi). Quando il campo si chiude la domanda si
- * svuota e la pagina torna intera. Un campo che resta sempre aperto (`active` sempre falso) non cambia.
+ * F12.pampai.6a (giro 3) · La ricerca di «Dalle app»: lo stato di `engine-search`, il campo gia' pronto per
+ * `FluidScreen(search)` e quello che la pagina mostra. La usano [FromAppsRoute] e le prove, cosi' le prove passano dallo
+ * stesso codice della pagina.
+ *
+ * **Quando la domanda si svuota.** Il campo della barra dell'engine si chiude con lo stesso `onActiveChange(false)` in
+ * quattro casi (`FluidToolbarSearch.kt`, `ToolbarSearchField`; `FluidSearch.kt`, `fluidSearchSubmit`): il tasto X
+ * «Chiudi la ricerca», il Back, l'Invio (dopo `onSearch`) e la tastiera che scende (solo quando l'IME e' gia' sparito).
+ * Chiuso, il campo mostra solo il cerchio con la lente, non la parola. Allora:
+ * - si svuota **solo** se il campo si chiude con la tastiera ancora su e senza un invio: e' la X premuta mentre si
+ *   scrive, e la pagina torna intera;
+ * - negli altri casi (Invio, tastiera che scende, Back a tastiera gia' giu') i risultati restano, e in cima alla lista il
+ *   riepilogo dice «Risultati per «…»» con il tasto «Mostra tutto» ([FromAppsSearch.showAll]).
+ *
+ * La decisione si prende dentro `onActiveChange` della spec, nell'istante in cui l'engine chiude: li' la tastiera della X
+ * e' ancora su (l'engine la nasconde dopo, quando `active` e' gia' falso). `onSearch` avvolto segna l'invio, che l'engine
+ * chiama subito prima di chiudere.
+ *
+ * @param imeVisible vero se la tastiera e' su adesso; di serie l'IME vero della finestra (`WindowInsets.ime`). Le prove
+ *   lo forzano: in Robolectric la tastiera non sale mai.
  */
 @Composable
-internal fun FluidSearchState.ClearQueryOnClose() {
-  var wasOpen by remember(this) { mutableStateOf(active) }
-  LaunchedEffect(this, active) {
-    if (wasOpen && !active) query = ""
-    wasOpen = active
+internal fun rememberFromAppsSearch(
+  index: FluidSearchIndex?,
+  imeVisible: () -> Boolean = rememberImeVisible(),
+): FromAppsSearch {
+  val state = rememberFluidSearchState(index)
+  val keyboardUp by rememberUpdatedState(imeVisible)
+  val closing = remember(state) { FromAppsSearchClosing() }
+  val base = if (index != null) state.spec(prompt = "Cerca nelle app") else null
+  val spec = base?.copy(
+    onSearch = {
+      closing.submitted = true
+      base.onSearch?.invoke()
+    },
+    onActiveChange = { open ->
+      if (!open && state.active && !closing.submitted && keyboardUp()) state.query = ""
+      closing.submitted = false
+      base.onActiveChange?.invoke(open)
+    },
+  )
+  return FromAppsSearch(state, spec)
+}
+
+/** La tastiera adesso, letta quando serve (non durante la composizione): l'altezza dell'IME sopra zero. */
+@Composable
+private fun rememberImeVisible(): () -> Boolean {
+  val ime = WindowInsets.ime
+  val density = LocalDensity.current
+  return remember(ime, density) { { ime.getBottom(density) > 0 } }
+}
+
+/** Se l'ultima chiusura del campo arriva da un invio (Invio): un campo semplice, letto e scritto solo nei callback. */
+private class FromAppsSearchClosing {
+  var submitted = false
+}
+
+/**
+ * Lo stato della ricerca di «Dalle app» come lo legge la pagina (vedi [rememberFromAppsSearch]).
+ *
+ * @property state lo stato di `engine-search`.
+ * @property spec il campo per `FluidScreen(search)`, gia' avvolto; null finche' l'indice non e' pronto.
+ */
+@Stable
+internal class FromAppsSearch(val state: FluidSearchState, val spec: FluidSearchSpec?) {
+  /** Il testo cercato: vuoto, la pagina di sempre. */
+  val query: String get() = state.query
+
+  /** Vero col campo aperto (si sta scrivendo); chiuso, la barra mostra solo la lente. */
+  val open: Boolean get() = state.active
+
+  /** Vero se l'indice ha restituito un errore (NB5: mai «Nessun risultato» su un errore). */
+  val failed: Boolean get() = state.failure != null
+
+  /** I risultati per la domanda di adesso, dal piu' pertinente; null mentre si cerca o con un errore. */
+  val hits: List<FromAppsHitKey>?
+    get() {
+      val results = state.results
+      return if (!state.searching && state.failure == null && results.query == state.query) {
+        results.hits.mapNotNull(::fromAppsHitKey)
+      } else {
+        null
+      }
+    }
+
+  /** «Mostra tutto»: svuota la domanda, la pagina torna intera. */
+  fun showAll() {
+    state.query = ""
   }
 }
 
@@ -260,6 +341,9 @@ internal fun fromAppsFoundAppTag(key: String) = "from-apps-found-app-$key"
 /** Il segno del riassunto della ricerca (quanti risultati, o nessuno). */
 internal const val FROM_APPS_SEARCH_SUMMARY_TAG = "from-apps-search-summary"
 
+/** Il segno di «Mostra tutto» nel riepilogo, col campo chiuso e la domanda rimasta. */
+internal const val FROM_APPS_SHOW_ALL_TAG = "from-apps-search-show-all"
+
 /** Una voce o una chat trovata, con la sua app (per il nome nelle card). */
 private sealed interface FromAppsFound {
   val group: FromAppsGroup
@@ -292,6 +376,13 @@ internal fun FromAppsScreen(
   searchHits: List<FromAppsHitKey>? = null,
   /** Vero se l'indice di ricerca ha restituito un errore (NB5: mai mostrare «Nessun risultato» su un errore). */
   searchFailed: Boolean = false,
+  /**
+   * Giro 3: vero col campo aperto. Chiuso con una domanda rimasta (Invio, tastiera scesa) la barra mostra solo la
+   * lente: il riepilogo in cima dice la parola, quanti risultati e «Mostra tutto».
+   */
+  searchOpen: Boolean = true,
+  /** «Mostra tutto»: svuota la domanda ([FromAppsSearch.showAll]). */
+  onShowAll: () -> Unit = {},
 ) {
   var selectedApp by rememberSaveable(initialApp) { mutableStateOf(initialApp) }
   var confirmDeleteApp by remember { mutableStateOf<FromAppsGroup?>(null) }
@@ -391,16 +482,22 @@ internal fun FromAppsScreen(
         val summary = when {
           searchFailed -> "Impossibile cercare adesso"
           searchHits == null -> "Cerco…"
-          found.isEmpty() -> "Nessun risultato per «$asked»"
+          found.isEmpty() -> if (searchOpen) "Nessun risultato per «$asked»" else "Nessun risultato"
           found.size == 1 -> "1 risultato"
           else -> "${found.size} risultati"
         }
-        Text(
-          text = summary,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.onSurfaceVariant,
-          modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG).semantics { liveRegion = LiveRegionMode.Polite },
-        )
+        if (searchOpen) {
+          Text(
+            text = summary,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG).semantics { liveRegion = LiveRegionMode.Polite },
+          )
+        } else {
+          // Giro 3: il campo chiuso non mostra la parola, quindi la dice il riepilogo, ben visibile, con il modo di
+          // tornare alla pagina intera.
+          FromAppsSearchRecap(asked = asked, summary = summary, onShowAll = onShowAll)
+        }
       }
       items(
         items = found,
@@ -599,6 +696,45 @@ private fun joinItalian(parts: List<String>): String = when (parts.size) {
 }
 
 /**
+ * Giro 3 · Il riepilogo della ricerca col campo chiuso: «Risultati per «Pescia»», quanti sono, e «Mostra tutto» che
+ * svuota la domanda. Una card di vetro dell'engine come le altre della pagina, colori del tema.
+ */
+@Composable
+private fun FromAppsSearchRecap(asked: String, summary: String, onShowAll: () -> Unit) {
+  FluidCard(glass = true, modifier = Modifier.testTag(FROM_APPS_SEARCH_SUMMARY_TAG)) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Text(
+          text = "Risultati per «$asked»",
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = summary,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+      }
+      FluidButton(
+        text = "Mostra tutto",
+        onClick = onShowAll,
+        style = FluidButtonStyle.Tinted,
+        size = FluidButtonSize.Small,
+        modifier = Modifier.testTag(FROM_APPS_SHOW_ALL_TAG),
+      )
+    }
+  }
+}
+
+/**
  * Ritocchi .6a · La riga dell'app in testa a una card trovata: l'icona dell'app ([AppIconGlyph], come nel gruppo) e il
  * suo nome. L'icona e' decorativa: il nome si legge accanto.
  */
@@ -656,12 +792,13 @@ private fun FromAppsFileChatCard(
           )
         }
       }
-      // Cercando il titolo perde il grassetto, cosi' le parole trovate (in semibold, l'evidenza dell'engine) si vedono,
-      // come nelle righe di FluidSearchResultRow.
+      // Cercando, il titolo con una parola trovata perde il grassetto, cosi' le parole trovate (in semibold, l'evidenza
+      // dell'engine) si vedono, come nelle righe di FluidSearchResultRow. Senza evidenze resta in grassetto (giro 3).
+      val nameMarks = remember(chat.fileName, found) { highlightsIn(listOf(chat.fileName), found?.title).single() }
       Text(
-        text = highlighted(chat.fileName, remember(chat.fileName, found) { highlightsIn(listOf(chat.fileName), found?.title).single() }),
+        text = highlighted(chat.fileName, nameMarks),
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = if (found != null) FontWeight.Normal else FontWeight.SemiBold,
+        fontWeight = if (nameMarks.isNotEmpty()) FontWeight.Normal else FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurface,
       )
       // Il corpo della chat (i turni) nella card non c'e': cercando si mostra il pezzo trovato, con le parole in evidenza.
@@ -779,11 +916,12 @@ private fun FromAppsEntryCard(
 
       // Promessa 6 (untrustedContract): testo semplice puro, mai link cliccabili ne' immagini/anteprime remote. Le
       // evidenze della ricerca sono solo peso e colore (SpanStyle), mai link.
-      // Cercando la domanda perde il grassetto, cosi' le parole trovate (in semibold) si vedono.
+      // Cercando, la domanda con una parola trovata perde il grassetto, cosi' le parole trovate (in semibold) si vedono.
+      // Senza evidenze (la parola era nella risposta o nel titolo) resta in grassetto (giro 3).
       Text(
         text = highlighted(entry.question, bodyMarks[0]),
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = if (found != null) FontWeight.Normal else FontWeight.SemiBold,
+        fontWeight = if (bodyMarks[0].isNotEmpty()) FontWeight.Normal else FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurface,
       )
 

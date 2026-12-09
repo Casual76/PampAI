@@ -269,3 +269,68 @@ produzione. Ora la copia e' `ArrayList(afterCommit)` (passa da `toArray()`, che 
 
 Guardie: Room fermo a v14 (nessuno schema nuovo), `engine/` a `5616b73c` e `engine.properties` invariati, nessun
 permesso nuovo, `docs/piano-4.0/piano.md` invariato.
+
+---
+
+## 6. Giro 3 delle verifiche (`revisioni/F6a-verifica3-sonnet.md`, `F6a-verifica3-opus.md`)
+
+### 6.1 «Dalle app»: la domanda quando il campo si chiude (Sonnet 1 e 2, Opus 1 e 3)
+
+`ClearQueryOnClose` svuotava la domanda a ogni chiusura del campo. Ma il campo della barra dell'engine si chiude con lo
+stesso `onActiveChange(false)` in quattro casi (`FluidToolbarSearch.kt`, `ToolbarSearchField`; `FluidSearch.kt`,
+`fluidSearchSubmit`): la X «Chiudi la ricerca», il Back, l'Invio (dopo `onSearch`) e la tastiera che scende (solo
+quando l'IME e' gia' a zero). Con l'Invio e con la tastiera che scende l'utente perdeva i risultati che voleva leggere.
+
+Ora c'e' una funzione sola, `rememberFromAppsSearch(index, imeVisible)` in `FromAppsRoute.kt`, che usano sia
+`FromAppsRoute` sia le prove. Restituisce `FromAppsSearch`: lo stato, la spec gia' avvolta, la domanda, i risultati
+(`hits`), `failed`, `open` e `showAll()`.
+
+- **Si svuota** solo se il campo si chiude con la tastiera ancora su e senza un invio: e' la X premuta mentre si
+  scrive. La decisione si prende dentro `onActiveChange` della spec, nell'istante in cui l'engine chiude: li' la
+  tastiera della X e' ancora su (l'engine la nasconde dopo). `onSearch` avvolto segna l'invio, che l'engine chiama
+  subito prima di chiudere; il segno si azzera a ogni cambio di `active`.
+- **Si tiene** negli altri casi (Invio, tastiera scesa, Back a tastiera gia' giu'). Col campo chiuso la barra mostra
+  solo la lente, quindi il riepilogo in cima alla lista diventa una card di vetro (`FluidCard`): «Risultati per
+  «Pescia»», il numero, e il tasto **«Mostra tutto»** (`FluidButton` Tinted, piccolo) che svuota la domanda. Col campo
+  aperto il riepilogo e' quello di prima.
+- `imeVisible` di serie legge `WindowInsets.ime`; le prove lo forzano (in Robolectric la tastiera non sale mai).
+- Limite noto: con una tastiera fisica (IME mai su) anche la X tiene i risultati; «Mostra tutto» li toglie.
+
+Prove (`FromAppsSearchUiTest`, campo vero della barra dell'engine): `closeKeyWhileTypingShowsWholePage` (la X vera
+«Chiudi la ricerca» con IME su), `enterKeepsResultsWithShowAll` (`performImeAction` sul campo), `closeWithKeyboardDownKeepsResults`
+(Back vero con IME giu'), `closeKeyWithoutKeyboardKeepsResults`, `showAllBringsBackWholePage`; `liveIndexFindsEntryByTyping`
+ora passa da `rememberFromAppsSearch`. La sola cosa che Robolectric non sa fare e' far scendere la tastiera vera: il caso
+«tastiera che scende» e' provato con la stessa chiusura (IME a zero) dal Back e dalla X.
+
+### 6.2 Le altre correzioni
+
+- **Titolo dei risultati del cassetto** (Opus 2): `minHeight = FluidSidebarDefaults.ComfortableRowHeight` (48 dp).
+- **`DrawerHitRow`** (Sonnet 3, 4, 6; Opus 5): tre righe col testo grande (dal 130%, la soglia di `fluidSidebarWrapLines`,
+  `drawerHitLines`), due al testo di serie; l'inchiostro `onSurface` con l'alfa 0,85 dell'engine
+  (`FluidSecondaryInkOnBusy`, `DrawerHitInkAlpha`) al posto di `onSurfaceVariant`; ruolo `Role.Tab` e non scelta, come
+  `FluidSidebarRow`. Le due costanti dell'engine sono `internal`: PampAI ripete i valori, col riferimento.
+- **«Nuova chat»** (Sonnet 5): la prova `newChatEdgeBandsAnswerTaps` tocca a 4 dp dai due bordi, dentro le fasce di
+  12 dp fuori dal margine della testa, e la riga risponde. Il codice non e' cambiato: il nodo che riceve il tocco e'
+  quello largo (le fasce comprese), e il genitore non taglia.
+- **Grassetto in «Dalle app»** (Sonnet 7): cercando, la domanda (e il nome del file) perde il grassetto solo se ha
+  un'evidenza; senza resta in grassetto.
+- **Prove piu' forti** (Sonnet 8, Opus 4, Opus 8): `foundCardsShowTheirOwnApp` (due app diverse),
+  `chatCardHighlightsNameAndPassage`, `questionKeepsBoldWithoutHighlights`; `FromAppsHighlightsTest` (spazi e a capo
+  multipli, emoji, domanda lunga col pezzo tagliato, piu' parole, intervallo a cavallo fra domanda e risposta);
+  `AriaDrawerTabletTest.searchHitRowsMatchEngineRows`, `searchHitWrapsThreeLinesWhenLarge`; in `FromAppsSearchUiTest`
+  niente piu' `org.junit.Assert.assertEquals` scritto per intero.
+
+### 6.3 Suite completa
+
+`:feature-assistant:clean :core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun --max-workers=2` (gradle-slots), XML vecchi cancellati prima:
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 128 | 1003 | 0 | 0 | 0 |
+| `:feature-assistant` | 43 | 234 | 0 | 0 | 0 |
+| `:app` | 15 | 124 | 0 | 0 | 0 |
+| **Totale** | **186** | **1361** | **0** | **0** | **0** |
+
+16 prove nuove. Guardie: Room fermo a v14, `engine/` a `5616b73c` e `engine.properties` invariati, nessun permesso
+nuovo, `docs/piano-4.0/piano.md` invariato, nomi dei metodi `@Test` sotto i 50 caratteri.

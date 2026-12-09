@@ -5,7 +5,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -22,8 +29,6 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.search.FluidSearchIndex
 import dev.antigravity.fluidengine.search.FluidSearchSnippet
-import dev.antigravity.fluidengine.search.FluidSearchState
-import dev.antigravity.fluidengine.search.rememberFluidSearchState
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -36,6 +41,7 @@ import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -53,8 +59,8 @@ import org.robolectric.annotation.Config
 class FromAppsSearchUiTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-  private fun entry(id: String, question: String, untrusted: Boolean = false, at: Long = 1_000_000L) = AiAssistHistoryEntry(
-    requestId = id, app = MAIL, appName = "Pampa Mail", atMillis = at, kind = "answer", style = null, question = question,
+  private fun entry(id: String, question: String, untrusted: Boolean = false, at: Long = 1_000_000L, app: String = MAIL, appName: String = "Pampa Mail") = AiAssistHistoryEntry(
+    requestId = id, app = app, appName = appName, atMillis = at, kind = "answer", style = null, question = question,
     inputChars = question.length, pageTitle = null, answer = "Risposta a $question", receipts = emptyList(),
     outcome = AiAssistHistoryEntry.OutcomeDone, untrusted = untrusted,
   )
@@ -65,7 +71,7 @@ class FromAppsSearchUiTest {
   private val imported = FromAppsFileChat("chat-imp", MAIL, "Compiti", 4, 2_500_000L, fileActive = false, fileExpired = false, untrusted = true, isText = true, isImported = true)
   private val groups = listOf(FromAppsGroup(MAIL, "Pampa Mail", icon = null, entries = listOf(notary, shopping), chats = listOf(fileChat, imported)))
 
-  private fun show(query: String, hits: List<FromAppsHitKey>?, failed: Boolean = false) {
+  private fun show(query: String, hits: List<FromAppsHitKey>?, failed: Boolean = false, groups: List<FromAppsGroup> = this.groups) {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         FromAppsScreen(
@@ -174,8 +180,10 @@ class FromAppsSearchUiTest {
     rule.onNodeWithText("Impossibile cercare adesso").assertIsDisplayed()
   }
 
-  @Test
-  fun liveIndexFindsEntryByTyping() {
+  /** L'indice vero di «Dalle app» (Room in memoria + engine-search in memoria) con la voce del notaio e quella della spesa. */
+  private class Live(val index: FluidSearchIndex, val close: () -> Unit)
+
+  private fun liveIndex(): Live {
     val context = ApplicationProvider.getApplicationContext<android.content.Context>()
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
     val backends = FluidPampaiSearchBackends.inMemory()
@@ -189,24 +197,75 @@ class FromAppsSearchUiTest {
       engine.flush()
       backends.open(PampaiSearchCorpus.FromApps).index
     }
-    lateinit var state: FluidSearchState
+    return Live(index) {
+      runBlocking { PampaiSearchCorpus.entries.forEach { backends.open(it).index.close() } }
+      db.close()
+    }
+  }
+
+  /**
+   * La pagina con la ricerca vera: [rememberFromAppsSearch], la stessa funzione di [FromAppsRoute], e il campo della
+   * barra dell'engine. [imeVisible] fa le veci della tastiera, che in Robolectric non sale mai.
+   */
+  private fun showLive(index: FluidSearchIndex, imeVisible: () -> Boolean): () -> FromAppsSearch {
+    lateinit var search: FromAppsSearch
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        state = rememberFluidSearchState(index)
-        state.ClearQueryOnClose()
-        val results = state.results
+        search = rememberFromAppsSearch(index, imeVisible)
         FromAppsScreen(
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
-          search = state.spec(prompt = "Cerca nelle app"),
-          searchQuery = state.query,
-          searchHits = if (!state.searching && results.query == state.query) results.hits.mapNotNull(::fromAppsHitKey) else null,
+          search = search.spec, searchQuery = search.query, searchHits = search.hits, searchFailed = search.failed,
+          searchOpen = search.open, onShowAll = search::showAll,
         )
       }
     }
     rule.waitForIdle()
+    return { search }
+  }
+
+  /** Apre il campo (come il tocco sulla lente: `onActiveChange(true)`) e scrive [text] nel campo vero. */
+  private fun typeInField(search: () -> FromAppsSearch, text: String) {
+    rule.runOnIdle { search().spec!!.onActiveChange!!(true) }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).performTextInput(text)
+    rule.waitUntil(10_000) { rule.onAllNodesWithTextCount("1 risultato") == 1 }
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
+    // Col campo aperto il riepilogo e' quello di sempre, senza «Mostra tutto».
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).assertDoesNotExist()
+    rule.runOnIdle { assertTrue(search().open) }
+  }
+
+  /** La pagina intera: la domanda vuota, le due voci, nessun riepilogo. */
+  private fun assertWholePage(search: () -> FromAppsSearch) {
+    rule.waitForIdle()
+    rule.runOnIdle { assertEquals("", search().query) }
+    rule.onNodeWithTag(FROM_APPS_SEARCH_SUMMARY_TAG).assertDoesNotExist()
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
-    rule.runOnIdle { state.query = "notaro" }
+    rule.onNodeWithTag("from-apps-delete-req-notaio").assertExists()
+  }
+
+  /** I risultati rimasti col campo chiuso: la parola nel riepilogo, il numero e «Mostra tutto». */
+  private fun assertKeptResults(search: () -> FromAppsSearch, word: String) {
+    rule.waitForIdle()
+    rule.runOnIdle {
+      assertEquals(word, search().query)
+      assertFalse(search().open)
+    }
+    rule.onNodeWithTag(FROM_APPS_SEARCH_SUMMARY_TAG).assertIsDisplayed()
+    rule.onNodeWithText("Risultati per «$word»").assertIsDisplayed()
+    rule.onNodeWithText("1 risultato").assertIsDisplayed()
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).assertIsDisplayed()
+    rule.onNodeWithTag("from-apps-delete-req-notaio").assertExists()
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
+  }
+
+  @Test
+  fun liveIndexFindsEntryByTyping() {
+    val live = liveIndex()
+    val search = showLive(live.index) { true }
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
+    rule.runOnIdle { search().state.query = "notaro" }
     rule.waitUntil(10_000) {
       rule.onAllNodesWithTextCount("1 risultato") == 1
     }
@@ -215,24 +274,145 @@ class FromAppsSearchUiTest {
     // Ritocchi .6a: con l'indice vero la parola trovata (anche dal refuso) e' in evidenza nella card, e la card dice l'app.
     rule.onNode(hasTestTag(fromAppsFoundAppTag("req-notaio")) and hasAnyDescendant(hasText("Pampa Mail")), useUnmergedTree = true).assertExists()
     assertEquals(listOf("notaio"), semiBold("riassumi la mail del notaio").map { it.lowercase() })
-    rule.runOnIdle { state.query = "" }
-    rule.waitForIdle()
-    rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
-    // Collaudo Tab S9 (9/12): «Chiudi la ricerca» (campo chiuso, testo rimasto) riporta la pagina intera.
-    rule.runOnIdle {
-      state.active = true
-      state.query = "notaro"
+    // Qui la domanda arriva senza aprire il campo: chiuso, il riepilogo dice la parola e «Mostra tutto».
+    rule.onNodeWithText("Risultati per «notaro»").assertIsDisplayed()
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).assertExists()
+    rule.runOnIdle { search().state.query = "" }
+    assertWholePage(search)
+    live.close()
+  }
+
+  /** Giro 3: la X «Chiudi la ricerca» premuta scrivendo (tastiera su) svuota la domanda: la pagina torna intera. */
+  @Test
+  fun closeKeyWhileTypingShowsWholePage() {
+    val live = liveIndex()
+    val search = showLive(live.index) { true }
+    typeInField(search, "notaro")
+    rule.onNodeWithContentDescription("Chiudi la ricerca").performClick()
+    assertWholePage(search)
+    rule.runOnIdle { assertFalse(search().open) }
+    live.close()
+  }
+
+  /** Giro 3: l'Invio chiude il campo ma tiene i risultati; il riepilogo dice la parola e «Mostra tutto». */
+  @Test
+  fun enterKeepsResultsWithShowAll() {
+    val live = liveIndex()
+    val search = showLive(live.index) { true }
+    typeInField(search, "notaro")
+    rule.onNode(hasSetTextAction()).performImeAction()
+    assertKeptResults(search, "notaro")
+    live.close()
+  }
+
+  /**
+   * Giro 3: il campo che si chiude con la tastiera gia' giu' (la tastiera che scende; qui il Back vero, che passa dalla
+   * stessa chiusura dell'engine) tiene i risultati.
+   */
+  @Test
+  fun closeWithKeyboardDownKeepsResults() {
+    val live = liveIndex()
+    val search = showLive(live.index) { false }
+    typeInField(search, "notaro")
+    rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+    assertKeptResults(search, "notaro")
+    live.close()
+  }
+
+  /** Giro 3: «Mostra tutto» nel riepilogo svuota la domanda e riporta la pagina intera. */
+  @Test
+  fun showAllBringsBackWholePage() {
+    val live = liveIndex()
+    val search = showLive(live.index) { true }
+    typeInField(search, "notaro")
+    rule.onNode(hasSetTextAction()).performImeAction()
+    assertKeptResults(search, "notaro")
+    rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).performClick()
+    assertWholePage(search)
+    live.close()
+  }
+
+  /** Giro 3: la X con la tastiera gia' giu' (tastiera fisica) chiude il campo e tiene i risultati, come la tastiera che scende. */
+  @Test
+  fun closeKeyWithoutKeyboardKeepsResults() {
+    val live = liveIndex()
+    val search = showLive(live.index) { false }
+    typeInField(search, "notaro")
+    rule.onNodeWithContentDescription("Chiudi la ricerca").performClick()
+    assertKeptResults(search, "notaro")
+    live.close()
+  }
+
+  /** Ritocchi .6a + giro 3: con due app diverse ogni card trovata dice la sua app, e non l'altra. */
+  @Test
+  fun foundCardsShowTheirOwnApp() {
+    val note = entry("req-nota", "la nota del notaio", app = NOTES, appName = "Pampa Note")
+    val twoApps = groups + FromAppsGroup(NOTES, "Pampa Note", icon = null, entries = listOf(note), chats = emptyList())
+    show(
+      "notaio",
+      listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-nota"), FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio")),
+      groups = twoApps,
+    )
+    rule.onNodeWithText("2 risultati").assertIsDisplayed()
+    mapOf("req-nota" to ("Pampa Note" to "Pampa Mail"), "req-notaio" to ("Pampa Mail" to "Pampa Note")).forEach { (key, names) ->
+      list().performScrollToNode(hasTestTag("from-apps-delete-$key"))
+      rule.onNode(hasTestTag(fromAppsFoundAppTag(key)) and hasAnyDescendant(hasText(names.first)), useUnmergedTree = true).assertExists()
+      rule.onNode(hasTestTag(fromAppsFoundAppTag(key)) and hasAnyDescendant(hasText(names.second)), useUnmergedTree = true).assertDoesNotExist()
     }
-    rule.waitUntil(10_000) { rule.onAllNodesWithTextCount("1 risultato") == 1 }
-    rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
-    rule.runOnIdle { state.active = false }
+  }
+
+  /** Giro 3: nella card di una chat il nome del file e il pezzo trovato hanno la parola in evidenza. */
+  @Test
+  fun chatCardHighlightsNameAndPassage() {
+    val piece = "…la clausola del contratto di affitto…"
+    val hit = FromAppsHitKey(
+      PampaiSearchKinds.AssistChat, "chat-pdf",
+      title = FluidSearchSnippet("contratto.pdf", listOf(0..8)),
+      snippet = FluidSearchSnippet(piece, listOf(piece.indexOf("contratto").let { it..it + 8 })),
+    )
+    show("contratto", listOf(hit))
+    assertEquals(listOf("contratto"), semiBold("contratto.pdf"))
+    // Il nome con l'evidenza perde il grassetto, cosi' la parola trovata si vede.
+    assertEquals(FontWeight.Normal, layoutOf("contratto.pdf").layoutInput.style.fontWeight)
+    val passage = rule.onNodeWithTag("from-apps-chat-passage-chat-pdf", useUnmergedTree = true).fetchSemanticsNode()
+    val shown = passage.config[SemanticsProperties.Text].first()
+    assertEquals(piece, shown.text)
+    assertEquals(listOf("contratto"), shown.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { shown.text.substring(it.start, it.end) })
+  }
+
+  /** Giro 3: cercando, la domanda perde il grassetto solo se ha una parola in evidenza. */
+  @Test
+  fun questionKeepsBoldWithoutHighlights() {
+    // La parola trovata solo nella risposta: la domanda resta in grassetto.
+    val piece = "…la mail del notaio Risposta a riassumi…"
+    val inAnswer = FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio", snippet = FluidSearchSnippet(piece, listOf(piece.indexOf("Risposta").let { it..it + 7 })))
+    val inQuestion = inAnswer.copy(snippet = FluidSearchSnippet(piece, listOf(piece.indexOf("notaio").let { it..it + 5 })))
+    var hit by mutableStateOf(inAnswer)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        FromAppsScreen(
+          groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
+          onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
+          search = FluidSearchSpec.search(query = "notaio", onQueryChange = {}, prompt = "Cerca nelle app"),
+          searchQuery = "notaio", searchHits = listOf(hit),
+        )
+      }
+    }
     rule.waitForIdle()
-    rule.runOnIdle { org.junit.Assert.assertEquals("", state.query) }
-    rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
-    rule.onNodeWithTag("from-apps-delete-req-notaio").assertExists()
-    org.junit.Assert.assertEquals(0, rule.onAllNodesWithTextCount("1 risultato"))
-    runBlocking { PampaiSearchCorpus.entries.forEach { backends.open(it).index.close() } }
-    db.close()
+    assertEquals(FontWeight.SemiBold, layoutOf("riassumi la mail del notaio").layoutInput.style.fontWeight)
+    assertEquals(listOf("Risposta"), semiBold("Risposta a riassumi la mail del notaio"))
+    // Con la parola nella domanda il grassetto se ne va.
+    rule.runOnIdle { hit = inQuestion }
+    rule.waitForIdle()
+    assertEquals(FontWeight.Normal, layoutOf("riassumi la mail del notaio").layoutInput.style.fontWeight)
+  }
+
+  /** Il testo misurato di [text] (stile, righe), dall'albero non unito. */
+  private fun layoutOf(text: String): TextLayoutResult {
+    val node = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode()
+    val out = mutableListOf<TextLayoutResult>()
+    node.config[SemanticsActions.GetTextLayoutResult].action!!(out)
+    return out.first()
   }
 
   private fun androidx.compose.ui.test.junit4.AndroidComposeTestRule<*, *>.onAllNodesWithTextCount(text: String): Int =
@@ -240,5 +420,6 @@ class FromAppsSearchUiTest {
 
   private companion object {
     const val MAIL = "dev.pampa.mail"
+    const val NOTES = "dev.pampa.notes"
   }
 }

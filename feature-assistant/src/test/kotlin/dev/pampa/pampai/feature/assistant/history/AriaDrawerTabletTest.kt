@@ -8,9 +8,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
@@ -21,6 +26,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.foundation.EngineSettings
@@ -64,10 +73,21 @@ class AriaDrawerTabletTest {
     Conversation(2, "Ricetta del ragù", now, now, null, "app", pinned = false, loadedGroups = emptyList(), autoTitled = true),
   )
 
-  private fun content(onOpen: (Long) -> Unit = {}, results: HistorySearch = HistorySearch()): () -> FluidDrawerState {
+  /** Il colore `onSurface` del tema della prova, letto da [content]. */
+  private var onSurface = Color.Unspecified
+
+  private fun content(
+    onOpen: (Long) -> Unit = {},
+    results: HistorySearch = HistorySearch(),
+    onNewChat: () -> Unit = {},
+    fontScale: Float? = null,
+  ): () -> FluidDrawerState {
     lateinit var drawer: FluidDrawerState
     rule.setContent {
+      val base = LocalDensity.current
+      CompositionLocalProvider(LocalDensity provides Density(base.density, fontScale ?: base.fontScale)) {
       PampaiTheme(EngineSettings()) {
+        onSurface = MaterialTheme.colorScheme.onSurface
         drawer = rememberFluidDrawerState()
         var query by remember { mutableStateOf("") }
         Box(Modifier.fillMaxSize()) {
@@ -76,7 +96,7 @@ class AriaDrawerTabletTest {
             FluidButton(text = "Apri il menu", onClick = { drawer.open() })
           }
           DrawerWorkspace(
-            query = query, onQuery = { query = it }, onNewChat = {}, onSettings = {}, onMemory = {},
+            query = query, onQuery = { query = it }, onNewChat = onNewChat, onSettings = {}, onMemory = {},
             onFromApps = {}, onUsage = {}, state = drawer,
           ) {
             drawerHistory(
@@ -86,9 +106,74 @@ class AriaDrawerTabletTest {
           }
         }
       }
+      }
     }
     rule.waitForIdle()
     return { drawer }
+  }
+
+  /** Il cassetto aperto con un passaggio trovato in «Ricetta del ragù», alla scala del testo [fontScale]. */
+  private fun showHit(fontScale: Float? = null) {
+    val hit = SearchHit(2, "Ricetta del ragù", 21, MessageRole.ASSISTANT, "soffritto, carne e pomodoro", now)
+    val drawer = content(results = HistorySearch("soffritto", listOf(hit)), fontScale = fontScale)
+    rule.runOnIdle { drawer().open() }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).performTextInput("soffritto")
+    rule.waitForIdle()
+  }
+
+  /** Il testo misurato del passaggio trovato (stile, righe). */
+  private fun hitLayout(): TextLayoutResult {
+    val node = rule.onNodeWithText("…soffritto, carne e pomodoro…", useUnmergedTree = true).fetchSemanticsNode()
+    val out = mutableListOf<TextLayoutResult>()
+    node.config[SemanticsActions.GetTextLayoutResult].action!!(out)
+    return out.first()
+  }
+
+  /**
+   * Giro 3: il titolo della conversazione trovata e' alto 48 dp come le altre righe; il passaggio ha il ruolo delle
+   * righe dell'engine (Tab, non scelta), due righe e l'inchiostro attenuato dell'engine, non il grigio del tema.
+   */
+  @Test
+  fun searchHitRowsMatchEngineRows() {
+    showHit()
+    val density = rule.activity.resources.displayMetrics.density
+    val title = rule.onNodeWithTag(DrawerTags.hitTitle(2)).fetchSemanticsNode().boundsInRoot
+    assertTrue("titolo alto ${title.height / density} dp", title.height / density >= 48f - 0.5f)
+    val row = rule.onNodeWithTag(DrawerTags.hit(21)).fetchSemanticsNode()
+    assertEquals(Role.Tab, row.config[SemanticsProperties.Role])
+    assertEquals(false, row.config[SemanticsProperties.Selected])
+    val layout = hitLayout()
+    assertEquals(2, layout.layoutInput.maxLines)
+    assertEquals(onSurface.copy(alpha = DrawerHitInkAlpha), layout.layoutInput.style.color)
+  }
+
+  /** Giro 3: col testo grande (130%) il passaggio va fino a tre righe, come `FluidSidebarRow`. */
+  @Test
+  fun searchHitWrapsThreeLinesWhenLarge() {
+    showHit(fontScale = 1.3f)
+    assertEquals(3, hitLayout().layoutInput.maxLines)
+    assertEquals(2, drawerHitLines(1.29f))
+    assertEquals(3, drawerHitLines(2f))
+  }
+
+  /** Giro 3: le fasce di 12 dp di «Nuova chat» fuori dal margine della testa rispondono al tocco come il resto della riga. */
+  @Test
+  fun newChatEdgeBandsAnswerTaps() {
+    var taps = 0
+    val drawer = content(onNewChat = { taps++ })
+    rule.runOnIdle { drawer().open() }
+    rule.waitForIdle()
+    val field = rule.onNodeWithTag(DrawerTags.Search).fetchSemanticsNode().boundsInRoot
+    val newChat = rule.onNodeWithTag(DrawerTags.NewChat).fetchSemanticsNode().boundsInRoot
+    // I tocchi cadono nelle fasce: a sinistra e a destra del filo della testa (quello del campo di ricerca).
+    val band = DrawerHeaderRowBleed.value * rule.activity.resources.displayMetrics.density
+    assertEquals(band, field.left - newChat.left, 1f)
+    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(band / 3f, centerY)) }
+    rule.waitForIdle()
+    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(width - band / 3f, centerY)) }
+    rule.waitForIdle()
+    assertEquals(2, taps)
   }
 
   @Test

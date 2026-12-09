@@ -31,10 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -344,6 +346,8 @@ internal fun LazyListScope.drawerHistory(
           selected = false,
           onClick = { actions.open(conversationId) },
           detail = if (found.size > 1) found.size.toString() else null,
+          // Giro 3: 48 dp come le altre righe toccabili del cassetto.
+          minHeight = FluidSidebarDefaults.ComfortableRowHeight,
           modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
         )
       }
@@ -412,10 +416,14 @@ internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
 
 /**
  * Ritocchi .6a (collaudo Tab S9) · Un passaggio trovato, sotto il titolo della sua conversazione: rientrato come una
- * riga di livello 1 della barra laterale, piu' piccolo e grigio, e le parole trovate con l'evidenza di `engine-search`
- * ([fluidSearchHighlight], come `FluidSearchResultRow`). Due righe al piu'. `FluidSidebarRow` scrive solo testo
- * semplice: per questo la riga e' qui, con le misure di quella dell'engine (48 dp, 12 + 16 dp a sinistra, angoli
- * `FluidRadius.Control`).
+ * riga di livello 1 della barra laterale, piu' piccolo, e le parole trovate con l'evidenza di `engine-search`
+ * ([fluidSearchHighlight], come `FluidSearchResultRow`). `FluidSidebarRow` scrive solo testo semplice: per questo la
+ * riga e' qui, con le misure di quella dell'engine (48 dp, 12 + 16 dp a sinistra, angoli `FluidRadius.Control`).
+ *
+ * Giro 3, come `FluidSidebarRow`:
+ * - due righe al testo di serie, **tre** col testo grande (dal 130%, la soglia dell'engine `fluidSidebarWrapLines`);
+ * - l'inchiostro pieno attenuato ([DrawerHitInkAlpha]) e non il grigio del tema, che sul vetro scuro scendeva a ~2,2:1;
+ * - il ruolo e lo stato delle righe dell'engine: `Role.Tab`, non scelta.
  */
 @Composable
 private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier = Modifier) {
@@ -425,7 +433,8 @@ private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier
     modifier = modifier
       .fillMaxWidth()
       .fluidClip(shape)
-      .fluidPressable(onClick = onClick, pressedScale = 0.98f, role = Role.Button)
+      .fluidPressable(onClick = onClick, pressedScale = 0.98f, role = Role.Tab)
+      .semantics { selected = false }
       .heightIn(min = FluidSidebarDefaults.ComfortableRowHeight)
       .padding(start = 12.dp + FluidSidebarDefaults.IndentPerLevel, end = 12.dp, top = 8.dp, bottom = 8.dp),
     contentAlignment = Alignment.CenterStart,
@@ -433,12 +442,24 @@ private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier
     Text(
       text = text,
       style = MaterialTheme.typography.bodyMedium,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
-      maxLines = 2,
+      color = MaterialTheme.colorScheme.onSurface.copy(alpha = DrawerHitInkAlpha),
+      maxLines = drawerHitLines(LocalDensity.current.fontScale),
       overflow = TextOverflow.Ellipsis,
     )
   }
 }
+
+/**
+ * L'inchiostro dei passaggi trovati: `onSurface` attenuato come il testo secondario dell'engine sul vetro
+ * (`FluidSecondaryInkOnBusy` = 0,85 in `FluidGlassAdaptive.kt`, che e' `internal`: qui lo stesso valore).
+ */
+internal const val DrawerHitInkAlpha = 0.85f
+
+/**
+ * Le righe di un passaggio trovato alla scala del testo [fontScale]: due, tre col testo grande. La soglia e' quella di
+ * `FluidSidebarRow` (`FluidSidebarLargeTextScale` = 1,3 in `FluidWordFit.kt`, `internal`).
+ */
+internal fun drawerHitLines(fontScale: Float): Int = if (fontScale >= 1.3f) 3 else 2
 
 @Composable
 private fun DrawerNote(text: String) {
