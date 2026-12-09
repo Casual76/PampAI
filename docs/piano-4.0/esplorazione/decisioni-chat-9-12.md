@@ -32,3 +32,9 @@ decisione.
 | DC-19 | Nell'account Pampa anche chat e chiavi? | **Chat sì (senza allegati), chiavi no** (A): le chiavi restano sul telefono e si rimettono a mano |
 | DC-20 | Chiedono un tocco anche le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter? | **No, si cambiano subito dalla chat** (B), con «Annulla» e la card del cambio; la conferma resta solo per soldi, chiavi, cancellazioni e permessi alle app |
 | DC-21 | Un ricordo che Aria giudica inutile | **Lo cancella da sola** (B), con «Annulla» e la cronologia: è un'eccezione voluta alla regola «cancellare chiede un tocco», che resta per le cancellazioni chieste dall'utente (chat, tutti i ricordi) |
+
+## Precisazione del 9/12, sera tardi (dalla revisione del brief della .6b1)
+
+| # | Domanda | Decisione di Alessio |
+|---|---|---|
+| DC-1b | Il tick per carattere di DC-1 con «Riduci animazioni» acceso nel telefono | **Il tick per carattere si spegne**; restano i tick di fine risposta, di errore e gli altri. L'interruttore «Vibrazione mentre scrive» di PampAI **lo può riaccendere** |

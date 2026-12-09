@@ -41,11 +41,12 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | # | Decisione | Dove |
 |---|---|---|
 | DC-1 | La domanda sale in cima; la domanda in Markdown, compatta se è lunga; lo schermo segue la risposta ma si ferma a ogni risalita; un tick per carattere con un tetto al secondo, tick diversi per errore, fine e simili, con gli effetti dell'engine | .6b1 (aptica), .6b3, .6c; P-45, P-63 |
+| DC-1b | Con «Riduci animazioni» acceso nel telefono il tick per carattere si spegne (restano fine risposta, errore e gli altri); l'interruttore «Vibrazione mentre scrive» lo può riaccendere | .6b1 |
 | DC-2 | Suggerimenti dopo la risposta solo con un passo utile, due o tre, si spengono | .6b3; P-46 |
 | DC-3 | Niente «Pensa di più» | .6c (PA-12 non cambia) |
 | DC-4 | Niente pollici | .6b2, .15 |
 | DC-5 | Usi: curiosità e domande veloci; il telefono e le app Pampa; scrivere (non studiare) | ordine (§ 6): .7a e .7b prima dei grafici; bozze in .21a; formule e progetti scendono |
-| DC-6 | La personalità di Aria subito dopo la chat rifatta, mentre l'engine prepara la R38 | .20a |
+| DC-6 | La personalità di Aria subito dopo la chat rifatta, mentre l'engine prepara la R38 (la «R37» della decisione è oggi la R38) | .20a |
 | DC-7 | Calda e diretta, con una personalità vera e riconoscibile (sul modello di Grok) | .20a |
 | DC-8 | Il carattere si sceglie scrivendo; quasi tutte le impostazioni si cambiano dalla chat o a voce | .20a, .20b |
 | DC-9/10 | Aria gestisce da sola `soul.md` e `memory.md`, anche da quello che legge, con Annulla e la cronologia; mai nelle risposte alle altre app (PA-21) | .20a, .20c |
@@ -86,7 +87,7 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | .20c | Cosa sa di te | grande (2½) | .20b; **P-64**, P-51 | onda 4, quando c'è P-64 |
 | .21a | I grafici, le bozze e la condivisione | grande (3¾) | **P-42**, P-50, P-47 | onda 5 |
 | .21b | Le pagine, anche interattive | grande (3½) | .21a; **P-54**, P-48 | onda 5 |
-| .25 | Le immagini | grande (2) | **P-33, P-35** (R38), .27b | quando c'è la R38 |
+| .25 | Le immagini | grande (2) | le immagini **trovate**: **P-35** (R38) e la .27b; le immagini **create**: solo **P-33** (R38) | quando c'è la R38 |
 | .26 | La voce dal vivo | grande (1½) | **P-65** | aspetta l'engine |
 | .27a | La modifica delle foto per le altre app | grande (2) | **P-31a, P-31c, P-33, P-32** (R38) | quando c'è la R38 |
 | .27b | Le immagini e il web nelle risposte per la tastiera | grande (2) | .27a; **P-35**, `withoutLocation` (R38), F12.gallery.7 rilasciato | quando c'è la R38 |
@@ -121,32 +122,49 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
   - `ChatRoute` su `FluidScreen(toolbar = { })`: via `ChatTopBar`; il titolo piccolo, «Temporanea» con l'occhio
     sbarrato; il fondale di PampAI (con l'aurora) passato con `LocalFluidCanvasBackdrop`; il composer di oggi
     nell'`overlay` fino alla .6c;
-  - la domanda nel fumetto `22/22/22/6` sul vetro (P-63; intanto una bolla di PampAI con lo stesso contratto), la matita
-    sotto la bolla;
-  - **C1**: il testo che arriva con `lagMillis` 300 e il taglio netto su «Rigenera»; nessun `[[` a metà;
-  - `FluidAssistantStatusRow` e `FluidAssistantReasoning` con le frasi di P-05 (`toAiStatusStep`), «Ci ho lavorato N s»;
-    i passi tecnici (`RunSteps`) escono dalla chat;
+  - la domanda nel fumetto `22/22/22/6` sul vetro (P-63; intanto una bolla di PampAI con lo stesso contratto, che con
+    l'aurora ricampiona a intervalli), la matita sotto la bolla;
+  - **la chat nuova**: la prima risposta di una conversazione nuova non passa più da `FluidLiveBubble` ma dagli stessi pezzi
+    dei messaggi salvati (la bolla nuova, la Perla e il ragionamento, il taglio del `[[`), con la stessa chiave d'item;
+  - **C1**: il testo che arriva con `lagMillis` 250 (ogni carattere entro 450 ms + un fotogramma, esclusa l'ultima parola a
+    metà); **il taglio netto su «Rigenera» in `MessageSlot`** (la versione che nasce taglia, le frecce ‹ › sfumano come
+    oggi); nessun `[[` a metà;
+  - `FluidAssistantStatusRow` e `FluidAssistantReasoning` con le frasi di P-05 (`toAiStatusStep`, in italiano), «Ci ho
+    lavorato N s»; i passi tecnici (`RunSteps`) escono dalla chat;
   - `FluidModelWords` nel chip e nel foglio del modello; `FluidModelTipCard` una volta;
-  - **C3**: gli errori dei piani gratuiti a parole, da una tabella sola in `core-assistant` usata anche dalla notifica: il
-    limite breve col **riprovo da solo** (una volta, fino a 90 s, con Annulla, mai dopo un'azione), il limite del giorno con
-    **Usa ‹servizio›** e **Apri le chiavi**, la chiave rifiutata, senza rete;
-  - **C10 (la risposta)**: un `FrequentTick` per carattere, **al più uno ogni 80 ms**; `ReplyReady`, `Error`, `WaitTick`,
-    `ProviderSwitched`, `ActionConfirmed`/`Reject`, `Stop` (il tracker dell'engine `FluidAssistantHapticTracker`); solo in
-    primo piano, a schermo acceso, non mentre Aria legge, non con «Riduci movimento»; l'interruttore **«Vibrazione mentre
-    scrive»**, acceso di serie, in Impostazioni (la .9 lo rimette nella pagina nuova, la .20b lo fa cambiare dalla chat);
+  - **C3**: gli errori dei piani gratuiti a parole, da una tabella sola in `core-assistant` usata anche dalla notifica: sotto
+    i 60 s aspetta l'engine; **il riprovo da solo** di PampAI per le attese fra 61 e 90 s o dopo le due attese dell'engine
+    (una volta, con Annulla, mai dopo un'azione); il limite del giorno con **Usa ‹servizio›** e **Apri le chiavi**
+    (`freeModelCap` per OpenRouter); per Gemini, finché P-62 non dà il tipo del 429, una frase neutra; la chiave rifiutata,
+    senza rete;
+  - **C10 (la risposta) e DC-1b**: un `FrequentTick` per carattere, **al più 12 al secondo (uno ogni 84 ms)**;
+    `ReplyReady`, `Error`, `WaitTick`, `ProviderSwitched`, `Stop` dal tracker dell'engine tenuto nel `ChatViewModel` (tornare
+    nella chat non rivibra); `ActionConfirmed`/`Reject` al foglio della conferma e `ActionConfirmed` anche per una ricevuta
+    nuova di un'azione fatta senza foglio; il tick per carattere solo in primo piano, a schermo acceso, non mentre Aria
+    legge, e **spento con «Riduci animazioni» del telefono** (DC-1b) salvo che l'utente lo riaccenda; l'interruttore
+    **«Vibrazione mentre scrive»** (automatico, acceso, spento) in Impostazioni, perché fino alla .20b le impostazioni nuove
+    si cambiano da lì (la .9 lo rimette nella pagina nuova, la .20b lo fa cambiare dalla chat);
   - la chat dei file e di testo di «Dalle app» con le stesse bolle e il testo che arriva, in testo semplice (promessa 6),
     e lo stesso fondale (G7).
-- **File:** `F/chat/` (`ChatRoute`, `ChatMessages`, `AnswerHeader`, `AnswerBody`, `ExactModelPicker`, `AssistantTexts`;
-  nuovi `AriaUserBubble`, `AriaMarkdown`, `ReplyTicker`, `ReplyHaptics`; via `ChatTopBar`), `F/PampaiRoot.kt`,
-  `F/assist/AssistFileChatRoute.kt`, `F/settings/AssistantSettingsItems.kt`, `C/chat/AriaFailures.kt` (nuovo),
-  `C/service/AssistantNotifications.kt`, `C/runtime/AssistantEngine.kt`, `C/settings/PampaiSettingsStore.kt`, i copioni del
-  servizio finto in `app/src/diProva`.
-- **Prova d'uscita** (per intero in `F6b1-brief.md` §§ 9–11): mai più di 12 tick al secondo nel `FluidHapticTrace` su una
-  risposta lunga alla velocità di Groq, e ogni momento della tabella col suo effetto; nessun tick con l'interruttore
-  spento, a chat in secondo piano, a schermo spento, mentre Aria legge, in risparmio energetico (porta finta); la chat dentro
-  `FluidScreen` che si apre in fondo, segue e si stacca come oggi; nessun salto di layout e il testo mai più di mezzo secondo
-  indietro sul Tab S9 a 120 Hz; «Rigenera» che taglia; nessun `[[` in nessun fotogramma; un limite breve che riprova da solo
-  e uno del giorno coi suoi tasti; nessun riprovo dopo un'azione; un'uscita a metà risposta con la notifica.
+- **File:** `F/chat/` (`ChatRoute`, `ChatMessages`, `VersionSwitcher`, `AnswerHeader`, `AnswerBody`, `ChatBackdrops`,
+  `ExactModelPicker`, `AssistantTexts`, `ChatViewModel`; nuovi `AriaUserBubble`, `AriaMarkdown`, `ReplyTicker`,
+  `ReplyHaptics`; via `ChatTopBar`), `F/PampaiRoot.kt` (la regola dei vetri della radice), `F/assist/AssistFileChatRoute.kt`,
+  `F/settings/AssistantSettingsItems.kt`, `C/chat/AriaFailures.kt` (nuovo), `C/service/AssistantNotifications.kt`,
+  `C/runtime/AssistantEngine.kt`, `C/settings/PampaiSettingsStore.kt`, i copioni del servizio finto (con un contatore) e il
+  registro dell'aptica nel logcat in `app/src/diProva`.
+- **Ordine e taglio:** sette tappe con un commit verde ciascuna (errori; aptica; bolle, testo e stato anche sulla chat
+  nuova; la pagina su `FluidScreen` e la radice; modello e consiglio; «Dalle app»; collaudo); se il tempo non basta, modello
+  e consiglio e «Dalle app» passano a una consegna **.6b1-bis** col suo collaudo breve, senza toccare la .6b2.
+- **Prova d'uscita** (per intero in `F6b1-brief.md` §§ 9–11): mai più di 12 tick in una finestra di un secondo nel
+  `FluidHapticTrace` su una risposta lunga alla velocità di Groq, e ogni momento della tabella col suo effetto, una volta;
+  nessun tick con l'interruttore spento, con «Riduci animazioni» e l'interruttore in automatico, a chat in secondo piano, a
+  schermo spento, mentre Aria legge, in risparmio energetico (porta finta); tornare nella chat che non rivibra; la chat
+  dentro `FluidScreen` che si apre in fondo, segue e si stacca come oggi; i vetri della radice (anche il menu sul cassetto);
+  nessun salto di layout e il testo entro 450 ms + un fotogramma sul Tab S9 a 120 Hz **e su un emulatore con la CPU limitata
+  (due core)**; **nessuna vibrazione con l'aptica di sistema spenta** (sul Tab, col sì di chi dà la finestra; se non c'è, lo
+  fa Alessio a mano nella .17); «Rigenera» che taglia e le frecce che sfumano; nessun `[[` in nessun fotogramma, anche nella
+  prima risposta di una chat nuova; un'attesa breve dell'engine, un riprovo da solo di PampAI a 75 s e un limite del giorno
+  coi suoi tasti; nessun riprovo dopo un'azione; un'uscita a metà risposta con la notifica.
 
 #### F12.pampai.6b2 · Le azioni
 
@@ -170,8 +188,9 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
 
 - **Cosa fa:**
   - **C11**: la domanda in Markdown leggero (un asterisco isolato non è corsivo: `2*3*4` resta così) e **compatta** oltre
-    6 righe o 400 caratteri (tre righe, la sfumatura, «Mostra tutto», il tocco apre e richiude); con P-63, o col ripiego
-    (la compattazione sì, il Markdown dopo); via la bolla provvisoria della .6b1;
+    6 righe o 400 caratteri (tre righe, la sfumatura, «Mostra tutto», il tocco apre e richiude); con P-63 (e allora via la
+    bolla provvisoria della .6b1), o col ripiego (la bolla di PampAI resta e prende la compattazione nello slot `below`; il
+    Markdown dopo);
   - **C2**: **la domanda sale in cima**; lo schermo **segue la risposta** quando supera il fondo; **qualunque risalita del
     dito lo ferma**; la pillola ↓; si riaggancia tornando in fondo o toccando ↓. Con P-45; senza, la regola di oggi con la
     pillola e la domanda in cima con un ritocco dopo;
@@ -343,6 +362,9 @@ si ferma al punto giusto e riprende dopo la .5 e la .27.
   chat di PampAI (i client di Brave Search e Openverse, il lettore della galleria e la modifica vengono dalla .27); **la
   creazione da una descrizione** (`crea_immagine`) **solo coi modelli a pagamento**: con «Solo modelli gratuiti» acceso è
   spenta e lo dice; nella storia un'immagine è un segnaposto; la pillola Immagine nel «+».
+- **Dipende da:** le immagini **trovate** da P-35 (R38) e dalla .27b (i client e il lettore della galleria nascono lì, e
+  la galleria aspetta F12.gallery.7); le immagini **create** solo da P-33 (R38). Le due metà possono partire separate: un
+  ritardo della galleria non ferma la creazione.
 - **Prova d'uscita:** una ricerca d'immagini con la fonte sotto ognuna; una creazione con un modello a pagamento (solo le
   prove necessarie, come E7) e la stessa domanda spenta con «Solo modelli gratuiti»; il segnaposto nella storia.
 
@@ -360,8 +382,10 @@ si ferma al punto giusto e riprende dopo la .5 e la .27.
 Le richieste P-31…P-41 (`richieste/proposta-r37-ia.md`) l'engine le mette nella **R38 «IA»**, a corsie. Il lato PampAI
 di P-36 (la trascrizione lunga) resta della **.5**; quello di P-32, P-35 e P-40 è la **.27**, in tre parti. Tutte le
 tabelle nuove sono **aggiunte** con `AutoMigration` e `defaultValue` (proposta § 3.3), **una sottofase alla volta**
-(PA-14), con la copia `pampai.db.v<n>-backup` e la prova di migrazione. **La prima fra .5 e .27a che parte** crea l'indice
-dei risultati (P-31a) e lo stato delle chiavi (P-31c).
+(PA-14), con la copia `pampai.db.v<n>-backup` e la prova di migrazione. **La prima fra .5 e .27a che parte** crea le tre
+tabelle comuni: l'indice dei risultati (P-31a), lo stato delle chiavi (P-31c) **e la tabella dei sì per modello**, che
+serve alla .5 («Non chiedere più» sul prezzo sconosciuto di Notes, G2, P-36 § 6) e alla .27b (il sì la prima volta per un
+modello dal prezzo sconosciuto della tastiera, H4, P-35 § 6). L'altra le trova già pronte. Nell'ordine del § 6 è la .5.
 
 ### F12.pampai.27a · La modifica delle foto per le altre app
 
@@ -380,8 +404,8 @@ dei risultati (P-31a) e lo stato delle chiavi (P-31c).
     per un modello dal prezzo sconosciuto); **una richiesta `untrusted` chiede sempre il sì**, anche gratuita (l'opposto
     del broker delle scritture di oggi); la foto letta all'accettazione, il posto preso dopo il sì;
   - **niente storia** (A4): nessuna riga in «Dalle app»; i consumi con `kind = IMAGE_EDIT`;
-  - **Room:** l'indice dei risultati (se non l'ha già la .5), le ricevute delle modifiche, lo stato delle chiavi, i sì per
-    modello.
+  - **Room:** le ricevute delle modifiche; le tre tabelle comuni (indice dei risultati, stato delle chiavi, sì per
+    modello) solo se la .5 non le ha già create.
 - **Prova d'uscita:** le prove di P-32 § 11 dal lato PampAI (conferma data dopo 90 s che riesce; seconda modifica in coda
   confermata dopo 50 s che riesce; una `untrusted` gratuita che chiede il sì e il «no» che dà `cancelled` senza spesa; la
   modifica della tastiera che lavora mentre quella della galleria aspetta il sì; con «Solo modelli gratuiti»
@@ -431,10 +455,11 @@ della dettatura a pezzi diventano una sottofase **quando P-38a dà il sì** (H1)
 
 > Come il 27/11, ma **la dettatura di .4c non basta** (al massimo 5 minuti, niente tempi per parola, sempre la pulizia):
 > serve il lavoro lungo dell'engine, **P-36a** della R38 (era P-10), con P-37 per i servizi. Il lato PampAI è quello del
-> § 14 di P-36: in «Modelli» la voce «Trascrizione» con l'ordine dei servizi; in «Chiavi» la fatturazione (G3, H5) se non la
-> porta già la .27a; il registro delle spese per app, cartella e lavoro; il foglio del prezzo sconosciuto con «Non chiedere
-> più» (G2); il servizio in primo piano; i lavori in Room (`AiAssistTranscribeJobs`) e, se è la prima, l'indice dei
-> risultati e lo stato delle chiavi. WhisperX resta in Notes.
+> § 14 di P-36: in «Modelli» la voce «Trascrizione» con l'ordine dei servizi; in «Chiavi» la fatturazione (G3, H5); il
+> registro delle spese per app, cartella e lavoro; il foglio del prezzo sconosciuto con «Non chiedere più» (G2); il servizio
+> in primo piano; i lavori in Room (`AiAssistTranscribeJobs`) e, se parte prima della .27a (com'è nell'ordine del § 6), le
+> tre tabelle comuni del § 5.3: l'indice dei risultati, lo stato delle chiavi e i sì per modello. Se la .27a fosse partita
+> prima, le trova già pronte. WhisperX resta in Notes.
 
 **.7a · Ricevute semplici e fonti apribili** — aggiungi in fondo, e la grandezza diventa grande (2):
 
@@ -521,7 +546,7 @@ immagine o PDF», e la grandezza diventa grande (2½):
 7. **.21a → .21b** (P-42; per le pagine interattive P-54 con le prove passate). La prova delle 10 domande di formule nella
    .21a.
 8. **.8 → .9 → .12 → .15 → .18**.
-9. **.25** appena la R38 ha portato i modelli d'immagine e c'è la .27b; **.26** quando c'è P-65.
+9. **.25**: le immagini create appena c'è P-33; quelle trovate appena ci sono P-35 e la .27b; **.26** quando c'è P-65.
 10. **.14** con la sincronizzazione quando l'account è acceso; .10 e .11 quando l'engine consegna.
 11. **.16 → .17**, con le tre domande regine accanto a ChatGPT.
 
@@ -529,7 +554,8 @@ immagine o PDF», e la grandezza diventa grande (2½):
 - **In parallelo** solo quando i file non si toccano. Manifest, runtime, consumi e navigazione hanno un proprietario per
   volta, scritto nel brief.
 - **Lo schema Room** (PA-14, una sottofase alla volta): **non** lo toccano .6b1….6c, .20a, .20b, .21a, .21b, .25, .26,
-  .27c. **Lo toccano** la .5 e la .27a (la prima delle due crea l'indice dei risultati e lo stato delle chiavi), la .27b
+  .27c. **Lo toccano** la .5 e la .27a (la prima delle due crea le tre tabelle comuni: l'indice dei risultati, lo stato
+  delle chiavi e i sì per modello), la .27b
   (`touched`), forse la .20c («Ricordi usati» in una colonna) e la .14 (le chat sincronizzate). L'orchestratore dà il
   numero di versione nel brief.
 - **Le dipendenze vere dall'engine**: .20c (P-64), .21a (P-42), le pagine interattive della .21b (P-54), .26 (P-65), la
@@ -560,7 +586,7 @@ immagine o PDF», e la grandezza diventa grande (2½):
 | P-55…P-57 | Il vetro del cassetto, la ricerca della barra, `FluidSidebarRow` con testo evidenziato | .6a (ritocchi) | piccole | mandate il 9/12 |
 | P-60 | `[[…]]` tolto anche nel codice (difetto) | .6b2 | piccola | gruppo 1 |
 | P-61 | La cassaforte dei ricordi nell'account | .14 | media | gruppo 3, con l'account |
-| P-62 | I limiti rimasti dei servizi (e il tipo del 429) | .9, .6b1 | piccola | gruppo 3, facoltativa |
+| P-62 | I limiti rimasti dei servizi, e **il tipo del 429** (al minuto o del giorno), compreso quello di **Gemini** dai `details` (`quotaId`), che oggi non arriva all'app | .9, .6b1 (dove PampAI intanto usa una frase neutra per Gemini) | piccola | gruppo 3, facoltativa |
 | P-63 | La bolla della domanda: Markdown leggero, compatta, forma `22/22/22/6` sul vetro | .6b1, .6b3 | piccola-media | gruppo 1 |
 | P-64 | La cronologia e la provenienza dei ricordi | .20c | media | gruppo 2 |
 | P-65 | La voce dal vivo | .26 | grande | gruppo 3 |
@@ -578,7 +604,7 @@ immagine o PDF», e la grandezza diventa grande (2½):
 - **Le dipendenze nuove dall'engine**: P-42, P-54, P-64, P-65, P-61 bloccano .21a, .21b (interattive), .20c, .26 e la
   sincronizzazione della .14.
 - **La batteria e l'aptica**: un tick per carattere su risposte lunghe; il tetto di 12 al secondo, il risparmio energetico
-  dell'engine e l'interruttore.
+  dell'engine, «Riduci animazioni» (DC-1b) e l'interruttore.
 
 ## 9. § 13 «Cosa è cambiato» — si aggiunge in fondo
 
@@ -588,6 +614,11 @@ immagine o PDF», e la grandezza diventa grande (2½):
   riscritto; le richieste P-42…P-54 e P-60…P-65, col gruppo 1 mandato insieme al brief della .6b1. Tre punti del piano
   «chat moderna» corretti dalle decisioni: da mail e messaggi di altri Aria impara solo su richiesta (DC-18); azioni sul
   telefono, azioni fidate e politica dei dati di OpenRouter si cambiano subito dalla chat (DC-20); un ricordo inutile Aria
-  lo cancella da sola, con Annulla (DC-21).
+  lo cancella da sola, con Annulla (DC-21). In più DC-1b (con «Riduci animazioni» il tick per carattere si spegne, e
+  l'interruttore lo riaccende). L'interruttore «Vibrazione mentre scrive» nasce nelle Impostazioni di oggi già nella .6b1:
+  non contraddice «in Impostazioni lo mostra la .9» del piano finale, che dice anche che gli interruttori nuovi si cambiano
+  da lì finché non c'è la .20b. Il brief della .6b1 è stato corretto dopo la revisione di Opus
+  (`revisioni/F6b1-brief-revisione-opus.md`): il taglio di «Rigenera» in `MessageSlot`, la chat nuova sugli stessi pezzi,
+  12 tick al secondo come 84 ms, il riprovo di PampAI solo oltre le attese dell'engine, il tipo del 429 di Gemini in P-62.
 - **9/12, la R38 «IA»**: la proposta unica P-31…P-41 (`richieste/proposta-r37-ia.md`) è nella R38 a corsie; la .5 aspetta
   P-36a (non più P-10); il lato PampAI di P-32, P-35 e P-40 è la nuova .27 (.27a, .27b, .27c).

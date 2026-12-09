@@ -341,5 +341,6 @@ JavaScript, usano `FluidWebContent` di oggi). È lunga: per questo la chiediamo 
 Gli altri numeri prenotati arrivano coi loro gruppi, senza fretta: **gruppo 2** prima della `.20c` e della `.21a`
 (P-64 la cronologia e la provenienza dei ricordi, P-51 lo spazio in testa a `FluidMemoryPage`, P-50 Markdown → PDF e
 immagine, P-47 i tag HTML semplici, P-48 il ripulitore HTML comune); **gruppo 3** con le loro sottofasi (P-65 la voce dal
-vivo, P-61 la cassaforte dei ricordi nell'account, P-62 i limiti rimasti dei servizi, P-49 `FluidSvgImage`, P-53 le
+vivo, P-61 la cassaforte dei ricordi nell'account, P-62 i limiti rimasti dei servizi e il tipo del 429 (al minuto o del
+giorno, compreso quello di Gemini, il cui `quotaId` nei `details` oggi non arriva all'app), P-49 `FluidSvgImage`, P-53 le
 formule disegnate solo se serve). P-52 non si chiede.
