@@ -54,8 +54,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  *   dentro [RuntimeBudgetCoordinator.foregroundSpeech]; per [GeminiProvider] usa `complete()` dentro
  *   [RuntimeBudgetCoordinator.foreground] cosi' ogni singolo POST (incluso eventuale fallback a
  *   [GeminiProvider.FALLBACK_TRANSCRIBE_MODEL]) ha una prenotazione AI-06 separata e non puo' mai sforare il tetto.
- *   Nota R35: `OpenRouterProvider.transcribe` omette `options.prompt` sul wire (il vocabolario resta comunque usato nella
- *   fase di pulizia di `AiAssistDictation.prompt` per tutti i provider; segnalato come P-28b per R36).
+ *   Da R36 (P-28b) anche `OpenRouterProvider.transcribe` manda `options.prompt` sul filo (tagliato a 800 caratteri come
+ *   Groq); il vocabolario resta usato anche nella pulizia di `AiAssistDictation.prompt` per tutti i provider.
  */
 @Singleton
 class PampaiAssistTranscriber internal constructor(
@@ -254,6 +254,12 @@ class PampaiAssistTranscriber internal constructor(
    * `ContentPart.Document` (che `GeminiCodec.userParts` serializza nello stesso `inlineData` base64) dentro
    * [RuntimeBudgetCoordinator.foreground]: ogni singolo POST (incluso eventuale ripiego esplicito al fallback) viene
    * prenotato separatamente sul `BudgetLedger` / tetto AI-06.
+   *
+   * R36 (P-28c): ora `GeminiProvider.transcribe` fa una sola POST per modello sotto `ProviderWireAttempt`, ma resta questa
+   * strada perche' (1) [RuntimeBudgetCoordinator.foregroundSpeech] prenota una volta sola e non mette un
+   * `ProviderExecutionContext`, quindi il ripiego dell'engine sarebbe una seconda POST sulla stessa prenotazione, e (2)
+   * l'engine ripiega su ogni `AiError.BadRequest`, mentre qui un blocco di sicurezza e una lingua rifiutata non ripiegano.
+   * Passare la trascrizione al budget «sul filo» e' un lavoro a se', non dell'adozione.
    */
   private suspend fun transcribeGeminiSinglePost(
     provider: GeminiProvider,

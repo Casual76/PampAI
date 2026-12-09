@@ -64,6 +64,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -113,6 +114,32 @@ class FreeOnlyTest {
         bodies += arg<JsonObject>(2)
         arg<(Int, Map<String, String>) -> Unit>(5).invoke(200, emptyMap())
         flowOf(CHUNK)
+      }
+      // R36 (P-28): le trascrizioni (OpenRouter, Groq, Gemini) passano da `ProviderWireAttempt` e chiamano l'overload
+      // internal di `postJson` col corpo gia' in byte (url, intestazioni, byte, attesa, onResponse, continuazione).
+      val internalPost = AiHttp::class.java.declaredMethods.firstOrNull {
+        it.name.startsWith("postJson") && !it.name.startsWith("postJsonStream") &&
+          it.parameterTypes.getOrNull(2) == ByteArray::class.java
+      }
+      if (internalPost != null) {
+        every {
+          internalPost.invoke(
+            http,
+            any<String>(),
+            any<Map<String, String>>(),
+            any<ByteArray>(),
+            anyNullable<Int>(),
+            any<(Int, Map<String, String>) -> Unit>(),
+            any<kotlin.coroutines.Continuation<AiResponse>>(),
+          )
+        } answers {
+          val url = arg<String>(0)
+          urls += url
+          bodies += Json.parseToJsonElement(arg<ByteArray>(2).toString(Charsets.UTF_8)).jsonObject
+          arg<(Int, Map<String, String>) -> Unit>(4).invoke(200, emptyMap())
+          val json = if (url.contains("/audio/transcriptions")) TRANSCRIPTION else COMPLETION
+          AiResponse(200, Json.parseToJsonElement(json), emptyMap(), RateLimitInfo.EMPTY)
+        }
       }
       // R35: OpenAiCompatProvider chiama l'overload internal a 7 parametri con `onDone`.
       val internalStream = AiHttp::class.java.declaredMethods
