@@ -4,6 +4,7 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -29,9 +30,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -53,8 +57,11 @@ import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.antigravity.fluidengine.search.FluidSearchHit
+import dev.antigravity.fluidengine.search.FluidSearchSnippet
 import dev.antigravity.fluidengine.search.FluidSearchState
+import dev.antigravity.fluidengine.search.fluidSearchHighlight
 import dev.antigravity.fluidengine.search.rememberFluidSearchState
+import dev.antigravity.fluidengine.search.toAnnotatedString
 import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
 import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
@@ -173,16 +180,82 @@ internal fun FluidSearchState.ClearQueryOnClose() {
   }
 }
 
-/** F12.pampai.6a · Un risultato della ricerca di «Dalle app»: il tipo e la chiave della voce (`requestId`) o della chat. */
-internal data class FromAppsHitKey(val kind: String, val key: String)
+/**
+ * F12.pampai.6a · Un risultato della ricerca di «Dalle app»: il tipo e la chiave della voce (`requestId`) o della chat.
+ * Ritocchi .6a (collaudo Tab S9): con [title] e [snippet] di `engine-search` (le parole trovate), per l'evidenza.
+ */
+internal data class FromAppsHitKey(
+  val kind: String,
+  val key: String,
+  val title: FluidSearchSnippet? = null,
+  val snippet: FluidSearchSnippet? = null,
+)
 
 /** La chiave di un risultato dell'indice: solo i tipi di «Dalle app» (una conversazione non c'e' in questo indice). */
 internal fun fromAppsHitKey(hit: FluidSearchHit): FromAppsHitKey? = when (hit.kind) {
-  PampaiSearchKinds.AssistHistory -> hit.attributes[PampaiSearchAttributes.RequestId]?.firstOrNull()?.let { FromAppsHitKey(hit.kind, it) }
-  PampaiSearchKinds.AssistChat, PampaiSearchKinds.AssistImport ->
-    hit.attributes[PampaiSearchAttributes.ChatId]?.firstOrNull()?.let { FromAppsHitKey(hit.kind, it) }
+  PampaiSearchKinds.AssistHistory -> hit.attributes[PampaiSearchAttributes.RequestId]?.firstOrNull()
+  PampaiSearchKinds.AssistChat, PampaiSearchKinds.AssistImport -> hit.attributes[PampaiSearchAttributes.ChatId]?.firstOrNull()
   else -> null
+}?.let { key -> FromAppsHitKey(hit.kind, key, hit.title, hit.snippet) }
+
+/**
+ * Ritocchi .6a · Le parole trovate da `engine-search` riportate dentro [texts], i testi interi che la card mostra (per
+ * una voce: domanda e risposta, che nell'indice stanno nel corpo una dopo l'altra, separate da un a capo).
+ *
+ * L'indice da' un pezzo del documento ([found]) e dove stanno le parole dentro il pezzo. Il pezzo e' fatto come in
+ * `engine-search` (`SearchSnippets.build`): i tagli diventano «…» e ogni gruppo di spazi e a capo diventa uno spazio.
+ * Qui si fa lo stesso sui testi uniti, si ritrova il pezzo, e ogni intervallo torna nel suo testo. Un pezzo che non si
+ * ritrova (testo cambiato, taglio dell'indice) lascia i testi senza evidenza. Un elenco di intervalli per testo.
+ */
+internal fun highlightsIn(texts: List<String>, found: FluidSearchSnippet?): List<List<IntRange>> {
+  val none = texts.map { emptyList<IntRange>() }
+  if (found == null || found.highlights.isEmpty()) return none
+  val joined = texts.joinToString("\n")
+  // Il testo unito «piatto», come il pezzo dell'engine, e per ogni carattere piatto il suo posto nel testo unito.
+  val flat = StringBuilder(joined.length)
+  val back = IntArray(joined.length)
+  var lastSpace = false
+  for (i in joined.indices) {
+    val c = joined[i]
+    if (c.isWhitespace()) {
+      if (!lastSpace) {
+        back[flat.length] = i
+        flat.append(' ')
+      }
+      lastSpace = true
+    } else {
+      back[flat.length] = i
+      flat.append(c)
+      lastSpace = false
+    }
+  }
+  val src = found.text
+  var a = 0
+  var b = src.length
+  while (a < b && (src[a] == '…' || src[a] == ' ')) a++
+  while (b > a && (src[b - 1] == '…' || src[b - 1] == ' ')) b--
+  if (b <= a) return none
+  val at = flat.indexOf(src.substring(a, b))
+  if (at < 0) return none
+  val starts = texts.runningFold(0) { from, text -> from + text.length + 1 }
+  val out = texts.map { ArrayList<IntRange>() }
+  for (h in found.highlights) {
+    if (h.first < a || h.last >= b) continue
+    val first = back[h.first - a + at]
+    val last = back[h.last - a + at]
+    val k = texts.indices.firstOrNull { first >= starts[it] && last < starts[it] + texts[it].length } ?: continue
+    out[k] += (first - starts[k])..(last - starts[k])
+  }
+  return out.map { ranges -> ranges.distinct().sortedBy { it.first } }
 }
+
+/** [text] con le parole in [ranges] nell'evidenza di `engine-search` ([fluidSearchHighlight]); senza, com'e'. */
+@Composable
+private fun highlighted(text: String, ranges: List<IntRange>): AnnotatedString =
+  if (ranges.isEmpty()) AnnotatedString(text) else FluidSearchSnippet(text, ranges).toAnnotatedString(fluidSearchHighlight())
+
+/** Il segno della riga dell'app in una card trovata (cercando le intestazioni dei gruppi spariscono). */
+internal fun fromAppsFoundAppTag(key: String) = "from-apps-found-app-$key"
 
 /** Il segno del riassunto della ricerca (quanti risultati, o nessuno). */
 internal const val FROM_APPS_SEARCH_SUMMARY_TAG = "from-apps-search-summary"
@@ -190,9 +263,10 @@ internal const val FROM_APPS_SEARCH_SUMMARY_TAG = "from-apps-search-summary"
 /** Una voce o una chat trovata, con la sua app (per il nome nelle card). */
 private sealed interface FromAppsFound {
   val group: FromAppsGroup
+  val hit: FromAppsHitKey
 
-  data class Entry(override val group: FromAppsGroup, val entry: AiAssistHistoryEntry) : FromAppsFound
-  data class Chat(override val group: FromAppsGroup, val chat: FromAppsFileChat) : FromAppsFound
+  data class Entry(override val group: FromAppsGroup, val entry: AiAssistHistoryEntry, override val hit: FromAppsHitKey) : FromAppsFound
+  data class Chat(override val group: FromAppsGroup, val chat: FromAppsFileChat, override val hit: FromAppsHitKey) : FromAppsFound
 }
 
 @Composable
@@ -239,10 +313,14 @@ internal fun FromAppsScreen(
   val asked = searchQuery.trim()
   // I risultati riconosciuti fra le voci e le chat lette da Room: quella tolta un istante fa non c'e' piu'.
   val found = remember(groups, searchHits) {
-    val entries = groups.flatMap { g -> g.entries.map { it.requestId to FromAppsFound.Entry(g, it) } }.toMap()
-    val chats = groups.flatMap { g -> g.chats.map { it.chatId to FromAppsFound.Chat(g, it) } }.toMap()
-    searchHits.orEmpty().distinct().mapNotNull { key ->
-      if (key.kind == PampaiSearchKinds.AssistHistory) entries[key.key] else chats[key.key]
+    val entries = groups.flatMap { g -> g.entries.map { it.requestId to (g to it) } }.toMap()
+    val chats = groups.flatMap { g -> g.chats.map { it.chatId to (g to it) } }.toMap()
+    searchHits.orEmpty().distinctBy { it.kind to it.key }.mapNotNull { key ->
+      if (key.kind == PampaiSearchKinds.AssistHistory) {
+        entries[key.key]?.let { (g, e) -> FromAppsFound.Entry(g, e, key) }
+      } else {
+        chats[key.key]?.let { (g, c) -> FromAppsFound.Chat(g, c, key) }
+      }
     }
   }
 
@@ -329,11 +407,15 @@ internal fun FromAppsScreen(
         key = { hit -> if (hit is FromAppsFound.Entry) "found-entry-${hit.entry.requestId}" else "found-chat-${(hit as FromAppsFound.Chat).chat.chatId}" },
       ) { hit ->
         when (hit) {
+          // Ritocchi .6a (collaudo Tab S9): cercando spariscono le intestazioni dei gruppi, quindi la card dice da quale
+          // app arriva (icona e nome, come nel gruppo) e mette in evidenza le parole trovate.
           is FromAppsFound.Chat -> FromAppsFileChatCard(
             chat = hit.chat,
             formattedDate = remember(hit.chat.lastAtMillis) { hit.chat.lastAtMillis?.let { dateFormatter.format(Date(it)) }.orEmpty() },
             onOpen = { onOpenChat(hit.chat.chatId) },
             onDelete = { confirmDeleteChat = hit.chat },
+            foundIn = hit.group,
+            found = hit.hit,
           )
           is FromAppsFound.Entry -> FromAppsEntryCard(
             entry = hit.entry,
@@ -341,6 +423,8 @@ internal fun FromAppsScreen(
             formattedDate = remember(hit.entry.atMillis) { dateFormatter.format(Date(hit.entry.atMillis)) },
             onOpenPage = onOpenPage,
             onDelete = { onDeleteEntry(hit.entry.requestId) },
+            foundIn = hit.group,
+            found = hit.hit,
           )
         }
       }
@@ -515,6 +599,28 @@ private fun joinItalian(parts: List<String>): String = when (parts.size) {
 }
 
 /**
+ * Ritocchi .6a · La riga dell'app in testa a una card trovata: l'icona dell'app ([AppIconGlyph], come nel gruppo) e il
+ * suo nome. L'icona e' decorativa: il nome si legge accanto.
+ */
+@Composable
+private fun FoundAppLine(group: FromAppsGroup, key: String) {
+  Row(
+    modifier = Modifier.fillMaxWidth().testTag(fromAppsFoundAppTag(key)),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.CenterVertically,
+  ) {
+    Box(Modifier.clearAndSetSemantics {}) { AppIconGlyph(group.icon, group.label) }
+    Text(
+      text = group.label,
+      style = MaterialTheme.typography.labelLarge,
+      color = MaterialTheme.colorScheme.onSurface,
+      maxLines = 1,
+      overflow = TextOverflow.Ellipsis,
+    )
+  }
+}
+
+/**
  * F12.pampai.4b · Una chat dei file in «Dalle app»: il nome del file, le domande, se la copia c'e' ancora, il segno
  * «Non fidata»; un tocco la apre in PampAI, «Elimina» la toglie (con la conferma). Testo semplice.
  */
@@ -524,9 +630,13 @@ private fun FromAppsFileChatCard(
   formattedDate: String,
   onOpen: () -> Unit,
   onDelete: () -> Unit,
+  /** Cercando: l'app da cui arriva (la riga in testa) e le parole trovate. */
+  foundIn: FromAppsGroup? = null,
+  found: FromAppsHitKey? = null,
 ) {
   FluidCard(glass = true, onClick = onOpen, modifier = Modifier.testTag("from-apps-chat-${chat.chatId}")) {
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (foundIn != null) FoundAppLine(foundIn, chat.chatId)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -546,12 +656,26 @@ private fun FromAppsFileChatCard(
           )
         }
       }
+      // Cercando il titolo perde il grassetto, cosi' le parole trovate (in semibold, l'evidenza dell'engine) si vedono,
+      // come nelle righe di FluidSearchResultRow.
       Text(
-        text = chat.fileName,
+        text = highlighted(chat.fileName, remember(chat.fileName, found) { highlightsIn(listOf(chat.fileName), found?.title).single() }),
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = if (found != null) FontWeight.Normal else FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurface,
       )
+      // Il corpo della chat (i turni) nella card non c'e': cercando si mostra il pezzo trovato, con le parole in evidenza.
+      val passage = found?.snippet?.takeIf { it.highlights.isNotEmpty() && it.text.isNotBlank() }
+      if (passage != null) {
+        Text(
+          text = passage.toAnnotatedString(fluidSearchHighlight()),
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2,
+          overflow = TextOverflow.Ellipsis,
+          modifier = Modifier.testTag("from-apps-chat-passage-${chat.chatId}"),
+        )
+      }
       val questions = if (chat.questions == 1) "1 domanda" else "${chat.questions} domande"
       val metaLine = if (chat.isImported) {
         "Chat importata · $questions"
@@ -591,15 +715,22 @@ private fun FromAppsEntryCard(
   formattedDate: String,
   onOpenPage: (app: String, appName: String, uri: Uri) -> Unit,
   onDelete: () -> Unit,
+  /** Cercando: l'app da cui arriva (la riga in testa) e le parole trovate. */
+  foundIn: FromAppsGroup? = null,
+  found: FromAppsHitKey? = null,
 ) {
   // K11 (Promessa 6): per voci untrusted == true omette sempre il pulsante "Apri in <app>".
   val safeUri = remember(entry.pageAddress, entry.app, entry.untrusted) {
     if (entry.untrusted) null else SafePageAddress.validate(entry.pageAddress, entry.app)
   }
   val isBackground = entry.origin == AiAssistOrigin.Background
+  // Ritocchi .6a: cercando, le parole trovate nella domanda e nella risposta (il corpo dell'indice) e nel titolo.
+  val bodyMarks = remember(entry.question, entry.answer, found) { highlightsIn(listOf(entry.question, entry.answer), found?.snippet) }
+  val titleMarks = remember(entry.pageTitle, found) { highlightsIn(listOf(entry.pageTitle.orEmpty()), found?.title).single() }
 
   FluidCard(glass = true) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+      if (foundIn != null) FoundAppLine(foundIn, entry.requestId)
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -640,23 +771,25 @@ private fun FromAppsEntryCard(
 
       if (!entry.pageTitle.isNullOrBlank()) {
         Text(
-          text = "Pagina: ${entry.pageTitle}",
+          text = AnnotatedString("Pagina: ") + highlighted(entry.pageTitle.orEmpty(), titleMarks),
           style = MaterialTheme.typography.labelMedium,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
-      // Promessa 6 (untrustedContract): testo semplice puro, mai link cliccabili ne' immagini/anteprime remote.
+      // Promessa 6 (untrustedContract): testo semplice puro, mai link cliccabili ne' immagini/anteprime remote. Le
+      // evidenze della ricerca sono solo peso e colore (SpanStyle), mai link.
+      // Cercando la domanda perde il grassetto, cosi' le parole trovate (in semibold) si vedono.
       Text(
-        text = entry.question,
+        text = highlighted(entry.question, bodyMarks[0]),
         style = MaterialTheme.typography.titleSmall,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = if (found != null) FontWeight.Normal else FontWeight.SemiBold,
         color = MaterialTheme.colorScheme.onSurface,
       )
 
       if (entry.answer.isNotBlank()) {
         Text(
-          text = entry.answer,
+          text = highlighted(entry.answer, bodyMarks[1]),
           style = MaterialTheme.typography.bodyMedium,
           color = MaterialTheme.colorScheme.onSurface,
         )

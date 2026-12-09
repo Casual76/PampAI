@@ -104,16 +104,18 @@ class InMemorySearchBackend(
       .map { (indexed, score, marks) ->
         val doc = indexed.document
         val body = doc.fields[PampaiSearchFields.Body].orEmpty()
+        val piece = snippet(body, marks)
         PampaiSearchMatch(
           id = doc.id,
           kind = doc.kind,
           score = score,
           title = doc.fields[PampaiSearchFields.Title]?.takeIf { it.isNotEmpty() },
-          snippet = snippet(body, marks),
+          snippet = piece?.first,
           bodyMatched = marks != null,
           fields = doc.fields,
           attributes = doc.attributes,
           timestamp = doc.timestamp,
+          snippetHighlights = piece?.second.orEmpty(),
         )
       }
   }
@@ -199,14 +201,23 @@ class InMemorySearchBackend(
       return d[a.length][b.length]
     }
 
-    /** Il pezzo del corpo attorno alla prima parola trovata (o l'inizio), in testo semplice. */
-    private fun snippet(body: String, marks: List<Token>?): String? {
+    /**
+     * Il pezzo del corpo attorno alla prima parola trovata (o l'inizio), in testo semplice, con gli intervalli (inclusivi)
+     * delle parole trovate dentro il pezzo, come `FluidSearchSnippet` di engine-search.
+     */
+    private fun snippet(body: String, marks: List<Token>?): Pair<String, List<IntRange>>? {
       if (body.isEmpty()) return null
-      if (body.length <= SnippetChars) return body
       val at = marks?.minByOrNull { it.start }?.start ?: 0
-      val start = (at - SnippetChars / 3).coerceAtLeast(0)
+      val start = if (body.length <= SnippetChars) 0 else (at - SnippetChars / 3).coerceAtLeast(0)
       val end = (start + SnippetChars).coerceAtMost(body.length)
-      return (if (start > 0) "…" else "") + body.substring(start, end) + (if (end < body.length) "…" else "")
+      val lead = if (start > 0) 1 else 0
+      val text = (if (start > 0) "…" else "") + body.substring(start, end) + (if (end < body.length) "…" else "")
+      val ranges = marks.orEmpty()
+        .filter { it.start >= start && it.end <= end }
+        .map { (it.start - start + lead)..(it.end - 1 - start + lead) }
+        .distinct()
+        .sortedBy { it.first }
+      return text to ranges
     }
   }
 }

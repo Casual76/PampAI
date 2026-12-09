@@ -119,7 +119,10 @@ class FluidSearchBackend(val index: FluidSearchIndex) : PampaiSearchBackend {
       attributes = attributes,
     )
 
-    /** In testo semplice: le evidenze restano solo come «c'era una parola nel corpo» ([PampaiSearchMatch.bodyMatched]). */
+    /**
+     * In testo semplice, con le evidenze di engine-search come intervalli (ritocchi .6a: il cassetto le disegna) e come
+     * «c'era una parola nel corpo» ([PampaiSearchMatch.bodyMatched]).
+     */
     fun FluidSearchHit.toMatch() = PampaiSearchMatch(
       id = id,
       kind = kind,
@@ -130,6 +133,7 @@ class FluidSearchBackend(val index: FluidSearchIndex) : PampaiSearchBackend {
       fields = fields,
       attributes = attributes,
       timestamp = timestamp,
+      snippetHighlights = snippet?.highlights.orEmpty(),
     )
   }
 }

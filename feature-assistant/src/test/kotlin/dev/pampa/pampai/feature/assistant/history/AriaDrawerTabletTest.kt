@@ -15,11 +15,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
@@ -152,6 +154,42 @@ class AriaDrawerTabletTest {
     rule.onNodeWithTag(DrawerTags.hitTitle(2)).assertIsDisplayed().performClick()
     rule.waitForIdle()
     assertEquals(listOf(2L), opened)
+  }
+
+  /** Ritocchi .6a (collaudo Tab S9): nell'estratto la parola trovata ha l'evidenza di engine-search (semibold). */
+  @Test
+  fun searchHitSnippetHighlightsWord() {
+    val hit = SearchHit(2, "Ricetta del ragù", 21, MessageRole.ASSISTANT, "soffritto, carne e pomodoro", now, snippetHighlights = listOf(0..8))
+    val drawer = content(results = HistorySearch("soffritto", listOf(hit)))
+    rule.runOnIdle { drawer().open() }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).performTextInput("soffritto")
+    rule.waitForIdle()
+    val node = rule.onNodeWithText("…soffritto, carne e pomodoro…", useUnmergedTree = true).fetchSemanticsNode()
+    val text = node.config[SemanticsProperties.Text].first()
+    val bold = text.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { text.text.substring(it.start, it.end) }
+    assertEquals(listOf("soffritto"), bold)
+    // Il «…» davanti sposta l'intervallo di uno; un intervallo fuori dal pezzo cade.
+    assertEquals(listOf(1..9), drawerHitSnippet(hit.copy(snippetHighlights = listOf(0..8, 40..44))).highlights)
+  }
+
+  /** Ritocchi .6a (collaudo Tab S9): «Nuova chat» sta sul filo delle altre righe (prima 12 dp piu' a destra). */
+  @Test
+  fun newChatAlignsWithDrawerRows() {
+    val drawer = content()
+    rule.runOnIdle { drawer().open() }
+    rule.waitForIdle()
+    val density = rule.activity.resources.displayMetrics.density
+    val newChat = rule.onNodeWithTag(DrawerTags.NewChat).fetchSemanticsNode().boundsInRoot
+    val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+    listOf("Dalle app", "Il tuo profilo", "Consumi").forEach { label ->
+      val row = rule.onNode(hasText(label) and tab).fetchSemanticsNode().boundsInRoot
+      assertEquals("bordo sinistro di «Nuova chat» e di «$label»", row.left / density, newChat.left / density, 0.5f)
+      assertEquals("bordo destro di «Nuova chat» e di «$label»", row.right / density, newChat.right / density, 0.5f)
+    }
+    // Il campo di ricerca resta dov'era (sul filo delle icone), dentro la testa.
+    val field = rule.onNodeWithTag(DrawerTags.Search).fetchSemanticsNode().boundsInRoot
+    assertEquals(DrawerHeaderRowBleed.value, (field.left - newChat.left) / density, 0.5f)
   }
 
   /** B1: con un modale aperto dal cassetto, il contenitore del cassetto si oscura a TalkBack (`fluidGlassModalObscured`). */

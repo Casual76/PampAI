@@ -94,6 +94,10 @@ data class PampaiSearchRequest(
 /**
  * Un risultato di un [PampaiSearchBackend]: [title] e [snippet] in testo semplice, [bodyMatched] vero se una parola
  * della domanda sta nel corpo (e non solo nel titolo).
+ *
+ * Ritocchi .6a (collaudo Tab S9): [snippetHighlights] sono gli intervalli (inclusivi) delle parole trovate dentro
+ * [snippet], quelli di `FluidSearchSnippet.highlights` di `engine-search`: la UI li disegna con
+ * l'evidenza dell'engine (`toAnnotatedString(fluidSearchHighlight())`). Solo posizioni, mai altro testo.
  */
 data class PampaiSearchMatch(
   val id: String,
@@ -105,6 +109,7 @@ data class PampaiSearchMatch(
   val fields: Map<String, String>,
   val attributes: Map<String, Set<String>>,
   val timestamp: Long?,
+  val snippetHighlights: List<IntRange> = emptyList(),
 ) {
   fun attribute(name: String): String? = attributes[name]?.firstOrNull()
 
@@ -224,4 +229,18 @@ interface PampaiSearchEngine {
 
   /** Aspetta che le scritture in fila siano fatte. */
   suspend fun flush()
+}
+
+/**
+ * Ritocchi .6a · Ripulisce un pezzo trovato per il cassetto (via i «…» e gli spazi ai bordi, gli a capo diventano spazi)
+ * e sposta con lui gli intervalli evidenziati: quelli che finivano nei bordi tolti cadono.
+ */
+internal fun cleanSnippet(text: String, highlights: List<IntRange>): Pair<String, List<IntRange>> {
+  val lead = text.length - text.trimStart('…', ' ').length
+  val clean = text.trim('…', ' ').replace('\n', ' ')
+  val moved = highlights
+    .map { (it.first - lead)..(it.last - lead) }
+    .filter { it.first >= 0 && it.last < clean.length && !it.isEmpty() }
+    .sortedBy { it.first }
+  return clean to moved
 }

@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.history
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
@@ -29,14 +30,22 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.fluidengine.search.FluidSearchSnippet
+import dev.antigravity.fluidengine.search.fluidSearchHighlight
+import dev.antigravity.fluidengine.search.toAnnotatedString
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
@@ -44,11 +53,13 @@ import dev.antigravity.fluidengine.ui.fluid.FluidDrawer
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
 import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidPromptAlert
+import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.FluidSidebarDefaults
 import dev.antigravity.fluidengine.ui.fluid.FluidSidebarRow
 import dev.antigravity.fluidengine.ui.fluid.FluidSidebarSection
 import dev.antigravity.fluidengine.ui.fluid.FluidTextField
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+import dev.antigravity.fluidengine.ui.fluid.fluidClip
 import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
@@ -237,13 +248,15 @@ internal fun DrawerWorkspace(
     width = DrawerWidth,
     paneTitle = "Conversazioni",
     header = {
+      // Ritocchi .6a (collaudo Tab S9): la testa di FluidDrawer ha 20 dp di margine, la lista 8: «Nuova chat» partiva 12 dp
+      // piu' a destra delle altre righe. Esce dal margine della testa quanto basta per stare sul filo delle righe.
       FluidSidebarRow(
         label = "Nuova chat",
         selected = false,
         onClick = onNewChat,
         icon = Icons.Rounded.Add,
         minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-        modifier = Modifier.testTag(DrawerTags.NewChat),
+        modifier = Modifier.bleedHorizontally(DrawerHeaderRowBleed).testTag(DrawerTags.NewChat),
       )
       FluidTextField(
         value = query,
@@ -274,6 +287,23 @@ internal fun DrawerWorkspace(
 
 /** La larghezza del cassetto: quella di prima (docs/aria-adaptive-layout.md), anche sul tablet. */
 internal val DrawerWidth = 360.dp
+
+/**
+ * Di quanto una riga della testa esce dal margine: la testa di `FluidDrawer` ha 20 dp ai lati, la lista 8
+ * (`engine-ui/.../FluidDrawer.kt`, `padding(horizontal = 20.dp)` contro `contentPadding = PaddingValues(horizontal = 8.dp)`).
+ */
+internal val DrawerHeaderRowBleed = 12.dp
+
+/** Allarga la riga di [by] per lato e la sposta indietro di [by]: occupa la stessa fascia delle righe della lista. */
+private fun Modifier.bleedHorizontally(by: Dp): Modifier = layout { measurable, constraints ->
+  val px = by.roundToPx()
+  if (!constraints.hasBoundedWidth) {
+    val placeable = measurable.measure(constraints)
+    return@layout layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+  }
+  val placeable = measurable.measure(constraints.offset(horizontal = px * 2))
+  layout((placeable.width - px * 2).coerceAtLeast(0), placeable.height) { placeable.placeRelative(-px, 0) }
+}
 
 @Composable
 private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
@@ -320,15 +350,8 @@ internal fun LazyListScope.drawerHistory(
       // La chiave e' il messaggio: conversazione e ora potevano ripetersi.
       found.forEach { hit ->
         item(key = "hit-${hit.messageId}") {
-          FluidSidebarRow(
-            label = "…${hit.snippet}…",
-            selected = false,
-            // Prima il ramo che contiene il passaggio diventa quello mostrato, poi si apre.
-            onClick = { actions.openHit(hit) },
-            minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-            level = 1,
-            modifier = Modifier.testTag(DrawerTags.hit(hit.messageId)),
-          )
+          // Prima il ramo che contiene il passaggio diventa quello mostrato, poi si apre.
+          DrawerHitRow(hit = hit, onClick = { actions.openHit(hit) }, modifier = Modifier.testTag(DrawerTags.hit(hit.messageId)))
         }
       }
     }
@@ -372,6 +395,48 @@ internal fun LazyListScope.drawerHistory(
         modifier = Modifier.padding(top = 12.dp),
       )
     }
+  }
+}
+
+/**
+ * Il pezzo trovato fra i «…», con gli intervalli di `engine-search` spostati di uno (il «…» davanti), per
+ * `FluidSearchSnippet.toAnnotatedString`.
+ */
+internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
+  val text = "…${hit.snippet}…"
+  val ranges = hit.snippetHighlights
+    .map { (it.first + 1)..(it.last + 1) }
+    .filter { it.first >= 1 && it.last <= hit.snippet.length }
+  return FluidSearchSnippet(text, ranges)
+}
+
+/**
+ * Ritocchi .6a (collaudo Tab S9) · Un passaggio trovato, sotto il titolo della sua conversazione: rientrato come una
+ * riga di livello 1 della barra laterale, piu' piccolo e grigio, e le parole trovate con l'evidenza di `engine-search`
+ * ([fluidSearchHighlight], come `FluidSearchResultRow`). Due righe al piu'. `FluidSidebarRow` scrive solo testo
+ * semplice: per questo la riga e' qui, con le misure di quella dell'engine (48 dp, 12 + 16 dp a sinistra, angoli
+ * `FluidRadius.Control`).
+ */
+@Composable
+private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier = Modifier) {
+  val shape = ContinuousCornerShape(FluidRadius.Control)
+  val text = drawerHitSnippet(hit).toAnnotatedString(fluidSearchHighlight())
+  Box(
+    modifier = modifier
+      .fillMaxWidth()
+      .fluidClip(shape)
+      .fluidPressable(onClick = onClick, pressedScale = 0.98f, role = Role.Button)
+      .heightIn(min = FluidSidebarDefaults.ComfortableRowHeight)
+      .padding(start = 12.dp + FluidSidebarDefaults.IndentPerLevel, end = 12.dp, top = 8.dp, bottom = 8.dp),
+    contentAlignment = Alignment.CenterStart,
+  ) {
+    Text(
+      text = text,
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      maxLines = 2,
+      overflow = TextOverflow.Ellipsis,
+    )
   }
 }
 

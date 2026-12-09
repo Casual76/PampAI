@@ -220,7 +220,19 @@ data class FailureDetail(val provider: ProviderId?, val reason: SwitchReason?, v
 data class Totals(val conversations: Int, val runs: Int, val tokens: Long, val costUsd: Double)
 
 /** Un passaggio trovato cercando nella cronologia. */
-data class SearchHit(val conversationId: Long, val conversationTitle: String, val messageId: Long, val role: MessageRole, val snippet: String, val atMillis: Long)
+/**
+ * Un passaggio trovato. Ritocchi .6a: [snippetHighlights] sono gli intervalli (inclusivi) delle parole trovate dentro
+ * [snippet], dati da `engine-search`, per l'evidenza nel cassetto.
+ */
+data class SearchHit(
+  val conversationId: Long,
+  val conversationTitle: String,
+  val messageId: Long,
+  val role: MessageRole,
+  val snippet: String,
+  val atMillis: Long,
+  val snippetHighlights: List<IntRange> = emptyList(),
+)
 
 @Serializable
 private data class ChipJson(val id: String, val value: String? = null)

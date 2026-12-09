@@ -9,6 +9,8 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -19,6 +21,7 @@ import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.search.FluidSearchIndex
+import dev.antigravity.fluidengine.search.FluidSearchSnippet
 import dev.antigravity.fluidengine.search.FluidSearchState
 import dev.antigravity.fluidengine.search.rememberFluidSearchState
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
@@ -30,7 +33,10 @@ import dev.pampa.pampai.core.assistant.search.PampaiSearchIndex
 import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
 import dev.pampa.pampai.feature.assistant.search.FluidPampaiSearchBackends
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import androidx.compose.ui.text.font.FontWeight
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -77,6 +83,8 @@ class FromAppsSearchUiTest {
   fun emptySearchKeepsEveryCardAndTag() {
     show("", null)
     rule.onNodeWithTag(FROM_APPS_SEARCH_SUMMARY_TAG).assertDoesNotExist()
+    // Ritocchi .6a: a campo vuoto la riga dell'app delle card trovate non c'e' (la dice l'intestazione del gruppo).
+    rule.onNodeWithTag(fromAppsFoundAppTag("req-notaio"), useUnmergedTree = true).assertDoesNotExist()
     listOf(
       "from-apps-delete-app-$MAIL", "from-apps-chat-chat-pdf", "from-apps-chat-chat-imp",
       "from-apps-chat-delete-chat-pdf", "from-apps-delete-req-notaio",
@@ -108,6 +116,37 @@ class FromAppsSearchUiTest {
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
     rule.onNodeWithTag("from-apps-chat-chat-pdf").assertDoesNotExist()
     rule.onNodeWithTag("from-apps-delete-app-$MAIL").assertDoesNotExist()
+  }
+
+  /** Ritocchi .6a (collaudo Tab S9): cercando spariscono i gruppi, e ogni card trovata dice da quale app arriva. */
+  @Test
+  fun foundCardsShowTheirApp() {
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio"), FromAppsHitKey(PampaiSearchKinds.AssistImport, "chat-imp")))
+    listOf("req-notaio", "chat-imp").forEach { key ->
+      list().performScrollToNode(hasTestTag(if (key == "chat-imp") "from-apps-chat-chat-imp" else "from-apps-delete-req-notaio"))
+      rule.onNode(hasTestTag(fromAppsFoundAppTag(key)) and hasAnyDescendant(hasText("Pampa Mail")), useUnmergedTree = true).assertExists()
+    }
+  }
+
+  /** Ritocchi .6a (collaudo Tab S9): la parola cercata ha l'evidenza di engine-search nella domanda e nella risposta. */
+  @Test
+  fun foundCardHighlightsSearchedWord() {
+    // Il pezzo come lo fa engine-search: l'a capo fra domanda e risposta e' diventato uno spazio.
+    val piece = "…la mail del notaio Risposta a riassumi la mail del notaio"
+    val ranges = Regex("notaio").findAll(piece).map { it.range }.toList()
+    show("notaio", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, "req-notaio", snippet = FluidSearchSnippet(piece, ranges))))
+    assertEquals(listOf("notaio"), semiBold("riassumi la mail del notaio"))
+    assertEquals(listOf("notaio"), semiBold("Risposta a riassumi la mail del notaio"))
+    // Il pezzo ritrovato nei testi uniti, ogni intervallo nel suo testo; un pezzo che non c'e' lascia i testi senza.
+    val texts = listOf("riassumi la mail del notaio", "Risposta a riassumi la mail del notaio")
+    assertEquals(listOf(listOf(21..26), listOf(32..37)), highlightsIn(texts, FluidSearchSnippet(piece, ranges)))
+    assertEquals(listOf(emptyList<IntRange>()), highlightsIn(listOf("un altro testo"), FluidSearchSnippet(piece, ranges)))
+  }
+
+  /** Le parole in semibold (l'evidenza di engine-search) del testo [text] mostrato. */
+  private fun semiBold(text: String): List<String> {
+    val shown = rule.onNodeWithText(text, useUnmergedTree = true).fetchSemanticsNode().config[SemanticsProperties.Text].first()
+    return shown.spanStyles.filter { it.item.fontWeight == FontWeight.SemiBold }.map { shown.text.substring(it.start, it.end) }
   }
 
   @Test
@@ -173,6 +212,9 @@ class FromAppsSearchUiTest {
     }
     rule.onNodeWithTag("from-apps-delete-req-notaio").assertExists()
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
+    // Ritocchi .6a: con l'indice vero la parola trovata (anche dal refuso) e' in evidenza nella card, e la card dice l'app.
+    rule.onNode(hasTestTag(fromAppsFoundAppTag("req-notaio")) and hasAnyDescendant(hasText("Pampa Mail")), useUnmergedTree = true).assertExists()
+    assertEquals(listOf("notaio"), semiBold("riassumi la mail del notaio").map { it.lowercase() })
     rule.runOnIdle { state.query = "" }
     rule.waitForIdle()
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()

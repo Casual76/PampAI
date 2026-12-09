@@ -95,6 +95,15 @@ class FluidSearchEngineTest {
     assertTrue(repo.search("zanzibar").isEmpty())
   }
 
+  /** Ritocchi .6a (collaudo Tab S9): le evidenze di FTS4 (`FluidSearchSnippet.highlights`) arrivano nel risultato. */
+  @Test
+  fun fts4HitCarriesHighlights() = runBlocking {
+    chat("Gita", "Quanto ci vuole da Firenze a Lucca?", "Circa quattro ore lungo la ciclabile della Lucchesia.")
+    val hit = repo.search("ciclabile").single()
+    val words = hit.snippetHighlights.map { hit.snippet.substring(it.first, it.last + 1).lowercase() }
+    assertTrue("evidenze: $words in «${hit.snippet}»", words.isNotEmpty() && words.all { it.startsWith("ciclabil") })
+  }
+
   @Test
   fun fts4SkipsTemporaryAndPrivate() = runBlocking {
     chat("Segreta", "parola segretissima", "risposta segretissima", temporary = true)

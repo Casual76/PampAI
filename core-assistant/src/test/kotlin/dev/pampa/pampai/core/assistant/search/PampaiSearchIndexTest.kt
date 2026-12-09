@@ -102,6 +102,18 @@ class PampaiSearchIndexTest {
     assertEquals(1, repo.search("riunione").size)
   }
 
+  /** Ritocchi .6a (collaudo Tab S9): le parole trovate arrivano al cassetto come intervalli dentro il pezzo ripulito. */
+  @Test
+  fun snippetHighlightsReachSearchHit() = runBlocking {
+    chat("Riunione", "Prepari l'ordine del giorno?", "Certo: bilancio, preventivo del tetto e ferie.")
+    val hit = repo.search("preventivo").single()
+    assertEquals(listOf("preventivo"), hit.snippetHighlights.map { hit.snippet.substring(it.first, it.last + 1) })
+    // Ripulendo il pezzo («…» e spazi ai bordi) gli intervalli si spostano con lui; quelli tagliati cadono.
+    val (clean, moved) = cleanSnippet("… il preventivo\ndel tetto…", listOf(5..14, 24..25))
+    assertEquals("il preventivo del tetto", clean)
+    assertEquals(listOf(3..12), moved)
+  }
+
   @Test
   fun temporaryChatsNeverIndexed() = runBlocking {
     chat("Segreta", "parola segretissima", "risposta segretissima", temporary = true)

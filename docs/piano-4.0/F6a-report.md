@@ -199,3 +199,73 @@ Nuove prove (nomi `@Test` < 50 caratteri):
 5. **Titolo-solo:** una parola trovata solo nel titolo restituisce un risultato per conversazione (non uno per messaggio).
 6. Le prove della Perla in movimento usano `mainClock.autoAdvance = false` (la Perla che lavora chiede fotogrammi per
    sempre); i test sorgente (ordine in `PampaiRoot`, `FluidAriaWarmUp` in `MainActivity`) leggono i file Kotlin.
+
+---
+
+## 5. Ritocchi dopo il collaudo visivo sul Tab S9 (`revisioni/F6a-qa-tabs9-visivo.md`)
+
+**L'errore di compilazione di `eae1c12`** (`Unresolved reference` su `FROM_APPS_ERROR_TAG`, `FROM_APPS_DIAGNOSTICS_TAG`,
+`AppIconGlyph` in `FromAppsRoute.kt`) era la cache incrementale di Kotlin: con `:feature-assistant:clean
+:feature-assistant:compileDebugKotlin` lo stesso codice compila (BUILD SUCCESSFUL, nessuna modifica).
+
+1. **La parola cercata in evidenza** (catture 04, 05, 07, 09). Gli intervalli di `engine-search`
+   (`FluidSearchSnippet.highlights`) ora arrivano fino alla UI e si disegnano con l'aiuto dell'engine
+   (`FluidSearchSnippet.toAnnotatedString(fluidSearchHighlight())`: semibold e inchiostro pieno, come
+   `FluidSearchResultRow`).
+   - Cassetto: `PampaiSearchMatch.snippetHighlights` (riempito da `FluidSearchBackend.toMatch` e da
+     `InMemorySearchBackend`), `cleanSnippet` sposta gli intervalli quando il pezzo perde i «…» ai bordi,
+     `SearchHit.snippetHighlights` li porta al cassetto. L'estratto e' una riga `DrawerHitRow` (rientrata come il livello
+     1 della barra laterale, `bodyMedium` grigio, due righe al piu'): `FluidSidebarRow` scrive solo un `String`.
+   - «Dalle app»: `FromAppsHitKey` porta titolo e pezzo del `FluidSearchHit`; `highlightsIn` rifa' sui testi della card
+     la stessa regola del pezzo dell'engine (`SearchSnippets.build`: spazi e a capo diventano uno spazio) e riporta ogni
+     intervallo nella domanda, nella risposta o nel titolo. Cercando, la domanda e il nome della chat perdono il
+     grassetto (se no il semibold dell'evidenza non si vedrebbe). Le chat (i turni non stanno nella card) mostrano il
+     pezzo trovato sotto il titolo.
+   - **Senza evidenza:** il titolo della conversazione nel cassetto (`FluidSidebarRow` accetta solo testo semplice) e i
+     risultati di `conversazioni_cerca` (testo per il modello, non UI).
+2. **«Nuova chat» allineata** (02, 04, 09). Il margine in piu' era dell'engine: la testa di `FluidDrawer` ha
+   `padding(horizontal = 20.dp)`, la lista `contentPadding = PaddingValues(horizontal = 8.dp)`. In PampAI la riga esce
+   dal margine della testa di 12 dp per lato (`bleedHorizontally(DrawerHeaderRowBleed)`), il campo di ricerca resta dov'era.
+3. **L'app nella card trovata** (07). Cercando spariscono le intestazioni dei gruppi: ogni card trovata ha in testa
+   l'icona (`AppIconGlyph`, decorativa) e il nome dell'app (`from-apps-found-app-<chiave>`). A campo vuoto non c'e'.
+4. **Il vetro del cassetto** (02, 04, 05, 09). `PampaiRoot` passa a `FluidDrawer` il fondale della chat
+   (`chatBackdrops.chrome`, fondo + corpo) e registra il cassetto in un fondale a parte (`drawerBackdrop`) che usano solo
+   i modali sopra: niente auto-campionamento, come chiede l'engine. L'aspetto (la Perla tagliata netta sul bordo, i
+   suggerimenti leggibili sfocati) e' quello di serie della lastra (`GlassDefaults.panelOptics(overSharpPage = true)`,
+   `FluidDrawer.kt`): **richiesta all'engine** qui sotto, nessuna modifica in PampAI.
+5. Non toccati, come chiesto: i collegamenti sopra i risultati, le due «X» e lo stile diverso dei due campi, i punti
+   della .6b, .6c e .9.
+
+**Richiesta per l'engine (senza numero).** Sul Tab S9 (tema chiaro, 360 dp di cassetto su 753 dp di finestra in
+verticale) la lastra di `FluidDrawer` lascia leggere troppo la pagina: la Perla di Aria, al centro della pagina vuota,
+cade a cavallo del bordo destro del cassetto e dentro si vede come un disco lilla pallido tagliato netto dal bordo; a
+meta' altezza si leggono, sfocati, i suggerimenti della pagina vicino a «OGGI». Il testo del cassetto resta leggibile, ma
+il taglio netto sembra un errore di disegno. Servirebbe una lastra piu' coprente per i pannelli che contengono un elenco
+(piu' smerigliatura o piu' tinta in `GlassDefaults.panelOptics(overSharpPage = true)` per `FluidDrawer`), oppure un
+parametro di `FluidDrawer` per scegliere l'opacita' o le ottiche della lastra. Secondo punto, minore: la testa di
+`FluidDrawer` (20 dp) e la lista (8 dp) hanno margini diversi, quindi una `FluidSidebarRow` messa in `header` non sta
+sul filo delle righe; PampAI la allarga a mano.
+
+**Prove nuove** (nomi < 50 caratteri): `PampaiSearchIndexTest.snippetHighlightsReachSearchHit`,
+`FluidSearchEngineTest.fts4HitCarriesHighlights` (FTS4 vero), `AriaDrawerTabletTest.searchHitSnippetHighlightsWord` e
+`newChatAlignsWithDrawerRows`, `FromAppsSearchUiTest.foundCardsShowTheirApp` e `foundCardHighlightsSearchedWord`;
+`FromAppsSearchUiTest.liveIndexFindsEntryByTyping` controlla anche, con l'indice vero e il refuso «notaro», l'app nella
+card e «notaio» in evidenza; `emptySearchKeepsEveryCardAndTag` che a campo vuoto la riga dell'app non c'e'.
+
+**Una corsa trovata dalla suite** (non dei ritocchi): alla prima corsa completa `chatsAndHugeImportIndexedSafely` e'
+caduta con `NoSuchElementException` in `PampaiSearchIndex.inQueue`: `afterCommit.toList()` (un insieme di
+`ConcurrentHashMap`) legge `size` e poi `first()`, e se il lavoro finisce nel mezzo la ricerca fallisce, anche in
+produzione. Ora la copia e' `ArrayList(afterCommit)` (passa da `toArray()`, che regge le modifiche concorrenti).
+
+**Suite completa** (`:feature-assistant:clean :app:clean :core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun --max-workers=2`, XML vecchi cancellati prima):
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 128 | 1003 | 0 | 0 | 0 |
+| `:feature-assistant` | 42 | 218 | 0 | 0 | 0 |
+| `:app` | 15 | 124 | 0 | 0 | 0 |
+| **Totale** | **185** | **1345** | **0** | **0** | **0** |
+
+Guardie: Room fermo a v14 (nessuno schema nuovo), `engine/` a `5616b73c` e `engine.properties` invariati, nessun
+permesso nuovo, `docs/piano-4.0/piano.md` invariato.

@@ -225,7 +225,10 @@ class PampaiSearchIndex(
   private suspend fun <T> inQueue(block: suspend () -> T): T {
     ensureStarted()
     // Prima le scritture che aspettavano il commit della loro transazione: una ricerca dopo le vede.
-    afterCommit.toList().forEach { it.join() }
+    // La copia passa da `toArray()` della ConcurrentHashMap, che regge i lavori che finiscono mentre si copia. `toList()`
+    // di Kotlin no: con un solo lavoro legge `size` e poi `first()`, e se nel mezzo il lavoro finisce lancia
+    // NoSuchElementException (la suite del 9/12, `chatsAndHugeImportIndexedSafely`).
+    ArrayList(afterCommit).forEach { it.join() }
     val done = CompletableDeferred<T>()
     ops.send(
       Op.Run {
@@ -474,7 +477,12 @@ class PampaiSearchIndex(
           titleHidden = privateTitles.getOrPut(conversationId) { hasPrivateDefaultTitle(conversation, null, priv) }
           if (titleHidden && !match.bodyMatched) continue
         }
-        val snippet = (match.snippet ?: message.text.take(SnippetChars)).trim('…', ' ').replace('\n', ' ')
+        // Ritocchi .6a: le parole trovate (gli intervalli di engine-search) viaggiano col pezzo fino al cassetto.
+        val (snippet, highlights) = if (match.snippet != null) {
+          cleanSnippet(match.snippet, match.snippetHighlights)
+        } else {
+          cleanSnippet(message.text.take(SnippetChars), emptyList())
+        }
         val hit = SearchHit(
           conversationId = conversationId,
           conversationTitle = if (titleHidden) RedactedTitle else conversation.title,
@@ -482,6 +490,7 @@ class PampaiSearchIndex(
           role = MessageRole.entries.firstOrNull { it.name == message.role } ?: MessageRole.USER,
           snippet = snippet,
           atMillis = message.createdAtMillis,
+          snippetHighlights = highlights,
         )
         if (!match.bodyMatched) {
           if (out.size >= limit) continue
