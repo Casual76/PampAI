@@ -69,7 +69,11 @@ class PampaiAssistChatImporter internal constructor(
     require(thread.externalId.isNotBlank()) { "filo senza id" }
     require(thread.turns.isNotEmpty()) { "filo senza turni" }
     val incomingJson = encodeTurns(thread.turns)
-    return store.runImportWrite(callerPackage) { db -> save(db, callerPackage, thread, incomingJson) }
+    val touched = java.util.concurrent.atomic.AtomicReference<String?>(null)
+    val saved = store.runImportWrite(callerPackage) { db -> save(db, callerPackage, thread, incomingJson) { touched.set(it) } }
+    // F12.pampai.6a: il filo confermato (dopo la transazione) entra nell'indice di ricerca di «Dalle app».
+    touched.get()?.let(store::indexImported)
+    return saved
   }
 
   private suspend fun save(
@@ -77,6 +81,7 @@ class PampaiAssistChatImporter internal constructor(
     owner: String,
     thread: AiAssistImportThread,
     incomingJson: String,
+    onWritten: (String) -> Unit,
   ): AiAssistImportSave {
     val chats = db.assistChats()
     val imported = db.assistImportedThreads()
@@ -89,6 +94,7 @@ class PampaiAssistChatImporter internal constructor(
       chats.upsert(newChat(chatId, owner, thread, paired))
       paired.forEach { chats.insertTurn(it) }
       imported.upsert(row(owner, chatId, thread, incomingJson))
+      onWritten(chatId)
       return AiAssistImportSave.Imported
     }
 
@@ -109,6 +115,7 @@ class PampaiAssistChatImporter internal constructor(
         // Stessa chat: `chatId`, strumenti, modello scelto, segno non fidato e origine restano.
         chats.upsert(existingChat.updatedFrom(thread, paired))
         imported.upsert(row(owner, existing.chatId, thread, incomingJson))
+        onWritten(existing.chatId)
         AiAssistImportSave.Imported
       }
       alreadyCovered(stored, thread) -> AiAssistImportSave.AlreadyImported

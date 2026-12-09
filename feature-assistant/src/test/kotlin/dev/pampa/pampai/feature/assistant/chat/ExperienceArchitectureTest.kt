@@ -154,11 +154,10 @@ class ExperienceArchitectureTest {
   @Test fun drawerSearchKeepsNewChatAndGlobalNavigationPositions() {
     rule.setContent { PampaiTheme(EngineSettings()) {
       var query by remember { mutableStateOf("") }
+      // F12.pampai.6a (PA-11): il cassetto e' un FluidDrawer (aperto qui), la cronologia e' la sua lista.
       DrawerWorkspace(query, { query = it }, {}, {}, {}) {
-        LazyColumn(Modifier.weight(1f)) {
-          if (query.isEmpty()) items(70) { Text("Conversazione $it") }
-          else item { Text("Nessun risultato") }
-        }
+        if (query.isEmpty()) items(70) { Text("Conversazione $it") }
+        else item { Text("Nessun risultato") }
       }
     } }
     val labels = listOf("Nuova chat", "Il tuo profilo", "Impostazioni")

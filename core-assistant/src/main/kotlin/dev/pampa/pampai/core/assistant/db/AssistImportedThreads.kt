@@ -69,6 +69,23 @@ data class AssistImportedThreadMeta(
 }
 
 /**
+ * F12.pampai.6a · Un filo importato come lo legge l'indice di ricerca: i metadati e solo l'inizio della fotografia
+ * ([excerpt], al piu' i caratteri chiesti, tagliati da `substr` dentro SQLite). Mai `turnsJson` intero (guardia
+ * `CursorWindow` di F12.pampai.19): anche un filo da 8 MiB si indicizza leggendo poche decine di KB.
+ *
+ * SEC-35: mai `chatId`, titolo o testo in [toString].
+ */
+data class AssistImportedThreadExcerpt(
+  val owner: String,
+  val chatId: String,
+  val title: String,
+  val updatedAtMillis: Long,
+  val excerpt: String?,
+) {
+  override fun toString(): String = "AssistImportedThreadExcerpt(updatedAt=$updatedAtMillis, chars=${excerpt?.length ?: 0})"
+}
+
+/**
  * F12.pampai.19 · I fili importati (`assist_imported_threads`). Nessuna query seleziona l'intera colonna `turnsJson`
  * (che puo' arrivare a 8 MiB secondo P-04, superando i 2 MiB della `CursorWindow` Android): si leggono prima i metadati
  * ([getMeta], [metaByChatId], [metaByOwner]) e poi il JSON a fette con [turnsSlice].
@@ -98,6 +115,16 @@ interface AssistImportedThreadDao {
       "FROM assist_imported_threads WHERE owner = :owner ORDER BY createdAtMillis ASC, externalId ASC",
   )
   suspend fun metaByOwner(owner: String): List<AssistImportedThreadMeta>
+
+  /**
+   * F12.pampai.6a · Per l'indice di ricerca: i metadati e i primi [chars] caratteri della fotografia, tagliati da `substr`
+   * in SQLite (proiezione leggera: mai `turnsJson` intero, anche su una riga oltre i 2 MiB della `CursorWindow`).
+   */
+  @Query(
+    "SELECT owner, chatId, title, updatedAtMillis, substr(turnsJson, 1, :chars) AS excerpt " +
+      "FROM assist_imported_threads WHERE chatId = :chatId",
+  )
+  suspend fun excerptByChatId(chatId: String, chars: Int): AssistImportedThreadExcerpt?
 
   /** Fetta 1-based in caratteri Unicode (`substr` SQLite), sempre sotto il limite di `CursorWindow`. */
   @Query("SELECT substr(turnsJson, :offset, :limit) FROM assist_imported_threads WHERE owner = :owner AND externalId = :externalId")

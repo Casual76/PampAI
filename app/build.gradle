@@ -157,6 +157,8 @@ android {
 dependencies {
   implementation project(':core-assistant')
   implementation project(':feature-assistant')
+  // F12.pampai.6a (PA-07): `FluidAriaWarmUp` nella pagina d'avvio e le risorse della Perla (icona, tile).
+  implementation project(':engine-ai-ui')
   implementation project(':engine-config')
   implementation project(':engine-update')
 

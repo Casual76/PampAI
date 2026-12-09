@@ -39,6 +39,7 @@ import dev.pampa.pampai.core.assistant.startup.FreshStart
 import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import dev.pampa.pampai.feature.assistant.EntryRequest
+import dev.antigravity.fluidengine.aiui.aria.FluidAriaWarmUp
 import dev.pampa.pampai.feature.assistant.PampaiRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import javax.inject.Inject
@@ -141,6 +142,9 @@ class MainActivity : ComponentActivity() {
       // Vero mentre «Ricomincia» lavora: i pulsanti si spengono, e un secondo tocco non parte.
       var switching by remember { mutableStateOf(false) }
       PampaiTheme(settings = engine) {
+        // F12.pampai.6a (PA-07, NB3): precompila il programma AGSL della Perla fuori schermo e a finestra ferma, sia
+        // durante StartupPage sia negli avvii a caldo (non disegna, non occupa spazio, non tocca il database).
+        FluidAriaWarmUp()
         val screen = startupScreen(startup, waitedLong)
         if (screen == StartupScreen.Ready) {
           Box(Modifier.fillMaxSize()) {

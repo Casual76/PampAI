@@ -92,6 +92,13 @@ class AssistViewModelsTest {
 
     override suspend fun get(requestId: String): AssistHistoryEntity? = rows.value.firstOrNull { it.requestId == requestId }
 
+    // F12.pampai.6a: le letture dell'indice di ricerca.
+    override suspend fun requestIds(): List<String> = rows.value.map { it.requestId }
+
+    override suspend fun count(): Int = rows.value.size
+
+    override suspend fun latestAppName(app: String): String? = rows.value.filter { it.app == app }.maxByOrNull { it.atMillis }?.appName
+
     override fun observeAll(): Flow<List<AssistHistoryEntity>> {
       observeAllCalls++
       return rows

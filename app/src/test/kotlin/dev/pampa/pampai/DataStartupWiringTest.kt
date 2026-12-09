@@ -98,6 +98,37 @@ class DataStartupWiringTest {
     assertTrue("il worker delle copie prende subito: $eager. Va reso pigro e usato dopo l'avvio dei dati", eager.isEmpty())
   }
 
+  /**
+   * F12.pampai.6a · La ricerca (`engine-search`) e' pigra: chi la riceve la tiene dietro `dagger.Lazy`, e costruirla non
+   * apre ne' Room ne' gli indici (la fila legge Room solo dopo `DataStartup.usable`).
+   */
+  @Test
+  fun searchStaysLazyUntilDataStartup() {
+    val engine = dev.pampa.pampai.core.assistant.search.PampaiSearchEngine::class.java
+    val provider = dev.pampa.pampai.feature.assistant.search.PampaiSearchModule::class.java.declaredMethods.single { it.name == "searchEngine" }
+    val allowed = setOf(
+      android.content.Context::class.java,
+      dagger.Lazy::class.java,
+      DataStartup::class.java,
+      dev.pampa.pampai.feature.assistant.search.FluidPampaiSearchBackends::class.java,
+    )
+    assertTrue("la ricerca prende subito ${provider.parameterTypes.map { it.simpleName }}", provider.parameterTypes.all { it in allowed })
+    val backends = dev.pampa.pampai.feature.assistant.search.FluidPampaiSearchBackends::class.java.declaredConstructors
+      .single { it.isAnnotationPresent(Inject::class.java) }
+    assertTrue(backends.parameterTypes.toList() == listOf(android.content.Context::class.java))
+    // Chi scrive nell'indice lo prende solo dietro dagger.Lazy: mai il motore (e quindi Room) costruendo se stesso.
+    listOf(
+      dev.pampa.pampai.core.assistant.db.ConversationsRepository::class.java,
+      dev.pampa.pampai.core.assistant.assist.AssistHistoryStore::class.java,
+      dev.pampa.pampai.core.assistant.assist.files.AssistChatStore::class.java,
+      dev.pampa.pampai.feature.assistant.assist.FromAppsViewModel::class.java,
+    ).forEach { clazz ->
+      val ctor = clazz.declaredConstructors.single { it.isAnnotationPresent(Inject::class.java) }
+      assertTrue("${clazz.simpleName} inietta la ricerca subito", engine !in ctor.parameterTypes)
+      assertTrue("${clazz.simpleName} prende la ricerca dietro dagger.Lazy", ctor.genericParameterTypes.any { it.typeName.contains(engine.name) && it.typeName.startsWith("dagger.Lazy") })
+    }
+  }
+
   /** PA-22 (Opus #1, Sol #1): nessun costruttore @Inject della catena `PampaiAssistHosting.hostLazy` apre Room. */
   @Test
   fun assistHostPartsDoNotOpenDb() {

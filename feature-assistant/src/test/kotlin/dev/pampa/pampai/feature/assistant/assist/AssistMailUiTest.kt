@@ -85,6 +85,7 @@ class AssistMailUiTest {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         FromAppsScreen(
+          search = null, searchQuery = "", searchHits = null, searchFailed = false, searchOpen = false, onShowAll = {},
           groups = listOf(FromAppsGroup(MAIL, "Pampa Mail", icon = null, entries = listOf(untrusted, trusted))),
           diagnostics = emptyList(),
           onBack = {},

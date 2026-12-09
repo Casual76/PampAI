@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  F12.pampai.6a (PA-07) · Lo strato in un colore solo delle build di prova (icone a tema di Android 13+): la sagoma della
+  Perla (fluid_aria_launcher_monochrome di engine-ai-ui) col segno «prova». Il fondo da cantiere li' sparisce, il segno no.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+  <item android:drawable="@drawable/fluid_aria_launcher_monochrome" />
+  <item android:drawable="@drawable/ic_launcher_prova_badge" />
+</layer-list>

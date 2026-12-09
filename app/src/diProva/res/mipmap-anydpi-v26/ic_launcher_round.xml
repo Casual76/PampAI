@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- L'icona tonda delle build di prova: la stessa di ic_launcher.xml in questa cartella. -->
+<!--
+  F12.pampai.6a (PA-07) · L'icona delle build di prova (debug e prova): il fondo da cantiere a strisce, la Perla di Aria
+  col segno «prova» sopra, e lo stesso nelle icone a tema (lo strato in un colore solo). Due icone uguali si confondono:
+  questa si riconosce anche di sfuggita.
+-->
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
   <background android:drawable="@drawable/ic_launcher_background" />
   <foreground android:drawable="@drawable/ic_launcher_foreground_prova" />
-  <monochrome android:drawable="@drawable/ic_launcher_foreground_prova" />
+  <monochrome android:drawable="@drawable/ic_launcher_monochrome_prova" />
 </adaptive-icon>

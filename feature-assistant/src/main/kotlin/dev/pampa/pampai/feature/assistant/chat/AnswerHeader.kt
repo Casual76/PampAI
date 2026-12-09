@@ -7,6 +7,8 @@ import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
@@ -42,7 +45,8 @@ internal sealed interface AnswerHeaderState {
   /** Quale posto occupa: il crossfade scatta fra posti diversi, non a ogni nuovo testo di stato. */
   val slot: Int
 
-  data class Status(val text: String) : AnswerHeaderState {
+  /** [live]: lo stato dell'assistente, per la Perla piccola accanto al testo (F12.pampai.6a). */
+  data class Status(val text: String, val live: AssistantState? = null) : AnswerHeaderState {
     override val slot = 0
   }
 
@@ -80,9 +84,9 @@ internal fun rememberAnswerHeader(live: AssistantState?, run: Run?, provider: Pr
     holdOver = true
   }
   return when {
-    status != null -> AnswerHeaderState.Status(status)
+    status != null -> AnswerHeaderState.Status(status, live)
     run != null && runHasSteps(run) -> AnswerHeaderState.Steps(run)
-    awaitingRun && !holdOver ->memo.last?.let { AnswerHeaderState.Status(it) } ?: AnswerHeaderState.None
+    awaitingRun && !holdOver -> memo.last?.let { AnswerHeaderState.Status(it, live) } ?: AnswerHeaderState.None
     else -> AnswerHeaderState.None
   }
 }
@@ -109,14 +113,23 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     label = "answerHeader",
   ) { shown ->
     when (shown) {
-      is AnswerHeaderState.Status -> Text(
-        text = shown.text,
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.Medium,
+      is AnswerHeaderState.Status -> Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         // Lo stesso spazio sotto della traccia (RunSteps): scambiandosi, il testo sotto non si muove.
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }.padding(bottom = 8.dp),
-      )
+        modifier = Modifier.padding(bottom = 8.dp),
+      ) {
+        // F12.pampai.6a (PA-07): la Perla piccola, muta (la riga di stato accanto lo dice gia' a TalkBack), animata
+        // solo mentre Aria lavora. E' la sola Perla della pagina: i messaggi chiusi non hanno la riga di stato.
+        AriaStatusMark(live = shown.live)
+        Text(
+          text = shown.text,
+          style = MaterialTheme.typography.bodyMedium,
+          color = MaterialTheme.colorScheme.primary,
+          fontWeight = FontWeight.Medium,
+          modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+      }
       is AnswerHeaderState.Steps -> RunSteps(shown.run)
       AnswerHeaderState.None -> Unit
     }

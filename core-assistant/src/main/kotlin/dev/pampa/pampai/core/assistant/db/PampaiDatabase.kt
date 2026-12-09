@@ -199,6 +199,10 @@ interface ConversationDao {
   @Query("SELECT COUNT(*) FROM conversations WHERE `temporary` = 0")
   fun observeCount(): Flow<Int>
 
+  /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): mai le temporanee. */
+  @Query("SELECT id FROM conversations WHERE `temporary` = 0 ORDER BY id ASC")
+  suspend fun searchableIds(): List<Long>
+
   /** Gli id delle temporanee da buttare: i loro messaggi, allegati e passaggi li toglie il repository. */
   @Query("SELECT id FROM conversations WHERE `temporary` = 1")
   suspend fun temporaryIds(): List<Long>
@@ -259,8 +263,16 @@ interface MessageDao {
   @Query("SELECT * FROM messages WHERE id = :id")
   suspend fun get(id: Long): MessageEntity?
 
-  @Query("SELECT * FROM messages WHERE text LIKE '%' || :query || '%' ORDER BY createdAtMillis DESC LIMIT :limit")
-  suspend fun search(query: String, limit: Int): List<MessageEntity>
+  /**
+   * F12.pampai.6a · Quanti messaggi la ricerca (`engine-search`, `PampaiSearchIndex`) deve avere nell'indice: quelli
+   * conclusi e non vuoti delle conversazioni che non sono temporanee. La ricerca nel testo non passa piu' di qui (niente
+   * `LIKE`): l'indice e' una copia derivata da Room, e questo numero dice all'avvio se e' rimasto indietro.
+   */
+  @Query(
+    "SELECT COUNT(*) FROM messages m INNER JOIN conversations c ON c.id = m.conversationId " +
+      "WHERE c.`temporary` = 0 AND m.status = :done AND length(m.text) > 0",
+  )
+  suspend fun countSearchable(done: String): Int
 
   @Insert
   suspend fun insert(entity: MessageEntity): Long

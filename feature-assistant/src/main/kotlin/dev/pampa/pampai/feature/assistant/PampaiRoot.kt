@@ -5,22 +5,11 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.DrawerValue
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalDrawerSheet
-import androidx.compose.material3.ModalNavigationDrawer
-import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -30,30 +19,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
-import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
+import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationHost
-import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidScrollToTopBus
-import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
 import dev.antigravity.fluidengine.ui.fluid.ProvideFluidChrome
+import dev.antigravity.fluidengine.ui.fluid.fluidDrawerObscured
 import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.rememberCombinedGlassBackdrop
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidChromeController
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidNotificationHostState
@@ -137,9 +126,15 @@ data class EntryRequest(
 )
 
 /**
+ * F12.pampai.6a · Quello che la home da' al cassetto, che sta alla radice e non nella home: aprire una conversazione e
+ * cominciarne una nuova passano dalla chat (il suo `ChatViewModel`), che la home registra finche' e' composta.
+ */
+internal class HomeDrawerActions(val open: (Long) -> Unit, val newChat: () -> Unit)
+
+/**
  * La radice dell'app: `FluidNavHost`, le pagine del design system (opache, da destra, il back sotto
- * il dito: una pagina in arrivo non sfuma mai), e sopra di lui — sopra ogni pagina e sopra il cassetto —
- * l'unico host dei modali e delle notifiche.
+ * il dito: una pagina in arrivo non sfuma mai), poi il cassetto delle conversazioni (`FluidDrawer`, PA-11), e sopra
+ * di loro — sopra ogni pagina e sopra il cassetto — l'unico host dei modali e delle notifiche.
  *
  * Un host solo, qui, perche' un modale che una pagina o un cassetto possono coprire non e' un
  * modale: con l'host dentro la home il selettore del modello nelle impostazioni non trovava
@@ -162,6 +157,12 @@ fun PampaiRoot(
   val chatBackdrops = rememberChatBackdrops()
   val drawerBackdrop = rememberGlassBackdrop()
   val homeBackdrop = rememberCombinedGlassBackdrop(chatBackdrops.chrome, drawerBackdrop)
+  // F12.pampai.6a (PA-11): il cassetto e' della radice, sempre composto, anche sul tablet (mai un pannello fisso).
+  val drawerState = rememberFluidDrawerState()
+  var homeDrawer by remember { mutableStateOf<HomeDrawerActions?>(null) }
+  val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
+  // Il cassetto e' della home: una pagina che le arriva sopra (una richiesta da fuori, un chip) lo chiude.
+  LaunchedEffect(currentRoute) { if (currentRoute != null && currentRoute != Routes.Home) drawerState.close() }
   // Una FluidScreen davanti (impostazioni, consumi, consenso) si registra da se' nel chrome;
   // quando nessuna e' registrata siamo nella home, che ha una shell propria e non si registra.
   val rootBackdrop = chrome.activeBackdrop.value ?: homeBackdrop
@@ -197,7 +198,8 @@ fun PampaiRoot(
   ) {
     Box(Modifier.fillMaxSize()) {
       ProvideFluidChrome(controller = chrome, bottomInset = 0.dp, scrollToTop = scrollToTop) {
-        Box(Modifier.fillMaxSize().fluidGlassModalObscured()) {
+        // Sotto il cassetto aperto pagina e barra non si raggiungono con TalkBack (`fluidDrawerObscured`).
+        Box(Modifier.fillMaxSize().fluidGlassModalObscured().fluidDrawerObscured(drawerState)) {
           // Le pagine sono quelle del design system: opache, da destra, con la pagina sotto che
           // arretra di un terzo, e il back che tiene la pagina sotto il dito (mai il progresso del
           // gesto di sistema passato per un easing, che la portava a mezzo schermo a un quinto).
@@ -220,7 +222,13 @@ fun PampaiRoot(
                   navController.navigate(Routes.FromApps)
                 },
                 backdrops = chatBackdrops,
-                drawerBackdrop = drawerBackdrop,
+                drawerState = drawerState,
+                registerDrawer = { actions ->
+                  homeDrawer = actions
+                  // Solo la home che l'ha registrata la toglie: quella che arriva dopo non resta senza.
+                  val unregister: () -> Unit = { if (homeDrawer === actions) homeDrawer = null }
+                  unregister
+                },
               )
             }
             composable(Routes.Consent) { ConsentRoute(onBack = { navController.popBackStack() }) }
@@ -277,6 +285,29 @@ fun PampaiRoot(
           }
         }
       }
+      // F12.pampai.6a (PA-11): il cassetto delle conversazioni, dopo le pagine (le copre) e prima degli host dei modali e
+      // delle notifiche (il menu di una riga gli sta sopra). Sempre composto: chiuso non disegna e non prende tocchi.
+      // Rifrange la chat (mai se stesso: niente auto-campionamento); il contenitore lo registra in `drawerBackdrop`,
+      // cosi' un menu aperto sopra il cassetto rifrange il cassetto e non la chat dietro, e applica
+      // `fluidGlassModalObscured()` (B1) cosi' TalkBack non raggiunge le righe del cassetto sotto un menu o dialogo.
+      Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)) {
+        AriaDrawer(
+          state = drawerState,
+          backdrop = chatBackdrops.chrome,
+          onOpen = { id -> homeDrawer?.open?.invoke(id) },
+          onNewChat = { homeDrawer?.newChat?.invoke() },
+          onOpenSettings = { navController.navigate(Routes.Settings) },
+          onOpenUsage = { navController.navigate(Routes.Usage) },
+          onOpenMemory = { navController.navigate(Routes.Profile) },
+          onOpenMemoryPage = { navController.navigate(Routes.Memory) },
+          onOpenReminders = { navController.navigate(Routes.Reminders) },
+          onOpenFromApps = {
+            assistEntryApp = null
+            navController.navigate(Routes.FromApps)
+          },
+          enabled = homeDrawer != null,
+        )
+      }
       // Sopra il NavHost e sopra il cassetto. Ogni portal — il selettore del modello nelle
       // impostazioni, il menu di una conversazione, il "+" del composer — lo trova dal local.
       FluidGlassModalHost(state = modalHost, backdrop = rootBackdrop)
@@ -299,19 +330,24 @@ private fun Home(
   onConsumed: (EntryRequest) -> Unit,
   onOpenFromApps: () -> Unit,
   backdrops: ChatBackdrops,
-  drawerBackdrop: GlassBackdropState,
+  drawerState: FluidDrawerState,
+  registerDrawer: (HomeDrawerActions) -> () -> Unit,
   chat: ChatViewModel = hiltViewModel(),
 ) {
   val context = LocalContext.current
-  val drawer = rememberDrawerState(DrawerValue.Closed)
   val scope = rememberCoroutineScope()
+  // Il cassetto (alla radice) apre e comincia le conversazioni passando da questa chat, finche' c'e'.
+  DisposableEffect(chat) {
+    val unregister = registerDrawer(HomeDrawerActions(open = chat::open, newChat = chat::newConversation))
+    onDispose { unregister() }
+  }
 
   // Una notifica, una scorciatoia, il tasto di accensione tenuto premuto dentro l'app: si apre la
   // conversazione chiesta (o la voce, in quella aperta).
   EntryRequestEffect(
     entry = entry,
     onConsumed = onConsumed,
-    onCloseDrawer = { scope.launch { drawer.close() } },
+    onCloseDrawer = { drawerState.close() },
     acceptHandoff = chat::acceptHandoff,
     openSettingsSection = navController::openSettingsSection,
     openConversation = chat::open,
@@ -342,63 +378,17 @@ private fun Home(
     }
   }
 
-  ModalNavigationDrawer(
-    drawerState = drawer,
-    drawerContent = {
-      BoxWithConstraints {
-      ModalDrawerSheet(
-        drawerState = drawer,
-        // Il colore lo dipinge il Box qui sotto, dentro la registrazione del vetro; il foglio
-        // resta un ritaglio (la forma) e basta. Gli inset li gestisce AriaDrawer da se', cosi'
-        // il fondo copre anche la barra di stato invece di fermarsi sotto.
-        drawerContainerColor = Color.Transparent,
-        drawerShape = ContinuousCornerShape(topEnd = FluidRadius.Sheet, bottomEnd = FluidRadius.Sheet),
-        windowInsets = WindowInsets(0, 0, 0, 0),
-        modifier = Modifier.width(minOf(maxWidth * 0.86f, 360.dp)),
-      ) {
-        // Sorgente prima e fondo dopo: il menu che si apre sopra il cassetto rifrange il cassetto,
-        // non la chat dietro, e non campiona testo su trasparenza.
-        //
-        // `focusable()` sul contenitore: aprendosi, il cassetto di Material 3 porta il fuoco al suo
-        // primo elemento che lo accetta, e senza questo era il campo di ricerca — la tastiera si
-        // apriva da sola e restava aperta anche dopo aver scelto una conversazione. Cosi' il fuoco
-        // si ferma sul cassetto, e con una tastiera fisica Tab entra poi nelle righe.
-        Box(
-          Modifier
-            .fillMaxSize()
-            .focusable()
-            .glassBackdropSource(drawerBackdrop)
-            .background(MaterialTheme.colorScheme.surface),
-        ) {
-          AriaDrawer(
-            onOpenConversation = { scope.launch { drawer.close() } },
-            onOpenSettings = { scope.launch { drawer.close() }; navController.navigate(Routes.Settings) },
-            onOpenUsage = { scope.launch { drawer.close() }; navController.navigate(Routes.Usage) },
-            onOpen = chat::open,
-            onNewChat = chat::newConversation,
-            onOpenMemory = { scope.launch { drawer.close() }; navController.navigate(Routes.Profile) },
-            onOpenMemoryPage = { scope.launch { drawer.close() }; navController.navigate(Routes.Memory) },
-            onOpenReminders = { scope.launch { drawer.close() }; navController.navigate(Routes.Reminders) },
-            onOpenFromApps = { scope.launch { drawer.close() }; onOpenFromApps() },
-          )
-        }
-      }
-      }
-    },
-  ) {
-    // Niente `fluidGlassModalObscured` qui: lo mette la radice attorno al NavHost, e copre anche
-    // il cassetto.
-    ChatRoute(
-      bottomInset = 0.dp,
-      backdrops = backdrops,
-      onChip = onChip,
-      onOpenMenu = { scope.launch { drawer.open() } },
-      onOpenSettings = { navController.openSettingsSection("chiavi") },
-      onOpenConsent = { navController.navigate(Routes.Consent) },
-      onOpenMemory = { navController.navigate(Routes.Memory) },
-      viewModel = chat,
-    )
-  }
+  // PA-11: il cassetto non e' piu' qui dentro ma alla radice (`AriaDrawer` su `FluidDrawer`), anche sul tablet.
+  ChatRoute(
+    bottomInset = 0.dp,
+    backdrops = backdrops,
+    onChip = onChip,
+    onOpenMenu = { drawerState.open() },
+    onOpenSettings = { navController.openSettingsSection("chiavi") },
+    onOpenConsent = { navController.navigate(Routes.Consent) },
+    onOpenMemory = { navController.navigate(Routes.Memory) },
+    viewModel = chat,
+  )
 }
 
 /**

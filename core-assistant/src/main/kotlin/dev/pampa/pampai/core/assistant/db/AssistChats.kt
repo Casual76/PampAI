@@ -110,6 +110,19 @@ data class AssistPendingFileDeleteEntity(
   override fun toString(): String = "AssistPendingFileDeleteEntity(attempts=$attempts, error=$lastErrorKind)"
 }
 
+/**
+ * F12.pampai.6a · Un turno di una chat come lo legge l'indice di ricerca: domanda e risposta **tagliate in SQL**
+ * (`substr`), cosi' anche un turno enorme non riempie mai una `CursorWindow` (la guardia di F12.pampai.19).
+ */
+data class AssistChatTurnExcerpt(
+  val origin: String,
+  val question: String,
+  val answer: String,
+) {
+  /** Mai testi nei log (SEC-35). */
+  override fun toString(): String = "AssistChatTurnExcerpt(origin=$origin)"
+}
+
 /** F12.pampai.4b · Le chat delle altre app, i loro turni e le cancellazioni da riprovare. */
 @Dao
 interface AssistChatDao {
@@ -218,6 +231,36 @@ interface AssistChatDao {
 
   @Query("DELETE FROM assist_chat_turns WHERE chatId = :chatId")
   suspend fun deleteTurns(chatId: String)
+
+  /** F12.pampai.6a · Gli id delle chat pronte, per l'indice di ricerca (`PampaiSearchIndex`). */
+  @Query("SELECT chatId FROM assist_chats WHERE ready = 1 ORDER BY createdAtMillis ASC, chatId ASC")
+  suspend fun chatIds(): List<String>
+
+  /** F12.pampai.6a · Quante chat pronte: l'indice di ricerca confronta il suo conto all'avvio. */
+  @Query("SELECT COUNT(*) FROM assist_chats WHERE ready = 1")
+  suspend fun count(): Int
+
+  /**
+   * F12.pampai.6a · I turni della chat per l'indice di ricerca, al piu' [limit], con domanda e risposta tagliate a
+   * [chars] caratteri **dentro SQLite** (mai una riga intera in una `CursorWindow`).
+   */
+  @Query(
+    "SELECT origin, substr(question, 1, :chars) AS question, substr(answer, 1, :chars) AS answer " +
+      "FROM assist_chat_turns WHERE chatId = :chatId ORDER BY seq ASC, id ASC LIMIT :limit",
+  )
+  suspend fun turnExcerpts(chatId: String, chars: Int, limit: Int): List<AssistChatTurnExcerpt>
+
+  /**
+   * F12.pampai.6a (B3) · I turni locali scritti in PampAI («Continua in PampAI», `origin != :excludedOrigin`),
+   * filtrati **in SQL** cosi' un filo importato con oltre [limit] turni dell'app non taglia mai fuori i turni locali;
+   * domanda e risposta tagliate a [chars] caratteri dentro SQLite (guardia `CursorWindow`).
+   */
+  @Query(
+    "SELECT origin, substr(question, 1, :chars) AS question, substr(answer, 1, :chars) AS answer " +
+      "FROM assist_chat_turns WHERE chatId = :chatId AND origin != :excludedOrigin " +
+      "ORDER BY seq DESC, id DESC LIMIT :limit",
+  )
+  suspend fun localTurnExcerpts(chatId: String, excludedOrigin: String, chars: Int, limit: Int): List<AssistChatTurnExcerpt>
 
   @Query("SELECT * FROM assist_pending_deletes WHERE path = :path")
   suspend fun pending(path: String): AssistPendingFileDeleteEntity?
