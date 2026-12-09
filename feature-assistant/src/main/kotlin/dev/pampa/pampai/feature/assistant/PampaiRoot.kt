@@ -152,20 +152,26 @@ fun PampaiRoot(
   val scrollToTop = remember { FluidScrollToTopBus() }
   val modalHost = rememberFluidGlassModalHostState()
   val notificationHost = rememberFluidNotificationHostState()
-  // Le registrazioni della chat salgono qui, e il cassetto ne diventa una: sta davanti alla chat,
-  // e un menu aperto sopra di lui deve rifrangere lui.
+  // Il fondale della chat sale qui, e il cassetto ha una registrazione sua: sta davanti alla chat, e un menu aperto sopra
+  // di lui deve rifrangere lui.
   val chatBackdrops = rememberChatBackdrops()
   val drawerBackdrop = rememberGlassBackdrop()
-  val homeBackdrop = rememberCombinedGlassBackdrop(chatBackdrops.chrome, drawerBackdrop)
   // F12.pampai.6a (PA-11): il cassetto e' della radice, sempre composto, anche sul tablet (mai un pannello fisso).
   val drawerState = rememberFluidDrawerState()
   var homeDrawer by remember { mutableStateOf<HomeDrawerActions?>(null) }
   val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
   // Il cassetto e' della home: una pagina che le arriva sopra (una richiesta da fuori, un chip) lo chiude.
   LaunchedEffect(currentRoute) { if (currentRoute != null && currentRoute != Routes.Home) drawerState.close() }
-  // Una FluidScreen davanti (impostazioni, consumi, consenso) si registra da se' nel chrome;
-  // quando nessuna e' registrata siamo nella home, che ha una shell propria e non si registra.
-  val rootBackdrop = chrome.activeBackdrop.value ?: homeBackdrop
+  // F12.pampai.6b1 (§ 1.3, R-6): anche la chat e' una FluidScreen e si registra nel chrome come le altre pagine, quindi
+  // `activeBackdrop` e' la pagina davanti: la pila canvas + corpo della chat quando la home e' davanti. Le tre garanzie:
+  // 1. il cassetto rifrange la pagina della chat (messaggi compresi), mai se stesso;
+  // 2. un menu aperto sopra il cassetto rifrange il cassetto (`drawerBackdrop`);
+  // 3. modali e notifiche sopra la chat rifrangono la chat; sulle altre pagine rifrangono quella pagina.
+  // Il primo fotogramma, prima che la chat si registri, c'e' solo il fondale.
+  val active = chrome.activeBackdrop.value
+  val chatStack = active ?: chatBackdrops.canvas
+  val homeBackdrop = rememberCombinedGlassBackdrop(chatStack, drawerBackdrop)
+  val rootBackdrop = if (currentRoute == Routes.Home) homeBackdrop else chatStack
 
   // Ogni richiesta da fuori si consuma una volta sola. La home esce dalla composizione quando
   // un'altra rotta le sta sopra, e rientrando rilancerebbe l'ultima richiesta come fosse nuova.
@@ -293,7 +299,8 @@ fun PampaiRoot(
       Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)) {
         AriaDrawer(
           state = drawerState,
-          backdrop = chatBackdrops.chrome,
+          // Il cassetto rifrange la chat, mai se stesso.
+          backdrop = chatStack,
           onOpen = { id -> homeDrawer?.open?.invoke(id) },
           onNewChat = { homeDrawer?.newChat?.invoke() },
           onOpenSettings = { navController.navigate(Routes.Settings) },

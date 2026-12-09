@@ -100,7 +100,7 @@ class ContextRingUiTest {
         SessionModalRoot(1L) {
           Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             Box(Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
-              Composer(backdrop = rememberChatBackdrops().chrome, state = ui.value, composer = rememberComposerState())
+              Composer(backdrop = rememberChatBackdrops().canvas, state = ui.value, composer = rememberComposerState())
             }
           }
         }

@@ -47,6 +47,8 @@ internal class ChatVmFixture(
   pampai: PampaiSettings = PampaiSettings(),
   /** Lo stato del runtime quando il ViewModel nasce (una risposta gia' finita, per «tornare nella chat»). */
   initial: AssistantState = AssistantState.Idle,
+  /** La conversazione aperta e' temporanea. */
+  temporary: Boolean = false,
 ) {
   val runtimeState = MutableStateFlow<AssistantState>(initial)
   val active = MutableStateFlow(conversationId)
@@ -62,18 +64,20 @@ internal class ChatVmFixture(
   val conversations = mockk<ConversationsRepository>(relaxed = true).also { repo ->
     every { repo.observeConversation(any()) } answers {
       val id = firstArg<Long>()
-      flowOf(conversation(id))
+      flowOf(conversation(id, temporary))
     }
     every { repo.observeMessages(any()) } returns messages
     every { repo.observeRuns(any()) } returns runs
     coEvery { repo.message(any()) } answers { messages.value.firstOrNull { it.id == firstArg<Long>() } }
-    coEvery { repo.conversation(any()) } answers { conversation(firstArg()) }
+    coEvery { repo.conversation(any()) } answers { conversation(firstArg(), temporary) }
   }
 
   val runtime = mockk<AssistantRuntime>(relaxed = true).also { rt ->
     val selection = mockk<ModelSelection>(relaxed = true)
     every { selection.state } returns MutableStateFlow(ModelPickerState())
     every { selection.loaded } returns MutableStateFlow(true)
+    every { selection.imageChoiceNeeded } returns MutableStateFlow(false)
+    every { selection.activeAttempt } returns MutableStateFlow(null)
     every { rt.modelSelection } returns selection
     every { rt.state } returns runtimeState
     every { rt.activeConversationId } returns active
@@ -81,6 +85,10 @@ internal class ChatVmFixture(
     every { rt.pendingConfirmation } returns pending
     every { rt.voiceEvents } returns MutableSharedFlow()
     every { rt.speaking } returns speaking
+    every { rt.micLevel } returns MutableStateFlow(dev.antigravity.fluidengine.ai.orchestrator.MicLevel())
+    every { rt.partialTranscript } returns MutableStateFlow(null)
+    every { rt.lastMode } returns MutableStateFlow(AskMode.TEXT)
+    every { rt.sttState } returns MutableStateFlow(dev.pampa.pampai.core.assistant.voice.SttState.Idle)
     every { rt.isBusy } answers { runtimeState.value.isBusy }
     every { rt.appInForeground } answers { foreground }
     every { rt.requestGeneration } returns 1L
