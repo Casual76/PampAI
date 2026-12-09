@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -101,27 +102,23 @@ internal fun MessageSlot(message: Message, cut: Boolean = false, content: @Compo
   seen[message.id] = message
   // F12.pampai.6b1 (C1, § 3.1): la versione che sta nascendo ([cut], la risposta di «Rigenera») taglia: la vecchia sparisce
   // e la nuova parte dal vuoto, mai le due insieme. Le frecce ‹ › (una versione gia' scritta) sfumano come prima. Col moto
-  // ridotto il cambio e' immediato. Anche con le transizioni nulle `AnimatedContent` tiene la versione che esce per il
-  // fotogramma della transizione: qui chi esce, quando si taglia, non si disegna affatto.
-  val immediate = reducedMotion || cut
+  // ridotto il cambio e' immediato. Il taglio non passa da `AnimatedContent`: anche con le transizioni nulle tiene la
+  // versione che esce per il fotogramma della transizione (e quella nuova arriva un fotogramma dopo). Qui il posto cambia
+  // contenuto di colpo, con la chiave del messaggio.
+  if (reducedMotion || cut) {
+    key(message.id) { content(message) }
+    return
+  }
   AnimatedContent(
     targetState = message.id,
-    transitionSpec = { slotTransition(immediate) },
+    transitionSpec = { slotTransition() },
     label = "messageSlot",
-  ) { id ->
-    if (immediate && id != message.id) return@AnimatedContent
-    content(if (id == message.id) message else seen[id] ?: message)
-  }
+  ) { id -> content(if (id == message.id) message else seen[id] ?: message) }
 }
 
-private fun AnimatedContentTransitionScope<Long>.slotTransition(immediate: Boolean): ContentTransform =
-  if (immediate) {
-    // Nemmeno la misura scivola: la versione nuova prende il suo posto di colpo.
-    (EnterTransition.None togetherWith ExitTransition.None) using null
-  } else {
-    fadeIn(FluidMotion.crossFade()) togetherWith fadeOut(FluidMotion.crossFade()) using
-      SizeTransform(clip = true) { _, _ -> FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy) }
-  }
+private fun AnimatedContentTransitionScope<Long>.slotTransition(): ContentTransform =
+  fadeIn(FluidMotion.crossFade()) togetherWith fadeOut(FluidMotion.crossFade()) using
+    SizeTransform(clip = true) { _, _ -> FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy) }
 
 /**
  * La chiave del posto di un messaggio nella lista: il padre e il ruolo, non l'id. Le versioni di

@@ -53,6 +53,7 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 class ChatBubblesTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
@@ -131,6 +132,25 @@ class ChatBubblesTest {
     assertTrue("alla destra delle frecce", pencil.left >= arrows.right - 1)
   }
 
+  /** Un cambio di stato fatto dalla prova, con l'orologio fermo: le notifiche dello snapshot e i fotogrammi a mano. */
+  private fun change(block: () -> Unit) {
+    rule.runOnUiThread(block)
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+  }
+
+  private fun texts(text: String) = rule.onAllNodes(androidx.compose.ui.test.hasText(text)).fetchSemanticsNodes().size
+
+  /** I fotogrammi finche' [text] compare; ad ogni fotogramma [frame] guarda la pagina. */
+  private fun framesUntil(text: String, frame: () -> Unit = {}) {
+    repeat(30) {
+      if (texts(text) == 0) {
+        rule.mainClock.advanceTimeByFrame()
+        frame()
+      }
+    }
+    assertTrue("«$text» non e' mai comparso", texts(text) > 0)
+  }
+
   @Test
   fun regenerateCutsArrowsCrossfade() {
     var message by mutableStateOf(ChatVmFixture.answer(11, 10, "Risposta vecchia"))
@@ -143,18 +163,21 @@ class ChatBubblesTest {
     }
     rule.mainClock.advanceTimeBy(100)
     // «Rigenera»: la versione viva che nasce taglia, nessun fotogramma con le due.
-    message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.PENDING)
-    rule.mainClock.advanceTimeByFrame()
-    rule.mainClock.advanceTimeByFrame()
-    rule.onNodeWithText("Risposta nuova").assertExists()
-    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta vecchia")).fetchSemanticsNodes().isEmpty())
+    var together = 0
+    change { message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.PENDING) }
+    framesUntil("Risposta nuova") { if (texts("Risposta vecchia") > 0 && texts("Risposta nuova") > 0) together++ }
+    rule.mainClock.advanceTimeBy(400)
+    assertEquals("mai le due insieme", 0, together)
+    assertEquals(0, texts("Risposta vecchia"))
     // Le frecce ‹ ›: una versione gia' scritta, il crossfade di sempre (a meta' ci sono tutte e due).
-    cut = false
-    rule.mainClock.advanceTimeBy(500)
-    message = ChatVmFixture.answer(11, 10, "Risposta vecchia")
-    rule.mainClock.advanceTimeBy(48)
-    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta vecchia")).fetchSemanticsNodes().isNotEmpty())
-    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta nuova")).fetchSemanticsNodes().isNotEmpty())
+    change { cut = false }
+    rule.mainClock.advanceTimeBy(100)
+    var crossfade = 0
+    change { message = ChatVmFixture.answer(11, 10, "Risposta vecchia") }
+    framesUntil("Risposta vecchia") { if (texts("Risposta vecchia") > 0 && texts("Risposta nuova") > 0) crossfade++ }
+    rule.mainClock.advanceTimeByFrame()
+    if (texts("Risposta nuova") > 0) crossfade++
+    assertTrue("le frecce sfumano", crossfade > 0)
   }
 
   @Test
@@ -169,11 +192,11 @@ class ChatBubblesTest {
       }
     }
     rule.mainClock.advanceTimeBy(100)
-    message = ChatVmFixture.answer(12, 10, "Seconda versione")
-    rule.mainClock.advanceTimeByFrame()
-    rule.mainClock.advanceTimeByFrame()
-    rule.onNodeWithText("Seconda versione").assertExists()
-    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Prima versione")).fetchSemanticsNodes().isEmpty())
+    var together = 0
+    change { message = ChatVmFixture.answer(12, 10, "Seconda versione") }
+    framesUntil("Seconda versione") { if (texts("Prima versione") > 0 && texts("Seconda versione") > 0) together++ }
+    assertEquals(0, together)
+    assertEquals(0, texts("Prima versione"))
   }
 
   @Test
@@ -202,7 +225,14 @@ class ChatBubblesTest {
 
   @Test
   fun workingStepShowsConnectedAppIcon() {
-    val pkg = rule.activity.packageName
+    // Un'app collegata finta con la sua icona (Robolectric non ne da' una vera alle app che non ci sono).
+    val pkg = "dev.pampa.prova.registro"
+    val pm = org.robolectric.Shadows.shadowOf(rule.activity.packageManager)
+    pm.installPackage(android.content.pm.PackageInfo().apply {
+      packageName = pkg
+      applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg }
+    })
+    pm.setApplicationIcon(pkg, android.graphics.drawable.ColorDrawable(android.graphics.Color.RED))
     val live = AssistantState.Working("Domanda", 1, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT)
     val step = ChatSteps.stepOf(live) { null }!!
     val withApp = AiStatusStep(step.kind, "Chiedo all'app di prova", app = pkg, icon = step.icon)
