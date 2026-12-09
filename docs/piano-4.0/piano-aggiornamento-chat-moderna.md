@@ -1,5 +1,7 @@
 # Aggiornamento di `piano.md`: la chat moderna e il lato PampAI della R38
 
+Applicato a `piano.md` il 9/12/2026 (commit 91a9913).
+
 Testo pronto da incollare in `docs/piano-4.0/piano.md`, scritto il 9/12/2026 sera. **Non tocca `piano.md`**: lo applica
 l'orchestratore. Ogni blocco dice dove va e se **sostituisce** o **si aggiunge**.
 
