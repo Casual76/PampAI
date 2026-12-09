@@ -135,9 +135,15 @@ cancello**: firma, pacchetto dato dal sistema, tabella, blocco, consenso (`AiAss
 | Metodo | Cosa fa | Somiglia a |
 |---|---|---|
 | `image_edit` | parte la modifica, con il canale di ritorno (`callback`) e il gettone (`token`) | `dictate` |
-| `image_edit_status` | lo stato da un `opId`, per riagganciarsi dopo una morte dell'app o di PampAI; a modifica finita **riconsegna il risultato con un permesso nuovo**, per tutta la sua ora (proposta P-31a) | `dictate_status` |
+| `image_edit_status` | lo stato da un `opId` **o da `{resultId, itemId}`** (le modifiche di quell'immagine per quel pacchetto: la tastiera le ritrova anche se è morta prima di `edit_started`), per riagganciarsi dopo una morte dell'app o di PampAI; a modifica finita **riconsegna il risultato con un permesso nuovo**, per tutta la sua ora (proposta P-31a, P-35 § 6) | `dictate_status` |
 | `image_edit_cancel` | annulla, anche prima che PampAI l'abbia presa | `dictate_cancel` |
 | `image_edit_release` | l'app ha copiato il risultato: PampAI toglie il permesso e cancella il file | nuovo |
+
+**La modifica avviata da Aria per la tastiera** (proposta P-35 § 6; V2-3, V3-12) non passa da `image_edit` dell'app: la
+avvia PampAI con l'ingresso dell'ospite `AiAssistHost.startImageEditFor(caller, source, instruction, origin, touched)`,
+da un'immagine che tiene già. Usa gli stessi controlli, gli stessi eventi e `image_edit_status`. Il suo `opId` è
+**derivato** da pacchetto, `sendId` della domanda, `resultId` e `itemId`: la stessa domanda rimandata dà
+`duplicate: true`, una domanda nuova con la stessa frase dà una modifica nuova.
 
 ### 3.5 La richiesta (`image_edit`)
 
@@ -249,8 +255,10 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
   2.000 caratteri.
 - **`receipt`**: il servizio, il modello, `cost` (`free`, `paid` o `unknown`) e `spent`. Non contiene mai cifre di
   spesa. Le cifre stanno in PampAI (§ 8).
-- **Una lettura sola**, poi l'app chiama `image_edit_release`. Il permesso e il file spariscono alla prima di queste
-  cose: `release`, fine della lettura più 30 s, `expiresInMillis` (**1 ora**: la modifica è pagata; rilievo S-3),
+- **Leggibile fino al rilascio** (verifica del giro 3, V3-3; modo `ttl` di P-31a): lo stesso pacchetto può riaprire il
+  file finché non chiama `image_edit_release`, anche dopo una lettura finita male, con lo SHA-256 come controllo; poi
+  l'app chiama `image_edit_release`. Il permesso e il file spariscono alla prima di queste cose: `release`,
+  `expiresInMillis` (**1 ora**: la modifica è pagata; rilievo S-3),
   revoca del consenso, `image_edit_cancel`. **La morte dell'app non cancella** (rilievi R-1, S-2): dopo `accepted` la
   modifica va avanti, come oggi una dettatura presa (`AiAssistHost.callerGone`, `AiAssistHost.kt:493–498` della R36), e
   `image_edit_status` riconsegna il risultato quando l'app torna. Solo prima di `accepted` la morte dell'app chiude
@@ -328,8 +336,12 @@ possono cambiarli.
   - All'avvio di PampAI si svuota `image-edit/in`; in `results/edit/` **si tolgono solo** le voci scadute, quelle senza
     file e i file senza voce: l'indice delle modifiche e le loro ricevute sono durevoli (proposta P-31a, verifica del
     giro 2, V2-2). Una modifica finita resta riconsegnabile per la sua ora anche dopo un riavvio di PampAI.
-  - Da `accepted` a `delivering` la modifica gira in un lavoro WorkManager accelerato, che tiene vivo PampAI anche se
-    l'app muore (P-31a); se PampAI viene chiusa lo stesso durante `editing`, l'esito è `interrupted` con `spent: true`.
+  - Dopo il sì e il posto, `editing` e la scrittura del risultato girano in un lavoro WorkManager accelerato, che tiene
+    vivo PampAI anche se l'app muore (P-31a). Il lavoro si accoda con `DROP_WORK_REQUEST` **prima di ogni spesa**: se
+    Android non lo fa partire entro 10 s, la richiesta finisce `busy` con `spent: false` (V3-2). È unico per `opId`
+    (`KEEP`), senza ripetizioni; la ricevuta passa a `editing` **prima** della rete, e un lavoratore rilanciato da
+    WorkManager che la trova in `editing` chiude `interrupted` **senza richiamare il servizio** (`Result.failure()`,
+    V3-1). Se PampAI viene chiusa durante `editing`, l'esito è `interrupted` con `spent: true`.
   - **Niente copie altrove**: nessuna cache del servizio, nessun file nella storia.
 - **Nell'app**: l'indirizzo dell'originale si chiude da solo dopo la lettura (`AiAssistAttachmentHandle.close`,
   `AiAssistAttachment.kt:81`, `:93`). La copia del risultato vive nella cache dell'app solo finché l'utente non sceglie
@@ -622,7 +634,8 @@ risultato scritto a mano, un errore a scelta, un ritardo e un contatore delle ch
 21. L'evento `image deleted` arriva e la cartella `in` è vuota dopo ogni esito: buono, errore, annullamento, timeout.
 
 **Il ritorno**
-22. Il risultato si legge una volta sola. Una seconda apertura fallisce.
+22. Il risultato si riapre dallo stesso pacchetto finché non c'è `image_edit_release` o la scadenza (V3-3); una lettura
+    interrotta si rifà; dopo `release` l'apertura fallisce con `result_gone`.
 23. L'impronta sbagliata dà `file_changed` nel cliente.
 24. Dopo `release` il permesso non c'è più e il file è sparito.
 25. Alla scadenza dell'ora, il file e il permesso spariscono da soli.
@@ -634,8 +647,8 @@ risultato scritto a mano, un errore a scelta, un ritardo e un contatore delle ch
 29. `image_edit_cancel` prima dell'accettazione dà `accepted: false` e `spent: false`. Dopo `editing` dà
     `spent: true`.
 30. Lo stesso `opId` due volte dà `duplicate: true`, con una sola chiamata al falso.
-31. PampAI riavviata a metà: `image_edit_status` dà `interrupted` con `spent: true` se era in `editing`, e le cartelle
-    si svuotano all'avvio.
+31. PampAI riavviata a metà: `image_edit_status` dà `interrupted` con `spent: true` se era in `editing`; all'avvio si
+    svuota `image-edit/in`, e in `results/edit/` si tolgono solo le voci scadute o senza file (V3-12).
 32. Morte dell'app **dopo `accepted`**: la modifica va avanti; quando l'app torna, `image_edit_status` riconsegna il
     risultato con un permesso nuovo, per un'ora. Morte dell'app **prima di `accepted`**: si chiude tutto, niente speso.
 

@@ -291,9 +291,11 @@ nessun altro servizio dal prezzo noto (`price_unknown_with_cap`, proposta P-36 �
   `waiting_foreground`, `device_time_limit`) hanno nello stato `needsChoice: true`, `choices` e `answerIn` (`app`: si
   risponde con `transcribe_resume` o con un tocco in Notes; `pampai`: nel foglio di PampAI, con `confirmUri`), e
   `position` se il lavoro è ancora in coda. Proposta, P-36 § 4.
-- `paused` / **`key_billing`**: la chiave Gemini o Groq ha la fatturazione «non so» e il lavoro è lungo: PampAI chiede,
-  **prima del primo pezzo** su quella chiave e **senza spendere** (decisione G3, proposta P-36 § 6). Esce con la
-  risposta nel foglio di PampAI.
+- `paused` / **`key_billing`**: l'utente non ha mai detto se la chiave Gemini o Groq ha la fatturazione (`unknown`) e il
+  lavoro è lungo: PampAI chiede, **prima del primo pezzo** su quella chiave e **senza spendere** (decisioni G3 e H5,
+  proposta P-36 § 6). Esce con la risposta nel foglio di PampAI: «no» riparte con la regola di oggi; «sì» e **«Non lo
+  so»** (H5) contano a pagamento (stima e conferma), e con «Solo gratuiti» acceso il lavoro passa a un altro servizio
+  gratuito.
 - `eligibleAt` viene solo da un `Retry-After` vero del servizio. Il registro dei budget non indovina mai la mezzanotte
   (`BudgetLedger.kt:35–39`).
 - `no_speech` non è un fallimento. Un pezzo muto è un pezzo senza segmenti. Se tutti i pezzi sono muti, il lavoro finisce
@@ -599,8 +601,10 @@ Le regole:
 - Oggi `AiFreeOnly` vale **solo per OpenRouter**: Groq e Gemini sono gratuiti fino al tetto del giorno della chiave
   (`…/ai/keys/AiModelStyle.kt:270`). **Dal 9/12 (decisione G3, rilievo R-4)** per i lavori lunghi conta anche la
   fatturazione della chiave, che l'utente dice una volta in «Chiavi»: una chiave Groq o Gemini **con** fatturazione conta
-  a pagamento (stima, tetto, conferma; «Solo gratuiti» acceso la esclude); **senza** vale la regola di oggi; **«non so»**
-  vale la regola di oggi, ma al primo lavoro lungo PampAI chiede.
+  a pagamento (stima, tetto, conferma; con «Solo gratuiti» acceso PampAI usa altri servizi gratuiti); **senza** vale la
+  regola di oggi; **«Non lo so»** conta **come con** fatturazione finché l'utente non lo dice (decisione H5); **mai
+  detto** fa chiedere PampAI al primo lavoro lungo (`key_billing`). La tabella degli stati è nel pezzo comune P-31c
+  della proposta.
 - Su OpenRouter la trascrizione passa solo con un modello che il catalogo dichiara gratuito (`isFreeStt`,
   `AiModelStyle.kt:300`; catalogo in `ModelCatalog.kt:121–132`). Il provider rifiuta **prima della rete**
   (`FreeOnlyChatProvider.transcribe`, `ProviderFactory.kt:158`).
@@ -634,8 +638,9 @@ Le regole:
   all'accettazione i servizi dal prezzo sconosciuto si saltano e il lavoro usa il primo con un prezzo noto; se non ce
   n'è nessuno, `refused` con `price_unknown_with_cap`, prima di leggere l'audio. `usage.cost` di ogni risposta di
   OpenRouter va nel registro: dopo il primo pezzo il prezzo diventa noto (proposta P-36 § 6, P-37).
-- **La fatturazione delle chiavi** (decisione G3): in «Chiavi» l'utente dice se la chiave Gemini o Groq ha la
-  fatturazione; «sì» conta a pagamento per i lavori lunghi, «non so» fa chiedere PampAI al primo lavoro lungo (§ 7.3).
+- **La fatturazione delle chiavi** (decisioni G3 e H5): in «Chiavi» l'utente dice se la chiave Gemini o Groq ha la
+  fatturazione; «sì» e «Non lo so» contano a pagamento per i lavori lunghi, «no» tiene la regola di oggi, e se non l'ha
+  mai detto PampAI chiede al primo lavoro lungo (§ 7.3).
 - La R36 ha messo la trascrizione dentro l'ammissione di `ProviderWireAttempt` (`beginTranscription`,
   `…/ai/provider/ProviderAttemptLifecycle.kt:150`): la prenotazione per pezzo parte da lì.
 
