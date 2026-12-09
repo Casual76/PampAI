@@ -27,6 +27,8 @@ import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
 import dev.pampa.pampai.core.assistant.chat.AriaFailures
+import dev.antigravity.fluidengine.aiui.overlay.FluidAssistantHapticTracker
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -496,8 +498,42 @@ class ChatViewModel @Inject constructor(
     }
   }
 
-  /** Un secondo del conto del riprovo: il `WaitTick` lo aggiunge l'aptica (tappa 2). */
-  private fun onAutoRetryTick() = Unit
+  /** Un secondo del conto del riprovo: un `WaitTick`, come le attese dell'engine (§ 7.1). */
+  private fun onAutoRetryTick() {
+    emitHaptic(FluidHapticEvent.WaitTick)
+  }
+
+  /**
+   * F12.pampai.6b1 (C10, § 7.1) · Il tracker dell'engine vive qui, non nella composizione: dice «una volta» per istanza, e
+   * con `Failed` da' `Error` a ogni chiamata. Il primo stato visto quando il ViewModel nasce gli arriva in silenzio, poi
+   * solo gli stati che cambiano davvero: tornare dalle impostazioni, ruotare o riaprire l'app non rivibra.
+   */
+  private val tracker = FluidAssistantHapticTracker()
+  private val haptic = MutableSharedFlow<FluidHapticEvent>(extraBufferCapacity = 32)
+
+  /** Gli eventi aptici della chat: la chat li suona solo in primo piano (`ReplyHaptics`), e chi non c'e' li perde. */
+  val hapticEvents: Flow<FluidHapticEvent> = haptic
+
+  /** Quanti eventi aptici il ViewModel ha emesso da quando e' nato: per le prove («il primo stato non suona»). */
+  internal var hapticsEmitted: Int = 0
+    private set
+
+  private fun emitHaptic(event: FluidHapticEvent) {
+    hapticsEmitted++
+    haptic.tryEmit(event)
+  }
+
+  /** Il testo della risposta che sta arrivando qui (null quando non risponde), senza il freno della lista: per il tick. */
+  val answeringText: Flow<String?> = ownedState.map { (it as? AssistantState.Answering)?.partial }.distinctUntilChanged()
+
+  /** «Vibrazione mentre scrive» (DC-1b). */
+  val typingHaptics: StateFlow<dev.pampa.pampai.core.assistant.settings.TypingHaptics> = pampaiSettings.settings
+    .map { it.typingHaptics }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, dev.pampa.pampai.core.assistant.settings.TypingHaptics.Auto)
+
+  /** I «Si'» del foglio della conferma in questa domanda: la ricevuta della stessa azione non suona una seconda volta. */
+  private var confirmedActions = 0
 
   init {
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
@@ -523,11 +559,43 @@ class ChatViewModel @Inject constructor(
     viewModelScope.launch {
       var previous: AssistantState? = null
       ownedState.collect { current ->
+        val events = tracker.onState(current)
+        if (previous != null) events.forEach { emitHaptic(it) }
+        if (current.isBusy && previous?.isBusy != true) confirmedActions = 0
         facts.onState(current)
         if (current.isBusy) retryClock.cancel()
         if (current is AssistantState.Failed && previous?.isBusy == true) considerAutoRetry(current)
         previous = current
       }
+    }
+    // F12.pampai.6b1 (R-10) · Un'azione fatta senza foglio (una sveglia, un promemoria, un'«azione fidata»): una ricevuta
+    // nuova di una scrittura riuscita sulla risposta viva suona `ActionConfirmed`, una volta per azione, salvo se il «Si'»
+    // del foglio l'ha gia' suonata. Si guarda solo mentre c'e' una risposta viva qui; le ricevute che ci sono gia' quando si
+    // comincia a guardare non suonano.
+    viewModelScope.launch {
+      combine(ownedState.map { it != AssistantState.Idle }.distinctUntilChanged(), runtime.activeConversationId) { live, id -> if (live) id else null }
+        .distinctUntilChanged()
+        .collectLatest { id ->
+          if (id == null) return@collectLatest
+          var known: Set<String>? = null
+          runCatching {
+            conversations.observeMessages(id).collect { messages ->
+              val receipts = messages.flatMap { it.receipts }
+              val seen = known
+              if (seen == null) {
+                known = receipts.mapTo(HashSet()) { it.operationId }
+                return@collect
+              }
+              val fresh = receipts.filter { it.isWrite && it.result.outcome in DoneOutcomes && it.operationId !in seen }
+                .map { it.operationId }.distinct()
+              if (fresh.isEmpty()) return@collect
+              known = seen + fresh
+              fresh.forEach {
+                if (confirmedActions > 0) confirmedActions-- else emitHaptic(FluidHapticEvent.ActionConfirmed)
+              }
+            }
+          }
+        }
     }
     // La coda: quando Aria smette di lavorare parte la prossima domanda. Solo cosi', e non subito
     // dopo il `Done` di chi e' in coda: lo stato del runtime e' uno solo, e una domanda mandata
@@ -701,7 +769,12 @@ class ChatViewModel @Inject constructor(
 
   fun dismiss() = runtime.reset()
 
-  fun resolve(id: Long, confirmed: Boolean) = runtime.resolveConfirmation(id, confirmed)
+  /** Il «Si'» o il «No» del foglio della conferma: `ActionConfirmed` o `Reject`, come l'overlay dell'engine. */
+  fun resolve(id: Long, confirmed: Boolean) {
+    if (confirmed) confirmedActions++
+    emitHaptic(if (confirmed) FluidHapticEvent.ActionConfirmed else FluidHapticEvent.Reject)
+    runtime.resolveConfirmation(id, confirmed)
+  }
 
   /** Annulla un ricordo dalla card in chat (funziona anche dopo riavvio) e aggiorna `messages.memoryNoticesJson`. */
   fun undoMemoryNotice(messageId: Long, noticeId: String) = viewModelScope.launch {
@@ -1070,6 +1143,9 @@ class ChatViewModel @Inject constructor(
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
     private const val KEY_DRAFT_SOURCE = "draft_source"
+
+    /** Gli esiti di una scrittura riuscita (`ToolOutcome`). */
+    private val DoneOutcomes = setOf(dev.antigravity.fluidengine.ai.tools.ToolOutcome.COMPLETED, dev.antigravity.fluidengine.ai.tools.ToolOutcome.ACCEPTED)
     const val MAX_ATTACHMENTS = 5
     const val MAX_BYTES = 25 * 1024 * 1024
 

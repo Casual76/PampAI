@@ -45,8 +45,10 @@ internal class ChatVmFixture(
   context: Context,
   conversationId: Long? = 1L,
   pampai: PampaiSettings = PampaiSettings(),
+  /** Lo stato del runtime quando il ViewModel nasce (una risposta gia' finita, per «tornare nella chat»). */
+  initial: AssistantState = AssistantState.Idle,
 ) {
-  val runtimeState = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  val runtimeState = MutableStateFlow<AssistantState>(initial)
   val active = MutableStateFlow(conversationId)
   val messages = MutableStateFlow<List<Message>>(emptyList())
   val runs = MutableStateFlow<List<Run>>(emptyList())

@@ -1,0 +1,151 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import android.content.Context
+import android.os.PowerManager
+import android.os.SystemClock
+import android.util.Log
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticTrace
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticTraceEntry
+import dev.antigravity.fluidengine.ui.haptics.ProvideFluidHapticTrace
+import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
+import dev.pampa.pampai.core.assistant.settings.TypingHaptics
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * F12.pampai.6b1 (C10, DC-1, DC-1b, § 7) · L'aptica della risposta nella chat: un effetto accanto alla lista.
+ *
+ * - **Gli eventi** del `ChatViewModel` ([events]: fine, errore, attesa, cambio di servizio, stop, conferme, ascolto) suonano
+ *   solo con la chat almeno `RESUMED` (fuori c'e' la notifica); anche con «Riduci animazioni» acceso (DC-1b).
+ * - **Il tick per carattere** ([answering], il testo di `Answering.partial`, null quando non risponde) passa da
+ *   [ReplyTicker] e suona solo se l'interruttore lo vuole ([TypingHaptics.allowsTicks], DC-1b), la chat e' `RESUMED`, lo
+ *   schermo e' acceso ([screenOn], letto al tick) e Aria non legge ad alta voce ([speaking]).
+ * - Il risparmio energetico lo controlla l'engine (`FrequentTick` e `WaitTick` sono continui e li tace da solo), come
+ *   l'aptica di sistema spenta (la decide Android): PampAI non li ricontrolla.
+ *
+ * Gli eventi passano da `rememberFluidHaptics()`, l'aptica del tema con l'interruttore dell'app di `EngineSettings`.
+ */
+@Composable
+internal fun ReplyHaptics(
+  answering: Flow<String?>,
+  events: Flow<FluidHapticEvent>,
+  typing: TypingHaptics,
+  speaking: () -> Boolean,
+  screenOn: () -> Boolean = rememberScreenOn(),
+  clock: () -> Long = { SystemClock.uptimeMillis() },
+) {
+  val haptics = rememberFluidHaptics()
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  val currentSpeaking by rememberUpdatedState(speaking)
+  val currentScreenOn by rememberUpdatedState(screenOn)
+  LaunchedEffect(events, lifecycle, haptics) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      events.collect { haptics.play(it) }
+    }
+  }
+  val ticks = typing.allowsTicks(reducedMotion)
+  LaunchedEffect(answering, ticks, reducedMotion, lifecycle, haptics) {
+    if (!ticks) return@LaunchedEffect
+    runReplyTicks(
+      texts = answering,
+      ticker = ReplyTicker(),
+      immediate = reducedMotion,
+      clock = clock,
+      allowed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && currentScreenOn() && !currentSpeaking() },
+      play = { haptics.play(FluidHapticEvent.FrequentTick) },
+    )
+  }
+}
+
+/**
+ * Il giro del tick per carattere: una coroutine che dorme fino al prossimo tick dovuto (o a un pezzo nuovo), mai un ciclo
+ * di fotogrammi. Pura quanto basta per provarla col tempo finto.
+ */
+internal suspend fun runReplyTicks(
+  texts: Flow<String?>,
+  ticker: ReplyTicker,
+  immediate: Boolean,
+  clock: () -> Long,
+  allowed: () -> Boolean,
+  play: () -> Unit,
+) = coroutineScope {
+  val wake = Channel<Unit>(Channel.CONFLATED)
+  launch {
+    texts.collect { text ->
+      if (text == null) ticker.reset() else ticker.onText(text, clock(), immediate)
+      wake.trySend(Unit)
+    }
+  }
+  while (true) {
+    val at = ticker.nextWakeAt()
+    if (at == null) {
+      wake.receive()
+      continue
+    }
+    val wait = at - clock()
+    if (wait > 0) {
+      withTimeoutOrNull(wait) { wake.receive() }
+      continue
+    }
+    if (ticker.poll(clock()) && allowed()) play()
+  }
+}
+
+/** Lo schermo acceso (`PowerManager.isInteractive`), letto a ogni tick. */
+@Composable
+internal fun rememberScreenOn(): () -> Boolean {
+  val context = LocalContext.current
+  return remember(context) {
+    val power = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+    { power?.isInteractive != false }
+  }
+}
+
+/**
+ * F12.pampai.6b1 (§ 10.1) · Il registro dell'aptica nel logcat, **solo nelle build di prova** (`debug` e `prova`): ogni
+ * evento chiesto al vibratore, con l'ora e l'esito stimato dal `FluidHapticTrace` dell'engine, sotto il tag `AriaHaptics`,
+ * senza contenuto. E' la misura principale delle vibrazioni nel collaudo (`dumpsys vibrator_manager` il controllo
+ * incrociato). Spento ([enabled] falso, la release) non costruisce niente.
+ */
+@Composable
+fun AriaHapticLog(enabled: Boolean, content: @Composable () -> Unit) {
+  if (!enabled) {
+    content()
+    return
+  }
+  val trace = remember { FluidHapticTrace(capacity = 512) }
+  LaunchedEffect(trace) {
+    var last: FluidHapticTraceEntry? = null
+    snapshotFlow { trace.entries }.collect { entries ->
+      val start = last?.let { seen -> entries.indexOfLast { it === seen } + 1 } ?: 0
+      entries.drop(start.coerceAtLeast(0)).forEach { entry ->
+        runCatching { Log.i(HAPTIC_LOG_TAG, hapticLogLine(entry)) }
+      }
+      last = entries.lastOrNull() ?: last
+    }
+  }
+  ProvideFluidHapticTrace(trace) { content() }
+}
+
+/** La riga del registro: l'ora (monotona, in ms), l'evento e l'esito. Mai testo della chat. */
+internal fun hapticLogLine(entry: FluidHapticTraceEntry): String =
+  "t=${entry.atMillis} evento=${entry.event?.name ?: "grana"} esito=${entry.outcome.name}"
+
+/** Il tag del registro dell'aptica nel logcat delle build di prova. */
+const val HAPTIC_LOG_TAG = "AriaHaptics"

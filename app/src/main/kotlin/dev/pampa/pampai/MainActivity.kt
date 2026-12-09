@@ -42,6 +42,7 @@ import dev.pampa.pampai.feature.assistant.EntryRequest
 import dev.antigravity.fluidengine.aiui.aria.FluidAriaWarmUp
 import dev.pampa.pampai.feature.assistant.PampaiRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import dev.pampa.pampai.feature.assistant.chat.AriaHapticLog
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
@@ -149,11 +150,14 @@ class MainActivity : ComponentActivity() {
         if (screen == StartupScreen.Ready) {
           Box(Modifier.fillMaxSize()) {
             pampai?.let {
-              PampaiRoot(
-                startAtOnboarding = !it.onboardingDone,
-                entry = request,
-                onEntryConsumed = entryHolder::consume,
-              )
+              // F12.pampai.6b1 (§ 10.1): il registro dell'aptica nel logcat (tag AriaHaptics), solo in debug e prova.
+              AriaHapticLog(enabled = BuildConfig.TEST_VARIANT) {
+                PampaiRoot(
+                  startAtOnboarding = !it.onboardingDone,
+                  entry = request,
+                  onEntryConsumed = entryHolder::consume,
+                )
+              }
             }
             notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
           }

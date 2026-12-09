@@ -41,6 +41,8 @@ import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.settings.SttMode
 import dev.pampa.pampai.core.assistant.settings.TtsEngine
+import dev.pampa.pampai.core.assistant.settings.TypingHaptics
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 
 fun ThinkingLevel.label(): String = when (this) {
   ThinkingLevel.LOW -> "Basso"
@@ -193,6 +195,31 @@ private fun ChoiceRow(title: String, subtitle: String, chips: @Composable () -> 
   }
 }
 
+/**
+ * F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive». L'interruttore mostra lo stato **effettivo** (con «Auto» segue
+ * «Riduci animazioni» del telefono); toccarlo scrive «On» o «Off». Con «Auto» e le animazioni ridotte la riga lo dice.
+ */
+@Composable
+internal fun TypingHapticsRow(choice: TypingHaptics, onChoice: (TypingHaptics) -> Unit) {
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  FluidToggleRow(
+    title = TYPING_HAPTICS_TITLE,
+    subtitle = typingHapticsSubtitle(choice, reducedMotion),
+    checked = choice.allowsTicks(reducedMotion),
+    onCheckedChange = { on -> onChoice(if (on) TypingHaptics.On else TypingHaptics.Off) },
+  )
+}
+
+internal const val TYPING_HAPTICS_TITLE = "Vibrazione mentre scrive"
+
+/** La riga sotto il titolo: con «Auto» e «Riduci animazioni» acceso dice perche' e' spenta. */
+internal fun typingHapticsSubtitle(choice: TypingHaptics, reducedMotion: Boolean): String =
+  if (choice == TypingHaptics.Auto && reducedMotion) {
+    "Spenta perché nel telefono è acceso «Riduci animazioni»: accendila qui per averla lo stesso."
+  } else {
+    "Un tocco leggero mentre arriva la risposta."
+  }
+
 @Composable
 private fun VoicePreferences(viewModel: AssistantSettingsViewModel, state: AssistantSettingsUiState) {
   val context = LocalContext.current
@@ -245,6 +272,8 @@ private fun VoicePreferences(viewModel: AssistantSettingsViewModel, state: Assis
       checked = state.settings.speakReplies,
       onCheckedChange = viewModel::setSpeakReplies,
     )
+    FluidListDivider()
+    TypingHapticsRow(state.pampai.typingHaptics, viewModel::setTypingHaptics)
     FluidListDivider()
     ChoiceRow(
       title = "Voce",

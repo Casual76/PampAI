@@ -239,6 +239,9 @@ class AssistantSettingsViewModel @Inject constructor(
   fun setStartInText(enabled: Boolean) = viewModelScope.launch { pampaiStore.setStartInText(enabled) }
   fun setThinkingAuto(auto: Boolean) = viewModelScope.launch { styleLock.withLock { pampaiStore.setThinkingAuto(auto) } }
   fun setFailoverEnabled(enabled: Boolean) = viewModelScope.launch { pampaiStore.setFailoverEnabled(enabled) }
+
+  /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive». */
+  fun setTypingHaptics(choice: dev.pampa.pampai.core.assistant.settings.TypingHaptics) = viewModelScope.launch { pampaiStore.setTypingHaptics(choice) }
   fun setQuickCommands(enabled: Boolean) = viewModelScope.launch { pampaiStore.setQuickCommands(enabled) }
   fun setTtsEngine(engine: TtsEngine) = viewModelScope.launch { pampaiStore.setTtsEngine(engine) }
   fun setOnboardingDone() = viewModelScope.launch { pampaiStore.setOnboardingDone(true) }

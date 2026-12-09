@@ -166,6 +166,17 @@ fun ChatRoute(
     viewModel.handoffDraft.value = null
   }
 
+  // F12.pampai.6b1 (C10, DC-1, DC-1b) · L'aptica della risposta: gli eventi del ViewModel in primo piano e il tick per
+  // carattere coi suoi cancelli.
+  val typingHaptics by viewModel.typingHaptics.collectAsStateWithLifecycle()
+  val currentSpeaking by rememberUpdatedState(speaking)
+  ReplyHaptics(
+    answering = viewModel.answeringText,
+    events = viewModel.hapticEvents,
+    typing = typingHaptics,
+    speaking = { currentSpeaking },
+  )
+
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
   val scroll = rememberFluidChatScroll(scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null))

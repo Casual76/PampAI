@@ -86,10 +86,12 @@ private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
 
 /** Reactive domain receipt; legacy messages have an empty list, never widgets inferred from text. */
 data class ToolReceipt(val operationId: String, val toolName: String, val text: String,
-  val result: ToolResultDetails, val updatedAtMillis: Long)
+  val result: ToolResultDetails, val updatedAtMillis: Long,
+  /** F12.pampai.6b1 · L'operazione scrive (sveglie, promemoria, azioni nelle app): per l'aptica di un'azione fatta. */
+  val isWrite: Boolean = false)
 
 fun OperationEntity.toReceipt(): ToolReceipt {
   val details = resultJson?.let { runCatching { ReceiptCodec.decode(Json.parseToJsonElement(it) as? JsonObject) }.getOrNull() }
     ?: ToolResultDetails(ToolOutcome.UNCERTAIN, error = ToolError("interrupted", "Invio registrato, esito non verificato. Non ripetuto automaticamente."))
-  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis)
+  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite)
 }

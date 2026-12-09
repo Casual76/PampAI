@@ -1,0 +1,219 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.hasContentDescription
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticTrace
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticsImpl
+import dev.antigravity.fluidengine.ui.haptics.HapticPort
+import dev.antigravity.fluidengine.ui.haptics.HapticPrimitiveStep
+import dev.antigravity.fluidengine.ui.haptics.ProvideFluidHapticTrace
+import dev.pampa.pampai.core.assistant.settings.TypingHaptics
+import dev.pampa.pampai.feature.assistant.settings.TYPING_HAPTICS_TITLE
+import dev.pampa.pampai.feature.assistant.settings.TypingHapticsRow
+import dev.pampa.pampai.feature.assistant.settings.typingHapticsSubtitle
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import java.io.File
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.6b1 (§ 7.3–7.4, § 9.5) · L'aptica della chat nel registro dell'engine (`FluidHapticTrace` con
+ * `ProvideFluidHapticTrace`): i cancelli del tick per carattere, DC-1b, la riga delle impostazioni e il risparmio energetico
+ * col motore vero e una porta finta. Il tempo e' quello finto del `mainClock`.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class ReplyHapticsTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  private val texts = MutableStateFlow<String?>(null)
+  private val events = MutableSharedFlow<FluidHapticEvent>(extraBufferCapacity = 16)
+
+  /** Un proprietario di ciclo di vita a mano: per la chat `STOPPED`. */
+  private class Owner : LifecycleOwner {
+    val registry = LifecycleRegistry.createUnsafe(this)
+    override val lifecycle: Lifecycle get() = registry
+  }
+
+  private fun mount(
+    typing: TypingHaptics = TypingHaptics.Auto,
+    reducedMotion: Boolean = false,
+    speaking: Boolean = false,
+    screenOn: Boolean = true,
+    state: Lifecycle.State = Lifecycle.State.RESUMED,
+  ): FluidHapticTrace {
+    rule.mainClock.autoAdvance = false
+    val trace = FluidHapticTrace(clock = { rule.mainClock.currentTime })
+    val owner = Owner().also { it.registry.currentState = state }
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(
+          LocalLifecycleOwner provides owner,
+          LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = if (reducedMotion) 0f else 1f),
+        ) {
+          ProvideFluidHapticTrace(trace) {
+            ReplyHaptics(answering = texts, events = events, typing = typing, speaking = { speaking }, screenOn = { screenOn },
+              clock = { rule.mainClock.currentTime })
+          }
+        }
+      }
+    }
+    rule.mainClock.advanceTimeBy(32)
+    return trace
+  }
+
+  /** Due secondi di risposta al passo di Groq (12 caratteri ogni 15 ms), poi la fine. */
+  private fun answer(endEvent: FluidHapticEvent? = FluidHapticEvent.ReplyReady) {
+    var shown = ""
+    repeat(130) { n ->
+      shown += "Testo${n % 10} ab "
+      texts.value = shown
+      rule.mainClock.advanceTimeBy(15)
+    }
+    rule.mainClock.advanceTimeBy(600)
+    texts.value = null
+    endEvent?.let { events.tryEmit(it) }
+    rule.mainClock.advanceTimeBy(100)
+  }
+
+  private fun FluidHapticTrace.count(event: FluidHapticEvent) = entries.count { it.event == event }
+
+  @Test
+  fun ticksAtMostTwelvePerSecondInTrace() {
+    val trace = mount()
+    answer()
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    assertTrue("ci sono tick: ${ticks.size}", ticks.size >= 12)
+    ticks.forEachIndexed { i, at -> assertTrue(ticks.drop(i).takeWhile { it < at + 1_000 }.size <= 12) }
+    ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+  }
+
+  @Test
+  fun offSilencesTicksNotTheEnd() {
+    val trace = mount(typing = TypingHaptics.Off)
+    answer()
+    assertEquals(0, trace.count(FluidHapticEvent.FrequentTick))
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+  }
+
+  @Test
+  fun stoppedChatPlaysNothing() {
+    val trace = mount(state = Lifecycle.State.CREATED)
+    answer(FluidHapticEvent.Error)
+    assertTrue(trace.entries.isEmpty())
+  }
+
+  @Test
+  fun speakingOrScreenOffSilencesTicks() {
+    val speaking = mount(speaking = true)
+    answer()
+    assertEquals(0, speaking.count(FluidHapticEvent.FrequentTick))
+    assertEquals(1, speaking.count(FluidHapticEvent.ReplyReady))
+  }
+
+  @Test
+  fun screenOffSilencesTicks() {
+    val trace = mount(screenOn = false)
+    answer()
+    assertEquals(0, trace.count(FluidHapticEvent.FrequentTick))
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+  }
+
+  @Test
+  fun reducedMotionAutoKeepsOnlyMoments() {
+    val trace = mount(reducedMotion = true)
+    answer(FluidHapticEvent.ReplyReady)
+    events.tryEmit(FluidHapticEvent.Error)
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals(0, trace.count(FluidHapticEvent.FrequentTick))
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+    assertEquals(1, trace.count(FluidHapticEvent.Error))
+  }
+
+  @Test
+  fun reducedMotionOnBringsTicksBack() {
+    val trace = mount(typing = TypingHaptics.On, reducedMotion = true)
+    answer()
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    assertTrue(ticks.isNotEmpty())
+    ticks.forEachIndexed { i, at -> assertTrue(ticks.drop(i).takeWhile { it < at + 1_000 }.size <= 12) }
+  }
+
+  @Test
+  fun settingsRowShowsEffectiveState() {
+    var chosen: TypingHaptics? = null
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = 0f)) {
+          TypingHapticsRow(TypingHaptics.Auto) { chosen = it }
+        }
+      }
+    }
+    rule.onNodeWithText(TYPING_HAPTICS_TITLE).assertIsOff()
+    rule.onNode(hasContentDescription(typingHapticsSubtitle(TypingHaptics.Auto, reducedMotion = true), substring = true)).assertExists()
+    rule.onNodeWithText(TYPING_HAPTICS_TITLE).performClick()
+    assertEquals(TypingHaptics.On, chosen)
+    assertTrue("Riduci animazioni" in typingHapticsSubtitle(TypingHaptics.Auto, true))
+    assertFalse("Riduci animazioni" in typingHapticsSubtitle(TypingHaptics.On, true))
+    // La riga sta nella sezione «Voce e assistente» delle impostazioni.
+    val items = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/AssistantSettingsItems.kt").readText()
+    assertTrue(items.substringAfter("private fun VoicePreferences").contains("TypingHapticsRow("))
+  }
+
+  @Test
+  fun settingsRowOnWhenChosen() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = 0f)) {
+          TypingHapticsRow(TypingHaptics.On) {}
+        }
+      }
+    }
+    rule.onNodeWithText(TYPING_HAPTICS_TITLE).assertIsOn()
+  }
+
+  /** Il risparmio energetico lo fa il motore dell'engine: qui si conta la porta finta, non il registro. */
+  @Test
+  fun powerSaveMutesOnlyContinuousTicks() {
+    val played = mutableListOf<Int>()
+    val port = object : HapticPort {
+      override val hasVibrator = true
+      override fun supportedPrimitives(ids: IntArray): Set<Int> = ids.toSet()
+      override fun vibrate(steps: List<HapticPrimitiveStep>, attention: Boolean): Boolean { played += steps.size; return true }
+      override fun platform(type: HapticFeedbackType) = Unit
+      override val systemHapticsEnabled = true
+      override val powerSave = true
+    }
+    var now = 0L
+    val engine = FluidHapticsImpl(port, enabled = { true }, clock = { now })
+    listOf(FluidHapticEvent.FrequentTick, FluidHapticEvent.WaitTick).forEach { now += 500; engine.play(it) }
+    assertTrue("i tick continui tacciono", played.isEmpty())
+    listOf(FluidHapticEvent.ReplyReady, FluidHapticEvent.Error).forEach { now += 500; engine.play(it) }
+    assertEquals(2, played.size)
+  }
+}
