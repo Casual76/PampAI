@@ -204,13 +204,13 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
            "mime": "audio/mp4", "bytes": 61234567, "durationMillis": 7260000},
  "where": "cloud",
  "language": "it",
- "mode": "verbatim",
+ "mode": "clean",
  "vocabulary": ["Mazzini", "Statuto albertino"],
  "timestamps": "word",
  "onWordsQuota": "ask",
  "budget": {"key": "f:42", "label": "Storia", "maxMicros": 2000000, "currency": "EUR",
             "onUnknownCharge": "stop"},
- "ui": {"choices": "app"},
+ "ui": {"choices": "app", "bell": true},
  "uiLanguage": "it"}
 ```
 
@@ -260,7 +260,8 @@ I metodi rispondono subito, con dati piccoli. Il lavoro vero gira dopo, nel lavo
 consenso mancante, scope mancante, PampAI non pronta (`not_ready`, esiste già), coda piena (`queue_full`), file troppo
 grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, esiste già,
 `…/assist/AiAssistModel.kt:539`), formato non leggibile (`audio_unreadable`, `:542`), spazio insufficiente
-(`no_space`), tetto del lavoro in un'altra valuta (`budget_invalid`). Con `where = device` anche
+(`no_space`), tetto del lavoro in un'altra valuta (`budget_invalid`), prezzo sconosciuto con un tetto in denaro e
+nessun altro servizio dal prezzo noto (`price_unknown_with_cap`, proposta P-36 § 6). Con `where = device` anche
 `model_not_installed` (con `install`), `device_unsupported`, `foreground_not_allowed`, `language_unsupported`.
 
 ### 3.6 Gli stati
@@ -286,9 +287,13 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
 | `failed` | il codice | `audio_unreadable`, `audio_changed`, `audio_too_long`, `language_unsupported`, `expired`, `failed` | — |
 | `cancelled` | `by_app`, `consent_revoked`, `price_refused` | — | — |
 
-- **Le pause che aspettano una scelta** (`uncertain_spend`, `price_confirm`, `words_quota`) hanno nello stato
-  `needsChoice: true`, `choices` e `answerIn` (`app`: si risponde con `transcribe_resume`; `pampai`: nel foglio di
-  PampAI, con `confirmUri`). Proposta, P-36 § 4.
+- **Le pause che aspettano la persona** (`uncertain_spend`, `price_confirm`, `key_billing`, `words_quota`,
+  `waiting_foreground`, `device_time_limit`) hanno nello stato `needsChoice: true`, `choices` e `answerIn` (`app`: si
+  risponde con `transcribe_resume` o con un tocco in Notes; `pampai`: nel foglio di PampAI, con `confirmUri`), e
+  `position` se il lavoro è ancora in coda. Proposta, P-36 § 4.
+- `paused` / **`key_billing`**: la chiave Gemini o Groq ha la fatturazione «non so» e il lavoro è lungo: PampAI chiede,
+  **prima del primo pezzo** su quella chiave e **senza spendere** (decisione G3, proposta P-36 § 6). Esce con la
+  risposta nel foglio di PampAI.
 - `eligibleAt` viene solo da un `Retry-After` vero del servizio. Il registro dei budget non indovina mai la mezzanotte
   (`BudgetLedger.kt:35–39`).
 - `no_speech` non è un fallimento. Un pezzo muto è un pezzo senza segmenti. Se tutti i pezzi sono muti, il lavoro finisce
@@ -319,9 +324,10 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
 - **`receipt`**: `spent`, `cost` (`free`, `paid` o `unknown`), il numero dei pezzi, e **le cifre** della spesa dell'app:
   `spentMicros`, `uncertainMicros`, `currency` (rilievo S-12: è la spesa dell'app che l'ha generata; prima c'era «mai
   cifre»). La stima prima di partire: `transcribe_estimate`; la cartella: `budget_status` (proposta P-36 § 9).
-- **Il risultato parziale (facoltativo).** `transcribe_status(partial = true)` durante `transcribing` dà lo stesso file
-  con i soli pezzi finiti e `complete: false`. Notes mostra la lezione mentre arriva, come già fa col computer di casa
-  (`PARTIAL`, `N/transcription/TranscriptionProvider.kt:255`). Se costa troppo, si rimanda alla versione 2.
+- **Il risultato parziale, nella v1** (deciso, verifica del giro 2, V2-7 e V2-15). `transcribe_status(partial = true)`
+  durante `transcribing` dà lo stesso file con i soli pezzi finiti e `complete: false`, **al più una volta al minuto**
+  per lavoro (oltre, torna l'ultimo file fatto). Notes mostra la lezione mentre arriva, come già fa col computer di casa
+  (`PARTIAL`, `N/transcription/TranscriptionProvider.kt:255`). È lo stesso file che serve a `expired` (§ 4).
 
 ### 3.8 Riprendere a leggere lo stato dopo un arresto
 
@@ -332,10 +338,15 @@ grande (`audio_too_large`), durata dichiarata oltre il tetto (`audio_too_long`, 
   chiamata di Notes nel frattempo sveglia il processo di PampAI (è un provider) e trova la risposta nel database.
 - **Tutte e due, o il telefono riavviato.** Lo stesso. In più l'URI può essersi perso: se PampAI stava ancora
   preparando, lo stato è `paused` / `uri_lost` e Notes rinnova.
-- **Il campanello (facoltativo).** Quando il lavoro finisce, o si ferma su una pausa che chiede la persona (`budget`,
-  `uncertain_spend`, `uri_lost`, `words_quota`, `price_confirm`, `model_not_installed`), PampAI manda un broadcast **esplicito** al solo pacchetto di Notes (`setPackage`),
-  protetto da un permesso di firma. Dentro solo `jobId` e `state`. Notes si sveglia e legge lo stato. Senza campanello,
-  Notes controlla col suo lavoratore, a intervalli crescenti. Va aggiunto: oggi il ponte non ha niente del genere.
+- **Il campanello: obbligatorio con `ui.choices = app`** (rilievo R-10; proposta P-36 § 4). Quando il lavoro finisce,
+  o si ferma su una pausa che chiede la persona (`budget`, `uncertain_spend`, `uri_lost`, `words_quota`,
+  `price_confirm`, `key_billing`, `charge_unresolved`, `waiting_foreground`, `device_time_limit`,
+  `model_not_installed`), PampAI manda un broadcast **esplicito** al solo pacchetto dell'app (`setPackage`), protetto da
+  un permesso di firma. Dentro solo `jobId` e `state`. L'app si sveglia e legge lo stato. Un'app che lo riceve lo dice
+  con `ui.bell: true`; **`ui.choices = app` vale solo con `ui.bell: true`**, altrimenti PampAI fa come con `pampai`. In
+  più la riserva: se una pausa con `needsChoice` non viene letta entro un'ora di schermo acceso, PampAI mette **una** sua
+  notifica. Senza `ui.choices = app` il campanello resta facoltativo, e l'app controlla col suo lavoratore a intervalli
+  crescenti. Va aggiunto: oggi il ponte non ha niente del genere.
 
 ---
 
@@ -580,7 +591,7 @@ Le regole:
   OpenRouter con le parole), poi quelli coi soli segmenti (Mistral), poi gli altri.
 - **Il modello si fissa al primo pezzo** e resta. Cambia solo per un ripiego (quota, chiave), e il cambio si scrive nel
   pezzo.
-- **Il ripiego senza parole** solo con `onWordsQuota = continue`, o con la scelta della persona dopo `words_quota`
+- **Il ripiego senza parole** solo con `onWordsQuota = continue_without_words`, o con la scelta della persona dopo `words_quota`
   (C4). Con `wait`, `paused` / `waiting_quota` finché il primo servizio torna.
 
 ### 7.3 Con «Solo modelli gratuiti» acceso (di serie)
@@ -743,7 +754,8 @@ Nessuna domanda resta aperta.
 - WorkManager: lavoro unico con `KEEP`; riavvio simulato (`WorkManagerTestInitHelper`); un giro che supera il suo tempo
   si rimette in coda e riprende.
 - Avvio con cartelle orfane: si tolgono; quelle dei lavori vivi restano.
-- Lavoro oltre i 7 giorni → `expired`, file cancellati.
+- Lavoro fermo oltre 7 giorni **dall'ultimo avanzamento** → `expired`: pezzi audio cancellati, **risultato parziale
+  consegnato** (`complete: false`, gli intervalli mancanti segnati); un lavoro che avanza non scade (rilievo S-10).
 
 **Annullamento e consenso**
 
@@ -766,7 +778,8 @@ Nessuna domanda resta aperta.
   con `word_info`; Mistral coi segmenti): il parser dà segmenti e parole giusti; `language: "italian"` diventa `it`.
 - «Solo gratuiti» acceso: un modello OpenRouter a pagamento viene rifiutato prima della rete; Groq e
   `gemini-3.5-transcribe` passano; nessun servizio gratuito → `not_ready`.
-- Il ripiego a metà lavoro, con `onWordsQuota = continue`: il pezzo 3 da un altro servizio, scritto nel pezzo.
+- Il ripiego a metà lavoro, con `onWordsQuota = continue_without_words`: il pezzo 3 da un altro servizio, scritto nel
+  pezzo.
 - **Una chiamata vera a Groq** (chiave solo dall'ambiente del processo, PA-18) con `timestamp_granularities[]=word`,
   per chiudere il dubbio della documentazione del § 7.1.
 
@@ -781,7 +794,7 @@ Nessuna domanda resta aperta.
   preparazione e uno durante la trascrizione.
 - Il caso «PampAI non c'è» lato Notes: il cliente dice «Installa PampAI» senza creare l'indirizzo dell'audio.
 
-**Le decisioni del 9/12** (le prove complete sono nella proposta, P-36 § 10 e P-37)
+**Le decisioni del 9/12** (le prove complete sono nella proposta, P-36 § 15 e P-37)
 
 - `where = device` senza il nano: `model_not_installed` con `install`, senza aprire l'URI; con il nano, zero chiamate
   di rete in tutto il lavoro.

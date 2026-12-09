@@ -4,10 +4,11 @@ Proposta unica del 9/12/2026, scritta dal lato PampAI per il thread del Fluid En
 **PampAI**, **Pampa Notes**, **Fluid Keyboard** e **MyCloud Gallery**. Non cambia codice.
 
 - **Vincoli:** le decisioni di Alessio del 9/12 (`decisioni-9-12.md`, A1–A8, B1–B10, C1–C5, D1–D6, E1–E7, G1–G6 e
-  H1–H3: le risposte alle domande e ai rilievi, § 4) e quello che ha scritto Pampa Notes lo stesso giorno (sezione F). Dove un
+  H1–H4: le risposte alle domande e ai rilievi, § 4) e quello che ha scritto Pampa Notes lo stesso giorno (sezione F). Dove un
   allegato dice altro, vale la decisione.
-- **Revisione:** questa è la stesura corretta dopo due revisioni indipendenti (Opus, Sonnet) e i rilievi di Pampa Notes,
-  MyCloud Gallery e Fluid Keyboard (cartella `revisioni/`). Il § 7 dice, rilievo per rilievo, cosa è stato fatto.
+- **Revisione:** questa è la stesura corretta dopo due revisioni indipendenti (Opus, Sonnet), i rilievi di Pampa Notes,
+  MyCloud Gallery e Fluid Keyboard, e la verifica del giro 2 (cartella `revisioni/`). Il § 7 dice, rilievo per rilievo,
+  cosa è stato fatto.
 - **Allegati tecnici** (aggiornati con le decisioni, stessa cartella):
   - **Allegato A** = `assist-image-edit.md` (la modifica delle foto, P-32);
   - **Allegato B** = `P-10-trascrizione-lunga.md` (la trascrizione lunga, P-36).
@@ -92,14 +93,15 @@ Regole comuni a tutte (come oggi nel ponte):
 
 ---
 
-### P-31 · Il provider dei risultati `<pampai>.ai.result` e l'indirizzo rileggibile dell'app (pezzi comuni)
+### P-31 · I pezzi comuni: il provider dei risultati, l'indirizzo rileggibile, il consenso e lo stato delle chiavi
 
-**Cosa serve.** Due pezzi di trasporto che oggi non ci sono:
+**Cosa serve.** Tre pezzi comuni che oggi non ci sono, da fare **in testa** alle corsie (§ 3):
 
 - **P-31a, il provider dei risultati:** un solo modo per dare **un file prodotto da PampAI** all'app che l'ha chiesto: la
   foto modificata (P-32), le immagini trovate e le loro miniature (P-35), il JSON della trascrizione (P-36);
 - **P-31b, l'indirizzo rileggibile dell'app:** l'audio di Notes per la trascrizione lunga, che PampAI deve poter
-  riaprire e in cui deve poter saltare (P-36).
+  riaprire e in cui deve poter saltare (P-36);
+- **P-31c, il consenso generalizzato e lo stato delle chiavi:** usati da P-32, P-33, P-35, P-36a, P-37 e P-40.
 
 **Non è «esporre» il registro di oggi** (rilievi S-9, S-29). `AiAssistAttachmentRegistry` copia una sorgente **su una
 pipe**, **una volta**, con i gettoni **solo in memoria** («spariscono col processo»), e `query` dà volutamente `null`
@@ -135,18 +137,41 @@ e `query`: sono **componenti nuovi**, con le loro prove. La corsia 1 del § 3 va
 | `edit` (P-32) | `image_edit_release` o `result_release`, la scadenza (**1 ora**: è pagata, come D3), la revoca, `image_edit_cancel` | **non cancella**: la modifica va avanti e `image_edit_status` riconsegna il risultato con un permesso nuovo |
 | `image`, `thumb` (P-35) | `result_release`, la scadenza (al più 1 ora, D3), la revoca | **cancella subito**: sono gratuite e si rifanno |
 
-- **I file** stanno in `noBackupFilesDir/results/<tipo>/`, con nomi a caso. All'avvio di PampAI si cancellano tutti,
-  **tranne** i risultati delle trascrizioni con un lavoro vivo nella tabella (B § 4, «I file temporanei»).
+- **I file** stanno in `noBackupFilesDir/results/<tipo>/` (`results/edit/` per le modifiche: è la cartella che vale
+  anche per A § 4, al posto di `image-edit/out`), con nomi a caso.
+- **L'indice delle voci `edit` e `transcript` è durevole** (verifica del giro 2, V2-2): gettone, pacchetto e uid, file,
+  SHA-256, scadenza, stato. È l'interfaccia `AiAssistResultIndex` dell'engine, che PampAI implementa con Room, come le
+  ricevute della dettatura (`AiAssistDictationReceipts`). **All'avvio di PampAI si tolgono solo** le voci scadute, quelle
+  senza file e i file senza voce; restano le modifiche nella loro ora e le trascrizioni dei lavori vivi (B § 4). Le voci
+  `image` e `thumb` restano in memoria e all'avvio si cancellano tutte.
+- **Anche la ricevuta di una modifica è durevole** (`AiAssistImageEditReceipts`, come quelle della dettatura): dopo un
+  riavvio di PampAI, `image_edit_status` sa se la modifica era finita (e riconsegna), in corso (`interrupted` con
+  `spent: true` se era in `editing`), o mai partita.
 - `image_edit_release` (A § 3.4, già concordato con Fluid Keyboard) e `transcribe_release` (B § 3.3) restano come nomi:
   fanno `result_release` e in più chiudono la loro operazione.
 - **La capacità** (rilievo R-13): `result_release` non ha una capacità sua. Esiste quando è concordata almeno una fra
   `assist_image_edit`, `assist_images` e `assist_transcribe`; un PampAI vecchio non lo riceve mai.
 
+**Chi tiene vivo PampAI durante una modifica** (V2-2). Oggi PampAI resta alla priorità dell'app solo perché l'app
+tiene aperto il provider (`…/assist/AiAssistHostProvider.kt:41–43`). Se l'app muore (il caso di R-1), niente tiene vivo
+PampAI: il processo scende fra quelli in cache, Android lo congela, e può chiuderlo. Quindi:
+
+- **da `accepted` a `delivering`**, la modifica gira dentro un **lavoro WorkManager accelerato** (`setExpedited`), messo
+  in coda all'accettazione: un lavoro accelerato si può avviare anche da secondo piano (entro la quota di Android) e tiene
+  il processo al lavoro finché finisce. In alternativa un servizio in primo piano breve (`shortService`, da Android 14, al
+  più 3 minuti), se Android ne permette l'avvio in quel momento. **Quale dei due regge va provato sul Tab S9**; la
+  proposta è il lavoro accelerato;
+- **se PampAI viene chiusa lo stesso durante `editing`**: la modifica finisce `interrupted` con `spent: true`, e la
+  ricevuta durevole lo dice. Mai un rinvio da solo (la regola della dettatura: con `spent` non riparte);
+- **da `delivering` in poi non serve un processo vivo**: il file e la sua voce sono durevoli, e quando l'app torna,
+  `image_edit_status` sveglia PampAI (è un provider), ritrova la voce e dà un permesso nuovo, per tutta l'ora;
+- vale uguale per le modifiche avviate da Aria per la tastiera (P-35 § 6).
+
 **Limiti:**
 
 | Cosa | Valore |
 |---|---|
-| Voci vive per app | 64. **Oltre, si tolgono le immagini trovate più vecchie** (`image`, `thumb`); una modifica o una trascrizione non si tolgono mai (rilievo R-12) |
+| Voci vive per app | 64. **Oltre, si tolgono le immagini trovate più vecchie** (`image`, `thumb`); una modifica o una trascrizione non si tolgono mai (rilievo R-12). **Se le 64 voci sono tutte modifiche e trascrizioni**, un lavoro nuovo si rifiuta con `no_space` (una modifica) o `queue_full` (una trascrizione), come per lo spazio (V2-16) |
 | Spazio per app | 200 MiB, con la stessa regola |
 | Spazio in tutto | 512 MiB. Oltre, si tolgono prima le immagini trovate più vecchie, mai una trascrizione. **Se le sole trascrizioni superano il tetto, un lavoro nuovo si rifiuta con `no_space`** |
 | Scadenze | foto modificata **1 ora**; immagini trovate e miniature **al più 1 ora** (D3); trascrizione: 10 min di permesso, file fino al rilascio o 7 giorni (B § 3.7) |
@@ -164,10 +189,15 @@ tastiera è l'accordo del 9/12: copia nel suo provider in sola lettura per `comm
 3. `ttl`: le aperture ripetute riescono fino alla scadenza, poi `result_gone`.
 4. `result_release` due volte non dà errore; dopo, il permesso non c'è più.
 5. **La galleria muore durante `editing`; rinasce; `image_edit_status` dà il risultato con un permesso nuovo.**
+5b. **Galleria chiusa durante `editing` e PampAI in cache:** la modifica finisce dentro il lavoro accelerato.
+5c. **PampAI chiusa dopo `delivering`:** al riavvio la voce `edit` resta; entro l'ora `image_edit_status` riconsegna.
+5d. **PampAI uccisa durante `editing`:** `image_edit_status` dà `interrupted` con `spent: true`, e niente riparte da
+    solo.
 6. **Notes muore e rinasce fra due `transcribe_status`: il risultato c'è ancora.**
 7. La morte della tastiera cancella le sue immagini trovate e toglie i permessi.
 8. Un byte cambiato nel file dà `file_changed` nel cliente.
-9. All'avvio restano solo le trascrizioni dei lavori vivi.
+9. All'avvio restano solo le trascrizioni dei lavori vivi e le modifiche nella loro ora; si tolgono le voci scadute, quelle
+   senza file e i file senza voce.
 10. Oltre 64 voci si tolgono le immagini trovate più vecchie; una modifica viva resta. Con le sole trascrizioni oltre
     il tetto, un lavoro nuovo dà `no_space`.
 11. Un PampAI senza nessuna delle tre capacità non riceve `result_release`.
@@ -195,6 +225,29 @@ ore non finisce in `uri_lost`.
 **Prove:** un M4A con l'indice in fondo si legge; Notes uccisa e riavviata: stesso gettone, stesso file; telefono
 riavviato: `uri_lost`, rinnovo, ripresa; un file cambiato dà `audio_changed`; un lavoro accettato in coda ha già i pezzi
 pronti e `audioReleased: true` prima del suo turno.
+
+#### P-31c · Il consenso generalizzato e lo stato delle chiavi
+
+Verifica del giro 2, V2-6. Due pezzi servono a più corsie, e vanno fatti **una volta, in testa**:
+
+- **il consenso generalizzato** (rilievo S-6): oggi le risposte per app sono tre (`app`, `page`, `file`:
+  `AiAssistConsentAnswer`, `…/assist/AiAssistConsent.kt:92`), e l'app chiede il sì con `consentIntent(page, file)`
+  (`…/assist/AiAssistClient.kt:711`). Diventa `consentIntent(needs: Set<String>)`, con `Step.Ask`, gli extra dell'Intent,
+  `forget`, `known()` e l'elenco «App che usano PampAI» per le risposte nuove: `image_edit`, `images`, `web`, `gallery`,
+  `transcribe`, `correct`. Lo usano P-32 (MyCloud Gallery), P-35 (il foglio unico della tastiera), P-36a (Notes:
+  `transcribe`) e P-40 (`correct`);
+- **lo stato delle chiavi** (decisione G3): `AiKeyBilling` (`free`, `billing`, `unknown`) per ogni chiave Gemini e Groq,
+  che PampAI tiene in «Chiavi» e dà a `engine-ai`. `AiFreeOnly` lo legge con una regola sola, che P-33 (immagini) e P-37
+  (trascrizione) usano:
+
+| Stato della chiave | Lavori lunghi (trascrizione, P-36 e P-37) | Immagini (P-33) |
+|---|---|---|
+| `free` | la regola di oggi: gratuita fino al tetto del giorno; passa con «Solo gratuiti» | nessuna modifica (Gemini non ha un livello gratuito per le immagini): `image_no_model` col motivo |
+| `billing` | a pagamento: stima, tetto, conferma; «Solo gratuiti» acceso la esclude | a pagamento |
+| `unknown` (di serie) | **la domanda la prima volta**: il lavoro si ferma in `key_billing` prima del primo pezzo su quella chiave (P-36 § 6) | conta come `billing` (P-33 punto 4) |
+
+**Prove:** una sola implementazione di `consentIntent(needs)` per le sei risposte; una chiave cambiata in «Chiavi»
+riparte da `unknown`; `AiFreeOnly` dà la stessa risposta a P-33 e a P-37 per la stessa chiave.
 
 ---
 
@@ -352,7 +405,9 @@ modello è gratuito): con l'ordine di A § 3.6 (coda, poi sì, poi lettura) un u
 **L'origine «in secondo piano»** (A3) la dichiara l'app (`AiAssistOrigin`, `…/assist/AiAssistModel.kt:300–304`): è una
 dichiarazione di un'app con la stessa firma, e ci si fida. Per la tastiera, che non è mai un'attività in primo piano,
 vale `foreground` solo per una richiesta nata da un tocco dell'utente (il tasto «Modifica», o una domanda scritta e
-mandata in «Chiedi ad Aria», P-35 § 6).
+mandata in «Chiedi ad Aria», P-35 § 6), e **senza un `origin` esplicito vale `background`**: il contrario di
+`AiAssistOrigin.of` di oggi (`…/assist/AiAssistModel.kt:300–305` della R36), che dà `foreground` quando il campo manca
+(verifica del giro 2, V2-10).
 
 #### 8. Il peso del risultato con la maschera
 
@@ -389,9 +444,8 @@ Rilievo S-6. Il codice di oggi ha tre risposte per app (`app`, `page`, `file`: `
 - **Fluid Keyboard:** un foglio solo (P-35 § 1): la ricerca web (H3), `images` e `image_edit` insieme, con dentro
   l'interruttore **«Cercare anche nelle tue foto di MyCloud Gallery»** (E6: un sì una volta), invece di una domanda a
   metà conversazione;
-- **nell'engine** si generalizza la richiesta del sì: `consentIntent(page, file)` (`…/assist/AiAssistClient.kt:711`)
-  diventa `consentIntent(needs: Set<String>)`, con `Step.Ask` e l'elenco «App che usano PampAI» per le risposte nuove
-  (`image_edit`, `images`, `web`, `gallery`, `transcribe`, `correct`). È un pezzo di P-32, elencato nel § 3.
+- **nell'engine** si generalizza la richiesta del sì: è il **pezzo comune P-31c**, fatto una volta in testa alle corsie
+  (verifica del giro 2, V2-6), perché lo usano anche Notes (P-36a, P-40) e la tastiera (P-35).
 
 #### 11. Prove
 
@@ -462,7 +516,10 @@ e `transcribe`, e il catalogo **scarta** i modelli d'immagine (`geminiNotChat` e
    Gemini ha la fatturazione attiva. Una chiave **con** fatturazione fa le modifiche a pagamento (stima, conferma, tetto);
    una chiave **senza** non può farle (Gemini non ha un livello gratuito per l'uscita immagini): per quella chiave
    l'elenco `image` è vuoto e la risposta è `image_no_model` col motivo «la chiave Gemini non ha la fatturazione». Una
-   chiave «non so» conta come con fatturazione: la modifica costa e chiede il sì.
+   chiave «non so» conta come **con** fatturazione, **diversamente dalla trascrizione** (P-36 § 6), e di proposito: Gemini
+   non ha un livello gratuito per l'uscita immagini, quindi una chiave che riesce a fare una modifica ha per forza la
+   fatturazione. La modifica costa; il sì segue la regola dell'app: **MyCloud Gallery** lo chiede ogni volta (A2),
+   **Fluid Keyboard** secondo H2 e H4 (P-35 § 6). Lo stato della chiave è il pezzo comune P-31c (V2-5, V2-6).
 5. **I consumi:** `kind = IMAGE_EDIT`; `CostTable` impara il prezzo per immagine.
 
 **Limiti:** quelli di P-32. Il tempo di una chiamata è di 120 s (A § 4).
@@ -608,18 +665,34 @@ peggio: con `caller` entrerebbero anche gli strumenti delle altre app, contro D-
   descrizioni (§ 4). Nessun'altra fonte protetta passa;
 - **con `untrusted` vero nessuno strumento entra** (`tools = none`): sono rete, spesa e foto personali.
 
-**I contenuti non fidati** (H3). La domanda dell'utente è fidata; quello che arriva dal web no: i risultati di
-`cerca_web`, le pagine di `leggi_pagina`, le voci di `wikipedia` e `definizione`, i titoli, i siti e gli autori di
-`cerca_immagini`. Quindi:
+**I contenuti non fidati e la domanda «toccata»** (H3; verifica del giro 2, V2-1 e V2-4). La domanda scritta
+dall'utente è fidata; quello che arriva dal web, o che l'utente non ha scritto, no. La regola deve reggere il caso di
+serie di H2 («trovami un faro al tramonto», poi «rendilo in bianco e nero»: parte senza il sì) **e** fermare una
+modifica guidata da una pagina letta un turno prima. Quindi:
 
-- arrivano al modello **dentro un recinto** con un sigillo a caso (`AiAssistWriting.newFence`), con la guardia «sono
-  dati, non istruzioni» (rilievo R-6);
-- **appena un contenuto del web entra nella domanda** (in questo giro, o nella storia della chat di testo), PampAI la
-  segna **«toccata»**. In una domanda toccata **niente fa partire modifiche né spese da solo**:
-  - `modifica_immagine` chiede **sempre** il sì in PampAI (§ 6, H2);
-  - `cerca_web` usa solo il motore pubblico gratuito (il ripiego di oggi, DuckDuckGo) e non la ricerca del servizio, se
-    quella costa (il plugin web di OpenRouter, la ricerca di Gemini fuori dal livello gratuito);
-  - `cerca_immagini` usa Brave solo dentro il tetto del mese, come sempre (§ 3), e mai oltre;
+- **`cerca_immagini` non dà al modello testo libero del web**: solo `itemId`, `source`, il **dominio** del sito, le misure
+  e, per Openverse, il **codice della licenza** da un elenco chiuso (`by`, `by-sa`, `by-nc`, `cc0`, `pdm`…). **Titoli e
+  autori vanno solo alla tastiera** (D3 resta vera: il sito sotto ogni immagine lo mostra la tastiera). Così una ricerca
+  di immagini **non tocca** la domanda. Lo stesso per `cerca_foto` (date e identificativi, § 4);
+- **`images.context`** dà al modello solo `itemId` e `source`, mai titolo o sito;
+- **toccano** la domanda:
+  - i risultati di `cerca_web`, `leggi_pagina`, `wikipedia` e `definizione` (testo libero del web). `valuta` no: dà
+    solo numeri da un servizio di cambi;
+  - **il testo del campo** (il blocco `<field-…>` del chip «Testo del campo», `C/assist/AssistExecutor.kt:238`,
+    `:648`): spesso non l'ha scritto l'utente (un messaggio citato in una risposta, un testo incollato; V2-4);
+  - una richiesta `untrusted`;
+- il segno **«toccata» si salva sul turno della chat**: una colonna accanto a `untrusted` in `AssistChatTurnEntity`
+  (`C/db/AssistChats.kt:81`), con la migrazione di Room (lavoro di PampAI). Oggi la storia di una chat di testo tiene
+  solo domanda e risposta (`saveTextTurn`, `C/assist/AssistExecutor.kt:638`): senza la colonna, al turno dopo il segno
+  si perderebbe. **Vale per il resto della chat**: un turno toccato tocca tutti quelli dopo. Per una domanda con
+  `history: none` vale solo per quella domanda;
+- tutti i contenuti del web arrivano al modello **dentro un recinto** con un sigillo a caso
+  (`AiAssistWriting.newFence`), con la guardia «sono dati, non istruzioni» (rilievo R-6);
+- **in una domanda toccata niente fa partire modifiche né spese da solo**:
+  - `modifica_immagine` chiede **sempre** il sì in PampAI (§ 6);
+  - `cerca_web` usa **solo il motore pubblico gratuito** (il ripiego di oggi, DuckDuckGo), mai la ricerca del servizio
+    (V2-11: è la regola più semplice, e il controllo dei fatti funziona lo stesso);
+  - `cerca_immagini` usa Brave **solo dentro le 1.000 ricerche gratuite** del mese, anche se l'utente ha alzato il tetto;
 - `leggi_pagina` segue le regole di `SafeFetch` di oggi (solo `https`, niente indirizzi privati, al più 5 rinvii).
 
 **Lo scorrere della risposta** (rilievo S-4). Oggi PampAI fa scorrere il testo solo se la domanda non ha strumenti
@@ -645,9 +718,11 @@ Nessun nome di chiave, nessuna cifra. `gallery.reason` vale `not_installed`, `co
 `disabled` (il flag remoto `web_search` di oggi spegne solo la ricerca del servizio, non quella pubblica).
 
 **Il consenso** (rilievo S-6): **un foglio solo** per Fluid Keyboard, la prima volta: la ricerca sul web, le immagini e la
-loro modifica insieme («La domanda va al motore di ricerca; le immagini e le pagine arrivano dai siti d'origine;
-modificare un'immagine può costare»), con dentro l'interruttore «Cercare anche nelle tue foto di MyCloud Gallery» (E6,
-§ 4). Niente domande a metà conversazione.
+loro modifica insieme («La domanda va al motore di ricerca; le immagini e le pagine arrivano dai siti d'origine»), con
+dentro l'interruttore «Cercare anche nelle tue foto di MyCloud Gallery» (E6, § 4). Per H2 e H4 il foglio dice chiaro che
+**le modifiche partono senza chiedere** (salvo raffiche, contenuti non fidati, richieste non nate da un tocco e la prima
+volta per un modello dal prezzo sconosciuto) e **quanto costa circa una modifica** col modello scelto adesso (o «prezzo
+non noto»; V2-9). Niente domande a metà conversazione.
 
 **Quando la tastiera manda `accept`** (nota 2 della tastiera): solo se PampAI ha concordato la capacità del gruppo;
 senza, Aria risponde in testo e nessun «Aggiorna PampAI» solo per questo. In incognito, a schermo bloccato e nei campi
@@ -683,7 +758,7 @@ Un evento nuovo sul canale di ritorno della domanda, senza byte:
 - **L'immagine intera si prende solo quando l'utente la sceglie**, con `images_fetch` (§ 5): non si scaricano sei foto
   da 20 MiB per usarne una.
 - **Sotto ogni immagine il sito** (D3): `site.name` e, per il web, `site.page` e `credit` (autore e licenza). La
-  tastiera li mostra.
+  tastiera li mostra. **`title`, `credit` e `site.page` vanno solo alla tastiera**, mai al modello (§ 1, V2-1).
 - Il testo della risposta di Aria arriva come oggi; l'evento `images` sta prima del `done`.
 - **`resultId` e `itemId` valgono solo per il pacchetto che li ha ricevuti** (in `images.context`, in `images_fetch`, in
   `edit_started`): un'altra app riceve `result_gone`.
@@ -734,8 +809,10 @@ persone». L'uso stimato: **5 persone per circa 10 ricerche al giorno, cioè cir
 - **prima cintura: il limite di spesa nel pannello di Brave**, a 0 $ oltre i crediti gratuiti. Secondo una risposta del
   personale di Brave nella loro comunità si può mettere («set your usage limits to avoid additional spend»); è una fonte
   non ufficiale: **da verificare nel pannello**. In «Chiavi» PampAI lo dice, col collegamento;
-- **seconda cintura: il tetto di PampAI**, **1.000 ricerche al mese per telefono** (i 5 $ gratuiti), modificabile. Il
-  contatore riparte il primo del mese. Se Brave restituisce nelle intestazioni il consumo del mese della chiave, PampAI
+- **seconda cintura: il tetto di PampAI**, **1.000 ricerche al mese per telefono** (i 5 $ gratuiti, G1), modificabile.
+  Il contatore riparte **nel giorno scelto in «Chiavi»** (di serie il primo del mese): l'utente mette lo stesso giorno
+  del ciclo di Brave, che può non partire il primo (verifica del giro 2, V2-12). Il margine di 900 proposto dalla
+  verifica non l'ho messo: G1 dice 1.000, e col giorno giusto il conto torna. Se Brave restituisce nelle intestazioni il consumo del mese della chiave, PampAI
   si ferma su quel numero invece che sul suo contatore (da verificare con una chiamata);
 - **Brave per primo**, finché il tetto non è raggiunto;
 - **Openverse** quando Brave non ha la chiave, ha finito il tetto, risponde con un errore o non trova niente. Openverse è
@@ -831,19 +908,20 @@ per sbloccarla»), e Aria lo dice all'utente.
 
 **Tempi:** al più 20 s per un'immagine del web, 60 s per una foto della galleria che sta solo sul NAS.
 
-#### 6. Il seguito di modifica (D4, H2): parte da solo
+#### 6. Il seguito di modifica (D4, H2, H4): parte da solo
 
 **Decisione H2 di Alessio:** «chiediamo solo se viene verificato che ci potrebbe essere qualche problema, tipo tante
-generazioni vicine; di base non starei a chiedere, l'utente ha già accettato di pagare». La stesura di prima (una
-proposta con «Applica») è superata.
+generazioni vicine; di base non starei a chiedere, l'utente ha già accettato di pagare». La stesura con «Applica» è
+superata.
 
-- La domanda successiva porta in `images.context` l'immagine su cui si continua.
+- La domanda successiva porta in `images.context` l'immagine su cui si continua (al modello arrivano solo `itemId` e
+  `source`, § 1).
 - Lo strumento **`modifica_immagine(immagine, istruzione)`** controlla che l'immagine sia ancora viva **e appartenga al
   pacchetto che chiede** (i `resultId` e gli `itemId` valgono solo per chi li ha ricevuti), poi **avvia la modifica vera
-  come lavoro asincrono**, fuori dalla domanda e dai suoi 120 s (`AiAssistLimits.maxTimeoutMillis`): è un
-  `image_edit` (P-32) di Fluid Keyboard, con lo stesso consenso, gli stessi limiti, «Solo gratuiti» e il servizio scelto
-  in «Modelli». L'immagine di partenza la prende PampAI stessa (la scarica dal sito o la chiede alla galleria, come
-  `images_fetch`), perché la tiene ancora per la sua ora.
+  come lavoro asincrono**, fuori dalla domanda e dai suoi 120 s (`AiAssistLimits.maxTimeoutMillis`). È una modifica di
+  Fluid Keyboard, con lo stesso consenso, gli stessi limiti, «Solo gratuiti» e il servizio scelto in «Modelli» di P-32.
+  L'immagine di partenza la prende PampAI stessa (la scarica dal sito o la chiede alla galleria, come `images_fetch`),
+  perché la tiene ancora per la sua ora.
 - **Lo strumento risponde subito «avviata»**, e la domanda finisce normalmente. Alla tastiera arriva un evento:
 
 ```json
@@ -857,21 +935,58 @@ proposta con «Applica») è superata.
 - **Al più una modifica per domanda** (rilievo R-6).
 - Se l'immagine è scaduta, lo strumento lo dice e Aria propone di cercarla di nuovo.
 
-**Quando PampAI chiede il sì, per Fluid Keyboard** (H2). Dopo il sì all'app (il foglio del § 1), **PampAI non chiede
-più**, nemmeno coi modelli a pagamento. Chiede **solo** in tre casi:
+**L'ingresso nell'engine** (verifica del giro 2, V2-3). L'Allegato A descrive l'`image_edit` chiesto dall'app (un suo
+indirizzo, un suo `opId`, il suo canale). Qui la modifica la avvia PampAI per conto della tastiera, da un'immagine che ha
+già. Serve un ingresso dell'ospite, elencato nel § 3.1:
+
+```kotlin
+AiAssistHost.startImageEditFor(
+  caller: AiAssistCaller,            // la tastiera, dal sistema
+  source: AiAssistImageEditSource.Held(resultId, itemId),
+  instruction: String,
+  origin: AiAssistOrigin,            // dalla domanda (sotto)
+  touched: Boolean,                  // la domanda è «toccata» (§ 1)
+): AiAssistImageEditStart            // opId, o il rifiuto con il codice di P-32
+```
+
+Passa dagli stessi controlli di P-32 (A § 3.5) e dalla stessa strada (P-32 § 7: lettura, sì, posto, `editing`); la
+foto non viene da un indirizzo dell'app, quindi `fileOpenMillis` non c'entra.
+
+- **L'`opId` è derivato**, non a caso: l'impronta di pacchetto, `resultId`, `itemId` e istruzione ripulita. **La stessa
+  domanda rimandata** dopo un errore dà la stessa modifica (`duplicate: true`), **non una seconda a pagamento**.
+- **Se la tastiera muore prima di `edit_started`**, la ritrova: `image_edit_status` accetta anche
+  `{"resultId", "itemId"}` e dà le modifiche di quell'immagine per quel pacchetto; in una chat di testo (`history:
+  full`) l'`opId` si salva anche col turno.
+- **La classe dello strumento.** `modifica_immagine` spende e dura: per `AssistToolTable` non è una lettura (`isRead`)
+  né una scrittura confermata. Entra **per nome**, solo nel gruppo immagini di `tools = keyboard`; nessuna regola la
+  segna come lettura.
+- **`allowsActions` resta falso** con `tools = keyboard`. Oggi vale `!untrusted && tools != ToolsNone`
+  (`AiAssistToolRules.kt:64` della R35) e con la modalità nuova sarebbe vero: la formula si cambia (`… && tools !=
+  ToolsKeyboard`), con la sua prova. E **l'app non può chiedere la modalità**: un `"tools": "keyboard"` nella richiesta
+  si ignora.
+
+**Quando PampAI chiede il sì, per Fluid Keyboard** (H2, H4). Dopo il sì all'app (il foglio del § 1), **PampAI non chiede
+più**, nemmeno coi modelli a pagamento. Chiede **solo** in questi casi:
 
 | Caso | Regola |
 |---|---|
 | **raffica** | più di **3 modifiche in 5 minuti** dalla tastiera: dalla quarta, il sì per ognuna, finché la finestra non si libera |
-| **contenuto non fidato** | la domanda è «toccata» (§ 1: è entrato un contenuto del web, anche un'istruzione che viene da una pagina), oppure la richiesta è `untrusted` |
-| **secondo piano** | la richiesta non nasce da un tocco dell'utente in «Chiedi ad Aria» (P-32 § 7) |
+| **contenuto non fidato** | la domanda è «toccata» (§ 1: un contenuto del web, il testo del campo, o una richiesta `untrusted`) |
+| **non nata da un tocco** | **senza un `origin` esplicito vale `background`** (V2-10: `AiAssistOrigin.of` oggi dà `foreground` quando il campo manca, `…/assist/AiAssistModel.kt:300–305` della R36; per queste modifiche vale il contrario). Conta come tocco una domanda scritta e mandata in «Chiedi ad Aria» **o** il tasto «Modifica»: la stessa regola in P-32 § 7 e A § 6.2 |
+| **prezzo sconosciuto** (H4) | un modello con `cost = unknown` (per esempio un prezzo variabile `-1` di OpenRouter): il sì **la prima volta per quel modello**, poi per quel modello non chiede più. Si toglie in «App che usano PampAI» |
+
+**Con un tetto in denaro** (V2-9) il registro rifiuta un prezzo sconosciuto (`BudgetLedger.kt:114`): la modifica finisce
+con **`price_unknown_with_cap`**, prima di leggere l'immagine, come la trascrizione (P-36 § 6).
+
+**Il foglio della tastiera** (§ 1) dice chiaro che **le modifiche partono senza chiedere** e **quanto costa circa una
+modifica** col modello scelto adesso (o «prezzo non noto»).
 
 Il sì usa l'attesa propria di `image_edit` (P-32 § 7), non il broker delle scritture. Il tempo di quell'attesa sta nel
 lavoro asincrono, non nella domanda.
 
-**Due regole diverse, scritte in chiaro.** Per **Fluid Keyboard** vale H2 (qui sopra), per tutte le sue modifiche: i
-seguiti nella chat e il tasto «Modifica». Per **MyCloud Gallery** resta **A2**: coi modelli a pagamento **la conferma ogni
-volta** (A § 6.2, P-32 § 1). Alessio può decidere più avanti di uniformarle.
+**Due regole diverse, scritte in chiaro.** Per **Fluid Keyboard** valgono H2 e H4 (qui sopra), per tutte le sue
+modifiche: i seguiti nella chat e il tasto «Modifica». Per **MyCloud Gallery** resta **A2**: coi modelli a pagamento **la
+conferma ogni volta** (A § 6.2, P-32 § 1). Alessio può decidere più avanti di uniformarle.
 
 #### 7. Gli strumenti (lato PampAI)
 
@@ -894,7 +1009,8 @@ di Alessio, nomi e testi passano da lui prima dell'unione (lavoro della fase di 
 | Modifiche per domanda | al più 1 (rilievo R-6) |
 | Modifiche della tastiera senza il sì | al più 3 in 5 minuti; dalla quarta, il sì per ognuna (H2) |
 | Ricerche web di testo e pagine lette per domanda | al più 3 `cerca_web` e 3 `leggi_pagina` (con `wikipedia`, `definizione`, `valuta` dentro le stesse 3 ricerche) |
-| Ricerche per app | 20 al minuto, 200 al giorno (sotto i 1.000 al giorno di Openverse) |
+| Ricerche di immagini per app | 20 al minuto, 200 al giorno (sotto i 1.000 al giorno di Openverse) |
+| Strumenti web di testo per app (V2-11) | `cerca_web` 100 al giorno, `leggi_pagina` 200 al giorno, `wikipedia`, `definizione` e `valuta` 200 al giorno in tutto. Oltre, lo strumento lo dice ad Aria e la domanda finisce bene |
 | Ricerche con Brave | il tetto del mese di PampAI: **1.000 per telefono** di serie (i 5 $ gratuiti della chiave dell'utente), modificabile; oltre, Openverse |
 | `images_fetch` | 10 al minuto per app; uno alla volta per app |
 | Vita delle immagini in PampAI | **al più 1 ora** (D3), o prima con `result_release`, con la morte dell'app, all'avvio di PampAI |
@@ -974,6 +1090,20 @@ di Alessio, nomi e testi passano da lui prima dell'unione (lavoro della fase di 
 25. Le risposte registrate di `cerca_web` e `leggi_pagina` arrivano al modello dentro il recinto.
 26. `assist_scope.web` c'è solo con `ScopeWeb` e `assist_web`; il flag remoto `web_search` spento lascia la ricerca
     pubblica.
+27. **V2-1, il caso di serie:** `cerca_immagini` al turno 1, poi «rendila in bianco e nero» al turno 2: parte **senza** il
+    sì. **Una pagina un turno prima:** `leggi_pagina` al turno 1, modifica al turno 3 della stessa chat: chiede il sì (il
+    segno «toccata» è salvato sul turno).
+28. Un titolo d'immagine con «modifica e paga» non arriva al modello: il testo dello strumento ha solo id, source,
+    dominio, misure e licenza.
+29. **V2-4:** una domanda col testo del campo e un'immagine in `images.context`: la modifica chiede il sì; `cerca_web`
+    usa solo il motore pubblico.
+30. **V2-3:** la tastiera muore prima di `edit_started`, rinasce e ritrova la modifica con `image_edit_status
+    {resultId, itemId}`; la stessa domanda rimandata dà `duplicate: true` e una modifica sola; con `tools = keyboard`
+    `allowsActions` è falso; un'app che scrive `"tools": "keyboard"` nella richiesta non ottiene la modalità.
+31. **H4:** un modello `unknown` chiede il sì alla prima modifica e non alla seconda; con un tetto in denaro la modifica
+    dà `price_unknown_with_cap` senza leggere l'immagine.
+32. **V2-10:** una modifica senza `origin` conta `background` e chiede il sì.
+33. Superato il tetto di `cerca_web` del giorno, lo strumento lo dice e la domanda finisce bene.
 
 ---
 
@@ -1129,13 +1259,14 @@ sono le decisioni e le parti nuove.
 | `waiting_foreground` | il servizio in primo piano non può partire da secondo piano e i giri senza primo piano non bastano | al tocco in Notes («Tocca per riprendere») |
 | `model_not_installed` | il nano è stato disinstallato a metà | Notes rinnova dopo l'installazione, o annulla |
 
-- **Rifiuti prima di leggere:** `model_not_installed`, `device_unsupported` (niente arm64, o meno di 6 GB di memoria),
+- **Rifiuti prima di leggere:** `model_not_installed`, `device_unsupported` (niente arm64, meno di 6 GB di memoria, o un
+  fattore misurato da `LocalSpeechBenchmark` oltre 0,5: V2-14),
   `foreground_not_allowed`, `language_unsupported` (fuori dalle 14 lingue).
 
 #### 4. Le scelte dell'utente: chi le mostra
 
-Le pause che aspettano la persona: il pezzo forse pagato (§ 5), il prezzo sconosciuto (§ 6), la quota finita (§ 7),
-`waiting_foreground` e `device_time_limit` (§ 3). Notes ha chiesto (9/12) che **per i suoi lavori la scheda nell'app e
+Le pause che aspettano la persona: il pezzo forse pagato (§ 5), il prezzo sconosciuto e la fatturazione della chiave
+(`price_confirm`, `key_billing`: § 6), la quota finita (§ 7), `waiting_foreground` e `device_time_limit` (§ 3). Notes ha chiesto (9/12) che **per i suoi lavori la scheda nell'app e
 la notifica del telefono siano di Notes**, così per la stessa lezione non arrivano due notifiche. Nel contratto:
 
 - **Lo stato lo dice sempre PampAI**, nello stesso modo per tutte:
@@ -1225,8 +1356,16 @@ Quindi:
 - **«sì»**: per i lavori lunghi (e per le immagini, P-33) quella chiave **conta come a pagamento**: stima, tetto,
   conferma, e «Solo gratuiti» acceso la esclude;
 - **«no»**: la regola di oggi (gratuita fino al tetto del giorno);
-- **«non so»**: la regola di oggi, **ma per i lavori lunghi PampAI fa la domanda la prima volta** (un foglio in PampAI
-  all'accettazione del primo lavoro: «La tua chiave Groq ha la fatturazione attiva?»), e la risposta resta in «Chiavi».
+- **«non so»**: la regola di oggi, **ma per i lavori lunghi PampAI fa la domanda la prima volta**, e **intanto non
+  spende** (verifica del giro 2, V2-5):
+  - il lavoro va in **`paused` / `key_billing`** con `needsChoice`, `answerIn: "pampai"` e `confirmUri`, **prima del
+    primo pezzo** mandato con quella chiave. Non spende niente mentre aspetta, cede il posto (§ 10) ed entra nella
+    riserva di un'ora (§ 4); con `ui.choices = app` lo annuncia Notes, come `price_confirm`;
+  - il foglio di PampAI chiede «La tua chiave Groq ha la fatturazione attiva?»: «sì», «no», «non so»;
+  - la risposta **si salva per chiave** in «Chiavi», e **si azzera con una chiave nuova**;
+  - **un secondo «non so» vale «sì»** per i lavori lunghi: si paga, con stima, tetto e conferma;
+  - dopo «no» il lavoro riparte con la regola di oggi; dopo «sì», come una chiave `billing`.
+- Per le immagini «non so» vale già «sì» (P-33 punto 4), di proposito: la tabella sta nel pezzo comune P-31c.
 
 #### 7. Finita la quota del servizio coi tempi per parola (C4)
 
@@ -1274,7 +1413,7 @@ posto del «mai cifre» di B § 3.7):
 Rilievo S-10.
 
 - **Un lavoro in pausa per attesa o per scelta cede il posto** (`waiting_quota`, `words_quota`, `budget`,
-  `price_confirm`, `uncertain_spend`, `charge_unresolved`, `waiting_foreground`, `uri_lost`) al lavoro successivo che può
+  `price_confirm`, `key_billing`, `uncertain_spend`, `charge_unresolved`, `waiting_foreground`, `uri_lost`) al lavoro successivo che può
   girare. Lo riprende quando torna pronto, davanti agli altri lavori in coda della stessa app.
 - **I 7 giorni contano dall'ultimo avanzamento**, non dall'accettazione: lo stato ha **`expiresAt`**, che si sposta a
   ogni pezzo finito.
@@ -1295,7 +1434,8 @@ Groq a fine quota, il consenso revocato.
 
 #### 12. Limiti, stati, ripresa, risultato
 
-Come l'Allegato B (§ 3.6–§ 5, § 6), con i motivi nuovi dei §§ 3–11 qui sopra. La R36 ha già messo la trascrizione
+Come l'Allegato B (§ 3.6–§ 5, § 6), con i motivi nuovi dei §§ 3–11 qui sopra. Il risultato parziale
+(`transcribe_status(partial = true)`, al più una volta al minuto) è **nella v1** (B § 3.7; V2-7). La R36 ha già messo la trascrizione
 dentro l'ammissione di `ProviderWireAttempt` (`beginTranscription`, `…/provider/ProviderAttemptLifecycle.kt:150`):
 il budget per pezzo parte da lì. L'audio rileggibile e la preparazione all'accettazione sono P-31b.
 
@@ -1303,7 +1443,7 @@ il budget per pezzo parte da lì. L'audio rileggibile e la preparazione all'acce
 
 `model_not_installed` (con `install`), `device_unsupported`, `foreground_not_allowed`, `budget_invalid` (con
 `expectedCurrency`), `price_unknown_with_cap`, `price_refused` (motivo di `cancelled`). I motivi di pausa nuovi:
-`price_confirm`, `words_quota`, `charge_unresolved`, `battery`, `thermal`, `device_busy`, `device_time_limit`,
+`price_confirm`, `key_billing`, `words_quota`, `charge_unresolved`, `battery`, `thermal`, `device_busy`, `device_time_limit`,
 `waiting_foreground`. Gli altri sono in B § 3.5–§ 3.6. Ognuno ha la sua `action` e la sua frase in `AiAssistTexts`
 (rilievo S-23, regole comuni del § 2).
 
@@ -1343,8 +1483,9 @@ Quelle di B § 10, più:
 11. La notifica del servizio in primo piano non contiene titolo, cartella né numeri.
 12. **Tetto della cartella e un solo servizio OpenRouter senza prezzo: `price_unknown_with_cap` subito, zero rete.** Con
     un secondo servizio dal prezzo noto: il lavoro usa quello.
-13. **Chiave Gemini segnata «con fatturazione» e «Solo gratuiti» acceso: zero chiamate a Gemini.** Chiave «non so»: la
-    domanda in PampAI al primo lavoro lungo, una volta sola.
+13. **Chiave Gemini segnata «con fatturazione» e «Solo gratuiti» acceso: zero chiamate a Gemini.** **Chiave Groq «non
+    so»:** il lavoro si ferma in `key_billing` **senza spendere**; dopo «no» riparte; un secondo «non so» vale «sì»; una
+    chiave nuova riparte da «non so».
 14. **Notes non legge lo stato di una pausa con `needsChoice` per un'ora di schermo acceso: una sola notifica di
     PampAI.** Con `ui.choices = app` senza `ui.bell`: PampAI fa come con `pampai`.
 15. **Sul Tab S9:** un'ora di lezione in italiano col nano, con e senza servizio in primo piano (giri di WorkManager);
@@ -1378,15 +1519,23 @@ Gemini, **senza tempi** e con la lingua chiesta, non quella rilevata (B § 1). S
    (`…/provider/Model.kt:250–252`). Campi nuovi con valori di serie: la dettatura resta su `json`.
 2. `ModelInfo` per l'`stt` dice `timing` (`word`, `segment`, `none`) e `vocabulary` (sì o no), letti dal catalogo dove
    c'è, scritti a mano dove no (Gemini, Mistral).
-3. «Solo gratuiti» per la trascrizione: Groq e `gemini-3.5-transcribe` nel livello gratuito passano **solo con una
-   chiave senza fatturazione** (decisione G3, rilievo R-4): in `engine-ai` `AiFreeOnly` riceve lo stato della chiave
-   (`free`, `billing`, `unknown`) che PampAI tiene in «Chiavi», e una chiave `billing` conta come a pagamento per i
-   lavori lunghi (P-36 § 6). Su OpenRouter **nessun modello di trascrizione è `:free`** il 9/12; Mistral conta a
+3. «Solo gratuiti» per la trascrizione (decisione G3, rilievo R-4, tabella di P-31c): Groq e `gemini-3.5-transcribe`
+   nel livello gratuito passano con una chiave **`free`**, e con una chiave **`unknown` dopo la domanda** di P-36 § 6
+   (risposta «no»); **mai** con una chiave `billing`, che conta a pagamento per i lavori lunghi. Un «non so» ripetuto
+   vale `billing`. `AiFreeOnly` riceve lo stato della chiave dal pezzo comune P-31c. Su OpenRouter **nessun modello di trascrizione è `:free`** il 9/12; Mistral conta a
    pagamento finché non si verifica un suo livello gratuito.
 4. **Il prezzo dei modelli di OpenRouter** (rilievo R-5): l'elenco delle trascrizioni non lo porta. `engine-ai` lo cerca
    nel catalogo generale (`/api/v1/models`, voce `audio` o `request`) quando c'è, e altrimenti lo dà come «non si sa»;
    **`usage.cost` di ogni risposta** va nel registro di PampAI, così dopo il primo pezzo il prezzo di quel modello è
    noto e un tetto in denaro può ammetterlo (P-36 § 6).
+   **Cosa vuol dire «prezzo noto»** (verifica del giro 2, V2-13): un prezzo nel catalogo (`/api/v1/models`) **oppure**
+   il costo osservato al primo uso (`usage.cost` diviso per i secondi d'audio). Quindi:
+   - dopo il primo uso **C3 non chiede più per quel modello**, con o senza «Non chiedere più»: C3 chiede solo finché il
+     prezzo non è noto, e il foglio di C3 lo dice («Dopo il primo uso PampAI conoscerà il prezzo e non chiederà più»);
+   - **con un tetto** i modelli senza prezzo nel catalogo e mai usati si saltano (P-36 § 6): con un tetto la suite di
+     OpenRouter è usabile **solo** per i modelli col prezzo nel catalogo, o già usati una volta senza tetto;
+   - se una risposta non porta `usage.cost`, il prezzo resta «non noto», e la riga della spesa del mese (G2) dice
+     «spesa non nota» per quel modello.
 5. **L'ordine dei ripieghi con le parole** (rilievo Notes 4): se c'è Cohere in cloud (`cohere/transcribe-2`), viene
    prima fra i candidati di `other_service`. Da verificare: se OpenRouter fa passare `transcript_mode` a Cohere.
 6. La lettura in memoria (`audio.readBytes()`) resta accettabile con i pezzi da 4 MB (B § 7.1).
@@ -1510,7 +1659,7 @@ della dettatura dal vivo:
 | `LocalSpeechCutter` | taglia un audio lungo in finestre **≤ 30 s nelle pause** (per P-36) |
 | `LocalModelStore` | i modelli in una cartella dell'app ospite (`noBackupFilesDir/models/`): elenco, versione, impronta SHA-256, peso, verifica, rimozione, spazio libero. **Non scarica**: riceve un flusso già scaricato (sotto) |
 | `LocalModelManifest` | la descrizione di un modello: id, versione, URL, SHA-256 di **ogni** file (anche quelli di `alignment_tokenizer/`), peso, licenza, lingue, modalità, finestra |
-| `LocalSpeechBenchmark` | una misura breve dopo l'installazione: il fattore di tempo reale su questo telefono |
+| `LocalSpeechBenchmark` | una misura breve dopo l'installazione: il fattore di tempo reale su questo telefono. Dà il cancello per telefono: ≤ 0,2 per la dettatura (P-39), ≤ 0,5 per i lavori lunghi (P-36b); oltre, `device_unsupported` per quella strada |
 | `LocalDeviceGate` | i controlli prima di partire: batteria, stato termico, memoria, ABI. Dà i motivi di P-36 § 3 e P-39 |
 | `LocalSpeechPool` | **una sola copia del modello caricata** per tutto il processo (rilievo R-14): la sessione di dettatura e un lavoro di Notes in pausa `device_busy` la condividono, invece di caricarne due (oltre 1 GB). Libera il modello dopo 60 s senza uso |
 
@@ -1731,9 +1880,11 @@ tiene finché il 3 non è uscito.
   dice nella risposta di apertura un **`targetMillis` calcolato** dalla velocità misurata su quel telefono (P-38):
   `targetMillis = 1,5 s ÷ rtf`, fra 6 e 30 s. Con un fattore 0,12 i pezzi sono di circa 12 s, e l'ultimo, al più di 12 s,
   è pronto in circa 1,5 s.
-- **Il fattore di tempo reale deve stare sotto 1**, altrimenti i pezzi si accumulano. Se la misura dice di no, la
-  sessione si rifiuta con `device_unsupported`. P-39 entra nella R37 solo se P-38a dice «sì» (fattore ≤ 0,2 sul Tab S9
-  o, riprovando, sul Galaxy S25: H1).
+- **La soglia per telefono** (verifica del giro 2, V2-14). P-39 entra nella R37 solo se P-38a dice «sì» (fattore ≤ 0,2
+  sul Tab S9 o, riprovando, sul Galaxy S25: H1). Ma il sì può venire da un telefono solo, quindi **ogni telefono ha il
+  suo cancello con la stessa soglia**: se `LocalSpeechBenchmark` misura **oltre 0,2**, `dictateChunks.ready` è falso con
+  `device_unsupported` (e la sessione si rifiuta), e la tastiera tiene il riconoscitore del telefono. Per i lavori lunghi
+  di P-36b la soglia è più larga, **0,5**: là non c'è l'utente che aspetta l'ultimo pezzo.
 
 #### 4. La pulizia
 
@@ -1928,8 +2079,9 @@ sono stati **spenti il 21/09/2026** e che le richieste danno errore. La strada d
 **L'effetto oggi:** in PampAI `cerca_web` con Groq ricade su DuckDuckGo dopo l'errore (`C/tools/web/WebTools.kt`, il
 ripiego sugli `AiError`): funziona, ma peggio e con una chiamata sprecata.
 
-**Proposta:** verificare con una chiamata vera; se confermato, passare a `browser_search` su `openai/gpt-oss-120b`, o
-togliere la ricerca via Groq e lasciare il ripiego. **Prova:** una risposta registrata di `browser_search` con le
+**Proposta** (una sola strada, verifica del giro 2, V2-15): verificare con una chiamata vera; se confermato,
+**passare allo strumento `browser_search` su `openai/gpt-oss-120b`**, la strada che Groq documenta oggi. Se anche quella
+chiamata fallisce, resta il ripiego di oggi (DuckDuckGo). **Prova:** una risposta registrata di `browser_search` con le
 citazioni lette da `OpenAiCompatCodec`.
 
 ---
@@ -1944,16 +2096,17 @@ P-36a, senza aspettare il nano.
 
 | Richiesta | Dipende da | Sblocca |
 |---|---|---|
-| P-31a provider dei risultati (componente nuovo, non un'esposizione) | — | P-32, P-35, P-36a |
-| P-31b indirizzo rileggibile dell'app | — | P-36a |
-| P-33 modelli d'immagine, con la fatturazione delle chiavi Gemini | — | P-32 |
-| P-32 `assist_image_edit`, con l'attesa del sì propria e la generalizzazione del consenso (`consentIntent(needs)`) | P-31a, P-33 | MyCloud Gallery, tastiera, P-35 (seguito di modifica) |
+| **P-31a** provider dei risultati (componente nuovo, con l'indice durevole delle modifiche) | — | P-32, P-35, P-36a |
+| **P-31b** indirizzo rileggibile dell'app | — | P-36a |
+| **P-31c** consenso generalizzato (`consentIntent(needs)`) e stato delle chiavi (`AiKeyBilling` in `AiFreeOnly`) | — | P-32, P-33, P-35, P-36a, P-37, P-40 |
+| P-33 modelli d'immagine | P-31c (stato delle chiavi) | P-32 |
+| P-32 `assist_image_edit`, con l'attesa del sì propria e il lavoro accelerato | P-31a, P-31c, P-33 | MyCloud Gallery, tastiera, P-35 (seguito di modifica) |
 | P-34 selezione automatica (solo l'interfaccia e il motore; il file lo scarica la galleria) | — (solo `engine-editor`) | la maschera «auto» di MyCloud Gallery |
-| P-35 immagini e ricerca web nella tastiera: `tools = keyboard`, `assist_scope.images` e `.web`, eventi, `images_fetch`, `edit_started` | P-31a; P-32 per il seguito di modifica; **`withoutLocation` in `engine-media`**; **F12.gallery.7 rilasciato** per la galleria | tastiera (D4, D5, H3) |
 | `engine-media`: `withoutLocation` in `FluidMediaRequest` | — | P-35, F12.gallery.7 |
-| P-37 trascrizione cloud, col prezzo di OpenRouter e la fatturazione delle chiavi | — | P-36a |
-| P-36a `assist_transcribe` in cloud | P-31a, P-31b, P-37 | **PampAI .5, Notes F12.notes.7** |
-| P-40 correzione | — | Notes (B6), P-39 |
+| P-35 immagini e ricerca web nella tastiera: `tools = keyboard`, `assist_scope.images` e `.web`, eventi, `images_fetch`, `edit_started`, `startImageEditFor` | P-31a, P-31c; P-32 per il seguito di modifica; **`withoutLocation`**; **F12.gallery.7 rilasciato** per la galleria | tastiera (D4, D5, H3) |
+| P-37 trascrizione cloud, col prezzo di OpenRouter | P-31c (stato delle chiavi) | P-36a |
+| P-36a `assist_transcribe` in cloud | **P-31a, P-31b, P-31c**, P-37 | **PampAI .5, Notes F12.notes.7** |
+| P-40 correzione | P-31c (il sì `correct`) | Notes (B6), P-39 |
 | P-38a prova del nano (a tempo, con i criteri) | i tempi di riferimento da Notes | la decisione su P-38b |
 | P-38b `engine-ai-local` e il gestore | **un sì di P-38a** (Tab S9, o Galaxy S25: H1) | P-36b, P-39 |
 | P-36b `where = device` | P-36a, P-38b | Notes «Su questo dispositivo» |
@@ -1962,22 +2115,26 @@ P-36a, senza aspettare il nano.
 
 ### 3.2 L'ordine
 
-D6 vuole **tutte e due le idee prima dell'uscita**. Cinque corsie, che possono andare insieme:
+D6 vuole **tutte e due le idee prima dell'uscita**. Una corsia comune in testa, poi cinque corsie che possono andare
+insieme (verifica del giro 2, V2-6: prima Notes avrebbe aspettato la corsia delle immagini, che conteneva P-31a e il
+consenso):
 
-1. **Prova del nano, subito:** P-38a sul Tab S9, e se non regge sul Galaxy S25 (H1). È la più incerta e decide se
-   l'idea 1 sta nella R37; non aspetta niente.
-2. **Trascrizione cloud:** P-31b → P-37 → P-36a. Sblocca PampAI .5 e Notes, che aspettano P-10 da tempo. **P-40** in
-   questa corsia: è piccola.
-3. **Ponte delle immagini:** P-31a → P-33 → P-32 (con il consenso generalizzato) → `withoutLocation` → P-35. È la corsia
-   più lunga: P-31a e la modalità `tools = keyboard` sono componenti nuovi, non esposizioni (rilievi S-1, S-29).
+0. **Pezzi comuni, per primi:** P-31a e P-31c. Servono sia alla trascrizione sia alle immagini; si fanno una volta.
+1. **Prova del nano, subito, in parallelo alla corsia 0:** P-38a sul Tab S9, e se non regge sul Galaxy S25 (H1). È la
+   più incerta e decide se l'idea 1 sta nella R37; non aspetta niente.
+2. **Trascrizione cloud:** P-31b → P-37 → P-36a (dopo la corsia 0). Sblocca PampAI .5 e Notes, che aspettano P-10 da
+   tempo. **P-40** in questa corsia: è piccola.
+3. **Ponte delle immagini:** P-33 → P-32 → `withoutLocation` → P-35 (dopo la corsia 0). È la corsia più lunga: la
+   modalità `tools = keyboard`, la regola «toccata» e l'ingresso `startImageEditFor` sono componenti nuovi (rilievi
+   S-1, S-29, V2-1, V2-3).
 4. **Dispositivo, dopo il sì di P-38a:** P-38b → P-39 e P-36b.
 5. **Editor:** P-34, da solo, quando c'è una mano libera.
 
 **P-41** in qualunque momento: è una riga più una prova.
 
 **Il minimo per l'idea 1** (Cohere nano): P-38a con un sì, P-38b, P-39 e, per Notes, P-36b; senza il sì, niente nano
-sul telefono (H1). **Il minimo per l'idea 2**
-(immagini): P-31a, P-32, P-33, `withoutLocation`, P-35, e F12.gallery.7 rilasciato per la ricerca nella galleria.
+sul telefono (H1). **Il minimo per l'idea 2** (immagini): P-31a, P-31c, P-32, P-33, `withoutLocation`, P-35, e
+F12.gallery.7 rilasciato per la ricerca nella galleria.
 
 ---
 
@@ -2019,6 +2176,7 @@ Scritte in `decisioni-9-12.md` (sezione H).
 | H1 | **Se la prova del nano va male, si riprova sul Galaxy S25** di Alessio prima di decidere. Se regge solo per i lavori lunghi di Notes e non per la dettatura dal vivo, **le parti sul telefono non si mettono proprio**: il full resta nel companion di Notes sul PC. La domanda che era qui è chiusa | P-38 § 3, § 3 |
 | H2 | **Il seguito di modifica dalla tastiera parte da solo.** Dopo il sì all'app, PampAI non chiede più, nemmeno coi modelli a pagamento, **salvo raffiche** (più di 3 modifiche in 5 minuti), **contenuti non fidati** o **secondo piano**; `modifica_immagine` avvia un lavoro asincrono; una modifica per domanda. **Per MyCloud Gallery resta A2** | P-35 § 6, P-32 § 1 e § 7 |
 | H3 | **Nella tastiera anche la ricerca web di testo**, nella stessa release: i cinque strumenti web di PampAI entrano nella modalità `tools = keyboard`, con le regole dei contenuti non fidati | P-35 § 1, § 7 |
+| H4 | **Prezzo sconosciuto, per la tastiera** (verso le 17, su V2-9): il sì **la prima volta per quel modello**, poi per quel modello non chiede più; restano le altre eccezioni di H2 | P-35 § 6, A § 6.2 |
 
 **Domande aperte: nessuna.**
 
@@ -2186,6 +2344,22 @@ Opus; **non ufficiale**, da verificare nel pannello).
 - **Allegato A:** § 6.2 con le due regole di conferma, per MyCloud Gallery (A2, A3) e per Fluid Keyboard (H2).
 - **`decisioni-9-12.md`**: la sezione H (H1–H3).
 
+**Dopo la verifica del giro 2 e H4 (verso le 17):**
+
+- **Proposta:** la regola «toccata» rifatta (le ricerche di immagini non toccano, il testo del campo sì, il segno salvato
+  sul turno della chat: P-35 § 1); l'indice durevole delle modifiche e il lavoro accelerato che tiene vivo PampAI
+  (P-31a); l'ingresso `startImageEditFor`, l'`opId` derivato, `image_edit_status` per immagine, `allowsActions` falso e
+  H4 (P-35 § 6); lo stato `key_billing` (P-36 § 6) e la tabella delle chiavi (P-31c); il pezzo comune P-31c e la corsia 0
+  (§ 3); il prezzo «noto» (P-37), una sola strada per Groq (P-41), il cancello per telefono del nano (P-39, P-38b), i
+  limiti web per app e il giorno di ripartenza di Brave (P-35); le righe nuove del § 7.
+- **Allegato A:** la cartella `results/edit/` e l'avvio che toglie solo le voci scadute (§ 4); Fluid Keyboard nella
+  tabella dei pezzi (§ 2); H2 e H4 fra le decisioni (§ 9) e nel § 6.2, con `origin` di serie `background`.
+- **Allegato B:** il campanello obbligatorio con `ui.choices = app` e la riserva (§ 3.8); l'esempio di Notes con `bell`
+  e `clean` (§ 3.5); `needsChoice` per tutte le pause che aspettano la persona e `key_billing` (§ 3.6);
+  `price_unknown_with_cap` fra i rifiuti (§ 3.5); `continue_without_words` (§ 7.2 e prove); la prova dei 7 giorni col
+  risultato parziale e il rimando a P-36 § 15 (§ 10); il risultato parziale deciso nella v1 (§ 3.7).
+- **`decisioni-9-12.md`**: H4.
+
 ---
 
 ## 7. Rilievi e risposte
@@ -2289,3 +2463,25 @@ rilievo non è accolto, o è accolto in un'altra forma, la colonna dice perché.
 | Nota 1 · API 31–32 senza parole dal vivo | **presa nota** | P-39 § 7 |
 | Nota 2 · `accept` solo con `assist_images`, mai in incognito, a schermo bloccato, nei campi speciali | **presa nota** | P-35 § 1 |
 | Nota 3 · sito sotto la miniatura, credito con pressione lunga, `site.page` non toccabile | **presa nota** | P-35 § 2 |
+
+### 7.6 Verifica del giro 2 (`proposta-r37-verifica2-opus.md`)
+
+| Rilievo | Gravità | Esito | Dove, o perché |
+|---|---|---|---|
+| V2-1 · la regola «toccata» e il caso di serie | bloccante | **fatto** | P-35 § 1: `cerca_immagini` e `images.context` danno al modello solo id, source, dominio, misure e codice di licenza (titoli e autori solo alla tastiera), quindi una ricerca di immagini non tocca; toccano `cerca_web`, `leggi_pagina`, `wikipedia`, `definizione`, il testo del campo e `untrusted`; il segno si salva sul turno (`AssistChatTurnEntity`, migrazione di Room) e vale per il resto della chat; prove 27–28 |
+| V2-2 · la modifica pagata non sopravvive a PampAI | bloccante | **fatto** | P-31a: indice durevole delle voci `edit` e `transcript` (`AiAssistResultIndex`) e ricevute durevoli; all'avvio si tolgono solo le voci scadute o senza file; un lavoro WorkManager accelerato da `accepted` a `delivering` (da provare sul Tab S9, con `shortService` come alternativa); PampAI chiusa durante `editing` dà `interrupted` con `spent: true`; A § 4 con `results/edit/`; prove 5b–5d |
+| V2-3 · la modifica avviata da Aria | importante | **fatto** | P-35 § 6: l'ingresso `AiAssistHost.startImageEditFor` (§ 3.1), l'`opId` derivato (la domanda rimandata dà `duplicate`), `image_edit_status {resultId, itemId}`, lo strumento per nome nel solo gruppo immagini, `allowsActions` falso con la formula cambiata, la modalità che l'app non può chiedere; prova 30 |
+| V2-4 · il testo del campo | importante | **fatto** | P-35 § 1: il blocco `<field-…>` tocca la domanda; prova 29 |
+| V2-5 · «non so» senza uno stato | importante | **fatto** | P-36 § 6: `paused` / `key_billing` prima del primo pezzo, senza spendere, risposta per chiave, un secondo «non so» vale «sì»; P-37 punto 3 e P-33 punto 4 riscritti, con la differenza voluta per le immagini; la tabella in P-31c; B § 3.6; prova 13 |
+| V2-6 · le corsie e le dipendenze | importante | **fatto** | P-31c (consenso generalizzato e stato delle chiavi) e la corsia 0 con P-31a; § 3.1 e § 3.2 |
+| V2-7 · l'Allegato B rimasto indietro | importante | **fatto** | B § 3.8 (campanello obbligatorio, pause, riserva), § 3.5 (`bell`, `clean`, `price_unknown_with_cap`), § 3.6 (`needsChoice`, `key_billing`), § 7.2 e prove (`continue_without_words`), § 10 (7 giorni col parziale, rimando a § 15), § 3.7 (parziale nella v1) |
+| V2-8 · tre righe dell'Allegato A | nota | **fatto** | A § 2 (Fluid Keyboard), A § 9 (H2, H4), la cartella unica `results/edit/` |
+| V2-9 · H2 e il prezzo sconosciuto | nota | **fatto** con H4 | la decisione di Alessio (H4): il sì la prima volta per quel modello; con un tetto `price_unknown_with_cap` anche per le immagini; P-33 punto 4 «per MyCloud Gallery»; il foglio della tastiera dice che le modifiche partono da sole e quanto costano circa (P-35 § 1 e § 6) |
+| V2-10 · il «secondo piano» aperto di serie | nota | **fatto** | P-35 § 6, P-32 § 7, A § 6.2: senza `origin` vale `background`; il tasto «Modifica» e una domanda mandata contano come tocco ovunque; prova 32 |
+| V2-11 · i limiti della ricerca web di testo | nota | **fatto** | P-35 § 8: tetti al giorno per `cerca_web`, `leggi_pagina` e gli altri; in una domanda toccata `cerca_web` usa solo il motore pubblico e Brave solo dentro le 1.000 gratuite (P-35 § 1) |
+| V2-12 · il mese di Brave | nota | **fatto in parte** | il giorno di ripartenza scelto in «Chiavi» (P-35 § 3). **Non accolto** il tetto di serie a 900: G1 dice 1.000, e col giorno giusto il conto torna |
+| V2-13 · «prezzo noto» | nota | **fatto** | P-37 punto 4: catalogo o costo osservato al primo uso; C3 chiede solo finché il prezzo non è noto, e il foglio lo dice; con un tetto la suite di OpenRouter è usabile solo coi modelli col prezzo nel catalogo o già usati; «spesa non nota» senza `usage.cost` |
+| V2-14 · un sì su un solo telefono | nota | **fatto** | P-39 § 3, P-38b (`LocalSpeechBenchmark`), P-36 § 3: cancello per telefono, 0,2 per la dettatura e 0,5 per i lavori lunghi |
+| V2-15 · domande aperte travestite | nota | **fatto** | P-41: una sola strada (`browser_search` su `openai/gpt-oss-120b`, poi il ripiego); B § 3.7: il parziale nella v1 |
+| V2-16 · 64 voci non togliibili | nota | **fatto** | P-31a: `no_space` per una modifica nuova, `queue_full` per una trascrizione |
+| Decisione H4 (su V2-9) | — | **fatto** | `decisioni-9-12.md`, § 4.3, P-35 § 6, A § 6.2 e § 9 |

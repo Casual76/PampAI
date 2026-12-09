@@ -41,7 +41,7 @@ I riferimenti al codice di oggi puntano all'engine adottato da PampAI con la R35
 | Pezzo | Cosa contiene |
 |---|---|
 | Protocollo | la capacità `assist_image_edit`; il blocco `imageEdit` nella negoziazione e in `assist_scope`; i quattro metodi del § 3.4; gli eventi; i codici d'errore nuovi; i testi IT/EN in `AiAssistTexts` |
-| Policy | `ScopeImageEdit` in `AiAssistPolicy` e nella voce di MyCloud Gallery |
+| Policy | `ScopeImageEdit` in `AiAssistPolicy` e nelle voci di MyCloud Gallery e di Fluid Keyboard (A8) |
 | Cliente (app) | `AiAssistClient.editImage(...)`, `imageEditStatus`, `cancelImageEdit`, `releaseImageEdit`; un `Flow<AiAssistImageEditProgress>`; la lettura del risultato con il controllo dell'impronta |
 | Ospite (PampAI) | il cancello del file in arrivo (tetti durante la lettura, formato letto dai primi byte, pixel letti dall'intestazione); il provider dei risultati `<pampai>.ai.result`; le scadenze e la pulizia |
 | Tipi per PampAI | l'interfaccia `AiAssistImageEditor` (il servizio), `AiAssistImageEdit` (la richiesta già controllata), `AiAssistImageResult`, `AiAssistImageTemps` |
@@ -318,13 +318,18 @@ possono cambiarli.
 
 **Pulizia dei file temporanei:**
 
-- **In PampAI**: due cartelle in `noBackupFilesDir`, `image-edit/in` e `image-edit/out`, con nomi a caso, come
-  `DirectoryAiAssistAudioTemps` (`…/assist/AiAssistDictation.kt:562`).
+- **In PampAI**: la foto in arrivo in `noBackupFilesDir/image-edit/in`, con nomi a caso, come
+  `DirectoryAiAssistAudioTemps` (`…/assist/AiAssistDictation.kt:562`); il risultato in `noBackupFilesDir/results/edit/`,
+  la cartella del provider dei risultati (proposta P-31a; prima qui c'era `image-edit/out`).
   - La foto in arrivo si cancella **appena il servizio risponde**, sia per una risposta buona sia per un errore
     (evento `image deleted`).
   - Il risultato si cancella con `release`, alla scadenza (1 ora) o con l'annullamento; **non** alla morte dell'app
     (§ 3.7).
-  - All'avvio di PampAI (`cleanTemps`) si svuotano tutte e due le cartelle.
+  - All'avvio di PampAI si svuota `image-edit/in`; in `results/edit/` **si tolgono solo** le voci scadute, quelle senza
+    file e i file senza voce: l'indice delle modifiche e le loro ricevute sono durevoli (proposta P-31a, verifica del
+    giro 2, V2-2). Una modifica finita resta riconsegnabile per la sua ora anche dopo un riavvio di PampAI.
+  - Da `accepted` a `delivering` la modifica gira in un lavoro WorkManager accelerato, che tiene vivo PampAI anche se
+    l'app muore (P-31a); se PampAI viene chiusa lo stesso durante `editing`, l'esito è `interrupted` con `spent: true`.
   - **Niente copie altrove**: nessuna cache del servizio, nessun file nella storia.
 - **Nell'app**: l'indirizzo dell'originale si chiude da solo dopo la lettura (`AiAssistAttachmentHandle.close`,
   `AiAssistAttachment.kt:81`, `:93`). La copia del risultato vive nella cache dell'app solo finché l'utente non sceglie
@@ -430,9 +435,11 @@ può costare. **Due regole, decise da Alessio il 9/12, diverse di proposito** (A
 - **per Fluid Keyboard (H2, verso le 16:30):** dopo il sì all'app (il foglio della tastiera, proposta P-35 § 1), **PampAI
   non chiede più**, nemmeno coi modelli a pagamento («l'utente ha già accettato di pagare»). Chiede solo per **una
   raffica** (più di 3 modifiche in 5 minuti: dalla quarta), per **un contenuto non fidato** (la richiesta `untrusted`, o
-  una domanda di Aria «toccata» da un contenuto del web, anche un'istruzione che viene da una pagina) e per **una
-  richiesta in secondo piano**. Vale per tutte le modifiche della tastiera: i seguiti avviati da Aria e il tasto
-  «Modifica»;
+  una domanda di Aria «toccata» da un contenuto del web o dal testo del campo, anche un'istruzione che viene da una
+  pagina), per **una richiesta non nata da un tocco** (una domanda mandata in «Chiedi ad Aria» o il tasto «Modifica»;
+  **senza `origin` esplicito vale `background`**, V2-10) e, per **H4**, la prima volta per un modello dal **prezzo
+  sconosciuto**. Vale per tutte le modifiche della tastiera: i seguiti avviati da Aria e il tasto «Modifica». Con un
+  prezzo sconosciuto e un tetto in denaro: `price_unknown_with_cap`;
 - **per MyCloud Gallery (A2, A3)**, come sotto.
 
 **MyCloud Gallery:**
@@ -568,6 +575,8 @@ già nei paragrafi qui sopra e nella proposta (P-32):
 | A6 | PampAI di prova | come la vera; prove a pagamento con modelli Gemini, solo quelle necessarie | § 6.6 |
 | A7 | Maschera | sì nella v1, e la selezione automatica dei bordi | § 3.3, § 3.5; proposta P-32 § 3 e P-34 |
 | A8 | App | MyCloud Gallery e Fluid Keyboard (dalla tastiera solo testo) | § 2, § 3.2; proposta P-35 § 6 |
+| H2 | La conferma per Fluid Keyboard | dopo il sì all'app non chiede più, nemmeno coi modelli a pagamento, salvo raffiche (più di 3 in 5 minuti), contenuti non fidati e richieste non nate da un tocco; **per MyCloud Gallery resta A2** | § 6.2; proposta P-35 § 6 |
+| H4 | Fluid Keyboard e il prezzo sconosciuto | il sì **la prima volta per quel modello**, poi non più (restano le eccezioni di H2) | § 6.2; proposta P-35 § 6 |
 
 Le domande nuove nate dalle verifiche del 9/12 (per esempio «Solo gratuiti» acceso con nessun modello gratuito) sono
 state decise anche loro il 9/12 verso le 15 (E1–E7 in `decisioni-9-12.md`; § 4 della proposta).
