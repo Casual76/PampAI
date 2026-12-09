@@ -274,6 +274,13 @@ interface MessageDao {
   )
   suspend fun countSearchable(done: String): Int
 
+  /** F12.pampai.6b1 (§ 5.2) · Le risposte riuscite e non vuote delle conversazioni che restano: per il consiglio del modello. */
+  @Query(
+    "SELECT COUNT(*) FROM messages m INNER JOIN conversations c ON c.id = m.conversationId " +
+      "WHERE c.`temporary` = 0 AND m.role = :role AND m.status = :done AND length(m.text) > 0",
+  )
+  suspend fun countAnswers(role: String, done: String): Int
+
   @Insert
   suspend fun insert(entity: MessageEntity): Long
 

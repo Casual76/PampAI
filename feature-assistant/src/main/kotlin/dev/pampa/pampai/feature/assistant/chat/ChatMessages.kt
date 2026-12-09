@@ -246,6 +246,8 @@ internal fun AssistantMessage(
   autoRetry: AutoRetryCountdown? = null,
   /** F12.pampai.6b1 (§ 4.1) · I passi della domanda in corso, se e' questa la risposta viva. */
   liveSteps: List<AiStatusStep> = emptyList(),
+  /** F12.pampai.6b1 (§ 5.2) · Il consiglio del modello sotto questa risposta (dopo le card della memoria), o null. */
+  tip: (@Composable () -> Unit)? = null,
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -299,6 +301,7 @@ internal fun AssistantMessage(
         onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
         onOpen = actions.onOpenMemory,
       )
+      tip?.invoke()
       if (failed) {
         FailureActionRow(
           failure = failure,
@@ -437,6 +440,18 @@ internal fun FailureActionRow(
     if (alternative != null) FluidPillAction(Icons.Rounded.SwapHoriz, "Usa ${alternative.label}", onClick = { onUse(alternative) }, enabled = enabled)
     if (keys) FluidPillAction(Icons.Rounded.Key, "Apri le chiavi", onClick = onKeys)
   }
+}
+
+/**
+ * F12.pampai.6b1 (§ 5.2) · Sotto quale risposta va il consiglio del modello: l'ultima, finita bene, mai mentre Aria scrive;
+ * se sotto quella c'e' gia' una card della memoria («Ho ricordato…») il consiglio aspetta la risposta dopo (una card per
+ * risposta). Null: da nessuna parte.
+ */
+internal fun modelTipMessageId(messages: List<Message>, live: AssistantState?): Long? {
+  if (live?.isBusy == true) return null
+  val last = messages.lastOrNull { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT } ?: return null
+  if (last.status != MessageStatus.DONE || last.text.isBlank() || last.memoryNotices.isNotEmpty()) return null
+  return last.id
 }
 
 /** Il tag della riga dei tasti di una risposta fallita. */

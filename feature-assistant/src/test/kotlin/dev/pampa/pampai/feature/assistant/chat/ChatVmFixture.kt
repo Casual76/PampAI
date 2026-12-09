@@ -49,6 +49,10 @@ internal class ChatVmFixture(
   initial: AssistantState = AssistantState.Idle,
   /** La conversazione aperta e' temporanea. */
   temporary: Boolean = false,
+  /** Le impostazioni dell'IA (lo stile del modello, per il consiglio). */
+  val aiSettings: MutableStateFlow<AiSettings> = MutableStateFlow(AiSettings()),
+  /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
+  repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
   val runtimeState = MutableStateFlow<AssistantState>(initial)
   val active = MutableStateFlow(conversationId)
@@ -70,6 +74,7 @@ internal class ChatVmFixture(
     every { repo.observeRuns(any()) } returns runs
     coEvery { repo.message(any()) } answers { messages.value.firstOrNull { it.id == firstArg<Long>() } }
     coEvery { repo.conversation(any()) } answers { conversation(firstArg(), temporary) }
+    repoSetup(repo)
   }
 
   val runtime = mockk<AssistantRuntime>(relaxed = true).also { rt ->
@@ -107,8 +112,9 @@ internal class ChatVmFixture(
     every { e.turnContext } returns MutableStateFlow(null)
   }
 
-  private val settingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->
-    every { s.settings } returns MutableStateFlow(AiSettings())
+  val aiSettingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->
+    every { s.settings } returns aiSettings
+    coEvery { s.current() } answers { aiSettings.value }
   }
   private val keyStore = mockk<AiKeyStore>(relaxed = true).also { k -> every { k.states } returns MutableStateFlow(emptyMap()) }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
@@ -122,7 +128,7 @@ internal class ChatVmFixture(
     runtime = runtime,
     engine = engine,
     reader = mockk(relaxed = true),
-    settingsStore = settingsStore,
+    settingsStore = aiSettingsStore,
     keyStore = keyStore,
     catalogs = catalogs,
     pampaiSettings = pampaiStore,

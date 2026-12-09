@@ -395,6 +395,7 @@ private fun Home(
     onOpenConsent = { navController.navigate(Routes.Consent) },
     onOpenMemory = { navController.navigate(Routes.Memory) },
     onOpenKeys = { navController.openSettingsSection("chiavi") },
+    onOpenModels = { navController.openSettingsSection("modelli") },
     viewModel = chat,
   )
 }

@@ -70,7 +70,7 @@ class UiCorrectionsTest {
         options = listOf(ModelOption(model, "Text fixture", ImageCapability.NO), ModelOption(vision, "Vision fixture", ImageCapability.YES)),
         last = ModelPolicy(model), recent = listOf(vision.key))
     }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Modello della conversazione").assertIsDisplayed()
     rule.onNode(hasSetTextAction()).performTextInput("Vision")
     rule.onNodeWithText("Text fixture").assertDoesNotExist()
@@ -93,7 +93,7 @@ class UiCorrectionsTest {
     rule.waitForIdle()
     rule.onNodeWithText("Modello della conversazione").assertDoesNotExist()
     // A previous text-model search must not hide compatible choices in automatic image recovery.
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNode(hasSetTextAction()).performTextInput("text-fixture")
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.runOnIdle { selection.imageChoiceNeeded.value = true }
@@ -110,7 +110,7 @@ class UiCorrectionsTest {
       assertFalse(selection.imageChoiceNeeded.value)
       assertEquals(model, selection.state.value.selected(42L)?.identity)
     }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Disattiva supporto visivo").performScrollTo().performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42L)?.helper == null }
     rule.runOnIdle { assertEquals(model, selection.state.value.selected(42L)?.identity) }
@@ -192,7 +192,7 @@ class UiCorrectionsTest {
     rule.runOnIdle { selection.state.value = ModelPickerState(
       options = fixtureOptions,
       last = ModelPolicy(model), favorites = setOf(model.key), recent = listOf(vision.key)) }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Impegno per i prossimi invii").assertIsDisplayed()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42L)?.effort == ThinkingLevel.HIGH }
@@ -252,11 +252,11 @@ class UiCorrectionsTest {
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(last = captured) }
     rule.onNodeWithText("Nessun cambio automatico di modello", substring = true).assertIsDisplayed()
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42)?.effort == ThinkingLevel.HIGH }
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed(); settingsOpen = false }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").assertIsDisplayed().performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").assertIsDisplayed().performClick()
     rule.onNodeWithText("Alto").assertIsDisplayed()
     rule.runOnIdle {
       assertEquals(model, selection.state.value.selected(42)?.identity)
@@ -278,7 +278,7 @@ class UiCorrectionsTest {
     rule.runOnIdle { selection.state.value = ModelPickerState(
       options = listOf(ModelOption(model, "Text fixture", ImageCapability.NO), ModelOption(vision, "Vision fixture", ImageCapability.YES)),
       last = ModelPolicy(model), favorites = setOf(model.key), recent = listOf(vision.key)) }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.waitForIdle()
     val out = File(System.getenv("SCREENSHOT_DIR") ?: "build/screenshots").apply { mkdirs() }
     rule.onRoot().captureRoboImage(File(out, name + ".png").absolutePath)

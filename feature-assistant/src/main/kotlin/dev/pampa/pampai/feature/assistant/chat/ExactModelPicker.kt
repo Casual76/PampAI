@@ -18,12 +18,48 @@ import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.*
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.aiui.settings.FluidModelWords
+import dev.antigravity.fluidengine.aiui.strings.FluidAiSettingsStrings
+import dev.antigravity.fluidengine.foundation.FluidLanguage
 import dev.pampa.pampai.core.assistant.runtime.*
 import kotlinx.coroutines.launch
 
+/**
+ * F12.pampai.6b1 (§ 5.1) · Le parole dei modelli in italiano (PA-08): PampAI e' in italiano anche su un telefono inglese.
+ */
+internal val AriaModelStrings: FluidAiSettingsStrings get() = FluidAiSettingsStrings.of(FluidLanguage.Italian)
+
+/** Il nome umano di un modello («Qwen 3.8 27B», «Gratuiti a rotazione»), col catalogo del suo servizio. */
+internal fun modelName(identity: ExactModel, catalogues: Map<ProviderId, ModelCatalogue>): String =
+  FluidModelWords.name(identity.provider, identity.model, catalogues[identity.provider], AriaModelStrings)
+
+/**
+ * La riga piccola sotto il nome nel foglio «Scegli modello»: i tratti e il prezzo a parole (senza la quota, che vorrebbe le
+ * impostazioni: «Gratis, con un tetto al giorno», «Circa 0,3 centesimi a domanda»), le immagini, e in coda il codice
+ * `provider/model` per chi lo cerca. Mai un numero inventato.
+ */
+internal fun modelDetail(identity: ExactModel, images: ImageCapability, catalogues: Map<ProviderId, ModelCatalogue>): String {
+  val info = catalogues[identity.provider]?.chat?.firstOrNull { it.id == identity.model }
+  val traits = info?.let { FluidModelWords.traits(identity.provider, it, AriaModelStrings) }.orEmpty()
+  val cost = FluidModelWords.cost(info, quota = null, strings = AriaModelStrings)
+  val imageLabel = when (images) {
+    ImageCapability.YES -> "immagini supportate"
+    ImageCapability.NO -> "senza immagini"
+    ImageCapability.UNKNOWN -> "supporto immagini non verificato"
+  }
+  return (traits + cost + imageLabel + "${identity.provider.id}/${identity.model}").joinToString(" · ")
+}
+
 /** The same catalog and explicit vision consent on both app and overlay. */
 @Composable
-internal fun ExactModelControl(selection: ModelSelection, conversationId: Long?) {
+internal fun ExactModelControl(
+  selection: ModelSelection,
+  conversationId: Long?,
+  /** F12.pampai.6b1 (§ 5.1) · I cataloghi dei servizi, per i nomi umani dei modelli. */
+  catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
+) {
   val state by selection.state.collectAsState()
   val needsImages by selection.imageChoiceNeeded.collectAsState()
   var open by remember { mutableStateOf(false) }
@@ -38,20 +74,21 @@ internal fun ExactModelControl(selection: ModelSelection, conversationId: Long?)
   val active by selection.activeAttempt.collectAsState()
   val policy = state.selected(conversationId)
   val scope = rememberCoroutineScope()
-  AssistantModelControl(policy?.identity?.let { "${it.provider.id} / ${it.model}" } ?: "Configura un modello", { helper = false; query = ""; open = true })
+  // F12.pampai.6b1 (§ 5.1): il chip dice il nome umano («Qwen 3.8 27B»), non `groq / qwen/qwen3.8-27b`.
+  AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", { helper = false; query = ""; open = true })
   FluidGlassModalPortal(visible = open || needsImages, onDismissRequest = { open = false; selection.imageChoiceNeeded.value = false }, presentation = FluidGlassModalPresentation.Sheet, paneTitle = "Scegli modello") {
     LazyColumn(Modifier.testTag("picker-sheet").fillMaxWidth().heightIn(max = 560.dp).imePadding(), contentPadding = PaddingValues(16.dp)) {
       item { Column {
       Text(if (needsImages) "Queste immagini richiedono una scelta" else "Modello della conversazione", style = MaterialTheme.typography.titleMedium)
-      active?.let { Text("Tentativo attivo: ${it.identity.provider.id} / ${it.identity.model}", style = MaterialTheme.typography.bodySmall) }
-      policy?.helper?.let { Text("Supporto visivo scelto: ${it.provider.id} / ${it.model}", style = MaterialTheme.typography.bodySmall) }
+      active?.let { Text("Tentativo attivo: ${modelName(it.identity, catalogues)}", style = MaterialTheme.typography.bodySmall) }
+      policy?.helper?.let { Text("Supporto visivo scelto: ${modelName(it, catalogues)}", style = MaterialTheme.typography.bodySmall) }
       policy?.takeIf { it.helper != null }?.let { selected ->
         TextButton(onClick = { scope.launch { selection.save(conversationId, selected.copy(helper = null)) } }) {
           Text("Disattiva supporto visivo")
         }
       }
       if (needsImages) Text("Solo modelli con supporto immagini verificato. La bozza resta disponibile.", style = MaterialTheme.typography.bodySmall)
-      policy?.let { Text("Selezionato: ${it.identity.provider.id} / ${it.identity.model}", style = MaterialTheme.typography.bodySmall) }
+      policy?.let { Text("Selezionato: ${modelName(it.identity, catalogues)}", style = MaterialTheme.typography.bodySmall) }
       Text("Impegno per i prossimi invii", style = MaterialTheme.typography.labelMedium)
       FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         (listOf<ThinkingLevel?>(null) + ThinkingLevel.entries).forEach { effort ->
@@ -86,13 +123,9 @@ internal fun ExactModelControl(selection: ModelSelection, conversationId: Long?)
             items(models, key = { it.identity.key }) { option ->
           Row(Modifier.fillMaxWidth()) {
             Column(Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = option.identity == (if (helper) policy?.helper else policy?.identity) }.fluidPressable(onClick = { selection.choose(conversationId, option.identity, helper); open = false }).padding(vertical = 12.dp)) {
-              Text(option.label, style = MaterialTheme.typography.bodyMedium)
-              val imageLabel = when (option.images) {
-                ImageCapability.YES -> "immagini supportate"
-                ImageCapability.NO -> "senza immagini"
-                ImageCapability.UNKNOWN -> "supporto immagini non verificato"
-              }
-              Text("${option.identity.provider.id} / ${option.identity.model} · $imageLabel", style = MaterialTheme.typography.labelSmall)
+              // Il nome umano in grande; sotto i tratti, il prezzo a parole e in coda il codice.
+              Text(catalogues[option.identity.provider]?.let { modelName(option.identity, catalogues) } ?: option.label, style = MaterialTheme.typography.bodyLarge)
+              Text(modelDetail(option.identity, option.images, catalogues), style = MaterialTheme.typography.labelSmall)
             }
             val favorite = option.identity.key in state.favorites
             TextButton(

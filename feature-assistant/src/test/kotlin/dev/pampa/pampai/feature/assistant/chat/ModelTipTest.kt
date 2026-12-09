@@ -1,0 +1,124 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.memory.AiMemoryNotice
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
+import io.mockk.coVerify
+import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.6b1 (§ 5.2, § 9.3.5) · Il consiglio del modello: dopo 5 risposte, una volta, mai mentre Aria scrive, mai sotto
+ * una risposta con la card della memoria; `tipShown` salvato; «No, grazie» e «Scegli» lo tolgono per sempre.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+class ModelTipTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+  private val context: Context = ApplicationProvider.getApplicationContext()
+
+  @Before fun main() = Dispatchers.setMain(Dispatchers.Unconfined)
+
+  @After fun reset() = Dispatchers.resetMain()
+
+  private fun fixture(answers: Int, choice: AiModelStyleChoice = AiModelStyleChoice()): ChatVmFixture {
+    val settings = MutableStateFlow(AiSettings(modelStyle = choice))
+    return ChatVmFixture(context, aiSettings = settings) { repo -> coEvery { repo.answeredCount() } returns answers }
+  }
+
+  @Test
+  fun showsAfterFiveAnswersOnce() {
+    assertFalse(fixture(answers = 4).vm.modelTip.value)
+    assertFalse(fixture(answers = 9, choice = AiModelStyleChoice(chosenAtMillis = 1L)).vm.modelTip.value)
+    assertFalse(fixture(answers = 9, choice = AiModelStyleChoice(tipShown = true)).vm.modelTip.value)
+    val f = fixture(answers = 5)
+    assertTrue(f.vm.modelTip.value)
+    f.vm.onModelTipShown()
+    coVerify { f.aiSettingsStore.setModelStyle(match { it.tipShown }) }
+    // Segnato come mostrato, resta per questa visita; «No, grazie» (o «Scegli») lo toglie per sempre.
+    f.aiSettings.value = AiSettings(modelStyle = AiModelStyleChoice(tipShown = true))
+    assertTrue(f.vm.modelTip.value)
+    f.vm.closeModelTip()
+    assertFalse(f.vm.modelTip.value)
+  }
+
+  @Test
+  fun neverWhileWritingNorUnderMemoryCard() {
+    val answers = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Risposta finita"))
+    assertEquals(11L, modelTipMessageId(answers, null))
+    val working = AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    assertNull("mai mentre Aria scrive", modelTipMessageId(answers, working))
+    val streaming = answers + ChatVmFixture.question(12) + ChatVmFixture.answer(13, 12, "", status = MessageStatus.STREAMING)
+    assertNull(modelTipMessageId(streaming, null))
+    val remembered = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Risposta").copy(
+      memoryNotices = listOf(PersistedMemoryNotice("n1", AiMemoryNotice.KindRemembered, text = "Ricordo di prova", atMillis = 1L)),
+    ))
+    assertNull("una card per risposta: aspetta la prossima", modelTipMessageId(remembered, null))
+  }
+
+  @Test
+  fun cardButtonsChooseAndDismiss() {
+    var chose = 0
+    var dismissed = 0
+    var shown = 0
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        Column {
+          AssistantMessage(ChatVmFixture.answer(11, 10, "Risposta finita"), null, null, null, AnswerActions(),
+            tip = { ModelTip(ChatUiState(), onShown = { shown++ }, onChoose = { chose++ }, onDismiss = { dismissed++ }) })
+        }
+      }
+    }
+    rule.waitForIdle()
+    rule.onNodeWithTag(MODEL_TIP_TAG).assertExists()
+    assertEquals(1, shown)
+    rule.onNodeWithText(AriaModelStrings.tipDismiss).performClick()
+    rule.onNodeWithText(AriaModelStrings.tipChoose).performClick()
+    assertEquals(1, dismissed)
+    assertEquals(1, chose)
+  }
+
+  @Test
+  fun guideAppliesStyleWithSettingsPath() {
+    val settings = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/AssistantSettingsViewModel.kt").readText()
+    assertTrue("le impostazioni passano dalla strada comune", "applyModelStyleNow(" in settings)
+    val vm = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatViewModel.kt").readText()
+    assertTrue("la chat pure", "applyModelStyleNow(" in vm)
+    val tip = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ModelTip.kt").readText()
+    assertTrue("la scelta guidata in un foglio", "inSheet = true" in tip && "FluidGlassModalPresentation.Sheet" in tip)
+    val root = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/PampaiRoot.kt").readText()
+    assertTrue("«Scegli a mano» apre i modelli", "onOpenModels = { navController.openSettingsSection(\"modelli\") }" in root)
+  }
+}

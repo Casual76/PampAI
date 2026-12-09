@@ -384,6 +384,9 @@ class ConversationsRepository internal constructor(
 
   suspend fun conversation(id: Long): Conversation? = conversationDao.get(id)?.toModel()
 
+  /** F12.pampai.6b1 (§ 5.2) · Quante risposte riuscite ha dato Aria (fuori dalle chat temporanee). */
+  suspend fun answeredCount(): Int = messageDao.countAnswers(MessageRole.ASSISTANT.name, MessageStatus.DONE.name)
+
   suspend fun latest(): Conversation? = conversationDao.latest()?.toModel()
 
   suspend fun createConversation(title: String, nowMillis: Long, source: String = "app", temporary: Boolean = false): Long =

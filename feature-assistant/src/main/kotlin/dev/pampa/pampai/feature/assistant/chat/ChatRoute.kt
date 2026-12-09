@@ -117,6 +117,8 @@ fun ChatRoute(
   onOpenMemory: () -> Unit = {},
   /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
   onOpenKeys: () -> Unit = onOpenSettings,
+  /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
+  onOpenModels: () -> Unit = onOpenSettings,
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -210,6 +212,10 @@ fun ChatRoute(
   // Il conto del riprovo da solo (§ 6.3): ogni item lo legge con un derivedStateOf, cosi' a ogni secondo si ricompone solo
   // la risposta che ce l'ha.
   val autoRetryState = viewModel.autoRetry.collectAsStateWithLifecycle()
+  // F12.pampai.6b1 (§ 5.2): il consiglio del modello, una volta, e la scelta guidata in un foglio.
+  val modelTip by viewModel.modelTip.collectAsStateWithLifecycle()
+  var styleGuide by remember { mutableStateOf(false) }
+  val currentOnOpenModels by rememberUpdatedState(onOpenModels)
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
@@ -431,6 +437,9 @@ fun ChatRoute(
                     actions = answerActions,
                     autoRetry = countdown,
                     liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
+                    tip = if (modelTip && shown.id == modelTipMessageId(state.messages, state.live)) ({
+                      ModelTip(state, onShown = viewModel::onModelTipShown, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
+                    }) else null,
                   )
                 }
               }
@@ -465,6 +474,13 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
+  ModelStyleGuideSheet(
+    visible = styleGuide,
+    state = state,
+    onDismiss = { styleGuide = false },
+    onDone = { choice -> styleGuide = false; viewModel.applyModelStyle(choice) },
+    onManual = { styleGuide = false; currentOnOpenModels() },
+  )
 }
 
 /** Il tag della pagina della chat (la FluidScreen). */

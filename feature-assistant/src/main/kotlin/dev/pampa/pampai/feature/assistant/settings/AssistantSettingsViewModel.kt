@@ -162,12 +162,7 @@ class AssistantSettingsViewModel @Inject constructor(
     return viewModelScope.launch {
       styleLock.withLock {
         if (gen != styleGeneration.get()) return@withLock
-        val verified = keyStore.currentStates().filterValues { it.verified }.keys
-        val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
-        if (gen != styleGeneration.get()) return@withLock
-        settingsStore.applyModelStyle(choice, catalogues, verified)
-        // PA-12: scegliere uno stile riporta il ragionamento allo stile, sopra un livello esplicito di prima.
-        pampaiStore.useStyleThinking()
+        applyModelStyleNow(choice, settingsStore, keyStore, catalogs, pampaiStore) { gen == styleGeneration.get() }
       }
     }.also { lastStyleJob = it }
   }

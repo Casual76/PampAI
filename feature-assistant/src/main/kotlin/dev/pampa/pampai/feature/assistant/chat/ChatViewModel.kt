@@ -555,10 +555,42 @@ class ChatViewModel @Inject constructor(
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, dev.pampa.pampai.core.assistant.settings.TypingHaptics.Auto)
 
+  /**
+   * F12.pampai.6b1 (§ 5.2) · Il consiglio del modello, una volta: quando la persona non ha mai scelto, non e' gia' comparso e
+   * Aria ha gia' dato almeno 5 risposte (lette all'apertura della chat). Comparso, resta per questa visita della chat anche se
+   * e' gia' segnato come mostrato; «Scegli» e «No, grazie» lo tolgono per sempre.
+   */
+  private val answeredOnOpen = MutableStateFlow(0)
+  private val tipHere = MutableStateFlow(false)
+  private val tipClosed = MutableStateFlow(false)
+  val modelTip: StateFlow<Boolean> = combine(settingsStore.settings.map { it.modelStyle }, answeredOnOpen, tipHere, tipClosed) { choice, answers, here, closed ->
+    !closed && (here || dev.antigravity.fluidengine.aiui.chat.FluidModelTip.shouldShow(choice, answers))
+  }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+  /** Il consiglio e' comparso: si segna una volta (`tipShown`), e resta li' finche' non lo si tocca. */
+  fun onModelTipShown() {
+    if (tipHere.value) return
+    tipHere.value = true
+    viewModelScope.launch { runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) } }
+  }
+
+  /** «Scegli» o «No, grazie»: il consiglio se ne va per sempre. */
+  fun closeModelTip() {
+    tipClosed.value = true
+    viewModelScope.launch { runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) } }
+  }
+
+  /** «Va bene» della scelta guidata: lo stile con la stessa strada delle impostazioni ([applyModelStyleNow]). */
+  fun applyModelStyle(choice: dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice) = viewModelScope.launch {
+    dev.pampa.pampai.feature.assistant.settings.applyModelStyleNow(choice, settingsStore, keyStore, catalogs, pampaiSettings)
+  }
+
   /** I «Si'» del foglio della conferma in questa domanda: la ricevuta della stessa azione non suona una seconda volta. */
   private var confirmedActions = 0
 
   init {
+    // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
+    viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
     viewModelScope.launch { engine.replayOutboxOnce() }
     viewModelScope.launch {

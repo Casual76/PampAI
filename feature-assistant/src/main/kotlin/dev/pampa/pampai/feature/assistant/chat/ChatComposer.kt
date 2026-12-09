@@ -321,7 +321,7 @@ internal fun Composer(
     chips = {
       // Il chip del modello prende lo spazio che resta; l'anello del contesto e' un bersaglio suo, da 48 dp, a destra.
       Box(Modifier.weight(1f)) {
-        state.modelSelection?.let { ExactModelControl(it, state.conversation?.id) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true })
+        state.modelSelection?.let { ExactModelControl(it, state.conversation?.id, state.catalogues) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true })
       }
       contextForRing(state)?.let { context ->
         // Il pop-up nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto: e' lo stile dei
