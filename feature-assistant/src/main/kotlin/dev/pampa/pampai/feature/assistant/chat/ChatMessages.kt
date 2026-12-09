@@ -37,17 +37,20 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.providerOrNull
+import dev.antigravity.fluidengine.ai.orchestrator.questionOrNull
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.fluid.icons.Edit
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidBubbleOutcome
 import dev.antigravity.fluidengine.aiui.chat.FluidEmptyGreeting
-import dev.antigravity.fluidengine.aiui.chat.FluidLiveBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
-import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
 import dev.antigravity.fluidengine.aiui.chat.fluidShareText
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
@@ -63,7 +66,6 @@ import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.chat.Greetings
-import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.db.Attachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
@@ -123,14 +125,15 @@ internal fun UserBubble(
   onVersion: (Long) -> Unit = {},
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
-  FluidUserBubble(
+  // F12.pampai.6b1 (G2): il fumetto 22/22/22/6 sul vetro (AriaUserBubble, ripiego di P-63), e la matita sotto la bolla, a
+  // destra, accanto alle frecce delle versioni: fuori a sinistra sembrava un'icona orfana. Resta anche nel menu.
+  AriaUserBubble(
     text = message.text,
     actions = listOf(
       FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, message.text) },
       FluidMessageAction("Modifica e rinvia", Icons.Rounded.Edit, onEdit),
     ),
     extraAccessibilityActions = versionAccessibilityActions(message.version, versionsEnabled, onVersion),
-    leading = if (showEdit) ({ FluidSmallAction(Icons.Rounded.Edit, "Modifica", onEdit) }) else null,
     attachments = if (message.attachments.isEmpty()) null else ({
       FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         message.attachments.forEach { attachment ->
@@ -157,10 +160,17 @@ internal fun UserBubble(
         }
       }
     }),
-    below = message.version?.let { version -> { VersionSwitcher(version, enabled = versionsEnabled, onSelect = onVersion) } },
-    strings = AriaChatStrings,
+    below = if (message.version == null && !showEdit) null else ({
+      androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        message.version?.let { version -> VersionSwitcher(version, enabled = versionsEnabled, onSelect = onVersion) }
+        if (showEdit) FluidSmallAction(FluidIcons.Edit, "Modifica e rinvia", onEdit, modifier = Modifier.testTag(EDIT_QUESTION_TAG))
+      }
+    }),
   )
 }
+
+/** Il tag della matita «Modifica e rinvia» sotto l'ultima domanda. */
+internal const val EDIT_QUESTION_TAG = "chat-edit-question"
 
 /**
  * Una domanda scritta mentre Aria lavorava, che aspetta il suo turno: la bolla della domanda, piu'
@@ -204,6 +214,8 @@ internal class AnswerActions(
   val alternativeFor: (AriaFailure?, List<ProviderId>) -> ProviderId? = { _, _ -> null },
   /** «Annulla» sotto il conto del riprovo da solo. */
   val onCancelAutoRetry: () -> Unit = {},
+  /** F12.pampai.6b1 (§ 4.2) · I passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]). */
+  val runSteps: (Run) -> List<AiStatusStep> = { run -> ChatSteps.fromRun(run) { null } },
 )
 
 /**
@@ -232,41 +244,32 @@ internal fun AssistantMessage(
   modifier: Modifier = Modifier,
   /** F12.pampai.6b1 (§ 6.3) · Il conto del riprovo da solo, se e' di questa risposta. */
   autoRetry: AutoRetryCountdown? = null,
+  /** F12.pampai.6b1 (§ 4.1) · I passi della domanda in corso, se e' questa la risposta viva. */
+  liveSteps: List<AiStatusStep> = emptyList(),
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
   // nominarlo in un fallimento ("OpenRouter e' al limite"): con la 2.8.0 lo porta anche `Failed`.
   val answering = run?.failure?.provider ?: (live as? AssistantState.Failed)?.provider ?: run?.models?.lastOrNull()?.provider ?: run?.provider
   val text = responseText(message, live)
-  val header = rememberAnswerHeader(live, run, answering)
+  val header = rememberAnswerHeader(live, run, answering, liveSteps, actions.runSteps)
   // Finita: nessun lavoro in corso su di lei. Una risposta rimasta aperta su disco senza nessuno
   // che la scriva (l'app chiusa a meta') e' finita anche lei, e ha "Riprova".
   val settled = !busy
   val failureKind = message.failureKind ?: (live as? AssistantState.Failed)?.kind
   val failed = message.status == MessageStatus.FAILED || live is AssistantState.Failed
   val cancelled = message.status == MessageStatus.CANCELLED || live is AssistantState.Cancelled
-  // Le formule LaTeX si riscrivono in testo prima del Markdown (il disegno di `FluidMarkdown` non le conosce).
-  val shown = remember(text) { MathText.rewrite(text) }
+  // Le formule LaTeX si riscrivono in testo prima del Markdown, e mentre il testo arriva un `[[` aperto in coda non si
+  // vede (AriaMarkdown, § 3.2).
+  val answeringNow = live is AssistantState.Answering
+  val shown = remember(text, answeringNow) { AriaMarkdown.shown(text, answering = answeringNow) }
   // Come finisce una risposta senza (o oltre) il suo testo; la tabella dei casi e' `fluidOutcomeLines`.
   // C3: il fallimento classificato (limite breve, del giorno, di tipo non noto, chiave, rete) e la sua frase, dalla
   // tabella unica di AriaFailures: la stessa della notifica.
   val tried = AssistantTexts.tried(run?.switches.orEmpty())
   val failure = if (failed) ariaFailureOf(message, run, live, answering) else null
-  val outcome = when {
-    failed -> FluidBubbleOutcome.Failed(
-      failure?.let { AssistantTexts.failure(it, tried) } ?: AssistantTexts.failure(failureKind ?: dev.antigravity.fluidengine.ai.orchestrator.FailureKind.UNKNOWN),
-    )
-    cancelled -> FluidBubbleOutcome.Cancelled
-    // Ancora niente testo: lo dice la riga di stato nell'intestazione.
-    live != null -> FluidBubbleOutcome.None
-    message.status == MessageStatus.DONE -> FluidBubbleOutcome.Empty
-    else -> FluidBubbleOutcome.Interrupted
-  }
-  // La riserva automatica e' accesa di default: un servizio diverso da quello scelto che risponde
-  // senza dirlo e' un modello che cambia in silenzio. Dal `Done` (i cambi li porta lo stato) prima
-  // ancora che arrivi la riga del run, poi da quella.
-  val switches = run?.switches?.takeIf { it.isNotEmpty() } ?: (live as? AssistantState.Done)?.switches.orEmpty()
-  val switchLine = if (!busy && !failed && text.isNotBlank()) AssistantTexts.switchLine(switches) else null
+  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, tried) }, failureKind, cancelled, live, message.status)
+  val switchLine = answerSwitchLine(busy, failed, text, run, live)
   FluidAssistantBubble(
     text = shown,
     modifier = modifier.semantics { customActions = versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion) },
@@ -274,6 +277,7 @@ internal fun AssistantMessage(
     settled = settled,
     // Una per messaggio: una versione vecchia ritrovata con le frecce e' gia' letta, non si rivela.
     contentKey = message.id,
+    arrival = AriaArrival,
     header = { AnswerHeader(header) },
     confirmation = pending.takeIf { live is AssistantState.AwaitingConfirmation },
     onConfirm = actions.onResolve,
@@ -449,16 +453,82 @@ internal const val AUTO_RETRY_TAG = "chat-auto-retry"
  * dell'engine, con le parole di Aria.
  */
 @Composable
-internal fun LiveBubble(live: AssistantState, pending: PendingConfirmation?, onResolve: (Long, Boolean) -> Unit, onChip: (AnswerChip) -> Unit = {}) {
-  FluidLiveBubble(
-    state = live,
-    pending = pending,
-    onConfirm = onResolve,
-    strings = AriaChatStrings,
-    assistantStrings = AriaAssistantStrings,
-    chipLabel = AssistantTexts::chipLabel,
-    onChip = onChip,
-  )
+internal fun LiveBubble(
+  live: AssistantState,
+  pending: PendingConfirmation?,
+  onResolve: (Long, Boolean) -> Unit,
+  onChip: (AnswerChip) -> Unit = {},
+  /** F12.pampai.6b1 (§ 2.4) · I passi della domanda in corso, come per le risposte salvate. */
+  steps: List<AiStatusStep> = emptyList(),
+) {
+  // F12.pampai.6b1 (R-2, § 2.4): non piu' `FluidLiveBubble` (la domanda opaca a 18 dp per tutta la prima risposta, il testo
+  // senza il taglio del `[[`, niente Perla ne' passi), ma gli stessi pezzi dei messaggi salvati. La chiave dell'item resta
+  // "live", quindi il seguito e le chiavi della lista non cambiano.
+  val reduced = dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion
+  val context = androidx.compose.ui.platform.LocalContext.current
+  val provider = live.providerOrNull()
+  val text = responseText(null, live)
+  val answeringNow = live is AssistantState.Answering
+  val shown = remember(text, answeringNow) { AriaMarkdown.shown(text, answering = answeringNow) }
+  val failed = live is AssistantState.Failed
+  val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider) }
+  Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+    live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
+      AriaUserBubble(
+        text = question,
+        actions = listOf(FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, question) }),
+      )
+    }
+    FluidAssistantBubble(
+      text = shown,
+      contentKey = "live",
+      arrival = AriaArrival,
+      streaming = answeringNow && !reduced,
+      settled = !live.isBusy,
+      busy = live.isBusy,
+      header = { AnswerHeader(rememberAnswerHeader(live, run = null, provider = provider, steps = steps)) },
+      confirmation = pending.takeIf { live is AssistantState.AwaitingConfirmation },
+      onConfirm = onResolve,
+      outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it) }, (live as? AssistantState.Failed)?.kind, live is AssistantState.Cancelled, live, stored = null),
+      chips = (live as? AssistantState.Done)?.chips.orEmpty(),
+      chipLabel = AssistantTexts::chipLabel,
+      onChip = onChip,
+      switchLine = answerSwitchLine(live.isBusy, failed, text, run = null, live = live),
+      animateSize = !reduced,
+      strings = AriaChatStrings,
+      assistantStrings = AriaAssistantStrings,
+    )
+  }
+}
+
+/**
+ * F12.pampai.6b1 (§ 2.4) · Come finisce una risposta senza (o oltre) il suo testo, per le risposte salvate e per la chat
+ * nuova: la tabella dei casi e' `fluidOutcomeLines` dell'engine. [stored] e' lo stato su disco (null per la chat nuova).
+ */
+internal fun answerOutcome(
+  failed: Boolean,
+  failureText: String?,
+  failureKind: dev.antigravity.fluidengine.ai.orchestrator.FailureKind?,
+  cancelled: Boolean,
+  live: AssistantState?,
+  stored: MessageStatus?,
+): FluidBubbleOutcome = when {
+  failed -> FluidBubbleOutcome.Failed(failureText ?: AssistantTexts.failure(failureKind ?: dev.antigravity.fluidengine.ai.orchestrator.FailureKind.UNKNOWN))
+  cancelled -> FluidBubbleOutcome.Cancelled
+  // Ancora niente testo: lo dice la riga di stato nell'intestazione.
+  live != null -> FluidBubbleOutcome.None
+  stored == MessageStatus.DONE -> FluidBubbleOutcome.Empty
+  else -> FluidBubbleOutcome.Interrupted
+}
+
+/**
+ * La riga sotto una risposta arrivata da un servizio diverso da quello di partenza. La riserva automatica e' accesa di
+ * default: un servizio diverso da quello scelto che risponde senza dirlo e' un modello che cambia in silenzio. Dal `Done`
+ * (i cambi li porta lo stato) prima ancora che arrivi la riga del run, poi da quella.
+ */
+internal fun answerSwitchLine(busy: Boolean, failed: Boolean, text: String, run: Run?, live: AssistantState?): String? {
+  val switches = run?.switches?.takeIf { it.isNotEmpty() } ?: (live as? AssistantState.Done)?.switches.orEmpty()
+  return if (!busy && !failed && text.isNotBlank()) AssistantTexts.switchLine(switches) else null
 }
 
 /**

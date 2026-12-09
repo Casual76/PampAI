@@ -1,0 +1,277 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusAppIcon
+import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
+import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.db.RunModel
+import dev.pampa.pampai.core.assistant.db.Version
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.6b1 (§ 2, § 3, § 4, § 9.2–9.3) · Le bolle sul vetro nuovo, il testo che arriva e lo stato, **su una chat gia'
+ * salvata e sulla chat nuova** (la bolla `"live"`).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+class ChatBubblesTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  private fun bubbleSpecs() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().map { it.config[AriaUserBubbleKey] }
+
+  private fun pearls() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaPearlTags.Spec)).fetchSemanticsNodes().map { it.config[AriaPearlTags.Spec] }
+
+  @Test
+  fun userBubbleSameActionsShapeAndWidth() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        Column(Modifier.width(400.dp)) {
+          AriaUserBubble(
+            text = "Una domanda abbastanza lunga da andare a capo su piu' righe, per vedere quanto si allarga la bolla",
+            actions = listOf(FluidMessageAction("Copia") {}, FluidMessageAction("Modifica e rinvia") {}),
+          )
+        }
+      }
+    }
+    val node = rule.onNode(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNode()
+    val labels = node.config[SemanticsActions.CustomActions].map { it.label }
+    assertEquals(listOf("Copia", "Modifica e rinvia"), labels)
+    val width = node.boundsInRoot.width / rule.density.density
+    assertTrue("larga al piu' l'86%: $width dp", width <= 400 * 0.86f + 1)
+    // Il beccuccio in basso alla fine della riga, specchiato in RTL dalla forma.
+    val d = Density(1f)
+    assertEquals(6f, AriaUserBubbleShape.bottomEnd.toPx(Size(100f, 100f), d))
+    assertEquals(22f, AriaUserBubbleShape.bottomStart.toPx(Size(100f, 100f), d))
+    assertEquals(22f, AriaUserBubbleShape.topEnd.toPx(Size(100f, 100f), d))
+    val ltr = AriaUserBubbleShape.createOutline(Size(100f, 60f), LayoutDirection.Ltr, d).bounds
+    val rtl = AriaUserBubbleShape.createOutline(Size(100f, 60f), LayoutDirection.Rtl, d).bounds
+    assertEquals(ltr, rtl)
+  }
+
+  @Test
+  fun glassOnlyWithCanvasAndResampledOverAurora() {
+    var aurora by mutableStateOf(false)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val canvas = rememberGlassBackdrop()
+        Column {
+          AriaUserBubble("Senza canvas")
+          CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas, LocalChatAuroraPresent provides aurora) {
+            AriaUserBubble("Col canvas")
+          }
+        }
+      }
+    }
+    assertEquals(
+      listOf(AriaUserBubbleSpec(glass = false, sampleOnce = false, resampleIntervalMillis = 0L), AriaUserBubbleSpec(glass = true, sampleOnce = true, resampleIntervalMillis = 0L)),
+      bubbleSpecs(),
+    )
+    aurora = true
+    rule.waitForIdle()
+    assertEquals(AriaUserBubbleSpec(glass = true, sampleOnce = false, resampleIntervalMillis = ChatGlassResampleMillis), bubbleSpecs().last())
+  }
+
+  @Test
+  fun pencilSitsBelowOnlyOnLastQuestion() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        Column {
+          UserBubble(ChatVmFixture.question(1, "Prima"), onEdit = {}, showEdit = false)
+          UserBubble(ChatVmFixture.question(3, "Ultima").copy(version = Version(1, 2, null, 4L)), onEdit = {}, showEdit = true)
+        }
+      }
+    }
+    rule.onNodeWithTag(EDIT_QUESTION_TAG).assertExists()
+    assertEquals(1, rule.onAllNodes(androidx.compose.ui.test.hasTestTag(EDIT_QUESTION_TAG)).fetchSemanticsNodes().size)
+    // Accanto alle frecce, sotto la bolla (lo slot `below`), non piu' fuori a sinistra.
+    val pencil = rule.onNodeWithTag(EDIT_QUESTION_TAG).fetchSemanticsNode().boundsInRoot
+    val arrows = rule.onNodeWithText("1/2").fetchSemanticsNode().boundsInRoot
+    val bubble = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().last().boundsInRoot
+    assertTrue("sotto la bolla", pencil.top >= bubble.bottom - 1)
+    assertTrue("alla destra delle frecce", pencil.left >= arrows.right - 1)
+  }
+
+  @Test
+  fun regenerateCutsArrowsCrossfade() {
+    var message by mutableStateOf(ChatVmFixture.answer(11, 10, "Risposta vecchia"))
+    var cut by mutableStateOf(true)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        MessageSlot(message, cut = cut) { shown -> androidx.compose.material3.Text(shown.text) }
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    // «Rigenera»: la versione viva che nasce taglia, nessun fotogramma con le due.
+    message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.PENDING)
+    rule.mainClock.advanceTimeByFrame()
+    rule.mainClock.advanceTimeByFrame()
+    rule.onNodeWithText("Risposta nuova").assertExists()
+    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta vecchia")).fetchSemanticsNodes().isEmpty())
+    // Le frecce ‹ ›: una versione gia' scritta, il crossfade di sempre (a meta' ci sono tutte e due).
+    cut = false
+    rule.mainClock.advanceTimeBy(500)
+    message = ChatVmFixture.answer(11, 10, "Risposta vecchia")
+    rule.mainClock.advanceTimeBy(48)
+    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta vecchia")).fetchSemanticsNodes().isNotEmpty())
+    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Risposta nuova")).fetchSemanticsNodes().isNotEmpty())
+  }
+
+  @Test
+  fun reducedMotionSwapsAtOnce() {
+    var message by mutableStateOf(ChatVmFixture.answer(11, 10, "Prima versione"))
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = 0f)) {
+          MessageSlot(message, cut = false) { shown -> androidx.compose.material3.Text(shown.text) }
+        }
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    message = ChatVmFixture.answer(12, 10, "Seconda versione")
+    rule.mainClock.advanceTimeByFrame()
+    rule.mainClock.advanceTimeByFrame()
+    rule.onNodeWithText("Seconda versione").assertExists()
+    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("Prima versione")).fetchSemanticsNodes().isEmpty())
+  }
+
+  @Test
+  fun newChatHasBubblePearlAndNoOpenChip() {
+    val live = AssistantState.Answering("Che tempo fa domani?", "Domani c'e' il sole. [[segue:Fai", ProviderId.GROQ)
+    rule.mainClock.autoAdvance = false
+    rule.setContent { PampaiTheme(EngineSettings()) { LiveBubble(live, null, { _, _ -> }, steps = listOf(writeStep())) } }
+    rule.mainClock.advanceTimeBy(800)
+    assertEquals("la domanda della chat nuova e' la bolla di Aria", 1, bubbleSpecs().size)
+    rule.onNodeWithText("Che tempo fa domani?").assertExists()
+    assertEquals(listOf(AriaPearlSpec(dev.antigravity.fluidengine.aiui.aria.FluidAriaMarkDefaults.Small, animated = true, announce = false)), pearls())
+    assertTrue("nessun [[ aperto", rule.onAllNodes(androidx.compose.ui.test.hasText("[[", substring = true)).fetchSemanticsNodes().isEmpty())
+    val route = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
+    assertTrue("la chiave dell'item resta \"live\"", "item(key = \"live\")" in route)
+  }
+
+  @Test
+  fun savedAnswerHidesOpenChipWhileStreaming() {
+    val message = ChatVmFixture.answer(11, 10, "", status = MessageStatus.STREAMING)
+    val live = AssistantState.Answering("Domanda", "Ecco. [[segue:Fai qual", ProviderId.GROQ)
+    rule.mainClock.autoAdvance = false
+    rule.setContent { PampaiTheme(EngineSettings()) { AssistantMessage(message, null, live, null, AnswerActions(), liveSteps = listOf(writeStep())) } }
+    rule.mainClock.advanceTimeBy(800)
+    assertTrue(rule.onAllNodes(androidx.compose.ui.test.hasText("[[", substring = true)).fetchSemanticsNodes().isEmpty())
+  }
+
+  @Test
+  fun workingStepShowsConnectedAppIcon() {
+    val pkg = rule.activity.packageName
+    val live = AssistantState.Working("Domanda", 1, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT)
+    val step = ChatSteps.stepOf(live) { null }!!
+    val withApp = AiStatusStep(step.kind, "Chiedo all'app di prova", app = pkg, icon = step.icon)
+    rule.mainClock.autoAdvance = false
+    rule.setContent { PampaiTheme(EngineSettings()) { LiveBubble(live, null, { _, _ -> }, steps = listOf(withApp)) } }
+    // L'icona si carica fuori dal filo principale: si fa avanzare l'orologio finche' arriva (la Perla non e' mai ferma).
+    var icons = emptyList<String>()
+    repeat(50) {
+      if (icons.isEmpty()) {
+        rule.mainClock.advanceTimeBy(100)
+        Thread.sleep(20)
+        icons = rule.onAllNodes(SemanticsMatcher.keyIsDefined(FluidAssistantStatusAppIcon), useUnmergedTree = true).fetchSemanticsNodes().map { it.config[FluidAssistantStatusAppIcon] }
+      }
+    }
+    assertEquals(listOf(pkg), icons)
+  }
+
+  @Test
+  fun doneShowsWorkedForAndQuickHasNone() {
+    val run = run(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 120, true, 40, "sole")), finished = 8_000L)
+    val quick = run(outcome = dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        Column {
+          AssistantMessage(ChatVmFixture.answer(11, 10, "Domani sole"), run, null, null, AnswerActions())
+          AssistantMessage(ChatVmFixture.answer(21, 20, "Timer avviato"), quick, null, null, AnswerActions())
+        }
+      }
+    }
+    rule.waitForIdle()
+    // La riga chiusa dice «Ci ho lavorato 8 s» (la descrizione del tasto che apre i passi).
+    assertEquals(1, rule.onAllNodes(androidx.compose.ui.test.hasContentDescription("Ci ho lavorato", substring = true)).fetchSemanticsNodes().size)
+    assertTrue("nessuna Perla nei messaggi chiusi", pearls().isEmpty())
+  }
+
+  @Test
+  fun atMostOneAnimatedPearlOnPage() {
+    val working = AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        Column {
+          AssistantMessage(ChatVmFixture.answer(11, 10, "Risposta di prima"), run(finished = 3_000L), null, null, AnswerActions())
+          AssistantMessage(ChatVmFixture.answer(13, 12, "", status = MessageStatus.PENDING), null, working, null, AnswerActions(), liveSteps = listOfNotNull(ChatSteps.stepOf(working) { null }))
+        }
+      }
+    }
+    rule.mainClock.advanceTimeBy(500)
+    assertEquals(1, pearls().count { it.animated })
+  }
+
+  @Test
+  fun failedNewChatUsesSamePhrases() {
+    val failed = AssistantState.Failed("Domanda", FailureKind.NETWORK, null, null, null)
+    rule.setContent { PampaiTheme(EngineSettings()) { LiveBubble(failed, null, { _, _ -> }) } }
+    rule.waitForIdle()
+    rule.onNodeWithText("Niente rete: controlla la connessione. La domanda resta qui.").assertExists()
+  }
+
+  private fun writeStep() = ChatSteps.stepOf(AssistantState.Answering("Domanda", "x", ProviderId.GROQ)) { null }!!
+
+  private fun run(
+    tools: List<PampaiToolTrace> = emptyList(),
+    finished: Long = 1_000L,
+    outcome: String = "ok",
+  ) = Run(
+    id = 1, conversationId = 1, messageId = 11, startedAtMillis = 0L, finishedAtMillis = finished, steps = 1, provider = ProviderId.GROQ,
+    routerModel = null, chatModel = "modello-di-prova", deepModel = null, tierReached = ModelTier.CHAT, groups = emptyList(),
+    promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0, tools = tools, outcome = outcome, error = null,
+    contextTokens = null, contextWindow = null, models = listOf(RunModel(ProviderId.GROQ, ModelTier.CHAT, "modello-di-prova")),
+  )
+}

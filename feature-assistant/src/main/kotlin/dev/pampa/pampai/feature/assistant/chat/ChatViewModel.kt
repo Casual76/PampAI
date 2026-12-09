@@ -55,6 +55,8 @@ import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.appPackage
+import dev.pampa.pampai.core.assistant.tools.toolApp
 import dev.pampa.pampai.core.assistant.tools.Surface
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
@@ -134,6 +136,8 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
+  /** F12.pampai.6b1 (P-05, § 4.1) · I passi della domanda in corso qui, per `FluidAssistantReasoning`. */
+  val liveSteps: List<dev.antigravity.fluidengine.ai.tools.AiStatusStep> = emptyList(),
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -405,6 +409,23 @@ class ChatViewModel @Inject constructor(
   private val ownedState = combine(runtime.state, runtime.liveTrack) { s, track -> if (owns(track, s)) s else AssistantState.Idle }
     .distinctUntilChanged()
 
+  /**
+   * F12.pampai.6b1 (P-05) · I passi della domanda in corso: a ogni stato nuovo il suo passo (`toAiStatusStep` con la lingua
+   * di PampAI e l'app dello strumento dal registro), con la regola dell'engine. Si azzerano quando parte una domanda nuova.
+   */
+  private val liveStepsFlow: StateFlow<List<dev.antigravity.fluidengine.ai.tools.AiStatusStep>> = run {
+    val steps = LiveSteps(::toolApp)
+    ownedState.map { state -> steps.onState(state); steps.steps }.distinctUntilChanged()
+      .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+  }
+
+  /** L'app collegata di uno strumento, per l'icona del passo; null per gli strumenti di PampAI. */
+  fun toolApp(name: String): dev.antigravity.fluidengine.ai.orchestrator.AiStatusToolApp? =
+    runCatching { registryHolder.catalog.value.toolApp(name) }.getOrNull()
+
+  /** Il pacchetto di un'app collegata dal nome che le tracce salvano. */
+  fun appPackage(label: String): String? = runCatching { registryHolder.catalog.value.appPackage(label) }.getOrNull()
+
   private val throttledState = ownedState
     .transform { s ->
       emit(s)
@@ -435,7 +456,9 @@ class ChatViewModel @Inject constructor(
       busyElsewhere = inputs.busy && live == AssistantState.Idle,
       queued = inputs.queued,
     )
-  }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
+  }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
+    .combine(liveStepsFlow) { ui, steps -> ui.copy(liveSteps = if (ui.live?.isBusy == true) steps else emptyList()) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
   val micLevel = runtime.micLevel
   val lastMode = runtime.lastMode

@@ -1,0 +1,95 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import dev.antigravity.fluidengine.ai.orchestrator.AiStatusToolApp
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
+import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.db.RunModel
+import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
+import java.util.Locale
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** F12.pampai.6b1 (P-05, § 4, § 9.3.1–2) · I passi del ragionamento: vivi dallo stato, salvati dal run, sempre in italiano. */
+class ChatStepsTest {
+
+  private val app = AiStatusToolApp("dev.pampa.prova.registro", "Registro di prova")
+  private fun resolve(name: String) = if (name == "voti_leggi") app else null
+
+  private fun working(tool: String? = null, step: Int = 1) =
+    if (tool == null) AssistantState.Working("Domanda", step, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    else AssistantState.Working("Domanda", step, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT).let {
+      // `toolName` ha un costruttore interno: lo stato con lo strumento lo fa l'orchestratore. Qui si passa dal riflesso.
+      val forTool = AssistantState.Working::class.java.declaredConstructors.first { c -> c.parameterCount == 8 }
+      forTool.isAccessible = true
+      forTool.newInstance("Domanda", step, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT, tool) as AssistantState.Working
+    }
+
+  @Test
+  fun toolStepCarriesItsConnectedApp() {
+    val step = ChatSteps.stepOf(working("voti_leggi"), ::resolve)!!
+    assertEquals(app.packageName, step.app)
+  }
+
+  @Test
+  fun thinkingIsItalianOnEnglishPhone() {
+    val before = Locale.getDefault()
+    Locale.setDefault(Locale.ENGLISH)
+    try {
+      val line = ChatSteps.stepOf(working(), ::resolve)!!.line
+      val italian = (0 until 64).map { AiStatusPhrases.thinking(it, "it") }
+      assertTrue("«$line» e' una frase di pensiero italiana", line in italian)
+    } finally {
+      Locale.setDefault(before)
+    }
+  }
+
+  @Test
+  fun waitAndSwitchNameTheService() {
+    val wait = ChatSteps.stepOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 20), ::resolve)!!
+    assertEquals("Groq è al limite: riprovo fra 20 s", wait.line)
+    val switch = ChatSteps.stepOf(AssistantState.SwitchingProvider("Domanda", ProviderId.GROQ, ProviderId.GEMINI,
+      dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED), ::resolve)!!
+    assertEquals("Groq era al limite: passo a Gemini…", switch.line)
+  }
+
+  @Test
+  fun repeatedStatesUpdateTheLastStep() {
+    val steps = LiveSteps(::resolve)
+    steps.onState(AssistantState.Idle)
+    steps.onState(working())
+    steps.onState(working("voti_leggi", step = 2))
+    for (left in 20 downTo 18) steps.onState(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left))
+    repeat(5) { steps.onState(AssistantState.Answering("Domanda", "pezzo $it", ProviderId.GROQ)) }
+    assertEquals(4, steps.steps.size)
+    assertEquals("Groq è al limite: riprovo fra 18 s", steps.steps[2].line)
+    // Una domanda nuova riparte da zero.
+    steps.onState(AssistantState.Idle)
+    steps.onState(working())
+    assertEquals(1, steps.steps.size)
+  }
+
+  @Test
+  fun savedRunRebuildsTheSameSteps() {
+    val run = run(tools = listOf(PampaiToolTrace("voti_leggi", "{}", 100, true, 10, "", app = "Registro di prova")))
+    val steps = ChatSteps.fromRun(run) { label -> if (label == app.name) app.packageName else null }
+    assertEquals(1, steps.size)
+    assertEquals(app.packageName, steps.single().app)
+    assertEquals(AiStatusPhrases.tool(name = "voti_leggi", language = "it", hasApp = true, appName = "Registro di prova").line, steps.single().line)
+    assertTrue(ChatSteps.fromRun(run.copy(outcome = LOCAL_OUTCOME)) { null }.isEmpty())
+    assertEquals("una risposta senza strumenti ha il suo ragionamento", 1, ChatSteps.fromRun(run.copy(tools = emptyList())) { null }.size)
+    assertNull(ChatSteps.stepOf(AssistantState.Idle) { null })
+  }
+
+  private fun run(tools: List<PampaiToolTrace>) = Run(
+    id = 1, conversationId = 1, messageId = 11, startedAtMillis = 0L, finishedAtMillis = 8_000L, steps = 1, provider = ProviderId.GROQ,
+    routerModel = null, chatModel = "modello-di-prova", deepModel = null, tierReached = ModelTier.CHAT, groups = emptyList(),
+    promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0, tools = tools, outcome = "ok", error = null,
+    contextTokens = null, contextWindow = null, models = listOf(RunModel(ProviderId.GROQ, ModelTier.CHAT, "modello-di-prova")),
+  )
+}

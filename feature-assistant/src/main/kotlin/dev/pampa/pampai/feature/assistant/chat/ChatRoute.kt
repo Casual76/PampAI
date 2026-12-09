@@ -224,6 +224,7 @@ fun ChatRoute(
       onOpenKeys = { currentOnOpenKeys() },
       alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
       onCancelAutoRetry = viewModel::cancelAutoRetry,
+      runSteps = { run -> ChatSteps.fromRun(run, viewModel::appPackage) },
     )
   }
   // A quale risposta appartiene lo stato vivo (vedi [LiveAnchor]).
@@ -316,7 +317,13 @@ fun ChatRoute(
     )
   }
 
-  CompositionLocalProvider(LocalFluidGlassQuality provides glassQuality) {
+  // F12.pampai.6b1 (§ 2.1): il canvas della pagina (fondo, velatura, aurora) per il vetro del contenuto (le domande), e se
+  // l'aurora c'e' (i vetri ricampionano a intervalli).
+  CompositionLocalProvider(
+    LocalFluidGlassQuality provides glassQuality,
+    dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop provides backdrops.canvas,
+    LocalChatAuroraPresent provides aurora.present,
+  ) {
     Box(Modifier.fillMaxSize()) {
       // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta
       //    PRIMA di fondo e velatura nella catena, perche' `glassBackdropSource` registra solo i
@@ -374,7 +381,8 @@ fun ChatRoute(
           // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
           // stesso item (con il crossfade di MessageSlot) e la lista non salta.
           item(key = slotKey(message), contentType = message.role) {
-            MessageSlot(message) { shown ->
+            // La versione viva che nasce (la risposta di «Rigenera») taglia; le frecce sfumano (§ 3.1).
+            MessageSlot(message, cut = message.id == liveId) { shown ->
               when (shown.role) {
                 MessageRole.USER -> UserBubble(
                   shown,
@@ -400,6 +408,7 @@ fun ChatRoute(
                     pending = state.pending,
                     actions = answerActions,
                     autoRetry = countdown,
+                    liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
                   )
                 }
               }
@@ -408,7 +417,7 @@ fun ChatRoute(
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco.
         if (state.messages.isEmpty() && state.live != null) {
-          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }) }
+          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps) }
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") { QueuedBubble(question, onCancel = { viewModel.unqueue(question) }) }

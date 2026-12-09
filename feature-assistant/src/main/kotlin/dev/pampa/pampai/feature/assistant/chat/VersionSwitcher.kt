@@ -83,7 +83,8 @@ internal fun versionAccessibilityActions(version: Version?, enabled: Boolean, on
 
 /**
  * Il posto di un messaggio nella conversazione, che resta lo stesso quando se ne sceglie un'altra
- * versione: un crossfade dalla versione di prima a quella nuova, con la misura che scivola.
+ * versione: un crossfade dalla versione di prima a quella nuova, con la misura che scivola. La versione viva che nasce
+ * (`cut`, la risposta rigenerata) invece taglia netto.
  *
  * E' la chiave dell'item a tenere ferma la lista (vedi [slotKey]); qui si decide solo *come* cambia
  * il contenuto, e cambia quando cambia l'id del messaggio. Il bersaglio della transizione e' l'id,
@@ -94,20 +95,29 @@ internal fun versionAccessibilityActions(version: Version?, enabled: Boolean, on
  * e' immediato.
  */
 @Composable
-internal fun MessageSlot(message: Message, content: @Composable (Message) -> Unit) {
+internal fun MessageSlot(message: Message, cut: Boolean = false, content: @Composable (Message) -> Unit) {
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val seen = remember { HashMap<Long, Message>() }
   seen[message.id] = message
+  // F12.pampai.6b1 (C1, § 3.1): la versione che sta nascendo ([cut], la risposta di «Rigenera») taglia: la vecchia sparisce
+  // e la nuova parte dal vuoto, mai le due insieme. Le frecce ‹ › (una versione gia' scritta) sfumano come prima. Col moto
+  // ridotto il cambio e' immediato. Anche con le transizioni nulle `AnimatedContent` tiene la versione che esce per il
+  // fotogramma della transizione: qui chi esce, quando si taglia, non si disegna affatto.
+  val immediate = reducedMotion || cut
   AnimatedContent(
     targetState = message.id,
-    transitionSpec = { slotTransition(reducedMotion) },
+    transitionSpec = { slotTransition(immediate) },
     label = "messageSlot",
-  ) { id -> content(if (id == message.id) message else seen[id] ?: message) }
+  ) { id ->
+    if (immediate && id != message.id) return@AnimatedContent
+    content(if (id == message.id) message else seen[id] ?: message)
+  }
 }
 
-private fun AnimatedContentTransitionScope<Long>.slotTransition(reducedMotion: Boolean): ContentTransform =
-  if (reducedMotion) {
-    EnterTransition.None togetherWith ExitTransition.None
+private fun AnimatedContentTransitionScope<Long>.slotTransition(immediate: Boolean): ContentTransform =
+  if (immediate) {
+    // Nemmeno la misura scivola: la versione nuova prende il suo posto di colpo.
+    (EnterTransition.None togetherWith ExitTransition.None) using null
   } else {
     fadeIn(FluidMotion.crossFade()) togetherWith fadeOut(FluidMotion.crossFade()) using
       SizeTransform(clip = true) { _, _ -> FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy) }

@@ -76,7 +76,7 @@ class ReplyTicker(
 
   companion object {
     /** Il ritardo dell'arrivo della chat (`AriaArrival.lagMillis`). */
-    const val LagMillis: Long = 250L
+    const val LagMillis: Long = AriaArrivalLagMillis.toLong()
 
     /** Lo spargimento massimo di un pezzo (`FluidTextMotion.ArrivalSpreadMillis`). */
     const val SpreadMillis: Long = 200L

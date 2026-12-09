@@ -21,36 +21,45 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantReasoning
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.core.assistant.db.Run
 import kotlinx.coroutines.delay
 
 /**
- * Cosa sta sopra una risposta della chat: la riga di stato mentre lavora, poi la traccia di cosa ha
- * fatto. Un posto solo per le due, come nella card della sessione (`ExchangeHeader`), perche'
- * arrivano insieme: a fine risposta la riga di stato sparisce (`Done` non ne ha) e la traccia
- * compare (la riga del run si scrive alla fine). Due blocchi separati erano un salto doppio del
- * testo sotto — su di una riga, giu' di un chip.
+ * Cosa sta sopra una risposta della chat: mentre lavora la Perla piccola e il passo in corso, a risposta finita
+ * «Ci ho lavorato 8 s», che si apre sui passi. Un posto solo per le due, come nella card della sessione, perche' arrivano
+ * insieme: a fine risposta lo stato sparisce (`Done` non ne ha) e i passi del run compaiono (la riga del run si scrive alla
+ * fine). Due blocchi separati erano un salto doppio del testo sotto.
+ *
+ * F12.pampai.6b1 (P-05, § 4): il passo in corso e la sequenza sono `FluidAssistantReasoning` dell'engine, coi passi del
+ * `ChatViewModel` mentre lavora e quelli del `Run` dopo ([ChatSteps]). `RunSteps` (modelli, gruppi, argomenti) esce dalla
+ * chat: resta nel foglio «Dettagli» e nella card della sessione.
  */
 @Immutable
 internal sealed interface AnswerHeaderState {
-  /** Quale posto occupa: il crossfade scatta fra posti diversi, non a ogni nuovo testo di stato. */
+  /** Quale posto occupa: il crossfade scatta fra posti diversi, non a ogni nuovo passo. */
   val slot: Int
 
-  /** [live]: lo stato dell'assistente, per la Perla piccola accanto al testo (F12.pampai.6a). */
-  data class Status(val text: String, val live: AssistantState? = null) : AnswerHeaderState {
+  /**
+   * Mentre lavora. [live]: lo stato dell'assistente, per la Perla piccola accanto (F12.pampai.6a). [steps]: i passi della
+   * domanda in corso; vuoti, la riga e' il solo [text].
+   */
+  data class Status(val text: String, val live: AssistantState? = null, val steps: List<AiStatusStep> = emptyList()) : AnswerHeaderState {
     override val slot = 0
   }
 
-  data class Steps(val run: Run) : AnswerHeaderState {
+  /** A risposta finita: i passi ricostruiti dal [run], chiusi, con il tempo di lavoro. */
+  data class Steps(val run: Run, val steps: List<AiStatusStep>, val workMillis: Long?) : AnswerHeaderState {
     override val slot = 1
   }
 
@@ -59,21 +68,32 @@ internal sealed interface AnswerHeaderState {
   }
 }
 
-/** Il testo di stato piu' recente di una risposta, per tenerlo al suo posto finche' arriva la traccia. */
+/** Lo stato di lavoro piu' recente di una risposta, per tenerlo al suo posto finche' arriva il run. */
 private class StatusMemo {
-  var last: String? = null
+  var last: AnswerHeaderState.Status? = null
 }
 
 /**
- * Quale intestazione mostrare. Fra `Done` e la riga del run che arriva da Room passano pochi
- * fotogrammi: l'ultima riga di stato resta li' (al massimo [RunHoldMillis]) invece di chiudersi e
- * riaprirsi come traccia, cosi' il posto non si stringe per poi allargarsi.
+ * Quale intestazione mostrare. Fra `Done` e la riga del run che arriva da Room passano pochi fotogrammi: l'ultimo stato
+ * resta li' (al massimo [RunHoldMillis]) invece di chiudersi e riaprirsi, cosi' il posto non si stringe per poi allargarsi.
  *
- * @param provider chi stava rispondendo, per nominarlo in una riga di stato ("Groq e' al limite").
+ * @param provider chi stava rispondendo, per la riga senza passi («Groq è al limite»).
+ * @param steps i passi della domanda in corso (`ChatUiState.liveSteps`).
+ * @param runSteps i passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]).
  */
 @Composable
-internal fun rememberAnswerHeader(live: AssistantState?, run: Run?, provider: ProviderId?): AnswerHeaderState {
-  val status = live?.takeIf { it.isBusy }?.let { AssistantTexts.statusLine(it, provider) }
+internal fun rememberAnswerHeader(
+  live: AssistantState?,
+  run: Run?,
+  provider: ProviderId?,
+  steps: List<AiStatusStep> = emptyList(),
+  runSteps: (Run) -> List<AiStatusStep> = { emptyList() },
+): AnswerHeaderState {
+  val busy = live?.takeIf { it.isBusy }
+  val status = busy?.let { working ->
+    val text = steps.lastOrNull()?.line ?: AssistantTexts.statusLine(working, provider)
+    text?.let { AnswerHeaderState.Status(it, working, steps) }
+  }
   val memo = remember { StatusMemo() }
   if (status != null) memo.last = status
   val awaitingRun = live is AssistantState.Done && run == null
@@ -83,18 +103,18 @@ internal fun rememberAnswerHeader(live: AssistantState?, run: Run?, provider: Pr
     delay(RunHoldMillis)
     holdOver = true
   }
+  val saved = if (status == null && run != null && runHasSteps(run)) remember(run) { runSteps(run) } else emptyList()
   return when {
-    status != null -> AnswerHeaderState.Status(status, live)
-    run != null && runHasSteps(run) -> AnswerHeaderState.Steps(run)
-    awaitingRun && !holdOver -> memo.last?.let { AnswerHeaderState.Status(it, live) } ?: AnswerHeaderState.None
+    status != null -> status
+    saved.isNotEmpty() -> AnswerHeaderState.Steps(run!!, saved, run.durationMillis)
+    awaitingRun && !holdOver -> memo.last?.copy(live = live) ?: AnswerHeaderState.None
     else -> AnswerHeaderState.None
   }
 }
 
 /**
- * Il posto sopra la risposta. Il passaggio fra stato e traccia e' un crossfade con la misura
- * animata, le stesse molle della card della sessione: il testo sotto scivola di quanto il chip e'
- * piu' alto della riga, non ci salta. Con il moto ridotto il cambio e' immediato.
+ * Il posto sopra la risposta. Il passaggio fra il lavoro e i passi e' un crossfade con la misura animata, le stesse molle
+ * della card della sessione: il testo sotto scivola, non salta. Con il moto ridotto il cambio e' immediato.
  */
 @Composable
 internal fun AnswerHeader(header: AnswerHeaderState) {
@@ -114,27 +134,42 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
   ) { shown ->
     when (shown) {
       is AnswerHeaderState.Status -> Row(
-        verticalAlignment = Alignment.CenterVertically,
+        verticalAlignment = Alignment.Top,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        // Lo stesso spazio sotto della traccia (RunSteps): scambiandosi, il testo sotto non si muove.
+        // Lo stesso spazio sotto dei passi: scambiandosi, il testo sotto non si muove.
         modifier = Modifier.padding(bottom = 8.dp),
       ) {
-        // F12.pampai.6a (PA-07): la Perla piccola, muta (la riga di stato accanto lo dice gia' a TalkBack), animata
-        // solo mentre Aria lavora. E' la sola Perla della pagina: i messaggi chiusi non hanno la riga di stato.
-        AriaStatusMark(live = shown.live)
-        Text(
-          text = shown.text,
-          style = MaterialTheme.typography.bodyMedium,
-          color = MaterialTheme.colorScheme.primary,
-          fontWeight = FontWeight.Medium,
-          modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        )
+        // F12.pampai.6a (PA-07): la Perla piccola, muta (la riga accanto lo dice gia' a TalkBack), animata solo mentre Aria
+        // lavora. E' la sola Perla animata della pagina: i messaggi chiusi non hanno la riga di stato.
+        AriaStatusMark(live = shown.live, modifier = Modifier.padding(top = 2.dp))
+        if (shown.steps.isEmpty()) {
+          Text(
+            text = shown.text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+          )
+        } else {
+          // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
+          FluidAssistantReasoning(
+            steps = shown.steps,
+            working = true,
+            modifier = Modifier.weight(1f),
+            headerModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+          )
+        }
       }
-      is AnswerHeaderState.Steps -> RunSteps(shown.run)
+      is AnswerHeaderState.Steps -> FluidAssistantReasoning(
+        steps = shown.steps,
+        working = false,
+        workMillis = shown.workMillis,
+        modifier = Modifier.padding(bottom = 8.dp),
+      )
       AnswerHeaderState.None -> Unit
     }
   }
 }
 
-/** Quanto la riga di stato aspetta la traccia dopo `Done`, prima di chiudersi da sola (come nella sessione). */
+/** Quanto lo stato aspetta il run dopo `Done`, prima di chiudersi da solo (come nella sessione). */
 private const val RunHoldMillis = 400L
