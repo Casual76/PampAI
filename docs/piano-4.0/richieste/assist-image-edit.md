@@ -1,8 +1,12 @@
 # Contratto `assist_image_edit` / `ScopeImageEdit` (bozza per la R37)
 
 Bozza dell'8/12/2026, scritta dal lato PampAI per il thread del Fluid Engine. Parte dalla proposta di MyCloud Gallery
-(8/12), che Alessio ha approvato come idea. Questa bozza non cambia codice. Le decisioni di prodotto ancora aperte sono
-nel § 9: finché Alessio non risponde, valgono le raccomandazioni scritte lì.
+(8/12), che Alessio ha approvato come idea. Questa bozza non cambia codice.
+
+> **Stato (9/12/2026 sera): Allegato A della proposta `proposta-r37-ia.md`, richiesta P-32.** Le decisioni di Alessio
+> A1–A8 (`decisioni-9-12.md`) sono applicate qui sotto, nel § 9 e nei paragrafi che cambiano. La maschera (A7) è
+> descritta per intero nella proposta, P-32 § 3; il provider dei risultati è il pezzo comune P-31; i modelli d'immagine
+> in `engine-ai` sono P-33. Dove la proposta dice altro, vale la proposta.
 
 I riferimenti al codice di oggi puntano all'engine adottato da PampAI con la R35
 (`D:\t3-worktrees\pampai\f12-6a\engine\`, `ENGINE_VERSION` = `4.0.0-dev`). Il percorso `…/assist/` sta per
@@ -24,8 +28,10 @@ I riferimenti al codice di oggi puntano all'engine adottato da PampAI con la R35
 
 ## 2. Chi chiama e chi serve
 
-- **Chi chiama**: l'app, con `AiAssistClient`. All'inizio solo MyCloud Gallery, che ha lo scope `ScopeImageEdit`. Le
-  altre app arriveranno più avanti, una alla volta.
+- **Chi chiama**: l'app, con `AiAssistClient`. Nella R37 **MyCloud Gallery e Fluid Keyboard** (A8), con lo scope
+  `ScopeImageEdit`. La tastiera manda **solo l'istruzione di testo**, senza maschera: la foto è la copia che tiene nella
+  sua cache (un'immagine trovata da Aria, proposta P-35, o una foto scelta dall'utente). Le altre app arriveranno più
+  avanti, una alla volta.
 - **Chi serve**: PampAI, con `AiAssistHostProvider` e `AiAssistHost`. Il resto (il servizio, le chiavi, i consumi) lo
   mette un nuovo pezzo che PampAI dà all'ospite, come oggi fa per la dettatura con `AiAssistDictationHost`
   (`…/assist/AiAssistDictation.kt:621`).
@@ -75,9 +81,10 @@ La modifica delle foto segue la dettatura:
 - La costante è `ScopeImageEdit = "image_edit"` in `AiAssistPolicy`, accanto a `ScopeFile` e `ScopeImport`
   (`…/assist/AiAssistPolicy.kt:64,119`).
 - **Non entra in `AllScopes`** (`AiAssistPolicy.kt:125`). Si concede app per app, come `ScopeFile`.
-- **Di serie va solo a MyCloud Gallery**, che oggi ha `Answering` (`AiAssistPolicy.kt:149`) e passerebbe a
-  `Answering + ScopeImageEdit`. La `.debug` vale solo con un PampAI di sviluppo, come per le altre app
-  (`AiAssistPolicy.kt:17`, `:137`).
+- **Di serie va a MyCloud Gallery e a Fluid Keyboard** (A8). Nella R36 la galleria ha `Answering + ScopeFile`
+  (`AiAssistPolicy.kt:156` della R36) e passerebbe a `Answering + ScopeFile + ScopeImageEdit`; la tastiera
+  (`AiAssistPolicy.kt:162` della R36) aggiunge `ScopeImageEdit` ai suoi ambiti. La `.debug` vale solo con un PampAI di
+  sviluppo, come per le altre app (`AiAssistPolicy.kt:17`, `:137`).
 - `scopeFor(kind)` (`AiAssistPolicy.kt:128`) non cambia: la modifica delle foto non è un compito di `assist_ask`, ha
   i suoi metodi. L'ospite controlla `policy.allows(pkg, ScopeImageEdit)` direttamente in `image_edit` e in
   `assist_scope`.
@@ -96,9 +103,10 @@ il blocco `imageEdit`:
   "input":  {"types": ["image/jpeg","image/png","image/webp","image/heic","image/heif"],
              "maxBytes": 20971520, "maxPixels": 50000000},
   "output": {"types": ["image/png","image/jpeg"], "maxBytes": 20971520, "longSide": 2048},
-  "mask": false,
-  "cost": "free",
+  "mask": {"accepted": true, "native": false, "maxBytes": 4194304},
+  "cost": "paid",
   "service": "Gemini",
+  "model": "Nano Banana 3",
   "phases": {"transferMillis": 60000, "editMillis": 120000, "deliverMillis": 300000}
 }
 ```
@@ -113,7 +121,11 @@ il blocco `imageEdit`:
 - `service` è il nome del servizio, da mostrare all'utente («La foto va a Gemini»). Non c'è mai il nome della chiave.
 - `longSide` è il lato lungo massimo che il modello restituisce. L'app lo dice **prima**: «La copia sarà più
   piccola dell'originale».
-- `mask` è vero solo se il modello sa usare una maschera (§ 3.5). Con la versione 1 vale sempre falso.
+- `model` è il nome da mostrare del modello scelto in «Modelli» (A1).
+- `mask`: la maschera **si accetta sempre** nella versione 1 (A7). `native` dice se il modello scelto adesso la usa da
+  sé; altrimenti PampAI ritaglia e ricompone (proposta, P-32 § 3). L'app la manda sempre uguale.
+- **Il 9/12 nessun modello che modifica foto è gratuito** (§ 5.1): con «Solo gratuiti» acceso `ready` è falso, con il
+  motivo.
 
 ### 3.4 I metodi
 
@@ -164,9 +176,10 @@ cancello**: firma, pacchetto dato dal sistema, tabella, blocco, consenso (`AiAss
   - `width` e `height` sono dichiarati. PampAI però li **rilegge dall'intestazione**: non si fida di quelli dichiarati.
 - **`output.mime`**: `"same"` (di serie), `"image/jpeg"` o `"image/png"`. Con `same`, una foto HEIC torna come JPEG,
   perché l'HEIC in uscita non è richiesto.
-- **`mask`** (non nella versione 1): una seconda forma `{"uri", "mime": "image/png"}` dove le zone bianche sono quelle
-  da cambiare. Si aggiunge solo quando un modello offerto da `engine-ai` la sostiene **e** l'app ha uno strumento per
-  disegnarla. Fino ad allora, se l'app la manda, PampAI risponde `file_unsupported`.
+- **`mask`** (**nella versione 1**, A7): un secondo indirizzo `{"uri", "mime": "image/png", "size", "width",
+  "height", "origin"}`, offerto come la foto. PNG a 8 bit: un pixel ≥ 128 (bianco) è da cambiare. Le coordinate sono
+  quelle della foto come si vede (orientamento EXIF applicato). Al più 4 MiB. Formato, regole e uso con i modelli che
+  non la sostengono (ritaglio e ricomposizione): proposta, P-32 § 3. La tastiera non la manda (A8).
 - **`untrusted`**: lo stesso campo e lo stesso significato di oggi (`AiAssistProtocol.kt:644–647`), con la capacità
   `assist_untrusted`. Vero quando l'istruzione **non** l'ha scritta l'utente in quel momento: per esempio un
   suggerimento automatico, o un testo arrivato da una foto condivisa. Cosa cambia:
@@ -225,7 +238,11 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
   (`AiAssistAttachment.kt:113–122`). Va solo esposto per i due versi, insieme a un provider gemello di
   `AiAssistAttachmentProvider` (`AiAssistAttachment.kt:430`). Il `FileProvider` di AndroidX non serve.
 - **Formato**: PNG o JPEG, come chiesto in `output.mime`. **Nessun EXIF**: PampAI ricodifica sempre l'immagine.
-- **Dimensioni**: quelle vere del file, rilette da PampAI. Possono essere più piccole dell'originale.
+- **Dimensioni**: quelle vere del file, rilette da PampAI. Senza maschera possono essere più piccole dell'originale;
+  **con la maschera sono quelle dell'originale** (la ricomposizione, proposta P-32 § 3). La ricevuta dice
+  `"mask": "native" | "composited" | null`.
+- **Il provider dei risultati** è il pezzo comune P-31 della proposta (anche per le immagini di P-35 e la trascrizione):
+  quello che segue ne è il caso «una lettura» (`once`).
 - **`sha256`**: l'impronta dei byte scritti. Il cliente dell'engine la ricalcola mentre legge. Se non coincide, il
   risultato si scarta con `file_changed` e l'app non lo salva.
 - **`text`**: una frase del modello, facoltativa, ripulita dalle chiavi (`AiAssistRedaction`) e lunga al massimo
@@ -251,7 +268,8 @@ Gli eventi usano lo stesso formato di oggi: `seq`, invii a senso unico, `CODE_EV
 | troppe richieste insieme o in coda | `busy` |
 | troppe al minuto o nel giorno, oppure tetto del servizio | `limit_reached`, con `retryAfterMillis` |
 | istruzione troppo lunga | `too_large` |
-| formato non ammesso (anche dai primi byte), maschera non sostenuta | `file_unsupported` |
+| formato non ammesso (anche dai primi byte), maschera illeggibile o di misura sbagliata (`reason`: `mask`, `mask_size`) | `file_unsupported` |
+| maschera vuota (nessun pixel da cambiare), prima di chiamare il servizio | `failed`, `reason: "mask_empty"` |
 | oltre i byte o i pixel | `file_too_large`, con `maxBytes` |
 | indirizzo scaduto, tubo con un errore | `file_unreadable` |
 | byte diversi dal dichiarato, impronta del risultato sbagliata | `file_changed` |
@@ -328,6 +346,19 @@ Ho cercato in tutti i provider (`engine-ai/src/main/kotlin/dev/antigravity/fluid
 Quindi **oggi PampAI non può modificare una foto con nessun servizio**. Prima della R37 la risposta corretta sarebbe
 `image_no_model`.
 
+**I cataloghi del 9/12/2026** (verificati per la proposta, § 5):
+
+- OpenRouter ha **78 modelli con uscita immagine** (`/api/v1/models?output_modalities=image`); **nessuno è `:free`**, e
+  alcuni accettano solo testo in ingresso (non possono modificare una foto). Il listino usa voci nuove: `image_output`,
+  `image_token`, `image`, `web_search`, e `-1` per i prezzi variabili;
+- Gemini: i modelli d'immagine documentati sono `gemini-nano-banana-3`, `gemini-nano-banana-2.1`,
+  `gemini-3.1-flash-lite-image`, `gemini-3.1-flash-image`, `gemini-3-pro-image` e `gemini-2.5-flash-image` (vecchio).
+  **Nessun livello gratuito per l'uscita immagini.** La maschera nativa c'è solo su `gemini-nano-banana-3` (API
+  `v1beta`, PNG a due valori, bianco = da cambiare).
+
+Il «fatto» di `decisioni-9-12.md` («OpenRouter ha alcuni modelli `:free` che modificano immagini») **il 9/12 non è
+vero**. Con «Solo gratuiti» acceso la modifica resta spenta con il suo motivo (domanda 2 del § 4 della proposta).
+
 ### 5.2 Cosa va aggiunto
 
 1. **Catalogo**: un nuovo `ModelKind.IMAGE` e un elenco `image` in `ModelCatalogue`, riempiti con:
@@ -389,9 +420,10 @@ Quindi **oggi PampAI non può modificare una foto con nessun servizio**. Prima d
 
 La modifica produce un file nuovo, ma **non scrive niente nell'app**: è l'app che salva, dopo il «Salva»
 dell'utente. Quindi non è una «scrittura» nel senso di P-02 e PA-24. La foto però lascia il telefono, e la modifica
-può costare. La mia proposta:
+può costare. **Deciso da Alessio il 9/12 (A2, A3):**
 
-- **di serie, nessuna conferma in PampAI** per una richiesta fidata con un modello **gratuito**: l'utente ha già
+- **la prima volta per ogni app** c'è il foglio del consenso del § 6.1 (`needs = [image_edit]`);
+- dopo, **nessuna conferma in PampAI** per una richiesta fidata con un modello **gratuito**: l'utente ha già
   scritto l'istruzione e toccato «Applica» nell'app;
 - **conferma ogni volta in PampAI** (con `AssistConfirmActivity`, `app/src/main/kotlin/dev/pampa/pampai/assist/AssistConfirmActivity.kt:28`,
   e l'evento `confirm`) in tre casi:
@@ -436,23 +468,22 @@ Un rifiuto prima della rete non scrive niente. La pagina dei consumi mostra le m
 
 PA-24 spegne le scritture **verso le app vere** (`core-assistant/.../bridge/ProvaWrites.kt:4–17`). La modifica
 delle foto non scrive nell'app: restituisce un file che l'app salva da sé. Quindi PA-24, alla lettera, non la tocca.
-Restano però la spesa e la foto vera che va al servizio. Propongo:
 
-- nella PampAI di prova la modifica è **accesa**;
-- vale **sempre «Solo gratuiti»**, qualunque cosa dica l'impostazione;
-- il foglio del consenso dice «PampAI di prova».
+**Deciso da Alessio il 9/12 (A6): nella PampAI di prova la modifica funziona come nella PampAI vera**, con le stesse
+impostazioni (anche «Solo gratuiti» come l'ha messo l'utente). Il foglio del consenso dice «PampAI di prova». Per le
+prove a pagamento si usano **modelli Gemini**, e solo le prove necessarie: è una regola di chi prova, non del codice.
 
-È una decisione per Alessio: § 9, domanda 6.
-
-## 7. Cosa resta lato app (MyCloud Gallery)
+## 7. Cosa resta lato app (MyCloud Gallery; per Fluid Keyboard vedi la proposta, P-32 § 5 e P-35)
 
 - **Il tasto**: «Modifica con Aria» nel visore, solo se `assist_scope` dice `imageEdit.ready`. Se non è pronto, il
   tasto è spento e mostra il motivo. Non compare mai su foto nascoste, nella cassaforte o con l'AppLock chiuso.
+- **La zona** (A7): lo strumento «Seleziona» dell'editor dell'engine, col pennello e col tocco sull'oggetto (proposta,
+  P-34). La maschera è un PNG nella cache, offerto come la foto e cancellato con lei.
 - **La scelta**: una foto alla volta, un'immagine ferma. Niente video, GIF animate o RAW (§ 4).
 - **L'istruzione**: un campo di testo. Eventuali suggerimenti pronti vanno mandati con `untrusted: false` solo se
   l'utente li ha toccati lui.
-- **Prima di mandare**: mostrare il servizio e il costo (`service`, `cost`), e dire che la copia può essere più
-  piccola (`longSide`).
+- **Prima di mandare**: mostrare il servizio, il modello e il costo (`service`, `model`, `cost`), e dire che la copia
+  può essere più piccola (`longSide`) quando non c'è una maschera.
 - **Durante**: gli stati del § 3.6 («In coda», «Aspetto la conferma in PampAI», «Invio la foto», «Aria sta
   modificando la foto») e il tasto «Annulla» (`image_edit_cancel`).
 - **L'anteprima**: prima e dopo, a confronto, con la frase `text` se c'è.
@@ -474,10 +505,8 @@ Restano però la spesa e la foto vera che va al servizio. Propongo:
     modifica le foto».
 - **Contabilità**: `usage_events` con `callerApp` e `kind = IMAGE_EDIT` (§ 6.5). La spesa passa dal coordinatore della
   spesa come le altre chiamate.
-- **Storia in «Dalle app»**: la mia proposta è **una riga di solo testo** per ogni modifica finita (anche annullata o
-  fallita), senza immagini e senza miniature: «MyCloud Gallery · Modifica foto: "togli la persona sullo sfondo" ·
-  fatta con Gemini · gratuita». Se Alessio preferisce, non si salva niente (`history: none`, come la dettatura e la
-  tastiera). Domanda 4 del § 9.
+- **Storia in «Dalle app»: niente** (deciso da Alessio il 9/12, A4). La richiesta è sempre `history: none`, come la
+  dettatura e la tastiera. Restano solo i consumi (numeri, § 6.5).
 - **L'implementazione** di `AiAssistImageEditor`:
   - sceglie il modello;
   - riduce e converte l'immagine;
@@ -487,61 +516,24 @@ Restano però la spesa e la foto vera che va al servizio. Propongo:
   - scrive i consumi.
 - **All'avvio**: si svuotano le cartelle temporanee (§ 4). Nella variante di prova vale quanto detto al § 6.6.
 
-## 9. Domande aperte per Alessio
+## 9. Decisioni (Alessio, 9/12/2026)
 
-> **Risposte di Alessio del 9/12/2026 (verso le 13:15–13:50).** Valgono queste, al posto dei consigli qui sotto
-> dove sono diverse. Il testo del contratto va ancora allineato.
->
-> 1. **Servizio:** tutti e due (Gemini e OpenRouter), **con la scelta del modello per le immagini** in «Modelli».
-> 2. **A pagamento con «Solo gratuiti» spento:** sì, con la conferma ogni volta (B).
-> 3. **Conferma:** una volta per app, poi solo se costa, se non è fidata o se parte in secondo piano (B).
-> 4. **Storia «Dalle app»:** **niente** (A), come la dettatura (`history: none`).
-> 5. **Limiti:** sì, quelli proposti (1 in corso in tutto, 6 al minuto e 30 al giorno per app, 20 MiB, 50 MP).
-> 6. **Variante di prova:** **come la PampAI vera** (C). Per le prove a pagamento si usano **modelli Gemini**, e solo
->    le prove necessarie.
-> 7. **Maschera:** **sì, già nella versione 1**, e se si può anche la **selezione automatica dei bordi** (un
->    soggetto o un oggetto, come la gomma magica di certe app).
-> 8. **Altre app:** MyCloud Gallery **e Fluid Keyboard** (che porta anche l'idea «Aria nella tastiera trova e modifica
->    le immagini», girata dall'engine il 9/12).
+Le domande di questa bozza sono **chiuse**. Le risposte, date fra le 13:15 e le 13:50 (`decisioni-9-12.md`, A1–A8), sono
+già nei paragrafi qui sopra e nella proposta (P-32):
 
-1. **Quale servizio e quale modello?**
-   - A) Gemini, con un modello d'immagine di Google.
-   - B) OpenRouter, con il modello d'immagine scelto dall'utente.
-   - C) Tutti e due, con la scelta in «Modelli».
+| # | Domanda | Decisione | Dove |
+|---|---|---|---|
+| A1 | Servizio e modello | Gemini **e** OpenRouter, con la scelta del modello per le immagini in «Modelli» | § 3.3 (`model`), § 8; proposta P-33 |
+| A2 | A pagamento con «Solo gratuiti» spento | sì, con la conferma ogni volta | § 6.2 |
+| A3 | Quando confermare | una volta per app, poi solo se costa, se non è fidata o se parte in secondo piano | § 6.2 |
+| A4 | Storia in «Dalle app» | niente (`history: none`) | § 8 |
+| A5 | Limiti | quelli del § 4 (1 in corso in tutto, 6 al minuto e 30 al giorno per app, 20 MiB, 50 MP) | § 4 |
+| A6 | PampAI di prova | come la vera; prove a pagamento con modelli Gemini, solo quelle necessarie | § 6.6 |
+| A7 | Maschera | sì nella v1, e la selezione automatica dei bordi | § 3.3, § 3.5; proposta P-32 § 3 e P-34 |
+| A8 | App | MyCloud Gallery e Fluid Keyboard (dalla tastiera solo testo) | § 2, § 3.2; proposta P-35 § 6 |
 
-   **Consiglio C**, partendo da Gemini come scelta di serie se ha un modello gratuito confermato. Il thread
-   dell'engine deve verificare sul catalogo e sul listino del momento quali modelli sono davvero gratuiti.
-2. **Con «Solo gratuiti» spento, ammettere modelli a pagamento?**
-   - A) No, mai: solo modelli gratuiti per le foto.
-   - B) Sì, con la conferma ogni volta e il costo stimato nel foglio.
-
-   **Consiglio B**: rispetta la scelta di chi ha spento l'interruttore (come D1), ma ogni spesa passa da un tocco
-   esplicito.
-3. **Quando chiedere la conferma in PampAI?**
-   - A) Ogni volta.
-   - B) Una volta per app, poi solo nei casi del § 6.2 (a pagamento, non fidata, secondo piano).
-   - C) Una volta per app e mai più.
-
-   **Consiglio B.**
-4. **Cosa salva la storia «Dalle app»?**
-   - A) Niente.
-   - B) Una riga di solo testo.
-   - C) Testo più una miniatura.
-
-   **Consiglio B.** Una miniatura sarebbe una copia della foto dentro PampAI, che dura e finisce nei backup del
-   database: è proprio quello che la proposta di MyCloud Gallery vuole evitare.
-5. **Limiti**: vanno bene 1 modifica in corso per tutto il telefono, 6 al minuto e 30 al giorno per app? **Consiglio
-   sì**, con il tetto del giorno modificabile in PampAI.
-6. **Variante di prova**:
-   - A) Modifica spenta.
-   - B) Accesa, ma sempre e solo con modelli gratuiti.
-   - C) Come nella PampAI vera.
-
-   **Consiglio B** (§ 6.6).
-7. **La maschera** (pennello sulla zona da cambiare): versione 1 o dopo? **Consiglio dopo**: nessun modello di
-   `engine-ai` la sostiene oggi, e il campo è già previsto nel formato (§ 3.5).
-8. **Altre app** oltre a MyCloud Gallery: **consiglio** solo MyCloud Gallery nella R37; le altre app una alla volta,
-   ognuna con la sua voce in tabella.
+Le domande nuove nate dalle verifiche del 9/12 (per esempio «Solo gratuiti» acceso con nessun modello gratuito) sono nel
+§ 4 della proposta.
 
 ## 10. Prove che l'engine dovrebbe avere
 
@@ -610,3 +602,22 @@ risultato scritto a mano, un errore a scelta, un ritardo e un contatore delle ch
 37. `toString` di richiesta, risultato e handle non contengono l'istruzione, l'indirizzo o i byte.
 38. Gli errori del servizio non portano mai la sua frase nel `reason`.
 39. `image_refused` non è `retryable`.
+
+**Decisioni del 9/12 (A1–A8)**
+40. La voce di Fluid Keyboard ha `image_edit`: una sua modifica senza `mask` passa; la richiesta è sempre
+    `history: none` e niente finisce in «Dalle app».
+41. La prima modifica di un'app chiede il consenso; la seconda, gratuita e fidata, non chiede niente; una a pagamento
+    (o `unknown`) chiede la conferma **ogni volta**.
+42. Il catalogo di OpenRouter del 9/12, registrato: nessun modello d'immagine risulta gratuito, e con «Solo gratuiti»
+    acceso `assist_scope` dice `ready: false`.
+
+**La maschera (A7; formato e regole nella proposta, P-32 § 3)**
+43. Maschera di misura diversa ma con le stesse proporzioni: ridimensionata. Con altre proporzioni: `file_unsupported`
+    con `reason: "mask_size"`, **prima** di chiamare il servizio.
+44. Maschera vuota: `failed` con `reason: "mask_empty"`, zero chiamate al falso.
+45. Ricomposizione con uscita PNG: fuori dalla maschera e dal bordo sfumato i byte sono quelli dell'originale.
+46. Con la maschera il risultato ha la misura dell'originale, anche se il falso restituisce 1.024 px.
+47. Al falso arriva il ritaglio (la zona più il margine), non tutta la foto.
+48. Una risposta con proporzioni sbagliate dà `image_no_result` con `reason: "misaligned"` e `spent: true`.
+49. Modello `native`: la maschera arriva al falso **e** la ricomposizione c'è lo stesso.
+50. Una foto con l'orientamento EXIF a 90°: la maschera è nelle coordinate della foto mostrata.
