@@ -23,3 +23,12 @@ decisione.
 | DC-15 | I progetti | **Per ora non importano** (fuori dal nucleo) |
 | DC-16 | Creare immagini da una descrizione | **Sì, coi modelli a pagamento** (con «Solo modelli gratuiti» acceso è spenta e lo dice) |
 | DC-17 | Parlare a mani libere | **Modalità live**, che **si apre solo se si accettano i modelli a pagamento**; altrimenti **niente mani libere** |
+
+## Risposte alle domande della versione finale (9/12, sera)
+
+| # | Domanda | Decisione di Alessio |
+|---|---|---|
+| DC-18 | Aria impara anche dalle mail ricevute e dai messaggi scritti da altri? | **No, salvo quando glielo chiede l'utente** (A): impara da tutto il resto; da mail e messaggi di altri solo su richiesta |
+| DC-19 | Nell'account Pampa anche chat e chiavi? | **Chat sì (senza allegati), chiavi no** (A): le chiavi restano sul telefono e si rimettono a mano |
+| DC-20 | Chiedono un tocco anche le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter? | **No, si cambiano subito dalla chat** (B), con «Annulla» e la card del cambio; la conferma resta solo per soldi, chiavi, cancellazioni e permessi alle app |
+| DC-21 | Un ricordo che Aria giudica inutile | **Lo cancella da sola** (B), con «Annulla» e la cronologia: è un'eccezione voluta alla regola «cancellare chiede un tocco», che resta per le cancellazioni chieste dall'utente (chat, tutti i ricordi) |

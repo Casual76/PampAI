@@ -939,3 +939,5 @@ detta; **non accolto** = col motivo. Dove una decisione di Alessio ha cambiato p
 | DC-15 | progetti fuori | A8 e .22 tolti; P-52 non si chiede |
 | DC-16 | immagini da una descrizione coi modelli a pagamento | B9 in .25 |
 | DC-17 | voce dal vivo solo coi modelli a pagamento | **C13** e **P-65** nuove, sottofase .26; niente mani libere a turni |
+
+> **Risposte di Alessio del 9/12 sera a DC-18…DC-21:** vedi `decisioni-chat-9-12.md` (in fondo). DC-18 A, DC-19 A, DC-20 **B** (nessuna conferma in più), DC-21 **B** (Aria cancella da sola un ricordo inutile, con Annulla e cronologia). Non restano domande aperte.
