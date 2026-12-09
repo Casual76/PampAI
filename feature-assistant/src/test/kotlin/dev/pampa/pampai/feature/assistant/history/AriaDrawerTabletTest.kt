@@ -139,6 +139,21 @@ class AriaDrawerTabletTest {
     rule.onNodeWithText("Il tuo profilo").assertIsDisplayed()
   }
 
+  /** Collaudo Tab S9 (9/12): il titolo della conversazione trovata si tocca e apre la conversazione. */
+  @Test
+  fun searchHitTitleOpensConversation() {
+    val hit = SearchHit(2, "Ricetta del ragù", 21, MessageRole.ASSISTANT, "soffritto, carne e pomodoro", now)
+    val opened = mutableListOf<Long>()
+    val drawer = content(onOpen = { opened += it }, results = HistorySearch("soffritto", listOf(hit)))
+    rule.runOnIdle { drawer().open() }
+    rule.waitForIdle()
+    rule.onNode(hasSetTextAction()).performTextInput("soffritto")
+    rule.waitForIdle()
+    rule.onNodeWithTag(DrawerTags.hitTitle(2)).assertIsDisplayed().performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(2L), opened)
+  }
+
   /** B1: con un modale aperto dal cassetto, il contenitore del cassetto si oscura a TalkBack (`fluidGlassModalObscured`). */
   @Test
   fun modalOverDrawerObscuresDrawerToTalkBack() {

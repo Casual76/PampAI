@@ -203,6 +203,7 @@ internal object DrawerTags {
   const val NewChat = "aria-drawer-new-chat"
   fun conversation(id: Long) = "aria-drawer-conversation-$id"
   fun hit(messageId: Long) = "aria-drawer-hit-$messageId"
+  fun hitTitle(conversationId: Long) = "aria-drawer-hit-title-$conversationId"
 }
 
 /** Da quante lettere la ricerca cerca (engine-search trova gli inizi di parola: «ri» trova «riunione»). */
@@ -305,11 +306,15 @@ internal fun LazyListScope.drawerHistory(
     }
     // Un gruppo per conversazione, nell'ordine del primo passaggio trovato.
     hits.groupBy { it.conversationId }.forEach { (conversationId, found) ->
+      // Collaudo Tab S9 (9/12): il titolo era un'intestazione di sezione e toccarlo non faceva niente. Ora e' una riga
+      // che apre la conversazione com'e' (il ramo attivo); i passaggi sotto aprono il ramo che li contiene.
       item(key = "hits-h-$conversationId") {
-        FluidSidebarSection(
-          title = found.first().conversationTitle,
-          uppercase = false,
+        FluidSidebarRow(
+          label = found.first().conversationTitle,
+          selected = false,
+          onClick = { actions.open(conversationId) },
           detail = if (found.size > 1) found.size.toString() else null,
+          modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
         )
       }
       // La chiave e' il messaggio: conversazione e ora potevano ripetersi.

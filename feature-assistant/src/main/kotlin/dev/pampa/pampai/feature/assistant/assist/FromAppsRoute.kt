@@ -17,6 +17,7 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -52,6 +53,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.antigravity.fluidengine.search.FluidSearchHit
+import dev.antigravity.fluidengine.search.FluidSearchState
 import dev.antigravity.fluidengine.search.rememberFluidSearchState
 import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
 import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
@@ -105,6 +107,7 @@ fun FromAppsRoute(
   // F12.pampai.6a: la ricerca nell'indice di «Dalle app» (null finche' l'indice non e' pronto).
   val searchIndex by viewModel.searchIndex.collectAsStateWithLifecycle()
   val search = rememberFluidSearchState(searchIndex)
+  search.ClearQueryOnClose()
   val searchResults = search.results
 
   FromAppsScreen(
@@ -154,6 +157,20 @@ fun FromAppsRoute(
     },
     searchFailed = search.failure != null,
   )
+}
+
+/**
+ * Collaudo Tab S9 (9/12): «Chiudi la ricerca» e il Back dell'engine chiudono solo il campo (`active = false`) e lasciano
+ * il testo, cosi' la pagina restava filtrata («1 risultato», senza i gruppi). Quando il campo si chiude la domanda si
+ * svuota e la pagina torna intera. Un campo che resta sempre aperto (`active` sempre falso) non cambia.
+ */
+@Composable
+internal fun FluidSearchState.ClearQueryOnClose() {
+  var wasOpen by remember(this) { mutableStateOf(active) }
+  LaunchedEffect(this, active) {
+    if (wasOpen && !active) query = ""
+    wasOpen = active
+  }
 }
 
 /** F12.pampai.6a · Un risultato della ricerca di «Dalle app»: il tipo e la chiave della voce (`requestId`) o della chat. */

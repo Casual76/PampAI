@@ -154,6 +154,7 @@ class FromAppsSearchUiTest {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         state = rememberFluidSearchState(index)
+        state.ClearQueryOnClose()
         val results = state.results
         FromAppsScreen(
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
@@ -175,6 +176,19 @@ class FromAppsSearchUiTest {
     rule.runOnIdle { state.query = "" }
     rule.waitForIdle()
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
+    // Collaudo Tab S9 (9/12): «Chiudi la ricerca» (campo chiuso, testo rimasto) riporta la pagina intera.
+    rule.runOnIdle {
+      state.active = true
+      state.query = "notaro"
+    }
+    rule.waitUntil(10_000) { rule.onAllNodesWithTextCount("1 risultato") == 1 }
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertDoesNotExist()
+    rule.runOnIdle { state.active = false }
+    rule.waitForIdle()
+    rule.runOnIdle { org.junit.Assert.assertEquals("", state.query) }
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
+    rule.onNodeWithTag("from-apps-delete-req-notaio").assertExists()
+    org.junit.Assert.assertEquals(0, rule.onAllNodesWithTextCount("1 risultato"))
     runBlocking { PampaiSearchCorpus.entries.forEach { backends.open(it).index.close() } }
     db.close()
   }
