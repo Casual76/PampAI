@@ -26,6 +26,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
+import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -189,7 +190,7 @@ class ChatViewModel @Inject constructor(
   private val keyStore: AiKeyStore,
   private val catalogs: ModelCatalogStore,
   private val pampaiSettings: PampaiSettingsStore,
-  registryHolder: RegistryHolder,
+  private val registryHolder: RegistryHolder,
   remote: RemoteSwitches,
   private val savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
@@ -399,7 +400,10 @@ class ChatViewModel @Inject constructor(
    * solo l'ultimo valore mentre chi lo legge e' fermo, e si sta fermi 66 ms soltanto dopo un
    * `Answering`: gli altri stati passano subito.
    */
-  private val throttledState = combine(runtime.state, runtime.liveTrack) { s, track -> if (owns(track, s)) s else AssistantState.Idle }
+  private val ownedState = combine(runtime.state, runtime.liveTrack) { s, track -> if (owns(track, s)) s else AssistantState.Idle }
+    .distinctUntilChanged()
+
+  private val throttledState = ownedState
     .transform { s ->
       emit(s)
       if (s is AssistantState.Answering) delay(66)
@@ -446,6 +450,55 @@ class ChatViewModel @Inject constructor(
   val voiceEvents: Flow<VoiceEvent> = runtime.voiceEvents.filter { runtime.liveTrack.value.owner.surface == Surface.APP }
   val speaking = runtime.speaking
 
+  /** I fatti della domanda in corso (attese dell'engine, conferme, strumenti), per il riprovo da solo. */
+  private val facts = LiveQuestionFacts()
+
+  /** Quanto dura un secondo del conto del riprovo: le prove lo accorciano. */
+  internal var autoRetryPause: suspend (Long) -> Unit = { delay(it) }
+  private val retryClock = AutoRetryClock(viewModelScope) { autoRetryPause(it) }
+
+  /** Le domande gia' riprovate da sole (l'id della domanda): una volta sola per domanda. */
+  private val retriedQuestions = HashSet<Long>()
+
+  /** F12.pampai.6b1 (§ 6.3) · Il conto del riprovo da solo sotto la risposta fallita, o null. */
+  val autoRetry: StateFlow<AutoRetryCountdown?> get() = retryClock.state
+
+  /** «Annulla» sotto il conto del riprovo. */
+  fun cancelAutoRetry() = retryClock.cancel()
+
+  /**
+   * Una risposta appena fallita: se e' un limite che l'engine non ha aspettato (§ 6.3), parte il conto e a zero la stessa
+   * strada di «Riprova» ([regenerate]: `strictToolExecution` e tutto il resto). Il messaggio fallito e' gia' su disco:
+   * l'engine lo chiude prima di pubblicare `Failed`.
+   */
+  private fun considerAutoRetry(failed: AssistantState.Failed) {
+    val conversationId = runtime.activeConversationId.value ?: return
+    val waits = facts.engineWaits
+    val asked = facts.confirmationAsked
+    val tools = facts.tools.toList()
+    val failure = AriaFailures.classify(failed)
+    // Senza un limite da riprovare non serve nemmeno leggere il messaggio.
+    if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
+    viewModelScope.launch {
+      val message = runCatching { conversations.observeMessages(conversationId).first() }.getOrNull()
+        ?.lastOrNull { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.FAILED } ?: return@launch
+      val questionId = message.parentId ?: message.id
+      val registry = registryHolder.catalog.value.registry
+      val acted = asked || message.receipts.isNotEmpty() || tools.any { registry.find(it)?.isAction == true }
+      val visible = chatVisible && runtime.appInForeground && runtime.activeConversationId.value == conversationId
+      val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return@launch
+      // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
+      if (runtime.state.value !is AssistantState.Failed) return@launch
+      retriedQuestions += questionId
+      retryClock.start(message.id, seconds, onTick = { onAutoRetryTick() }, onFire = {
+        if (chatVisible && runtime.activeConversationId.value == conversationId && !runtime.isBusy) regenerateNow(message)
+      })
+    }
+  }
+
+  /** Un secondo del conto del riprovo: il `WaitTick` lo aggiunge l'aptica (tappa 2). */
+  private fun onAutoRetryTick() = Unit
+
   init {
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
     viewModelScope.launch { engine.replayOutboxOnce() }
@@ -464,6 +517,17 @@ class ChatViewModel @Inject constructor(
           val reading = try { engine.contextFor(id, pending) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { null }
           contextEstimate.value = reading
         }
+    }
+    // F12.pampai.6b1 (§ 6.3): i fatti della domanda in corso, e il riprovo da solo quando fallisce per un limite che l'engine
+    // non ha aspettato. Il primo stato visto quando il ViewModel nasce non conta: una risposta fallita prima non riparte.
+    viewModelScope.launch {
+      var previous: AssistantState? = null
+      ownedState.collect { current ->
+        facts.onState(current)
+        if (current.isBusy) retryClock.cancel()
+        if (current is AssistantState.Failed && previous?.isBusy == true) considerAutoRetry(current)
+        previous = current
+      }
     }
     // La coda: quando Aria smette di lavorare parte la prossima domanda. Solo cosi', e non subito
     // dopo il `Done` di chi e' in coda: lo stato del runtime e' uno solo, e una domanda mandata
@@ -490,6 +554,7 @@ class ChatViewModel @Inject constructor(
 
   val isBusy: Boolean get() = runtime.isBusy
 
+
   /**
    * Manda una domanda, o la mette in coda se Aria sta ancora lavorando (qui, nell'overlay, o su
    * un'altra conversazione): parte da sola quando il lavoro finisce, e intanto la chat la mostra
@@ -500,6 +565,8 @@ class ChatViewModel @Inject constructor(
    *   composer allora tiene il testo.
    */
   suspend fun send(text: String, sourceOverride: String? = null): Boolean {
+    // Una domanda nuova ferma il riprovo da solo della risposta di prima.
+    retryClock.cancel()
     val epoch = textPreparationGeneration
     val attachments = pendingAttachments.value
     val sendTarget = runtime.activeConversationId.value
@@ -557,7 +624,7 @@ class ChatViewModel @Inject constructor(
   }
 
   /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso. */
-  fun onChatHidden() { chatVisible = false; textPreparationGeneration++; queuedAdmission.cancel(); voicePreparation.cancel() }
+  fun onChatHidden() { chatVisible = false; textPreparationGeneration++; queuedAdmission.cancel(); voicePreparation.cancel(); retryClock.cancel() }
 
   fun onChatVisible() {
     chatVisible = true
@@ -742,6 +809,7 @@ class ChatViewModel @Inject constructor(
   private fun selectedPolicy(id: Long?) = handoffPolicy?.takeIf { it.first == id }?.second ?: runtime.modelSelection.state.value.selected(id)
 
   fun newConversation() {
+    retryClock.cancel()
     val previousId = runtime.activeConversationId.value
     clearComposer()
     releaseQueue()
@@ -766,6 +834,7 @@ class ChatViewModel @Inject constructor(
   }
 
   fun open(conversationId: Long) {
+    if (conversationId != runtime.activeConversationId.value) retryClock.cancel()
     viewModelScope.launch { plugin.value = conversations.conversation(conversationId)?.plugin }
     // Aprire un'altra conversazione e' lasciare quella di adesso: se era temporanea, sparisce. Il
     // lavoro in corso invece continua, come per "Nuova chat": aprire nell'app quella dell'overlay
@@ -860,6 +929,7 @@ class ChatViewModel @Inject constructor(
   }
 
   suspend fun editAndResend(message: Message, newText: String): Boolean {
+    retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
     if (newText.isBlank()) return false
@@ -887,7 +957,13 @@ class ChatViewModel @Inject constructor(
    * impostazioni: altrimenti la domanda difficile rigenerata "con Gemini" andrebbe al modello
    * profondo di default, non a quello che l'utente ha scelto.
    */
-  fun regenerate(message: Message, override: ProviderOverride? = null) = viewModelScope.launch {
+  fun regenerate(message: Message, override: ProviderOverride? = null): kotlinx.coroutines.Job {
+    // Un tocco su «Riprova» (o «Rigenera», «Usa ‹servizio›») ferma il conto del riprovo da solo: parte adesso.
+    retryClock.cancel()
+    return regenerateNow(message, override)
+  }
+
+  private fun regenerateNow(message: Message, override: ProviderOverride? = null) = viewModelScope.launch {
     val epoch = textPreparationGeneration
     val generation = runtime.requestGeneration
     if (message.conversationId != runtime.activeConversationId.value) return@launch

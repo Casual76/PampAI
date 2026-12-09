@@ -1,0 +1,213 @@
+package dev.pampa.pampai.core.assistant.chat
+
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.AiErrorMapper
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.FailureDetail
+import kotlin.math.roundToInt
+
+/**
+ * F12.pampai.6b1 (C3) · Che cosa e' andato storto, nei casi che la persona deve capire: il limite breve, il limite del
+ * giorno, un limite di tipo non noto, la chiave rifiutata, la rete che manca. Tutto il resto resta il [FailureKind].
+ */
+enum class AriaFailureCase {
+  /** Un limite al minuto (Groq «per minute», `RPM`, `TPM`; OpenRouter `free-models-per-min`). */
+  LIMIT_SHORT,
+
+  /** Le domande gratuite di oggi sono finite (OpenRouter `freeModelCap`, `free-models-per-day`; Groq `RPD`/`TPD`; > 15 min). */
+  LIMIT_DAY,
+
+  /** Un limite senza indizi sul tipo, e sempre quello di Gemini (il suo `quotaId` non arriva a PampAI: P-62). */
+  LIMIT_UNKNOWN,
+
+  /** Il servizio ha rifiutato la chiave. */
+  KEY_REFUSED,
+
+  /** Niente rete. */
+  OFFLINE,
+
+  /** Gli altri [FailureKind], con le frasi di sempre. */
+  OTHER,
+}
+
+/**
+ * Un fallimento classificato: il caso, il servizio, l'attesa che il servizio ha detto. **Mai** il testo del servizio: serve
+ * solo a scegliere il caso, e qui non arriva.
+ */
+data class AriaFailure(
+  val kind: FailureKind,
+  val case: AriaFailureCase,
+  val provider: ProviderId? = null,
+  /** L'attesa detta dal servizio, in secondi; null se non l'ha detta. */
+  val retryAfterSec: Int? = null,
+) {
+  val isLimit: Boolean get() = case == AriaFailureCase.LIMIT_SHORT || case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.LIMIT_UNKNOWN
+
+  /** Il tasto «Usa ‹altro servizio›»: per il limite del giorno e per quello di tipo non noto. */
+  val offersOtherProvider: Boolean get() = case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.LIMIT_UNKNOWN
+
+  /** Il tasto «Apri le chiavi»: per il limite del giorno e per la chiave rifiutata. */
+  val offersKeys: Boolean get() = case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.KEY_REFUSED
+}
+
+/**
+ * F12.pampai.6b1 (C3) · **La sola tabella** delle frasi d'errore di Aria: la usano la chat (`AssistantTexts.failure`), la
+ * riga del riprovo e la notifica a fine risposta (`AssistantNotifications.showResult`). Prima erano due copie diverse.
+ *
+ * Kotlin puro, senza Compose. La classificazione legge il messaggio del servizio (`AiError.providerMessage`, o
+ * `FailureDetail.message` per una risposta salvata) solo per scegliere il caso: nessuna frase lo contiene.
+ *
+ * Per **Gemini** il tipo del limite oggi non si sa: il `quotaId` (`…PerDay…`/`…PerMinute…`) sta in
+ * `error.details[].violations[]`, che `AiErrorMapper.providerDetails` non legge, e il suo `retryDelay` e' di pochi secondi
+ * anche sul limite del giorno. Quindi per Gemini la frase neutra (richiesta P-62 all'engine; quando arriva, la
+ * classificazione passa all'engine e le frasi restano qui).
+ */
+object AriaFailures {
+
+  /** Oltre questa attesa un limite e' quello del giorno, qualunque servizio sia (tranne Gemini). */
+  const val DAY_WAIT_SEC: Int = 15 * 60
+
+  /**
+   * Il caso di un fallimento.
+   *
+   * @param httpCode il codice HTTP: oggi non cambia il caso (un 429 senza `RATE_LIMITED` non e' un limite che l'engine ha
+   *   visto), resta nella firma per quando P-62 portera' il tipo del limite.
+   * @param providerMessage il testo del servizio (`AiError.providerMessage` o `FailureDetail.message`): si legge e basta.
+   * @param freeModelCap il tetto giornaliero dei modelli gratuiti di OpenRouter (`AiError.RateLimited.freeModelCap`): vale
+   *   prima di tutto. Una risposta salvata non ce l'ha, e allora decidono le parole chiave.
+   */
+  @Suppress("UNUSED_PARAMETER")
+  fun classify(
+    kind: FailureKind,
+    retryAfterSec: Int? = null,
+    provider: ProviderId? = null,
+    httpCode: Int? = null,
+    providerMessage: String? = null,
+    freeModelCap: Boolean = false,
+  ): AriaFailure {
+    val case = when (kind) {
+      FailureKind.RATE_LIMITED -> limitCase(retryAfterSec, provider, providerMessage, freeModelCap)
+      FailureKind.UNAUTHORIZED -> AriaFailureCase.KEY_REFUSED
+      FailureKind.NETWORK -> AriaFailureCase.OFFLINE
+      else -> AriaFailureCase.OTHER
+    }
+    return AriaFailure(kind, case, provider, retryAfterSec)
+  }
+
+  /** Lo stato vivo di una risposta fallita: il servizio, l'attesa e il tetto dei gratuiti dall'errore. */
+  fun classify(failed: AssistantState.Failed): AriaFailure = classify(
+    kind = failed.kind,
+    retryAfterSec = failed.retryAfterSec,
+    provider = failed.provider,
+    error = failed.error,
+  )
+
+  /** Un fallimento con il suo [AiError] (il motore, la notifica). */
+  fun classify(kind: FailureKind, retryAfterSec: Int?, provider: ProviderId?, error: AiError?): AriaFailure = classify(
+    kind = kind,
+    retryAfterSec = retryAfterSec ?: (error as? AiError.RateLimited)?.retryAfterSec?.let { kotlin.math.ceil(it).toInt() },
+    provider = provider,
+    httpCode = error?.httpCode,
+    providerMessage = error?.providerMessage,
+    freeModelCap = (error as? AiError.RateLimited)?.freeModelCap == true,
+  )
+
+  /**
+   * Una risposta salvata: dal `Run.failure` ([detail]) il servizio, il codice e il messaggio; l'attesa che il servizio
+   * aveva detto si rilegge dal messaggio («try again in 7m12s») solo per scegliere il caso, perche' per la frase sarebbe
+   * vecchia. [liveRetryAfterSec] e' quella dello stato vivo, se c'e' ancora.
+   */
+  fun classify(kind: FailureKind, detail: FailureDetail?, provider: ProviderId? = detail?.provider, liveRetryAfterSec: Int? = null): AriaFailure {
+    val hinted = liveRetryAfterSec ?: detail?.message?.let { retryHint(it) }
+    val classified = classify(kind, hinted, provider, detail?.httpCode, detail?.message, freeModelCap = false)
+    return classified.copy(retryAfterSec = liveRetryAfterSec)
+  }
+
+  /**
+   * La frase per la persona.
+   *
+   * @param tried i servizi per cui la domanda e' passata (`AssistantTexts.tried`): con due o piu' al limite la frase li
+   *   nomina tutti, perche' consigliarne uno sarebbe sbagliato.
+   */
+  fun text(failure: AriaFailure, tried: List<ProviderId> = emptyList()): String {
+    val who = failure.provider?.label
+    val wait = failure.retryAfterSec
+    if (failure.isLimit && tried.size >= 2) return "Sono al limite ${names(tried)}: riprova ${wait?.let { "fra $it s" } ?: "più tardi"}."
+    return when (failure.case) {
+      AriaFailureCase.LIMIT_SHORT ->
+        "${who ?: "Il servizio"} è al limite per un minuto: riprova fra ${wait?.let { "$it s" } ?: "poco"}."
+      AriaFailureCase.LIMIT_DAY ->
+        "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " +
+          (wait?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.")
+      AriaFailureCase.LIMIT_UNKNOWN ->
+        "${who ?: "Il servizio"} è al limite: riprova ${wait?.let { "fra $it s" } ?: "più tardi"}."
+      AriaFailureCase.KEY_REFUSED ->
+        "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
+      AriaFailureCase.OFFLINE -> "Niente rete: controlla la connessione. La domanda resta qui."
+      AriaFailureCase.OTHER -> otherText(failure.kind, who)
+    }
+  }
+
+  /** Le frasi degli altri casi, quelle di sempre ripulite. */
+  private fun otherText(kind: FailureKind, who: String?): String = when (kind) {
+    FailureKind.NO_KEYS -> "Nessuna chiave verificata: aggiungine una nelle impostazioni."
+    FailureKind.TIMEOUT -> "Ci ho messo troppo. Riprova, o dividi la domanda in pezzi più piccoli."
+    FailureKind.BLOCKED -> "Il servizio ha rifiutato la richiesta per i suoi filtri: prova a riformularla, o a rigenerare con un altro servizio."
+    FailureKind.PROVIDER -> "${who ?: "Il servizio"} ha risposto con un errore: riprova, o rigenera con un altro servizio."
+    FailureKind.MODEL_UNAVAILABLE -> "Il modello scelto per ${who ?: "questo servizio"} non è disponibile: scegline un altro o riprova."
+    FailureKind.CONTEXT_TOO_LONG -> "La conversazione è troppo lunga per ${who ?: "questo servizio"}: aprine una nuova, o rigenera con un altro servizio."
+    FailureKind.MICROPHONE -> "Il microfono non è disponibile: chiudi l'app che lo sta usando."
+    FailureKind.TRANSCRIPTION -> "Non sono riuscita a trascrivere: riprova."
+    // Questi tre hanno il loro caso; qui solo se qualcuno chiama con un caso costruito a mano.
+    FailureKind.RATE_LIMITED -> "${who ?: "Il servizio"} è al limite: riprova più tardi."
+    FailureKind.UNAUTHORIZED -> "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
+    FailureKind.NETWORK -> "Niente rete: controlla la connessione. La domanda resta qui."
+    FailureKind.UNKNOWN -> "Qualcosa è andato storto."
+  }
+
+  /** «7 min», «circa un'ora»: l'attesa lunga a parole, arrotondata (il servizio la dice al secondo, ma qui conta l'ordine). */
+  fun durationWords(seconds: Int): String = when {
+    seconds < 90 -> "circa $seconds s"
+    seconds < 3_600 -> "circa ${(seconds / 60.0).roundToInt()} min"
+    else -> (seconds / 3_600.0).roundToInt().let { hours -> if (hours <= 1) "circa un'ora" else "circa $hours ore" }
+  }
+
+  private fun limitCase(retryAfterSec: Int?, provider: ProviderId?, message: String?, freeModelCap: Boolean): AriaFailureCase {
+    if (freeModelCap) return AriaFailureCase.LIMIT_DAY
+    // Gemini: il tipo non arriva (P-62). Niente «per un minuto», niente «di oggi».
+    if (provider == ProviderId.GEMINI) return AriaFailureCase.LIMIT_UNKNOWN
+    val text = message.orEmpty().lowercase()
+    return when {
+      DAY_WORDS.any { it.containsMatchIn(text) } -> AriaFailureCase.LIMIT_DAY
+      retryAfterSec != null && retryAfterSec > DAY_WAIT_SEC -> AriaFailureCase.LIMIT_DAY
+      SHORT_WORDS.any { it.containsMatchIn(text) } -> AriaFailureCase.LIMIT_SHORT
+      else -> AriaFailureCase.LIMIT_UNKNOWN
+    }
+  }
+
+  /** L'attesa scritta nel messaggio del servizio («try again in 7m12s»), con la regola dell'engine. */
+  private fun retryHint(message: String): Int? =
+    AiErrorMapper.parseRetryAfter(emptyMap(), null, message)?.let { kotlin.math.ceil(it).toInt() }
+
+  private fun names(providers: List<ProviderId>): String {
+    val labels = providers.map { it.label }
+    return if (labels.size <= 1) labels.joinToString() else labels.dropLast(1).joinToString(", ") + " e " + labels.last()
+  }
+
+  private val DAY_WORDS = listOf(
+    Regex("free-models-per-day"),
+    Regex("per day"),
+    Regex("\\brpd\\b"),
+    Regex("\\btpd\\b"),
+    Regex("\\bdaily\\b"),
+  )
+
+  private val SHORT_WORDS = listOf(
+    Regex("free-models-per-min"),
+    Regex("per minute"),
+    Regex("\\brpm\\b"),
+    Regex("\\btpm\\b"),
+  )
+}

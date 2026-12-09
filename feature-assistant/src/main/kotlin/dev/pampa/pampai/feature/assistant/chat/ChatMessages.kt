@@ -13,6 +13,8 @@ import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Info
@@ -30,6 +32,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
@@ -58,6 +61,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
+import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.db.Attachment
@@ -194,6 +198,12 @@ internal class AnswerActions(
   val regenerateWith: List<ProviderId> = emptyList(),
   val locked: Boolean = false,
   val versionsLocked: Boolean = locked,
+  /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
+  val onOpenKeys: () -> Unit = {},
+  /** Il servizio da proporre con «Usa ‹servizio›» per un fallimento e i servizi gia' provati ([alternativeProvider]). */
+  val alternativeFor: (AriaFailure?, List<ProviderId>) -> ProviderId? = { _, _ -> null },
+  /** «Annulla» sotto il conto del riprovo da solo. */
+  val onCancelAutoRetry: () -> Unit = {},
 )
 
 /**
@@ -220,6 +230,8 @@ internal fun AssistantMessage(
   pending: PendingConfirmation?,
   actions: AnswerActions,
   modifier: Modifier = Modifier,
+  /** F12.pampai.6b1 (§ 6.3) · Il conto del riprovo da solo, se e' di questa risposta. */
+  autoRetry: AutoRetryCountdown? = null,
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -236,9 +248,13 @@ internal fun AssistantMessage(
   // Le formule LaTeX si riscrivono in testo prima del Markdown (il disegno di `FluidMarkdown` non le conosce).
   val shown = remember(text) { MathText.rewrite(text) }
   // Come finisce una risposta senza (o oltre) il suo testo; la tabella dei casi e' `fluidOutcomeLines`.
+  // C3: il fallimento classificato (limite breve, del giorno, di tipo non noto, chiave, rete) e la sua frase, dalla
+  // tabella unica di AriaFailures: la stessa della notifica.
+  val tried = AssistantTexts.tried(run?.switches.orEmpty())
+  val failure = if (failed) ariaFailureOf(message, run, live, answering) else null
   val outcome = when {
     failed -> FluidBubbleOutcome.Failed(
-      failureKind?.let { AssistantTexts.failure(it, provider = answering, tried = AssistantTexts.tried(run?.switches.orEmpty())) } ?: "Qualcosa e' andato storto.",
+      failure?.let { AssistantTexts.failure(it, tried) } ?: AssistantTexts.failure(failureKind ?: dev.antigravity.fluidengine.ai.orchestrator.FailureKind.UNKNOWN),
     )
     cancelled -> FluidBubbleOutcome.Cancelled
     // Ancora niente testo: lo dice la riga di stato nell'intestazione.
@@ -268,6 +284,9 @@ internal fun AssistantMessage(
     onChip = actions.onChip,
     switchLine = switchLine,
     actions = {
+      // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
+      // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
+      Column(Modifier.fillMaxWidth()) {
       ToolResultCards(message.receipts)
       MemoryNoticeCards(
         messageId = message.id,
@@ -276,6 +295,17 @@ internal fun AssistantMessage(
         onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
         onOpen = actions.onOpenMemory,
       )
+      if (failed) {
+        FailureActionRow(
+          failure = failure,
+          alternative = actions.alternativeFor(failure, tried),
+          autoRetry = autoRetry,
+          enabled = !actions.locked,
+          onUse = { provider -> actions.onRegenerateWith(message, provider) },
+          onKeys = actions.onOpenKeys,
+          onCancel = actions.onCancelAutoRetry,
+        )
+      }
       AnswerActionRow(
         message = message,
         run = run,
@@ -285,6 +315,7 @@ internal fun AssistantMessage(
         onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
         actions = actions,
       )
+      }
     },
     animateSize = live != null && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     strings = AriaChatStrings,
@@ -367,6 +398,48 @@ private fun AnswerActionRow(
   }
 
 }
+
+/**
+ * F12.pampai.6b1 (C3) · I tasti di una risposta fallita, sopra la riga di sempre: il conto del riprovo da solo con
+ * «Annulla» (§ 6.3), «Usa ‹servizio›» per il limite del giorno o di tipo non noto, «Apri le chiavi» per il limite del
+ * giorno e la chiave rifiutata. Niente se non c'e' niente da proporre.
+ */
+@Composable
+internal fun FailureActionRow(
+  failure: AriaFailure?,
+  alternative: ProviderId?,
+  autoRetry: AutoRetryCountdown?,
+  enabled: Boolean,
+  onUse: (ProviderId) -> Unit,
+  onKeys: () -> Unit,
+  onCancel: () -> Unit,
+) {
+  val keys = failure?.offersKeys == true
+  if (autoRetry == null && alternative == null && !keys) return
+  FlowRow(
+    modifier = Modifier.fillMaxWidth().testTag(FAILURE_ACTIONS_TAG),
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalArrangement = Arrangement.spacedBy(4.dp),
+  ) {
+    if (autoRetry != null) {
+      Text(
+        text = "Riprovo fra ${autoRetry.secondsLeft} s",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.primary,
+        modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically).testTag(AUTO_RETRY_TAG),
+      )
+      FluidPillAction(Icons.Rounded.Close, "Annulla", onClick = onCancel)
+    }
+    if (alternative != null) FluidPillAction(Icons.Rounded.SwapHoriz, "Usa ${alternative.label}", onClick = { onUse(alternative) }, enabled = enabled)
+    if (keys) FluidPillAction(Icons.Rounded.Key, "Apri le chiavi", onClick = onKeys)
+  }
+}
+
+/** Il tag della riga dei tasti di una risposta fallita. */
+internal const val FAILURE_ACTIONS_TAG = "chat-failure-actions"
+
+/** Il tag del conto del riprovo da solo. */
+internal const val AUTO_RETRY_TAG = "chat-auto-retry"
 
 /**
  * La risposta in corso quando la conversazione e' nuova e non c'e' ancora un messaggio su disco:

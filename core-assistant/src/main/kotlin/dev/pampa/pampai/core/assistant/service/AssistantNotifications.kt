@@ -18,6 +18,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.pampa.pampai.core.assistant.R
+import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.core.assistant.runtime.ExecutionResult
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import javax.inject.Inject
@@ -85,7 +86,8 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
   fun showResult(result: ExecutionResult) {
     if (result.cancelled) return
     ensureChannel()
-    val text = result.answer?.let { firstLines(it) } ?: failureText(result.failure ?: FailureKind.UNKNOWN)
+    // C3: la stessa frase della chat, dalla stessa tabella (AriaFailures), col servizio e l'attesa del risultato.
+    val text = result.answer?.let { firstLines(it) } ?: resultFailureText(result)
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_aria)
       .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si e' fermata")
@@ -131,25 +133,17 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Aspetto la tua conferma nell'app"
     is AssistantState.Done -> "Fatto"
-    is AssistantState.Failed -> failureText(state.kind)
+    is AssistantState.Failed -> AriaFailures.text(AriaFailures.classify(state))
     is AssistantState.Cancelled -> "Fermata"
     else -> "Un momento…"
   }
 
-  fun failureText(kind: FailureKind): String = when (kind) {
-    FailureKind.NO_KEYS -> "Nessuna chiave verificata: apri le impostazioni."
-    FailureKind.UNAUTHORIZED -> "La chiave non e' piu' valida: controllala nelle impostazioni."
-    FailureKind.RATE_LIMITED -> "Il servizio e' al limite di richieste: riprova fra poco (o accendi la riserva automatica nelle impostazioni)."
-    FailureKind.NETWORK -> "Niente rete."
-    FailureKind.TIMEOUT -> "Ci ha messo troppo: riprova con una domanda piu' semplice."
-    FailureKind.BLOCKED -> "Il servizio ha rifiutato la richiesta."
-    FailureKind.PROVIDER -> "Il servizio ha risposto con un errore."
-    FailureKind.MODEL_UNAVAILABLE -> "Il modello scelto non c'e' piu': ne ho scelto un altro, riprova."
-    FailureKind.CONTEXT_TOO_LONG -> "La conversazione e' troppo lunga per questo servizio: aprine una nuova."
-    FailureKind.MICROPHONE -> "Il microfono non e' disponibile."
-    FailureKind.TRANSCRIPTION -> "Non sono riuscita a trascrivere."
-    FailureKind.UNKNOWN -> "Qualcosa e' andato storto."
-  }
+  /**
+   * La frase di un fallimento senza altri dettagli (la riga di avanzamento): la tabella di [AriaFailures], con il solo
+   * [FailureKind]. Le frasi sono una copia sola dalla F12.pampai.6b1.
+   */
+  fun failureText(kind: FailureKind): String = AriaFailures.text(AriaFailures.classify(kind))
+
 
   private fun firstLines(answer: String): String = answer.lineSequence().filter { it.isNotBlank() }.take(4).joinToString("\n").take(400)
 
@@ -164,6 +158,10 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
     const val CHANNEL_ID = "aria"
     const val PROGRESS_ID = 4101
     const val RESULT_ID = 4102
+
+    /** La frase del risultato di una domanda fallita: la stessa della chat per lo stesso errore (C3). */
+    fun resultFailureText(result: ExecutionResult): String =
+      AriaFailures.text(result.ariaFailure() ?: AriaFailures.classify(FailureKind.UNKNOWN))
 
     /** L'extra con cui una notifica (o una scorciatoia) chiede di aprire una conversazione. */
     const val EXTRA_CONVERSATION = "dev.pampa.pampai.extra.CONVERSATION"

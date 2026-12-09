@@ -1,0 +1,146 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import android.content.Context
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
+import dev.pampa.pampai.core.assistant.db.Conversation
+import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
+import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageRole
+import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.remote.RemoteStatus
+import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
+import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
+import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
+import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.LiveOwner
+import dev.pampa.pampai.core.assistant.runtime.LiveTrack
+import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import dev.pampa.pampai.core.assistant.runtime.ModelSelection
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.Surface
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.flowOf
+
+/**
+ * F12.pampai.6b1 · Un `ChatViewModel` vero sopra un runtime e un archivio finti: lo stato del runtime, la conversazione
+ * aperta e i messaggi si cambiano a mano; le domande mandate al runtime si contano in [submitted]. Le prove lo usano con
+ * `Dispatchers.setMain(Dispatchers.Unconfined)`.
+ */
+internal class ChatVmFixture(
+  context: Context,
+  conversationId: Long? = 1L,
+  pampai: PampaiSettings = PampaiSettings(),
+) {
+  val runtimeState = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  val active = MutableStateFlow(conversationId)
+  val messages = MutableStateFlow<List<Message>>(emptyList())
+  val runs = MutableStateFlow<List<Run>>(emptyList())
+  val pending = MutableStateFlow<PendingConfirmation?>(null)
+  val speaking = MutableStateFlow(false)
+  val pampaiSettings = MutableStateFlow(pampai)
+  val submitted = mutableListOf<AssistantRequest>()
+  val resolved = mutableListOf<Pair<Long, Boolean>>()
+  var foreground = true
+
+  val conversations = mockk<ConversationsRepository>(relaxed = true).also { repo ->
+    every { repo.observeConversation(any()) } answers {
+      val id = firstArg<Long>()
+      flowOf(conversation(id))
+    }
+    every { repo.observeMessages(any()) } returns messages
+    every { repo.observeRuns(any()) } returns runs
+    coEvery { repo.message(any()) } answers { messages.value.firstOrNull { it.id == firstArg<Long>() } }
+    coEvery { repo.conversation(any()) } answers { conversation(firstArg()) }
+  }
+
+  val runtime = mockk<AssistantRuntime>(relaxed = true).also { rt ->
+    val selection = mockk<ModelSelection>(relaxed = true)
+    every { selection.state } returns MutableStateFlow(ModelPickerState())
+    every { selection.loaded } returns MutableStateFlow(true)
+    every { rt.modelSelection } returns selection
+    every { rt.state } returns runtimeState
+    every { rt.activeConversationId } returns active
+    every { rt.liveTrack } answers { MutableStateFlow(LiveTrack(active.value, null, LiveOwner(Surface.APP, active.value))) }
+    every { rt.pendingConfirmation } returns pending
+    every { rt.voiceEvents } returns MutableSharedFlow()
+    every { rt.speaking } returns speaking
+    every { rt.isBusy } answers { runtimeState.value.isBusy }
+    every { rt.appInForeground } answers { foreground }
+    every { rt.requestGeneration } returns 1L
+    every { rt.submitIfCurrent(any(), any(), any()) } answers { submitted += firstArg<AssistantRequest>(); true }
+    every { rt.resolveConfirmation(any(), any()) } answers { resolved += firstArg<Long>() to secondArg<Boolean>() }
+  }
+
+  val memory = mockk<MemoryRepository>(relaxed = true).also { m ->
+    every { m.observeNotices() } returns MutableStateFlow(emptyList())
+    every { m.observePending() } returns MutableStateFlow(emptyList())
+    every { m.observeMemories() } returns MutableStateFlow(null)
+    every { m.currentVaultProblem() } returns null
+  }
+
+  val engine = mockk<AssistantEngine>(relaxed = true).also { e ->
+    every { e.turnContext } returns MutableStateFlow(null)
+  }
+
+  private val settingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->
+    every { s.settings } returns MutableStateFlow(AiSettings())
+  }
+  private val keyStore = mockk<AiKeyStore>(relaxed = true).also { k -> every { k.states } returns MutableStateFlow(emptyMap()) }
+  private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
+  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
+  private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
+
+  val vm = ChatViewModel(
+    context = context,
+    conversations = conversations,
+    memory = memory,
+    runtime = runtime,
+    engine = engine,
+    reader = mockk(relaxed = true),
+    settingsStore = settingsStore,
+    keyStore = keyStore,
+    catalogs = catalogs,
+    pampaiSettings = pampaiStore,
+    registryHolder = RegistryHolder(),
+    remote = remote,
+  )
+
+  companion object {
+    fun conversation(id: Long, temporary: Boolean = false) = Conversation(
+      id = id, title = "Conversazione di prova", createdAtMillis = 1L, updatedAtMillis = 1L, lastProvider = null, source = "app",
+      pinned = false, loadedGroups = emptyList(), autoTitled = true, temporary = temporary,
+    )
+
+    fun question(id: Long, text: String = "Domanda di prova", conversationId: Long = 1L) = Message(
+      id = id, conversationId = conversationId, role = MessageRole.USER, text = text, chips = emptyList(),
+      status = MessageStatus.DONE, failureKind = null, createdAtMillis = id, mode = AskMode.TEXT,
+    )
+
+    fun answer(
+      id: Long,
+      parentId: Long,
+      text: String = "",
+      status: MessageStatus = MessageStatus.DONE,
+      failureKind: FailureKind? = null,
+      conversationId: Long = 1L,
+    ) = Message(
+      id = id, conversationId = conversationId, role = MessageRole.ASSISTANT, text = text, chips = emptyList(),
+      status = status, failureKind = failureKind, createdAtMillis = id, mode = AskMode.TEXT, parentId = parentId,
+    )
+  }
+}

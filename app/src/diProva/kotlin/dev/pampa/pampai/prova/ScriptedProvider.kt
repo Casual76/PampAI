@@ -2,6 +2,7 @@ package dev.pampa.pampai.prova
 
 import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.AiErrorMapper
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
@@ -30,7 +31,28 @@ enum class Copione(val wire: String) {
   STRUMENTO("strumento"),
 
   /** Un errore del servizio (503), come lo darebbe un servizio vero che non risponde. */
-  ERRORE("errore");
+  ERRORE("errore"),
+
+  /**
+   * F12.pampai.6b1 · Una risposta di circa 4.000 caratteri con un elenco, una tabella e un blocco di codice, a pezzi da 12
+   * caratteri ogni 15 ms (il passo di Groq): il testo che arriva, il tick per carattere, i fotogrammi.
+   */
+  LUNGO("lungo"),
+
+  /**
+   * F12.pampai.6b1 · La prima chiamata un 429 al minuto col `retry-after` di 20 s, la seconda la risposta: l'attesa
+   * **dell'engine** («… riprovo fra 20 s», coi `WaitTick`).
+   */
+  LIMITE_BREVE("limite_breve"),
+
+  /**
+   * F12.pampai.6b1 · La prima chiamata un 429 al minuto col `retry-after` di **75 s**, la seconda la risposta: l'engine
+   * non aspetta oltre i 60 s, quindi si vede **il riprovo di PampAI** («Riprovo fra 75 s · Annulla»).
+   */
+  LIMITE("limite"),
+
+  /** F12.pampai.6b1 · Sempre un 429 «requests per day (RPD)» nella forma di Groq, con 7 minuti d'attesa: il limite del giorno. */
+  LIMITE_GIORNO("limite_giorno");
 
   companion object {
     fun of(wire: String?): Copione? = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() }
@@ -53,6 +75,13 @@ enum class Copione(val wire: String) {
 class ScriptedProvider(
   private val real: ChatProvider,
   private val copione: Copione,
+  /**
+   * F12.pampai.6b1 · Il numero di questa chiamata (1, 2, …) dall'accensione del copione: lo tiene il `CopioneState`, perche'
+   * il client si costruisce a ogni domanda. Contano solo le domande vere (non quelle del router).
+   */
+  private val nextCall: () -> Int = { 1 },
+  /** Il passo fra un pezzo e l'altro del copione `lungo` (le prove lo azzerano). */
+  private val pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
   private val savedCatalogue: suspend () -> ModelCatalogue?,
 ) : ChatProvider by real {
 
@@ -72,8 +101,13 @@ class ScriptedProvider(
     }
     when (val step = step(request)) {
       is Step.Text -> {
-        // A pezzi, come uno stream vero: l'interfaccia deve vedere arrivare il testo.
-        step.text.chunked(24).forEach { emit(ChatDelta.Text(it)) }
+        // A pezzi, come uno stream vero: l'interfaccia deve vedere arrivare il testo. Il copione `lungo` va al passo di
+        // Groq (12 caratteri ogni 15 ms).
+        if (copione == Copione.LUNGO) {
+          step.text.chunked(LONG_PIECE_CHARS).forEach { emit(ChatDelta.Text(it)); pause(LONG_PIECE_MILLIS) }
+        } else {
+          step.text.chunked(24).forEach { emit(ChatDelta.Text(it)) }
+        }
         emit(finish(request, FinishReason.STOP))
       }
       is Step.Tool -> {
@@ -90,7 +124,7 @@ class ScriptedProvider(
 
   override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: trascrizione finta non disponibile (503)")
-    Copione.TESTO, Copione.STRUMENTO -> Transcript(text = TRANSCRIPT, language = options.language)
+    else -> Transcript(text = TRANSCRIPT, language = options.language)
   }
 
   private sealed interface Step {
@@ -102,6 +136,10 @@ class ScriptedProvider(
   private fun step(request: ChatRequest): Step = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: servizio finto non disponibile (503)")
     Copione.TESTO -> Step.Text(TEXT)
+    Copione.LUNGO -> Step.Text(LONG_TEXT)
+    Copione.LIMITE_BREVE -> if (nextCall() == 1) throw limit(retryAfterSec = 20, body = MINUTE_BODY_20) else Step.Text(AFTER_LIMIT_TEXT)
+    Copione.LIMITE -> if (nextCall() == 1) throw limit(retryAfterSec = 75, body = MINUTE_BODY_75) else Step.Text(AFTER_LIMIT_TEXT)
+    Copione.LIMITE_GIORNO -> { nextCall(); throw limit(retryAfterSec = 432, body = DAY_BODY) }
     Copione.STRUMENTO -> {
       val result = request.messages.lastOrNull() as? Message.ToolResult
       if (result != null) {
@@ -113,6 +151,10 @@ class ScriptedProvider(
       }
     }
   }
+
+  /** Un 429 nella forma vera, passato dal mapper dell'engine: il copione prova la stessa strada di un servizio vero. */
+  private fun limit(retryAfterSec: Int, body: String): AiError =
+    AiErrorMapper.map(429, mapOf("retry-after" to listOf(retryAfterSec.toString())), body)
 
   private fun turn(request: ChatRequest, message: Message.Assistant, reason: FinishReason) =
     ChatTurn(message, reason, USAGE, RateLimitInfo.EMPTY, servedModel = request.model)
@@ -128,6 +170,57 @@ class ScriptedProvider(
     val READ_TOOLS = listOf("aiuto", "memoria_elenco", "app_collegate")
 
     const val CALL_ID = "copione-1"
+
+    /** Il passo di Groq per il copione `lungo`. */
+    const val LONG_PIECE_CHARS = 12
+    const val LONG_PIECE_MILLIS = 15L
+
+    const val AFTER_LIMIT_TEXT = "Risposta di prova dopo il limite: il copione ha lasciato passare la seconda chiamata."
+
+    /** Un 429 al minuto di Groq (contenuto inventato, forma vera), 20 s. */
+    const val MINUTE_BODY_20 = """{"error":{"message":"Rate limit reached for model `copione-modello` in organization `org_copione` service tier `on_demand` on tokens per minute (TPM): Limit 6000, Used 5990, Requested 120. Please try again in 20s.","type":"tokens","code":"rate_limit_exceeded"}}"""
+
+    /** Un 429 al minuto di Groq (contenuto inventato, forma vera), 75 s. */
+    const val MINUTE_BODY_75 = """{"error":{"message":"Rate limit reached for model `copione-modello` in organization `org_copione` service tier `on_demand` on requests per minute (RPM): Limit 30, Used 30, Requested 1. Please try again in 1m15s.","type":"requests","code":"rate_limit_exceeded"}}"""
+
+    /** Un 429 del giorno di Groq (contenuto inventato, forma vera), 7 minuti. */
+    const val DAY_BODY = """{"error":{"message":"Rate limit reached for model `copione-modello` in organization `org_copione` service tier `on_demand` on requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again in 7m12s.","type":"requests","code":"rate_limit_exceeded"}}"""
+
+    /** Il testo del copione `lungo`: circa 4.000 caratteri, con un elenco, una tabella, un blocco di codice e un chip. */
+    val LONG_TEXT: String = buildString {
+      append("## Una risposta lunga di prova\n\n")
+      append("Questo e' il copione «lungo» del servizio finto: serve a vedere il testo che arriva a pezzi, al passo di un ")
+      append("servizio veloce, con dentro un elenco, una tabella e un blocco di codice. Nessuna rete, nessuna chiave.\n\n")
+      append("Le cose da guardare mentre arriva:\n\n")
+      append("- il testo compare morbido, carattere per carattere, senza salti;\n")
+      append("- l'elenco nasce elenco, non come una riga che poi diventa elenco;\n")
+      append("- la tabella si forma riga per riga, con le colonne allineate;\n")
+      append("- il blocco di codice resta in un riquadro, con il suo carattere;\n")
+      append("- sotto il dito, un tocco leggero per ogni carattere, al piu' dodici al secondo.\n\n")
+      append("| Prova | Cosa si guarda | Quanto |\n")
+      append("|---|---|---|\n")
+      append("| Ritardo | il testo dietro l'arrivo | entro mezzo secondo |\n")
+      append("| Tick | i tocchi al secondo | al piu' 12 |\n")
+      append("| Fotogrammi | quelli lenti a 120 Hz | pochi |\n")
+      append("| Fine | il colpo della risposta pronta | uno |\n\n")
+      append("```kotlin\n")
+      append("fun prova(pezzi: List<String>): Int {\n")
+      append("  var caratteri = 0\n")
+      append("  for (pezzo in pezzi) {\n")
+      append("    caratteri += pezzo.count { !it.isWhitespace() }\n")
+      append("  }\n")
+      append("  return caratteri\n")
+      append("}\n")
+      append("```\n\n")
+      var paragraph = 1
+      while (length < 3_900) {
+        append("Paragrafo $paragraph di riempimento: una frase inventata che parla di una giornata qualunque, di un ")
+        append("autobus in ritardo, di una lista della spesa con il pane e le mele, e di una lezione di storia sui comuni ")
+        append("medievali. Serve solo ad allungare la risposta perche' il collaudo veda un testo vero.\n\n")
+        paragraph++
+      }
+      append("Fine della risposta lunga di prova. [[impostazioni:chiavi]]")
+    }
     private val USAGE = Usage(promptTokens = 12, completionTokens = 18, totalTokens = 30)
   }
 }

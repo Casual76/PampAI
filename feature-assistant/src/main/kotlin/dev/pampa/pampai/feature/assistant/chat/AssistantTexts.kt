@@ -6,6 +6,8 @@ import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch
 import dev.antigravity.fluidengine.ai.orchestrator.SwitchReason
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 
@@ -13,33 +15,16 @@ import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 object AssistantTexts {
 
   /**
-   * La frase di un fallimento.
+   * La frase di un fallimento: dalla tabella unica di [AriaFailures] (F12.pampai.6b1, C3), la stessa della notifica.
    *
-   * Per il limite di richieste nomina il servizio (dalla 2.8.0 lo porta lo stato `Failed`; chi
-   * chiama puo' passarlo lo stesso per le righe salvate) e ricorda la riserva automatica: accesa
-   * (il default) un limite arriva qui solo quando sono al limite tutti, spenta Aria aspetta e poi
-   * si arrende, e chi legge "riprova fra 40 s" deve sapere che l'alternativa esiste.
+   * Con solo il tipo, il servizio e l'attesa il limite e' «di tipo non noto» (frase neutra); chi ha l'errore o il
+   * `Run.failure` passa da [AriaFailures.classify] e chiama l'altra [failure].
    */
-  fun failure(kind: FailureKind, retryAfterSec: Int? = null, provider: ProviderId? = null, tried: List<ProviderId> = emptyList()): String = when (kind) {
-    FailureKind.NO_KEYS -> "Nessuna chiave verificata: aggiungine una nelle impostazioni."
-    FailureKind.UNAUTHORIZED -> "La chiave non e' piu' valida: controllala nelle impostazioni."
-    FailureKind.RATE_LIMITED -> {
-      val who = provider?.label ?: "Il servizio"
-      // La riserva ha gia' provato tutti: consigliarla sarebbe sbagliato, e nominarne uno solo pure.
-      if (tried.size >= 2) "Sono al limite ${names(tried)}: riprova fra ${retryAfterSec?.let { "$it s" } ?: "poco"}."
-      else if (retryAfterSec != null) "$who e' al limite. Riprova fra $retryAfterSec s."
-      else "$who e' al limite di richieste. Riprova fra poco."
-    }
-    FailureKind.NETWORK -> "Niente rete: controlla la connessione e riprova."
-    FailureKind.TIMEOUT -> "Ci ho messo troppo. Riprova, o dividi la domanda in pezzi piu' piccoli."
-    FailureKind.BLOCKED -> "Il servizio ha rifiutato la richiesta per i suoi filtri: prova a riformularla, o a rigenerare con un altro servizio."
-    FailureKind.PROVIDER -> "${provider?.label ?: "Il servizio"} ha risposto con un errore: riprova, o rigenera con un altro servizio."
-    FailureKind.MODEL_UNAVAILABLE -> "Il modello scelto per ${provider?.label ?: "questo servizio"} non e' disponibile: scegli un altro modello o riprova."
-    FailureKind.CONTEXT_TOO_LONG -> "La conversazione e' troppo lunga per ${provider?.label ?: "questo servizio"}: aprine una nuova, o rigenera con un altro servizio."
-    FailureKind.MICROPHONE -> "Il microfono non e' disponibile: chiudi l'app che lo sta usando."
-    FailureKind.TRANSCRIPTION -> "Non sono riuscita a trascrivere: riprova."
-    FailureKind.UNKNOWN -> "Qualcosa e' andato storto."
-  }
+  fun failure(kind: FailureKind, retryAfterSec: Int? = null, provider: ProviderId? = null, tried: List<ProviderId> = emptyList()): String =
+    AriaFailures.text(AriaFailures.classify(kind, retryAfterSec, provider), tried)
+
+  /** La frase di un fallimento gia' classificato; [tried] i servizi per cui e' passata la domanda. */
+  fun failure(failure: AriaFailure, tried: List<ProviderId> = emptyList()): String = AriaFailures.text(failure, tried)
 
   /**
    * Il fallimento in due o tre parole, per il titolo di una riga del foglio "Dettagli": la frase
@@ -69,12 +54,12 @@ object AssistantTexts {
       val base = AssistantNotifications.statusFor(state.statusKey, state.tier)
       if (state.statusExtra > 0) "$base (+${state.statusExtra})" else base
     }
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} e' al limite: riprovo fra ${state.secondsLeft} s"
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} è al limite: riprovo fra ${state.secondsLeft} s"
     is AssistantState.SwitchingProvider -> state.reason?.let { "${state.from.label} ${reasonText(it)}: passo a ${state.to.label}…" } ?: "Passo a ${state.to.label}…"
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Serve una conferma"
     AssistantState.HeardNothing -> "Non ho sentito niente"
-    is AssistantState.Failed -> failure(state.kind, state.retryAfterSec, state.provider ?: provider)
+    is AssistantState.Failed -> AriaFailures.classify(state).let { failure(if (it.provider == null) it.copy(provider = provider) else it) }
     is AssistantState.Cancelled -> "Fermata"
     is AssistantState.Done -> null
     AssistantState.Idle -> null
@@ -100,12 +85,6 @@ object AssistantTexts {
   /** I servizi per cui una domanda e' passata, in ordine e senza doppioni, dai suoi cambi. */
   fun tried(switches: List<ProviderSwitch>): List<ProviderId> =
     if (switches.isEmpty()) emptyList() else (listOf(switches.first().from) + switches.map { it.to }).distinct()
-
-  /** "Groq", "Groq e Gemini", "Groq, Gemini e OpenRouter". */
-  private fun names(providers: List<ProviderId>): String {
-    val labels = providers.map { it.label }
-    return if (labels.size <= 1) labels.joinToString() else labels.dropLast(1).joinToString(", ") + " e " + labels.last()
-  }
 
   /**
    * La riga sotto una risposta arrivata da un servizio diverso da quello di partenza: "Ha risposto

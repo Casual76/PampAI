@@ -104,6 +104,8 @@ fun ChatRoute(
   onOpenConsent: () -> Unit = onOpenSettings,
   /** Apre «Cosa ricordo di te» al tocco su una card memoria in chat. */
   onOpenMemory: () -> Unit = {},
+  /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
+  onOpenKeys: () -> Unit = onOpenSettings,
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -179,6 +181,13 @@ fun ChatRoute(
   val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
+  val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
+  // Le impostazioni e i cataloghi per «Usa ‹servizio›» (C3): letti quando una risposta fallita li chiede, senza rifare le azioni.
+  val currentSettings by rememberUpdatedState(state.settings)
+  val currentCatalogues by rememberUpdatedState(state.catalogues)
+  // Il conto del riprovo da solo (§ 6.3): ogni item lo legge con un derivedStateOf, cosi' a ogni secondo si ricompone solo
+  // la risposta che ce l'ha.
+  val autoRetryState = viewModel.autoRetry.collectAsStateWithLifecycle()
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
@@ -201,6 +210,9 @@ fun ChatRoute(
       regenerateWith = readyProviders,
       locked = locked,
       versionsLocked = versionsLocked,
+      onOpenKeys = { currentOnOpenKeys() },
+      alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
+      onCancelAutoRetry = viewModel::cancelAutoRetry,
     )
   }
   // A quale risposta appartiene lo stato vivo (vedi [LiveAnchor]).
@@ -368,13 +380,17 @@ fun ChatRoute(
                   versionsEnabled = !versionsLocked,
                   onVersion = viewModel::selectVersion,
                 )
-                MessageRole.ASSISTANT -> AssistantMessage(
-                  message = shown,
-                  run = state.runs[shown.id],
-                  live = liveFor(shown, state.live, liveId),
-                  pending = state.pending,
-                  actions = answerActions,
-                )
+                MessageRole.ASSISTANT -> {
+                  val countdown by remember(shown.id) { derivedStateOf { autoRetryState.value?.takeIf { it.messageId == shown.id } } }
+                  AssistantMessage(
+                    message = shown,
+                    run = state.runs[shown.id],
+                    live = liveFor(shown, state.live, liveId),
+                    pending = state.pending,
+                    actions = answerActions,
+                    autoRetry = countdown,
+                  )
+                }
               }
             }
           }

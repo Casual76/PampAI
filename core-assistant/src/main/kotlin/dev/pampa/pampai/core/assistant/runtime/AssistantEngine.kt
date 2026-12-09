@@ -125,8 +125,31 @@ const val STOPPED_OUTCOME = "sospesa"
 
 private const val TAG = "AssistantEngine"
 
-/** Com'e' finita una domanda, per la notifica e per chi ha chiamato. */
-data class ExecutionResult(val conversationId: Long, val question: String, val answer: String?, val failure: FailureKind?, val cancelled: Boolean)
+/**
+ * Com'e' finita una domanda, per la notifica e per chi ha chiamato.
+ *
+ * F12.pampai.6b1 (C3): un fallimento porta anche il servizio, l'attesa detta dal servizio, il tetto dei gratuiti di
+ * OpenRouter e il caso di [dev.pampa.pampai.core.assistant.chat.AriaFailures.classify], cosi' la notifica dice la stessa
+ * frase della chat. **Mai** il messaggio del servizio.
+ */
+data class ExecutionResult(
+  val conversationId: Long,
+  val question: String,
+  val answer: String?,
+  val failure: FailureKind?,
+  val cancelled: Boolean,
+  val provider: ProviderId? = null,
+  val retryAfterSec: Int? = null,
+  val freeModelCap: Boolean = false,
+  val failureCase: dev.pampa.pampai.core.assistant.chat.AriaFailureCase? = null,
+) {
+  /** Il fallimento classificato, per la frase; null se la domanda non e' fallita. */
+  fun ariaFailure(): dev.pampa.pampai.core.assistant.chat.AriaFailure? {
+    val kind = failure ?: return null
+    val case = failureCase ?: dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(kind, retryAfterSec, provider, freeModelCap = freeModelCap).case
+    return dev.pampa.pampai.core.assistant.chat.AriaFailure(kind, case, provider, retryAfterSec)
+  }
+}
 
 /**
  * Una domanda dall'inizio alla fine: la conversazione su disco, gli allegati, il contesto dei tool,
@@ -806,7 +829,11 @@ class AssistantEngine @Inject constructor(
       val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
       turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { fencedFail || locked }, detail, e.switches, imageInterpretations.toList()) }
       live.value = AssistantState.Failed(question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
-      ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false)
+      // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
+      val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
+      ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false,
+        provider = e.provider, retryAfterSec = classified.retryAfterSec,
+        freeModelCap = (e.error as? AiError.RateLimited)?.freeModelCap == true, failureCase = classified.case)
     } catch (e: Throwable) {
       val fencedErr = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
       used?.let { dropUncommitted(it, turnBase, summaryBefore) }
