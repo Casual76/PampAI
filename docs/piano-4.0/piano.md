@@ -632,7 +632,7 @@ regole per tutte:
   azioni → **al più una** card (ricordo, personalità o impostazione: più d'una si raggruppano in «3 cambi · Vedi») →
   **una sola** fila di chip (prima le azioni, poi i suggerimenti, al più quattro).
 
-Nessuna delle cinque tocca lo schema Room.
+Lo schema Room lo tocca solo la .6b2 (v15, l'origine delle chat continuate, decisa il 10/12); le altre quattro no.
 
 #### .6a · Aria, il cassetto, la ricerca — fatta
 
@@ -699,7 +699,11 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
     qui, Leggi ad alta voce, e finché non c'è P-43 «Seleziona testo». Sulla domanda Copia e Modifica e rinvia. **Niente
     pollici** (DC-4). Il contrasto delle icone sotto la risposta (G4 del collaudo della .6a);
   - «Nuova chat da qui» copia **in Room** i messaggi del ramo, i record degli scambi, il riassunto del ramo e i riferimenti
-    agli allegati; cancellare una delle due chat non cancella i file dell'altra (righe nuove, nessun cambio di schema);
+    agli allegati; cancellare una delle due chat non cancella i file dell'altra. La chat nuova ricorda da dove viene
+    («Continuata da ‹nome›», D-2/D-5/D-6 del 10/12): **Room v15** (`conversations.forkedFromId`, `forkedFromTitle`,
+    migrazione automatica 14 → 15), dettagli nel brief `F6b2-brief.md`;
+  - **Condividi** (D-1 del 10/12) manda **la chat intera** come file `.md` col fornitore di condivisione dell'engine; la
+    risposta da sola come immagine o PDF resta della C9 nella .21a;
   - **C8**: «Leggi ad alta voce» con Stop, il codice saltato, la voce del telefono di serie (`AriaSpeaker`);
   - **B1**: la selezione nella bolla con P-43 (o «Seleziona testo» in un foglio); i colori del codice con P-44; il codice
     con `[[…]]` intero con P-60; «Dalle app» passa a `FluidAssistantBubble` coi link spenti quando c'è P-43.
@@ -829,7 +833,9 @@ mano. Le regole di unione (i ricordi con le regole della cassaforte, «detto da 
 versioni; le impostazioni chiave per chiave), le cancellazioni che valgono su tutti i dispositivi, l'uscita da remoto
 (`onWiped`). Niente file di copia a parte. Cosa serve dal thread dell'account è nel § 4.1 di
 `esplorazione/03-piano-chat-moderna.md`, da mandare col brief. Lo schema Room può cambiare per le chat sincronizzate
-(numero dall'orchestratore). «PampAI conosce le tue persone» è di dopo l'uscita.
+(numero dall'orchestratore). Le chat continuate (.6b2) portano `forkedFromId` locale: nella sincronizzazione va tradotto
+nell'identificativo della chat d'origine sugli altri dispositivi (o lasciato al solo nome, `forkedFromTitle`, se
+l'origine non è sincronizzata). «PampAI conosce le tue persone» è di dopo l'uscita.
 
 ### F12.pampai.15 · Diagnostica, segnalazioni e Laboratorio
 
@@ -1142,11 +1148,11 @@ della dettatura a pezzi diventano una sottofase **quando P-38a dà il sì** (H1)
 - **.2b** (il banco vero) corre accanto: il «dopo» della .20a lo rifà col banco del tono.
 - **In parallelo** solo quando i file non si toccano. Manifest, runtime, consumi e navigazione hanno un proprietario per
   volta, scritto nel brief.
-- **Lo schema Room** (PA-14, una sottofase alla volta): **non** lo toccano .6b1….6c, .20a, .20b, .21a, .21b, .25, .26,
-  .27c. **Lo toccano** la .5 e la .27a (la prima delle due crea le tre tabelle comuni: l'indice dei risultati, lo stato
-  delle chiavi e i sì per modello), la .27b
-  (`touched`), forse la .20c («Ricordi usati» in una colonna) e la .14 (le chat sincronizzate). L'orchestratore dà il
-  numero di versione nel brief.
+- **Lo schema Room** (PA-14, una sottofase alla volta): **non** lo toccano .6b1, .6b3, .6c, .20a, .20b, .21a, .21b, .25,
+  .26, .27c. **Lo toccano** la .6b2 (**v15**, l'origine delle chat continuate, decisa il 10/12), la .5 e la .27a (la prima
+  delle due crea le tre tabelle comuni: l'indice dei risultati, lo stato delle chiavi e i sì per modello), la .27b
+  (`touched`), forse la .20c («Ricordi usati» in una colonna) e la .14 (le chat sincronizzate). **Il prossimo cambio dopo
+  la .6b2 prende la v16.** L'orchestratore dà il numero di versione nel brief.
 - **Le dipendenze vere dall'engine**: .20c (P-64), .21a (P-42), le pagine interattive della .21b (P-54), .26 (P-65), la
   sincronizzazione della .14 (P-61), la .5 e la .27 (R38). La chat rifatta (.6b, .6c) ha un ripiego per ogni richiesta,
   tranne i suggerimenti (C5), che senza P-46 slittano. La .20a non dipende da niente.
