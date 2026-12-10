@@ -32,10 +32,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -277,13 +275,14 @@ internal fun AssistantMessage(
   // Come finisce una risposta senza (o oltre) il suo testo; la tabella dei casi e' `fluidOutcomeLines`.
   // C3: il fallimento classificato (limite breve, del giorno, di tipo non noto, chiave, rete) e la sua frase, dalla
   // tabella unica di AriaFailures: la stessa della notifica.
-  // Giro 1: «Sono al limite X e Y» solo coi servizi davvero al limite; con il conto del riprovo sotto, la frase non ridice
-  // l'attesa (il numero che scende sta nella riga del conto).
+  // Giro 1: «X e Y hanno raggiunto il limite» solo coi servizi davvero al limite. Giro 2 (Sonnet 1): nella chat la frase dei
+  // limiti non dice mai l'attesa (il numero che scende sta nella riga del conto, quando c'e'), cosi' non resta un numero falso
+  // dopo «Annulla» o Home e la frase non cambia quando il conto parte.
   val switches = run?.switches.orEmpty()
   val limitedHere = remember(limited, switches) { (limited + AssistantTexts.limited(switches)).distinct() }
   val tried = remember(switches, limitedHere) { (AssistantTexts.tried(switches) + limitedHere).distinct() }
   val failure = if (failed) ariaFailureOf(message, run, live, answering) else null
-  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, autoRetrying = autoRetry != null) }, failureKind, cancelled, live, message.status)
+  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
   FluidAssistantBubble(
     text = shown,
@@ -442,9 +441,9 @@ internal fun FailureActionRow(
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     if (autoRetry != null) {
-      // Giro 1 (Sonnet 6): TalkBack dice il riprovo una volta, quando il conto comincia, e non a ogni secondo: la regione
-      // viva ha una descrizione ferma (col tempo di partenza), il numero che scende si vede soltanto.
-      val spoken = remember(autoRetry.messageId) { autoRetrySpoken(autoRetry.secondsLeft) }
+      // Giro 2 (Sonnet 4, 5): il conto non e' una regione viva. Lo annuncia una volta il ViewModel quando comincia
+      // (`ChatViewModel.announcements`, dopo la frase dell'errore); qui TalkBack legge, a chi ci arriva, il tempo che manca
+      // davvero, a parole intere. Il numero che scende si vede e basta: nessun annuncio a ogni secondo.
       Text(
         text = autoRetryLine(autoRetry.secondsLeft),
         style = MaterialTheme.typography.bodyMedium,
@@ -452,10 +451,7 @@ internal fun FailureActionRow(
         modifier = Modifier
           .align(androidx.compose.ui.Alignment.CenterVertically)
           .testTag(AUTO_RETRY_TAG)
-          .clearAndSetSemantics {
-            contentDescription = spoken
-            liveRegion = LiveRegionMode.Polite
-          },
+          .clearAndSetSemantics { contentDescription = autoRetrySpoken(autoRetry.secondsLeft) },
       )
       FluidPillAction(
         Icons.Rounded.Close,
@@ -484,9 +480,9 @@ internal fun modelTipMessageId(messages: List<Message>, live: AssistantState?): 
 /** La riga del conto del riprovo da solo: «Riprovo fra 1 min 15 s». */
 internal fun autoRetryLine(secondsLeft: Int): String = "Riprovo fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(secondsLeft)}"
 
-/** Cosa dice TalkBack quando il conto comincia (una volta): il tempo di partenza e che si puo' annullare. */
-internal fun autoRetrySpoken(startSeconds: Int): String =
-  "Riprovo da sola fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(startSeconds)}. Puoi annullare."
+/** Cosa dice TalkBack del conto: il tempo che manca a parole intere, e che si puo' annullare. */
+internal fun autoRetrySpoken(seconds: Int): String =
+  "Riprovo da sola fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.spokenWait(seconds)}. Puoi annullare."
 
 /** Il nome di «Annulla» per TalkBack: annulla il riprovo, non la domanda. */
 internal const val AUTO_RETRY_CANCEL = "Annulla il riprovo"

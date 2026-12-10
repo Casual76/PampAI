@@ -38,11 +38,12 @@
   day», `RPD`, `TPD`, `daily`), poi oltre 15 minuti = giorno, poi le parole del minuto (`free-models-per-min`, «per
   minute», `RPM`, `TPM`), altrimenti tipo non noto. Per una risposta salvata l'attesa si rilegge dal messaggio («try
   again in 7m12s», con la regola dell'engine) **solo per scegliere il caso**: nella frase non si ridice un'attesa vecchia.
-- **Le frasi** (`text`, `:134`), una tabella sola: «Groq è al limite per un minuto: riprova fra 75 s.»; «Hai finito le
-  domande gratuite di oggi con Groq. Tornano fra circa 7 min.» (senza attesa: «Tornano più tardi, di solito domani.»);
-  «Gemini è al limite: riprova fra 40 s.» / «… riprova più tardi.»; «Groq ha rifiutato la chiave: forse è scaduta o è
+- **Le frasi** (`text`, `:134`), una tabella sola (frasi aggiornate ai giri 1 e 2, § 11 e § 12): «Groq ha raggiunto il
+  limite al minuto. Puoi riprovare fra 1 min 15 s.» (nella chat senza il numero); «Hai finito le domande gratuite di oggi
+  con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.» (senza attesa: «Tornano
+  più tardi, di solito domani.»); «Gemini ha raggiunto il limite. Puoi riprovare fra 40 s.» / «… più tardi.»; «Groq ha rifiutato la chiave: forse è scaduta o è
   stata tolta.»; «Niente rete: controlla la connessione. La domanda resta qui.»; gli altri `FailureKind` con le frasi di
-  prima, ripulite; con due o piu' servizi provati «Sono al limite Groq e Gemini: riprova …». **Nessuna frase contiene il
+  prima, ripulite; con due o piu' servizi al limite «Groq e Gemini hanno raggiunto il limite.». **Nessuna frase contiene il
   testo del servizio.** `AssistantTexts.failure` (`feature-assistant/.../chat/AssistantTexts.kt`) e
   `AssistantNotifications.failureText`/`resultFailureText` passano tutti da qui: le due copie di prima sono sparite.
 - **La notifica** (`core-assistant/.../service/AssistantNotifications.kt`): `ExecutionResult`
@@ -85,8 +86,8 @@
   `hapticEvents` (`:538`), un flusso senza memoria (chi non ascolta li perde). Tornare dalle impostazioni, ruotare o
   ricreare il ViewModel non rivibra. `ActionConfirmed`/`Reject` al «Sì»/«No» del foglio (`resolve`, `:828`); una ricevuta
   nuova di una scrittura riuscita (`ToolReceipt.isWrite`, nuovo, e `COMPLETED`/`ACCEPTED`) sulla risposta viva suona
-  `ActionConfirmed` una volta per azione, salvo se il «Sì» l'ha gia' suonato. Il conto del riprovo da solo da' un
-  `WaitTick` al secondo.
+  `ActionConfirmed` una volta per azione, salvo se il «Sì» l'ha gia' suonato (giro 2: contano solo le ricevute chiuse, § 12). Le attese (dell'engine e del
+  riprovo da solo) danno un `WaitTick` quando cominciano e uno quando Aria riprova, mai uno al secondo (decisione del 10/12).
 - **DC-1b**: `TypingHaptics` (`Auto`/`On`/`Off`, chiave `typing_haptics`, assente = `Auto`) in `PampaiSettingsStore`;
   `allowsTicks(reducedMotion)`. La riga «Vibrazione mentre scrive» in Impostazioni › **Voce e assistente**
   (`AssistantSettingsItems.kt`, `TypingHapticsRow`): mostra lo stato effettivo e scrive `On`/`Off`; con `Auto` e «Riduci
@@ -282,17 +283,17 @@ riparte a ogni cambio di copione. Contano solo le domande vere (non quelle del r
 | Copione | Cosa fa | Cosa mostra |
 |---|---|---|
 | `lungo` | una risposta di ~4.000 caratteri (titolo, elenco, tabella, blocco di codice, chip `[[impostazioni:chiavi]]` in coda), a pezzi da 12 caratteri ogni 15 ms | il testo che arriva, il tick per carattere, i fotogrammi |
-| `limite_breve` | 1ª chiamata: 429 «tokens per minute (TPM)», `retry-after: 20`; 2ª: la risposta | l'attesa **dell'engine** («Groq è al limite: riprovo fra 20 s») coi `WaitTick` |
-| `limite` | 1ª chiamata: 429 «requests per minute (RPM)», `retry-after: 75`; 2ª: la risposta | il **riprovo di PampAI** («Riprovo fra 75 s · Annulla»), il conto, i `WaitTick` |
-| `limite_giorno` | sempre un 429 «requests per day (RPD)», «try again in 7m12s» | «Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min.», «Apri le chiavi» |
+| `limite_breve` | 1ª chiamata: 429 «tokens per minute (TPM)», `retry-after: 20`; 2ª: la risposta | l'attesa **dell'engine** («Groq ha raggiunto il limite: riprovo fra 20 s») con due `WaitTick` (inizio e riprovo) |
+| `limite` | 1ª chiamata: 429 «requests per minute (RPM)», `retry-after: 75`; 2ª: la risposta | il **riprovo di PampAI** («Riprovo fra 1 min 15 s · Annulla»), il conto, due `WaitTick` (partenza e riprovo) |
+| `limite_giorno` | sempre un 429 «requests per day (RPD)», «try again in 7m12s» | «Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.», «Apri le chiavi» |
 | `errore`, `testo`, `strumento` | come prima | |
 
 ```
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione lungo
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_breve
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_giorno
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione spento
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione lungo
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_breve
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione limite_giorno
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione spento
 ```
 
 Nota per i copioni del limite: il copione vale per **ogni** servizio. Con la riserva automatica accesa e due chiavi
@@ -320,6 +321,9 @@ raggruppate). Nella release il registro non c'e' (il ramo e' spento da una costa
 
 ### 7.3 I passi (variante `debug`, poi `prova` con R8)
 
+> **Giro 2:** questi passi sono sostituiti dai due copioni del § 11.4 (Tab senza impostazioni di sistema, emulatore
+> per il resto, e la parte di Alessio). Restano qui per la storia; le frasi e i tick sono gia' quelli nuovi.
+
 Regole di `brief-comune.md`: mai `dev.pampa.pampai`; `--user 0`; niente strumenti che scrivono; i video analizzati con
 `google/gemini-4-neon`, con la sezione «Difetti visivi in tutta l'app». **I passi 3 e 4 toccano impostazioni del Tab
 condiviso** (aptica di sistema, «Riduci animazioni»): nel copione della finestra, col valore letto prima e rimesso alla
@@ -345,9 +349,10 @@ fine, e col sì di chi da' la finestra.
    niente `FrequentTick` e `ReplyReady` si'; in Impostazioni › Voce e assistente la riga «Vibrazione mentre scrive» e'
    spenta e dice «Spenta perché nel telefono è acceso «Riduci animazioni»: accendila qui per averla lo stesso»;
    accendendola i tick tornano (sempre al piu' 12 al secondo).
-5. **Copione `limite_breve`:** «Groq è al limite: riprovo fra 20 s» coi `WaitTick` (uno al secondo nel registro), poi la
-   risposta. **Copione `limite`:** «Groq è al limite per un minuto: riprova fra 75 s.» e sotto «Riprovo fra 75 s · Annulla»
-   che conta, i `WaitTick`, la risposta dopo il riprovo; un secondo giro (rimettere il copione `limite` per azzerare il
+5. **Copione `limite_breve`:** «Groq ha raggiunto il limite: riprovo fra 20 s», nel registro **due** `WaitTick` (quando
+   l'attesa comincia e quando Aria riprova, mai uno al secondo), poi la risposta. **Copione `limite`:** «Groq ha raggiunto il
+   limite al minuto.» (senza numero) e sotto «Riprovo fra 1 min 15 s · Annulla» che conta, un `WaitTick` alla partenza (forse
+   `Merged` con l'`Error`) e uno quando Aria riprova, la risposta dopo il riprovo; un secondo giro (rimettere il copione `limite` per azzerare il
    contatore) con «Annulla».
 6. **Copione `limite_giorno`:** la frase del giorno con «Apri le chiavi» (e «Usa ‹servizio›» se ci sono due chiavi
    verificate; altrimenti si prova solo al PC, `AutoRetryTest`/`AriaFailuresTest`). **Copione `errore`:** la frase
@@ -498,11 +503,24 @@ dalla conoscenza delle versioni di One UI, **non** controllato sul Tab. La frase
 collaudo (passo 4) si annota il nome vero e il valore di `animator_duration_scale` dopo averla accesa. Se il nome è
 diverso, si cambia una costante (`typingHapticsSubtitle` in `AssistantSettingsItems.kt`).
 
-### 11.4 Il collaudo, aggiornato (sostituisce i passi del § 7.3 dove li tocca)
+### 11.4 Il collaudo in due copioni (giro 2, Sonnet 11: sostituisce il § 7.3 e le aggiunte del giro 1)
 
-I passi 1–9 del § 7.3 restano; qui le aggiunte (Sonnet § C) e i copioni nuovi.
+Il collaudo di prima durava circa 60 minuti, e quasi tutto cambiava impostazioni di sistema del Tab condiviso. Ora sono
+**due copioni separati**: il Tab senza toccare impostazioni di sistema, l'emulatore per tutto quello che le cambia. Quello
+che serve una persona lo fa **Alessio a mano**, quando vuole.
 
-**Copioni nuovi** (`ScriptedProvider.kt`), con una sola chiave verificata (la finta del copione) o la riserva spenta:
+**Regole comuni.** `--user 0` su ogni `am broadcast`, `install`, `uninstall`; solo i pacchetti di prova
+(`dev.pampa.pampai.debug`, e `dev.pampa.pampai.prova` all'ultimo passo del Tab), mai `dev.pampa.pampai`; il servizio finto
+della variante di prova coi copioni, senza rete e senza chiavi vere; una sola chiave verificata (quella finta del copione),
+cosi' il riprovo di PampAI si vede (con due servizi l'engine passerebbe da solo all'altro). Tocchi, schermate e video con
+gli strumenti dei dispositivi; `adb` solo per `logcat`, `dumpsys`, `am broadcast`, `install`/`uninstall`, `settings get`.
+
+Il copione si cambia cosi' (vale per tutti i nomi: `lungo`, `limite_breve`, `limite`, `limite_giorno`, `chiave`, `rete`,
+`senza_chiave`, `testo`, `errore`, `spento`):
+
+```
+adb shell am broadcast --user 0 --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione <nome>
+```
 
 | Copione | Cosa fa | Cosa si vede |
 |---|---|---|
@@ -510,59 +528,65 @@ I passi 1–9 del § 7.3 restano; qui le aggiunte (Sonnet § C) e i copioni nuov
 | `rete` | sempre la rete che manca, prima di ogni testo | «Niente rete: controlla la connessione. La domanda resta qui.» e «Riprova» |
 | `senza_chiave` | il modello senza chiave (`NO_KEYS`, come lo dice l'orchestratore) | «Nessuna chiave verificata: aggiungine una nelle impostazioni.» e «Apri le chiavi» |
 
-```
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione chiave
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione rete
-adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione senza_chiave
-```
+#### A. Tab S9, circa 23 minuti, senza cambiare impostazioni di sistema
 
-**Aggiunte ai passi:**
+Niente TalkBack, niente aptica di sistema, niente «Riduci animazioni», niente rotazione, niente cambio di tastiera, niente
+tema di sistema. L'unico interruttore che si tocca e' quello **dell'app** («Vibrazione mentre scrive»), rimesso su «Auto»
+alla fine.
 
-- **Passo 2 (lungo) — la tastiera:** il composer a tre righe, la tastiera che sale e scende a meta' risposta (il seguito
-  insegue? il fondo non salta?), tastiera a schermo e tastiera fisica del Tab; `gfxinfo` durante l'animazione della
-  tastiera (§ 9.1.6 del brief).
-- **Passo 2 — la risposta di prima alla domanda dopo:** con la prima risposta in vista e il blocco «Ci ho lavorato N s»
-  **aperto**, mandare la seconda domanda: la prima risposta non lampeggia, il blocco resta aperto, la lista non salta.
-- **Passo 2 — «Rigenera» e la prima freccia:** «Rigenera» taglia (nessun fotogramma con le due risposte, video a 60 fps);
-  finita la risposta, **la prima** freccia ‹ sfuma (non scatta), e anche quelle dopo.
-- **Passo 2 — il dito che risale (DC-1):** durante la risposta risalire anche di poco: il seguito si ferma e non torna giù
-  da solo; «torna in fondo» lo riaggancia.
-- **Passo 3 (aptica) — l'esito dei tick:** nel registro `AriaHaptics` contare per i `FrequentTick` gli esiti `Played`,
-  `Merged` e `Dropped` (se molti non sono `Played`, il «12 al secondo» è solo sulla carta). Ruotare il Tab e tornare dalle
-  impostazioni **a meta' risposta**: nessuna raffica di tick a vuoto (al ritorno suonano solo i pezzi nuovi). L'ascolto:
-  i tick a 84 ms si sentono come un ritmo o come un ronzio? (decide Alessio, DC-1). Con «Intensità vibrazione tocco» a
-  zero su One UI, guardare `dumpsys vibrator_manager`.
-- **Passo 4 (DC-1b):** annotare il **nome vero** della voce di One UI (§ 11.3) e il valore di `animator_duration_scale`.
-- **Passo 5 (limiti) — la regola nuova dell'attesa:** col copione `limite_breve` nel registro **due** `WaitTick` (inizio
-  dell'attesa e riprovo), non uno al secondo; col copione `limite` un `WaitTick` alla partenza del conto (forse `Merged`
-  con l'`Error`) e uno quando Aria riprova. Con «Vibrazione mentre scrive» spenta: **nessun** `WaitTick`, ma `Error` e
-  `ReplyReady` sì. Sentirlo in mano, non solo nel registro.
-- **Passo 5 — le frasi del limite:** sotto la risposta «Groq ha raggiunto il limite di richieste al minuto.» (senza
-  numero) e sotto «Riprovo fra 1 min 15 s · Annulla», con un numero solo che scende (minuti e secondi oltre il minuto).
-- **Passo 5 — rotazione e Home durante il conto:** ruotare il Tab (e cambiare tema chiaro/scuro) a meta' conto: il conto
-  resta e riparte dal secondo dov'era, e a zero riprova. Home e ritorno: il conto si ferma; un «Riprova» a mano che fallisce
-  di nuovo col limite fa ripartire il conto (il riprovo non era stato consumato). «Annulla»: non riparte piu' per quella
-  domanda.
-- **Passo 5 — TalkBack durante `limite_breve` e `limite`:** la riga di stato dice l'attesa **una volta** al primo secondo,
-  non a ogni secondo, e parla di nuovo quando Aria riprova; il conto del riprovo dice una volta «Riprovo da sola fra 1 min
-  15 s. Puoi annullare.»; il tasto si legge «Annulla il riprovo».
-- **Passo 6 (errori):** i tre copioni nuovi qui sopra. Con **due** chiavi verificate e il copione `limite_giorno`: «Usa
-  ‹altro servizio›», poi di nuovo al limite: **niente rimbalzo** verso il primo servizio, e la frase «Sono al limite Groq e
-  Gemini. …» (solo perché lo sono tutti e due).
-- **Passo 8 («Dalle app»):** il momento in cui la risposta finisce (la domanda nella bolla sopra, il testo che scende); il
-  colpo di fine una volta sola, mai al montaggio; **tornare nell'app di prova mentre Aria risponde**: nel registro nessun
-  colpo di fine con la pagina dietro.
-- **Passo nuovo — accessibilità:** TalkBack sulla chat (cosa legge la bolla della domanda e quali azioni offre; «Ci ho
-  lavorato 8 s»; la Perla non si legge; la riga «Riprovo fra …»); **testo al 200 %** e «Dimensione schermo» al massimo
-  (le righe dei tasti vanno a capo, la barra col titolo piccolo, il chip del modello, il composer a tre righe); **tema
-  scuro** con l'aurora al massimo: il contrasto del testo sulla bolla di vetro, campionando i pixel da due schermate (la
-  tinta è al 78 %, `AriaUserBubble.kt`); le aree di tocco di almeno 48 dp per la matita, le frecce, «Annulla» e «Usa …».
-- **Passo nuovo — rotazione e finestre:** verticale e orizzontale a meta' risposta e con la tastiera aperta; schermo
-  diviso con la chat non in primo piano (niente tick, niente eventi).
-- **Passo nuovo — la chat nuova, prima domanda:** il passaggio dalla bolla viva al primo messaggio su disco (la domanda in
-  vetro si ricostruisce: lampo?), con e senza aurora.
-- **Il consiglio del modello:** cinque domande col copione `testo` per vederlo (dentro il collaudo); poi aprire un'altra
-  conversazione (non c'è piu') e una chat temporanea (mai).
+| Min | Cosa | Catture e registri | Cosa si guarda |
+|---|---|---|---|
+| 0–2 | **Preparazione.** `device_open` del Tab; `adb install --user 0 -r` della `debug`; **solo letture**, annotate: `settings get global animator_duration_scale`, `settings get system font_scale`, `settings get system haptic_feedback_enabled`; `adb logcat -c`; copione `lungo` | — | niente di sporco all'avvio |
+| 2–7 | **Chat e `lungo`.** Una chat con domande di una, due e sei righe; `dumpsys gfxinfo dev.pampa.pampai.debug reset`, una domanda col copione `lungo` (aurora accesa, bolle di vetro in vista), poi `framestats`; durante la risposta la tastiera a schermo su e giu', e il dito che risale di poco; «Rigenera» e, finita la risposta, la **prima** freccia ‹; una seconda domanda col blocco «Ci ho lavorato N s» aperto | **C1** la chat appena aperta (barra, titolo piccolo, bolle 22/22/22/6, matita); **C2** a meta' risposta; **C3** a risposta finita col blocco aperto; **video V1** di 15 s della risposta e di «Rigenera» (i fotogrammi si tagliano dopo); `logcat -s AriaHaptics`: per i `FrequentTick` quanti `Played`/`Merged`/`Dropped`, intervallo minimo, massimo in un secondo; `framestats` (percentili, fotogrammi oltre 8,3 ms) | il testo arriva morbido, nessun `[[`; «Rigenera» taglia (in V1 mai le due risposte nello stesso fotogramma), la prima freccia sfuma; il seguito si ferma col dito e non torna giu' da solo; mai piu' di 12 tick al secondo, mai due a meno di 84 ms; `ReplyReady` alla fine |
+| 7–10 | **L'interruttore dell'app.** Impostazioni › Voce e assistente › «Vibrazione mentre scrive»: **Spento**, copione `limite_breve`, una domanda; poi **Acceso**, `limite_breve`, una domanda; poi di nuovo **Auto** | **C4** la riga dell'interruttore (il sottotitolo nomina anche le attese); **C5** la riga di stato «Groq ha raggiunto il limite: riprovo fra 20 s»; registro `AriaHaptics` delle due domande | Spento: nessun `WaitTick` e nessun `FrequentTick`, `ReplyReady` si'. Acceso: **due** `WaitTick` (inizio dell'attesa; e circa un secondo dopo «riprovo fra 1 s», quando la richiesta riparte, non col primo testo), nessuno al secondo |
+| 10–16 | **Il riprovo da solo (`limite`, 75 s).** Una domanda; a circa 40 s di conto **Home** e ritorno dopo 10 s; «Riprova» a mano. Poi `limite` di nuovo (azzera il contatore), una domanda, **«Annulla»** a meta' conto | **C6** frase e conto appena partiti; **C7** dopo Home e ritorno; **C8** dopo «Annulla»; registro `AriaHaptics` | la frase e' «Groq ha raggiunto il limite al minuto.» **senza numero**, prima e dopo la partenza del conto (non si accorcia); sotto «Riprovo fra 1 min 15 s · Annulla» che scende; registro: `Error` (forse `Merged`), un `WaitTick` alla partenza, nessuno al secondo, un `WaitTick` quando Aria riprova, `ReplyReady`. Dopo Home: il conto non c'e' piu' e la frase **non** dice un'attesa falsa; «Riprova» parte. Dopo «Annulla»: la frase resta uguale, senza numero |
+| 16–19 | **Gli errori.** Uno dopo l'altro `limite_giorno`, `chiave`, `rete`, `senza_chiave`: una domanda, una schermata, il tocco sul tasto («Apri le chiavi» apre le chiavi, «Riprova» riprova), indietro | **C9–C12** una per copione | le frasi nuove (il limite del giorno dice «Puoi aspettare, o aggiungere la chiave di un altro servizio.» accanto a «Apri le chiavi»), i tasti; un `Error` per domanda nel registro |
+| 19–21 | **Fuori dalla chat.** `lungo`, Home a meta' risposta: la notifica a fine risposta, il tocco la riapre. «Dalle app» coi dati di prova della `.6a`: una chat dei file; **tornare nell'app di prova a meta' risposta** | **C13** la notifica; **C14** «Dalle app» a risposta finita; registro | la notifica ha la frase della chat; con la pagina dietro nessun colpo di fine nel registro |
+| 21–24 | **`prova` (R8) e pulizia.** `install --user 0` della `prova`, avvio a freddo, una domanda `lungo` e una `limite_breve`; `logcat` senza `FATAL`, ANR, SEC-35. Poi: copione `spento`, interruttore su «Auto», `uninstall --user 0` di `dev.pampa.pampai.debug` e `dev.pampa.pampai.prova`; rileggere le tre impostazioni annotate (devono essere uguali) | **C15** la `prova` dopo la risposta | nessun crash; il Tab come prima |
+
+**Da tagliare per primo, se il tempo stringe:** «Dalle app», poi la `prova`, poi la seconda domanda col blocco aperto. Da
+tenere sempre: il riprovo da solo con Home e «Annulla», l'interruttore col registro, «Rigenera» con la prima freccia.
+
+**Le catture per l'analisi visiva:** C1–C15 e V1, con la sezione «Difetti visivi in tutta l'app». Se il modello per i video
+non e' disponibile, V1 si guarda a fotogrammi (uno ogni 33 ms intorno a «Rigenera») e il ritardo del testo si stima dal
+registro e dal video.
+
+#### B. Emulatore (`Medium_Phone` o simile sul PC; l'avvio lo decide l'orchestratore)
+
+Qui si cambiano le impostazioni di sistema, e alla fine si rimettono (o si butta l'emulatore). Col lucchetto comune
+(`emu-lock.ps1`), `--user 0`, `debug` installata all'inizio e disinstallata prima di rilasciare il lucchetto.
+
+1. **CPU limitata** (`-gpu host -cores 2`): il passo `lungo` del Tab; il testo non resta indietro piu' che sul Tab,
+   nessun salto, `framestats` nel report.
+2. **Rotazione.** Copione `limite`: ruotare a circa 60 s di conto; il conto resta e riparte dal secondo dov'era, e a zero
+   riprova (e' la prova vera della rotazione; al PC c'e' `ChatPageTest.rotationOnThePageKeepsCountdown`). Poi verticale e
+   orizzontale a meta' risposta e con la tastiera aperta: la lista non salta, il composer resta sopra la tastiera.
+3. **Testo al 200 % e schermo grande** (`settings put system font_scale 2.0`, `wm density` piu' alta): le righe dei tasti
+   vanno a capo, la barra col titolo piccolo, il chip del modello, il composer a tre righe; catture.
+4. **Tema scuro di sistema** (`cmd uimode night yes`) con l'aurora al massimo: il contrasto del testo sulla bolla di vetro,
+   campionando i pixel da due schermate.
+5. **«Riduci animazioni»** (`settings put global animator_duration_scale 0`, piu' le altre due scale): nel registro niente
+   `FrequentTick`, `ReplyReady` si'; la riga «Vibrazione mentre scrive» e' spenta e lo spiega; accendendola i tick
+   tornano (al piu' 12 al secondo); il cambio di versione con le frecce e' immediato. Annotare il nome della voce nei menu
+   dell'emulatore (solo come promemoria: One UI la chiama in un altro modo).
+6. **Aptica di sistema spenta** (`settings put system haptic_feedback_enabled 0`): l'app non si rompe; il registro scrive lo
+   stesso (l'emulatore non vibra: qui conta solo che non ci siano errori).
+7. **TalkBack, se si riesce a pilotarlo** (immagine con TalkBack installato; acceso con `enabled_accessibility_services`):
+   alla fine di `testo` l'annuncio «Risposta pronta.»; con `rete` la frase dell'errore; con `limite` la frase e poi «Riprovo
+   da sola fra 1 minuto e 15 secondi. Puoi annullare.» una volta; la riga di stato di `limite_breve` una volta e non a ogni
+   secondo; il tasto «Annulla il riprovo». Se TalkBack non si pilota, `uiautomator dump` per la semantica (le descrizioni a
+   parole intere) e il parlato resta ad Alessio.
+8. **Schermo diviso** con la chat non in primo piano: niente tick, niente eventi nel registro.
+9. **Pulizia:** rimettere le impostazioni (o chiudere l'emulatore senza salvare lo stato), `uninstall --user 0`.
+
+#### C. Per Alessio, a mano, quando vuole (3–4 minuti)
+
+- **Sentire le vibrazioni** sul Tab con `lungo` e `limite_breve`: i tick a 84 ms sono un ritmo o un ronzio? il colpo di fine
+  si distingue? i due tick dell'attesa si sentono (il secondo quando Aria riprova)? l'`Error` e il tick della partenza del
+  conto si fondono in uno solo o si sentono due colpi vicini?
+- **TalkBack sul Tab**: le frasi del punto B.7 dette davvero, e se «1 minuto e 15 secondi» suona bene.
+- **Il nome della voce «Riduci animazioni» su One UI** (Impostazioni › Accessibilità › Miglioramenti visibilità, § 11.3):
+  solo leggerlo, senza accenderla. Se e' diverso, si cambia la frase di `typingHapticsSubtitle`.
 
 ### 11.5 Le prove contro le mutazioni del revisore
 

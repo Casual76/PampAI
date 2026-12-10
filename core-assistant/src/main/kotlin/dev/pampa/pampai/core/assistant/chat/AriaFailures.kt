@@ -130,29 +130,35 @@ object AriaFailures {
 
   /**
    * La frase per la persona. Giro 1 (Opus 2, Sonnet 5): PampAI dice cosa fare, con un numero solo e senza contraddirsi.
-   * - Il limite breve e' «il limite di richieste al minuto», mai «per un minuto» (l'attesa puo' essere di 75 s).
+   * - Il limite breve e' «il limite al minuto», mai «per un minuto» (l'attesa puo' essere di 75 s). Giro 2 (Sonnet 3): lo
+   *   stesso verbo della riga di stato, «ha raggiunto il limite», anche per il limite di tipo non noto.
    * - Oltre il minuto l'attesa e' in minuti e secondi ([waitWords]: «1 min 15 s»).
-   * - Con il riprovo da solo in corso ([autoRetrying]) la frase non ridice l'attesa: il numero che scende lo da' solo la
-   *   riga «Riprovo fra …». Senza riprovo (la chat era dietro, la notifica) dice «Puoi riprovare fra …»: mai «riprova».
+   * - Giro 2 (Sonnet 1) · **Nella chat** ([inChat]) la frase dei limiti brevi o di tipo non noto non porta mai l'attesa: il
+   *   numero detto dal servizio vale solo nel momento del fallimento e non scende, quindi dopo «Annulla» o dopo Home sarebbe
+   *   falso. Il numero che scende lo da' la riga del conto («Riprovo fra …»), quando c'e'. Cosi' la frase resta la stessa
+   *   prima e dopo la partenza del conto, e non si accorcia di colpo. La notifica (di base) dice ancora «Puoi riprovare fra …».
+   * - Giro 2 (Sonnet 2) · Con due o piu' servizi al limite la frase e' «Groq e Gemini hanno raggiunto il limite.», senza un
+   *   numero, che varrebbe solo per l'ultimo.
    *
    * @param limited gli altri servizi gia' al limite per questa domanda (anche nelle versioni sorelle): con quello che ha
    *   fallito, se sono due o piu' la frase li nomina tutti, perche' consigliarne uno sarebbe sbagliato. Solo i servizi
    *   davvero al limite: un cambio di servizio per un altro motivo non conta.
    */
-  fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), autoRetrying: Boolean = false): String {
+  fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false): String {
     val who = failure.provider?.label
     val wait = failure.retryAfterSec
     val all = (limited + listOfNotNull(failure.provider?.takeIf { failure.isLimit })).distinct()
-    val after = if (autoRetrying) "" else " " + retryLater(if (failure.case == AriaFailureCase.LIMIT_DAY) null else wait)
-    if (failure.isLimit && all.size >= 2) return "Sono al limite ${names(all)}.$after"
+    if (failure.isLimit && all.size >= 2) return "${names(all)} hanno raggiunto il limite." + if (inChat) "" else " Puoi riprovare più tardi."
     return when (failure.case) {
       AriaFailureCase.LIMIT_SHORT ->
-        "${who ?: "Il servizio"} ha raggiunto il limite di richieste al minuto." +
-          if (autoRetrying) "" else " " + (wait?.let { retryLater(it) } ?: "Puoi riprovare fra poco.")
+        "${who ?: "Il servizio"} ha raggiunto il limite al minuto." +
+          if (inChat) "" else " " + (wait?.let { retryLater(it) } ?: "Puoi riprovare fra poco.")
       AriaFailureCase.LIMIT_DAY ->
         "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " +
-          (wait?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.")
-      AriaFailureCase.LIMIT_UNKNOWN -> "${who ?: "Il servizio"} è al limite.$after"
+          (wait?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.") +
+          // Giro 2 (Sonnet 3): perche' sotto c'e' «Apri le chiavi».
+          " Puoi aspettare, o aggiungere la chiave di un altro servizio."
+      AriaFailureCase.LIMIT_UNKNOWN -> "${who ?: "Il servizio"} ha raggiunto il limite." + if (inChat) "" else " " + retryLater(wait)
       AriaFailureCase.KEY_REFUSED ->
         "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
       AriaFailureCase.OFFLINE -> "Niente rete: controlla la connessione. La domanda resta qui."
@@ -174,6 +180,18 @@ object AriaFailures {
     return if (rest == 0) "$minutes min" else "$minutes min $rest s"
   }
 
+  /**
+   * Giro 2 (Sonnet 4) · La stessa attesa a parole intere, per TalkBack: «40 secondi», «1 minuto», «1 minuto e 15 secondi».
+   * Le sigle «min» e «s» le sintesi vocali le leggono spesso a lettere.
+   */
+  fun spokenWait(seconds: Int): String {
+    fun unit(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+    if (seconds < 60) return unit(seconds, "secondo", "secondi")
+    val minutes = unit(seconds / 60, "minuto", "minuti")
+    val rest = seconds % 60
+    return if (rest == 0) minutes else "$minutes e ${unit(rest, "secondo", "secondi")}"
+  }
+
   /** Le frasi degli altri casi, quelle di sempre ripulite. */
   private fun otherText(kind: FailureKind, who: String?): String = when (kind) {
     FailureKind.NO_KEYS -> "Nessuna chiave verificata: aggiungine una nelle impostazioni."
@@ -185,7 +203,7 @@ object AriaFailures {
     FailureKind.MICROPHONE -> "Il microfono non è disponibile: chiudi l'app che lo sta usando."
     FailureKind.TRANSCRIPTION -> "Non sono riuscita a trascrivere: riprova."
     // Questi tre hanno il loro caso; qui solo se qualcuno chiama con un caso costruito a mano.
-    FailureKind.RATE_LIMITED -> "${who ?: "Il servizio"} è al limite. Puoi riprovare più tardi."
+    FailureKind.RATE_LIMITED -> "${who ?: "Il servizio"} ha raggiunto il limite. Puoi riprovare più tardi."
     FailureKind.UNAUTHORIZED -> "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
     FailureKind.NETWORK -> "Niente rete: controlla la connessione. La domanda resta qui."
     FailureKind.UNKNOWN -> "Qualcosa è andato storto."

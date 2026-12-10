@@ -104,7 +104,8 @@ class ChatPageTest {
     show(f)
     rule.onNode(hasText("Risposta vecchia", substring = true)).assertExists()
     rule.mainClock.autoAdvance = false
-    f.messages.value = listOf(ChatVmFixture.question(10, "Domanda"), ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.STREAMING))
+    // Giro 2 (Sonnet 8, N3): la risposta nuova di «Rigenera» nasce `PENDING` (`ConversationsRepository.startTurn`).
+    f.messages.value = listOf(ChatVmFixture.question(10, "Domanda"), ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.PENDING))
     var together = 0
     var seenNew = false
     repeat(20) {
@@ -117,6 +118,51 @@ class ChatPageTest {
     }
     assertTrue("la risposta nuova compare", seenNew)
     assertEquals("mai le due risposte nello stesso fotogramma", 0, together)
+  }
+
+  /** Una chat con la risposta 11 fallita per un limite di 75 s, e il conto del riprovo partito sulla pagina vera. */
+  private fun countdownOnThePage(): ChatVmFixture {
+    val f = ChatVmFixture(context())
+    val seconds = kotlinx.coroutines.channels.Channel<Unit>(kotlinx.coroutines.channels.Channel.UNLIMITED)
+    f.vm.autoRetryPause = { seconds.receive() }
+    f.messages.value = listOf(
+      ChatVmFixture.question(10, "Domanda"),
+      ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED),
+    )
+    show(f)
+    // La Perla e' animata mentre Aria lavora: l'orologio va a mano, la pagina non sarebbe mai «ferma».
+    rule.mainClock.autoAdvance = false
+    f.runtimeState.value = AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT)
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    rule.mainClock.advanceTimeByFrame()
+    val error = dev.antigravity.fluidengine.ai.net.AiErrorMapper.map(429, mapOf("retry-after" to listOf("75")), """{"error":{"message":"requests per minute (RPM)"}}""")
+    f.runtimeState.value = AssistantState.Failed("Domanda", dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED, error, 75, null, provider = ProviderId.GROQ)
+    repeat(5) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      rule.mainClock.advanceTimeByFrame()
+    }
+    assertEquals(75, f.vm.autoRetry.value?.secondsLeft)
+    return f
+  }
+
+  /**
+   * Giro 2 (Opus 7) · La rotazione sulla `ChatRoute` vera: l'attivita' si ricrea, la pagina legge `isChangingConfigurations`
+   * in `ON_STOP` e in `onDispose`, e il conto resta (in pausa). Un'uscita vera dalla pagina invece lo ferma.
+   */
+  @Test
+  fun rotationOnThePageKeepsCountdown() {
+    val f = countdownOnThePage()
+    rule.activityRule.scenario.recreate()
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    assertEquals("la rotazione non toglie il conto", 75, f.vm.autoRetry.value?.secondsLeft)
+  }
+
+  @Test
+  fun leavingThePageStopsCountdown() {
+    val f = countdownOnThePage()
+    rule.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    assertEquals("l'app va dietro: il conto si ferma", null, f.vm.autoRetry.value)
   }
 
   /**

@@ -128,7 +128,7 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
   fun statusLine(state: AssistantState): String = when (state) {
     is AssistantState.Classifying -> "Capisco cosa serve…"
     is AssistantState.Working -> statusFor(state.statusKey, state.tier)
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} e' al limite: riprovo fra ${state.secondsLeft} s"
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(state.secondsLeft)}"
     is AssistantState.SwitchingProvider -> "Passo a ${state.to.label}…"
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Aspetto la tua conferma nell'app"

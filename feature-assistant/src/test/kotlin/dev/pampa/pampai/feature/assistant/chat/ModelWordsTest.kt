@@ -64,7 +64,13 @@ class ModelWordsTest {
     val paid = modelDetail(ExactModel(ProviderId.OPENROUTER, "vendor/a-pagamento"), ImageCapability.NO, openRouter)
     assertTrue(paid, "centesim" in paid)
     val free = modelDetail(ExactModel(ProviderId.OPENROUTER, "vendor/gratuito:free"), ImageCapability.NO, openRouter)
-    assertTrue(free, italian.costFreeTier in free)
+    assertTrue(free, italian.costFreeTier in free)    // Giro 2 (Sonnet 8, N2): un modello del catalogo di Gemini senza prezzo ha la chiave gratuita con un tetto al giorno,
+    // come Groq.
+    val gemini = modelDetail(ExactModel(ProviderId.GEMINI, "gemini-di-prova"), ImageCapability.NO, mapOf(
+      ProviderId.GEMINI to ModelCatalogue(chat = listOf(ModelInfo("gemini-di-prova", "Gemini di prova", ModelKind.CHAT)), stt = emptyList()),
+    ))
+    assertTrue(gemini, italian.costFreeTier in gemini)
+    assertFalse(gemini, MODEL_PRICE_UNKNOWN in gemini)
   }
 
   private val openRouter = mapOf(

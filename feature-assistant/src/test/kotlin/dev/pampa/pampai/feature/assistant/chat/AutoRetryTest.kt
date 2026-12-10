@@ -83,9 +83,9 @@ class AutoRetryTest {
   fun retriesOnceAfterTheCountdown() = runBlocking {
     val f = fixture()
     fail(f, limit(75))
-    assertEquals(AutoRetryCountdown(11, 75), f.vm.autoRetry.value)
+    assertEquals(AutoRetryCountdown(11, 75, 10), f.vm.autoRetry.value)
     tick(1)
-    assertEquals(AutoRetryCountdown(11, 74), f.vm.autoRetry.value)
+    assertEquals(AutoRetryCountdown(11, 74, 10), f.vm.autoRetry.value)
     tick(74)
     withTimeout(2_000) { while (f.submitted.isEmpty()) kotlinx.coroutines.delay(5) }
     assertNull(f.vm.autoRetry.value)
@@ -166,7 +166,7 @@ class AutoRetryTest {
   fun retriesThirtyAfterTwoEngineWaits() {
     val f = fixture()
     fail(f, limit(30), waits = 2)
-    assertEquals(AutoRetryCountdown(11, 30), f.vm.autoRetry.value)
+    assertEquals(AutoRetryCountdown(11, 30, 10), f.vm.autoRetry.value)
     val g = fixture()
     fail(g, limit(30), waits = 1)
     assertNull(g.vm.autoRetry.value)
@@ -226,7 +226,7 @@ class AutoRetryTest {
     tick(5)
     assertEquals(70, f.vm.autoRetry.value?.secondsLeft)
     f.vm.onChatHidden(changingConfigurations = true)
-    assertEquals("la rotazione non toglie il conto", AutoRetryCountdown(11, 70), f.vm.autoRetry.value)
+    assertEquals("la rotazione non toglie il conto", AutoRetryCountdown(11, 70, 10), f.vm.autoRetry.value)
     f.vm.onChatVisible()
     tick(1)
     assertEquals(69, f.vm.autoRetry.value?.secondsLeft)
@@ -245,7 +245,22 @@ class AutoRetryTest {
     f.vm.onChatVisible()
     f.vm.regenerate(f.messages.value.last()).join()
     fail(f, limit(75))
-    assertEquals("il riprovo non era partito: c'e' ancora", AutoRetryCountdown(11, 75), f.vm.autoRetry.value)
+    assertEquals("il riprovo non era partito: c'e' ancora", AutoRetryCountdown(11, 75, 10), f.vm.autoRetry.value)
+  }
+
+  /**
+   * Giro 2 (Opus 5) · La domanda del conto se ne va col conto: dopo un tocco su «Riprova» un «Annulla» rimasto indietro non
+   * segna la domanda come gia' riprovata, e il riprovo da solo resta disponibile.
+   */
+  @Test
+  fun retryTapLeavesNoStaleQuestion() = runBlocking {
+    val f = fixture()
+    fail(f, limit(75))
+    f.vm.regenerate(f.messages.value.last()).join()
+    assertNull(f.vm.autoRetry.value)
+    f.vm.cancelAutoRetry()
+    fail(f, limit(75))
+    assertEquals(AutoRetryCountdown(11, 75, 10), f.vm.autoRetry.value)
   }
 
   /** «Annulla» e' una scelta della persona: per quella domanda il riprovo da solo non torna. */

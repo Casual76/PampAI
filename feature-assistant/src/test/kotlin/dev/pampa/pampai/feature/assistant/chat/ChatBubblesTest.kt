@@ -208,6 +208,13 @@ class ChatBubblesTest {
     }
     rule.mainClock.advanceTimeBy(100)
     var together = 0
+    // Giro 2 (Sonnet 8, N3): la risposta nuova di «Rigenera» nasce `PENDING`, poi scrive (`STREAMING`): taglia gia' da li'.
+    change { message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.PENDING) }
+    repeat(20) {
+      rule.mainClock.advanceTimeByFrame()
+      if (texts("Risposta vecchia") > 0 && texts("Risposta nuova") > 0) together++
+    }
+    assertEquals("«Rigenera», appena nata: mai le due insieme", 0, together)
     change { message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.STREAMING) }
     repeat(20) {
       rule.mainClock.advanceTimeByFrame()
@@ -259,9 +266,13 @@ class ChatBubblesTest {
     assertTrue("Aria riprova: parla", liveRegions() > 0)
   }
 
-  /** Giro 1 (Sonnet 5 e 6) · Il conto del riprovo: TalkBack lo dice una volta, con una frase ferma; «Annulla» dice cosa annulla. */
+  /**
+   * Giro 1 (Sonnet 5 e 6), giro 2 (Sonnet 4) · Il conto del riprovo: non e' una regione viva (lo annuncia una volta il
+   * ViewModel quando comincia); a chi ci arriva con TalkBack dice il tempo che manca davvero, a parole intere. «Annulla» dice
+   * cosa annulla.
+   */
   @Test
-  fun autoRetrySpokenOnceAndCancelIsClear() {
+  fun autoRetrySpokenInWordsAndCancelIsClear() {
     var countdown by mutableStateOf(AutoRetryCountdown(11, 75))
     var cancelled = 0
     rule.setContent {
@@ -271,15 +282,58 @@ class ChatBubblesTest {
     }
     rule.waitForIdle()
     val spoken = { rule.onNodeWithTag(AUTO_RETRY_TAG, useUnmergedTree = true).fetchSemanticsNode().config }
-    assertEquals(listOf(autoRetrySpoken(75)), spoken()[SemanticsProperties.ContentDescription])
-    assertEquals(androidx.compose.ui.semantics.LiveRegionMode.Polite, spoken()[SemanticsProperties.LiveRegion])
-    assertEquals("Riprovo da sola fra 1 min 15 s. Puoi annullare.", autoRetrySpoken(75))
+    assertEquals(listOf("Riprovo da sola fra 1 minuto e 15 secondi. Puoi annullare."), spoken()[SemanticsProperties.ContentDescription])
+    assertFalse("nessun annuncio a ogni secondo", spoken().contains(SemanticsProperties.LiveRegion))
     assertEquals("Riprovo fra 1 min 14 s", autoRetryLine(74))
-    countdown = AutoRetryCountdown(11, 74)
+    countdown = AutoRetryCountdown(11, 10)
     rule.waitForIdle()
-    assertEquals("la frase non cambia a ogni secondo", listOf(autoRetrySpoken(75)), spoken()[SemanticsProperties.ContentDescription])
+    assertEquals("chi ci arriva dopo sente il tempo vero", listOf("Riprovo da sola fra 10 secondi. Puoi annullare."), spoken()[SemanticsProperties.ContentDescription])
     rule.onNode(androidx.compose.ui.test.hasContentDescription(AUTO_RETRY_CANCEL)).performClick()
     assertEquals(1, cancelled)
+  }
+
+  /** Giro 2 (Sonnet 6) · Una seconda attesa piu' corta della prima (con lo stato in mezzo saltato) parla anche lei. */
+  @Test
+  fun secondShorterWaitIsSpokenToo() {
+    val speech = WaitSpeech()
+    fun wait(left: Int) = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    assertTrue(speech.speaks(wait(60)))
+    assertFalse(speech.speaks(wait(59)))
+    assertFalse(speech.speaks(wait(1)))
+    assertTrue("l'attesa nuova da 30 s parla", speech.speaks(wait(30)))
+    assertFalse(speech.speaks(wait(29)))
+  }
+
+  /** Giro 2 (Sonnet 4) · La riga dell'attesa dell'engine, per TalkBack, a parole intere: non «1 min 15 s». */
+  @Test
+  fun waitLineIsSpokenInWords() {
+    val live = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 75)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        AnswerHeader(AnswerHeaderState.Status(AssistantTexts.statusLine(live)!!, live))
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals("Groq ha raggiunto il limite: riprovo fra 1 min 15 s", AssistantTexts.statusLine(live))
+    rule.onNode(androidx.compose.ui.test.hasContentDescription("Groq ha raggiunto il limite: riprovo fra 1 minuto e 15 secondi"), useUnmergedTree = true).assertExists()
+  }
+
+  /** Giro 2 (Sonnet 5) · Gli annunci della chat arrivano a TalkBack solo se e' acceso, e con la chat davanti. */
+  @Test
+  fun announcerSpeaksOnlyWithTalkBack() {
+    val flow = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    var on = false
+    val said = mutableListOf<String>()
+    rule.setContent { ChatAnnouncer(flow, talkBackOn = { on }, speak = { _, text -> said += text }) }
+    rule.waitForIdle()
+    flow.tryEmit("Risposta pronta.")
+    rule.waitForIdle()
+    assertTrue("TalkBack spento: niente", said.isEmpty())
+    on = true
+    flow.tryEmit("Risposta pronta.")
+    rule.waitForIdle()
+    assertEquals(listOf("Risposta pronta."), said)
   }
 
   @Test

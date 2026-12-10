@@ -30,7 +30,7 @@ class AriaFailuresTest {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_TPM))
     assertEquals(AriaFailureCase.LIMIT_SHORT, failure.case)
     assertEquals(20, failure.retryAfterSec)
-    assertEquals("Groq ha raggiunto il limite di richieste al minuto. Puoi riprovare fra 20 s.", AriaFailures.text(failure))
+    assertEquals("Groq ha raggiunto il limite al minuto. Puoi riprovare fra 20 s.", AriaFailures.text(failure))
     assertFalse(failure.offersOtherProvider)
   }
 
@@ -39,7 +39,7 @@ class AriaFailuresTest {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
     assertEquals(433, failure.retryAfterSec)
-    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min.", AriaFailures.text(failure))
+    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
     assertTrue(failure.offersOtherProvider)
     assertTrue(failure.offersKeys)
     val tokens = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_TPD))
@@ -52,14 +52,14 @@ class AriaFailuresTest {
     assertTrue((state.error as AiError.RateLimited).freeModelCap)
     val failure = AriaFailures.classify(state)
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
-    assertEquals("Hai finito le domande gratuite di oggi con OpenRouter. Tornano più tardi, di solito domani.", AriaFailures.text(failure))
+    assertEquals("Hai finito le domande gratuite di oggi con OpenRouter. Tornano più tardi, di solito domani. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
   }
 
   @Test
   fun openRouterPerMinuteIsShort() {
     val failure = AriaFailures.classify(failed(ProviderId.OPENROUTER, OPENROUTER_MIN, mapOf("retry-after" to listOf("30"))))
     assertEquals(AriaFailureCase.LIMIT_SHORT, failure.case)
-    assertEquals("OpenRouter ha raggiunto il limite di richieste al minuto. Puoi riprovare fra 30 s.", AriaFailures.text(failure))
+    assertEquals("OpenRouter ha raggiunto il limite al minuto. Puoi riprovare fra 30 s.", AriaFailures.text(failure))
   }
 
   @Test
@@ -69,7 +69,7 @@ class AriaFailuresTest {
     assertEquals(AriaFailureCase.LIMIT_UNKNOWN, failure.case)
     assertEquals(37, failure.retryAfterSec)
     val text = AriaFailures.text(failure)
-    assertEquals("Gemini è al limite. Puoi riprovare fra 37 s.", text)
+    assertEquals("Gemini ha raggiunto il limite. Puoi riprovare fra 37 s.", text)
     assertFalse("per un minuto" in text)
     assertFalse("di oggi" in text)
     assertTrue(failure.offersOtherProvider)
@@ -80,14 +80,14 @@ class AriaFailuresTest {
   fun noHintsTwentyMinutesIsDay() {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, BARE_429, mapOf("retry-after" to listOf("1200"))))
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
-    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 20 min.", AriaFailures.text(failure))
+    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 20 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
   }
 
   @Test
   fun noHintsAtAllIsNeutral() {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, BARE_429))
     assertEquals(AriaFailureCase.LIMIT_UNKNOWN, failure.case)
-    assertEquals("Groq è al limite. Puoi riprovare più tardi.", AriaFailures.text(failure))
+    assertEquals("Groq ha raggiunto il limite. Puoi riprovare più tardi.", AriaFailures.text(failure))
   }
 
   @Test
@@ -150,30 +150,49 @@ class AriaFailuresTest {
   @Test
   fun severalTriedNamesThemAll() {
     val failure = AriaFailures.classify(failed(ProviderId.GEMINI, GEMINI_PER_DAY))
-    assertEquals("Sono al limite Groq e Gemini. Puoi riprovare fra 37 s.", AriaFailures.text(failure, listOf(ProviderId.GROQ, ProviderId.GEMINI)))
+    assertEquals("Groq e Gemini hanno raggiunto il limite. Puoi riprovare più tardi.", AriaFailures.text(failure, listOf(ProviderId.GROQ, ProviderId.GEMINI)))
   }
 
   /**
    * Giro 1 (Opus 2, Sonnet 5) · Le frasi del limite dicono cosa fare, con un numero solo: mai «riprova» (lo dice PampAI col
-   * suo conto, o «Puoi riprovare»), mai «per un minuto» accanto a 75 s, minuti e secondi oltre il minuto, e con il conto del
-   * riprovo in corso nessun numero nella frase.
+   * suo conto, o «Puoi riprovare»), mai «per un minuto» accanto a 75 s, minuti e secondi oltre il minuto. Giro 2 (Sonnet 1):
+   * nella chat nessun numero nella frase, con o senza il conto sotto (dopo «Annulla» o Home sarebbe falso, e la frase non
+   * cambia quando il conto parte); la notifica lo dice ancora.
    */
   @Test
   fun limitPhrasesOneNumberAndWhatToDo() {
     val long = AriaFailure(FailureKind.RATE_LIMITED, AriaFailureCase.LIMIT_SHORT, ProviderId.GROQ, 75)
     val text = AriaFailures.text(long)
-    assertEquals("Groq ha raggiunto il limite di richieste al minuto. Puoi riprovare fra 1 min 15 s.", text)
+    assertEquals("Groq ha raggiunto il limite al minuto. Puoi riprovare fra 1 min 15 s.", text)
     assertFalse("per un minuto" in text)
     assertFalse(Regex("\\briprova\\b").containsMatchIn(text))
-    val counting = AriaFailures.text(long, autoRetrying = true)
-    assertEquals("Groq ha raggiunto il limite di richieste al minuto.", counting)
-    assertFalse("col conto sotto la frase non ridice l'attesa", counting.any { it.isDigit() })
+    val chat = AriaFailures.text(long, inChat = true)
+    assertEquals("Groq ha raggiunto il limite al minuto.", chat)
+    assertFalse("nella chat la frase non dice l'attesa", chat.any { it.isDigit() })
     val unknown = AriaFailures.text(long.copy(case = AriaFailureCase.LIMIT_UNKNOWN, retryAfterSec = 400))
-    assertEquals("Groq è al limite. Puoi riprovare fra 6 min 40 s.", unknown)
-    assertEquals("Groq è al limite.", AriaFailures.text(long.copy(case = AriaFailureCase.LIMIT_UNKNOWN), autoRetrying = true))
+    assertEquals("Groq ha raggiunto il limite. Puoi riprovare fra 6 min 40 s.", unknown)
+    assertEquals("Groq ha raggiunto il limite.", AriaFailures.text(long.copy(case = AriaFailureCase.LIMIT_UNKNOWN), inChat = true))
     assertEquals("40 s", AriaFailures.waitWords(40))
     assertEquals("1 min", AriaFailures.waitWords(60))
     assertEquals("1 min 15 s", AriaFailures.waitWords(75))
+  }
+
+  /** Giro 2 (Sonnet 4) · Per TalkBack l'attesa a parole intere, senza sigle. */
+  @Test
+  fun spokenWaitUsesWholeWords() {
+    assertEquals("1 secondo", AriaFailures.spokenWait(1))
+    assertEquals("40 secondi", AriaFailures.spokenWait(40))
+    assertEquals("1 minuto", AriaFailures.spokenWait(60))
+    assertEquals("1 minuto e 15 secondi", AriaFailures.spokenWait(75))
+    assertEquals("2 minuti e 1 secondo", AriaFailures.spokenWait(121))
+  }
+
+  /** Giro 2 (Sonnet 3) · Il limite del giorno dice perche' c'e' «Apri le chiavi». */
+  @Test
+  fun dayLimitExplainsTheKeysButton() {
+    val day = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
+    assertTrue(day.offersKeys)
+    assertTrue(AriaFailures.text(day, inChat = true).endsWith("Puoi aspettare, o aggiungere la chiave di un altro servizio."))
   }
 
   /** Giro 1 (Sonnet 5) · Il modello senza chiave dice di aggiungerne una, e ha il tasto «Apri le chiavi». */
@@ -184,15 +203,18 @@ class AriaFailuresTest {
     assertTrue(AriaFailures.text(failure).contains("aggiungine una"))
   }
 
-  /** Giro 1 (Sonnet 4) · «Sono al limite X e Y» solo coi servizi davvero al limite: chi ha fallito e gli altri dati. */
+  /**
+   * Giro 1 (Sonnet 4) · «X e Y hanno raggiunto il limite» solo coi servizi davvero al limite: chi ha fallito e gli altri
+   * dati. Giro 2 (Sonnet 2): la stessa forma della frase singola, e nessun numero, che varrebbe solo per l'ultimo.
+   */
   @Test
   fun severalLimitedOnlyWhenTrue() {
     val gemini = AriaFailures.classify(failed(ProviderId.GEMINI, GEMINI_PER_DAY))
-    assertEquals("Gemini è al limite. Puoi riprovare fra 37 s.", AriaFailures.text(gemini, emptyList()))
-    assertEquals("Sono al limite Groq e Gemini. Puoi riprovare fra 37 s.", AriaFailures.text(gemini, listOf(ProviderId.GROQ)))
-    assertEquals("Sono al limite Groq e Gemini.", AriaFailures.text(gemini, listOf(ProviderId.GROQ), autoRetrying = true))
+    assertEquals("Gemini ha raggiunto il limite. Puoi riprovare fra 37 s.", AriaFailures.text(gemini, emptyList()))
+    assertEquals("Groq e Gemini hanno raggiunto il limite. Puoi riprovare più tardi.", AriaFailures.text(gemini, listOf(ProviderId.GROQ)))
+    assertEquals("Groq e Gemini hanno raggiunto il limite.", AriaFailures.text(gemini, listOf(ProviderId.GROQ), inChat = true))
     val day = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
-    assertEquals("Sono al limite Gemini e Groq. Puoi riprovare più tardi.", AriaFailures.text(day, listOf(ProviderId.GEMINI)))
+    assertEquals("Gemini e Groq hanno raggiunto il limite. Puoi riprovare più tardi.", AriaFailures.text(day, listOf(ProviderId.GEMINI)))
   }
 
   private companion object {

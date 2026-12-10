@@ -22,6 +22,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -77,7 +78,7 @@ private class StatusMemo {
  * Quale intestazione mostrare. Fra `Done` e la riga del run che arriva da Room passano pochi fotogrammi: l'ultimo stato
  * resta li' (al massimo [RunHoldMillis]) invece di chiudersi e riaprirsi, cosi' il posto non si stringe per poi allargarsi.
  *
- * @param provider chi stava rispondendo, per la riga senza passi («Groq è al limite»).
+ * @param provider chi stava rispondendo, per la riga senza passi («Groq ha raggiunto il limite»).
  * @param steps i passi della domanda in corso (`ChatUiState.liveSteps`).
  * @param runSteps i passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]).
  */
@@ -133,7 +134,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     label = "answerHeader",
   ) { shown ->
     // Giro 1 (Sonnet 6): la riga di stato e' una regione viva, ma durante un'attesa per un limite TalkBack la dice solo al
-    // primo secondo («Groq è al limite: riprovo fra 20 s»), non a ogni secondo; quando Aria riprova torna a parlare.
+    // primo secondo («Groq ha raggiunto il limite: riprovo fra 20 s»), non a ogni secondo; quando Aria riprova torna a parlare.
     val waitSpeech = remember { WaitSpeech() }
     val speaks = waitSpeech.speaks((shown as? AnswerHeaderState.Status)?.live)
     val liveRegion = if (speaks) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
@@ -153,7 +154,10 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion),
+            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion).then(
+              // Giro 2 (Sonnet 4): l'attesa a parole intere per TalkBack, non «1 min 15 s».
+              AssistantTexts.spokenStatus(shown.live ?: AssistantState.Idle)?.let { spoken -> Modifier.semantics { contentDescription = spoken } } ?: Modifier,
+            ),
           )
         } else {
           // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
@@ -178,23 +182,28 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
 
 /**
  * F12.pampai.6b1 (giro 1, Sonnet 6) · Quando la riga di stato parla a TalkBack: sempre, tranne durante un'attesa per un
- * limite dopo il suo primo secondo. Un'attesa nuova (il conto che riparte piu' in alto) parla di nuovo.
+ * limite dopo il suo primo secondo. Un'attesa nuova parla di nuovo. Giro 2 (Sonnet 6): l'attesa nuova si riconosce dal
+ * conto che risale rispetto all'**ultimo** valore visto, non al primo: una seconda attesa piu' corta della prima (60 s, poi
+ * 30 s, con lo stato in mezzo saltato) parla anche lei.
  */
 internal class WaitSpeech {
   private var start: Int? = null
+  private var last: Int? = null
 
   fun speaks(live: AssistantState?): Boolean {
     val waiting = live as? AssistantState.WaitingRateLimit
     if (waiting == null) {
       start = null
+      last = null
       return true
     }
-    val first = start
-    if (first == null || waiting.secondsLeft > first) {
+    val before = last
+    last = waiting.secondsLeft
+    if (before == null || waiting.secondsLeft > before) {
       start = waiting.secondsLeft
       return true
     }
-    return waiting.secondsLeft == first
+    return waiting.secondsLeft == start
   }
 }
 

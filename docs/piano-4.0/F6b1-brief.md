@@ -77,7 +77,7 @@ sente un colpo diverso, e un altro ancora se c'è un problema. «Rigenera» sost
 versioni sfumano come oggi. Sopra la risposta, mentre lavora, la Perla e la frase di cosa sta facendo (con l'icona dell'app
 che usa); a risposta finita «Ci ho lavorato 8 s», che si apre sui passi. Il chip del modello dice «Qwen 3.8 27B», non
 `groq / qwen/qwen3.8-27b`. Quando un servizio gratuito è al limite lo legge a parole: per un'attesa breve aspetta l'engine
-(«Groq è al limite: riprovo fra 20 s»); per una più lunga riprova PampAI («… riprovo fra 75 s · Annulla»); col limite del
+(«Groq ha raggiunto il limite: riprovo fra 20 s»); per una più lunga riprova PampAI («… riprovo fra 75 s · Annulla»); col limite del
 giorno «Hai finito le domande gratuite di oggi con Groq» con **Usa Gemini** e **Apri le chiavi**. Le chat dei file e di
 testo di «Dalle app» hanno le stesse bolle e lo stesso testo che arriva.
 
@@ -359,7 +359,7 @@ telefono inglese può non essere italiana (`ItalianOnEnglishPhoneTest` prende un
   stesso che dà l'app alle tracce, `PampaiToolTrace.app`). Gli strumenti di PampAI stessi (telefono, web, calcolo) non
   hanno un'app: glifo;
 - **due eccezioni [O]**, perché C3 vuole i servizi detti per nome: in `WaitingRateLimit` e `SwitchingProvider` la riga
-  (`line`) è la frase di PampAI («Groq è al limite: riprovo fra 20 s», «Groq era al limite: passo a Gemini»,
+  (`line`) è la frase di PampAI («Groq ha raggiunto il limite: riprovo fra 20 s», «Groq era al limite: passo a Gemini»,
   `AssistantTexts.statusLine`, `AssistantTexts.kt:72–73`), con `kind` e `icon` dell'engine. Il resto è dell'engine.
 
 ### 4.2 A risposta finita
@@ -430,9 +430,9 @@ Oggi le frasi sono due copie: `AssistantTexts.failure` (`F/chat/AssistantTexts.k
 
 | Caso | Come si riconosce | Frase (esempio) | Tasti |
 |---|---|---|---|
-| **limite breve** | `RATE_LIMITED`; Groq «per minute», `RPM`, `TPM`; OpenRouter `free-models-per-min` | «Groq è al limite per un minuto: riprovo fra 75 s» (§ 6.3) | Annulla |
-| **limite del giorno** | OpenRouter **`freeModelCap`** prima di tutto (`AiError.RateLimited.freeModelCap`, `AiError.kt:79–80`, `AiErrorMapper.kt:219–224`), poi `free-models-per-day`; Groq «per day», `RPD`, `TPD`; qualunque servizio con `retryAfterSec` > 15 min | «Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min.» (col tempo solo se il servizio lo dice; se no «più tardi, di solito domani») | **Usa ‹altro servizio›**, **Apri le chiavi** |
-| **limite, tipo non noto** | `RATE_LIMITED` senza indizi; **sempre per Gemini** (sotto) | «Gemini è al limite: riprova fra 40 s» (o «più tardi»): niente «per un minuto», niente «di oggi» | **Usa ‹altro servizio›**; Annulla se scatta il riprovo |
+| **limite breve** | `RATE_LIMITED`; Groq «per minute», `RPM`, `TPM`; OpenRouter `free-models-per-min` | «Groq ha raggiunto il limite al minuto.» e sotto il conto «Riprovo fra 1 min 15 s · Annulla» (§ 6.3); nella chat la frase non porta l'attesa (giro 2) | Annulla |
+| **limite del giorno** | OpenRouter **`freeModelCap`** prima di tutto (`AiError.RateLimited.freeModelCap`, `AiError.kt:79–80`, `AiErrorMapper.kt:219–224`), poi `free-models-per-day`; Groq «per day», `RPD`, `TPD`; qualunque servizio con `retryAfterSec` > 15 min | «Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.» (col tempo solo se il servizio lo dice; se no «più tardi, di solito domani») | **Usa ‹altro servizio›**, **Apri le chiavi** |
+| **limite, tipo non noto** | `RATE_LIMITED` senza indizi; **sempre per Gemini** (sotto) | «Gemini ha raggiunto il limite.» (nella notifica «… Puoi riprovare fra 40 s.» o «più tardi»): niente «per un minuto», niente «di oggi» | **Usa ‹altro servizio›**; Annulla se scatta il riprovo |
 | **chiave rifiutata** | `UNAUTHORIZED` | «Groq ha rifiutato la chiave: forse è scaduta o è stata tolta.» | **Apri le chiavi** |
 | **senza rete** | `NETWORK` | «Niente rete: controlla la connessione. La domanda resta qui.» | Riprova |
 | gli altri `FailureKind` | come oggi | le frasi di oggi di `AssistantTexts.failure`, ripulite | come oggi |
@@ -685,7 +685,7 @@ Tutte quelle di oggi verdi, in particolare `DataStartupWiringTest`, `StartupScre
    e mai due a meno di 84 ms.
 2. I tick si fermano entro 500 ms dall'ultimo pezzo; gli spazi non contano.
 3. **Ogni momento della tabella del § 7.1** lascia il suo effetto nel registro, una volta: fine (`ReplyReady`), errore
-   (`Error`), attesa (`WaitTick` uno al secondo, anche durante il conto del § 6.3), cambio di servizio
+   (`Error`), attesa (`WaitTick` **uno quando l'attesa comincia e uno quando Aria riprova**, mai uno al secondo, anche per il conto del § 6.3: decisione del 10/12, § 7.5), cambio di servizio
    (`ProviderSwitched`), stop (`Stop`), conferma sì e no (`ActionConfirmed`, `Reject`), **una ricevuta di un'azione fidata
    senza foglio (`ActionConfirmed`, una volta sola, e non due se c'era anche il «Sì»)**, ascolto (`ListenStart`,
    `ListenEnd`).

@@ -24,11 +24,11 @@ object AssistantTexts {
     AriaFailures.text(AriaFailures.classify(kind, retryAfterSec, provider), limited)
 
   /**
-   * La frase di un fallimento gia' classificato; [limited] gli altri servizi gia' al limite per la domanda ([limited]),
-   * [autoRetrying] vero quando sotto c'e' il conto del riprovo da solo (la frase allora non ridice l'attesa).
+   * La frase di un fallimento gia' classificato; [limited] gli altri servizi gia' al limite per la domanda, [inChat] vero
+   * sotto una risposta della chat (giro 2, Sonnet 1: la frase dei limiti non dice un'attesa che poi non scende).
    */
-  fun failure(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), autoRetrying: Boolean = false): String =
-    AriaFailures.text(failure, limited, autoRetrying)
+  fun failure(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false): String =
+    AriaFailures.text(failure, limited, inChat)
 
   /**
    * Il fallimento in due o tre parole, per il titolo di una riga del foglio "Dettagli": la frase
@@ -58,7 +58,7 @@ object AssistantTexts {
       val base = AssistantNotifications.statusFor(state.statusKey, state.tier)
       if (state.statusExtra > 0) "$base (+${state.statusExtra})" else base
     }
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} è al limite: riprovo fra ${AriaFailures.waitWords(state.secondsLeft)}"
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${AriaFailures.waitWords(state.secondsLeft)}"
     is AssistantState.SwitchingProvider -> state.reason?.let { "${state.from.label} ${reasonText(it)}: passo a ${state.to.label}…" } ?: "Passo a ${state.to.label}…"
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Serve una conferma"
@@ -67,6 +67,15 @@ object AssistantTexts {
     is AssistantState.Cancelled -> "Fermata"
     is AssistantState.Done -> null
     AssistantState.Idle -> null
+  }
+
+  /**
+   * Giro 2 (Sonnet 4) · La riga di stato per TalkBack, quando le sigle la renderebbero difficile da sentire: l'attesa
+   * dell'engine a parole intere («Groq ha raggiunto il limite: riprovo fra 1 minuto e 15 secondi»). Null: vale la riga.
+   */
+  fun spokenStatus(state: AssistantState): String? = when (state) {
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${AriaFailures.spokenWait(state.secondsLeft)}"
+    else -> null
   }
 
   /**
@@ -88,7 +97,7 @@ object AssistantTexts {
 
   /**
    * F12.pampai.6b1 (giro 1, Sonnet 4) · I servizi che una domanda ha lasciato perche' erano **al limite** (i cambi con
-   * `RATE_LIMITED`): solo loro contano per «Sono al limite X e Y». Un cambio per un altro motivo (server, tempo) no.
+   * `RATE_LIMITED`): solo loro contano per «X e Y hanno raggiunto il limite». Un cambio per un altro motivo (server, tempo) no.
    */
   fun limited(switches: List<ProviderSwitch>): List<ProviderId> =
     switches.filter { it.reason == SwitchReason.RATE_LIMITED }.map { it.from }.distinct()

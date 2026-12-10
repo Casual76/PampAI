@@ -15,6 +15,9 @@ import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.receipts.ToolReceipt
+import dev.pampa.pampai.core.assistant.runtime.LiveOwner
+import dev.pampa.pampai.core.assistant.runtime.LiveTrack
+import dev.pampa.pampai.core.assistant.tools.Surface
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -111,7 +114,7 @@ class ChatHapticsTest {
     f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING))
     f.runtimeState.value = working()
     // Una lettura e una scrittura ancora in corso: niente.
-    f.messages.value = listOf(ChatVmFixture.question(10), answerWith(receipt("op-lettura", ToolOutcome.COMPLETED, write = false), receipt("op-sveglia", ToolOutcome.UNCERTAIN)))
+    f.messages.value = listOf(ChatVmFixture.question(10), answerWith(receipt("op-lettura", ToolOutcome.COMPLETED, write = false), dispatched("op-sveglia")))
     assertTrue(events.isEmpty())
     // La sveglia fatta, senza foglio: un colpo, e uno solo anche se Room riemette.
     f.messages.value = listOf(ChatVmFixture.question(10), answerWith(receipt("op-lettura", ToolOutcome.COMPLETED, write = false), receipt("op-sveglia", ToolOutcome.COMPLETED)))
@@ -206,9 +209,188 @@ class ChatHapticsTest {
     assertEquals("solo l'errore vero, una volta", listOf(FluidHapticEvent.Error), events)
   }
 
+  /** Giro 2 (Opus 1, a) · Ordine vero: `DISPATCHED` → conferma → «Si'» → `COMPLETED`. Un colpo solo, quello del «Si'». */
+  @Test
+  fun realOrderConfirmedDoneSoundsOnce() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    confirmX(f)
+    showReceipts(f, receipt("op-x", ToolOutcome.COMPLETED))
+    showReceipts(f, receipt("op-x", ToolOutcome.COMPLETED))
+    f.runtimeState.value = answering("Fatto")
+    assertEquals(listOf(FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /** Giro 2 (Opus 1, b) · Ordine vero: dopo l'azione confermata, l'azione fidata (`DISPATCHED` → `COMPLETED`) suona. */
+  @Test
+  fun realOrderTrustedAfterConfirmedSounds() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    confirmX(f)
+    showReceipts(f, receipt("op-x", ToolOutcome.COMPLETED))
+    showReceipts(f, receipt("op-x", ToolOutcome.COMPLETED), dispatched("op-t"))
+    assertEquals("la fidata ancora aperta non suona", listOf(FluidHapticEvent.ActionConfirmed), events)
+    showReceipts(f, receipt("op-x", ToolOutcome.COMPLETED), receipt("op-t", ToolOutcome.COMPLETED))
+    assertEquals(listOf(FluidHapticEvent.ActionConfirmed, FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /** Giro 2 (Opus 1, c) · Ordine vero: l'azione confermata fallisce; l'azione fidata dopo suona lo stesso. */
+  @Test
+  fun realOrderConfirmedFailedKeepsTheNext() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    confirmX(f)
+    showReceipts(f, receipt("op-x", ToolOutcome.ERROR))
+    showReceipts(f, receipt("op-x", ToolOutcome.ERROR), dispatched("op-t"))
+    showReceipts(f, receipt("op-x", ToolOutcome.ERROR), receipt("op-t", ToolOutcome.COMPLETED))
+    assertEquals(listOf(FluidHapticEvent.ActionConfirmed, FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /** Giro 2 (Opus 1) · Un «No» del foglio: l'azione rifiutata si chiude senza colpo, e non lega niente. */
+  @Test
+  fun realOrderRejectedThenTrustedSounds() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING))
+    f.runtimeState.value = working()
+    showReceipts(f, dispatched("op-x"))
+    f.vm.resolve(3L, confirmed = false)
+    showReceipts(f, receipt("op-x", ToolOutcome.ERROR))
+    showReceipts(f, receipt("op-x", ToolOutcome.ERROR), receipt("op-t", ToolOutcome.COMPLETED))
+    assertEquals(listOf(FluidHapticEvent.Reject, FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /**
+   * Giro 2 (Opus 2) · Due attese dell'engine di fila (il riprovo dopo la prima trova di nuovo il limite): il conto che risale
+   * e' un'attesa nuova. Un tick all'inizio, uno quando riparte piu' in alto, uno quando Aria riprova.
+   */
+  @Test
+  fun secondEngineWaitTicksAgain() {
+    val f = ChatVmFixture(context)
+    f.vm.engineRetryPause = { kotlinx.coroutines.awaitCancellation() }
+    val events = record(f)
+    f.runtimeState.value = working()
+    for (left in 3 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    for (left in 60 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    f.runtimeState.value = answering("Eccomi")
+    f.runtimeState.value = done()
+    assertEquals(listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.ReplyReady), events)
+  }
+
+  /**
+   * Giro 2 (Opus 2) · L'engine riprova un secondo dopo `WaitingRateLimit(…, 1)` senza pubblicare uno stato: il tick «Aria
+   * riprova» suona li', quando la richiesta riparte davvero, e non di nuovo col primo testo della risposta.
+   */
+  @Test
+  fun engineRetryTicksWhenItRestarts() {
+    val f = ChatVmFixture(context)
+    val restart = Channel<Unit>(Channel.UNLIMITED)
+    f.vm.engineRetryPause = { restart.receive() }
+    val events = record(f)
+    f.runtimeState.value = working()
+    for (left in 3 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    assertEquals(listOf(FluidHapticEvent.WaitTick), events)
+    restart.trySend(Unit)
+    assertEquals("la richiesta riparte: il tick", listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick), events)
+    f.runtimeState.value = answering("Eccomi")
+    f.runtimeState.value = done()
+    assertEquals(listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.ReplyReady), events)
+  }
+
+  /** Giro 2 (Sonnet 8, N4) · Un'attesa che finisce in errore o in uno stop: solo il loro colpo, nessun tick in piu'. */
+  @Test
+  fun waitEndingInErrorOrStopNoTick() {
+    val f = ChatVmFixture(context)
+    f.vm.engineRetryPause = { kotlinx.coroutines.awaitCancellation() }
+    val events = record(f)
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 20)
+    events.clear()
+    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.RATE_LIMITED, null, 75, null, provider = ProviderId.GROQ)
+    assertEquals(listOf(FluidHapticEvent.Error), events)
+    events.clear()
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 20)
+    events.clear()
+    f.runtimeState.value = AssistantState.Cancelled("Domanda", null)
+    assertEquals(listOf(FluidHapticEvent.Stop), events)
+  }
+
+  /**
+   * Giro 2 (Opus 4) · Chat nuova: lo `StateFlow` salta lo stato al lavoro e il runtime arriva gia' fallito insieme al nuovo
+   * id (`NO_KEYS`, lanciato prima di ogni chiamata). E' la stessa conversazione: l'errore vibra, una volta.
+   */
+  @Test
+  fun newChatErrorWithSkippedStateVibrates() {
+    // Il filo principale a mano: due cambi prima che il ViewModel li raccolga arrivano insieme, come quando lo `StateFlow`
+    // salta uno stato perche' il filo e' occupato a comporre la chat nuova.
+    val main = kotlinx.coroutines.test.StandardTestDispatcher()
+    Dispatchers.setMain(main)
+    val f = ChatVmFixture(context, conversationId = null)
+    val events = record(f)
+    main.scheduler.runCurrent()
+    f.runtimeState.value = working()
+    main.scheduler.runCurrent()
+    f.track.value = LiveTrack(5L, null, LiveOwner(Surface.APP, 5L))
+    f.active.value = 5L
+    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.NO_KEYS, null, null, null)
+    main.scheduler.runCurrent()
+    assertEquals(listOf(FluidHapticEvent.Error), events)
+    // Aprire una chat gia' fallita dalla pagina della chat nuova (a riposo) resta in silenzio.
+    val g = ChatVmFixture(context, conversationId = null)
+    val quiet = record(g)
+    main.scheduler.runCurrent()
+    g.track.value = LiveTrack(null, null, LiveOwner(Surface.APP, 7L))
+    g.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.NETWORK, null, null, null)
+    main.scheduler.runCurrent()
+    g.showConversation(7L)
+    main.scheduler.runCurrent()
+    assertTrue("$quiet", quiet.isEmpty())
+  }
+
+  /** Giro 2 (Sonnet 5) · TalkBack: «Risposta pronta.» a fine risposta, la frase dell'errore quando fallisce. */
+  @Test
+  fun talkBackHearsTheEndAndTheError() {
+    val f = ChatVmFixture(context)
+    val said = mutableListOf<String>()
+    scope.launch { f.vm.announcements.collect { said += it } }
+    f.runtimeState.value = working()
+    f.runtimeState.value = answering("Ciao")
+    f.runtimeState.value = done()
+    assertEquals(listOf("Risposta pronta."), said)
+    said.clear()
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.NETWORK, null, null, null)
+    assertEquals(listOf("Niente rete: controlla la connessione. La domanda resta qui."), said)
+    said.clear()
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.Cancelled("Domanda", null)
+    assertTrue("uno stop non si annuncia: $said", said.isEmpty())
+  }
+
   private fun answerWith(vararg receipts: ToolReceipt): Message =
     ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING).copy(receipts = receipts.toList())
 
-  private fun receipt(id: String, outcome: ToolOutcome, write: Boolean = true) =
-    ToolReceipt(id, if (write) "sveglia_imposta" else "calendario_leggi", "fatto", ToolResultDetails(outcome), 1L, isWrite = write)
+  private fun receipt(id: String, outcome: ToolOutcome, write: Boolean = true, settled: Boolean = true) =
+    ToolReceipt(id, if (write) "sveglia_imposta" else "calendario_leggi", "fatto", ToolResultDetails(outcome), 1L, isWrite = write, settled = settled)
+
+  /** La riga `DISPATCHED` del registro: scritta prima di eseguire lo strumento, con l'esito provvisorio `UNCERTAIN`. */
+  private fun dispatched(id: String) = receipt(id, ToolOutcome.UNCERTAIN, settled = false)
+
+  private fun showReceipts(f: ChatVmFixture, vararg receipts: ToolReceipt) {
+    f.messages.value = listOf(ChatVmFixture.question(10), answerWith(*receipts))
+  }
+
+  /**
+   * L'ordine vero del runtime fino al «Si'»: il registro scrive la riga `DISPATCHED` dell'azione X, poi lo strumento chiede la
+   * conferma (`AwaitingConfirmation`), poi la persona tocca «Si'».
+   */
+  private fun confirmX(f: ChatVmFixture) {
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING))
+    f.runtimeState.value = working()
+    showReceipts(f, dispatched("op-x"))
+    f.runtimeState.value = AssistantState.AwaitingConfirmation("Domanda", PendingConfirmation(3L, "Imposto la sveglia", null), ProviderId.GROQ)
+    f.vm.resolve(3L, confirmed = true)
+    f.runtimeState.value = working()
+  }
 }

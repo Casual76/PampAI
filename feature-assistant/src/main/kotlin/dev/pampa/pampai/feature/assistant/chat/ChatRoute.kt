@@ -193,6 +193,8 @@ fun ChatRoute(
     typing = typingHaptics,
     speaking = { currentSpeaking },
   )
+  // Giro 2 (Sonnet 5): TalkBack dice «Risposta pronta.» e la frase di un errore, una volta.
+  ChatAnnouncer(viewModel.announcements)
 
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()

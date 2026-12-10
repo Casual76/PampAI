@@ -20,7 +20,7 @@ internal object ChatSteps {
 
   /**
    * Il passo di uno stato vivo. Due eccezioni [O], perche' C3 vuole i servizi detti per nome: nell'attesa per un limite e
-   * nel cambio di servizio la riga e' la frase di PampAI («Groq è al limite: riprovo fra 20 s», «Groq era al limite: passo
+   * nel cambio di servizio la riga e' la frase di PampAI («Groq ha raggiunto il limite: riprovo fra 20 s», «Groq era al limite: passo
    * a Gemini…»), con il tipo e l'icona dell'engine.
    */
   fun stepOf(state: AssistantState, resolveToolApp: (String) -> AiStatusToolApp?): AiStatusStep? {

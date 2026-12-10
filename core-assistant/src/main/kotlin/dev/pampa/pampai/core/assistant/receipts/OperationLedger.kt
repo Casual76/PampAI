@@ -88,10 +88,16 @@ private fun sha256(value: String): String = MessageDigest.getInstance("SHA-256")
 data class ToolReceipt(val operationId: String, val toolName: String, val text: String,
   val result: ToolResultDetails, val updatedAtMillis: Long,
   /** F12.pampai.6b1 · L'operazione scrive (sveglie, promemoria, azioni nelle app): per l'aptica di un'azione fatta. */
-  val isWrite: Boolean = false)
+  val isWrite: Boolean = false,
+  /**
+   * F12.pampai.6b1 giro 2 · L'esito e' arrivato. Falso finche' la riga e' solo `DISPATCHED`: il registro la scrive prima di
+   * eseguire lo strumento, e quindi anche prima della conferma del foglio. L'esito che si legge intanto (`UNCERTAIN`) e'
+   * provvisorio.
+   */
+  val settled: Boolean = true)
 
 fun OperationEntity.toReceipt(): ToolReceipt {
   val details = resultJson?.let { runCatching { ReceiptCodec.decode(Json.parseToJsonElement(it) as? JsonObject) }.getOrNull() }
     ?: ToolResultDetails(ToolOutcome.UNCERTAIN, error = ToolError("interrupted", "Invio registrato, esito non verificato. Non ripetuto automaticamente."))
-  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite)
+  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null)
 }

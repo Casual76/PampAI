@@ -52,7 +52,7 @@ class ChatStepsTest {
   @Test
   fun waitAndSwitchNameTheService() {
     val wait = ChatSteps.stepOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 20), ::resolve)!!
-    assertEquals("Groq è al limite: riprovo fra 20 s", wait.line)
+    assertEquals("Groq ha raggiunto il limite: riprovo fra 20 s", wait.line)
     val switch = ChatSteps.stepOf(AssistantState.SwitchingProvider("Domanda", ProviderId.GROQ, ProviderId.GEMINI,
       dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED), ::resolve)!!
     assertEquals("Groq era al limite: passo a Gemini…", switch.line)
@@ -67,7 +67,7 @@ class ChatStepsTest {
     for (left in 20 downTo 18) steps.onState(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left))
     repeat(5) { steps.onState(AssistantState.Answering("Domanda", "pezzo $it", ProviderId.GROQ)) }
     assertEquals(4, steps.steps.size)
-    assertEquals("Groq è al limite: riprovo fra 18 s", steps.steps[2].line)
+    assertEquals("Groq ha raggiunto il limite: riprovo fra 18 s", steps.steps[2].line)
     // Una domanda nuova riparte da zero.
     steps.onState(AssistantState.Idle)
     steps.onState(working())

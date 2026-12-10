@@ -100,7 +100,7 @@ class CopioneLimitTest {
       val error = limitOf { runBlocking { provider.complete(ask()) } }
       val failure = AriaFailures.classify(FailureKind.RATE_LIMITED, null, ProviderId.GROQ, error)
       assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
-      assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min.", AriaFailures.text(failure))
+      assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
     }
   }
 

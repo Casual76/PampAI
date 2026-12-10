@@ -212,12 +212,15 @@ internal fun TypingHapticsRow(choice: TypingHaptics, onChoice: (TypingHaptics) -
 
 internal const val TYPING_HAPTICS_TITLE = "Vibrazione mentre scrive"
 
-/** La riga sotto il titolo: con «Auto» e «Riduci animazioni» acceso dice perche' e' spenta. */
+/**
+ * La riga sotto il titolo: con «Auto» e «Riduci animazioni» acceso dice perche' e' spenta. Giro 2 (Opus 6): dice anche che
+ * l'interruttore comanda i tick delle attese (decisione del 10/12). La frase finale la sceglie Alessio nella `.6b2`.
+ */
 internal fun typingHapticsSubtitle(choice: TypingHaptics, reducedMotion: Boolean): String =
   if (choice == TypingHaptics.Auto && reducedMotion) {
     "Spenta perché nel telefono è acceso «Riduci animazioni»: accendila qui per averla lo stesso."
   } else {
-    "Un tocco leggero mentre arriva la risposta."
+    "Un tocco leggero mentre arriva la risposta e quando Aria aspetta un servizio."
   }
 
 @Composable

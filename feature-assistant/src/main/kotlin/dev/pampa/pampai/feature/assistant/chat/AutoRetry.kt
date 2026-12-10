@@ -92,8 +92,11 @@ internal class LiveQuestionFacts {
   }
 }
 
-/** Il conto alla rovescia del riprovo, sotto la risposta fallita [messageId]. */
-data class AutoRetryCountdown(val messageId: Long, val secondsLeft: Int)
+/**
+ * Il conto alla rovescia del riprovo, sotto la risposta fallita [messageId]. Giro 2 (Opus 5): porta con se' la domanda
+ * ([questionId]) che «Annulla» segna come gia' riprovata: quando il conto si ferma, se ne va insieme a lui.
+ */
+data class AutoRetryCountdown(val messageId: Long, val secondsLeft: Int, val questionId: Long? = null)
 
 /**
  * L'orologio del riprovo: conta i secondi e chiama [onFire] a zero. [pause] si inietta nelle prove (il conto vero e' di 75 s).
@@ -113,20 +116,20 @@ internal class AutoRetryClock(
   private var fire: (() -> Unit)? = null
   private var held = false
 
-  fun start(messageId: Long, seconds: Int, onFire: () -> Unit) {
+  fun start(messageId: Long, seconds: Int, questionId: Long? = null, onFire: () -> Unit) {
     cancel()
     fire = onFire
-    current.value = AutoRetryCountdown(messageId, seconds)
-    run(messageId, seconds)
+    current.value = AutoRetryCountdown(messageId, seconds, questionId)
+    run(seconds)
   }
 
-  private fun run(messageId: Long, seconds: Int) {
+  private fun run(seconds: Int) {
     job = scope.launch {
       var left = seconds
       while (left > 0) {
         pause(1_000L)
         left--
-        if (left > 0) current.value = AutoRetryCountdown(messageId, left)
+        if (left > 0) current.value = current.value?.copy(secondsLeft = left)
       }
       current.value = null
       job = null
@@ -149,7 +152,7 @@ internal class AutoRetryClock(
     if (!held) return
     held = false
     val countdown = current.value ?: return
-    run(countdown.messageId, countdown.secondsLeft)
+    run(countdown.secondsLeft)
   }
 
   /** Ferma il conto: Annulla, una domanda nuova, l'uscita vera dalla chat, un tocco su «Riprova». */
