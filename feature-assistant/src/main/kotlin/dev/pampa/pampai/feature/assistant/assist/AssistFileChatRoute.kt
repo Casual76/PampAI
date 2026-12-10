@@ -150,9 +150,13 @@ internal fun AssistFileChatScreen(
   // `AssistantState`: gli eventi nascono dal passaggio di `busy` da vero a falso visto con la pagina aperta, mai al
   // montaggio, con l'esito dell'ultimo turno.
   val haptics = rememberFluidHaptics()
+  // Giro 1 (Opus 4): solo con la pagina davanti (`RESUMED`), come la chat. Chi l'ha aperta da un'altra app spesso torna la'
+  // mentre Aria risponde: la vibrazione non partirebbe comunque, ma il registro del collaudo la conterebbe.
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
   var wasBusy by remember { mutableStateOf(state.busy) }
   LaunchedEffect(state.busy) {
-    if (wasBusy && !state.busy) haptics.play(assistChatEndEvent(state.turns.lastOrNull()?.outcome))
+    val front = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    if (wasBusy && !state.busy && front) haptics.play(assistChatEndEvent(state.turns.lastOrNull()?.outcome))
     wasBusy = state.busy
   }
 

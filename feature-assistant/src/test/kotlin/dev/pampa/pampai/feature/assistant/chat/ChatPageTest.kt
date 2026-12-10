@@ -86,9 +86,37 @@ class ChatPageTest {
     show(f)
     // In linea: il titolo sta solo nella barra, nessun titolo grande nella lista.
     assertEquals(1, rule.onAllNodes(hasText("Conversazione di prova")).fetchSemanticsNodes().size)
+    // La chat nuova (titolo `None`) non si puo' montare qui: la lista vuota col saluto fa ripartire il seguito dentro la
+    // misura (§ 6.4). Resta la regola del sorgente.
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
-    assertTrue("FluidToolbarTitleMode.Inline" in page && "FluidToolbarTitleMode.None" in page)
-    assertFalse(FluidToolbarLargeTitle in page)
+    assertTrue("FluidToolbarTitleMode.None" in page)
+  }
+
+  /**
+   * Giro 1 (Sonnet M2) · Sulla pagina vera, «Rigenera» arriva a `MessageSlot` col taglio: la risposta vecchia sparisce nel
+   * fotogramma in cui compare la nuova, mai le due insieme. Se la pagina non passasse il taglio, il crossfade le terrebbe
+   * insieme per qualche fotogramma.
+   */
+  @Test
+  fun regenerateCutsOnThePage() {
+    val f = ChatVmFixture(context())
+    f.messages.value = listOf(ChatVmFixture.question(10, "Domanda"), ChatVmFixture.answer(11, 10, "Risposta vecchia"))
+    show(f)
+    rule.onNode(hasText("Risposta vecchia", substring = true)).assertExists()
+    rule.mainClock.autoAdvance = false
+    f.messages.value = listOf(ChatVmFixture.question(10, "Domanda"), ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.STREAMING))
+    var together = 0
+    var seenNew = false
+    repeat(20) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      rule.mainClock.advanceTimeByFrame()
+      val old = rule.onAllNodes(hasText("Risposta vecchia", substring = true)).fetchSemanticsNodes().size
+      val new = rule.onAllNodes(hasText("Risposta nuova", substring = true)).fetchSemanticsNodes().size
+      if (old > 0 && new > 0) together++
+      if (new > 0) seenNew = true
+    }
+    assertTrue("la risposta nuova compare", seenNew)
+    assertEquals("mai le due risposte nello stesso fotogramma", 0, together)
   }
 
   /**
@@ -111,26 +139,63 @@ class ChatPageTest {
     assertTrue("revealLatest all'invio", "if (accepted) scroll.revealLatest()" in page)
   }
 
+  /**
+   * Giro 1 (Opus 9, Sonnet B) · La tastiera e' **l'ultimo** item della lista: lo dice la lista stessa (l'indice della sua
+   * chiave subito dopo l'ultima risposta), non una stringa del sorgente. Che non si legga in composizione resta una regola
+   * del sorgente (Robolectric non fa salire la tastiera: collaudo, passo della tastiera).
+   */
   @Test
   fun keyboardItemLastAndWithoutSemantics() {
+    val f = ChatVmFixture(context())
+    val messages = conversation(3)
+    f.messages.value = messages
+    show(f)
+    val indexOf = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey)).fetchSemanticsNodes()
+      .map { it.config[SemanticsProperties.IndexForKey] }
+      .first { it(KEYBOARD_ITEM_KEY) >= 0 }
+    val keyboard = indexOf(KEYBOARD_ITEM_KEY)
+    assertEquals("la tastiera subito dopo l'ultima risposta", indexOf(slotKey(messages.last())) + 1, keyboard)
+    assertTrue("e dopo ogni messaggio", messages.all { indexOf(slotKey(it)) < keyboard })
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
-    val list = page.substringAfter("FluidScreen(")
-    assertTrue("la tastiera e' l'ultimo item, misurato", list.contains("item(key = KEYBOARD_ITEM_KEY)") &&
-      list.contains("windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars))"))
-    val modifierOfScreen = list.substringAfter("modifier = Modifier").substringBefore("toolbar =")
+    val list2 = page.substringAfter("FluidScreen(")
+    assertTrue("misurata", list2.contains("windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars))"))
+    val modifierOfScreen = list2.substringAfter("modifier = Modifier").substringBefore("toolbar =")
     assertFalse("mai imePadding sulla schermata", "imePadding" in modifierOfScreen)
-    assertFalse("niente semantica sull'item della tastiera", list.substringAfter("item(key = KEYBOARD_ITEM_KEY)").substringBefore("}").contains("semantics"))
+    assertFalse("niente semantica sull'item della tastiera", list2.substringAfter("item(key = KEYBOARD_ITEM_KEY)").substringBefore("}").contains("semantics"))
     // La tastiera non si legge in composizione: niente getBottom nella pagina.
     assertFalse("WindowInsets.ime.getBottom" in page)
   }
 
+  /**
+   * Giro 1 (Opus 9) · Le tre garanzie dei vetri della radice, montate con vetri finti ([rememberRootGlass]): il cassetto
+   * rifrange la chat (o il fondale al primo fotogramma), mai se stesso; sulla home modali e notifiche rifrangono la pila chat
+   * + cassetto; sulle altre pagine la pagina davanti.
+   */
   @Test
   fun rootGlassKeepsItsThreeGuarantees() {
+    var glass: List<dev.pampa.pampai.feature.assistant.RootGlass> = emptyList()
+    lateinit var canvas: dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+    lateinit var page: dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+    lateinit var drawer: dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+    rule.setContent {
+      canvas = dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop()
+      page = dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop()
+      drawer = dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop()
+      glass = listOf(
+        dev.pampa.pampai.feature.assistant.rememberRootGlass(null, canvas, drawer, onHome = true),
+        dev.pampa.pampai.feature.assistant.rememberRootGlass(page, canvas, drawer, onHome = true),
+        dev.pampa.pampai.feature.assistant.rememberRootGlass(page, canvas, drawer, onHome = false),
+      )
+    }
+    rule.waitForIdle()
+    val (firstFrame, home, other) = glass
+    assertTrue("al primo fotogramma il cassetto rifrange il fondale", firstFrame.drawer === canvas)
+    assertTrue("il cassetto rifrange la chat", home.drawer === page)
+    assertTrue("mai se stesso", glass.none { it.drawer === drawer })
+    assertTrue("sulla home la pila chat + cassetto", home.modals !== page && home.modals !== drawer && home.modals !== canvas)
+    assertTrue("sulle altre pagine la pagina", other.modals === page)
     val root = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/PampaiRoot.kt").readText()
-    assertTrue("il cassetto rifrange la chat", "backdrop = chatStack," in root)
-    assertTrue("la chat e' la pagina davanti, o il fondale al primo fotogramma", "val chatStack = active ?: chatBackdrops.canvas" in root)
-    assertTrue("sul cassetto la pila chat + cassetto", "rememberCombinedGlassBackdrop(chatStack, drawerBackdrop)" in root)
-    assertTrue("sulle altre pagine la pagina", "if (currentRoute == Routes.Home) homeBackdrop else chatStack" in root)
+    assertTrue("la radice usa la regola", "rememberRootGlass(chrome.activeBackdrop.value, chatBackdrops.canvas, drawerBackdrop" in root)
     assertTrue("il cassetto si registra a parte", ".fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)" in root)
     val backdrops = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatBackdrops.kt").readText()
     assertFalse("niente corpo e pila di PampAI", "val body" in backdrops || "val chrome" in backdrops)
@@ -139,7 +204,4 @@ class ChatPageTest {
 
   private fun context() = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
 
-  private companion object {
-    const val FluidToolbarLargeTitle = "FluidToolbarTitleMode.Large"
-  }
 }

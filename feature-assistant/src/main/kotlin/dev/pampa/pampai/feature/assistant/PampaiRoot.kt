@@ -42,6 +42,7 @@ import dev.antigravity.fluidengine.ui.fluid.fluidDrawerObscured
 import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.rememberCombinedGlassBackdrop
+import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidChromeController
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
@@ -168,10 +169,9 @@ fun PampaiRoot(
   // 2. un menu aperto sopra il cassetto rifrange il cassetto (`drawerBackdrop`);
   // 3. modali e notifiche sopra la chat rifrangono la chat; sulle altre pagine rifrangono quella pagina.
   // Il primo fotogramma, prima che la chat si registri, c'e' solo il fondale.
-  val active = chrome.activeBackdrop.value
-  val chatStack = active ?: chatBackdrops.canvas
-  val homeBackdrop = rememberCombinedGlassBackdrop(chatStack, drawerBackdrop)
-  val rootBackdrop = if (currentRoute == Routes.Home) homeBackdrop else chatStack
+  val rootGlass = rememberRootGlass(chrome.activeBackdrop.value, chatBackdrops.canvas, drawerBackdrop, onHome = currentRoute == Routes.Home)
+  val chatStack = rootGlass.drawer
+  val rootBackdrop = rootGlass.modals
 
   // Ogni richiesta da fuori si consuma una volta sola. La home esce dalla composizione quando
   // un'altra rotta le sta sopra, e rientrando rilancerebbe l'ultima richiesta come fosse nuova.
@@ -564,4 +564,27 @@ internal fun EntryRequestEffect(
     }
     onConsumed(request)
   }
+}
+
+/**
+ * F12.pampai.6b1 (§ 1.3, R-6) · Cosa rifrangono il cassetto e gli host dei modali e delle notifiche della radice.
+ *
+ * @param drawer quello che rifrange il cassetto: la pagina davanti (la chat), o il solo fondale al primo fotogramma; mai il
+ *   cassetto stesso.
+ * @param modals quello che rifrangono modali e notifiche: sulla home la pila chat + cassetto (un menu aperto sopra il
+ *   cassetto rifrange il cassetto); sulle altre pagine la pagina davanti.
+ */
+internal class RootGlass(val drawer: GlassBackdropState, val modals: GlassBackdropState)
+
+/** Le tre garanzie dei vetri della radice ([RootGlass]), in un posto solo: le prove la montano con vetri finti. */
+@Composable
+internal fun rememberRootGlass(
+  active: GlassBackdropState?,
+  canvas: GlassBackdropState,
+  drawerBackdrop: GlassBackdropState,
+  onHome: Boolean,
+): RootGlass {
+  val chatStack = active ?: canvas
+  val homeBackdrop = rememberCombinedGlassBackdrop(chatStack, drawerBackdrop)
+  return RootGlass(drawer = chatStack, modals = if (onHome) homeBackdrop else chatStack)
 }

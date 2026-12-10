@@ -48,8 +48,11 @@ data class AriaFailure(
   /** Il tasto «Usa ‹altro servizio›»: per il limite del giorno e per quello di tipo non noto. */
   val offersOtherProvider: Boolean get() = case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.LIMIT_UNKNOWN
 
-  /** Il tasto «Apri le chiavi»: per il limite del giorno e per la chiave rifiutata. */
-  val offersKeys: Boolean get() = case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.KEY_REFUSED
+  /**
+   * Il tasto «Apri le chiavi»: per il limite del giorno, per la chiave rifiutata e (giro 1, Sonnet 5) per il modello senza
+   * chiave (`NO_KEYS`): la frase dice di aggiungerne una, e il tasto lo fa.
+   */
+  val offersKeys: Boolean get() = case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.KEY_REFUSED || kind == FailureKind.NO_KEYS
 }
 
 /**
@@ -126,28 +129,49 @@ object AriaFailures {
   }
 
   /**
-   * La frase per la persona.
+   * La frase per la persona. Giro 1 (Opus 2, Sonnet 5): PampAI dice cosa fare, con un numero solo e senza contraddirsi.
+   * - Il limite breve e' «il limite di richieste al minuto», mai «per un minuto» (l'attesa puo' essere di 75 s).
+   * - Oltre il minuto l'attesa e' in minuti e secondi ([waitWords]: «1 min 15 s»).
+   * - Con il riprovo da solo in corso ([autoRetrying]) la frase non ridice l'attesa: il numero che scende lo da' solo la
+   *   riga «Riprovo fra …». Senza riprovo (la chat era dietro, la notifica) dice «Puoi riprovare fra …»: mai «riprova».
    *
-   * @param tried i servizi per cui la domanda e' passata (`AssistantTexts.tried`): con due o piu' al limite la frase li
-   *   nomina tutti, perche' consigliarne uno sarebbe sbagliato.
+   * @param limited gli altri servizi gia' al limite per questa domanda (anche nelle versioni sorelle): con quello che ha
+   *   fallito, se sono due o piu' la frase li nomina tutti, perche' consigliarne uno sarebbe sbagliato. Solo i servizi
+   *   davvero al limite: un cambio di servizio per un altro motivo non conta.
    */
-  fun text(failure: AriaFailure, tried: List<ProviderId> = emptyList()): String {
+  fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), autoRetrying: Boolean = false): String {
     val who = failure.provider?.label
     val wait = failure.retryAfterSec
-    if (failure.isLimit && tried.size >= 2) return "Sono al limite ${names(tried)}: riprova ${wait?.let { "fra $it s" } ?: "più tardi"}."
+    val all = (limited + listOfNotNull(failure.provider?.takeIf { failure.isLimit })).distinct()
+    val after = if (autoRetrying) "" else " " + retryLater(if (failure.case == AriaFailureCase.LIMIT_DAY) null else wait)
+    if (failure.isLimit && all.size >= 2) return "Sono al limite ${names(all)}.$after"
     return when (failure.case) {
       AriaFailureCase.LIMIT_SHORT ->
-        "${who ?: "Il servizio"} è al limite per un minuto: riprova fra ${wait?.let { "$it s" } ?: "poco"}."
+        "${who ?: "Il servizio"} ha raggiunto il limite di richieste al minuto." +
+          if (autoRetrying) "" else " " + (wait?.let { retryLater(it) } ?: "Puoi riprovare fra poco.")
       AriaFailureCase.LIMIT_DAY ->
         "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " +
           (wait?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.")
-      AriaFailureCase.LIMIT_UNKNOWN ->
-        "${who ?: "Il servizio"} è al limite: riprova ${wait?.let { "fra $it s" } ?: "più tardi"}."
+      AriaFailureCase.LIMIT_UNKNOWN -> "${who ?: "Il servizio"} è al limite.$after"
       AriaFailureCase.KEY_REFUSED ->
         "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
       AriaFailureCase.OFFLINE -> "Niente rete: controlla la connessione. La domanda resta qui."
       AriaFailureCase.OTHER -> otherText(failure.kind, who)
     }
+  }
+
+  /** «Puoi riprovare fra 40 s.», o «più tardi» senza un'attesa detta dal servizio. */
+  private fun retryLater(wait: Int?): String = wait?.let { "Puoi riprovare fra ${waitWords(it)}." } ?: "Puoi riprovare più tardi."
+
+  /**
+   * Un'attesa breve, al secondo: «40 s», «1 min», «1 min 15 s». La usano la frase, la riga del conto («Riprovo fra …») e la
+   * riga di stato dell'attesa dell'engine.
+   */
+  fun waitWords(seconds: Int): String {
+    if (seconds < 60) return "$seconds s"
+    val minutes = seconds / 60
+    val rest = seconds % 60
+    return if (rest == 0) "$minutes min" else "$minutes min $rest s"
   }
 
   /** Le frasi degli altri casi, quelle di sempre ripulite. */
@@ -161,7 +185,7 @@ object AriaFailures {
     FailureKind.MICROPHONE -> "Il microfono non è disponibile: chiudi l'app che lo sta usando."
     FailureKind.TRANSCRIPTION -> "Non sono riuscita a trascrivere: riprova."
     // Questi tre hanno il loro caso; qui solo se qualcuno chiama con un caso costruito a mano.
-    FailureKind.RATE_LIMITED -> "${who ?: "Il servizio"} è al limite: riprova più tardi."
+    FailureKind.RATE_LIMITED -> "${who ?: "Il servizio"} è al limite. Puoi riprovare più tardi."
     FailureKind.UNAUTHORIZED -> "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
     FailureKind.NETWORK -> "Niente rete: controlla la connessione. La domanda resta qui."
     FailureKind.UNKNOWN -> "Qualcosa è andato storto."
@@ -191,7 +215,7 @@ object AriaFailures {
   private fun retryHint(message: String): Int? =
     AiErrorMapper.parseRetryAfter(emptyMap(), null, message)?.let { kotlin.math.ceil(it).toInt() }
 
-  private fun names(providers: List<ProviderId>): String {
+  private fun names(providers: Collection<ProviderId>): String {
     val labels = providers.map { it.label }
     return if (labels.size <= 1) labels.joinToString() else labels.dropLast(1).joinToString(", ") + " e " + labels.last()
   }

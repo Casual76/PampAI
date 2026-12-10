@@ -74,6 +74,27 @@ class ModelTipTest {
     assertFalse(f.vm.modelTip.value)
   }
 
+  /** Giro 1 (Opus 5) · Il consiglio resta per la visita della chat dove e' comparso: aprendone un'altra non c'e'. */
+  @Test
+  fun tipStaysOnlyInItsChat() {
+    val f = fixture(answers = 5)
+    assertTrue(f.vm.modelTip.value)
+    f.vm.onModelTipShown()
+    f.aiSettings.value = AiSettings(modelStyle = AiModelStyleChoice(tipShown = true))
+    assertTrue("resta nella chat A", f.vm.modelTip.value)
+    f.vm.open(2L)
+    assertFalse("nella chat B non c'e'", f.vm.modelTip.value)
+  }
+
+  /** Giro 1 (Opus 5) · Mai nelle chat temporanee. */
+  @Test
+  fun neverInTemporaryChat() {
+    val f = ChatVmFixture(context, temporary = true, aiSettings = MutableStateFlow(AiSettings(modelStyle = AiModelStyleChoice()))) { repo ->
+      coEvery { repo.answeredCount() } returns 9
+    }
+    assertFalse(f.vm.modelTip.value)
+  }
+
   @Test
   fun neverWhileWritingNorUnderMemoryCard() {
     val answers = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Risposta finita"))

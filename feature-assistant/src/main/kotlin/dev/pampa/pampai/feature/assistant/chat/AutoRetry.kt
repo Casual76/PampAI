@@ -96,8 +96,12 @@ internal class LiveQuestionFacts {
 data class AutoRetryCountdown(val messageId: Long, val secondsLeft: Int)
 
 /**
- * L'orologio del riprovo: conta i secondi, chiama [onTick] a ogni secondo che passa (per il `WaitTick`) e [onFire] a zero.
- * [pause] si inietta nelle prove (il conto vero e' di 75 s).
+ * L'orologio del riprovo: conta i secondi e chiama [onFire] a zero. [pause] si inietta nelle prove (il conto vero e' di 75 s).
+ *
+ * F12.pampai.6b1 (giro 1) · Il conto **si mette in pausa** quando la chat si ricrea (rotazione, tema chiaro/scuro, finestra
+ * allargata sul Tab: [hold]) e **riparte da dove era** quando la chat torna davanti ([resume]). Si ferma davvero solo con
+ * [cancel]. Niente tick a ogni secondo: decisione di Alessio del 10/12 (un tick quando l'attesa comincia e uno quando Aria
+ * riprova, li suona il `ChatViewModel`).
  */
 internal class AutoRetryClock(
   private val scope: CoroutineScope,
@@ -106,30 +110,54 @@ internal class AutoRetryClock(
   private val current = MutableStateFlow<AutoRetryCountdown?>(null)
   val state: StateFlow<AutoRetryCountdown?> = current.asStateFlow()
   private var job: Job? = null
+  private var fire: (() -> Unit)? = null
+  private var held = false
 
-  fun start(messageId: Long, seconds: Int, onTick: (Int) -> Unit, onFire: () -> Unit) {
+  fun start(messageId: Long, seconds: Int, onFire: () -> Unit) {
     cancel()
+    fire = onFire
     current.value = AutoRetryCountdown(messageId, seconds)
+    run(messageId, seconds)
+  }
+
+  private fun run(messageId: Long, seconds: Int) {
     job = scope.launch {
       var left = seconds
       while (left > 0) {
         pause(1_000L)
         left--
-        if (left > 0) {
-          current.value = AutoRetryCountdown(messageId, left)
-          onTick(left)
-        }
+        if (left > 0) current.value = AutoRetryCountdown(messageId, left)
       }
       current.value = null
       job = null
-      onFire()
+      val onFire = fire
+      fire = null
+      onFire?.invoke()
     }
   }
 
-  /** Ferma il conto: Annulla, una domanda nuova, l'uscita dalla chat, un tocco su «Riprova». */
+  /** La chat si sta ricreando: il conto resta com'e', fermo, finche' non torna davanti ([resume]). */
+  fun hold() {
+    if (job == null) return
+    job?.cancel()
+    job = null
+    held = true
+  }
+
+  /** La chat e' di nuovo davanti: un conto messo in pausa riparte dal secondo dov'era. */
+  fun resume() {
+    if (!held) return
+    held = false
+    val countdown = current.value ?: return
+    run(countdown.messageId, countdown.secondsLeft)
+  }
+
+  /** Ferma il conto: Annulla, una domanda nuova, l'uscita vera dalla chat, un tocco su «Riprova». */
   fun cancel() {
     job?.cancel()
     job = null
+    held = false
+    fire = null
     current.value = null
   }
 }

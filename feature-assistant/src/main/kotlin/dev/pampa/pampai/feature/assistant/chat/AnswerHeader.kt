@@ -132,6 +132,11 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     },
     label = "answerHeader",
   ) { shown ->
+    // Giro 1 (Sonnet 6): la riga di stato e' una regione viva, ma durante un'attesa per un limite TalkBack la dice solo al
+    // primo secondo («Groq è al limite: riprovo fra 20 s»), non a ogni secondo; quando Aria riprova torna a parlare.
+    val waitSpeech = remember { WaitSpeech() }
+    val speaks = waitSpeech.speaks((shown as? AnswerHeaderState.Status)?.live)
+    val liveRegion = if (speaks) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
     when (shown) {
       is AnswerHeaderState.Status -> Row(
         verticalAlignment = Alignment.Top,
@@ -148,7 +153,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.CenterVertically).semantics { liveRegion = LiveRegionMode.Polite },
+            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion),
           )
         } else {
           // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
@@ -156,7 +161,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
             steps = shown.steps,
             working = true,
             modifier = Modifier.weight(1f),
-            headerModifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            headerModifier = liveRegion,
           )
         }
       }
@@ -168,6 +173,28 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
       )
       AnswerHeaderState.None -> Unit
     }
+  }
+}
+
+/**
+ * F12.pampai.6b1 (giro 1, Sonnet 6) · Quando la riga di stato parla a TalkBack: sempre, tranne durante un'attesa per un
+ * limite dopo il suo primo secondo. Un'attesa nuova (il conto che riparte piu' in alto) parla di nuovo.
+ */
+internal class WaitSpeech {
+  private var start: Int? = null
+
+  fun speaks(live: AssistantState?): Boolean {
+    val waiting = live as? AssistantState.WaitingRateLimit
+    if (waiting == null) {
+      start = null
+      return true
+    }
+    val first = start
+    if (first == null || waiting.secondsLeft > first) {
+      start = waiting.secondsLeft
+      return true
+    }
+    return waiting.secondsLeft == first
   }
 }
 

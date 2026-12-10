@@ -104,6 +104,22 @@ class CopioneLimitTest {
     }
   }
 
+  /** Giro 1 · I copioni per il collaudo degli errori: chiave rifiutata (401), rete assente, modello senza chiave. */
+  @Test
+  fun keyNetworkAndNoKeyScripts() = runBlocking {
+    val key = runCatching { scripted(Copione.CHIAVE).complete(ask()) }.exceptionOrNull()
+    assertTrue("$key", key is AiError.Unauthorized)
+    assertEquals(AriaFailureCase.KEY_REFUSED, AriaFailures.classify(FailureKind.UNAUTHORIZED, null, ProviderId.GROQ, key as AiError).case)
+    val network = runCatching { scripted(Copione.RETE).stream(ask()).toList() }.exceptionOrNull()
+    assertTrue("$network", network is AiError.Network)
+    val none = runCatching { scripted(Copione.SENZA_CHIAVE).complete(ask()) }.exceptionOrNull()
+    assertEquals(FailureKind.NO_KEYS, (none as dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure).kind)
+    assertTrue("«Apri le chiavi»", AriaFailures.classify(FailureKind.NO_KEYS).offersKeys)
+    assertEquals(Copione.SENZA_CHIAVE, Copione.of("senza_chiave"))
+    assertEquals(Copione.CHIAVE, Copione.of("chiave"))
+    assertEquals(Copione.RETE, Copione.of("rete"))
+  }
+
   @Test
   fun callCounterResetsOnScriptChange() = runBlocking {
     val provider = scripted(Copione.LIMITE)

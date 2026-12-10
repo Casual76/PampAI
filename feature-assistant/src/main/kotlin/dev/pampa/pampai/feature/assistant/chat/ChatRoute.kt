@@ -133,12 +133,16 @@ fun ChatRoute(
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val context = LocalContext.current
   val preparationLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
-  androidx.compose.runtime.DisposableEffect(viewModel, preparationLifecycle) {
+  androidx.compose.runtime.DisposableEffect(viewModel, preparationLifecycle, context) {
+    // Giro 1 (Opus 1, Sonnet 1): l'app non dichiara `configChanges`, quindi una rotazione (o il tema, o la finestra allargata
+    // sul Tab) ricrea l'attivita'. Quella non e' un'uscita dalla chat: il conto del riprovo da solo resta, in pausa.
+    val activity = context.findActivity()
+    val changing = { activity?.isChangingConfigurations == true }
     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-      if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onChatHidden()
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onChatHidden(changing())
     }
     preparationLifecycle.lifecycle.addObserver(observer)
-    onDispose { preparationLifecycle.lifecycle.removeObserver(observer); viewModel.onChatHidden() }
+    onDispose { preparationLifecycle.lifecycle.removeObserver(observer); viewModel.onChatHidden(changing()) }
   }
   val preparingVoice by viewModel.preparingVoice.collectAsStateWithLifecycle()
   val composerEpoch by viewModel.composerEpoch.collectAsStateWithLifecycle()
@@ -212,6 +216,8 @@ fun ChatRoute(
   // Il conto del riprovo da solo (§ 6.3): ogni item lo legge con un derivedStateOf, cosi' a ogni secondo si ricompone solo
   // la risposta che ce l'ha.
   val autoRetryState = viewModel.autoRetry.collectAsStateWithLifecycle()
+  // Giro 1 (Sonnet 4): i servizi gia' al limite per ogni domanda, anche nelle versioni sorelle che non si vedono.
+  val limitedState = viewModel.limitedProviders.collectAsStateWithLifecycle()
   // F12.pampai.6b1 (§ 5.2): il consiglio del modello, una volta, e la scelta guidata in un foglio.
   val modelTip by viewModel.modelTip.collectAsStateWithLifecycle()
   var styleGuide by remember { mutableStateOf(false) }
@@ -409,8 +415,10 @@ fun ChatRoute(
           // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
           // stesso item (con il crossfade di MessageSlot) e la lista non salta.
           item(key = slotKey(message), contentType = message.role) {
-            // La versione viva che nasce (la risposta di «Rigenera») taglia; le frecce sfumano (§ 3.1).
-            MessageSlot(message, cut = message.id == liveId) { shown ->
+            // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1). Giro 1:
+            // il taglio dipende dal messaggio, non da `liveId`, quindi la prima freccia dopo «Rigenera» sfuma e la risposta di
+            // prima non si ricrea quando parte la domanda dopo.
+            MessageSlot(message, cut = slotCuts(message)) { shown ->
               when (shown.role) {
                 MessageRole.USER -> UserBubble(
                   shown,
@@ -436,6 +444,7 @@ fun ChatRoute(
                     pending = state.pending,
                     actions = answerActions,
                     autoRetry = countdown,
+                    limited = limitedState.value[shown.parentId].orEmpty(),
                     liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
                     tip = if (modelTip && shown.id == modelTipMessageId(state.messages, state.live)) ({
                       ModelTip(state, onShown = viewModel::onModelTipShown, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
@@ -519,6 +528,20 @@ private class LiveAnchor {
  * `Answering` (Room puo' chiuderla un attimo prima che il runtime pubblichi `Done`). Mai il
  * lavoro della domanda dopo: quello, finche' la sua risposta non e' su disco, non e' di nessuno.
  */
+/**
+ * F12.pampai.6b1 (§ 3.1, giro 1) · Il posto di [message] taglia (niente crossfade) quando ci arriva una versione che sta
+ * nascendo: la risposta di «Rigenera», ancora `PENDING` o `STREAMING`. Le versioni gia' scritte (le frecce ‹ ›) sfumano.
+ */
+internal fun slotCuts(message: Message): Boolean =
+  message.status == MessageStatus.PENDING || message.status == MessageStatus.STREAMING
+
+/** L'attivita' dietro un contesto (anche dentro un `ContextWrapper`), per sapere se si sta ricreando. */
+private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+  is android.app.Activity -> this
+  is android.content.ContextWrapper -> baseContext.findActivity()
+  else -> null
+}
+
 private fun liveFor(message: Message, live: AssistantState?, liveId: Long?): AssistantState? {
   if (live == null || message.id != liveId) return null
   val open = message.status == MessageStatus.PENDING || message.status == MessageStatus.STREAMING

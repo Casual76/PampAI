@@ -25,6 +25,8 @@ class ReplyTickerTest {
       val runner = backgroundScope.launch {
         runReplyTicks(texts, ReplyTicker(), immediate, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
       }
+      // Il giro guarda gia' quando arriva il primo pezzo (il suo primo valore, il testo di adesso, e' vuoto).
+      testScheduler.runCurrent()
       val answer = sampleAnswer(chars)
       var shown = ""
       for (piece in answer.chunked(12)) {
@@ -49,6 +51,40 @@ class ReplyTickerTest {
       assertTrue("finestra da $at: $inWindow tick", inWindow <= 12)
     }
     ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
+  }
+
+  /**
+   * Giro 1 (Sonnet M1) · Il tetto **e il pavimento**: con una risposta al passo di Groq i tick vanno al ritmo pieno, uno ogni
+   * 84 ms. Se il distacco minimo salisse (100 o 120 ms) i tick in 5 s scenderebbero sotto i 55 e la media sopra i 90 ms.
+   */
+  @Test
+  fun groqPaceTicksAtFullRate() {
+    val (ticks, lastPiece) = groqTicks()
+    val during = ticks.filter { it in 250L..lastPiece }
+    val seconds = (lastPiece - 250L) / 1_000.0
+    assertTrue("almeno 11 al secondo: ${during.size} in $seconds s", during.size >= (seconds * 11).toInt())
+    val gaps = during.zipWithNext { a, b -> b - a }
+    assertTrue("media ${gaps.average()} ms", gaps.average() <= 90.0)
+    assertEquals("il passo piu' corto e' 84 ms", 84L, gaps.min())
+  }
+
+  /** Giro 1 (Sonnet 7) · Il testo che c'e' gia' quando il giro comincia (la chat ricomposta a meta' risposta) non suona. */
+  @Test
+  fun textAlreadyShownDoesNotTick() {
+    val ticks = mutableListOf<Long>()
+    runTest {
+      val texts = MutableStateFlow<String?>(sampleAnswer(600))
+      val runner = backgroundScope.launch {
+        runReplyTicks(texts, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
+      }
+      delay(1_000)
+      assertTrue("niente raffica a vuoto: $ticks", ticks.isEmpty())
+      texts.value = texts.value + " e poi"
+      delay(1_000)
+      runner.cancel()
+    }
+    assertTrue("solo i caratteri arrivati dopo («e poi»): $ticks", ticks.size in 1..4)
+    assertTrue("dopo il ritardo dell'arrivo: $ticks", ticks.first() >= 1_250)
   }
 
   @Test

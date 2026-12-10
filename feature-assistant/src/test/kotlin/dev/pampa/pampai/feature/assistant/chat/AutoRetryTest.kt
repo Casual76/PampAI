@@ -15,7 +15,6 @@ import dev.pampa.pampai.core.assistant.chat.AriaFailureCase
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.receipts.ToolReceipt
-import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -201,14 +200,72 @@ class AutoRetryTest {
     }
   }
 
-  /** La domanda riprovata passa da `regenerate`, cioe' dall'`AskInput` del motore, che ha sempre la validazione stretta. */
+  /**
+   * Giro 1 (Opus 9, Sonnet B) · Il riprovo da solo manda **la stessa domanda** di un tocco su «Riprova» (stessa ancora, stessa
+   * politica del modello, stessa ricerca da riprendere): una prova sull'oggetto, non sul sorgente. Che quella strada abbia
+   * la validazione stretta degli strumenti lo prova `StrictToolExecutionTest` sul motore vero, anche con «Rigenera».
+   */
   @Test
-  fun retriedAskKeepsStrictToolExecution() {
-    val engine = File("../core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/runtime/AssistantEngine.kt").readText()
-    val ask = engine.substringAfter("val input = AskInput(", "").ifEmpty { engine.substringAfter("AskInput(") }
-    assertTrue("l'AskInput della chat ha strictToolExecution = true", "strictToolExecution = true," in ask.take(4_000))
-    val vm = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatViewModel.kt").readText()
-    assertTrue("il riprovo da solo chiama la strada di «Riprova»", "regenerateNow(message)" in vm.substringAfter("private fun considerAutoRetry"))
+  fun autoRetrySendsTheRetryRequest() = runBlocking {
+    val f = fixture()
+    fail(f, limit(75))
+    tick(75)
+    withTimeout(2_000) { while (f.submitted.isEmpty()) kotlinx.coroutines.delay(5) }
+    val g = fixture()
+    fail(g, limit(75))
+    g.vm.regenerate(g.messages.value.last()).join()
+    assertEquals("il riprovo da solo e' la domanda di «Riprova»", g.submitted.single(), f.submitted.single())
+    assertEquals(Anchor.Regenerate(11), f.submitted.single().anchor)
+  }
+
+  /** Giro 1 (Opus 1, Sonnet 1) · Ruotare il tablet a meta' conto: il conto resta, riparte da dov'era, e a zero riprova. */
+  @Test
+  fun rotationKeepsTheCountdown() = runBlocking {
+    val f = fixture()
+    fail(f, limit(75))
+    tick(5)
+    assertEquals(70, f.vm.autoRetry.value?.secondsLeft)
+    f.vm.onChatHidden(changingConfigurations = true)
+    assertEquals("la rotazione non toglie il conto", AutoRetryCountdown(11, 70), f.vm.autoRetry.value)
+    f.vm.onChatVisible()
+    tick(1)
+    assertEquals(69, f.vm.autoRetry.value?.secondsLeft)
+    tick(69)
+    withTimeout(2_000) { while (f.submitted.isEmpty()) kotlinx.coroutines.delay(5) }
+    assertEquals(Anchor.Regenerate(11), f.submitted.single().anchor)
+  }
+
+  /** Giro 1 (Sonnet 1) · Uscire davvero ferma il conto, ma non consuma l'unico riprovo: la prossima volta riparte. */
+  @Test
+  fun leavingDoesNotSpendTheRetry() = runBlocking {
+    val f = fixture()
+    fail(f, limit(75))
+    f.vm.onChatHidden()
+    assertNull(f.vm.autoRetry.value)
+    f.vm.onChatVisible()
+    f.vm.regenerate(f.messages.value.last()).join()
+    fail(f, limit(75))
+    assertEquals("il riprovo non era partito: c'e' ancora", AutoRetryCountdown(11, 75), f.vm.autoRetry.value)
+  }
+
+  /** «Annulla» e' una scelta della persona: per quella domanda il riprovo da solo non torna. */
+  @Test
+  fun cancelSpendsTheRetry() = runBlocking {
+    val f = fixture()
+    fail(f, limit(75))
+    f.vm.cancelAutoRetry()
+    f.vm.regenerate(f.messages.value.last()).join()
+    fail(f, limit(75))
+    assertNull(f.vm.autoRetry.value)
+  }
+
+  /** Giro 1 (Opus 6) · Se l'ultima risposta di Aria non e' quella fallita, niente conto sotto una risposta di prima. */
+  @Test
+  fun onlyTheAnswerJustFailedCountsDown() {
+    val f = fixture()
+    f.messages.value = f.messages.value + ChatVmFixture.question(12).copy(parentId = 11) + ChatVmFixture.answer(13, 12, "Fatto")
+    fail(f, limit(75))
+    assertNull(f.vm.autoRetry.value)
   }
 
   private companion object {

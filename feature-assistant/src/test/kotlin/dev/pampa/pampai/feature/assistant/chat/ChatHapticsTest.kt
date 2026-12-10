@@ -78,10 +78,17 @@ class ChatHapticsTest {
     for (left in 3 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
     f.runtimeState.value = AssistantState.SwitchingProvider("Domanda", ProviderId.GROQ, ProviderId.GEMINI)
     f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.PROVIDER, null, null, null, provider = ProviderId.GEMINI)
-    assertEquals(
-      listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.ProviderSwitched, FluidHapticEvent.Error),
-      events,
-    )
+    // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo; qui finisce col cambio di servizio, che
+    // ha il suo colpo.
+    assertEquals(listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.ProviderSwitched, FluidHapticEvent.Error), events)
+    events.clear()
+
+    // L'engine aspetta e riprova lo stesso servizio: un tick quando comincia, uno quando riprova.
+    f.runtimeState.value = working()
+    for (left in 3 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    f.runtimeState.value = answering("Eccomi")
+    f.runtimeState.value = done()
+    assertEquals(listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.WaitTick, FluidHapticEvent.ReplyReady), events)
     events.clear()
 
     f.runtimeState.value = working()
@@ -143,8 +150,9 @@ class ChatHapticsTest {
     }
   }
 
+  /** Decisione del 10/12: il conto del riprovo da solo da' un tick quando comincia e uno quando Aria riprova, non a ogni secondo. */
   @Test
-  fun autoRetryCountdownTicksEverySecond() {
+  fun autoRetryTicksAtStartAndRetry() {
     val f = ChatVmFixture(context)
     val seconds = Channel<Unit>(Channel.UNLIMITED)
     f.vm.autoRetryPause = { seconds.receive() }
@@ -154,9 +162,48 @@ class ChatHapticsTest {
     val error = AiErrorMapper.map(429, mapOf("retry-after" to listOf("75")), """{"error":{"message":"requests per minute (RPM)"}}""")
     f.runtimeState.value = working()
     f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.RATE_LIMITED, error, 75, null, provider = ProviderId.GROQ)
+    assertEquals(listOf(FluidHapticEvent.Error, FluidHapticEvent.WaitTick), events)
     events.clear()
-    repeat(3) { seconds.trySend(Unit) }
-    assertEquals(List(3) { FluidHapticEvent.WaitTick }, events)
+    repeat(74) { seconds.trySend(Unit) }
+    assertTrue("nessun tick a ogni secondo: $events", events.isEmpty())
+    seconds.trySend(Unit)
+    assertEquals("Aria riprova: un tick", listOf(FluidHapticEvent.WaitTick), events)
+  }
+
+  /** Giro 1 (Opus 7) · Un «Si'» seguito da un'azione fallita non zittisce l'azione fidata che viene dopo. */
+  @Test
+  fun yesThenFailedActionKeepsTheNext() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING))
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.AwaitingConfirmation("Domanda", PendingConfirmation(3L, "Imposto la sveglia", null), ProviderId.GROQ)
+    f.vm.resolve(3L, confirmed = true)
+    f.runtimeState.value = working()
+    f.messages.value = listOf(ChatVmFixture.question(10), answerWith(receipt("op-sveglia", ToolOutcome.ERROR)))
+    f.messages.value = listOf(ChatVmFixture.question(10), answerWith(receipt("op-sveglia", ToolOutcome.ERROR), receipt("op-promemoria", ToolOutcome.COMPLETED)))
+    assertEquals("il «Si'» e poi l'azione fidata", listOf(FluidHapticEvent.ActionConfirmed, FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /**
+   * Giro 1 (Opus 8) · Tornare in una chat finita senza `reset()` (una notifica, l'overlay che passa la mano): il primo stato
+   * della conversazione riaperta non suona.
+   */
+  @Test
+  fun backToFinishedChatWithoutReset() {
+    val f = ChatVmFixture(context)
+    val events = record(f)
+    f.runtimeState.value = working()
+    f.runtimeState.value = done()
+    assertEquals(listOf(FluidHapticEvent.ReplyReady), events)
+    events.clear()
+    f.showConversation(2L)
+    f.showConversation(1L)
+    assertTrue("$events", events.isEmpty())
+    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.NETWORK, null, null, null)
+    f.showConversation(2L)
+    f.showConversation(1L)
+    assertEquals("solo l'errore vero, una volta", listOf(FluidHapticEvent.Error), events)
   }
 
   private fun answerWith(vararg receipts: ToolReceipt): Message =

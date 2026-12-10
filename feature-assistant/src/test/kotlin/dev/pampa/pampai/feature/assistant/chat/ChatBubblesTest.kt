@@ -1,6 +1,7 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -178,6 +180,106 @@ class ChatBubblesTest {
     rule.mainClock.advanceTimeByFrame()
     if (texts("Risposta nuova") > 0) crossfade++
     assertTrue("le frecce sfumano", crossfade > 0)
+  }
+
+  /** Il contenuto di prova di un posto: il testo, e uno stato ricordato dentro (come «Ci ho lavorato» aperto). */
+  @androidx.compose.runtime.Composable
+  private fun Remembering(shown: dev.pampa.pampai.core.assistant.db.Message) {
+    var open by androidx.compose.runtime.remember { mutableStateOf(false) }
+    androidx.compose.material3.Text(
+      shown.text + if (open) " · aperto" else "",
+      Modifier.clickable { open = true },
+    )
+  }
+
+  /**
+   * Giro 1 (Opus 3, Sonnet 2) · La strada vera di «Rigenera» col taglio deciso dal messaggio ([slotCuts]): la versione che
+   * nasce taglia; finita, **la prima freccia ‹ › sfuma** (prima scattava), e lo stato dentro la risposta (il blocco «Ci ho
+   * lavorato» aperto) resta quando la risposta smette di essere viva.
+   */
+  @Test
+  fun regenerateThenFirstArrowFades() {
+    var message by mutableStateOf(ChatVmFixture.answer(11, 10, "Risposta vecchia"))
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        MessageSlot(message, cut = slotCuts(message)) { shown -> Remembering(shown) }
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    var together = 0
+    change { message = ChatVmFixture.answer(12, 10, "Risposta nuova", status = MessageStatus.STREAMING) }
+    repeat(20) {
+      rule.mainClock.advanceTimeByFrame()
+      if (texts("Risposta vecchia") > 0 && texts("Risposta nuova") > 0) together++
+    }
+    assertEquals("«Rigenera»: mai le due insieme", 0, together)
+    rule.onNodeWithText("Risposta nuova").performClick()
+    rule.mainClock.advanceTimeByFrame()
+    change { message = ChatVmFixture.answer(12, 10, "Risposta nuova") }
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals("la risposta finita non si ricrea: lo stato dentro resta", 1, texts("Risposta nuova · aperto"))
+    var crossfade = 0
+    change { message = ChatVmFixture.answer(11, 10, "Risposta vecchia") }
+    repeat(6) {
+      rule.mainClock.advanceTimeByFrame()
+      if (texts("Risposta vecchia") > 0 && texts("Risposta nuova · aperto") > 0) crossfade++
+    }
+    assertTrue("la prima freccia dopo «Rigenera» sfuma", crossfade > 0)
+  }
+
+  private fun liveRegions() =
+    rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.LiveRegion), useUnmergedTree = true).fetchSemanticsNodes().size
+
+  /**
+   * Giro 1 (Sonnet 6, M6) · La riga di stato e' una regione viva (TalkBack la dice), ma durante un'attesa per un limite
+   * parla solo al primo secondo: poi il numero scende soltanto a schermo. Quando Aria riprova torna a parlare.
+   */
+  @Test
+  fun waitIsSpokenOnceNotEverySecond() {
+    var live by mutableStateOf<AssistantState>(AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT))
+    // La Perla piccola e' animata mentre Aria lavora: l'orologio va a mano, la pagina non sarebbe mai «ferma».
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val step = ChatSteps.stepOf(live) { null }!!
+        AnswerHeader(AnswerHeaderState.Status(step.line, live, listOf(step)))
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    assertTrue("al lavoro parla", liveRegions() > 0)
+    change { live = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 20) }
+    rule.mainClock.advanceTimeBy(100)
+    assertTrue("l'attesa comincia: parla", liveRegions() > 0)
+    change { live = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 19) }
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals("un secondo dopo: zitta", 0, liveRegions())
+    change { live = AssistantState.Working("Domanda", 2, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT) }
+    rule.mainClock.advanceTimeBy(100)
+    assertTrue("Aria riprova: parla", liveRegions() > 0)
+  }
+
+  /** Giro 1 (Sonnet 5 e 6) · Il conto del riprovo: TalkBack lo dice una volta, con una frase ferma; «Annulla» dice cosa annulla. */
+  @Test
+  fun autoRetrySpokenOnceAndCancelIsClear() {
+    var countdown by mutableStateOf(AutoRetryCountdown(11, 75))
+    var cancelled = 0
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        FailureActionRow(null, null, countdown, enabled = true, onUse = {}, onKeys = {}, onCancel = { cancelled++ })
+      }
+    }
+    rule.waitForIdle()
+    val spoken = { rule.onNodeWithTag(AUTO_RETRY_TAG, useUnmergedTree = true).fetchSemanticsNode().config }
+    assertEquals(listOf(autoRetrySpoken(75)), spoken()[SemanticsProperties.ContentDescription])
+    assertEquals(androidx.compose.ui.semantics.LiveRegionMode.Polite, spoken()[SemanticsProperties.LiveRegion])
+    assertEquals("Riprovo da sola fra 1 min 15 s. Puoi annullare.", autoRetrySpoken(75))
+    assertEquals("Riprovo fra 1 min 14 s", autoRetryLine(74))
+    countdown = AutoRetryCountdown(11, 74)
+    rule.waitForIdle()
+    assertEquals("la frase non cambia a ogni secondo", listOf(autoRetrySpoken(75)), spoken()[SemanticsProperties.ContentDescription])
+    rule.onNode(androidx.compose.ui.test.hasContentDescription(AUTO_RETRY_CANCEL)).performClick()
+    assertEquals(1, cancelled)
   }
 
   @Test

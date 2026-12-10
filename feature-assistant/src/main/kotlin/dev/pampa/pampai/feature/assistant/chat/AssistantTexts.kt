@@ -20,11 +20,15 @@ object AssistantTexts {
    * Con solo il tipo, il servizio e l'attesa il limite e' «di tipo non noto» (frase neutra); chi ha l'errore o il
    * `Run.failure` passa da [AriaFailures.classify] e chiama l'altra [failure].
    */
-  fun failure(kind: FailureKind, retryAfterSec: Int? = null, provider: ProviderId? = null, tried: List<ProviderId> = emptyList()): String =
-    AriaFailures.text(AriaFailures.classify(kind, retryAfterSec, provider), tried)
+  fun failure(kind: FailureKind, retryAfterSec: Int? = null, provider: ProviderId? = null, limited: Collection<ProviderId> = emptyList()): String =
+    AriaFailures.text(AriaFailures.classify(kind, retryAfterSec, provider), limited)
 
-  /** La frase di un fallimento gia' classificato; [tried] i servizi per cui e' passata la domanda. */
-  fun failure(failure: AriaFailure, tried: List<ProviderId> = emptyList()): String = AriaFailures.text(failure, tried)
+  /**
+   * La frase di un fallimento gia' classificato; [limited] gli altri servizi gia' al limite per la domanda ([limited]),
+   * [autoRetrying] vero quando sotto c'e' il conto del riprovo da solo (la frase allora non ridice l'attesa).
+   */
+  fun failure(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), autoRetrying: Boolean = false): String =
+    AriaFailures.text(failure, limited, autoRetrying)
 
   /**
    * Il fallimento in due o tre parole, per il titolo di una riga del foglio "Dettagli": la frase
@@ -54,7 +58,7 @@ object AssistantTexts {
       val base = AssistantNotifications.statusFor(state.statusKey, state.tier)
       if (state.statusExtra > 0) "$base (+${state.statusExtra})" else base
     }
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} è al limite: riprovo fra ${state.secondsLeft} s"
+    is AssistantState.WaitingRateLimit -> "${state.provider.label} è al limite: riprovo fra ${AriaFailures.waitWords(state.secondsLeft)}"
     is AssistantState.SwitchingProvider -> state.reason?.let { "${state.from.label} ${reasonText(it)}: passo a ${state.to.label}…" } ?: "Passo a ${state.to.label}…"
     is AssistantState.Answering -> "Rispondo…"
     is AssistantState.AwaitingConfirmation -> "Serve una conferma"
@@ -81,6 +85,13 @@ object AssistantTexts {
     SwitchReason.EMPTY_ANSWER -> "ha dato una risposta vuota"
     SwitchReason.PARSE -> "ha risposto in modo illeggibile"
   }
+
+  /**
+   * F12.pampai.6b1 (giro 1, Sonnet 4) · I servizi che una domanda ha lasciato perche' erano **al limite** (i cambi con
+   * `RATE_LIMITED`): solo loro contano per «Sono al limite X e Y». Un cambio per un altro motivo (server, tempo) no.
+   */
+  fun limited(switches: List<ProviderSwitch>): List<ProviderId> =
+    switches.filter { it.reason == SwitchReason.RATE_LIMITED }.map { it.from }.distinct()
 
   /** I servizi per cui una domanda e' passata, in ordine e senza doppioni, dai suoi cambi. */
   fun tried(switches: List<ProviderSwitch>): List<ProviderId> =

@@ -482,14 +482,25 @@ class ChatViewModel @Inject constructor(
   internal var autoRetryPause: suspend (Long) -> Unit = { delay(it) }
   private val retryClock = AutoRetryClock(viewModelScope) { autoRetryPause(it) }
 
-  /** Le domande gia' riprovate da sole (l'id della domanda): una volta sola per domanda. */
+  /**
+   * Le domande il cui riprovo da solo e' gia' andato (l'id della domanda): una volta sola per domanda. Giro 1: si segna
+   * quando il riprovo scatta davvero, o quando la persona tocca «Annulla»; un conto fermato da una rotazione, dall'app che va
+   * dietro o da un'altra conversazione non lo consuma.
+   */
   private val retriedQuestions = HashSet<Long>()
+
+  /** La domanda del conto in corso, per segnarla con «Annulla». */
+  private var countdownQuestion: Long? = null
 
   /** F12.pampai.6b1 (§ 6.3) · Il conto del riprovo da solo sotto la risposta fallita, o null. */
   val autoRetry: StateFlow<AutoRetryCountdown?> get() = retryClock.state
 
-  /** «Annulla» sotto il conto del riprovo. */
-  fun cancelAutoRetry() = retryClock.cancel()
+  /** «Annulla» sotto il conto del riprovo: la persona non vuole il riprovo, e per questa domanda non riparte. */
+  fun cancelAutoRetry() {
+    countdownQuestion?.let { retriedQuestions += it }
+    countdownQuestion = null
+    retryClock.cancel()
+  }
 
   /**
    * Una risposta appena fallita: se e' un limite che l'engine non ha aspettato (§ 6.3), parte il conto e a zero la stessa
@@ -505,8 +516,10 @@ class ChatViewModel @Inject constructor(
     // Senza un limite da riprovare non serve nemmeno leggere il messaggio.
     if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
     viewModelScope.launch {
+      // Giro 1 (Opus 6): l'ultima risposta di Aria, e solo se e' lei quella fallita. Mai una risposta fallita di prima: il
+      // conto partirebbe sotto di lei e «Riprova» aprirebbe un ramo nuovo nella conversazione.
       val message = runCatching { conversations.observeMessages(conversationId).first() }.getOrNull()
-        ?.lastOrNull { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.FAILED } ?: return@launch
+        ?.lastOrNull { it.role == MessageRole.ASSISTANT }?.takeIf { it.status == MessageStatus.FAILED } ?: return@launch
       val questionId = message.parentId ?: message.id
       val registry = registryHolder.catalog.value.registry
       val acted = asked || message.receipts.isNotEmpty() || tools.any { registry.find(it)?.isAction == true }
@@ -514,16 +527,19 @@ class ChatViewModel @Inject constructor(
       val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return@launch
       // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
       if (runtime.state.value !is AssistantState.Failed) return@launch
-      retriedQuestions += questionId
-      retryClock.start(message.id, seconds, onTick = { onAutoRetryTick() }, onFire = {
-        if (chatVisible && runtime.activeConversationId.value == conversationId && !runtime.isBusy) regenerateNow(message)
+      countdownQuestion = questionId
+      retryClock.start(message.id, seconds, onFire = {
+        countdownQuestion = null
+        if (chatVisible && runtime.activeConversationId.value == conversationId && !runtime.isBusy) {
+          retriedQuestions += questionId
+          // Decisione del 10/12: un tick quando Aria riprova.
+          emitHaptic(FluidHapticEvent.WaitTick)
+          regenerateNow(message)
+        }
       })
+      // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo.
+      emitHaptic(FluidHapticEvent.WaitTick)
     }
-  }
-
-  /** Un secondo del conto del riprovo: un `WaitTick`, come le attese dell'engine (§ 7.1). */
-  private fun onAutoRetryTick() {
-    emitHaptic(FluidHapticEvent.WaitTick)
   }
 
   /**
@@ -563,8 +579,17 @@ class ChatViewModel @Inject constructor(
   private val answeredOnOpen = MutableStateFlow(0)
   private val tipHere = MutableStateFlow(false)
   private val tipClosed = MutableStateFlow(false)
-  val modelTip: StateFlow<Boolean> = combine(settingsStore.settings.map { it.modelStyle }, answeredOnOpen, tipHere, tipClosed) { choice, answers, here, closed ->
-    !closed && (here || dev.antigravity.fluidengine.aiui.chat.FluidModelTip.shouldShow(choice, answers))
+
+  /** Giro 1 (Opus 5): mai nelle chat temporanee (quella aperta, o la prossima scelta dal menu «+»). */
+  private val temporaryOpen = combine(runtime.activeConversationId, temporaryNext) { id, next -> id to next }
+    .flatMapLatest { (id, next) ->
+      if (id == null) kotlinx.coroutines.flow.flowOf(next)
+      else conversations.observeConversation(id).map { it?.temporary ?: next }
+    }
+    .distinctUntilChanged()
+
+  val modelTip: StateFlow<Boolean> = combine(settingsStore.settings.map { it.modelStyle }, answeredOnOpen, tipHere, tipClosed, temporaryOpen) { choice, answers, here, closed, temporary ->
+    !closed && !temporary && (here || dev.antigravity.fluidengine.aiui.chat.FluidModelTip.shouldShow(choice, answers))
   }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
   /** Il consiglio e' comparso: si segna una volta (`tipShown`), e resta li' finche' non lo si tocca. */
@@ -585,8 +610,46 @@ class ChatViewModel @Inject constructor(
     dev.pampa.pampai.feature.assistant.settings.applyModelStyleNow(choice, settingsStore, keyStore, catalogs, pampaiSettings)
   }
 
-  /** I «Si'» del foglio della conferma in questa domanda: la ricevuta della stessa azione non suona una seconda volta. */
+  /**
+   * I «Si'» del foglio della conferma in questa domanda che aspettano la loro ricevuta. Giro 1 (Opus 7): la prima ricevuta
+   * nuova di una scrittura dopo il «Si'» e' quella dell'azione confermata (il registro scrive la ricevuta **prima** di
+   * eseguire lo strumento): da li' quell'operazione non suona piu', qualunque sia l'esito. Cosi' un «Si'» seguito da
+   * un'azione fallita non zittisce l'azione fidata dopo.
+   */
   private var confirmedActions = 0
+
+  /**
+   * Giro 1 (Sonnet 4) · I servizi che sono gia' stati al limite per una domanda (l'id della domanda), dalle risposte fallite e
+   * dai cambi di servizio salvati della conversazione aperta, anche delle versioni sorelle che non si vedono. Serve a
+   * «Usa ‹servizio›» (che non propone un servizio gia' al limite) e alla frase «Sono al limite X e Y» (solo se e' vero).
+   */
+  val limitedProviders: StateFlow<Map<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>>> = run {
+    val parents = HashMap<Long, Message>()
+    runtime.activeConversationId.flatMapLatest { id ->
+      if (id == null) kotlinx.coroutines.flow.flowOf(emptyMap())
+      else conversations.observeRuns(id).map { runs -> limitedByQuestion(runs, parents) }
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+  }
+
+  private suspend fun limitedByQuestion(runs: List<Run>, parents: HashMap<Long, Message>): Map<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>> {
+    val out = HashMap<Long, MutableSet<dev.antigravity.fluidengine.ai.provider.ProviderId>>()
+    for (run in runs) {
+      val switched = run.switches.filter { it.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED }.map { it.from }
+      val failure = run.failure
+      if (switched.isEmpty() && failure == null) continue
+      // La risposta del run, per la sua domanda e il suo esito: si legge una volta sola quando e' chiusa.
+      val message = parents[run.messageId] ?: runCatching { conversations.message(run.messageId) }.getOrNull()?.also {
+        if (it.status == MessageStatus.DONE || it.status == MessageStatus.FAILED || it.status == MessageStatus.CANCELLED) parents[run.messageId] = it
+      } ?: continue
+      val question = message.parentId ?: continue
+      val limited = out.getOrPut(question) { LinkedHashSet() }
+      limited += switched
+      val kind = message.failureKind
+      val provider = failure?.provider ?: run.provider
+      if (kind != null && provider != null && AriaFailures.classify(kind, failure, provider).isLimit) limited += provider
+    }
+    return out.filterValues { it.isNotEmpty() }
+  }
 
   init {
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
@@ -613,15 +676,32 @@ class ChatViewModel @Inject constructor(
     // non ha aspettato. Il primo stato visto quando il ViewModel nasce non conta: una risposta fallita prima non riparte.
     viewModelScope.launch {
       var previous: AssistantState? = null
-      ownedState.collect { current ->
-        val events = tracker.onState(current)
-        if (previous != null) events.forEach { emitHaptic(it) }
-        if (current.isBusy && previous?.isBusy != true) confirmedActions = 0
-        facts.onState(current)
-        if (current.isBusy) retryClock.cancel()
-        if (current is AssistantState.Failed && previous?.isBusy == true) considerAutoRetry(current)
-        previous = current
-      }
+      var seenApp: Long? = null
+      var first = true
+      combine(runtime.state, runtime.liveTrack) { s, track -> (if (owns(track, s)) s else AssistantState.Idle) to track.app }
+        .distinctUntilChanged()
+        .collect { (current, app) ->
+          // Giro 1 (Opus 8): il primo stato di una conversazione appena aperta (da qualunque strada: cassetto, notifica,
+          // overlay, con o senza `reset()`) arriva al tracker in silenzio, come il primo stato quando il ViewModel nasce:
+          // tornando in una chat finita o fallita non si rivibra. Una chat nuova che nasce a meta' domanda (da nessun id al
+          // suo) e' la stessa conversazione.
+          val switched = !first && app != seenApp && !(seenApp == null && current.isBusy)
+          val before = if (switched) null else previous
+          // L'engine da' un `WaitTick` a ogni secondo d'attesa: decisione del 10/12, uno quando comincia e uno quando Aria
+          // riprova ([waitTicks]).
+          val events = tracker.onState(current).filter { it != FluidHapticEvent.WaitTick }
+          if (!first && !switched) {
+            events.forEach { emitHaptic(it) }
+            waitTicks(before, current).forEach { emitHaptic(it) }
+          }
+          first = false
+          seenApp = app
+          if (current.isBusy && before?.isBusy != true) confirmedActions = 0
+          facts.onState(current)
+          if (current.isBusy) retryClock.cancel()
+          if (current is AssistantState.Failed && before?.isBusy == true) considerAutoRetry(current)
+          previous = current
+        }
     }
     // F12.pampai.6b1 (R-10) · Un'azione fatta senza foglio (una sveglia, un promemoria, un'«azione fidata»): una ricevuta
     // nuova di una scrittura riuscita sulla risposta viva suona `ActionConfirmed`, una volta per azione, salvo se il «Si'»
@@ -632,21 +712,32 @@ class ChatViewModel @Inject constructor(
         .distinctUntilChanged()
         .collectLatest { id ->
           if (id == null) return@collectLatest
-          var known: Set<String>? = null
+          // Le operazioni che c'erano gia' (non suonano), quelle viste almeno una volta, e quelle gia' chiuse (suonate, o
+          // legate a un «Si'» del foglio).
+          var baseline: Set<String>? = null
+          val appeared = HashSet<String>()
+          val closed = HashSet<String>()
           runCatching {
             conversations.observeMessages(id).collect { messages ->
-              val receipts = messages.flatMap { it.receipts }
-              val seen = known
-              if (seen == null) {
-                known = receipts.mapTo(HashSet()) { it.operationId }
+              val writes = messages.flatMap { it.receipts }.filter { it.isWrite }
+              val before = baseline
+              if (before == null) {
+                baseline = writes.mapTo(HashSet()) { it.operationId }
                 return@collect
               }
-              val fresh = receipts.filter { it.isWrite && it.result.outcome in DoneOutcomes && it.operationId !in seen }
-                .map { it.operationId }.distinct()
-              if (fresh.isEmpty()) return@collect
-              known = seen + fresh
-              fresh.forEach {
-                if (confirmedActions > 0) confirmedActions-- else emitHaptic(FluidHapticEvent.ActionConfirmed)
+              for (receipt in writes.distinctBy { it.operationId }) {
+                val operation = receipt.operationId
+                if (operation in before || operation in closed) continue
+                if (appeared.add(operation) && confirmedActions > 0) {
+                  // La prima ricevuta nuova dopo un «Si'» e' quella della sua azione: il colpo l'ha gia' dato il «Si'».
+                  confirmedActions--
+                  closed += operation
+                  continue
+                }
+                if (receipt.result.outcome in DoneOutcomes) {
+                  closed += operation
+                  emitHaptic(FluidHapticEvent.ActionConfirmed)
+                }
               }
             }
           }
@@ -746,11 +837,23 @@ class ChatViewModel @Inject constructor(
     queuedAdmission.flush()
   }
 
-  /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso. */
-  fun onChatHidden() { chatVisible = false; textPreparationGeneration++; queuedAdmission.cancel(); voicePreparation.cancel(); retryClock.cancel() }
+  /**
+   * La chat va dietro (l'app esce, un'altra pagina, la chat si ricrea). Giro 1 (Opus 1, Sonnet 1): con
+   * [changingConfigurations] (rotazione, tema chiaro/scuro, finestra allargata) il conto del riprovo da solo si mette in
+   * pausa e riparte quando la chat torna davanti; solo un'uscita vera lo ferma.
+   */
+  fun onChatHidden(changingConfigurations: Boolean = false) {
+    chatVisible = false
+    textPreparationGeneration++
+    queuedAdmission.cancel()
+    voicePreparation.cancel()
+    if (changingConfigurations) retryClock.hold() else { countdownQuestion = null; retryClock.cancel() }
+  }
 
+  /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso; un conto in pausa riparte. */
   fun onChatVisible() {
     chatVisible = true
+    retryClock.resume()
     if (!runtime.isBusy) flushQueue(runtime.state.value)
   }
 
@@ -938,6 +1041,9 @@ class ChatViewModel @Inject constructor(
 
   fun newConversation() {
     retryClock.cancel()
+    countdownQuestion = null
+    // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato, quindi non torna.
+    tipHere.value = false
     val previousId = runtime.activeConversationId.value
     clearComposer()
     releaseQueue()
@@ -962,7 +1068,12 @@ class ChatViewModel @Inject constructor(
   }
 
   fun open(conversationId: Long) {
-    if (conversationId != runtime.activeConversationId.value) retryClock.cancel()
+    if (conversationId != runtime.activeConversationId.value) {
+      retryClock.cancel()
+      countdownQuestion = null
+      // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
+      tipHere.value = false
+    }
     viewModelScope.launch { plugin.value = conversations.conversation(conversationId)?.plugin }
     // Aprire un'altra conversazione e' lasciare quella di adesso: se era temporanea, sparisce. Il
     // lavoro in corso invece continua, come per "Nuova chat": aprire nell'app quella dell'overlay
@@ -1198,6 +1309,18 @@ class ChatViewModel @Inject constructor(
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
     private const val KEY_DRAFT_SOURCE = "draft_source"
+
+    /**
+     * F12.pampai.6b1 (decisione di Alessio del 10/12) · I tick di un'attesa per un limite dell'engine: **uno quando l'attesa
+     * comincia** e **uno quando Aria riprova** (dall'attesa a un altro stato al lavoro), mai uno a ogni secondo. Il cambio di
+     * servizio ha il suo `ProviderSwitched`, uno stop o un errore i loro colpi: niente tick in piu'.
+     */
+    internal fun waitTicks(before: AssistantState?, current: AssistantState): List<FluidHapticEvent> = when {
+      current is AssistantState.WaitingRateLimit && before !is AssistantState.WaitingRateLimit -> listOf(FluidHapticEvent.WaitTick)
+      before is AssistantState.WaitingRateLimit && current !is AssistantState.WaitingRateLimit && current.isBusy &&
+        current !is AssistantState.SwitchingProvider -> listOf(FluidHapticEvent.WaitTick)
+      else -> emptyList()
+    }
 
     /** Gli esiti di una scrittura riuscita (`ToolOutcome`). */
     private val DoneOutcomes = setOf(dev.antigravity.fluidengine.ai.tools.ToolOutcome.COMPLETED, dev.antigravity.fluidengine.ai.tools.ToolOutcome.ACCEPTED)

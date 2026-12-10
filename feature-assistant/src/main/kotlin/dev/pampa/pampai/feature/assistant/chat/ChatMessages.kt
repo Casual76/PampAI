@@ -32,6 +32,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -248,6 +252,11 @@ internal fun AssistantMessage(
   liveSteps: List<AiStatusStep> = emptyList(),
   /** F12.pampai.6b1 (§ 5.2) · Il consiglio del modello sotto questa risposta (dopo le card della memoria), o null. */
   tip: (@Composable () -> Unit)? = null,
+  /**
+   * Giro 1 (Sonnet 4) · Gli altri servizi gia' al limite per questa domanda, anche nelle versioni sorelle
+   * (`ChatViewModel.limitedProviders`): «Usa ‹servizio›» non li propone, e la frase li nomina solo se e' vero.
+   */
+  limited: Set<ProviderId> = emptySet(),
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -268,9 +277,13 @@ internal fun AssistantMessage(
   // Come finisce una risposta senza (o oltre) il suo testo; la tabella dei casi e' `fluidOutcomeLines`.
   // C3: il fallimento classificato (limite breve, del giorno, di tipo non noto, chiave, rete) e la sua frase, dalla
   // tabella unica di AriaFailures: la stessa della notifica.
-  val tried = AssistantTexts.tried(run?.switches.orEmpty())
+  // Giro 1: «Sono al limite X e Y» solo coi servizi davvero al limite; con il conto del riprovo sotto, la frase non ridice
+  // l'attesa (il numero che scende sta nella riga del conto).
+  val switches = run?.switches.orEmpty()
+  val limitedHere = remember(limited, switches) { (limited + AssistantTexts.limited(switches)).distinct() }
+  val tried = remember(switches, limitedHere) { (AssistantTexts.tried(switches) + limitedHere).distinct() }
   val failure = if (failed) ariaFailureOf(message, run, live, answering) else null
-  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, tried) }, failureKind, cancelled, live, message.status)
+  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, autoRetrying = autoRetry != null) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
   FluidAssistantBubble(
     text = shown,
@@ -429,13 +442,27 @@ internal fun FailureActionRow(
     verticalArrangement = Arrangement.spacedBy(4.dp),
   ) {
     if (autoRetry != null) {
+      // Giro 1 (Sonnet 6): TalkBack dice il riprovo una volta, quando il conto comincia, e non a ogni secondo: la regione
+      // viva ha una descrizione ferma (col tempo di partenza), il numero che scende si vede soltanto.
+      val spoken = remember(autoRetry.messageId) { autoRetrySpoken(autoRetry.secondsLeft) }
       Text(
-        text = "Riprovo fra ${autoRetry.secondsLeft} s",
+        text = autoRetryLine(autoRetry.secondsLeft),
         style = MaterialTheme.typography.bodyMedium,
         color = MaterialTheme.colorScheme.primary,
-        modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically).testTag(AUTO_RETRY_TAG),
+        modifier = Modifier
+          .align(androidx.compose.ui.Alignment.CenterVertically)
+          .testTag(AUTO_RETRY_TAG)
+          .clearAndSetSemantics {
+            contentDescription = spoken
+            liveRegion = LiveRegionMode.Polite
+          },
       )
-      FluidPillAction(Icons.Rounded.Close, "Annulla", onClick = onCancel)
+      FluidPillAction(
+        Icons.Rounded.Close,
+        "Annulla",
+        onClick = onCancel,
+        modifier = Modifier.semantics { contentDescription = AUTO_RETRY_CANCEL },
+      )
     }
     if (alternative != null) FluidPillAction(Icons.Rounded.SwapHoriz, "Usa ${alternative.label}", onClick = { onUse(alternative) }, enabled = enabled)
     if (keys) FluidPillAction(Icons.Rounded.Key, "Apri le chiavi", onClick = onKeys)
@@ -453,6 +480,16 @@ internal fun modelTipMessageId(messages: List<Message>, live: AssistantState?): 
   if (last.status != MessageStatus.DONE || last.text.isBlank() || last.memoryNotices.isNotEmpty()) return null
   return last.id
 }
+
+/** La riga del conto del riprovo da solo: «Riprovo fra 1 min 15 s». */
+internal fun autoRetryLine(secondsLeft: Int): String = "Riprovo fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(secondsLeft)}"
+
+/** Cosa dice TalkBack quando il conto comincia (una volta): il tempo di partenza e che si puo' annullare. */
+internal fun autoRetrySpoken(startSeconds: Int): String =
+  "Riprovo da sola fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(startSeconds)}. Puoi annullare."
+
+/** Il nome di «Annulla» per TalkBack: annulla il riprovo, non la domanda. */
+internal const val AUTO_RETRY_CANCEL = "Annulla il riprovo"
 
 /** Il tag della riga dei tasti di una risposta fallita. */
 internal const val FAILURE_ACTIONS_TAG = "chat-failure-actions"

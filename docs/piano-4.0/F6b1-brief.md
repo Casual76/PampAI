@@ -467,8 +467,8 @@ aggiunge **un** riprovo per quello che l'engine lascia:
   90 s**, oppure di qualunque durata fino a 90 s **dopo le due attese dell'engine**; la chat aperta e in primo piano;
   **nessuna azione** nella domanda fallita (nessuna ricevuta in `Message.receipts`, nessuna traccia con `ToolOutcome` di
   scrittura, nessuna conferma chiesta); **una volta sola** per domanda;
-- **come**: sotto la risposta fallita la riga «Riprovo fra 75 s» che conta all'indietro, con **Annulla** e un `WaitTick` al
-  secondo (§ 7.1); a zero, la stessa strada di «Riprova» (`viewModel.regenerate(message)`, `ChatViewModel.kt:890`), quindi
+- **come**: sotto la risposta fallita la riga «Riprovo fra 75 s» che conta all'indietro, con **Annulla** e un `WaitTick`
+  quando il conto comincia e uno quando Aria riprova (§ 7.5, decisione del 10/12); a zero, la stessa strada di «Riprova» (`viewModel.regenerate(message)`, `ChatViewModel.kt:890`), quindi
   con `strictToolExecution` e tutto il resto. Annulla, una domanda nuova, l'uscita dalla chat o un tocco su «Riprova»
   fermano il conto;
 - **mai** per il limite del giorno, una chiave rifiutata, senza rete, dopo un'azione, in una chat temporanea chiusa;
@@ -492,7 +492,7 @@ aggiunge **un** riprovo per quello che l'engine lascia:
 | un carattere che arriva | `FrequentTick`, **al più 12 al secondo, cioè uno ogni 84 ms** | PampAI (§ 7.2) |
 | la risposta è finita | `ReplyReady` | `FluidAssistantHapticTracker` |
 | un problema (errore, risposta fermata dal servizio) | `Error` | il tracker |
-| in attesa per un limite del servizio | `WaitTick`, uno al secondo | il tracker per `WaitingRateLimit`; PampAI per il conto del § 6.3 |
+| in attesa per un limite del servizio | `WaitTick`, **uno quando l'attesa comincia e uno quando Aria riprova** (§ 7.5) | PampAI: dagli stati `WaitingRateLimit` (il tracker ne darebbe uno al secondo) e dal conto del § 6.3 |
 | la riserva automatica ha cambiato servizio | `ProviderSwitched` | il tracker |
 | Stop | `Stop` | il tracker (`Cancelled`) |
 | un'azione fatta: il «Sì» nel foglio della conferma, o una ricevuta nuova di un'azione riuscita | `ActionConfirmed` (`Reject` al «No») | PampAI (sotto) |
@@ -562,6 +562,20 @@ riaccendere**.
   `Off`. Con `Auto` e «Riduci animazioni» acceso la riga lo dice: «Spenta perché nel telefono è acceso "Riduci
   animazioni": accendila qui per averla lo stesso». La `.9` la rimette nella pagina nuova; la `.20b` la fa cambiare dalla
   chat.
+
+### 7.5 La vibrazione durante un'attesa per un limite (decisione di Alessio, 10/12 notte)
+
+**Decisione di Alessio (10/12, notte):** durante un'attesa per un limite **niente tick ogni secondo**.
+
+- C'è **un tick quando l'attesa comincia** e **uno quando Aria riprova**. Vale per le attese dell'engine
+  (`WaitingRateLimit`: il primo stato d'attesa, e il passaggio dall'attesa a un altro stato al lavoro; se l'attesa finisce
+  con un cambio di servizio c'è il suo `ProviderSwitched`, con uno stop o un errore i loro colpi) e per il conto del riprovo
+  da solo del § 6.3 (quando parte e quando scatta).
+- **Anche questi due tick seguono l'interruttore «Vibrazione mentre scrive»** (§ 7.4, con DC-1b): spento (o `Auto` con
+  «Riduci animazioni» acceso) = nessuna vibrazione d'attesa.
+- **Fine risposta ed errori restano come sono** (sempre, anche con l'interruttore spento).
+- Il tick d'inizio del conto del § 6.3 cade subito dopo il colpo `Error` della risposta fallita: se i due sono a meno di
+  70 ms l'engine li fonde (`Merged` nel registro `AriaHaptics`), e si sente un colpo solo. Va bene così.
 
 ---
 

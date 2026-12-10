@@ -51,6 +51,22 @@ class AriaMarkdownTest {
     assertEquals("oltre gli ultimi 80 caratteri non si taglia", far, AriaMarkdown.shown(far, answering))
   }
 
+  /**
+   * Giro 1 (Sonnet M5) · La finestra resta di 80 caratteri: un `[[segue:…` lungo 60 caratteri, mentre arriva, non si vede in
+   * nessun suo punto. Se la finestra si accorciasse, il marcatore comparirebbe a meta'.
+   */
+  @Test
+  fun longOpenChipHiddenWhileArriving() {
+    val before = "Ecco la risposta. "
+    val marker = "[[segue:" + "Apri le impostazioni delle chiavi e controlla quella di Groq"
+    assertTrue(marker.length in 60..79)
+    for (end in 2..marker.length) {
+      val shown = AriaMarkdown.shown(before + marker.take(end), answering = true)
+      assertEquals("con ${marker.take(end)}", before, shown)
+    }
+    assertEquals(80, AriaMarkdown.OpenChipWindow)
+  }
+
   @Test
   fun arrivalLagsTwoHundredFifty() {
     assertEquals(250, AriaArrival.lagMillis)

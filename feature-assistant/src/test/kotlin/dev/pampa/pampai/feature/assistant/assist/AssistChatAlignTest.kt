@@ -94,6 +94,30 @@ class AssistChatAlignTest {
     assertFalse("niente piu' l'ambiente suo", "FluidAmbient(tone = FluidHeroTone.Primary)" in route.substringAfter("internal fun AssistFileChatScreen"))
   }
 
+  /** Giro 1 (Opus 4) · Con la pagina dietro (chi l'ha aperta e' tornato nella sua app) la fine della domanda non vibra. */
+  @Test
+  fun noHapticsWithThePageBehind() {
+    val trace = FluidHapticTrace()
+    val owner = object : androidx.lifecycle.LifecycleOwner {
+      val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this).also { it.currentState = androidx.lifecycle.Lifecycle.State.CREATED }
+      override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+    }
+    var state by mutableStateOf(ui(busy = true))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+          ProvideFluidHapticTrace(trace) {
+            AssistFileChatScreen(state = state, onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {})
+          }
+        }
+      }
+    }
+    rule.waitForIdle()
+    state = ui(busy = false)
+    rule.waitForIdle()
+    assertTrue("${trace.entries}", trace.entries.isEmpty())
+  }
+
   @Test
   fun hapticsOnBusyEndNeverOnMount() {
     val trace = FluidHapticTrace()

@@ -43,7 +43,7 @@ internal fun modelName(identity: ExactModel, catalogues: Map<ProviderId, ModelCa
 internal fun modelDetail(identity: ExactModel, images: ImageCapability, catalogues: Map<ProviderId, ModelCatalogue>): String {
   val info = catalogues[identity.provider]?.chat?.firstOrNull { it.id == identity.model }
   val traits = info?.let { FluidModelWords.traits(identity.provider, it, AriaModelStrings) }.orEmpty()
-  val cost = FluidModelWords.cost(info, quota = null, strings = AriaModelStrings)
+  val cost = modelCost(identity.provider, info)
   val imageLabel = when (images) {
     ImageCapability.YES -> "immagini supportate"
     ImageCapability.NO -> "senza immagini"
@@ -51,6 +51,23 @@ internal fun modelDetail(identity: ExactModel, images: ImageCapability, catalogu
   }
   return (traits + cost + imageLabel + "${identity.provider.id}/${identity.model}").joinToString(" · ")
 }
+
+/**
+ * F12.pampai.6b1 (giro 1, Sonnet 3) · Il prezzo a parole, **mai una gratuita' inventata**. Con un prezzo nel catalogo le parole
+ * dell'engine («Circa 0,3 centesimi a domanda»); un modello che il catalogo dice gratuito, o un modello del catalogo di Groq
+ * o di Gemini (la chiave gratuita ha un tetto al giorno: la stessa regola di `AiFileCost.of` dell'engine), «Gratis, con un
+ * tetto al giorno». Senza dati (catalogo non ancora caricato, modello fuori catalogo, servizio senza chiave, un modello di
+ * OpenRouter senza prezzo) [MODEL_PRICE_UNKNOWN].
+ */
+internal fun modelCost(provider: ProviderId, info: dev.antigravity.fluidengine.ai.provider.ModelInfo?): String = when {
+  info == null -> MODEL_PRICE_UNKNOWN
+  dev.antigravity.fluidengine.ai.provider.AiModelCost.centsPerQuestion(info) != null -> FluidModelWords.cost(info, quota = null, strings = AriaModelStrings)
+  info.free || provider == ProviderId.GROQ || provider == ProviderId.GEMINI -> AriaModelStrings.costFreeTier
+  else -> MODEL_PRICE_UNKNOWN
+}
+
+/** Il prezzo di un modello di cui non si sa niente. */
+internal const val MODEL_PRICE_UNKNOWN = "Prezzo non noto"
 
 /** The same catalog and explicit vision consent on both app and overlay. */
 @Composable

@@ -56,6 +56,18 @@ internal class ChatVmFixture(
 ) {
   val runtimeState = MutableStateFlow<AssistantState>(initial)
   val active = MutableStateFlow(conversationId)
+
+  /** Chi possiede lo stato vivo e quale conversazione mostra la chat: si cambia con [showConversation]. */
+  val track = MutableStateFlow(LiveTrack(conversationId, null, LiveOwner(Surface.APP, conversationId)))
+
+  /**
+   * La chat mostra un'altra conversazione senza passare dal ViewModel (una notifica, l'overlay che passa la mano): cambia
+   * solo quella aperta, il padrone dello stato vivo resta.
+   */
+  fun showConversation(id: Long?) {
+    active.value = id
+    track.value = track.value.copy(app = id)
+  }
   val messages = MutableStateFlow<List<Message>>(emptyList())
   val runs = MutableStateFlow<List<Run>>(emptyList())
   val pending = MutableStateFlow<PendingConfirmation?>(null)
@@ -86,7 +98,7 @@ internal class ChatVmFixture(
     every { rt.modelSelection } returns selection
     every { rt.state } returns runtimeState
     every { rt.activeConversationId } returns active
-    every { rt.liveTrack } answers { MutableStateFlow(LiveTrack(active.value, null, LiveOwner(Surface.APP, active.value))) }
+    every { rt.liveTrack } returns track
     every { rt.pendingConfirmation } returns pending
     every { rt.voiceEvents } returns MutableSharedFlow()
     every { rt.speaking } returns speaking

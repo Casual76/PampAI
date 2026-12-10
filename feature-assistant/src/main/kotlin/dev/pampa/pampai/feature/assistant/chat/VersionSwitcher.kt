@@ -16,8 +16,9 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.key
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -84,8 +85,8 @@ internal fun versionAccessibilityActions(version: Version?, enabled: Boolean, on
 
 /**
  * Il posto di un messaggio nella conversazione, che resta lo stesso quando se ne sceglie un'altra
- * versione: un crossfade dalla versione di prima a quella nuova, con la misura che scivola. La versione viva che nasce
- * (`cut`, la risposta rigenerata) invece taglia netto.
+ * versione: un crossfade dalla versione di prima a quella nuova, con la misura che scivola. La versione che nasce
+ * (`cut`, la risposta di «Rigenera» ancora da scrivere: [slotCuts]) invece taglia netto.
  *
  * E' la chiave dell'item a tenere ferma la lista (vedi [slotKey]); qui si decide solo *come* cambia
  * il contenuto, e cambia quando cambia l'id del messaggio. Il bersaglio della transizione e' l'id,
@@ -100,21 +101,27 @@ internal fun MessageSlot(message: Message, cut: Boolean = false, content: @Compo
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val seen = remember { HashMap<Long, Message>() }
   seen[message.id] = message
-  // F12.pampai.6b1 (C1, § 3.1): la versione che sta nascendo ([cut], la risposta di «Rigenera») taglia: la vecchia sparisce
-  // e la nuova parte dal vuoto, mai le due insieme. Le frecce ‹ › (una versione gia' scritta) sfumano come prima. Col moto
-  // ridotto il cambio e' immediato. Il taglio non passa da `AnimatedContent`: anche con le transizioni nulle tiene la
-  // versione che esce per il fotogramma della transizione (e quella nuova arriva un fotogramma dopo). Qui il posto cambia
-  // contenuto di colpo, con la chiave del messaggio.
-  if (reducedMotion || cut) {
-    key(message.id) { content(message) }
-    return
-  }
+  // Letto dentro le lambda di `AnimatedContent` sempre col valore di adesso: `AnimatedContent` tiene le lambda della
+  // composizione in cui un figlio e' entrato, e un valore catturato li' resterebbe quello di quando la versione nasceva.
+  val instant by rememberUpdatedState(reducedMotion || cut)
+  // F12.pampai.6b1 (C1, § 3.1; giro 1, Opus 3 e Sonnet 2): **un solo** `AnimatedContent` per tutte le strade, cosi' il
+  // contenuto di una versione non si ricrea mai quando cambia solo il modo (prima: il ramo «taglio» con la chiave e il ramo
+  // «crossfade», e passando dall'uno all'altro la risposta si ricreava da capo, «Ci ho lavorato» aperto si richiudeva e la
+  // prima freccia dopo «Rigenera» scattava). Il taglio: transizioni nulle **e** la versione che esce non si disegna nemmeno
+  // per il fotogramma della transizione, quindi mai le due insieme. Le frecce ‹ › (una versione gia' scritta) sfumano.
   AnimatedContent(
     targetState = message.id,
-    transitionSpec = { slotTransition() },
+    transitionSpec = { if (instant) slotCut() else slotTransition() },
     label = "messageSlot",
-  ) { id -> content(if (id == message.id) message else seen[id] ?: message) }
+  ) { id ->
+    // Una sola chiamata a `content`: con due (una per la versione che entra, una per quella che esce) la versione che esce
+    // si ricomporrebbe da capo, perdendo quello che ricorda.
+    val current = id == message.id
+    if (current || !instant) content(if (current) message else seen[id] ?: message)
+  }
 }
+
+private fun slotCut(): ContentTransform = ContentTransform(EnterTransition.None, ExitTransition.None, sizeTransform = null)
 
 private fun AnimatedContentTransitionScope<Long>.slotTransition(): ContentTransform =
   fadeIn(FluidMotion.crossFade()) togetherWith fadeOut(FluidMotion.crossFade()) using

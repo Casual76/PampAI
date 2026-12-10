@@ -11,8 +11,11 @@ package dev.pampa.pampai.feature.assistant.chat
  *   (200 ms) dall'arrivo. Cosi' i tick seguono quello che si vede, non quello che e' arrivato. L'attesa dell'ultima parola
  *   a meta' (`TailHoldMillis`) non si segue: va bene cosi'.
  * - Ne suona **al piu' uno ogni [minGapMillis]** (84 ms: 12 in ogni finestra di un secondo, 0…924 ms, il tredicesimo a
- *   1.008). I dovuti in piu' **si perdono**, non si accumulano: un dovuto che non trova posto entro [expireMillis] dalla sua
- *   ora sparisce, quindi finito di arrivare il testo i tick si fermano entro mezzo secondo.
+ *   1.008). I dovuti in piu' **si perdono**, non si accumulano: il tick che suona si porta via tutti i dovuti gia' passati,
+ *   quindi finito di arrivare il testo i tick si fermano entro mezzo secondo (l'ultimo dovuto e' al piu' 450 ms dopo
+ *   l'ultimo pezzo).
+ * - Il testo che c'era gia' quando si comincia a guardare ([skip]) non suona: una chat che si ricompone a meta' risposta
+ *   (rotazione, ritorno dalle impostazioni, l'interruttore toccato) non fa una raffica di tick a vuoto.
  * - Con [immediate] (testo intero, «Riduci animazioni» acceso e il tick riacceso dall'interruttore) i caratteri sono dovuti
  *   subito, senza il ritardo dell'arrivo.
  *
@@ -23,7 +26,6 @@ class ReplyTicker(
   private val spreadMillis: Long = SpreadMillis,
   private val staggerMillis: Long = StaggerMillis,
   private val minGapMillis: Long = MinGapMillis,
-  private val expireMillis: Long = ExpireMillis,
 ) {
   /** I tick dovuti, in ordine. Pochi alla volta: i vecchi escono appena passano. */
   private val due = ArrayDeque<Long>()
@@ -44,6 +46,11 @@ class ReplyTicker(
     for (i in 0 until count) due.addLast(start + i * step)
   }
 
+  /** Il testo che c'e' gia' quando si comincia a guardare: lo si segna come visto, senza tick. */
+  fun skip(text: String) {
+    seen = text
+  }
+
   /** La risposta e' finita o un'altra e' cominciata: niente piu' tick dovuti, e il testo visto si dimentica. */
   fun reset() {
     due.clear()
@@ -62,8 +69,6 @@ class ReplyTicker(
    * rappresenta tutti, e quelli scaduti senza posto si perdono.
    */
   fun poll(nowMillis: Long): Boolean {
-    // Prima si perdono i dovuti scaduti: non sono piu' «quello che si vede adesso».
-    while (due.isNotEmpty() && due.first() < nowMillis - expireMillis) due.removeFirst()
     if (due.isEmpty() || due.first() > nowMillis) return false
     val last = lastTickAt
     if (last != null && nowMillis - last < minGapMillis) return false
@@ -86,9 +91,6 @@ class ReplyTicker(
 
     /** Al piu' 12 tick al secondo: uno ogni 84 ms. */
     const val MinGapMillis: Long = 84L
-
-    /** Quanto un dovuto aspetta il suo posto prima di perdersi. */
-    const val ExpireMillis: Long = 40L
 
     /** I code point che non sono spazi. */
     fun visibleChars(text: String): Int {

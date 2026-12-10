@@ -52,7 +52,23 @@ enum class Copione(val wire: String) {
   LIMITE("limite"),
 
   /** F12.pampai.6b1 · Sempre un 429 «requests per day (RPD)» nella forma di Groq, con 7 minuti d'attesa: il limite del giorno. */
-  LIMITE_GIORNO("limite_giorno");
+  LIMITE_GIORNO("limite_giorno"),
+
+  /**
+   * F12.pampai.6b1 (giro 1) · Sempre un 401 nella forma di Groq, passato dal mapper dell'engine: «Groq ha rifiutato la
+   * chiave…» col tasto «Apri le chiavi».
+   */
+  CHIAVE("chiave"),
+
+  /** F12.pampai.6b1 (giro 1) · Sempre la rete che manca, prima di qualunque testo: «Niente rete…» e «Riprova». */
+  RETE("rete"),
+
+  /**
+   * F12.pampai.6b1 (giro 1) · Il modello senza chiave (`NO_KEYS`): «Nessuna chiave verificata…» col tasto «Apri le chiavi».
+   * Nell'app vera succede prima di chiamare il servizio; qui il servizio finto lo dice con lo stesso fallimento
+   * dell'orchestratore (`AssistantFailure(NO_KEYS)`), che l'engine lascia passare cosi' com'e'.
+   */
+  SENZA_CHIAVE("senza_chiave");
 
   companion object {
     fun of(wire: String?): Copione? = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() }
@@ -140,6 +156,9 @@ class ScriptedProvider(
     Copione.LIMITE_BREVE -> if (nextCall() == 1) throw limit(retryAfterSec = 20, body = MINUTE_BODY_20) else Step.Text(AFTER_LIMIT_TEXT)
     Copione.LIMITE -> if (nextCall() == 1) throw limit(retryAfterSec = 75, body = MINUTE_BODY_75) else Step.Text(AFTER_LIMIT_TEXT)
     Copione.LIMITE_GIORNO -> { nextCall(); throw limit(retryAfterSec = 432, body = DAY_BODY) }
+    Copione.CHIAVE -> throw AiErrorMapper.map(401, emptyMap(), KEY_BODY)
+    Copione.RETE -> throw AiError.Network("copione: niente rete")
+    Copione.SENZA_CHIAVE -> throw dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure(dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NO_KEYS, null)
     Copione.STRUMENTO -> {
       val result = request.messages.lastOrNull() as? Message.ToolResult
       if (result != null) {
@@ -185,6 +204,9 @@ class ScriptedProvider(
 
     /** Un 429 del giorno di Groq (contenuto inventato, forma vera), 7 minuti. */
     const val DAY_BODY = """{"error":{"message":"Rate limit reached for model `copione-modello` in organization `org_copione` service tier `on_demand` on requests per day (RPD): Limit 1000, Used 1000, Requested 1. Please try again in 7m12s.","type":"requests","code":"rate_limit_exceeded"}}"""
+
+    /** Un 401 di Groq (contenuto inventato, forma vera). */
+    const val KEY_BODY = """{"error":{"message":"Invalid API Key","type":"invalid_request_error","code":"invalid_api_key"}}"""
 
     /** Il testo del copione `lungo`: circa 4.000 caratteri, con un elenco, una tabella, un blocco di codice e un chip. */
     val LONG_TEXT: String = buildString {

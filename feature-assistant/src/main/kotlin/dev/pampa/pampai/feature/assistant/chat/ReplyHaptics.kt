@@ -31,7 +31,9 @@ import kotlinx.coroutines.withTimeoutOrNull
  * F12.pampai.6b1 (C10, DC-1, DC-1b, § 7) · L'aptica della risposta nella chat: un effetto accanto alla lista.
  *
  * - **Gli eventi** del `ChatViewModel` ([events]: fine, errore, attesa, cambio di servizio, stop, conferme, ascolto) suonano
- *   solo con la chat almeno `RESUMED` (fuori c'e' la notifica); anche con «Riduci animazioni» acceso (DC-1b).
+ *   solo con la chat almeno `RESUMED` (fuori c'e' la notifica); anche con «Riduci animazioni» acceso (DC-1b). Il
+ *   `WaitTick` dell'attesa per un limite (uno quando comincia, uno quando Aria riprova: decisione del 10/12) segue invece
+ *   l'interruttore, come il tick per carattere.
  * - **Il tick per carattere** ([answering], il testo di `Answering.partial`, null quando non risponde) passa da
  *   [ReplyTicker] e suona solo se l'interruttore lo vuole ([TypingHaptics.allowsTicks], DC-1b), la chat e' `RESUMED`, lo
  *   schermo e' acceso ([screenOn], letto al tick) e Aria non legge ad alta voce ([speaking]).
@@ -54,12 +56,15 @@ internal fun ReplyHaptics(
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val currentSpeaking by rememberUpdatedState(speaking)
   val currentScreenOn by rememberUpdatedState(screenOn)
+  val ticks = typing.allowsTicks(reducedMotion)
+  val currentTicks by rememberUpdatedState(ticks)
   LaunchedEffect(events, lifecycle, haptics) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      events.collect { haptics.play(it) }
+      // Decisione di Alessio (10/12): anche i due tick dell'attesa (quando comincia e quando Aria riprova) seguono
+      // l'interruttore «Vibrazione mentre scrive»: spento, nessuna vibrazione d'attesa.
+      events.collect { if (it != FluidHapticEvent.WaitTick || currentTicks) haptics.play(it) }
     }
   }
-  val ticks = typing.allowsTicks(reducedMotion)
   LaunchedEffect(answering, ticks, reducedMotion, lifecycle, haptics) {
     if (!ticks) return@LaunchedEffect
     runReplyTicks(
@@ -87,8 +92,16 @@ internal suspend fun runReplyTicks(
 ) = coroutineScope {
   val wake = Channel<Unit>(Channel.CONFLATED)
   launch {
+    // F12.pampai.6b1 (giro 1, Sonnet 7): il primo valore e' il testo di adesso, gia' sullo schermo (la chat si e' ricomposta
+    // a meta' risposta): si segna come visto, senza tick. Suonano solo i pezzi che arrivano dopo.
+    var first = true
     texts.collect { text ->
-      if (text == null) ticker.reset() else ticker.onText(text, clock(), immediate)
+      when {
+        text == null -> ticker.reset()
+        first -> ticker.skip(text)
+        else -> ticker.onText(text, clock(), immediate)
+      }
+      first = false
       wake.trySend(Unit)
     }
   }

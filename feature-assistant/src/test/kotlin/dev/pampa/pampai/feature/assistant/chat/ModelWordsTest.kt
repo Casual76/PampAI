@@ -42,8 +42,41 @@ class ModelWordsTest {
     val detail = modelDetail(qwen, ImageCapability.NO, catalogues)
     assertTrue(detail, detail.endsWith("groq/qwen/qwen3.8-27b"))
     assertTrue(detail, italian.traitThinks in detail)
-    assertTrue("il prezzo a parole, senza numeri inventati: $detail", italian.costFreeTier in detail || "centesim" in detail)
+    // Qwen sta nel catalogo di Groq, senza prezzo: la chiave gratuita di Groq ha un tetto al giorno (la regola dell'engine).
+    assertTrue("il prezzo a parole: $detail", italian.costFreeTier in detail)
   }
+
+  /**
+   * Giro 1 (Sonnet 3) · Un modello senza dati di prezzo non si dice «gratis»: catalogo non caricato, modello fuori catalogo,
+   * un modello di OpenRouter senza prezzo. Con un prezzo, le parole dell'engine; un modello che il catalogo dice gratuito,
+   * gratis.
+   */
+  @Test
+  fun noPriceDataIsNeverFree() {
+    listOf(
+      modelDetail(qwen, ImageCapability.NO, emptyMap()),
+      modelDetail(ExactModel(ProviderId.GROQ, "fuori-catalogo"), ImageCapability.NO, catalogues),
+      modelDetail(ExactModel(ProviderId.OPENROUTER, "vendor/senza-prezzo"), ImageCapability.NO, openRouter),
+    ).forEach { detail ->
+      assertFalse("niente gratuita' inventata: $detail", italian.costFreeTier in detail)
+      assertTrue(detail, MODEL_PRICE_UNKNOWN in detail)
+    }
+    val paid = modelDetail(ExactModel(ProviderId.OPENROUTER, "vendor/a-pagamento"), ImageCapability.NO, openRouter)
+    assertTrue(paid, "centesim" in paid)
+    val free = modelDetail(ExactModel(ProviderId.OPENROUTER, "vendor/gratuito:free"), ImageCapability.NO, openRouter)
+    assertTrue(free, italian.costFreeTier in free)
+  }
+
+  private val openRouter = mapOf(
+    ProviderId.OPENROUTER to ModelCatalogue(
+      chat = listOf(
+        ModelInfo("vendor/senza-prezzo", "Senza prezzo", ModelKind.CHAT),
+        ModelInfo("vendor/a-pagamento", "A pagamento", ModelKind.CHAT, pricePromptPerM = 0.5, priceCompletionPerM = 1.5),
+        ModelInfo("vendor/gratuito:free", "Gratuito", ModelKind.CHAT, free = true),
+      ),
+      stt = emptyList(),
+    ),
+  )
 
   @Test
   fun noProviderSlashModelInTheChip() {

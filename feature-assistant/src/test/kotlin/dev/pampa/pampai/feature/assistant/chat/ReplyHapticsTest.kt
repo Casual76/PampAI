@@ -111,6 +111,10 @@ class ReplyHapticsTest {
     ticks.forEachIndexed { i, at -> assertTrue(ticks.drop(i).takeWhile { it < at + 1_000 }.size <= 12) }
     ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
     assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+    // L'attesa per un limite (decisione del 10/12) segue l'interruttore: qui acceso, il suo tick suona.
+    events.tryEmit(FluidHapticEvent.WaitTick)
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals(1, trace.count(FluidHapticEvent.WaitTick))
   }
 
   @Test
@@ -119,6 +123,43 @@ class ReplyHapticsTest {
     answer()
     assertEquals(0, trace.count(FluidHapticEvent.FrequentTick))
     assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+    // Decisione del 10/12: interruttore spento, nessuna vibrazione d'attesa.
+    events.tryEmit(FluidHapticEvent.WaitTick)
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals(0, trace.count(FluidHapticEvent.WaitTick))
+  }
+
+  /** Giro 1 (Sonnet M4) · Una chat `STARTED` ma non davanti (un pannello sopra, la finestra non attiva) non vibra. */
+  @Test
+  fun startedButNotResumedPlaysNothing() {
+    val trace = mount(state = Lifecycle.State.STARTED)
+    answer(FluidHapticEvent.ReplyReady)
+    events.tryEmit(FluidHapticEvent.Error)
+    rule.mainClock.advanceTimeBy(100)
+    assertTrue("${trace.entries}", trace.entries.isEmpty())
+  }
+
+  /** Giro 1 (Sonnet M3) · Con «Riduci animazioni» e l'interruttore su `On` il testo compare intero: il tick parte subito. */
+  @Test
+  fun reducedMotionOnTicksAtOnce() {
+    val trace = mount(typing = TypingHaptics.On, reducedMotion = true)
+    val start = rule.mainClock.currentTime
+    texts.value = "Ciao a te"
+    rule.mainClock.advanceTimeBy(32)
+    val first = trace.entries.firstOrNull { it.event == FluidHapticEvent.FrequentTick }?.atMillis
+    assertTrue("il primo tick entro due fotogrammi, non dopo 250 ms: $first (da $start)", first != null && first - start <= 32)
+  }
+
+  /** Giro 1 (Sonnet 7) · La chat che si ricompone a meta' risposta (rotazione, impostazioni) non fa una raffica di tick. */
+  @Test
+  fun recomposedMidAnswerNoBurst() {
+    texts.value = "Una risposta gia' a meta', con parecchie parole sullo schermo da prima."
+    val trace = mount()
+    rule.mainClock.advanceTimeBy(600)
+    assertEquals("niente tick per il testo che c'era gia'", 0, trace.count(FluidHapticEvent.FrequentTick))
+    texts.value = texts.value + " Poi arriva altro."
+    rule.mainClock.advanceTimeBy(600)
+    assertTrue("i pezzi nuovi suonano", trace.count(FluidHapticEvent.FrequentTick) > 0)
   }
 
   @Test

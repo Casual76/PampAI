@@ -70,6 +70,8 @@ class UiCorrectionsTest {
         options = listOf(ModelOption(model, "Text fixture", ImageCapability.NO), ModelOption(vision, "Vision fixture", ImageCapability.YES)),
         last = ModelPolicy(model), recent = listOf(vision.key))
     }
+    // Giro 1 (Opus 9): il chip dice il nome umano, mai il codice `provider / model`.
+    rule.onNodeWithContentDescription("Modello: groq / text-fixture").assertDoesNotExist()
     rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Modello della conversazione").assertIsDisplayed()
     rule.onNode(hasSetTextAction()).performTextInput("Vision")

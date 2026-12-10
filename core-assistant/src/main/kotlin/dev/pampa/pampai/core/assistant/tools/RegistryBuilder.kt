@@ -29,7 +29,6 @@ import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
-/** Un catalogo montato: il registry, il router costruito su di esso, le righe per il prompt, le regole del pre-router. */
 /**
  * F12.pampai.6b1 · L'app collegata a cui appartiene uno strumento: il pacchetto (per l'icona nella riga di stato) e il nome.
  * Null per gli strumenti di PampAI stessi (telefono, web, calcolo), che hanno il glifo.
@@ -41,6 +40,7 @@ fun MountedCatalog.toolApp(name: String): dev.antigravity.fluidengine.ai.orchest
 /** F12.pampai.6b1 · Il pacchetto di un'app collegata dal suo nome (quello che le tracce salvano, `PampaiToolTrace.app`). */
 fun MountedCatalog.appPackage(label: String): String? = rawSets.firstOrNull { it.catalog.appLabel == label }?.catalog?.packageName
 
+/** Un catalogo montato: il registry, il router costruito su di esso, le righe per il prompt, le regole del pre-router. */
 class MountedCatalog(
   val registry: ToolRegistry<PampaiToolContext>,
   val router: AiRouter,
