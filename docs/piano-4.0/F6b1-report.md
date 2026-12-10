@@ -798,11 +798,12 @@ stessa espressione che prima stava ripetuta nei quattro posti). Le eccezioni pas
 
 ### 13.2 La guardia: `verificaMetodiDex<Variante>`
 
-In `app/build.gradle` (in fondo): dopo ogni `assembleDebug`, `assembleProva` e `assembleRelease` il compito
-`verificaMetodiDex<Variante>` apre l'APK, legge i `classes*.dex` direttamente dal formato (classe `DexMethodSizes`, Groovy
-senza strumenti esterni: va uguale su Windows e sulla VM), scrive i 15 metodi piu' grandi in
-`app/build/reports/dex-metodi/<variante>.txt` e **ferma la build** se uno supera **60.000 unita'**. La soglia si cambia con
-`-Ppampai.dexMethodLimit=<unita'>`. Si lancia anche da solo:
+In `app/build.gradle` (in fondo): dopo ogni `assemble<Variante>`, `install<Variante>` e `bundle<Variante>` (debug, `prova`,
+release) il compito `verificaMetodiDex<Variante>` apre l'APK, legge i `classes*.dex` direttamente dal formato (classe
+`DexMethodSizes`, Groovy senza strumenti esterni: va uguale su Windows e sulla VM), scrive i 15 metodi piu' grandi (e i piu'
+grandi di PampAI) in `app/build/reports/dex-metodi/<variante>.txt` e **ferma la build** con due soglie: **60.000 unita'** per
+tutto l'APK, librerie comprese (`-Ppampai.dexMethodLimit=<unita'>`), e **20.000 unita'** solo per i metodi delle classi
+`Ldev/pampa/` (`-Ppampai.dexMethodLimitApp=<unita'>`). Si lancia anche da solo:
 
 ```
 ./gradlew :app:verificaMetodiDexDebug
@@ -811,7 +812,9 @@ senza strumenti esterni: va uguale su Windows e sulla VM), scrive i 15 metodi pi
 Provata tutte e due le strade: nel lotto `pampai-6b1-d1-dopo-apk` passa (debug 28.949, `prova` 11.044, sotto 60.000); nel
 lotto `pampai-6b1-d1-guardia-rossa` con `-Ppampai.dexMethodLimit=20000` cade con «28,949 unita' … FPREngine.<clinit> …
 supera 20000 unita' di codice … spezzalo in funzioni piu' piccole». Costa pochi secondi. Non gira nella suite delle prove
-(`testDebugUnitTest` non costruisce l'APK), ma gira in ogni APK che si installa, quindi prima di ogni collaudo.
+(`testDebugUnitTest` non costruisce l'APK): gira con `assemble`, `install` e `bundle` di ogni variante. **Non** gira se un APK
+si installa a mano con `adb install` dalla cartella `outputs`: dopo una guardia rossa l'APK e' gia' in `outputs/apk/<variante>/`
+e non va installato (R2 del verbale di verifica).
 
 ### 13.3 Gli altri difetti (D2–D7)
 
@@ -884,3 +887,7 @@ Guardie: Room resta a v14 (`PAMPAI_DB_VERSION = 14`); nel diff nessun `engine/` 
 - **Il fuoco della finestra** si perde anche con la tendina delle notifiche abbassata o con un dialogo di sistema sopra la
   chat (un permesso): in quei momenti la risposta che arriva non vibra. E' coerente con la regola decisa. I fogli e i
   pop-up di PampAI (`FluidGlassModalPortal`) stanno nella stessa finestra della chat e non cambiano niente.
+
+### 13.8 Le tre rifiniture del verbale di verifica (R1, R2, R3)
+
+Verbale: `revisioni/F6b1-verifica-crash-opus.md`. **R1:** `AnswerFailureBranchesTest` (4 prove, `core-assistant`) passa da `AssistantEngine.execute` vero: 429 (`RATE_LIMITED`, `LIMIT_SHORT`, riga `failed` con codice 429), 401 (`UNAUTHORIZED`, `KEY_REFUSED`, riga con codice 401), errore generico (`UNKNOWN`, stato `Failed`, messaggio `FAILED`), risposta fermata a meta' (stato `Cancelled` col parziale, messaggio `CANCELLED`, riga `cancelled`); `src/main` non toccato. **R2:** la guardia e' attaccata anche a `install<Variante>` e `bundle<Variante>` (§ 13.2 corretto). **R3:** seconda soglia di 20.000 unita' per le classi `Ldev/pampa/` (`-Ppampai.dexMethodLimitApp`), `tasks.named(Spec)` al posto di `tasks.matching`; provata con soglia 5.000: cade su `ResearchRunner.runTranche` (11.280). Suite (lotto `pampai-6b1-r123-suite`, PASS, con `assembleDebug`): 1.517 prove, 0 fallite (1.028 + 359 + 130; erano 1.513, +4 nuove); il piu' grande di PampAI oggi e' `runTranche`, 11.280 < 20.000.

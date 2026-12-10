@@ -187,10 +187,14 @@ dependencies {
 // F12.pampai.6b1 (D1 del collaudo sull'emulatore) · La guardia sui metodi enormi. `AssistantEngine.answer` era diventato,
 // nel dex della `debug`, un `invokeSuspend` di 197.866 unita' di codice (899 registri, 1.067 blocchi catch): l'interprete
 // di ART cadeva («Unexpected instruction: unused-eb») alla prima risposta d'errore HTTP, 5 volte su 5. Dopo ogni
-// `assemble<Variante>` (debug, prova e release) questo controllo legge i `classes*.dex` dell'APK, scrive i 15 metodi piu'
-// grandi in `build/reports/dex-metodi/<variante>.txt` e ferma la build se uno supera la soglia: 60.000 unita' di serie,
-// oppure `-Ppampai.dexMethodLimit=<unita'>`. Si lancia anche da solo: `./gradlew :app:verificaMetodiDexDebug`.
+// `assemble<Variante>`, `install<Variante>` e `bundle<Variante>` (debug, prova e release) questo controllo legge i
+// `classes*.dex` dell'APK, scrive i 15 metodi piu' grandi in `build/reports/dex-metodi/<variante>.txt` e ferma la build
+// con due soglie (R2 e R3 del verbale di verifica):
+//  - 60.000 unita' per tutto l'APK, librerie comprese (`-Ppampai.dexMethodLimit=<unita'>`);
+//  - 20.000 unita' solo per i metodi delle classi `Ldev/pampa/`, il codice di PampAI (`-Ppampai.dexMethodLimitApp=<unita'>`).
+// Si lancia anche da solo: `./gradlew :app:verificaMetodiDexDebug`.
 def dexMethodLimit = Integer.parseInt(providers.gradleProperty('pampai.dexMethodLimit').orNull ?: '60000')
+def dexMethodLimitApp = Integer.parseInt(providers.gradleProperty('pampai.dexMethodLimitApp').orNull ?: '20000')
 
 androidComponents.onVariants(androidComponents.selector().all(), { variant ->
   def suffix = variant.name.capitalize()
@@ -198,26 +202,38 @@ androidComponents.onVariants(androidComponents.selector().all(), { variant ->
   def report = layout.buildDirectory.file("reports/dex-metodi/${variant.name}.txt")
   def check = tasks.register("verificaMetodiDex${suffix}") {
     group = 'verification'
-    description = "PampAI: nessun metodo del dex della ${variant.name} supera ${dexMethodLimit} unita' di codice (D1, F12.pampai.6b1)."
+    description = "PampAI: nessun metodo del dex della ${variant.name} supera ${dexMethodLimit} unita' di codice, e nessuno di Ldev/pampa/ supera ${dexMethodLimitApp} (D1, F12.pampai.6b1)."
     inputs.dir(apkDir)
     inputs.property('limite', dexMethodLimit)
+    inputs.property('limiteApp', dexMethodLimitApp)
     outputs.file(report)
     doLast {
       File apk = apkDir.get().asFile.listFiles().find { it.name.endsWith('.apk') }
       if (apk == null) throw new GradleException("verificaMetodiDex${suffix}: nessun APK in ${apkDir.get().asFile}")
-      List<DexMethodSizes.Method> top = DexMethodSizes.largest(apk, 15)
+      Map<String, List<DexMethodSizes.Method>> found = DexMethodSizes.scan(apk, 15, DexMethodSizes.APP_PREFIX)
+      List<DexMethodSizes.Method> top = found.all
+      List<DexMethodSizes.Method> topApp = found.app
       File out = report.get().asFile
       out.parentFile.mkdirs()
-      out.text = "I metodi piu' grandi di ${apk.name} (soglia ${dexMethodLimit} unita' di codice da 16 bit)\n\n" + top.join('\n') + '\n'
+      out.text = "I metodi piu' grandi di ${apk.name} (soglia ${dexMethodLimit} unita' di codice da 16 bit)\n\n" + top.join('\n') + '\n' +
+        "\nI metodi piu' grandi di PampAI, classi ${DexMethodSizes.APP_PREFIX}* (soglia ${dexMethodLimitApp})\n\n" + topApp.join('\n') + '\n'
       if (!top.isEmpty() && top[0].units > dexMethodLimit) {
         throw new GradleException("verificaMetodiDex${suffix}: ${top[0]} supera ${dexMethodLimit} unita' di codice. " +
           "Un metodo cosi' grande fa cadere l'interprete di ART (D1 di F12.pampai.6b1): spezzalo in funzioni piu' piccole. " +
           "L'elenco completo e' in ${out}.")
       }
-      logger.lifecycle("verificaMetodiDex${suffix}: il metodo piu' grande e' ${top.isEmpty() ? 'nessuno' : top[0]} (soglia ${dexMethodLimit})")
+      if (!topApp.isEmpty() && topApp[0].units > dexMethodLimitApp) {
+        throw new GradleException("verificaMetodiDex${suffix}: ${topApp[0]} supera ${dexMethodLimitApp} unita' di codice, la soglia per il codice di PampAI (${DexMethodSizes.APP_PREFIX}*; per tutto l'APK la soglia e' ${dexMethodLimit}). " +
+          "Un metodo cosi' grande e' a rischio per l'interprete di ART (D1 di F12.pampai.6b1): spezzalo in funzioni piu' piccole. " +
+          "L'elenco completo e' in ${out}.")
+      }
+      logger.lifecycle("verificaMetodiDex${suffix}: il metodo piu' grande e' ${top.isEmpty() ? 'nessuno' : top[0]} (soglia ${dexMethodLimit}); il piu' grande di PampAI e' ${topApp.isEmpty() ? 'nessuno' : topApp[0]} (soglia ${dexMethodLimitApp})")
     }
   }
-  tasks.matching { it.name == "assemble${suffix}".toString() }.configureEach { dependsOn(check) }
+  // R2: la guardia gira anche con `install<Variante>` e `bundle<Variante>`, non solo con `assemble<Variante>`.
+  // R3: `named(Spec)` sceglie per nome senza preparare tutti gli altri task di `:app`.
+  def guarded = ["assemble${suffix}".toString(), "install${suffix}".toString(), "bundle${suffix}".toString()]
+  tasks.named({ String taskName -> taskName in guarded } as Spec<String>).configureEach { dependsOn(check) }
 } as Action)
 
 /**
@@ -234,28 +250,41 @@ class DexMethodSizes {
     int registers
     String name
     String dex
+    boolean app
 
     String toString() { String.format(Locale.ROOT, "%,d unita' (%d catch, %d registri) %s [%s]", units, tries, registers, name, dex) }
   }
 
+  /** Le classi di PampAI: i loro metodi hanno una soglia piu' severa di quella delle librerie. */
+  static final String APP_PREFIX = 'Ldev/pampa/'
+
   /** I [count] metodi piu' grandi di tutto l'APK, dal piu' grande. */
   static List<Method> largest(File apk, int count) {
+    return scan(apk, count, APP_PREFIX).all
+  }
+
+  /**
+   * I [count] metodi piu' grandi di tutto l'APK (`all`) e, fra quelli delle classi che iniziano con [prefix], i [count]
+   * piu' grandi (`app`). Un solo giro sui `classes*.dex`.
+   */
+  static Map<String, List<Method>> scan(File apk, int count, String prefix) {
     List<Method> all = new ArrayList<>()
     java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)
     try {
       for (java.util.zip.ZipEntry entry : Collections.list(zip.entries())) {
         if (!(entry.name ==~ /classes\d*\.dex/)) continue
         byte[] bytes = zip.getInputStream(entry).bytes
-        all.addAll(largestIn(java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN), entry.name, count))
+        all.addAll(largestIn(java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN), entry.name, count, prefix))
       }
     } finally {
       zip.close()
     }
     all.sort { Method a, Method b -> Long.compare(b.units, a.units) }
-    return all.take(count)
+    List<Method> app = all.findAll { Method m -> m.app }
+    return [all: all.take(count), app: app.take(count)]
   }
 
-  private static List<Method> largestIn(java.nio.ByteBuffer dex, String dexName, int count) {
+  private static List<Method> largestIn(java.nio.ByteBuffer dex, String dexName, int count, String prefix) {
     int classDefs = dex.getInt(0x60)
     int classDefsOff = dex.getInt(0x64)
     List<long[]> found = new ArrayList<>()
@@ -263,6 +292,8 @@ class DexMethodSizes {
     for (int c = 0; c < classDefs; c++) {
       int data = dex.getInt(classDefsOff + c * 32 + 24)
       if (data == 0) continue
+      int typeIndex = dex.getInt(classDefsOff + c * 32)
+      long isApp = string(dex, dex.getInt(dex.getInt(0x44) + typeIndex * 4)).startsWith(prefix) ? 1L : 0L
       pos[0] = data
       long staticFields = uleb(dex, pos)
       long instanceFields = uleb(dex, pos)
@@ -281,14 +312,17 @@ class DexMethodSizes {
           int code = (int) uleb(dex, pos)
           if (code == 0) continue
           long units = Integer.toUnsignedLong(dex.getInt(code + 12))
-          found.add([units, index, (long) Short.toUnsignedInt(dex.getShort(code + 6)), (long) Short.toUnsignedInt(dex.getShort(code))] as long[])
+          found.add([units, index, (long) Short.toUnsignedInt(dex.getShort(code + 6)), (long) Short.toUnsignedInt(dex.getShort(code)), isApp] as long[])
         }
       }
     }
     found.sort { long[] a, long[] b -> Long.compare(b[0], a[0]) }
     List<Method> top = new ArrayList<>()
-    for (long[] f : found.take(count)) {
-      top.add(new Method(units: f[0], tries: (int) f[2], registers: (int) f[3], name: methodName(dex, (int) f[1]), dex: dexName))
+    // I piu' grandi in assoluto e i piu' grandi di PampAI: due elenchi, senza doppioni.
+    Set<long[]> chosen = new LinkedHashSet<>(found.take(count))
+    chosen.addAll(found.findAll { long[] f -> f[4] == 1L }.take(count))
+    for (long[] f : chosen) {
+      top.add(new Method(units: f[0], tries: (int) f[2], registers: (int) f[3], name: methodName(dex, (int) f[1]), dex: dexName, app: f[4] == 1L))
     }
     return top
   }
