@@ -1096,7 +1096,11 @@ class AssistantEngine @Inject constructor(
     if (fencedFail) run.savedConversationId?.let { memoryConversations.remove(it) }
     val partial = if (fencedFail) null else (run.live.value as? AssistantState.Answering)?.partial
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
-    val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
+    // Correzioni dopo il collaudo (riga 3): l'istante in cui le domande tornano (l'ora del fallimento piu' l'attesa detta dal
+    // servizio), salvato col run: la frase del limite del giorno lo rilegge uguale da viva e salvata.
+    val waitSec = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error).retryAfterSec
+    val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage,
+      retryAtMillis = waitSec?.let { System.currentTimeMillis() + it * 1_000L })
     run.turn?.let { started -> closeFailed(started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList()) }
     run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
     // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.

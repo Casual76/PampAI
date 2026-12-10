@@ -127,6 +127,8 @@ internal class ChatVmFixture(
   val aiSettingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->
     every { s.settings } returns aiSettings
     coEvery { s.current() } answers { aiSettings.value }
+    // Lo stile scritto si rilegge dallo stesso «archivio» (le prove del consiglio ricreano il ViewModel su di lui).
+    coEvery { s.setModelStyle(any()) } answers { aiSettings.value = aiSettings.value.copy(modelStyle = firstArg()) }
   }
   private val keyStore = mockk<AiKeyStore>(relaxed = true).also { k -> every { k.states } returns MutableStateFlow(emptyMap()) }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }

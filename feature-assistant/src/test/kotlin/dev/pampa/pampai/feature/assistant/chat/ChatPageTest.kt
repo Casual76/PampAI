@@ -248,6 +248,79 @@ class ChatPageTest {
     assertFalse("ChatTopBar non c'e' piu'", File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatTopBar.kt").exists())
   }
 
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 2) · Una risposta che fallisce con un pezzo di testo gia' scritto, in fondo
+   * alla pagina: la sua ultima fila di tasti deve finire sopra il campo, con una fila («Riprova · Dettagli», senza rete) e
+   * con due («Apri le chiavi», poi «Riprova · Dettagli», il limite del giorno). Il bordo basso dell'ultimo tasto sta sopra il
+   * bordo alto del campo. La pagina parte corta (in Robolectric il salto della lista appena aperta cade dentro la misura,
+   * vedi sopra) e cresce tutta insieme al fallimento: l'ultimo item esce di vista e l'engine scorre in fondo animato.
+   */
+  private fun failAtTheBottom(failed: (String) -> AssistantState.Failed, kind: dev.antigravity.fluidengine.ai.orchestrator.FailureKind) {
+    val f = ChatVmFixture(context())
+    val before = conversation(1)
+    val question = ChatVmFixture.question(200, "Quante pale ha un mulino?").copy(parentId = before.last().id)
+    f.messages.value = before + question + ChatVmFixture.answer(201, 200, status = MessageStatus.PENDING)
+    show(f)
+    rule.mainClock.autoAdvance = false
+    f.runtimeState.value = AssistantState.Working("Quante pale ha un mulino?", 1, 6, "thinking", 0, ProviderId.GROQ, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT)
+    repeat(30) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      rule.mainClock.advanceTimeByFrame()
+    }
+    val partial = (1..24).joinToString("\n\n") { "Paragrafo $it della risposta interrotta dal limite, abbastanza lungo da andare a capo." }
+    f.runtimeState.value = failed(partial)
+    f.messages.value = before + question + ChatVmFixture.answer(201, 200, partial, status = MessageStatus.FAILED, failureKind = kind)
+    repeat(180) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      rule.mainClock.advanceTimeByFrame()
+    }
+    val details = rule.onAllNodes(hasText("Dettagli"), useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
+    val field = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("l'ultimo tasto (fino a ${details.bottom}) sta sopra il campo (da ${field.top})", details.bottom <= field.top)
+  }
+
+  @Test
+  fun oneRowOfFailureButtonsAboveField() = failAtTheBottom(
+    { partial -> AssistantState.Failed("Quante pale ha un mulino?", dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK, null, null, partial, provider = ProviderId.GROQ) },
+    dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK,
+  )
+
+  @Test
+  fun twoRowsOfFailureButtonsAboveField() {
+    val error = dev.antigravity.fluidengine.ai.net.AiErrorMapper.map(429, mapOf("retry-after" to listOf("420")), """{"error":{"message":"tokens per day (TPD)"}}""")
+    failAtTheBottom(
+      { partial -> AssistantState.Failed("Quante pale ha un mulino?", dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED, error, 420, partial, provider = ProviderId.GROQ) },
+      dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED,
+    )
+  }
+
+  /**
+   * Riga 2 · La causa, nella regola pura dell'engine: mentre scorre lui (il salto animato in fondo) una crescita di piu' di
+   * 48 dp spegne il seguito, e finito lo scorrimento resta spento. Il ripiego di PampAI lo riaccende solo se nessun dito ha
+   * trascinato la lista.
+   */
+  @Test
+  fun followLostByEngineScrollIsRestored() {
+    val slack = 144 // 48 dp a xxhdpi
+    val engine = dev.antigravity.fluidengine.aiui.chat.FluidFollowRule
+    // L'engine scorre in fondo; intanto la risposta fallita cresce di due file di tasti (~110 dp).
+    val during = engine.decide(follow = true, scrolling = true, distance = 330, newItems = false, grew = true, revealed = false, slackPx = slack)
+    assertFalse("l'engine spegne il seguito da solo", during.follow)
+    val after = engine.decide(follow = during.follow, scrolling = false, distance = 330, newItems = false, grew = false, revealed = false, slackPx = slack)
+    assertFalse("e finito lo scorrimento resta spento", after.follow)
+    // Il ripiego: nessun dito, quindi a scorrimento finito si torna in fondo.
+    val repair = FollowRepairRule()
+    assertFalse(repair.sample(follow = true, scrolling = true, distance = 40, slackPx = slack))
+    assertFalse("mentre scorre aspetta", repair.sample(follow = false, scrolling = true, distance = 330, slackPx = slack))
+    assertTrue("finito lo scorrimento riaccende", repair.sample(follow = false, scrolling = false, distance = 330, slackPx = slack))
+    // Con un dito vero, no.
+    val finger = FollowRepairRule()
+    finger.sample(follow = true, scrolling = false, distance = 0, slackPx = slack)
+    finger.onDrag()
+    assertFalse(finger.sample(follow = false, scrolling = true, distance = 900, slackPx = slack))
+    assertFalse("il dito che risale resta dov'e'", finger.sample(follow = false, scrolling = false, distance = 900, slackPx = slack))
+  }
+
   private fun context() = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
 
 }

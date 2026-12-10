@@ -34,20 +34,36 @@ internal object ChatSteps {
 
   /**
    * I passi di una risposta salvata: uno per strumento, con l'app (il pacchetto dal registro degli strumenti, dal nome che
-   * la traccia porta: [appPackage]). Gli strumenti di PampAI stessi non hanno un'app: glifo. Una risposta con un modello e
-   * senza strumenti ha il suo ragionamento; un comando rapido, nessun passo (il posto resta vuoto, come oggi).
+   * la traccia porta: [appPackage]). Gli strumenti di PampAI stessi non hanno un'app: glifo. Un comando rapido, nessun passo.
+   *
+   * Correzioni dopo il collaudo sul Tab S9 (riga 6): **una risposta senza strumenti non ha passi**, quindi niente «Ci ho
+   * lavorato…» e il posto resta vuoto (§ 4.2). Prima una risposta del solo modello riceveva un passo di ragionamento
+   * inventato («Frullo le idee…»): il run non salva il ragionamento, e sopra una risposta rifatta al volo o arrivata dopo
+   * 75 s d'attesa si leggeva «Ci ho lavorato meno di un secondo». I passi sono nella forma «fatta» ([done]).
    */
   fun fromRun(run: Run, appPackage: (String) -> String?): List<AiStatusStep> {
     if (run.outcome == LOCAL_OUTCOME || run.outcome == STOPPED_OUTCOME) return emptyList()
-    val tools = run.tools.map { trace ->
+    return run.tools.map { trace ->
       val pkg = trace.app?.let(appPackage)
       val phrase = AiStatusPhrases.tool(name = trace.name, language = PampaiLanguage.TAG, hasApp = pkg != null, appName = trace.app)
-      AiStatusStep(kind = phrase.kind, line = phrase.line, app = pkg, icon = phrase.icon)
-    }
-    if (tools.isNotEmpty()) return tools.takeLast(AiStatusStep.MaxSteps)
-    if (run.models.isEmpty() && run.chatModel == null && run.deepModel == null) return emptyList()
-    val index = AiStatusPhrases.firstThinking(run.messageId.hashCode())
-    return listOf(AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, PampaiLanguage.TAG), icon = AiStatusPhrases.IconThinking))
+      done(AiStatusStep(kind = phrase.kind, line = phrase.line, app = pkg, icon = phrase.icon))
+    }.takeLast(AiStatusStep.MaxSteps)
+  }
+
+  /**
+   * Correzioni dopo il collaudo (riga 7) · Un passo di una risposta **finita**: l'engine non ha una forma al passato delle
+   * frasi (`AiStatusPhrases` ne ha una sola, al presente; nota per l'engine nel report), quindi qui si tolgono i puntini
+   * finali («Frullo le idee…» → «Frullo le idee»), che dicevano «sto ancora lavorando», e un passo di ragionamento senza
+   * riassunto prende il glifo come gli altri passi senza app (nella sequenza aperta l'engine lo disegna senza icona).
+   */
+  fun done(step: AiStatusStep): AiStatusStep {
+    val line = step.line.trimEnd().removeSuffix("…").removeSuffix("...").trimEnd()
+    val plain = step.thinking && !step.hasThought
+    return step.copy(
+      line = line,
+      kind = if (plain) AiStatusPhrases.KindTool else step.kind,
+      icon = step.icon ?: if (step.thinking) AiStatusPhrases.IconThinking else AiStatusPhrases.IconTool,
+    )
   }
 }
 

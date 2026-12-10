@@ -27,8 +27,8 @@ object AssistantTexts {
    * La frase di un fallimento gia' classificato; [limited] gli altri servizi gia' al limite per la domanda, [inChat] vero
    * sotto una risposta della chat (giro 2, Sonnet 1: la frase dei limiti non dice un'attesa che poi non scende).
    */
-  fun failure(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false): String =
-    AriaFailures.text(failure, limited, inChat)
+  fun failure(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false, nowMillis: Long? = null): String =
+    AriaFailures.text(failure, limited, inChat, nowMillis)
 
   /**
    * Il fallimento in due o tre parole, per il titolo di una riga del foglio "Dettagli": la frase

@@ -90,7 +90,10 @@ class FreeOnlyStartupStep internal constructor(
     val saved = settingsModels(current) + researchModels() + chosenModels()
     val sttSaved = listOfNotNull(current.sttModels[ProviderId.OPENROUTER])
     val freeOnly = saved.none { FreeOnly.surelyPaid(it, catalogue) } && sttSaved.none { FreeOnly.surelyPaidStt(it, catalogue) }
-    settings.setModelStyle(current.modelStyle.copy(freeOnly = freeOnly))
+    // Correzioni dopo il collaudo sul Tab S9 (riga 5): la scelta si rilegge adesso, non quella di prima del catalogo. Il
+    // catalogo puo' metterci a lungo (la rete), e intanto la chat puo' aver segnato il consiglio come mostrato
+    // (`tipShown`): riscrivere la copia vecchia lo cancellava, e il consiglio tornava al riavvio.
+    settings.setModelStyle(settings.current().modelStyle.copy(freeOnly = freeOnly))
     // Dopo la scrittura: se l'app si chiude in mezzo, il passo si rifa' al prossimo avvio (e riscrive lo stesso valore).
     check(prefs.edit().putBoolean(WRITTEN, true).commit()) { "segno di «Solo modelli gratuiti» non salvato" }
   }

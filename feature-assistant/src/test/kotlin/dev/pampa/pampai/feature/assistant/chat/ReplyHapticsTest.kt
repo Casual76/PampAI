@@ -37,6 +37,9 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -129,6 +132,26 @@ class ReplyHapticsTest {
     events.tryEmit(FluidHapticEvent.WaitTick)
     rule.mainClock.advanceTimeBy(100)
     assertEquals(1, trace.count(FluidHapticEvent.WaitTick))
+  }
+
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (§ «I tick per carattere») · Con l'interruttore acceso una risposta corta
+   * arrivata in un pezzo solo insieme a `Done` vibra: i testi passano da [replyTextOf], come nel ViewModel.
+   */
+  @Test
+  fun shortReplyWithDoneTicks() {
+    val trace = mount(typing = TypingHaptics.On)
+    val short = "Risposta di prova dopo il limite: il mulino gira anche quando c'e' vento"
+    texts.value = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
+    rule.mainClock.advanceTimeBy(32)
+    texts.value = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
+    rule.mainClock.advanceTimeBy(16)
+    texts.value = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
+    events.tryEmit(FluidHapticEvent.ReplyReady)
+    rule.mainClock.advanceTimeBy(1_000)
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    assertTrue("la risposta corta ha i suoi tick: $ticks", ticks.isNotEmpty())
+    ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
   }
 
   @Test

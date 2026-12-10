@@ -87,6 +87,19 @@ internal fun ReplyHaptics(
 }
 
 /**
+ * Correzioni dopo il collaudo sul Tab S9 (§ «I tick per carattere») · Il testo che il tick segue per uno stato: il pezzo di
+ * `Answering` e **anche il testo finale di `Done`**. Prima `Done` dava null, cioe' «niente piu' tick»: una risposta corta
+ * arrivata in un pezzo solo insieme a `Done` (70 caratteri del limite breve) perdeva tutti i tick dovuti, che cadono 250 ms
+ * dopo. Adesso i caratteri del testo finale non ancora contati sono dovuti come gli altri; il null (e lo stop dei dovuti)
+ * arriva con la domanda dopo, o con un errore o uno stop.
+ */
+internal fun replyTextOf(state: dev.antigravity.fluidengine.ai.orchestrator.AssistantState): String? = when (state) {
+  is dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Answering -> state.partial
+  is dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done -> state.answer
+  else -> null
+}
+
+/**
  * Il giro del tick per carattere: una coroutine che dorme fino al prossimo tick dovuto (o a un pezzo nuovo), mai un ciclo
  * di fotogrammi. Pura quanto basta per provarla col tempo finto.
  */

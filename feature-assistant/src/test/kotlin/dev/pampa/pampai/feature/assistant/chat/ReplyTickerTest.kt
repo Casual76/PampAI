@@ -124,6 +124,51 @@ class ReplyTickerTest {
     assertEquals("una risposta nuova conta da capo", 5, ticker.pending)
   }
 
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (§ «I tick per carattere») · Una risposta corta (70 caratteri) arrivata in un
+   * pezzo solo insieme al testo finale di `Done`: i suoi tick sono dovuti come gli altri (dopo 250 ms, al piu' uno ogni
+   * 84 ms, fermi entro mezzo secondo). Prima `Done` dava null e il ticker buttava i dovuti.
+   */
+  @Test
+  fun shortAnswerWithDoneStillTicks() {
+    val ticks = mutableListOf<Long>()
+    val short = "Risposta di prova dopo il limite: il mulino gira anche quando c'e' vento"
+    runTest {
+      val states = MutableStateFlow<dev.antigravity.fluidengine.ai.orchestrator.AssistantState>(
+        dev.antigravity.fluidengine.ai.orchestrator.AssistantState.WaitingRateLimit("Domanda", dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, 1),
+      )
+      val texts = kotlinx.coroutines.flow.flow { states.collect { emit(replyTextOf(it)) } }
+      val runner = backgroundScope.launch {
+        runReplyTicks(texts, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
+      }
+      testScheduler.runCurrent()
+      states.value = dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Answering("Domanda", short, dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ)
+      testScheduler.runCurrent()
+      delay(5)
+      states.value = dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done(
+        "Domanda", short, emptyList(), dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, null, emptyList(), 0L,
+      )
+      delay(2_000)
+      runner.cancel()
+    }
+    assertTrue("ci sono tick: $ticks", ticks.isNotEmpty())
+    assertTrue("dopo il ritardo dell'arrivo: $ticks", ticks.first() >= 250)
+    assertTrue("fermi entro mezzo secondo: $ticks", ticks.last() <= 5 + 500)
+    ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
+  }
+
+  /** Il testo finale ripulito rispetto all'ultimo pezzo: contano solo i caratteri in piu', mai quelli gia' contati. */
+  @Test
+  fun finalTextCountsOnlyNewChars() {
+    val ticker = ReplyTicker()
+    ticker.onText("Ciao [[chip", 0)
+    val before = ticker.pending
+    ticker.onText("Ciao a te", 10)
+    assertEquals("nessun dovuto in piu' per un testo piu' corto", before, ticker.pending)
+    ticker.onText("Ciao a te, Alessio!", 20)
+    assertEquals(before + ReplyTicker.visibleChars(", Alessio!"), ticker.pending)
+  }
+
   private fun sampleAnswer(chars: Int): String = buildString {
     var n = 0
     while (length < chars) append("Parola${n++} di prova, ")

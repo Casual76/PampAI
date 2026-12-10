@@ -8,11 +8,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -21,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
@@ -91,9 +95,12 @@ internal fun rememberAnswerHeader(
   runSteps: (Run) -> List<AiStatusStep> = { emptyList() },
 ): AnswerHeaderState {
   val busy = live?.takeIf { it.isBusy }
+  // Correzioni dopo il collaudo sul Tab S9 (riga 1): un passo che dura un attimo (la lente di «cerco gli strumenti» per
+  // 100 ms) non arriva alla riga, cosi' l'icona non lampeggia.
+  val steady = rememberSteadySteps(steps)
   val status = busy?.let { working ->
-    val text = steps.lastOrNull()?.line ?: AssistantTexts.statusLine(working, provider)
-    text?.let { AnswerHeaderState.Status(it, working, steps) }
+    val text = steady.lastOrNull()?.line ?: AssistantTexts.statusLine(working, provider)
+    text?.let { AnswerHeaderState.Status(it, working, steady) }
   }
   val memo = remember { StatusMemo() }
   if (status != null) memo.last = status
@@ -154,23 +161,29 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
       ) {
         // F12.pampai.6a (PA-07): la Perla piccola, muta (la riga accanto lo dice gia' a TalkBack), animata solo mentre Aria
         // lavora. E' la sola Perla animata della pagina: i messaggi chiusi non hanno la riga di stato.
-        AriaStatusMark(live = shown.live, modifier = Modifier.padding(top = 2.dp))
+        // Correzioni dopo il collaudo (riga 19): la Perla sta al centro della riga chiusa (alta 40 dp, come l'intestazione
+        // di `FluidAssistantReasoning`), all'altezza dell'icona e del testo; prima stava 7 dp piu' in alto.
+        Box(Modifier.heightIn(min = StatusRowHeight), contentAlignment = Alignment.Center) {
+          AriaStatusMark(live = shown.live)
+        }
         if (shown.steps.isEmpty()) {
-          Text(
-            text = shown.text,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.primary,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion).then(spoken),
-          )
+          Box(Modifier.heightIn(min = StatusRowHeight), contentAlignment = Alignment.CenterStart) {
+            Text(
+              text = shown.text,
+              style = MaterialTheme.typography.bodyMedium,
+              color = MaterialTheme.colorScheme.primary,
+              fontWeight = FontWeight.Medium,
+              modifier = Modifier.then(liveRegion).then(spoken).testTag(STATUS_TEXT_TAG),
+            )
+          }
         } else {
           // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
-          FluidAssistantReasoning(
-            steps = shown.steps,
-            working = true,
-            modifier = Modifier.weight(1f),
-            headerModifier = spoken.then(liveRegion),
-          )
+          // Correzioni dopo il collaudo (riga 1): la riga chiusa dell'engine rifa' il testo da vuoto a ogni passo nuovo
+          // (`key(text)` e l'arrivo sfocato da zero, `FluidAssistantStatusRow.kt`): per circa 250 ms si vedevano la Perla,
+          // l'icona e la freccia senza parole, e durante l'attesa per un limite succedeva **a ogni secondo del conto**.
+          // Qui il testo cambia di colpo, senza vuoto: la riga ha sempre le sue parole. Ripiego di PampAI, nota per
+          // l'engine nel report (§ 14): l'intestazione dovrebbe tenere la frase vecchia finche' la nuova non e' disegnata.
+          WorkingSteps(shown.steps, modifier = Modifier.weight(1f), headerModifier = spoken.then(liveRegion))
         }
       }
       is AnswerHeaderState.Steps -> FluidAssistantReasoning(
@@ -211,5 +224,64 @@ internal class WaitSpeech {
   }
 }
 
+/**
+ * La riga chiusa dei passi mentre Aria lavora (`FluidAssistantReasoning`, `working = true`), col testo che cambia di colpo:
+ * vedi il commento in [AnswerHeader] (correzioni dopo il collaudo, riga 1).
+ */
+@Composable
+internal fun WorkingSteps(steps: List<AiStatusStep>, modifier: Modifier = Modifier, headerModifier: Modifier = Modifier) {
+  val motion = LocalFluidMotionPolicy.current
+  CompositionLocalProvider(LocalFluidMotionPolicy provides motion.copy(durationScale = 0f)) {
+    FluidAssistantReasoning(
+      steps = steps,
+      working = true,
+      modifier = modifier,
+      headerModifier = headerModifier.testTag(STATUS_HEADER_TAG),
+    )
+  }
+}
+
 /** Quanto lo stato aspetta il run dopo `Done`, prima di chiudersi da solo (come nella sessione). */
 private const val RunHoldMillis = 400L
+
+/** L'altezza della riga di stato chiusa: quella dell'intestazione di `FluidAssistantReasoning` (40 dp). */
+private val StatusRowHeight = 40.dp
+
+/**
+ * Correzioni dopo il collaudo sul Tab S9 (riga 1) · Quanto deve durare un passo **nuovo** prima di arrivare alla riga di
+ * stato: un passo piu' breve (la lente di «cerco gli strumenti» fra due «Frullo le idee…», 100 ms nel video) non fa
+ * lampeggiare l'icona. Un ritardo di 120 ms su un passo vero non si nota.
+ */
+internal const val StepSettleMillis = 120L
+
+/**
+ * I passi da mostrare nella riga di stato: quelli di adesso, ma un passo **nuovo** (un'altra icona, un'altra app, un altro
+ * tipo) arriva solo se resta almeno [StepSettleMillis]. Lo stesso passo che cambia parole (il conto «riprovo fra 19 s»,
+ * «18 s»…) e il primo passo di una domanda passano subito; anche la lista vuota passa subito.
+ */
+@Composable
+internal fun rememberSteadySteps(steps: List<AiStatusStep>): List<AiStatusStep> {
+  var settled by remember { mutableStateOf(steps) }
+  val immediate = sameStep(settled, steps)
+  LaunchedEffect(steps) {
+    if (!sameStep(settled, steps)) delay(StepSettleMillis)
+    settled = steps
+  }
+  return if (immediate) steps else settled
+}
+
+/** Lo stesso passo, magari con parole nuove: subito. Un passo nuovo in coda: aspetta. */
+internal fun sameStep(shown: List<AiStatusStep>, next: List<AiStatusStep>): Boolean {
+  if (shown.isEmpty() || next.isEmpty()) return true
+  if (next.size < shown.size) return true
+  if (next.size != shown.size) return false
+  val a = shown.last()
+  val b = next.last()
+  return a.kind == b.kind && a.icon == b.icon && a.app == b.app
+}
+
+/** Il tag della riga di stato senza passi (le prove). */
+internal const val STATUS_TEXT_TAG = "chat-status-text"
+
+/** Il tag dell'intestazione dei passi mentre Aria lavora (le prove). */
+internal const val STATUS_HEADER_TAG = "chat-status-header"

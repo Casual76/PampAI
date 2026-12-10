@@ -65,7 +65,7 @@ class ModelTipTest {
     assertFalse(fixture(answers = 9, choice = AiModelStyleChoice(tipShown = true)).vm.modelTip.value)
     val f = fixture(answers = 5)
     assertTrue(f.vm.modelTip.value)
-    f.vm.onModelTipShown()
+    f.vm.onModelTipShown(11L)
     coVerify { f.aiSettingsStore.setModelStyle(match { it.tipShown }) }
     // Segnato come mostrato, resta per questa visita; «No, grazie» (o «Scegli») lo toglie per sempre.
     f.aiSettings.value = AiSettings(modelStyle = AiModelStyleChoice(tipShown = true))
@@ -79,7 +79,7 @@ class ModelTipTest {
   fun tipStaysOnlyInItsChat() {
     val f = fixture(answers = 5)
     assertTrue(f.vm.modelTip.value)
-    f.vm.onModelTipShown()
+    f.vm.onModelTipShown(11L)
     f.aiSettings.value = AiSettings(modelStyle = AiModelStyleChoice(tipShown = true))
     assertTrue("resta nella chat A", f.vm.modelTip.value)
     f.vm.open(2L)
@@ -107,6 +107,37 @@ class ModelTipTest {
       memoryNotices = listOf(PersistedMemoryNotice("n1", AiMemoryNotice.KindRemembered, text = "Ricordo di prova", atMillis = 1L)),
     ))
     assertNull("una card per risposta: aspetta la prossima", modelTipMessageId(remembered, null))
+  }
+
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 5) · Il consiglio sta sotto **una** risposta: arrivata una risposta nuova
+   * resta dov'era, non la segue.
+   */
+  @Test
+  fun tipStaysUnderItsAnswerNotTheNext() {
+    val f = fixture(answers = 5)
+    val first = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Prima risposta"))
+    val target = modelTipTarget(f.vm.modelTip.value, f.vm.modelTipAnchor.value, first, null)
+    assertEquals(11L, target)
+    f.vm.onModelTipShown(target!!)
+    val second = first + ChatVmFixture.question(12) + ChatVmFixture.answer(13, 12, "Seconda risposta")
+    assertEquals("resta sotto la prima", 11L, modelTipTarget(f.vm.modelTip.value, f.vm.modelTipAnchor.value, second, null))
+    val third = second + ChatVmFixture.question(14) + ChatVmFixture.answer(15, 14, "Terza risposta")
+    assertEquals("anche alla terza", 11L, modelTipTarget(f.vm.modelTip.value, f.vm.modelTipAnchor.value, third, null))
+  }
+
+  /** Riga 5 · Un ViewModel nuovo sullo stesso archivio (un riavvio a freddo) non lo mostra piu'. */
+  @Test
+  fun tipGoneAfterRestartOnSameStore() {
+    val store = MutableStateFlow(AiSettings(modelStyle = AiModelStyleChoice()))
+    val before = ChatVmFixture(context, aiSettings = store) { repo -> coEvery { repo.answeredCount() } returns 7 }
+    assertTrue(before.vm.modelTip.value)
+    before.vm.onModelTipShown(11L)
+    assertTrue("segnato nell'archivio", store.value.modelStyle.tipShown)
+    val after = ChatVmFixture(context, aiSettings = store) { repo -> coEvery { repo.answeredCount() } returns 9 }
+    val messages = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Risposta"), ChatVmFixture.question(12), ChatVmFixture.answer(13, 12, "Altra"))
+    assertFalse(after.vm.modelTip.value)
+    assertNull(modelTipTarget(after.vm.modelTip.value, after.vm.modelTipAnchor.value, messages, null))
   }
 
   @Test

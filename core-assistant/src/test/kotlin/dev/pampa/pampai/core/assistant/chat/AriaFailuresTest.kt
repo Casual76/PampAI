@@ -46,6 +46,31 @@ class AriaFailuresTest {
     assertEquals(AriaFailureCase.LIMIT_DAY, tokens.case)
   }
 
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 3) · La frase del limite del giorno si conta dall'istante del ritorno: da
+   * viva e salvata dice lo stesso tempo, scende coi minuti, e passato l'istante dice che dovrebbero essere tornate. Senza
+   * l'istante (le risposte salvate prima) resta la frase senza tempo.
+   */
+  @Test
+  fun dayReturnCountsFromInstant() {
+    val live = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
+    val failedAt = 1_000_000L
+    val at = failedAt + live.retryAfterSec!! * 1_000L
+    val withInstant = live.copy(retryAtMillis = at)
+    val saved = AriaFailures.classify(FailureKind.RATE_LIMITED, FailureDetail(ProviderId.GROQ, null, 429, GROQ_RPD, retryAtMillis = at))
+    val now = failedAt + 30_000L
+    assertEquals("viva e salvata, la stessa frase", AriaFailures.text(withInstant, inChat = true, nowMillis = now), AriaFailures.text(saved, inChat = true, nowMillis = now))
+    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = now).contains("Tornano fra circa 7 min."))
+    assertTrue("dopo 4 minuti", AriaFailures.text(saved, inChat = true, nowMillis = failedAt + 240_000L).contains("Tornano fra circa 3 min."))
+    assertEquals(
+      "Hai finito le domande gratuite di oggi con Groq. Dovrebbero essere già tornate. Puoi aspettare, o aggiungere la chiave di un altro servizio.",
+      AriaFailures.text(saved, inChat = true, nowMillis = at + 1L),
+    )
+    val old = AriaFailures.classify(FailureKind.RATE_LIMITED, FailureDetail(ProviderId.GROQ, null, 429, GROQ_RPD))
+    assertNull(old.retryAtMillis)
+    assertTrue(AriaFailures.text(old, inChat = true, nowMillis = now).contains("Tornano più tardi, di solito domani."))
+  }
+
   @Test
   fun openRouterFreeModelCapIsDay() {
     val state = failed(ProviderId.OPENROUTER, OPENROUTER_DAY)

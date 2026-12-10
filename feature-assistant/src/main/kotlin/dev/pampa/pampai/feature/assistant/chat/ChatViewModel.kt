@@ -572,8 +572,11 @@ class ChatViewModel @Inject constructor(
    */
   internal var engineRetryPause: suspend () -> Unit = { delay(1_000L) }
 
-  /** Il testo della risposta che sta arrivando qui (null quando non risponde), senza il freno della lista: per il tick. */
-  val answeringText: Flow<String?> = ownedState.map { (it as? AssistantState.Answering)?.partial }.distinctUntilChanged()
+  /**
+   * Il testo della risposta che sta arrivando qui (null quando non risponde), senza il freno della lista: per il tick.
+   * Correzioni dopo il collaudo (§ «I tick per carattere»): anche il testo finale di `Done` ([replyTextOf]).
+   */
+  val answeringText: Flow<String?> = ownedState.map(::replyTextOf).distinctUntilChanged()
 
   /** «Vibrazione mentre scrive» (DC-1b). */
   val typingHaptics: StateFlow<dev.pampa.pampai.core.assistant.settings.TypingHaptics> = pampaiSettings.settings
@@ -587,7 +590,13 @@ class ChatViewModel @Inject constructor(
    * e' gia' segnato come mostrato; «Scegli» e «No, grazie» lo tolgono per sempre.
    */
   private val answeredOnOpen = MutableStateFlow(0)
-  private val tipHere = MutableStateFlow(false)
+
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 5) · La risposta sotto cui il consiglio e' comparso: ci resta finche' non
+   * si tocca un suo tasto o non si chiude la chat, e **non passa mai a una risposta nuova** (prima seguiva «l'ultima
+   * risposta» e si spostava sotto ogni risposta nuova per tutta la visita). Null: non e' ancora comparso in questa visita.
+   */
+  private val tipAnchor = MutableStateFlow<Long?>(null)
   private val tipClosed = MutableStateFlow(false)
 
   /** Giro 1 (Opus 5): mai nelle chat temporanee (quella aperta, o la prossima scelta dal menu «+»). */
@@ -598,21 +607,34 @@ class ChatViewModel @Inject constructor(
     }
     .distinctUntilChanged()
 
-  val modelTip: StateFlow<Boolean> = combine(settingsStore.settings.map { it.modelStyle }, answeredOnOpen, tipHere, tipClosed, temporaryOpen) { choice, answers, here, closed, temporary ->
-    !closed && !temporary && (here || dev.antigravity.fluidengine.aiui.chat.FluidModelTip.shouldShow(choice, answers))
+  val modelTip: StateFlow<Boolean> = combine(settingsStore.settings.map { it.modelStyle }, answeredOnOpen, tipAnchor, tipClosed, temporaryOpen) { choice, answers, anchor, closed, temporary ->
+    !closed && !temporary && (anchor != null || dev.antigravity.fluidengine.aiui.chat.FluidModelTip.shouldShow(choice, answers))
   }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, false)
 
-  /** Il consiglio e' comparso: si segna una volta (`tipShown`), e resta li' finche' non lo si tocca. */
-  fun onModelTipShown() {
-    if (tipHere.value) return
-    tipHere.value = true
-    viewModelScope.launch { runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) } }
+  /** La risposta che tiene il consiglio in questa visita (vedi [tipAnchor]); null finche' non e' comparso. */
+  val modelTipAnchor: StateFlow<Long?> = tipAnchor
+
+  /**
+   * Il consiglio e' comparso sotto [messageId]: resta legato a lei, e si segna una volta (`tipShown`). La scrittura non si
+   * ferma se la chat si chiude subito dopo (un riavvio non deve trovarlo «mai mostrato»).
+   */
+  fun onModelTipShown(messageId: Long) {
+    if (tipAnchor.value != null) return
+    tipAnchor.value = messageId
+    markTipShown()
   }
 
   /** «Scegli» o «No, grazie»: il consiglio se ne va per sempre. */
   fun closeModelTip() {
     tipClosed.value = true
-    viewModelScope.launch { runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) } }
+    markTipShown()
+  }
+
+  private fun markTipShown() {
+    viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+      runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) }
+        .onFailure { Log.w(TAG, "consiglio del modello: tipShown non salvato", it) }
+    }
   }
 
   /** «Va bene» della scelta guidata: lo stile con la stessa strada delle impostazioni ([applyModelStyleNow]). */
@@ -1109,7 +1131,7 @@ class ChatViewModel @Inject constructor(
   fun newConversation() {
     retryClock.cancel()
     // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato, quindi non torna.
-    tipHere.value = false
+    tipAnchor.value = null
     val previousId = runtime.activeConversationId.value
     clearComposer()
     releaseQueue()
@@ -1137,7 +1159,7 @@ class ChatViewModel @Inject constructor(
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
       // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
-      tipHere.value = false
+      tipAnchor.value = null
     }
     viewModelScope.launch { plugin.value = conversations.conversation(conversationId)?.plugin }
     // Aprire un'altra conversazione e' lasciare quella di adesso: se era temporanea, sparisce. Il

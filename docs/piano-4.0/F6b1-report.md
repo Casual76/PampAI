@@ -891,3 +891,193 @@ Guardie: Room resta a v14 (`PAMPAI_DB_VERSION = 14`); nel diff nessun `engine/` 
 ### 13.8 Le tre rifiniture del verbale di verifica (R1, R2, R3)
 
 Verbale: `revisioni/F6b1-verifica-crash-opus.md`. **R1:** `AnswerFailureBranchesTest` (4 prove, `core-assistant`) passa da `AssistantEngine.execute` vero: 429 (`RATE_LIMITED`, `LIMIT_SHORT`, riga `failed` con codice 429), 401 (`UNAUTHORIZED`, `KEY_REFUSED`, riga con codice 401), errore generico (`UNKNOWN`, stato `Failed`, messaggio `FAILED`), risposta fermata a meta' (stato `Cancelled` col parziale, messaggio `CANCELLED`, riga `cancelled`); `src/main` non toccato. **R2:** la guardia e' attaccata anche a `install<Variante>` e `bundle<Variante>` (§ 13.2 corretto). **R3:** seconda soglia di 20.000 unita' per le classi `Ldev/pampa/` (`-Ppampai.dexMethodLimitApp`), `tasks.named(Spec)` al posto di `tasks.matching`; provata con soglia 5.000: cade su `ResearchRunner.runTranche` (11.280). Suite (lotto `pampai-6b1-r123-suite`, PASS, con `assembleDebug`): 1.517 prove, 0 fallite (1.028 + 359 + 130; erano 1.513, +4 nuove); il piu' grande di PampAI oggi e' `runTranche`, 11.280 < 20.000.
+
+## 14. Correzioni dopo il collaudo sul Tab S9
+
+Verbali: `revisioni/F6b1-qa-tabs9.md` e `revisioni/F6b1-qa-tabs9-visivo.md` (tabella finale, righe 1–8 e 19, e il paragrafo
+«I tick per carattere»). Ogni punto ha una prova nuova. Per controllare che le prove cadano senza le correzioni ho fatto un
+giro con le correzioni tolte (lotto `pampai-6b1-tabs9-mut2`): **11 prove su 12 cadono**. Quella che non cade e' la prova
+sulla pagina del punto 2 (vedi sotto).
+
+### 14.1 Punto per punto
+
+**1 · La riga di stato vuota al cambio di fase (riga 1).**
+- *Causa:* e' dell'engine. L'intestazione chiusa di `FluidAssistantReasoning` (`StatusContent` → `ArrivingLine`,
+  `FluidAssistantStatusRow.kt`) mette il testo in `key(text)` e lo fa arrivare con `animateFirst = true` e
+  `FluidTextArrival.Lines`. A ogni frase nuova il testo vecchio sparisce nello stesso fotogramma e il nuovo parte invisibile:
+  per circa 250–380 ms si vedono la Perla, l'icona e la freccia senza parole. La freccia salta perche' segue la larghezza
+  del testo nuovo, che c'e' gia' nella misura ma non si vede ancora. L'icona che lampeggia (da ✦ alla lente e ritorno) e'
+  un passo vero ma brevissimo: `Classifying` («Cerco lo strumento giusto») dura circa 100 ms fra due passi di pensiero.
+- **Si svuotava anche a ogni secondo del conto.** Durante `WaitingRateLimit` il passo resta lo stesso ma la frase cambia
+  ogni secondo («… riprovo fra 19 s», «18 s»…), e ogni cambio ricrea il testo da vuoto. La prova senza correzione lo
+  misura: al primo fotogramma dopo il passaggio a 19 s la riga ha 966 pixel di testo su 7.884. Nelle catture ferme (C5)
+  il testo si vedeva perche' a meta' secondo e' gia' arrivato.
+- *Correzione* (`AnswerHeader.kt`): la riga dei passi mentre Aria lavora (`WorkingSteps`, nuovo) gira con il moto ridotto
+  solo per sé (`LocalFluidMotionPolicy` con `durationScale = 0`). Il testo cambia di colpo, mai un vuoto. In cambio si
+  perdono l'apertura animata della sequenza mentre Aria lavora e la pulsazione del glifo di pensiero; la Perla accanto
+  resta animata. In più `rememberSteadySteps`: un passo **nuovo** (un altro tipo, un'altra icona o un'altra app) arriva
+  alla riga solo se resta almeno `StepSettleMillis` (120 ms). Lo stesso passo con parole nuove (il conto), il primo passo
+  e la lista vuota passano subito.
+- *Prove* (`StatusRowTest`, Robolectric, grafica nativa: la finestra si disegna su una bitmap e si contano i pixel del
+  testo): `countdownRowNeverEmptiesEachSecond` (l'orologio avanza di 1 s cinque volte, controllo a ogni fotogramma),
+  `phaseChangeKeepsWords`, `stepOfAnInstantDoesNotFlash`, `steadyStepsRule`.
+
+**2 · L'ultima fila di tasti sotto il campo (riga 2).**
+- *Causa:* il padding in fondo alla lista e' giusto (composer misurato, barra, 28 dp, tastiera come ultimo item): una
+  pagina aperta su quella risposta e' in fondo. Il problema e' il seguito. In `FluidFollowRule.decide` (engine), mentre la
+  lista scorre (`scrolling`) il seguito diventa «a meno di 48 dp dal fondo», **anche quando a scorrere e' l'engine stesso**
+  (il salto animato in fondo dopo l'invio, o quando l'ultimo item esce di vista). Se in quei 300–400 ms la risposta cresce
+  di piu' di 48 dp, il seguito si spegne da solo. A scorrimento finito nessuno lo riaccende, perche' per la regola «non si
+  segue» finche' non si torna in fondo col dito. La frase d'errore con due file di tasti cresce di circa 110 dp; con una
+  fila circa 60 dp, al limite. Questa causa l'ho **dedotta dal codice dell'engine** e non l'ho vista succedere: in
+  Robolectric la pagina vera non si lascia guidare in quel punto (§ 9.1).
+- *Correzione* (ripiego di PampAI, `ChatFollowRepair.kt`, nuovo, montato accanto a `FluidFollowBottom` in `ChatRoute`):
+  `FollowRepairRule` guarda il seguito a ogni misura della lista. Se si spegne **senza un dito** (nessun `DragInteraction`
+  dalla lista), a scorrimento finito lo riaccende e torna in fondo (`jumpToEnd`). Un trascinamento vero lo lascia spento
+  finche' non si torna in fondo o non si manda una domanda. Una posizione salvata (il ritorno dalle impostazioni a meta'
+  lettura) non si tocca: il ripiego agisce solo su un seguito che ha visto acceso.
+- *Prove* (`ChatPageTest`): `followLostByEngineScrollIsRestored` e' pura: mostra la regola dell'engine che spegne il
+  seguito e il ripiego che lo riaccende solo senza dito. `oneRowOfFailureButtonsAboveField` e
+  `twoRowsOfFailureButtonsAboveField` montano la pagina vera: una risposta che fallisce in fondo, con una e con due file,
+  e il bordo basso di «Dettagli» deve stare sopra il bordo alto del campo. **Queste due passano anche senza il ripiego**:
+  la pagina deve partire corta (con la lista lunga il salto in fondo cade dentro la misura, `performMeasureAndLayout called
+  during measure layout`), e cosi' non si riproduce la crescita durante il salto animato dopo l'invio. Restano come
+  guardia del fondo. **Da ricontrollare sul Tab** (C9, C10, C12).
+
+**3 · La frase del limite del giorno che cambia da sola (riga 3).**
+- *Causa:* `FailureDetail`/`FailureJson` non salvavano l'attesa. Da salvata `AriaFailures.classify(kind, detail)` dava
+  `retryAfterSec = null` e la frase diventava «Tornano più tardi, di solito domani.».
+- *Correzione:* `FailureDetail.retryAtMillis` e `FailureJson.retryAtMillis`, facoltativi, cioe' l'**istante** in cui le
+  domande tornano. Si calcola in `AssistantEngine.onAnswerFailure` con l'ora del fallimento piu' l'attesa del servizio.
+  E' JSON dentro `groupsJson`, quindi Room resta alla v14. `AriaFailure.retryAtMillis` lo porta;
+  `AriaFailures.text(…, nowMillis)` conta dall'istante e dà «Tornano fra circa N min.», o «Dovrebbero essere già
+  tornate.» se l'istante e' passato. Senza istante (righe vecchie) resta la frase senza tempo; la notifica, senza
+  `nowMillis`, resta com'era. Da viva l'istante e' quello del run appena c'e', e prima l'ora in cui la chat ha visto il
+  fallimento piu' l'attesa (`ariaFailureOf`). La frase si rinnova ogni minuto mentre e' a schermo (`rememberWallMinute`,
+  `FailureActions.kt`).
+- *Prove:* `AriaFailuresTest.dayReturnCountsFromInstant` (viva = salvata, scende coi minuti, istante passato, istante
+  sconosciuto); `FailureReturnTimeTest` (repository su Room in memoria): `returnInstantSurvivesSaveAndReload` e
+  `oldFailureJsonWithoutInstantReads`, che legge un JSON vecchio senza il campo.
+
+**4 · «Annulla» che scappa (riga 4).**
+- *Causa:* nella `FlowRow` di `FailureActionRow` il conto e' un `Text` largo quanto la sua frase: «Riprovo fra 1 min 14 s»
+  e' piu' largo di «Riprovo fra 38 s», e «Annulla» lo segue.
+- *Correzione* (`ChatMessages.kt`): cifre tabulari (`fontFeatureSettings = "tnum"`) e `widthIn(min = …)` pari alla
+  frase piu' larga da 1 a 90 s (`AutoRetryPolicy.MAX_SEC`), misurata una volta con lo stile e la densita' del momento
+  (segue il testo grande).
+- *Prova:* `FailureRowsTest.cancelStaysPutWhileCountdownFalls`: la x di «Annulla» e' la stessa a 74, 38, 90 e 1 s.
+
+**5 · Il consiglio sotto ogni risposta (riga 5).**
+- *Cause, due:*
+  1. La card era legata all'**ultima risposta** (`modelTipMessageId`) e, una volta comparsa, restava per tutta la visita
+     (`tipHere`): passava sotto ogni risposta nuova (C13 → C13b).
+  2. Al riavvio `tipShown` poteva tornare falso. L'unico altro scrittore della scelta, `FreeOnlyStartupStep`, leggeva
+     `settings.current()` **prima** di caricare il catalogo di OpenRouter (rete, anche lento) e poi riscriveva quella
+     copia vecchia con `setModelStyle`. Se intanto la chat aveva segnato `tipShown = true`, la scrittura lo cancellava, e
+     dopo un riavvio (C8b) il consiglio tornava. In più la scrittura di `tipShown` stava in `viewModelScope`, e una chat
+     chiusa subito dopo poteva fermarla.
+- *Correzione:* `ChatViewModel.tipAnchor` (al posto di `tipHere`) tiene la risposta sotto cui il consiglio e' comparso;
+  `onModelTipShown(messageId)`; `modelTipTarget(show, anchor, messages, live)` (`ChatMessages.kt`) lo lascia li' finche'
+  non si tocca un suo tasto o non si chiude la chat. La scrittura di `tipShown` e' `NonCancellable` e lascia una riga nel
+  log se fallisce. `FreeOnlyStartupStep` rilegge la scelta subito prima di scriverla.
+- *Prove:* `ModelTipTest.tipStaysUnderItsAnswerNotTheNext` (due risposte di fila dopo la prima),
+  `ModelTipTest.tipGoneAfterRestartOnSameStore` (un ViewModel nuovo sullo stesso archivio: `ChatVmFixture` ora rilegge
+  quello che `setModelStyle` scrive), `FreeOnlyStartupStepTest.tipShownKeptWhileCatalogueLoads`.
+
+**6 · «Ci ho lavorato meno di un secondo» senza niente da raccontare (riga 6).**
+- *Causa:* `ChatSteps.fromRun` dava a ogni risposta del solo modello un passo di pensiero inventato («Frullo le idee…»).
+  Il run non salva il ragionamento, e `runHasSteps` e' vero appena c'e' un modello. Cosi' ogni risposta aveva «Ci ho
+  lavorato…»: dopo «Riprova», dopo i 75 s del riprovo da solo, su una risposta fallita.
+- *Correzione:* `fromRun` da' passi solo per gli strumenti; senza strumenti il posto resta vuoto (§ 4.2).
+  `ChatStepsTest.savedRunRebuildsTheSameSteps` e' aggiornata: prima chiedeva il passo inventato.
+- *Prova:* `ChatStepsTest.noWorkedBlockWithoutTools` (risposta salvata senza strumenti e risposta dopo il riprovo da solo:
+  niente blocco; con uno strumento il blocco c'e').
+
+**7 · Il passo finito al presente (riga 7).**
+- *Causa:* l'engine ha una sola forma delle frasi, al presente (`AiStatusPhrases`), e nessuna forma «fatta». I passi di
+  pensiero finiscono con «…» e nella sequenza aperta si disegnano senza icona (`StepItem`, ramo senza riassunto).
+- *Correzione:* `ChatSteps.done(step)` per i passi di una risposta finita: toglie i puntini finali, e un passo di pensiero
+  senza riassunto diventa un passo con il glifo (`IconThinking`, come gli altri passi senza app). Dopo il punto 6 una
+  risposta salvata ha solo passi di strumenti, che non hanno puntini; `done` resta la regola per qualunque passo finito.
+- *Prova:* `ChatStepsTest.finishedStepsReadAsDone`.
+
+**8 · Solo da capire: la striscia di lista fra il campo e la tastiera (riga 8).**
+- *Causa:* e' **nuova della .6b1**. Su `main` la `LazyColumn` aveva un `padding(bottom = …)` sul `modifier`: il suo
+  riquadro finiva sopra il composer, e niente della lista si disegnava piu' in basso. Nella `.6b1` la lista e' quella di
+  `FluidScreen`: va fino in fondo allo schermo, col margine come `contentPadding`, perche' il composer deve rifrangerla.
+  Il composer nell'`overlay` ha intorno alla capsula il suo margine trasparente (`padding(vertical = 8.dp)`, dentro
+  `imePadding()`). Con la tastiera alzata quegli 8 dp sotto la capsula lasciano vedere la lista, nitida, appena sopra la
+  tastiera. L'ancoraggio e lo stesso `imePadding` c'erano anche su `main`; quello che cambia e' la lista che ora passa
+  sotto.
+- *Non corretta:* toglierla in modo pulito vuol dire leggere la tastiera in composizione (vietato dal § 1.4 e da
+  `ChatPageTest`), oppure riempire il margine sotto la capsula solo con la tastiera alzata, oppure registrare il campo come
+  bordo in basso della schermata (`RegisterFluidScreenBottomEdge`, interno all'engine). → **`.6c`**, col campo nuovo
+  (`fluidAssistantField`): il campo appoggiato sulla tastiera, senza margine trasparente sotto, o il bordo in basso
+  dell'engine reso pubblico.
+
+**19 · La Perla 7 dp più in alto.**
+- *Causa:* nella `Row` con `Alignment.Top` la Perla aveva solo `padding(top = 2.dp)`, mentre l'intestazione dei passi e'
+  alta 40 dp col contenuto al centro: il centro della Perla stava a 14 dp, quello della riga a 20 dp.
+- *Correzione:* la Perla e il testo della riga senza passi stanno in un `Box` alto almeno 40 dp, centrati.
+- *Prova:* `StatusRowTest.pearlCentredOnStatusRow` (con i passi e col testo solo).
+
+**Tick · Le risposte corte senza tick.**
+- *Causa:* `ChatViewModel.answeringText` dava il testo solo per `Answering` e null per `Done`. Una risposta corta arrivata
+  in un pezzo solo, con `Done` subito dopo, faceva `ReplyTicker.reset()` prima che passassero i 250 ms dell'arrivo, e i
+  suoi tick dovuti andavano persi.
+- *Correzione:* `replyTextOf(state)` (`ReplyHaptics.kt`) da' anche il testo finale di `Done`. I caratteri visibili non
+  ancora contati sono tick dovuti come gli altri: stesso `lagMillis`, stesso tetto di uno ogni 84 ms, i dovuti in piu' si
+  perdono, stop entro mezzo secondo. Lo stop dei dovuti arriva con la domanda dopo, un errore o uno stop. Se il testo
+  finale non continua l'ultimo pezzo (ripulito), `ReplyTicker.onText` conta solo i caratteri visibili in piu', mai quelli
+  gia' contati.
+- *Prove:* `ReplyTickerTest.shortAnswerWithDoneStillTicks` e `finalTextCountsOnlyNewChars`;
+  `ReplyHapticsTest.shortReplyWithDoneTicks` (interruttore acceso, i testi passano da `replyTextOf` come nel ViewModel).
+
+### 14.2 Note per l'engine
+
+1. **`FluidAssistantReasoning` / `FluidAssistantStatusRow`** (`StatusContent`, `ArrivingLine`): con `working = true` la
+   riga chiusa non dovrebbe mai restare senza parole. Basterebbe tenere la frase vecchia finche' la nuova non e' disegnata
+   (una dissolvenza incrociata, o la nuova che compare subito quando e' lo stesso passo con parole nuove), invece di
+   `key(text)` con l'arrivo da vuoto. Allora PampAI toglie `WorkingSteps` (il moto ridotto locale) e torna ad avere
+   l'apertura animata e la pulsazione del glifo.
+2. **`FluidFollowRule.decide`**: lo scorrimento dell'engine (`toEnd` animato) non dovrebbe contare come il dito. Per
+   esempio un segno «sto scorrendo io» in `FluidFollowBottom`, o `DragInteraction` al posto di `isScrollInProgress`.
+   Allora PampAI toglie `ChatFollowRepair.kt`. Serve anche una prova dell'engine con una crescita di oltre 48 dp durante
+   `toEnd` (richiesta di prova P-45).
+3. **`AiStatusPhrases`**: una forma «fatta» delle frasi per le risposte finite («Ho cercato gli strumenti», «Ho letto il
+   meteo»), e un'icona per i passi di pensiero senza riassunto nella sequenza aperta. Oggi PampAI toglie solo i puntini
+   (`ChatSteps.done`).
+4. **Il bordo in basso della schermata** (`RegisterFluidScreenBottomEdge`) pubblico per un controllo dell'`overlay` che
+   non e' una `FluidFloatingCapsule`: e' una delle strade per la striscia sopra la tastiera (punto 8).
+
+### 14.3 Suite completa
+
+Lotto `pampai-6b1-tabs9-suite` (gradle-slots, **PASS**, 300 s): `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:assembleDebug --max-workers=2
+--continue`, dopo aver cancellato le tre cartelle dei risultati.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 132 | 1032 | 0 | 0 | 0 |
+| `:feature-assistant` | 58 | 375 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **206** | **1537** | **0** | **0** | **0** |
+
+Erano 1.517: **20 prove nuove**. In `core-assistant` 4: `AriaFailuresTest` +1, `FreeOnlyStartupStepTest` +1,
+`FailureReturnTimeTest` 2. In `feature-assistant` 16: `StatusRowTest` 5, `ChatPageTest` +3, `ModelTipTest` +2,
+`ChatStepsTest` +2, `ReplyTickerTest` +2, `FailureRowsTest` 1, `ReplyHapticsTest` +1. Due prove gia' esistenti sono
+aggiornate: `ChatStepsTest.savedRunRebuildsTheSameSteps` (niente passo inventato) e `ModelTipTest` (`onModelTipShown`
+riceve l'id della risposta). La guardia dei metodi dex e' verde: `verificaMetodiDexDebug` da' come metodo piu' grande di
+PampAI `ResearchRunner.runTranche`, 11.280 unita' su 20.000. Room resta alla v14; nel diff non ci sono `engine/`, il
+manifest o lo schema. I nomi `@Test` nuovi stanno sotto i 50 caratteri (il piu' lungo,
+`countdownRowNeverEmptiesEachSecond`, ne ha 34).
+
+### 14.4 Cosa resta per la `.6c` (e da guardare sul Tab)
+
+- La striscia di lista sopra la tastiera (punto 8), col campo nuovo.
+- Sul Tab, da ricontrollare: C9, C10 e C12 (le due file sopra il campo, punto 2, la cui causa e' dedotta); un video di 5
+  s durante «riprovo fra N s» (punto 1); la frase del limite del giorno prima e dopo un ritorno in chat (punto 3); il
+  consiglio dopo un riavvio a freddo (punto 5); i tick di `limite_breve` con l'interruttore acceso.
+- Fuori perimetro, come da brief: «Riprova» con la chiave rifiutata, gli spazi della card, la frase rossa, il contatore
+  delle versioni, lo scorrimento di «Rigenera» e l'`Error` fuso col `WaitTick` (`.6b2`/`.6b3`); gli apostrofi nelle
+  impostazioni (`.9`).

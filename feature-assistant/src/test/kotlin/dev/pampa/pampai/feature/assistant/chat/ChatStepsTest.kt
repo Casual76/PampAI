@@ -10,7 +10,9 @@ import dev.pampa.pampai.core.assistant.db.RunModel
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import java.util.Locale
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -82,8 +84,41 @@ class ChatStepsTest {
     assertEquals(app.packageName, steps.single().app)
     assertEquals(AiStatusPhrases.tool(name = "voti_leggi", language = "it", hasApp = true, appName = "Registro di prova").line, steps.single().line)
     assertTrue(ChatSteps.fromRun(run.copy(outcome = LOCAL_OUTCOME)) { null }.isEmpty())
-    assertEquals("una risposta senza strumenti ha il suo ragionamento", 1, ChatSteps.fromRun(run.copy(tools = emptyList())) { null }.size)
+    // Correzioni dopo il collaudo (riga 6): senza strumenti non c'e' niente da raccontare.
+    assertTrue("una risposta senza strumenti non ha passi", ChatSteps.fromRun(run.copy(tools = emptyList())) { null }.isEmpty())
     assertNull(ChatSteps.stepOf(AssistantState.Idle) { null })
+  }
+
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 6) · «Ci ho lavorato…» solo quando c'e' da raccontare: una risposta
+   * salvata senza strumenti (anche quella del riprovo da solo, dopo 75 s d'attesa) non ha il blocco; con uno strumento si'.
+   */
+  @Test
+  fun noWorkedBlockWithoutTools() {
+    val plain = run(tools = emptyList())
+    assertTrue(runHasSteps(plain))
+    assertTrue("risposta del solo modello: niente blocco", ChatSteps.fromRun(plain) { null }.isEmpty())
+    val afterAutoRetry = plain.copy(startedAtMillis = 0L, finishedAtMillis = 75_400L, waitedSeconds = 75)
+    assertTrue("dopo il riprovo da solo: niente blocco", ChatSteps.fromRun(afterAutoRetry) { null }.isEmpty())
+    val withTool = run(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, "")))
+    assertEquals("con uno strumento il blocco c'e'", 1, ChatSteps.fromRun(withTool) { null }.size)
+  }
+
+  /**
+   * Correzioni dopo il collaudo (riga 7) · Un passo di una risposta finita non dice «sto lavorando»: niente puntini in coda,
+   * e un ragionamento senza riassunto ha il glifo come gli altri passi senza app.
+   */
+  @Test
+  fun finishedStepsReadAsDone() {
+    val thinking = AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(0, "it"), icon = AiStatusPhrases.IconThinking)
+    assertTrue(thinking.line.endsWith("…"))
+    val done = ChatSteps.done(thinking)
+    assertFalse("senza puntini: ${done.line}", done.line.endsWith("…") || done.line.endsWith("."))
+    assertFalse("disegnato con l'icona, come gli strumenti", done.thinking)
+    assertEquals(AiStatusPhrases.IconThinking, done.icon)
+    val tool = ChatSteps.fromRun(run(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, "")))) { null }.single()
+    assertFalse(tool.line.endsWith("…"))
+    assertTrue("lo strumento ha il glifo", tool.icon != null)
   }
 
   private fun run(tools: List<PampaiToolTrace>) = Run(

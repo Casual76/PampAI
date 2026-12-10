@@ -201,6 +201,8 @@ fun ChatRoute(
   val scroll = rememberFluidChatScroll(scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null))
   val listState = scroll.list
   FluidFollowBottom(scroll)
+  // Correzioni dopo il collaudo sul Tab S9 (riga 2): il seguito che l'engine spegne da solo mentre scorre lui (ChatFollowRepair).
+  FollowRepair(scroll)
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
@@ -222,6 +224,7 @@ fun ChatRoute(
   val limitedState = viewModel.limitedProviders.collectAsStateWithLifecycle()
   // F12.pampai.6b1 (§ 5.2): il consiglio del modello, una volta, e la scelta guidata in un foglio.
   val modelTip by viewModel.modelTip.collectAsStateWithLifecycle()
+  val modelTipAnchor by viewModel.modelTipAnchor.collectAsStateWithLifecycle()
   var styleGuide by remember { mutableStateOf(false) }
   val currentOnOpenModels by rememberUpdatedState(onOpenModels)
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
@@ -448,8 +451,8 @@ fun ChatRoute(
                     autoRetry = countdown,
                     limited = limitedState.value[shown.parentId].orEmpty(),
                     liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
-                    tip = if (modelTip && shown.id == modelTipMessageId(state.messages, state.live)) ({
-                      ModelTip(state, onShown = viewModel::onModelTipShown, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
+                    tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
+                      ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
                     }) else null,
                   )
                 }

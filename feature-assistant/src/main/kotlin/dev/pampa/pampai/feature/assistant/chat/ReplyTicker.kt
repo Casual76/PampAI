@@ -33,13 +33,14 @@ class ReplyTicker(
   private var lastTickAt: Long? = null
 
   /**
-   * Il testo della risposta adesso. Se continua quello di prima, contano i caratteri nuovi; se e' un altro (una risposta
-   * nuova, un testo che riparte) conta tutto, da capo.
+   * Il testo della risposta adesso. Se continua quello di prima, contano i caratteri nuovi. Correzioni dopo il collaudo:
+   * se non lo continua (il testo finale di `Done` ripulito rispetto all'ultimo pezzo) contano solo i caratteri visibili in
+   * piu', mai quelli gia' contati. Una risposta nuova comincia dopo [reset] (il null fra una domanda e l'altra), e conta
+   * tutto da capo.
    */
   fun onText(text: String, nowMillis: Long, immediate: Boolean = false) {
-    val fresh = if (text.startsWith(seen)) text.substring(seen.length) else text
+    val count = if (text.startsWith(seen)) visibleChars(text.substring(seen.length)) else (visibleChars(text) - visibleChars(seen)).coerceAtLeast(0)
     seen = text
-    val count = visibleChars(fresh)
     if (count == 0) return
     val start = nowMillis + if (immediate) 0L else lagMillis
     val step = if (immediate || count <= 1) 0L else minOf(staggerMillis, spreadMillis / (count - 1).coerceAtLeast(1))

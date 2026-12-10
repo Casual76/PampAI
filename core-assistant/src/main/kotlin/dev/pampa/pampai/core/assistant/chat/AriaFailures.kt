@@ -42,6 +42,12 @@ data class AriaFailure(
   val provider: ProviderId? = null,
   /** L'attesa detta dal servizio, in secondi; null se non l'ha detta. */
   val retryAfterSec: Int? = null,
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 3) · L'istante (orologio di parete, ms) in cui il servizio ha detto che
+   * le domande tornano: da `FailureDetail.retryAtMillis` per una risposta salvata, dall'ora del fallimento piu' l'attesa per
+   * una viva. Null se non si sa (le risposte salvate prima): allora la frase non dice un tempo.
+   */
+  val retryAtMillis: Long? = null,
 ) {
   val isLimit: Boolean get() = case == AriaFailureCase.LIMIT_SHORT || case == AriaFailureCase.LIMIT_DAY || case == AriaFailureCase.LIMIT_UNKNOWN
 
@@ -125,7 +131,7 @@ object AriaFailures {
   fun classify(kind: FailureKind, detail: FailureDetail?, provider: ProviderId? = detail?.provider, liveRetryAfterSec: Int? = null): AriaFailure {
     val hinted = liveRetryAfterSec ?: detail?.message?.let { retryHint(it) }
     val classified = classify(kind, hinted, provider, detail?.httpCode, detail?.message, freeModelCap = false)
-    return classified.copy(retryAfterSec = liveRetryAfterSec)
+    return classified.copy(retryAfterSec = liveRetryAfterSec, retryAtMillis = detail?.retryAtMillis)
   }
 
   /**
@@ -144,7 +150,13 @@ object AriaFailures {
    *   fallito, se sono due o piu' la frase li nomina tutti, perche' consigliarne uno sarebbe sbagliato. Solo i servizi
    *   davvero al limite: un cambio di servizio per un altro motivo non conta.
    */
-  fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false): String {
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 3) · [nowMillis] e' l'ora di adesso (orologio di parete): con un
+   * [AriaFailure.retryAtMillis] noto la frase del limite del giorno dice quanto manca a quell'istante («Tornano fra circa
+   * 7 min.»), uguale da viva e salvata, e passato l'istante «Dovrebbero essere già tornate.». Senza l'istante resta la
+   * frase di prima: l'attesa detta dal servizio se c'e' (la notifica), altrimenti «più tardi, di solito domani».
+   */
+  fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false, nowMillis: Long? = null): String {
     val who = failure.provider?.label
     val wait = failure.retryAfterSec
     val all = (limited + listOfNotNull(failure.provider?.takeIf { failure.isLimit })).distinct()
@@ -155,7 +167,7 @@ object AriaFailures {
           if (inChat) "" else " " + (wait?.let { retryLater(it) } ?: "Puoi riprovare fra poco.")
       AriaFailureCase.LIMIT_DAY ->
         "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " +
-          (wait?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.") +
+          dayReturn(failure, nowMillis) +
           // Giro 2 (Sonnet 3): perche' sotto c'e' «Apri le chiavi».
           " Puoi aspettare, o aggiungere la chiave di un altro servizio."
       AriaFailureCase.LIMIT_UNKNOWN -> "${who ?: "Il servizio"} ha raggiunto il limite." + if (inChat) "" else " " + retryLater(wait)
@@ -164,6 +176,16 @@ object AriaFailures {
       AriaFailureCase.OFFLINE -> "Niente rete: controlla la connessione. La domanda resta qui."
       AriaFailureCase.OTHER -> otherText(failure.kind, who)
     }
+  }
+
+  /** Quando tornano le domande gratuite: dall'istante se si sa, poi dall'attesa detta, altrimenti «più tardi». */
+  private fun dayReturn(failure: AriaFailure, nowMillis: Long?): String {
+    val at = failure.retryAtMillis
+    if (at != null && nowMillis != null) {
+      val left = at - nowMillis
+      return if (left <= 0L) "Dovrebbero essere già tornate." else "Tornano fra ${durationWords(((left + 999L) / 1_000L).toInt())}."
+    }
+    return failure.retryAfterSec?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani."
   }
 
   /** «Puoi riprovare fra 40 s.», o «più tardi» senza un'attesa detta dal servizio. */

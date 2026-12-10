@@ -215,7 +215,18 @@ data class RunModel(val provider: ProviderId, val tier: ModelTier, val model: St
  * ripulito dalle chiavi dall'engine). "Il servizio ha risposto con un errore" da solo non dice a
  * nessuno cosa fare; questo si', a chi lo va a cercare.
  */
-data class FailureDetail(val provider: ProviderId?, val reason: SwitchReason?, val httpCode: Int?, val message: String?)
+data class FailureDetail(
+  val provider: ProviderId?,
+  val reason: SwitchReason?,
+  val httpCode: Int?,
+  val message: String?,
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 3) · L'istante (ms dell'orologio di parete) in cui il servizio ha detto
+   * che le domande tornano: l'ora del fallimento piu' l'attesa che ha dato. Null se non l'ha detta, e per le righe salvate
+   * prima. Con lui la frase del limite del giorno dice lo stesso tempo da viva e salvata.
+   */
+  val retryAtMillis: Long? = null,
+)
 
 data class Totals(val conversations: Int, val runs: Int, val tokens: Long, val costUsd: Double)
 
@@ -273,7 +284,14 @@ private data class ImageInterpretationJson(val provider: String, val model: Stri
 private data class SwitchJson(val from: String, val to: String, val reason: String)
 
 @Serializable
-private data class FailureJson(val provider: String? = null, val reason: String? = null, val httpCode: Int? = null, val message: String? = null)
+private data class FailureJson(
+  val provider: String? = null,
+  val reason: String? = null,
+  val httpCode: Int? = null,
+  val message: String? = null,
+  /** Facoltativo (JSON dentro `groupsJson`, nessun cambio dello schema di Room): [FailureDetail.retryAtMillis]. */
+  val retryAtMillis: Long? = null,
+)
 
 /** Un allegato gia' scritto su disco, in attesa della sua riga: i file si scrivono fuori dalla transazione. */
 private class StagedFile(val kind: AttachmentKind, val mime: String, val name: String, val path: String, val bytes: Long)
@@ -702,7 +720,7 @@ class ConversationsRepository internal constructor(
             researchCheckpoint = researchCheckpoint?.let { ResearchCheckpointJson(it.first, it.second) },
             switches = switches.map { it.toJson() },
             imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-            failure = failure?.let { FailureJson(it.provider?.id, it.reason?.name, it.httpCode, it.message) },
+            failure = failure?.let { FailureJson(it.provider?.id, it.reason?.name, it.httpCode, it.message, it.retryAtMillis) },
           ),
         ),
         promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0,
@@ -1140,7 +1158,7 @@ class ConversationsRepository internal constructor(
         ProviderSwitch(from, to, SwitchReason.entries.firstOrNull { it.name == sw.reason } ?: SwitchReason.BAD_REQUEST)
       } ?: emptyList(),
       failure = stored?.failure?.let { f ->
-        FailureDetail(ProviderId.fromId(f.provider), f.reason?.let { name -> SwitchReason.entries.firstOrNull { it.name == name } }, f.httpCode, f.message)
+        FailureDetail(ProviderId.fromId(f.provider), f.reason?.let { name -> SwitchReason.entries.firstOrNull { it.name == name } }, f.httpCode, f.message, f.retryAtMillis)
       },
       promptTokens = promptTokens, completionTokens = completionTokens, costUsd = costUsd, waitedSeconds = waitedSeconds,
       tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }) } ?: emptyList(),

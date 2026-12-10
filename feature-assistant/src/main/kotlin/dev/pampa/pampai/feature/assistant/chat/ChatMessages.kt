@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
@@ -294,8 +295,11 @@ internal fun AssistantMessage(
   val switches = run?.switches.orEmpty()
   val limitedHere = remember(limited, switches) { (limited + AssistantTexts.limited(switches)).distinct() }
   val tried = remember(switches, limitedHere) { (AssistantTexts.tried(switches) + limitedHere).distinct() }
-  val failure = if (failed) ariaFailureOf(message, run, live, answering) else null
-  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true) }, failureKind, cancelled, live, message.status)
+  val failedLive = live as? AssistantState.Failed
+  val failedAt = remember(failedLive) { failedLive?.let { System.currentTimeMillis() } }
+  val failure = if (failed) ariaFailureOf(message, run, live, answering, failedAt) else null
+  val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
+  val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true, nowMillis = now) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
   FluidAssistantBubble(
     text = shown,
@@ -457,12 +461,18 @@ internal fun FailureActionRow(
       // Giro 2 (Sonnet 4, 5): il conto non e' una regione viva. Lo annuncia una volta il ViewModel quando comincia
       // (`ChatViewModel.announcements`, dopo la frase dell'errore); qui TalkBack legge, a chi ci arriva, il tempo che manca
       // davvero, a parole intere. Il numero che scende si vede e basta: nessun annuncio a ogni secondo.
+      // Correzioni dopo il collaudo sul Tab S9 (riga 4): il conto ha le cifre tabulari e la larghezza della frase piu'
+      // larga che puo' dire (al piu' 90 s), cosi' «Annulla» accanto resta fermo mentre il conto scende; prima passando da
+      // «1 min 14 s» a «38 s» saltava di 35 dp a sinistra, sotto il dito.
+      val style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
       Text(
         text = autoRetryLine(autoRetry.secondsLeft),
-        style = MaterialTheme.typography.bodyMedium,
+        style = style,
         color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
         modifier = Modifier
           .align(androidx.compose.ui.Alignment.CenterVertically)
+          .widthIn(min = rememberAutoRetryWidth(style))
           .testTag(AUTO_RETRY_TAG)
           .clearAndSetSemantics { contentDescription = autoRetrySpoken(autoRetry.secondsLeft) },
       )
@@ -488,6 +498,30 @@ internal fun modelTipMessageId(messages: List<Message>, live: AssistantState?): 
   val last = messages.lastOrNull { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT } ?: return null
   if (last.status != MessageStatus.DONE || last.text.isBlank() || last.memoryNotices.isNotEmpty()) return null
   return last.id
+}
+
+/**
+ * La larghezza della frase del conto piu' larga che si puo' vedere (da 1 a [AutoRetryPolicy.MAX_SEC] secondi), misurata una volta
+ * con lo stile e la densita' di adesso (cambia col testo grande).
+ */
+@Composable
+private fun rememberAutoRetryWidth(style: androidx.compose.ui.text.TextStyle): androidx.compose.ui.unit.Dp {
+  val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+  val density = androidx.compose.ui.platform.LocalDensity.current
+  return remember(style, density, measurer) {
+    val widest = (1..AutoRetryPolicy.MAX_SEC).maxOf { measurer.measure(autoRetryLine(it), style, maxLines = 1).size.width }
+    with(density) { widest.toDp() }
+  }
+}
+
+/**
+ * Correzioni dopo il collaudo sul Tab S9 (riga 5) · Sotto quale risposta sta il consiglio: quella dove e' gia' comparso
+ * ([anchor]) finche' c'e', altrimenti la prima scelta di [modelTipMessageId]. Non passa mai a una risposta nuova.
+ */
+internal fun modelTipTarget(show: Boolean, anchor: Long?, messages: List<Message>, live: AssistantState?): Long? = when {
+  !show -> null
+  anchor != null -> anchor
+  else -> modelTipMessageId(messages, live)
 }
 
 /** La riga del conto del riprovo da solo: «Riprovo fra 1 min 15 s». */
@@ -532,7 +566,9 @@ internal fun LiveBubble(
   val answeringNow = live is AssistantState.Answering
   val shown = remember(text, answeringNow) { AriaMarkdown.shown(text, answering = answeringNow) }
   val failed = live is AssistantState.Failed
-  val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider) }
+  val failedAt = remember(live as? AssistantState.Failed) { (live as? AssistantState.Failed)?.let { System.currentTimeMillis() } }
+  val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider, failedAt) }
+  val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
       AriaUserBubble(
@@ -550,7 +586,7 @@ internal fun LiveBubble(
       header = { AnswerHeader(rememberAnswerHeader(live, run = null, provider = provider, steps = steps)) },
       confirmation = pending.takeIf { live is AssistantState.AwaitingConfirmation },
       onConfirm = onResolve,
-      outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it) }, (live as? AssistantState.Failed)?.kind, live is AssistantState.Cancelled, live, stored = null),
+      outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, nowMillis = now) }, (live as? AssistantState.Failed)?.kind, live is AssistantState.Cancelled, live, stored = null),
       chips = (live as? AssistantState.Done)?.chips.orEmpty(),
       chipLabel = AssistantTexts::chipLabel,
       onChip = onChip,
