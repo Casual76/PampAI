@@ -433,3 +433,177 @@ chiude P-63.
 Nessun dispositivo ne' emulatore usato. Build solo da `gradle-slots`, `--max-workers=2`, `--rerun` sulle prove. Nessuna
 chiave vera; nessuna lettura di `local.properties` (nel worktree non c'e': le varianti `prova`/`release` si firmano DEBUG, il
 che basta per compilare e per R8, non per installare la `prova` sul Tab: l'APK firmato lo prepara l'orchestratore).
+
+---
+
+## 11. Correzioni del giro 1
+
+I due verbali del giro 1 (`revisioni/F6b1-verifica1-opus.md`, `revisioni/F6b1-verifica1-sonnet.md`) dicevano **SI UNISCE**,
+senza bloccanti. Qui sono chiusi tutti i rilievi (Opus 1–10, Sonnet 1–8), le sei modifiche che lasciavano le prove verdi
+(Sonnet M1–M7) e le aggiunte al collaudo (Sonnet § C). Base: `0dcfdab`; `engine/` resta a `9ef28de4`.
+
+### 11.1 Decisione nuova di Alessio (10/12, notte): l'attesa per un limite
+
+Scritta anche nel brief (§ 7.5, e §§ 6.3 e 7.1 aggiornati). Durante un'attesa per un limite **niente tick ogni secondo**:
+**un tick quando l'attesa comincia e uno quando Aria riprova**, per le attese dell'engine e per il conto del riprovo da
+solo. Anche questi due tick **seguono l'interruttore «Vibrazione mentre scrive»** (spento, o `Auto` con «Riduci
+animazioni» acceso = nessuna vibrazione d'attesa). Fine risposta ed errori restano come sono.
+
+- Il `ChatViewModel` toglie i `WaitTick` che il tracker dell'engine darebbe a ogni secondo e ne mette due
+  (`ChatViewModel.waitTicks`: il primo stato d'attesa; il passaggio dall'attesa a un altro stato al lavoro; niente tick se
+  l'attesa finisce con un cambio di servizio, uno stop o un errore, che hanno il loro colpo).
+- Il conto del riprovo da solo suona un `WaitTick` quando parte e uno quando scatta; niente a ogni secondo
+  (`AutoRetryClock` non ha piu' `onTick`).
+- `ReplyHaptics` suona il `WaitTick` solo se l'interruttore permette i tick (`typing.allowsTicks(reducedMotion)`).
+- Il tick d'inizio del conto cade subito dopo il colpo `Error` della risposta fallita: se sono a meno di 70 ms l'engine li
+  fonde (`Merged` nel registro). Si sente un colpo solo; va bene così (scritto nel brief).
+- Prove: `ChatHapticsTest.everyMomentLeavesItsEventOnce` (attesa con cambio: un tick; attesa e riprovo: due tick),
+  `ChatHapticsTest.autoRetryTicksAtStartAndRetry` (75 s: un tick alla partenza, nessuno nei 74 secondi, uno al riprovo),
+  `ReplyHapticsTest.offSilencesTicksNotTheEnd` (spento: il `WaitTick` non suona) e
+  `ReplyHapticsTest.ticksAtMostTwelvePerSecondInTrace` (acceso: suona).
+
+### 11.2 Rilievo per rilievo
+
+| Rilievo | Cosa ho fatto | Prova |
+|---|---|---|
+| **Opus 1 / Sonnet 1** — la rotazione toglie il riprovo e lo consuma | `ChatRoute` passa `isChangingConfigurations` (`chat/ChatRoute.kt:140`); `onChatHidden(changingConfigurations)` mette il conto in pausa (`AutoRetryClock.hold`/`resume`, `chat/AutoRetry.kt:140`; `chat/ChatViewModel.kt:845`); il riprovo si segna solo quando scatta (`ChatViewModel.kt:534`) o con «Annulla» (`:499`) | `AutoRetryTest.rotationKeepsTheCountdown`, `leavingDoesNotSpendTheRetry`, `cancelSpendsTheRetry` |
+| **Opus 2 / Sonnet 5** — le frasi del limite | `AriaFailures.text(failure, limited, autoRetrying)` (`core-assistant/.../chat/AriaFailures.kt:142`): «Groq ha raggiunto il limite di richieste al minuto.», «Puoi riprovare fra 1 min 15 s.» (mai «riprova», mai «per un minuto»); col conto sotto nessun numero nella frase (`AssistantMessage` passa `autoRetry != null`); `waitWords` minuti e secondi (`:170`), anche nella riga del conto («Riprovo fra 1 min 15 s») e nella riga di stato dell'attesa; «Annulla» si legge «Annulla il riprovo» (`chat/ChatMessages.kt:464`); `NO_KEYS` ha «Apri le chiavi» (`AriaFailures.kt:55`) | `AriaFailuresTest.limitPhrasesOneNumberAndWhatToDo`, `noKeysOffersTheKeysButton`, `ChatBubblesTest.autoRetrySpokenOnceAndCancelIsClear` |
+| **Opus 3 / Sonnet 2** — il taglio legato a `liveId` | `MessageSlot` con **un solo** `AnimatedContent` (`chat/VersionSwitcher.kt:100`): il taglio sono transizioni nulle e la versione che esce non si disegna; il valore del taglio si legge sempre aggiornato (le lambda di `AnimatedContent` restano quelle della composizione in cui il figlio e' entrato) e `content` si chiama in un posto solo (con due chiamate la versione che esce perdeva lo stato). Il taglio lo decide il messaggio che nasce, `PENDING`/`STREAMING` (`slotCuts`, `chat/ChatRoute.kt:535`), non `liveId`: la prima freccia sfuma, la risposta di prima non si ricrea alla domanda dopo, «Ci ho lavorato» aperto resta aperto | `ChatBubblesTest.regenerateThenFirstArrowFades` (taglio, stato che resta, prima freccia che sfuma), `ChatPageTest.regenerateCutsOnThePage` (sulla pagina vera) |
+| **Opus 4** — «Dalle app» vibra con la pagina dietro | il colpo di fine solo con la pagina `RESUMED`; `wasBusy` si aggiorna sempre (`assist/AssistFileChatRoute.kt:158`) | `AssistChatAlignTest.noHapticsWithThePageBehind` |
+| **Opus 5** — il consiglio del modello segue la persona | `tipHere` si azzera aprendo un'altra conversazione e con «Nuova chat» (`chat/ChatViewModel.kt:1046` e `newConversation`); mai nelle chat temporanee (`temporaryOpen`, `:584`) | `ModelTipTest.tipStaysOnlyInItsChat`, `neverInTemporaryChat` |
+| **Opus 6** — il riprovo sotto una risposta fallita vecchia | l'ultima risposta di Aria, e solo se e' fallita (`chat/ChatViewModel.kt:522`) | `AutoRetryTest.onlyTheAnswerJustFailedCountsDown` |
+| **Opus 7** — il «Sì» con un'azione fallita zittisce la dopo | la prima ricevuta nuova di una scrittura dopo il «Sì» si lega a lui (qualunque esito) e non suona; le altre suonano quando riescono (`chat/ChatViewModel.kt:732`) | `ChatHapticsTest.yesThenFailedActionKeepsTheNext`; restano verdi `trustedActionReceiptConfirmsOnce`, `yesInSheetAndReceiptSoundOnce` |
+| **Opus 8** — il tracker regge solo grazie a `reset()` | il raccoglitore guarda stato **e** conversazione mostrata: il primo stato dopo un cambio di conversazione arriva al tracker in silenzio (una chat nuova che nasce a meta' domanda no) (`chat/ChatViewModel.kt:688`); la fixture ha `showConversation` | `ChatHapticsTest.backToFinishedChatWithoutReset` |
+| **Opus 9 / Sonnet B** — prove che leggono il sorgente | diventano prove di comportamento: il riprovo manda la **stessa** `AssistantRequest` di «Riprova» (`AutoRetryTest.autoRetrySendsTheRetryRequest`) e «Rigenera» sul motore vero ha la validazione stretta (`StrictToolExecutionTest.rigenera - un argomento sbagliato non parte`); la tastiera e' l'ultimo item letto dalla lista (`IndexForKey`, `ChatPageTest.keyboardItemLastAndWithoutSemantics`); le tre garanzie dei vetri sono in `rememberRootGlass` (`PampaiRoot.kt:581`) e si provano con vetri finti (`ChatPageTest.rootGlassKeepsItsThreeGuarantees`); il chip non ha il codice (`UiCorrectionsTest`, `assertDoesNotExist`). **Restano strutturali**: il seguito dentro `FluidScreen` (§ 6.4), «mai `imePadding`», il titolo `None` della chat nuova (montarla fa ripartire il seguito dentro la misura). **§ 9.1.5** (la riga dei controlli porta in cima e stacca): **non** sono riuscito a provarla, per lo stesso motivo del § 6.4; resta nel collaudo | come a sinistra |
+| **Opus 10** — KDoc staccata | `toolApp`/`appPackage` sopra la KDoc di `MountedCatalog` (`core-assistant/.../tools/RegistryBuilder.kt:44`) | compila |
+| **Sonnet 3** — «Gratis» senza dati di prezzo | `modelCost` (`chat/ExactModelPicker.kt:62`): prezzo dell'engine se c'e'; «Gratis, con un tetto al giorno» solo per un modello gratuito o del catalogo di Groq/Gemini (la regola di `AiFileCost.of`); senza dati «Prezzo non noto» | `ModelWordsTest.noPriceDataIsNeverFree` (catalogo assente, fuori catalogo, OpenRouter senza prezzo, a pagamento, gratuito); `sheetRowHasTraitsCostAndCodeLast` corretto e motivato |
+| **Sonnet 4** — «Usa ‹servizio›» rimbalza; «Sono al limite X e Y» non vero | `ChatViewModel.limitedProviders` (`:626`): i servizi al limite per ogni domanda dai run salvati della conversazione (anche le versioni sorelle); `AssistantMessage` esclude loro e i provati da «Usa …» (`chat/ChatMessages.kt:283`); la frase conta solo i cambi `RATE_LIMITED` (`AssistantTexts.limited`, `:93`) | `AriaFailuresTest.severalLimitedOnlyWhenTrue` |
+| **Sonnet 6** — TalkBack ogni secondo; il riprovo non si annuncia | la riga di stato e' regione viva, ma durante un'attesa solo al primo secondo (`WaitSpeech`, `chat/AnswerHeader.kt:183`); il conto ha una regione viva con una frase ferma «Riprovo da sola fra 1 min 15 s. Puoi annullare.» (`chat/ChatMessages.kt:447`) | `ChatBubblesTest.waitIsSpokenOnceNotEverySecond`, `autoRetrySpokenOnceAndCancelIsClear`; il parlato vero nel collaudo |
+| **Sonnet 7** — raffica di tick alla ricomposizione | il primo testo che il giro vede e' «gia' visto» (`ReplyTicker.skip`, `chat/ReplyTicker.kt:50`; `chat/ReplyHaptics.kt:97`) | `ReplyTickerTest.textAlreadyShownDoesNotTick`, `ReplyHapticsTest.recomposedMidAnswerNoBurst` |
+| **Sonnet 8** — il nome di «Riduci animazioni» | § 11.3 qui sotto; il controllo vero nel collaudo (passo 4) | — |
+| **Sonnet 9** — il ritmo dell'attesa | deciso da Alessio il 10/12 (§ 11.1) | come al § 11.1 |
+| **M1** — il distacco minimo sale | il pavimento: a passo di Groq almeno 11 tick al secondo, media ≤ 90 ms, passo piu' corto 84 ms | `ReplyTickerTest.groqPaceTicksAtFullRate` |
+| **M2** — `cut` non arriva a `MessageSlot` | la pagina vera | `ChatPageTest.regenerateCutsOnThePage` |
+| **M3** — `immediate` spento con «Riduci animazioni» e `On` | il primo tick entro due fotogrammi | `ReplyHapticsTest.reducedMotionOnTicksAtOnce` |
+| **M4** — `RESUMED` diventa `STARTED` | chat montata `STARTED`: niente | `ReplyHapticsTest.startedButNotResumedPlaysNothing` |
+| **M5** — la finestra dei chip si accorcia | un `[[segue:…` di 68 caratteri non si vede in nessun punto mentre arriva | `AriaMarkdownTest.longOpenChipHiddenWhileArriving` |
+| **M6** — la `liveRegion` sparisce | la regione viva del passo in corso, e zitta dal secondo secondo d'attesa | `ChatBubblesTest.waitIsSpokenOnceNotEverySecond` |
+| **M7** — codice morto in `ReplyTicker.poll` | tolto il ciclo di scadenza e `ExpireMillis` (`chat/ReplyTicker.kt:71`): il tick che suona si porta via i dovuti passati | le prove del ticker restano verdi |
+
+### 11.3 Il nome di «Riduci animazioni» su One UI (Sonnet 8)
+
+Su One UI in italiano la voce dovrebbe essere **Impostazioni › Accessibilità › Miglioramenti visibilità › «Riduci
+animazioni»** (nelle versioni vecchie di One UI si chiamava «Rimuovi animazioni»). Non ho un dispositivo: il nome l'ho
+dalla conoscenza delle versioni di One UI, **non** controllato sul Tab. La frase della riga resta «Riduci animazioni»; nel
+collaudo (passo 4) si annota il nome vero e il valore di `animator_duration_scale` dopo averla accesa. Se il nome è
+diverso, si cambia una costante (`typingHapticsSubtitle` in `AssistantSettingsItems.kt`).
+
+### 11.4 Il collaudo, aggiornato (sostituisce i passi del § 7.3 dove li tocca)
+
+I passi 1–9 del § 7.3 restano; qui le aggiunte (Sonnet § C) e i copioni nuovi.
+
+**Copioni nuovi** (`ScriptedProvider.kt`), con una sola chiave verificata (la finta del copione) o la riserva spenta:
+
+| Copione | Cosa fa | Cosa si vede |
+|---|---|---|
+| `chiave` | sempre un 401 di Groq passato dal mapper dell'engine | «Groq ha rifiutato la chiave: forse è scaduta o è stata tolta.» e «Apri le chiavi» |
+| `rete` | sempre la rete che manca, prima di ogni testo | «Niente rete: controlla la connessione. La domanda resta qui.» e «Riprova» |
+| `senza_chiave` | il modello senza chiave (`NO_KEYS`, come lo dice l'orchestratore) | «Nessuna chiave verificata: aggiungine una nelle impostazioni.» e «Apri le chiavi» |
+
+```
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione chiave
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione rete
+adb shell am broadcast --include-stopped-packages -a dev.pampa.pampai.debug.COPIONE -p dev.pampa.pampai.debug --es copione senza_chiave
+```
+
+**Aggiunte ai passi:**
+
+- **Passo 2 (lungo) — la tastiera:** il composer a tre righe, la tastiera che sale e scende a meta' risposta (il seguito
+  insegue? il fondo non salta?), tastiera a schermo e tastiera fisica del Tab; `gfxinfo` durante l'animazione della
+  tastiera (§ 9.1.6 del brief).
+- **Passo 2 — la risposta di prima alla domanda dopo:** con la prima risposta in vista e il blocco «Ci ho lavorato N s»
+  **aperto**, mandare la seconda domanda: la prima risposta non lampeggia, il blocco resta aperto, la lista non salta.
+- **Passo 2 — «Rigenera» e la prima freccia:** «Rigenera» taglia (nessun fotogramma con le due risposte, video a 60 fps);
+  finita la risposta, **la prima** freccia ‹ sfuma (non scatta), e anche quelle dopo.
+- **Passo 2 — il dito che risale (DC-1):** durante la risposta risalire anche di poco: il seguito si ferma e non torna giù
+  da solo; «torna in fondo» lo riaggancia.
+- **Passo 3 (aptica) — l'esito dei tick:** nel registro `AriaHaptics` contare per i `FrequentTick` gli esiti `Played`,
+  `Merged` e `Dropped` (se molti non sono `Played`, il «12 al secondo» è solo sulla carta). Ruotare il Tab e tornare dalle
+  impostazioni **a meta' risposta**: nessuna raffica di tick a vuoto (al ritorno suonano solo i pezzi nuovi). L'ascolto:
+  i tick a 84 ms si sentono come un ritmo o come un ronzio? (decide Alessio, DC-1). Con «Intensità vibrazione tocco» a
+  zero su One UI, guardare `dumpsys vibrator_manager`.
+- **Passo 4 (DC-1b):** annotare il **nome vero** della voce di One UI (§ 11.3) e il valore di `animator_duration_scale`.
+- **Passo 5 (limiti) — la regola nuova dell'attesa:** col copione `limite_breve` nel registro **due** `WaitTick` (inizio
+  dell'attesa e riprovo), non uno al secondo; col copione `limite` un `WaitTick` alla partenza del conto (forse `Merged`
+  con l'`Error`) e uno quando Aria riprova. Con «Vibrazione mentre scrive» spenta: **nessun** `WaitTick`, ma `Error` e
+  `ReplyReady` sì. Sentirlo in mano, non solo nel registro.
+- **Passo 5 — le frasi del limite:** sotto la risposta «Groq ha raggiunto il limite di richieste al minuto.» (senza
+  numero) e sotto «Riprovo fra 1 min 15 s · Annulla», con un numero solo che scende (minuti e secondi oltre il minuto).
+- **Passo 5 — rotazione e Home durante il conto:** ruotare il Tab (e cambiare tema chiaro/scuro) a meta' conto: il conto
+  resta e riparte dal secondo dov'era, e a zero riprova. Home e ritorno: il conto si ferma; un «Riprova» a mano che fallisce
+  di nuovo col limite fa ripartire il conto (il riprovo non era stato consumato). «Annulla»: non riparte piu' per quella
+  domanda.
+- **Passo 5 — TalkBack durante `limite_breve` e `limite`:** la riga di stato dice l'attesa **una volta** al primo secondo,
+  non a ogni secondo, e parla di nuovo quando Aria riprova; il conto del riprovo dice una volta «Riprovo da sola fra 1 min
+  15 s. Puoi annullare.»; il tasto si legge «Annulla il riprovo».
+- **Passo 6 (errori):** i tre copioni nuovi qui sopra. Con **due** chiavi verificate e il copione `limite_giorno`: «Usa
+  ‹altro servizio›», poi di nuovo al limite: **niente rimbalzo** verso il primo servizio, e la frase «Sono al limite Groq e
+  Gemini. …» (solo perché lo sono tutti e due).
+- **Passo 8 («Dalle app»):** il momento in cui la risposta finisce (la domanda nella bolla sopra, il testo che scende); il
+  colpo di fine una volta sola, mai al montaggio; **tornare nell'app di prova mentre Aria risponde**: nel registro nessun
+  colpo di fine con la pagina dietro.
+- **Passo nuovo — accessibilità:** TalkBack sulla chat (cosa legge la bolla della domanda e quali azioni offre; «Ci ho
+  lavorato 8 s»; la Perla non si legge; la riga «Riprovo fra …»); **testo al 200 %** e «Dimensione schermo» al massimo
+  (le righe dei tasti vanno a capo, la barra col titolo piccolo, il chip del modello, il composer a tre righe); **tema
+  scuro** con l'aurora al massimo: il contrasto del testo sulla bolla di vetro, campionando i pixel da due schermate (la
+  tinta è al 78 %, `AriaUserBubble.kt`); le aree di tocco di almeno 48 dp per la matita, le frecce, «Annulla» e «Usa …».
+- **Passo nuovo — rotazione e finestre:** verticale e orizzontale a meta' risposta e con la tastiera aperta; schermo
+  diviso con la chat non in primo piano (niente tick, niente eventi).
+- **Passo nuovo — la chat nuova, prima domanda:** il passaggio dalla bolla viva al primo messaggio su disco (la domanda in
+  vetro si ricostruisce: lampo?), con e senza aurora.
+- **Il consiglio del modello:** cinque domande col copione `testo` per vederlo (dentro il collaudo); poi aprire un'altra
+  conversazione (non c'è piu') e una chat temporanea (mai).
+
+### 11.5 Le prove contro le mutazioni del revisore
+
+Ho rifatto a mano le sei modifiche di Sonnet (M1 distacco a 100 ms, M2 `cut = false` nella pagina, M3 `immediate = false`,
+M4 `STARTED` al posto di `RESUMED`, M5 finestra dei chip a 20, M6 `liveRegion` tolta) tutte insieme e ho lanciato le prove
+toccate (lotto `pampai-6b1-mutazioni`): sono cadute **esattamente** le sei prove nuove, una per mutazione
+(`groqPaceTicksAtFullRate`, `regenerateCutsOnThePage`, `reducedMotionOnTicksAtOnce`, `startedButNotResumedPlaysNothing`,
+`longOpenChipHiddenWhileArriving`, `waitIsSpokenOnceNotEverySecond`). Poi il sorgente e' tornato com'era
+(`git checkout`). M7 non e' piu' una mutazione: il codice morto e' tolto.
+
+Due difetti veri li hanno trovati le prove nuove mentre le scrivevo, in `MessageSlot`: le lambda di `AnimatedContent`
+tenevano il valore del taglio di quando la versione era nata (la prima freccia dopo «Rigenera» non avrebbe sfumato), e
+due chiamate a `content` facevano ricomporre da capo la versione che esce. Tutti e due corretti (§ 11.2, Opus 3).
+
+### 11.6 Suite completa
+
+Lotto `pampai-6b1-giro1-finale` (gradle-slots, **PASS**, 652 s): `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:compileProvaKotlin :app:minifyProvaWithR8
+--max-workers=2 --continue`, dopo aver cancellato le tre cartelle `build/test-results/testDebugUnitTest`.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 130 | 1021 | 0 | 0 | 0 |
+| `:feature-assistant` | 54 | 332 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **200** | **1483** | **0** | **0** | **0** |
+
+Erano 1.458: **25 prove nuove** (core +4, feature +20, app +1). `:app:compileProvaKotlin` e `:app:minifyProvaWithR8`
+riusciti nello stesso lotto. Guardie: Room resta a v14 (`PAMPAI_DB_VERSION = 14`, nessuno schema toccato); nel diff
+nessun `engine/` (sottomodulo a `9ef28de4`), `engine.properties`, `piano.md`, `STATO.md`, manifest o permessi; i nomi dei
+metodi `@Test` nuovi sono tutti sotto i 50 caratteri (il piu' lungo, `rigenera - un argomento sbagliato non parte`, ne ha 45).
+
+### 11.7 Cosa resta aperto
+
+- **§ 9.1.5** (la riga dei controlli porta in cima e stacca il seguito) e il titolo `None` della chat nuova: in Robolectric
+  il seguito di `FluidFollowBottom` riparte dentro la misura (§ 6.4), quindi restano nel collaudo e nella richiesta P-45.
+- **TalkBack**: le prove guardano la semantica (regione viva, frase ferma); cosa dice davvero TalkBack (anche alla
+  comparsa del conto) si sente solo sul Tab (passo 5 e passo dell'accessibilità).
+- **Il nome della voce di One UI** (§ 11.3) e la scala delle animazioni: solo sul Tab.
+- **I servizi gia' al limite** (Sonnet 4) si leggono dai run salvati della conversazione aperta: valgono anche dopo un
+  riavvio; una risposta fallita che non ha salvato il suo run (app chiusa a meta') non conta.
+- **Il «Sì» del foglio** si lega alla prima ricevuta di scrittura che compare dopo di lui: e' giusto perche' il registro
+  scrive la ricevuta prima di eseguire lo strumento; se un giorno un'azione confermata non scrivesse ricevuta, il «Sì»
+  resterebbe in attesa fino alla domanda dopo.
