@@ -11,6 +11,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -31,12 +32,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  * F12.pampai.6b1 (C10, DC-1, DC-1b, § 7) · L'aptica della risposta nella chat: un effetto accanto alla lista.
  *
  * - **Gli eventi** del `ChatViewModel` ([events]: fine, errore, attesa, cambio di servizio, stop, conferme, ascolto) suonano
- *   solo con la chat almeno `RESUMED` (fuori c'e' la notifica); anche con «Riduci animazioni» acceso (DC-1b). Il
+ *   solo con la chat almeno `RESUMED` e con la sua finestra a fuoco (fuori c'e' la notifica); anche con «Riduci
+ *   animazioni» acceso (DC-1b). Il
  *   `WaitTick` dell'attesa per un limite (uno quando comincia, uno quando Aria riprova: decisione del 10/12) segue invece
  *   l'interruttore, come il tick per carattere.
  * - **Il tick per carattere** ([answering], il testo di `Answering.partial`, null quando non risponde) passa da
- *   [ReplyTicker] e suona solo se l'interruttore lo vuole ([TypingHaptics.allowsTicks], DC-1b), la chat e' `RESUMED`, lo
- *   schermo e' acceso ([screenOn], letto al tick) e Aria non legge ad alta voce ([speaking]).
+ *   [ReplyTicker] e suona solo se l'interruttore lo vuole ([TypingHaptics.allowsTicks], DC-1b), la chat e' `RESUMED` con
+ *   la finestra a fuoco, lo schermo e' acceso ([screenOn], letto al tick) e Aria non legge ad alta voce ([speaking]).
+ * - **Il fuoco della finestra** (D7 del collaudo sull'emulatore, decisione dell'orchestratore): in schermo diviso, da
+ *   Android 10, tutte e due le app restano `RESUMED`; cambia solo chi ha il primo piano. Con il primo piano su un'altra app
+ *   la chat si vede ma non vibra: ne' i tick ne' i colpi degli eventi. Si legge da `LocalWindowInfo.isWindowFocused`, come
+ *   fa la notifica dell'engine (`FluidNotification`).
  * - Il risparmio energetico lo controlla l'engine (`FrequentTick` e `WaitTick` sono continui e li tace da solo), come
  *   l'aptica di sistema spenta (la decide Android): PampAI non li ricontrolla.
  *
@@ -54,6 +60,8 @@ internal fun ReplyHaptics(
   val haptics = rememberFluidHaptics()
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  // D7: la finestra della chat a fuoco, letta al momento di suonare (e' uno stato di Compose, sempre aggiornato).
+  val window by rememberUpdatedState(LocalWindowInfo.current)
   val currentSpeaking by rememberUpdatedState(speaking)
   val currentScreenOn by rememberUpdatedState(screenOn)
   val ticks = typing.allowsTicks(reducedMotion)
@@ -62,7 +70,7 @@ internal fun ReplyHaptics(
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       // Decisione di Alessio (10/12): anche i due tick dell'attesa (quando comincia e quando Aria riprova) seguono
       // l'interruttore «Vibrazione mentre scrive»: spento, nessuna vibrazione d'attesa.
-      events.collect { if (it != FluidHapticEvent.WaitTick || currentTicks) haptics.play(it) }
+      events.collect { if (window.isWindowFocused && (it != FluidHapticEvent.WaitTick || currentTicks)) haptics.play(it) }
     }
   }
   LaunchedEffect(answering, ticks, reducedMotion, lifecycle, haptics) {
@@ -72,7 +80,7 @@ internal fun ReplyHaptics(
       ticker = ReplyTicker(),
       immediate = reducedMotion,
       clock = clock,
-      allowed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && currentScreenOn() && !currentSpeaking() },
+      allowed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && window.isWindowFocused && currentScreenOn() && !currentSpeaking() },
       play = { haptics.play(FluidHapticEvent.FrequentTick) },
     )
   }

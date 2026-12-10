@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.FlowRow
@@ -34,6 +35,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -84,6 +86,12 @@ import kotlin.random.Random
  *
  * La frase si sceglie una volta per apertura (`remember` senza chiave): rigenerarla a ogni
  * ricomposizione la farebbe cambiare mentre si scrive, che e' esattamente il contrario di un saluto.
+ *
+ * F12.pampai.6b1 (D4 del collaudo sull'emulatore): l'altezza della lista e' il **minimo**, non una misura fissa. Prima il
+ * saluto aveva esattamente l'altezza della lista (`fillParentMaxHeight`): al 200 %, o con il composer cresciuto per una
+ * domanda lunga, il contenuto non ci stava e restavano tagliati il primo suggerimento e il saluto sotto «Aria». Ora, se
+ * serve piu' spazio, la riga cresce e la lista scorre; quando ci sta, il saluto e' al centro come prima (lo `Spacer` alto
+ * quanto la lista e il saluto stanno tutti e due al centro dello stesso `Box`).
  */
 @Composable
 internal fun LazyItemScope.EmptyGreeting(onSuggestion: (String) -> Unit = {}) {
@@ -91,15 +99,17 @@ internal fun LazyItemScope.EmptyGreeting(onSuggestion: (String) -> Unit = {}) {
     Greetings.greeting(hour = LocalTime.now().hour, pick = Random.nextLong())
   }
   val suggestions = remember { Greetings.suggestions(Greetings.band(LocalTime.now().hour)) }
-  FluidEmptyGreeting(
-    title = "Aria",
-    greeting = greeting,
-    suggestions = suggestions,
-    onSuggestion = onSuggestion,
-    modifier = Modifier.fillParentMaxHeight(),
-    // F12.pampai.6a (PA-07): la Perla grande e animata, la sola della pagina (non ci sono ancora risposte).
-    mark = { AriaGreetingMark() },
-  )
+  Box(Modifier.fillMaxWidth().testTag(EMPTY_GREETING_TAG), contentAlignment = Alignment.Center) {
+    Spacer(Modifier.fillParentMaxHeight())
+    FluidEmptyGreeting(
+      title = "Aria",
+      greeting = greeting,
+      suggestions = suggestions,
+      onSuggestion = onSuggestion,
+      // F12.pampai.6a (PA-07): la Perla grande e animata, la sola della pagina (non ci sono ancora risposte).
+      mark = { AriaGreetingMark() },
+    )
+  }
 }
 
 /**
@@ -173,6 +183,9 @@ internal fun UserBubble(
 
 /** Il tag della matita «Modifica e rinvia» sotto l'ultima domanda. */
 internal const val EDIT_QUESTION_TAG = "chat-edit-question"
+
+/** Il tag del saluto della chat vuota (D4: la sua riga e' alta almeno quanto la lista). */
+internal const val EMPTY_GREETING_TAG = "chat-empty-greeting"
 
 /**
  * Una domanda scritta mentre Aria lavorava, che aspetta il suo turno: la bolla della domanda, piu'

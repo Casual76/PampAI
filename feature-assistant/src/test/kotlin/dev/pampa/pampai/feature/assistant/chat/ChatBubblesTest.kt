@@ -319,6 +319,28 @@ class ChatBubblesTest {
     rule.onNode(androidx.compose.ui.test.hasContentDescription("Groq ha raggiunto il limite: riprovo fra 1 minuto e 15 secondi"), useUnmergedTree = true).assertExists()
   }
 
+  /**
+   * D6 (collaudo sull'emulatore) · Durante l'attesa dell'engine si vede la riga dei passi (l'orologio e la freccia), non
+   * quella di testo: anche lei dice a TalkBack il tempo a parole intere, «16 secondi» e non «16 s».
+   */
+  @Test
+  fun waitStepsLineIsSpokenInWords() {
+    val live = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 16)
+    val step = ChatSteps.stepOf(live) { null }!!
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        AnswerHeader(AnswerHeaderState.Status(step.line, live, listOf(step)))
+      }
+    }
+    rule.mainClock.advanceTimeBy(100)
+    assertEquals("Groq ha raggiunto il limite: riprovo fra 16 s", step.line)
+    val spoken = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.ContentDescription)).fetchSemanticsNodes()
+      .flatMap { it.config[SemanticsProperties.ContentDescription] }
+    assertTrue("$spoken", "Groq ha raggiunto il limite: riprovo fra 16 secondi" in spoken)
+    assertFalse("$spoken", step.line in spoken)
+  }
+
   /** Giro 2 (Sonnet 5) · Gli annunci della chat arrivano a TalkBack solo se e' acceso, e con la chat davanti. */
   @Test
   fun announcerSpeaksOnlyWithTalkBack() {

@@ -138,6 +138,13 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     val waitSpeech = remember { WaitSpeech() }
     val speaks = waitSpeech.speaks((shown as? AnswerHeaderState.Status)?.live)
     val liveRegion = if (speaks) Modifier.semantics { liveRegion = LiveRegionMode.Polite } else Modifier
+    // Giro 2 (Sonnet 4): l'attesa a parole intere per TalkBack, non «1 min 15 s». F12.pampai.6b1 (D6 del collaudo
+    // sull'emulatore): vale per tutte e due le righe, anche per quella dei passi (l'orologio e la freccia), che durante
+    // l'attesa dell'engine e' quella che si vede. Sull'intestazione dei passi la descrizione sta in testa alla catena dei
+    // modificatori, quindi prende il posto della riga dell'engine («…riprovo fra 16 s»).
+    val spoken = (shown as? AnswerHeaderState.Status)?.let { status ->
+      AssistantTexts.spokenStatus(status.live ?: AssistantState.Idle)?.let { words -> Modifier.semantics { contentDescription = words } }
+    } ?: Modifier
     when (shown) {
       is AnswerHeaderState.Status -> Row(
         verticalAlignment = Alignment.Top,
@@ -154,10 +161,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Medium,
-            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion).then(
-              // Giro 2 (Sonnet 4): l'attesa a parole intere per TalkBack, non «1 min 15 s».
-              AssistantTexts.spokenStatus(shown.live ?: AssistantState.Idle)?.let { spoken -> Modifier.semantics { contentDescription = spoken } } ?: Modifier,
-            ),
+            modifier = Modifier.align(Alignment.CenterVertically).then(liveRegion).then(spoken),
           )
         } else {
           // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
@@ -165,7 +169,7 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
             steps = shown.steps,
             working = true,
             modifier = Modifier.weight(1f),
-            headerModifier = liveRegion,
+            headerModifier = spoken.then(liveRegion),
           )
         }
       }

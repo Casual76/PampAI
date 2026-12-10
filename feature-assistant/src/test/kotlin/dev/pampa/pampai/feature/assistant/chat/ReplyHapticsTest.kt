@@ -2,6 +2,11 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.hasContentDescription
 import dev.antigravity.fluidengine.foundation.EngineSettings
@@ -59,12 +64,20 @@ class ReplyHapticsTest {
     override val lifecycle: Lifecycle get() = registry
   }
 
+  /** D7 · Una finestra finta: il fuoco si cambia a mano, come quando in schermo diviso si tocca l'altra app. */
+  private class Window(focused: Boolean) : WindowInfo {
+    var focused by mutableStateOf(focused)
+    override val isWindowFocused: Boolean get() = focused
+  }
+
+  /** [window] nullo: la finestra vera dell'attivita' di Robolectric (a fuoco). */
   private fun mount(
     typing: TypingHaptics = TypingHaptics.Auto,
     reducedMotion: Boolean = false,
     speaking: Boolean = false,
     screenOn: Boolean = true,
     state: Lifecycle.State = Lifecycle.State.RESUMED,
+    window: WindowInfo? = null,
   ): FluidHapticTrace {
     rule.mainClock.autoAdvance = false
     val trace = FluidHapticTrace(clock = { rule.mainClock.currentTime })
@@ -74,6 +87,7 @@ class ReplyHapticsTest {
         CompositionLocalProvider(
           LocalLifecycleOwner provides owner,
           LocalFluidMotionPolicy provides FluidMotionPolicy(durationScale = if (reducedMotion) 0f else 1f),
+          LocalWindowInfo provides (window ?: LocalWindowInfo.current),
         ) {
           ProvideFluidHapticTrace(trace) {
             ReplyHaptics(answering = texts, events = events, typing = typing, speaking = { speaking }, screenOn = { screenOn },
@@ -160,6 +174,39 @@ class ReplyHapticsTest {
     texts.value = texts.value + " Poi arriva altro."
     rule.mainClock.advanceTimeBy(600)
     assertTrue("i pezzi nuovi suonano", trace.count(FluidHapticEvent.FrequentTick) > 0)
+  }
+
+  /**
+   * D7 (collaudo sull'emulatore) · In schermo diviso, con il primo piano su un'altra app, la chat resta `RESUMED` ma la sua
+   * finestra non ha il fuoco: niente tick, niente colpi, niente righe nel registro.
+   */
+  @Test
+  fun unfocusedWindowPlaysNothing() {
+    val trace = mount(window = Window(focused = false))
+    answer(FluidHapticEvent.ReplyReady)
+    events.tryEmit(FluidHapticEvent.Error)
+    events.tryEmit(FluidHapticEvent.WaitTick)
+    rule.mainClock.advanceTimeBy(100)
+    assertTrue("${trace.entries}", trace.entries.isEmpty())
+  }
+
+  /** D7 · Il fuoco che torna a meta' risposta (si tocca di nuovo la chat): i pezzi dopo ticcano e la fine suona. */
+  @Test
+  fun focusBackMidAnswerTicksAgain() {
+    val window = Window(focused = false)
+    val trace = mount(window = window)
+    var shown = ""
+    repeat(40) { n ->
+      shown += "Testo${n % 10} ab "
+      texts.value = shown
+      rule.mainClock.advanceTimeBy(15)
+    }
+    rule.mainClock.advanceTimeBy(600)
+    assertEquals("senza il fuoco nessun tick", 0, trace.count(FluidHapticEvent.FrequentTick))
+    window.focused = true
+    answer()
+    assertTrue("col fuoco i pezzi nuovi ticcano", trace.count(FluidHapticEvent.FrequentTick) > 0)
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
   }
 
   @Test

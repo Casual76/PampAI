@@ -576,7 +576,12 @@ Qui si cambiano le impostazioni di sistema, e alla fine si rimettono (o si butta
    da sola fra 1 minuto e 15 secondi. Puoi annullare.» una volta; la riga di stato di `limite_breve` una volta e non a ogni
    secondo; il tasto «Annulla il riprovo». Se TalkBack non si pilota, `uiautomator dump` per la semantica (le descrizioni a
    parole intere) e il parlato resta ad Alessio.
-8. **Schermo diviso** con la chat non in primo piano: niente tick, niente eventi nel registro.
+8. **Schermo diviso** con la chat non in primo piano: niente tick, niente eventi nel registro. In schermo diviso, da
+   Android 10, tutte e due le app restano `RESUMED`; la regola (decisione dell'orchestratore dopo il D7 del collaudo del
+   10/12, § 13) e' il **fuoco della finestra**: la chat vibra solo se e' `RESUMED` **e** la sua finestra ha il fuoco
+   (`LocalWindowInfo.isWindowFocused`). Si prova cosi': PampAI sopra, Impostazioni sotto; una domanda `lungo` e subito un
+   tocco sulle Impostazioni: da li' nel registro nessun `FrequentTick` e nessun `ReplyReady`. Poi un tocco di nuovo sulla
+   chat a meta' di una seconda risposta `lungo`: i tick riprendono e la fine suona.
 9. **Pulizia:** rimettere le impostazioni (o chiudere l'emulatore senza salvare lo stato), `uninstall --user 0`.
 
 #### C. Per Alessio, a mano, quando vuole (3–4 minuti)
@@ -724,3 +729,158 @@ caratteri (il piu' lungo ne ha 36).
   all'engine.
 - Il limite del giorno dice ancora «Tornano fra circa 7 min»: e' un ordine di grandezza («circa») e non c'e' un conto sotto.
 - Cosa dice davvero TalkBack, il ritmo delle vibrazioni e il nome della voce di One UI restano ad Alessio (§ 11.4 C).
+
+## 13. Correzioni dopo il collaudo sull'emulatore
+
+Verbale: `revisioni/F6b1-collaudo-emulatore.md` (10/12; bloccante D1, poi D2–D7). `C/` e' `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/`,
+`F/` e' `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`.
+
+### 13.1 Il bloccante D1: il metodo enorme di `AssistantEngine.answer`
+
+**Le misure, prima e dopo.** Unita' di codice dex da 16 bit (`insns size`), blocchi try (`catches`) e registri, lette sugli
+APK costruiti sulla VM (debug: D8; `prova`: R8, firmata debug). Su `9765b28` le ho controllate con `dexdump -d` di
+build-tools 37 (`AssistantEngine$answer$2.invokeSuspend`: `registers 899`, `insns size 197866`, `catches 1067`); le altre con
+lo stesso conto letto dal formato dex (il codice della guardia, § 13.2), che da' gli stessi numeri.
+
+| Build | `AssistantEngine$answer$2.invokeSuspend` | Il metodo piu' grande di `AssistantEngine` | Il metodo piu' grande dell'APK |
+|---|---|---|---|
+| `main` (`a2cd3b7`), debug | **197.610** unita', 1.067 catch, 899 registri | lui | lui |
+| `main` (`a2cd3b7`), `prova` R8 | **81.176** unita', 1.035 catch, 956 registri | lui | lui |
+| ramo prima (`9765b28`), debug | **197.866** unita', 1.067 catch, 899 registri | lui | lui |
+| ramo prima (`9765b28`), `prova` R8 | **82.670** unita', 1.043 catch, 942 registri | lui | lui |
+| ramo dopo, debug | 498 unita', 10 catch, 18 registri | `prepareHistory`, **3.446** unita' (59 registri) | `FPREngine.<clinit>` di BouncyCastle, 28.949 |
+| ramo dopo, `prova` R8 | 532 unita', 15 catch, 23 registri | `runQuick`, **3.420** unita' | `AiOrchestrator.askInternal` dell'engine, 11.044 |
+
+Quindi il problema c'era gia' su `main` (la `.6b1` aggiungeva solo ~250 unita'), e anche la `prova` con R8 restava sopra le
+65.535 unita': **sarebbe caduta anche lei**. Nel bytecode JVM lo stesso metodo pesava gia' circa 49 KB, vicino al limite di
+64 KB oltre il quale Kotlin non compila piu'. Dopo la correzione tutti i metodi di `AssistantEngine` insieme fanno 46.646
+unita' nella `debug`: meno di un quarto del solo `answer` di prima. Nessun altro metodo dell'APK supera 60.000 unita' (prima
+e dopo): i piu' grandi dopo `answer` erano e restano i `<clinit>` delle tabelle di BouncyCastle (28.949, 19.006, 16.410) e,
+fra quelli di PampAI, `ResearchRunner.runTranche` (11.280 nella debug, 6.328 nella `prova`).
+
+**Perche' era cosi' grande.** `answer` era un `coroutineScope { … }` di circa 550 righe: Kotlin lo compila in un solo
+`invokeSuspend` con la macchina a stati della coroutine. Circa 120 variabili locali restavano vive attraverso decine di
+punti di sospensione, e a ogni punto la macchina le salva tutte nella continuazione e le rilegge dopo: il codice cresce
+come *variabili × sospensioni*. In piu' il `finally` si copia a ogni uscita, e D8 in debug tiene ogni variabile nel suo
+registro (899: oltre i 256 che le istruzioni corte sanno indirizzare, quindi `move/16` intorno a quasi ogni istruzione).
+L'abort di ART («Unexpected instruction: unused-eb» sul `finally` dopo il `catch (AssistantFailure)`) e' l'interprete che
+arriva a un indirizzo che non e' l'inizio di un'istruzione, nel gestore d'eccezione di un metodo oltre le 65.535 unita':
+la strada dei 401 e dei 429. Il dettaglio dentro ART non l'ho cercato: spezzare il metodo toglie la condizione.
+
+**Come l'ho spezzato** (`C/runtime/AssistantEngine.kt`). Lo stato che piu' fasi o i rami d'errore devono vedere (la domanda,
+il turno, il salvataggio del parziale, la conversazione usata, il contesto degli strumenti, `turnBase`, la privacy…) sta in
+`AnswerRun` (`:312`), che prende il posto delle variabili locali; tre piccole classi portano il risultato di una fase alla
+dopo (`BegunTurn`, `TurnHistory`, `TurnTools`, `PreparedAsk`). Le funzioni, nell'ordine in cui girano:
+
+| Funzione | Cosa fa (righe di prima) | Unita' (debug) |
+|---|---|---:|
+| `answer` (`:397`) | solo il `try`, i tre `catch` e il `finally` | 498 |
+| `answerTurn` (`:419`) | le fasi una dopo l'altra, il kill switch, il comando rapido, la chiamata all'orchestratore, i controlli dopo lo stream | 2.776 |
+| `beginTurn` (`:485`) | guardie, conversazione, turno, provenienza `share`, ricevute, domanda di «Rigenera» | 2.382 |
+| `launchPartialSaver` (`:540`) | il parziale su disco ogni 300 ms | 28 (+ la sua lambda) |
+| `answerResearch` (`:558`) | la ricerca nelle fonti | 1.482 |
+| `prepareHistory` (`:591`) | privacy del turno, servizi, storia in memoria o da Room, immagini dell'aiuto visivo | 3.446 |
+| `prepareTools` (`:660`) | conversazione su disco, guardia della condivisione, `PampaiToolContext`, plugin | 2.050 |
+| `prepareAsk` (`:725`) | ricordi, prompt, pre-router, ragionamento, orchestratore | 3.218 |
+| `askInput` (`:826`) | l'`AskInput` coi ganci delle ricevute | 237 |
+| `commitTurn` (`:883`) | il salvataggio in Room dentro `turnPrivacy.commit` | 962 (la lambda) |
+| `finishTurn` (`:937`) | avvisi, anello, cache, `Done`, dopo-turno, titolo | 2.050 |
+| `onAnswerCancelled` / `onAnswerFailure` / `onAnswerError` (`:1042`, `:1093`, `:1110`) | i tre rami d'errore | 836 / 570 / 438 |
+
+Il numero che ottengo, **3.446 unita'** per il metodo piu' grande, e' molto sotto le 30.000 chieste perche' il costo non era
+lineare: ogni fase ha 10–40 variabili e pochi punti di sospensione, e il prodotto sparisce.
+
+**Il comportamento non cambia.** Ho spostato le righe com'erano, nello stesso ordine: le stesse letture e scritture su disco,
+gli stessi stati pubblicati, le stesse condizioni (la cortina della privacy e' un solo getter, `AnswerRun.fenced`, con la
+stessa espressione che prima stava ripetuta nei quattro posti). Le eccezioni passano dagli stessi tre `catch` e dallo stesso
+`finally`; il `return@coroutineScope` di prima e' il `return` delle fasi, sempre dentro il `try`. **Nessuna prova di
+`core-assistant` e' stata toccata**, e passano tutte (§ 13.5).
+
+### 13.2 La guardia: `verificaMetodiDex<Variante>`
+
+In `app/build.gradle` (in fondo): dopo ogni `assembleDebug`, `assembleProva` e `assembleRelease` il compito
+`verificaMetodiDex<Variante>` apre l'APK, legge i `classes*.dex` direttamente dal formato (classe `DexMethodSizes`, Groovy
+senza strumenti esterni: va uguale su Windows e sulla VM), scrive i 15 metodi piu' grandi in
+`app/build/reports/dex-metodi/<variante>.txt` e **ferma la build** se uno supera **60.000 unita'**. La soglia si cambia con
+`-Ppampai.dexMethodLimit=<unita'>`. Si lancia anche da solo:
+
+```
+./gradlew :app:verificaMetodiDexDebug
+```
+
+Provata tutte e due le strade: nel lotto `pampai-6b1-d1-dopo-apk` passa (debug 28.949, `prova` 11.044, sotto 60.000); nel
+lotto `pampai-6b1-d1-guardia-rossa` con `-Ppampai.dexMethodLimit=20000` cade con «28,949 unita' … FPREngine.<clinit> …
+supera 20000 unita' di codice … spezzalo in funzioni piu' piccole». Costa pochi secondi. Non gira nella suite delle prove
+(`testDebugUnitTest` non costruisce l'APK), ma gira in ogni APK che si installa, quindi prima di ogni collaudo.
+
+### 13.3 Gli altri difetti (D2–D7)
+
+| Difetto | Cosa ho fatto | Prova |
+|---|---|---|
+| **D2** — il chip del modello a capo a meta' parola | `AssistantModelControl` (`F/chat/AssistantControls.kt:34`): due righe solo se si va a capo fra parole intere; se una parola non ci sta (`breaksInsideWord`, `:46`, `:50`: una riga che non finisce con uno spazio o un trattino), una riga sola con l'ellissi. TalkBack sente sempre il nome intero («Modello: …») | `LargeTextFixesTest.wordBreakRule`, `modelChipNeverBreaksInsideWord` (72 dp al 200 %), `modelChipWrapsAtWholeWords` |
+| **D3** — «No, grazie» tagliato a «No,» | `FluidModelTipCard` dell'engine ha i tasti in una `Row`: non potendo toccare `engine/`, `ModelTip` usa `ModelTipCard` (`F/chat/ModelTip.kt:75`), la stessa scheda (icona, frasi, tasti, vetro, regione viva) con i tasti in una `FlowRow` (`:95`): a testo normale stanno sulla stessa riga come prima, al 200 % il secondo va sotto, intero. I tasti sono `TipAction` (`:114`), come `FluidPillAction` ma con la pillola alta **almeno** 32 dp: quella dell'engine, alta 32 dp fissi, al 200 % tagliava la parola di 1 dp in altezza | `LargeTextFixesTest.tipButtonsWrapAndStayWhole` (una riga, tutte le lettere, niente taglio in altezza); `ModelTipTest.cardButtonsChooseAndDismiss` passa invariata |
+| **D4** — il primo suggerimento e il saluto tagliati | `EmptyGreeting` (`F/chat/ChatMessages.kt:102`): l'altezza della lista e' il **minimo** (uno `Spacer` con `fillParentMaxHeight` e il saluto al centro dello stesso `Box`), non una misura fissa: se il contenuto non ci sta la riga cresce e la lista scorre; quando ci sta, il saluto e' al centro come prima | `LargeTextFixesTest.emptyGreetingGrowsInsteadOfCutting` (lista di 320 dp al 200 %: «Aria» intero, il primo suggerimento intero scorrendo) |
+| **D5** — la tabella non sfuma | dipende dall'engine: in `FluidMarkdown.kt` (`MarkdownBlocks` → `FluidMarkdownBlock`) il ramo `FluidMdBlock.Table -> MarkdownTable(block, style, onLinkClick)` non riceve il `RevealMode`, quindi la tabella compare nitida mentre il testo prima sfuma ancora. **Nota per l'engine** (§ 13.4); `engine/` non toccato | — |
+| **D6** — la riga dei passi dice «16 s» | in `AnswerHeader` (`F/chat/AnswerHeader.kt:145`) la descrizione a parole intere (`AssistantTexts.spokenStatus`) vale per tutte e due le righe: sulla riga dei passi va in testa all'`headerModifier` (`:172`), quindi prende il posto della frase dell'engine («…riprovo fra 16 secondi») | `ChatBubblesTest.waitStepsLineIsSpokenInWords` |
+| **D7** — in schermo diviso la chat vibra | decisione dell'orchestratore: `ReplyHaptics` (`F/chat/ReplyHaptics.kt:73`, `:83`) suona i colpi degli eventi e i tick solo se la chat e' `RESUMED` **e** la sua finestra ha il fuoco (`LocalWindowInfo.current.isWindowFocused`, letto al momento di suonare; e' la regola della notifica dell'engine, `FluidNotification`). Passo B8 del § 11.4 aggiornato | `ReplyHapticsTest.unfocusedWindowPlaysNothing` (niente tick, niente `ReplyReady`, `Error`, `WaitTick`), `focusBackMidAnswerTicksAgain` |
+
+`ReplyHapticsTest.mount` ha un parametro in piu' (`window`, nullo di serie: le prove di prima usano la finestra vera di
+Robolectric, a fuoco, e passano invariate). `LargeTextFixesTest` misura il testo con la grafica nativa di Robolectric.
+
+### 13.4 Note per l'engine
+
+- **D5:** `FluidMarkdown.kt`, `FluidMarkdownBlock`: passare `reveal` anche a `MarkdownTable` e far sfumare la tabella come
+  un paragrafo nuovo (oppure tenerla nascosta finche' i blocchi prima non sono comparsi).
+- **D3:** `FluidModelTipCard`: la `Row` dei due tasti diventi una `FlowRow`, e in `FluidPillAction` `height(32.dp)` diventi
+  `heightIn(min = 32.dp)`; allora `ModelTipCard` e `TipAction` di PampAI si tolgono.
+
+### 13.5 Le mutazioni
+
+Lotto `pampai-6b1-emu-mutazioni`: cinque modifiche insieme, una per difetto (i tasti di nuovo in una `Row`; il chip mai su
+una riga; il saluto di nuovo ad altezza fissa; la riga dei passi senza la descrizione a parole; niente fuoco della
+finestra). Sono cadute `modelChipNeverBreaksInsideWord`, `tipButtonsWrapAndStayWhole`, `waitStepsLineIsSpokenInWords`,
+`unfocusedWindowPlaysNothing` e `focusBackMidAnswerTicksAgain`; **non** `emptyGreetingGrowsInsteadOfCutting`: con l'altezza
+fissa la colonna del saluto non sborda, schiaccia gli ultimi figli, quindi i confini del chip restavano «interi». Ho reso la
+prova piu' severa (il testo del titolo e del suggerimento non deve essere tagliato in altezza) e nel lotto
+`pampai-6b1-emu-mutazioni2` cade anche lei. Poi i file sono tornati com'erano (copia da parte, non `git checkout`: le
+correzioni non erano ancora nel commit) e `LargeTextFixesTest` passa (lotto `pampai-6b1-emu-mirate3`, 5 su 5).
+
+Per D1 la mutazione non serve: il collaudo sull'emulatore e' la prova, e le misure del § 13.1 dicono che la condizione non
+c'e' piu'. Le prove di `AssistantEngine` (e di tutto `core-assistant`) sono quelle di prima, non toccate, e passano.
+
+### 13.6 Suite completa
+
+Lotto `pampai-6b1-emu-finale` (gradle-slots, **PASS**, 530 s): `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:compileProvaKotlin :app:minifyProvaWithR8
+--max-workers=2 --continue`, dopo aver cancellato le tre cartelle `build/test-results/testDebugUnitTest`.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 130 | 1024 | 0 | 0 | 0 |
+| `:feature-assistant` | 56 | 359 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **202** | **1513** | **0** | **0** | **0** |
+
+Erano 1.505: **8 prove nuove**, tutte in `feature-assistant` (`LargeTextFixesTest` 5, `ReplyHapticsTest` +2,
+`ChatBubblesTest` +1). `core-assistant` ha le stesse 1.024 prove di prima, nessuna modificata. `:app:compileProvaKotlin` e
+`:app:minifyProvaWithR8` riusciti nello stesso lotto. Nel primo giro della suite (`pampai-6b1-emu-suite`)
+`FromAppsSearchUiTest.showAllBringsBackWholePage` era caduta una volta su «1 risultato non si vede»: «Dalle app» non e'
+toccata da queste correzioni, la stessa prima meta' passa in `enterKeepsResultsWithShowAll`, e rilanciata da sola (lotto
+`pampai-6b1-emu-mirate`, 22 su 22) e nella suite finale passa: e' una prova instabile (l'indice di ricerca vivo), da
+tenere d'occhio.
+
+Guardie: Room resta a v14 (`PAMPAI_DB_VERSION = 14`); nel diff nessun `engine/` (sottomodulo a `9ef28de4`, albero pulito),
+`engine.properties`, `piano.md`, `STATO.md`, manifest, schema o permesso; i nomi dei metodi `@Test` nuovi stanno sotto i
+50 caratteri (il piu' lungo, `emptyGreetingGrowsInsteadOfCutting`, ne ha 34).
+
+### 13.7 Cosa resta
+
+- **Sull'emulatore, dopo D1:** rifare B2 (la rotazione del conto a circa 60 s col copione `limite`, e il riprovo a zero) e
+  la parte di B7 sul conto («Riprovo da sola fra 1 minuto e 15 secondi. Puoi annullare.», «Annulla il riprovo»); poi
+  `limite_giorno` e `chiave`, che prima cadevano. Il passo B8 col fuoco della finestra (§ 11.4 B8 aggiornato). Al 200 %
+  (B3) il chip, il consiglio e la chat vuota.
+- **Sul Tab (§ 11.4 A):** i passi del riprovo da solo e degli errori, che senza D1 sarebbero caduti.
+- **Per l'engine:** le due note del § 13.4 (la tabella che non sfuma, i tasti del consiglio).
+- **Il fuoco della finestra** si perde anche con la tendina delle notifiche abbassata o con un dialogo di sistema sopra la
+  chat (un permesso): in quei momenti la risposta che arriva non vibra. E' coerente con la regola decisa. I fogli e i
+  pop-up di PampAI (`FluidGlassModalPortal`) stanno nella stessa finestra della chat e non cambiano niente.
