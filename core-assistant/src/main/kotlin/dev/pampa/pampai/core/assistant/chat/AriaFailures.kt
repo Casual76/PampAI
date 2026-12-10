@@ -149,12 +149,12 @@ object AriaFailures {
    * @param limited gli altri servizi gia' al limite per questa domanda (anche nelle versioni sorelle): con quello che ha
    *   fallito, se sono due o piu' la frase li nomina tutti, perche' consigliarne uno sarebbe sbagliato. Solo i servizi
    *   davvero al limite: un cambio di servizio per un altro motivo non conta.
-   */
-  /**
-   * Correzioni dopo il collaudo sul Tab S9 (riga 3) · [nowMillis] e' l'ora di adesso (orologio di parete): con un
-   * [AriaFailure.retryAtMillis] noto la frase del limite del giorno dice quanto manca a quell'istante («Tornano fra circa
-   * 7 min.»), uguale da viva e salvata, e passato l'istante «Dovrebbero essere già tornate.». Senza l'istante resta la
-   * frase di prima: l'attesa detta dal servizio se c'e' (la notifica), altrimenti «più tardi, di solito domani».
+   * @param nowMillis l'ora di adesso (orologio di parete). Correzioni dopo il collaudo sul Tab S9 (riga 3): con un
+   *   [AriaFailure.retryAtMillis] noto la frase del limite del giorno dice quanto manca a quell'istante («Tornano fra circa
+   *   7 min.»), uguale da viva e salvata. Giro 2: passato l'istante «Dovrebbero essere già tornate: riprova, o aggiungi la
+   *   chiave di un altro servizio.»; un istante piu' lontano dell'attesa detta dal servizio, o di 24 h (l'orologio del
+   *   telefono tirato indietro), non vale e resta la frase senza tempo. Senza l'istante resta la frase di prima: l'attesa
+   *   detta dal servizio se c'e' (la notifica), altrimenti «più tardi, di solito domani».
    */
   fun text(failure: AriaFailure, limited: Collection<ProviderId> = emptyList(), inChat: Boolean = false, nowMillis: Long? = null): String {
     val who = failure.provider?.label
@@ -166,10 +166,7 @@ object AriaFailures {
         "${who ?: "Il servizio"} ha raggiunto il limite al minuto." +
           if (inChat) "" else " " + (wait?.let { retryLater(it) } ?: "Puoi riprovare fra poco.")
       AriaFailureCase.LIMIT_DAY ->
-        "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " +
-          dayReturn(failure, nowMillis) +
-          // Giro 2 (Sonnet 3): perche' sotto c'e' «Apri le chiavi».
-          " Puoi aspettare, o aggiungere la chiave di un altro servizio."
+        "Hai finito le domande gratuite di oggi con ${who ?: "questo servizio"}. " + dayReturn(failure, nowMillis)
       AriaFailureCase.LIMIT_UNKNOWN -> "${who ?: "Il servizio"} ha raggiunto il limite." + if (inChat) "" else " " + retryLater(wait)
       AriaFailureCase.KEY_REFUSED ->
         "${who ?: "Il servizio"} ha rifiutato la chiave: forse è scaduta o è stata tolta."
@@ -178,15 +175,30 @@ object AriaFailures {
     }
   }
 
-  /** Quando tornano le domande gratuite: dall'istante se si sa, poi dall'attesa detta, altrimenti «più tardi». */
+  /**
+   * Quando tornano le domande gratuite, e cosa fare: dall'istante se si sa (e vale), poi dall'attesa detta, altrimenti «più
+   * tardi». Giro 2: passato l'istante la frase non dice piu' «Puoi aspettare» (si contraddiceva con «già tornate»).
+   */
   private fun dayReturn(failure: AriaFailure, nowMillis: Long?): String {
     val at = failure.retryAtMillis
     if (at != null && nowMillis != null) {
       val left = at - nowMillis
-      return if (left <= 0L) "Dovrebbero essere già tornate." else "Tornano fra ${durationWords(((left + 999L) / 1_000L).toInt())}."
+      if (left <= 0L) return "Dovrebbero essere già tornate: riprova, o aggiungi la chiave di un altro servizio."
+      if (left <= trustedWaitMillis(failure)) return "Tornano fra ${durationWords(((left + 999L) / 1_000L).toInt())}.$WaitOrKey"
+      // L'istante e' piu' lontano di quanto il servizio abbia mai detto: l'orologio e' stato tirato indietro.
+      return "Tornano più tardi, di solito domani.$WaitOrKey"
     }
-    return failure.retryAfterSec?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani."
+    return (failure.retryAfterSec?.let { "Tornano fra ${durationWords(it)}." } ?: "Tornano più tardi, di solito domani.") + WaitOrKey
   }
+
+  /** Il piu' lontano che un istante del ritorno puo' essere: l'attesa detta dal servizio (piu' un minuto), al piu' 24 h. */
+  private fun trustedWaitMillis(failure: AriaFailure): Long {
+    val day = 24L * 60L * 60L * 1_000L
+    return failure.retryAfterSec?.let { minOf(it * 1_000L + 60_000L, day) } ?: day
+  }
+
+  /** Giro 2 (Sonnet 3): perche' sotto c'e' «Apri le chiavi». */
+  private const val WaitOrKey = " Puoi aspettare, o aggiungere la chiave di un altro servizio."
 
   /** «Puoi riprovare fra 40 s.», o «più tardi» senza un'attesa detta dal servizio. */
   private fun retryLater(wait: Int?): String = wait?.let { "Puoi riprovare fra ${waitWords(it)}." } ?: "Puoi riprovare più tardi."

@@ -63,7 +63,6 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
-import dev.antigravity.fluidengine.aiui.chat.FluidFollowBottom
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScrollKeys
 import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
@@ -200,9 +199,9 @@ fun ChatRoute(
   val scrollKeys = rememberFluidChatScrollKeys()
   val scroll = rememberFluidChatScroll(scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null))
   val listState = scroll.list
-  FluidFollowBottom(scroll)
-  // Correzioni dopo il collaudo sul Tab S9 (riga 2): il seguito che l'engine spegne da solo mentre scorre lui (ChatFollowRepair).
-  FollowRepair(scroll)
+  // Correzioni dopo il collaudo sul Tab S9, giro 2 (riga 2): la regola del fondo dell'engine e, accanto, quella di PampAI per
+  // il residuo che lo scorrimento animato lascia sopra il fondo (ChatFollow.kt).
+  ChatFollow(scroll)
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
@@ -451,6 +450,8 @@ fun ChatRoute(
                     autoRetry = countdown,
                     limited = limitedState.value[shown.parentId].orEmpty(),
                     liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
+                    liveStory = shown.id == liveId && state.liveStory,
+                    failedAtMillis = state.liveFailedAtMillis.takeIf { shown.id == liveId },
                     tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
                       ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
                     }) else null,
@@ -462,7 +463,7 @@ fun ChatRoute(
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco.
         if (state.messages.isEmpty() && state.live != null) {
-          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps) }
+          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps, story = state.liveStory, failedAtMillis = state.liveFailedAtMillis) }
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") { QueuedBubble(question, onCancel = { viewModel.unqueue(question) }) }

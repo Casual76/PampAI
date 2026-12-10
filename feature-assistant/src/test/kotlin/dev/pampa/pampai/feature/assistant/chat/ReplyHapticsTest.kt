@@ -154,6 +154,29 @@ class ReplyHapticsTest {
     ticks.zipWithNext().forEach { (a, b) -> assertTrue("$a → $b", b - a >= 84) }
   }
 
+  /**
+   * Giro 2 (N1) · Nella risposta corta il colpo di fine risposta arriva **dopo** i tick dell'arrivo (che cadono 250 ms dopo
+   * il testo), e al piu' mezzo secondo dopo l'evento.
+   */
+  @Test
+  fun replyReadyAfterTheTicks() {
+    val trace = mount(typing = TypingHaptics.On)
+    val short = "Risposta di prova dopo il limite: il mulino gira anche quando c'e' vento"
+    texts.value = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
+    rule.mainClock.advanceTimeBy(32)
+    texts.value = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
+    rule.mainClock.advanceTimeBy(16)
+    texts.value = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
+    val sentAt = rule.mainClock.currentTime
+    events.tryEmit(FluidHapticEvent.ReplyReady)
+    rule.mainClock.advanceTimeBy(1_000)
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    val ready = trace.entries.single { it.event == FluidHapticEvent.ReplyReady }.atMillis
+    assertTrue("ci sono tick: $ticks", ticks.isNotEmpty())
+    assertTrue("la fine dopo l'ultimo tick: $ready, tick $ticks", ready >= ticks.last())
+    assertTrue("al piu' mezzo secondo dopo l'evento: ${ready - sentAt} ms", ready - sentAt <= ReplyReadyWaitMillis + 20)
+  }
+
   @Test
   fun offSilencesTicksNotTheEnd() {
     val trace = mount(typing = TypingHaptics.Off)

@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
@@ -21,6 +22,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,6 +87,13 @@ private class StatusMemo {
  * @param provider chi stava rispondendo, per la riga senza passi («Groq ha raggiunto il limite»).
  * @param steps i passi della domanda in corso (`ChatUiState.liveSteps`).
  * @param runSteps i passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]).
+ * @param story la domanda in corso avra' il blocco «Ci ho lavorato» (`ChatUiState.liveStory`, [ChatSteps.storyOf]).
+ *
+ * Correzioni dopo il collaudo sul Tab S9, giro 2 · **Le righe di testo gia' a schermo non si spostano quando la risposta
+ * finisce.** Quasi tutte le risposte non hanno passi da raccontare (niente strumenti, niente ragionamento): prima a `Done`
+ * l'intestazione passava a `None` e il testo saliva di 48 dp con la misura animata. Adesso, senza [story], la riga di stato
+ * se ne va **al primo testo** (`Answering`), quando sotto non c'e' ancora niente da leggere, o a `Done` se il testo arriva
+ * tutto li' (`Working → Done`). Con [story] la riga resta fino al blocco, che e' alto uguale.
  */
 @Composable
 internal fun rememberAnswerHeader(
@@ -93,8 +102,10 @@ internal fun rememberAnswerHeader(
   provider: ProviderId?,
   steps: List<AiStatusStep> = emptyList(),
   runSteps: (Run) -> List<AiStatusStep> = { emptyList() },
+  story: Boolean = true,
 ): AnswerHeaderState {
-  val busy = live?.takeIf { it.isBusy }
+  // Senza niente da raccontare la riga di stato lascia il posto al primo testo.
+  val busy = live?.takeIf { it.isBusy && !(it is AssistantState.Answering && !story) }
   // Correzioni dopo il collaudo sul Tab S9 (riga 1): un passo che dura un attimo (la lente di «cerco gli strumenti» per
   // 100 ms) non arriva alla riga, cosi' l'icona non lampeggia.
   val steady = rememberSteadySteps(steps)
@@ -111,11 +122,12 @@ internal fun rememberAnswerHeader(
     delay(RunHoldMillis)
     holdOver = true
   }
-  val saved = if (status == null && run != null && runHasSteps(run)) remember(run) { runSteps(run) } else emptyList()
+  // Giro 2: i passi si chiedono al run e basta (una ricerca approfondita non ha strumenti ne' modelli, ma ha il suo passo).
+  val saved = if (status == null && run != null) remember(run) { runSteps(run) } else emptyList()
   return when {
     status != null -> status
     saved.isNotEmpty() -> AnswerHeaderState.Steps(run!!, saved, run.durationMillis)
-    awaitingRun && !holdOver -> memo.last?.copy(live = live) ?: AnswerHeaderState.None
+    awaitingRun && story && !holdOver -> memo.last?.copy(live = live) ?: AnswerHeaderState.None
     else -> AnswerHeaderState.None
   }
 }
@@ -131,7 +143,11 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
     targetState = header,
     contentKey = { it.slot },
     transitionSpec = {
-      if (reducedMotion) {
+      if (targetState is AnswerHeaderState.None) {
+        // Giro 2: il posto che si chiude lo fa di colpo, nello stesso fotogramma in cui il testo ne prende il posto (il primo
+        // testo, o il testo intero a `Done`): una misura animata farebbe scivolare il testo che si sta leggendo.
+        EnterTransition.None togetherWith ExitTransition.None using SizeTransform(clip = false) { _, _ -> snap() }
+      } else if (reducedMotion) {
         EnterTransition.None togetherWith ExitTransition.None
       } else {
         fadeIn(FluidMotion.crossFade()) togetherWith fadeOut(FluidMotion.crossFade()) using
@@ -263,12 +279,20 @@ internal const val StepSettleMillis = 120L
 internal fun rememberSteadySteps(steps: List<AiStatusStep>): List<AiStatusStep> {
   var settled by remember { mutableStateOf(steps) }
   val immediate = sameStep(settled, steps)
-  LaunchedEffect(steps) {
-    if (!sameStep(settled, steps)) delay(StepSettleMillis)
-    settled = steps
+  val current by rememberUpdatedState(steps)
+  // Giro 2 (N3): il ritardo si conta da quando compare un passo **nuovo**, con la chiave sulla sua identita' (tipo, icona,
+  // app, e quanti passi ci sono), non a ogni cambio di parole. Prima la chiave era la lista intera: un passo nuovo le cui
+  // parole cambiano piu' spesso di 120 ms (il conto di un'attesa che parte) faceva ripartire il ritardo e non arrivava mai.
+  val identity = StepIdentity(steps.size, steps.lastOrNull()?.kind, steps.lastOrNull()?.icon, steps.lastOrNull()?.app)
+  LaunchedEffect(identity) {
+    if (!sameStep(settled, current)) delay(StepSettleMillis)
+    settled = current
   }
   return if (immediate) steps else settled
 }
+
+/** Chi e' l'ultimo passo, senza le sue parole: la chiave del ritardo di [rememberSteadySteps]. */
+private data class StepIdentity(val count: Int, val kind: String?, val icon: String?, val app: String?)
 
 /** Lo stesso passo, magari con parole nuove: subito. Un passo nuovo in coda: aspetta. */
 internal fun sameStep(shown: List<AiStatusStep>, next: List<AiStatusStep>): Boolean {

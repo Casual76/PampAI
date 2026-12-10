@@ -23,6 +23,7 @@ import io.mockk.coVerify
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import org.junit.After
@@ -129,11 +130,30 @@ class ModelTipTest {
   /** Riga 5 · Un ViewModel nuovo sullo stesso archivio (un riavvio a freddo) non lo mostra piu'. */
   @Test
   fun tipGoneAfterRestartOnSameStore() {
+    // Giro 2 (N5): la corsa vera. Un altro scrittore della scelta (`FreeOnlyStartupStep`, che scrive `freeOnly` con
+    // `ModelStyleEdits.update`) legge la scelta e resta fermo prima di riscriverla; intanto la chat segna il consiglio come
+    // mostrato. Senza il lucchetto la copia letta prima cancellava `tipShown`, e dopo il riavvio il consiglio tornava.
     val store = MutableStateFlow(AiSettings(modelStyle = AiModelStyleChoice()))
     val before = ChatVmFixture(context, aiSettings = store) { repo -> coEvery { repo.answeredCount() } returns 7 }
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    var gateNext = true
+    coEvery { before.aiSettingsStore.current() } coAnswers {
+      val snapshot = store.value
+      if (gateNext) {
+        gateNext = false
+        gate.await()
+      }
+      snapshot
+    }
+    val other = kotlinx.coroutines.CoroutineScope(Dispatchers.Unconfined).launch {
+      dev.pampa.pampai.core.assistant.settings.ModelStyleEdits.update(before.aiSettingsStore) { it.copy(freeOnly = false) }
+    }
     assertTrue(before.vm.modelTip.value)
     before.vm.onModelTipShown(11L)
-    assertTrue("segnato nell'archivio", store.value.modelStyle.tipShown)
+    gate.complete(Unit)
+    kotlinx.coroutines.runBlocking { other.join() }
+    assertTrue("segnato nell'archivio, anche con l'altro scrittore in mezzo", store.value.modelStyle.tipShown)
+    assertFalse("e la scrittura dell'altro c'e'", store.value.modelStyle.freeOnly)
     val after = ChatVmFixture(context, aiSettings = store) { repo -> coEvery { repo.answeredCount() } returns 9 }
     val messages = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, "Risposta"), ChatVmFixture.question(12), ChatVmFixture.answer(13, 12, "Altra"))
     assertFalse(after.vm.modelTip.value)

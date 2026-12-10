@@ -25,7 +25,10 @@ import dev.pampa.pampai.core.assistant.settings.TypingHaptics
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
@@ -66,14 +69,25 @@ internal fun ReplyHaptics(
   val currentScreenOn by rememberUpdatedState(screenOn)
   val ticks = typing.allowsTicks(reducedMotion)
   val currentTicks by rememberUpdatedState(ticks)
+  // Giro 2 (N1): vero quando il tick per carattere non ha piu' tick dovuti.
+  val tickIdle = remember { MutableStateFlow(true) }
   LaunchedEffect(events, lifecycle, haptics) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      // Decisione di Alessio (10/12): anche i due tick dell'attesa (quando comincia e quando Aria riprova) seguono
-      // l'interruttore «Vibrazione mentre scrive»: spento, nessuna vibrazione d'attesa.
-      events.collect { if (window.isWindowFocused && (it != FluidHapticEvent.WaitTick || currentTicks)) haptics.play(it) }
+      events.collect { event ->
+        // Giro 2 (N1): nelle risposte corte il colpo di fine risposta suonava prima dei tick dell'arrivo (che cadono 250 ms
+        // dopo il testo). Adesso `ReplyReady` aspetta che il tick per carattere abbia finito, al piu' mezzo secondo.
+        if (event == FluidHapticEvent.ReplyReady && currentTicks) {
+          yield() // il testo finale di `Done` arriva al ticker insieme all'evento: prima lo si lascia contare
+          withTimeoutOrNull(ReplyReadyWaitMillis) { tickIdle.first { it } }
+        }
+        // Decisione di Alessio (10/12): anche i due tick dell'attesa (quando comincia e quando Aria riprova) seguono
+        // l'interruttore «Vibrazione mentre scrive»: spento, nessuna vibrazione d'attesa.
+        if (window.isWindowFocused && (event != FluidHapticEvent.WaitTick || currentTicks)) haptics.play(event)
+      }
     }
   }
   LaunchedEffect(answering, ticks, reducedMotion, lifecycle, haptics) {
+    tickIdle.value = true
     if (!ticks) return@LaunchedEffect
     runReplyTicks(
       texts = answering,
@@ -82,9 +96,13 @@ internal fun ReplyHaptics(
       clock = clock,
       allowed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && window.isWindowFocused && currentScreenOn() && !currentSpeaking() },
       play = { haptics.play(FluidHapticEvent.FrequentTick) },
+      idle = { tickIdle.value = it },
     )
   }
 }
+
+/** Giro 2 (N1) · Quanto `ReplyReady` aspetta al piu' che il tick per carattere finisca. */
+internal const val ReplyReadyWaitMillis = 500L
 
 /**
  * Correzioni dopo il collaudo sul Tab S9 (§ «I tick per carattere») · Il testo che il tick segue per uno stato: il pezzo di
@@ -100,6 +118,31 @@ internal fun replyTextOf(state: dev.antigravity.fluidengine.ai.orchestrator.Assi
 }
 
 /**
+ * Correzioni dopo il collaudo sul Tab S9, giro 2 (Sonnet) · I testi per il tick da una sequenza di stati: come [replyTextOf],
+ * ma il testo di `Done` passa **solo se in questa visita si e' visto uno stato occupato** (`isBusy`: Aria lavorava o
+ * scriveva) prima di lui. Riaprendo una conversazione gia' finita lo stato passa `Idle → Done(testo)` (o nasce `Done`):
+ * senza questa regola il ticker contava tutto il testo come nuovo e suonavano da 1 a 3 tick, ma riaprire non vibra (§ 7.1).
+ * Un `Done` ripetuto resta armato; `Idle`, un errore o uno stop disarmano.
+ */
+internal fun replyTexts(
+  states: kotlinx.coroutines.flow.Flow<dev.antigravity.fluidengine.ai.orchestrator.AssistantState>,
+): kotlinx.coroutines.flow.Flow<String?> = kotlinx.coroutines.flow.flow {
+  var armed = false
+  states.collect { state ->
+    val text = when (state) {
+      is dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done -> if (armed) state.answer else null
+      else -> replyTextOf(state)
+    }
+    armed = when {
+      state.isBusy -> true
+      state is dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Done -> armed
+      else -> false
+    }
+    emit(text)
+  }
+}
+
+/**
  * Il giro del tick per carattere: una coroutine che dorme fino al prossimo tick dovuto (o a un pezzo nuovo), mai un ciclo
  * di fotogrammi. Pura quanto basta per provarla col tempo finto.
  */
@@ -110,6 +153,8 @@ internal suspend fun runReplyTicks(
   clock: () -> Long,
   allowed: () -> Boolean,
   play: () -> Unit,
+  /** Giro 2 (N1): vero quando non ci sono piu' tick dovuti, falso quando ce ne sono. */
+  idle: (Boolean) -> Unit = {},
 ) = coroutineScope {
   val wake = Channel<Unit>(Channel.CONFLATED)
   launch {
@@ -123,11 +168,13 @@ internal suspend fun runReplyTicks(
         else -> ticker.onText(text, clock(), immediate)
       }
       first = false
+      idle(ticker.pending == 0)
       wake.trySend(Unit)
     }
   }
   while (true) {
     val at = ticker.nextWakeAt()
+    idle(at == null)
     if (at == null) {
       wake.receive()
       continue

@@ -138,6 +138,17 @@ data class ChatUiState(
   val queued: List<QueuedQuestion> = emptyList(),
   /** F12.pampai.6b1 (P-05, § 4.1) · I passi della domanda in corso qui, per `FluidAssistantReasoning`. */
   val liveSteps: List<dev.antigravity.fluidengine.ai.tools.AiStatusStep> = emptyList(),
+  /**
+   * Correzioni dopo il collaudo sul Tab S9, giro 2 · La domanda in corso qui (o appena finita) avra' il blocco «Ci ho
+   * lavorato» ([ChatSteps.storyOf]): senza, la riga di stato se ne va al primo testo e il testo non sale a fine risposta.
+   */
+  val liveStory: Boolean = false,
+  /**
+   * Correzioni dopo il collaudo sul Tab S9, giro 2 · Quando la chat ha visto fallire la domanda viva (orologio di parete):
+   * l'istante del ritorno di un limite del giorno si conta da qui finche' il run non lo porta. Si calcola una volta, qui, e
+   * non in un `remember` della riga: una riga ricomposta da zero (uscita dalla lista e tornata) lo rifaceva da adesso.
+   */
+  val liveFailedAtMillis: Long? = null,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -413,10 +424,28 @@ class ChatViewModel @Inject constructor(
    * F12.pampai.6b1 (P-05) · I passi della domanda in corso: a ogni stato nuovo il suo passo (`toAiStatusStep` con la lingua
    * di PampAI e l'app dello strumento dal registro), con la regola dell'engine. Si azzerano quando parte una domanda nuova.
    */
-  private val liveStepsFlow: StateFlow<List<dev.antigravity.fluidengine.ai.tools.AiStatusStep>> = run {
+  private val liveStepsFlow: StateFlow<Pair<List<dev.antigravity.fluidengine.ai.tools.AiStatusStep>, Boolean>> = run {
     val steps = LiveSteps(::toolApp)
-    ownedState.map { state -> steps.onState(state); steps.steps }.distinctUntilChanged()
-      .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    ownedState.map { state -> steps.onState(state); steps.steps to steps.story }.distinctUntilChanged()
+      .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList<dev.antigravity.fluidengine.ai.tools.AiStatusStep>() to false)
+  }
+
+  /** L'orologio di parete per [ChatUiState.liveFailedAtMillis]: le prove lo cambiano. */
+  internal var wallClock: () -> Long = System::currentTimeMillis
+
+  /** Giro 2 · L'ora in cui la domanda viva e' fallita, presa una volta al primo `Failed` (null se non e' fallita). */
+  private val liveFailedAtFlow: StateFlow<Long?> = run {
+    var seen: AssistantState? = null
+    var at: Long? = null
+    ownedState.map { state ->
+      if (state is AssistantState.Failed) {
+        if (state != seen || at == null) at = wallClock()
+      } else {
+        at = null
+      }
+      seen = state
+      at
+    }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.Eagerly, null)
   }
 
   /** L'app collegata di uno strumento, per l'icona del passo; null per gli strumenti di PampAI. */
@@ -457,7 +486,10 @@ class ChatViewModel @Inject constructor(
       queued = inputs.queued,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
-    .combine(liveStepsFlow) { ui, steps -> ui.copy(liveSteps = if (ui.live?.isBusy == true) steps else emptyList()) }
+    .combine(liveStepsFlow) { ui, (steps, story) ->
+      ui.copy(liveSteps = if (ui.live?.isBusy == true) steps else emptyList(), liveStory = ui.live != null && story)
+    }
+    .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
   val micLevel = runtime.micLevel
@@ -574,9 +606,10 @@ class ChatViewModel @Inject constructor(
 
   /**
    * Il testo della risposta che sta arrivando qui (null quando non risponde), senza il freno della lista: per il tick.
-   * Correzioni dopo il collaudo (§ «I tick per carattere»): anche il testo finale di `Done` ([replyTextOf]).
+   * Correzioni dopo il collaudo (§ «I tick per carattere»): anche il testo finale di `Done` ([replyTextOf]), ma solo dopo uno
+   * stato occupato visto in questa visita ([replyTexts], giro 2): riaprire una chat finita non vibra.
    */
-  val answeringText: Flow<String?> = ownedState.map(::replyTextOf).distinctUntilChanged()
+  val answeringText: Flow<String?> = replyTexts(ownedState).distinctUntilChanged()
 
   /** «Vibrazione mentre scrive» (DC-1b). */
   val typingHaptics: StateFlow<dev.pampa.pampai.core.assistant.settings.TypingHaptics> = pampaiSettings.settings
@@ -632,7 +665,8 @@ class ChatViewModel @Inject constructor(
 
   private fun markTipShown() {
     viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
-      runCatching { settingsStore.setModelStyle(settingsStore.current().modelStyle.copy(tipShown = true)) }
+      // Giro 2 (N5): rilettura e scrittura sotto il lucchetto della scelta (`ModelStyleEdits`), come `FreeOnlyStartupStep`.
+      runCatching { dev.pampa.pampai.core.assistant.settings.ModelStyleEdits.update(settingsStore) { it.copy(tipShown = true) } }
         .onFailure { Log.w(TAG, "consiglio del modello: tipShown non salvato", it) }
     }
   }
