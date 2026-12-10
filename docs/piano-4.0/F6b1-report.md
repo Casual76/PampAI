@@ -628,6 +628,99 @@ metodi `@Test` nuovi sono tutti sotto i 50 caratteri (il piu' lungo, `rigenera -
 - **Il nome della voce di One UI** (§ 11.3) e la scala delle animazioni: solo sul Tab.
 - **I servizi gia' al limite** (Sonnet 4) si leggono dai run salvati della conversazione aperta: valgono anche dopo un
   riavvio; una risposta fallita che non ha salvato il suo run (app chiusa a meta') non conta.
-- **Il «Sì» del foglio** si lega alla prima ricevuta di scrittura che compare dopo di lui: e' giusto perche' il registro
-  scrive la ricevuta prima di eseguire lo strumento; se un giorno un'azione confermata non scrivesse ricevuta, il «Sì»
-  resterebbe in attesa fino alla domanda dopo.
+- **Il «Sì» del foglio:** la nota del giro 1 era sbagliata (la ricevuta compare anche prima della conferma). Corretto al
+  giro 2, § 12.
+
+## 12. Correzioni del giro 2
+
+Verbali: `revisioni/F6b1-verifica2-opus.md` (**NON SI UNISCE**, 1 bloccante) e `revisioni/F6b1-verifica2-sonnet.md` (SI
+UNISCE). `C/` e' `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/`, `F/` e'
+`feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`.
+
+### 12.1 Il bloccante (Opus 1): il «Sì» del foglio
+
+**Il difetto.** Il registro scrive la riga `DISPATCHED` prima di eseguire lo strumento, e la conferma del foglio sta
+dentro lo strumento. Quindi la ricevuta dell'azione da confermare compariva **prima** del «Sì», con l'esito provvisorio
+`UNCERTAIN`. Non si legava al «Sì» (che ancora non c'era), e quando diventava `COMPLETED` suonava di nuovo. Il «Sì» restava
+in attesa e zittiva l'azione fidata dopo. Le prove non lo vedevano, perche' il finto scriveva la ricevuta solo dopo il «Sì».
+
+**La strada scelta: le due proposte insieme.**
+- `ToolReceipt.settled` (`C/receipts/OperationLedger.kt:97`, `:102`): vero solo quando l'esito c'e' (`resultJson != null`,
+  cioe' la riga non e' piu' solo `DISPATCHED`). Tutte le strade che chiudono una riga (`finish`) scrivono `resultJson`.
+- L'aptica guarda **solo le ricevute chiuse** (`F/chat/ChatViewModel.kt:798`): una ricevuta aperta non suona e non si lega.
+- Ogni «Sì» ricorda le scritture **ancora aperte** al momento del tocco (`openWrites`, `:795`; `resolve`, `:999`): fra
+  queste c'e' la sua azione, perche' la riga `DISPATCHED` nasce prima che il foglio compaia. Quando una scrittura si chiude
+  per la prima volta (`bindYes`, `:692`), si lega al primo «Sì» che l'aveva fra le candidate; se nessuno l'aveva, a un «Sì»
+  senza candidate (il raccoglitore non aveva ancora visto la riga aperta). Legata, non suona, qualunque sia l'esito.
+- Le altre suonano quando si chiudono riuscite (`COMPLETED`/`ACCEPTED`), una volta.
+
+**Perche' e' la piu' robusta.** Contare solo le ricevute chiuse da solo basta per l'ordine normale (una scrittura alla volta).
+Legare il «Sì» alle righe aperte al momento del tocco toglie anche il caso dell'azione fidata partita dopo il «Sì»: non e'
+fra le candidate, quindi non puo' rubare il legame anche se si chiude per prima. **Resta un'euristica** con due scritture
+in parallelo gia' aperte prima del «Sì» (il legame puo' andare all'altra: il numero dei colpi pero' resta giusto se finiscono
+tutte e due bene).
+
+**Prove (ordine vero `DISPATCHED` → conferma → «Sì» → esito), in `ChatHapticsTest`:**
+`realOrderConfirmedDoneSoundsOnce` (un colpo solo), `realOrderTrustedAfterConfirmedSounds` (la fidata dopo suona),
+`realOrderConfirmedFailedKeepsTheNext` (X fallita, la fidata dopo suona), piu' `realOrderRejectedThenTrustedSounds` (un
+«No» non lega niente) e `OperationLedgerTest.dispatchedReceiptIsNotSettled` (la riga `DISPATCHED` vera del registro non e'
+chiusa, dopo `onOutput` si'). Le due prove del giro 1 (`yesInSheetAndReceiptSoundOnce`, `yesThenFailedActionKeepsTheNext`)
+restano e passano; `trustedActionReceiptConfirmsOnce` ora usa una riga aperta vera.
+
+### 12.2 Gli altri rilievi
+
+| Rilievo | Cosa ho fatto | Prova |
+|---|---|---|
+| **Opus 2** — seconda attesa muta; tick «riprova» col primo testo | `waitTicks` (`F/chat/ChatViewModel.kt:1383`): il conto che risale e' un'attesa nuova, un tick (`:1389`; la stessa regola di `LiveQuestionFacts` e `WaitSpeech`). Il tick «Aria riprova»: a `WaitingRateLimit(…, 1)` parte un'attesa di un secondo (`engineRetryPause`, `:573`, come il `delay(1_000)` dell'engine); se lo stato e' ancora quello, la richiesta e' ripartita e il tick suona li' (`:755`); il primo stato dopo l'attesa non lo ripete | `ChatHapticsTest.secondEngineWaitTicksAgain` (3…1, 60…1, risposta: `[WaitTick, WaitTick, WaitTick, ReplyReady]`), `engineRetryTicksWhenItRestarts` |
+| **Opus 3** — `limitedProviders` senza prove; limiti al minuto per sempre | `limitedByQuestion` (`:657`): raggruppa per domanda; dalla versione piu' recente che ha incontrato un limite contano tutti (cambi `RATE_LIMITED`, fallimenti per limite), dalle versioni prima solo il limite del giorno. La mappa delle risposte lette si svuota a ogni cambio di conversazione (`:651`) | `LimitedProvidersTest.siblingsCountServerSwitchDoesNot` (Groq giorno + Gemini sorella, OpenRouter `SERVER` fuori), `minuteLimitDoesNotStayForever` |
+| **Opus 4** — chat nuova con lo stato saltato | `switched` (`:738`): conta anche uno stato al lavoro visto prima senza id | `ChatHapticsTest.newChatErrorWithSkippedStateVibrates` (col filo a mano: `Working` senza id, poi in un colpo id 5 e `NO_KEYS`; e la chat fallita aperta da riposo resta zitta) |
+| **Opus 5** — `countdownQuestion` vecchio | la domanda sta dentro `AutoRetryCountdown` (`F/chat/AutoRetry.kt:99`, `start` `:119`): ogni `cancel()` la toglie col conto; `cancelAutoRetry` (`:496`) la legge da li' | `AutoRetryTest.retryTapLeavesNoStaleQuestion` |
+| **Opus 6** — sottotitolo dell'interruttore | «Un tocco leggero mentre arriva la risposta e quando Aria aspetta un servizio.» (`F/settings/AssistantSettingsItems.kt:223`); la frase finale la decide Alessio | — |
+| **Opus 7** — rotazione nella pagina | prova sulla `ChatRoute` vera con l'attivita' ricreata (Robolectric imposta `isChangingConfigurations`) | `ChatPageTest.rotationOnThePageKeepsCountdown`, `leavingThePageStopsCountdown` |
+| **Sonnet 1** — attesa falsa dopo «Annulla»/Home; la frase si accorcia | nella chat la frase dei limiti brevi, di tipo non noto o di piu' servizi **non porta mai l'attesa** (`AriaFailures.text(…, inChat)`, `C/chat/AriaFailures.kt:147`; `F/chat/ChatMessages.kt:285`): il numero che scende sta solo nella riga del conto. La frase e' la stessa prima e dopo la partenza del conto. La notifica la dice ancora | `AriaFailuresTest.limitPhrasesOneNumberAndWhatToDo` |
+| **Sonnet 2** — «Sono al limite Groq e Gemini» | «Groq e Gemini hanno raggiunto il limite.», e fuori dalla chat «Puoi riprovare più tardi.», mai il numero dell'ultimo (`:151`) | `AriaFailuresTest.severalLimitedOnlyWhenTrue`, `severalTriedNamesThemAll` |
+| **Sonnet 3** — il perche' di «Apri le chiavi»; un verbo solo | limite del giorno: «… Puoi aspettare, o aggiungere la chiave di un altro servizio.» (`:160`); «ha raggiunto il limite» ovunque: riga di stato (`F/chat/AssistantTexts.kt:61`), notifica (`C/service/AssistantNotifications.kt:131`), tipo non noto; il limite breve dice «il limite al minuto» (vale anche per i token) | `AriaFailuresTest.dayLimitExplainsTheKeysButton`, `ChatStepsTest` |
+| **Sonnet 4** — sigle per TalkBack; frase ferma che invecchia | `AriaFailures.spokenWait` (`C/chat/AriaFailures.kt:187`): «1 minuto e 15 secondi». La riga del conto non e' piu' una regione viva: la sua descrizione dice il tempo **che manca adesso**, a parole intere (`F/chat/ChatMessages.kt:454`, `:484`); l'annuncio una volta lo fa il ViewModel quando il conto comincia (`ChatViewModel.kt:537`). La riga d'attesa dell'engine ha la sua descrizione a parole intere (`AssistantTexts.spokenStatus`, `:76`; `AnswerHeader.kt:159`) | `ChatBubblesTest.autoRetrySpokenInWordsAndCancelIsClear`, `waitLineIsSpokenInWords`, `AriaFailuresTest.spokenWaitUsesWholeWords` |
+| **Sonnet 5** — nessun annuncio di fine o d'errore | `ChatViewModel.announcements` (`:567`, `announcementFor` `:1399`): «Risposta pronta.» col colpo di fine, la frase della chat a un errore, poi il conto se parte. `ChatAnnouncer` (`F/chat/ChatAnnouncer.kt`, montato in `ChatRoute.kt:197`) le passa a `announceForAccessibility` solo con TalkBack acceso e la chat `RESUMED`, come l'engine | `ChatHapticsTest.talkBackHearsTheEndAndTheError`, `ChatBubblesTest.announcerSpeaksOnlyWithTalkBack` |
+| **Sonnet 6** — `WaitSpeech` contro il primo valore | confronta con l'**ultimo** valore visto (`F/chat/AnswerHeader.kt:189`) | `ChatBubblesTest.secondShorterWaitIsSpokenToo` |
+| **Sonnet 8** — quattro mutazioni bucate, `alternativeProvider` | N1 `AssistantTexts.limited`; N2 Gemini in `modelCost`; N3 `PENDING` in «Rigenera»; N4 attesa → errore/stop | `LimitedProvidersTest.onlyRateLimitSwitchesCount`; `ModelWordsTest.noPriceDataIsNeverFree` (caso Gemini); `ChatBubblesTest.regenerateThenFirstArrowFades` e `ChatPageTest.regenerateCutsOnThePage` (primo passo `PENDING`); `ChatHapticsTest.waitEndingInErrorOrStopNoTick`; `LimitedProvidersTest.alternativeSkipsLimitedServices` |
+| **Sonnet 9** — «Usa ‹servizio›» non si collauda sul Tab | tolto dal collaudo; lo coprono le prove JVM sopra | — |
+| **Sonnet 10** — documenti vecchi, `--user 0` | brief `:79–80`, `:362`, `:433`, `:435`, `:688` e report §§ 1, 2, 7.1, 7.3 (passo 5) con le frasi e i tick nuovi; `--user 0` in tutti gli `am broadcast` | — |
+| **Sonnet 11** — collaudo troppo lungo | § 11.4 riscritto in due copioni (Tab ~23 min senza impostazioni di sistema; emulatore) e la parte di Alessio | — |
+
+### 12.3 Le mutazioni, rifatte
+
+Lotto `f6b1-giro2-mutazioni`: sei modifiche insieme (ricevute aperte contate, cioe' il difetto del bloccante; niente attesa
+nuova col conto che risale; limiti al minuto per sempre; Opus 4 tolto; `isChangingConfigurations` sempre falso nella pagina;
+tick di ripresa mai suonato). Sono cadute sette prove: `realOrderConfirmedDoneSoundsOnce`,
+`realOrderTrustedAfterConfirmedSounds`, `secondEngineWaitTicksAgain`, `engineRetryTicksWhenItRestarts`,
+`newChatErrorWithSkippedStateVibrates`, `minuteLimitDoesNotStayForever`, `rotationOnThePageKeepsCountdown`. Ogni
+mutazione ne fa cadere almeno una. Poi il sorgente e' tornato com'era (`git checkout`).
+
+### 12.4 Suite completa
+
+Lotto `pampai-6b1-giro2-finale` (gradle-slots, **PASS**, 472 s): `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:compileProvaKotlin :app:minifyProvaWithR8
+--max-workers=2 --continue`, dopo aver cancellato le tre cartelle `build/test-results/testDebugUnitTest`.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 130 | 1024 | 0 | 0 | 0 |
+| `:feature-assistant` | 55 | 351 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **201** | **1505** | **0** | **0** | **0** |
+
+Erano 1.483: **22 prove nuove** (core +3, feature +19, app 0; `autoRetrySpokenOnceAndCancelIsClear` riscritta col nome
+`autoRetrySpokenInWordsAndCancelIsClear`). `:app:compileProvaKotlin` e `:app:minifyProvaWithR8` riusciti nello stesso
+lotto. Guardie: Room resta a v14 (`PAMPAI_DB_VERSION = 14`); nel diff nessun `engine/` (sottomodulo a `9ef28de4`),
+`engine.properties`, `piano.md`, `STATO.md`, manifest, schema o permesso; i nomi dei metodi `@Test` nuovi stanno sotto i 50
+caratteri (il piu' lungo ne ha 36).
+
+### 12.5 Cosa resta aperto
+
+- Il legame del «Sì» con due scritture in parallelo nello stesso giro (12.1) resta un'euristica.
+- Il tick «Aria riprova» dell'engine si basa sul secondo che l'engine aspetta dopo `WaitingRateLimit(…, 1)`; se l'engine
+  cambiasse quel ritmo, il tick arriverebbe un po' prima o dopo. Lo stato `Working` alla ripresa resta una richiesta possibile
+  all'engine.
+- Il limite del giorno dice ancora «Tornano fra circa 7 min»: e' un ordine di grandezza («circa») e non c'e' un conto sotto.
+- Cosa dice davvero TalkBack, il ritmo delle vibrazioni e il nome della voce di One UI restano ad Alessio (§ 11.4 C).
