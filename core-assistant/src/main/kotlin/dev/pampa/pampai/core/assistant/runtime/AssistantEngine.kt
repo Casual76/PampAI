@@ -55,6 +55,7 @@ import dev.antigravity.fluidengine.ai.provider.displayName
 import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
+import dev.antigravity.fluidengine.ai.tools.AiToolCategory
 import dev.antigravity.fluidengine.ai.tools.resolvedCategory
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
 import dev.pampa.pampai.core.assistant.db.Anchor
@@ -81,6 +82,7 @@ import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
@@ -93,6 +95,7 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -298,554 +301,821 @@ class AssistantEngine @Inject constructor(
     }
   }
 
-  @OptIn(FlowPreview::class)
-  private suspend fun answer(original: AssistantRequest, token: Long, live: MutableStateFlow<AssistantState>): ExecutionResult = coroutineScope {
-    val now = System.currentTimeMillis()
-    val anchor = original.anchor
-    var request = original
-    var question = request.question
-    val locked = request.surface == Surface.SESSION && (request.locked || screen.current?.lockscreen == true)
-    // Da bloccato un catalogo ridotto (LockscreenPolicy): strumenti ammessi, router senza gruppi
-    // vuoti, niente app collegate. Da qui in poi tutto passa da questo catalogo.
-    val catalog = registryHolder.catalog.value.let { if (locked) it.lockscreen else it }
-    val registry = catalog.registry
-    // Tutto cio' che scrive sta dentro il try: un errore del disco o di un allegato finisce in uno
-    // stato Failed, non in un'eccezione che nessuno raccoglie.
+  /**
+   * F12.pampai.6b1 (D1, collaudo sull'emulatore) · Lo stato di una domanda che le fasi di [answer] e i suoi rami d'errore
+   * si passano. Prima erano le variabili locali di un metodo solo: compilato, il suo `invokeSuspend` arrivava a quasi
+   * 200.000 unita' di codice dex (899 registri, 1.067 blocchi catch) e l'interprete di ART cadeva («Unexpected
+   * instruction») alla prima risposta d'errore HTTP. Ora ogni fase e' un metodo suo, piccolo, e qui restano solo i valori
+   * che piu' fasi, o i rami d'errore, devono vedere. Il controllo della build (`verificaMetodiDex*` in `app/build.gradle`)
+   * tiene d'occhio che nessun metodo torni cosi' grande.
+   */
+  private class AnswerRun(
+    val live: MutableStateFlow<AssistantState>,
+    val now: Long,
+    val locked: Boolean,
+    /**
+     * Da bloccato un catalogo ridotto (LockscreenPolicy): strumenti ammessi, router senza gruppi vuoti, niente app
+     * collegate. Da qui in poi tutto passa da questo catalogo.
+     */
+    val catalog: MountedCatalog,
+    var request: AssistantRequest,
+  ) {
+    val anchor: Anchor = request.anchor
+    val registry: ToolRegistry<PampaiToolContext> = catalog.registry
+    /** La domanda: per «Rigenera» quella su disco ([beginTurn]). */
+    var question: String = request.question
     var savedConversationId: Long? = null
     var turn: Turn? = null
     var persister: Job? = null
     var used: Conversation? = null
     var traced: PampaiToolContext? = null
     var estimate: ContextEstimate? = null
-    // F12.pampai.2a: quanti scambi aveva la storia prima di questo turno: un turno che non si salva non lascia il suo in RAM.
+    /** F12.pampai.2a: quanti scambi aveva la storia prima di questo turno: un turno che non si salva non lascia il suo in RAM. */
     var turnBase = -1
     var summaryBefore: dev.antigravity.fluidengine.ai.orchestrator.HistorySummary? = null
     var researchPrivate = false
     var sourcedMemoryFenced = false
     var privacy: dev.pampa.pampai.core.assistant.research.TurnPrivacy? = null
-    val imageInterpretations = java.util.Collections.synchronizedList(mutableListOf<RunImageInterpretation>())
+    val imageInterpretations: MutableList<RunImageInterpretation> = java.util.Collections.synchronizedList(mutableListOf())
     val recordInterpretation: (RunImageInterpretation) -> Unit = { imageInterpretations.add(it); Unit }
+
+    /** Il turno sta dietro la cortina della privacy (profilo o ricerca, ricordi con una fonte): niente parziali, niente cache. */
+    val fenced: Boolean get() = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
+  }
+
+  /** L'inizio di una domanda ([beginTurn]): la conversazione su disco, il turno, la sessione e le ricevute. */
+  private class BegunTurn(
+    val conversationId: Long,
+    /** C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere). */
+    val sessionGeneration: Long,
+    val started: Turn,
+    val editedShared: Boolean,
+    val toolAttempt: LedgerAttempt,
+  ) {
+    val messageId: Long get() = started.assistantId
+  }
+
+  /** I servizi, la privacy del turno e la storia su cui parte la domanda ([prepareHistory]). */
+  private class TurnHistory(
+    val turnPrivacy: dev.pampa.pampai.core.assistant.research.TurnPrivacy,
+    val parts: List<ContentPart>,
+    val dispatchAttempt: String,
+    val ordered: List<ReadyProvider>,
+    val first: ReadyProvider,
+    val conversation: Conversation,
+    val previousAnswer: String?,
+    val zone: ZoneId,
+  )
+
+  /** La conversazione su disco, la guardia della condivisione, il contesto degli strumenti e il plugin ([prepareTools]). */
+  private class TurnTools(
+    val stored: dev.pampa.pampai.core.assistant.db.Conversation?,
+    val isShareUnconfirmed: Boolean,
+    val toolContext: PampaiToolContext,
+    val pluginCategory: AiToolCategory?,
+    val pluginGroups: List<AiToolGroup>,
+  )
+
+  /** La richiesta pronta per l'orchestratore ([prepareAsk]) e cio' che serve dopo, per salvarla. */
+  private class PreparedAsk(
+    val storedKnowledgeAllowed: Boolean,
+    val memoryUsed: Boolean,
+    val memorySnapshot: SessionMemoryResult,
+    val sourcedInPrompt: List<AiMemory>,
+    val orchestrator: AiOrchestrator<PampaiToolContext>,
+    val input: AskInput<PampaiToolContext>,
+    val stagedReads: MutableList<Triple<ToolCall, ToolExecution?, ToolOutput>>,
+    val turnContextText: String,
+    val strippedTurnContextText: String,
+  )
+
+  /**
+   * Una domanda dall'inizio alla fine. F12.pampai.6b1 (D1): qui restano solo il `try`, i tre rami d'errore e il `finally`;
+   * il lavoro sta in [answerTurn] e nelle sue fasi, gli errori in [onAnswerCancelled], [onAnswerFailure] e
+   * [onAnswerError]. Il comportamento e' quello di prima, riga per riga.
+   */
+  private suspend fun answer(original: AssistantRequest, token: Long, live: MutableStateFlow<AssistantState>): ExecutionResult = coroutineScope {
+    val now = System.currentTimeMillis()
+    val locked = original.surface == Surface.SESSION && (original.locked || screen.current?.lockscreen == true)
+    // Da bloccato un catalogo ridotto (LockscreenPolicy): strumenti ammessi, router senza gruppi
+    // vuoti, niente app collegate. Da qui in poi tutto passa da questo catalogo.
+    val run = AnswerRun(live, now, locked, registryHolder.catalog.value.let { if (locked) it.lockscreen else it }, original)
+    // Tutto cio' che scrive sta dentro il try: un errore del disco o di un allegato finisce in uno
+    // stato Failed, non in un'eccezione che nessuno raccoglie.
     try {
-      // Guard current and replayed images before any user/assistant row is consumed (N2-2: propaga `locked`).
-      preflight(if (locked && !request.locked) request.copy(locked = true) else request)
-      replayOutboxOnce()
-      val conversationId = request.conversationId?.takeIf { conversations.conversation(it) != null }
-        // La temporanea si decide qui, alla nascita: dalla domanda dopo e' la riga su disco a dirlo.
-        ?: conversations.createConversation(
-          question,
-          now,
-          source = when {
-            request.source != "app" -> request.source
-            request.surface == Surface.SESSION -> "session"
-            else -> "app"
-          },
-          temporary = request.temporary,
-        )
-      savedConversationId = conversationId
-      // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
-      val sessionGeneration = generationOf(conversationId)
-      request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
-      runtime.setActiveConversation(conversationId, request.surface, token)
-      val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, now)
-      // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
-      // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
-      val editedShared = anchor is Anchor.Edit && (
-        withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, anchor.replacing) } ||
-          (conversations.conversation(conversationId)?.source == "share" && conversations.isFirstUserMessage(conversationId, anchor.replacing))
-        )
-      if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
-        withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
-      }
-      val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
-      turn = started
-      // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
-      if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
-      // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
-      // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
-      if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { question = it }
-      val attached = if (anchor is Anchor.Regenerate || (request.attachments.isEmpty() && anchor !is Anchor.Continue)) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
-      request = request.copy(question = question, attachments = attached)
-      val messageId = started.assistantId
+      answerTurn(run, token, this)
+    } catch (e: CancellationException) {
+      onAnswerCancelled(run, e)
+    } catch (e: AssistantFailure) {
+      onAnswerFailure(run, e)
+    } catch (e: Throwable) {
+      onAnswerError(run, e)
+    } finally {
+      if (run.turnBase >= 0) run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+    }
+  }
 
-      // Il testo parziale finisce su disco ogni 300 ms: chi riapre l'app a meta' lo trova. Quando
-      // l'orchestratore torna a lavorare dopo aver gia' scritto (un nuovo tentativo dopo uno stream
-      // rotto, un cambio di servizio, uno strumento dopo un preambolo) il parziale si svuota: la
-      // risposta che arriva riparte da zero, e prima il testo del tentativo fallito restava a schermo
-      // sotto "Penso..." per decine di secondi, poi sostituito da un altro.
-      val saver = launch(Dispatchers.IO) {
-        live
-          .mapNotNull { state ->
-            when (state) {
-              is AssistantState.Answering -> state.partial
-              is AssistantState.Working, is AssistantState.SwitchingProvider, is AssistantState.WaitingRateLimit -> ""
-              else -> null
-            }
-          }
-          .distinctUntilChanged()
-          .sample(300)
-          .collect { if (privacy?.requiresPrivacyFence != true && !researchPrivate && !sourcedMemoryFenced) conversations.updatePartial(messageId, it) }
-      }
-      persister = saver
+  /** Il lavoro di [answer], una fase dopo l'altra, fino al risultato. Le eccezioni le raccoglie [answer]. */
+  private suspend fun answerTurn(run: AnswerRun, token: Long, scope: CoroutineScope): ExecutionResult {
+    val begun = beginTurn(run, token)
+    val started = begun.started
+    val request = run.request
+    val saver = launchPartialSaver(run, begun.messageId, scope)
+    run.persister = saver
 
-      // Il kill switch remoto: una build che fa danni si ferma qui, con una frase che dice perche'.
-      remote.stopMessage()?.let { message ->
+    // Il kill switch remoto: una build che fa danni si ferma qui, con una frase che dice perche'.
+    remote.stopMessage()?.let { message ->
+      saver.cancelAndJoin()
+      return answerLocally(request, started, run.live, run.now, message, toolsUsed = emptyList(), traces = emptyList(), outcome = STOPPED_OUTCOME)
+    }
+    val settings = settingsStore.current()
+    // Il comando rapido prima di tutto, anche prima dei servizi: "timer di 10 minuti" non ha
+    // bisogno di un modello, e deve funzionare pure senza chiavi e senza rete.
+    // Una domanda nuova o corretta ("modifica e rinvia"), non un "rigenera", che chiede il modello.
+    if (request.attachments.isEmpty() && run.anchor !is Anchor.Regenerate && request.override == null && pampaiSettings.current().quickCommands) {
+      val quick = runQuick(request, started, run.live, settings.actionsEnabled, run.registry, run.now, begun.toolAttempt) { run.traced = it }
+      if (quick != null) {
         saver.cancelAndJoin()
-        return@coroutineScope answerLocally(request, started, live, now, message, toolsUsed = emptyList(), traces = emptyList(), outcome = STOPPED_OUTCOME)
+        return quick
       }
-      val settings = settingsStore.current()
-      // Il comando rapido prima di tutto, anche prima dei servizi: "timer di 10 minuti" non ha
-      // bisogno di un modello, e deve funzionare pure senza chiavi e senza rete.
-      // Una domanda nuova o corretta ("modifica e rinvia"), non un "rigenera", che chiede il modello.
-      if (request.attachments.isEmpty() && anchor !is Anchor.Regenerate && request.override == null && pampaiSettings.current().quickCommands) {
-        val quick = runQuick(request, started, live, settings.actionsEnabled, registry, now, toolAttempt) { traced = it }
-        if (quick != null) {
-          saver.cancelAndJoin()
-          return@coroutineScope quick
-        }
+    }
+    if (!run.locked && request.attachments.isEmpty()) {
+      answerResearch(run, begun, saver)?.let { return it }
+    }
+    val history = prepareHistory(run, begun, settings)
+    val tools = prepareTools(run, begun, history, settings)
+    val ask = prepareAsk(run, begun, history, tools, settings)
+    val turnPrivacy = history.turnPrivacy
+    val conversation = history.conversation
+    // A captured public turn can stream; a turn with possible private acquisition or sourced memories buffers output.
+    val progress = if (turnPrivacy.requiresPrivacyFence || ask.sourcedInPrompt.isNotEmpty()) MutableStateFlow(run.live.value) else run.live
+    run.turnBase = conversation.exchanges.size
+    run.summaryBefore = conversation.summary
+    // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
+    val result = withContext(turnPrivacy) {
+      ask.orchestrator.askWithRequestPreview(ask.input, progress) { preview ->
+        val prepared = ContextMeter.fromPreview(preview, history.first, history.ordered)
+        run.estimate = prepared
+        turnContexts.value = TurnContext(begun.conversationId, prepared)
       }
-      if (!locked && request.attachments.isEmpty()) {
-        val selectedTask = research.select(question, request.research, request.deep)
-        val resumeId = if (request.retryResearch && anchor is Anchor.Regenerate && request.override == null)
-          conversations.researchRetry(conversationId, anchor.replacing, started.questionId) else null
-        request.research?.resumeJobId?.let { check(it == resumeId) { "TURN_ASSOCIATION_REQUIRED" } }
-        check(resumeId == null || selectedTask != null) { "SOURCE_SCOPE_CHANGED" }
-        val task = selectedTask?.copy(resumeJobId = resumeId)
-        if (task != null) {
-          researchPrivate = true
-          memoryConversations.remove(conversationId)
-          val answer = research.answer(conversationId, question, request.temporary || conversations.conversation(conversationId)?.temporary == true, request.modelPolicy, task) { jobId ->
-            conversations.associateResearch(started, jobId, now)
-          }
-          saver.cancelAndJoin()
-          val finished = System.currentTimeMillis()
-          conversations.acceptResearch(started, answer, now, finished)
-          // Publish only after the Room transaction commits. Research never enters the replay cache/title path.
-          memoryConversations.remove(conversationId)
-          live.value = AssistantState.Done(question = question, answer = answer.text, chips = emptyList(),
-            provider = answer.policy.identity.provider, mode = request.mode, usage = null,
-            toolsUsed = task.reads.map { it.tool }, durationMillis = finished - now)
-          return@coroutineScope ExecutionResult(conversationId, question, answer.text, null, cancelled = false)
-        }
-      }
-      val temporaryConversation = request.temporary || conversations.conversation(conversationId)?.temporary == true
-      val plannedProfileQuery = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.profileQuery(question)
-      val profileQuery = plannedProfileQuery?.let { planned -> request.profileQuery?.let { supplied ->
-        supplied.copy(fields = supplied.fields.filter { it in planned.fields })
-      } ?: planned }?.takeIf { it.fields.isNotEmpty() }
-      val turnPrivacy = research.captureTurn(question, profileQuery, !locked && !temporaryConversation)
-      privacy = turnPrivacy
-      var parts = request.attachments.map { it.toPart() }
-      val dispatchAttempt = java.util.UUID.randomUUID().toString()
-      val ordered = orderedProviders(request, settings, parts).map { research.guarded(it.audited(dispatchAttempt, conversationId, messageId, request.modelPolicy, conversations::recordDispatch), turnPrivacy) }
-      if (ordered.isEmpty()) throw AssistantFailure(FailureKind.NO_KEYS, null)
-      val first = ordered.first()
-      live.value = AssistantState.Classifying(question, first.provider.id)
+    }
+    // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
+    // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
+    // ne' nel riassunto.
+    stripTurnMemory(conversation, run.turnBase, ask.turnContextText, ask.strippedTurnContextText)
+    turnPrivacy.check()
+    if (ask.sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(ask.sourcedInPrompt)) {
+      throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+    }
+    // Aspettarlo, non solo fermarlo: `cancel()` torna prima che la sua ultima scrittura sia finita.
+    saver.cancelAndJoin()
+    val finished = System.currentTimeMillis()
+    val context = ContextMeter.fromResult(result, run.estimate)
+    commitTurn(run, begun, history, tools, ask, result, finished, context)
+    // Lo scambio e' su disco: da qui un errore non lo toglie piu' dalla conversazione in memoria.
+    run.turnBase = -1
+    currentCoroutineContext().ensureActive()
+    return finishTurn(run, begun, history, tools, ask, result, finished, context)
+  }
 
-      // La storia in memoria vale se finisce proprio dove si attacca la domanda; altrimenti (un
-      // "rigenera", una versione diversa, un processo nuovo) si rilegge il cammino dal disco.
-      // F12.pampai.2a: col ramo giusto si riusa la conversazione in memoria (i messaggi com'erano partiti, il riassunto,
-      // `lastToolNames`): la richiesta nuova comincia con quella di prima e i fornitori la riprendono dalla cache.
-      val existingCache = memoryConversations[conversationId]
-      val conversation = if (locked) {
-        // B2: da bloccato la storia resta solo domanda e risposta, senza allegati sbloccati, traffico strumenti ne' riassunti.
-        rebuild(conversationId, started.questionId, now, registry, locked = true)
-      } else {
-        // B1/NB-04/NB-07: copia dei contenitori della `Conversation` in cache cosi' la copia viva non viene mai mutata sul posto
-        // durante il turno (niente leak su errori/cancellazioni fenced, niente gare con `estimateContext`, catalogo sempre allineato).
-        existingCache?.takeIf { it.leafId != null && it.leafId == started.historyLeafId }?.let { copyConversation(it.conversation, registry) }
-          ?: rebuild(conversationId, started.questionId, now, registry)
-      }
-      if (request.modelPolicy?.helper != null) {
-        val helperPolicy = request.modelPolicy!!
-        parts = runtime.modelSelection.interpretImages(parts, helperPolicy, started.conversationId, recordInterpretation)
-        val converted = conversation.exchanges.map { ex ->
-          val convertedAttachments = runtime.modelSelection.interpretImages(ex.attachments, helperPolicy, started.conversationId, recordInterpretation)
-          // N2: con `longHistory = true`, `HistoryCompactor.replayOf` usa `ex.messages`: converti anche le immagini dentro `Message.User`.
-          val convertedMessages = ex.messages.map { message ->
-            if (message is Message.User && message.parts.any { it is ContentPart.Image }) {
-              Message.User(runtime.modelSelection.interpretImages(message.parts, helperPolicy, started.conversationId, recordInterpretation))
-            } else {
-              message
-            }
-          }
-          ex.copy(attachments = convertedAttachments, messages = convertedMessages)
-        }
-        conversation.exchanges.clear()
-        conversation.exchanges.addAll(converted)
-      }
-      // Catturato PRIMA che `orchestrator.ask` aggiunga lo scambio di questo turno: solo contesto per il dopo-turno.
-      // C7: solo se il turno di prima, su questo stesso ramo, e' verificato sicuro in questo processo; nel dubbio
-      // (storia riletta da Room, ramo diverso, letture esterne, allegati, condivisione) niente.
-      val previousAnswer = existingCache
-        ?.takeIf { it.leafId == started.historyLeafId && it.lastTurnSafe }
-        ?.let { conversation.exchanges.lastOrNull()?.answer }
-        ?.takeUnless { AiMemoryPolicy.looksSecret(it) }
-      used = conversation
-      conversation.lastActivityMillis = now
-      val zone = ZoneId.systemDefault()
-      // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
-      // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
-      val stored = conversations.conversation(conversationId)
-      // C11/R11: la guardia protegge il turno condiviso non confermato, «Modifica e rinvia» su quel messaggio e la
-      // sua rigenerazione (anche dopo riavvio o interruzione prima del marcatore sulla prima domanda di una chat share).
-      val isShareUnconfirmed = !request.shareConfirmed && (
-        request.source == "share" ||
-          editedShared ||
-          (anchor is Anchor.Regenerate && (
-            withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) } ||
-              (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
-            ))
-        )
-      val toolContext = PampaiToolContext(
-        app = context, zone = zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
-        surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
-        gate = gate, memory = memory, conversations = conversations, settings = pampaiSettings, http = http,
-        provider = first, deepCapabilities = first.capabilities(first.model(ModelTier.DEEP)),
-        conversationId = conversationId, capabilitiesSummary = { catalog.capabilities },
-        screen = screen.takeIf { request.surface == Surface.SESSION },
-        permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
-        connectedPackages = { catalog.connectedPackages },
-        temporary = stored?.temporary == true,
-        webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
-        variant = variant,
-        userQuestion = question,
-        locked = locked,
-        fromExternalApp = request.fromExternalApp,
-        untrustedInput = isShareUnconfirmed,
-      )
-      traced = toolContext
-
-      // Il plugin: scelto adesso nel composer, o gia' sulla conversazione. Si salva, e i suoi
-      // strumenti entrano nel primo giro senza passare dal router.
-      val pluginId = request.plugin ?: stored?.plugin
-      if (request.plugin != null && stored != null && stored.plugin != request.plugin) conversations.setPlugin(conversationId, request.plugin)
-      // F12.pampai.2a: un plugin su un'altra app (differita, fuori da `categories`) funziona lo stesso.
-      val pluginCategory = pluginId?.let { id -> pluginCategoryOf(registry, id) }
-      val pluginGroups = pluginCategory?.let { category ->
-        registry.topGroupsOf(category).let { top -> top.filter { it.loadsWithCategory }.ifEmpty { top.take(3) } }
-      }.orEmpty()
-      if (pluginCategory != null && pluginGroups.isNotEmpty()) {
-        conversation.touch(pluginGroups)
-        conversation.loadedCategories += pluginCategory
-      }
-
-      val storedKnowledgeAllowed = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.storedKnowledgeAllowed(question)
-      val session = sessionMemories[conversationId]?.takeIf { it.generation == sessionGeneration }
-      val memoryUsed = !(locked || request.fromExternalApp || !storedKnowledgeAllowed)
-      val memorySnapshot = if (!memoryUsed) {
-        SessionMemoryResult("", emptyList(), session?.shown.orEmpty())
-      } else {
-        resolveSessionMemory(session, question, zone, now)
-      }
-      // C2/R2: un fatto della ricerca gia' nel prompt della memoria non entra due volte; e quando la cassaforte e'
-      // pronta, `aria_profile` non reinserisce fatti assenti, sostituiti o corretti diversamente nel book vivo.
-      val liveBookMemories = if (memoryUsed && memory.bookReady()) memory.listAiMemories() else null
-      val profileBlock = turnPrivacy.promptBlockWithout { item ->
-        memorySnapshot.memories.any { MemoryRoomSync.linked(it, item) } ||
-          (liveBookMemories != null && liveBookMemories.none { m ->
-            MemoryRoomSync.linked(m, item) && (!m.edited || m.text == MemoryRoomSync.researchText(item.field, item.value))
-          })
-      }
-      // F12.pampai.2a: il prompt di sistema resta fermo per tutta la conversazione; l'ora, lo schermo, gli allegati, le
-      // categorie e gli strumenti aperti, il titolo, il plugin, la chat temporanea, il telefono bloccato e i ricordi vanno
-      // nel contesto in coda alla domanda (`AskInput.turnContext`), i ricordi per ultimi.
-      val promptContext = PromptContext(
-        nowLabel = nowLabel(zone),
-        language = "it",
-        // La memoria parla del proprietario: dal telefono bloccato, da altra app (PA-21 / D9=A) o se esclusa non entra.
-        memoryBlock = if (!memoryUsed) ""
-          else listOf(memorySnapshot.text, profileBlock).filter { it.isNotBlank() }.joinToString("\n"),
-        connectedApps = catalog.summary,
-        surface = request.surface,
-        mode = request.mode,
-        actionsEnabled = settings.actionsEnabled,
-        loadedCategories = conversation.loadedCategories.filter { it in registry.categories || it in registry.deferredCategories }.map { it.id },
-        maxSteps = config(request.surface).maxRounds,
-        screenNote = screenNote(request),
-        attachmentsNote = parts.takeIf { it.isNotEmpty() }?.let { list -> "l'utente ha allegato " + list.joinToString(", ") { it.displayName ?: "testo" } },
-        // B2/NB-09: da bloccato il titolo auto-generato puo' citare un'app collegata o un dato personale: mai nel contesto.
-        conversationTitle = if (locked) null else stored?.title?.takeIf { stored.autoTitled },
-        pluginLabel = pluginCategory?.label,
-        temporary = stored?.temporary == true,
-        lockscreen = locked,
-        // Da bloccato nessuna app collegata, ne' nel prompt ne' in coda.
-        reachableApps = if (locked) emptyList() else catalog.reachableApps,
-        loadedTools = conversation.loadedTools.filter { registry.find(it) != null },
-      )
-      val prompt = PromptBuilder.buildSystem(promptContext)
-      val turnContextText = PromptBuilder.buildTurnContext(promptContext)
-      val strippedTurnContextText = PromptBuilder.stripMemoryFromTurnContext(turnContextText)
-      val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
-      // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
-      // passando dal pre-router.
-      val preGroups = if (locked) pre.groups.filterTo(LinkedHashSet()) { it in registry.groups } else pre.groups
-      val deep = pre.deep || request.deep
-      // PA-12: la scelta della conversazione > un livello esplicito dell'utente > lo stile > l'euristica di PampAI (alto
-      // quando la domanda e' profonda, basso su una domanda secca da strumento, medio nel mezzo).
-      val pampai = pampaiSettings.current()
-      val thinking = ThinkingPolicy.resolve(
-        conversation = request.modelPolicy?.effort,
-        choice = pampai.thinkingChoice,
-        thinkingAuto = pampai.thinkingAuto,
-        fixed = settings.thinking,
-        style = settings.modelStyle,
-      ) { ThinkingPolicy.heuristic(deep, pre.confident, parts.isNotEmpty(), question) }
-      val requestRegistry = if (first.catalogue?.chat(first.chatModel)?.supportsTools == false ||
-        dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question))
-        ToolRegistry<PampaiToolContext>(emptyList(), emptyList()) else registry
-      // Il conto a fine risposta viene dall'engine (`AskResult.lastCallUsage`, F12.pampai.2a): qui solo i consumi.
-      val usageSink = AiUsageSink { event -> usage.onTurn(event) }
-      // F12.pampai.2a: con le altre app differite la ricerca dei tool (il precaricamento BM25) fa da router anche per casa,
-      // senza la chiamata al router remoto; senza app collegate resta il router di casa.
-      val skipRouter = requestRegistry.searchable
-      val groups = initialGroups(pre, preGroups, pluginGroups, skipRouter, requestRegistry)
-      val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
-      val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
-      // C3/R4: i ricordi con una fonte (prove, app, ricerca) nel prompt devono restare vivi e con grant abilitati in
-      // `aria_grants` a ogni invio, dopo lo stream e fino al commit della risposta.
-      val sourcedInPrompt = memorySnapshot.memories.filter { isSourced(it) }
-      if (sourcedInPrompt.isNotEmpty()) {
-        sourcedMemoryFenced = true
-        if (!memory.verifySourcedLive(sourcedInPrompt)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
-      }
-      val input = AskInput(
-        question = question,
-        mode = request.mode,
-        language = "it",
-        settings = settings.copy(thinking = thinking),
-        providers = if (sourcedInPrompt.isEmpty()) ordered else ordered.map { memoryFenced(it, sourcedInPrompt) },
-        toolContext = toolContext,
-        systemPrompt = prompt,
-        conversation = conversation,
-        actionsEnabled = settings.actionsEnabled,
-        preselectedGroups = groups.preselected,
-        routerHint = groups.routerHint,
-        deepRequested = deep,
-        chipFilter = { chip -> AriaChips.accepts(chip) },
-        attachmentFallback = { part -> attachments.fallbackText(part) },
-        attachments = parts,
-        // Il servizio scelto resta quello: si cambia solo con la riserva automatica accesa, e mai
-        // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
-        pinProvider = request.modelPolicy != null || request.override != null || !pampai.failoverEnabled,
-        prepareToolExecution = { call ->
-          if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call)
-          else ToolExecution(java.util.UUID.randomUUID().toString())
+  /**
+   * L'inizio: le guardie sulle immagini, la conversazione su disco (nuova se serve), il turno, la provenienza di una
+   * condivisione e le ricevute degli strumenti. Per «Rigenera» la domanda e gli allegati diventano quelli su disco.
+   */
+  private suspend fun beginTurn(run: AnswerRun, token: Long): BegunTurn {
+    val anchor = run.anchor
+    val registry = run.registry
+    val request = run.request
+    val question = run.question
+    // Guard current and replayed images before any user/assistant row is consumed (N2-2: propaga `locked`).
+    preflight(if (run.locked && !request.locked) request.copy(locked = true) else request)
+    replayOutboxOnce()
+    val conversationId = request.conversationId?.takeIf { conversations.conversation(it) != null }
+      // La temporanea si decide qui, alla nascita: dalla domanda dopo e' la riga su disco a dirlo.
+      ?: conversations.createConversation(
+        question,
+        run.now,
+        source = when {
+          request.source != "app" -> request.source
+          request.surface == Surface.SESSION -> "session"
+          else -> "app"
         },
-        onToolOutput = { call, execution, output ->
-          if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.onOutput(call, execution, output)
-          else stagedReads += Triple(call, execution, output)
-        },
-        prepareToolParts = { dynamic -> runtime.modelSelection.prepareParts(dynamic, request.modelPolicy, conversationId, recordInterpretation) },
-        onModelUnavailable = { provider, model -> models.modelUnavailable(provider, model, runtime.scope) },
-        // PA-03: un argomento che lo schema dello strumento non ammette non lo fa partire; il modello riceve l'errore.
-        strictToolExecution = true,
-        skipRouter = skipRouter,
-        turnContext = turnContextText,
+        temporary = request.temporary,
       )
-      // A captured public turn can stream; a turn with possible private acquisition or sourced memories buffers output.
-      val progress = if (turnPrivacy.requiresPrivacyFence || sourcedInPrompt.isNotEmpty()) MutableStateFlow(live.value) else live
-      turnBase = conversation.exchanges.size
-      summaryBefore = conversation.summary
-      // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
-      val result = withContext(turnPrivacy) {
-        orchestrator.askWithRequestPreview(input, progress) { preview ->
-          val prepared = ContextMeter.fromPreview(preview, first, ordered)
-          estimate = prepared
-          turnContexts.value = TurnContext(conversationId, prepared)
+    run.savedConversationId = conversationId
+    // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
+    val sessionGeneration = generationOf(conversationId)
+    request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
+    runtime.setActiveConversation(conversationId, request.surface, token)
+    val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now)
+    // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
+    // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
+    val editedShared = anchor is Anchor.Edit && (
+      withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, anchor.replacing) } ||
+        (conversations.conversation(conversationId)?.source == "share" && conversations.isFirstUserMessage(conversationId, anchor.replacing))
+      )
+    if (!request.shareConfirmed && ((request.source == "share" && anchor !is Anchor.Regenerate) || editedShared)) {
+      withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
+    }
+    val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
+    run.turn = started
+    // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
+    if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
+    // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
+    // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
+    if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
+    val attached = if (anchor is Anchor.Regenerate || (request.attachments.isEmpty() && anchor !is Anchor.Continue)) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
+    run.request = request.copy(question = run.question, attachments = attached)
+    return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
+  }
+
+  /**
+   * Il testo parziale finisce su disco ogni 300 ms: chi riapre l'app a meta' lo trova. Quando
+   * l'orchestratore torna a lavorare dopo aver gia' scritto (un nuovo tentativo dopo uno stream
+   * rotto, un cambio di servizio, uno strumento dopo un preambolo) il parziale si svuota: la
+   * risposta che arriva riparte da zero, e prima il testo del tentativo fallito restava a schermo
+   * sotto "Penso..." per decine di secondi, poi sostituito da un altro.
+   */
+  @OptIn(FlowPreview::class)
+  private fun launchPartialSaver(run: AnswerRun, messageId: Long, scope: CoroutineScope): Job = scope.launch(Dispatchers.IO) {
+    run.live
+      .mapNotNull { state ->
+        when (state) {
+          is AssistantState.Answering -> state.partial
+          is AssistantState.Working, is AssistantState.SwitchingProvider, is AssistantState.WaitingRateLimit -> ""
+          else -> null
         }
       }
-      // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
-      // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
-      // ne' nel riassunto.
-      stripTurnMemory(conversation, turnBase, turnContextText, strippedTurnContextText)
-      turnPrivacy.check()
-      if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLive(sourcedInPrompt)) {
+      .distinctUntilChanged()
+      .sample(300)
+      .collect { if (!run.fenced) conversations.updatePartial(messageId, it) }
+  }
+
+  /**
+   * La ricerca nelle fonti: se la domanda ne chiede una (o «Riprova» ne riprende una), risponde lei e il modello della chat
+   * non parte. Torna null se la domanda non e' una ricerca.
+   */
+  private suspend fun answerResearch(run: AnswerRun, begun: BegunTurn, saver: Job): ExecutionResult? {
+    val anchor = run.anchor
+    val request = run.request
+    val question = run.question
+    val conversationId = begun.conversationId
+    val started = begun.started
+    val now = run.now
+    val selectedTask = research.select(question, request.research, request.deep)
+    val resumeId = if (request.retryResearch && anchor is Anchor.Regenerate && request.override == null)
+      conversations.researchRetry(conversationId, anchor.replacing, started.questionId) else null
+    request.research?.resumeJobId?.let { check(it == resumeId) { "TURN_ASSOCIATION_REQUIRED" } }
+    check(resumeId == null || selectedTask != null) { "SOURCE_SCOPE_CHANGED" }
+    val task = selectedTask?.copy(resumeJobId = resumeId) ?: return null
+    run.researchPrivate = true
+    memoryConversations.remove(conversationId)
+    val answer = research.answer(conversationId, question, request.temporary || conversations.conversation(conversationId)?.temporary == true, request.modelPolicy, task) { jobId ->
+      conversations.associateResearch(started, jobId, now)
+    }
+    saver.cancelAndJoin()
+    val finished = System.currentTimeMillis()
+    conversations.acceptResearch(started, answer, now, finished)
+    // Publish only after the Room transaction commits. Research never enters the replay cache/title path.
+    memoryConversations.remove(conversationId)
+    run.live.value = AssistantState.Done(question = question, answer = answer.text, chips = emptyList(),
+      provider = answer.policy.identity.provider, mode = request.mode, usage = null,
+      toolsUsed = task.reads.map { it.tool }, durationMillis = finished - now)
+    return ExecutionResult(conversationId, question, answer.text, null, cancelled = false)
+  }
+
+  /**
+   * La privacy del turno, i servizi in ordine e la storia su cui parte la domanda: quella in memoria se finisce proprio
+   * dove si attacca la domanda, altrimenti riletta dal disco; con un aiuto per le immagini, le immagini convertite.
+   */
+  private suspend fun prepareHistory(
+    run: AnswerRun,
+    begun: BegunTurn,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+  ): TurnHistory {
+    val request = run.request
+    val question = run.question
+    val conversationId = begun.conversationId
+    val started = begun.started
+    val temporaryConversation = request.temporary || conversations.conversation(conversationId)?.temporary == true
+    val plannedProfileQuery = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.profileQuery(question)
+    val profileQuery = plannedProfileQuery?.let { planned -> request.profileQuery?.let { supplied ->
+      supplied.copy(fields = supplied.fields.filter { it in planned.fields })
+    } ?: planned }?.takeIf { it.fields.isNotEmpty() }
+    val turnPrivacy = research.captureTurn(question, profileQuery, !run.locked && !temporaryConversation)
+    run.privacy = turnPrivacy
+    var parts = request.attachments.map { it.toPart() }
+    val dispatchAttempt = java.util.UUID.randomUUID().toString()
+    val ordered = orderedProviders(request, settings, parts).map { research.guarded(it.audited(dispatchAttempt, conversationId, begun.messageId, request.modelPolicy, conversations::recordDispatch), turnPrivacy) }
+    if (ordered.isEmpty()) throw AssistantFailure(FailureKind.NO_KEYS, null)
+    val first = ordered.first()
+    run.live.value = AssistantState.Classifying(question, first.provider.id)
+
+    // La storia in memoria vale se finisce proprio dove si attacca la domanda; altrimenti (un
+    // "rigenera", una versione diversa, un processo nuovo) si rilegge il cammino dal disco.
+    // F12.pampai.2a: col ramo giusto si riusa la conversazione in memoria (i messaggi com'erano partiti, il riassunto,
+    // `lastToolNames`): la richiesta nuova comincia con quella di prima e i fornitori la riprendono dalla cache.
+    val existingCache = memoryConversations[conversationId]
+    val conversation = if (run.locked) {
+      // B2: da bloccato la storia resta solo domanda e risposta, senza allegati sbloccati, traffico strumenti ne' riassunti.
+      rebuild(conversationId, started.questionId, run.now, run.registry, locked = true)
+    } else {
+      // B1/NB-04/NB-07: copia dei contenitori della `Conversation` in cache cosi' la copia viva non viene mai mutata sul posto
+      // durante il turno (niente leak su errori/cancellazioni fenced, niente gare con `estimateContext`, catalogo sempre allineato).
+      existingCache?.takeIf { it.leafId != null && it.leafId == started.historyLeafId }?.let { copyConversation(it.conversation, run.registry) }
+        ?: rebuild(conversationId, started.questionId, run.now, run.registry)
+    }
+    if (request.modelPolicy?.helper != null) {
+      val helperPolicy = request.modelPolicy!!
+      parts = runtime.modelSelection.interpretImages(parts, helperPolicy, started.conversationId, run.recordInterpretation)
+      val converted = conversation.exchanges.map { ex ->
+        val convertedAttachments = runtime.modelSelection.interpretImages(ex.attachments, helperPolicy, started.conversationId, run.recordInterpretation)
+        // N2: con `longHistory = true`, `HistoryCompactor.replayOf` usa `ex.messages`: converti anche le immagini dentro `Message.User`.
+        val convertedMessages = ex.messages.map { message ->
+          if (message is Message.User && message.parts.any { it is ContentPart.Image }) {
+            Message.User(runtime.modelSelection.interpretImages(message.parts, helperPolicy, started.conversationId, run.recordInterpretation))
+          } else {
+            message
+          }
+        }
+        ex.copy(attachments = convertedAttachments, messages = convertedMessages)
+      }
+      conversation.exchanges.clear()
+      conversation.exchanges.addAll(converted)
+    }
+    // Catturato PRIMA che `orchestrator.ask` aggiunga lo scambio di questo turno: solo contesto per il dopo-turno.
+    // C7: solo se il turno di prima, su questo stesso ramo, e' verificato sicuro in questo processo; nel dubbio
+    // (storia riletta da Room, ramo diverso, letture esterne, allegati, condivisione) niente.
+    val previousAnswer = existingCache
+      ?.takeIf { it.leafId == started.historyLeafId && it.lastTurnSafe }
+      ?.let { conversation.exchanges.lastOrNull()?.answer }
+      ?.takeUnless { AiMemoryPolicy.looksSecret(it) }
+    run.used = conversation
+    conversation.lastActivityMillis = run.now
+    val zone = ZoneId.systemDefault()
+    return TurnHistory(turnPrivacy, parts, dispatchAttempt, ordered, first, conversation, previousAnswer, zone)
+  }
+
+  /** La conversazione su disco, la guardia della condivisione, il contesto degli strumenti e il plugin della domanda. */
+  private suspend fun prepareTools(
+    run: AnswerRun,
+    begun: BegunTurn,
+    history: TurnHistory,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+  ): TurnTools {
+    val anchor = run.anchor
+    val request = run.request
+    val registry = run.registry
+    val catalog = run.catalog
+    val conversationId = begun.conversationId
+    val started = begun.started
+    val first = history.first
+    // Letta prima del contesto dei tool: e' lei a dire se questa e' una chat temporanea, e il
+    // tool `ricorda` deve saperlo senza tornare su disco a ogni chiamata.
+    val stored = conversations.conversation(conversationId)
+    // C11/R11: la guardia protegge il turno condiviso non confermato, «Modifica e rinvia» su quel messaggio e la
+    // sua rigenerazione (anche dopo riavvio o interruzione prima del marcatore sulla prima domanda di una chat share).
+    val isShareUnconfirmed = !request.shareConfirmed && (
+      request.source == "share" ||
+        begun.editedShared ||
+        (anchor is Anchor.Regenerate && (
+          withContext(Dispatchers.IO) { shareProvenance.isShared(conversationId, started.questionId) } ||
+            (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
+          ))
+      )
+    val toolContext = PampaiToolContext(
+      app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
+      surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
+      gate = gate, memory = memory, conversations = conversations, settings = pampaiSettings, http = http,
+      provider = first, deepCapabilities = first.capabilities(first.model(ModelTier.DEEP)),
+      conversationId = conversationId, capabilitiesSummary = { catalog.capabilities },
+      screen = screen.takeIf { request.surface == Surface.SESSION },
+      permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
+      connectedPackages = { catalog.connectedPackages },
+      temporary = stored?.temporary == true,
+      webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
+      variant = variant,
+      userQuestion = run.question,
+      locked = run.locked,
+      fromExternalApp = request.fromExternalApp,
+      untrustedInput = isShareUnconfirmed,
+    )
+    run.traced = toolContext
+
+    // Il plugin: scelto adesso nel composer, o gia' sulla conversazione. Si salva, e i suoi
+    // strumenti entrano nel primo giro senza passare dal router.
+    val pluginId = request.plugin ?: stored?.plugin
+    if (request.plugin != null && stored != null && stored.plugin != request.plugin) conversations.setPlugin(conversationId, request.plugin)
+    // F12.pampai.2a: un plugin su un'altra app (differita, fuori da `categories`) funziona lo stesso.
+    val pluginCategory = pluginId?.let { id -> pluginCategoryOf(registry, id) }
+    val pluginGroups = pluginCategory?.let { category ->
+      registry.topGroupsOf(category).let { top -> top.filter { it.loadsWithCategory }.ifEmpty { top.take(3) } }
+    }.orEmpty()
+    if (pluginCategory != null && pluginGroups.isNotEmpty()) {
+      history.conversation.touch(pluginGroups)
+      history.conversation.loadedCategories += pluginCategory
+    }
+    return TurnTools(stored, isShareUnconfirmed, toolContext, pluginCategory, pluginGroups)
+  }
+
+  /**
+   * I ricordi del turno, il prompt di sistema e il contesto in coda alla domanda, il pre-router, il livello di
+   * ragionamento e l'[AskInput] per l'orchestratore.
+   */
+  private suspend fun prepareAsk(
+    run: AnswerRun,
+    begun: BegunTurn,
+    history: TurnHistory,
+    tools: TurnTools,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+  ): PreparedAsk {
+    val request = run.request
+    val question = run.question
+    val locked = run.locked
+    val catalog = run.catalog
+    val registry = run.registry
+    val conversationId = begun.conversationId
+    val conversation = history.conversation
+    val parts = history.parts
+    val first = history.first
+    val stored = tools.stored
+    val storedKnowledgeAllowed = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.storedKnowledgeAllowed(question)
+    val session = sessionMemories[conversationId]?.takeIf { it.generation == begun.sessionGeneration }
+    val memoryUsed = !(locked || request.fromExternalApp || !storedKnowledgeAllowed)
+    val memorySnapshot = if (!memoryUsed) {
+      SessionMemoryResult("", emptyList(), session?.shown.orEmpty())
+    } else {
+      resolveSessionMemory(session, question, history.zone, run.now)
+    }
+    // C2/R2: un fatto della ricerca gia' nel prompt della memoria non entra due volte; e quando la cassaforte e'
+    // pronta, `aria_profile` non reinserisce fatti assenti, sostituiti o corretti diversamente nel book vivo.
+    val liveBookMemories = if (memoryUsed && memory.bookReady()) memory.listAiMemories() else null
+    val profileBlock = history.turnPrivacy.promptBlockWithout { item ->
+      memorySnapshot.memories.any { MemoryRoomSync.linked(it, item) } ||
+        (liveBookMemories != null && liveBookMemories.none { m ->
+          MemoryRoomSync.linked(m, item) && (!m.edited || m.text == MemoryRoomSync.researchText(item.field, item.value))
+        })
+    }
+    // F12.pampai.2a: il prompt di sistema resta fermo per tutta la conversazione; l'ora, lo schermo, gli allegati, le
+    // categorie e gli strumenti aperti, il titolo, il plugin, la chat temporanea, il telefono bloccato e i ricordi vanno
+    // nel contesto in coda alla domanda (`AskInput.turnContext`), i ricordi per ultimi.
+    val promptContext = PromptContext(
+      nowLabel = nowLabel(history.zone),
+      language = "it",
+      // La memoria parla del proprietario: dal telefono bloccato, da altra app (PA-21 / D9=A) o se esclusa non entra.
+      memoryBlock = if (!memoryUsed) ""
+        else listOf(memorySnapshot.text, profileBlock).filter { it.isNotBlank() }.joinToString("\n"),
+      connectedApps = catalog.summary,
+      surface = request.surface,
+      mode = request.mode,
+      actionsEnabled = settings.actionsEnabled,
+      loadedCategories = conversation.loadedCategories.filter { it in registry.categories || it in registry.deferredCategories }.map { it.id },
+      maxSteps = config(request.surface).maxRounds,
+      screenNote = screenNote(request),
+      attachmentsNote = parts.takeIf { it.isNotEmpty() }?.let { list -> "l'utente ha allegato " + list.joinToString(", ") { it.displayName ?: "testo" } },
+      // B2/NB-09: da bloccato il titolo auto-generato puo' citare un'app collegata o un dato personale: mai nel contesto.
+      conversationTitle = if (locked) null else stored?.title?.takeIf { stored.autoTitled },
+      pluginLabel = tools.pluginCategory?.label,
+      temporary = stored?.temporary == true,
+      lockscreen = locked,
+      // Da bloccato nessuna app collegata, ne' nel prompt ne' in coda.
+      reachableApps = if (locked) emptyList() else catalog.reachableApps,
+      loadedTools = conversation.loadedTools.filter { registry.find(it) != null },
+    )
+    val prompt = PromptBuilder.buildSystem(promptContext)
+    val turnContextText = PromptBuilder.buildTurnContext(promptContext)
+    val strippedTurnContextText = PromptBuilder.stripMemoryFromTurnContext(turnContextText)
+    val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
+    // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
+    // passando dal pre-router.
+    val preGroups = if (locked) pre.groups.filterTo(LinkedHashSet()) { it in registry.groups } else pre.groups
+    val deep = pre.deep || request.deep
+    // PA-12: la scelta della conversazione > un livello esplicito dell'utente > lo stile > l'euristica di PampAI (alto
+    // quando la domanda e' profonda, basso su una domanda secca da strumento, medio nel mezzo).
+    val pampai = pampaiSettings.current()
+    val thinking = ThinkingPolicy.resolve(
+      conversation = request.modelPolicy?.effort,
+      choice = pampai.thinkingChoice,
+      thinkingAuto = pampai.thinkingAuto,
+      fixed = settings.thinking,
+      style = settings.modelStyle,
+    ) { ThinkingPolicy.heuristic(deep, pre.confident, parts.isNotEmpty(), question) }
+    val requestRegistry = if (first.catalogue?.chat(first.chatModel)?.supportsTools == false ||
+      dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question))
+      ToolRegistry<PampaiToolContext>(emptyList(), emptyList()) else registry
+    // Il conto a fine risposta viene dall'engine (`AskResult.lastCallUsage`, F12.pampai.2a): qui solo i consumi.
+    val usageSink = AiUsageSink { event -> usage.onTurn(event) }
+    // F12.pampai.2a: con le altre app differite la ricerca dei tool (il precaricamento BM25) fa da router anche per casa,
+    // senza la chiamata al router remoto; senza app collegate resta il router di casa.
+    val skipRouter = requestRegistry.searchable
+    val groups = initialGroups(pre, preGroups, tools.pluginGroups, skipRouter, requestRegistry)
+    val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
+    val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
+    // C3/R4: i ricordi con una fonte (prove, app, ricerca) nel prompt devono restare vivi e con grant abilitati in
+    // `aria_grants` a ogni invio, dopo lo stream e fino al commit della risposta.
+    val sourcedInPrompt = memorySnapshot.memories.filter { isSourced(it) }
+    if (sourcedInPrompt.isNotEmpty()) {
+      run.sourcedMemoryFenced = true
+      if (!memory.verifySourcedLive(sourcedInPrompt)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
+    }
+    val input = askInput(run, begun, history, tools, settings.copy(thinking = thinking), prompt, sourcedInPrompt, groups, deep, skipRouter, turnContextText, stagedReads, pinProvider = request.modelPolicy != null || request.override != null || !pampai.failoverEnabled)
+    return PreparedAsk(storedKnowledgeAllowed, memoryUsed, memorySnapshot, sourcedInPrompt, orchestrator, input, stagedReads, turnContextText, strippedTurnContextText)
+  }
+
+  /** L'[AskInput] della domanda, con i ganci delle ricevute degli strumenti e delle immagini. */
+  private fun askInput(
+    run: AnswerRun,
+    begun: BegunTurn,
+    history: TurnHistory,
+    tools: TurnTools,
+    settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+    prompt: String,
+    sourcedInPrompt: List<AiMemory>,
+    groups: InitialGroups,
+    deep: Boolean,
+    skipRouter: Boolean,
+    turnContextText: String,
+    stagedReads: MutableList<Triple<ToolCall, ToolExecution?, ToolOutput>>,
+    pinProvider: Boolean,
+  ): AskInput<PampaiToolContext> {
+    val request = run.request
+    val registry = run.registry
+    val conversationId = begun.conversationId
+    val toolAttempt = begun.toolAttempt
+    val ordered = history.ordered
+    return AskInput(
+      question = run.question,
+      mode = request.mode,
+      language = "it",
+      settings = settings,
+      providers = if (sourcedInPrompt.isEmpty()) ordered else ordered.map { memoryFenced(it, sourcedInPrompt) },
+      toolContext = tools.toolContext,
+      systemPrompt = prompt,
+      conversation = history.conversation,
+      actionsEnabled = settings.actionsEnabled,
+      preselectedGroups = groups.preselected,
+      routerHint = groups.routerHint,
+      deepRequested = deep,
+      chipFilter = { chip -> AriaChips.accepts(chip) },
+      attachmentFallback = { part -> attachments.fallbackText(part) },
+      attachments = history.parts,
+      // Il servizio scelto resta quello: si cambia solo con la riserva automatica accesa, e mai
+      // quando l'utente l'ha scelto lui per questa domanda ("rigenera con...").
+      pinProvider = pinProvider,
+      prepareToolExecution = { call ->
+        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.prepare(call)
+        else ToolExecution(java.util.UUID.randomUUID().toString())
+      },
+      onToolOutput = { call, execution, output ->
+        if (SourceBridgePolicy.actionFor(call.name, registry.find(call.name)?.isAction == true)) toolAttempt.onOutput(call, execution, output)
+        else stagedReads += Triple(call, execution, output)
+      },
+      prepareToolParts = { dynamic -> runtime.modelSelection.prepareParts(dynamic, request.modelPolicy, conversationId, run.recordInterpretation) },
+      onModelUnavailable = { provider, model -> models.modelUnavailable(provider, model, runtime.scope) },
+      // PA-03: un argomento che lo schema dello strumento non ammette non lo fa partire; il modello riceve l'errore.
+      strictToolExecution = true,
+      skipRouter = skipRouter,
+      turnContext = turnContextText,
+    )
+  }
+
+  /** Il salvataggio della risposta in Room, tutto nella transazione della privacy del turno. */
+  private suspend fun commitTurn(
+    run: AnswerRun,
+    begun: BegunTurn,
+    history: TurnHistory,
+    tools: TurnTools,
+    ask: PreparedAsk,
+    result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
+    finished: Long,
+    context: ContextEstimate?,
+  ) {
+    val turnPrivacy = history.turnPrivacy
+    val conversation = history.conversation
+    val conversationId = begun.conversationId
+    val messageId = begun.messageId
+    val started = begun.started
+    val locked = run.locked
+    val turnBase = run.turnBase
+    val summaryBefore = run.summaryBefore
+    val sourcedInPrompt = ask.sourcedInPrompt
+    val stagedReads = ask.stagedReads
+    turnPrivacy.commit {
+      if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLiveNoOpen(sourcedInPrompt)) {
         throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
       }
-      // Aspettarlo, non solo fermarlo: `cancel()` torna prima che la sua ultima scrittura sia finita.
-      saver.cancelAndJoin()
-      val finished = System.currentTimeMillis()
-      val context = ContextMeter.fromResult(result, estimate)
-      turnPrivacy.commit {
-        if (sourcedInPrompt.isNotEmpty() && !memory.verifySourcedLiveNoOpen(sourcedInPrompt)) {
-          throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
-        }
-        synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
-          conversations.acceptRead(conversationId, started.questionId.toString(), messageId, dispatchAttempt, call, it, output, finished)
-        } }
-        conversations.complete(messageId, result.answer, result.chips)
-        conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, toolContext.traces, context?.tokens, context?.window, imageInterpretations.toList(),
-          contextMeasured = context?.measured, contextModel = context?.model)
-        conversations.touch(conversationId, finished, result.provider)
-        // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
+      synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
+        conversations.acceptRead(conversationId, started.questionId.toString(), messageId, history.dispatchAttempt, call, it, output, finished)
+      } }
+      conversations.complete(messageId, result.answer, result.chips)
+      conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
+        contextMeasured = context?.measured, contextModel = context?.model)
+      conversations.touch(conversationId, finished, result.provider)
+      // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
+      if (!locked) {
+        conversations.setLoadedGroups(conversationId, conversation.loadedGroups.map { it.id })
+        conversations.setLoadedTools(conversationId, conversation.loadedTools.toList())
+      }
+      // F12.pampai.2a: lo scambio com'e' partito (senza ricordi, allegati per riferimento) e il riassunto del ramo.
+      // Mai per un turno privato: resta fuori dal replay e dal riassunto.
+      if (!turnPrivacy.privateTurn && conversation.exchanges.size > turnBase) {
+        conversations.saveExchange(conversationId, started.questionId, messageId, conversation.exchanges.last())
         if (!locked) {
-          conversations.setLoadedGroups(conversationId, conversation.loadedGroups.map { it.id })
-          conversations.setLoadedTools(conversationId, conversation.loadedTools.toList())
-        }
-        // F12.pampai.2a: lo scambio com'e' partito (senza ricordi, allegati per riferimento) e il riassunto del ramo.
-        // Mai per un turno privato: resta fuori dal replay e dal riassunto.
-        if (!turnPrivacy.privateTurn && conversation.exchanges.size > turnBase) {
-          conversations.saveExchange(conversationId, started.questionId, messageId, conversation.exchanges.last())
-          if (!locked) {
-            val summary = conversation.summary
-            if (summary != null && summary != summaryBefore && dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor.covered(conversation) > 0) {
-              conversations.saveBranchSummary(conversationId, messageId, summary, conversation.exchanges)
-            }
+          val summary = conversation.summary
+          if (summary != null && summary != summaryBefore && dev.antigravity.fluidengine.ai.orchestrator.HistoryCompactor.covered(conversation) > 0) {
+            conversations.saveBranchSummary(conversationId, messageId, summary, conversation.exchanges)
           }
         }
-      } // Room must finish committing before either runtime publication or cache acceptance.
-      // Lo scambio e' su disco: da qui un errore non lo toglie piu' dalla conversazione in memoria.
-      turnBase = -1
-      currentCoroutineContext().ensureActive()
-      val toolNotices = toolContext.memoryNotices
-      if (toolNotices.isNotEmpty()) {
-        runCatching {
-          conversations.appendMemoryNotices(messageId, toolNotices.map { PersistedMemoryNotice.from(it) })
-        }
       }
-      // Prima del Done: l'anello passa dalla stima al conto del servizio senza mostrare un numero di mezzo.
-      context?.let { turnContexts.value = TurnContext(conversationId, it) }
-      val isTemporary = stored?.temporary == true || request.temporary
-      // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
-      val hasExternalReads = toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
-        result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
-        result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
-      val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
-      // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
-      // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
-      val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && parts.isEmpty() && !isShareUnconfirmed &&
-        !locked && !request.fromExternalApp && !isTemporary && !onlyProvided && sourcedInPrompt.isEmpty()
-      if (turnPrivacy.privateTurn || locked) {
-        // Un turno privato o da bloccato non resta nella storia in memoria (B2: non sovrascrive la storia sbloccata).
-        memoryConversations.remove(conversationId)
-      } else if (generationOf(conversationId) == sessionGeneration) {
-        // NB-10: libera i byte degli allegati degli scambi non ultimi dalla cache RAM (come fa il caricamento da Room).
-        releaseOldAttachments(conversation)
-        memoryConversations[conversationId] = CachedConversation(
-          leafId = messageId,
-          conversation = conversation,
-          policy = request.modelPolicy,
-          lastTurnSafe = turnSafe,
-        )
-        if (memoryUsed) sessionMemories[conversationId] = SessionMemories(sessionGeneration, memorySnapshot.shown)
+    } // Room must finish committing before either runtime publication or cache acceptance.
+  }
+
+  /**
+   * Dopo il salvataggio: gli avvisi della memoria, il conto del contesto, la cache in memoria, lo stato `Done`, il
+   * dopo-turno della memoria e il titolo.
+   */
+  private suspend fun finishTurn(
+    run: AnswerRun,
+    begun: BegunTurn,
+    history: TurnHistory,
+    tools: TurnTools,
+    ask: PreparedAsk,
+    result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
+    finished: Long,
+    context: ContextEstimate?,
+  ): ExecutionResult {
+    val request = run.request
+    val question = run.question
+    val locked = run.locked
+    val conversationId = begun.conversationId
+    val messageId = begun.messageId
+    val sessionGeneration = begun.sessionGeneration
+    val turnPrivacy = history.turnPrivacy
+    val conversation = history.conversation
+    val ordered = history.ordered
+    val stored = tools.stored
+    val toolContext = tools.toolContext
+    val isShareUnconfirmed = tools.isShareUnconfirmed
+    val toolNotices = toolContext.memoryNotices
+    if (toolNotices.isNotEmpty()) {
+      runCatching {
+        conversations.appendMemoryNotices(messageId, toolNotices.map { PersistedMemoryNotice.from(it) })
       }
-      live.value = AssistantState.Done(
-        question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
-        usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
-        switches = result.log.switches,
-      )
-      // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
-      val canExtractAfterTurn = !isTemporary &&
-        !locked &&
-        !turnPrivacy.privateTurn &&
-        !isShareUnconfirmed &&
-        storedKnowledgeAllowed &&
-        !onlyProvided &&
-        !request.fromExternalApp &&
-        !hasExternalReads &&
-        !deviceLocked() &&
-        AiMemorySignals.mayCarryFacts(question)
-      if (canExtractAfterTurn) {
-        val memoryTurn = AiMemoryTurn(
-          conversationId = conversationId,
-          userText = question,
-          previousAnswer = previousAnswer,
-          atMillis = finished,
-          temporary = false,
-          locked = false,
-          storedKnowledgeAllowed = true,
-          privateProvenance = false,
-          untrustedInput = false,
-          readExternal = false,
-          language = "it",
-        )
-        val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
-        launchAfterTurn(conversationId, messageId, memoryTurn, preferred, zone)
-      }
-      // Temporary conversations do not need a title in persistent history.
-      if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary) {
-        // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
-        // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
-        val forTitle = ordered.sortedBy { it.provider.id != result.provider }
-        runtime.scope.launch {
-          try { budgets.foreground(request.modelPolicy, "title") { autoTitle(conversationId, question, result.answer, forTitle) } }
-          catch (_: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { /* title remains pending */ }
-          catch (_: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { /* never replay storage failure */ }
-        }
-      }
-      ExecutionResult(conversationId, question, result.answer, null, cancelled = false)
-    } catch (e: CancellationException) {
-      if (e is dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated) {
-        withContext(NonCancellable) {
-          persister?.cancelAndJoin()
-          savedConversationId?.let { memoryConversations.remove(it) }
-          turn?.let { started ->
-            // Retain the turn and all actual/uncertain write receipts; never retain rejected text.
-            conversations.fail(started.assistantId, FailureKind.UNKNOWN, null)
-            conversations.addFailedRun(started.conversationId, started.assistantId, now, System.currentTimeMillis(),
-              "privacy_invalidated", "TURN_PRIVACY_INVALIDATED", traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) },
-              imageInterpretations = imageInterpretations.toList())
-          }
-        }
-        live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, null, null, null)
-        return@coroutineScope ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
-      }
-      if (e is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied || e is dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) {
-        withContext(NonCancellable) { persister?.cancelAndJoin() }
-        val fenced = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-        used?.let { dropUncommitted(it, turnBase, summaryBefore) }
-        if (fenced) savedConversationId?.let { memoryConversations.remove(it) }
-        val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
-        turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, now, e.message, traced, used.takeUnless { fenced || locked }, imageInterpretations = imageInterpretations.toList()) }
-        live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, null, null, partial)
-        return@coroutineScope ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
-      }
-      // Il parziale di questa domanda, dal suo flusso: quello del runtime puo' essere gia' di un'altra.
-      val fencedCancel = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
-      if (fencedCancel) savedConversationId?.let { memoryConversations.remove(it) }
-      val partial = if (fencedCancel) null else (live.value as? AssistantState.Answering)?.partial
-      withContext(NonCancellable) {
-        persister?.cancelAndJoin()
-        turn?.let { started ->
-          runCatching {
-            if (closeCancelledTurn(conversations, started, anchor !is Anchor.Continue, partial,
-                now, System.currentTimeMillis(), traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, imageInterpretations.toList())) {
-              if (!fencedCancel && !locked) keepCached(started, used)
-            }
-          }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
-        }
-      }
-      // Se l'ha fermata l'utente la generazione e' gia' cresciuta e questo non passa: "fermata"
-      // l'ha scritto lui, subito. Passa quando a fermarla e' stato altro (il service che chiude).
-      live.value = AssistantState.Cancelled(question, partial)
-      ExecutionResult(savedConversationId ?: -1L, question, null, null, cancelled = true)
-    } catch (e: AssistantFailure) {
-      val fencedFail = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
-      if (fencedFail) savedConversationId?.let { memoryConversations.remove(it) }
-      val partial = if (fencedFail) null else (live.value as? AssistantState.Answering)?.partial
-      withContext(NonCancellable) { persister?.cancelAndJoin() }
-      val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
-      turn?.let { started -> closeFailed(started, e.kind, partial, now, e.error?.message ?: e.kind.name, traced, used.takeUnless { fencedFail || locked }, detail, e.switches, imageInterpretations.toList()) }
-      live.value = AssistantState.Failed(question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
-      // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
-      val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
-      ExecutionResult(savedConversationId ?: -1L, question, null, e.kind, cancelled = false,
-        provider = e.provider, retryAfterSec = classified.retryAfterSec,
-        freeModelCap = (e.error as? AiError.RateLimited)?.freeModelCap == true, failureCase = classified.case)
-    } catch (e: Throwable) {
-      val fencedErr = privacy?.requiresPrivacyFence == true || researchPrivate || sourcedMemoryFenced
-      used?.let { dropUncommitted(it, turnBase, summaryBefore) }
-      if (fencedErr) savedConversationId?.let { memoryConversations.remove(it) }
-      Log.w(TAG, "domanda fallita", e)
-      withContext(NonCancellable) { persister?.cancelAndJoin() }
-      turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, now, e.message ?: e::class.simpleName, traced, used.takeUnless { fencedErr || locked }, imageInterpretations = imageInterpretations.toList()) }
-      live.value = AssistantState.Failed(question, FailureKind.UNKNOWN, e as? AiError, null, null)
-      ExecutionResult(savedConversationId ?: -1L, question, null, FailureKind.UNKNOWN, cancelled = false)
-    } finally {
-      if (turnBase >= 0) used?.let { dropUncommitted(it, turnBase, summaryBefore) }
     }
+    // Prima del Done: l'anello passa dalla stima al conto del servizio senza mostrare un numero di mezzo.
+    context?.let { turnContexts.value = TurnContext(conversationId, it) }
+    val isTemporary = stored?.temporary == true || request.temporary
+    // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
+    val hasExternalReads = toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
+      result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
+      result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+    val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
+    // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
+    // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
+    val turnSafe = !turnPrivacy.privateTurn && !hasExternalReads && history.parts.isEmpty() && !isShareUnconfirmed &&
+      !locked && !request.fromExternalApp && !isTemporary && !onlyProvided && ask.sourcedInPrompt.isEmpty()
+    if (turnPrivacy.privateTurn || locked) {
+      // Un turno privato o da bloccato non resta nella storia in memoria (B2: non sovrascrive la storia sbloccata).
+      memoryConversations.remove(conversationId)
+    } else if (generationOf(conversationId) == sessionGeneration) {
+      // NB-10: libera i byte degli allegati degli scambi non ultimi dalla cache RAM (come fa il caricamento da Room).
+      releaseOldAttachments(conversation)
+      memoryConversations[conversationId] = CachedConversation(
+        leafId = messageId,
+        conversation = conversation,
+        policy = request.modelPolicy,
+        lastTurnSafe = turnSafe,
+      )
+      if (ask.memoryUsed) sessionMemories[conversationId] = SessionMemories(sessionGeneration, ask.memorySnapshot.shown)
+    }
+    run.live.value = AssistantState.Done(
+      question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
+      usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
+      switches = result.log.switches,
+    )
+    // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
+    val canExtractAfterTurn = !isTemporary &&
+      !locked &&
+      !turnPrivacy.privateTurn &&
+      !isShareUnconfirmed &&
+      ask.storedKnowledgeAllowed &&
+      !onlyProvided &&
+      !request.fromExternalApp &&
+      !hasExternalReads &&
+      !deviceLocked() &&
+      AiMemorySignals.mayCarryFacts(question)
+    if (canExtractAfterTurn) {
+      val memoryTurn = AiMemoryTurn(
+        conversationId = conversationId,
+        userText = question,
+        previousAnswer = history.previousAnswer,
+        atMillis = finished,
+        temporary = false,
+        locked = false,
+        storedKnowledgeAllowed = true,
+        privateProvenance = false,
+        untrustedInput = false,
+        readExternal = false,
+        language = "it",
+      )
+      val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
+      launchAfterTurn(conversationId, messageId, memoryTurn, preferred, history.zone)
+    }
+    // Temporary conversations do not need a title in persistent history.
+    if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary) {
+      // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
+      // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
+      val forTitle = ordered.sortedBy { it.provider.id != result.provider }
+      runtime.scope.launch {
+        try { budgets.foreground(request.modelPolicy, "title") { autoTitle(conversationId, question, result.answer, forTitle) } }
+        catch (_: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { /* title remains pending */ }
+        catch (_: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { /* never replay storage failure */ }
+      }
+    }
+    return ExecutionResult(conversationId, question, result.answer, null, cancelled = false)
+  }
+
+  /**
+   * Il ramo di [answer] per una [CancellationException]: la privacy del turno invalidata, un servizio non ammesso dal
+   * budget o un errore di chi osserva, oppure la domanda fermata (dall'utente o dal service che chiude).
+   */
+  private suspend fun onAnswerCancelled(run: AnswerRun, e: CancellationException): ExecutionResult {
+    val live = run.live
+    val registry = run.registry
+    if (e is dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated) {
+      withContext(NonCancellable) {
+        run.persister?.cancelAndJoin()
+        run.savedConversationId?.let { memoryConversations.remove(it) }
+        run.turn?.let { started ->
+          // Retain the turn and all actual/uncertain write receipts; never retain rejected text.
+          conversations.fail(started.assistantId, FailureKind.UNKNOWN, null)
+          conversations.addFailedRun(started.conversationId, started.assistantId, run.now, System.currentTimeMillis(),
+            "privacy_invalidated", "TURN_PRIVACY_INVALIDATED", run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) },
+            imageInterpretations = run.imageInterpretations.toList())
+        }
+      }
+      live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, null, null, null)
+      return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
+    }
+    if (e is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied || e is dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) {
+      withContext(NonCancellable) { run.persister?.cancelAndJoin() }
+      val fenced = run.fenced
+      run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+      if (fenced) run.savedConversationId?.let { memoryConversations.remove(it) }
+      val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
+      run.turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, run.now, e.message, run.traced, run.used.takeUnless { fenced || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+      live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, null, null, partial)
+      return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
+    }
+    // Il parziale di questa domanda, dal suo flusso: quello del runtime puo' essere gia' di un'altra.
+    val fencedCancel = run.fenced
+    run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+    if (fencedCancel) run.savedConversationId?.let { memoryConversations.remove(it) }
+    val partial = if (fencedCancel) null else (live.value as? AssistantState.Answering)?.partial
+    withContext(NonCancellable) {
+      run.persister?.cancelAndJoin()
+      run.turn?.let { started ->
+        runCatching {
+          if (closeCancelledTurn(conversations, started, run.anchor !is Anchor.Continue, partial,
+              run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList())) {
+            if (!fencedCancel && !run.locked) keepCached(started, run.used)
+          }
+        }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
+      }
+    }
+    // Se l'ha fermata l'utente la generazione e' gia' cresciuta e questo non passa: "fermata"
+    // l'ha scritto lui, subito. Passa quando a fermarla e' stato altro (il service che chiude).
+    live.value = AssistantState.Cancelled(run.question, partial)
+    return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, null, cancelled = true)
+  }
+
+  /** Il ramo di [answer] per un [AssistantFailure] (limiti, chiavi, rete, servizio): la frase giusta e il caso per la notifica. */
+  private suspend fun onAnswerFailure(run: AnswerRun, e: AssistantFailure): ExecutionResult {
+    val fencedFail = run.fenced
+    run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+    if (fencedFail) run.savedConversationId?.let { memoryConversations.remove(it) }
+    val partial = if (fencedFail) null else (run.live.value as? AssistantState.Answering)?.partial
+    withContext(NonCancellable) { run.persister?.cancelAndJoin() }
+    val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage)
+    run.turn?.let { started -> closeFailed(started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList()) }
+    run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
+    // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
+    val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
+    return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, e.kind, cancelled = false,
+      provider = e.provider, retryAfterSec = classified.retryAfterSec,
+      freeModelCap = (e.error as? AiError.RateLimited)?.freeModelCap == true, failureCase = classified.case)
+  }
+
+  /** Il ramo di [answer] per ogni altro errore (il disco, un allegato, un difetto): «Qualcosa e' andato storto». */
+  private suspend fun onAnswerError(run: AnswerRun, e: Throwable): ExecutionResult {
+    val fencedErr = run.fenced
+    run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+    if (fencedErr) run.savedConversationId?.let { memoryConversations.remove(it) }
+    Log.w(TAG, "domanda fallita", e)
+    withContext(NonCancellable) { run.persister?.cancelAndJoin() }
+    run.turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+    run.live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, e as? AiError, null, null)
+    return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
   }
 
   /**

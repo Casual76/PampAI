@@ -183,3 +183,142 @@ dependencies {
   // F12.pampai.4a1: i pezzi di prova dell'ospite dell'assistenza (P-01), senza rete.
   testImplementation testFixtures(project(':engine-ai-bridge'))
 }
+
+// F12.pampai.6b1 (D1 del collaudo sull'emulatore) · La guardia sui metodi enormi. `AssistantEngine.answer` era diventato,
+// nel dex della `debug`, un `invokeSuspend` di 197.866 unita' di codice (899 registri, 1.067 blocchi catch): l'interprete
+// di ART cadeva («Unexpected instruction: unused-eb») alla prima risposta d'errore HTTP, 5 volte su 5. Dopo ogni
+// `assemble<Variante>` (debug, prova e release) questo controllo legge i `classes*.dex` dell'APK, scrive i 15 metodi piu'
+// grandi in `build/reports/dex-metodi/<variante>.txt` e ferma la build se uno supera la soglia: 60.000 unita' di serie,
+// oppure `-Ppampai.dexMethodLimit=<unita'>`. Si lancia anche da solo: `./gradlew :app:verificaMetodiDexDebug`.
+def dexMethodLimit = Integer.parseInt(providers.gradleProperty('pampai.dexMethodLimit').orNull ?: '60000')
+
+androidComponents.onVariants(androidComponents.selector().all(), { variant ->
+  def suffix = variant.name.capitalize()
+  def apkDir = variant.artifacts.get(com.android.build.api.artifact.SingleArtifact.APK.INSTANCE)
+  def report = layout.buildDirectory.file("reports/dex-metodi/${variant.name}.txt")
+  def check = tasks.register("verificaMetodiDex${suffix}") {
+    group = 'verification'
+    description = "PampAI: nessun metodo del dex della ${variant.name} supera ${dexMethodLimit} unita' di codice (D1, F12.pampai.6b1)."
+    inputs.dir(apkDir)
+    inputs.property('limite', dexMethodLimit)
+    outputs.file(report)
+    doLast {
+      File apk = apkDir.get().asFile.listFiles().find { it.name.endsWith('.apk') }
+      if (apk == null) throw new GradleException("verificaMetodiDex${suffix}: nessun APK in ${apkDir.get().asFile}")
+      List<DexMethodSizes.Method> top = DexMethodSizes.largest(apk, 15)
+      File out = report.get().asFile
+      out.parentFile.mkdirs()
+      out.text = "I metodi piu' grandi di ${apk.name} (soglia ${dexMethodLimit} unita' di codice da 16 bit)\n\n" + top.join('\n') + '\n'
+      if (!top.isEmpty() && top[0].units > dexMethodLimit) {
+        throw new GradleException("verificaMetodiDex${suffix}: ${top[0]} supera ${dexMethodLimit} unita' di codice. " +
+          "Un metodo cosi' grande fa cadere l'interprete di ART (D1 di F12.pampai.6b1): spezzalo in funzioni piu' piccole. " +
+          "L'elenco completo e' in ${out}.")
+      }
+      logger.lifecycle("verificaMetodiDex${suffix}: il metodo piu' grande e' ${top.isEmpty() ? 'nessuno' : top[0]} (soglia ${dexMethodLimit})")
+    }
+  }
+  tasks.matching { it.name == "assemble${suffix}".toString() }.configureEach { dependsOn(check) }
+} as Action)
+
+/**
+ * F12.pampai.6b1 (D1) · Le dimensioni dei metodi nei `classes*.dex` di un APK, lette direttamente dal formato dex
+ * (`class_defs` → `class_data_item` → `code_item.insns_size`): niente `dexdump`, quindi va uguale su Windows e sulla VM.
+ * I numeri coincidono con quelli di `dexdump` («insns size», «catches», «registers»).
+ */
+@groovy.transform.CompileStatic
+class DexMethodSizes {
+  /** Un metodo: le unita' di codice da 16 bit, i blocchi try, i registri, il nome e il file dex. */
+  static class Method {
+    long units
+    int tries
+    int registers
+    String name
+    String dex
+
+    String toString() { String.format(Locale.ROOT, "%,d unita' (%d catch, %d registri) %s [%s]", units, tries, registers, name, dex) }
+  }
+
+  /** I [count] metodi piu' grandi di tutto l'APK, dal piu' grande. */
+  static List<Method> largest(File apk, int count) {
+    List<Method> all = new ArrayList<>()
+    java.util.zip.ZipFile zip = new java.util.zip.ZipFile(apk)
+    try {
+      for (java.util.zip.ZipEntry entry : Collections.list(zip.entries())) {
+        if (!(entry.name ==~ /classes\d*\.dex/)) continue
+        byte[] bytes = zip.getInputStream(entry).bytes
+        all.addAll(largestIn(java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN), entry.name, count))
+      }
+    } finally {
+      zip.close()
+    }
+    all.sort { Method a, Method b -> Long.compare(b.units, a.units) }
+    return all.take(count)
+  }
+
+  private static List<Method> largestIn(java.nio.ByteBuffer dex, String dexName, int count) {
+    int classDefs = dex.getInt(0x60)
+    int classDefsOff = dex.getInt(0x64)
+    List<long[]> found = new ArrayList<>()
+    int[] pos = new int[1]
+    for (int c = 0; c < classDefs; c++) {
+      int data = dex.getInt(classDefsOff + c * 32 + 24)
+      if (data == 0) continue
+      pos[0] = data
+      long staticFields = uleb(dex, pos)
+      long instanceFields = uleb(dex, pos)
+      long direct = uleb(dex, pos)
+      long virtual = uleb(dex, pos)
+      for (long f = 0; f < staticFields + instanceFields; f++) {
+        uleb(dex, pos)
+        uleb(dex, pos)
+      }
+      for (int list = 0; list < 2; list++) {
+        long index = 0
+        long methods = list == 0 ? direct : virtual
+        for (long m = 0; m < methods; m++) {
+          index += uleb(dex, pos)
+          uleb(dex, pos)
+          int code = (int) uleb(dex, pos)
+          if (code == 0) continue
+          long units = Integer.toUnsignedLong(dex.getInt(code + 12))
+          found.add([units, index, (long) Short.toUnsignedInt(dex.getShort(code + 6)), (long) Short.toUnsignedInt(dex.getShort(code))] as long[])
+        }
+      }
+    }
+    found.sort { long[] a, long[] b -> Long.compare(b[0], a[0]) }
+    List<Method> top = new ArrayList<>()
+    for (long[] f : found.take(count)) {
+      top.add(new Method(units: f[0], tries: (int) f[2], registers: (int) f[3], name: methodName(dex, (int) f[1]), dex: dexName))
+    }
+    return top
+  }
+
+  private static String methodName(java.nio.ByteBuffer dex, int index) {
+    int item = dex.getInt(0x5C) + index * 8
+    int typeIndex = Short.toUnsignedInt(dex.getShort(item))
+    return string(dex, dex.getInt(dex.getInt(0x44) + typeIndex * 4)) + '->' + string(dex, dex.getInt(item + 4))
+  }
+
+  private static String string(java.nio.ByteBuffer dex, int index) {
+    int[] pos = [dex.getInt(dex.getInt(0x3C) + index * 4)] as int[]
+    uleb(dex, pos)
+    int start = pos[0]
+    int end = start
+    while (dex.get(end) != (byte) 0) end++
+    byte[] raw = new byte[end - start]
+    for (int i = 0; i < raw.length; i++) raw[i] = dex.get(start + i)
+    return new String(raw, 'UTF-8')
+  }
+
+  private static long uleb(java.nio.ByteBuffer dex, int[] pos) {
+    long result = 0
+    int shift = 0
+    while (true) {
+      int b = dex.get(pos[0]) & 0xff
+      pos[0] = pos[0] + 1
+      result |= ((long) (b & 0x7f)) << shift
+      if (b < 0x80) return result
+      shift += 7
+    }
+  }
+}
