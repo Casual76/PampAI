@@ -33,6 +33,20 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** La visita cambia anche tornando alla stessa chat. Nella visita possono finire più risposte identiche. */
+internal data class ReplyId(val visit: Long = 0, val turn: Long = 0)
+internal data class ReplyEvent(val id: ReplyId, val event: FluidHapticEvent)
+
+internal data class ReplySample(val id: ReplyId, val text: String?, val seenOnEntry: String? = null) {
+  // La base di lettura viaggia anche coi pezzi successivi: StateFlow può saltare il
+  // primo campione della visita se arriva subito un altro pezzo.
+  fun next(text: String?, switched: Boolean, newTurn: Boolean): ReplySample = when {
+    switched -> ReplySample(ReplyId(visit = id.visit + 1), text, seenOnEntry = text)
+    newTurn -> ReplySample(id.copy(turn = id.turn + 1), text)
+    else -> ReplySample(id, text, seenOnEntry.takeIf { text != null })
+  }
+}
+
 /**
  * F12.pampai.6b1 (C10, DC-1, DC-1b, § 7) · L'aptica della risposta nella chat: un effetto accanto alla lista.
  *
@@ -55,8 +69,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 @Composable
 internal fun ReplyHaptics(
-  answering: StateFlow<String?>,
-  events: Flow<FluidHapticEvent>,
+  answering: StateFlow<ReplySample>,
+  events: Flow<ReplyEvent>,
   typing: TypingHaptics,
   speaking: () -> Boolean,
   screenOn: () -> Boolean = rememberScreenOn(),
@@ -70,38 +84,51 @@ internal fun ReplyHaptics(
   val currentSpeaking by rememberUpdatedState(speaking)
   val currentScreenOn by rememberUpdatedState(screenOn)
   val ticks = typing.allowsTicks(reducedMotion)
+  // Il limite di 84 ms appartiene alla pagina. La cancellazione azzera solo i dovuti.
+  val ticker = remember { ReplyTicker() }
   LaunchedEffect(answering, events, lifecycle, haptics, ticks, reducedMotion) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      // Uscire dal primo piano cancella anche le attese. Rientrando, il primo testo e' gia' visto.
       snapshotFlow { window.isWindowFocused }.collectLatest { focused ->
         if (!focused) return@collectLatest
         coroutineScope {
-          val settled = MutableStateFlow<String?>(null)
+          val settled = MutableStateFlow<ReplySample?>(null)
+          var closed: ReplyId? = null
+          fun foreground() = window.isWindowFocused && lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
           if (ticks) launch {
             runReplyTicks(
               texts = answering,
-              ticker = ReplyTicker(),
+              ticker = ticker,
               immediate = reducedMotion,
               clock = clock,
-              allowed = { window.isWindowFocused && currentScreenOn() && !currentSpeaking() },
+              allowed = { id ->
+                val now = answering.value
+                now.id == id && now.text != null && closed != id && foreground() && currentScreenOn() && !currentSpeaking()
+              },
               play = { haptics.play(FluidHapticEvent.FrequentTick) },
               settled = { settled.value = it },
             )
           }
-          events.collect { event ->
-            if (!window.isWindowFocused || (event == FluidHapticEvent.WaitTick && !ticks)) return@collect
-            val finalText = answering.value
-            if (event == FluidHapticEvent.ReplyReady && ticks && finalText != null) {
-              // Il ticker potrebbe non aver ancora ricevuto Done. Aspettiamo proprio quel testo,
-              // senza bloccare gli altri eventi. Una chat diversa o una nuova domanda lo annullano.
-              launch {
-                withTimeoutOrNull(ReplyReadyWaitMillis) {
-                  combine(settled, answering) { done, text -> done == finalText || text != finalText }.first { it }
-                }
-                if (window.isWindowFocused && answering.value == finalText) haptics.play(event)
-              }
-            } else {
+          events.collect { (id, event) ->
+            if (!foreground() || id.visit != answering.value.id.visit) return@collect
+            if (event == FluidHapticEvent.WaitTick && !ticks) return@collect
+            if (event != FluidHapticEvent.ReplyReady || !ticks) {
               haptics.play(event)
+              return@collect
+            }
+            // La domanda in coda chiude subito i tick precedenti, ma nella stessa visita
+            // la fine è ancora dovuta. Il campione finale può precedere il risveglio del ticker.
+            launch {
+              withTimeoutOrNull(ReplyReadyWaitMillis) {
+                combine(settled, answering) { done, now ->
+                  now.id != id || now.text == null || done === now
+                }.first { it }
+              }
+              val now = answering.value
+              if (foreground() && id.visit == now.id.visit) {
+                // Anche allo scadere dei 500 ms la fine è l'ultimo colpo di questa risposta.
+                if (now.id == id) closed = id
+                haptics.play(event)
+              }
             }
           }
         }
@@ -131,37 +158,44 @@ internal fun replyTextOf(state: dev.antigravity.fluidengine.ai.orchestrator.Assi
  * di fotogrammi. Pura quanto basta per provarla col tempo finto.
  */
 internal suspend fun runReplyTicks(
-  texts: Flow<String?>,
+  texts: Flow<ReplySample>,
   ticker: ReplyTicker,
   immediate: Boolean,
   clock: () -> Long,
-  allowed: () -> Boolean,
+  allowed: (ReplyId) -> Boolean,
   play: () -> Unit,
-  /** L'ultimo testo di cui sono finiti i tick, null durante l'arrivo o al cambio di domanda. */
-  settled: (String?) -> Unit = {},
+  /** L'ultimo campione di cui sono finiti i tick. */
+  settled: (ReplySample?) -> Unit = {},
 ) = coroutineScope {
   val wake = Channel<Unit>(Channel.CONFLATED)
-  var currentText: String? = null
+  var current: ReplySample? = null
+  ticker.reset()
   launch {
-    // F12.pampai.6b1 (giro 1, Sonnet 7): il primo valore e' il testo di adesso, gia' sullo schermo (la chat si e' ricomposta
-    // a meta' risposta): si segna come visto, senza tick. Suonano solo i pezzi che arrivano dopo.
-    var first = true
-    texts.collect { text ->
+    texts.collect { sample ->
+      val previous = current
+      val text = sample.text
+      // Al ritorno del fuoco tutto il primo campione è già visibile. Al cambio di
+      // visita si saltano solo le parole presenti quando il ViewModel ha riaperto la chat.
       when {
         text == null -> ticker.reset()
-        first -> ticker.skip(text)
-        else -> ticker.onText(text, clock(), immediate)
+        previous == null -> ticker.skip(text)
+        else -> {
+          if (previous.id != sample.id) {
+            ticker.reset()
+            sample.seenOnEntry?.let(ticker::skip)
+          }
+          ticker.onText(text, clock(), immediate)
+        }
       }
-      first = false
-      currentText = text
-      settled(if (ticker.pending == 0) text else null)
+      current = sample
+      settled(if (ticker.pending == 0) sample else null)
       wake.trySend(Unit)
     }
   }
   while (true) {
     val at = ticker.nextWakeAt()
     if (at == null) {
-      settled(currentText)
+      settled(current)
       wake.receive()
       continue
     }
@@ -170,7 +204,7 @@ internal suspend fun runReplyTicks(
       withTimeoutOrNull(wait) { wake.receive() }
       continue
     }
-    if (ticker.poll(clock()) && allowed()) play()
+    if (ticker.poll(clock()) && allowed(checkNotNull(current).id)) play()
   }
 }
 

@@ -19,6 +19,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -34,11 +35,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantReasoning
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
+import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import kotlinx.coroutines.delay
 
@@ -103,6 +107,7 @@ internal fun rememberAnswerHeader(
   steps: List<AiStatusStep> = emptyList(),
   runSteps: (Run) -> List<AiStatusStep> = { emptyList() },
   story: Boolean = true,
+  message: Message? = null,
 ): AnswerHeaderState {
   // Senza niente da raccontare la riga di stato lascia il posto al primo testo.
   val busy = live?.takeIf { it.isBusy && !(it is AssistantState.Answering && !story) }
@@ -113,7 +118,7 @@ internal fun rememberAnswerHeader(
     val text = steady.lastOrNull()?.line ?: AssistantTexts.statusLine(working, provider)
     text?.let { AnswerHeaderState.Status(it, working, steady) }
   }
-  val memo = remember { StatusMemo() }
+  val memo = remember(message?.id) { StatusMemo() }
   if (status != null) memo.last = status
   val awaitingRun = live is AssistantState.Done && run == null && story
   var holdOver by remember(awaitingRun) { mutableStateOf(false) }
@@ -125,13 +130,21 @@ internal fun rememberAnswerHeader(
   // Giro 2: i passi si chiedono al run e basta (una ricerca approfondita non ha strumenti ne' modelli, ma ha il suo passo).
   val saved = if (status == null && run != null) remember(run) { runSteps(run) } else emptyList()
   val last = memo.last
+  val writing = last?.live as? AssistantState.Answering
+  val interrupted = live is AssistantState.Cancelled || live is AssistantState.Failed ||
+    (live == null && (message?.status == MessageStatus.CANCELLED || message?.status == MessageStatus.FAILED))
   return when {
     status != null -> status
     saved.isNotEmpty() -> AnswerHeaderState.Steps(saved, run!!.durationMillis)
+    // Il run di un'interruzione può non contenere il livello. Se la persona stava già
+    // leggendo una risposta DEEP conserviamo quel fatto, senza lasciare lo stato «scrivo».
+    interrupted && writing?.tier == ModelTier.DEEP && writing.partial.isNotBlank() &&
+      responseText(message, live).isNotBlank() ->
+      AnswerHeaderState.Steps(listOf(ChatSteps.thinkingStep(message?.id.hashCode())), run?.durationMillis)
     awaitingRun && !holdOver && last != null -> last.copy(live = live)
     // La bolla della chat nuova può restare viva oltre i 400 ms. Chiudere qui il posto
     // del ragionamento farebbe risalire il testo di 48 dp, per poi riabbassarlo col run.
-    awaitingRun && live is AssistantState.Done -> {
+    awaitingRun -> {
       val completed = remember(live) { ChatSteps.fromDone(live) }
       if (completed.isEmpty()) AnswerHeaderState.None else AnswerHeaderState.Steps(completed, live.durationMillis)
     }
@@ -287,6 +300,8 @@ internal fun rememberSteadySteps(steps: List<AiStatusStep>): List<AiStatusStep> 
   var settled by remember { mutableStateOf(steps) }
   val immediate = sameStep(settled, steps)
   val current by rememberUpdatedState(steps)
+  // Anche le parole passate subito diventano l'ultima riga mostrata durante il prossimo ritardo.
+  if (immediate) SideEffect { settled = steps }
   // Giro 2 (N3): il ritardo si conta da quando compare un passo **nuovo**, con la chiave sulla sua identita' (tipo, icona,
   // app, e quanti passi ci sono), non a ogni cambio di parole. Prima la chiave era la lista intera: un passo nuovo le cui
   // parole cambiano piu' spesso di 120 ms (il conto di un'attesa che parte) faceva ripartire il ritardo e non arrivava mai.

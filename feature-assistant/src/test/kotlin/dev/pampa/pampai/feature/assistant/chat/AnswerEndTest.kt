@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -26,7 +27,9 @@ import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.db.RunModel
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import org.robolectric.shadows.ShadowLooper
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -100,6 +103,107 @@ class AnswerEndTest {
   )
 
   private fun writeStep() = ChatSteps.stepOf(answering()) { null }!!
+
+  /** Attraversa davvero il cambio di visita. La colonna fissa isola il testo dal movimento della lista. */
+  private fun toolOnReturn(runFirst: Boolean) {
+    val f = ChatVmFixture(rule.activity)
+    f.messages.value = listOf(ChatVmFixture.question(10), message)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      val ui by f.vm.state.collectAsState()
+      PampaiTheme(EngineSettings()) {
+        Column(Modifier.width(400.dp)) {
+          if (ui.conversation?.id == 1L) {
+            AssistantMessage(ui.messages.last(), ui.runs[11L], ui.live, null, AnswerActions(),
+              liveSteps = ui.liveSteps, liveStory = ui.liveStory)
+          }
+        }
+      }
+    }
+    fun settle() {
+      // I 66 ms del ViewModel girano sul Looper di Android, non sull'orologio di Compose.
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(120))
+      advance(120)
+    }
+    val tool = "meteo_previsioni"
+    // Come in ChatStepsTest, il costruttore con toolName è interno all'engine.
+    val ctor = AssistantState.Working::class.java.declaredConstructors.first { it.parameterCount == 8 }
+    ctor.isAccessible = true
+    f.runtimeState.value = ctor.newInstance("Domanda", 1, 6, "meteo", 0, ProviderId.GROQ, ModelTier.CHAT, tool) as AssistantState.Working
+    settle()
+    f.runtimeState.value = answering().copy(partial = answer.take(35))
+    settle()
+    assertTrue(f.vm.state.value.liveStory)
+    f.showConversation(2L)
+    settle()
+    assertEquals(null, f.vm.state.value.live)
+    f.showConversation(1L)
+    settle()
+    f.runtimeState.value = answering()
+    settle()
+    advance(1_000)
+    assertEquals(answering(), f.vm.state.value.live)
+    val reading = textTop()
+    fun checkFrames(label: String) {
+      println("run prima=$runFirst passaggio=$label posizione=$reading")
+      ShadowLooper.idleMainLooper()
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      repeat(40) {
+        rule.mainClock.advanceTimeByFrame()
+        assertSame("$label, fotogramma $it", reading, textTop())
+      }
+    }
+    fun deliverRun() {
+      f.runs.value = listOf(savedRun().copy(tools = listOf(PampaiToolTrace(tool, "{}", 100, true, 10, ""))))
+      checkFrames("run")
+      assertTrue(11L in f.vm.state.value.runs)
+    }
+    if (runFirst) deliverRun()
+    f.runtimeState.value = done(tools = listOf(tool))
+    f.messages.value = listOf(ChatVmFixture.question(10), message.copy(status = MessageStatus.DONE, text = answer))
+    checkFrames("Done")
+    if (!runFirst) deliverRun()
+    assertEquals(1, rule.onAllNodes(hasContentDescription("Ci ho lavorato", substring = true)).fetchSemanticsNodes().size)
+    f.runtimeState.value = answering()
+    settle()
+    assertTrue("un'altra risposta CHAT non ha strumenti", !f.vm.state.value.liveStory)
+  }
+
+  @Test fun toolReturnBeforeRun() = toolOnReturn(runFirst = false)
+
+  @Test fun toolReturnBeforeDone() = toolOnReturn(runFirst = true)
+
+  private fun interruptedDeep(newChat: Boolean, failed: Boolean) {
+    live = answering().copy(tier = ModelTier.DEEP)
+    story = ChatSteps.storyOf(live!!)
+    steps = listOfNotNull(ChatSteps.stepOf(live!!) { null })
+    message = message.copy(text = answer)
+    if (newChat) mountNew() else mountSaved()
+    advance(1_000)
+    val reading = textTop()
+    live = if (failed) AssistantState.Failed("Domanda", FailureKind.NETWORK, null, null, answer, ProviderId.GROQ)
+      else AssistantState.Cancelled("Domanda", answer)
+    steps = emptyList()
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    repeat(75) {
+      if (!newChat && it == 32) {
+        message = message.copy(status = if (failed) MessageStatus.FAILED else MessageStatus.CANCELLED)
+        run = savedRun().copy(outcome = if (failed) "failed" else "cancelled", tierReached = null, models = emptyList())
+      }
+      rule.mainClock.advanceTimeByFrame()
+      assertSame("interruzione, fotogramma $it", reading, textTop())
+    }
+    assertTrue("nessuno stato di lavoro rimasto", rule.onAllNodes(androidx.compose.ui.test.hasTestTag(STATUS_HEADER_TAG),
+      useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+  }
+
+  @Test fun deepStopKeepsPartial() = interruptedDeep(newChat = false, failed = false)
+
+  @Test fun deepFailureKeepsPartial() = interruptedDeep(newChat = false, failed = true)
+
+  @Test fun deepStopKeepsNewBubble() = interruptedDeep(newChat = true, failed = false)
+
+  @Test fun deepFailureKeepsNewBubble() = interruptedDeep(newChat = true, failed = true)
 
   /** Chat salvata: la risposta arriva (`Answering`), finisce (`Done`), arriva il run senza niente da raccontare. */
   @Test

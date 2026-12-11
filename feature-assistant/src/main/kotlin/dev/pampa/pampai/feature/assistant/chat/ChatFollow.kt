@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import android.util.Log
 import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -80,16 +81,16 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
   val log by rememberUpdatedState(LocalChatFollowLog.current)
   LaunchedEffect(scroll, slack) {
     val list = scroll.list
-    // Il dito, solo per il registro: la regola non lo guarda (lo guarda l'engine, attraverso `isScrollInProgress`).
     var dragging = false
-    if (log != null) {
-      launch {
-        list.interactionSource.interactions.collect {
-          dragging = when (it) {
-            is DragInteraction.Start -> true
-            is DragInteraction.Stop, is DragInteraction.Cancel -> false
-            else -> dragging
+    var interrupted = false
+    launch {
+      list.interactionSource.interactions.collect {
+        when (it) {
+          is DragInteraction.Start -> {
+            dragging = true
+            interrupted = true
           }
+          is DragInteraction.Stop, is DragInteraction.Cancel -> dragging = false
         }
       }
     }
@@ -101,14 +102,18 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
       list.isScrollInProgress, list.distanceToEnd(), list.layoutInfo.totalItemsCount,
       list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
     )
-    var descending = false
+    var target: ScrollTarget? = null
     snapshotFlow { sample() }.collect { s ->
       val before = last
       last = s
-      if (before == null || !before.scrolling) descending = false
-      if (before != null && s.count == before.count && (s.scrolling || before.scrolling)) {
-        if (s.isAbove(before)) descending = false
-        if (before.isAbove(s)) descending = true
+      if (before?.scrolling != true) {
+        target = null
+        interrupted = dragging
+      } else if (s.count != before.count || s.isAbove(before) || !scroll.follow) {
+        interrupted = true
+      }
+      if (s.scrolling && target == null && !interrupted && scroll.follow && s.distance != null && s.distance > 0) {
+        target = list.scrollTarget(s.distance)
       }
       val write: ((String) -> Unit)? = log
       if (write != null) {
@@ -131,12 +136,13 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
         lastFollow = follow
       }
       ownJump = false
-      if (!descending || before?.scrolling != true) return@collect
+      val end = target ?: return@collect
+      if (interrupted || before?.scrolling != true) return@collect
       if (!FollowAtRestRule.shouldReturn(scroll.positioned, scroll.follow, s.scrolling, s.distance, slack)) return@collect
       // Un fotogramma, perche' l'engine guardi lo stesso campione per primo: un dito appena alzato ha gia' spento il seguito.
       withFrameNanos { }
       val now = sample()
-      if (now.isAbove(s) || now.count != s.count) return@collect
+      if (interrupted || now != s || !end.reached(list)) return@collect
       val distance = now.distance
       if (!FollowAtRestRule.shouldReturn(scroll.positioned, scroll.follow, now.scrolling, distance, slack)) return@collect
       log?.let { it("torna in fondo da distanza=${dp(distance)} (seguito acceso, lista ferma)") }
@@ -155,4 +161,22 @@ private fun onOff(follow: Boolean) = if (follow) "acceso" else "spento"
 
 private data class FollowSample(val scrolling: Boolean, val distance: Int?, val count: Int, val index: Int, val offset: Int) {
   fun isAbove(other: FollowSample): Boolean = index < other.index || (index == other.index && offset < other.offset)
+}
+
+/**
+ * R36 anima la distanza iniziale. Il primo elemento che resterà in vista ci dà un riferimento
+ * anche quando la lista cambia indice. Solo raggiunta quella posizione il residuo è crescita:
+ * se il gesto ha fermato la corsa prima, anche dopo una crescita, lasciamo la lista dov'è.
+ * Si copiano chiave e scarto perché la lista può riutilizzare le misure durante lo scorrimento.
+ */
+private fun LazyListState.scrollTarget(distance: Int): ScrollTarget? {
+  val anchor = layoutInfo.visibleItemsInfo.firstOrNull { it.offset + it.size > distance } ?: return null
+  return ScrollTarget(anchor.key, anchor.offset - distance)
+}
+
+private data class ScrollTarget(val key: Any, val offset: Int) {
+  fun reached(list: LazyListState): Boolean {
+    val anchor = list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == key } ?: return false
+    return kotlin.math.abs(anchor.offset - offset) <= 1
+  }
 }

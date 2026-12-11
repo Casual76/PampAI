@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.chat
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -23,7 +24,7 @@ class ReplyTickerTest {
     runTest {
       val texts = MutableStateFlow<String?>(null)
       val runner = backgroundScope.launch {
-        runReplyTicks(texts, ReplyTicker(), immediate, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
+        runReplyTicks(texts.map { ReplySample(ReplyId(), it) }, ReplyTicker(), immediate, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
       }
       // Il giro guarda gia' quando arriva il primo pezzo (il suo primo valore, il testo di adesso, e' vuoto).
       testScheduler.runCurrent()
@@ -75,7 +76,7 @@ class ReplyTickerTest {
     runTest {
       val texts = MutableStateFlow<String?>(sampleAnswer(600))
       val runner = backgroundScope.launch {
-        runReplyTicks(texts, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
+        runReplyTicks(texts.map { ReplySample(ReplyId(), it) }, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
       }
       delay(1_000)
       assertTrue("niente raffica a vuoto: $ticks", ticks.isEmpty())
@@ -139,7 +140,7 @@ class ReplyTickerTest {
       )
       val texts = kotlinx.coroutines.flow.flow { states.collect { emit(replyTextOf(it)) } }
       val runner = backgroundScope.launch {
-        runReplyTicks(texts, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
+        runReplyTicks(texts.map { ReplySample(ReplyId(), it) }, ReplyTicker(), immediate = false, clock = { testScheduler.currentTime }, allowed = { true }, play = { ticks += testScheduler.currentTime })
       }
       testScheduler.runCurrent()
       states.value = dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Answering("Domanda", short, dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ)

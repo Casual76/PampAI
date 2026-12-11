@@ -1331,3 +1331,195 @@ Il massimo dell’APK è `FPREngine.<clinit>` (28.949 unità su 60.000), quello 
 è `ResearchRunner.runTranche` (11.280 su 20.000). `apksigner verify` conferma l’assenza di firma.
 Nessuna build `prova` o release e nessun nuovo collaudo su dispositivo in questa ripresa.
 R36 resta a `9ef28de4`, Room alla v14. Nessuna modifica a schemi, manifest, piano o altre sottofasi.
+
+## 16. Correzioni dopo il Tab S9, giro 3
+
+Il giro riguarda B1 e C1–C3 dei due verbali della verifica 5. Sulla VM il worktree era pulito a
+`492504333e9e117e26cd8cdaeeb1eeff87a3db0f`, senza altri incarichi o build su questo checkout.
+Il fast-forward a `ef20db50eb4947c77c5d5495bdf6fca70d06206b` ha aggiunto solo cinque verbali.
+Tutte le riproduzioni iniziali usano quindi il codice di `4925043`. Prima di eseguirle ho copiato i 209 XML
+del giro 2 (1.561 casi) fuori dal worktree.
+
+### 16.1 Riproduzione
+
+Tutti i lotti sono passati da `gradle_prepare` e dal runner di gradle-slots, sul ramo
+`f12/6b1-pagina-risposta-aptica`. I nomi dei lotti iniziano con `pampai-6b1-giro3-`.
+I log con la riga FINE, le modifiche provate e gli XML sono sulla VM in
+`/home/builder/pampai-6b1-giro3-verbali-1797023260500/`, nelle cartelle dei rispettivi lotti.
+
+- `rosso` ha dato FAIL in 128 s, con 15 cadute su 57 prove. Dodici hanno raggiunto il passaggio da verificare.
+  In due prove di rientro il freno di 66 ms del ViewModel era ancora attivo. Nella prova del conto
+  il primo aggiornamento dello snapshot non era ancora stato applicato.
+- `rosso2` ha dato FAIL in 90 s, con 4 cadute su 7 prove. Prima di ogni misura ho fatto avanzare
+  anche il Looper di Android per il ViewModel e inviato le notifiche dello snapshot per il conto.
+  Ora cadono entrambe le misure di posizione e il passaggio a un altro servizio. Cade anche il nuovo
+  caso del primo id consegnato dopo `Done`. I tre controlli verdi coprono l'id durante la risposta,
+  il distacco dei tick tornando dalla chat vuota e il tocco rapido sulla lista.
+
+Sono **16 prove rosse distinte** contando separatamente le varianti dello stesso rilievo.
+I lotti si sovrappongono. Nei lotti filtrati contano le classi con casi eseguiti.
+
+### 16.2 Aptica
+
+**B1 · 84 ms a cavallo del primo piano.** `focusKeepsTickGap` e `lifecycleKeepsTickGap` usano «Riduci
+animazioni» e `On`, avanzamenti esatti e controllo della disiscrizione e della nuova iscrizione.
+In entrambi i casi il registro di R36 dava 32, 96, 180, …, 1.020 ms, cioè **64 ms fra i primi due
+colpi e 13 richieste in 988 ms**. `ReplyHaptics` conserva ora lo stesso `ReplyTicker` nella pagina
+anche quando si perde il fuoco o si scende da `RESUMED` a `STARTED`. Il riavvio azzera i dovuti
+e salta il testo già visibile. `reset()` conserva l'istante del colpo precedente. Si verificano
+tutte le coppie, tutte le finestre mobili di un secondo e la presenza dei colpi successivi.
+Ora entrambi i registri danno 32, 116, 200, …, 1.040 ms. Il tredicesimo è a **+1.008 ms**,
+con un minimo di **84 ms** e al massimo **12 in ogni finestra di 1.000 ms**.
+
+**C1 · Domanda in coda.** `queuedQuestionKeepsBothEnds` passa da `send` e dalla coda vera del
+ViewModel, col runtime simulato. Il secondo controllo preliminare viene sbloccato a +80 ms.
+Con due domande e due risposte uguali suonava solo la seconda fine, a 1.594 ms.
+Ora l'avvio della seconda risposta scarta i tick residui della prima e lascia passare la sua fine.
+Il registro contiene due `ReplyReady`, a **144 e 1.594 ms**, e solo i tick della seconda,
+a 1.426, 1.510 e 1.594 ms, tutti prima della fine nell'ordine del registro.
+
+**C2 · Rientro e nascita di una chat.** In `returningMidAnswerTicksOnlyNewText` «Ciao» suonava
+a 282 e 366 ms e una seconda volta a 982 e 1.066 ms tornando da B. Il ViewModel conserva nel
+campione il testo già presente al rientro. Il ticker lo segna come letto anche se il flusso ha
+accorpato un altro pezzo. Ora trascorrono 600 ms in silenzio e «!» produce un tick.
+`returnFromEmptyChatKeepsTickGap` controlla anche i nuovi caratteri con il moto ridotto.
+Il primo id assegnato alla domanda dell'app conserva la visita. In `firstIdKeepsPendingTicksAndEnd`
+l'id durante la scrittura funzionava già. In `firstIdAfterDoneKeepsPendingEnd` a +80 ms
+si perdevano tutti i tick e la fine. Ora passano entrambe le sequenze con un'unica fine.
+
+**C3 · Consegna tardiva.** `lateEndInEmptyChatIsSilent` e `lateEndWithIdenticalTextIsSilent`
+fermano l'evento dopo l'emissione e lo liberano solo quando B è già visibile. Prima il registro mostrava
+la fine di A a 128 ms con B vuota e a 760 ms con testo uguale. `ChatViewModel` associa ora
+una visita e un numero di risposta al campione e all'evento prima della consegna. `ChatRoute`
+usa i flussi interni con queste informazioni. I tipi pubblici di `answeringText` e `hapticEvents`
+restano invariati. Al momento del colpo si ricontrollano visita e primo piano, e per i tick
+anche la risposta. Il testo serve a contare i caratteri. In B rimangono i suoi tick e nessuna fine di A.
+`lateEndAfterAnotherVisitIsSilent` ripete la consegna dopo A → B → A. La nuova visita ad A resta silenziosa.
+
+### 16.3 Scorrimento e posizione del testo
+
+**B1 · Strumento a livello CHAT.** `toolReturnBeforeRun` e `toolReturnBeforeDone` attraversano
+il ViewModel, una risposta con strumento, A → B → A, un altro pezzo e un secondo di lettura.
+Nella colonna fissa, al fotogramma 2 la prima riga era già scesa da 0 a 2 dp, oltre ±1 dp,
+sia col `Done` per primo sia col run per primo. La prova si fermava a quel primo scarto.
+`LiveSteps` segue ora gli stati del lavoro effettivo nel runtime. Il filtro della pagina nasconde la
+risposta in B senza cancellare lo strumento. Al rientro la riga è già presente. La prova controlla
+40 fotogrammi a ogni consegna, il blocco finale e l'azzeramento alla risposta CHAT successiva.
+In entrambi gli ordini la lettura parte da **48 dp** e rimane entro ±1 dp.
+
+**C1 · Conto e cambio di servizio.** `switchingNeverRestoresFirstCount` legge `FluidAssistantStatusShown`
+scendendo da 20 a 1 s e durante i 13 fotogrammi successivi. Al fotogramma 0 del cambio si
+rivedevano 20 s. `rememberSteadySteps` registra con `SideEffect` anche le parole mostrate subito.
+Durante i 120 ms rimane l'ultimo valore visibile, poi arriva la nuova frase. Il ritardo dipende
+ancora dall'identità del passo, anche con parole aggiornate ogni 50 ms.
+
+**C2 · Stop ed errore con testo DEEP già visibile.** Le quattro prove `deepStopKeepsPartial`,
+`deepFailureKeepsPartial`, `deepStopKeepsNewBubble` e `deepFailureKeepsNewBubble` hanno misurato
+al fotogramma 1 una risalita di **48 dp**, da 48 a 0 nella chat salvata e da 115 a 67 nella nuova.
+`AnswerHeader` conserva il fatto osservato che quel messaggio stava già mostrando testo DEEP.
+In caso di interruzione con testo usa il passo di pensiero di `ChatSteps`, chiuso, dando precedenza
+ai passi del run. La durata compare solo quando è nota. Le prove controllano 75 fotogrammi
+a partire dal primo, compreso il run senza livello dopo 512 ms nella chat salvata, e l'assenza
+dello stato di lavoro. Un run senza livello né tracce non permette di ricostruire da solo il
+ragionamento alla riapertura di una bolla smontata. Non si aggiungono dati a Room.
+
+**C3 · Interruzione della discesa.** Con la stessa lista a xxhdpi e `stopScroll(UserInput)`
+al quarto fotogramma, `engineStopKeepsPosition` conserva **513 px** con R36 da sola e seguito
+acceso. In `userStopKeepsPosition` PampAI scriveva «torna in fondo» e scendeva da 513 a 0 px.
+Anche dopo una crescita di 110 dp e altri due fotogrammi (`userStopAfterGrowthStays`) completava
+la discesa da 698 a 0 px. Anche con crescita la persona può interrompere la corsa.
+Ora dopo 90 fotogrammi le due distanze restano rispettivamente **513 e 698 px**, senza ritorno locale.
+Il tocco rapido (`quickTouchDuringDescent`) e il trascinamento mantenuto (`dragDuringDescentStays`)
+già fermavano la lista, rispettivamente a 513 e 633 px con seguito spento. Il controesempio
+confermato è l'interruzione tra i campioni con seguito ancora acceso.
+
+`ChatFollow` prende chiave e scarto di un elemento che sarà visibile al fondo iniziale.
+A corsa ferma, dopo un fotogramma stabile, richiede che l'elemento sia arrivato entro un pixel
+dalla posizione prevista. Solo allora una distanza residua oltre 48 dp dimostra la crescita
+rimasta fuori dalla corsa. Se manca il riferimento, la lista cambia numero di elementi, risale,
+viene trascinata o ha il seguito spento, il recupero si astiene. PampAI non scrive `follow`.
+Restano le prove del recupero di 110 dp a corsa completa, del registro, del gesto lento, dell'azione
+semantica animata e di `revealLatest()` all'invio esplicito. In più, `growthWithKeyboardSlotReachesEnd`
+usa 40 elementi iniziali, 180 dp di padding e lo spazio della tastiera in coda. La risposta passa
+da 80 a 160 dp al quinto fotogramma. Il registro segnala il recupero degli 80 dp e la distanza finale è 0 px.
+
+### 16.4 Note dei due verbali e limiti
+
+- **Aptica N1.** Restano la consegna diretta `Working → Done` coi tick prima della fine e il
+  silenzio al primo stato, a `Idle → Done`, dopo una perdita del fuoco e riaprendo una chat finita.
+  Il registro misura le richieste al motore. La risposta fisica richiede un dispositivo. Il limite viene conservato fra le sottoscrizioni
+  della pagina montata. Una ricreazione completa della composizione crea un nuovo ticker.
+  `ReplyTicker.poll` da solo può ancora restituire un dovuto se il filo riparte tardi.
+  Alla consegna di `ReplyReady` il consumatore chiude quella risposta anche dopo il timeout.
+  `timeoutClosesOnlyThatReply` blocca l'orologio del ticker oltre la scadenza, lo libera e verifica
+  che nessun tick segua la fine e che i tick e la fine della risposta successiva funzionino.
+  La soglia di 500 ms riguarda l'attesa dalla ricezione dell'evento, senza garanzia di tempo reale
+  se il filo principale è bloccato. Gli stati saltati a monte da `StateFlow` non sono ricostruibili.
+- **Aptica N2 e ora del fallimento.** Invariati i limiti del § 15.2. In assenza dell'istante
+  persistito, il ritorno A → B → A dopo `Idle` può ricalcolare l'ora di un errore vivo.
+  Un orologio riportato indietro di due ore può dare una stima diversa per un errore salvato
+  rispetto a quello vivo. La riga smette di leggere l'ora alla prima scadenza, quindi una correzione
+  indietro successiva può richiedere la riapertura. Nessun cambio alla politica di riprovo.
+- **Aptica N3.** Il mutex conserva `tipShown`. Il caricamento dei cataloghi della guida prima del mutex
+  può ancora ritardare una scelta rispetto a quella delle impostazioni sugli altri campi.
+  La prova sullo store non dimostra che la chat fosse visibile durante l'avvio.
+- **Dalle app.** Rimane la sincronizzazione del § 15.4 per recenti, risultato e chiusura.
+  Nessun rallentamento artificiale della seconda ricerca in questo giro.
+- **DC-1 e P-67.** I due movimenti istantanei del § 15.1 restano in carico a R36
+  (`FluidFollowBottom.kt`, righe 85–89 e 213–233). Nessuna duplicazione dei riproduttori,
+  nessuna inclusione nel totale verde. Anche l'attraversamento della soglia al solo rilascio
+  può sfuggire all'engine. Il recupero richiede l'ultimo elemento misurabile e un riferimento
+  rimasto visibile. I gesti simulati non attestano ogni frequenza di campionamento o una rotella reale.
+- **Rientro dalle impostazioni.** Resta da misurare il caso del campo temporaneamente alto zero
+  con messaggi cresciuti durante l'assenza e seguito salvato vicino a 48 dp.
+- **Testo al 200 %.** Rimangono le prove del conto automatico a 220 e 150 dp.
+  L'attesa breve nella riga di R36 può finire coi puntini (`FluidAssistantStatusRow.kt`,
+  righe 172–204 e 331–337). Non è stata rifatta la verifica visiva e accessibile di entrambe
+  le attese a 220 dp.
+- **Comandi rapidi.** Dopo i 400 ms, se manca il run locale, `fromDone` può ancora
+  mostrare temporaneamente un blocco per `timer_crea`. Il run locale lo esclude.
+  La consegna tardiva di quel run resta un'ipotesi da collaudare.
+
+Le note su orologio, scelte concorrenti, ricerca, ripristino, accessibilità e comandi rapidi
+restano fuori dai rilievi B e C. Nessuna modifica alle rispettive politiche o a R36.
+
+### 16.5 Esiti dopo le correzioni
+
+- `mirate` ha dato PASS in 141 s, 105 prove su 105 in nove classi. Sono verdi tutte le 16 prove
+  che hanno riprodotto i rilievi e i cinque controlli che passavano già sulla base.
+- `confini` ha dato PASS in 124 s, 108 su 108 sulle stesse classi. Include le tre verifiche
+  aggiuntive sulla consegna dopo A → B → A, sulla scadenza dei 500 ms e sulla crescita
+  prima dell'elemento della tastiera. Stato, passi e indicazione del blocco passano insieme
+  dal filtro del proprietario e dal freno di 66 ms della pagina.
+
+**Suite completa dell'11 dicembre 2026.** Il runner ha registrato
+`[gradle-slots] FINE pampai-6b1-giro3-finale: PASS, exit 0 in 297 s`, senza attesa in coda.
+Nel worktree della VM ho eseguito `:core-assistant:testDebugUnitTest --rerun
+:feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun :app:assembleDebug
+--max-workers=2 --no-build-cache` con lo stesso script esterno `unsigned.gradle` del giro 2.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 132 | 1.033 | 0 | 0 | 0 |
+| `:feature-assistant` | 61 | 422 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **209** | **1.585** | **0** | **0** | **0** |
+
+Per ogni XML ho verificato ora di avvio della classe e scrittura del file dopo l'inizio del lotto
+(21:22:39 UTC), casi singoli e totali. Tutte le classi e tutte le 1.561 prove precedenti sono presenti.
+I 24 nuovi metodi coincidono con le aggiunte negli XML. Il nome più lungo è
+`returningMidAnswerTicksOnlyNewText` (34 caratteri). Ogni caso rosso del § 16.1 è verde anche qui.
+Il confronto fra codice e prove del lotto finale e quelli della consegna non dà differenze.
+
+`assembleDebug` e `verificaMetodiDexDebug` sono passati. Il massimo dell'APK è
+`FPREngine.<clinit>` (28.949 su 60.000 unità), quello di PampAI è `ResearchRunner.runTranche`
+(11.280 su 20.000). Il rapporto è in `app/build/reports/dex-metodi/debug.txt`.
+La firma è stata disattivata solo per la debug locale. Per
+`app/build/outputs/apk/debug/app-debug-unsigned.apk`, `apksigner verify` dà l'esito atteso
+`DOES NOT VERIFY` per assenza del manifest di firma.
+SHA-256 `ab0e276e4541aa34036ad642323dcba0b6f45742b9c5794a2fdd9377d04c6853`.
+
+Il giro si limita alla VM, con JVM e Robolectric. Nessun dispositivo, build firmata, variante
+`prova` o release, chiamata IA o pubblicazione. Engine R36 fermo a
+`9ef28de445ab9ddf9c867226cbbfad3e2a9e6981`, Room v14. Invariati `engine.properties`, schemi,
+manifest, piano, STATO, contratti pubblici e altre sottofasi.

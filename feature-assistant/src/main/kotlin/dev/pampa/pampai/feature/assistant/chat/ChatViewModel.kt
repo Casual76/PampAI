@@ -25,6 +25,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
 import dev.pampa.pampai.core.assistant.attachments.AttachmentReader
 import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.antigravity.fluidengine.aiui.overlay.FluidAssistantHapticTracker
@@ -70,6 +71,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
@@ -420,14 +422,21 @@ class ChatViewModel @Inject constructor(
   private val ownedState = combine(runtime.state, runtime.liveTrack) { s, track -> if (owns(track, s)) s else AssistantState.Idle }
     .distinctUntilChanged()
 
-  /**
-   * F12.pampai.6b1 (P-05) · I passi della domanda in corso: a ogni stato nuovo il suo passo (`toAiStatusStep` con la lingua
-   * di PampAI e l'app dello strumento dal registro), con la regola dell'engine. Si azzerano quando parte una domanda nuova.
-   */
-  private val liveStepsFlow: StateFlow<Pair<List<dev.antigravity.fluidengine.ai.tools.AiStatusStep>, Boolean>> = run {
+  private data class LiveAnswer(
+    val state: AssistantState = AssistantState.Idle,
+    val steps: List<AiStatusStep> = emptyList(),
+    val story: Boolean = false,
+  )
+
+  // Il runtime prosegue anche dietro un'altra chat. L'Idle di ownedState nasconde la bolla,
+  // ma non conclude la domanda e non deve far dimenticare gli strumenti al rientro.
+  // Stato, passi e presenza del blocco entrano insieme nel filtro di visibilità e nel freno.
+  private val liveAnswer = run {
     val steps = LiveSteps(::toolApp)
-    ownedState.map { state -> steps.onState(state); steps.steps to steps.story }.distinctUntilChanged()
-      .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList<dev.antigravity.fluidengine.ai.tools.AiStatusStep>() to false)
+    runtime.state.map { state ->
+      steps.onState(state)
+      LiveAnswer(state, if (state.isBusy) steps.steps else emptyList(), state != AssistantState.Idle && steps.story)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, LiveAnswer())
   }
 
   /** L'orologio di parete per [ChatUiState.liveFailedAtMillis]: le prove lo cambiano. */
@@ -455,11 +464,12 @@ class ChatViewModel @Inject constructor(
   /** Il pacchetto di un'app collegata dal nome che le tracce salvano. */
   fun appPackage(label: String): String? = runCatching { registryHolder.catalog.value.appPackage(label) }.getOrNull()
 
-  private val throttledState = ownedState
-    .transform { s ->
-      emit(s)
-      if (s is AssistantState.Answering) delay(66)
-    }
+  private val throttledState = combine(liveAnswer, runtime.liveTrack) { answer, track ->
+    if (owns(track, answer.state)) answer else LiveAnswer()
+  }.distinctUntilChanged().transform { answer ->
+    emit(answer)
+    if (answer.state is AssistantState.Answering) delay(66)
+  }
 
   val state: StateFlow<ChatUiState> = combine(
     conversationFlow,
@@ -467,12 +477,14 @@ class ChatViewModel @Inject constructor(
     runtime.pendingConfirmation,
     settingsFlow,
     combine(pendingAttachments, combine(contextEstimate, engine.turnContext) { estimate, turn -> estimate to turn }, temporaryNext, runtime.state.map { it.isBusy }.distinctUntilChanged(), queue) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
-  ) { (conversation, messages, runs), live, pending, chat, inputs ->
+  ) { (conversation, messages, runs), (live, steps, story), pending, chat, inputs ->
     ChatUiState(
       conversation = conversation,
       messages = messages,
       runs = runs.associateBy { it.messageId },
       live = live.takeIf { it != AssistantState.Idle },
+      liveSteps = steps,
+      liveStory = story,
       pending = pending,
       settings = chat.settings,
       keys = chat.keys,
@@ -486,9 +498,6 @@ class ChatViewModel @Inject constructor(
       queued = inputs.queued,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
-    .combine(liveStepsFlow) { ui, (steps, story) ->
-      ui.copy(liveSteps = if (ui.live?.isBusy == true) steps else emptyList(), liveStory = ui.live != null && story)
-    }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
@@ -576,10 +585,11 @@ class ChatViewModel @Inject constructor(
    * solo gli stati che cambiano davvero: tornare dalle impostazioni, ruotare o riaprire l'app non rivibra.
    */
   private val tracker = FluidAssistantHapticTracker()
-  private val haptic = MutableSharedFlow<FluidHapticEvent>(extraBufferCapacity = 32)
+  private val haptic = MutableSharedFlow<ReplyEvent>(extraBufferCapacity = 32)
+  internal val replyEvents: Flow<ReplyEvent> = haptic
 
   /** Gli eventi aptici della chat: la chat li suona solo in primo piano (`ReplyHaptics`), e chi non c'e' li perde. */
-  val hapticEvents: Flow<FluidHapticEvent> = haptic
+  val hapticEvents: Flow<FluidHapticEvent> = haptic.map { it.event }
 
   /** Quanti eventi aptici il ViewModel ha emesso da quando e' nato: per le prove («il primo stato non suona»). */
   internal var hapticsEmitted: Int = 0
@@ -587,7 +597,7 @@ class ChatViewModel @Inject constructor(
 
   private fun emitHaptic(event: FluidHapticEvent) {
     hapticsEmitted++
-    haptic.tryEmit(event)
+    haptic.tryEmit(ReplyEvent(reply.value.id, event))
   }
 
   private val announce = MutableSharedFlow<String>(extraBufferCapacity = 8)
@@ -609,8 +619,9 @@ class ChatViewModel @Inject constructor(
    * Correzioni dopo il collaudo (§ «I tick per carattere»): anche il testo finale di `Done` ([replyTextOf]), ma solo dopo uno
    * stato occupato visto in questa visita. Lo pubblica il tracker prima del colpo di fine risposta.
    */
-  private val replyText = MutableStateFlow<String?>(null)
-  val answeringText: StateFlow<String?> = replyText
+  private val reply = MutableStateFlow(ReplySample(ReplyId(), null))
+  internal val replySamples: StateFlow<ReplySample> = reply
+  val answeringText: StateFlow<String?> = reply.map { it.text }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
   /** «Vibrazione mentre scrive» (DC-1b). */
   val typingHaptics: StateFlow<dev.pampa.pampai.core.assistant.settings.TypingHaptics> = pampaiSettings.settings
@@ -778,32 +789,38 @@ class ChatViewModel @Inject constructor(
     // non ha aspettato. Il primo stato visto quando il ViewModel nasce non conta: una risposta fallita prima non riparte.
     viewModelScope.launch {
       var previous: AssistantState? = null
-      var seenApp: Long? = null
+      var previousTrack: LiveTrack? = null
       var first = true
       // Giro 2 (Opus 2): il tick «Aria riprova» di un'attesa dell'engine, quando la richiesta riparte davvero.
       var restartTick: kotlinx.coroutines.Job? = null
       var restartTicked = false
-      combine(runtime.state, runtime.liveTrack) { s, track -> (if (owns(track, s)) s else AssistantState.Idle) to track.app }
-        .distinctUntilChanged()
-        .collect { (current, app) ->
+      combine(runtime.state, runtime.liveTrack) { s, track -> (if (owns(track, s)) s else AssistantState.Idle) to track }
+        .distinctUntilChangedBy { (state, track) -> state to track.app }
+        .collect { (current, track) ->
           // Giro 1 (Opus 8): il primo stato di una conversazione appena aperta (da qualunque strada: cassetto, notifica,
           // overlay, con o senza `reset()`) arriva al tracker in silenzio, come il primo stato quando il ViewModel nasce:
           // tornando in una chat finita o fallita non si rivibra. Una chat nuova che nasce a meta' domanda (da nessun id al
           // suo) e' la stessa conversazione. Giro 2 (Opus 4): anche quando lo `StateFlow` salta lo stato al lavoro e arriva
           // insieme al nuovo id gia' fallito (`NO_KEYS`, che l'engine lancia prima di ogni chiamata): basta che prima, senza
           // id, si vedesse una domanda al lavoro.
-          val switched = !first && app != seenApp && !(seenApp == null && (current.isBusy || previous?.isBusy == true))
+          // Il primo id viene assegnato insieme al proprietario, anche se la fine è già in attesa.
+          // Dal foglio vuoto si può anche riaprire una risposta altrui ancora in corso.
+          val bornHere = previousTrack?.app == null && previousTrack?.owner?.conversationId == null &&
+            track.app != null && track.owner.surface == Surface.APP && track.owner.conversationId == track.app &&
+            (previous?.isBusy == true || current.isBusy || (previous is AssistantState.Done && current is AssistantState.Done))
+          val switched = !first && track.app != previousTrack?.app && !bornHere
           val before = if (switched) null else previous
           restartTick?.cancel()
           restartTick = null
           // Un solo osservatore per testo e fine. Rientrare su Idle → Done e' silenzioso anche
           // quando l'id della chat non cambia. Un secondo Done non interrompe i tick in corso.
           val completedHere = current is AssistantState.Done && before?.isBusy == true
-          replyText.value = when {
+          val text = when {
             current !is AssistantState.Done || completedHere -> replyTextOf(current)
-            before is AssistantState.Done -> replyText.value
+            before is AssistantState.Done -> reply.value.text
             else -> null
           }
+          reply.value = reply.value.next(text, switched, newTurn = current.isBusy && before?.isBusy != true)
           // I due colpi dell'attesa li decide waitTicks, non il conto al secondo dell'engine.
           val events = tracker.onState(current).filterNot {
             it == FluidHapticEvent.WaitTick || (it == FluidHapticEvent.ReplyReady && !completedHere)
@@ -827,7 +844,7 @@ class ChatViewModel @Inject constructor(
             announcementFor(before, current, events)?.let { announce.tryEmit(it) }
           }
           first = false
-          seenApp = app
+          previousTrack = track
           if (current.isBusy && before?.isBusy != true) pendingYes.clear()
           facts.onState(current)
           if (current.isBusy) retryClock.cancel()

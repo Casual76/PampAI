@@ -1,6 +1,8 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.MutatePriority
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -10,7 +12,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -21,8 +23,12 @@ import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.aiui.chat.FluidChatScroll
+import dev.antigravity.fluidengine.aiui.chat.FluidFollowBottom
 import dev.antigravity.fluidengine.aiui.chat.distanceToEnd
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -48,22 +54,26 @@ class ChatFollowTest {
   private lateinit var scroll: FluidChatScroll
   private val log = mutableListOf<String>()
 
-  private fun mount() {
+  private lateinit var scope: CoroutineScope
+
+  private fun mount(local: Boolean = true, keyboardSlot: Boolean = false) {
     rule.mainClock.autoAdvance = false
     rule.setContent {
       CompositionLocalProvider(LocalChatFollowLog provides { line: String -> log += line }) {
         scroll = rememberFluidChatScroll("prova")
-        ChatFollow(scroll)
+        scope = rememberCoroutineScope()
+        if (local) ChatFollow(scroll) else FluidFollowBottom(scroll)
         Box(Modifier.fillMaxSize()) {
           LazyColumn(
             state = scroll.list,
             modifier = Modifier.fillMaxSize().testTag(ListTag),
-            contentPadding = PaddingValues(bottom = 120.dp),
+            contentPadding = PaddingValues(bottom = if (keyboardSlot) 180.dp else 120.dp),
           ) {
             items(items, key = { it }) { i ->
               val h = if (i == items - 1) lastHeight else 140
               Box(Modifier.fillMaxWidth().height(h.dp))
             }
+            if (keyboardSlot) item(key = "tastiera") { Box(Modifier.height(0.dp)) }
           }
         }
       }
@@ -108,6 +118,80 @@ class ChatFollowTest {
     assertTrue("seguito acceso", scroll.follow)
     assertTrue("in fondo, sopra il campo: distanza $d px", d != null && d <= 3)
   }
+
+  /** Come nel verbale PC, la risposta che cresce precede l'ultimo elemento della lista. */
+  @Test
+  fun growthWithKeyboardSlotReachesEnd() {
+    items = 40
+    mount(keyboardSlot = true)
+    change {
+      items += 2
+      lastHeight = 80
+      scroll.revealLatest()
+    }
+    frames(5)
+    assertTrue(scroll.list.isScrollInProgress)
+    change { lastHeight = 160 }
+    frames(90)
+    assertTrue(log.toString(), log.any { it.startsWith("torna in fondo da distanza=80dp") })
+    assertTrue(scroll.follow)
+    assertEquals(0, distance())
+  }
+
+  private fun stopDescent(local: Boolean, touch: Boolean = false, drag: Boolean = false, grow: Boolean = false) {
+    mount(local)
+    change {
+      items += 2
+      lastHeight = 120
+      scroll.revealLatest()
+    }
+    frames(4)
+    if (grow) {
+      change { lastHeight = 230 }
+      frames(2)
+    }
+    val before = requireNotNull(distance())
+    assertTrue("discesa in corso, distanza $before", scroll.list.isScrollInProgress && before > 144)
+    if (touch) {
+      rule.onNodeWithTag(ListTag).performTouchInput {
+        down(center)
+        if (drag) {
+          repeat(6) { moveBy(androidx.compose.ui.geometry.Offset(0f, 20f)); advanceEventTime(32) }
+        } else up()
+      }
+      if (drag) {
+        frames(10)
+        rule.onNodeWithTag(ListTag).performTouchInput { advanceEventTime(500); up() }
+      }
+    } else {
+      change { scope.launch(start = CoroutineStart.UNDISPATCHED) { scroll.list.stopScroll(MutatePriority.UserInput) } }
+    }
+    frames(90)
+    val after = distance()
+    val record = "prima=$before dopo=$after seguito=${scroll.follow} $log"
+    println(record)
+    assertTrue(record, log.none { it.startsWith("torna in fondo") })
+    if (!touch) {
+      assertTrue(record, scroll.follow)
+      assertEquals(record, before, after)
+    } else if (drag) {
+      assertFalse(record, scroll.follow)
+      assertTrue(record, after != null && after > before)
+    } else {
+      assertEquals(record, before, after)
+      assertFalse(record, scroll.follow)
+    }
+  }
+
+  @Test fun engineStopKeepsPosition() = stopDescent(local = false)
+
+  @Test fun userStopKeepsPosition() = stopDescent(local = true)
+
+  @Test fun userStopAfterGrowthStays() = stopDescent(local = true, grow = true)
+
+  @Test fun quickTouchDuringDescent() = stopDescent(local = true, touch = true)
+
+  @Test fun dragDuringDescentStays() = stopDescent(local = true, touch = true, drag = true)
 
   /** DC-1: il dito parte dal fondo e risale a piccoli passi, poi si alza. Resta dove l'ha lasciato. */
   @Test

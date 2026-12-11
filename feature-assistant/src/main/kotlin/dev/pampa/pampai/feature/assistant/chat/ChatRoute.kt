@@ -187,8 +187,8 @@ fun ChatRoute(
   val typingHaptics by viewModel.typingHaptics.collectAsStateWithLifecycle()
   val currentSpeaking by rememberUpdatedState(speaking)
   ReplyHaptics(
-    answering = viewModel.answeringText,
-    events = viewModel.hapticEvents,
+    answering = viewModel.replySamples,
+    events = viewModel.replyEvents,
     typing = typingHaptics,
     speaking = { currentSpeaking },
   )

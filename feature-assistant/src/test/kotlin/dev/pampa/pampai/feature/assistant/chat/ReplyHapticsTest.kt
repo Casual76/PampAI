@@ -32,7 +32,15 @@ import dev.pampa.pampai.feature.assistant.settings.TYPING_HAPTICS_TITLE
 import dev.pampa.pampai.feature.assistant.settings.TypingHapticsRow
 import dev.pampa.pampai.feature.assistant.settings.typingHapticsSubtitle
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import dev.pampa.pampai.core.assistant.runtime.LiveOwner
+import dev.pampa.pampai.core.assistant.tools.Surface
+import io.mockk.coEvery
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.runBlocking
+import org.robolectric.shadows.ShadowLooper
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
@@ -58,7 +66,10 @@ class ReplyHapticsTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-  private val texts = MutableStateFlow<String?>(null)
+  private val texts = MutableStateFlow(ReplySample(ReplyId(), null))
+  private var text: String?
+    get() = texts.value.text
+    set(value) { texts.value = ReplySample(ReplyId(), value) }
   private val events = MutableSharedFlow<FluidHapticEvent>(extraBufferCapacity = 16)
 
   /** Un proprietario di ciclo di vita a mano: per la chat `STOPPED`. */
@@ -88,10 +99,13 @@ class ReplyHapticsTest {
     state: Lifecycle.State = Lifecycle.State.RESUMED,
     window: WindowInfo? = null,
     vm: ChatViewModel? = null,
+    owner: Owner = Owner().also { it.registry.currentState = state },
+    beforeEvent: suspend () -> Unit = {},
+    tickClock: () -> Long = { rule.mainClock.currentTime },
   ): FluidHapticTrace {
     rule.mainClock.autoAdvance = false
     val trace = FluidHapticTrace(clock = { rule.mainClock.currentTime })
-    val owner = Owner().also { it.registry.currentState = state }
+    val delivery = (vm?.replyEvents ?: events.map { ReplyEvent(ReplyId(), it) }).onEach { beforeEvent() }
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         CompositionLocalProvider(
@@ -100,8 +114,10 @@ class ReplyHapticsTest {
           LocalWindowInfo provides (window ?: LocalWindowInfo.current),
         ) {
           ProvideFluidHapticTrace(trace) {
-            ReplyHaptics(answering = vm?.answeringText ?: texts, events = vm?.hapticEvents ?: events, typing = typing, speaking = { speaking }, screenOn = { screenOn },
-              clock = { rule.mainClock.currentTime })
+            ReplyHaptics(
+              answering = vm?.replySamples ?: texts, events = delivery, typing = typing,
+              speaking = { speaking }, screenOn = { screenOn }, clock = tickClock,
+            )
           }
         }
       }
@@ -115,11 +131,11 @@ class ReplyHapticsTest {
     var shown = ""
     repeat(130) { n ->
       shown += "Testo${n % 10} ab "
-      texts.value = shown
+      text = shown
       rule.mainClock.advanceTimeBy(15)
     }
     rule.mainClock.advanceTimeBy(600)
-    texts.value = null
+    text = null
     endEvent?.let { events.tryEmit(it) }
     rule.mainClock.advanceTimeBy(100)
   }
@@ -149,11 +165,11 @@ class ReplyHapticsTest {
   fun shortReplyWithDoneTicks() {
     val trace = mount(typing = TypingHaptics.On)
     val short = "Risposta di prova dopo il limite: il mulino gira anche quando c'e' vento"
-    texts.value = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
+    text = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
     rule.mainClock.advanceTimeBy(32)
-    texts.value = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
+    text = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
     rule.mainClock.advanceTimeBy(16)
-    texts.value = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
+    text = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
     events.tryEmit(FluidHapticEvent.ReplyReady)
     rule.mainClock.advanceTimeBy(1_000)
     val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
@@ -169,11 +185,11 @@ class ReplyHapticsTest {
   fun replyReadyAfterTheTicks() {
     val trace = mount(typing = TypingHaptics.On)
     val short = "Risposta di prova dopo il limite: il mulino gira anche quando c'e' vento"
-    texts.value = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
+    text = replyTextOf(AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, 1))
     rule.mainClock.advanceTimeBy(32)
-    texts.value = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
+    text = replyTextOf(AssistantState.Answering("Domanda", short, ProviderId.GROQ))
     rule.mainClock.advanceTimeBy(16)
-    texts.value = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
+    text = replyTextOf(AssistantState.Done("Domanda", short, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 0L))
     val sentAt = rule.mainClock.currentTime
     events.tryEmit(FluidHapticEvent.ReplyReady)
     rule.mainClock.advanceTimeBy(1_000)
@@ -189,14 +205,14 @@ class ReplyHapticsTest {
       "Domanda", "Una risposta breve arrivata in un solo pezzo.", emptyList(), ProviderId.GROQ,
       AskMode.TEXT, null, emptyList(), 900L,
     )
-    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    ShadowLooper.idleMainLooper()
   }
 
   private fun work(f: ChatVmFixture) {
     f.runtimeState.value = AssistantState.Working(
       "Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT,
     )
-    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    ShadowLooper.idleMainLooper()
     rule.mainClock.advanceTimeBy(32)
   }
 
@@ -232,10 +248,10 @@ class ReplyHapticsTest {
     finish(f)
     rule.mainClock.advanceTimeBy(80)
     f.showConversation(2L)
-    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    ShadowLooper.idleMainLooper()
     rule.mainClock.advanceTimeBy(100)
     f.showConversation(1L)
-    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    ShadowLooper.idleMainLooper()
     rule.mainClock.advanceTimeBy(800)
     assertTrue("cambio chat: ${trace.entries}", trace.entries.isEmpty())
   }
@@ -253,6 +269,206 @@ class ReplyHapticsTest {
     window.focus(true)
     rule.mainClock.advanceTimeBy(800)
     assertTrue("fuoco perso e ripreso: ${trace.entries}", trace.entries.isEmpty())
+  }
+
+  private fun elapse(ms: Long) = rule.mainClock.advanceTimeBy(ms, ignoreFrameDuration = true)
+
+  private fun gapAcrossPause(focus: Boolean) {
+    val window = Window(true)
+    val owner = Owner().also { it.registry.currentState = Lifecycle.State.RESUMED }
+    val trace = mount(typing = TypingHaptics.On, reducedMotion = true, window = window, owner = owner)
+    text = "A"
+    elapse(16)
+    assertEquals(1, trace.count(FluidHapticEvent.FrequentTick))
+    if (focus) window.focus(false) else owner.registry.currentState = Lifecycle.State.STARTED
+    elapse(16)
+    assertEquals(0, texts.subscriptionCount.value)
+    if (focus) window.focus(true) else owner.registry.currentState = Lifecycle.State.RESUMED
+    elapse(32)
+    assertEquals(1, texts.subscriptionCount.value)
+    repeat(12) {
+      text = text + "x"
+      elapse(84)
+    }
+    val times = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    println("fuoco=$focus tick in ms=$times")
+    assertTrue("anche i pezzi nuovi suonano: $times", times.size >= 12)
+    times.zipWithNext().forEach { (a, b) -> assertTrue("meno di 84 ms: $times", b - a >= 84) }
+    times.forEach { start -> assertTrue("oltre 12 in 1 s: $times", times.count { it in start until start + 1_000 } <= 12) }
+  }
+
+  @Test fun focusKeepsTickGap() = gapAcrossPause(focus = true)
+
+  @Test fun lifecycleKeepsTickGap() = gapAcrossPause(focus = false)
+
+  @Test
+  fun queuedQuestionKeepsBothEnds() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    f.vm.onChatVisible()
+    work(f)
+    assertTrue(runBlocking { f.vm.send("Domanda") })
+    val gate = CompletableDeferred<Unit>()
+    var preparing = false
+    coEvery { f.engine.preflight(any()) } coAnswers { preparing = true; gate.await() }
+    finish(f)
+    elapse(80)
+    assertTrue(preparing && f.submitted.isEmpty())
+    gate.complete(Unit)
+    ShadowLooper.idleMainLooper()
+    assertEquals("Domanda", f.submitted.single().question)
+    work(f)
+    elapse(1_000)
+    val second = rule.mainClock.currentTime
+    finish(f) // Stesso testo, altra risposta.
+    elapse(1_000)
+    val ready = trace.entries.filter { it.event == FluidHapticEvent.ReplyReady }
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }
+    println("coda: fini=${ready.map { it.atMillis }} tick=${ticks.map { it.atMillis }}")
+    assertEquals("una fine per risposta: ${trace.entries}", 2, ready.size)
+    assertTrue(ready.first().atMillis < second)
+    assertTrue("nessun residuo, seconda risposta completa", ticks.isNotEmpty() && ticks.all { it.atMillis in second..ready.last().atMillis })
+  }
+
+  private fun partial(f: ChatVmFixture, text: String) {
+    f.runtimeState.value = AssistantState.Answering("Domanda", text, ProviderId.GROQ)
+    ShadowLooper.idleMainLooper()
+  }
+
+  @Test
+  fun returningMidAnswerTicksOnlyNewText() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    partial(f, "Ciao")
+    elapse(600)
+    val count = trace.entries.size
+    assertTrue(count > 0)
+    f.showConversation(2L)
+    ShadowLooper.idleMainLooper()
+    elapse(100)
+    f.showConversation(1L)
+    ShadowLooper.idleMainLooper()
+    elapse(600)
+    assertEquals("testo già letto: ${trace.entries}", count, trace.entries.size)
+    partial(f, "Ciao!")
+    elapse(600)
+    assertEquals(count + 1, trace.count(FluidHapticEvent.FrequentTick))
+  }
+
+  private fun adopt(f: ChatVmFixture, id: Long) {
+    f.active.value = id
+    f.track.value = f.track.value.copy(app = id, owner = LiveOwner(Surface.APP, id))
+    ShadowLooper.idleMainLooper()
+  }
+
+  @Test
+  fun firstIdKeepsPendingTicksAndEnd() {
+    val f = ChatVmFixture(rule.activity, conversationId = null)
+    val trace = mount(vm = f.vm)
+    work(f)
+    partial(f, "Una")
+    elapse(80)
+    adopt(f, 5L)
+    elapse(500)
+    assertTrue(trace.count(FluidHapticEvent.FrequentTick) > 0)
+    finish(f)
+    elapse(600)
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+  }
+
+  @Test
+  fun returnFromEmptyChatKeepsTickGap() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm, typing = TypingHaptics.On, reducedMotion = true)
+    partial(f, "A")
+    elapse(16)
+    f.showConversation(null)
+    ShadowLooper.idleMainLooper()
+    elapse(16)
+    f.showConversation(1L)
+    ShadowLooper.idleMainLooper()
+    elapse(32)
+    assertEquals("ritorno senza colpi", 1, trace.entries.size)
+    partial(f, "AB")
+    elapse(150)
+    val times = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }.map { it.atMillis }
+    assertEquals(2, times.size)
+    assertTrue("distacco dopo il cambio: $times", times.last() - times.first() >= 84)
+  }
+
+  @Test
+  fun firstIdAfterDoneKeepsPendingEnd() {
+    val f = ChatVmFixture(rule.activity, conversationId = null)
+    val trace = mount(vm = f.vm)
+    work(f)
+    finish(f)
+    elapse(80)
+    adopt(f, 5L)
+    elapse(600)
+    assertTrue("testo nuovo: ${trace.entries}", trace.count(FluidHapticEvent.FrequentTick) > 0)
+    assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))
+  }
+
+  private fun lateEnd(sameText: Boolean, returnToA: Boolean = false) {
+    val f = ChatVmFixture(rule.activity)
+    val gate = CompletableDeferred<Unit>()
+    var blocked = false
+    val trace = mount(vm = f.vm, beforeEvent = { blocked = true; gate.await() })
+    work(f)
+    finish(f)
+    elapse(32)
+    assertTrue("fine intercettata prima della consegna", blocked)
+    val text = requireNotNull(f.vm.answeringText.value)
+    f.showConversation(2L)
+    ShadowLooper.idleMainLooper()
+    elapse(32)
+    assertEquals(null, f.vm.answeringText.value)
+    if (returnToA) {
+      f.showConversation(1L)
+      ShadowLooper.idleMainLooper()
+      elapse(32)
+    }
+    if (sameText) {
+      f.runtimeState.value = AssistantState.Idle
+      ShadowLooper.idleMainLooper()
+      adopt(f, 2L)
+      work(f)
+      partial(f, text)
+      elapse(600)
+      assertEquals(text, f.vm.answeringText.value)
+      assertTrue("i tick di B restano", trace.count(FluidHapticEvent.FrequentTick) > 0)
+    }
+    gate.complete(Unit)
+    elapse(700)
+    assertEquals("nessuna fine dalla visita di A: ${trace.entries}", 0, trace.count(FluidHapticEvent.ReplyReady))
+    if (!sameText) assertTrue(trace.entries.isEmpty())
+  }
+
+  @Test fun lateEndInEmptyChatIsSilent() = lateEnd(sameText = false)
+
+  @Test fun lateEndWithIdenticalTextIsSilent() = lateEnd(sameText = true)
+
+  @Test fun lateEndAfterAnotherVisitIsSilent() = lateEnd(sameText = false, returnToA = true)
+
+  @Test
+  fun timeoutClosesOnlyThatReply() {
+    val f = ChatVmFixture(rule.activity)
+    // Il tempo del ticker si ferma, quello della consegna di ReplyReady prosegue.
+    var frozen = true
+    val trace = mount(vm = f.vm, tickClock = { if (frozen) 0L else rule.mainClock.currentTime })
+    work(f)
+    finish(f)
+    elapse(ReplyReadyWaitMillis + 32)
+    assertEquals(FluidHapticEvent.ReplyReady, trace.entries.single().event)
+    frozen = false
+    elapse(600)
+    assertEquals("nessun tick dopo la fine", 1, trace.entries.size)
+    work(f)
+    finish(f)
+    elapse(600)
+    assertTrue(trace.count(FluidHapticEvent.FrequentTick) > 0)
+    assertEquals(2, trace.count(FluidHapticEvent.ReplyReady))
+    assertEquals(FluidHapticEvent.ReplyReady, trace.entries.last().event)
   }
 
   @Test
@@ -282,7 +498,7 @@ class ReplyHapticsTest {
   fun reducedMotionOnTicksAtOnce() {
     val trace = mount(typing = TypingHaptics.On, reducedMotion = true)
     val start = rule.mainClock.currentTime
-    texts.value = "Ciao a te"
+    text = "Ciao a te"
     rule.mainClock.advanceTimeBy(32)
     val first = trace.entries.firstOrNull { it.event == FluidHapticEvent.FrequentTick }?.atMillis
     assertTrue("il primo tick entro due fotogrammi, non dopo 250 ms: $first (da $start)", first != null && first - start <= 32)
@@ -291,11 +507,11 @@ class ReplyHapticsTest {
   /** Giro 1 (Sonnet 7) · La chat che si ricompone a meta' risposta (rotazione, impostazioni) non fa una raffica di tick. */
   @Test
   fun recomposedMidAnswerNoBurst() {
-    texts.value = "Una risposta gia' a meta', con parecchie parole sullo schermo da prima."
+    text = "Una risposta gia' a meta', con parecchie parole sullo schermo da prima."
     val trace = mount()
     rule.mainClock.advanceTimeBy(600)
     assertEquals("niente tick per il testo che c'era gia'", 0, trace.count(FluidHapticEvent.FrequentTick))
-    texts.value = texts.value + " Poi arriva altro."
+    text = text + " Poi arriva altro."
     rule.mainClock.advanceTimeBy(600)
     assertTrue("i pezzi nuovi suonano", trace.count(FluidHapticEvent.FrequentTick) > 0)
   }
@@ -322,7 +538,7 @@ class ReplyHapticsTest {
     var shown = ""
     repeat(40) { n ->
       shown += "Testo${n % 10} ab "
-      texts.value = shown
+      text = shown
       rule.mainClock.advanceTimeBy(15)
     }
     rule.mainClock.advanceTimeBy(600)

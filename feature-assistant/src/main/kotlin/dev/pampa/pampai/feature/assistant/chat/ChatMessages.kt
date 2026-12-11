@@ -279,7 +279,7 @@ internal fun AssistantMessage(
   // nominarlo in un fallimento ("OpenRouter e' al limite"): con la 2.8.0 lo porta anche `Failed`.
   val answering = run?.failure?.provider ?: (live as? AssistantState.Failed)?.provider ?: run?.models?.lastOrNull()?.provider ?: run?.provider
   val text = responseText(message, live)
-  val header = rememberAnswerHeader(live, run, answering, liveSteps, actions.runSteps, story = liveStory)
+  val header = rememberAnswerHeader(live, run, answering, liveSteps, actions.runSteps, story = liveStory, message = message)
   // Finita: nessun lavoro in corso su di lei. Una risposta rimasta aperta su disco senza nessuno
   // che la scriva (l'app chiusa a meta') e' finita anche lei, e ha "Riprova".
   val settled = !busy

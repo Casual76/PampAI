@@ -75,7 +75,7 @@ internal object ChatSteps {
   }
 
   /** Col run la frase è stabile per messaggio, prima di conoscerne l'id si usa la prima. */
-  private fun thinkingStep(seed: Int): AiStatusStep {
+  fun thinkingStep(seed: Int): AiStatusStep {
     val index = AiStatusPhrases.firstThinking(seed)
     return done(AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, PampaiLanguage.TAG), icon = AiStatusPhrases.IconThinking))
   }

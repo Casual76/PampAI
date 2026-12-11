@@ -110,6 +110,31 @@ class StatusRowTest {
   }
 
   @Test
+  fun switchingNeverRestoresFirstCount() {
+    steps = listOf(waitStep(20))
+    mount(rowOnly = true)
+    fun shown() = rule.onNode(SemanticsMatcher.keyIsDefined(FluidAssistantStatusShown), useUnmergedTree = true)
+      .fetchSemanticsNode().config[FluidAssistantStatusShown]
+    for (second in 19 downTo 1) {
+      steps = listOf(waitStep(second))
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      rule.mainClock.advanceTimeBy(1_000)
+      assertTrue("conto a $second: ${shown()}", shown() == waitStep(second).line)
+    }
+    val switch = AssistantState.SwitchingProvider("Domanda", ProviderId.GROQ, ProviderId.GEMINI,
+      dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED)
+    val next = ChatSteps.stepOf(switch) { null }!!
+    steps = steps + next
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    repeat(13) {
+      rule.mainClock.advanceTimeByFrame()
+      val line = shown()
+      assertTrue("fotogramma $it: $line", line == waitStep(1).line || line == next.line)
+    }
+    assertTrue("il cambio è arrivato", shown() == next.line)
+  }
+
+  @Test
   fun phaseChangeKeepsWords() {
     live = AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     steps = listOf(ChatSteps.stepOf(live!!) { null }!!)
