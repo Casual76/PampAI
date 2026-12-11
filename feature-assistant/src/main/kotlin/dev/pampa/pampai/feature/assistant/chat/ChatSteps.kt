@@ -40,7 +40,7 @@ internal object ChatSteps {
    * I passi di una risposta salvata: uno per strumento, con l'app (il pacchetto dal registro degli strumenti, dal nome che
    * la traccia porta: [appPackage]). Gli strumenti di PampAI stessi non hanno un'app: glifo. Un comando rapido, nessun passo.
    *
-   * Correzioni dopo il collaudo sul Tab S9 (riga 6): **una risposta senza strumenti non ha passi**, quindi niente «Ci ho
+   * Correzioni dopo il collaudo sul Tab S9 (riga 6): **una risposta senza strumenti né ragionamento non ha passi**, quindi niente «Ci ho
    * lavorato…» e il posto resta vuoto (§ 4.2). Prima una risposta del solo modello riceveva un passo di ragionamento
    * inventato («Frullo le idee…»): il run non salva il ragionamento, e sopra una risposta rifatta al volo o arrivata dopo
    * 75 s d'attesa si leggeva «Ci ho lavorato meno di un secondo». I passi sono nella forma «fatta» ([done]).
@@ -48,15 +48,13 @@ internal object ChatSteps {
   fun fromRun(run: Run, appPackage: (String) -> String?): List<AiStatusStep> {
     if (run.outcome == LOCAL_OUTCOME || run.outcome == STOPPED_OUTCOME) return emptyList()
     val tools = run.tools.map { trace ->
-      val pkg = trace.app?.let(appPackage)
-      val phrase = AiStatusPhrases.tool(name = trace.name, language = PampaiLanguage.TAG, hasApp = pkg != null, appName = trace.app)
-      done(AiStatusStep(kind = phrase.kind, line = phrase.line, app = pkg, icon = phrase.icon))
+      toolStep(trace.name, trace.app, trace.app?.let(appPackage))
     }
     // Correzioni dopo il collaudo sul Tab S9, giro 2 (decisione dell'orchestratore, § 4.2: il posto resta vuoto solo «senza
     // strumenti **né ragionamento**»). Il run non salva il ragionamento, ma sa se e' entrato il modello che ragiona
     // ([reasoned]): allora **un** passo di pensiero, nella forma fatta. Lo stesso per la ricerca approfondita, che salva il
     // suo run senza strumenti ne' modelli (`acceptResearch`, esito «research»).
-    val thought = if (reasoned(run)) listOf(done(thinkingStep(run))) else emptyList()
+    val thought = if (reasoned(run)) listOf(thinkingStep(run.messageId.hashCode())) else emptyList()
     return (thought + tools).takeLast(AiStatusStep.MaxSteps)
   }
 
@@ -65,10 +63,21 @@ internal object ChatSteps {
     run.outcome == RESEARCH_OUTCOME || run.tierReached == ModelTier.DEEP || run.deepModel != null ||
       run.models.any { it.tier == ModelTier.DEEP }
 
-  /** Il passo di pensiero di una risposta salvata: una frase del ragionamento scelta dall'id del messaggio, sempre la stessa. */
-  private fun thinkingStep(run: Run): AiStatusStep {
-    val index = AiStatusPhrases.firstThinking(run.messageId.hashCode())
-    return AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, PampaiLanguage.TAG), icon = AiStatusPhrases.IconThinking)
+  /** Dopo la tenuta, finché manca il run, bastano i fatti già presenti in Done. */
+  fun fromDone(state: AssistantState.Done): List<AiStatusStep> {
+    val thought = if (state.tierReached == ModelTier.DEEP) listOf(thinkingStep(0)) else emptyList()
+    return (thought + state.toolsUsed.map { toolStep(it) }).takeLast(AiStatusStep.MaxSteps)
+  }
+
+  private fun toolStep(name: String, app: String? = null, pkg: String? = null): AiStatusStep {
+    val phrase = AiStatusPhrases.tool(name = name, language = PampaiLanguage.TAG, hasApp = pkg != null, appName = app)
+    return done(AiStatusStep(kind = phrase.kind, line = phrase.line, app = pkg, icon = phrase.icon))
+  }
+
+  /** Col run la frase è stabile per messaggio, prima di conoscerne l'id si usa la prima. */
+  private fun thinkingStep(seed: Int): AiStatusStep {
+    val index = AiStatusPhrases.firstThinking(seed)
+    return done(AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, PampaiLanguage.TAG), icon = AiStatusPhrases.IconThinking))
   }
 
   /**

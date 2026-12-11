@@ -87,12 +87,23 @@ class FailureRowsTest {
     rule.waitForIdle()
     fun line() = rule.onNodeWithTag(AUTO_RETRY_TAG, useUnmergedTree = true).getUnclippedBoundsInRoot()
     val oneLine = line().height
+    fun cancel() = rule.onNodeWithContentDescription(AUTO_RETRY_CANCEL, useUnmergedTree = true).getUnclippedBoundsInRoot()
+    width = 220
+    rule.waitForIdle()
+    val at220 = cancel()
+    assertTrue("conto a capo su 220 dp", line().height > oneLine * 1.5f)
+    assertTrue("conto nel bordo", line().right <= 221.dp)
+    assertTrue("Annulla sotto il conto", at220.top >= line().bottom)
+    for (seconds in listOf(38, 90, 60, 1, 74)) {
+      left = seconds
+      rule.waitForIdle()
+      assertEquals("Annulla fermo a $seconds s", at220, cancel())
+    }
     width = 150
     rule.waitForIdle()
     val narrow = line()
     assertTrue("a capo: alta ${narrow.height} contro ${oneLine} su una riga", narrow.height > oneLine * 1.5f)
     assertTrue("dentro la riga", narrow.right <= 150.dp + 1.dp)
-    fun cancel() = rule.onNodeWithContentDescription(AUTO_RETRY_CANCEL, useUnmergedTree = true).getUnclippedBoundsInRoot()
     val at74 = cancel()
     left = 38
     rule.waitForIdle()

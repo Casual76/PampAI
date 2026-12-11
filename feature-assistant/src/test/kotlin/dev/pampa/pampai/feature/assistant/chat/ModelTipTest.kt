@@ -161,6 +161,20 @@ class ModelTipTest {
   }
 
   @Test
+  fun oldStyleCopyKeepsTipAndNewChoice() {
+    val f = fixture(answers = 5)
+    val old = f.aiSettings.value.modelStyle
+    f.vm.onModelTipShown(11L)
+    assertTrue(f.aiSettings.value.modelStyle.tipShown)
+    val next = old.copy(freeOnly = false)
+    assertFalse(next.chosen)
+    kotlinx.coroutines.runBlocking { f.vm.applyModelStyle(next).join() }
+    assertEquals(next.copy(tipShown = true), f.aiSettings.value.modelStyle)
+    f.vm.open(2L)
+    assertFalse(f.vm.modelTip.value)
+  }
+
+  @Test
   fun cardButtonsChooseAndDismiss() {
     var chose = 0
     var dismissed = 0

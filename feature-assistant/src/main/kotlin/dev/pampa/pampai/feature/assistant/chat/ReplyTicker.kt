@@ -31,6 +31,7 @@ class ReplyTicker(
   private val due = ArrayDeque<Long>()
   private var seen: String = ""
   private var lastTickAt: Long? = null
+  private var endOfArrival = 0L
 
   /**
    * Il testo della risposta adesso. Se continua quello di prima, contano i caratteri nuovi. Correzioni dopo il collaudo:
@@ -43,6 +44,7 @@ class ReplyTicker(
     seen = text
     if (count == 0) return
     val start = nowMillis + if (immediate) 0L else lagMillis
+    endOfArrival = start + spreadMillis
     val step = if (immediate || count <= 1) 0L else minOf(staggerMillis, spreadMillis / (count - 1).coerceAtLeast(1))
     for (i in 0 until count) due.addLast(start + i * step)
   }
@@ -74,6 +76,9 @@ class ReplyTicker(
     val last = lastTickAt
     if (last != null && nowMillis - last < minGapMillis) return false
     while (due.isNotEmpty() && due.first() <= nowMillis) due.removeFirst()
+    // Su un pezzo lungo il quarto colpo cadrebbe a 250 + 3 × 84 = 502 ms, dopo ReplyReady.
+    // Se non resta spazio nell'arrivo, l'ultimo tick rappresenta anche la coda del pezzo.
+    if (nowMillis + minGapMillis > endOfArrival) due.clear()
     lastTickAt = nowMillis
     return true
   }

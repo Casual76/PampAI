@@ -14,15 +14,21 @@ import kotlinx.coroutines.sync.withLock
  * scritto dalla chat, e il consiglio tornava dopo un riavvio. Qui i due passi stanno sotto un lucchetto solo per tutta
  * l'app, che prendono tutti gli scrittori di PampAI che leggono e riscrivono un campo della scelta.
  *
- * Restano fuori le impostazioni e la scelta guidata (`applyModelStyleNow`, `saveModelStyle`): scrivono una scelta intera
- * fatta dalla persona (`chosen`), e dopo una scelta il consiglio non compare piu', con o senza `tipShown`. Nota per
- * l'engine nel report: un `updateModelStyle { … }` atomico chiuderebbe anche quella finestra.
+ * Anche la guida e le impostazioni possono mandare una copia precedente alla comparsa della card.
+ * La scelta della persona prevale in tutti i campi tranne il segno «gia' mostrato», che non si cancella.
  */
 object ModelStyleEdits {
   private val lock = Mutex()
 
-  /** Rilegge la scelta e la riscrive cambiata da [change], senza che un altro scrittore di PampAI passi in mezzo. */
-  suspend fun update(store: AiSettingsStore, change: (AiModelStyleChoice) -> AiModelStyleChoice) {
-    lock.withLock { store.setModelStyle(change(store.current().modelStyle)) }
+  /** Anche quando [write] applica lo stile ai modelli, il lucchetto copre fino all'ultima scrittura dell'engine. */
+  suspend fun update(
+    store: AiSettingsStore,
+    write: suspend (AiModelStyleChoice) -> Unit = store::setModelStyle,
+    change: (AiModelStyleChoice) -> AiModelStyleChoice,
+  ): AiModelStyleChoice = lock.withLock {
+    val saved = store.current().modelStyle
+    val next = change(saved)
+    write(if (saved.tipShown) next.copy(tipShown = true) else next)
+    saved
   }
 }

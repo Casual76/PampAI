@@ -607,9 +607,10 @@ class ChatViewModel @Inject constructor(
   /**
    * Il testo della risposta che sta arrivando qui (null quando non risponde), senza il freno della lista: per il tick.
    * Correzioni dopo il collaudo (§ «I tick per carattere»): anche il testo finale di `Done` ([replyTextOf]), ma solo dopo uno
-   * stato occupato visto in questa visita ([replyTexts], giro 2): riaprire una chat finita non vibra.
+   * stato occupato visto in questa visita. Lo pubblica il tracker prima del colpo di fine risposta.
    */
-  val answeringText: Flow<String?> = replyTexts(ownedState).distinctUntilChanged()
+  private val replyText = MutableStateFlow<String?>(null)
+  val answeringText: StateFlow<String?> = replyText
 
   /** «Vibrazione mentre scrive» (DC-1b). */
   val typingHaptics: StateFlow<dev.pampa.pampai.core.assistant.settings.TypingHaptics> = pampaiSettings.settings
@@ -795,9 +796,18 @@ class ChatViewModel @Inject constructor(
           val before = if (switched) null else previous
           restartTick?.cancel()
           restartTick = null
-          // L'engine da' un `WaitTick` a ogni secondo d'attesa: decisione del 10/12, uno quando comincia e uno quando Aria
-          // riprova ([waitTicks]).
-          val events = tracker.onState(current).filter { it != FluidHapticEvent.WaitTick }
+          // Un solo osservatore per testo e fine. Rientrare su Idle → Done e' silenzioso anche
+          // quando l'id della chat non cambia. Un secondo Done non interrompe i tick in corso.
+          val completedHere = current is AssistantState.Done && before?.isBusy == true
+          replyText.value = when {
+            current !is AssistantState.Done || completedHere -> replyTextOf(current)
+            before is AssistantState.Done -> replyText.value
+            else -> null
+          }
+          // I due colpi dell'attesa li decide waitTicks, non il conto al secondo dell'engine.
+          val events = tracker.onState(current).filterNot {
+            it == FluidHapticEvent.WaitTick || (it == FluidHapticEvent.ReplyReady && !completedHere)
+          }
           if (!first && !switched) {
             events.forEach { emitHaptic(it) }
             // Il tick «Aria riprova» e' gia' suonato quando la richiesta e' ripartita: il primo stato dopo l'attesa non lo

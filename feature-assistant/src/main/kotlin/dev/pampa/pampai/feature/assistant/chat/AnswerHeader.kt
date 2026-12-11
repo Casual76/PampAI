@@ -65,8 +65,8 @@ internal sealed interface AnswerHeaderState {
     override val slot = 0
   }
 
-  /** A risposta finita: i passi ricostruiti dal [run], chiusi, con il tempo di lavoro. */
-  data class Steps(val run: Run, val steps: List<AiStatusStep>, val workMillis: Long?) : AnswerHeaderState {
+  /** A risposta finita, i passi e il tempo del run o, in attesa, della risposta viva. */
+  data class Steps(val steps: List<AiStatusStep>, val workMillis: Long?) : AnswerHeaderState {
     override val slot = 1
   }
 
@@ -115,8 +115,8 @@ internal fun rememberAnswerHeader(
   }
   val memo = remember { StatusMemo() }
   if (status != null) memo.last = status
-  val awaitingRun = live is AssistantState.Done && run == null
-  var holdOver by remember { mutableStateOf(false) }
+  val awaitingRun = live is AssistantState.Done && run == null && story
+  var holdOver by remember(awaitingRun) { mutableStateOf(false) }
   LaunchedEffect(awaitingRun) {
     if (!awaitingRun) return@LaunchedEffect
     delay(RunHoldMillis)
@@ -124,10 +124,17 @@ internal fun rememberAnswerHeader(
   }
   // Giro 2: i passi si chiedono al run e basta (una ricerca approfondita non ha strumenti ne' modelli, ma ha il suo passo).
   val saved = if (status == null && run != null) remember(run) { runSteps(run) } else emptyList()
+  val last = memo.last
   return when {
     status != null -> status
-    saved.isNotEmpty() -> AnswerHeaderState.Steps(run!!, saved, run.durationMillis)
-    awaitingRun && story && !holdOver -> memo.last?.copy(live = live) ?: AnswerHeaderState.None
+    saved.isNotEmpty() -> AnswerHeaderState.Steps(saved, run!!.durationMillis)
+    awaitingRun && !holdOver && last != null -> last.copy(live = live)
+    // La bolla della chat nuova può restare viva oltre i 400 ms. Chiudere qui il posto
+    // del ragionamento farebbe risalire il testo di 48 dp, per poi riabbassarlo col run.
+    awaitingRun && live is AssistantState.Done -> {
+      val completed = remember(live) { ChatSteps.fromDone(live) }
+      if (completed.isEmpty()) AnswerHeaderState.None else AnswerHeaderState.Steps(completed, live.durationMillis)
+    }
     else -> AnswerHeaderState.None
   }
 }

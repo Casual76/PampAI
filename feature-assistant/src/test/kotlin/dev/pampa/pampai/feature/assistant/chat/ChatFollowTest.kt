@@ -152,6 +152,15 @@ class ChatFollowTest {
     assertFalse("seguito spento", scroll.follow)
     frames(60)
     assertEquals("resta", d, distance())
+    change { lastHeight = 310 }
+    frames(60)
+    assertEquals("la crescita resta sotto", d!! + with(rule.density) { 110.dp.roundToPx() }, distance())
+    assertFalse(scroll.follow)
+    assertTrue("nessun recupero dopo la risalita", log.none { it.startsWith("torna in fondo") })
+    change { scroll.revealLatest() }
+    frames(120)
+    assertTrue("un invio riaggancia", scroll.follow)
+    assertEquals(0, distance())
   }
 
   /** Il registro della `debug`: il seguito, la distanza, la crescita, chi ha scorso, e mai testo dei messaggi. */

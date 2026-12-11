@@ -69,8 +69,14 @@ class ReplyHapticsTest {
 
   /** D7 · Una finestra finta: il fuoco si cambia a mano, come quando in schermo diviso si tocca l'altra app. */
   private class Window(focused: Boolean) : WindowInfo {
-    var focused by mutableStateOf(focused)
+    private var focused by mutableStateOf(focused)
     override val isWindowFocused: Boolean get() = focused
+
+    fun focus(value: Boolean) {
+      focused = value
+      // A orologio fermo la finestra finta deve notificare anche gli osservatori di snapshotFlow.
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
   }
 
   /** [window] nullo: la finestra vera dell'attivita' di Robolectric (a fuoco). */
@@ -81,6 +87,7 @@ class ReplyHapticsTest {
     screenOn: Boolean = true,
     state: Lifecycle.State = Lifecycle.State.RESUMED,
     window: WindowInfo? = null,
+    vm: ChatViewModel? = null,
   ): FluidHapticTrace {
     rule.mainClock.autoAdvance = false
     val trace = FluidHapticTrace(clock = { rule.mainClock.currentTime })
@@ -93,7 +100,7 @@ class ReplyHapticsTest {
           LocalWindowInfo provides (window ?: LocalWindowInfo.current),
         ) {
           ProvideFluidHapticTrace(trace) {
-            ReplyHaptics(answering = texts, events = events, typing = typing, speaking = { speaking }, screenOn = { screenOn },
+            ReplyHaptics(answering = vm?.answeringText ?: texts, events = vm?.hapticEvents ?: events, typing = typing, speaking = { speaking }, screenOn = { screenOn },
               clock = { rule.mainClock.currentTime })
           }
         }
@@ -177,6 +184,77 @@ class ReplyHapticsTest {
     assertTrue("al piu' mezzo secondo dopo l'evento: ${ready - sentAt} ms", ready - sentAt <= ReplyReadyWaitMillis + 20)
   }
 
+  private fun finish(f: ChatVmFixture) {
+    f.runtimeState.value = AssistantState.Done(
+      "Domanda", "Una risposta breve arrivata in un solo pezzo.", emptyList(), ProviderId.GROQ,
+      AskMode.TEXT, null, emptyList(), 900L,
+    )
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+  }
+
+  private fun work(f: ChatVmFixture) {
+    f.runtimeState.value = AssistantState.Working(
+      "Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT,
+    )
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    rule.mainClock.advanceTimeBy(32)
+  }
+
+  @Test
+  fun idleToDoneIsSilentInTrace() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    finish(f)
+    rule.mainClock.advanceTimeBy(1_000)
+    assertTrue("rientro: ${trace.entries}", trace.entries.isEmpty())
+  }
+
+  @Test
+  fun workingDirectToDoneTicksBeforeReady() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    work(f)
+    val sentAt = rule.mainClock.currentTime
+    finish(f)
+    rule.mainClock.advanceTimeBy(1_000)
+    val ticks = trace.entries.filter { it.event == FluidHapticEvent.FrequentTick }
+    val ready = trace.entries.single { it.event == FluidHapticEvent.ReplyReady }
+    assertTrue("mancano i tick: ${trace.entries}", ticks.isNotEmpty())
+    assertTrue("ordine: ${trace.entries}", trace.entries.last() == ready && ticks.last().atMillis <= ready.atMillis)
+    assertTrue("ritardo: ${ready.atMillis - sentAt} ms", ready.atMillis - sentAt <= 500L)
+  }
+
+  @Test
+  fun changingChatCancelsPendingHaptics() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    work(f)
+    finish(f)
+    rule.mainClock.advanceTimeBy(80)
+    f.showConversation(2L)
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    rule.mainClock.advanceTimeBy(100)
+    f.showConversation(1L)
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    rule.mainClock.advanceTimeBy(800)
+    assertTrue("cambio chat: ${trace.entries}", trace.entries.isEmpty())
+  }
+
+  @Test
+  fun focusLossCancelsPendingHaptics() {
+    val window = Window(true)
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm, window = window)
+    work(f)
+    finish(f)
+    rule.mainClock.advanceTimeBy(80)
+    window.focus(false)
+    rule.mainClock.advanceTimeBy(80)
+    window.focus(true)
+    rule.mainClock.advanceTimeBy(800)
+    assertTrue("fuoco perso e ripreso: ${trace.entries}", trace.entries.isEmpty())
+  }
+
   @Test
   fun offSilencesTicksNotTheEnd() {
     val trace = mount(typing = TypingHaptics.Off)
@@ -249,7 +327,7 @@ class ReplyHapticsTest {
     }
     rule.mainClock.advanceTimeBy(600)
     assertEquals("senza il fuoco nessun tick", 0, trace.count(FluidHapticEvent.FrequentTick))
-    window.focused = true
+    window.focus(true)
     answer()
     assertTrue("col fuoco i pezzi nuovi ticcano", trace.count(FluidHapticEvent.FrequentTick) > 0)
     assertEquals(1, trace.count(FluidHapticEvent.ReplyReady))

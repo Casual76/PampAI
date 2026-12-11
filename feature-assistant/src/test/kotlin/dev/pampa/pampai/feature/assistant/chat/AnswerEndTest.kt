@@ -142,6 +142,44 @@ class AnswerEndTest {
     assertSame("dopo la tenuta", writing, textTop())
   }
 
+  /** Se il run tarda oltre la tenuta, la bolla viva non deve perdere i 48 dp del ragionamento. */
+  @Test
+  fun deepInNewChatKeepsFirstLineAfterHold() {
+    live = answering().copy(tier = ModelTier.DEEP)
+    story = ChatSteps.storyOf(live!!)
+    steps = listOfNotNull(ChatSteps.stepOf(live!!) { null })
+    mountNew()
+    advance(1_000)
+    val writing = textTop()
+    live = done(ModelTier.DEEP)
+    steps = emptyList()
+    advance(100)
+    assertSame("a Done", writing, textTop())
+    advance(1_000)
+    assertSame("dopo i 400 ms", writing, textTop())
+    assertEquals(1, rule.onAllNodes(hasContentDescription("Ci ho lavorato", substring = true)).fetchSemanticsNodes().size)
+  }
+
+  @Test
+  fun researchKeepsFirstLineUntilLateRun() {
+    live = AssistantState.Working("Domanda", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    steps = listOfNotNull(ChatSteps.stepOf(live!!) { null })
+    mountSaved()
+    advance(500)
+    live = done(tools = listOf("fonti_leggi"))
+    story = ChatSteps.storyOf(live!!)
+    message = message.copy(text = answer, status = MessageStatus.DONE)
+    steps = emptyList()
+    advance(100)
+    val atDone = textTop()
+    advance(1_000)
+    assertSame("prima del run", atDone, textTop())
+    run = savedRun().copy(outcome = "research", chatModel = null, tierReached = null, models = emptyList())
+    advance(1_000)
+    assertSame("col run di ricerca", atDone, textTop())
+    assertEquals(1, rule.onAllNodes(hasContentDescription("Ci ho lavorato", substring = true)).fetchSemanticsNodes().size)
+  }
+
   /**
    * `Working → Done` senza `Answering`, come sul Tab: col modello che ragiona la riga di stato c'e' finche' lavora, poi il
    * blocco «Ci ho lavorato», alto uguale, quindi il testo arrivato a `Done` non si muove quando arriva il run.

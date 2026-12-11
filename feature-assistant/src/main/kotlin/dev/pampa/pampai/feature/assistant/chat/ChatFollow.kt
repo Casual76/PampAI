@@ -33,7 +33,8 @@ import kotlinx.coroutines.launch
  * ancora. Il seguito non si spegne affatto: mentre l'engine scorre la sua `collect` e' ferma e `FluidFollowRule.decide` non
  * riceve campioni. (La causa del giro 1, «il seguito spento dallo scorrimento dell'engine», era sbagliata.)
  *
- * La regola di PampAI, una sola: **a lista ferma, col seguito acceso e a piu' di 48 dp dal fondo, si torna in fondo.**
+ * PampAI recupera solo il residuo di una discesa appena terminata, a lista ferma, col seguito acceso e oltre i 48 dp.
+ * Una risalita istantanea non e' una crescita. R36 puo' ancora inseguirla nella sua collect (report § 15.1).
  * Agisce solo col seguito acceso, quindi non tocca chi ha scorso in su: col dito, la rotella, il trackpad, le azioni e il
  * focus di TalkBack, la tastiera e il tocco sul titolo la lista scorre dentro `scroll {}` (`isScrollInProgress` vero), e
  * l'engine spegne il seguito appena, scorrendo, si e' a piu' di 48 dp dal fondo (DC-1: chi risale resta dov'e').
@@ -96,9 +97,19 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
     var last: FollowSample? = null
     var lastFollow: Boolean? = null
     var ownJump = false
-    snapshotFlow { FollowSample(list.isScrollInProgress, list.distanceToEnd(), list.layoutInfo.totalItemsCount) }.collect { s ->
+    fun sample() = FollowSample(
+      list.isScrollInProgress, list.distanceToEnd(), list.layoutInfo.totalItemsCount,
+      list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
+    )
+    var descending = false
+    snapshotFlow { sample() }.collect { s ->
       val before = last
       last = s
+      if (before == null || !before.scrolling) descending = false
+      if (before != null && s.count == before.count && (s.scrolling || before.scrolling)) {
+        if (s.isAbove(before)) descending = false
+        if (before.isAbove(s)) descending = true
+      }
       val write: ((String) -> Unit)? = log
       if (write != null) {
         val follow = scroll.follow
@@ -111,6 +122,7 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
           before == null -> write("inizio seguito=${onOff(follow)} distanza=${dp(s.distance)} item=${s.count}")
           s.scrolling && !before.scrolling -> write("scorre chi=$who seguito=${onOff(follow)} distanza=${dp(s.distance)}")
           !s.scrolling && before.scrolling -> write("fermo seguito=${onOff(follow)} distanza=${dp(s.distance)}")
+          !s.scrolling && s.count == before.count && s.isAbove(before) -> write("risalita seguito=${onOff(follow)} distanza=${dp(s.distance)}")
           !s.scrolling && s.distance != null && before.distance != null && s.distance > before.distance ->
             write("crescita=${dp(s.distance - before.distance)} seguito=${onOff(follow)} distanza=${dp(s.distance)}")
           s.count != before.count -> write("item=${s.count} seguito=${onOff(follow)} distanza=${dp(s.distance)}")
@@ -119,11 +131,14 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
         lastFollow = follow
       }
       ownJump = false
+      if (!descending || before?.scrolling != true) return@collect
       if (!FollowAtRestRule.shouldReturn(scroll.positioned, scroll.follow, s.scrolling, s.distance, slack)) return@collect
       // Un fotogramma, perche' l'engine guardi lo stesso campione per primo: un dito appena alzato ha gia' spento il seguito.
       withFrameNanos { }
-      val distance = list.distanceToEnd()
-      if (!FollowAtRestRule.shouldReturn(scroll.positioned, scroll.follow, list.isScrollInProgress, distance, slack)) return@collect
+      val now = sample()
+      if (now.isAbove(s) || now.count != s.count) return@collect
+      val distance = now.distance
+      if (!FollowAtRestRule.shouldReturn(scroll.positioned, scroll.follow, now.scrolling, distance, slack)) return@collect
       log?.let { it("torna in fondo da distanza=${dp(distance)} (seguito acceso, lista ferma)") }
       ownJump = true
       try {
@@ -138,4 +153,6 @@ internal fun ChatFollow(scroll: FluidChatScroll) {
 
 private fun onOff(follow: Boolean) = if (follow) "acceso" else "spento"
 
-private data class FollowSample(val scrolling: Boolean, val distance: Int?, val count: Int)
+private data class FollowSample(val scrolling: Boolean, val distance: Int?, val count: Int, val index: Int, val offset: Int) {
+  fun isAbove(other: FollowSample): Boolean = index < other.index || (index == other.index && offset < other.offset)
+}

@@ -191,7 +191,7 @@ class StatusRowTest {
     androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
     var arrivedAt: Int? = null
     for (t in 1..12) {
-      rule.mainClock.advanceTimeBy(50)
+      rule.mainClock.advanceTimeBy(50, ignoreFrameDuration = true)
       if (arrivedAt == null && shown.last().kind == waitStep(1).kind && shown.last().icon == waitStep(1).icon) arrivedAt = t * 50
       seconds--
       input = listOf(a, waitStep(seconds))
