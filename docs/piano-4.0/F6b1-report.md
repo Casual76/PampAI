@@ -1567,3 +1567,17 @@ La precedente compilazione `pampai-6b1-r5-apk` (630 s, PASS) è archiviata separ
 `D:\pampai-build\f12-6b1\evidence\apk-4cef68b`. Il ricontrollo visivo del terzo giro è
 assegnato all'emulatore `Pampa_Tablet` con gli hash della tabella. Gli esiti sul Tab S9 del
 10 dicembre si riferiscono alla versione del primo collaudo.
+
+### 17.3 Ricontrollo visivo bloccato l'11 dicembre
+
+L'emulatore Android 15 si è spento due volte subito dopo «Lo faccio dopo, dalle impostazioni».
+Anche dopo l'unico recupero, T3 ha restituito `device 'emulator-5556' not found` e ha rilevato
+l'emulatore spento. Mancano i registri del momento dell'arresto. La causa resta sconosciuta.
+
+I due hash coincidono con il § 17.2. È stata installata soltanto la debug. La chat non è stata
+raggiunta. Restano da verificare la posizione delle azioni, il conto, il rientro, il testo,
+le richieste di vibrazione e il comportamento della variante R8. Il copione è stato spento,
+la chiave finta rimossa, il pacchetto disinstallato e il lucchetto rilasciato.
+
+Il [verbale del ricontrollo](revisioni/F6b1-qa-emulatore-tablet-giro3.md) riporta tempi, limiti
+e prove del ripristino. La sottofase resta aperta prima dell'unione a `main`.
