@@ -105,14 +105,41 @@ class ChatStepsTest {
   }
 
   /**
+   * Correzioni dopo il collaudo sul Tab S9, giro 2 (decisione dell'orchestratore, § 4.2) · Il posto resta vuoto solo senza
+   * strumenti **ne' ragionamento**: col modello che ragiona (`tierReached` DEEP, o `deepModel`) un passo di pensiero; la
+   * ricerca approfondita (esito «research», senza strumenti ne' modelli) ha il suo blocco. Lo stato vivo dice lo stesso.
+   */
+  @Test
+  fun reasoningAndResearchKeepTheBlock() {
+    val deep = run(tools = emptyList()).copy(tierReached = ModelTier.DEEP, deepModel = "modello-che-ragiona")
+    val thought = ChatSteps.fromRun(deep) { null }.single()
+    assertEquals(AiStatusPhrases.IconThinking, thought.icon)
+    assertFalse("nella forma fatta", thought.line.endsWith("…"))
+    assertEquals("anche solo col modello profondo salvato", 1, ChatSteps.fromRun(run(tools = emptyList()).copy(deepModel = "modello-che-ragiona")) { null }.size)
+    val research = run(tools = emptyList()).copy(outcome = ChatSteps.RESEARCH_OUTCOME, chatModel = null, tierReached = null, models = emptyList())
+    assertFalse("la ricerca non ha modelli ne' strumenti salvati", runHasSteps(research))
+    assertEquals("ma ha il suo blocco", 1, ChatSteps.fromRun(research) { null }.size)
+    val both = deep.copy(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, "")))
+    assertEquals("ragionamento e strumento", 2, ChatSteps.fromRun(both) { null }.size)
+    // Lo stato vivo: la stessa regola prima che il run arrivi.
+    assertTrue(ChatSteps.storyOf(AssistantState.Answering("Domanda", "x", ProviderId.GROQ, ModelTier.DEEP)))
+    assertFalse(ChatSteps.storyOf(AssistantState.Answering("Domanda", "x", ProviderId.GROQ)))
+    assertTrue(ChatSteps.storyOf(AssistantState.Done("Domanda", "x", emptyList(), ProviderId.GROQ, dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, null, listOf("fonti_leggi"), 1L)))
+  }
+
+  /**
    * Correzioni dopo il collaudo (riga 7) · Un passo di una risposta finita non dice «sto lavorando»: niente puntini in coda,
    * e un ragionamento senza riassunto ha il glifo come gli altri passi senza app.
    */
   @Test
   fun finishedStepsReadAsDone() {
-    val thinking = AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(0, "it"), icon = AiStatusPhrases.IconThinking)
+    // Giro 2: la strada vera, il passo di pensiero di una risposta salvata del modello che ragiona.
+    val deep = run(tools = emptyList()).copy(tierReached = ModelTier.DEEP, deepModel = "modello-che-ragiona")
+    val index = AiStatusPhrases.firstThinking(deep.messageId.hashCode())
+    val thinking = AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, "it"), icon = AiStatusPhrases.IconThinking)
     assertTrue(thinking.line.endsWith("…"))
-    val done = ChatSteps.done(thinking)
+    val done = ChatSteps.fromRun(deep) { null }.single()
+    assertEquals(ChatSteps.done(thinking), done)
     assertFalse("senza puntini: ${done.line}", done.line.endsWith("…") || done.line.endsWith("."))
     assertFalse("disegnato con l'icona, come gli strumenti", done.thinking)
     assertEquals(AiStatusPhrases.IconThinking, done.icon)

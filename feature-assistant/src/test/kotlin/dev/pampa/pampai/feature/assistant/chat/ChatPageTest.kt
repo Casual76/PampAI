@@ -178,7 +178,9 @@ class ChatPageTest {
   @Test
   fun followBottomRunsOnTheScreenList() {
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
-    assertTrue("val listState = scroll.list" in page && "FluidFollowBottom(scroll)" in page)
+    assertTrue("val listState = scroll.list" in page && "ChatFollow(scroll)" in page)
+    val follow = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatFollow.kt").readText()
+    assertTrue("il seguito dell'engine dentro ChatFollow", "FluidFollowBottom(scroll)" in follow)
     val screen = page.substringAfter("FluidScreen(")
     assertTrue("la lista di FluidChatScroll, non una nuova", "listState = listState," in screen.substringBefore("toolbar ="))
     assertTrue("il primo fotogramma e' gia' in fondo", ".drawWithContent { if (scroll.positioned) drawContent() }" in screen.substringBefore("toolbar ="))
@@ -292,33 +294,6 @@ class ChatPageTest {
       { partial -> AssistantState.Failed("Quante pale ha un mulino?", dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED, error, 420, partial, provider = ProviderId.GROQ) },
       dev.antigravity.fluidengine.ai.orchestrator.FailureKind.RATE_LIMITED,
     )
-  }
-
-  /**
-   * Riga 2 · La causa, nella regola pura dell'engine: mentre scorre lui (il salto animato in fondo) una crescita di piu' di
-   * 48 dp spegne il seguito, e finito lo scorrimento resta spento. Il ripiego di PampAI lo riaccende solo se nessun dito ha
-   * trascinato la lista.
-   */
-  @Test
-  fun followLostByEngineScrollIsRestored() {
-    val slack = 144 // 48 dp a xxhdpi
-    val engine = dev.antigravity.fluidengine.aiui.chat.FluidFollowRule
-    // L'engine scorre in fondo; intanto la risposta fallita cresce di due file di tasti (~110 dp).
-    val during = engine.decide(follow = true, scrolling = true, distance = 330, newItems = false, grew = true, revealed = false, slackPx = slack)
-    assertFalse("l'engine spegne il seguito da solo", during.follow)
-    val after = engine.decide(follow = during.follow, scrolling = false, distance = 330, newItems = false, grew = false, revealed = false, slackPx = slack)
-    assertFalse("e finito lo scorrimento resta spento", after.follow)
-    // Il ripiego: nessun dito, quindi a scorrimento finito si torna in fondo.
-    val repair = FollowRepairRule()
-    assertFalse(repair.sample(follow = true, scrolling = true, distance = 40, slackPx = slack))
-    assertFalse("mentre scorre aspetta", repair.sample(follow = false, scrolling = true, distance = 330, slackPx = slack))
-    assertTrue("finito lo scorrimento riaccende", repair.sample(follow = false, scrolling = false, distance = 330, slackPx = slack))
-    // Con un dito vero, no.
-    val finger = FollowRepairRule()
-    finger.sample(follow = true, scrolling = false, distance = 0, slackPx = slack)
-    finger.onDrag()
-    assertFalse(finger.sample(follow = false, scrolling = true, distance = 900, slackPx = slack))
-    assertFalse("il dito che risale resta dov'e'", finger.sample(follow = false, scrolling = false, distance = 900, slackPx = slack))
   }
 
   private fun context() = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()

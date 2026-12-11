@@ -172,4 +172,32 @@ class StatusRowTest {
     assertTrue("il primo passo passa subito", sameStep(emptyList(), listOf(a)))
     assertFalse("un passo nuovo aspetta", sameStep(listOf(a), listOf(a, b)))
   }
+
+  /**
+   * Giro 2 (N3) · Un passo nuovo arriva alla riga 120 ms dopo essere comparso anche se le sue parole cambiano ogni 50 ms (il
+   * conto di un'attesa che parte): il ritardo si conta dal passo nuovo, non da ogni cambio di parole.
+   */
+  @Test
+  fun newStepWithFastWordsArrives() {
+    val a = AiStatusStep(AiStatusPhrases.KindThinking, "Frullo le idee…", icon = AiStatusPhrases.IconThinking)
+    var input by mutableStateOf(listOf(a))
+    var shown: List<AiStatusStep> = emptyList()
+    rule.mainClock.autoAdvance = false
+    rule.setContent { shown = rememberSteadySteps(input) }
+    rule.mainClock.advanceTimeBy(200)
+    assertTrue(shown.last() == a)
+    var seconds = 30
+    input = listOf(a, waitStep(seconds))
+    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    var arrivedAt: Int? = null
+    for (t in 1..12) {
+      rule.mainClock.advanceTimeBy(50, ignoreFrameDuration = true)
+      if (arrivedAt == null && shown.last().kind == waitStep(1).kind && shown.last().icon == waitStep(1).icon) arrivedAt = t * 50
+      seconds--
+      input = listOf(a, waitStep(seconds))
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+    }
+    assertTrue("il passo nuovo arriva fra 120 e 200 ms, non mai: $arrivedAt", arrivedAt != null && arrivedAt in 120..200)
+    assertTrue("e poi le sue parole passano subito: ${shown.last().line}", shown.last().line.contains("${seconds + 1} s") || shown.last().line.contains("$seconds s"))
+  }
 }

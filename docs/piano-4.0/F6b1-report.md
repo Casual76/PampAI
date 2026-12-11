@@ -943,6 +943,8 @@ sulla pagina del punto 2 (vedi sotto).
   la pagina deve partire corta (con la lista lunga il salto in fondo cade dentro la misura, `performMeasureAndLayout called
   during measure layout`), e cosi' non si riproduce la crescita durante il salto animato dopo l'invio. Restano come
   guardia del fondo. **Da ricontrollare sul Tab** (C9, C10, C12).
+- **Giro 2:** questa causa era sbagliata e il ripiego rompeva la DC-1 (chi risaliva col dito dal fondo, o senza dito,
+  veniva riportato giu'). `ChatFollowRepair.kt` e' tolto; la causa vera e la regola nuova sono nel § 15.1.
 
 **3 · La frase del limite del giorno che cambia da sola (riga 3).**
 - *Causa:* `FailureDetail`/`FailureJson` non salvavano l'attesa. Da salvata `AriaFailures.classify(kind, detail)` dava
@@ -1040,10 +1042,22 @@ sulla pagina del punto 2 (vedi sotto).
    (una dissolvenza incrociata, o la nuova che compare subito quando e' lo stesso passo con parole nuove), invece di
    `key(text)` con l'arrivo da vuoto. Allora PampAI toglie `WorkingSteps` (il moto ridotto locale) e torna ad avere
    l'apertura animata e la pulsazione del glifo.
-2. **`FluidFollowRule.decide`**: lo scorrimento dell'engine (`toEnd` animato) non dovrebbe contare come il dito. Per
-   esempio un segno «sto scorrendo io» in `FluidFollowBottom`, o `DragInteraction` al posto di `isScrollInProgress`.
-   Allora PampAI toglie `ChatFollowRepair.kt`. Serve anche una prova dell'engine con una crescita di oltre 48 dp durante
-   `toEnd` (richiesta di prova P-45).
+2. **`FluidFollowBottom`, lo scorrimento animato in fondo (`toEnd`)** — *corretta nel giro 2 (§ 15.1): la causa scritta qui
+   prima era sbagliata.* `toEnd` gira dentro la `collect` e fa `animateScrollBy(distanza)` con la distanza **dell'inizio**.
+   Se intanto la risposta cresce (lo slot delle azioni, una o due file di tasti), quella crescita resta fuori dalla corsa;
+   finita la corsa `lastDistance = list.distanceToEnd()` prende il residuo come nuova base, quindi al campione dopo `grew` e'
+   falso e il seguito, **ancora acceso**, non fa niente: la lista resta sopra il fondo di quel residuo (110 dp nella prova)
+   finche' la risposta non cresce di nuovo. Il seguito non si spegne affatto: mentre `toEnd` scorre, `decide` non riceve
+   campioni. Basterebbe, finito `toEnd`, ricontrollare la distanza e ripartire (o inseguire la crescita durante la corsa,
+   come fa `ChaseGrowth`), senza prendere il residuo come base. Allora PampAI toglie la sua regola a lista ferma
+   (`ChatFollow.kt`). Serve una prova dell'engine con una crescita durante `toEnd` (richiesta di prova P-45).
+   Due cose vicine, viste nel giro 2: (a) uno scorrimento che non passa da `scroll {}` (`dispatchRawDelta`) o che finisce
+   nello stesso fotogramma (`scrollToItem` dell'azione «scorri all'elemento» di TalkBack) l'engine lo vede a lista ferma
+   col seguito acceso: la distanza cresciuta e' presa per crescita (`ChaseGrowth`) e l'ultimo item uscito di vista per un
+   item lontano (`ScrollToEnd`), e la lista torna in fondo. La rotella, il trackpad, le azioni avanti/indietro e il focus di
+   TalkBack, la tastiera e il tocco sul titolo invece passano da `scroll {}` e spengono il seguito. L'engine dovrebbe
+   distinguere lo spostamento della posizione (l'indice e lo scarto del primo item) dalla crescita del contenuto. (b) un
+   dito che passa i 48 dp nello stesso fotogramma in cui si alza ha lo stesso esito (caso raro).
 3. **`AiStatusPhrases`**: una forma «fatta» delle frasi per le risposte finite («Ho cercato gli strumenti», «Ho letto il
    meteo»), e un'icona per i passi di pensiero senza riassunto nella sequenza aperta. Oggi PampAI toglie solo i puntini
    (`ChatSteps.done`).
@@ -1081,3 +1095,239 @@ manifest o lo schema. I nomi `@Test` nuovi stanno sotto i 50 caratteri (il piu' 
 - Fuori perimetro, come da brief: «Riprova» con la chiave rifiutata, gli spazi della card, la frase rossa, il contatore
   delle versioni, lo scorrimento di «Rigenera» e l'`Error` fuso col `WaitTick` (`.6b2`/`.6b3`); gli apostrofi nelle
   impostazioni (`.9`).
+
+## 15. Correzioni, giro 2
+
+Il lavoro di Claude Opus 5.5 era già nel commit locale `eb16f5b`, con il verbale ancora fuori dal commit.
+Codex GPT-6.3 Astra ha ripreso quel lavoro sullo stesso ramo a partire dalla base pubblicata `0ba2ed5`.
+Il primo implementatore ha registrato le mutazioni in `pampai-6b1-giro2-mut3`. Ripristinando punto per punto
+il comportamento di `0ba2ed5`, le prove nuove o riscritte hanno rilevato le regressioni. Fa eccezione
+`LiveVisitTest.failedAtTakenOnceInViewModel`, che esercita un campo nuovo. Sul comportamento precedente cade
+`AnswerEndTest.dayReturnKeptWhenRowRecomposes`. Nella ripresa sono stati conservati quei riscontri e aggiunte
+le verifiche dei casi rimasti scoperti (§ 15.4).
+
+### 15.1 Il bloccante: il seguito del fondo (riga 2 del collaudo)
+
+**Cosa rompeva il ripiego del giro 1.** `FollowRepairRule` azzerava `touched` appena la lista era a meno di 48 dp dal fondo,
+anche col dito ancora giù. Chi partiva dal fondo e trascinava in su a piccoli passi passava prima sotto i 48 dp
+(`touched` falso), poi il seguito si spegneva «senza dito» e, alzato il dito, il ripiego lo riportava giù. Lo stesso con
+tutto quello che non emette `DragInteraction`: la rotella, il trackpad, le azioni e il focus di TalkBack, la tastiera, il
+tocco sul titolo. La prova del giro 1 non lo vedeva perché saltava da 0 a 900 px in un passo.
+
+**La causa vera** (`engine/…/FluidFollowBottom.kt`, verificata con il registro nella prova): lo scorrimento animato in fondo
+dopo l'invio (`toEnd`) gira **dentro** la `collect` e scorre della distanza misurata all'inizio (`animateScrollBy`). La
+crescita della risposta durante la corsa (lo slot delle azioni, la seconda fila di tasti) resta fuori; finita la corsa la
+distanza che resta diventa la base (`lastDistance`), quindi non conta come crescita, e il seguito è **ancora acceso**. La
+lista resta sopra il fondo del residuo. Il registro della prova lo mostra: `scorre chi=senza dito … seguito=acceso`, poi
+`fermo seguito=acceso distanza=110dp`. Il seguito non si spegneva: la causa del giro 1 era sbagliata, e il ripiego, che
+aspettava un seguito spento, non scattava mai nel caso vero.
+
+**P-67.** La verifica indipendente su `0ba2ed5` ha usato 40 messaggi, padding di 180 dp e lo slot della tastiera.
+Dopo una prima fila da 80 dp sono arrivati altri 80 dp al quinto fotogramma. A xxhdpi il residuo era di **240 px**
+con `follow=true`. Il difetto è confermato ed è già nella coda dell’engine. Il punto in R36 è
+`engine-ai-ui/…/chat/FluidFollowBottom.kt`, righe 220–233. Il secondo campione prende il residuo come base.
+
+**La regola locale.** `ChatRoute` monta `ChatFollow`, che mantiene `FluidFollowBottom(scroll)` sulla stessa lista.
+PampAI guarda l’indice e lo scarto del primo elemento. Recupera solo dopo aver osservato una discesa che si ferma
+col seguito ancora acceso, l’ultimo elemento visibile e più di 48 dp residui. Aspetta un fotogramma, ricontrolla
+posizione, numero di elementi, seguito e distanza, poi chiama `jumpToEnd`. Una risalita annulla il recupero.
+PampAI non scrive `scroll.follow`. Rimangono all’engine il distacco durante lo scorrimento, il riaggancio
+al ritorno in fondo e il comando esplicito `revealLatest()`.
+
+**Limite DC-1 in R36.** Con `isScrollInProgress` osservabile, il ramo alla riga 85 stacca oltre 48 dp.
+La prova con dito e l’azione animata `SemanticsActions.ScrollBy` coprono questo caso. Se lo spostamento si conclude
+fra due campioni, il ramo non viene percorso. Il lotto `pampai-6b1-giro2-verifiche` ha misurato i due casi
+su `eb16f5b`, con la lista a 30 messaggi del test, 120 dp in fondo, xxhdpi e 90 fotogrammi dopo l’azione.
+
+| Azione partendo dal fondo | Atteso | Osservato | Decisione di R36 |
+|---|---|---|---|
+| `performScrollToIndex(10)` | primo indice 10 | 25, di nuovo in fondo (34 nel caso indipendente con 40 messaggi) | Ultimo elemento fuori vista, `ScrollToEnd`, righe 87 e 228 |
+| `dispatchRawDelta(-90 dp)` | distanza 270 px | 0 px dopo il consumo di −270 px | La distanza aumenta a lista ferma, `ChaseGrowth`, righe 88, 220 e 232 |
+
+I due riproduttori con le asserzioni di posizione originarie e gli XML rossi sono conservati a parte sulla VM
+(`verifiche/istantanee.patch`, `verifiche/feature-assistant/…ChatFollowTest.xml`). La copia
+`verifiche/istantanee-sul-finale.patch` riporta le stesse asserzioni nel file finale. Questi due casi restano aperti
+e sono esclusi dai conteggi verdi.
+La guardia locale distingue la direzione, ma non può impedire il primo spostamento di R36. Anticipare la sua
+`collect` da una seconda `snapshotFlow` dipenderebbe dall’ordine degli osservatori. Serve distinguere la risalita
+dalla crescita nello stesso campione dell’engine (§ 14.2). Anche la soglia attraversata nell’ultimo fotogramma
+del trascinamento può sfuggire a R36. Nessuna modifica all’engine e nessun ripristino di `FollowRepair`.
+
+**Prove** (`ChatFollowTest`, Robolectric, una lista lunga di 30 messaggi con l'orologio fermo e i fotogrammi uno a uno;
+cadono tutte sul codice di `0ba2ed5`):
+- `growthDuringAnimatedScrollEndsAtBottom`: domanda mandata, l'engine scorre in fondo animato e dopo 4 fotogrammi la risposta
+  cresce di 110 dp; alla fine la lista è in fondo (al più 3 px). Su `0ba2ed5`: **330 px sopra il fondo**, la causa vera.
+- `fingerUpInSmallStepsStays`: il dito parte dal fondo, risale a passi di 24 px, si alza; la lista resta dove l'ha lasciata
+  (seguito spento) e una crescita dopo non la tira giù. Su `0ba2ed5`: **riportata in fondo** (distanza 0).
+- `scrollWithoutFingerStays`: lo scorrimento dell'azione di TalkBack (`SemanticsActions.ScrollBy`, come la rotella: dentro
+  `scroll {}`, senza dito). Resta dov’è anche dopo un’ulteriore crescita di 110 dp. Un nuovo invio con
+  `revealLatest()` la riporta in fondo. Su `0ba2ed5` era **riportata in fondo** dalla sola risalita.
+- `debugLogTellsWhoScrolled`: il registro della `debug` dice il seguito, la distanza, chi scorre e il ritorno.
+- Tolte: `ChatFollowRepair.kt` e `ChatPageTest.followLostByEngineScrollIsRestored`. `followBottomRunsOnTheScreenList`
+  ora cerca `ChatFollow(scroll)` nella pagina e `FluidFollowBottom(scroll)` dentro `ChatFollow.kt`.
+
+**Il registro `ChatFollow` (solo `debug`).** `MainActivity` dà `LocalChatFollowLog` = logcat solo con `BuildConfig.DEBUG`
+(falso nella `prova`, che non è debuggable, e nella release: lì non si costruisce niente). Mai testo dei messaggi. Si
+legge con `adb logcat -s ChatFollow`. Le righe:
+- `inizio seguito=acceso|spento distanza=Ndp|fuori item=N` — la chat aperta («fuori»: l'ultimo item non è in vista);
+- `scorre chi=dito|senza dito (engine, rotella, TalkBack, tastiera)|ChatFollow seguito=… distanza=…` — comincia uno
+  scorrimento, e chi lo fa (il dito da `DragInteraction`; «senza dito» è l'engine dopo l'invio, o la rotella, TalkBack, la
+  tastiera; «ChatFollow» è il ritorno della regola);
+- `fermo seguito=… distanza=…` — lo scorrimento è finito: è la riga che dice se la lista è rimasta sopra il fondo;
+- `risalita seguito=… distanza=…` — la prima posizione è arretrata a parità di numero di elementi e a lista ferma.
+- `crescita=Ndp seguito=… distanza=…` — a lista ferma la distanza dal fondo è cresciuta (la risposta, le azioni, la
+  tastiera);
+- `item=N …` — un item in più (la domanda, la risposta);
+- `seguito acceso|spento distanza=…` — l'engine ha cambiato il seguito (si vede al campione dopo);
+- `torna in fondo da distanza=Ndp (seguito acceso, lista ferma)` — la regola di PampAI è scattata.
+Nel caso simulato della riga 2 si leggono `scorre chi=senza dito …`, `fermo seguito=acceso distanza=110dp`,
+`torna in fondo da distanza=110dp`. Se dopo un trascinamento compare `torna in fondo`, la DC-1 è rotta.
+
+### 15.2 Gli altri punti
+
+**1 · Rientro in una chat finita.** Su `0ba2ed5`, `LiveVisitTest.reopenedFinishedChatGivesNoTickText` riceveva
+`[testo, null, testo]`. In `eb16f5b` il testo era già filtrato, ma `Idle → Done` a parità di id produceva ancora
+`ReplyReady` a 32 ms. Adesso lo stesso osservatore del ViewModel pubblica il testo e l’evento di fine soltanto
+se la risposta era in corso in questa visita. Un secondo `Done` non interrompe la coda. La nuova prova
+`idleToDoneIsSilentInTrace` controlla il registro dell’engine per un secondo intero.
+
+**2 · Il conto tagliato al 200 %.** *Correzione:* tolto `maxLines = 1`; il posto del conto (`rememberAutoRetrySlot`, al posto
+di `widthIn`) è largo quanto la frase più larga e, in una riga più stretta, alto quanto la frase più alta andata a capo
+(misurata una volta per larghezza): «Annulla» resta fermo anche in verticale mentre il conto scende. *Prova:*
+`FailureRowsTest.countdownWrapsAtDoubleTextSize` (testo al 200 %, riga di 150 dp: va a capo, sta nella riga, «Annulla»
+fermo a 74 e 38 s; **cade**: alta una riga). La classe gira con la grafica nativa.
+Su **220 dp al 200 %** la prova verifica anche che «Annulla» stia sotto il conto e che il suo intero rettangolo
+rimanga invariato a 74, 38, 90, 60 e 1 s e tornando a 74 s. Rimane il controllo a 150 dp.
+
+**3 · Il ragionamento perde «Ci ho lavorato» (decisione dell'orchestratore).** *Correzione:* `ChatSteps.fromRun` dà **un**
+passo di pensiero nella forma `done()` quando è entrato il modello che ragiona (`tierReached == DEEP`, `deepModel`, o un
+modello `DEEP` fra i `models`) e per la ricerca approfondita. *La ricerca:* `acceptResearch` salva un run con esito
+«research», senza strumenti né modelli (`addFailedRun`): prima non aveva mai il blocco (`runHasSteps` falso, anche prima
+del giro 1). Con il run disponibile la riga usa direttamente i suoi passi, senza `runHasSteps`. *Prove:*
+`ChatStepsTest.reasoningAndResearchKeepTheBlock` (nuova) e `finishedStepsReadAsDone` (riscritta: ora passa da `fromRun` su un
+run del modello che ragiona, la strada vera). **Cadono** tutte e due.
+
+**4 · Nessun salto del testo a fine risposta.** *Causa:* quasi tutte le risposte non hanno passi; a `Done` (passata la tenuta
+di 400 ms o arrivato il run) l'intestazione passava a `None` e il testo saliva di 48 dp con la misura animata. *Regola:* le
+righe di testo già a schermo non si spostano quando la risposta finisce. *Correzione:* il ViewModel sa se la domanda avrà
+il blocco (`ChatSteps.storyOf` su ogni stato: uno strumento, il modello che ragiona, una ricerca che a `Done` porta le sue
+letture; `LiveSteps.story` → `ChatUiState.liveStory`). Senza blocco la riga di stato se ne va **al primo testo**
+(`Answering`), quando sotto non c'è ancora niente da leggere (il testo arriva con 250 ms di ritardo), o a `Done` se il testo
+arriva tutto lì; il posto si chiude **di colpo** (nessuna misura animata verso `None`). Con il blocco la riga resta fino al
+blocco, alto uguale. *Prove* (`AnswerEndTest`, la prima riga del testo prima e dopo `Done`, ±1 dp):
+`firstLineStaysAtDoneSavedChat` (chat salvata: `Answering → Done → run`) e `firstLineStaysAtDoneNewChat` (la bolla viva della
+chat nuova, dopo la tenuta). Sul codice di partenza il salto era di 48 dp.
+
+Anche con una storia da raccontare l’attesa del run può superare i 400 ms. Prima il posto si chiudeva allo scadere
+della tenuta. Adesso `ChatSteps.fromDone` usa il livello DEEP e i nomi degli strumenti già presenti in `Done`,
+con la durata della risposta. Quando arriva il run diventa lui la fonte dei passi. Le due nuove prove
+`deepInNewChatKeepsFirstLineAfterHold` e `researchKeepsFirstLineUntilLateRun` controllano la prima riga entro
+±1 dp dopo la tenuta e il blocco «Ci ho lavorato». La seconda fa arrivare un run di ricerca senza modelli
+né strumenti oltre un secondo dopo la fine.
+
+**5 · Il ritorno stimato che riparte.** *Correzione:* l'ora del fallimento la prende il ViewModel una volta, al primo
+`Failed` (`ChatUiState.liveFailedAtMillis`, con un orologio che le prove cambiano), e passa a `AssistantMessage` e
+`LiveBubble`; niente più `remember` nella riga. *Prove:* `AnswerEndTest.dayReturnKeptWhenRowRecomposes` (la riga ricomposta
+da zero dice ancora «circa 4 min», non 7; **cade**) e `LiveVisitTest.failedAtTakenOnceInViewModel` (l'ora resta quando
+l'orologio va avanti; non cade sul vecchio codice perché il campo non c'era: prova il pezzo nuovo).
+
+**6 · La frase dopo l'istante, e l'orologio indietro.** *Correzione* (`AriaFailures.dayReturn`): passato l'istante «Dovrebbero
+essere già tornate: riprova, o aggiungi la chiave di un altro servizio.», senza «Puoi aspettare». Un istante più lontano
+dell'attesa detta dal servizio (più un minuto di margine) o, senza attesa (una risposta salvata), di 24 h vuol dire un
+orologio tirato indietro: la frase senza tempo. Il doppio KDoc su `text` è uno solo. *Prove:*
+`AriaFailuresTest.dayReturnAfterInstantAndClockBack` (nuova) e `dayReturnCountsFromInstant` (aggiornata la frase dopo
+l'istante). **Cadono** tutte e due.
+
+**7 · `rememberSteadySteps` (N3).** *Correzione:* la chiave del ritardo è l'identità dell'ultimo passo (quanti passi, tipo,
+icona, app), non la lista intera; le parole si leggono con `rememberUpdatedState`. *Prova:*
+`StatusRowTest.newStepWithFastWordsArrives` aggiorna le parole ogni 50 ms esatti
+(`ignoreFrameDuration = true` evita l’arrotondamento a 64 ms). Il passo deve apparire tra 120 e 200 ms e mostrare
+le parole aggiornate. Su `0ba2ed5` non arrivava mai.
+
+**8 · La scelta del modello (N5).** La guida di R36 assegna `chosenAtMillis` in `FluidAiStyleGuide.kt:95`.
+In `FluidAiModelStyle.kt:147–173` anche i comandi delle impostazioni assegnano o conservano la data.
+La funzione del ViewModel accetta però anche una scelta senza data. Entrambi i casi perdevano `tipShown`.
+`ModelStyleEdits.update` rilegge sotto lo stesso mutex e conserva il segno già scritto. Tutti gli altri campi
+vengono dalla scelta ricevuta. La regola vale per l’avvio, la comparsa del consiglio, la guida in chat,
+le impostazioni e l’applicazione dello stile alla verifica di un nuovo servizio. Il mutex resta preso fino alla
+scrittura dell’engine. L’archivio di R36 espone solo `current()` e `setModelStyle()` (`AiSettingsStore.kt:292,311`).
+La garanzia riguarda gli scrittori di PampAI nello stesso processo.
+
+- `tipGoneAfterRestartOnSameStore` sovrappone la scrittura dell’avvio e quella della chat, poi ricrea il ViewModel.
+- `oldStyleCopyKeepsTipAndNewChoice` parte dalla copia precedente a `onModelTipShown(11L)`, cambia `freeOnly`
+  a falso senza data e verifica la scelta completa e la visita successiva.
+- `staleStylePreservesShownTip` passa dalle impostazioni, con data, prima applicando lo stile e poi salvando
+  la scelta manuale. Conserva il segno e verifica tutti i campi.
+
+**9 · Ordine dei colpi e uscita dalla chat (N1).** La prova recuperata `replyReadyAfterTheTicks` copre il
+passaggio da `Answering`. Con il ViewModel e il registro veri, `workingDirectToDoneTicksBeforeReady` ha mostrato
+su `eb16f5b` la fine a 64 ms e i tick a 314, 398, 482 e 566 ms. Il precedente `yield()` poteva leggere il ticker
+ancora a riposo. Adesso il ViewModel pubblica il testo prima dell’evento e `ReplyHaptics` aspetta la conclusione
+dei tick di quel testo, entro 500 ms e senza bloccare gli altri eventi. A 250 + 3 × 84 = 502 ms il quarto colpo
+sarebbe in ritardo. Il ticker scarta la coda che non trova posto entro la finestra di arrivo di 450 ms.
+`changingChatCancelsPendingHaptics` e `focusLossCancelsPendingHaptics` interrompono l’attesa dopo 80 ms e
+tornano prima del primo tick. Cambiando chat si azzera il testo. Uscendo da `RESUMED` o perdendo il fuoco si
+cancellano sia i tick sia la fine in attesa. Al rientro il testo già visibile è considerato letto.
+
+**10 · `Working → Done` senza `Answering` (il caso del Tab).** *Prove:* `AnswerEndTest.workingToDoneShowsRowThenBlock` (col
+modello che ragiona: la riga di stato mentre lavora, poi il blocco «Ci ho lavorato», e il testo arrivato a `Done` non si
+muove; **cade**: niente blocco), `AnswerEndTest.workingToDonePlainLeavesNoGap` (del solo modello: la riga se ne va a `Done`,
+il testo non si muove col run; **cade**: 48 dp) e `LiveVisitTest.workingThenDoneGivesTickText` (il testo finale arriva al
+tick, e riaprendo no; **cade** sulla seconda parte, la prima c'era già nel giro 1).
+
+### 15.3 Note lasciate
+
+- **Il consiglio e la versione mostrata.** `tipAnchor` lega il consiglio all'id della risposta; con le frecce delle versioni
+  la risposta mostrata può cambiare sotto. Lo lascio legato al messaggio (l'id della versione dove è comparso): passando a
+  un'altra versione il consiglio non c'è, tornando ricompare finché la chat è aperta. È una riga: va bene così.
+- **`WorkingSteps` col moto a zero** (già dichiarato nel § 14.1, punto 1): resta finché l'engine non tiene la frase
+  vecchia fino alla nuova (§ 14.2, punto 1).
+- **La riga di stato senza blocco** ora se ne va al primo testo: durante la scrittura di una risposta senza strumenti né
+  ragionamento non c'è più la Perla accanto al testo. Da guardare sul Tab.
+
+### 15.4 Suite completa
+
+**Il lotto precedente.** Il 10 dicembre `pampai-6b1-giro2-suite` è terminato con **FAIL** alle 15:30 UTC.
+Il file temporaneo `suite2.log` non era più presente alla ripresa. Lo storico di gradle-slots, il log del demone
+`daemon-493101.out.log` e i 209 XML salvati prima di ogni nuova build identificano una sola caduta su 1.553 prove.
+Core 1.033 su 1.033, feature 389 su 390, app 130 su 130. Nessun errore o salto.
+`FromAppsSearchUiTest.enterShowAllThenCloseKeyClears` si fermava a «1 risultato» (righe 353 e 441).
+Invio salva la parola fra le recenti. In R36 `FluidSearchIndex.writeRecents` incrementa la generazione
+(`FluidSearchIndex.kt:962`) e `FluidSearchUi.kt:438–443` avvia una seconda ricerca asincrona. La prova
+attende ora la parola nelle recenti e il risultato visibile, mantenendo tutte le asserzioni su testo,
+card, pulsanti e chiusura. È cambiata solo la sincronizzazione del test, senza modifiche alla pagina «Dalle app».
+
+**Verifiche aggiunte.** Il lotto `pampai-6b1-giro2-verifiche` ha dato **FAIL**, 8 cadute su 68 in 261 s.
+Due riguardano il limite R36 documentato nel § 15.1, due lo stile e quattro l’aptica (§ 15.2).
+I 22 test di `FromAppsSearchUiTest` hanno superato questo lotto.
+
+Nel lotto `pampai-6b1-giro2-correzioni` (327 s) sono passate 112 prove su 113, comprese le sei nuove che cadevano
+su stile e aptica. In `focusBackMidAnswerTicksAgain` la finestra simulata cambiava stato senza notificare la
+`snapshotFlow` con l’orologio fermo. Ora `Window.focus` invia le notifiche dello snapshot a ogni cambio.
+Restano entrambe le asserzioni, sui tick dei nuovi pezzi e sull’unico `ReplyReady`.
+
+**Suite finale dell’11 dicembre 2026.** Il runner ha registrato
+`[gradle-slots] FINE pampai-6b1-giro2-finale: PASS, exit 0 in 501 s`. Esecuzione nel worktree della VM
+con `:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:assembleDebug --max-workers=2 --no-build-cache`.
+Uno script di inizializzazione esterno ha disattivato la firma della variante debug solo per la build sulla VM.
+
+| Modulo | XML freschi | Test | Falliti | Errori | Saltati |
+|---|---:|---:|---:|---:|---:|
+| `:core-assistant` | 132 | 1.033 | 0 | 0 | 0 |
+| `:feature-assistant` | 61 | 398 | 0 | 0 | 0 |
+| `:app` | 16 | 130 | 0 | 0 | 0 |
+| **Totale** | **209** | **1.561** | **0** | **0** | **0** |
+
+Per ogni XML sono stati controllati l’istante di avvio della classe e la data di scrittura del file rispetto
+all’inizio del lotto (20:48:06 UTC), i singoli casi e i conteggi. Tutte le classi del lotto interrotto sono presenti.
+Rispetto a `0ba2ed5` ci sono 25 nuovi metodi di prova e uno sostituito (§ 15.1), quindi 24 prove in più.
+Tutti i 25 nomi nuovi compaiono negli XML. Il più lungo è `growthDuringAnimatedScrollEndsAtBottom`, 38 caratteri.
+Nella ripresa si sono aggiunte otto prove alle 1.553 recuperate, quattro sull’aptica, due sullo stile e due
+sulla posizione del testo dopo la tenuta.
+
+`assembleDebug` e `verificaMetodiDexDebug` sono passati su `app-debug-unsigned.apk`.
+Il massimo dell’APK è `FPREngine.<clinit>` (28.949 unità su 60.000), quello di PampAI
+è `ResearchRunner.runTranche` (11.280 su 20.000). `apksigner verify` conferma l’assenza di firma.
+Nessuna build `prova` o release e nessun nuovo collaudo su dispositivo in questa ripresa.
+R36 resta a `9ef28de4`, Room alla v14. Nessuna modifica a schemi, manifest, piano o altre sottofasi.

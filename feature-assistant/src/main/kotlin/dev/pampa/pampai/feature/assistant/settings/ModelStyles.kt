@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.keys.applyModelStyle
+import dev.pampa.pampai.core.assistant.settings.ModelStyleEdits
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 
 /**
@@ -22,8 +23,11 @@ internal suspend fun applyModelStyleNow(
 ) {
   val verified = keyStore.currentStates().filterValues { it.verified }.keys
   val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
-  if (!stillCurrent()) return
-  settingsStore.applyModelStyle(choice, catalogues, verified)
-  // PA-12: scegliere uno stile riporta il ragionamento allo stile, sopra un livello esplicito di prima.
-  pampaiStore.useStyleThinking()
+  ModelStyleEdits.update(settingsStore, write = { next ->
+    if (stillCurrent()) {
+      settingsStore.applyModelStyle(next, catalogues, verified)
+      // PA-12: scegliere uno stile riporta il ragionamento allo stile, sopra un livello esplicito di prima.
+      pampaiStore.useStyleThinking()
+    }
+  }) { choice }
 }

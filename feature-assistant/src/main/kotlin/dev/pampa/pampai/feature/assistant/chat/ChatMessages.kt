@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
@@ -29,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -262,6 +262,10 @@ internal fun AssistantMessage(
   autoRetry: AutoRetryCountdown? = null,
   /** F12.pampai.6b1 (§ 4.1) · I passi della domanda in corso, se e' questa la risposta viva. */
   liveSteps: List<AiStatusStep> = emptyList(),
+  /** Giro 2 · La domanda in corso avra' il blocco «Ci ho lavorato» (`ChatUiState.liveStory`), se e' questa la risposta viva. */
+  liveStory: Boolean = true,
+  /** Giro 2 · Quando la chat ha visto fallire la domanda viva (`ChatUiState.liveFailedAtMillis`), se e' questa la risposta viva. */
+  failedAtMillis: Long? = null,
   /** F12.pampai.6b1 (§ 5.2) · Il consiglio del modello sotto questa risposta (dopo le card della memoria), o null. */
   tip: (@Composable () -> Unit)? = null,
   /**
@@ -275,7 +279,7 @@ internal fun AssistantMessage(
   // nominarlo in un fallimento ("OpenRouter e' al limite"): con la 2.8.0 lo porta anche `Failed`.
   val answering = run?.failure?.provider ?: (live as? AssistantState.Failed)?.provider ?: run?.models?.lastOrNull()?.provider ?: run?.provider
   val text = responseText(message, live)
-  val header = rememberAnswerHeader(live, run, answering, liveSteps, actions.runSteps)
+  val header = rememberAnswerHeader(live, run, answering, liveSteps, actions.runSteps, story = liveStory)
   // Finita: nessun lavoro in corso su di lei. Una risposta rimasta aperta su disco senza nessuno
   // che la scriva (l'app chiusa a meta') e' finita anche lei, e ha "Riprova".
   val settled = !busy
@@ -295,9 +299,7 @@ internal fun AssistantMessage(
   val switches = run?.switches.orEmpty()
   val limitedHere = remember(limited, switches) { (limited + AssistantTexts.limited(switches)).distinct() }
   val tried = remember(switches, limitedHere) { (AssistantTexts.tried(switches) + limitedHere).distinct() }
-  val failedLive = live as? AssistantState.Failed
-  val failedAt = remember(failedLive) { failedLive?.let { System.currentTimeMillis() } }
-  val failure = if (failed) ariaFailureOf(message, run, live, answering, failedAt) else null
+  val failure = if (failed) ariaFailureOf(message, run, live, answering, failedAtMillis) else null
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true, nowMillis = now) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
@@ -469,10 +471,9 @@ internal fun FailureActionRow(
         text = autoRetryLine(autoRetry.secondsLeft),
         style = style,
         color = MaterialTheme.colorScheme.primary,
-        maxLines = 1,
         modifier = Modifier
           .align(androidx.compose.ui.Alignment.CenterVertically)
-          .widthIn(min = rememberAutoRetryWidth(style))
+          .then(rememberAutoRetrySlot(style))
           .testTag(AUTO_RETRY_TAG)
           .clearAndSetSemantics { contentDescription = autoRetrySpoken(autoRetry.secondsLeft) },
       )
@@ -501,16 +502,28 @@ internal fun modelTipMessageId(messages: List<Message>, live: AssistantState?): 
 }
 
 /**
- * La larghezza della frase del conto piu' larga che si puo' vedere (da 1 a [AutoRetryPolicy.MAX_SEC] secondi), misurata una volta
- * con lo stile e la densita' di adesso (cambia col testo grande).
+ * Il posto del conto: largo quanto la frase piu' larga che si puo' vedere (da 1 a [AutoRetryPolicy.MAX_SEC] secondi) e, in
+ * una riga piu' stretta di lei (il testo grande, al 200 %), alto quanto la frase che va a capo su piu' righe. Misure fatte
+ * con lo stile e la densita' di adesso, una volta per larghezza. Cosi' «Annulla», accanto o sotto, resta fermo mentre il
+ * conto scende. Giro 2: il conto non ha piu' `maxLines = 1`, che al 200 % in una riga stretta tagliava il numero.
  */
 @Composable
-private fun rememberAutoRetryWidth(style: androidx.compose.ui.text.TextStyle): androidx.compose.ui.unit.Dp {
+private fun rememberAutoRetrySlot(style: androidx.compose.ui.text.TextStyle): Modifier {
   val measurer = androidx.compose.ui.text.rememberTextMeasurer()
   val density = androidx.compose.ui.platform.LocalDensity.current
   return remember(style, density, measurer) {
     val widest = (1..AutoRetryPolicy.MAX_SEC).maxOf { measurer.measure(autoRetryLine(it), style, maxLines = 1).size.width }
-    with(density) { widest.toDp() }
+    val tallest = HashMap<Int, Int>()
+    Modifier.layout { measurable, constraints ->
+      val width = widest.coerceIn(constraints.minWidth, constraints.maxWidth)
+      val placeable = measurable.measure(constraints.copy(minWidth = width))
+      val tall = if (widest <= constraints.maxWidth) placeable.height else tallest.getOrPut(constraints.maxWidth) {
+        val wrap = androidx.compose.ui.unit.Constraints(maxWidth = constraints.maxWidth)
+        (1..AutoRetryPolicy.MAX_SEC).maxOf { measurer.measure(autoRetryLine(it), style, constraints = wrap).size.height }
+      }
+      val height = maxOf(placeable.height, tall).coerceIn(constraints.minHeight, constraints.maxHeight)
+      layout(placeable.width, height) { placeable.place(0, 0) }
+    }
   }
 }
 
@@ -555,6 +568,10 @@ internal fun LiveBubble(
   onChip: (AnswerChip) -> Unit = {},
   /** F12.pampai.6b1 (§ 2.4) · I passi della domanda in corso, come per le risposte salvate. */
   steps: List<AiStatusStep> = emptyList(),
+  /** Giro 2 · La domanda in corso avra' il blocco «Ci ho lavorato» (`ChatUiState.liveStory`). */
+  story: Boolean = true,
+  /** Giro 2 · Quando la chat ha visto fallire la domanda (`ChatUiState.liveFailedAtMillis`). */
+  failedAtMillis: Long? = null,
 ) {
   // F12.pampai.6b1 (R-2, § 2.4): non piu' `FluidLiveBubble` (la domanda opaca a 18 dp per tutta la prima risposta, il testo
   // senza il taglio del `[[`, niente Perla ne' passi), ma gli stessi pezzi dei messaggi salvati. La chiave dell'item resta
@@ -566,8 +583,7 @@ internal fun LiveBubble(
   val answeringNow = live is AssistantState.Answering
   val shown = remember(text, answeringNow) { AriaMarkdown.shown(text, answering = answeringNow) }
   val failed = live is AssistantState.Failed
-  val failedAt = remember(live as? AssistantState.Failed) { (live as? AssistantState.Failed)?.let { System.currentTimeMillis() } }
-  val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider, failedAt) }
+  val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider, failedAtMillis) }
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
@@ -583,7 +599,7 @@ internal fun LiveBubble(
       streaming = answeringNow && !reduced,
       settled = !live.isBusy,
       busy = live.isBusy,
-      header = { AnswerHeader(rememberAnswerHeader(live, run = null, provider = provider, steps = steps)) },
+      header = { AnswerHeader(rememberAnswerHeader(live, run = null, provider = provider, steps = steps, story = story)) },
       confirmation = pending.takeIf { live is AssistantState.AwaitingConfirmation },
       onConfirm = onResolve,
       outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, nowMillis = now) }, (live as? AssistantState.Failed)?.kind, live is AssistantState.Cancelled, live, stored = null),

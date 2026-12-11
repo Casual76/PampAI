@@ -62,13 +62,36 @@ class AriaFailuresTest {
     assertEquals("viva e salvata, la stessa frase", AriaFailures.text(withInstant, inChat = true, nowMillis = now), AriaFailures.text(saved, inChat = true, nowMillis = now))
     assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = now).contains("Tornano fra circa 7 min."))
     assertTrue("dopo 4 minuti", AriaFailures.text(saved, inChat = true, nowMillis = failedAt + 240_000L).contains("Tornano fra circa 3 min."))
+    // Giro 2: passato l'istante la frase non dice piu' «Puoi aspettare» (vedi dayReturnAfterInstantAndClockBack).
     assertEquals(
-      "Hai finito le domande gratuite di oggi con Groq. Dovrebbero essere già tornate. Puoi aspettare, o aggiungere la chiave di un altro servizio.",
+      "Hai finito le domande gratuite di oggi con Groq. Dovrebbero essere già tornate: riprova, o aggiungi la chiave di un altro servizio.",
       AriaFailures.text(saved, inChat = true, nowMillis = at + 1L),
     )
     val old = AriaFailures.classify(FailureKind.RATE_LIMITED, FailureDetail(ProviderId.GROQ, null, 429, GROQ_RPD))
     assertNull(old.retryAtMillis)
     assertTrue(AriaFailures.text(old, inChat = true, nowMillis = now).contains("Tornano più tardi, di solito domani."))
+  }
+
+  /**
+   * Correzioni dopo il collaudo sul Tab S9, giro 2 · Dopo l'istante la frase non si contraddice («già tornate» e «Puoi
+   * aspettare»); con l'orologio tirato indietro (l'istante piu' lontano dell'attesa del servizio, o di 24 h) niente tempo.
+   */
+  @Test
+  fun dayReturnAfterInstantAndClockBack() {
+    val live = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
+    val failedAt = 100_000_000L
+    val at = failedAt + live.retryAfterSec!! * 1_000L
+    val withInstant = live.copy(retryAtMillis = at)
+    val saved = AriaFailures.classify(FailureKind.RATE_LIMITED, FailureDetail(ProviderId.GROQ, null, 429, GROQ_RPD, retryAtMillis = at))
+    val after = AriaFailures.text(saved, inChat = true, nowMillis = at + 60_000L)
+    assertTrue(after, after.endsWith("Dovrebbero essere già tornate: riprova, o aggiungi la chiave di un altro servizio."))
+    assertFalse(after, after.contains("aspettare"))
+    val timeless = "Hai finito le domande gratuite di oggi con Groq. Tornano più tardi, di solito domani. Puoi aspettare, o aggiungere la chiave di un altro servizio."
+    // Da viva l'attesa del servizio e' 7 min: due ore indietro sono troppe.
+    assertEquals(timeless, AriaFailures.text(withInstant, inChat = true, nowMillis = failedAt - 2 * 3_600_000L))
+    // Da salvata l'attesa non c'e': vale il tetto delle 24 h.
+    assertEquals(timeless, AriaFailures.text(saved, inChat = true, nowMillis = failedAt - 25 * 3_600_000L))
+    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = failedAt).contains("Tornano fra circa 7 min."))
   }
 
   @Test

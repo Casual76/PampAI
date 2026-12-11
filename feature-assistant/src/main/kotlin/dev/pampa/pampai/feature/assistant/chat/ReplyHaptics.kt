@@ -25,6 +25,11 @@ import dev.pampa.pampai.core.assistant.settings.TypingHaptics
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -50,7 +55,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 @Composable
 internal fun ReplyHaptics(
-  answering: Flow<String?>,
+  answering: StateFlow<String?>,
   events: Flow<FluidHapticEvent>,
   typing: TypingHaptics,
   speaking: () -> Boolean,
@@ -65,26 +70,48 @@ internal fun ReplyHaptics(
   val currentSpeaking by rememberUpdatedState(speaking)
   val currentScreenOn by rememberUpdatedState(screenOn)
   val ticks = typing.allowsTicks(reducedMotion)
-  val currentTicks by rememberUpdatedState(ticks)
-  LaunchedEffect(events, lifecycle, haptics) {
+  LaunchedEffect(answering, events, lifecycle, haptics, ticks, reducedMotion) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-      // Decisione di Alessio (10/12): anche i due tick dell'attesa (quando comincia e quando Aria riprova) seguono
-      // l'interruttore «Vibrazione mentre scrive»: spento, nessuna vibrazione d'attesa.
-      events.collect { if (window.isWindowFocused && (it != FluidHapticEvent.WaitTick || currentTicks)) haptics.play(it) }
+      // Uscire dal primo piano cancella anche le attese. Rientrando, il primo testo e' gia' visto.
+      snapshotFlow { window.isWindowFocused }.collectLatest { focused ->
+        if (!focused) return@collectLatest
+        coroutineScope {
+          val settled = MutableStateFlow<String?>(null)
+          if (ticks) launch {
+            runReplyTicks(
+              texts = answering,
+              ticker = ReplyTicker(),
+              immediate = reducedMotion,
+              clock = clock,
+              allowed = { window.isWindowFocused && currentScreenOn() && !currentSpeaking() },
+              play = { haptics.play(FluidHapticEvent.FrequentTick) },
+              settled = { settled.value = it },
+            )
+          }
+          events.collect { event ->
+            if (!window.isWindowFocused || (event == FluidHapticEvent.WaitTick && !ticks)) return@collect
+            val finalText = answering.value
+            if (event == FluidHapticEvent.ReplyReady && ticks && finalText != null) {
+              // Il ticker potrebbe non aver ancora ricevuto Done. Aspettiamo proprio quel testo,
+              // senza bloccare gli altri eventi. Una chat diversa o una nuova domanda lo annullano.
+              launch {
+                withTimeoutOrNull(ReplyReadyWaitMillis) {
+                  combine(settled, answering) { done, text -> done == finalText || text != finalText }.first { it }
+                }
+                if (window.isWindowFocused && answering.value == finalText) haptics.play(event)
+              }
+            } else {
+              haptics.play(event)
+            }
+          }
+        }
+      }
     }
   }
-  LaunchedEffect(answering, ticks, reducedMotion, lifecycle, haptics) {
-    if (!ticks) return@LaunchedEffect
-    runReplyTicks(
-      texts = answering,
-      ticker = ReplyTicker(),
-      immediate = reducedMotion,
-      clock = clock,
-      allowed = { lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) && window.isWindowFocused && currentScreenOn() && !currentSpeaking() },
-      play = { haptics.play(FluidHapticEvent.FrequentTick) },
-    )
-  }
 }
+
+/** Giro 2 (N1) · Quanto `ReplyReady` aspetta al piu' che il tick per carattere finisca. */
+internal const val ReplyReadyWaitMillis = 500L
 
 /**
  * Correzioni dopo il collaudo sul Tab S9 (§ «I tick per carattere») · Il testo che il tick segue per uno stato: il pezzo di
@@ -110,8 +137,11 @@ internal suspend fun runReplyTicks(
   clock: () -> Long,
   allowed: () -> Boolean,
   play: () -> Unit,
+  /** L'ultimo testo di cui sono finiti i tick, null durante l'arrivo o al cambio di domanda. */
+  settled: (String?) -> Unit = {},
 ) = coroutineScope {
   val wake = Channel<Unit>(Channel.CONFLATED)
+  var currentText: String? = null
   launch {
     // F12.pampai.6b1 (giro 1, Sonnet 7): il primo valore e' il testo di adesso, gia' sullo schermo (la chat si e' ricomposta
     // a meta' risposta): si segna come visto, senza tick. Suonano solo i pezzi che arrivano dopo.
@@ -123,12 +153,15 @@ internal suspend fun runReplyTicks(
         else -> ticker.onText(text, clock(), immediate)
       }
       first = false
+      currentText = text
+      settled(if (ticker.pending == 0) text else null)
       wake.trySend(Unit)
     }
   }
   while (true) {
     val at = ticker.nextWakeAt()
     if (at == null) {
+      settled(currentText)
       wake.receive()
       continue
     }
