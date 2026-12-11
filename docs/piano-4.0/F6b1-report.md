@@ -1523,3 +1523,47 @@ Il giro si limita alla VM, con JVM e Robolectric. Nessun dispositivo, build firm
 `prova` o release, chiamata IA o pubblicazione. Engine R36 fermo a
 `9ef28de445ab9ddf9c867226cbbfad3e2a9e6981`, Room v14. Invariati `engine.properties`, schemi,
 manifest, piano, STATO, contratti pubblici e altre sottofasi.
+
+## 17. Verifiche sul PC e APK firmati del terzo giro
+
+L'11 dicembre abbiamo portato il worktree `D:\t3-worktrees\pampai\f12-6b1` per avanzamento
+diretto a `8ce4f02eb281499dc93f82efdaedb17e6be12067`. È il codice della suite del § 16.
+Il database resta alla versione 14, senza modifiche agli schemi o ai permessi. L'engine è
+la R36, commit `9ef28de4`.
+
+### 17.1 Revisione del delta
+
+Due verifiche statiche indipendenti di `ef20db5..8ce4f02` hanno chiuso i rispettivi B1 e C1–C3.
+
+| Perimetro | Verdetto | Verbale |
+|---|---|---|
+| Vibrazioni, passaggio fra chat, domande in coda | UNISCE | [Verifica 6, aptica](revisioni/F6b1-verifica6-aptica.md) |
+| Risalita, fine risposta, cambio di servizio, interruzione | UNISCE | [Verifica 6, scorrimento](revisioni/F6b1-verifica6-scorrimento.md) |
+
+Le 1.585 prove del § 16 sono state eseguite sulla VM. I revisori hanno letto il codice e le prove.
+I due spostamenti istantanei di R36 restano in carico all'engine con P-67, insieme a P-45.
+Il [verbale sul codice precedente](revisioni/F6b1-verifica5-rosso-pc.md) riporta le misure locali
+che l'engine ha confrontato con gli XML. La correzione isolata dell'engine non fa parte di questi APK.
+
+### 17.2 Compilazione e firma
+
+Il lotto locale `pampai-6b1-r6-apk` ha completato `:app:assembleDebug`, `:app:assembleProva`,
+`:app:lintVitalProva` e `:app:processReleaseManifest` con `--no-build-cache` e due lavoratori.
+Il runner ha registrato `FINE` con esito PASS in 220 s. Log in
+`D:\pampai-build\f12-6b1\pampai-6b1-r6-apk.log`.
+
+| Variante | SHA-256 dell'APK | Metodo più grande di PampAI, limite 20.000 |
+|---|---|---:|
+| debug | `F9FC592DBC3B0D50D3DB9CE3F793853E8C6B8EA4227D87EB3BD92F01588ED42E` | 11.280 |
+| prova, R8 | `5E6292D7DFC163846BBC156C138CA17317926FEF0CCA8F11691F83DE7B86675D` | 6.328 |
+
+`apksigner verify` ha confermato per entrambi la firma v3 e lo stesso certificato dell'APK
+archiviato del Tab S9. `aapt2` ha letto per entrambi `dev.pampa.pampai.debug`, codice 11.
+Solo la variante debug consente il debug. Il manifest unito della release mantiene
+`dev.pampa.pampai` e non dichiara ricevitori di prova. Il nome della variante di prova
+compare tra le applicazioni interrogabili, fuori dai componenti registrati.
+
+La precedente compilazione `pampai-6b1-r5-apk` (630 s, PASS) è archiviata separatamente in
+`D:\pampai-build\f12-6b1\evidence\apk-4cef68b`. Il ricontrollo visivo del terzo giro è
+assegnato all'emulatore `Pampa_Tablet` con gli hash della tabella. Gli esiti sul Tab S9 del
+10 dicembre si riferiscono alla versione del primo collaudo.
