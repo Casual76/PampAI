@@ -1,6 +1,19 @@
 package dev.pampa.pampai.feature.assistant.history
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
+import androidx.compose.material.icons.rounded.Menu
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.runtime.LaunchedEffect
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -136,7 +149,11 @@ fun AriaDrawer(
     null
   }
 
+  val phone = LocalConfiguration.current.screenWidthDp < 600
+  val cards = phone && LocalConfiguration.current.screenWidthDp >= 350 && LocalDensity.current.fontScale <= 1.25f
   DrawerWorkspace(
+    phone = phone,
+    onDeleteAll = rowActions?.deleteAll?.takeIf { items.isNotEmpty() },
     query = query,
     onQuery = { if (viewModel != null) viewModel.setQuery(it) },
     onNewChat = if (viewModel != null) closing(onNewChat) else ({}),
@@ -151,7 +168,7 @@ fun AriaDrawer(
     modifier = modifier,
   ) {
     if (rowActions != null) {
-      drawerHistory(items = items, active = active, query = query, results = results, actions = rowActions)
+      drawerHistory(items = items, active = active, query = query, results = results, actions = rowActions, cards = cards, showDeleteAll = !phone)
     }
   }
 
@@ -240,8 +257,12 @@ internal fun DrawerWorkspace(
   state: FluidDrawerState = rememberFluidDrawerState(initiallyOpen = true),
   backdrop: GlassBackdropState? = null,
   modifier: Modifier = Modifier,
+  phone: Boolean = false,
+  onDeleteAll: (() -> Unit)? = null,
   history: LazyListScope.() -> Unit,
 ) {
+  var searching by remember(state) { mutableStateOf(false) }
+  val expanded = searching || query.isNotEmpty()
   FluidDrawer(
     state = state,
     backdrop = backdrop,
@@ -249,7 +270,38 @@ internal fun DrawerWorkspace(
     // PA-11 e docs/aria-adaptive-layout.md: 360 dp al piu', e mai oltre l'85% della finestra (il tetto dell'engine).
     width = DrawerWidth,
     paneTitle = "Conversazioni",
-    header = {
+    header = header@{
+      if (phone) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
+          if (expanded) {
+            val focus = remember { FocusRequester() }
+            FluidTextField(
+              value = query, onValueChange = onQuery, placeholder = "Cerca nelle chat",
+              modifier = Modifier.weight(1f).focusRequester(focus).testTag(DrawerTags.Search),
+            )
+            LaunchedEffect(focus) { if (searching) focus.requestFocus() }
+            FluidGlassIconButton(onClick = { searching = false; onQuery("") }, size = 48.dp) {
+              Icon(Icons.Rounded.Close, "Chiudi ricerca")
+            }
+          } else {
+            val menu = rememberFluidContextMenu(actions = {
+              buildList {
+                onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = it)) }
+                onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = it)) }
+                onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
+                add(FluidContextAction("Il tuo profilo", Icons.Rounded.Person, onClick = onMemory))
+                onUsage?.let { add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = it)) }
+                add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
+                onDeleteAll?.let { add(FluidContextAction("Elimina tutte le conversazioni", Icons.Rounded.DeleteSweep, destructive = true, startsSection = true, onClick = it)) }
+              }
+            })
+            FluidGlassIconButton(onClick = { menu.open() }, size = 48.dp, modifier = Modifier.fluidContextMenuAnchor(menu)) {
+              Icon(Icons.Rounded.Menu, "Menu di Aria")
+            }
+          }
+        }
+        return@header
+      }
       // Ritocchi .6a (collaudo Tab S9): la testa di FluidDrawer ha 20 dp di margine, la lista 8: «Nuova chat» partiva 12 dp
       // piu' a destra delle altre righe. Esce dal margine della testa quanto basta per stare sul filo delle righe.
       FluidSidebarRow(
@@ -267,7 +319,19 @@ internal fun DrawerWorkspace(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(DrawerTags.Search),
       )
     },
-    footer = {
+    footer = footer@{
+      if (phone) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+          FluidGlassIconButton(onClick = { searching = !expanded; if (expanded) onQuery("") }, size = 48.dp) {
+            if (expanded) Icon(Icons.Rounded.Close, "Termina ricerca")
+            else Icon(Icons.Rounded.Search, "Cerca nelle conversazioni")
+          }
+          FluidGlassIconButton(onClick = onNewChat, size = 48.dp, modifier = Modifier.testTag(DrawerTags.NewChat)) {
+            Icon(Icons.Rounded.Edit, "Nuova chat")
+          }
+        }
+        return@footer
+      }
       FluidSidebarRow(
         label = "Impostazioni",
         selected = false,
@@ -277,12 +341,14 @@ internal fun DrawerWorkspace(
       )
     },
   ) {
-    item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
-    if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
-    if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
-    if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
-    item(key = "nav-profile") { NavRow(Icons.Rounded.Person, "Il tuo profilo", onMemory) }
-    if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
+    if (!phone) {
+      item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
+      if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
+      if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
+      if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
+      item(key = "nav-profile") { NavRow(Icons.Rounded.Person, "Il tuo profilo", onMemory) }
+      if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
+    }
     history()
   }
 }
@@ -328,6 +394,8 @@ internal fun LazyListScope.drawerHistory(
   query: String,
   results: HistorySearch,
   actions: DrawerRowActions,
+  cards: Boolean = false,
+  showDeleteAll: Boolean = true,
 ) {
   val asked = query.trim()
   if (asked.length >= DrawerSearchMinChars) {
@@ -364,30 +432,52 @@ internal fun LazyListScope.drawerHistory(
   val zone = ZoneId.systemDefault()
   val today = LocalDate.now(zone)
   val pinned = items.filter { it.pinned }
-  val grouped = items.filter { !it.pinned }.groupBy { Instant.ofEpochMilli(it.updatedAtMillis).atZone(zone).toLocalDate() }
-  if (pinned.isNotEmpty()) {
-    item(key = "pin-h") { FluidSidebarSection(title = "Fissate") }
-    pinned.forEach { conversation ->
-      item(key = "pin-${conversation.id}") { ConversationRow(conversation, active, actions) }
+  if (cards) {
+    // Solo i titoli già disponibili nella cronologia. Non leggiamo né duplichiamo i corpi dei messaggi.
+    val ordered = pinned + items.filterNot { it.pinned }
+    items((ordered.size + 1) / 2, key = { index -> "pair-${ordered[2 * index].id}" }) { index ->
+      Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 5.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        repeat(2) { column ->
+          val conversation = ordered.getOrNull(index * 2 + column)
+          if (conversation == null) Spacer(Modifier.weight(1f))
+          else androidx.compose.runtime.key(conversation.id) {
+            val day = Instant.ofEpochMilli(conversation.updatedAtMillis).atZone(zone).toLocalDate()
+            val date = when (day) {
+              today -> "Oggi"
+              today.minusDays(1) -> "Ieri"
+              else -> DateFormat.getDateInstance(DateFormat.SHORT).format(Date(conversation.updatedAtMillis))
+            }
+            ConversationTile(conversation, date, conversation.id == active, actions, Modifier.weight(1f))
+          }
+        }
+      }
     }
-  }
-  grouped.forEach { (day, conversations) ->
-    item(key = "h-$day") {
-      FluidSidebarSection(
-        title = when (day) {
-          today -> "Oggi"
-          today.minusDays(1) -> "Ieri"
-          else -> DateFormat.getDateInstance(DateFormat.LONG).format(Date(conversations.first().updatedAtMillis))
-        },
-      )
+  } else {
+    val grouped = items.filterNot { it.pinned }.groupBy { Instant.ofEpochMilli(it.updatedAtMillis).atZone(zone).toLocalDate() }
+    if (pinned.isNotEmpty()) {
+      item(key = "pin-h") { FluidSidebarSection(title = "Fissate") }
+      pinned.forEach { conversation ->
+        item(key = "pin-${conversation.id}") { ConversationRow(conversation, active, actions) }
+      }
     }
-    conversations.forEach { conversation ->
-      item(key = "c-${conversation.id}") { ConversationRow(conversation, active, actions) }
+    grouped.forEach { (day, conversations) ->
+      item(key = "h-$day") {
+        FluidSidebarSection(
+          title = when (day) {
+            today -> "Oggi"
+            today.minusDays(1) -> "Ieri"
+            else -> DateFormat.getDateInstance(DateFormat.LONG).format(Date(conversations.first().updatedAtMillis))
+          },
+        )
+      }
+      conversations.forEach { conversation ->
+        item(key = "c-${conversation.id}") { ConversationRow(conversation, active, actions) }
+      }
     }
   }
   if (items.isEmpty()) {
     item(key = "empty") { DrawerNote("Le conversazioni che farai restano qui.") }
-  } else {
+  } else if (showDeleteAll) {
     item(key = "delete-all") {
       FluidSidebarRow(
         label = "Elimina tutte le conversazioni",
@@ -474,14 +564,7 @@ private fun DrawerNote(text: String) {
 
 @Composable
 private fun ConversationRow(conversation: Conversation, active: Long?, actions: DrawerRowActions) {
-  val menuActions: () -> List<FluidContextAction> = {
-    listOf(
-      FluidContextAction(if (conversation.pinned) "Togli dalle fissate" else "Fissa in alto", Icons.Rounded.PushPin) { actions.pin(conversation) },
-      FluidContextAction("Rinomina", Icons.Rounded.Edit) { actions.rename(conversation) },
-      // Dalla 3.0 il pannello dei menu e' uno solo: non serve tenere il conto di quello aperto.
-      FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true, startsSection = true) { actions.delete(conversation) },
-    )
-  }
+  val menuActions = { conversationActions(conversation, actions) }
   // Il tasto «…» apre lo stesso menu ancorato a se': la pressione lunga sulla riga lo apre sulla riga.
   val buttonMenu = rememberFluidContextMenu(actions = menuActions)
   FluidSidebarRow(
@@ -491,19 +574,10 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
     minHeight = FluidSidebarDefaults.ComfortableRowHeight,
     modifier = Modifier
       .testTag(DrawerTags.conversation(conversation.id))
-      // Il menu si apre anche senza pressione lunga: TalkBack lo elenca fra le azioni della riga.
-      .semantics {
-        customActions = listOf(
-          CustomAccessibilityAction(if (conversation.pinned) "Togli dalle fissate" else "Fissa in alto") { actions.pin(conversation); true },
-          CustomAccessibilityAction("Rinomina") { actions.rename(conversation); true },
-          CustomAccessibilityAction("Elimina") { actions.delete(conversation); true },
-        )
-      },
+      .semantics { customActions = conversationAccessibility(conversation, actions) },
     trailing = {
       Box(
-        Modifier
-          .size(40.dp)
-          .fluidContextMenuAnchor(buttonMenu)
+        Modifier.size(40.dp).fluidContextMenuAnchor(buttonMenu)
           .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
         contentAlignment = Alignment.Center,
       ) {
@@ -512,4 +586,48 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
     },
     contextActions = menuActions,
   )
+}
+
+private fun conversationActions(conversation: Conversation, actions: DrawerRowActions) = listOf(
+  FluidContextAction(if (conversation.pinned) "Togli dalle fissate" else "Fissa in alto", Icons.Rounded.PushPin) { actions.pin(conversation) },
+  FluidContextAction("Rinomina", Icons.Rounded.Edit) { actions.rename(conversation) },
+  // Dalla 3.0 il pannello dei menu e' uno solo: non serve tenere il conto di quello aperto.
+  FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true, startsSection = true) { actions.delete(conversation) },
+)
+
+private fun conversationAccessibility(conversation: Conversation, actions: DrawerRowActions) = listOf(
+  CustomAccessibilityAction(if (conversation.pinned) "Togli dalle fissate" else "Fissa in alto") { actions.pin(conversation); true },
+  CustomAccessibilityAction("Rinomina") { actions.rename(conversation); true },
+  CustomAccessibilityAction("Elimina") { actions.delete(conversation); true },
+)
+
+@Composable
+private fun ConversationTile(
+  conversation: Conversation,
+  date: String,
+  active: Boolean,
+  actions: DrawerRowActions,
+  modifier: Modifier,
+) {
+  val menu = rememberFluidContextMenu(actions = { conversationActions(conversation, actions) })
+  val colors = MaterialTheme.colorScheme
+  Column(
+    modifier.heightIn(min = 116.dp)
+      .background(if (active) colors.surfaceContainerHighest else colors.surface, ContinuousCornerShape(FluidRadius.Card))
+      .testTag(DrawerTags.conversation(conversation.id))
+      .fluidContextMenuAnchor(menu)
+      .fluidPressable(onClick = { actions.open(conversation.id) }, onLongClick = { menu.open() },
+        grip = FluidPressGrip.YieldsToScroll, role = Role.Button, haptic = null)
+      .semantics(mergeDescendants = true) {
+        selected = active
+        customActions = conversationAccessibility(conversation, actions)
+      }
+      .padding(14.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp),
+  ) {
+    Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
+      color = colors.onSurfaceVariant)
+    Text(conversation.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
+      maxLines = 5, overflow = TextOverflow.Ellipsis)
+  }
 }

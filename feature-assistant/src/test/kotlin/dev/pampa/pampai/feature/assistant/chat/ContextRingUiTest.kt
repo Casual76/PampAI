@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.keys.AiSettings
@@ -224,17 +225,13 @@ class ContextRingUiTest {
     }
   }
 
-  @Test fun `toccare l'anello mostra il numero, toccare il chip apre il modello`() {
+  @Test fun contextOpensWithoutModelMenu() {
     val state = chat(ContextEstimate(13_000, million, measured = true))
     mount(state)
     val node = rule.onNodeWithTag(ring)
     node.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-    val chip = rule.onNodeWithContentDescription("Modello: ${modelLabel(state, ComposerModel().thinkingAuto)}")
-    chip.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+    rule.onNodeWithContentDescription("Modello: ${modelLabel(state, ComposerModel().thinkingAuto)}").assertDoesNotExist()
     val ringBounds = node.fetchSemanticsNode().boundsInRoot
-    val chipBounds = chip.fetchSemanticsNode().boundsInRoot
-    assertFalse("l'anello e il chip si sovrappongono: $ringBounds $chipBounds", ringBounds.overlaps(chipBounds))
-
     node.performClick()
     rule.waitForIdle()
     rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertIsDisplayed()
@@ -252,10 +249,39 @@ class ContextRingUiTest {
     rule.waitForIdle()
     rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
 
-    chip.performClick()
-    rule.waitForIdle()
-    rule.onNodeWithText("Chi risponde").assertIsDisplayed()
+    rule.onNodeWithText("Chi risponde").assertDoesNotExist()
     rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
+  }
+
+  @Test fun contextBetweenTextAndSend() {
+    mount(chat(ContextEstimate(13_000, million, measured = true)))
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    input.performTextInput("Domani")
+    rule.waitForIdle()
+    val text = input.fetchSemanticsNode().boundsInRoot
+    val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
+    val send = rule.onNodeWithContentDescription("Invia").fetchSemanticsNode().boundsInRoot
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    assertTrue("il testo e il contesto condividono la riga", text.center.y in meter.top..meter.bottom)
+    assertTrue("ordine campo, anello e invio", text.right <= meter.left + 1 && meter.right <= send.left + 1)
+    assertTrue("una riga a riposo", field.height <= with(rule.density) { 64.dp.toPx() })
+    rule.onNodeWithTag(ring).performClick()
+    rule.onNodeWithText("Domani", useUnmergedTree = true).assertExists()
+  }
+
+  @Test @Config(qualifiers = "w320dp-h730dp-xxhdpi")
+  fun contextPrecedesQueuedSendOnNarrowPhone() {
+    mount(chat(ContextEstimate(12_800, million)).copy(busyElsewhere = true))
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    input.performTextInput("E poi?")
+    rule.waitForIdle()
+    val stop = rule.onNodeWithContentDescription(AriaChatStrings.stop).fetchSemanticsNode().boundsInRoot
+    val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
+    val queue = rule.onNodeWithContentDescription(AriaChatStrings.sendQueued).fetchSemanticsNode().boundsInRoot
+    assertTrue("lo stop rimane autonomo", stop.right <= meter.left + 1)
+    assertTrue("l'anello è immediatamente prima dell'invio", kotlin.math.abs(queue.left - meter.right) <= 1)
+    val width = input.fetchSemanticsNode().boundsInRoot.width
+    assertTrue("il testo mantiene spazio, larghezza $width px", width >= with(rule.density) { 64.dp.toPx() })
   }
 
   @Test fun `il pop-up della stima e quello senza finestra lo dicono`() {

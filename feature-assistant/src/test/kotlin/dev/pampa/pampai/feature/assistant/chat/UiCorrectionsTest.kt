@@ -118,6 +118,75 @@ class UiCorrectionsTest {
     rule.runOnIdle { assertEquals(model, selection.state.value.selected(42L)?.identity) }
   }
 
+  @Test fun keyboardOpensAnswerActions() {
+    lateinit var input: androidx.compose.ui.input.InputModeManager
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        input = androidx.compose.ui.platform.LocalInputModeManager.current
+        AssistantMessage(ChatVmFixture.answer(2, 1, "Risposta di Aria"), null, null, null, AnswerActions())
+      }
+    }
+    val answer = rule.onNodeWithText("Risposta di Aria")
+    rule.onNodeWithContentDescription("Copia").assertDoesNotExist()
+    rule.runOnIdle { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+    rule.onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Tab) }
+    rule.waitForIdle()
+    answer.assertIsFocused()
+    answer.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+    rule.waitForIdle()
+    listOf("Copia", "Condividi", "Rigenera").forEach { label ->
+      rule.onNodeWithContentDescription(label, useUnmergedTree = true).assertExists().assertIsDisplayed()
+    }
+  }
+
+  @Test fun quickMenuProtectsVision() {
+    val selection = io.mockk.mockk<ModelSelection>(relaxed = true)
+    val other = ExactModel(ProviderId.GEMINI, model.model)
+    val picker = ModelPickerState(
+      options = listOf(ModelOption(model, "Modello", ImageCapability.NO), ModelOption(other, "Modello", ImageCapability.NO)),
+      last = ModelPolicy(model, helper = vision),
+    )
+    io.mockk.every { selection.state } returns kotlinx.coroutines.flow.MutableStateFlow(picker)
+    io.mockk.every { selection.imageChoiceNeeded } returns kotlinx.coroutines.flow.MutableStateFlow(false)
+    io.mockk.every { selection.activeAttempt } returns kotlinx.coroutines.flow.MutableStateFlow(null)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) { Box(Modifier.width(148.dp)) { ExactModelControl(selection, 42L, inToolbar = true) } }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithContentDescription("Attivo", useUnmergedTree = true).assertExists()
+    rule.onNode(hasContentDescription("Attivo") and hasClickAction()).performClick()
+    rule.waitForIdle()
+    io.mockk.verify(exactly = 0) { selection.choose(42L, model, false) }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Groq", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithText("Gemini", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNode(hasText("Gemini", substring = true) and hasClickAction()).performClick()
+    io.mockk.verify(exactly = 1) { selection.choose(42L, other, false) }
+  }
+
+  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
+  fun plusMenuScrollsInShortWindow() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          val density = LocalDensity.current
+          CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+            Composer(
+              backdrop = rememberChatBackdrops().canvas,
+              state = ChatUiState(conversation = ChatVmFixture.conversation(1)),
+              composer = rememberComposerState(),
+            )
+          }
+        }
+      }
+    }
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Contesto e plugin").performScrollTo().assertIsDisplayed()
+  }
+
   @Test fun longOverlayAnswerHasScrollableReadableEndAtLargeFont() {
     val answer = dev.pampa.pampai.core.assistant.db.Message(
       2L, 42L, dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT,

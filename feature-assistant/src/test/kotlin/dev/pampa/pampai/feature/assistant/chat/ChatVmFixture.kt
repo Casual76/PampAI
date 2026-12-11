@@ -51,6 +51,7 @@ internal class ChatVmFixture(
   temporary: Boolean = false,
   /** Le impostazioni dell'IA (lo stile del modello, per il consiglio). */
   val aiSettings: MutableStateFlow<AiSettings> = MutableStateFlow(AiSettings()),
+  verifiedForLayout: Boolean = false,
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -130,7 +131,12 @@ internal class ChatVmFixture(
     // Lo stile scritto si rilegge dallo stesso «archivio» (le prove del consiglio ricreano il ViewModel su di lui).
     coEvery { s.setModelStyle(any()) } answers { aiSettings.value = aiSettings.value.copy(modelStyle = firstArg()) }
   }
-  private val keyStore = mockk<AiKeyStore>(relaxed = true).also { k -> every { k.states } returns MutableStateFlow(emptyMap()) }
+  private val keyStore = mockk<AiKeyStore>(relaxed = true).also { k ->
+    val keys = if (verifiedForLayout) mapOf(
+      dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ to dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L),
+    ) else emptyMap()
+    every { k.states } returns MutableStateFlow(keys)
+  }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
   val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
   private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }

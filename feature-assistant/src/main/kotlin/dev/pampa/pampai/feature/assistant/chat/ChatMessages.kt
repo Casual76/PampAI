@@ -1,6 +1,9 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -114,13 +117,13 @@ internal fun LazyItemScope.EmptyGreeting(onSuggestion: (String) -> Unit = {}) {
 }
 
 /**
- * La domanda: una bolla colorata a destra, come in una chat.
+ * La domanda in una bolla neutra a destra.
  *
  * Non e' una card di vetro a tutta larghezza. In una conversazione le due voci si distinguono per
  * forma prima che per etichetta, e una domanda che occupa la riga intera quanto la risposta toglie
  * proprio quel segnale.
  *
- * La matita sta fuori, a sinistra, e solo sull'ultima domanda ([showEdit]): una matita accanto a
+ * La matita è accanto alle frecce dell’ultima domanda con versioni ([showEdit]). Una matita accanto a
  * ogni bolla era rumore. Ma "modifica e rinvia" non cancella piu' niente (fa una versione nuova, e
  * le frecce riportano a quella di prima), quindi vale per ogni domanda: sta nella pressione lunga
  * sulla bolla (Copia, Modifica e rinvia), che TalkBack elenca fra le azioni insieme alle versioni.
@@ -138,8 +141,6 @@ internal fun UserBubble(
   onVersion: (Long) -> Unit = {},
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
-  // F12.pampai.6b1 (G2): il fumetto 22/22/22/6 sul vetro (AriaUserBubble, ripiego di P-63), e la matita sotto la bolla, a
-  // destra, accanto alle frecce delle versioni: fuori a sinistra sembrava un'icona orfana. Resta anche nel menu.
   AriaUserBubble(
     text = message.text,
     actions = listOf(
@@ -273,6 +274,7 @@ internal fun AssistantMessage(
    * (`ChatViewModel.limitedProviders`): «Usa ‹servizio›» non li propone, e la frase li nomina solo se e' vero.
    */
   limited: Set<ProviderId> = emptySet(),
+  expandedAnswer: MutableState<Long?>? = null,
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -303,9 +305,18 @@ internal fun AssistantMessage(
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true, nowMillis = now) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
+  // Solo il testo concluso può nascondere le azioni. Errori, consenso e varianti restano raggiungibili.
+  val expandable = settled && !failed && !cancelled && text.isNotBlank() && message.version == null
+  val expanded = expandedAnswer ?: remember(message.id) { mutableStateOf<Long?>(null) }
+  val actionsOpen = expanded.value == message.id
+  // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga.
+  val actionToggle = if (!expandable) Modifier else Modifier.clickable(
+    interactionSource = null, indication = null,
+    onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
+  ) { expanded.value = if (actionsOpen) null else message.id }
   FluidAssistantBubble(
     text = shown,
-    modifier = modifier.semantics { customActions = versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion) },
+    modifier = modifier.then(actionToggle).semantics { customActions = versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion) },
     streaming = live is AssistantState.Answering && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     settled = settled,
     // Una per messaggio: una versione vecchia ritrovata con le frecce e' gia' letta, non si rivela.
@@ -344,7 +355,7 @@ internal fun AssistantMessage(
           onCancel = actions.onCancelAutoRetry,
         )
       }
-      AnswerActionRow(
+      if (!expandable || actionsOpen) AnswerActionRow(
         message = message,
         run = run,
         text = text,

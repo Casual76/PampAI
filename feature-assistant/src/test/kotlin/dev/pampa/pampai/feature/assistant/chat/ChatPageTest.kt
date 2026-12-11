@@ -8,6 +8,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
+import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -60,10 +63,39 @@ class ChatPageTest {
   private fun show(f: ChatVmFixture) {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+        SessionModalRoot(1L) {
+          ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+        }
       }
     }
     rule.waitForIdle()
+  }
+
+  @Test
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+  fun modelAtTopOpensQuickMenu() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = listOf(
+      ChatVmFixture.question(1, "Domani vado a Bologna in treno."),
+      ChatVmFixture.answer(2, 1, "A che ora parti?"),
+      ChatVmFixture.question(3, "Alle 8:40 da Milano Centrale.").copy(parentId = 2L),
+      ChatVmFixture.answer(4, 3, "Esci di casa alle 7:50. Con la metro ci metti 25 minuti e hai un po’ di margine per trovare il binario."),
+      ChatVmFixture.question(5, "E per il ritorno?").copy(parentId = 4L),
+      ChatVmFixture.answer(6, 5, "A che ora pensi di finire a Bologna?"),
+    )
+    show(f)
+    val shots = System.getenv("SCREENSHOT_DIR")
+    if (shots != null) rule.onRoot().captureRoboImage(File(shots, "aria-page.png").absolutePath)
+    val anchor = rule.onNodeWithTag("aria-toolbar-model", useUnmergedTree = true)
+    val bounds = anchor.fetchSemanticsNode().boundsInRoot
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    assertTrue("modello in alto a destra", bounds.center.x > field.center.x && bounds.bottom < field.top / 3)
+    anchor.performClick()
+    rule.onNodeWithText("Tutti i modelli").assertIsDisplayed()
+    if (shots != null) rule.onRoot().captureRoboImage(File(shots, "aria-menu.png").absolutePath)
+    rule.onNodeWithText("Tutti i modelli").performClick()
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertExists()
   }
 
   @Test
@@ -72,20 +104,22 @@ class ChatPageTest {
     f.messages.value = conversation(1)
     show(f)
     rule.onNodeWithContentDescription("Conversazioni").assertExists()
-    rule.onNodeWithContentDescription("Nuova conversazione").assertExists()
+    rule.onNodeWithContentDescription("Allega o scegli").assertIsDisplayed()
     rule.onNodeWithText("Temporanea").assertExists()
     rule.onNodeWithContentDescription("Chat temporanea, non resta").performClick()
     rule.waitForIdle()
     assertEquals(TEMPORARY_EXPLANATION, ShadowToast.getTextOfLatestToast())
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Nuova conversazione").assertExists()
   }
 
   @Test
-  fun titleIsInlineNewChatHasNone() {
+  fun normalChatLeavesTitleOutOfToolbar() {
     val f = ChatVmFixture(context())
     f.messages.value = conversation(1)
     show(f)
-    // In linea: il titolo sta solo nella barra, nessun titolo grande nella lista.
-    assertEquals(1, rule.onAllNodes(hasText("Conversazione di prova")).fetchSemanticsNodes().size)
+    // Il titolo è nella cronologia. La barra della chat ordinaria tiene soltanto i comandi.
+    assertEquals(0, rule.onAllNodes(hasText("Conversazione di prova")).fetchSemanticsNodes().size)
     // La chat nuova (titolo `None`) non si puo' montare qui: la lista vuota col saluto fa ripartire il seguito dentro la
     // misura (§ 6.4). Resta la regola del sorgente.
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()

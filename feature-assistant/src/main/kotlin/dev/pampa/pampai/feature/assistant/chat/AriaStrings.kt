@@ -23,7 +23,7 @@ internal val AriaAssistantStrings = FluidAssistantStrings(
 
 internal val AriaChatStrings = FluidChatStrings(
   queued = "In coda: parte quando Aria ha finito",
-  composerPlaceholder = "Chiedi ad Aria...",
+  composerPlaceholder = "Chiedi ad Aria",
   composerBusyPlaceholder = "Intanto scrivi la prossima...",
   composerEditing = "Modifica e rinvia...",
   assistantLabel = "Aria",

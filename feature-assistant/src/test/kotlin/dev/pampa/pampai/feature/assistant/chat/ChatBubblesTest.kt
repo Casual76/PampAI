@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
@@ -92,26 +93,22 @@ class ChatBubblesTest {
   }
 
   @Test
-  fun glassOnlyWithCanvasAndResampledOverAurora() {
-    var aurora by mutableStateOf(false)
+  fun neutralQuestionKeepsItsSurfaceAboveGlass() {
+    var color = androidx.compose.ui.graphics.Color.Unspecified
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         val canvas = rememberGlassBackdrop()
         Column {
+          val palette = androidx.compose.material3.MaterialTheme.colorScheme
+          color = palette.onSurface.copy(alpha = 0.095f).compositeOver(palette.surfaceContainerLowest)
           AriaUserBubble("Senza canvas")
-          CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas, LocalChatAuroraPresent provides aurora) {
+          CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas) {
             AriaUserBubble("Col canvas")
           }
         }
       }
     }
-    assertEquals(
-      listOf(AriaUserBubbleSpec(glass = false, sampleOnce = false, resampleIntervalMillis = 0L), AriaUserBubbleSpec(glass = true, sampleOnce = true, resampleIntervalMillis = 0L)),
-      bubbleSpecs(),
-    )
-    aurora = true
-    rule.waitForIdle()
-    assertEquals(AriaUserBubbleSpec(glass = true, sampleOnce = false, resampleIntervalMillis = ChatGlassResampleMillis), bubbleSpecs().last())
+    assertEquals(listOf(color, color), bubbleSpecs())
   }
 
   @Test

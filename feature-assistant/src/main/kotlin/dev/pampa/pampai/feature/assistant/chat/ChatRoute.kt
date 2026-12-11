@@ -6,11 +6,11 @@ import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
-import dev.antigravity.fluidengine.ui.fluid.icons.Edit
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
-import dev.antigravity.fluidengine.ui.fluid.icons.Menu
+import dev.antigravity.fluidengine.ui.fluid.icons.ArrowBackIosNew
 import dev.antigravity.fluidengine.ui.fluid.icons.VisibilityOff
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPlacement
+import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
 
 import androidx.compose.foundation.background
@@ -66,7 +66,6 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScrollKeys
 import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
-import dev.antigravity.fluidengine.aiui.halo.haloMood
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureDetailsSheet
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.foundation.EngineCompatibility
@@ -100,7 +99,7 @@ import java.io.File
  * il testo che resta da Room.
  *
  * F12.pampai.6b1 (§ 1): la pagina e' una `FluidScreen` con la barra dichiarata dell'engine. Il fondale opaco (fondo,
- * velatura, aurora) e' di PampAI, registrato per primo in [ChatBackdrops.canvas] e passato alla schermata come canvas
+ * luce della voce) e' di PampAI, registrato per primo in [ChatBackdrops.canvas] e passato alla schermata come canvas
  * ereditato; il corpo lo registra la schermata; la barra e il composer (nell'`overlay`) rifrangono la pila dei due.
  */
 @Composable
@@ -204,6 +203,9 @@ fun ChatRoute(
   ChatFollow(scroll)
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
+  val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
+    mutableStateOf<Long?>(null)
+  }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
   val readyProviders = remember(state.settings.chatOrder, state.keys) { state.settings.chatOrder.filter { state.keys[it]?.verified == true } }
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
@@ -265,9 +267,8 @@ fun ChatRoute(
   val density = LocalDensity.current
   val composerHeight = remember { mutableIntStateOf(0) }
 
-  // L'aurora sul fondale segue l'umore di Aria: c'e' mentre ascolta, lavora o scrive, e non c'e' a
-  // riposo, a risposta finita, o con il moto ridotto. Vedi ChatAmbient.
-  val mood = state.live?.haloMood() ?: FluidHaloMood.HIDDEN
+  // Solo la voce accende il fondale. Il testo scorre su una superficie neutra.
+  val mood = if (state.live is AssistantState.Listening) FluidHaloMood.LISTENING else FluidHaloMood.HIDDEN
   val aurora = rememberChatAurora(mood)
 
   val feeds = remember(viewModel) { ComposerFeeds(micLevel = viewModel.micLevel, partial = viewModel.runtimePartial, voiceEvents = viewModel.voiceEvents) }
@@ -297,21 +298,18 @@ fun ChatRoute(
           currentOnOpenSettings()
         }
       },
-      onProvider = viewModel::useProvider,
-      onThinking = viewModel::setThinking,
-      onThinkingAuto = viewModel::setThinkingAuto,
       onPlugin = viewModel::setPlugin,
-      onToggleDeep = viewModel::toggleDeepNext,
       // Acceso: una chat nuova che non restera'. Spento: si esce dalla temporanea, e uscire
       // vuol dire che quella di prima non c'e' piu' — in entrambi i casi si riparte da bianco.
       onToggleTemporary = { viewModel.newTemporaryConversation() },
+      onNewChat = viewModel::newConversation,
     )
   }
 
   // F12.pampai.6b1 (§ 1, G1) · La pagina e' una FluidScreen con la barra dichiarata dell'engine (i tasti di vetro come le
-  // altre pagine): il fondale (fondo, velatura, aurora) resta di PampAI e passa alla schermata come canvas ereditato, che
-  // non dipinge il suo e non si rende opaca; la barra e l'overlay rifrangono la pila canvas + corpo. Il titolo e' piccolo
-  // (in linea): nessun item del titolo grande nella lista, gli indici restano quelli della chat.
+  // altre pagine): il fondale (fondo e luce della voce) resta di PampAI e passa alla schermata come canvas ereditato, che
+  // non dipinge il suo e non si rende opaca. La barra e il campo rifrangono la pila canvas + corpo.
+  // Il titolo della conversazione si legge nella cronologia.
   val pageTitle = state.conversation?.title.orEmpty()
   val explainTemporary: () -> Unit = {
     val text = TEMPORARY_EXPLANATION
@@ -334,8 +332,7 @@ fun ChatRoute(
         Modifier
           .fillMaxSize()
           .glassBackdropSource(backdrops.canvas, frozen = { !aurora.present })
-          .background(MaterialTheme.colorScheme.background)
-          .chatWash(),
+          .background(MaterialTheme.colorScheme.surfaceContainerLowest),
       ) {
         // L'aurora (ChatAmbient): vive in questa registrazione, mai in quella del corpo.
         ChatAurora(state = aurora, mood = mood, level = { viewModel.micLevel.value.level })
@@ -346,23 +343,26 @@ fun ChatRoute(
       FluidScreen(
         title = pageTitle,
         listState = listState,
-        horizontalPadding = 16.dp,
-        itemSpacing = 20.dp,
+        horizontalPadding = 24.dp,
+        itemSpacing = 26.dp,
         // Solo il composer: barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
         extraBottomPadding = composerHeightDp,
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
           .testTag(CHAT_PAGE_TAG),
         toolbar = {
-          button("menu", FluidIcons.Menu, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
-          title(
-            if (pageTitle.isBlank()) FluidToolbarTitleMode.None else FluidToolbarTitleMode.Inline,
-            subtitle = if (state.temporary) "Temporanea" else null,
-          )
+          button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
+          title(if (state.temporary) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
+            subtitle = if (state.temporary) "Temporanea" else null)
           // C3: la chat temporanea si dice (il sottotitolo e l'occhio); il tocco sull'occhio spiega cosa vuol dire.
           if (state.temporary) button("temporanea", FluidIcons.VisibilityOff, "Chat temporanea, non resta", onClick = explainTemporary)
-          // "Nuova chat" non ferma il lavoro in corso: la risposta finisce nella sua conversazione.
-          if (!state.isNew) button("nuova", FluidIcons.Edit, "Nuova conversazione", onClick = viewModel::newConversation)
+          state.modelSelection?.let { selection ->
+            val selected = state.selection.selected(state.conversation?.id)
+            item(
+              id = "modello", placement = FluidToolbarPlacement.PinnedTrailing,
+              priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
+            ) { ExactModelControl(selection, state.conversation?.id, state.catalogues, inToolbar = true) }
+          }
         },
         overlay = { stack ->
           // Il Composer di oggi, fino alla .6c: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista
@@ -415,10 +415,11 @@ fun ChatRoute(
             )
           }
         }
-        state.messages.forEach { message ->
+        state.messages.forEachIndexed { index, message ->
           // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
           // stesso item (con il crossfade di MessageSlot) e la lista non salta.
           item(key = slotKey(message), contentType = message.role) {
+            if (index == 0) Spacer(Modifier.height(24.dp))
             // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1). Giro 1:
             // il taglio dipende dal messaggio, non da `liveId`, quindi la prima freccia dopo «Rigenera» sfuma e la risposta di
             // prima non si ricrea quando parte la domanda dopo.
@@ -426,7 +427,7 @@ fun ChatRoute(
               when (shown.role) {
                 MessageRole.USER -> UserBubble(
                   shown,
-                  showEdit = shown.id == lastUserId,
+                  showEdit = shown.id == lastUserId && shown.version != null,
                   onEdit = { composer.startEditing(shown) },
                   onOpenAttachment = { attachment ->
                     if (attachment.kind == AttachmentKind.IMAGE) {
@@ -447,6 +448,7 @@ fun ChatRoute(
                     live = liveFor(shown, state.live, liveId),
                     pending = state.pending,
                     actions = answerActions,
+                    expandedAnswer = expandedAnswer,
                     autoRetry = countdown,
                     limited = limitedState.value[shown.parentId].orEmpty(),
                     liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),

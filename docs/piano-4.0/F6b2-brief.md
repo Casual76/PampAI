@@ -105,8 +105,8 @@ su un difetto dell'engine, si scrive nel report con file e riga, e l'orchestrato
 
 ## 0. Cosa vede Alessio alla fine
 
-Sotto l'ultima risposta di Aria c'è sempre una riga di tasti ben leggibili: **Copia · Leggi · Rigenera ▾ · Condividi ·
-⋯**. Sotto le risposte di prima la riga non c'è: un tocco sulla risposta la fa comparire, un altro la toglie. **Rigenera ▾**
+Secondo la [direzione dell'11 dicembre](esplorazione/aria-minimale.md), un tocco su una risposta riuscita,
+anche l'ultima, mostra **Copia · Leggi · Rigenera ▾ · Condividi · ⋯**. Un secondo tocco la chiude. **Rigenera ▾**
 apre un menu: *Di nuovo*, *Più breve*, *Più dettagliata*, *Più semplice*, *Più formale* e, con più di un servizio,
 *Chiedi a Gemini* (o agli altri). Ogni scelta fa una versione nuova, con le frecce ‹ 2/3 ›. **⋯**, o la pressione lunga
 sulla risposta, apre: *Copia come testo semplice*, *Leggi ad alta voce*, *Nuova chat da qui*, *Seleziona testo*.
@@ -128,9 +128,8 @@ domanda restano Copia e Modifica e rinvia. Nessun pollice.
 Oggi ogni risposta finita ha la sua riga (`AnswerActionRow`, `F/chat/ChatMessages.kt:404–432`): le frecce, Copia,
 Condividi, Rigenera (o Riprova) e Dettagli. Diventa così:
 
-- **L'ultima risposta** del ramo mostrato (l'ultimo messaggio `ASSISTANT` di `state.messages`), quando è finita
-  (`settled`): la riga c'è sempre.
-- **Le risposte di prima:** la riga non c'è. **Un tocco sulla risposta** la fa comparire; un secondo tocco, il tocco su
+- **Ogni risposta riuscita**, compresa l'ultima, parte con la riga chiusa.
+  **Un tocco sulla risposta** la fa comparire. Un secondo tocco, il tocco su
   un'altra risposta (che prende lei la riga) o una domanda nuova la tolgono. Lo stato è in `ChatRoute`
   (`rememberSaveable`, l'id della risposta aperta o null), si azzera cambiando conversazione. Compare con una dissolvenza
   di `FluidMotion`; con «Riduci movimento» di colpo.
@@ -142,10 +141,10 @@ Condividi, Rigenera (o Riprova) e Dettagli. Diventa così:
 - **L'ordine sotto la risposta** resta quello di oggi (card delle ricevute, card della memoria, consiglio, riga d'errore,
   riga delle azioni: `ChatMessages.kt:317–351`). Riordinare tutto secondo il § .6 del piano è della `.6b3`.
 
-**Il tocco.** `FluidAssistantBubble` non ha né un tocco né una pressione lunga sua (BUB:307–332; il `modifier` va al
-`Box` esterno, BUB:415). PampAI li mette sul `modifier` della bolla con `pointerInput { detectTapGestures(onTap = …,
-onLongPress = …) }`, **senza effetto di pressione** sulla risposta intera. Un tocco su un link, su un chip, sull'intestazione
-(«Ci ho lavorato N s») o su un tasto fa solo la sua cosa e non apre la riga: lo dice una prova (§ 9.1.3).
+**Il tocco.** Il contenitore di `FluidAssistantBubble` apre e chiude le azioni al tocco, con Invio da tastiera
+e con TalkBack. Conservare il fuoco e l'etichetta dell'azione quando si aggiunge la pressione lunga.
+Evitare di comprimere l'intera risposta. Un tocco su un link, su un chip, sull'intestazione
+(«Ci ho lavorato N s») o su un tasto esegue solo la relativa azione (§ 9.1.3).
 
 ### 1.2 I tasti
 
@@ -219,8 +218,8 @@ velo e l'aurora) il tratto sottile resta sotto.
 
 ### 1.6 La domanda
 
-Resta com'è dalla `.6b1`: la pressione lunga sulla bolla dà **Copia** e **Modifica e rinvia** (`ChatMessages.kt:144–147`),
-la matita sotto l'ultima domanda. Nessuna azione nuova sulla domanda.
+La pressione lunga sulla bolla dà **Copia** e **Modifica e rinvia**. La matita compare accanto alle frecce
+quando l'ultima domanda ha più versioni. Nessun comando fisso sotto una domanda ordinaria.
 
 ---
 
@@ -864,8 +863,8 @@ Tutte quelle di oggi verdi, in particolare `ChatBubblesTest`, `ChatPageTest`, `C
 `AnswerFailureBranchesTest`. In più:
 
 ### 9.1 La riga e i menu (`AnswerActionsTest`, nuovo)
-1. Sotto l'ultima risposta finita: Copia, Leggi, Rigenera, Condividi, Altre azioni, in quest'ordine; sotto le precedenti
-   nessuno dei cinque, ma le frecce sì, e «Riprova» e «Dettagli» su una fallita.
+1. Nessuna riga a riposo sotto le risposte riuscite. Un tocco sull'ultima mostra Copia, Leggi, Rigenera, Condividi
+   e Altre azioni, in quest'ordine. Le frecce restano, così come «Riprova» e «Dettagli» su una fallita.
 2. Un tocco su una precedente apre la sua riga; un secondo la chiude; il tocco su un'altra la sposta; una domanda nuova la
    chiude; cambiando conversazione si azzera.
 3. Un tocco su un link, su un chip o su «Ci ho lavorato N s» di una precedente fa solo la sua cosa: nessuna riga.
@@ -1075,7 +1074,7 @@ nel file principale. Dentro ci sono solo dati di prova.
 |---|---|---|---|
 | 0–8 | **M Migrazione.** `device_open`; se c'è, `uninstall --user 0 dev.pampa.pampai.debug`; `install --user 0` della `debug` della **`.6b1`** (SHA-256 controllato); il primo avvio («Lo faccio dopo», il consenso); con copione `testo` una chat di tre domande, una seconda chat rinominata dal cassetto; si chiude l'app (`am force-stop`) e si copia il database (**prima**). Poi `install --user 0 -r` della `debug` della **`.6b2`** e avvio; si copia di nuovo il database (**dopo**) e si elenca `databases/` | **C0** il cassetto dopo la migrazione; i due database sul PC | prima: `user_version = 14`. Dopo: `user_version = 15`; `pampai.db.v14-backup` c'è (la copia di sicurezza della `.1a`); `PRAGMA integrity_check` = `ok`, `foreign_key_check` vuoto; `PRAGMA table_info(conversations)` con `forkedFromId` e `forkedFromTitle`, `NULL` sulle righe di prima; conversazioni e messaggi **gli stessi** di prima (contati e confrontati); le due chat si aprono come prima, nessun crash |
 | 8–9 | **A0 Preparazione.** Solo letture: `settings get global animator_duration_scale`, `settings get system font_scale`, `settings get system haptic_feedback_enabled`; copione `testo` | — | niente di sporco all'avvio |
-| 9–13 | **A1 La riga.** Una chat con tre domande (`testo`, senza link). Un tocco sulla prima risposta, un altro sulla seconda; la pressione lunga sulla prima | **C1** l'ultima risposta con la riga (per misurare il contrasto sui pixel); **C2** la prima con la riga aperta; **C3** il menu della pressione lunga | la riga solo sotto l'ultima; il tocco la apre e la sposta; il menu con le quattro voci; il contrasto delle icone misurato da C1 col metodo del § 1.5; com'è il menu «sollevato» su una risposta lunga (§ 1.3) |
+| 9–13 | **A1 La riga.** Tre domande (`testo`, senza link). Toccare l'ultima risposta, poi la prima e la seconda. Pressione lunga sulla prima | **C1** l'ultima con la riga aperta per misurare il contrasto, **C2** la prima con la riga aperta, **C3** il menu | Nessuna riga a riposo. Il tocco ne apre e sposta una sola. Verificare le quattro voci, il contrasto da C1 (§ 1.5) e il menu sollevato sulla risposta lunga (§ 1.3). |
 | 13–17 | **A2 Il codice.** Copione `codice`; **Copia** e incolla nel campo; svuota; **Copia come testo semplice** e incolla; svuota; il tasto «Copia» del blocco dell'engine e incolla | **C4** la risposta; **C5**, **C6**, **C7** il campo con le tre paste | `np.array([[1, 2]])`, `grid[[0]]` e `[[0] * 3 …` interi nella bolla (blocco e in linea) e nelle tre paste; il chip «Meteo» c'è e il suo marcatore no; le due righe vuote restano |
 | 17–21 | **A3 Le varianti.** Copione `varianti`; Rigenera ▾ e le cinque voci una dopo l'altra; ‹ › fra le versioni | **C8** il menu aperto; **C9** dopo «Più breve»; video **V1** di una variante (il taglio netto della `.6b1`) | ogni voce fa una versione (6/6 alla fine), il testo dice la variante giusta; nessuna voce «Chiedi a…» (una chiave sola); nessun pollice, nessun «Pensa di più» |
 | 21–24 | **A4 Leggi.** Copione `lungo`: «Leggi», a metà **«Ferma»**; di nuovo «Leggi», poi «Zitta» nel campo; di nuovo «Leggi» e **Home**, ritorno dopo 5 s | **C10** il tasto «Ferma»; registro `AriaVoce`; registro `AriaHaptics` | `inizio … codice_saltato=1`, le tre `fermata` coi motivi `tasto`, `campo`, `uscita`; il tasto torna «Leggi»; nessun `FrequentTick` mentre legge |

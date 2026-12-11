@@ -22,18 +22,18 @@ import dev.antigravity.fluidengine.ui.fluid.*
 
 /** Shared picker anchor. The caller owns catalog, selection and menu presentation. */
 @Composable
-internal fun AssistantModelControl(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, backdrop: GlassBackdropState? = null) {
-  Row(modifier.fillMaxWidth().heightIn(min = 48.dp)
+internal fun AssistantModelControl(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, backdrop: GlassBackdropState? = null, compact: Boolean = false) {
+  Row(modifier.fillMaxWidth().heightIn(min = if (compact) FluidMetrics.GlassButtonLens else 48.dp)
     .then(if (backdrop != null) Modifier.glassSurface(state = backdrop, tint = GlassDefaults.barTint(),
       shape = ContinuousCornerShape(FluidRadius.Control), role = GlassRole.Interactive) else Modifier)
     .semantics { contentDescription = "Modello: $label" }
     .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f)
-    .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+    .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
     // F12.pampai.6b1 (D2 del collaudo sull'emulatore): al 200 % il nome andava a capo a meta' parola («Qwe» / «n 3....»).
     // Due righe solo se si va a capo fra parole intere; se una parola non ci sta, una riga sola con l'ellissi.
     var oneLine by remember(label, LocalDensity.current.fontScale) { mutableStateOf(false) }
     Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-      maxLines = if (oneLine) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+      maxLines = if (oneLine || compact) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
       onTextLayout = { layout -> if (!oneLine && breaksInsideWord(label, layout)) oneLine = true })
     Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
   }

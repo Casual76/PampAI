@@ -60,7 +60,8 @@ internal fun ModelTip(state: ChatUiState, onShown: () -> Unit, onChoose: () -> U
     onDismiss = onDismiss,
     strings = AriaModelStrings,
     glass = !LocalChatAuroraPresent.current,
-    modifier = Modifier.testTag(MODEL_TIP_TAG),
+    // Il consiglio si legge separatamente dalla risposta che ora apre le azioni al tocco.
+    modifier = Modifier.testTag(MODEL_TIP_TAG).semantics(mergeDescendants = true) {},
   )
 }
 

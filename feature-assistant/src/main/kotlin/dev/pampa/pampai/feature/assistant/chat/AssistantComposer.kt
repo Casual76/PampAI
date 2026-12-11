@@ -28,7 +28,7 @@ import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
 import dev.antigravity.fluidengine.ui.fluid.*
 
 /** Shared app/session layout using Fluid fields, glass and actions.
- * The model occupies only the remaining toolbar width; action targets stay 48 dp.
+ * Chat puts context inside the field. The system overlay retains its model row.
  * Keep permissions and action selection identical to the engine composer contract.
  */
 @Composable
@@ -60,6 +60,7 @@ internal fun AssistantComposer(
   shape: Shape = ComposerShape,
   voiceActive: Boolean = action == FluidComposerAction.StopListening,
   preparing: Boolean = false,
+  inlineField: Boolean = false,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -71,6 +72,46 @@ internal fun AssistantComposer(
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() else onMicDenied() }
   } else null
   val inputFocus = focusRequester ?: remember { FocusRequester() }
+
+  // Barra di sistema e chat hanno gli stessi comandi e permessi, con impaginazioni diverse.
+  val input: @Composable () -> Unit = {
+    if (voiceActive && voiceLine != null) voiceLine()
+    else FluidComposerField(
+      value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
+      onSend = onSend, maxLines = maxLines, modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+    )
+  }
+  val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
+    when (action) {
+      FluidComposerAction.StopListening -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.voiceStop, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error, onClick = onStopListening)
+      FluidComposerAction.StopAndQueue -> {
+        FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
+        if (inlineField) chips?.invoke(this) else Spacer(Modifier.width(8.dp))
+        FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+      }
+      FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
+      FluidComposerAction.Mute -> FluidGlassRoundButton(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, buttons, modifier = Modifier.size(48.dp), onClick = onMute)
+      FluidComposerAction.Voice -> FluidGlassRoundButton(
+        Icons.Rounded.Mic,
+        strings.voiceStart,
+        buttons,
+        modifier = Modifier.size(48.dp),
+        onClick = {
+          if (!requestMicPermission || Microphone.granted(context)) onVoice()
+          else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
+        },
+      )
+      FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+    }
+  }
+  val surface = Modifier
+    .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInRoot()) }
+    .glassSurface(
+      state = backdrop, tint = GlassDefaults.floatingTint(), shape = shape, role = GlassRole.Floating,
+      exports = composerGlass, resampleIntervalMillis = resampleIntervalMillis,
+    )
+  val listening = if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion)
+    Modifier.fluidListeningGlow(glow, shape) else Modifier
 
   Column(modifier) {
     if (preparing || pills != null) {
@@ -84,65 +125,36 @@ internal fun AssistantComposer(
         pills?.invoke()
       }
     }
-    // La scatola esterna porta l'alone: le macchie stanno dietro al vetro e sbordano attorno, l'anello
-    // sopra il bordo. Non clippa, e non deve: la luce vive fuori dalla capsula.
-    Box(if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion) Modifier.fluidListeningGlow(glow, shape) else Modifier) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInRoot()) }
-          .glassSurface(
-            state = backdrop,
-            tint = GlassDefaults.floatingTint(),
-            shape = shape,
-            role = GlassRole.Floating,
-            exports = composerGlass,
-            resampleIntervalMillis = resampleIntervalMillis,
-          )
-          .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp),
-      ) {
-        if (voiceActive && voiceLine != null) {
-          voiceLine?.invoke()
-        } else {
-          FluidComposerField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = placeholder,
-            enabled = true,
-            onSend = onSend,
-            maxLines = maxLines,
-            modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-          )
+    if (inlineField) {
+      // Finché P-70 non è disponibile. Il campo cresce verso l'alto, i comandi restano in fondo.
+      // Il microfono ha un vetro suo. Quando si scrive, al suo posto compare l'invio dentro il campo.
+      val mic = action == FluidComposerAction.Voice
+      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        leading?.invoke(this, backdrop)
+        Row(
+          // FluidComposerField ha già 10 dp di margine per lato.
+          Modifier.weight(1f).then(listening).then(surface).heightIn(min = 48.dp).padding(start = 6.dp, end = 2.dp),
+          verticalAlignment = Alignment.Bottom,
+        ) {
+          Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { input() }
+          if (action != FluidComposerAction.StopAndQueue) chips?.invoke(this)
+          if (!mic) controls(controlBackdrop)
         }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          leading?.invoke(this, controlBackdrop)
-          if (leading != null) Spacer(Modifier.width(8.dp))
-          Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { chips?.invoke(this) }
-          when (action) {
-            FluidComposerAction.StopListening -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.voiceStop, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error, onClick = onStopListening)
-            FluidComposerAction.StopAndQueue -> {
-              FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onStop)
-              Spacer(Modifier.width(8.dp))
-              FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
-            }
-            FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onStop)
-            FluidComposerAction.Mute -> FluidGlassRoundButton(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onMute)
-            FluidComposerAction.Voice -> FluidGlassRoundButton(
-              Icons.Rounded.Mic,
-              strings.voiceStart,
-              controlBackdrop,
-              modifier = Modifier.size(48.dp),
-              onClick = {
-                if (!requestMicPermission || Microphone.granted(context)) onVoice()
-                else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
-              },
-            )
-            FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+        if (mic) controls(backdrop)
+      }
+    } else {
+      Box(listening) {
+        Column(Modifier.fillMaxWidth().then(surface).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
+          input()
+          Spacer(Modifier.height(6.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            leading?.invoke(this, controlBackdrop)
+            if (leading != null) Spacer(Modifier.width(8.dp))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { chips?.invoke(this) }
+            controls(controlBackdrop)
           }
         }
       }
     }
   }
 }
-

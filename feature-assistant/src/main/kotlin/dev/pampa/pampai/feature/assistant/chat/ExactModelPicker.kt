@@ -1,6 +1,13 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
@@ -76,14 +83,18 @@ internal fun ExactModelControl(
   conversationId: Long?,
   /** F12.pampai.6b1 (§ 5.1) · I cataloghi dei servizi, per i nomi umani dei modelli. */
   catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
+  inToolbar: Boolean = false,
 ) {
   val state by selection.state.collectAsState()
   val needsImages by selection.imageChoiceNeeded.collectAsState()
-  var open by remember { mutableStateOf(false) }
+  var open by remember(conversationId) { mutableStateOf(false) }
+  var quick by remember(conversationId) { mutableStateOf(false) }
+  var anchor by remember { mutableStateOf<Rect?>(null) }
   var helper by remember { mutableStateOf(false) }
   var query by remember { mutableStateOf("") }
   LaunchedEffect(needsImages) {
     if (needsImages) {
+      quick = false
       query = ""
       helper = false
     }
@@ -91,8 +102,40 @@ internal fun ExactModelControl(
   val active by selection.activeAttempt.collectAsState()
   val policy = state.selected(conversationId)
   val scope = rememberCoroutineScope()
-  // F12.pampai.6b1 (§ 5.1): il chip dice il nome umano («Qwen 3.8 27B»), non `groq / qwen/qwen3.8-27b`.
-  AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", { helper = false; query = ""; open = true })
+  val showAll = { quick = false; helper = false; query = ""; open = true }
+  if (!inToolbar) {
+    AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", showAll)
+  } else {
+    val label = policy?.identity?.let { modelName(it, catalogues) } ?: if (state.options.isEmpty()) "Modello" else "Auto"
+    AssistantModelControl(
+      label, onClick = { quick = true },
+      modifier = Modifier.testTag("aria-toolbar-model").onGloballyPositioned { anchor = it.boundsInRoot() },
+      compact = true,
+    )
+    FluidGlassModalPortal(
+      visible = quick && !needsImages, onDismissRequest = { quick = false },
+      origin = { anchor }, presentation = FluidGlassModalPresentation.Popover, paneTitle = "Modello della conversazione",
+    ) {
+      Column(Modifier.widthIn(max = 300.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+        val choices = quickModels(state, conversationId)
+        choices.forEach { option ->
+          val id = option.identity
+          MenuRow(
+            if (id.key in state.favorites) Icons.Rounded.Star else Icons.Rounded.AutoAwesome,
+            modelName(id, catalogues),
+            detail = id.provider.label + " · " + modelCost(id.provider, catalogues[id.provider]?.chat?.firstOrNull { it.id == id.model }),
+            checked = policy?.identity == id,
+          ) {
+            // Scegliere di nuovo il principale azzererebbe il supporto visivo della conversazione.
+            if (policy?.identity != id) selection.choose(conversationId, id)
+            quick = false
+          }
+        }
+        if (choices.isNotEmpty()) MenuDivider()
+        MenuRow(Icons.Rounded.Tune, "Tutti i modelli", trailing = Icons.Rounded.ChevronRight, onClick = showAll)
+      }
+    }
+  }
   FluidGlassModalPortal(visible = open || needsImages, onDismissRequest = { open = false; selection.imageChoiceNeeded.value = false }, presentation = FluidGlassModalPresentation.Sheet, paneTitle = "Scegli modello") {
     LazyColumn(Modifier.testTag("picker-sheet").fillMaxWidth().heightIn(max = 560.dp).imePadding(), contentPadding = PaddingValues(16.dp)) {
       item { Column {
@@ -139,7 +182,7 @@ internal fun ExactModelControl(
             }
             items(models, key = { it.identity.key }) { option ->
           Row(Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = option.identity == (if (helper) policy?.helper else policy?.identity) }.fluidPressable(onClick = { selection.choose(conversationId, option.identity, helper); open = false }).padding(vertical = 12.dp)) {
+            Column(Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = option.identity == (if (helper) policy?.helper else policy?.identity) }.fluidPressable(onClick = { if (helper || needsImages || policy?.identity != option.identity) selection.choose(conversationId, option.identity, helper); open = false }).padding(vertical = 12.dp)) {
               // Il nome umano in grande; sotto i tratti, il prezzo a parole e in coda il codice.
               Text(catalogues[option.identity.provider]?.let { modelName(option.identity, catalogues) } ?: option.label, style = MaterialTheme.typography.bodyLarge)
               Text(modelDetail(option.identity, option.images, catalogues), style = MaterialTheme.typography.labelSmall)
@@ -163,4 +206,16 @@ internal fun ExactModelControl(
       } }
     }
   }
+}
+
+/** Solo scelte già disponibili. Il catalogo completo conserva filtri, preferiti, impegno e supporto visivo. */
+internal fun quickModels(state: ModelPickerState, conversationId: Long?): List<ModelOption> {
+  val options = state.options.associateBy { it.identity.key }
+  val keys = buildList {
+    state.selected(conversationId)?.identity?.key?.let { add(it) }
+    addAll(state.favorites)
+    addAll(state.recent)
+    addAll(options.keys)
+  }
+  return keys.asSequence().distinct().mapNotNull(options::get).take(4).toList()
 }

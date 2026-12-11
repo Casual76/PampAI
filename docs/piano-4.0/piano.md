@@ -215,6 +215,14 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco) | .20b |
 | DC-21 | Un ricordo che Aria giudica inutile **lo cancella da sola**, con Annulla e la cronologia (eccezione voluta) | .20c |
 
+### 3.4 Direzione visiva di Aria, 11 dicembre [U]
+
+La [direzione minimale](esplorazione/aria-minimale.md) aggiorna la presentazione della chat
+e della cronologia dalla .6b2 in poi. Domanda neutra a destra, risposta sul fondo libero,
+vetro sui comandi flottanti. Il **modello** si sceglie in alto a destra con un menu a discesa.
+L'**anello del contesto** è dentro il campo immediatamente prima di Invio. I pacchetti già
+collaudati conservano la documentazione della versione provata.
+
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
 ### 4.1 Le opzioni da impostare
@@ -693,8 +701,8 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
 #### F12.pampai.6b2 · Le azioni
 
 - **Cosa fa:**
-  - **C4**: sotto **l'ultima** risposta sempre **Copia · Leggi · Rigenera ▾ · Condividi · ⋯**; sulle precedenti con un
-    tocco. **Rigenera ▾**: di nuovo, più breve, più dettagliata, più semplice, più formale, «Chiedi a un altro servizio»;
+  - **C4**: su una risposta riuscita, anche l'ultima, un tocco mostra **Copia · Leggi · Rigenera ▾ · Condividi · ⋯**.
+    Errori e versioni restano visibili. **Rigenera ▾**: di nuovo, più breve, più dettagliata, più semplice, più formale, «Chiedi a un altro servizio»;
     ogni variante è una versione nuova con le frecce. **⋯** o la pressione lunga: Copia come testo semplice, Nuova chat da
     qui, Leggi ad alta voce, e finché non c'è P-43 «Seleziona testo». Sulla domanda Copia e Modifica e rinvia. **Niente
     pollici** (DC-4). Il contrasto delle icone sotto la risposta (G4 del collaudo della .6a);
@@ -736,6 +744,9 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
   senza ricordi né titoli; il prompt ancora sotto il tetto della .2a con la riga dei suggerimenti.
 
 #### F12.pampai.6c · Il campo
+
+Il § 3.4 fissa l'ordine dei controlli. Usare lo slot P-70 per il contesto appena disponibile.
+Il modello rimane nella barra superiore. Il campo occupa una sola riga a riposo.
 
 - **Cosa fa:** il campo `fluidAssistantField` in `FluidScreen(search = …)`, che cresce, col «+» del pannello allegati di
   `engine-media` (foto, file, scanner; Gallery quando la espone); il solo ritaglio (P-06); la consegna animata (P-07);
@@ -1205,6 +1216,9 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
 | P-63 | La bolla della domanda: Markdown leggero, compatta, forma `22/22/22/6` sul vetro | .6b1, .6b3 | piccola-media | gruppo 1 |
 | P-64 | La cronologia e la provenienza dei ricordi | .20c | media | gruppo 2 |
 | P-65 | La voce dal vivo | .26 | grande | gruppo 3 |
+
+P-70, in carico all'engine nel gruppo 2 della R38, aggiunge `beforeTrailing` facoltativo a
+`FluidComposerSlots` e `fluidAssistantField`. La .6c lo usa per l'anello senza cambiare l'azione finale.
 
 ## 8. Come si lavora
 

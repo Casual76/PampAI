@@ -6,7 +6,8 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,7 +24,6 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -48,10 +48,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
-import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.aiui.chat.FluidComposer
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
@@ -173,28 +171,21 @@ internal class ComposerActions(
   val onAttach: (Uri) -> Unit = {},
   val onRemoveAttachment: (Int) -> Unit = {},
   val onOpenSettings: () -> Unit = {},
-  val onProvider: (ProviderId) -> Unit = {},
-  val onThinking: (ThinkingLevel) -> Unit = {},
-  val onThinkingAuto: (Boolean) -> Unit = {},
   val onPlugin: (String?) -> Unit = {},
-  val onToggleDeep: () -> Unit = {},
   val onToggleTemporary: () -> Unit = {},
+  val onNewChat: () -> Unit = {},
 )
 
 /**
- * La barra in fondo, nella forma delle chat che si usano: e' il `FluidComposer` dell'engine (campo,
- * capsula di vetro, alone in ascolto, tasto a destra: microfono, invio, stop, zitta), e qui restano
- * gli slot che sono di Aria: il "+" con le sue due pagine (allegati, plugin, "pensa piu' a fondo",
- * chat temporanea), il chip del modello, e le pillole sopra (allegati, plugin scelto, modifica in
- * corso, la strada per le impostazioni quando manca una chiave).
+ * Il campo di Aria. Una sola riga a riposo, più le eventuali pillole per allegati, plugin,
+ * modifica in corso o configurazione. Il modello si sceglie dalla barra in alto.
  *
  * Il campo e' sempre usabile. Senza chiavi rispondono i comandi rapidi ("timer di 10 minuti"), che
  * girano sul telefono; il resto finisce nella risposta "nessuna chiave", con la pillola che porta
  * alle impostazioni. Mentre Aria lavora si scrive e si manda lo stesso: la domanda va in coda e
  * parte quando ha finito (accanto all'invio resta lo stop).
  *
- * Il "+" apre un menu di vetro **sul tasto** (allegati, contesto e nuova chat temporanea); il modello apre un pop-up sul suo chip. Entrambi vengono dal padrone di casa dei
- * modali alla radice, sullo stesso vetro della chat.
+ * Il "+" apre il menu degli allegati e delle conversazioni. Il modello si sceglie in alto a destra.
  *
  * @param resampleIntervalMillis ogni quanto, al massimo, la capsula rifa' la propria cattura; zero
  *   e' "quando serve". Sopra un fondale animato lo alza chi anima il fondale.
@@ -243,15 +234,7 @@ internal fun Composer(
   }
   var plusMenu by remember { mutableStateOf(false) }
   var pluginPage by remember { mutableStateOf(false) }
-  var modelMenu by remember { mutableStateOf(false) }
-  // L'ancora dei due pop-up e' il composer intero, non il tasto: ancorati a un tasto in fondo allo
-  // schermo si aprivano addosso al campo di testo. Contro il bordo alto del composer stanno sopra.
-  var composerRect by remember { mutableStateOf<Rect?>(null) }
-  // Il "+" invece si apre *su se stesso*: il menu parte dal suo rettangolo e ci ritorna.
   var plusRect by remember { mutableStateOf<Rect?>(null) }
-  // Non il rettangolo intero ma il suo bordo alto, spesso un pixel: il pop-up nasce *contro*
-  // l'ancora, e contro una riga sottile vuol dire sopra il composer, non a cavallo.
-  val menuAnchor: () -> Rect? = { composerRect?.let { Rect(it.left, it.top - 4f, it.right, it.top) } }
   val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
 
   // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
@@ -279,7 +262,8 @@ internal fun Composer(
   val hasInput = text.isNotBlank() || state.attachments.isNotEmpty()
 
   AssistantComposer(
-    modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
+    modifier = Modifier.testTag("aria-composer"),
+    inlineField = true,
     value = text,
     onValueChange = {
       composer.text = it
@@ -319,10 +303,6 @@ internal fun Composer(
       )
     },
     chips = {
-      // Il chip del modello prende lo spazio che resta; l'anello del contesto e' un bersaglio suo, da 48 dp, a destra.
-      Box(Modifier.weight(1f)) {
-        state.modelSelection?.let { ExactModelControl(it, state.conversation?.id, state.catalogues) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true })
-      }
       contextForRing(state)?.let { context ->
         // Il pop-up nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto: e' lo stile dei
         // pop-up dell'engine per tutto cio' che nasce da un controllo.
@@ -346,7 +326,8 @@ internal fun Composer(
     presentation = FluidGlassModalPresentation.Expand,
     paneTitle = if (pluginPage) "Plugin" else "Allega",
   ) {
-    Column(Modifier.width(264.dp).padding(vertical = 4.dp)) {
+    val scroll = androidx.compose.runtime.key(pluginPage) { rememberScrollState() }
+    Column(Modifier.width(264.dp).verticalScroll(scroll).padding(vertical = 4.dp)) {
       if (!pluginPage) {
         MenuSectionLabel("Allegati")
         MenuRow(Icons.Rounded.PhotoCamera, "Fotocamera") { plusMenu = false; runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }.getOrNull()?.let { cameraLauncher.launch(it) } }
@@ -354,6 +335,7 @@ internal fun Composer(
         MenuRow(Icons.Rounded.AttachFile, "File") { plusMenu = false; filePicker.launch(arrayOf("application/pdf", "text/*", "image/*")) }
         MenuDivider()
         MenuSectionLabel("Conversazione")
+        if (!state.isNew) MenuRow(Icons.Rounded.Edit, "Nuova conversazione") { plusMenu = false; actions.onNewChat() }
         MenuRow(Icons.Rounded.Extension, "Contesto e plugin", detail = chosenPlugin?.label, trailing = Icons.Rounded.ChevronRight) { pluginPage = true }
         // Always starts a separate temporary conversation; never changes storage of this one.
         MenuRow(Icons.Rounded.VisibilityOff, "Nuova chat temporanea", detail = "Non resta in cronologia o in memoria") { actions.onToggleTemporary(); plusMenu = false }
@@ -368,28 +350,6 @@ internal fun Composer(
     }
   }
 
-  // Il modello: chi risponde e quanto ci pensa, in un pop-up sul chip.
-  FluidGlassModalPortal(
-    visible = modelMenu,
-    onDismissRequest = { modelMenu = false },
-    origin = menuAnchor,
-    presentation = FluidGlassModalPresentation.Popover,
-    paneTitle = "Modello",
-  ) {
-    ModelMenu(
-      state = state,
-      thinkingAuto = model.thinkingAuto,
-      onProvider = { actions.onProvider(it); modelMenu = false },
-      onEffort = { effort ->
-        when (effort) {
-          Effort.AUTO -> actions.onThinkingAuto(true)
-          Effort.LOW -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.LOW) }
-          Effort.MEDIUM -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.MEDIUM) }
-          Effort.HIGH -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.HIGH) }
-        }
-      },
-    )
-  }
 }
 
 /**
