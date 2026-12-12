@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -194,13 +196,18 @@ internal fun MenuRow(
   checked: Boolean? = null,
   provider: ProviderId? = null,
   leading: (@Composable () -> Unit)? = null,
+  modifier: Modifier = Modifier,
   onClick: () -> Unit,
 ) {
   Row(
-    modifier = Modifier
+    modifier = modifier
       .fillMaxWidth()
       .then(Modifier.heightIn(min = 48.dp))
-      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f, haptic = null, grip = FluidPressGrip.YieldsToScroll)
+      // Verifica 1 (impostazioni, rilievo 8): una riga con la spunta e' una scelta. TalkBack dice «Selezionato» dallo stato,
+      // una volta sola, invece di «Attivo, pulsante».
+      .then(if (checked != null) Modifier.semantics { selected = checked } else Modifier)
+      .fluidPressable(onClick = onClick, role = if (checked != null) Role.RadioButton else Role.Button, pressedScale = 1f,
+        haptic = null, grip = FluidPressGrip.YieldsToScroll)
       .padding(horizontal = 16.dp, vertical = 11.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -219,7 +226,7 @@ internal fun MenuRow(
       }
     }
     when {
-      checked == true -> Icon(Icons.Rounded.Check, contentDescription = "Attivo", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+      checked == true -> Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
       trailing != null -> Icon(trailing, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
     }
   }

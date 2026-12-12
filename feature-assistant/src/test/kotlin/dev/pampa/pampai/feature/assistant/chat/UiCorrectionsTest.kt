@@ -160,8 +160,11 @@ class UiCorrectionsTest {
       }
     }
     rule.onNodeWithTag("aria-toolbar-model").performClick()
-    rule.onNodeWithContentDescription("Attivo", useUnmergedTree = true).assertExists()
-    rule.onNode(hasContentDescription("Attivo") and hasClickAction()).performClick()
+    // Verifica 1 (impostazioni, rilievo 8): la riga scelta ha lo stato di selezione, non un'icona «Attivo».
+    rule.onNodeWithContentDescription("Attivo", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNode(isSelected() and hasClickAction()).assertExists()
+    rule.onNode(isNotSelected() and hasClickAction() and hasText("Gemini", substring = true)).assertExists()
+    rule.onNode(isSelected() and hasClickAction()).performClick()
     rule.waitForIdle()
     io.mockk.verify(exactly = 0) { selection.choose(42L, model, false) }
     rule.onNodeWithTag("aria-toolbar-model").performClick()
@@ -313,6 +316,8 @@ class UiCorrectionsTest {
     } }
     rule.onNodeWithContentDescription("Invia").performClick()
     rule.onNodeWithText("Preparo la richiesta…").assertIsDisplayed()
+    // Verifica 1 (chat, rilievo 7): uno Stop entro STOP_GUARD_MS dall'invio col tasto e' il secondo tocco di un doppio tocco.
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(STOP_GUARD_MS + 50))
     rule.onNodeWithContentDescription(AriaChatStrings.stop).performClick()
     rule.runOnIdle {
       assertTrue(cancelled)
@@ -381,4 +386,74 @@ class UiCorrectionsTest {
   @Test fun experiencePickerDark() = pickerShot("experience-picker-dark", ThemeMode.DARK)
   @Test fun experiencePickerLargeFont() = pickerShot("experience-picker-large-font", ThemeMode.LIGHT, 1.8f)
 
+
+  private fun pickerSelection(picker: ModelPickerState): ModelSelection {
+    val selection = io.mockk.mockk<ModelSelection>(relaxed = true)
+    io.mockk.every { selection.state } returns kotlinx.coroutines.flow.MutableStateFlow(picker)
+    io.mockk.every { selection.imageChoiceNeeded } returns kotlinx.coroutines.flow.MutableStateFlow(false)
+    io.mockk.every { selection.activeAttempt } returns kotlinx.coroutines.flow.MutableStateFlow(null)
+    return selection
+  }
+
+  /**
+   * Verifica 1 (impostazioni, rilievo 3) · Con «Solo modelli gratuiti» acceso il menu rapido propone solo i gratuiti di
+   * OpenRouter (Groq e Gemini restano: sono gratuiti fino al tetto della chiave). Se non ce n'è nessuno lo dice.
+   */
+  @Test fun quickMenuRespectsFreeOnly() {
+    val paid = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-a-pagamento")
+    val free = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-gratuito:free")
+    val listed = ExactModel(ProviderId.OPENROUTER, "fornitore/gratuito-da-catalogo")
+    val groq = ExactModel(ProviderId.GROQ, "llama-3.3-70b-versatile")
+    val catalogue = ModelCatalogue(listOf(ModelInfo(listed.model, "Gratuito da catalogo", ModelKind.CHAT, free = true),
+      ModelInfo(paid.model, "A pagamento", ModelKind.CHAT, pricePromptPerM = 0.3, priceCompletionPerM = 0.6)), emptyList())
+    val catalogues = mapOf(ProviderId.OPENROUTER to catalogue)
+    val options = listOf(paid, free, listed, groq).map { ModelOption(it, it.model, ImageCapability.NO) }
+    val freeOnly = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = true))
+    val anything = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = false))
+    val picker = ModelPickerState(options = options, favorites = setOf(paid.key))
+    assertEquals(listOf(free, listed, groq), quickModels(picker, 1L, freeOnly, catalogues).map { it.identity })
+    assertEquals(listOf(paid, free, listed, groq), quickModels(picker, 1L, anything, catalogues).map { it.identity })
+    // Nemmeno la scelta salvata, se e' a pagamento, torna nel menu rapido.
+    val chosen = picker.copy(last = ModelPolicy(paid))
+    assertFalse(paid in quickModels(chosen, 1L, freeOnly, catalogues).map { it.identity })
+
+    val onlyPaid = ModelPickerState(options = listOf(ModelOption(paid, paid.model, ImageCapability.NO)))
+    assertTrue(quickModels(onlyPaid, 1L, freeOnly, catalogues).isEmpty())
+    val selection = pickerSelection(onlyPaid)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) {
+            ExactModelControl(selection, 1L, catalogues, inToolbar = true, settings = freeOnly)
+          }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Nessun modello gratuito").assertIsDisplayed()
+    rule.onNodeWithText("A pagamento", substring = true).assertDoesNotExist()
+    rule.onNodeWithText("Nessun modello gratuito").performClick()
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertExists()
+  }
+
+  /** Verifica 1 (impostazioni, rilievo 8) · Nel selettore completo la riga scelta ha lo stato di selezione e niente «Selezionato» in piu'. */
+  @Test fun pickerSaysSelectedOnce() {
+    val other = ExactModel(ProviderId.GROQ, "altro-fixture")
+    val selection = pickerSelection(ModelPickerState(
+      options = listOf(ModelOption(model, "Modello", ImageCapability.NO), ModelOption(other, "Altro", ImageCapability.NO)),
+      last = ModelPolicy(model),
+    ))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) { ExactModelControl(selection, 1L, inToolbar = true) }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Tutti i modelli").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithContentDescription("Selezionato", useUnmergedTree = true).assertDoesNotExist()
+    assertEquals(1, rule.onAllNodes(isSelected() and hasClickAction()).fetchSemanticsNodes().size)
+  }
 }

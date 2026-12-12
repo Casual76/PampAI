@@ -88,6 +88,8 @@ internal fun ExactModelControl(
   showActiveAttempt: Boolean = true,
   launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
   onManageModels: (() -> Unit)? = null,
+  /** Le impostazioni dell'IA, per «Solo modelli gratuiti» nel menu rapido (verifica 1, impostazioni, rilievo 3). */
+  settings: dev.antigravity.fluidengine.ai.keys.AiSettings? = null,
 ) {
   val state by selection.state.collectAsState()
   val needsImages by selection.imageChoiceNeeded.collectAsState()
@@ -128,7 +130,12 @@ internal fun ExactModelControl(
       outsideTouch = FluidOutsideTouch.Dismiss,
     ) {
       Column(Modifier.width(340.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
-        val choices = quickModels(state, conversationId)
+        val choices = quickModels(state, conversationId, settings, catalogues)
+        if (choices.isEmpty() && settings != null && freeOnlyHidesSome(state, settings, catalogues)) {
+          MenuRow(label = "Nessun modello gratuito", leading = { OptionMark(AriaGlyph.Models) },
+            detail = "«Solo modelli gratuiti» è acceso: scegline uno in Tutti i modelli", onClick = showAll)
+          MenuDivider()
+        }
         choices.forEach { option ->
           val id = option.identity
           MenuRow(
@@ -196,7 +203,7 @@ internal fun ExactModelControl(
             if (needsImages) "Queste immagini richiedono una scelta" else "Modello della conversazione",
             style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() },
           )
-          PickerNote("La scelta vale anche per le nuove chat. Le richieste già inviate o in coda mantengono il loro modello.")
+          PickerNote("La scelta vale per questa chat e anche per le nuove. Le richieste già inviate o in coda mantengono il loro modello.")
           if (needsImages) {
             PickerNote("Qui trovi solo modelli che leggono le immagini. La bozza resta nel campo.")
           } else {
@@ -335,7 +342,8 @@ private fun ModelChoice(
             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
       }
-      if (chosen) Icon(Icons.Rounded.Check, "Selezionato", modifier = Modifier.size(20.dp))
+      // Lo stato `selected` della riga lo dice gia': l'icona e' solo disegno, se no TalkBack ripete «Selezionato».
+      if (chosen) Icon(Icons.Rounded.Check, contentDescription = null, modifier = Modifier.size(20.dp))
     }
     Box(
       modifier = Modifier.size(48.dp).semantics {
@@ -350,9 +358,18 @@ private fun ModelChoice(
   }
 }
 
-/** Solo scelte già disponibili. Il catalogo completo conserva filtri, preferiti, impegno e supporto visivo. */
-internal fun quickModels(state: ModelPickerState, conversationId: Long?): List<ModelOption> {
-  val options = state.options.associateBy { it.identity.key }
+/**
+ * Solo scelte già disponibili. Il catalogo completo conserva filtri, preferiti, impegno e supporto visivo. Con «Solo modelli
+ * gratuiti» acceso ([settings]) i modelli a pagamento di OpenRouter non si propongono, come nel resto dell'app.
+ */
+internal fun quickModels(
+  state: ModelPickerState,
+  conversationId: Long?,
+  settings: dev.antigravity.fluidengine.ai.keys.AiSettings? = null,
+  catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
+): List<ModelOption> {
+  val options = state.options.filter { settings == null || allowedByFreeOnly(it.identity, settings, catalogues) }
+    .associateBy { it.identity.key }
   val keys = buildList {
     state.selected(conversationId)?.identity?.key?.let { add(it) }
     addAll(state.favorites)
@@ -361,3 +378,12 @@ internal fun quickModels(state: ModelPickerState, conversationId: Long?): List<M
   }
   return keys.asSequence().distinct().mapNotNull(options::get).take(4).toList()
 }
+
+/** Il modello si può proporre con le impostazioni di adesso: fuori da OpenRouter, o gratuito, o col filtro spento. */
+private fun allowedByFreeOnly(id: ExactModel, settings: dev.antigravity.fluidengine.ai.keys.AiSettings, catalogues: Map<ProviderId, ModelCatalogue>) =
+  !dev.antigravity.fluidengine.ai.keys.AiFreeOnly.applies(settings, id.provider) ||
+    dev.antigravity.fluidengine.ai.keys.AiFreeOnly.isFree(id.model, catalogues[id.provider])
+
+/** «Solo modelli gratuiti» toglie almeno un modello dal menu rapido. */
+internal fun freeOnlyHidesSome(state: ModelPickerState, settings: dev.antigravity.fluidengine.ai.keys.AiSettings, catalogues: Map<ProviderId, ModelCatalogue>) =
+  state.options.any { !allowedByFreeOnly(it.identity, settings, catalogues) }

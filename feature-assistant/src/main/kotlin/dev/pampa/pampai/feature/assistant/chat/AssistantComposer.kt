@@ -211,6 +211,19 @@ private fun ChatInputRow(
 ) {
   val mic = action == FluidComposerAction.Voice
   val reduced = LocalFluidMotionPolicy.current.reducedMotion
+  // Verifica 1 (chat, rilievo 7): Invio diventa Stop nello stesso punto. Un secondo tocco abituale, entro STOP_GUARD_MS
+  // dall'invio fatto con questo tasto, non annulla la domanda appena partita.
+  val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
+  val currentAction by rememberUpdatedState(action)
+  val currentOnAction by rememberUpdatedState(onAction)
+  val tap: () -> Unit = {
+    val now = android.os.SystemClock.uptimeMillis()
+    when (currentAction) {
+      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; currentOnAction() }
+      FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
+      else -> currentOnAction()
+    }
+  }
   val keyboard = WindowInsets.isImeVisible
   var dismissed by remember { mutableStateOf(false) }
   var hadKeyboard by remember { mutableStateOf(false) }
@@ -270,7 +283,7 @@ private fun ChatInputRow(
           layout(gap, 0) { placeable.placeRelative(0, 0) }
         })
         Box(
-          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = onAction, role = Role.Button),
+          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, role = Role.Button),
           contentAlignment = Alignment.Center,
         ) {
           Box(Modifier.size(if (mic) 48.dp else 34.dp).graphicsLayer {
@@ -296,3 +309,6 @@ private fun ChatInputRow(
     }
   }
 }
+
+/** Quanto, dopo un invio col tasto finale, un tocco sullo Stop comparso al suo posto si ignora. */
+internal const val STOP_GUARD_MS = 400L
