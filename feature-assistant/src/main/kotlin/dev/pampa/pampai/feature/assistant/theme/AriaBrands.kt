@@ -42,31 +42,47 @@ internal val ProviderId.brand: AriaBrand get() = when (this) {
 
 // Il fornitore della connessione e la famiglia del modello sono due cose diverse.
 // Usiamo l'id del catalogo, mai la traduzione, la chiave o un nome scelto dall'utente.
+//
+// Verifica 1 (impostazioni, rilievo 7): se il prefisso è un produttore conosciuto vince lui sul nome del modello
+// (`nvidia/llama-…-nemotron` è di NVIDIA, non di Meta); con un'organizzazione sconosciuta (`tngtech/deepseek-…`) decide il nome.
+// Google fa più famiglie: lì il nome sceglie fra Gemini, Gemma e il logo di Google. OpenRouter e Groq come prefisso sono
+// servizi, non produttori: contano solo se il nome non dice niente.
+private val producers = mapOf(
+  "anthropic" to AriaBrand.Claude, "qwen" to AriaBrand.Qwen, "openai" to AriaBrand.OpenAI, "meta-llama" to AriaBrand.Meta,
+  "deepseek" to AriaBrand.DeepSeek, "mistralai" to AriaBrand.Mistral, "x-ai" to AriaBrand.Grok, "moonshotai" to AriaBrand.Kimi,
+  "minimax" to AriaBrand.MiniMax, "z-ai" to AriaBrand.Zai, "perplexity" to AriaBrand.Perplexity, "nvidia" to AriaBrand.Nvidia,
+  "microsoft" to AriaBrand.Microsoft, "cohere" to AriaBrand.Cohere,
+)
+
 internal fun modelBrand(model: String): AriaBrand? {
   val id = model.trim().lowercase().substringBefore(':').removePrefix("models/")
   val owner = id.substringBefore('/', "")
   val name = id.substringAfterLast('/')
   fun family(prefix: String) = name.startsWith(prefix) && (name.length == prefix.length ||
     name[prefix.length] in "-_." || name[prefix.length].isDigit())
+  producers[owner]?.let { return it }
+  if (owner == "google") return when {
+    family("gemma") -> AriaBrand.Gemma
+    family("gemini") -> AriaBrand.Gemini
+    else -> AriaBrand.Google
+  }
   return when {
-    family("claude") || owner == "anthropic" -> AriaBrand.Claude
+    family("claude") -> AriaBrand.Claude
     family("gemini") -> AriaBrand.Gemini
     family("gemma") -> AriaBrand.Gemma
-    family("qwen") || family("qwq") || owner == "qwen" -> AriaBrand.Qwen
-    family("gpt") || family("chatgpt") || family("o1") || family("o3") || family("o4") ||
-      family("whisper") || owner == "openai" -> AriaBrand.OpenAI
-    family("llama") || family("meta-llama") || owner == "meta-llama" -> AriaBrand.Meta
-    family("deepseek") || owner == "deepseek" -> AriaBrand.DeepSeek
-    family("mistral") || family("mixtral") || family("codestral") || owner == "mistralai" -> AriaBrand.Mistral
-    family("grok") || owner == "x-ai" -> AriaBrand.Grok
-    family("kimi") || owner == "moonshotai" -> AriaBrand.Kimi
-    family("minimax") || owner == "minimax" -> AriaBrand.MiniMax
-    family("glm") || owner == "z-ai" -> AriaBrand.Zai
-    family("sonar") || owner == "perplexity" -> AriaBrand.Perplexity
-    family("nemotron") || owner == "nvidia" -> AriaBrand.Nvidia
-    family("phi") || owner == "microsoft" -> AriaBrand.Microsoft
-    family("command") || owner == "cohere" -> AriaBrand.Cohere
-    owner == "google" -> AriaBrand.Google
+    family("qwen") || family("qwq") -> AriaBrand.Qwen
+    family("gpt") || family("chatgpt") || family("o1") || family("o3") || family("o4") || family("whisper") -> AriaBrand.OpenAI
+    family("llama") || family("meta-llama") -> AriaBrand.Meta
+    family("deepseek") -> AriaBrand.DeepSeek
+    family("mistral") || family("mixtral") || family("codestral") -> AriaBrand.Mistral
+    family("grok") -> AriaBrand.Grok
+    family("kimi") -> AriaBrand.Kimi
+    family("minimax") -> AriaBrand.MiniMax
+    family("glm") -> AriaBrand.Zai
+    family("sonar") -> AriaBrand.Perplexity
+    family("nemotron") -> AriaBrand.Nvidia
+    family("phi") -> AriaBrand.Microsoft
+    family("command") -> AriaBrand.Cohere
     owner == "openrouter" -> AriaBrand.OpenRouter
     owner == "groq" -> AriaBrand.Groq
     else -> null
