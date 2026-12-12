@@ -123,7 +123,8 @@ class FreeOnlyEverywhereTest {
     assertOnlyFreeInSheet()
   }
 
-  @Test fun overlayCatalogueHidesPaidModels() {
+  /** Il catalogo completo dell'overlay, con le impostazioni del runtime [settings] e un `SessionController` vero. */
+  private fun openOverlaySheet(settings: AiSettings, check: () -> Unit) {
     val runtime = mockk<AssistantRuntime>(relaxed = true)
     val conversations = mockk<ConversationsRepository>(relaxed = true)
     val selection = selection()
@@ -132,7 +133,7 @@ class FreeOnlyEverywhereTest {
     every { runtime.sessionConversationId } returns MutableStateFlow<Long?>(null)
     every { runtime.voiceEvents } returns MutableSharedFlow()
     every { runtime.modelSelection } returns selection
-    every { runtime.settings } returns flowOf(freeOnly)
+    every { runtime.settings } returns flowOf(settings)
     every { conversations.observeMessages(any()) } returns flowOf(emptyList())
     every { conversations.observeRuns(any()) } returns flowOf(emptyList())
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
@@ -142,9 +143,24 @@ class FreeOnlyEverywhereTest {
       rule.waitForIdle()
       rule.onNodeWithContentDescription("Modello: Modello gratuito").performClick()
       rule.waitForIdle()
-      assertOnlyFreeInSheet()
+      check()
     } finally {
       scope.cancel()
     }
+  }
+
+  @Test fun overlayCatalogueHidesPaidModels() = openOverlaySheet(freeOnly) { assertOnlyFreeInSheet() }
+
+  /**
+   * Giro 3, punto 5 (verifica 3, rilievo 6) · Il filtro spento: nell'overlay il modello a pagamento compare, e la nota no.
+   * `SessionController.aiSettings` parte da `AiSettings()`, che ha il filtro acceso: senza le impostazioni vere del runtime
+   * qui il modello a pagamento mancherebbe. Cosi' la prova di sopra dimostra che le impostazioni vere arrivano.
+   */
+  @Test fun overlayCatalogueShowsPaidModelsWithTheFilterOff() = openOverlaySheet(allModels) {
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertIsDisplayed()
+    assertEquals("il modello a pagamento compare", true,
+      rule.onAllNodes(hasText("Modello a pagamento", substring = true) and inSheet, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+    assertEquals("niente nota del filtro", 0,
+      rule.onAllNodes(hasText(FREE_ONLY_NOTE) and inSheet, useUnmergedTree = true).fetchSemanticsNodes().size)
   }
 }

@@ -1,6 +1,10 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
@@ -56,6 +60,33 @@ class HistoryRetryTest {
 
   private lateinit var nav: NavHostController
 
+  /**
+   * Le rotte Home e Conversazioni di PampaiRoot. [restored] e' la pila che il sistema rende all'attivita' ricreata (la
+   * `ComposeView` rimessa a mano non la ritrova da sola), come in `PlusAfterRotationTest`.
+   */
+  @Composable
+  private fun Pages(f: ChatVmFixture, restored: Bundle? = null) {
+    PampaiTheme(EngineSettings()) {
+      val controller = rememberNavController()
+      if (restored != null) remember(controller) { controller.restoreState(restored); true }
+      nav = controller
+      FluidNavHost(navController = nav, startDestination = Routes.Home) {
+        chatPages(
+          nav = nav,
+          chatOf = { f.vm },
+          home = { chat, pausedBehind ->
+            ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
+              onOpenSettings = { nav.navigate(Routes.Settings) }, pausedBehind = pausedBehind, viewModel = chat)
+          },
+          history = { chat, finish ->
+            PhoneHistoryPage("", {}, onBack = { finish {} }, onNewChat = { finish(chat::newConversation) }, menu = { emptyList() }) {}
+          },
+        )
+        composable(Routes.Settings) { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) }
+      }
+    }
+  }
+
   /** La chat con la domanda 10 e la risposta 11 fallita per un limite di 75 s, con le rotte Home e Conversazioni di PampaiRoot. */
   private fun mount(): ChatVmFixture {
     val f = ChatVmFixture(rule.activity, verifiedForLayout = true)
@@ -64,25 +95,7 @@ class HistoryRetryTest {
       ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED),
     )
     f.vm.autoRetryPause = { seconds.receive() }
-    rule.setContent {
-      PampaiTheme(EngineSettings()) {
-        nav = rememberNavController()
-        FluidNavHost(navController = nav, startDestination = Routes.Home) {
-          chatPages(
-            nav = nav,
-            chatOf = { f.vm },
-            home = { chat, pausedBehind ->
-              ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
-                onOpenSettings = { nav.navigate(Routes.Settings) }, pausedBehind = pausedBehind, viewModel = chat)
-            },
-            history = { chat, finish ->
-              PhoneHistoryPage("", {}, onBack = { finish {} }, onNewChat = { finish(chat::newConversation) }, menu = { emptyList() }) {}
-            },
-          )
-          composable(Routes.Settings) { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) }
-        }
-      }
-    }
+    rule.setContent { Pages(f) }
     rule.waitForIdle()
     rule.runOnIdle {
       f.runtimeState.value = AssistantState.Working("Domanda di prova", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
@@ -216,6 +229,49 @@ class HistoryRetryTest {
     // Dopo la ricreazione l'albero Compose della prova non c'e' piu' (come in `ChatPageTest`): basta il looper.
     org.robolectric.shadows.ShadowLooper.idleMainLooper()
     assertEquals("la rotazione non ferma il conto", 70, f.vm.autoRetry.value?.secondsLeft)
+  }
+
+  /**
+   * Giro 3, punto 5 (verifica 3, rilievo 6) · Cronologia aperta, rotazione: l'attivita' si ricrea davvero, col contenuto
+   * rimesso e la pila restituita. Il conto resta in pausa, e la cronologia dell'attivita' nuova deve ancora sapere fermarlo.
+   */
+  private fun rotateOnHistory(f: ChatVmFixture) {
+    tick(5)
+    go(Routes.History)
+    val saved = rule.runOnIdle { nav.saveState() }
+    rule.activityRule.scenario.recreate()
+    rule.activityRule.scenario.onActivity { activity -> activity.setContent { Pages(f, saved) } }
+    settle()
+    assertEquals("la cronologia resta aperta dopo la rotazione", Routes.History, nav.currentDestination?.route)
+    assertEquals("la rotazione non ferma il conto", AutoRetryCountdown(11, 70, 10), f.vm.autoRetry.value)
+  }
+
+  /** Giro 3, punto 5 · Dopo la rotazione con la cronologia aperta l'app va in secondo piano: il conto si ferma. */
+  @Test
+  fun rotationThenBackgroundFromHistoryStopsIt() {
+    val f = mount()
+    rotateOnHistory(f)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    settle()
+    assertNull("in secondo piano, anche dopo la rotazione, il conto si ferma", f.vm.autoRetry.value)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    settle()
+    systemBack()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
+    tick(80)
+    assertNull(f.vm.autoRetry.value)
+    assertEquals("Aria non rimanda da sola la domanda vecchia", 0, f.submitted.size)
+  }
+
+  /** Giro 3, punto 5 · Dopo la rotazione con la cronologia aperta, Indietro riporta alla chat e il conto riparte. */
+  @Test
+  fun rotationThenBackFromHistoryResumesIt() {
+    val f = mount()
+    rotateOnHistory(f)
+    systemBack()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
+    tick(1)
+    assertEquals("tornando con Indietro il conto riparte da dov'era", 69, f.vm.autoRetry.value?.secondsLeft)
   }
 
   private companion object {
