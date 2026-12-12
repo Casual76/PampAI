@@ -1,6 +1,14 @@
 package dev.pampa.pampai.feature.assistant.settings
 
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -18,6 +26,7 @@ import dev.pampa.pampai.core.assistant.db.RunModel
 import dev.pampa.pampai.core.assistant.runtime.*
 import dev.pampa.pampai.feature.assistant.chat.ChatUiState
 import dev.pampa.pampai.feature.assistant.chat.ChatVmFixture
+import dev.pampa.pampai.feature.assistant.chat.ExactModelControl
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.every
@@ -105,6 +114,36 @@ class ModelOverviewTest {
     assertFalse("Solo gratuiti" in summary(id.copy(model = "vendor/normal:free")))
   }
 
+  @Test fun toolbarNamesFourModelFamiliesIndependentlyOfTheirProviders() {
+    val choice = mockk<ModelSelection>(relaxed = true)
+    val options = pick.options + listOf(
+      ModelOption(ExactModel(ProviderId.OPENROUTER, "anthropic/claude-sonnet-4"), "Claude Sonnet 4", ImageCapability.YES),
+      ModelOption(ExactModel(ProviderId.OPENROUTER, "openai/gpt-4o"), "GPT-4o", ImageCapability.YES),
+    )
+    every { choice.state } returns MutableStateFlow(pick.copy(options = options))
+    every { choice.activeAttempt } returns MutableStateFlow(null)
+    every { choice.imageChoiceNeeded } returns MutableStateFlow(false)
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        SessionModalRoot(1L) {
+          Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(20.dp)) {
+            Box(Modifier.width(156.dp).align(Alignment.TopEnd)) {
+              ExactModelControl(choice, 1L, inToolbar = true, onManageModels = {})
+            }
+          }
+        }
+      }
+    }
+    val toolbar = hasAnyAncestor(hasTestTag("aria-toolbar-model"))
+    rule.onNode(hasTestTag("aria-brand-Qwen") and toolbar, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    for (brand in listOf("Qwen", "Gemini", "Claude", "OpenAI")) {
+      rule.onNode(hasTestTag("aria-brand-$brand") and !toolbar, useUnmergedTree = true).assertIsDisplayed()
+    }
+    rule.onNodeWithText("Gestisci modelli").assertIsDisplayed()
+    System.getenv("SCREENSHOT_DIR")?.let { dir -> rule.onRoot().captureRoboImage(File(dir, "modelli-rapidi.png").absolutePath) }
+  }
+
   @Test fun oneTapFromOverviewOpensRealPicker() {
     val choice = mockk<ModelSelection>(relaxed = true)
     every { choice.state } returns MutableStateFlow(pick)
@@ -121,11 +160,16 @@ class ModelOverviewTest {
       }
     }
     rule.onNodeWithText("Ultima risposta").assertIsDisplayed()
+    rule.onNodeWithTag("aria-brand-Qwen", useUnmergedTree = true).assertIsDisplayed()
     rule.onNodeWithText("Modelli predefiniti").assertIsDisplayed()
     rule.onNodeWithText("Riservato").assertDoesNotExist()
     System.getenv("SCREENSHOT_DIR")?.let { dir -> rule.onRoot().captureRoboImage(File(dir, "modelli-chat.png").absolutePath) }
     rule.onNodeWithTag("model-overview-choice").performClick()
     rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertIsDisplayed()
     rule.onNodeWithText("Modello della conversazione").assertIsDisplayed()
+    val sheet = hasAnyAncestor(hasTestTag("picker-sheet"))
+    rule.onNode(hasTestTag("aria-brand-Groq") and sheet, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNode(hasTestTag("aria-brand-Google") and sheet, useUnmergedTree = true).assertIsDisplayed()
+    System.getenv("SCREENSHOT_DIR")?.let { dir -> rule.onRoot().captureRoboImage(File(dir, "modelli-elenco.png").absolutePath) }
   }
 }

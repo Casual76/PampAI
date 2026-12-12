@@ -43,6 +43,7 @@ class SettingsHubTest {
           onOpenMemoryPage = { opened = "memoria" }, onOpenReminders = { opened = "promemoria" },
           onOpenAssistApps = { opened = "consensi" },
           currentModel = "Qwen 3.8 27B · Groq",
+          currentBrand = dev.pampa.pampai.feature.assistant.theme.AriaBrand.Qwen,
           state = AssistantSettingsUiState(settings = AiSettings(enabled = true),
             keys = mapOf(ProviderId.GEMINI to KeyState(true, 1L), ProviderId.GROQ to KeyState(true, 2L))))
       }

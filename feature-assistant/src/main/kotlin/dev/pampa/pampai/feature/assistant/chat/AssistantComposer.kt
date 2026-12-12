@@ -7,6 +7,10 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
@@ -119,12 +123,26 @@ internal fun AssistantComposer(
       FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
     }
   }
+  val ready = action == FluidComposerAction.Send || action == FluidComposerAction.StopAndQueue
+  val accent = MaterialTheme.colorScheme.primary
+  val tintAmount = animateFloatAsState(
+    if (inlineField && ready) .16f else 0f,
+    animationSpec = if (LocalFluidMotionPolicy.current.reducedMotion) snap() else FluidMotion.crossFade(),
+    label = "Bozza inviabile",
+  )
   val surface = Modifier
     .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInRoot()) }
     .glassSurface(
       state = backdrop, tint = GlassDefaults.floatingTint(), shape = shape, role = GlassRole.Floating,
       exports = composerGlass, resampleIntervalMillis = resampleIntervalMillis,
     )
+    .then(if (inlineField) Modifier.drawWithCache {
+      val rim = shape.createOutline(size, layoutDirection, this)
+      onDrawBehind {
+        val amount = tintAmount.value
+        if (amount > 0f) drawOutline(rim, accent, alpha = amount)
+      }
+    } else Modifier)
   val listening = if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion)
     Modifier.fluidListeningGlow(glow, shape) else Modifier
 
@@ -144,7 +162,7 @@ internal fun AssistantComposer(
       // Finché P-70 non è disponibile. Rimane un solo campo anche mentre si apre la tastiera.
       ChatInputRow(
         surface = listening.then(surface), focused = focused.value,
-        action = action, backdrop = backdrop, controlBackdrop = controlBackdrop,
+        action = action, ready = ready, backdrop = backdrop, controlBackdrop = controlBackdrop,
         leading = leading, chips = chips, input = input,
         strings = strings, onStop = onStop, onAction = when (action) {
           FluidComposerAction.StopListening -> onStopListening
@@ -181,6 +199,7 @@ private fun ChatInputRow(
   surface: Modifier,
   focused: Boolean,
   action: FluidComposerAction,
+  ready: Boolean,
   backdrop: GlassBackdropState,
   controlBackdrop: GlassBackdropState,
   leading: (@Composable RowScope.(GlassBackdropState) -> Unit)?,
@@ -208,7 +227,7 @@ private fun ChatInputRow(
   // La lente cambia intensità insieme al simbolo. Il bersaglio non cambia identità
   // quando arriva o scompare il primo carattere della bozza.
   val actionLens = animateFloatAsState(
-    if (mic) 0f else 1f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+    if (mic || ready) 0f else 1f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
     label = "Vetro del comando",
   )
   // La comparsa è di tutta la barra. Nessun movimento verticale verso l'area dei gesti.
@@ -251,24 +270,27 @@ private fun ChatInputRow(
           layout(gap, 0) { placeable.placeRelative(0, 0) }
         })
         Box(
-          Modifier.size(48.dp).fluidPressable(onClick = onAction, role = Role.Button),
+          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = onAction, role = Role.Button),
           contentAlignment = Alignment.Center,
         ) {
-          Box(Modifier.matchParentSize().graphicsLayer {
+          Box(Modifier.size(if (mic) 48.dp else 34.dp).graphicsLayer {
             alpha = maxOf(1f - join.value * 3f, actionLens.value).coerceIn(0f, 1f)
           }.glassControlSurface(backdrop = if (mic) backdrop else controlBackdrop, shape = FluidCapsuleShape))
           val colors = MaterialTheme.colorScheme
+          // Il disco visibile lascia aria nella capsula. L'area di tocco resta 48 dp.
+          if (ready) Box(Modifier.size(34.dp).testTag("aria-send-fill").background(colors.primary, FluidCapsuleShape))
           val (icon, label, tint) = when (action) {
             FluidComposerAction.Voice -> Triple(Icons.Rounded.Mic, strings.voiceStart, colors.onSurface)
-            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send, colors.primary)
-            FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.primary)
+            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send, colors.onPrimary)
+            FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.onPrimary)
             FluidComposerAction.Stop -> Triple(Icons.Rounded.Stop, strings.stop, colors.onSurface)
             FluidComposerAction.StopListening -> Triple(Icons.Rounded.Stop, strings.voiceStop, colors.error)
             FluidComposerAction.Mute -> Triple(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, colors.onSurface)
           }
           // Nessun doppio comando durante la sostituzione. L'etichetta segue subito la funzione.
-          if (reduced) Icon(icon, label, Modifier.size(20.dp), tint = tint)
-          else FluidSymbol(icon, label, size = 20.dp, tint = tint)
+          val symbolSize = if (ready) 18.dp else 20.dp
+          if (reduced) Icon(icon, label, Modifier.size(symbolSize), tint = tint)
+          else FluidSymbol(icon, label, size = symbolSize, tint = tint)
         }
       }
     }

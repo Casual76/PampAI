@@ -31,6 +31,7 @@ import dev.antigravity.fluidengine.aiui.settings.FluidModelWords
 import dev.antigravity.fluidengine.aiui.strings.FluidAiSettingsStrings
 import dev.antigravity.fluidengine.foundation.FluidLanguage
 import dev.pampa.pampai.core.assistant.runtime.*
+import dev.pampa.pampai.feature.assistant.theme.*
 import kotlinx.coroutines.launch
 
 /**
@@ -111,13 +112,13 @@ internal fun ExactModelControl(
   if (launcher != null) {
     launcher(showAll)
   } else if (!inToolbar) {
-    AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", showAll)
+    AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", showAll, identity = policy?.identity)
   } else {
     val label = policy?.identity?.let { modelName(it, catalogues) } ?: if (state.options.isEmpty()) "Modello" else "Auto"
     AssistantModelControl(
       label, onClick = { quick = true },
       modifier = Modifier.testTag("aria-toolbar-model").onGloballyPositioned { anchor = it.boundsInRoot() },
-      compact = true,
+      compact = true, identity = policy?.identity,
     )
     FluidGlassModalPortal(
       visible = quick && !needsImages, onDismissRequest = { quick = false },
@@ -126,13 +127,15 @@ internal fun ExactModelControl(
       mode = FluidPresentationMode.Parallel,
       outsideTouch = FluidOutsideTouch.Dismiss,
     ) {
-      Column(Modifier.widthIn(max = 300.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+      Column(Modifier.width(340.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         val choices = quickModels(state, conversationId)
         choices.forEach { option ->
           val id = option.identity
           MenuRow(
-            if (id.key in state.favorites) Icons.Rounded.Star else Icons.Rounded.AutoAwesome,
-            modelName(id, catalogues),
+            label = modelName(id, catalogues),
+            leading = { ModelMark(id) },
+            provider = id.provider,
+            trailing = if (id.key in state.favorites) Icons.Rounded.Star else null,
             detail = id.provider.label + " · " + modelCost(id.provider, catalogues[id.provider]?.chat?.firstOrNull { it.id == id.model }),
             checked = policy?.identity == id,
           ) {
@@ -142,10 +145,10 @@ internal fun ExactModelControl(
           }
         }
         if (choices.isNotEmpty()) MenuDivider()
-        MenuRow(Icons.Rounded.AutoAwesome, "Tutti i modelli", detail = "Cambia chi risponde", trailing = Icons.Rounded.ChevronRight, onClick = showAll)
+        MenuRow(label = "Tutti i modelli", leading = { OptionMark(AriaGlyph.Models) }, detail = "Cambia chi risponde", trailing = Icons.Rounded.ChevronRight, onClick = showAll)
         if (onManageModels != null) {
           MenuDivider()
-          MenuRow(Icons.Rounded.Tune, "Gestisci modelli", detail = "Impostazioni e servizi", trailing = Icons.Rounded.ChevronRight) {
+          MenuRow(label = "Gestisci modelli", leading = { OptionMark(AriaGlyph.Tune) }, detail = "Impostazioni e servizi", trailing = Icons.Rounded.ChevronRight) {
             quick = false
             onManageModels()
           }
@@ -209,7 +212,7 @@ internal fun ExactModelControl(
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (!needsImages) {
               MenuRow(
-                icon = Icons.Rounded.Tune, label = "Impegno e immagini",
+                leading = { OptionMark(AriaGlyph.Tune) }, label = "Impegno e immagini",
                 trailing = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
               ) {
                 expanded = !expanded
@@ -320,12 +323,17 @@ private fun ModelChoice(
         .padding(vertical = 10.dp),
       verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
     ) {
+      ModelMark(id, 36.dp)
+      Spacer(Modifier.width(10.dp))
       Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(title, style = MaterialTheme.typography.bodyLarge)
         val description = if (details) modelDetail(id, option.images, catalogues)
         else modelCost(id.provider, info) + if (option.images == ImageCapability.YES) " · Foto" else ""
-        Text("${id.provider.label} · $description",
-          style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+          BrandMark(id.provider.brand, 16.dp)
+          Text("${id.provider.label} · $description",
+            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
       }
       if (chosen) Icon(Icons.Rounded.Check, "Selezionato", modifier = Modifier.size(20.dp))
     }
@@ -337,7 +345,7 @@ private fun ModelChoice(
       contentAlignment = androidx.compose.ui.Alignment.Center,
     ) {
       Icon(if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, contentDescription = null,
-        modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        modifier = Modifier.size(22.dp), tint = if (favorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }

@@ -109,6 +109,23 @@ class ComposerPopoverTest {
     assertEquals(0, sent)
   }
 
+  @Test fun sendDiscIsSmallerThanItsTouchTargetAndGoesAwayWithTheDraft() {
+    show()
+    val disc = rule.onNodeWithTag("aria-send-fill", useUnmergedTree = true)
+    val target = rule.onNodeWithTag("aria-final-action", useUnmergedTree = true)
+    target.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+    disc.assertWidthIsEqualTo(34.dp).assertHeightIsEqualTo(34.dp)
+    capture("invio")
+    val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true)
+    field.performTextClearance()
+    disc.assertDoesNotExist()
+    target.assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp)
+    capture("vuoto")
+    field.performTextInput("Di nuovo")
+    disc.assertIsDisplayed()
+    assertEquals(0, sent)
+  }
+
   @Test fun plusLeavesDraftVisibleAndOutsideTapOnlyCloses() {
     show()
     val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true)
@@ -116,6 +133,10 @@ class ComposerPopoverTest {
     capture("chiuso")
     rule.onNodeWithContentDescription("Allega o scegli").performClick()
     rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).assertWidthIsAtLeast(330.dp)
+    for (art in listOf("Camera", "Photos", "Files")) {
+      rule.onNodeWithTag("aria-art-$art", useUnmergedTree = true).assertIsDisplayed()
+    }
     capture("allegati")
     assertPageVisible()
     field.assertIsFocused()

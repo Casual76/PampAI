@@ -1,5 +1,7 @@
 package dev.pampa.pampai.feature.assistant
 
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import android.Manifest
 import android.content.Intent
 import android.net.Uri
@@ -491,7 +493,7 @@ fun openApp(context: android.content.Context, name: String) {
 private fun ConsentRoute(onBack: () -> Unit, viewModel: AssistantSettingsViewModel = hiltViewModel()) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val scope = rememberCoroutineScope()
-  FluidScreen(title = "Il consenso", subtitle = "Cosa parte, verso chi, cosa resta qui.", onBack = onBack, itemSpacing = 12.dp) {
+  FluidScreen(ambient = FluidAmbient(tone = FluidHeroTone.Primary), title = "Il consenso", subtitle = "Cosa parte, verso chi, cosa resta qui.", onBack = onBack, itemSpacing = 12.dp) {
     consentItems(
       canAccept = state.verified.isNotEmpty(),
       onAccept = {

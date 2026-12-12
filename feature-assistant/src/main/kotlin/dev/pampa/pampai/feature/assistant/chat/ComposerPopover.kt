@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.FluidCompactAdaptation
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
@@ -36,6 +37,7 @@ internal fun <T : Any> ComposerPopover(
   trigger: () -> Rect?,
   composer: () -> Rect?,
   onDismiss: () -> Unit,
+  width: Dp = 304.dp,
   content: @Composable (T) -> Unit,
 ) {
   val density = LocalDensity.current
@@ -82,7 +84,7 @@ internal fun <T : Any> ComposerPopover(
     val limit = placement()?.second
     val room = if (limit == null) androidx.compose.ui.unit.Dp.Unspecified
       else with(density) { limit.toDp().coerceAtLeast(56.dp) }
-    Box(Modifier.width(304.dp).heightIn(max = room)
+    Box(Modifier.width(width).heightIn(max = room)
       .onSizeChanged { height.intValue = it.height }.testTag("aria-composer-popover")) {
       content(shown)
     }

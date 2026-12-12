@@ -7,20 +7,19 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.vector.ImageVector
+import dev.pampa.pampai.feature.assistant.theme.AriaGlyph
+import dev.pampa.pampai.feature.assistant.theme.OptionMark
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.Role
@@ -28,7 +27,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.FluidBackHandler
-import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -53,25 +51,25 @@ internal fun PlusMenu(
   // Indietro nel sottomenu torna alla prima pagina. Fuori dal pannello si chiude tutto.
   FluidBackHandler(enabled = visible && page == PlusPage.Plugins) { onPage(PlusPage.Main) }
   val section: @Composable (PlusPage) -> Unit = { current ->
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 10.dp)) {
       if (current == PlusPage.Main) {
         MenuSectionLabel("Allegati")
         AttachmentChoices(onCamera, onPhotos, onFiles)
         MenuDivider()
         MenuSectionLabel("Conversazione")
-        MenuRow(Icons.Rounded.Extension, "Strumenti",
+        MenuRow(leading = { OptionMark(AriaGlyph.Tools) }, label = "Strumenti",
           detail = model.plugins.firstOrNull { it.id == model.plugin }?.label ?: "Scelta automatica",
           trailing = Icons.Rounded.ChevronRight) { onPage(PlusPage.Plugins) }
-        if (!isNew) MenuRow(Icons.Rounded.Edit, "Nuova conversazione", onClick = onNewChat)
-        MenuRow(Icons.Rounded.VisibilityOff, "Nuova chat temporanea",
+        if (!isNew) MenuRow(leading = { OptionMark(AriaGlyph.NewChat) }, label = "Nuova conversazione", onClick = onNewChat)
+        MenuRow(leading = { OptionMark(AriaGlyph.Temporary) }, label = "Nuova chat temporanea",
           detail = "Senza cronologia né ricordi", onClick = onTemporary)
       } else {
         MenuRow(Icons.AutoMirrored.Rounded.ArrowBack, "Indietro") { onPage(PlusPage.Main) }
         MenuDivider()
-        MenuRow(Icons.Rounded.AutoAwesome, "Scelta automatica", detail = "Decide Aria in base alla domanda",
+        MenuRow(leading = { OptionMark(AriaGlyph.Models) }, label = "Scelta automatica", detail = "Decide Aria in base alla domanda",
           checked = model.plugin == null) { onPlugin(null) }
         model.plugins.forEach { option ->
-          MenuRow(Icons.Rounded.Extension, option.label, detail = option.hint,
+          MenuRow(leading = { OptionMark(AriaGlyph.Tools) }, label = option.label, detail = option.hint,
             checked = option.id == model.plugin) { onPlugin(option.id) }
         }
       }
@@ -98,25 +96,24 @@ internal fun PlusMenu(
 @Composable
 private fun AttachmentChoices(camera: () -> Unit, photos: () -> Unit, files: () -> Unit) {
   BoxWithConstraints(Modifier.fillMaxWidth()) {
-    if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.1f) {
+    if (maxWidth < 280.dp || LocalDensity.current.fontScale > 1.16f) {
       Column {
-        MenuRow(Icons.Rounded.PhotoCamera, "Fotocamera", onClick = camera)
-        MenuRow(Icons.Rounded.Image, "Foto", onClick = photos)
-        MenuRow(Icons.Rounded.AttachFile, "File", onClick = files)
+        MenuRow(leading = { OptionMark(AriaGlyph.Camera) }, label = "Fotocamera", onClick = camera)
+        MenuRow(leading = { OptionMark(AriaGlyph.Photos) }, label = "Foto", onClick = photos)
+        MenuRow(leading = { OptionMark(AriaGlyph.Files) }, label = "File", onClick = files)
       }
     } else {
       Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-        AttachmentChoice(Icons.Rounded.PhotoCamera, "Fotocamera", camera)
-        AttachmentChoice(Icons.Rounded.Image, "Foto", photos)
-        AttachmentChoice(Icons.Rounded.AttachFile, "File", files)
+        AttachmentChoice(AriaGlyph.Camera, "Fotocamera", camera)
+        AttachmentChoice(AriaGlyph.Photos, "Foto", photos)
+        AttachmentChoice(AriaGlyph.Files, "File", files)
       }
     }
   }
 }
 
 @Composable
-private fun RowScope.AttachmentChoice(icon: ImageVector, label: String, onClick: () -> Unit) {
-  val colors = MaterialTheme.colorScheme
+private fun RowScope.AttachmentChoice(icon: AriaGlyph, label: String, onClick: () -> Unit) {
   Column(
     Modifier.weight(1f)
       .fluidPressable(onClick = onClick, role = Role.Button, grip = FluidPressGrip.YieldsToScroll)
@@ -124,10 +121,7 @@ private fun RowScope.AttachmentChoice(icon: ImageVector, label: String, onClick:
     horizontalAlignment = Alignment.CenterHorizontally,
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Box(Modifier.size(42.dp).background(colors.primary.copy(alpha = 0.1f), FluidCapsuleShape),
-      contentAlignment = Alignment.Center) {
-      Icon(icon, contentDescription = null, modifier = Modifier.size(22.dp), tint = colors.primary)
-    }
-    Text(label, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center)
+    OptionMark(icon, 54.dp, round = true)
+    Text(label, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
   }
 }

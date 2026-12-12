@@ -1,8 +1,6 @@
 package dev.pampa.pampai.feature.assistant.settings
 
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material3.Icon
+import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -88,7 +86,7 @@ internal fun ModelOverviewContent(state: AssistantSettingsUiState, ui: ChatUiSta
             policy == null -> "Scegli un modello"
             else -> policy.identity.provider.label + " · " + (state.unavailable(policy.identity) ?: "Cambia modello")
           },
-          leading = { Icon(Icons.Rounded.AutoAwesome, contentDescription = null) },
+          leadingTile = false, leading = { ModelMark(policy?.identity) },
           onClick = choose, modifier = Modifier.testTag("model-overview-choice"),
         )
       })
@@ -98,18 +96,18 @@ internal fun ModelOverviewContent(state: AssistantSettingsUiState, ui: ChatUiSta
       }
       policy?.helper?.let {
         FluidListDivider()
-        FluidListRow(title = "Supporto per le immagini", subtitle = state.describe(it) + "\nRiceve le foto anche nelle nuove chat.")
+        FluidListRow(title = "Supporto per le immagini", leadingTile = false, leading = { ModelMark(it) }, subtitle = state.describe(it) + "\nRiceve le foto anche nelle nuove chat.")
       }
     } else {
       FluidListRow(title = "Modello della conversazione", subtitle = "Caricamento…")
     }
     active?.let {
       FluidListDivider()
-      FluidListRow(title = "Richiesta in corso", subtitle = state.describe(it.identity))
+      FluidListRow(title = "Richiesta in corso", leadingTile = false, leading = { ModelMark(it.identity) }, subtitle = state.describe(it.identity))
     }
     previous?.let {
       FluidListDivider()
-      FluidListRow(title = "Ultima risposta", subtitle = state.describe(it))
+      FluidListRow(title = "Ultima risposta", leadingTile = false, leading = { ModelMark(it) }, subtitle = state.describe(it))
     }
   }
 }

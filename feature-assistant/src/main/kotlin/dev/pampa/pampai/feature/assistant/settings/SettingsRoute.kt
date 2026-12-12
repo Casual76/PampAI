@@ -3,6 +3,10 @@ package dev.pampa.pampai.feature.assistant.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import dev.pampa.pampai.feature.assistant.theme.AriaBrand
+import dev.pampa.pampai.feature.assistant.theme.modelBrand
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -98,13 +102,14 @@ fun SettingsRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
-  val currentModel = if (page == SettingsPage.HUB) {
-    val ui by chat.state.collectAsStateWithLifecycle()
-    modelSummary(state, ui)
-  } else null
+  val hubChat = if (page == SettingsPage.HUB) chat.state.collectAsStateWithLifecycle().value else null
+  val currentModel = hubChat?.let { modelSummary(state, it) }
+  val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
+    it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
+  }
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenMemory, onOpenUsage,
     onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
-    currentModel = currentModel, state = state,
+    currentModel = currentModel, currentBrand = currentBrand, state = state,
     content = {
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
         ModelOverview(state, chat, onOpenSection)
@@ -139,6 +144,7 @@ internal fun SettingsPageContent(
   onOpenReminders: (() -> Unit)? = null,
   onOpenAssistApps: (() -> Unit)? = null,
   currentModel: String? = null,
+  currentBrand: AriaBrand? = null,
   state: AssistantSettingsUiState? = null,
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
@@ -160,10 +166,11 @@ internal fun SettingsPageContent(
     }
   }
   val links = androidx.compose.runtime.remember(
-    currentModel, state?.settings, state?.catalogues, state?.verified,
+    currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified,
     onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null,
-  ) { settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null) }
+  ) { settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand) }
   FluidScreen(
+    ambient = FluidAmbient(tone = FluidHeroTone.Primary),
     title = page.title, onBack = onBack, listState = list, extraBottomPadding = bottomInset, itemSpacing = 12.dp,
   ) {
     if (hub) {

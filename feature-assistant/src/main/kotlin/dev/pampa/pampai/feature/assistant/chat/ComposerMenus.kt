@@ -19,7 +19,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -27,7 +26,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
+import dev.pampa.pampai.feature.assistant.theme.BrandMark
+import dev.pampa.pampai.feature.assistant.theme.brand
 import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidSegmentedControl
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
@@ -141,7 +141,7 @@ internal fun ModelMenu(
           .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Box(Modifier.size(10.dp).background(providerColour(provider), FluidCapsuleShape))
+        BrandMark(provider.brand)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
           Text(provider.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = if (verified) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
@@ -184,21 +184,16 @@ internal fun ModelMenu(
   }
 }
 
-/** Un colore per servizio, per riconoscerli a colpo d'occhio nel pop-up. */
-private fun providerColour(provider: ProviderId): Color = when (provider) {
-  ProviderId.GROQ -> Color(0xFFF55036)
-  ProviderId.GEMINI -> Color(0xFF4285F4)
-  ProviderId.OPENROUTER -> Color(0xFF6E56CF)
-}
-
 /** Una riga di menu: icona, testo, dettaglio, e a destra una spunta o una freccia. */
 @Composable
 internal fun MenuRow(
-  icon: ImageVector,
+  icon: ImageVector? = null,
   label: String,
   detail: String? = null,
   trailing: ImageVector? = null,
   checked: Boolean? = null,
+  provider: ProviderId? = null,
+  leading: (@Composable () -> Unit)? = null,
   onClick: () -> Unit,
 ) {
   Row(
@@ -209,11 +204,19 @@ internal fun MenuRow(
       .padding(horizontal = 16.dp, vertical = 11.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
+    if (leading != null) leading()
+    else if (icon != null) Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(20.dp))
     Spacer(Modifier.width(14.dp))
     Column(Modifier.weight(1f)) {
       Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-      detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+      if (detail != null) Row(verticalAlignment = Alignment.CenterVertically) {
+        if (provider != null) {
+          BrandMark(provider.brand, 16.dp)
+          Spacer(Modifier.width(5.dp))
+        }
+        Text(detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 2, overflow = TextOverflow.Ellipsis)
+      }
     }
     when {
       checked == true -> Icon(Icons.Rounded.Check, contentDescription = "Attivo", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))

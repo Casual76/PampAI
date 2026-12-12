@@ -331,6 +331,7 @@ internal fun Composer(
 
   ComposerPopover(
     item = plusPage,
+    width = 356.dp,
     title = if (plusPage == PlusPage.Plugins) "Strumenti" else "Allega o scegli",
     trigger = { plusRect },
     composer = { composerRect },

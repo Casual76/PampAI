@@ -1,5 +1,7 @@
 package dev.pampa.pampai.feature.assistant.memory
 
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -146,6 +148,7 @@ internal fun MemoryScreen(
   // pagina, sopra la barra di navigazione: prima il banner in cima aggiungeva una seconda fascia di barra di stato.
   Column(Modifier.fillMaxSize()) {
     FluidMemoryPage(
+      ambient = FluidAmbient(tone = FluidHeroTone.Primary),
       memories = memories,
       actions = actions,
       onBack = onBack,

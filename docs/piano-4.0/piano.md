@@ -232,6 +232,10 @@ Il secondo intervento del 12 dicembre è descritto in [Menu della chat e imposta
 Aprendo i menu brevi, bozza e comandi restano visibili e fermi. La scelta del modello e il suo
 servizio si leggono direttamente nell'indice. Le pagine figlie tornano al livello da cui si è arrivati.
 
+Il passaggio successivo è in [Icone, vetro e invio](esplorazione/aria-icone-vetro.md).
+Conservare il marchio del modello distinto da quello del servizio, il fondale dei pannelli
+di opzioni e la tinta della barra quando si può inviare. P-71 e P-72 sono richieste all'engine.
+
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
 ### 4.1 Le opzioni da impostare
@@ -811,11 +815,13 @@ nella card; i grafici nella card (.21a); «Parla dal vivo» nell'overlay quando 
 
 ### F12.pampai.9 · Impostazioni, chiavi, consumi, modelli e connettori
 
-Ripartire dall'indice con ricerca del § 3.4 e dalla pagina Modelli. La fase resta aperta per le
+Ripartire dall'indice con ricerca del § 3.4 e dalla pagina Modelli. La nuova indicazione di Alessio
+del 12 dicembre sostituisce il precedente vincolo delle impostazioni senza fondale. I gruppi
+di opzioni usano il vetro sul fondale Fluid. La fase resta aperta per le
 funzioni che seguono. Le pagine già raggiungibili hanno voci nella ricerca locale e i collegamenti
 esistenti dalle app mantengono le stesse chiavi.
 
-Come il 27/11 (13 pagine senza fondale, chiavi col valore riservato per 30 s e la copia delicata, consumi coi numeri che
+Come il 27/11 (13 pagine, chiavi col valore riservato per 30 s e la copia delicata, consumi coi numeri che
 scorrono e i grafici, la pagina «Connettori», l'onboarding coi passi di F8.11), più:
 - **i modelli di Aria (F9.12)**: il passo «Come vuoi Aria?» (`FluidAiStyleGuide`) nell'onboarding dopo chiave e
   consenso; `FluidAiSettingsSlots.tasks` con la riga «Voce di Aria»; lo stile riapplicato dopo `onVerified`, tenendo
