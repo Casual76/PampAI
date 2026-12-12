@@ -3,10 +3,14 @@ package dev.pampa.pampai.feature.assistant.chat
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -17,12 +21,19 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.material3.Text
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
+import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.Constraints
 import dev.antigravity.fluidengine.aiui.chat.*
 import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
 import dev.antigravity.fluidengine.ui.fluid.*
@@ -72,13 +83,20 @@ internal fun AssistantComposer(
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() else onMicDenied() }
   } else null
   val inputFocus = focusRequester ?: remember { FocusRequester() }
+  val focused = remember { mutableStateOf(false) }
+  val inputModifier = Modifier.fillMaxWidth().focusRequester(inputFocus)
+    .then(if (inlineField) Modifier.onFocusChanged { focused.value = it.isFocused } else Modifier)
+  val requestVoice: () -> Unit = {
+    if (!requestMicPermission || Microphone.granted(context)) onVoice()
+    else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
+  }
 
   // Barra di sistema e chat hanno gli stessi comandi e permessi, con impaginazioni diverse.
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
     else FluidComposerField(
       value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
-      onSend = onSend, maxLines = maxLines, modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
+      onSend = onSend, maxLines = maxLines, modifier = inputModifier,
     )
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
@@ -96,10 +114,7 @@ internal fun AssistantComposer(
         strings.voiceStart,
         buttons,
         modifier = Modifier.size(48.dp),
-        onClick = {
-          if (!requestMicPermission || Microphone.granted(context)) onVoice()
-          else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
-        },
+        onClick = requestVoice,
       )
       FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
     }
@@ -126,22 +141,13 @@ internal fun AssistantComposer(
       }
     }
     if (inlineField) {
-      // Finché P-70 non è disponibile. Il campo cresce verso l'alto, i comandi restano in fondo.
-      // Il microfono ha un vetro suo. Quando si scrive, al suo posto compare l'invio dentro il campo.
-      val mic = action == FluidComposerAction.Voice
-      Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        leading?.invoke(this, backdrop)
-        Row(
-          // FluidComposerField ha già 10 dp di margine per lato.
-          Modifier.weight(1f).then(listening).then(surface).heightIn(min = 48.dp).padding(start = 6.dp, end = 2.dp),
-          verticalAlignment = Alignment.Bottom,
-        ) {
-          Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { input() }
-          if (action != FluidComposerAction.StopAndQueue) chips?.invoke(this)
-          if (!mic) controls(controlBackdrop)
-        }
-        if (mic) controls(backdrop)
-      }
+      // Finché P-70 non è disponibile. Rimane un solo campo anche mentre si apre la tastiera.
+      ChatInputRow(
+        surface = listening.then(surface), focused = focused.value,
+        action = action, backdrop = backdrop, controlBackdrop = controlBackdrop,
+        leading = leading, chips = chips, input = input, controls = controls,
+        voiceLabel = strings.voiceStart, onVoice = requestVoice,
+      )
     } else {
       Box(listening) {
         Column(Modifier.fillMaxWidth().then(surface).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
@@ -153,6 +159,94 @@ internal fun AssistantComposer(
             Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { chips?.invoke(this) }
             controls(controlBackdrop)
           }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Il vetro avanza dietro al microfono. I 48 dp del tasto restano sempre nello stesso posto,
+ * anche se durante il movimento arriva il primo carattere o la persona comincia a dettare.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatInputRow(
+  surface: Modifier,
+  focused: Boolean,
+  action: FluidComposerAction,
+  backdrop: GlassBackdropState,
+  controlBackdrop: GlassBackdropState,
+  leading: (@Composable RowScope.(GlassBackdropState) -> Unit)?,
+  chips: (@Composable RowScope.() -> Unit)?,
+  input: @Composable () -> Unit,
+  controls: @Composable RowScope.(GlassBackdropState) -> Unit,
+  voiceLabel: String,
+  onVoice: () -> Unit,
+) {
+  val mic = action == FluidComposerAction.Voice
+  val reduced = LocalFluidMotionPolicy.current.reducedMotion
+  val keyboard = WindowInsets.isImeVisible
+  var dismissed by remember { mutableStateOf(false) }
+  var hadKeyboard by remember { mutableStateOf(false) }
+  LaunchedEffect(focused, keyboard) {
+    if (!focused || keyboard) dismissed = false
+    else if (hadKeyboard) dismissed = true
+    hadKeyboard = keyboard
+  }
+  val open = !mic || (focused && !dismissed)
+  val join = animateFloatAsState(
+    if (open) 1f else 0f, animationSpec = if (reduced) snap() else FluidMotion.standard(),
+    label = "Unione campo e microfono",
+  )
+  // La comparsa è di tutta la barra. Nessun movimento verticale verso l'area dei gesti.
+  val entrance = remember { Animatable(if (reduced) 1f else 0f) }
+  LaunchedEffect(reduced) {
+    if (reduced) entrance.snapTo(1f)
+    else entrance.animateTo(1f, FluidMotion.fluid())
+  }
+  Row(
+    Modifier.fillMaxWidth().graphicsLayer {
+      val amount = if (reduced) 1f else entrance.value
+      scaleX = 0.94f + 0.06f * amount
+      scaleY = 0.92f + 0.08f * amount
+    },
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.Bottom,
+  ) {
+    leading?.invoke(this, backdrop)
+    Box(Modifier.weight(1f)) {
+      // Lo sfondo viene misurato dopo il testo. Solo il vetro copre la corsa intera.
+      Box(
+        Modifier.matchParentSize().layout { measurable, constraints ->
+          val gap = (56.dp.toPx() * (1f - join.value).coerceIn(0f, 1f)).roundToInt()
+          val glass = measurable.measure(constraints.offset(horizontal = -gap))
+          layout(constraints.maxWidth, constraints.maxHeight) { glass.placeRelative(0, 0) }
+        }.then(surface),
+      )
+      Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 6.dp, end = 2.dp),
+        verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { input() }
+        if (action != FluidComposerAction.StopAndQueue) chips?.invoke(this)
+        // Il campo recupera gli 8 dp fra le due superfici. Il testo non passa mai sotto il tasto.
+        Spacer(Modifier.layout { measurable, _ ->
+          val gap = (8.dp.toPx() * (1f - join.value).coerceIn(0f, 1f)).roundToInt()
+          val placeable = measurable.measure(Constraints.fixed(gap, 0))
+          layout(gap, 0) { placeable.placeRelative(0, 0) }
+        })
+        if (mic) {
+          Box(
+            Modifier.size(48.dp).fluidPressable(onClick = onVoice, role = Role.Button),
+            contentAlignment = Alignment.Center,
+          ) {
+            // Il bordo del tasto si dissolve durante il raccordo. Non attraversa il vetro
+            // del campo fino all'icona e torna solo quando la capsula si ritrae.
+            Box(Modifier.matchParentSize().graphicsLayer { alpha = (1f - join.value * 3f).coerceIn(0f, 1f) }
+              .glassControlSurface(backdrop = backdrop, shape = FluidCapsuleShape))
+            Icon(Icons.Rounded.Mic, voiceLabel, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+          }
+        } else {
+          controls(controlBackdrop)
         }
       }
     }

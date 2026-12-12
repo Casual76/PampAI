@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -62,6 +63,8 @@ import dev.pampa.pampai.feature.assistant.chat.Microphone
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.history.AriaDrawer
+import dev.pampa.pampai.feature.assistant.history.AriaHistoryContent
+import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import dev.pampa.pampai.feature.assistant.memory.MemoryRoute
 import dev.pampa.pampai.feature.assistant.memory.RemindersRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfileRoute
@@ -73,12 +76,13 @@ import dev.pampa.pampai.feature.assistant.usage.UsageRoute
 import kotlinx.coroutines.launch
 
 /**
- * Le rotte. La home e' la chat e basta: le conversazioni di prima stanno nel cassetto, e le
- * impostazioni sono un posto in cui si va e da cui si torna, non una scheda accanto alla chat.
+ * Le rotte. La home mostra la chat. Si torna qui dalla cronologia e dalle
+ * impostazioni senza creare una seconda istanza della chat.
  */
 internal object Routes {
   const val Onboarding = "onboarding"
   const val Home = "home"
+  const val History = "conversazioni"
   const val Consent = "consent"
   const val Usage = "usage"
   const val Settings = "settings"
@@ -97,6 +101,9 @@ internal object Routes {
   const val SettingsWithSection = "settings?section={section}"
   fun settings(section: String? = null): String = if (section.isNullOrBlank()) Settings else "settings?section=$section"
 }
+
+internal fun historyUsesDrawer(widthDp: Int, smallestWidthDp: Int): Boolean =
+  widthDp >= 600 && smallestWidthDp >= 600
 
 private val entryStampSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -157,12 +164,18 @@ fun PampaiRoot(
   // di lui deve rifrangere lui.
   val chatBackdrops = rememberChatBackdrops()
   val drawerBackdrop = rememberGlassBackdrop()
-  // F12.pampai.6a (PA-11): il cassetto e' della radice, sempre composto, anche sul tablet (mai un pannello fisso).
+  // Anche in orizzontale un telefono usa la pagina intera. Su un tablet in finestra stretta
+  // si passa alla pagina quando la larghezza non basta più per il cassetto.
+  val config = LocalConfiguration.current
+  val useDrawer = historyUsesDrawer(config.screenWidthDp, config.smallestScreenWidthDp)
+  val drawerEnabled by androidx.compose.runtime.rememberUpdatedState(useDrawer)
   val drawerState = rememberFluidDrawerState()
+  // Come nel cassetto, una cancellazione confermata deve sopravvivere al ritorno alla chat.
+  val historyOwner = checkNotNull(androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner.current)
   var homeDrawer by remember { mutableStateOf<HomeDrawerActions?>(null) }
   val currentRoute = navController.currentBackStackEntryAsState().value?.destination?.route
   // Il cassetto e' della home: una pagina che le arriva sopra (una richiesta da fuori, un chip) lo chiude.
-  LaunchedEffect(currentRoute) { if (currentRoute != null && currentRoute != Routes.Home) drawerState.close() }
+  HistoryLayoutEffect(navController, currentRoute, useDrawer, drawerState)
   // F12.pampai.6b1 (§ 1.3, R-6): anche la chat e' una FluidScreen e si registra nel chrome come le altre pagine, quindi
   // `activeBackdrop` e' la pagina davanti: la pila canvas + corpo della chat quando la home e' davanti. Le tre garanzie:
   // 1. il cassetto rifrange la pagina della chat (messaggi compresi), mai se stesso;
@@ -205,7 +218,7 @@ fun PampaiRoot(
     Box(Modifier.fillMaxSize()) {
       ProvideFluidChrome(controller = chrome, bottomInset = 0.dp, scrollToTop = scrollToTop) {
         // Sotto il cassetto aperto pagina e barra non si raggiungono con TalkBack (`fluidDrawerObscured`).
-        Box(Modifier.fillMaxSize().fluidGlassModalObscured().fluidDrawerObscured(drawerState)) {
+        Box(Modifier.fillMaxSize().fluidGlassModalObscured().then(if (useDrawer) Modifier.fluidDrawerObscured(drawerState) else Modifier)) {
           // Le pagine sono quelle del design system: opache, da destra, con la pagina sotto che
           // arretra di un terzo, e il back che tiene la pagina sotto il dito (mai il progresso del
           // gesto di sistema passato per un easing, che la portava a mezzo schermo a un quinto).
@@ -229,12 +242,42 @@ fun PampaiRoot(
                 },
                 backdrops = chatBackdrops,
                 drawerState = drawerState,
+                onShowHistory = {
+                  if (drawerEnabled) drawerState.open()
+                  else if (navController.currentDestination?.route == Routes.Home) {
+                    navController.navigate(Routes.History) { launchSingleTop = true }
+                  }
+                },
                 registerDrawer = { actions ->
                   homeDrawer = actions
                   // Solo la home che l'ha registrata la toglie: quella che arriva dopo non resta senza.
                   val unregister: () -> Unit = { if (homeDrawer === actions) homeDrawer = null }
                   unregister
                 },
+              )
+            }
+            composable(Routes.History) { historyEntry ->
+              val home = remember(historyEntry) { navController.getBackStackEntry(Routes.Home) }
+              val chat: ChatViewModel = hiltViewModel(home)
+              // La ricerca nel ramo è asincrona. Un risultato tardivo non può far uscire
+              // da una pagina aperta nel frattempo né cambiare la chat dietro le spalle.
+              val finish: (() -> Unit) -> Unit = { select ->
+                if (navController.currentBackStackEntry === historyEntry) {
+                  select()
+                  navController.popBackStack()
+                }
+              }
+              AriaHistoryContent(
+                viewModel = hiltViewModel<HistoryViewModel>(historyOwner),
+                onBack = { finish {} },
+                onOpen = { id -> finish { chat.open(id) } },
+                onNewChat = { finish(chat::newConversation) },
+                onSettings = { navController.navigate(Routes.Settings) },
+                onUsage = { navController.navigate(Routes.Usage) },
+                onMemory = { navController.navigate(Routes.Profile) },
+                onMemoryPage = { navController.navigate(Routes.Memory) },
+                onReminders = { navController.navigate(Routes.Reminders) },
+                onFromApps = { assistEntryApp = null; navController.navigate(Routes.FromApps) },
               )
             }
             composable(Routes.Consent) { ConsentRoute(onBack = { navController.popBackStack() }) }
@@ -292,11 +335,11 @@ fun PampaiRoot(
         }
       }
       // F12.pampai.6a (PA-11): il cassetto delle conversazioni, dopo le pagine (le copre) e prima degli host dei modali e
-      // delle notifiche (il menu di una riga gli sta sopra). Sempre composto: chiuso non disegna e non prende tocchi.
+      // delle notifiche (il menu di una riga gli sta sopra). Sul telefono il cassetto non è montato.
       // Rifrange la chat (mai se stesso: niente auto-campionamento); il contenitore lo registra in `drawerBackdrop`,
       // cosi' un menu aperto sopra il cassetto rifrange il cassetto e non la chat dietro, e applica
       // `fluidGlassModalObscured()` (B1) cosi' TalkBack non raggiunge le righe del cassetto sotto un menu o dialogo.
-      Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)) {
+      if (useDrawer) Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(drawerBackdrop)) {
         AriaDrawer(
           state = drawerState,
           // Il cassetto rifrange la chat, mai se stesso.
@@ -323,8 +366,32 @@ fun PampaiRoot(
   }
 }
 
+/** Al cambio di larghezza la cronologia aperta cambia forma senza sovrapporre pagina e cassetto. */
+@Composable
+internal fun HistoryLayoutEffect(
+  nav: NavHostController,
+  route: String?,
+  wide: Boolean,
+  drawer: FluidDrawerState,
+) {
+  LaunchedEffect(route, wide) {
+    if (route == null || route != nav.currentDestination?.route) return@LaunchedEffect
+    when {
+      !wide -> {
+        val resume = drawer.isOpen && route == Routes.Home
+        drawer.snapTo(false)
+        if (resume) nav.navigate(Routes.History) { launchSingleTop = true }
+      }
+      route == Routes.History -> {
+        if (nav.popBackStack(Routes.Home, inclusive = false)) drawer.open()
+      }
+      route != Routes.Home -> drawer.close()
+    }
+  }
+}
+
 /**
- * La home: la chat, e dietro l'hamburger il cassetto delle conversazioni.
+ * La home mostra la chat. La cronologia ha una pagina sul telefono e un cassetto sul tablet.
  *
  * Niente barra a schede in fondo. Quel posto, in una chat, e' del campo di testo, e una scheda
  * "Cronologia" accanto alla conversazione fa sembrare la conversazione una delle pagine invece che
@@ -338,11 +405,14 @@ private fun Home(
   onOpenFromApps: () -> Unit,
   backdrops: ChatBackdrops,
   drawerState: FluidDrawerState,
+  onShowHistory: () -> Unit,
   registerDrawer: (HomeDrawerActions) -> () -> Unit,
   chat: ChatViewModel = hiltViewModel(),
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
+  val focus = androidx.compose.ui.platform.LocalFocusManager.current
+  val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
   // Il cassetto (alla radice) apre e comincia le conversazioni passando da questa chat, finche' c'e'.
   DisposableEffect(chat) {
     val unregister = registerDrawer(HomeDrawerActions(open = chat::open, newChat = chat::newConversation))
@@ -390,7 +460,11 @@ private fun Home(
     bottomInset = 0.dp,
     backdrops = backdrops,
     onChip = onChip,
-    onOpenMenu = { drawerState.open() },
+    onOpenMenu = {
+      focus.clearFocus()
+      keyboard?.hide()
+      onShowHistory()
+    },
     onOpenSettings = { navController.openSettingsSection("chiavi") },
     onOpenConsent = { navController.navigate(Routes.Consent) },
     onOpenMemory = { navController.navigate(Routes.Memory) },

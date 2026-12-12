@@ -37,10 +37,34 @@ flottanti. Due aggiunte sempre nello stesso posto rendono accessibili le funzion
   disponibile dopo aver consultato il contesto. La seconda fila permanente sparisce.
 - **Cronologia.** Sul telefono le conversazioni diventano schede a due colonne. Ricerca e nuova
   chat sono in basso, le altre sezioni nel menu in alto. Titoli e date provengono dai dati già
-  disponibili. Non servono nuove letture di messaggi o allegati per aprire il cassetto.
-  Testo grande e larghezze ridotte tornano alla lista. Il tablet conserva il cassetto PA-11.
+  disponibili. Non servono nuove letture di messaggi o allegati per aprire la cronologia.
+  Testo grande e larghezze ridotte tornano alla lista. Il tablet largo conserva il cassetto PA-11.
   La griglia con estratti ed eventuali immagini è una proposta per quando saranno disponibili
   anteprime locali adatte, senza mostrare contenuti di conversazioni temporanee.
+
+## Revisione del 12 dicembre
+
+- **Pagina intera sul telefono.** La freccia porta a `Routes.History` nel `FluidNavHost`.
+  La ricerca si espande in basso a sinistra. Nuova chat è a destra, il menu rimane in alto.
+  L'intera larghezza è disponibile per leggere i titoli. Anche col telefono in orizzontale
+  rimane la pagina. Il cassetto compare solo con larghezza e lato corto di almeno 600 dp.
+- **Spazio per le dita.** A tastiera chiusa rimangono 20 dp oltre lo spazio di sistema
+  maggiore fra navigazione e gesti obbligatori. La parte aggiuntiva rientra nell'ingombro
+  comunicato alla lista. A tastiera aperta rimangono 8 dp sopra la tastiera. La pagina
+  Conversazioni usa lo stesso margine con i suoi due comandi.
+- **Apertura.** La barra si assesta con una breve molla. Toccando «Chiedi ad Aria» il vetro
+  si allunga fino al microfono, mentre l'anello recupera gli 8 dp fra i due elementi.
+  Il bersaglio del microfono rimane fermo e passa a Invio sul primo testo o allegato.
+  Con movimento ridotto il campo cambia forma direttamente. L'overlay di sistema conserva
+  la sua impaginazione.
+- **Ritorno.** Indietro conserva la bozza. Una nuova chat o una conversazione diversa cambiano
+  la generazione della bozza. Durante una modifica vengono salvati gli identificativi della
+  domanda e della chat assieme al testo del campo. Se il messaggio non esiste più l'invio
+  si ferma e la bozza rimane modificabile.
+- **Cronologia.** La ricerca scarta i risultati delle chat cancellate. La conferma di
+  cancellazione viene gestita dal modello dell'Activity anche se si esce dalla pagina.
+  Allargando o restringendo la finestra, la cronologia aperta passa da pagina a cassetto
+  o viceversa.
 
 ## Collegamento con i pacchetti
 
@@ -99,7 +123,7 @@ di Robolectric API 35 con dati di prova. Il prototipo separato in `D:\pampai-bui
 usa esempi interattivi in chiaro e in scuro. Non esercita i modelli, gli allegati, il sistema
 di promemoria o il microfono del telefono.
 
-### Verifica finale sul PC
+### Verifica della prima versione sul PC (11 dicembre)
 
 Lotto `pampai-aria-stile-finale` tramite gradle-slots, PASS in 166 s, con riesecuzione delle
 tre suite debug, `--no-build-cache` e `:app:assembleDebug`.
@@ -116,3 +140,43 @@ Nessun fallimento, errore o salto. Controllo dei metodi dex superato (massimo Pa
 SHA-256 `A20B3D1A29EF63FCC660723CC958CCFB405B82363CA7897C5CCC5BFEC9B8DFCC`.
 È un artefatto della prova visiva locale. Per un collaudo con le app Pampa occorre la
 firma condivisa e una finestra dedicata. Nessun dispositivo o pubblicazione in questo giro.
+
+### Verifica del 12 dicembre sul PC
+
+Base `a63d127`. Prima delle modifiche il lotto `aria-barra-pagina-rosso` ha riprodotto i tre
+scarti su Robolectric API 35. A 400 dp di larghezza la seconda scheda della cronologia finiva
+62 dp prima del bordo destro. Il campo aveva 8 dp di margine. Il bordo destro dell'anello
+rimaneva a 990 px nei tre campioni.
+
+Il primo lotto dopo le modifiche, `aria-pagina-campo`, ha superato 45 prove su 46.
+La prova di navigazione cercava la scomparsa della chat anche nell'albero non aggregato.
+Il motore mantiene la pagina sottostante per il gesto Indietro e la esclude dall'albero
+accessibile. La prova ora controlla la destinazione corrente, l'assenza del campo e del
+comando allegati nell'albero accessibile e l'esito dei due ritorni. Le quattro verifiche
+mirate di `aria-navigazione-gesti` sono passate.
+
+La revisione ha portato a condividere il modello della cronologia a livello di Activity,
+a filtrare i risultati delle chat cancellate, a conservare la destinazione delle modifiche
+e a gestire il passaggio fra pagina e cassetto a finestra già aperta.
+
+Con il campo a fuoco, il bordo destro dell'anello passa da 990 a 995 e poi a 1.014 px a
+densità 3. L'area del tasto rimane ferma. La misura del margine usa una finestra di prova
+senza barra di sistema. La resa con gli inset reali dell'S25 resta da verificare.
+Le catture sono in `D:\pampai-build\aria-android\shots-lancio`, file
+`apertura-1-riposo.png`, `apertura-2-in-corso.png`, `apertura-3-aperto.png`,
+`apertura-4-invio.png`, `aria-page.png` e `aria-history.png`.
+
+Lotto finale `aria-storia-gesti-finale` con gradle-slots, tre suite debug con `--rerun`,
+`--no-build-cache`, `:app:assembleRelease` e `:app:lintVitalRelease`. PASS in 426 s.
+Il controllo dei metodi dex ha misurato un massimo di 6.328 unità nel codice di PampAI.
+
+| Modulo | XML del lotto | Prove superate |
+|---|---:|---:|
+| core-assistant | 132 | 1.033 |
+| feature-assistant | 61 | 437 |
+| app | 16 | 130 |
+| **Totale** | **209** | **1.600** |
+
+Zero fallimenti, errori o prove saltate. APK di 19.030.074 byte, `dev.pampa.pampai` 1.4.0
+codice 11. Firma v3 valida, certificato identico alla release locale di `a63d127`.
+SHA-256 `DFA5B993C018B1526B305460EE6CE66D01769010959768027834F4FD818A4A0C`. Nessuna installazione su dispositivo in questa verifica.

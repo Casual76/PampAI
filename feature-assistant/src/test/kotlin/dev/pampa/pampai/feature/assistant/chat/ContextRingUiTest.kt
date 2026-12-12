@@ -92,12 +92,16 @@ class ContextRingUiTest {
   private var primary = Color.Unspecified
   private var error = Color.Unspecified
 
-  private fun mount(initial: ChatUiState) {
+  private fun mount(initial: ChatUiState, reduced: Boolean = false) {
     ui.value = initial
     rule.setContent {
       PampaiTheme(EngineSettings(themeMode = theme.value, dynamicColorEnabled = false)) {
         val scheme = MaterialTheme.colorScheme
         SideEffect { primary = scheme.primary; error = scheme.error }
+        androidx.compose.runtime.CompositionLocalProvider(
+          dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy provides
+            dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy(if (reduced) 0f else 1f),
+        ) {
         SessionModalRoot(1L) {
           Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             Box(Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
@@ -106,6 +110,7 @@ class ContextRingUiTest {
           }
         }
       }
+    }
     }
     rule.waitForIdle()
   }
@@ -267,6 +272,49 @@ class ContextRingUiTest {
     assertTrue("una riga a riposo", field.height <= with(rule.density) { 64.dp.toPx() })
     rule.onNodeWithTag(ring).performClick()
     rule.onNodeWithText("Domani", useUnmergedTree = true).assertExists()
+  }
+
+  @Test fun reducedMotionJoinsWithoutSpring() {
+    mount(chat(ContextEstimate(13_000, million)), reduced = true)
+    fun edge() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    val start = edge()
+    rule.mainClock.autoAdvance = false
+    rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val immediate = edge()
+    rule.mainClock.advanceTimeBy(600)
+    assertTrue("il campo si unisce anche senza effetti", immediate > start)
+    assertEquals("nessuna coda di animazione", immediate, edge(), 0.1f)
+  }
+
+  @Test fun focusJoinsFieldToVoiceButton() {
+    mount(chat(ContextEstimate(13_000, million, measured = true)))
+    val field = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    fun ringRight() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    fun voice() = rule.onNodeWithContentDescription(AriaChatStrings.voiceStart).fetchSemanticsNode().boundsInRoot
+    fun shot(stage: String) {
+      rule.onNodeWithTag("aria-composer").captureRoboImage(File(out, "apertura-$stage.png").absolutePath)
+    }
+    shot("1-riposo")
+    val start = ringRight()
+    val mic = voice()
+    rule.mainClock.autoAdvance = false
+    field.performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val middle = ringRight()
+    shot("2-in-corso")
+    rule.mainClock.advanceTimeBy(600)
+    val end = ringRight()
+    shot("3-aperto")
+    println("Bordo destro anello in px: $start, $middle, $end")
+    assertTrue("il campo si estende per gradi: $start, $middle, $end", start < middle && middle < end)
+    assertTrue("l'anello rimane prima del microfono", end <= voice().left + 1f)
+    assertTrue("il bersaglio del microfono resta stabile", kotlin.math.abs(mic.center.x - voice().center.x) <= 1f)
+    field.performTextInput("Domani")
+    rule.mainClock.advanceTimeBy(500)
+    shot("4-invio")
+    val send = rule.onNodeWithContentDescription(AriaChatStrings.send).fetchSemanticsNode().boundsInRoot
+    assertTrue("Invio prende il posto del microfono", kotlin.math.abs(mic.center.x - send.center.x) <= 1f)
   }
 
   @Test @Config(qualifiers = "w320dp-h730dp-xxhdpi")

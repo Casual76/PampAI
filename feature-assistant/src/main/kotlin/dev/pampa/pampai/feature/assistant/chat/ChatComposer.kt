@@ -76,27 +76,34 @@ import kotlinx.coroutines.flow.emptyFlow
  * "modifica e rinvia", una domanda tolta dalla coda torna qui — e perche' gli screenshot possano
  * costruire un composer con una riga sola.
  *
- * Il testo si salva con la pagina (una rotazione non lo perde); la modifica in corso no: e' un
- * messaggio intero, e dopo una rotazione ricominciare la correzione costa un tocco.
+ * La bozza segue la pagina anche quando dalla cronologia si apre una terza schermata.
+ * Di una modifica si salvano solo gli id, senza duplicare il messaggio o gli allegati.
  */
 @Stable
 internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var text by mutableStateOf(text)
   /** R11: la provenienza della bozza (`app` o `share`), salvata insieme al testo nel Saver. */
   var source by mutableStateOf(source)
-  var editing by mutableStateOf<Message?>(null)
+  data class Edit(val conversationId: Long, val messageId: Long) {
+    fun resolve(messages: List<Message>): Message? = messages.firstOrNull {
+      it.conversationId == conversationId && it.id == messageId &&
+        it.role == dev.pampa.pampai.core.assistant.db.MessageRole.USER
+    }
+  }
+
+  var editing by mutableStateOf<Edit?>(null)
     private set
 
   /** "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. */
   fun startEditing(message: Message) {
-    editing = message
+    editing = Edit(message.conversationId, message.id)
     text = message.text
     source = SOURCE_APP
   }
 
   /** Niente correzione: se il campo e' ancora la domanda di prima si svuota, se l'ha cambiata resta. */
-  fun cancelEditing() {
-    val original = editing?.text
+  fun cancelEditing(messages: List<Message>) {
+    val original = editing?.resolve(messages)?.text
     editing = null
     if (text == original) {
       text = ""
@@ -122,8 +129,17 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     const val SOURCE_SHARE = "share"
 
     val Saver: Saver<ComposerState, Any> = listSaver(
-      save = { listOf(it.text, it.source) },
-      restore = { saved -> ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }) },
+      save = { state ->
+        listOf(state.text, state.source, state.editing?.conversationId?.toString().orEmpty(),
+          state.editing?.messageId?.toString().orEmpty())
+      },
+      restore = { saved ->
+        ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }).apply {
+          val chatId = saved.getOrNull(2)?.toLongOrNull()
+          val messageId = saved.getOrNull(3)?.toLongOrNull()
+          if (chatId != null && messageId != null) editing = Edit(chatId, messageId)
+        }
+      },
     )
   }
 }
@@ -289,7 +305,7 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
-      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing() })
+      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
       state.attachments.forEachIndexed { index, attachment -> AttachmentChip(attachment) { actions.onRemoveAttachment(index) } }
     }),

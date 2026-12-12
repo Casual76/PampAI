@@ -13,6 +13,14 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.navigation.compose.rememberNavController
+import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
+import dev.antigravity.fluidengine.ui.navigation.composable
+import dev.pampa.pampai.feature.assistant.Routes
+import dev.pampa.pampai.feature.assistant.history.PhoneHistoryPage
+import dev.pampa.pampai.feature.assistant.history.DrawerTags
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.unit.dp
@@ -96,6 +104,73 @@ class ChatPageTest {
     if (shots != null) rule.onRoot().captureRoboImage(File(shots, "aria-menu.png").absolutePath)
     rule.onNodeWithText("Tutti i modelli").performClick()
     rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertExists()
+  }
+
+  @Test
+  fun editingSurvivesHistoryAndSettings() {
+    val message = ChatVmFixture.question(12, "Prova")
+    val composer = ComposerState().apply { startEditing(message); text = "Correzione" }
+    val bundle = with(ComposerState.Saver) { androidx.compose.runtime.saveable.SaverScope { true }.save(composer) }
+    val restored = requireNotNull(ComposerState.Saver.restore(requireNotNull(bundle)))
+    assertEquals("Correzione", restored.text)
+    assertEquals(message, restored.editing?.resolve(listOf(message)))
+    assertEquals(null, restored.editing?.resolve(listOf(message.copy(conversationId = 99L))))
+    assertEquals(null, restored.editing?.resolve(emptyList()))
+    restored.cancelEditing(listOf(message))
+    assertEquals("Correzione", restored.text)
+    assertEquals(null, restored.editing)
+  }
+
+  @Test
+  fun historyBackKeepsDraftButNewChatClearsIt() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.messages.value = conversation(1)
+    lateinit var nav: androidx.navigation.NavHostController
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        nav = rememberNavController()
+        FluidNavHost(navController = nav, startDestination = Routes.Home) {
+          composable(Routes.Home) {
+            ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
+              onOpenSettings = {}, viewModel = f.vm)
+          }
+          composable(Routes.History) {
+            PhoneHistoryPage("", {}, onBack = { nav.popBackStack() },
+              onNewChat = { f.vm.newConversation(); nav.popBackStack() }, menu = { emptyList() }) {}
+          }
+        }
+      }
+    }
+    rule.onNode(hasSetTextAction()).performTextInput("Bozza da conservare")
+    fun openHistory() {
+      rule.onNodeWithContentDescription("Conversazioni").performClick()
+      rule.waitForIdle()
+      rule.onNodeWithTag("aria-history-page", useUnmergedTree = true).assertIsDisplayed()
+      // FluidPageHost mantiene la pagina sotto per il back predittivo. La pagina coperta
+      // è fuori dall'albero accessibile e non deve offrire un campo in cui scrivere.
+      assertEquals(Routes.History, nav.currentDestination?.route)
+      rule.onNodeWithTag("aria-composer").assertDoesNotExist()
+      rule.onNodeWithContentDescription("Allega o scegli").assertDoesNotExist()
+    }
+    openHistory()
+    rule.runOnIdle { nav.popBackStack() }
+    rule.onNodeWithText("Bozza da conservare", useUnmergedTree = true).assertIsDisplayed()
+    openHistory()
+    rule.onNodeWithTag(DrawerTags.NewChat).performClick()
+    rule.onNodeWithText("Bozza da conservare", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithTag("aria-composer").assertIsDisplayed()
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  @Test
+  fun composerLeavesRoomForHomeGesture() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.messages.value = conversation(1)
+    show(f)
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    val gap = (screen.bottom - field.bottom) / rule.density.density
+    assertTrue("margine inferiore $gap dp", gap >= 20f)
   }
 
   @Test

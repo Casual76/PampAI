@@ -215,13 +215,18 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco) | .20b |
 | DC-21 | Un ricordo che Aria giudica inutile **lo cancella da sola**, con Annulla e la cronologia (eccezione voluta) | .20c |
 
-### 3.4 Direzione visiva di Aria, 11 dicembre [U]
+### 3.4 Direzione visiva di Aria, 11 e 12 dicembre [U]
 
 La [direzione minimale](esplorazione/aria-minimale.md) aggiorna la presentazione della chat
 e della cronologia dalla .6b2 in poi. Domanda neutra a destra, risposta sul fondo libero,
 vetro sui comandi flottanti. Il **modello** si sceglie in alto a destra con un menu a discesa.
 L'**anello del contesto** è dentro il campo immediatamente prima di Invio. I pacchetti già
 collaudati conservano la documentazione della versione provata.
+
+Dal 12 dicembre sul telefono **Conversazioni è una pagina intera** in entrambi gli orientamenti.
+PA-11 continua a valere per il tablet largo. La barra si alza sopra i gesti di Android. Il campo
+si estende fino al microfono quando si comincia a scrivere. Invio ne prende il posto e il «+»
+rimane separato. La .6c deve conservare questi comportamenti con il campo dell'engine.
 
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 

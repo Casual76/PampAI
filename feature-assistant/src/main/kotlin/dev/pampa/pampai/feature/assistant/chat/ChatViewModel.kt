@@ -1172,12 +1172,15 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  internal val composerEpoch = MutableStateFlow(0L)
+  // La Home può essere fuori composizione quando si cambia chat dalla pagina Conversazioni.
+  // Salviamo la generazione insieme alla bozza per distinguerla anche dopo la morte del processo.
+  internal val composerEpoch = MutableStateFlow(savedStateHandle.get<Long>(KEY_COMPOSER_EPOCH) ?: 0L)
   private fun clearComposer() {
     textPreparationGeneration++
     queuedAdmission.cancel()
     voicePreparation.cancel()
     composerEpoch.value++
+    savedStateHandle[KEY_COMPOSER_EPOCH] = composerEpoch.value
     pendingAttachments.value = emptyList()
     draft.value = null
     handoffDraft.value = null
@@ -1457,6 +1460,7 @@ class ChatViewModel @Inject constructor(
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
     private const val KEY_DRAFT_SOURCE = "draft_source"
+    private const val KEY_COMPOSER_EPOCH = "composer_epoch"
 
     /**
      * F12.pampai.6b1 (decisione di Alessio del 10/12) · I tick di un'attesa per un limite dell'engine: **uno quando l'attesa

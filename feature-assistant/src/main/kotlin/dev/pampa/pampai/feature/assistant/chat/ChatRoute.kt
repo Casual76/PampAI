@@ -19,7 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
@@ -144,7 +148,7 @@ fun ChatRoute(
   }
   val preparingVoice by viewModel.preparingVoice.collectAsStateWithLifecycle()
   val composerEpoch by viewModel.composerEpoch.collectAsStateWithLifecycle()
-  val composer = rememberComposerState(composerEpoch)
+  val composer = androidx.compose.runtime.key(composerEpoch) { rememberComposerState(composerEpoch) }
   // L'immagine aperta resta ricordata anche a visualizzatore chiuso: l'uscita del foglio la disegna ancora.
   var viewing by remember { mutableStateOf<Attachment?>(null) }
   var viewerOpen by remember { mutableStateOf(false) }
@@ -275,9 +279,17 @@ fun ChatRoute(
   val composerActions = remember(viewModel, composer, scroll) {
     ComposerActions(
       onSend = { text ->
-        val target = composer.editing
+        val edit = composer.editing
+        val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text, source)
+        val accepted = when {
+          edit == null -> viewModel.send(text, source)
+          target != null -> viewModel.editAndResend(target, text)
+          else -> {
+            android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
+            false
+          }
+        }
         if (accepted) scroll.revealLatest()
         accepted
       },
@@ -376,6 +388,7 @@ fun ChatRoute(
               // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
               .onSizeChanged { composerHeight.intValue = it.height }
               .fluidReadingWidth()
+              .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp),
           ) {
             Composer(
@@ -586,4 +599,16 @@ private fun remoteBanner(status: RemoteStatus): RemoteBanner? = when {
   status.compatibility == EngineCompatibility.UPDATE_RECOMMENDED -> RemoteBanner("C'e' un aggiornamento", status.notice ?: "Una versione nuova di PampAI e' pronta nel Pampa Store.", urgent = false, update = true)
   else -> status.notice?.takeIf { it.isNotBlank() }?.let { RemoteBanner("Avviso", it, urgent = false, update = false) }
 }
+
+
+/**
+ * Il sistema e la tastiera hanno già consumato i propri margini. Riserviamo ancora 12 dp oltre
+ * il più alto dei due bordi di sistema. Con l’IME aperto restano solo gli 8 dp della barra.
+ * La lettura avviene nella misura e il margine è incluso nell'altezza che la lista deve lasciare.
+ */
+@Composable
+internal fun Modifier.ariaBottomClearance(): Modifier = windowInsetsPadding(
+  WindowInsets.navigationBars.union(WindowInsets.mandatorySystemGestures)
+    .only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = 12.dp)),
+)
 

@@ -6,14 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.Box
-import androidx.compose.material.icons.rounded.Menu
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Close
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.runtime.LaunchedEffect
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -128,48 +121,89 @@ fun AriaDrawer(
   // Il ViewModel della cronologia vive nell'Activity: preso una volta, resta lo stesso a ogni ritorno alla home.
   // NB4: un solo call-site di DrawerWorkspace, cosi' navigare fuori dalla home non distrugge lo stato/scroll del cassetto.
   val viewModel: HistoryViewModel? = if (enabled || onScreen) hiltViewModel() else null
+  AriaHistoryContent(
+    viewModel = viewModel, drawer = state, backdrop = backdrop, modifier = modifier,
+    onOpen = onOpen, onNewChat = onNewChat, onSettings = onOpenSettings, onUsage = onOpenUsage,
+    onMemory = onOpenMemory, onMemoryPage = onOpenMemoryPage, onReminders = onOpenReminders,
+    onFromApps = onOpenFromApps,
+  )
+}
+
+/** Stessa cronologia, azioni e conferme. Solo il tablet mantiene il cassetto. */
+@Composable
+internal fun AriaHistoryContent(
+  viewModel: HistoryViewModel?,
+  onOpen: (Long) -> Unit,
+  onNewChat: () -> Unit,
+  onSettings: () -> Unit,
+  onUsage: () -> Unit,
+  onMemory: () -> Unit,
+  onMemoryPage: (() -> Unit)?,
+  onReminders: (() -> Unit)?,
+  onFromApps: (() -> Unit)?,
+  modifier: Modifier = Modifier,
+  drawer: FluidDrawerState? = null,
+  backdrop: GlassBackdropState? = null,
+  onBack: (() -> Unit)? = null,
+) {
   val items: List<Conversation> = if (viewModel != null) viewModel.items.collectAsStateWithLifecycle().value else emptyList()
   val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
-  val results: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
+  val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
+  val results = remember(search, items) { search.forExistingChats(items) }
   var renaming by remember { mutableStateOf<Conversation?>(null) }
   var deleting by remember { mutableStateOf<Conversation?>(null) }
   var deletingAll by remember { mutableStateOf(false) }
-  val closing: (() -> Unit) -> () -> Unit = { action -> { state.close(); action() } }
+  val closing: (() -> Unit) -> () -> Unit = { action -> { drawer?.close(); action() } }
   val rowActions = if (viewModel != null) {
     DrawerRowActions(
-      open = { id -> state.close(); onOpen(id) },
+      open = { id -> drawer?.close(); onOpen(id) },
       rename = { renaming = it },
       delete = { deleting = it },
       pin = { viewModel.pin(it.id, !it.pinned) },
-      openHit = { hit -> state.close(); viewModel.openHit(hit, onOpen) },
+      openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpen) },
       deleteAll = { deletingAll = true },
     )
   } else {
     null
   }
 
-  val phone = LocalConfiguration.current.screenWidthDp < 600
+  val phone = drawer == null
   val cards = phone && LocalConfiguration.current.screenWidthDp >= 350 && LocalDensity.current.fontScale <= 1.25f
-  DrawerWorkspace(
-    phone = phone,
-    onDeleteAll = rowActions?.deleteAll?.takeIf { items.isNotEmpty() },
-    query = query,
-    onQuery = { if (viewModel != null) viewModel.setQuery(it) },
-    onNewChat = if (viewModel != null) closing(onNewChat) else ({}),
-    onSettings = if (viewModel != null) closing(onOpenSettings) else ({}),
-    onMemory = if (viewModel != null) closing(onOpenMemory) else ({}),
-    onMemoryPage = if (viewModel != null) onOpenMemoryPage?.let(closing) else null,
-    onReminders = if (viewModel != null) onOpenReminders?.let(closing) else null,
-    onFromApps = if (viewModel != null) onOpenFromApps?.let(closing) else null,
-    onUsage = if (viewModel != null) closing(onOpenUsage) else null,
-    state = state,
-    backdrop = backdrop,
-    modifier = modifier,
-  ) {
+  val content: LazyListScope.() -> Unit = {
     if (rowActions != null) {
-      drawerHistory(items = items, active = active, query = query, results = results, actions = rowActions, cards = cards, showDeleteAll = !phone)
+      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone)
     }
+  }
+  if (drawer != null) {
+    DrawerWorkspace(
+      query = query, onQuery = { viewModel?.setQuery(it) },
+      onNewChat = closing(onNewChat), onSettings = closing(onSettings),
+      onMemory = closing(onMemory), onMemoryPage = onMemoryPage?.let(closing),
+      onReminders = onReminders?.let(closing), onFromApps = onFromApps?.let(closing),
+      onUsage = closing(onUsage), state = drawer, backdrop = backdrop, modifier = modifier,
+      history = content,
+    )
+  } else {
+    PhoneHistoryPage(
+      query = query, onQuery = { viewModel?.setQuery(it) }, onBack = requireNotNull(onBack),
+      onNewChat = onNewChat,
+      menu = {
+        buildList {
+          onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = it)) }
+          onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = it)) }
+          onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
+          add(FluidContextAction("Il tuo profilo", Icons.Rounded.Person, onClick = onMemory))
+          add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = onUsage))
+          add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
+          if (query.isBlank() && items.isNotEmpty() && rowActions != null) {
+            add(FluidContextAction("Elimina tutte le conversazioni", Icons.Rounded.DeleteSweep,
+              destructive = true, startsSection = true, onClick = rowActions.deleteAll))
+          }
+        }
+      },
+      history = content,
+    )
   }
 
   if (viewModel == null) return
@@ -257,12 +291,8 @@ internal fun DrawerWorkspace(
   state: FluidDrawerState = rememberFluidDrawerState(initiallyOpen = true),
   backdrop: GlassBackdropState? = null,
   modifier: Modifier = Modifier,
-  phone: Boolean = false,
-  onDeleteAll: (() -> Unit)? = null,
   history: LazyListScope.() -> Unit,
 ) {
-  var searching by remember(state) { mutableStateOf(false) }
-  val expanded = searching || query.isNotEmpty()
   FluidDrawer(
     state = state,
     backdrop = backdrop,
@@ -270,38 +300,7 @@ internal fun DrawerWorkspace(
     // PA-11 e docs/aria-adaptive-layout.md: 360 dp al piu', e mai oltre l'85% della finestra (il tetto dell'engine).
     width = DrawerWidth,
     paneTitle = "Conversazioni",
-    header = header@{
-      if (phone) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.End) {
-          if (expanded) {
-            val focus = remember { FocusRequester() }
-            FluidTextField(
-              value = query, onValueChange = onQuery, placeholder = "Cerca nelle chat",
-              modifier = Modifier.weight(1f).focusRequester(focus).testTag(DrawerTags.Search),
-            )
-            LaunchedEffect(focus) { if (searching) focus.requestFocus() }
-            FluidGlassIconButton(onClick = { searching = false; onQuery("") }, size = 48.dp) {
-              Icon(Icons.Rounded.Close, "Chiudi ricerca")
-            }
-          } else {
-            val menu = rememberFluidContextMenu(actions = {
-              buildList {
-                onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = it)) }
-                onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = it)) }
-                onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
-                add(FluidContextAction("Il tuo profilo", Icons.Rounded.Person, onClick = onMemory))
-                onUsage?.let { add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = it)) }
-                add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
-                onDeleteAll?.let { add(FluidContextAction("Elimina tutte le conversazioni", Icons.Rounded.DeleteSweep, destructive = true, startsSection = true, onClick = it)) }
-              }
-            })
-            FluidGlassIconButton(onClick = { menu.open() }, size = 48.dp, modifier = Modifier.fluidContextMenuAnchor(menu)) {
-              Icon(Icons.Rounded.Menu, "Menu di Aria")
-            }
-          }
-        }
-        return@header
-      }
+    header = {
       // Ritocchi .6a (collaudo Tab S9): la testa di FluidDrawer ha 20 dp di margine, la lista 8: «Nuova chat» partiva 12 dp
       // piu' a destra delle altre righe. Esce dal margine della testa quanto basta per stare sul filo delle righe.
       FluidSidebarRow(
@@ -319,19 +318,7 @@ internal fun DrawerWorkspace(
         modifier = Modifier.fillMaxWidth().padding(top = 8.dp).testTag(DrawerTags.Search),
       )
     },
-    footer = footer@{
-      if (phone) {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-          FluidGlassIconButton(onClick = { searching = !expanded; if (expanded) onQuery("") }, size = 48.dp) {
-            if (expanded) Icon(Icons.Rounded.Close, "Termina ricerca")
-            else Icon(Icons.Rounded.Search, "Cerca nelle conversazioni")
-          }
-          FluidGlassIconButton(onClick = onNewChat, size = 48.dp, modifier = Modifier.testTag(DrawerTags.NewChat)) {
-            Icon(Icons.Rounded.Edit, "Nuova chat")
-          }
-        }
-        return@footer
-      }
+    footer = {
       FluidSidebarRow(
         label = "Impostazioni",
         selected = false,
@@ -341,14 +328,12 @@ internal fun DrawerWorkspace(
       )
     },
   ) {
-    if (!phone) {
-      item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
-      if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
-      if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
-      if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
-      item(key = "nav-profile") { NavRow(Icons.Rounded.Person, "Il tuo profilo", onMemory) }
-      if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
-    }
+    item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
+    if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
+    if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
+    if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
+    item(key = "nav-profile") { NavRow(Icons.Rounded.Person, "Il tuo profilo", onMemory) }
+    if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
     history()
   }
 }
