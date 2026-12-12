@@ -1069,6 +1069,8 @@ class ChatViewModel @Inject constructor(
     if (changingConfigurations) retryClock.hold() else retryClock.cancel()
     // D-3 (10/12): uscendo dall'app o spegnendo lo schermo la lettura si ferma; la rotazione no.
     if (!changingConfigurations) silenceReading("uscita")
+    // § 2.3 · Un file che si prepara uscendo dalla chat si annulla.
+    if (!changingConfigurations) cancelShare()
   }
 
   /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso; un conto in pausa riparte. */
@@ -1225,6 +1227,58 @@ class ChatViewModel @Inject constructor(
     }
   }
 
+  // ---- F12.pampai.6b2 (§ 2.3–2.5, D-1) · «Condividi»: la chat intera come file Markdown --------------------------------
+
+  /** Il file della chat pronto per il selettore di Android: lo apre la pagina, che ha l'attivita'. */
+  internal data class SharedChat(val file: java.io.File, val title: String)
+
+  private val sharingFlow = MutableStateFlow(false)
+
+  /** Vero mentre il file si prepara: il tasto «Condividi» e' spento (un secondo tocco non apre due selettori). */
+  val sharing: StateFlow<Boolean> = sharingFlow
+
+  internal val shareRequests = MutableSharedFlow<SharedChat>(extraBufferCapacity = 1)
+  private var shareJob: kotlinx.coroutines.Job? = null
+
+  /** I file della chat condivisa (le prove ne mettono uno loro). */
+  internal var shareFiles: dev.pampa.pampai.core.assistant.chat.ChatShareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+
+  /**
+   * «Condividi»: la chat aperta, **tutta**, come file Markdown ([dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport]):
+   * la versione che si vede (`observeMessages`, come la lista), scritta su IO in una cartella sua della cache. Qualunque sia
+   * la risposta da cui la si tocca. Si annulla uscendo dalla chat (la cartella a meta' non resta).
+   */
+  fun shareChat() {
+    if (sharingFlow.value) return
+    val id = runtime.activeConversationId.value ?: return
+    sharingFlow.value = true
+    shareJob = viewModelScope.launch {
+      try {
+        val conversation = conversations.conversation(id) ?: return@launch
+        val messages = conversations.observeMessages(id).first()
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        val header = dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.Header(conversation.title, wallClock(), conversation.temporary)
+        val written = withContext(Dispatchers.IO) { shareFiles.write(id, header, messages, keepGoing = { job?.isActive != false }) }
+        if (written == null) {
+          if (job?.isActive != false) notices.tryEmit("Non sono riuscita a preparare il file della chat.")
+          return@launch
+        }
+        // § 2.5 · La pulizia un'ora dopo, per quando l'app non si riapre.
+        runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(context) }
+        if (written.truncated) notices.tryEmit("La chat è troppo lunga: il file si ferma a 5 MB.")
+        shareRequests.tryEmit(SharedChat(written.file, conversation.title))
+      } finally {
+        sharingFlow.value = false
+        shareJob = null
+      }
+    }
+  }
+
+  private fun cancelShare() {
+    shareJob?.cancel()
+    shareJob = null
+  }
+
   /** La voce si ferma per un'uscita dalla lettura che non passa dal runtime (un'altra conversazione, l'app che va dietro). */
   private fun silenceReading(reason: String) {
     if (readingFlow.value == null) return
@@ -1360,6 +1414,7 @@ class ChatViewModel @Inject constructor(
   fun newConversation() {
     retryClock.cancel()
     silenceReading("altra")
+    cancelShare()
     // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato, quindi non torna.
     tipAnchor.value = null
     val previousId = runtime.activeConversationId.value
@@ -1389,6 +1444,7 @@ class ChatViewModel @Inject constructor(
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
       silenceReading("altra")
+      cancelShare()
       // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
       tipAnchor.value = null
     }

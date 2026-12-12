@@ -95,6 +95,8 @@ internal class AnswerActions(
   val onSelectText: (Message) -> Unit = {},
   /** F12.pampai.6b2 (§ 1.2) · La chat ha almeno una risposta finita: «Condividi» c'e'. */
   val canShare: Boolean = true,
+  /** F12.pampai.6b2 (§ 2.4) · Il file della chat si sta preparando: «Condividi» e' spento. */
+  val sharing: Boolean = false,
   /** F12.pampai.6b2 (§ 4) · La risposta che si sta leggendo ad alta voce (`ChatViewModel.reading`), o null. */
   val reading: Long? = null,
   /** «Leggi ad alta voce». */
@@ -331,7 +333,7 @@ private fun AnswerButtons(
       retry -> RetryAction(message, answering, actions)
       !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME) }, enabled = !actions.locked)
     }
-    if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, { actions.onShare(message) }, modifier = Modifier.testTag(SHARE_TAG))
+    if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, { actions.onShare(message) }, modifier = Modifier.testTag(SHARE_TAG), enabled = !actions.sharing)
     if (!retry && hasText) MoreActionsButton { answerMenu(message, actions) }
     if (failed) {
       Spacer(Modifier.width(4.dp))
@@ -383,7 +385,8 @@ internal const val LONG_ANSWER_CHARS = 600
 internal const val COPY_LABEL = "Copia"
 internal const val COPY_PLAIN_LABEL = "Copia come testo semplice"
 internal const val REGENERATE_LABEL = "Rigenera: apre le varianti"
-internal const val SHARE_LABEL = "Condividi"
+/** F12.pampai.6b2 (§ 1.2, D-1) · «Condividi» manda la chat intera: il nome per TalkBack lo dice. */
+internal const val SHARE_LABEL = "Condividi la chat come file"
 internal const val MORE_LABEL = "Altre azioni"
 internal const val SELECT_TEXT_LABEL = "Seleziona testo"
 internal const val READ_LABEL = "Leggi ad alta voce"

@@ -109,6 +109,11 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       researchScheduler.get().start(applicationScope)
       // F12.pampai.4b: la pulizia delle copie dei file delle chat, una volta al giorno anche a app chiusa.
       runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }
+      // F12.pampai.6b2 (§ 2.5): i file delle chat condivise piu' vecchi di un'ora, all'avvio e con il lavoro un'ora dopo.
+      launch(kotlinx.coroutines.Dispatchers.IO) {
+        runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(this@PampaiApplication).cleanOld() }
+        runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(this@PampaiApplication) }
+      }
       // I modelli scelti contro il catalogo vero, una volta al giorno: solo dopo l'avvio dei dati
       // (D1 / FreeOnlyStartupStep), cosi' refreshIfStale/reconcile non anticipa mai la decisione D1.
       launch { runCatching { modelsMaintenance.runDaily() } }

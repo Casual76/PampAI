@@ -68,7 +68,6 @@ import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
-import dev.antigravity.fluidengine.aiui.chat.fluidShareText
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
@@ -653,5 +652,4 @@ internal fun answerSwitchLine(busy: Boolean, failed: Boolean, text: String, run:
 
 internal fun copy(context: android.content.Context, text: String) = fluidCopyToClipboard(context, text, label = "Aria", confirmation = "Copiato")
 
-/** Condivide la risposta come testo semplice: gli asterischi e i cancelletti del Markdown in un messaggio sono rumore. */
-internal fun share(context: android.content.Context, text: String) = fluidShareText(context, text, chooserTitle = "Condividi la risposta")
+

@@ -349,6 +349,9 @@ class ConversationsRepository internal constructor(
 
   private val shareProvenance = SharedMessageProvenance(context)
 
+  /** F12.pampai.6b2 (§ 2.5, I5) · I file della chat condivisa: si cancellano subito con la loro chat. */
+  private val shareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+
   /** La ricerca, per chi la usa dal repository (lo strumento `conversazioni_cerca`, il cassetto). */
   val search: PampaiSearchEngine get() = searchEngine()
 
@@ -987,6 +990,8 @@ class ConversationsRepository internal constructor(
     withContext(Dispatchers.IO) {
       files.forEach { runCatching { File(it).delete() } }
       shareProvenance.clearConversation(conversationId)
+      // F12.pampai.6b2 (§ 2.5): anche il file condiviso, subito (e quindi anche quello di una temporanea lasciata).
+      runCatching { shareFiles.deleteFor(conversationId) }
     }
   }
 
@@ -1020,6 +1025,7 @@ class ConversationsRepository internal constructor(
     withContext(Dispatchers.IO) {
       File(context.filesDir, "attachments").deleteRecursively()
       shareProvenance.clearAll()
+      runCatching { shareFiles.deleteAll() }
     }
   }
 

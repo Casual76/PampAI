@@ -226,6 +226,13 @@ fun ChatRoute(
   var selecting by remember { mutableStateOf<Message?>(null) }
   // § 4.2 · La risposta che si sta leggendo ad alta voce: il suo tasto diventa «Ferma».
   val reading by viewModel.reading.collectAsStateWithLifecycle()
+  // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
+  val sharing by viewModel.sharing.collectAsStateWithLifecycle()
+  LaunchedEffect(viewModel) {
+    viewModel.shareRequests.collect { shared ->
+      runCatching { context.startActivity(ChatShare.chooser(context, shared.file, shared.title)) }
+    }
+  }
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
   // restano lo stesso oggetto (altrimenti ogni item della lista si ricomporrebbe per niente).
   val currentOnChip by rememberUpdatedState(onChip)
@@ -250,7 +257,7 @@ fun ChatRoute(
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
   val versionsLocked = state.live?.isBusy == true
-  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading) {
+  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading, sharing) {
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
@@ -259,7 +266,8 @@ fun ChatRoute(
       onRegenerate = { message -> viewModel.regenerate(message); scroll.revealLatest() },
       onRegenerateWith = { message, provider -> viewModel.regenerate(message, ProviderOverride(provider, chatModel = null)); scroll.revealLatest() },
       onCopy = { message -> copy(context, message.text) },
-      onShare = { message -> share(context, message.text) },
+      // F12.pampai.6b2 (D-1): la chat intera, qualunque sia la risposta da cui si tocca. Il testo di una risposta sola: Copia.
+      onShare = { _ -> viewModel.shareChat() },
       onVersion = viewModel::selectVersion,
       onDetails = { details = it },
       onUndoMemory = viewModel::undoMemoryNotice,
@@ -269,6 +277,7 @@ fun ChatRoute(
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
       onSelectText = { message -> selecting = message },
       canShare = canShare,
+      sharing = sharing,
       reading = reading,
       onRead = viewModel::readAloud,
       onStopReading = viewModel::stopReading,
