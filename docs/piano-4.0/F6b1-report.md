@@ -2320,3 +2320,29 @@ nessuna parte, e le cartelle `consegna-*` non le ho toccate.
   `GlassFadeTail` (`:797`): dicono 61,6 dp, cioè 1,4 H con tasti da 44 dp. Con `FluidScrollEdgeDefaults.ControlHeight` =
   46 dp il valore reso è 64,4 dp (la portata del profilo `Soft` è 1,4 H, `fadeTo`). Solo i commenti: il valore è quello
   giusto da usare.
+
+### 18.8 Chiusura: verifica 4, collaudo del giro 3 e unione su `main` (12/12)
+
+- **Verifica 4** (`revisioni/F6b1-design-verifica4.md`, Opus high): **UNISCE**, solo note. I sette rilievi della
+  verifica 3 sono chiusi, tranne l'orizzontale con la tastiera sul telefono (parziale, serve l'engine).
+- **Collaudo del giro 3** sull'emulatore (`revisioni/F6b1-design-qa3-emulatore.md`, APK `884415c`, 21:24–22:15):
+  7 punti PASS, 2 verificati in parte (TalkBack nell'albero ma non a voce; il testo di «Solo modelli gratuiti» non si
+  vede col copione, che ha solo modelli gratuiti), 2 FALLITI per la stessa causa. Nessun crash, nessun ANR, niente testo
+  della chat nei registri; la variante prova (R8) funziona.
+- **Limite dichiarato all'unione, D-B2.** Sul telefono in orizzontale con la tastiera aperta il velo in alto è bianco
+  pieno dove sta il campo: la riga che si scrive e la pillola «Modifico il messaggio» non si vedono (la pillola si tocca
+  ancora). Il «+», l'anello e la verticale vanno bene. Nell'app non c'è altro margine: è P-77 all'engine (lo strato
+  dell'overlay sopra il velo dopo la R38; chiesta anche l'opzione del velo accorciato con la tastiera aperta nel delta
+  piccolo con P-75 e P-76). Sull'S25 di Alessio c'è `c200040`, dove il campo andava sopra la barra: l'unione è comunque
+  un passo avanti.
+- **Note per la .6b2 e la .6c:**
+  - D-H: subito dopo l'invio, una volta su due, il tasto a destra sfarfalla (Stop pieno, microfono per circa 300 ms, poi
+    lo Stop grigio dei primi 400 ms; `qa-design3/video/p8-stop.mp4`);
+  - N-12: in orizzontale la parte bassa del pannello «+» è tagliata a «Strumenti»; N-13: la goccia del cursore resta a
+    tastiera chiusa; N-14: col menu aperto «Conversazioni» va toccato due volte; N-15: la risposta dopo il riprovo si
+    mostra come «2/2»; N-5: strisce rosse dietro il menu «+» in tema scuro; N-1: il primo fuoco di TalkBack prende tutta
+    la fascia in alto («Torna all'inizio»);
+  - dalla verifica 4: il passaggio da una chat nuova a una conversazione esistente si può distinguere con
+    `preparingSend` e `state.anyBusy`; le pillole a destra possono finire sotto il selettore del modello; l'attesa dei
+    600 ms dentro `remember(…, bar, …)` può restare orfana se l'altezza della barra cambia; le prove della rotazione
+    senza «rosso a mano» e `ComposerUnderVeilTest` senza il caso del telefono con meno di una riga.
