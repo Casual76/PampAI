@@ -17,6 +17,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
@@ -348,15 +352,23 @@ internal fun Composer(
         if (plusPage == null) 0f else 45f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
         label = "Allegati",
       )
-      FluidGlassIconButton(
-        size = 48.dp, backdrop = controlBackdrop,
-        modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() }
-          .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus },
-        onClick = { if (plusPage == null) openWithRoom { plusPage = PlusPage.Main } else plusPage = null },
-      ) {
-        // A menu aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
-        Icon(Icons.Rounded.Add, if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL,
-          Modifier.size(22.dp).graphicsLayer { rotationZ = angle.value })
+      // A menu aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
+      val plusLabel = if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL
+      // F6b1, giro 2, punto 4 (D-A, catture 49 e 50): ruotando con «Conversazioni» aperta e tornando, il «+» restava un disco
+      // senza segno e senza nome per TalkBack. Il contenuto di un tasto di vetro prende l'alfa dell'inchiostro del suo vetro
+      // anche quando il vetro, annidato sulla capsula, non lo lega piu'; se l'inchiostro aveva appena cambiato lato quell'alfa
+      // resta a zero (engine, report § 18.6). Il nome sta sul tasto che si tocca e il segno si disegna sopra il vetro, con
+      // l'inchiostro della capsula: lo stesso che il tasto annidato gli dava.
+      Box(contentAlignment = Alignment.Center) {
+        FluidGlassIconButton(
+          size = 48.dp, backdrop = controlBackdrop,
+          modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() }
+            .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus }
+            .semantics { contentDescription = plusLabel },
+          onClick = { if (plusPage == null) openWithRoom { plusPage = PlusPage.Main } else plusPage = null },
+        ) {}
+        Icon(Icons.Rounded.Add, contentDescription = null,
+          Modifier.size(22.dp).testTag(PLUS_SIGN_TAG).graphicsLayer { rotationZ = angle.value })
       }
     },
     chips = {
@@ -487,6 +499,8 @@ internal class ChatSwitch {
 /** L'etichetta del «+» chiuso e quella dello stesso tasto a menu aperto. */
 internal const val PLUS_LABEL = "Allega o scegli"
 internal const val PLUS_CLOSE_LABEL = "Chiudi il menu Allega o scegli"
+/** Il segno del «+», disegnato sopra il vetro del tasto (giro 2, punto 4). */
+internal const val PLUS_SIGN_TAG = "aria-plus-sign"
 
 /**
  * La riga della voce della chat: le parole parziali si raccolgono **qui**, non in cima alla pagina.
