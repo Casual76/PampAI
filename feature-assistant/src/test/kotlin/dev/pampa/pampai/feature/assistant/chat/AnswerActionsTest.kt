@@ -246,6 +246,8 @@ class AnswerActionsTest {
     modes.forEach { mode ->
       val (tint, background) = measured.getValue(mode)
       val ratio = contrastRatio(tint.compositeOver(background), background)
+      // I numeri per il report (G4): l'alfa scelta e il rapporto fra il colore dichiarato e il fondale del tema.
+      println("contrasto $mode: alfa=${"%.2f".format(java.util.Locale.ROOT, tint.alpha)} rapporto=${"%.2f".format(java.util.Locale.ROOT, ratio)}:1")
       assertTrue("$mode: $ratio", ratio >= 7.0)
     }
   }
