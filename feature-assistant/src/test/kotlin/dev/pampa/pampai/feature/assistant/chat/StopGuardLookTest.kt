@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -79,14 +80,19 @@ class StopGuardLookTest {
     }
     ui = ui.copy(live = dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Working("E per il ritorno?", 1, 6, "thinking", 0,
       dev.antigravity.fluidengine.ai.provider.ProviderId.GEMINI, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT))
+    // Lo stato cambia dal filo della prova: senza l'avviso la composizione lo vedrebbe solo alla prossima scrittura di
+    // un altro stato (nell'app arriva da collectAsState, che l'avviso lo manda da se').
+    Snapshot.sendApplyNotifications()
+    rule.mainClock.advanceTimeByFrame()
+    assertTrue("Aria al lavoro subito: Stop", shows("Ferma"))
     rule.mainClock.advanceTimeBy(SENT_HOLD_MS + 200)
     assertTrue("Aria al lavoro: Stop", shows("Ferma"))
     ui = ui.copy(live = null)
-    // Lo Stop tenuto dopo l'invio dura al piu' SENT_HOLD_MS da quando la preparazione finisce: passato quel tetto non resta.
-    rule.mainClock.advanceTimeBy(SENT_HOLD_MS * 2)
-    // Aria ha finito: lo Stop tenuto dopo l'invio non resta (torna il tasto di sempre: il microfono, o Invia).
+    Snapshot.sendApplyNotifications()
+    rule.mainClock.advanceTimeByFrame()
+    // Aria ha finito: lo Stop tenuto dopo l'invio non torna (la tenuta e' finita quando Aria si e' messa al lavoro).
     assertFalse("Aria ha finito: niente Stop", shows("Ferma"))
-    assertTrue(shows("Parla") || shows("Invia"))
+    assertTrue("di nuovo il microfono", shows("Parla"))
   }
 
   /** F12.pampai.6b2 (D-H) · Se lo stato al lavoro non arriva mai alla chat, lo Stop dura al piu' SENT_HOLD_MS. */
