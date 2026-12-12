@@ -66,6 +66,10 @@ import dev.antigravity.fluidengine.aiui.chat.FluidComposerVoiceLine
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.graphics.graphicsLayer
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
@@ -364,9 +368,14 @@ internal fun Composer(
       val plusLabel = if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL
       // F6b1, giro 2, punto 4 (D-A, catture 49 e 50): ruotando con «Conversazioni» aperta e tornando, il «+» restava un disco
       // senza segno e senza nome per TalkBack. Il contenuto di un tasto di vetro prende l'alfa dell'inchiostro del suo vetro
-      // anche quando il vetro, annidato sulla capsula, non lo lega piu'; se l'inchiostro aveva appena cambiato lato quell'alfa
-      // resta a zero (engine, report § 18.6). Il nome sta sul tasto che si tocca e il segno si disegna sopra il vetro, con
-      // l'inchiostro della capsula: lo stesso che il tasto annidato gli dava.
+      // (`contentAlpha`); se quell'alfa resta a zero (engine, report § 18.6.5) il contenuto sparisce. Il nome sta sul tasto
+      // che si tocca e il segno si disegna sopra il vetro, non nel suo contenuto.
+      // F6b1, giro 3, punto 4 (verifica 3, rilievo 4): nel modo in linea il «+» sta accanto alla capsula, non sopra, e
+      // `ChatInputRow` gli passa la pila della pagina, non il materiale della capsula: e' un vetro radice, con la sonda, che
+      // gira chiaro o scuro secondo cosa passa dietro.
+      // Il segno prende l'inchiostro che il vetro da' al suo contenuto: lo legge il contenuto vuoto del tasto e lo passa qui.
+      var glassInk by remember { mutableStateOf(Color.Unspecified) }
+      val signInk = glassInk.takeOrElse { LocalContentColor.current }
       Box(contentAlignment = Alignment.Center) {
         FluidGlassIconButton(
           size = 48.dp, backdrop = controlBackdrop,
@@ -374,9 +383,14 @@ internal fun Composer(
             .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus }
             .semantics { contentDescription = plusLabel },
           onClick = { if (plusPage == null) openWithRoom { plusPage = PlusPage.Main } else plusPage = null },
-        ) {}
+        ) {
+          val ink = LocalContentColor.current
+          SideEffect { if (glassInk != ink) glassInk = ink }
+        }
         Icon(Icons.Rounded.Add, contentDescription = null,
-          Modifier.size(22.dp).testTag(PLUS_SIGN_TAG).graphicsLayer { rotationZ = angle.value })
+          Modifier.size(22.dp).testTag(PLUS_SIGN_TAG).semantics { plusSignInk = signInk }
+            .graphicsLayer { rotationZ = angle.value },
+          tint = signInk)
       }
     },
     chips = {
@@ -516,6 +530,10 @@ internal const val PLUS_LABEL = "Allega o scegli"
 internal const val PLUS_CLOSE_LABEL = "Chiudi il menu Allega o scegli"
 /** Il segno del «+», disegnato sopra il vetro del tasto (giro 2, punto 4). */
 internal const val PLUS_SIGN_TAG = "aria-plus-sign"
+
+/** Il colore del segno del «+» (giro 3, punto 4): l'inchiostro che il vetro del tasto da' al suo contenuto. Lo leggono le prove. */
+internal val PlusSignInk = androidx.compose.ui.semantics.SemanticsPropertyKey<Color>("PlusSignInk")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.plusSignInk by PlusSignInk
 
 /**
  * La riga della voce della chat: le parole parziali si raccolgono **qui**, non in cima alla pagina.
