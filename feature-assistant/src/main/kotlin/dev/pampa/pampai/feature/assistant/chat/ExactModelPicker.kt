@@ -132,8 +132,10 @@ internal fun ExactModelControl(
       Column(Modifier.width(340.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         val choices = quickModels(state, conversationId, settings, catalogues)
         if (choices.isEmpty() && settings != null && freeOnlyHidesSome(state, settings, catalogues)) {
+          // Anche «Tutti i modelli» nasconde i modelli a pagamento: la strada utile e' «Gestisci modelli», dove il filtro si spegne.
           MenuRow(label = "Nessun modello gratuito", leading = { OptionMark(AriaGlyph.Models) },
-            detail = "«Solo modelli gratuiti» è acceso: scegline uno in Tutti i modelli", onClick = showAll)
+            detail = "«Solo modelli gratuiti» è acceso e il catalogo non ne ha. Puoi spegnerlo in Modelli",
+            onClick = onManageModels?.let { manage -> { quick = false; manage() } } ?: showAll)
           MenuDivider()
         }
         choices.forEach { option ->
@@ -176,9 +178,13 @@ internal fun ExactModelControl(
     // Solo i modelli in grado di leggere davvero le immagini possono diventare il supporto.
     val visual = needsImages || helper
     val current = if (helper) policy?.helper else policy?.identity
-    val groups = remember(state, query, visual, catalogues) {
+    // Con «Solo modelli gratuiti» acceso anche il catalogo completo nasconde i modelli a pagamento, come il menu rapido:
+    // sceglierne uno farebbe rifiutare il primo invio.
+    val hiddenByFreeOnly = settings != null && freeOnlyHidesSome(state, settings, catalogues)
+    val groups = remember(state, query, visual, catalogues, settings) {
       val search = query.trim()
       val options = state.options.filter {
+        (settings == null || allowedByFreeOnly(it.identity, settings, catalogues)) &&
         (!visual || it.images == ImageCapability.YES) && (search.isEmpty() ||
           it.label.contains(search, ignoreCase = true) ||
           it.identity.key.contains(search, ignoreCase = true) ||
@@ -204,6 +210,7 @@ internal fun ExactModelControl(
             style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() },
           )
           PickerNote("La scelta vale per questa chat e anche per le nuove. Le richieste già inviate o in coda mantengono il loro modello.")
+          if (hiddenByFreeOnly) PickerNote("«Solo modelli gratuiti» è acceso: i modelli a pagamento non compaiono.")
           if (needsImages) {
             PickerNote("Qui trovi solo modelli che leggono le immagini. La bozza resta nel campo.")
           } else {
@@ -270,6 +277,7 @@ internal fun ExactModelControl(
             if (groups.isEmpty()) item {
               PickerNote(when {
                 state.options.isEmpty() -> "Nessun modello disponibile. Controlla le chiavi e aggiorna il catalogo."
+                hiddenByFreeOnly && query.isBlank() -> "Nessun modello gratuito disponibile. Puoi spegnere «Solo modelli gratuiti» in Modelli."
                 visual && query.isBlank() -> "Nessun modello disponibile per le immagini."
                 else -> "Nessun modello trovato"
               })

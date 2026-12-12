@@ -434,6 +434,35 @@ class UiCorrectionsTest {
     rule.onNodeWithText("A pagamento", substring = true).assertDoesNotExist()
     rule.onNodeWithText("Nessun modello gratuito").performClick()
     rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertExists()
+    // Anche il catalogo completo nasconde il modello a pagamento e dice perche'.
+    rule.onNodeWithText("Nessun modello gratuito disponibile", substring = true, useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("i modelli a pagamento non compaiono", substring = true, useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("A pagamento", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText(paid.model, substring = true, useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  /** Con «Gestisci modelli» a disposizione, «Nessun modello gratuito» porta li', dove il filtro si spegne. */
+  @Test fun noFreeModelOpensModelSettings() {
+    val paid = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-a-pagamento")
+    val catalogue = ModelCatalogue(listOf(ModelInfo(paid.model, "A pagamento", ModelKind.CHAT, pricePromptPerM = 0.3,
+      priceCompletionPerM = 0.6)), emptyList())
+    val selection = pickerSelection(ModelPickerState(options = listOf(ModelOption(paid, paid.model, ImageCapability.NO))))
+    var managed = 0
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) {
+            ExactModelControl(selection, 1L, mapOf(ProviderId.OPENROUTER to catalogue), inToolbar = true,
+              onManageModels = { managed++ }, settings = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = true)))
+          }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Nessun modello gratuito").performClick()
+    rule.waitForIdle()
+    assertEquals(1, managed)
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertDoesNotExist()
   }
 
   /** Verifica 1 (impostazioni, rilievo 8) · Nel selettore completo la riga scelta ha lo stato di selezione e niente «Selezionato» in piu'. */
