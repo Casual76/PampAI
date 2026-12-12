@@ -581,6 +581,40 @@ class ConversationsRepository internal constructor(
     return discarded
   }
 
+  /**
+   * F12.pampai.6b2 (N-15 del collaudo del giro 3) · «Riprova» (o il riprovo da solo) e' andato bene: i tentativi falliti o
+   * fermati **senza testo** della stessa domanda non sono versioni, e se ne vanno, cosi' la risposta non si mostra «2/2».
+   * Restano un tentativo con del testo (e' una versione vera, anche se a meta'), uno con una scrittura nel registro (la prova
+   * che un'azione forse c'e' stata) e uno con un seguito (una domanda attaccata sotto). Come [discardVersion], insieme ai suoi
+   * passaggi, alle letture e alla storia lunga.
+   *
+   * @return gli id tolti.
+   */
+  suspend fun dropEmptyFailedSiblings(conversationId: Long, answerId: Long): List<Long> {
+    val removed = db.withTransaction {
+      val all = messageDao.listByConversation(conversationId)
+      val answer = all.firstOrNull { it.id == answerId } ?: return@withTransaction emptyList()
+      if (answer.role != MessageRole.ASSISTANT.name || answer.status != MessageStatus.DONE.name) return@withTransaction emptyList()
+      val question = answer.parentId ?: return@withTransaction emptyList()
+      val parents = all.mapNotNullTo(HashSet()) { it.parentId }
+      val empty = setOf(MessageStatus.FAILED.name, MessageStatus.CANCELLED.name)
+      val ids = all.filter {
+        it.id != answerId && it.parentId == question && it.role == MessageRole.ASSISTANT.name &&
+          it.status in empty && it.text.isBlank() && it.id !in parents
+      }.map { it.id }.filter { id -> db.operations().forMessage(id).none { it.isWrite } }
+      if (ids.isEmpty()) return@withTransaction emptyList()
+      db.operations().deleteMessages(ids)
+      attachmentDao.deleteByMessages(ids)
+      runDao.deleteByMessages(ids)
+      db.exchangeRecords().deleteByMessages(ids)
+      db.branchSummaries().deleteByMessages(ids)
+      messageDao.deleteByIds(ids)
+      ids
+    }
+    if (removed.isNotEmpty()) index { removeMessages(conversationId, removed) }
+    return removed
+  }
+
   /** Read text/arguments are staged in memory until the enclosing turn privacy transaction accepts them.
    * Writes continue to reserve and settle immediately through OperationLedger. */
   internal suspend fun acceptRead(conversationId: Long, lineage: String, messageId: Long, attempt: String,

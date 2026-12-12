@@ -307,13 +307,35 @@ internal fun Composer(
   val sendScope = androidx.compose.runtime.rememberCoroutineScope()
   var preparingSend by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(false) }
   var preparation by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+  // F12.pampai.6b2 (D-H del collaudo del giro 3): fra la fine della preparazione e il primo stato al lavoro che arriva alla chat
+  // passano alcuni fotogrammi, e il tasto tornava microfono per circa 300 ms (Stop, microfono, Stop). Dopo un invio partito il
+  // tasto resta Stop finche' la chat non vede Aria al lavoro o un altro stato vivo (un comando rapido gia' finito), al piu'
+  // SENT_HOLD_MS. Uno Stop toccato intanto ferma la domanda appena partita, come lo Stop di sempre.
+  var sentHold by remember { mutableStateOf(false) }
+  var sentLive by remember { mutableStateOf<AssistantState?>(null) }
+  LaunchedEffect(sentHold, busy, state.live) {
+    if (!sentHold) return@LaunchedEffect
+    if (busy || state.live != sentLive) {
+      sentHold = false
+      return@LaunchedEffect
+    }
+    kotlinx.coroutines.delay(SENT_HOLD_MS)
+    sentHold = false
+  }
   fun submit() {
     val submittedText = composer.text
     val query = submittedText.trim()
     if (query.isEmpty() && state.attachments.isEmpty()) return
     if (preparingSend || model.preparingVoice) return
     preparingSend = true
-    preparation = sendScope.launch { try { if (actions.onSend(query) && composer.text == submittedText) composer.sent() } finally { preparingSend = false; preparation = null } }
+    val liveAtSend = state.live
+    preparation = sendScope.launch {
+      try {
+        val accepted = actions.onSend(query)
+        if (accepted) { sentLive = liveAtSend; sentHold = true }
+        if (accepted && composer.text == submittedText) composer.sent()
+      } finally { preparingSend = false; preparation = null }
+    }
   }
 
   // La strada per le impostazioni resta in vista quando serve: senza chiavi (i comandi rapidi
@@ -335,7 +357,7 @@ internal fun Composer(
       if (it.isEmpty() && state.attachments.isEmpty()) composer.source = ComposerState.SOURCE_APP
     },
     backdrop = backdrop,
-    action = if (preparingSend || model.preparingVoice) FluidComposerAction.Stop else fluidComposerAction(hasInput = hasInput, busy = busy, listening = voiceActive, speaking = model.speaking),
+    action = if (preparingSend || model.preparingVoice || (sentHold && !busy && !hasInput)) FluidComposerAction.Stop else fluidComposerAction(hasInput = hasInput, busy = busy, listening = voiceActive, speaking = model.speaking),
     preparing = preparingSend || model.preparingVoice,
     onSend = { submit() },
     placeholder = when {
@@ -440,6 +462,9 @@ internal fun Composer(
 
 /** Le righe del campo al massimo, con spazio: come prima del giro 2. */
 internal const val COMPOSER_MAX_LINES = 4
+
+/** F12.pampai.6b2 (D-H) · Per quanto, al piu', dopo un invio partito il tasto resta Stop aspettando Aria al lavoro. */
+internal const val SENT_HOLD_MS = 1_000L
 
 /** I margini sopra e sotto il testo del campo (`FluidComposerField`: 12 dp per parte). */
 internal val FIELD_VERTICAL_PADDING = 24.dp

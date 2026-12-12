@@ -277,4 +277,41 @@ class ConversationsTreeRepositoryTest {
     assertEquals(before, db.messages().listByConversation(c).size)
     assertTrue(File(context.filesDir, "attachments").listFiles().orEmpty().isEmpty())
   }
+
+  /**
+   * F12.pampai.6b2 (N-15) · Una risposta fallita senza testo, poi «Riprova» riuscito: il tentativo fallito non e' una
+   * versione, e la risposta si mostra senza frecce (prima «2/2»). Anche due tentativi falliti di fila se ne vanno insieme.
+   */
+  @Test fun failedEmptyAttemptIsNoVersion() = runBlocking {
+    val c = repo.createConversation("riprova", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, first.assistantId, tick(), tick(), "error", "429")
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    repo.fail(second.assistantId, FailureKind.NETWORK, "")
+    val third = ask(c, "", Anchor.Regenerate(second.assistantId))
+    assertEquals(listOf(first.assistantId, second.assistantId).sorted(), repo.dropEmptyFailedSiblings(c, third.assistantId).sorted())
+    val path = shown(c)
+    assertEquals(listOf("domanda", "risposta a "), path.map { it.text })
+    assertNull("nessuna freccia", path.last().version)
+    assertTrue(db.runs().listByConversation(c).none { it.messageId == first.assistantId })
+  }
+
+  /** F12.pampai.6b2 (N-15) · Restano: un tentativo con del testo, uno con una scrittura nel registro, e niente se e' fallita. */
+  @Test fun attemptsWithTextOrWriteStay() = runBlocking {
+    val c = repo.createConversation("restano", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.NETWORK, "mezza risposta")
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    val ledger = dev.pampa.pampai.core.assistant.receipts.OperationLedger(db)
+    val call = dev.antigravity.fluidengine.ai.provider.ToolCall("uno", "sveglia_imposta", kotlinx.serialization.json.buildJsonObject {})
+    ledger.attempt(c, second.questionId.toString(), second.assistantId, { true }).prepare(call)
+    repo.fail(second.assistantId, FailureKind.NETWORK, null)
+    val retry = ask(c, "", Anchor.Regenerate(second.assistantId), answer = null)
+    repo.fail(retry.assistantId, FailureKind.NETWORK, null)
+    assertTrue("una risposta fallita non toglie niente", repo.dropEmptyFailedSiblings(c, retry.assistantId).isEmpty())
+    val done = ask(c, "", Anchor.Regenerate(retry.assistantId))
+    assertEquals(listOf(retry.assistantId), repo.dropEmptyFailedSiblings(c, done.assistantId))
+    assertEquals("2 versioni restano: il testo a meta' e la scrittura, piu' la riuscita", 3, shown(c).last().version?.count)
+  }
 }

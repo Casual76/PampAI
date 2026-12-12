@@ -64,7 +64,7 @@ class FailureReturnTimeTest {
     val failure = AriaFailures.classify(FailureKind.RATE_LIMITED, stored)
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
     val text = AriaFailures.text(failure, inChat = true, nowMillis = at - 433_000L)
-    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", text)
+    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 minuti. Puoi aspettare, o aggiungere la chiave di un altro servizio.", text)
   }
 
   @Test

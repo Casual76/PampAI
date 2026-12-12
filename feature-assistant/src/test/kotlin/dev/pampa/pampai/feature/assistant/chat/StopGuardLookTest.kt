@@ -1,12 +1,16 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -42,5 +46,56 @@ class StopGuardLookTest {
     rule.mainClock.advanceTimeBy(STOP_GUARD_MS + 100)
     assertEquals("dopo la pausa lo Stop torna normale", false, waiting())
     gate.complete(true)
+  }
+
+  private fun shows(label: String) =
+    rule.onAllNodes(androidx.compose.ui.test.hasContentDescription(label), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+
+  /**
+   * F12.pampai.6b2 (D-H del collaudo del giro 3) · Subito dopo l'invio il tasto non sfarfalla: e' lo Stop «in attesa» gia' al
+   * primo fotogramma (prima uno Stop pieno), e quando la preparazione finisce resta Stop finche' la chat non vede Aria al
+   * lavoro (prima tornava microfono per qualche centinaio di millisecondi). Se Aria non arriva, dopo SENT_HOLD_MS torna il
+   * microfono.
+   */
+  @Test fun noFlickerRightAfterSend() {
+    var ui by androidx.compose.runtime.mutableStateOf(composerChat(1L))
+    val gate = CompletableDeferred<Boolean>()
+    val draft = ComposerState("E per il ritorno?")
+    rule.mainClock.autoAdvance = false
+    rule.setContent { ComposerTestHost(ui, draft, actions = ComposerActions(onSend = { gate.await() })) }
+    rule.mainClock.advanceTimeBy(1_000)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.mainClock.advanceTimeByFrame()
+    assertEquals("primo fotogramma: lo Stop aspetta", true, waiting())
+    gate.complete(true)
+    // L'invio torna sul filo principale: senza questo la preparazione resterebbe aperta e lo Stop sarebbe il suo.
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    rule.mainClock.advanceTimeByFrame()
+    repeat(6) {
+      rule.mainClock.advanceTimeBy(50)
+      assertFalse("la preparazione e' finita", rule.onAllNodes(androidx.compose.ui.test.hasText("Preparo la richiesta", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+      assertTrue("Stop dopo ${(it + 1) * 50} ms", shows("Ferma"))
+      assertFalse("niente microfono dopo ${(it + 1) * 50} ms", shows("Parla"))
+    }
+    ui = ui.copy(live = dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Working("E per il ritorno?", 1, 6, "thinking", 0,
+      dev.antigravity.fluidengine.ai.provider.ProviderId.GEMINI, dev.antigravity.fluidengine.ai.provider.ModelTier.CHAT))
+    rule.mainClock.advanceTimeBy(SENT_HOLD_MS + 200)
+    assertTrue("Aria al lavoro: Stop", shows("Ferma"))
+    ui = ui.copy(live = null)
+    rule.mainClock.advanceTimeBy(1_000)
+    assertTrue("Aria ha finito: microfono", shows("Parla"))
+  }
+
+  /** F12.pampai.6b2 (D-H) · Se lo stato al lavoro non arriva mai alla chat, lo Stop dura al piu' SENT_HOLD_MS. */
+  @Test fun stopHoldEndsWithoutBusy() {
+    val draft = ComposerState("Che tempo fa?")
+    rule.mainClock.autoAdvance = false
+    rule.setContent { ComposerTestHost(composerChat(1L), draft, actions = ComposerActions(onSend = { true })) }
+    rule.mainClock.advanceTimeBy(1_000)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.mainClock.advanceTimeBy(SENT_HOLD_MS / 2)
+    assertTrue(shows("Ferma"))
+    rule.mainClock.advanceTimeBy(SENT_HOLD_MS)
+    assertTrue("di nuovo il microfono", shows("Parla"))
   }
 }

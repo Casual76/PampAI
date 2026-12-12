@@ -544,26 +544,58 @@ class ChatViewModel @Inject constructor(
    * strada di «Riprova» ([regenerate]: `strictToolExecution` e tutto il resto). Il messaggio fallito e' gia' su disco:
    * l'engine lo chiude prima di pubblicare `Failed`.
    */
-  private fun considerAutoRetry(failed: AssistantState.Failed) {
-    val conversationId = runtime.activeConversationId.value ?: return
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 3) · Una risposta appena fallita qui: prima la frase per TalkBack, con i
+   * servizi gia' al limite per la domanda ([limitedFor]: la stessa frase della bolla), poi il riprovo da solo
+   * ([considerAutoRetry]). Una coroutine sola, cosi' l'ordine resta quello di prima: la frase dell'errore, poi il conto.
+   */
+  private fun onLiveFailed(failed: AssistantState.Failed) {
+    val conversationId = runtime.activeConversationId.value
     val waits = facts.engineWaits
     val asked = facts.confirmationAsked
     val tools = facts.tools.toList()
     val failure = AriaFailures.classify(failed)
-    // Senza un limite da riprovare non serve nemmeno leggere il messaggio.
-    if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
     viewModelScope.launch {
+      // Giro 1 (Opus 6): l'ultima risposta di Aria della conversazione aperta.
+      val last = conversationId?.let { id -> runCatching { conversations.observeMessages(id).first() }.getOrNull() }
+        ?.lastOrNull { it.role == MessageRole.ASSISTANT }
+      announce.tryEmit(AssistantTexts.failure(failure, limitedFor(conversationId, last), inChat = true))
+      if (conversationId != null) considerAutoRetry(conversationId, failure, last, waits, asked, tools)
+    }
+  }
+
+  /**
+   * I servizi gia' al limite per la domanda di [answer]: quelli delle sue versioni ([limitedProviders]) e i cambi di servizio
+   * per un limite del suo passaggio, appena salvato (l'engine chiude la risposta prima di pubblicare `Failed`).
+   */
+  private suspend fun limitedFor(conversationId: Long?, answer: Message?): Set<dev.antigravity.fluidengine.ai.provider.ProviderId> {
+    val question = answer?.parentId ?: return emptySet()
+    val run = conversationId?.let { id -> runCatching { conversations.observeRuns(id).first() }.getOrNull() }
+      ?.filter { it.messageId == answer.id }?.maxByOrNull { it.id }
+    return limitedProviders.value[question].orEmpty() + AssistantTexts.limited(run?.switches.orEmpty())
+  }
+
+  private fun considerAutoRetry(
+    conversationId: Long,
+    failure: dev.pampa.pampai.core.assistant.chat.AriaFailure,
+    last: Message?,
+    waits: Int,
+    asked: Boolean,
+    tools: List<String>,
+  ) {
+    // Senza un limite da riprovare non serve nemmeno guardare il messaggio.
+    if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
+    run {
       // Giro 1 (Opus 6): l'ultima risposta di Aria, e solo se e' lei quella fallita. Mai una risposta fallita di prima: il
       // conto partirebbe sotto di lei e «Riprova» aprirebbe un ramo nuovo nella conversazione.
-      val message = runCatching { conversations.observeMessages(conversationId).first() }.getOrNull()
-        ?.lastOrNull { it.role == MessageRole.ASSISTANT }?.takeIf { it.status == MessageStatus.FAILED } ?: return@launch
+      val message = last?.takeIf { it.status == MessageStatus.FAILED } ?: return
       val questionId = message.parentId ?: message.id
       val registry = registryHolder.catalog.value.registry
       val acted = asked || message.receipts.isNotEmpty() || tools.any { registry.find(it)?.isAction == true }
       val visible = chatVisible && runtime.appInForeground && runtime.activeConversationId.value == conversationId
-      val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return@launch
+      val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return
       // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
-      if (runtime.state.value !is AssistantState.Failed) return@launch
+      if (runtime.state.value !is AssistantState.Failed) return
       retryClock.start(message.id, seconds, questionId, onFire = {
         if (chatVisible && runtime.activeConversationId.value == conversationId && !runtime.isBusy) {
           retriedQuestions += questionId
@@ -572,11 +604,28 @@ class ChatViewModel @Inject constructor(
           regenerateNow(message)
         }
       })
-      // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo.
-      emitHaptic(FluidHapticEvent.WaitTick)
+      // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo. D-4 (10/12): non subito dopo l'errore.
+      emitWaitStart()
       // Giro 2 (Sonnet 4, 5): TalkBack lo sente una volta, dopo la frase dell'errore.
       announce.tryEmit(autoRetrySpoken(seconds))
     }
+  }
+
+  /** L'orologio dei colpi (monotono), per la regola di D-4: le prove lo cambiano. */
+  internal var hapticClock: () -> Long = android.os.SystemClock::uptimeMillis
+
+  /** Quando e' suonato l'ultimo `Error` ([hapticClock]). */
+  private var lastErrorAt = Long.MIN_VALUE / 2
+
+  /**
+   * F12.pampai.6b2 (D-4 di Alessio, 10/12) · Il tick d'inizio di un'attesa: il conto del riprovo da solo, o un'attesa
+   * dell'engine. **Non suona** se un `Error` e' suonato da meno di [ERROR_QUIET_MS]: l'engine fonde solo i colpi di controllo
+   * (`FluidHapticPatterns.coalescible`), un esito e un tick continuo passano tutti e due, e il vibratore puo' troncare il
+   * primo per suonare il secondo. Un colpo solo, quello d'errore. Il tick di quando Aria riprova resta.
+   */
+  private fun emitWaitStart() {
+    if (hapticClock() - lastErrorAt < ERROR_QUIET_MS) return
+    emitHaptic(FluidHapticEvent.WaitTick)
   }
 
   /**
@@ -596,6 +645,7 @@ class ChatViewModel @Inject constructor(
     private set
 
   private fun emitHaptic(event: FluidHapticEvent) {
+    if (event == FluidHapticEvent.Error) lastErrorAt = hapticClock()
     hapticsEmitted++
     haptic.tryEmit(ReplyEvent(reply.value.id, event))
   }
@@ -696,8 +746,16 @@ class ChatViewModel @Inject constructor(
    * e quella non suona. Ogni «Si'» ricorda le scritture ancora aperte al momento del tocco (fra queste c'e' la sua): se una di
    * loro si chiude, il «Si'» va a lei per prima; un'azione fidata partita dopo il «Si'» non e' fra le candidate e suona.
    * Con due scritture in parallelo nello stesso giro il legame resta un'euristica.
+   *
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 1) · Ogni «Si'» ricorda anche l'ora del tocco ([YesTap.atMillis]): uno
+   * senza candidate (il raccoglitore non aveva ancora visto la sua scrittura) si lega solo a una scrittura **nata prima** del
+   * tocco (`ToolReceipt.createdAtMillis`). Prima si legava alla prossima scrittura qualunque, anche un'azione fidata partita
+   * dopo, e la zittiva.
    */
-  private val pendingYes = ArrayList<Set<String>>()
+  private val pendingYes = ArrayList<YesTap>()
+
+  /** Un «Si'» del foglio: le scritture aperte al momento del tocco e l'ora del tocco (orologio di parete). */
+  private class YesTap(val candidates: Set<String>, val atMillis: Long)
 
   /** Le scritture della risposta viva ancora senza esito, come le ha viste l'ultima volta il raccoglitore delle ricevute. */
   private var openWrites: Set<String> = emptySet()
@@ -757,8 +815,9 @@ class ChatViewModel @Inject constructor(
    * l'aveva fra le candidate (era aperta al momento del tocco), poi uno senza candidate (il raccoglitore non l'aveva ancora
    * vista aperta).
    */
-  private fun bindYes(operation: String): Boolean {
-    val index = pendingYes.indexOfFirst { operation in it }.takeIf { it >= 0 } ?: pendingYes.indexOfFirst { it.isEmpty() }
+  private fun bindYes(operation: String, createdAtMillis: Long): Boolean {
+    val index = pendingYes.indexOfFirst { operation in it.candidates }.takeIf { it >= 0 }
+      ?: pendingYes.indexOfFirst { it.candidates.isEmpty() && createdAtMillis <= it.atMillis }
     if (index < 0) return false
     pendingYes.removeAt(index)
     return true
@@ -830,7 +889,11 @@ class ChatViewModel @Inject constructor(
             // Il tick «Aria riprova» e' gia' suonato quando la richiesta e' ripartita: il primo stato dopo l'attesa non lo
             // ripete. Un'attesa nuova (il conto che risale) suona sempre: e' anche l'inizio di un'altra attesa.
             val leaving = before is AssistantState.WaitingRateLimit && current !is AssistantState.WaitingRateLimit
-            if (!(leaving && restartTicked)) waitTicks(before, current).forEach { emitHaptic(it) }
+            // D-4: il tick d'inizio di un'attesa (anche il conto che risale) tace subito dopo un errore; quello di Aria che
+            // riprova no.
+            if (!(leaving && restartTicked)) waitTicks(before, current).forEach {
+              if (current is AssistantState.WaitingRateLimit) emitWaitStart() else emitHaptic(it)
+            }
             // L'ultimo secondo dell'attesa: l'engine riprova un secondo dopo senza pubblicare uno stato. Se lo stato e'
             // ancora questo allora, la richiesta e' ripartita: il tick suona li', non col primo testo della risposta.
             restartTicked = false
@@ -841,14 +904,15 @@ class ChatViewModel @Inject constructor(
                 emitHaptic(FluidHapticEvent.WaitTick)
               }
             }
-            announcementFor(before, current, events)?.let { announce.tryEmit(it) }
+            // La frase di un errore la dice `onLiveFailed`, coi servizi al limite della domanda (rilievo 3).
+            if (current !is AssistantState.Failed) announcementFor(before, current, events)?.let { announce.tryEmit(it) }
           }
           first = false
           previousTrack = track
           if (current.isBusy && before?.isBusy != true) pendingYes.clear()
           facts.onState(current)
           if (current.isBusy) retryClock.cancel()
-          if (current is AssistantState.Failed && before?.isBusy == true) considerAutoRetry(current)
+          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current)
           previous = current
         }
     }
@@ -879,7 +943,7 @@ class ChatViewModel @Inject constructor(
               for (receipt in writes) {
                 val operation = receipt.operationId
                 if (operation in before || operation in closed || !receipt.settled) continue
-                if (settledSeen.add(operation) && bindYes(operation)) {
+                if (settledSeen.add(operation) && bindYes(operation, receipt.createdAtMillis)) {
                   // L'azione di un «Si'»: il colpo l'ha gia' dato il «Si'», qualunque sia l'esito.
                   closed += operation
                   continue
@@ -1081,7 +1145,7 @@ class ChatViewModel @Inject constructor(
 
   /** Il «Si'» o il «No» del foglio della conferma: `ActionConfirmed` o `Reject`, come l'overlay dell'engine. */
   fun resolve(id: Long, confirmed: Boolean) {
-    if (confirmed) pendingYes += openWrites
+    if (confirmed) pendingYes += YesTap(openWrites, wallClock())
     emitHaptic(if (confirmed) FluidHapticEvent.ActionConfirmed else FluidHapticEvent.Reject)
     runtime.resolveConfirmation(id, confirmed)
   }
@@ -1472,7 +1536,9 @@ class ChatViewModel @Inject constructor(
     internal fun waitTicks(before: AssistantState?, current: AssistantState): List<FluidHapticEvent> = when {
       current is AssistantState.WaitingRateLimit && before !is AssistantState.WaitingRateLimit -> listOf(FluidHapticEvent.WaitTick)
       // Giro 2 (Opus 2): il conto che riparte piu' in alto e' un'attesa nuova dopo un riprovo andato a vuoto (l'engine non
-      // pubblica uno stato quando riprova). Un tick solo vale per tutte e due: Aria riprova, e comincia ad aspettare di nuovo.
+      // pubblica uno stato quando riprova). F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 2): la ripresa ha gia' il suo tick
+      // (`restartTick`, un secondo dopo `WaitingRateLimit(…, 1)`), quindi dopo una ripresa gia' suonata questo e' l'inizio di
+      // un'altra attesa: un tick. Senza ripresa suonata (l'engine che riparte prima del secondo) e' il tick solo dei due.
       // E' la stessa regola di `LiveQuestionFacts` e di `WaitSpeech`.
       current is AssistantState.WaitingRateLimit && before is AssistantState.WaitingRateLimit &&
         current.secondsLeft > before.secondsLeft -> listOf(FluidHapticEvent.WaitTick)
@@ -1490,6 +1556,9 @@ class ChatViewModel @Inject constructor(
       current is AssistantState.Failed && before?.isBusy == true -> AssistantTexts.failure(AriaFailures.classify(current), inChat = true)
       else -> null
     }
+
+    /** D-4 (10/12) · Per quanto, dopo un `Error`, il tick d'inizio di un'attesa non suona. */
+    internal const val ERROR_QUIET_MS = 300L
 
     /** Gli esiti di una scrittura riuscita (`ToolOutcome`). */
     private val DoneOutcomes = setOf(dev.antigravity.fluidengine.ai.tools.ToolOutcome.COMPLETED, dev.antigravity.fluidengine.ai.tools.ToolOutcome.ACCEPTED)

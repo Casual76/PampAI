@@ -94,10 +94,17 @@ data class ToolReceipt(val operationId: String, val toolName: String, val text: 
    * eseguire lo strumento, e quindi anche prima della conferma del foglio. L'esito che si legge intanto (`UNCERTAIN`) e'
    * provvisorio.
    */
-  val settled: Boolean = true)
+  val settled: Boolean = true,
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 1) · Quando l'operazione e' nata (`OperationEntity.createdAtMillis`,
+   * orologio di parete). Il «Si'» del foglio senza candidate si lega solo a una scrittura nata prima del tocco. 0 nelle prove
+   * vecchie: vale come «nata prima».
+   */
+  val createdAtMillis: Long = 0L)
 
 fun OperationEntity.toReceipt(): ToolReceipt {
   val details = resultJson?.let { runCatching { ReceiptCodec.decode(Json.parseToJsonElement(it) as? JsonObject) }.getOrNull() }
     ?: ToolResultDetails(ToolOutcome.UNCERTAIN, error = ToolError("interrupted", "Invio registrato, esito non verificato. Non ripetuto automaticamente."))
-  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null)
+  return ToolReceipt(operationId, toolName, outputText.orEmpty(), details, updatedAtMillis, isWrite = isWrite, settled = resultJson != null,
+    createdAtMillis = createdAtMillis)
 }

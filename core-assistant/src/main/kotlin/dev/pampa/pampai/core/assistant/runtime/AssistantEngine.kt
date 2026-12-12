@@ -474,6 +474,7 @@ class AssistantEngine @Inject constructor(
     commitTurn(run, begun, history, tools, ask, result, finished, context)
     // Lo scambio e' su disco: da qui un errore non lo toglie piu' dalla conversazione in memoria.
     run.turnBase = -1
+    pruneFailedAttempts(run, begun)
     currentCoroutineContext().ensureActive()
     return finishTurn(run, begun, history, tools, ask, result, finished, context)
   }
@@ -576,6 +577,7 @@ class AssistantEngine @Inject constructor(
     saver.cancelAndJoin()
     val finished = System.currentTimeMillis()
     conversations.acceptResearch(started, answer, now, finished)
+    pruneFailedAttempts(run, begun)
     // Publish only after the Room transaction commits. Research never enters the replay cache/title path.
     memoryConversations.remove(conversationId)
     run.live.value = AssistantState.Done(question = question, answer = answer.text, chips = emptyList(),
@@ -928,6 +930,22 @@ class AssistantEngine @Inject constructor(
         }
       }
     } // Room must finish committing before either runtime publication or cache acceptance.
+  }
+
+  /**
+   * F12.pampai.6b2 (N-15) · «Riprova» (o il riprovo da solo) riuscito: i tentativi falliti senza testo della stessa domanda
+   * se ne vanno prima del `Done`, cosi' la risposta non si mostra «2/2» ([ConversationsRepository.dropEmptyFailedSiblings]).
+   * Un errore qui non tocca la risposta, gia' salvata.
+   */
+  private suspend fun pruneFailedAttempts(run: AnswerRun, begun: BegunTurn) {
+    if (run.anchor !is Anchor.Regenerate) return
+    try {
+      conversations.dropEmptyFailedSiblings(begun.conversationId, begun.messageId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "tentativi falliti non tolti", e)
+    }
   }
 
   /**

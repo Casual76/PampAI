@@ -39,7 +39,7 @@ class AriaFailuresTest {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
     assertEquals(433, failure.retryAfterSec)
-    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
+    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 7 minuti. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
     assertTrue(failure.offersOtherProvider)
     assertTrue(failure.offersKeys)
     val tokens = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_TPD))
@@ -60,8 +60,8 @@ class AriaFailuresTest {
     val saved = AriaFailures.classify(FailureKind.RATE_LIMITED, FailureDetail(ProviderId.GROQ, null, 429, GROQ_RPD, retryAtMillis = at))
     val now = failedAt + 30_000L
     assertEquals("viva e salvata, la stessa frase", AriaFailures.text(withInstant, inChat = true, nowMillis = now), AriaFailures.text(saved, inChat = true, nowMillis = now))
-    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = now).contains("Tornano fra circa 7 min."))
-    assertTrue("dopo 4 minuti", AriaFailures.text(saved, inChat = true, nowMillis = failedAt + 240_000L).contains("Tornano fra circa 3 min."))
+    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = now).contains("Tornano fra circa 7 minuti."))
+    assertTrue("dopo 4 minuti", AriaFailures.text(saved, inChat = true, nowMillis = failedAt + 240_000L).contains("Tornano fra circa 3 minuti."))
     // Giro 2: passato l'istante la frase non dice piu' «Puoi aspettare» (vedi dayReturnAfterInstantAndClockBack).
     assertEquals(
       "Hai finito le domande gratuite di oggi con Groq. Dovrebbero essere già tornate: riprova, o aggiungi la chiave di un altro servizio.",
@@ -91,7 +91,7 @@ class AriaFailuresTest {
     assertEquals(timeless, AriaFailures.text(withInstant, inChat = true, nowMillis = failedAt - 2 * 3_600_000L))
     // Da salvata l'attesa non c'e': vale il tetto delle 24 h.
     assertEquals(timeless, AriaFailures.text(saved, inChat = true, nowMillis = failedAt - 25 * 3_600_000L))
-    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = failedAt).contains("Tornano fra circa 7 min."))
+    assertTrue(AriaFailures.text(saved, inChat = true, nowMillis = failedAt).contains("Tornano fra circa 7 minuti."))
   }
 
   @Test
@@ -128,7 +128,7 @@ class AriaFailuresTest {
   fun noHintsTwentyMinutesIsDay() {
     val failure = AriaFailures.classify(failed(ProviderId.GROQ, BARE_429, mapOf("retry-after" to listOf("1200"))))
     assertEquals(AriaFailureCase.LIMIT_DAY, failure.case)
-    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 20 min. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
+    assertEquals("Hai finito le domande gratuite di oggi con Groq. Tornano fra circa 20 minuti. Puoi aspettare, o aggiungere la chiave di un altro servizio.", AriaFailures.text(failure))
   }
 
   @Test
@@ -263,6 +263,26 @@ class AriaFailuresTest {
     assertEquals("Groq e Gemini hanno raggiunto il limite.", AriaFailures.text(gemini, listOf(ProviderId.GROQ), inChat = true))
     val day = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
     assertEquals("Gemini e Groq hanno raggiunto il limite. Puoi riprovare più tardi.", AriaFailures.text(day, listOf(ProviderId.GEMINI)))
+  }
+
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 3) · Le frasi del limite del giorno dicono l'attesa a parole intere, nella
+   * bolla, nella notifica e nell'annuncio: nessuna sigla «min» o «s», che le sintesi vocali leggono a lettere.
+   */
+  @Test
+  fun dayWaitsInWholeWords() {
+    val sigle = Regex("""\b(min|s)\b""")
+    listOf(40, 89, 433, 1_200, 3_599, 5_400, 7_200 * 3).forEach { seconds ->
+      val words = AriaFailures.durationWords(seconds)
+      assertFalse("$seconds s: $words", sigle.containsMatchIn(words))
+    }
+    assertEquals("circa 2 minuti", AriaFailures.durationWords(120))
+    assertEquals("circa 40 secondi", AriaFailures.durationWords(40))
+    val day = AriaFailures.classify(failed(ProviderId.GROQ, GROQ_RPD))
+    listOf(AriaFailures.text(day), AriaFailures.text(day, inChat = true)).forEach { text ->
+      assertTrue(text, text.contains("Tornano fra circa 7 minuti."))
+      assertFalse(text, sigle.containsMatchIn(text))
+    }
   }
 
   private companion object {
