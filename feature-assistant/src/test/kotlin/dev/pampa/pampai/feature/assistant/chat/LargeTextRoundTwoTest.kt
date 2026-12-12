@@ -22,7 +22,6 @@ import dev.pampa.pampai.feature.assistant.settings.SettingsPageContent
 import dev.pampa.pampai.feature.assistant.settings.settingsSearchPlaceholder
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -85,10 +84,10 @@ class LargeTextRoundTwoTest {
       .first { node -> node.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text).orEmpty().any { it.text == "Cerca" } }
     val layouts = mutableListOf<TextLayoutResult>()
     placeholder.config.getOrNull(SemanticsActions.GetTextLayoutResult)?.action?.invoke(layouts)
-    // I puntini della cattura 126: la riga tagliata in larghezza.
-    if (layouts.isNotEmpty()) {
-      val layout = layouts.first()
-      assertFalse("il segnaposto non finisce coi puntini", layout.didOverflowWidth || layout.isLineEllipsized(0))
-    }
+    // I puntini della cattura 126: la riga tagliata in larghezza. (In altezza il campo resta quello dell'engine: qui il 200 %
+    // e' lineare e la riga sfora, e Compose segna come ellittica anche una parola che in larghezza sta.)
+    val layout = layouts.single()
+    val needed = layout.multiParagraph.intrinsics.maxIntrinsicWidth
+    assertTrue("il segnaposto sta in larghezza: servono $needed px, ce ne sono ${layout.size.width}", needed <= layout.size.width + 0.5f)
   }
 }
