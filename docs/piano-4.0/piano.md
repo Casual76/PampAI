@@ -1163,6 +1163,8 @@ modelli che scrivono testo. Con P-73 l'engine legge anche quelli che trascrivono
 scelta resta in `sttOrder` e il prezzo al minuto, finché OpenRouter non ne documenta l'unità, si dice «sconosciuto».
 L'adozione lo prova con una chiave vera di OpenRouter: la lista non è vuota, la scelta resta dopo il riavvio e «Solo
 modelli gratuiti» lascia solo i modelli gratuiti. Cohere nel cloud arriva da qui; Cohere sul telefono è la .28.
+Sempre all'adozione, PampAI accende nella chat l'opzione di P-77 che accorcia il velo in alto con la tastiera aperta
+(spenta di serie): chiude il limite D-B2 della .6b1, il campo coperto sul telefono in orizzontale.
 
 ### F12.pampai.27a · La modifica delle foto per le altre app
 
