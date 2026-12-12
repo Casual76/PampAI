@@ -75,9 +75,9 @@ data class RecoveryNotice(
           "«${movedTo.ifBlank { PAMPAI_DB_NAME }}»: non ho cancellato niente."
       RecoveryKind.RESET ->
         "Una versione di prima di PampAI ha trovato le conversazioni salvate rovinate: le ha messe da parte intere" +
-          (if (movedTo.isNotBlank()) ", in «$movedTo»," else "") + " ed e' ripartita da zero."
+          (if (movedTo.isNotBlank()) ", in «$movedTo»," else "") + " ed è ripartita da zero."
       RecoveryKind.KEPT_IN_PLACE ->
-        "Una versione di prima di PampAI non e' riuscita a leggere le conversazioni salvate e le ha lasciate dove sono, " +
+        "Una versione di prima di PampAI non è riuscita a leggere le conversazioni salvate e le ha lasciate dove sono, " +
           "senza cancellare niente."
       RecoveryKind.CORRUPTION_SEEN ->
         "Ho trovato un problema nei dati salvati: chiudi e riapri PampAI, li controllo all'avvio senza cancellare niente."

@@ -33,7 +33,7 @@ object Greetings {
     Band.MEZZOGIORNO -> listOf("Timer di 12 minuti per la pasta", "Che tempo fa nel pomeriggio?", "Idee veloci per il pranzo")
     Band.POMERIGGIO -> listOf("Aiutami con i compiti", "Timer di 25 minuti", "Che tempo fa domani?")
     Band.SERA -> listOf("Svegliami alle 7", "Che tempo fa domani?", "Consigliami un film")
-    Band.NOTTE -> listOf("Svegliami alle 7:30", "Spegni la torcia", "Raccontami una curiosita'")
+    Band.NOTTE -> listOf("Svegliami alle 7:30", "Spegni la torcia", "Raccontami una curiosità")
   }
 
   fun lines(band: Band): List<String> = when (band) {
@@ -53,7 +53,7 @@ object Greetings {
       "Cosa facciamo questo pomeriggio?",
       "Buon pomeriggio. Da dove cominciamo?",
       "Che si fa nel pomeriggio?",
-      "Il grosso e' passato. Dimmi pure.",
+      "Il grosso è passato. Dimmi pure.",
     )
     Band.SERA -> listOf(
       "Cosa facciamo stasera?",
@@ -63,7 +63,7 @@ object Greetings {
     )
     Band.NOTTE -> listOf(
       "Ancora sveglio? Dimmi pure.",
-      "E' tardi. Cosa ti serve?",
+      "È tardi. Cosa ti serve?",
       "Notte fonda. Da dove cominciamo?",
       "A quest'ora si fa piano. Che si fa?",
     )

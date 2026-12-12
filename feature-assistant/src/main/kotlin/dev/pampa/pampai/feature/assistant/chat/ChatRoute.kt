@@ -603,9 +603,9 @@ private data class RemoteBanner(val title: String, val message: String, val urge
  * versione troppo vecchia, un avviso. Prima tutto questo finiva nel log e nessuno lo vedeva.
  */
 private fun remoteBanner(status: RemoteStatus): RemoteBanner? = when {
-  status.stopped -> RemoteBanner("Aria e' in pausa", status.message ?: RemoteSwitches.DEFAULT_STOP, urgent = true, update = true)
-  status.compatibility == EngineCompatibility.UPDATE_REQUIRED -> RemoteBanner("Serve un aggiornamento", "Questa versione di PampAI e' troppo vecchia: alcune cose potrebbero non funzionare. Aggiorna dal Pampa Store.", urgent = true, update = true)
-  status.compatibility == EngineCompatibility.UPDATE_RECOMMENDED -> RemoteBanner("C'e' un aggiornamento", status.notice ?: "Una versione nuova di PampAI e' pronta nel Pampa Store.", urgent = false, update = true)
+  status.stopped -> RemoteBanner("Aria è in pausa", status.message ?: RemoteSwitches.DEFAULT_STOP, urgent = true, update = true)
+  status.compatibility == EngineCompatibility.UPDATE_REQUIRED -> RemoteBanner("Serve un aggiornamento", "Questa versione di PampAI è troppo vecchia: alcune cose potrebbero non funzionare. Aggiorna dal Pampa Store.", urgent = true, update = true)
+  status.compatibility == EngineCompatibility.UPDATE_RECOMMENDED -> RemoteBanner("C'è un aggiornamento", status.notice ?: "Una versione nuova di PampAI è pronta nel Pampa Store.", urgent = false, update = true)
   else -> status.notice?.takeIf { it.isNotBlank() }?.let { RemoteBanner("Avviso", it, urgent = false, update = false) }
 }
 

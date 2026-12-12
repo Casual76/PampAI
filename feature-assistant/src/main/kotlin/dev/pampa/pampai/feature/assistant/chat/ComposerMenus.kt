@@ -168,7 +168,7 @@ internal fun ModelMenu(
       FluidSegmentedControl(options = Effort.entries, selected = selected, onSelect = onEffort, label = { it.label })
     }
     Text(
-      if (thinkingAuto) "Lo decide Aria: alto sulle domande profonde, basso su quelle secche." else "Fisso: vale per tutte le domande finche' non lo cambi.",
+      if (thinkingAuto) "Lo decide Aria: alto sulle domande profonde, basso su quelle secche." else "Fisso: vale per tutte le domande finché non lo cambi.",
       style = MaterialTheme.typography.labelSmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
@@ -177,7 +177,7 @@ internal fun ModelMenu(
     Text(
       buildString {
         append("Le domande difficili vanno al profondo. Cambi i modelli in Impostazioni › Modelli.")
-        if (state.failoverEnabled) append("\nRiserva automatica accesa: se un servizio e' al limite, Aria passa al successivo.")
+        if (state.failoverEnabled) append("\nRiserva automatica accesa: se un servizio è al limite, Aria passa al successivo.")
       },
       style = MaterialTheme.typography.bodySmall,
       color = MaterialTheme.colorScheme.onSurfaceVariant,

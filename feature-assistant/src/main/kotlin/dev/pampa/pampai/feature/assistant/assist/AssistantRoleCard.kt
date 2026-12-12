@@ -91,7 +91,7 @@ fun AssistantRoleCard() {
     FluidListDivider()
     FluidListRow(
       title = "Testo e screenshot dallo schermo",
-      subtitle = "Nella stessa pagina attiva \"Usa testo dallo schermo\" e \"Usa screenshot\": cosi' Aria puo' leggere cosa c'e' sotto quando glielo chiedi.",
+      subtitle = "Nella stessa pagina attiva \"Usa testo dallo schermo\" e \"Usa screenshot\": così Aria può leggere cosa c'è sotto quando glielo chiedi.",
       onClick = { AssistantRole.openSettings(context) },
     )
   }

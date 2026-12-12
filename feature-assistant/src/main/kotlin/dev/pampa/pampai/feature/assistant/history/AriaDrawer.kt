@@ -239,7 +239,7 @@ internal fun AriaHistoryContent(
     FluidAlert(
       onDismissRequest = { deletingAll = false },
       title = "Eliminare tutto?",
-      message = "Tutte le ${items.size} conversazioni, con messaggi e allegati. Non si puo' annullare.",
+      message = "Tutte le ${items.size} conversazioni, con messaggi e allegati. Non si può annullare.",
       actions = listOf(
         FluidAlertAction("Annulla", { deletingAll = false }),
         FluidAlertAction("Elimina tutto", {

@@ -15,7 +15,7 @@ internal val AriaAssistantStrings = FluidAssistantStrings(
   stopped = "Fermata",
   // `AssistantNotifications.statusFor` dice gia' "(modello profondo)": l'engine non lo ripete.
   deepSuffix = "",
-  failTimeout = "Ci ho messo troppo. Riprova, o dividi la domanda in pezzi piu' piccoli.",
+  failTimeout = "Ci ho messo troppo. Riprova, o dividi la domanda in pezzi più piccoli.",
   failTranscription = "Non sono riuscita a trascrivere: riprova.",
   failureCopyHeader = "Aria · dettagli dell'errore",
   statusFor = { key, tier -> AssistantNotifications.statusFor(key, tier) },

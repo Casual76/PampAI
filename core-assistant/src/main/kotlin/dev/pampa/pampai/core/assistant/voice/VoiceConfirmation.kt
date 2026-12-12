@@ -52,7 +52,7 @@ class VoiceConfirmation @Inject constructor(
         true -> { gate.resolve(pending.id, true); return }
         false -> { gate.resolve(pending.id, false); return }
         null -> if (attempt == 0) {
-          speaker.speakNow("Si' o no?")
+          speaker.speakNow("Sì o no?")
           delay(600)
           while (speaker.speaking.value) delay(100)
         }

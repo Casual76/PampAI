@@ -270,7 +270,7 @@ internal fun Composer(
   // funzionano, il resto no) e con Aria spenta.
   val settingsPill = when {
     !state.hasKeys -> "Aggiungi una chiave"
-    state.blockedByConsent -> "Aria e' spenta: accendila"
+    state.blockedByConsent -> "Aria è spenta: accendila"
     else -> null
   }
   val hasPills = editing != null || state.attachments.isNotEmpty() || chosenPlugin != null || settingsPill != null

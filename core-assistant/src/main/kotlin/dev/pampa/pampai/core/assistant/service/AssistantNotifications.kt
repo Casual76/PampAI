@@ -90,7 +90,7 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
     val text = result.answer?.let { firstLines(it) } ?: resultFailureText(result)
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_aria)
-      .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si e' fermata")
+      .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si è fermata")
       .setContentText(text)
       .setStyle(NotificationCompat.BigTextStyle().bigText(text).setSummaryText(result.question.take(80)))
       .setAutoCancel(true)
@@ -110,7 +110,7 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
     val text = "«${question.take(200)}»\nNon sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_aria)
-      .setContentTitle("La domanda non e' partita")
+      .setContentTitle("La domanda non è partita")
       .setContentText(question.take(80))
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setAutoCancel(true)
@@ -171,7 +171,7 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
       val base = when (key) {
         "thinking" -> if (tier == ModelTier.DEEP) "Analizzo con calma…" else "Penso…"
         "more_tools" -> "Mi serve dell'altro…"
-        "deep_model" -> "Passo al modello piu' capace…"
+        "deep_model" -> "Passo al modello più capace…"
         PampaiGroup.ARIA.statusKey -> "Guardo fra le mie cose…"
         PampaiGroup.OROLOGIO.statusKey -> "Sistemo l'orologio…"
         PampaiGroup.PROMEMORIA.statusKey -> "Segno il promemoria…"

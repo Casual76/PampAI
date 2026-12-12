@@ -938,7 +938,7 @@ class ChatViewModel @Inject constructor(
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
     if (text.isBlank() && attachments.isEmpty()) return false
     if (state.value.blockedByConsent) {
-      notices.tryEmit("Aria e' spenta: accendila nelle impostazioni.")
+      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
       return false
     }
     val capturedConversation = runtime.activeConversationId.value
@@ -1326,7 +1326,7 @@ class ChatViewModel @Inject constructor(
     if (message.conversationId != runtime.activeConversationId.value) return false
     if (newText.isBlank()) return false
     if (state.value.blockedByConsent) {
-      notices.tryEmit("Aria e' spenta: accendila nelle impostazioni.")
+      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
       return false
     }
     val policy = runtime.modelSelection.state.value.selected(message.conversationId)
@@ -1360,7 +1360,7 @@ class ChatViewModel @Inject constructor(
     val generation = runtime.requestGeneration
     if (message.conversationId != runtime.activeConversationId.value) return@launch
     if (state.value.blockedByConsent) {
-      notices.tryEmit("Aria e' spenta: accendila nelle impostazioni.")
+      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
       return@launch
     }
     val selected = if (override != null) {
@@ -1436,7 +1436,7 @@ class ChatViewModel @Inject constructor(
     }.getOrNull()
     // Prima di leggerlo tutto in memoria: un video da un giga non deve arrivare a readBytes().
     if (size != null && size > MAX_BYTES) {
-      notices.tryEmit("\"$name\" e' troppo grande: il limite e' ${MAX_BYTES / 1024 / 1024} MB.")
+      notices.tryEmit("\"$name\" è troppo grande: il limite è ${MAX_BYTES / 1024 / 1024} MB.")
       return null
     }
     val bytes = runCatching { resolver.openInputStream(uri)?.use { it.readBytes() } }
@@ -1447,7 +1447,7 @@ class ChatViewModel @Inject constructor(
       return null
     }
     if (bytes.size > MAX_BYTES) {
-      notices.tryEmit("\"$name\" e' troppo grande: il limite e' ${MAX_BYTES / 1024 / 1024} MB.")
+      notices.tryEmit("\"$name\" è troppo grande: il limite è ${MAX_BYTES / 1024 / 1024} MB.")
       return null
     }
     return if (mime.startsWith("image/")) {
