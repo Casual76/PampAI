@@ -370,7 +370,6 @@ fun PampaiRoot(
   }
 }
 
-/** Al cambio di larghezza la cronologia aperta cambia forma senza sovrapporre pagina e cassetto. */
 /**
  * La chat e, sul telefono, «Conversazioni» come pagina sopra di lei, con le regole del riprovo da solo.
  *
@@ -423,6 +422,7 @@ private fun HistoryStopsRetry(entry: NavBackStackEntry, chat: ChatViewModel, bac
   }
 }
 
+/** Al cambio di larghezza la cronologia aperta cambia forma senza sovrapporre pagina e cassetto. */
 @Composable
 internal fun HistoryLayoutEffect(
   nav: NavHostController,
