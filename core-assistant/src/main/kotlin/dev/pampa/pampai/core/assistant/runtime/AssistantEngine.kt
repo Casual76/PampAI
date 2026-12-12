@@ -452,13 +452,15 @@ class AssistantEngine @Inject constructor(
     run.turnBase = conversation.exchanges.size
     run.summaryBefore = conversation.summary
     // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
-    val result = withContext(turnPrivacy) {
+    val asked = withContext(turnPrivacy) {
       ask.orchestrator.askWithRequestPreview(ask.input, progress) { preview ->
         val prepared = ContextMeter.fromPreview(preview, history.first, history.ordered)
         run.estimate = prepared
         turnContexts.value = TurnContext(begun.conversationId, prepared)
       }
     }
+    // F12.pampai.6b2 (§ 3.2): il codice con `[[…]]` intero (ripiego di P-60) in Room, nel `Done`, nel titolo e nello scambio.
+    val result = repairAnswer(conversation, run.turnBase, asked)
     // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
     // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
     // ne' nel riassunto.
@@ -930,6 +932,26 @@ class AssistantEngine @Inject constructor(
         }
       }
     } // Room must finish committing before either runtime publication or cache acceptance.
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 3.2) · **Ripiego di P-60.** `AskResult.answer` ha perso i `[[…]]` del codice (`ChipParser` li toglie
+   * anche li'); il testo com'e' stato scritto e' l'ultimo messaggio dello scambio appena aggiunto. [AriaChips.repair] rifa'
+   * il testo e i chip (con la rete di sicurezza: se il grezzo non torna con la risposta, resta la risposta); lo scambio in
+   * memoria si aggiorna, cosi' riassunto, storia lunga e titolo vedono lo stesso testo. La storia per il modello non cambia:
+   * con la storia lunga rimanda `Exchange.messages`, gia' grezzo.
+   */
+  private fun repairAnswer(
+    conversation: Conversation,
+    base: Int,
+    result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
+  ): dev.antigravity.fluidengine.ai.orchestrator.AskResult {
+    val exchange = conversation.exchanges.getOrNull(base) ?: return result
+    val raw = (exchange.messages.lastOrNull() as? Message.Assistant)?.text
+    val repaired = dev.pampa.pampai.core.assistant.chat.AriaChips.repair(cleaned = result.answer, raw = raw, chips = result.chips)
+    if (!repaired.repaired) return result
+    if (exchange.answer == result.answer) conversation.exchanges[base] = exchange.copy(answer = repaired.text, chips = repaired.chips)
+    return result.copy(answer = repaired.text, chips = repaired.chips)
   }
 
   /**

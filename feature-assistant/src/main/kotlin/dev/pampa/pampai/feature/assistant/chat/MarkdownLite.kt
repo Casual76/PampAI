@@ -1,5 +1,8 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
+import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser
+import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.voice.PlainText
 
 /**
@@ -9,4 +12,18 @@ import dev.pampa.pampai.core.assistant.voice.PlainText
  */
 object MarkdownLite {
   fun plainText(markdown: String): String = PlainText.of(markdown)
+}
+
+/**
+ * F12.pampai.6b2 (§ 2.2) · «Copia come testo semplice»: il testo di una risposta senza il Markdown, col **codice intero** e
+ * gli elenchi coi puntini, dal parser dell'engine.
+ *
+ * **Le opzioni di serie, non quelle dell'assistente:** con `FluidAssistantMarkdownOptions` (`hideChipMarkers = true`) il
+ * parser toglie i `[[…]]` anche dal codice in linea, e `np.array([[1, 2]])` diventerebbe `np.array()`. Il testo salvato non
+ * ha marcatori dei chip fuori dal codice (li toglie l'orchestratore, o `AriaChips.repair`), quindi le opzioni di serie non
+ * lasciano niente in piu'.
+ */
+object AriaPlainText {
+  fun of(text: String): String =
+    FluidMarkdownParser.plainText(MathText.rewrite(text), includeCode = true, bullets = true, options = FluidMarkdownOptions())
 }

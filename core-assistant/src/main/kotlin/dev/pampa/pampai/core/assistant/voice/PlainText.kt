@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.voice
 
+import dev.pampa.pampai.core.assistant.chat.MarkdownCode
 import dev.pampa.pampai.core.assistant.chat.MathText
 
 /**
@@ -38,14 +39,19 @@ object PlainText {
     return out.toString().replace(Regex("\\n{3,}"), "\n\n").trim()
   }
 
-  private fun inline(text: String): String = text
+  /**
+   * F12.pampai.6b2 (§ 3.4) · I marcatori dei chip `[[…]]` si tolgono **prima** e **solo fuori** dagli spezzoni di codice:
+   * prima si toglievano dopo gli apici inversi, e `` `np.array([[1, 2]])` `` diventava `np.array()`.
+   */
+  private fun inline(text: String): String = MarkdownCode.mapProse(text) { it.replace(ChipMarker, "") }
     .replace(Regex("\\*\\*(.+?)\\*\\*"), "$1")
     .replace(Regex("__(.+?)__"), "$1")
     .replace(Regex("(?<!\\w)[*_](.+?)[*_](?!\\w)"), "$1")
     .replace(Regex("`([^`]*)`"), "$1")
     .replace(Regex("!?\\[([^\\]]*)]\\([^)]*\\)"), "$1")
     .replace(Regex("~~(.+?)~~"), "$1")
-    .replace(Regex("\\[\\[[^\\]]*]]"), "")
+
+  private val ChipMarker = Regex("\\[\\[[^\\]]*]]")
 
   /** Fine di frase: punto, punto esclamativo, interrogativo o a capo, seguiti da spazio o fine. */
   val SENTENCE_END = Regex("[.!?…]+(?=\\s|$)|\\n")

@@ -23,8 +23,11 @@ class AriaMarkdownTest {
   fun noOpenChipInAnyFrame() {
     var before = ""
     for (end in 1..full.length) {
-      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true)
-      val tail = shown.takeLast(AriaMarkdown.OpenChipWindow)
+      // F12.pampai.6b2 (§ 3.3): il `[[` del codice in linea (anche aperto) non conta: e' codice, e resta. Si guarda il testo
+      // mostrato senza il word joiner e senza il codice.
+      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true).replace(AriaMarkdown.WordJoiner.toString(), "")
+      val prose = proseOnly(shown)
+      val tail = prose.takeLast(AriaMarkdown.OpenChipWindow)
       val open = tail.lastIndexOf("[[")
       assertTrue("fotogramma $end: «$tail»", open < 0 || tail.indexOf("]]", open) >= 0)
       assertTrue("il testo mostrato non si accorcia (fotogramma $end)", shown.startsWith(before))
@@ -35,10 +38,59 @@ class AriaMarkdownTest {
   @Test
   fun savedTextIsUnchanged() {
     val done = AssistantState.Done("Domanda", full, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 1L)
-    assertEquals(full, AriaMarkdown.shown(full, done))
-    assertEquals(full, AriaMarkdown.shown(full, answering = false))
-    // Un `[[` chiuso nel codice di una risposta salvata resta com'e' (il difetto vero e' P-60, nella .6b2).
-    assertTrue("[[1, 2]]" in AriaMarkdown.shown(full, null))
+    // F12.pampai.6b2 (§ 3.3): il testo mostrato e' quello salvato, piu' il word joiner fra le `[` del codice in linea.
+    val joiner = AriaMarkdown.WordJoiner.toString()
+    assertEquals(full, AriaMarkdown.shown(full, done).replace(joiner, ""))
+    assertEquals(full, AriaMarkdown.shown(full, answering = false).replace(joiner, ""))
+    assertTrue("[$joiner[1, 2]]" in AriaMarkdown.shown(full, null))
+    assertFalse("il testo salvato non ha mai il word joiner", joiner in full)
+  }
+
+  /** Il testo senza il codice (blocchi e spezzoni in linea, anche aperti in coda), per guardare solo i marcatori dei chip. */
+  private fun proseOnly(text: String): String = dev.pampa.pampai.core.assistant.chat.MarkdownCode.segments(text)
+    .filter { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.PROSE }
+    .joinToString("") { segment -> segment.text.lines().joinToString("\n") { line -> line.substringBefore('`') } }
+
+  /**
+   * F12.pampai.6b2 (§ 3.3, § 9.2.6–7) · Il codice in linea mostra `np.array([[1, 2]])` intero (fra le due `[` un U+2060,
+   * invisibile, cosi' la regex dei chip dell'engine non lo prende); i blocchi recintati non si toccano. Mentre arriva, un `[[`
+   * dentro un blocco aperto o uno spezzone aperto non si taglia; `[[segue:Fai` fuori dal codice si'.
+   */
+  @Test
+  fun inlineCodeKeepsDoubleBrackets() {
+    val joiner = AriaMarkdown.WordJoiner
+    val text = "Usa `np.array([[1, 2]])` e `grid[[0]]`.\n\n```python\nm[[1, 2]]\n```"
+    val shown = AriaMarkdown.shown(text, answering = false)
+    assertTrue(shown, "`np.array([$joiner[1, 2]])`" in shown && "`grid[$joiner[0]]`" in shown)
+    assertTrue("il blocco resta com'e'", "m[[1, 2]]" in shown)
+    val markers = Regex("\\[\\[[^\\]\\n]*]]")
+    assertFalse("la regex dell'engine non trova niente nel codice in linea", markers.containsMatchIn(shown.substringBefore("```")))
+    assertEquals(text, shown.replace(joiner.toString(), ""))
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 2.2, § 9.2.9) · «Copia come testo semplice»: niente Markdown, il codice intero (anche `[[1, 2]]`, in
+   * linea e nel blocco), gli elenchi coi puntini, nessun U+2060.
+   */
+  @Test
+  fun plainCopyKeepsCodeAndBullets() {
+    val text = "## Titolo\n\nUsa **sempre** `np.array([[1, 2]])`:\n\n- uno\n- due\n\n```python\nx = np.array([[1, 2]])\n```"
+    val plain = AriaPlainText.of(text)
+    assertEquals("Titolo\nUsa sempre np.array([[1, 2]]):\n- uno\n- due\nx = np.array([[1, 2]])", plain)
+    assertFalse(AriaMarkdown.WordJoiner.toString() in plain)
+  }
+
+  @Test
+  fun openCodeIsNotCutWhileArriving() {
+    val fence = "Ecco:\n\n```python\nx = np.array([["
+    assertEquals(fence, AriaMarkdown.shown(fence, answering = true))
+    val span = "Ecco `np.array([["
+    assertEquals(span, AriaMarkdown.shown(span, answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
+    val closedBeforeTick = "Ecco `np.array([[1, 2]])"
+    assertTrue("un `]]` prima dell'apice di chiusura non fa sparire il codice",
+      "[${AriaMarkdown.WordJoiner}[1, 2]]" in AriaMarkdown.shown(closedBeforeTick, answering = true))
+    assertEquals("Fatto. ", AriaMarkdown.shown("Fatto. [[segue:Fai", answering = true))
+    assertEquals("Fatto `x`. ", AriaMarkdown.shown("Fatto `x`. [[segue:Fai", answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
   }
 
   @Test
