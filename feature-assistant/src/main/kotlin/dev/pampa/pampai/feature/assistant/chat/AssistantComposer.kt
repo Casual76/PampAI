@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.material3.Text
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -214,12 +215,22 @@ private fun ChatInputRow(
   // Verifica 1 (chat, rilievo 7): Invio diventa Stop nello stesso punto. Un secondo tocco abituale, entro STOP_GUARD_MS
   // dall'invio fatto con questo tasto, non annulla la domanda appena partita.
   val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
+  // F6b1, giro 2, punto 7 (verifica 2, nota 5): finche' lo Stop ignora i tocchi deve sembrare non ancora attivo. Un invio
+  // col tasto apre la finestra di STOP_GUARD_MS; lo Stop che compare al suo posto e' piu' chiaro fino alla fine.
+  var guardStamp by remember { mutableLongStateOf(0L) }
+  var guarded by remember { mutableStateOf(false) }
+  LaunchedEffect(guardStamp) {
+    if (guardStamp == 0L) return@LaunchedEffect
+    guarded = true
+    delay(STOP_GUARD_MS)
+    guarded = false
+  }
   val currentAction by rememberUpdatedState(action)
   val currentOnAction by rememberUpdatedState(onAction)
   val tap: () -> Unit = {
     val now = android.os.SystemClock.uptimeMillis()
     when (currentAction) {
-      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; currentOnAction() }
+      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; currentOnAction() }
       FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
       else -> currentOnAction()
     }
@@ -282,8 +293,11 @@ private fun ChatInputRow(
           val placeable = measurable.measure(Constraints.fixed(gap, 0))
           layout(gap, 0) { placeable.placeRelative(0, 0) }
         })
+        val waiting = guarded && action == FluidComposerAction.Stop
         Box(
-          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, role = Role.Button),
+          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, role = Role.Button)
+            .semantics { stopWaiting = waiting }
+            .graphicsLayer { alpha = if (waiting) STOP_WAITING_ALPHA else 1f },
           contentAlignment = Alignment.Center,
         ) {
           Box(Modifier.size(if (mic) 48.dp else 34.dp).graphicsLayer {
@@ -312,3 +326,10 @@ private fun ChatInputRow(
 
 /** Quanto, dopo un invio col tasto finale, un tocco sullo Stop comparso al suo posto si ignora. */
 internal const val STOP_GUARD_MS = 400L
+
+/** Quanto e' visibile lo Stop mentre ignora i tocchi (giro 2, punto 7): piu' chiaro, come un comando non ancora attivo. */
+internal const val STOP_WAITING_ALPHA = 0.45f
+
+/** Vero mentre lo Stop ignora ancora i tocchi; lo leggono le prove. */
+internal val StopWaiting = androidx.compose.ui.semantics.SemanticsPropertyKey<Boolean>("StopWaiting")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.stopWaiting by StopWaiting
