@@ -256,7 +256,10 @@ internal fun Composer(
     cameraUri = null
   }
   // Il menu e il pannello del contesto sono della chat aperta: se cambia (una notifica, «Ultima»), si chiudono.
-  val chatKey = state.conversation?.id
+  // F6b1, giro 2, punto 8 (verifica 2, nota 4): solo passando da una conversazione esistente a un'altra. La chat nuova che
+  // riceve il suo id al primo invio (da nessun id a un id) e' la stessa chat, e il menu aperto resta.
+  val chatSwitch = remember { ChatSwitch() }
+  val chatKey = chatSwitch.keyFor(state.conversation?.id)
   var plusPage by remember(composer, chatKey) { mutableStateOf<PlusPage?>(null) }
   // Verifica 1 (chat, rilievo 5): con la tastiera, Tab dal «+» aperto entra nel menu invece di saltarlo fino alla fine.
   val menuFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -458,6 +461,26 @@ internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> 
         }
       }
     }
+  }
+}
+
+/**
+ * Il numero di cambi di conversazione visti dal composer: cresce solo passando da una conversazione esistente a un'altra
+ * (giro 2, punto 8). Nessun id (una chat nuova, non ancora salvata) non conta come una conversazione: da un id a nessuno e
+ * da nessuno al nuovo id della stessa chat la chiave resta. Letto in composizione: per lo stesso id rende sempre lo stesso.
+ */
+internal class ChatSwitch {
+  private var last: Long? = null
+  private var switches = 0
+
+  fun keyFor(id: Long?): Int {
+    if (id == null) {
+      last = null
+    } else {
+      if (last != null && last != id) switches++
+      last = id
+    }
+    return switches
   }
 }
 
