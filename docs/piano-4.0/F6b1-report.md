@@ -1829,6 +1829,8 @@ commit. I commit intermedi non li ho compilati uno per uno; la suite completa gi
      righe. Il risultato va da 1 a 4 righe.
    - Il riferimento è la riga dei tasti (`FluidScreenDefaults.topBarHeight()`), non la fine del velo
      (`topOverlayInset`), che sta circa 62 dp più in basso: in orizzontale, col velo, non starebbe nessuna riga.
+     *Cambiato nel giro 3 (verifica 3, rilievi 1 e 2):* il riferimento ora è la fine del velo, con le pillole contate,
+     e si accetta una riga sola (§ 18.7, punti 1 e 2).
    - **Soglia: 240 dp.** Con la tastiera aperta e meno di 240 dp fra la barra e il composer, il «+» e l'anello del
      contesto prima chiudono la tastiera, poi aprono il pannello quando è scesa (dopo al massimo 600 ms).
      - Perché 240: il menu intero è alto circa 300 dp, e sotto i 240 dp diventava la striscia da scorrere della cattura
@@ -1840,20 +1842,27 @@ commit. I commit intermedi non li ho compilati uno per uno; la suite completa gi
    - Il contenuto di un tasto di vetro passa da `glassContentFade`. Se il tasto ha un `GlassInk`, l'alfa è
      `currentIntensity() * adaptiveState.inkAlpha()` (`GlassMaterial.kt`, `contentAlpha`), anche quando il vetro non
      lega quell'inchiostro.
-   - Il «+» sta sulla capsula del composer e campiona il materiale che lei pubblica. Quando se ne accorge, diventa
-     annidato e scioglie l'inchiostro (`ink.unbind()`). Se ne accorge solo dopo che la capsula ha pubblicato il
-     materiale (`GlassLiquidPanels.publish`, in un `DisposableEffect`).
-   - Fino a quel momento il «+» misura da solo e può cominciare a girare. Se scioglie l'inchiostro mentre questo cambia
-     lato, `GlassInkContent` non annota più il lato composto (`noteComposedInk`). Allora `inkAlpha()` resta a zero per
-     sempre (`FluidGlassAdaptive.kt`, `inkAlpha`): il segno non si disegna, e con lui sparisce il nome, che stava sul
-     segno.
+   - ~~Il «+» sta sulla capsula del composer e campiona il materiale che lei pubblica.~~ *Corretto nel giro 3 (verifica
+     3, rilievo 4).* Nel modo in linea, l'unico che la chat usa (`inlineField = true`), il «+» sta **accanto** alla
+     capsula, non sopra: `ChatInputRow` gli passa la pila della pagina (`backdrop`), non `controlBackdrop`. Non campiona
+     il materiale della capsula e non diventa annidato su di lei: è un vetro radice, con la sonda, che gira chiaro o
+     scuro secondo cosa passa dietro (`GlassMaterial.kt`, `probes`).
+   - Quindi la strada descritta qui sotto, cioè l'annidamento dopo la pubblicazione della capsula
+     (`GlassLiquidPanels.publish`) e `ink.unbind()` a metà giro, **non vale per il «+» della chat**. Resta vero che il
+     contenuto prende `currentIntensity() * inkAlpha()` e che, se `GlassInkContent` non annota più il lato composto
+     (`noteComposedInk`), `inkAlpha()` resta a zero (`FluidGlassAdaptive.kt`, `inkAlpha`): il segno non si disegna, e
+     con lui spariva il nome, che stava sul segno. Quale strada lo fermi a zero dopo la rotazione resta da trovare:
+     Robolectric non riproduce la corsa (§ 18.6.3). Il rimedio nell'app non dipende dalla causa.
    - Tornando dalla cronologia dopo una rotazione, la Home si ricompone da capo nell'attività nuova, con tempi diversi,
      e la corsa capita. Aprire il menu cambia la lettura sotto il «+» e fa ripartire il giro, che riporta l'alfa a
      uno: è quello che si vedeva nel collaudo.
    - **Correzione nell'app.**
      - Il nome sta sul tasto che si tocca (`semantics` sul suo modificatore).
-     - Il segno si disegna **sopra** il vetro, non nel suo contenuto. Usa l'inchiostro della capsula, lo stesso che il
-       tasto annidato, che non gira, gli dava già. Col menu aperto ruota come prima.
+     - Il segno si disegna **sopra** il vetro, non nel suo contenuto. Col menu aperto ruota come prima.
+       ~~Usa l'inchiostro della capsula, lo stesso che il tasto annidato, che non gira, gli dava già.~~ *Corretto nel
+       giro 3:* nel giro 2 il segno prendeva il colore del tema (`LocalContentColor` dell'overlay), e con il vetro girato
+       sul lato scuro restava scuro su scuro. Dal giro 3 prende l'inchiostro che il vetro dà al suo contenuto (§ 18.7,
+       punto 4).
      - Una differenza a vista: premendo, il vetro cresce e si sfoca come prima, ma il segno resta della sua misura.
    - Cosa servirebbe all'engine: § 18.6.5.
 5. **Accenti** (24 file, 47 righe, in `feature-assistant` e `core-assistant`).
@@ -1864,6 +1873,11 @@ commit. I commit intermedi non li ho compilati uno per uno; la suite completa gi
        `CalcTools`, e la `label` del Non disturbare in `PermissionGate`, che finisce solo nel testo per il modello;
      - le parole confrontate con ciò che arriva (i `si'` in ingresso);
      - `Dates.longDay` e i commenti.
+   - *Aggiunto nel giro 3 (verifica 3, rilievo 5).* Un'etichetta cambiata arriva anche al modello, ed è voluto:
+     «dal lunedì al venerdì» (`core-assistant/.../reminders/Reminders.kt:50`, `ReminderRepeat.WEEKDAYS`) si vede nella
+     pagina dei promemoria (`memory/RemindersRoute.kt:104`) ed entra nel risultato degli strumenti dei promemoria
+     (`tools/device/ReminderTools.kt:46` per `promemoria_crea` e `:65` per `promemoria_elenco`). L'accento vero va bene
+     anche lì: il testo è UTF-8 e il modello lo legge.
    - Nessuna prova confrontava le frasi vecchie, e `app/src/main` non ne aveva.
    - Nell'engine le righe di stringa con l'apostrofo al posto dell'accento sono 312. L'elenco completo è in
      [F6b1-giro2-engine-apostrofi.txt](F6b1-giro2-engine-apostrofi.txt); quelle che l'utente può vedere sono nel
@@ -2043,6 +2057,9 @@ installati da nessuna parte, e le cartelle `consegna-*` non le ho toccate.
 
   Con un rimedio nell'engine il «+» può tornare un tasto normale, col segno nel contenuto. Anche gli altri tasti di
   vetro sopra un pannello che pubblica il suo materiale corrono lo stesso rischio.
+
+  *Nota del giro 3:* il «+» della chat non è annidato (§ 18.6.2, punto 4, corretto). I due rimedi restano utili per i
+  tasti annidati; per il «+» la strada che ferma `inkAlpha()` a zero dopo la rotazione è ancora da trovare (§ 18.7.5).
 - **Frasi dell'engine con l'apostrofo che l'utente può vedere** (punto 5):
   - `engine-ai/.../orchestrator/AiDiagnosticsLog.kt:45`: «non c'e' piu'»;
   - `engine-ai/.../speech/SpeechCapture.kt:118, 139, 146`: «il microfono non e' partito», «la lettura del microfono
@@ -2074,3 +2091,232 @@ installati da nessuna parte, e le cartelle `consegna-*` non le ho toccate.
   sull'emulatore, nella cattura 126, il testo si leggeva intero. Non l'ho misurato sul telefono.
 - **Ordine di TalkBack nel menu «+»**: resta aperto, chiesto all'engine come P-74.
 - Niente è stato provato su telefono, tablet o emulatore: era escluso da questo incarico.
+
+### 18.7 Giro 3: correzioni dopo la verifica 3
+
+Chiude i rilievi della [verifica 3](revisioni/F6b1-design-verifica3.md): i due da correggere (1 e 2, il resto di D-B) e
+le note 3–7. Base `713753e`, ramo `design/aria-minimale`. Non sono cambiati: l'engine, Room (v14), manifest e permessi,
+`AskInput(strictToolExecution = true)`. Percorso base dei file: `feature-assistant/src/main/kotlin/dev/pampa/pampai/
+feature/assistant/`; le prove sono in `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/`.
+
+#### 18.7.1 Commit
+
+| Commit | Contenuto |
+|---|---|
+| `22e804d` | In orizzontale con la tastiera campo e pillole restano fuori dal velo della barra (punti 1 e 2) |
+| `5c0d0c0` | Il menu «+» e i pannelli si chiudono anche passando a una chat nuova (punto 3) |
+| `5108a9b` | Un pannello solo se si toccano «+» e anello mentre si aspetta la tastiera, con le prove dei 600 ms e della tastiera fisica (punto 5) |
+| `937e8d6` | Il segno del «+» prende l'inchiostro del suo vetro (punto 4) |
+| `f046fc9` | Prove della rotazione con la cronologia aperta e dell'overlay col filtro spento (punto 5, solo prove) |
+| `58dc309` | Il commento di `HistoryLayoutEffect` torna sopra la sua funzione (punto 6) |
+| `884415c` | Due prove allineate al giro 3 (`ComposerPopoverTest`, `PlusSignInkTest`) |
+| (questo) | Il report: § 18.6.2 corretto ai punti 3, 4 e 5, § 18.6.5 con una nota, e questo § 18.7 |
+
+`ChatComposer.kt` contiene i punti 1, 3, 4 e 5: ogni commit ha solo le righe del suo punto. Anche
+`ComposerLandscapeKeyboardTest.kt` è diviso: la prova pura delle righe va col punto 1, le tre prove nuove col punto 5. I
+commit intermedi non li ho compilati uno per uno; la suite completa gira sull'ultimo commit di codice.
+
+#### 18.7.2 Punto per punto
+
+1. **Il campo sotto il velo** (`chat/ChatComposer.kt`; verifica 3, rilievo 1; D-B).
+   - Le righe del campo si contano dal **fondo del velo** della barra, `FluidScreenDefaults.topOverlayInset()`, non più
+     dalla riga dei tasti (`topBarHeight()` + 8 dp). È il valore pubblico che l'engine dà proprio ai pezzi dell'overlay
+     che stanno in alto (`engine/.../FluidScreen.kt:851-870`). L'aria di 8 dp non serve più: alla fine del velo la pagina
+     è già nuda, e il campo ha i suoi 12 dp di margine sopra il testo.
+   - `fieldLinesUnderBar` è diventata `fieldLinesBelowVeil(composerBottom, veilBottom, pills, fieldPadding, line)`: da 1 a
+     4 righe. Il fondo del composer non dipende dalle righe, quindi niente giri.
+   - Il velo vale 46 + 64,4 = 110,4 dp senza barra di stato: è quello che la prova legge dall'engine in Robolectric. Il
+     KDoc di `topOverlayInset` dice 61,6 dp, cioè 1,4 altezze di un tasto da 44 dp; i tasti ora sono da 46 dp, e 1,4 × 46
+     = 64,4 dp. Vedi § 18.7.6.
+   - **Cosa conta: la riga che si scrive resta leggibile.** Con spazio, il campo intero sta sotto il velo. Senza spazio
+     neanche per una riga, il campo ne tiene una (il minimo, come chiesto) e il resto della bozza scorre dentro: vedi
+     sotto il caso del telefono in orizzontale, che resta aperto (§ 18.7.5).
+2. **Le pillole sopra il campo** (`chat/AssistantComposer.kt`, `chat/ChatComposer.kt`; rilievo 2).
+   - `AssistantComposer` ha `onPillsHeight`: dice l'altezza della riga delle pillole («Preparo la richiesta…»,
+     «Modifico il messaggio», gli allegati con la «×», lo strumento scelto, «Aggiungi una chiave»), compresi gli 8 dp fra
+     le pillole e il campo, e zero quando la riga sparisce (`DisposableEffect`).
+   - La chat la toglie dallo spazio sotto il velo prima di contare le righe: se non c'è posto, il campo perde righe e le
+     pillole restano. Le pillole dipendono solo dalla larghezza, quindi anche qui niente giri.
+3. **Il menu «+» passando a una chat nuova** (`chat/ChatComposer.kt`, `ChatSwitch`; rilievo 3).
+   - La chiave cresce a ogni cambio di chat, compreso da un id a nessuno (da una conversazione a una chat nuova).
+   - Resta uguale in un caso solo: da nessun id a un id, cioè la chat nuova che riceve il suo primo id. Così menu e
+     anello restano aperti quando la domanda si prepara nella chat nuova, come nel giro 2.
+   - Limite: da una chat nuova a una conversazione esistente (per esempio una notifica mentre il menu è aperto) è
+     anch'esso «da nessun id a un id», e il menu resta. Il brief lo chiede così; distinguere i due casi vorrebbe sapere se
+     l'id è nato da un invio, cosa che il composer non sa.
+4. **Il colore del segno del «+»** (`chat/ChatComposer.kt`; rilievo 4).
+   - **Il vetro del «+» è adattivo.** Nel modo in linea `ChatInputRow` passa a `leading` la pila della pagina
+     (`chat/AssistantComposer.kt`, `leading?.invoke(this, backdrop)`), non il materiale della capsula. La pila della pagina
+     non contiene un pannello pubblicato (`glassSamplesLiquidPanel`), quindi il vetro non è annidato; non ha un ospite
+     adattivo. Su Android 13 e oltre `probes = host == null && !surface.nested && glassProbeAvailable()` è vero
+     (`engine/.../GlassMaterial.kt:2175`), l'inchiostro si lega alla sonda e `GlassInkContent` dà al contenuto
+     `FluidGlassInkOnDark` o `FluidGlassInkOnLight` quando il vetro gira (`FluidGlassAdaptive.kt:1476-1513`).
+   - **Correzione.** Il contenuto del tasto resta vuoto, ma legge `LocalContentColor`, cioè l'inchiostro che il vetro gli
+     dà, e lo passa al segno (uno stato scritto in un `SideEffect`, solo quando cambia). Il segno resta sopra il vetro e
+     fuori dal suo contenuto, quindi il ripiego del giro 2 per D-A vale ancora. Prima della prima composizione, e fuori da
+     un vetro, il segno prende il colore del tema come prima.
+   - Una differenza a vista: il contenuto del vetro sparisce e ricompare nel giro, il segno no. Cambia colore di colpo, un
+     fotogramma dopo il cambio di lato (quello in cui il contenuto è trasparente).
+   - La frase del § 18.6.2, punto 4, è corretta: il «+» sta **accanto** alla capsula, non sopra. Di conseguenza la causa
+     di D-A scritta lì (annidamento dopo la pubblicazione della capsula) non vale per il «+» della chat; la nota è nel
+     § 18.6.2 e nel § 18.6.5.
+5. **Le prove che mancavano** (rilievo 6), e una correzione.
+   - **Rotazione con la cronologia aperta** (`HistoryRetryTest`): l'attività si ricrea davvero, col contenuto rimesso e
+     la pila della navigazione restituita, come in `PlusAfterRotationTest` (le rotte ora stanno in un `@Composable Pages`).
+     `rotationThenBackgroundFromHistoryStopsIt`: dopo la rotazione l'app va in secondo piano e il conto si ferma; poi
+     Indietro non lo fa ripartire. `rotationThenBackFromHistoryResumesIt`: dopo la rotazione Indietro torna alla chat e il
+     conto riparte da 70 a 69.
+   - **Overlay col filtro spento** (`FreeOnlyEverywhereTest.overlayCatalogueShowsPaidModelsWithTheFilterOff`): il modello
+     a pagamento compare e la nota del filtro no. Poiché `SessionController.aiSettings` parte col filtro acceso, questa
+     prova dimostra che le impostazioni vere del runtime arrivano all'overlay.
+   - **Tastiera che non scende** (`ComposerLandscapeKeyboardTest.keyboardThatStaysUpStillOpensThePanel`): `FakeKeyboard`
+     ha `lowers = false`. Dopo 600 ms il pannello si apre lo stesso; chiuso, il «+» lo riapre.
+   - **Tastiera fisica** (`hardwareKeyboardOpensRightAway`): finestra di 800×260 dp, senza IME. C'è poco spazio sopra il
+     composer, ma `isImeVisible` è falso: il pannello si apre subito e la tastiera non si tocca.
+   - **Doppio pannello** (`plusThenRingWhileWaitingOpenOnlyTheLastPanel`). Si apriva in due: corretto in
+     `rememberOpenWithRoom`. **Scelta: vince l'ultimo tocco.** Ogni richiesta annulla l'attesa di prima (`Job` ricordato
+     insieme alla funzione), quindi «+» e poi anello aprono solo il pannello del contesto. Vale anche se il secondo tocco
+     trova la tastiera già scesa: l'apertura immediata annulla comunque quella in attesa. L'ho scelto perché l'ultimo tocco
+     è quello che la persona vuole adesso, e nessun pannello era ancora visibile.
+6. **Pulizia** (rilievi 5 e 7).
+   - Il KDoc «Al cambio di larghezza…» sta di nuovo sopra `HistoryLayoutEffect` (`PampaiRoot.kt`).
+   - Il § 18.6.2, punto 5, ora dice che «dal lunedì al venerdì» di `Reminders.kt` arriva anche al modello, nel risultato
+     di `promemoria_crea` e `promemoria_elenco`, ed è voluto.
+
+#### 18.7.3 Prove, rosso e verde
+
+Prove nuove o cambiate:
+
+- `chat/ComposerUnderVeilTest` (nuova, 2), a 800×440 dp in orizzontale, con `ComposerOnScreenTestHost`: il composer
+  nell'overlay di una `FluidScreen` vera, con barra e velo, e il fondo del velo letto nell'overlay.
+  - `draftStaysBelowTheVeil`: tastiera di 250 dp, bozza di 10 righe; il campo comincia dopo il velo, ha almeno una riga, e
+    la bozza resta intera.
+  - `editingPillStaysBelowTheVeilAndCancels` (800×480 dp): con «Modifico il messaggio» la pillola e il campo stanno sotto
+    il velo, e un tocco vero sulla pillola (dalla radice, `performTouchInput { click() }`) annulla la modifica.
+- `chat/ComposerLandscapeKeyboardTest`: `linesThatFitUnderTheBar` diventa `linesThatFitBelowTheVeil` (con le pillole); più
+  le tre prove del punto 5.
+- `chat/PlusMenuChatKeyTest`: `chatSwitchKeepsOnlyTheFirstIdOfANewChat` (sostituisce
+  `chatSwitchCountsOnlyExistingConversations`, che fissava il comportamento sbagliato) e
+  `menuClosesWhenTheConversationBecomesANewChat`; `menuStaysOpenWhenTheNewChatIsSaved` resta.
+- `chat/PlusSignInkTest` (nuova, 2). Robolectric non fa girare la sonda del vetro, quindi per avere un vetro che dà al
+  contenuto un inchiostro diverso dal tema la prova usa lo stile in evidenza con una tinta scura: passa dalla stessa
+  `GlassInkContent` del giro. Il riferimento è un tasto di vetro uguale nello stesso tema. Il colore del segno si legge
+  dalla semantica (`PlusSignInk`). Col vetro di serie il segno resta del colore del tema.
+- `chat/HistoryRetryTest` (+2) e `chat/FreeOnlyEverywhereTest` (+1): vedi il punto 5.
+- `chat/ComposerPopoverTest.keyboardRaisedDraftStaysVisibleUnderShortenedPanel`, cambiata: alzava la barra finché il
+  suo bordo era a 100 dp, contando su quattro righe. Col punto 1 a 100 dp non ci stanno: la prova porta il fondo della
+  barra a 148 dp, dove il campo ha una riga sola, e controlla ancora pannello e bozza.
+
+**Rosso sul codice di prima.** Lotto `pampai-giro3-1-rosso`: le prove nuove su `713753e`, senza correzioni. 26 prove, 5
+fallite, tutte per il motivo atteso:
+
+- `ComposerUnderVeilTest.draftStaysBelowTheVeil`: «il campo comincia a 78.0 dp, dentro il velo che finisce a 110.4 dp»;
+- `ComposerUnderVeilTest.editingPillStaysBelowTheVeilAndCancels`: «la pillola comincia a 54.0 dp, dentro il velo»;
+- `PlusMenuChatKeyTest.chatSwitchKeepsOnlyTheFirstIdOfANewChat`: da 8 a nessun id la chiave restava 1;
+- `PlusMenuChatKeyTest.menuClosesWhenTheConversationBecomesANewChat`: «Fotocamera» restava;
+- `ComposerLandscapeKeyboardTest.plusThenRingWhileWaitingOpenOnlyTheLastPanel`: «un pannello solo expected:<1> but
+  was:<2>».
+
+Passano anche sul codice di prima, e restano come guardie: `keyboardThatStaysUpStillOpensThePanel`,
+`hardwareKeyboardOpensRightAway`, `rotationThenBackgroundFromHistoryStopsIt`, `rotationThenBackFromHistoryResumesIt`,
+`overlayCatalogueShowsPaidModelsWithTheFilterOff`. La strada della rotazione e quella dei 600 ms erano già giuste: mancava
+solo la prova.
+
+**Rosso a mano** (lotto `pampai-giro3-4-rosso-a-mano`), per le prove che usano cose nuove o che passavano già. Ho rimesso
+a mano, nel codice nuovo, il comportamento di prima: il segno col colore del tema (`signInk = LocalContentColor.current`)
+e l'overlay con `AiSettings()` al posto delle impostazioni del runtime. 6 prove, 2 fallite, quelle attese:
+
+- `PlusSignInkTest.plusSignTakesTheInkItsGlassGivesItsContent`: «expected:<Color(1.0, 1.0, 1.0…)> but
+  was:<Color(0.07, 0.07, 0.078…)>», cioè il segno scuro del tema sul vetro che dà l'inchiostro bianco;
+- `FreeOnlyEverywhereTest.overlayCatalogueShowsPaidModelsWithTheFilterOff`: «il modello a pagamento compare
+  expected:<true> but was:<false>».
+
+Il codice vero è tornato subito dopo (`git checkout` dei due file, nessuna traccia nel ramo); la suite completa gira sul
+codice vero.
+
+**Verde.** Lotto `pampai-giro3-2-verde`: le classi nuove e quelle che toccano le stesse parti (`PlusAfterRotationTest`,
+`ComposerPopoverTest`, `ChatPageTest`, `UiCorrectionsTest`, `ContextRingUiTest`), 90 prove, 2 fallite per colpa delle
+prove:
+
+- `ComposerPopoverTest.keyboardRaisedDraftStaysVisibleUnderShortenedPanel`: «barra alzata: 123.0 dp». È la geometria che
+  il punto 1 toglie; la prova è cambiata come detto sopra.
+- `PlusSignInkTest.plusSignTakesTheInkItsGlassGivesItsContent`: con la primaria come tinta, sul lato chiaro, l'engine
+  sceglie un inchiostro scuro uguale a quello del tema (`Color(0.07, 0.07, 0.078)`), e il riferimento non si distingueva.
+  Ora la tinta è scura.
+
+Lotto `pampai-giro3-3-verde`, le due classi: 14 prove, 0 fallite.
+
+#### 18.7.4 Suite completa
+
+Lotto `pampai-giro3-suite` sul commit `884415c`, con due lavoratori: `:core-assistant:testDebugUnitTest
+:feature-assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleProva
+:app:lintVitalProva`. Il runner ha registrato `FINE` con esito PASS in 536 s (`BUILD SUCCESSFUL in 8m 55s`; 219 s di
+attesa in coda prima), al primo lancio. Log in `D:\pampai-build\aria-android\pampai-giro3-suite.log`.
+
+| Modulo | Prove | Fallite | Errori | Saltate |
+|---|---:|---:|---:|---:|
+| core-assistant | 1.033 | 0 | 0 | 0 |
+| feature-assistant | 514 | 0 | 0 | 0 |
+| app | 130 | 0 | 0 | 0 |
+| **Totale** | **1.677** | **0** | **0** | **0** |
+
+- **`core-assistant` non è girato in questo lancio.** Il log dice `:core-assistant:testDebugUnitTest UP-TO-DATE`: il giro
+  3 non tocca né `core-assistant` né l'engine, e Gradle ha riusato i risultati di un lancio precedente con gli stessi
+  input. I 132 riepiloghi XML di quel modulo sono delle 19:33 dello stesso giorno, prima dell'inizio della suite. I
+  numeri della riga sono quelli. Per lo stesso motivo `ResearchSchedulerTest` qui non è girata.
+- I riepiloghi di `feature-assistant` (78) e di `app` (16) sono tutti scritti da questo lancio.
+- In `feature-assistant` ci sono 11 prove in più rispetto al § 18.6.4 (503 → 514):
+  - 2 in `ComposerUnderVeilTest`;
+  - 3 in `ComposerLandscapeKeyboardTest`;
+  - 2 in `HistoryRetryTest`;
+  - 2 in `PlusSignInkTest`;
+  - 1 in `FreeOnlyEverywhereTest`;
+  - 1 in `PlusMenuChatKeyTest` (da 2 a 3).
+
+Gli APK, copiati in `D:\pampai-build\aria-android\qa-design3\apk\`:
+
+| Variante | File | Byte | SHA-256 |
+|---|---|---:|---|
+| debug | `app-debug-884415c.apk` | 140.403.448 | `7D52A3D454A8CC3F860A796383140C4054680712EC2AC75BDD3633DFF97A24B8` |
+| prova, R8 | `app-prova-884415c.apk` | 19.211.659 | `1856602A4D75A1FAFE06547FD2AFEE5E6D3ED6EF5BCD1DF5D6B73616C7BCA52E` |
+
+Gli originali in `D:\pampai-build\aria-android\app\outputs\apk\` hanno gli stessi SHA-256. Non li ho installati da
+nessuna parte, e le cartelle `consegna-*` non le ho toccate.
+
+#### 18.7.5 Punti aperti
+
+- **Il telefono in orizzontale con la tastiera: il campo non può uscire tutto dal velo.** Misure dalla cattura 56
+  (emulatore, 2400×1080 px a 420 dpi, cioè 2,625 px per dp): barra di stato 24 dp, riga dei tasti fino a 70 dp, velo fino
+  a circa 134 dp, tastiera da 150 dp e fondo del composer a 142 dp. Sotto il velo restano circa 8 dp: non ci sta
+  nemmeno il campo di una riga (48 dp).
+  - Il campo tiene una riga: va da 94 a 142 dp, e la riga di testo da 106 a 130 dp, cioè da 0,78 a 1,3 altezze di tasto
+    sotto la riga dei tasti. Lì, secondo il profilo dell'engine, il velo è al massimo il 5 % e la sfocatura sotto 0,2 dp
+    (`GlassScrollEdgeShader.kt`: curva `Photo` e `SoftBlur`; l'engine dichiara il contrasto del testo «pieno da 0,95 H»).
+    La riga che si scrive quindi si legge, ma non è «fuori dal velo». Prima del giro 2 il campo saliva fino a dietro i
+    tasti.
+  - Con una pillola (40 dp più 8) la pillola va da circa 46 a 86 dp: nella parte più densa del velo, accanto alla riga
+    dei tasti ma non sotto i tasti (nella cattura il composer comincia a circa 90 dp dal bordo sinistro, il tasto Indietro
+    finisce a 62). Si tocca, perché il velo non prende tocchi, ma si legge meno.
+  - Nell'app non c'è altro margine: il composer sta sopra la tastiera, e il campo e la pillola hanno già la misura
+    minima. Per toglierlo serve l'engine (§ 18.7.6). Da guardare sul telefono.
+- **Punto 4: non verificato sul dispositivo.** Robolectric non fa girare la sonda: la prova usa lo stile in evidenza come
+  leva. Da guardare al collaudo: il «+» con una foto scura dietro, nei due temi. La causa di D-A, dopo la correzione del
+  § 18.6.2, resta da trovare; il rimedio nell'app non ne dipende.
+- **Punto 3:** da una chat nuova a una conversazione esistente il menu resta aperto (vedi sopra).
+- **Punto 5, la tastiera che non scende:** dopo 600 ms il pannello si apre nello spazio che c'è, quindi può tornare la
+  striscia della cattura 57. È la scelta del giro 2, ora provata; nessun blocco.
+- **Ordine di TalkBack nel menu «+»**: resta aperto, chiesto all'engine come P-74.
+- Niente è stato provato su telefono, tablet o emulatore: era escluso da questo incarico.
+
+#### 18.7.6 Per l'engine
+
+- **Il velo sopra il composer con la tastiera aperta** (punto 1). L'overlay di `FluidScreen` si disegna sotto il velo
+  della barra (`engine/.../FluidScreen.kt:856-857`, e `:2015`). In orizzontale con la tastiera fra la fine del velo e la
+  tastiera restano pochi dp, e un composer non ci sta. Due strade possibili:
+  - un modo, per la schermata, di accorciare o spegnere il velo in alto mentre l'IME è aperto (o quando l'overlay lo
+    chiede);
+  - oppure un posto dell'overlay disegnato sopra il velo, per i controlli che devono restare nitidi.
+- **KDoc di `topOverlayInset`** (`FluidScreen.kt:851-853`), di `fluidTopBarChromeHeight` (`:2729-2730`) e di
+  `GlassFadeTail` (`:797`): dicono 61,6 dp, cioè 1,4 H con tasti da 44 dp. Con `FluidScrollEdgeDefaults.ControlHeight` =
+  46 dp il valore reso è 64,4 dp (la portata del profilo `Soft` è 1,4 H, `fadeTo`). Solo i commenti: il valore è quello
+  giusto da usare.
