@@ -1515,15 +1515,15 @@ class ChatViewModel @Inject constructor(
    * impostazioni: altrimenti la domanda difficile rigenerata "con Gemini" andrebbe al modello
    * profondo di default, non a quello che l'utente ha scelto.
    */
-  fun regenerate(message: Message, override: ProviderOverride? = null): kotlinx.coroutines.Job {
+  fun regenerate(message: Message, override: ProviderOverride? = null, rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite? = null): kotlinx.coroutines.Job {
     // Un tocco su «Riprova» (o «Rigenera», «Usa ‹servizio›») ferma il conto del riprovo da solo: parte adesso.
     retryClock.cancel()
     // § 4.2 · «Rigenera» o una variante ferma «Leggi».
     silenceReading("domanda")
-    return regenerateNow(message, override)
+    return regenerateNow(message, override, rewrite)
   }
 
-  private fun regenerateNow(message: Message, override: ProviderOverride? = null) = viewModelScope.launch {
+  private fun regenerateNow(message: Message, override: ProviderOverride? = null, rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite? = null) = viewModelScope.launch {
     val epoch = textPreparationGeneration
     val generation = runtime.requestGeneration
     if (message.conversationId != runtime.activeConversationId.value) return@launch
@@ -1550,6 +1550,8 @@ class ChatViewModel @Inject constructor(
       retryResearch = override == null && message.role == MessageRole.ASSISTANT && message.status != MessageStatus.DONE,
       source = if (sharedOrigin) SOURCE_SHARE else SOURCE_APP,
       shareConfirmed = false,
+      // F12.pampai.6b2 (§ 5.2): la variante e' solo una riga nel contesto in coda; il resto e' «Rigenera» di sempre.
+      rewrite = rewrite?.takeIf { message.role == MessageRole.ASSISTANT },
     )
     try {
       SendAdmission(engine::preflight).dispatch(request, {

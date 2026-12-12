@@ -615,6 +615,21 @@ class ConversationsRepository internal constructor(
     return removed
   }
 
+  /**
+   * F12.pampai.6b2 (§ 5.3) · Il testo della risposta [answerId] da riscrivere con una variante di «Rigenera ▾»: il testo
+   * salvato in Room (mai quello della UI). Null per una risposta che non e' finita bene, per un turno privato o di ricerca
+   * ([PRIVATE_OUTCOMES]) e per uno scambio col sigillo delle domande non fidate (`ExchangeRecordEntity.fence`): li' va solo
+   * la riga della variante.
+   */
+  suspend fun rewriteSourceOf(conversationId: Long, answerId: Long): String? {
+    val answer = messageDao.get(answerId) ?: return null
+    if (answer.conversationId != conversationId || answer.role != MessageRole.ASSISTANT.name) return null
+    if (answer.status != MessageStatus.DONE.name || answer.text.isBlank()) return null
+    if (runDao.listByConversation(conversationId).any { it.messageId == answerId && it.outcome in PRIVATE_OUTCOMES }) return null
+    if (db.exchangeRecords().listByMessages(listOf(answerId)).any { it.fence != null }) return null
+    return answer.text
+  }
+
   /** Read text/arguments are staged in memory until the enclosing turn privacy transaction accepts them.
    * Writes continue to reserve and settle immediately through OperationLedger. */
   internal suspend fun acceptRead(conversationId: Long, lineage: String, messageId: Long, attempt: String,

@@ -272,6 +272,8 @@ fun ChatRoute(
       reading = reading,
       onRead = viewModel::readAloud,
       onStopReading = viewModel::stopReading,
+      // § 5 · Le varianti fanno una versione nuova: si va in fondo a vederla nascere, come «Rigenera».
+      onRewrite = { message, rewrite -> viewModel.regenerate(message, rewrite = rewrite); scroll.revealLatest() },
       locked = locked,
       versionsLocked = versionsLocked,
       onOpenKeys = { currentOnOpenKeys() },

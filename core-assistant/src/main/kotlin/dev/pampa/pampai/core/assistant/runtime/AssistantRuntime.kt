@@ -92,6 +92,12 @@ data class AssistantRequest(
   val source: String = "app",
   /** Conferma esplicita dell'utente per una domanda arrivata da «Condividi»: se falso, niente dopo-turno. */
   val shareConfirmed: Boolean = false,
+  /**
+   * F12.pampai.6b2 (§ 5.2) · La variante di «Rigenera ▾» ([AnswerRewrite]), solo con [Anchor.Regenerate]: una riga nel
+   * contesto in coda e la risposta di prima riletta da Room. Modello, livello e `strictToolExecution` restano quelli di
+   * «Rigenera».
+   */
+  val rewrite: AnswerRewrite? = null,
 )
 
 /** Cosa e' successo a un ascolto che non ha prodotto una domanda: la barra decide cosa fare. */

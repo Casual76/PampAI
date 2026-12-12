@@ -320,7 +320,7 @@ internal fun AssistantMessage(
   val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = remember(text) { liftPreview(text) }) else null
   val regenerateController = if (settled && !local) rememberFluidContextMenu(actions = {
     if (retry) listOf(FluidContextAction("Riprova", Icons.Rounded.Refresh) { actions.onRegenerate(message) }) + askOthersMenu(message, answering, actions)
-    else regenerateMenu(message, answering, actions)
+    else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
   }) else null
   val haptics = LocalFluidHaptics.current
   // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un

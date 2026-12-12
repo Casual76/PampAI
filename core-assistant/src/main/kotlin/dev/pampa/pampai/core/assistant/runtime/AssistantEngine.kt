@@ -785,10 +785,15 @@ class AssistantEngine @Inject constructor(
       // Da bloccato nessuna app collegata, ne' nel prompt ne' in coda.
       reachableApps = if (locked) emptyList() else catalog.reachableApps,
       loadedTools = conversation.loadedTools.filter { registry.find(it) != null },
+      // F12.pampai.6b2 (§ 5.2, § 5.3): la variante di «Rigenera ▾» e la risposta da riscrivere, in coda.
+      rewrite = request.rewrite,
+      rewriteSource = rewriteSourceFor(run, begun),
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
-    val strippedTurnContextText = PromptBuilder.stripMemoryFromTurnContext(turnContextText)
+    // F12.pampai.6b2 (§ 5.3): il contesto che resta nella storia si ricostruisce senza ricordi e senza la risposta da
+    // riscrivere; senza variante e' identico a `stripMemoryFromTurnContext(turnContextText)` (RewritePromptTest).
+    val strippedTurnContextText = PromptBuilder.strippedTurnContext(promptContext)
     val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
     // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
     // passando dal pre-router.
@@ -952,6 +957,23 @@ class AssistantEngine @Inject constructor(
     if (!repaired.repaired) return result
     if (exchange.answer == result.answer) conversation.exchanges[base] = exchange.copy(answer = repaired.text, chips = repaired.chips)
     return result.copy(answer = repaired.text, chips = repaired.chips)
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 5.3) · La risposta di prima per una variante di «Rigenera ▾»: dal testo salvato in Room
+   * ([ConversationsRepository.rewriteSourceOf]), mai dalla UI. Null senza variante, per un turno privato o di ricerca, o
+   * per uno scambio col sigillo: allora va solo la riga della variante.
+   */
+  private suspend fun rewriteSourceFor(run: AnswerRun, begun: BegunTurn): String? {
+    if (run.request.rewrite == null) return null
+    val anchor = run.anchor as? Anchor.Regenerate ?: return null
+    return try {
+      conversations.rewriteSourceOf(begun.conversationId, anchor.replacing)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      null
+    }
   }
 
   /**

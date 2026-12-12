@@ -101,6 +101,8 @@ internal class AnswerActions(
   val onRead: (Message) -> Unit = {},
   /** «Ferma la lettura». */
   val onStopReading: () -> Unit = {},
+  /** F12.pampai.6b2 (§ 5) · Una variante di «Rigenera ▾»: «Più breve», «Più dettagliata», «Più semplice», «Più formale». */
+  val onRewrite: (Message, dev.pampa.pampai.core.assistant.runtime.AnswerRewrite) -> Unit = { _, _ -> },
 )
 
 /**
@@ -201,10 +203,18 @@ internal fun regenerateMenu(
   message: Message,
   answering: ProviderId?,
   actions: AnswerActions,
+  /** § 5.4 · Una risposta della ricerca nelle fonti: la domanda ripartirebbe dalla ricerca, che non legge il contesto in coda. */
+  research: Boolean = false,
 ): List<FluidContextAction> {
   val again = FluidContextAction("Di nuovo", Icons.Rounded.Refresh) { actions.onRegenerate(message) }
-  return listOf(again) + askOthersMenu(message, answering, actions)
+  val variants = if (research) emptyList() else dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.entries.map { rewrite ->
+    FluidContextAction(rewrite.label) { actions.onRewrite(message, rewrite) }
+  }
+  return listOf(again) + variants + askOthersMenu(message, answering, actions)
 }
+
+/** § 5.4 · Il passaggio di una risposta della ricerca nelle fonti (`AssistantEngine.answerResearch`, `acceptResearch`). */
+internal const val RESEARCH_OUTCOME = "research"
 
 /** La sezione «Chiedi a ‹servizio›» di [regenerateMenu] e del menu di «Riprova». */
 internal fun askOthersMenu(message: Message, answering: ProviderId?, actions: AnswerActions): List<FluidContextAction> {
@@ -319,7 +329,7 @@ private fun AnswerButtons(
     }
     when {
       retry -> RetryAction(message, answering, actions)
-      !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions) }, enabled = !actions.locked)
+      !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME) }, enabled = !actions.locked)
     }
     if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, { actions.onShare(message) }, modifier = Modifier.testTag(SHARE_TAG))
     if (!retry && hasText) MoreActionsButton { answerMenu(message, actions) }
