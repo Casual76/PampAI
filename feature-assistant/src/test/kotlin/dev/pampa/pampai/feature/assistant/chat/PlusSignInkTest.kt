@@ -29,8 +29,10 @@ import org.robolectric.annotation.GraphicsMode
  * e da' al suo contenuto l'inchiostro chiaro (`GlassInkContent`). Il segno deve prendere quell'inchiostro.
  *
  * Robolectric non fa girare la sonda del vetro. Per avere un vetro che da' al contenuto un colore diverso dal tema, la prova
- * usa lo stile in evidenza ([FluidGlassButtonStyle.Prominent]), che da' all'etichetta l'inchiostro della tinta: e' la
- * stessa strada (`FluidGlassButtonInk`) del giro chiaro/scuro. Il riferimento e' un tasto di vetro uguale, nello stesso tema.
+ * usa lo stile in evidenza con una tinta scura ([FluidGlassButtonStyle.Prominent]), che da' all'etichetta l'inchiostro
+ * chiaro: e' la stessa strada (`FluidGlassButtonInk`, `GlassInkContent`) del giro chiaro/scuro. Con la tinta di serie (la
+ * primaria, chiara sul lato chiaro) l'inchiostro scelto e' scuro come quello del tema, e la prova non distinguerebbe. Il
+ * riferimento e' un tasto di vetro uguale, nello stesso tema.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -45,7 +47,7 @@ class PlusSignInkTest {
     var theme = Color.Unspecified
     var glass = Color.Unspecified
     rule.setContent {
-      CompositionLocalProvider(LocalFluidGlassButtonStyle provides FluidGlassButtonStyle.Prominent) {
+      CompositionLocalProvider(LocalFluidGlassButtonStyle provides FluidGlassButtonStyle.Prominent(DarkTint)) {
         Box {
           ComposerTestHost(composerChat(1L), draft)
           PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
@@ -75,5 +77,10 @@ class PlusSignInkTest {
     rule.waitForIdle()
     val sign = rule.onNodeWithTag(PLUS_SIGN_TAG, useUnmergedTree = true).fetchSemanticsNode().config[PlusSignInk]
     assertEquals(theme, sign)
+  }
+
+  private companion object {
+    /** Una tinta scura inventata: sul vetro tinto con lei l'engine sceglie l'inchiostro chiaro. */
+    val DarkTint = Color(0xFF1A1A66)
   }
 }

@@ -252,8 +252,11 @@ class ComposerPopoverTest {
     show(lift = 0)
     fun bar() = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     val density = rule.density.density
-    val top = bar().top / density
-    rule.runOnIdle { raised.intValue = (top - 100f).toInt() }
+    // Giro 3, punto 1: il campo non sale piu' sotto il velo della barra in alto (`topOverlayInset`, 110,4 dp qui), quindi
+    // con il bordo a 100 dp dall'alto le quattro righe non ci sono piu': il campo ne tiene una, alta 48 dp, e il resto
+    // della bozza scorre dentro. Si porta il fondo della barra a 148 dp.
+    val bottom = bar().bottom / density
+    rule.runOnIdle { raised.intValue = (bottom - 148f).toInt() }
     rule.waitForIdle()
     val raisedBar = bar()
     assertTrue("barra alzata: ${raisedBar.top / density} dp", raisedBar.top / density in 95f..105f)
