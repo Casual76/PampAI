@@ -10,6 +10,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -18,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -77,7 +80,10 @@ internal fun RuntimePermissionRow(title: String, why: String, permissions: List<
   FluidListRow(
     title = title,
     subtitle = "$state · $why",
-    meta = if (openSettings) "Gestisci" else "Consenti",
+    meta = if (openSettings) "Gestisci" else null,
+    // F6b1, giro 2, punto 9 (N-6, cattura 83): «Consenti» era il `meta` grigio della riga e non sembrava un'azione. E' l'azione
+    // della riga: il colore d'accento e il peso dei comandi. «Gestisci» porta fuori dall'app e resta un'indicazione.
+    badge = if (openSettings) null else ({ PermissionAction(ALLOW_ACTION) }),
     onClick = {
       if (openSettings) {
         runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
@@ -85,6 +91,20 @@ internal fun RuntimePermissionRow(title: String, why: String, permissions: List<
         launcher.launch(permissions.toTypedArray())
       }
     },
+  )
+}
+
+/** L'etichetta dell'azione di una riga dei permessi. */
+internal const val ALLOW_ACTION = "Consenti"
+
+@Composable
+private fun PermissionAction(text: String) {
+  Text(
+    text,
+    style = MaterialTheme.typography.labelLarge,
+    fontWeight = FontWeight.SemiBold,
+    color = MaterialTheme.colorScheme.primary,
+    maxLines = 1,
   )
 }
 
