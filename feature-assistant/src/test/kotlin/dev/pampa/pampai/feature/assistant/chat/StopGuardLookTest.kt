@@ -83,7 +83,9 @@ class StopGuardLookTest {
     assertTrue("Aria al lavoro: Stop", shows("Ferma"))
     ui = ui.copy(live = null)
     rule.mainClock.advanceTimeBy(1_000)
-    assertTrue("Aria ha finito: microfono", shows("Parla"))
+    // Aria ha finito: lo Stop tenuto dopo l'invio non resta (torna il tasto di sempre: il microfono, o Invia).
+    assertFalse("Aria ha finito: niente Stop", shows("Ferma"))
+    assertTrue(shows("Parla") || shows("Invia"))
   }
 
   /** F12.pampai.6b2 (D-H) · Se lo stato al lavoro non arriva mai alla chat, lo Stop dura al piu' SENT_HOLD_MS. */

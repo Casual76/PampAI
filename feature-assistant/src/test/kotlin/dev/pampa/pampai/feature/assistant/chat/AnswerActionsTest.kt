@@ -1,0 +1,326 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.db.Version
+import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.6b2 (§ 1, § 7.1, § 9.1, § 9.6) · La riga delle azioni a richiesta su ogni risposta riuscita, i menu di
+ * «Rigenera ▾», di «⋯» e della pressione lunga, le azioni di TalkBack, il contrasto delle icone, «Seleziona testo».
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+class AnswerActionsTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+  private fun show(f: ChatVmFixture) {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = { chips += it }, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+        }
+      }
+    }
+    rule.waitForIdle()
+  }
+
+  private val chips = mutableListOf<AnswerChip>()
+
+  private fun chat(vararg answers: String): List<Message> = answers.flatMapIndexed { i, text ->
+    listOf(
+      ChatVmFixture.question(100L + i * 2, "Domanda $i").copy(parentId = if (i == 0) null else 99L + i * 2),
+      ChatVmFixture.answer(101L + i * 2, 100L + i * 2, text),
+    )
+  }
+
+  private fun rows() = rule.onAllNodesWithTag(ANSWER_ACTIONS_TAG, useUnmergedTree = true).fetchSemanticsNodes()
+
+  /** Le etichette dei tasti della riga aperta, nell'ordine. */
+  private fun buttons(): List<String> = rule.onNodeWithTag(ANSWER_ACTIONS_TAG, useUnmergedTree = true).fetchSemanticsNode().children
+    .mapNotNull { it.config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull() }
+
+  /**
+   * Il tocco sul testo della risposta, nell'albero non unito: il nodo unito della bolla comprende anche la riga aperta, e il
+   * suo centro puo' cadere su un tasto.
+   */
+  private fun tapAnswer(text: String) {
+    rule.onNodeWithText(text, substring = true, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+  }
+
+  /** § 9.1.1 · Nessuna riga a riposo; un tocco sull'ultima mostra Copia, Rigenera, Condividi e Altre azioni; frecce, «Riprova» e «Dettagli» restano. */
+  @Test
+  fun rowHiddenUntilTapEvenOnLast() {
+    val f = ChatVmFixture(context)
+    val versioned = ChatVmFixture.answer(103, 102, "Seconda risposta, con due versioni.").copy(version = Version(1, 2, null, 105))
+    f.messages.value = chat("Prima risposta, riuscita.") + listOf(ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L), versioned)
+    show(f)
+    assertTrue("nessuna riga a riposo", rows().isEmpty())
+    assertTrue("le frecce delle versioni restano", rule.onAllNodes(hasText("2", substring = true) and hasText("/", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+    tapAnswer("Seconda risposta")
+    assertEquals(listOf(COPY_LABEL, REGENERATE_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
+  }
+
+  @Test
+  fun failedAnswerKeepsRetryAndDetails() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Risposta riuscita.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "", status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK),
+    )
+    show(f)
+    rule.onNodeWithText("Riprova").assertExists()
+    rule.onNodeWithText("Dettagli").assertExists()
+    assertTrue("Condividi anche sotto una fallita", rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+  }
+
+  /** § 9.1.2 · Il tocco apre, il secondo chiude, un'altra risposta prende la riga; una domanda nuova o un'altra conversazione la chiudono. */
+  @Test
+  fun tapMovesAndClosesTheRow() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
+    show(f)
+    tapAnswer("Prima risposta")
+    assertEquals(1, rows().size)
+    tapAnswer("Prima risposta")
+    assertTrue(rows().isEmpty())
+    tapAnswer("Prima risposta")
+    tapAnswer("Seconda risposta")
+    assertEquals("una riga sola", 1, rows().size)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.", "Terza risposta.")
+    rule.waitForIdle()
+    assertTrue("una domanda nuova la chiude", rows().isEmpty())
+    tapAnswer("Terza risposta")
+    assertEquals(1, rows().size)
+    f.showConversation(2L)
+    rule.waitForIdle()
+    f.showConversation(1L)
+    rule.waitForIdle()
+    assertTrue("cambiando conversazione si azzera", rows().isEmpty())
+  }
+
+  /** § 9.1.3 · Un tocco su un chip fa solo la sua cosa: niente riga. */
+  @Test
+  fun chipTapOpensNoRow() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "Ecco il meteo.").copy(chips = listOf(AnswerChip("apri", "Meteo"))),
+    )
+    show(f)
+    rule.onNodeWithText("Apri Meteo", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(AnswerChip("apri", "Meteo")), chips)
+    assertTrue(rows().isEmpty())
+  }
+
+  /** § 9.1.4 · La pressione lunga su una risposta di prima apre il menu, senza aprire la riga; mai mentre Aria scrive. */
+  @Test
+  fun longPressOpensTheMenu() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
+    show(f)
+    rule.onNodeWithText("Prima risposta", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
+    rule.onNodeWithText(SELECT_TEXT_LABEL).assertExists()
+    assertTrue(rows().isEmpty())
+  }
+
+  @Test
+  fun noMenuWhileAriaWrites() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "Sto scrivendo la risposta", status = MessageStatus.STREAMING),
+    )
+    f.runtimeState.value = AssistantState.Answering("Domanda 1", "Sto scrivendo la risposta", ProviderId.GROQ)
+    show(f)
+    rule.onNodeWithText("Sto scrivendo", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(COPY_PLAIN_LABEL).assertDoesNotExist()
+    assertTrue(rows().isEmpty())
+  }
+
+  /** § 9.1.5 · TalkBack: le azioni su ogni risposta finita, anche senza la riga. */
+  @Test
+  fun talkBackActionsWithoutTheRow() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
+    show(f)
+    val labels = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNodes()
+      .map { node -> node.config[SemanticsActions.CustomActions].map { it.label } }
+      .filter { COPY_PLAIN_LABEL in it }
+    assertEquals("su tutte e due le risposte", 2, labels.size)
+    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, REGENERATE_LABEL, SHARE_LABEL, SELECT_TEXT_LABEL))) }
+  }
+
+  /** § 9.1.6 · DC-4 e DC-3: nessun pollice e nessun «Pensa di più», nella pagina e nei menu aperti. */
+  @Test
+  fun noThumbsAndNoThinkMore() {
+    val f = ChatVmFixture(context)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
+    show(f)
+    val forbidden = listOf("Mi piace", "Non mi piace", "👍", "👎", "Pensa di più")
+    fun check(where: String) {
+      val nodes = rule.onAllNodes(SemanticsMatcher("tutti") { true }, useUnmergedTree = true).fetchSemanticsNodes()
+      val words = nodes.flatMap { node ->
+        node.config.getOrNull(SemanticsProperties.Text).orEmpty().map { it.text } +
+          node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+          node.config.getOrNull(SemanticsActions.CustomActions).orEmpty().map { it.label }
+      }
+      forbidden.forEach { word -> assertFalse("$where: «$word»", words.any { word in it }) }
+    }
+    check("a riposo")
+    tapAnswer("Seconda risposta")
+    check("riga aperta")
+    rule.onNodeWithTag(REGENERATE_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Di nuovo").assertExists()
+    check("menu di Rigenera")
+    rule.activity.onBackPressedDispatcher.onBackPressed()
+    rule.waitForIdle()
+    rule.onNodeWithTag(MORE_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
+    check("menu Altre azioni")
+  }
+
+  /**
+   * § 9.1.7 · Il colore delle icone dai colori del tema: almeno 4,5:1 sul fondale della chat, in chiaro e in scuro (e 7:1 sul
+   * colore dichiarato, il margine per l'antialiasing del tratto sottile). La misura sui pixel e' del collaudo.
+   */
+  @Test
+  fun iconContrastInBothThemes() {
+    val measured = HashMap<dev.antigravity.fluidengine.foundation.ThemeMode, Pair<androidx.compose.ui.graphics.Color, androidx.compose.ui.graphics.Color>>()
+    val modes = listOf(dev.antigravity.fluidengine.foundation.ThemeMode.LIGHT, dev.antigravity.fluidengine.foundation.ThemeMode.DARK)
+    rule.setContent {
+      modes.forEach { mode ->
+        PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) {
+          measured[mode] = answerActionTint(enabled = true) to chatBackground()
+        }
+      }
+    }
+    rule.waitForIdle()
+    modes.forEach { mode ->
+      val (tint, background) = measured.getValue(mode)
+      val ratio = contrastRatio(tint.compositeOver(background), background)
+      assertTrue("$mode: $ratio", ratio >= 7.0)
+    }
+  }
+
+  /** § 9.1.8 · Un comando rapido non ha Rigenera; con Aria al lavoro altrove Rigenera e' spento, Copia no. */
+  @Test
+  fun quickCommandHasNoRegenerate() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Timer di 10 minuti avviato.")
+    f.runs.value = listOf(localRun(101))
+    show(f)
+    tapAnswer("Timer di 10 minuti")
+    assertEquals(listOf(COPY_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
+  }
+
+  @Test
+  fun busyElsewhereDisablesRegenerate() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.")
+    show(f)
+    tapAnswer("Prima risposta")
+    // Aria lavora per l'overlay: la chat non lo mostra, ma «Rigenera» aspetta.
+    f.track.value = f.track.value.copy(owner = dev.pampa.pampai.core.assistant.runtime.LiveOwner(dev.pampa.pampai.core.assistant.tools.Surface.SESSION, null))
+    f.runtimeState.value = AssistantState.Working("Altro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    rule.waitForIdle()
+    val regenerate = rule.onNodeWithTag(REGENERATE_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    assertTrue("Rigenera spento", SemanticsProperties.Disabled in regenerate.config)
+    val copy = rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    assertFalse("Copia acceso", SemanticsProperties.Disabled in copy.config)
+  }
+
+  /** § 9.2.9 · Copia: negli appunti `message.text` identico; Copia come testo semplice: il testo senza Markdown, il codice intero. */
+  @Test
+  fun copyAndPlainCopy() {
+    val text = "Usa **sempre** `np.array([[1, 2]])`:\n\n- uno\n- due"
+    val f = ChatVmFixture(context)
+    f.messages.value = chat(text)
+    show(f)
+    tapAnswer("Usa")
+    rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(text, clipboard())
+    rule.onNodeWithTag(MORE_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText(COPY_PLAIN_LABEL).performClick()
+    rule.waitForIdle()
+    assertEquals("Usa sempre np.array([[1, 2]]):\n- uno\n- due", clipboard())
+  }
+
+  /** § 9.6 · «Seleziona testo»: il foglio col testo salvato selezionabile (`[[1, 2]]` visibile, nessun U+2060); «Copia tutto». */
+  @Test
+  fun selectTextSheetShowsSavedText() {
+    val text = "Il codice `np.array([[1, 2]])` resta intero."
+    val f = ChatVmFixture(context)
+    f.messages.value = chat(text)
+    show(f)
+    rule.onNodeWithText("Il codice", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
+    rule.waitForIdle()
+    val shown = rule.onNodeWithTag(SELECT_TEXT_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    val all = rule.onAllNodes(hasText("[[1, 2]]", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+    assertTrue("il codice in linea si vede intero nel foglio (${shown.id})", all.isNotEmpty())
+    assertFalse(all.any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { AriaMarkdown.WordJoiner in it.text } })
+    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(text, clipboard())
+  }
+
+  private fun clipboard(): String =
+    (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+
+  private fun localRun(messageId: Long) = Run(
+    id = 1, conversationId = 1, messageId = messageId, startedAtMillis = 1, finishedAtMillis = 2, steps = 0, provider = null,
+    routerModel = null, chatModel = null, deepModel = null, tierReached = null, groups = emptyList(), promptTokens = null,
+    completionTokens = null, costUsd = null, waitedSeconds = 0, tools = emptyList(), outcome = LOCAL_OUTCOME, error = null,
+    contextTokens = null, contextWindow = null,
+  )
+}

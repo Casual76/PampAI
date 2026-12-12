@@ -134,7 +134,8 @@ class UiCorrectionsTest {
     answer.assertIsFocused()
     answer.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
     rule.waitForIdle()
-    listOf("Copia", "Condividi", "Rigenera").forEach { label ->
+    // F12.pampai.6b2 (§ 1.4): «Rigenera» si chiama per TalkBack col menu che apre.
+    listOf(COPY_LABEL, SHARE_LABEL, REGENERATE_LABEL).forEach { label ->
       rule.onNodeWithContentDescription(label, useUnmergedTree = true).assertExists().assertIsDisplayed()
     }
   }

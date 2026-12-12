@@ -1,0 +1,360 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SelectAll
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
+import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
+import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
+import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
+import dev.antigravity.fluidengine.ui.fluid.fluidPressable
+import dev.antigravity.fluidengine.ui.fluid.icons.ContentCopy
+import dev.antigravity.fluidengine.ui.fluid.icons.ExpandMore
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.fluid.icons.MoreHoriz
+import dev.antigravity.fluidengine.ui.fluid.icons.Share
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
+import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.Run
+import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
+
+/**
+ * Cosa si puo' fare con una risposta: callback e stato della conversazione, in un oggetto solo.
+ * Prima erano dieci parametri, e ogni azione nuova rompeva ogni chiamata (anche negli screenshot).
+ *
+ * @param regenerateWith i servizi con una chiave verificata, per «Chiedi a…» ([askOthers]).
+ * @param locked Aria sta lavorando, qui o altrove: "rigenera" aspetta, perche' partirebbe fermando
+ *   il lavoro in corso (anche quello dell'overlay).
+ * @param versionsLocked Aria sta lavorando su questa conversazione: le frecce aspettano, perche' la
+ *   domanda in corso si attacca al ramo di adesso.
+ */
+@Stable
+internal class AnswerActions(
+  val onResolve: (Long, Boolean) -> Unit = { _, _ -> },
+  val onChip: (AnswerChip) -> Unit = {},
+  val onRegenerate: (Message) -> Unit = {},
+  val onRegenerateWith: (Message, ProviderId) -> Unit = { _, _ -> },
+  val onCopy: (Message) -> Unit = {},
+  val onShare: (Message) -> Unit = {},
+  val onVersion: (Long) -> Unit = {},
+  val onDetails: (FluidFailureReport) -> Unit = {},
+  val onUndoMemory: (Long, String) -> Unit = { _, _ -> },
+  val onAnswerMemory: (Long, String, Boolean) -> Unit = { _, _, _ -> },
+  val onOpenMemory: () -> Unit = {},
+  val regenerateWith: List<ProviderId> = emptyList(),
+  val locked: Boolean = false,
+  val versionsLocked: Boolean = locked,
+  /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
+  val onOpenKeys: () -> Unit = {},
+  /** Il servizio da proporre con «Usa ‹servizio›» per un fallimento e i servizi gia' provati ([alternativeProvider]). */
+  val alternativeFor: (AriaFailure?, List<ProviderId>) -> ProviderId? = { _, _ -> null },
+  /** «Annulla» sotto il conto del riprovo da solo. */
+  val onCancelAutoRetry: () -> Unit = {},
+  /** F12.pampai.6b1 (§ 4.2) · I passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]). */
+  val runSteps: (Run) -> List<AiStatusStep> = { run -> ChatSteps.fromRun(run) { null } },
+  /** F12.pampai.6b2 (§ 2.2) · «Copia come testo semplice». */
+  val onCopyPlain: (Message) -> Unit = {},
+  /** F12.pampai.6b2 (§ 7.1) · «Seleziona testo»: il foglio col testo selezionabile (ripiego di P-43). */
+  val onSelectText: (Message) -> Unit = {},
+  /** F12.pampai.6b2 (§ 1.2) · La chat ha almeno una risposta finita: «Condividi» c'e'. */
+  val canShare: Boolean = true,
+)
+
+/**
+ * F12.pampai.6b2 (§ 1.5, G4 della `.6a`) · L'alfa di `onSurface` per le icone sotto la risposta: la piu' bassa che tiene il
+ * colore dichiarato ad almeno [target] sul fondale della chat, mai sotto [floor]. [target] e' 7:1 e non il 4,5:1 del
+ * criterio [O]: il tratto delle icone e' sottile, e l'antialiasing ne schiarisce i pixel; con 7:1 sul colore dichiarato il
+ * pixel piu' scuro del tratto resta sopra il 4,5:1 (si misura nel collaudo, § 10.2 passo A1 e § 10.3 passo B5).
+ */
+internal fun answerActionAlpha(onSurface: Color, background: Color, target: Double = 7.0, floor: Float = 0.72f): Float {
+  var alpha = floor
+  while (alpha < 1f && contrastRatio(onSurface.copy(alpha = alpha).compositeOver(background), background) < target) alpha += 0.02f
+  return alpha.coerceAtMost(1f)
+}
+
+/** Il rapporto di contrasto WCAG fra due colori opachi. */
+internal fun contrastRatio(a: Color, b: Color): Double {
+  val la = a.luminance().toDouble()
+  val lb = b.luminance().toDouble()
+  return (maxOf(la, lb) + 0.05) / (minOf(la, lb) + 0.05)
+}
+
+/** Il fondale della chat (`ChatRoute`, la sorgente del vetro): quello contro cui si misura il contrasto delle icone. */
+@Composable
+internal fun chatBackground(): Color = MaterialTheme.colorScheme.surfaceContainerLowest
+
+/** Il colore delle icone sotto la risposta: `onSurface` con l'alfa di [answerActionAlpha]; spento, 0,38 come l'engine. */
+@Composable
+internal fun answerActionTint(enabled: Boolean): Color {
+  val onSurface = MaterialTheme.colorScheme.onSurface
+  return if (enabled) onSurface.copy(alpha = answerActionAlpha(onSurface, chatBackground())) else onSurface.copy(alpha = 0.38f)
+}
+
+/**
+ * F12.pampai.6b2 (§ 1.5) · Un tasto sotto la risposta: bersaglio di 48 dp come `FluidSmallAction` dell'engine, ma l'icona
+ * di 20 dp (non 18) e il colore di [answerActionTint] (non `onSurfaceVariant`, circa 3:1 sul fondale della chat). La nota per
+ * l'engine: `FluidSmallAction` senza colore ne' misura (ACT:43–63).
+ */
+@Composable
+internal fun AnswerAction(
+  icon: androidx.compose.ui.graphics.vector.ImageVector,
+  description: String,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  trailing: (@Composable () -> Unit)? = null,
+) {
+  val tint = answerActionTint(enabled)
+  Box(
+    modifier = modifier
+      .size(48.dp)
+      .fluidPressable(onClick = onClick, enabled = enabled, role = Role.Button, haptic = null)
+      .semantics { contentDescription = description },
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp).semantics { answerActionTintKey = tint })
+    trailing?.invoke()
+  }
+}
+
+/** Il colore dell'icona di un [AnswerAction], per le prove del contrasto. */
+internal val AnswerActionTint = androidx.compose.ui.semantics.SemanticsPropertyKey<Color>("AnswerActionTint")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.answerActionTintKey by AnswerActionTint
+
+/**
+ * F12.pampai.6b2 (§ 1.2) · **Rigenera ▾**: l'icona e una freccina accanto, e il tocco apre il menu delle varianti
+ * ([regenerateMenu]). Non `FluidSplitButton`: e' una capsula di vetro da barra, troppo pesante sotto una risposta.
+ */
+@Composable
+internal fun RegenerateMenuButton(actions: () -> List<FluidContextAction>, enabled: Boolean) {
+  val menu = rememberFluidContextMenu(actions = actions)
+  AnswerAction(
+    icon = Icons.Rounded.Refresh,
+    description = REGENERATE_LABEL,
+    onClick = { menu.open() },
+    enabled = enabled,
+    modifier = Modifier.fluidContextMenuAnchor(menu).testTag(REGENERATE_TAG),
+    trailing = {
+      Icon(
+        FluidIcons.ExpandMore, contentDescription = null, tint = answerActionTint(enabled),
+        modifier = Modifier.size(12.dp).offset(x = 12.dp, y = 8.dp),
+      )
+    },
+  )
+}
+
+/** F12.pampai.6b2 (§ 1.3) · **⋯**: apre lo stesso menu della pressione lunga ([answerMenu]). */
+@Composable
+internal fun MoreActionsButton(actions: () -> List<FluidContextAction>) {
+  val menu = rememberFluidContextMenu(actions = actions)
+  AnswerAction(FluidIcons.MoreHoriz, MORE_LABEL, onClick = { menu.open() }, modifier = Modifier.fluidContextMenuAnchor(menu).testTag(MORE_TAG))
+}
+
+/**
+ * F12.pampai.6b2 (§ 5.1) · Le voci di **Rigenera ▾**: «Di nuovo» e, con due o piu' servizi pronti, una sezione «Chiedi a
+ * ‹servizio›» per ogni altro servizio ([askOthers]); con piu' di tre, una voce sola con i servizi come sottomenu.
+ */
+internal fun regenerateMenu(
+  message: Message,
+  answering: ProviderId?,
+  actions: AnswerActions,
+): List<FluidContextAction> {
+  val again = FluidContextAction("Di nuovo", Icons.Rounded.Refresh) { actions.onRegenerate(message) }
+  return listOf(again) + askOthersMenu(message, answering, actions)
+}
+
+/** La sezione «Chiedi a ‹servizio›» di [regenerateMenu] e del menu di «Riprova». */
+internal fun askOthersMenu(message: Message, answering: ProviderId?, actions: AnswerActions): List<FluidContextAction> {
+  if (actions.regenerateWith.size < 2) return emptyList()
+  val others = actions.regenerateWith.filter { it != answering }
+  if (others.isEmpty()) return emptyList()
+  val entries = others.map { provider -> FluidContextAction("Chiedi a ${provider.label}", Icons.Rounded.SwapHoriz) { actions.onRegenerateWith(message, provider) } }
+  return if (entries.size > 3) {
+    listOf(FluidContextAction("Chiedi a un altro servizio", Icons.Rounded.SwapHoriz, startsSection = true, children = entries) {})
+  } else {
+    entries.mapIndexed { index, entry -> if (index == 0) entry.copy(startsSection = true) else entry }
+  }
+}
+
+/**
+ * I servizi per «Chiedi a…»: quelli con una chiave verificata, nell'ordine dell'utente; con «Solo modelli gratuiti» acceso
+ * solo quelli con un modello gratuito (PA-06, la regola di «Usa ‹servizio›» della `.6b1`, [alternativeProvider]).
+ */
+internal fun askableProviders(ready: List<ProviderId>, settings: AiSettings, catalogues: Map<ProviderId, ModelCatalogue>): List<ProviderId> =
+  ready.filter { !AiFreeOnly.applies(settings, it) || AiFreeOnly.limit(settings, catalogues[it]).chat != null }
+
+/**
+ * F12.pampai.6b2 (§ 1.3) · Le voci di **⋯** e della pressione lunga: Copia come testo semplice, Seleziona testo (finche' non
+ * c'e' P-43).
+ */
+internal fun answerMenu(message: Message, actions: AnswerActions): List<FluidContextAction> = listOf(
+  FluidContextAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) },
+  FluidContextAction(SELECT_TEXT_LABEL, Icons.Rounded.SelectAll) { actions.onSelectText(message) },
+)
+
+/**
+ * F12.pampai.6b2 (§ 1.4) · Le azioni di TalkBack di ogni risposta finita, anche senza la riga: chi usa TalkBack non deve
+ * passare dal tocco che apre la riga.
+ */
+internal fun answerAccessibilityActions(
+  message: Message,
+  hasText: Boolean,
+  regenerable: Boolean,
+  actions: AnswerActions,
+  openRegenerate: () -> Unit,
+): List<CustomAccessibilityAction> = buildList {
+  if (hasText) {
+    add(CustomAccessibilityAction(COPY_LABEL) { actions.onCopy(message); true })
+    add(CustomAccessibilityAction(COPY_PLAIN_LABEL) { actions.onCopyPlain(message); true })
+  }
+  if (regenerable && !actions.locked) add(CustomAccessibilityAction(REGENERATE_LABEL) { openRegenerate(); true })
+  if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
+  if (hasText) add(CustomAccessibilityAction(SELECT_TEXT_LABEL) { actions.onSelectText(message); true })
+}
+
+/**
+ * La riga sotto una risposta finita.
+ *
+ * F12.pampai.6b2 (§ 1.1, § 1.2) · Su una risposta riuscita: **Copia · Rigenera ▾ · Condividi · ⋯**, in una `FlowRow` coi
+ * bersagli uno accanto all'altro (`spacedBy(0.dp)`: al 200 % o su un telefono stretto la riga va a capo, una `Row` sforava).
+ * La mostra il tocco sulla risposta; le frecce delle versioni no, stanno sempre fuori ([versions]). Una risposta fallita,
+ * fermata o vuota ha sempre la sua riga: Copia (se c'e' del testo), «Riprova» in parole (col menu «Chiedi a…» con piu'
+ * servizi), Condividi e, se e' fallita, «Dettagli». Un comando rapido (o il kill switch) non si rigenera: rifarlo con il
+ * modello sarebbe un secondo timer.
+ */
+@Composable
+internal fun AnswerActionRow(
+  message: Message,
+  run: Run?,
+  text: String,
+  failed: Boolean,
+  retry: Boolean,
+  answering: ProviderId?,
+  /** Falso con la riga chiusa: restano solo le frecce delle versioni. */
+  open: Boolean,
+  onDetails: () -> Unit,
+  actions: AnswerActions,
+) {
+  if (!open && message.version == null) return
+  FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    message.version?.let { version -> VersionSwitcher(version, enabled = !actions.versionsLocked, onSelect = actions.onVersion) }
+    if (open) AnswerButtons(message, run, text, failed, retry, answering, onDetails, actions)
+  }
+}
+
+/** I tasti della riga, dopo le frecce: in un gruppo, cosi' le prove li trovano insieme ([ANSWER_ACTIONS_TAG]). */
+@Composable
+private fun AnswerButtons(
+  message: Message,
+  run: Run?,
+  text: String,
+  failed: Boolean,
+  retry: Boolean,
+  answering: ProviderId?,
+  onDetails: () -> Unit,
+  actions: AnswerActions,
+) {
+  FlowRow(Modifier.testTag(ANSWER_ACTIONS_TAG), horizontalArrangement = Arrangement.spacedBy(0.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
+    val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
+    val hasText = text.isNotBlank()
+    if (hasText) AnswerAction(FluidIcons.ContentCopy, COPY_LABEL, { actions.onCopy(message) }, modifier = Modifier.testTag(COPY_TAG))
+    when {
+      retry -> RetryAction(message, answering, actions)
+      !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions) }, enabled = !actions.locked)
+    }
+    if (actions.canShare) AnswerAction(FluidIcons.Share, SHARE_LABEL, { actions.onShare(message) }, modifier = Modifier.testTag(SHARE_TAG))
+    if (!retry && hasText) MoreActionsButton { answerMenu(message, actions) }
+    if (failed) {
+      Spacer(Modifier.width(4.dp))
+      FluidPillAction(Icons.Rounded.Info, "Dettagli", onClick = onDetails)
+    }
+  }
+}
+
+/**
+ * «Riprova» su una risposta fallita, fermata o vuota: la pillola in parole, che riprova subito; con piu' servizi il tocco
+ * apre il menu «Riprova» e «Chiedi a ‹servizio›». Niente varianti: non c'e' un testo da riscrivere.
+ */
+@Composable
+private fun RetryAction(message: Message, answering: ProviderId?, actions: AnswerActions) {
+  val others = askOthersMenu(message, answering, actions)
+  val menu = rememberFluidContextMenu(actions = {
+    listOf(FluidContextAction("Riprova", Icons.Rounded.Refresh) { actions.onRegenerate(message) }) + askOthersMenu(message, answering, actions)
+  })
+  val several = others.isNotEmpty()
+  FluidPillAction(
+    Icons.Rounded.Refresh, "Riprova",
+    onClick = if (several) ({ menu.open(); Unit }) else ({ actions.onRegenerate(message) }),
+    modifier = if (several) Modifier.fluidContextMenuAnchor(menu) else Modifier,
+    enabled = !actions.locked,
+  )
+}
+
+/**
+ * F12.pampai.6b2 (§ 1.3) · Il menu della pressione lunga solleva l'elemento: con una risposta di trenta righe la card
+ * sollevata copriva lo schermo. Oltre [LONG_ANSWER_CHARS] caratteri si solleva un'anteprima corta: le prime tre righe del
+ * testo semplice [O]. Le risposte brevi si sollevano intere, come gli altri menu dell'engine.
+ */
+internal fun liftPreview(text: String): (@Composable () -> Unit)? {
+  if (text.length <= LONG_ANSWER_CHARS) return null
+  val lines = AriaPlainText.of(text).lines().filter { it.isNotBlank() }.take(3).joinToString("\n")
+  return {
+    Box(Modifier.width(320.dp).padding(16.dp)) {
+      androidx.compose.material3.Text(
+        lines, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
+      )
+    }
+  }
+}
+
+/** Oltre questi caratteri il menu della pressione lunga solleva l'anteprima corta ([liftPreview]). */
+internal const val LONG_ANSWER_CHARS = 600
+
+internal const val COPY_LABEL = "Copia"
+internal const val COPY_PLAIN_LABEL = "Copia come testo semplice"
+internal const val REGENERATE_LABEL = "Rigenera: apre le varianti"
+internal const val SHARE_LABEL = "Condividi"
+internal const val MORE_LABEL = "Altre azioni"
+internal const val SELECT_TEXT_LABEL = "Seleziona testo"
+
+internal const val ANSWER_ACTIONS_TAG = "chat-answer-actions"
+internal const val COPY_TAG = "chat-answer-copy"
+internal const val REGENERATE_TAG = "chat-answer-regenerate"
+internal const val SHARE_TAG = "chat-answer-share"
+internal const val MORE_TAG = "chat-answer-more"

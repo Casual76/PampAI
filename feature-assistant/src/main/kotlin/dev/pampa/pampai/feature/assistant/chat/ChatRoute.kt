@@ -218,6 +218,12 @@ fun ChatRoute(
   }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
   val readyProviders = remember(state.settings.chatOrder, state.keys) { state.settings.chatOrder.filter { state.keys[it]?.verified == true } }
+  // F12.pampai.6b2 (§ 5.1) · «Chiedi a ‹servizio›»: con «Solo modelli gratuiti» acceso solo i servizi con un modello gratuito.
+  val askable = remember(readyProviders, state.settings, state.catalogues) { askableProviders(readyProviders, state.settings, state.catalogues) }
+  // § 1.2 · «Condividi» c'e' se la chat ha almeno una risposta finita.
+  val canShare = remember(state.messages) { state.messages.any { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.DONE && it.text.isNotBlank() } }
+  // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43).
+  var selecting by remember { mutableStateOf<Message?>(null) }
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
   // restano lo stesso oggetto (altrimenti ogni item della lista si ricomporrebbe per niente).
   val currentOnChip by rememberUpdatedState(onChip)
@@ -242,7 +248,7 @@ fun ChatRoute(
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
   val versionsLocked = state.live?.isBusy == true
-  val answerActions = remember(viewModel, scroll, readyProviders, locked, versionsLocked) {
+  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked) {
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
@@ -257,7 +263,10 @@ fun ChatRoute(
       onUndoMemory = viewModel::undoMemoryNotice,
       onAnswerMemory = viewModel::answerMemoryNotice,
       onOpenMemory = { currentOnOpenMemory() },
-      regenerateWith = readyProviders,
+      regenerateWith = askable,
+      onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
+      onSelectText = { message -> selecting = message },
+      canShare = canShare,
       locked = locked,
       versionsLocked = versionsLocked,
       onOpenKeys = { currentOnOpenKeys() },
@@ -513,6 +522,7 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
+  SelectTextSheet(message = selecting, onDismiss = { selecting = null })
   ModelStyleGuideSheet(
     visible = styleGuide,
     state = state,
