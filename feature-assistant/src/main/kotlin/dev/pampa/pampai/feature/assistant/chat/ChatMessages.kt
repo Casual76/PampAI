@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +44,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -128,10 +130,15 @@ internal fun LazyItemScope.EmptyGreeting(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
+        // F6b1, giro 2, punto 10 (N-10, cattura 121): la capsula Compact e' alta 40 dp e al 200 % la riga di testo e' alta
+        // quanto lei, cosi' le lettere toccavano il bordo. L'altezza minima segue la riga: una riga piu' 10 dp sopra e sotto.
+        val line = MaterialTheme.typography.bodyMedium.lineHeight
+        val chipHeight = if (line.isSp) with(LocalDensity.current) { line.toDp() } + 20.dp else 40.dp
         suggestions.forEach { suggestion ->
           FluidGlassButton(
             text = suggestion,
             onClick = { onSuggestion(suggestion) },
+            modifier = Modifier.heightIn(min = chipHeight).testTag(SUGGESTION_TAG),
             size = FluidGlassSize.Compact,
             grip = FluidPressGrip.YieldsToScroll,
           )
@@ -213,6 +220,9 @@ internal const val EDIT_QUESTION_TAG = "chat-edit-question"
 
 /** Il tag del saluto della chat vuota (D4: la sua riga e' alta almeno quanto la lista). */
 internal const val EMPTY_GREETING_TAG = "chat-empty-greeting"
+
+/** Un suggerimento della chat vuota. */
+internal const val SUGGESTION_TAG = "chat-suggestion"
 
 /**
  * Una domanda scritta mentre Aria lavorava, che aspetta il suo turno: la bolla della domanda, piu'

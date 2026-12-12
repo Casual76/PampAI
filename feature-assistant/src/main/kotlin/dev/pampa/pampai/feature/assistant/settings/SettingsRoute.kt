@@ -178,7 +178,9 @@ internal fun SettingsPageContent(
     if (hub) {
       item(key = "find-settings") {
         FluidSearchField(
-          query, onQueryChange = { query = it }, autoFocus = false, placeholder = "Cerca nelle impostazioni",
+          query, onQueryChange = { query = it }, autoFocus = false,
+          // F6b1, giro 2, punto 10 (N-10, cattura 126): al 200 % il segnaposto lungo diventava «Cerca nelle impostazi…».
+          placeholder = settingsSearchPlaceholder(androidx.compose.ui.platform.LocalDensity.current.fontScale),
           onSearch = { focus.clearFocus(); keyboard?.hide() },
           modifier = Modifier.fillMaxWidth().testTag("settings-search"),
         )
@@ -241,3 +243,10 @@ internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidLic
   url = "https://github.com/lobehub/lobe-icons",
   role = "I loghi dei modelli e dei servizi. I marchi appartengono ai rispettivi titolari.",
 )
+
+/**
+ * Il segnaposto della ricerca nelle impostazioni: intero finche' ci sta, «Cerca» con i caratteri grandi. Dal 130 % in su
+ * la frase intera non sta nel campo di un telefono stretto (360 dp) e finiva coi puntini (N-10).
+ */
+internal fun settingsSearchPlaceholder(fontScale: Float): String =
+  if (fontScale >= 1.3f) "Cerca" else "Cerca nelle impostazioni"
