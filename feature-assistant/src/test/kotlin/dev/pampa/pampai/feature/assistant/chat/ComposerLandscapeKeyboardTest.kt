@@ -45,15 +45,18 @@ class ComposerLandscapeKeyboardTest {
 
   private fun dp(px: Float) = px / rule.activity.resources.displayMetrics.density
 
-  @Test fun linesThatFitUnderTheBar() {
+  /** Giro 3, punti 1 e 2: dal fondo del velo (46 + 64,4 dp, quello dell'engine sotto Robolectric), pillole comprese. */
+  @Test fun linesThatFitBelowTheVeil() {
     val density = 3f
     val line = 24f * density
-    val bar = 54f * density
+    val veil = 110.4f * density
     val padding = 24f * density
-    assertEquals("senza misura, le righe di sempre", COMPOSER_MAX_LINES, fieldLinesUnderBar(null, bar, padding, line))
-    assertEquals("con spazio, quattro", 4, fieldLinesUnderBar(700f * density, bar, padding, line))
-    assertEquals("in orizzontale con la tastiera", 2, fieldLinesUnderBar(142f * density, bar, padding, line))
-    assertEquals("mai meno di una", 1, fieldLinesUnderBar(60f * density, bar, padding, line))
+    val pill = 48f * density
+    assertEquals("senza misura, le righe di sempre", COMPOSER_MAX_LINES, fieldLinesBelowVeil(null, veil, 0f, padding, line))
+    assertEquals("con spazio, quattro", 4, fieldLinesBelowVeil(700f * density, veil, 0f, padding, line))
+    assertEquals("in orizzontale con la tastiera", 3, fieldLinesBelowVeil(222f * density, veil, 0f, padding, line))
+    assertEquals("con una pillola sopra, il campo perde righe", 1, fieldLinesBelowVeil(222f * density, veil, pill, padding, line))
+    assertEquals("mai meno di una", 1, fieldLinesBelowVeil(142f * density, veil, pill, padding, line))
   }
 
   @Test fun longDraftStaysUnderTheBar() {

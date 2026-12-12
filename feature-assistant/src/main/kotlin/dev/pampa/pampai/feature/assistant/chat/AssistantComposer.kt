@@ -34,6 +34,7 @@ import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -77,6 +78,11 @@ internal fun AssistantComposer(
   voiceActive: Boolean = action == FluidComposerAction.StopListening,
   preparing: Boolean = false,
   inlineField: Boolean = false,
+  /**
+   * F6b1, giro 3, punto 2 · L'altezza delle pillole sopra il campo, col loro margine, in pixel; zero quando non ci sono. La
+   * chat la toglie dallo spazio sotto il velo della barra, prima di contare le righe del campo.
+   */
+  onPillsHeight: ((Int) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -149,10 +155,14 @@ internal fun AssistantComposer(
 
   Column(modifier) {
     if (preparing || pills != null) {
+      if (onPillsHeight != null) DisposableEffect(Unit) { onDispose { onPillsHeight(0) } }
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),
+        // La misura prima del margine: comprende gli 8 dp fra le pillole e il campo.
+        modifier = Modifier
+          .then(if (onPillsHeight != null) Modifier.onSizeChanged { onPillsHeight(it.height) } else Modifier)
+          .padding(bottom = 8.dp, start = 4.dp),
       ) {
         if (preparing) Text("Preparo la richiesta…", style = MaterialTheme.typography.labelMedium,
           modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })

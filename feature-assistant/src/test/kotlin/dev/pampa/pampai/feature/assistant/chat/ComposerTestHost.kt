@@ -33,6 +33,7 @@ import dev.antigravity.fluidengine.ai.keys.KeyState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
+import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
@@ -80,6 +81,47 @@ internal fun ComposerTestHost(
   }
 }
 
+/**
+ * F6b1, giro 3, punti 1 e 2 (verifica 3, rilievi 1 e 2) · Il composer dentro una `FluidScreen` vera, nell'`overlay` come in
+ * ChatRoute: con la sua barra in alto e il suo velo, che l'overlay ha sopra di se'. [veil] riceve il fondo del velo
+ * ([FluidScreenDefaults.topOverlayInset]) letto nell'overlay, cioe' nella stessa composizione che lo usa l'engine.
+ */
+@Composable
+internal fun ComposerOnScreenTestHost(
+  state: ChatUiState,
+  draft: ComposerState,
+  keyboard: SoftwareKeyboardController? = null,
+  veil: (Dp) -> Unit = {},
+) {
+  PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+    val host = rememberFluidGlassModalHostState()
+    val backdrop = rememberGlassBackdrop()
+    CompositionLocalProvider(
+      LocalFluidGlassModalHostState provides host,
+      LocalSoftwareKeyboardController provides (keyboard ?: LocalSoftwareKeyboardController.current),
+    ) {
+      Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().fluidGlassModalObscured()) {
+          Box(Modifier.fillMaxSize().glassBackdropSource(backdrop).background(MaterialTheme.colorScheme.surfaceContainerLowest))
+          FluidScreen(
+            title = "Chat di prova",
+            onBack = {},
+            overlay = { stack ->
+              veil(FluidScreenDefaults.topOverlayInset())
+              Box(Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Composer(stack, state, draft)
+              }
+            },
+          ) {
+            items(30) { Text("Riga $it della chat di prova", style = MaterialTheme.typography.bodyLarge) }
+          }
+        }
+        FluidGlassModalHost(host, backdrop)
+      }
+    }
+  }
+}
+
 /** Una chat con una domanda e il contesto misurato (l'anello si vede); [id] nullo e' una chat nuova non ancora salvata. */
 internal fun composerChat(id: Long?) = ChatUiState(
   conversation = id?.let { ChatVmFixture.conversation(it) },
@@ -110,15 +152,19 @@ private fun findComposeView(view: View): ComposeView? {
   return null
 }
 
-/** Un controllo della tastiera finto: `hide()` la fa scendere al passo dopo del looper, come il sistema. */
+/**
+ * Un controllo della tastiera finto: `hide()` la fa scendere al passo dopo del looper, come il sistema. Con [lowers] falso
+ * la tastiera non scende (giro 3, punto 5: la strada dei 600 ms); la fa scendere la prova, se vuole, con `simulateKeyboard(0)`.
+ */
 internal class FakeKeyboard(private val activity: () -> ComponentActivity) : SoftwareKeyboardController {
   var hides = 0
     private set
+  var lowers = true
 
   override fun show() = Unit
 
   override fun hide() {
     hides++
-    Handler(Looper.getMainLooper()).post { activity().simulateKeyboard(0) }
+    if (lowers) Handler(Looper.getMainLooper()).post { activity().simulateKeyboard(0) }
   }
 }

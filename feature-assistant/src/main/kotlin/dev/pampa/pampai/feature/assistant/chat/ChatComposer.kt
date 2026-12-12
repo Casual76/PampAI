@@ -37,6 +37,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -270,17 +271,23 @@ internal fun Composer(
   var composerRect by remember { mutableStateOf<Rect?>(null) }
   var plusRect by remember { mutableStateOf<Rect?>(null) }
   // F6b1, giro 2, punto 3 (D-B, catture 56 e 57): in orizzontale con la tastiera il campo cresceva sotto la barra in alto.
-  // Le righe si contano dalla barra al fondo del composer (che sta sopra la tastiera e non dipende dalle righe); il resto
-  // della bozza scorre dentro il campo. E i pannelli, con poco spazio sopra il campo, aspettano che la tastiera scenda.
+  // Le righe si contano dal fondo del composer (che sta sopra la tastiera e non dipende dalle righe); il resto della bozza
+  // scorre dentro il campo. E i pannelli, con poco spazio sopra il campo, aspettano che la tastiera scenda.
+  // F6b1, giro 3, punti 1 e 2 (verifica 3, rilievi 1 e 2): il riferimento e' il fondo del velo della barra, non la riga dei
+  // tasti. Il composer sta nell'overlay, che si disegna sotto il velo, e sotto il velo il testo non si legge. Le pillole
+  // sopra il campo («Modifico il messaggio», gli allegati con la «×»…) contano: se non c'e' posto, il campo perde righe e
+  // le pillole restano.
   val density = LocalDensity.current
-  val barBottom = FluidScreenDefaults.topBarHeight()
+  val veilBottom = FluidScreenDefaults.topOverlayInset()
   val fieldLine = MaterialTheme.typography.bodyLarge.lineHeight
-  val fieldLines by remember(density, barBottom, fieldLine) {
+  var pillsHeight by remember { mutableIntStateOf(0) }
+  val fieldLines by remember(density, veilBottom, fieldLine) {
     derivedStateOf {
       with(density) {
-        fieldLinesUnderBar(
+        fieldLinesBelowVeil(
           composerBottom = composerRect?.bottom,
-          barBottom = (barBottom + FIELD_GAP_UNDER_BAR).toPx(),
+          veilBottom = veilBottom.toPx(),
+          pills = pillsHeight.toFloat(),
           fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
           line = if (fieldLine.isSp) fieldLine.toPx() else 0f,
         )
@@ -381,6 +388,7 @@ internal fun Composer(
     focusRequester = focus,
     maxLines = fieldLines,
     resampleIntervalMillis = resampleIntervalMillis,
+    onPillsHeight = { pillsHeight = it },
   )
 
   ComposerPopover(
@@ -421,9 +429,6 @@ internal const val COMPOSER_MAX_LINES = 4
 /** I margini sopra e sotto il testo del campo (`FluidComposerField`: 12 dp per parte). */
 internal val FIELD_VERTICAL_PADDING = 24.dp
 
-/** L'aria fra la barra in alto e la prima riga del campo. */
-internal val FIELD_GAP_UNDER_BAR = 8.dp
-
 /**
  * Giro 2, punto 3 · Sopra il campo, con la tastiera aperta, meno di questo spazio libero (dalla barra in alto al composer):
  * un pannello del composer (il «+», il contesto) chiude prima la tastiera e si apre quando e' scesa. Il menu «+» intero e'
@@ -436,13 +441,15 @@ internal val PANEL_ROOM_WITH_KEYBOARD = 240.dp
 internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
 
 /**
- * Giro 2, punto 3 · Quante righe del campo stanno tutte sotto la barra in alto ([barBottom], gia' con l'aria), fra 1 e
- * [COMPOSER_MAX_LINES]. Il campo cresce verso l'alto dal fondo del composer ([composerBottom]): alto [fieldPadding] piu'
- * [line] per riga. Senza misura, le righe di sempre.
+ * Giro 2, punto 3, e giro 3, punti 1 e 2 · Quante righe del campo stanno, con le pillole sopra, tutte sotto il velo della
+ * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il composer cresce
+ * verso l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole,
+ * alte [pills] col loro margine (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre
+ * dentro il campo, le pillole non si toccano. Senza misura, le righe di sempre.
  */
-internal fun fieldLinesUnderBar(composerBottom: Float?, barBottom: Float, fieldPadding: Float, line: Float): Int {
+internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pills: Float, fieldPadding: Float, line: Float): Int {
   if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
-  return kotlin.math.floor((composerBottom - barBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
+  return kotlin.math.floor((composerBottom - pills - veilBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
 }
 
 /**
