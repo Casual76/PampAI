@@ -2,7 +2,10 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.rememberNavController
 import dev.antigravity.fluidengine.ai.net.AiError
@@ -16,6 +19,8 @@ import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
 import dev.antigravity.fluidengine.ui.navigation.composable
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.feature.assistant.Routes
+import dev.pampa.pampai.feature.assistant.chatPages
+import dev.pampa.pampai.feature.assistant.history.DrawerTags
 import dev.pampa.pampai.feature.assistant.history.PhoneHistoryPage
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import kotlinx.coroutines.channels.Channel
@@ -31,6 +36,10 @@ import org.robolectric.annotation.Config
  * Verifica 1 (chat, rilievo 1) · Sul telefono «Conversazioni» e' una pagina sopra la chat. Aprirla fa come il cassetto del
  * tablet: il riprovo da solo si mette in pausa e riparte tornando con Indietro. Scegliere un'altra conversazione lo ferma.
  * Le altre pagine (le impostazioni) lo fermano come prima.
+ *
+ * F6b1, giro 2, punto 1 · Le rotte sono quelle di PampaiRoot ([chatPages]), non una copia di `pausedBehind`. Dalla
+ * cronologia, l'app in secondo piano o un'altra pagina sopra fermano il conto come uscire dalla chat: Aria non deve mai
+ * rimandare da sola una domanda vecchia quando si torna.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
@@ -47,7 +56,7 @@ class HistoryRetryTest {
 
   private lateinit var nav: NavHostController
 
-  /** La chat con la domanda 10 e la risposta 11 fallita per un limite di 75 s, in una pila Home → Conversazioni come in PampaiRoot. */
+  /** La chat con la domanda 10 e la risposta 11 fallita per un limite di 75 s, con le rotte Home e Conversazioni di PampaiRoot. */
   private fun mount(): ChatVmFixture {
     val f = ChatVmFixture(rule.activity, verifiedForLayout = true)
     f.messages.value = listOf(
@@ -59,15 +68,17 @@ class HistoryRetryTest {
       PampaiTheme(EngineSettings()) {
         nav = rememberNavController()
         FluidNavHost(navController = nav, startDestination = Routes.Home) {
-          composable(Routes.Home) {
-            ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
-              onOpenSettings = { nav.navigate(Routes.Settings) },
-              pausedBehind = { nav.currentDestination?.route == Routes.History }, viewModel = f.vm)
-          }
-          composable(Routes.History) {
-            PhoneHistoryPage("", {}, onBack = { nav.popBackStack() },
-              onNewChat = { f.vm.newConversation(); nav.popBackStack() }, menu = { emptyList() }) {}
-          }
+          chatPages(
+            nav = nav,
+            chatOf = { f.vm },
+            home = { chat, pausedBehind ->
+              ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
+                onOpenSettings = { nav.navigate(Routes.Settings) }, pausedBehind = pausedBehind, viewModel = chat)
+            },
+            history = { chat, finish ->
+              PhoneHistoryPage("", {}, onBack = { finish {} }, onNewChat = { finish(chat::newConversation) }, menu = { emptyList() }) {}
+            },
+          )
           composable(Routes.Settings) { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) }
         }
       }
@@ -86,18 +97,26 @@ class HistoryRetryTest {
     rule.waitForIdle()
   }
 
-  private fun go(route: String) {
-    rule.runOnIdle { nav.navigate(route) }
+  private fun settle() {
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(2_000)
     rule.waitForIdle()
   }
 
+  private fun go(route: String) {
+    rule.runOnIdle { nav.navigate(route) }
+    settle()
+  }
+
   private fun back() {
     rule.runOnIdle { nav.popBackStack() }
-    rule.waitForIdle()
-    rule.mainClock.advanceTimeBy(2_000)
-    rule.waitForIdle()
+    settle()
+  }
+
+  /** Indietro come lo da' il sistema (il gesto o il tasto), non una scorciatoia sul NavController. */
+  private fun systemBack() {
+    rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+    settle()
   }
 
   @Test
@@ -110,7 +129,8 @@ class HistoryRetryTest {
     assertEquals(Routes.History, nav.currentDestination?.route)
     // Fermo, non cancellato. (I secondi del canale non si mandano qui: in pausa restano in coda e li consumerebbe la ripresa.)
     assertEquals("la cronologia mette il conto in pausa", AutoRetryCountdown(11, 70, 10), f.vm.autoRetry.value)
-    back()
+    systemBack()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
     tick(1)
     assertEquals("tornando con Indietro il conto riparte da dov'era", 69, f.vm.autoRetry.value?.secondsLeft)
   }
@@ -120,10 +140,22 @@ class HistoryRetryTest {
     val f = mount()
     go(Routes.History)
     rule.runOnIdle { f.vm.open(99L); nav.popBackStack() }
-    rule.waitForIdle()
-    rule.mainClock.advanceTimeBy(2_000)
+    settle()
     tick(80)
     assertNull("un'altra conversazione ferma il conto della chat lasciata", f.vm.autoRetry.value)
+    assertEquals(0, f.submitted.size)
+  }
+
+  /** Giro 2, punto 1 · «Nuova chat» toccata davvero nella pagina della cronologia. */
+  @Test
+  fun newChatFromHistoryStopsIt() {
+    val f = mount()
+    go(Routes.History)
+    rule.onNodeWithTag(DrawerTags.NewChat).performClick()
+    settle()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
+    tick(80)
+    assertNull("una chat nuova ferma il conto della chat lasciata", f.vm.autoRetry.value)
     assertEquals(0, f.submitted.size)
   }
 
@@ -136,6 +168,54 @@ class HistoryRetryTest {
     tick(80)
     assertNull(f.vm.autoRetry.value)
     assertEquals(0, f.submitted.size)
+  }
+
+  /** Giro 2, punto 1 · Conversazioni → Impostazioni: una pagina aperta dalla cronologia ferma il conto. */
+  @Test
+  fun pageOpenedFromHistoryStopsIt() {
+    val f = mount()
+    tick(5)
+    go(Routes.History)
+    go(Routes.Settings)
+    assertNull("le impostazioni aperte dalla cronologia fermano il conto", f.vm.autoRetry.value)
+    back()
+    assertEquals(Routes.History, nav.currentDestination?.route)
+    systemBack()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
+    tick(80)
+    assertNull("tornando alla chat il conto non riparte", f.vm.autoRetry.value)
+    assertEquals("Aria non rimanda da sola la domanda vecchia", 0, f.submitted.size)
+  }
+
+  /** Giro 2, punto 1 · Dalla cronologia l'app va in secondo piano: al ritorno, Indietro non fa ripartire il conto. */
+  @Test
+  fun backgroundFromHistoryStopsIt() {
+    val f = mount()
+    tick(5)
+    go(Routes.History)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    settle()
+    assertNull("in secondo piano il conto si ferma come uscendo dalla chat", f.vm.autoRetry.value)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    settle()
+    assertEquals(Routes.History, nav.currentDestination?.route)
+    systemBack()
+    assertEquals(Routes.Home, nav.currentDestination?.route)
+    tick(80)
+    assertNull(f.vm.autoRetry.value)
+    assertEquals("Aria non rimanda da sola la domanda vecchia", 0, f.submitted.size)
+  }
+
+  /** La rotazione con la cronologia aperta non e' un'uscita: il conto resta in pausa e riparte tornando. */
+  @Test
+  fun rotationOnHistoryKeepsTheHold() {
+    val f = mount()
+    tick(5)
+    go(Routes.History)
+    rule.activityRule.scenario.recreate()
+    // Dopo la ricreazione l'albero Compose della prova non c'e' piu' (come in `ChatPageTest`): basta il looper.
+    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+    assertEquals("la rotazione non ferma il conto", 70, f.vm.autoRetry.value?.secondsLeft)
   }
 
   private companion object {

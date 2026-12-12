@@ -21,6 +21,7 @@ import androidx.navigation.compose.rememberNavController
 import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
 import dev.antigravity.fluidengine.ui.navigation.composable
 import dev.pampa.pampai.feature.assistant.Routes
+import dev.pampa.pampai.feature.assistant.chatPages
 import dev.pampa.pampai.feature.assistant.history.PhoneHistoryPage
 import dev.pampa.pampai.feature.assistant.history.DrawerTags
 import androidx.compose.ui.test.performTouchInput
@@ -426,15 +427,18 @@ class ChatPageTest {
         SessionModalRoot(1L) {
           nav = rememberNavController()
           FluidNavHost(navController = nav, startDestination = Routes.Home) {
-            composable(Routes.Home) {
-              ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
-                onOpenSettings = { nav.navigate(Routes.Settings) },
-                pausedBehind = { nav.currentDestination?.route == Routes.History }, viewModel = f.vm)
-            }
-            composable(Routes.History) {
-              PhoneHistoryPage("", {}, onBack = { nav.popBackStack() },
-                onNewChat = { f.vm.newConversation(); nav.popBackStack() }, menu = { emptyList() }) {}
-            }
+            // Le rotte di PampaiRoot (giro 2, punto 1), non una copia di `pausedBehind`.
+            chatPages(
+              nav = nav,
+              chatOf = { f.vm },
+              home = { chat, pausedBehind ->
+                ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
+                  onOpenSettings = { nav.navigate(Routes.Settings) }, pausedBehind = pausedBehind, viewModel = chat)
+              },
+              history = { chat, finish ->
+                PhoneHistoryPage("", {}, onBack = { finish {} }, onNewChat = { finish(chat::newConversation) }, menu = { emptyList() }) {}
+              },
+            )
             composable(Routes.Settings) { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) }
           }
         }

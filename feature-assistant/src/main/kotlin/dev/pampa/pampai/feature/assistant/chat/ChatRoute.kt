@@ -566,7 +566,7 @@ internal fun slotCuts(message: Message): Boolean =
   message.status == MessageStatus.PENDING || message.status == MessageStatus.STREAMING
 
 /** L'attivita' dietro un contesto (anche dentro un `ContextWrapper`), per sapere se si sta ricreando. */
-private tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+internal tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
   is android.app.Activity -> this
   is android.content.ContextWrapper -> baseContext.findActivity()
   else -> null

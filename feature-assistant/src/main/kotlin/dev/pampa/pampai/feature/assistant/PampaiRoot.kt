@@ -26,6 +26,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavGraphBuilder
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -61,6 +65,7 @@ import dev.pampa.pampai.feature.assistant.assist.FromAppsRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatBackdrops
 import dev.pampa.pampai.feature.assistant.chat.ChatRoute
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
+import dev.pampa.pampai.feature.assistant.chat.findActivity
 import dev.pampa.pampai.feature.assistant.chat.Microphone
 import dev.pampa.pampai.feature.assistant.chat.rememberChatBackdrops
 import dev.pampa.pampai.feature.assistant.consent.consentItems
@@ -232,7 +237,10 @@ fun PampaiRoot(
             composable(Routes.Onboarding) {
               OnboardingRoute(onDone = { navController.navigate(Routes.Home) { popUpTo(Routes.Onboarding) { inclusive = true } } })
             }
-            composable(Routes.Home) {
+            chatPages(
+              nav = navController,
+              chatOf = { entry -> hiltViewModel(entry) },
+              home = { chat, pausedBehind ->
               Home(
                 navController = navController,
                 // L1: alla home solo le sue richieste; «Continua in PampAI» (una chat, o «Dalle app» di un'app) lo porta
@@ -257,19 +265,11 @@ fun PampaiRoot(
                   val unregister: () -> Unit = { if (homeDrawer === actions) homeDrawer = null }
                   unregister
                 },
+                pausedBehind = pausedBehind,
+                chat = chat,
               )
-            }
-            composable(Routes.History) { historyEntry ->
-              val home = remember(historyEntry) { navController.getBackStackEntry(Routes.Home) }
-              val chat: ChatViewModel = hiltViewModel(home)
-              // La ricerca nel ramo è asincrona. Un risultato tardivo non può far uscire
-              // da una pagina aperta nel frattempo né cambiare la chat dietro le spalle.
-              val finish: (() -> Unit) -> Unit = { select ->
-                if (navController.currentBackStackEntry === historyEntry) {
-                  select()
-                  navController.popBackStack()
-                }
-              }
+              },
+              history = { chat, finish ->
               AriaHistoryContent(
                 viewModel = hiltViewModel<HistoryViewModel>(historyOwner),
                 onBack = { finish {} },
@@ -282,7 +282,8 @@ fun PampaiRoot(
                 onReminders = { navController.navigate(Routes.Reminders) },
                 onFromApps = { assistEntryApp = null; navController.navigate(Routes.FromApps) },
               )
-            }
+              },
+            )
             composable(Routes.Consent) { ConsentRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Usage) { UsageRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Memory) { MemoryRoute(onBack = { navController.popBackStack() }) }
@@ -370,6 +371,58 @@ fun PampaiRoot(
 }
 
 /** Al cambio di larghezza la cronologia aperta cambia forma senza sovrapporre pagina e cassetto. */
+/**
+ * La chat e, sul telefono, «Conversazioni» come pagina sopra di lei, con le regole del riprovo da solo.
+ *
+ * PampaiRoot e le prove montano le due rotte con questa funzione: le prove non ricopiano piu' `pausedBehind`
+ * (verifica 2 del design, nota 6), passano dalla stessa navigazione.
+ * - Aprire «Conversazioni» mette in pausa il conto della chat che va dietro (`pausedBehind`); Indietro lo fa ripartire.
+ * - Dalla cronologia, l'app in secondo piano o un'altra pagina sopra (impostazioni, consumi, memoria…) lo fermano come
+ *   uscire dalla chat (F6b1, giro 2, punto 1). La chat e' gia' ferma dietro e non vede questi passaggi: lo dice la
+ *   cronologia quando si ferma lei, a meno che stia tornando alla chat o che l'attivita' si stia ricreando (una rotazione).
+ * - Scegliere una conversazione o «Nuova chat» passa da [ChatViewModel.open] e [ChatViewModel.newConversation], che
+ *   fermano il conto da sé; `finish` lo fa solo se la cronologia e' ancora la pagina in cima.
+ */
+internal fun NavGraphBuilder.chatPages(
+  nav: NavHostController,
+  chatOf: @Composable (home: NavBackStackEntry) -> ChatViewModel,
+  home: @Composable (chat: ChatViewModel, pausedBehind: () -> Boolean) -> Unit,
+  history: @Composable (chat: ChatViewModel, finish: (() -> Unit) -> Unit) -> Unit,
+) {
+  composable(Routes.Home) { entry ->
+    home(chatOf(entry)) { nav.currentDestination?.route == Routes.History }
+  }
+  composable(Routes.History) { historyEntry ->
+    val homeEntry = remember(historyEntry) { nav.getBackStackEntry(Routes.Home) }
+    val chat = chatOf(homeEntry)
+    HistoryStopsRetry(historyEntry, chat) { nav.currentDestination?.route == Routes.Home }
+    // La ricerca nel ramo è asincrona. Un risultato tardivo non può far uscire
+    // da una pagina aperta nel frattempo né cambiare la chat dietro le spalle.
+    val finish: (() -> Unit) -> Unit = { select ->
+      if (nav.currentBackStackEntry === historyEntry) {
+        select()
+        nav.popBackStack()
+      }
+    }
+    history(chat, finish)
+  }
+}
+
+/** Quando la cronologia si ferma senza tornare alla chat (secondo piano, un'altra pagina sopra), il riprovo si ferma. */
+@Composable
+private fun HistoryStopsRetry(entry: NavBackStackEntry, chat: ChatViewModel, backToChat: () -> Boolean) {
+  val activity = LocalContext.current.findActivity()
+  DisposableEffect(entry, chat) {
+    val observer = LifecycleEventObserver { _, event ->
+      if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true && !backToChat()) {
+        chat.onChatHidden(changingConfigurations = false)
+      }
+    }
+    entry.lifecycle.addObserver(observer)
+    onDispose { entry.lifecycle.removeObserver(observer) }
+  }
+}
+
 @Composable
 internal fun HistoryLayoutEffect(
   nav: NavHostController,
@@ -410,7 +463,8 @@ private fun Home(
   drawerState: FluidDrawerState,
   onShowHistory: () -> Unit,
   registerDrawer: (HomeDrawerActions) -> () -> Unit,
-  chat: ChatViewModel = hiltViewModel(),
+  pausedBehind: () -> Boolean,
+  chat: ChatViewModel,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
@@ -474,7 +528,7 @@ private fun Home(
     onOpenKeys = { navController.openSettingsSection("chiavi") },
     onOpenModels = { navController.openSettingsSection("modelli") },
     // Sul telefono «Conversazioni» e' una pagina: la chat ci va dietro come dietro al cassetto, e il riprovo aspetta.
-    pausedBehind = { navController.currentDestination?.route == Routes.History },
+    pausedBehind = pausedBehind,
     viewModel = chat,
   )
 }
