@@ -14,7 +14,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -29,15 +31,26 @@ internal fun AssistantModelControl(label: String, onClick: () -> Unit, modifier:
   // (46 dp), ma il tocco e il nodo di TalkBack sono di 48 dp, un dp in piu' sopra e sotto.
   if (compact) {
     Box(modifier.fillMaxWidth().requiredHeightIn(min = 48.dp)
-      .semantics { contentDescription = "Modello: $label" }
-      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f), contentAlignment = Alignment.Center) {
+      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f)
+      .modelControlSemantics(label, onClick), contentAlignment = Alignment.Center) {
       ModelControlRow(label, Modifier.fillMaxWidth().heightIn(min = FluidMetrics.GlassButtonLens), backdrop, compact = true, identity)
     }
     return
   }
   ModelControlRow(label, modifier.fillMaxWidth().heightIn(min = 48.dp)
-    .semantics { contentDescription = "Modello: $label" }
-    .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f), backdrop, compact = false, identity)
+    .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f)
+    .modelControlSemantics(label, onClick), backdrop, compact = false, identity)
+}
+
+/**
+ * F6b1, giro 2, punto 6 (cattura 141) · TalkBack diceva «Modello: Qwen 3.8 27B, Qwen 3.8 27B»: alla descrizione si univa
+ * il testo del nome che sta dentro il comando. Il comando dice solo la sua descrizione, una volta, con ruolo e tocco; il
+ * testo resta disegnato (e nell'albero non unito, per le prove) ma non si legge due volte.
+ */
+private fun Modifier.modelControlSemantics(label: String, onClick: () -> Unit): Modifier = clearAndSetSemantics {
+  contentDescription = "Modello: $label"
+  role = Role.Button
+  onClick { onClick(); true }
 }
 
 @Composable
