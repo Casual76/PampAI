@@ -19,13 +19,16 @@
   i rimandi degli altri piani tengono. La .2 si divide in **.2a–.2b**, la .4 in **.4a1, .4a2, .4b, .4c, .4d**, la .6 in
   **.6a, .6b1, .6b2, .6b3, .6c**, la .7 in **.7a–.7b**. Dal 9/12 ci sono le sottofasi della chat moderna (**.20a, .20b,
   .20c, .21a, .21b, .25, .26**; le .22, .23 e .24 della sua versione 2 sono cadute) e quelle del lato PampAI della R38
-  (**.27a, .27b, .27c**).
+  (**.27a, .27b, .27c**). Dal 12/12 c'è la **.28**, il nano sul telefono, e la .8 si divide in
+  **.8a** (il pop-up rifatto) e **.8b** («Hey Aria»).
 - **Le decisioni nuove** sono numerate **PA-01…**. Marcature: **[U]** scelta di Alessio, **[O]** scelta
   dell'orchestratore su un punto tecnico o secondario, **[eco]** decisione dell'ecosistema o di un'altra app, **[?]** in
   attesa della risposta di Alessio (§ 11).
 - **Le richieste all'engine** sono numerate **P-01…** (§ 7). P-31…P-41 sono della proposta R38 «IA», **P-42…P-54** e
-  **P-60…P-65** della chat moderna, P-55…P-57 della .6a. Le manda l'orchestratore al thread dell'engine.
-- **Le decisioni di Alessio sulla chat** (9/12) si citano come **DC-1…DC-21** (§ 3.3).
+  **P-60…P-65** della chat moderna, P-55…P-57 della .6a, **P-66…P-77** della .6b1 e dei ritocchi grafici, P-78…P-80 del pop-up. Le manda l'orchestratore al thread
+  dell'engine.
+- **Le decisioni di Alessio sulla chat** (9/12) si citano come **DC-1…DC-21** (§ 3.3); quelle sul pop-up (12/12 sera)
+  come **DC-22…DC-26** (§ 3.5).
 - **Percorsi abbreviati**: **C/** = `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/`, **F/** =
   `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`, **A/** = `app/src/main/kotlin/dev/pampa/pampai/`;
   per l'engine **AI/** = `engine-ai/…/ai/`, **BR/** = `engine-ai-bridge/…/ai/bridge/assist/`, **UI/** =
@@ -61,7 +64,7 @@
    passaggio delle conversazioni di ClasseViva, la trascrizione lunga per Notes, Gemini Nano, l'aiuto di Aria.
    Diventano richieste e le sottofasi relative restano in attesa.
 10. **Quanto è grande:** **40–44 pacchetti** nel piano del 6/12; con la chat moderna **circa 32 in più** e col lato PampAI
-    della R38 **circa 4½**: **circa 77–81**, di cui una ventina aspettano l'engine (P-42, P-54, P-64, P-65, P-61 e la R38).
+    della R38 **circa 4½**, più i 2 della .28 e 1½ in più per il pop-up nuovo e «Hey Aria»: **circa 81–85**, di cui una ventina aspettano l'engine (P-42, P-54, P-64, P-65, P-61 e la R38).
 11. **La chat moderna (9/12).** Il piano «chat moderna» porta la chat al livello di ChatGPT, Claude e Gemini sul telefono
     e la fa vincere su quattro cose: conosce il telefono e le app Pampa, Aria ha una personalità vera che cresce con te,
     ti fa vedere le cose (grafici, pagine, immagini), è gratis, onesta e ti segue nell'account Pampa. Le decisioni di
@@ -209,7 +212,7 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | DC-14 | Formule: prima la prova di 10 domande | .21a |
 | DC-15 | I progetti per ora no | fuori |
 | DC-16 | Immagini da una descrizione coi modelli a pagamento | .25 |
-| DC-17 | La voce dal vivo solo coi modelli a pagamento; niente mani libere a turni | .26; P-65 |
+| DC-17 | La voce dal vivo solo coi modelli a pagamento; niente mani libere a turni. **Cambiata dal DC-26** (12/12 sera, § 3.5) | .26; P-65 |
 | DC-18 | Aria **non** impara da mail ricevute e messaggi scritti da altri, salvo quando l'utente lo chiede; da tutto il resto sì | .20a, .20c |
 | DC-19 | Nell'account le chat sì (senza allegati), le chiavi no | .14 |
 | DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco) | .20b |
@@ -235,6 +238,22 @@ servizio si leggono direttamente nell'indice. Le pagine figlie tornano al livell
 Il passaggio successivo è in [Icone, vetro e invio](esplorazione/aria-icone-vetro.md).
 Conservare il marchio del modello distinto da quello del servizio, il fondale dei pannelli
 di opzioni e la tinta della barra quando si può inviare. P-71 e P-72 sono richieste all'engine.
+
+### 3.5 Aria ovunque: il pop-up, «Hey Aria», la voce dal vivo e la tastiera, 12 dicembre sera [U]
+
+Alessio vuole un pop-up di Aria molto migliore e nativo, sul modello di «Scrivi a Siri»: il campo che si illumina
+sopra la tastiera, i suggerimenti come bolle sopra il campo, il fascio di luce che sale dal basso e cresce con la voce,
+e animazioni nuove della Perla. Il fascio è lo stesso che Fluid Keyboard ha chiesto all'engine (K-12): l'engine porta
+il codice vero di Voice Glow (libraries.dev/voice, pacchetto `voice-glow`, licenza MIT, commit `9194b0e2`) con la nota
+di licenza, con un'API sola per la tastiera e per PampAI (P-78).
+
+| # | Decisione | Dove |
+|---|---|---|
+| DC-22 | Il pop-up rifatto viene **subito dopo la .6c**, perché usa lo stesso campo, e prima della .20a | .8a |
+| DC-23 | Aria si apre col **tasto laterale** (PampAI è già l'assistente predefinito) e con **«Hey Aria»**: un interruttore **spento di serie**, la parola riconosciuta sul telefono, niente che parte prima. Accendendolo si dice prima che il microfono resta in ascolto, con la notifica fissa, il pallino verde e un po' di batteria. La parola d'attivazione di sistema è riservata agli assistenti del produttore | .8b; P-79 |
+| DC-24 | **«Parla dal vivo» subito dopo il pop-up**: si chiede all'engine di anticipare P-65. Con chi si apre: DC-26 | .26; P-65 |
+| DC-25 | **I suggerimenti stanno nel pop-up**, come bolle sopra il campo, non nella barra della tastiera. Per il resto Fluid Keyboard ha un **«modo Aria»** molto integrato: la sua dettatura col fascio di luce scrive nel campo di Aria, il microfono è uno solo e si parla o si scrive senza cambiare modalità. Il contratto si scrive col thread della tastiera prima della .8a | .8a, Fluid Keyboard |
+| DC-26 | **La voce dal vivo anche coi gratuiti, solo con Gemini Live**, con un avviso chiaro sulla privacy (col livello gratuito Google può usare la voce). Cambia DC-17, che era stata presa pensando che la voce dal vivo costasse; le mani libere a turni coi gratuiti restano escluse | .26; P-65 |
 
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
@@ -299,13 +318,14 @@ e `FluidUpcomingRemindersPage` (in `engine-ui`, `FluidNotifyPages.kt:477`), `Flu
 | .2b | Il banco vero, prima e dopo | media (1) | le chiavi di Alessio (PA-18); il «dopo» dopo .2a | in parallelo |
 | .5 | La trascrizione per Pampa Notes | grande (2) | .4a2, **P-36a** e P-37 (R38), la corsia di Notes | aspetta l'engine |
 | .6a | Aria, il cassetto anche sul tablet, la ricerca `engine-search` | grande (2) | .2a | **fatta** (`be0b4e0`) |
-| .6b1 | La pagina, la risposta e l'aptica | grande (2¼) | .6a, l'adozione della R36 | prossima |
-| .6b2 | Le azioni | grande (2¼) | .6b1; P-43, P-44, P-60 (con ripieghi) | dopo .6b1 |
+| .6b1 | La pagina, la risposta e l'aptica | grande (2¼) | .6a, l'adozione della R36 | **fatta** (`6d16fb7`), coi ritocchi grafici del § 3.4 |
+| .6b2 | Le azioni | grande (2¼) | .6b1; P-43, P-44, P-60 (con ripieghi) | **prossima** |
 | .6b3 | La domanda e lo scorrimento | grande (2¼) | .6b2; P-45, P-63, P-46 (con ripieghi; senza P-46 i suggerimenti slittano) | dopo .6b2 |
 | .6c | Il campo | grande (2) | .6b3; P-06, P-07 (consegnate) | dopo .6b3 |
 | .7a | Ricevute semplici, fonti apribili e le fonti del web | grande (2) | .20a; P-41 (R38) per Groq | onda 4 |
 | .7b | Le schede intelligenti, e «Oggi» | grande (4) | .7a, **P-03**, i campi nei tool delle app | onda 4 (un dominio alla volta) |
-| .8 | L'overlay di sistema | grande (2½) | .6c; .21a per i grafici, .26 per la voce dal vivo | onda 6 |
+| .8a | Il pop-up di Aria, rifatto | grande (3) | .6c; P-78 (con ripiego); il «modo Aria» di Fluid Keyboard | subito dopo la .6c (DC-22) |
+| .8b | «Hey Aria» | media (1) | .8a; **P-79** | dopo la .8a |
 | .9 | Impostazioni, chiavi, consumi, modelli e connettori, «Aria e tu» | grande (3) | .4a2, .6c, .20c | onda 6 |
 | .10 | Gemini Nano, se c'è | media (1) | **P-11** | aspetta l'engine |
 | .11 | L'aiuto passa da Aria | media (1) | **P-12**, la documentazione di ogni app | aspetta l'engine |
@@ -323,10 +343,11 @@ e `FluidUpcomingRemindersPage` (in `engine-ui`, `FluidNotifyPages.kt:477`), `Flu
 | .21a | I grafici, le bozze e la condivisione | grande (3¾) | **P-42**, P-50, P-47 | onda 5 |
 | .21b | Le pagine, anche interattive | grande (3½) | .21a; **P-54**, P-48 | onda 5 |
 | .25 | Le immagini | grande (2) | le immagini **trovate**: **P-35** (R38) e la .27b; le immagini **create**: solo **P-33** (R38) | quando c'è la R38 |
-| .26 | La voce dal vivo | grande (1½) | **P-65** | aspetta l'engine |
+| .26 | La voce dal vivo | grande (1½) | .8a; **P-65**, anticipata (DC-24) | subito dopo la .8a, quando c'è P-65 |
 | .27a | La modifica delle foto per le altre app | grande (2) | **P-31a, P-31c, P-33, P-32** (R38) | quando c'è la R38 |
 | .27b | Le immagini e il web nelle risposte per la tastiera | grande (2) | .27a; **P-35**, `withoutLocation` (R38), F12.gallery.7 rilasciato | quando c'è la R38 |
 | .27c | La correzione delle trascrizioni per Notes | piccola (½) | **P-31c, P-40** (R38) | con la .5 |
+| .28 | Il nano sul telefono | grande (2) | la .5; **P-38b** (R38, pacchetto 10) per il gestore, **P-36b e P-39** (pacchetto 13) per Notes e la tastiera | quando c'è la R38 |
 
 ### F12.pampai.1 · Il fork riassorbito, l'engine 4.0 e i dati al sicuro
 
@@ -648,7 +669,7 @@ Divisa in cinque col piano «chat moderna» (`esplorazione/03-piano-chat-moderna
 regole per tutte:
 - **il Markdown si disegna in due posti**: la bolla dell'engine (`FluidAssistantBubble`, chat e chat dei file) e
   `ResponseBody` (`F/chat/AnswerBody.kt`, la card dell'overlay). Le regole stanno in un file solo
-  (`F/chat/AriaMarkdown.kt`, dalla .6b1); P-42 deve valere in tutti e due; la .8 decide se l'overlay passa alla bolla;
+  (`F/chat/AriaMarkdown.kt`, dalla .6b1); P-42 deve valere in tutti e due; la .8a decide se l'overlay passa alla bolla;
 - **l'ordine sotto una risposta**: testo (coi grafici dentro) → la scheda della .7b (una) → «Fonti» → «Ricordi usati» →
   azioni → **al più una** card (ricordo, personalità o impostazione: più d'una si raggruppano in «3 cambi · Vedi») →
   **una sola** fila di chip (prima le azioni, poi i suggerimenti, al più quattro).
@@ -802,16 +823,61 @@ domanda già pronta. PampAI legge gli strumenti delle app **senza il modello** (
 schede in piccolo; **di serie meteo e trasporti**, calendario e scuola si accendono (da Impostazioni o dalla chat); mai
 nell'overlay col telefono bloccato né nelle chat temporanee; una lettura per apertura con una cache di qualche minuto.
 
-### F12.pampai.8 · L'overlay di sistema
+### F12.pampai.8a · Il pop-up di Aria, rifatto
 
-Come il 27/11: `PampaiSession` e `F/session/` sopra `FluidAssistantOverlay`, `FluidAssistantCard`, `FluidAssistantDock`,
-`FluidAssistantHalo`; la Perla e la riga di stato montate a mano (l'overlay non le mette da sé); la tastiera e la
-dettatura (con `RECORD_AUDIO`); il passaggio di testo e immagine dallo schermo e alla chat; la pagina chiesta con
-`context` (F9.1 § 15) dove l'app la offre; i tempi delle dissolvenze di `F/session/SessionNotice.kt:67–68` sui token
-dell'engine. Il ciclo di vita della finestra resta di PampAI.
+- **Cosa fa (DC-22, DC-25, § 3.5):** il pop-up che si apre col tasto laterale, con «Hey Aria» (.8b) o dal tasto delle
+  app. Resta quello del 27/11 nella struttura: `PampaiSession` e `F/session/` sopra `FluidAssistantOverlay`,
+  `FluidAssistantCard`, `FluidAssistantDock`, `FluidAssistantHalo`; il ciclo di vita della finestra di PampAI; il
+  passaggio di testo e immagine dallo schermo e alla chat; la pagina chiesta con `context` (F9.1 § 15) dove l'app la
+  offre; le dissolvenze di `F/session/SessionNotice.kt:67–68` sui token dell'engine. Si rifà l'aspetto:
+  - **il campo** della .6c che si illumina sopra la tastiera, col **fascio di luce** (P-78) che sale dal basso, cresce
+    con la voce e scorre da un lato all'altro mentre Aria elabora;
+  - **i suggerimenti come bolle** sopra il campo, con l'icona dell'app a cui servono: pochi e utili, dalle app
+    collegate e da quello che c'è sullo schermo; un tocco chiede subito;
+  - **la Perla** con gli stati che l'engine ha già in `FluidAriaMark` (`Idle`, `Listening` col livello, `Thinking`,
+    `UsingTools`, `Answering`, `Done`, `Error`); animazioni diverse, se Alessio le vuole, arrivano con K-11 della
+    tastiera dopo la R38, partendo da bozze rapide da mostrargli;
+  - **con Fluid Keyboard in «modo Aria»** (DC-25): il campo si dichiara alla tastiera, la sua dettatura col fascio
+    scrive nel campo, il microfono è uno solo (se Aria sta ascoltando, la tastiera continua lo stesso ascolto). Con
+    un'altra tastiera il pop-up funziona uguale, col suo microfono. Il contratto è comune a tutte le app Pampa:
+    «Tastiera su misura» (K-13; `docs/contratti/tastiera-su-misura.md` nel repository di Fluid Keyboard, versione 2.1, ferma, a
+    `bfe01b81`, il § 8 è il «modo Aria» con P-80), col modulo dell'engine `engine-ime-link` (partito il 12/12, nella R38 come delta a parte). I nomi sono
+    `dev.pampa.keyboard.look` (l'aspetto, dichiarato con `FluidKeyboardLook` in `privateImeOptions`, mai a mano) e
+    `dev.pampa.voice=1` (la sessione unica: microfono di PampAI, controllo della tastiera firmata Pampa prima di un
+    `listen`, stato e livello al più 20 volte al secondo, TalkBack annunciato solo da PampAI, con `incognito` niente
+    vocabolario, cronologia e apprendimento); i `dev.pampa.aria.*` della prima proposta non si usano. **Prima del
+    modulo non si scrive codice sul contratto.** Nella barra restano i suggerimenti di parola e la correzione, si
+    spengono la Perla e gli strumenti di Aria. L'aspetto (P-80, K-13.pampai.1): fondo `glass`, tasti smerigliati,
+    `under` coi colori della pagina e della luce al massimo; **un fascio solo, quello di PampAI** (`glowBy:app`),
+    disegnato dietro la tastiera fino al bordo basso seguendo `WindowInsets.ime` animato, in uno strato a tutta
+    altezza, col pop-up che non si ridimensiona; sui Samsung di Alessio la sfocatura fra finestre non c'è, quindi il
+    vetro sotto la tastiera lo fa PampAI sfocando la sua pagina. A schermo bloccato il contratto è spento, ma in un
+    campo con `dev.pampa.voice=1` la tastiera non apre mai un ascolto suo e non mostra il microfono; nelle chat temporanee PampAI
+    dichiara `IME_FLAG_NO_PERSONALIZED_LEARNING`, che la tastiera tratta come incognito;
+  - la decisione sui due posti del Markdown (presa provvisoria nella .6b1) si chiude qui, coi blocchi di P-42 quando
+    ci sono; i grafici nella card arrivano con la .21a, «Parla dal vivo» con la .26.
+- **Dipende da:** .6c; P-78, con ripiego (la Perla e l'alone di oggi); il contratto del «modo Aria» con Fluid Keyboard
+  (senza, il pop-up funziona con qualunque tastiera).
+- **Prova d'uscita:** l'apertura dal tasto laterale e dal tasto delle app; il fascio che segue la voce e
+  l'elaborazione; i suggerimenti; con Fluid Keyboard la dettatura che scrive nel campo senza due microfoni; con
+  un'altra tastiera lo stesso pop-up; il telefono bloccato; TalkBack, tema scuro e testo al 200 %.
 
-In più: la decisione sui due posti del Markdown (presa provvisoria nella .6b1) si chiude qui, coi blocchi di P-42 anche
-nella card; i grafici nella card (.21a); «Parla dal vivo» nell'overlay quando c'è la .26.
+### F12.pampai.8b · «Hey Aria»
+
+- **Cosa fa (DC-23):** l'interruttore «Hey Aria» in Impostazioni → Voce e assistente, **spento di serie**. Prima di
+  accenderlo si spiega: il microfono resta in ascolto della sola parola, riconosciuta sul telefono; la notifica fissa;
+  il pallino verde del microfono sempre visibile; un po' di batteria. Un servizio in primo piano col microfono,
+  avviato con l'app aperta: dopo un riavvio Android non lo lascia ripartire da solo, quindi la notifica lo dice e un
+  tocco lo riaccende. Alla parola si apre il pop-up già in ascolto. Il rilevatore è quello di P-79: niente audio
+  esce dal telefono e niente si salva prima della parola. Si ferma durante le chiamate, con la batteria scarsa e
+  quando un'altra app usa il microfono, e riparte dopo.
+- **Dipende da:** .8a; **P-79**. Prima del codice l'engine fa uno studio breve (dopo la R38, perché vuole l'ONNX di
+  P-38b): le licenze dei modelli (quelli già addestrati di openWakeWord risultano non commerciali, quindi «Hey Aria»
+  vuole un modello nostro con dati che lo consentono), i limiti di Android per un'app non di sistema e la batteria su
+  S25 e Tab S9. **La .8b non parte prima dello studio**, che può cambiarne la forma.
+- **Prova d'uscita:** i falsi allarmi in un'ora di parlato e di TV, sotto la soglia scritta nel brief; il
+  riconoscimento a 1 e a 3 metri; il consumo di un'ora sull'S25; la pausa durante una chiamata; nessun audio salvato o
+  mandato prima della parola.
 
 ### F12.pampai.9 · Impostazioni, chiavi, consumi, modelli e connettori
 
@@ -1066,14 +1132,22 @@ si ferma al punto giusto e riprende dopo la .5 e la .27.
 
 ### F12.pampai.26 · La voce dal vivo
 
-- **Cosa fa (C13, DC-17):** «Parla dal vivo» (nel «+» e nell'overlay): una conversazione a voce continua, interrompibile
-  parlando, con la Perla che ascolta e risponde. **Si apre solo coi modelli a pagamento accettati**; con «Solo modelli
-  gratuiti» acceso il tasto dice perché non c'è; **niente mani libere a turni** coi gratuiti. Il costo prima di cominciare,
-  il conto nei consumi; gli strumenti dal vivo con le regole della chat (conferme, impostazioni, telefono bloccato).
-- **Prova d'uscita:** sul servizio finto la conversazione, l'interruzione e uno strumento con conferma; il tasto spento e
-  detto con «Solo modelli gratuiti»; il costo nei consumi.
+- **Cosa fa (C13, DC-24, DC-26; P-65 in `richieste/P-65-voce-dal-vivo.md`):** «Parla dal vivo» (nel «+» e nel pop-up
+  .8a): una conversazione a voce continua, interrompibile parlando, con la Perla (`FluidAriaMark`) e il fascio di P-78
+  che seguono la voce. Nella v1 **solo Gemini Live** con la chiave Gemini che PampAI ha già (id dei modelli dalla
+  configurazione remota). **Si apre anche con «Solo modelli gratuiti» acceso, ma solo con Gemini** (DC-26): il foglio
+  della prima volta dice il costo se la chiave ha la fatturazione e avvisa che col livello gratuito Google può usare la
+  voce per migliorare i suoi prodotti. **Niente mani libere a turni** coi gratuiti (la catena trascrizione → modello →
+  voce). Il servizio in primo piano, i permessi, il conto nei consumi, la trascrizione salvata nella chat; per soldi,
+  chiavi, cancellazioni e permessi serve un tocco, mai un «sì» a voce; il telefono bloccato si ricontrolla a ogni
+  strumento.
+- **Dipende da:** .8a; **P-65a** (API, servizio finto, risposte: la .26 comincia con quella) e **P-65b** (Gemini vero,
+  audio Android con la cancellazione dell'eco, prove sul telefono), nel modulo nuovo `engine-ai-live`.
+- **Prova d'uscita:** sul servizio finto la conversazione, l'interruzione e uno strumento con conferma; con «Solo
+  modelli gratuiti» acceso il tasto acceso solo con Gemini e l'avviso sulla privacy; il costo nei consumi; sul telefono
+  l'eco (o il mezzo duplex dove manca), una chiamata in arrivo, lo schermo spento.
 
-### Il lato PampAI della R38 (.27a, .27b, .27c)
+### Il lato PampAI della R38 (.27a, .27b, .27c, .28)
 
 Le richieste P-31…P-41 (`richieste/proposta-r37-ia.md`) l'engine le mette nella **R38 «IA»**, a corsie. Il lato PampAI
 di P-36 (la trascrizione lunga) resta della **.5**; quello di P-32, P-35 e P-40 è la **.27**, in tre parti. Tutte le
@@ -1082,6 +1156,13 @@ tabelle nuove sono **aggiunte** con `AutoMigration` e `defaultValue` (proposta �
 tabelle comuni: l'indice dei risultati (P-31a), lo stato delle chiavi (P-31c) **e la tabella dei sì per modello**, che
 serve alla .5 («Non chiedere più» sul prezzo sconosciuto di Notes, G2, P-36 § 6) e alla .27b (il sì la prima volta per un
 modello dal prezzo sconosciuto della tastiera, H4, P-35 § 6). L'altra le trova già pronte. Nell'ordine del § 6 è la .5.
+
+**All'adozione della R38** la riga «Trascrizione della voce» di «Modelli» mostra i modelli di trascrizione di
+OpenRouter (**P-73**): oggi il foglio dice «nessun modello consigliato» perché il catalogo dell'engine chiede solo i
+modelli che scrivono testo. Con P-73 l'engine legge anche quelli che trascrivono, il foglio ha uno stato vuoto chiaro, la
+scelta resta in `sttOrder` e il prezzo al minuto, finché OpenRouter non ne documenta l'unità, si dice «sconosciuto».
+L'adozione lo prova con una chiave vera di OpenRouter: la lista non è vuota, la scelta resta dopo il riavvio e «Solo
+modelli gratuiti» lascia solo i modelli gratuiti. Cohere nel cloud arriva da qui; Cohere sul telefono è la .28.
 
 ### F12.pampai.27a · La modifica delle foto per le altre app
 
@@ -1142,8 +1223,47 @@ modello dal prezzo sconosciuto della tastiera, H4, P-35 § 6). L'altra le trova 
 - **Prova d'uscita:** le prove di P-40 § 7 lato PampAI (un JSON rotto con una sola chiamata, oltre 24.000 caratteri rifiutato
   prima della rete, un'istruzione nel testo che resta dato); 2 in corso per app; i consumi.
 
-**Il nano sul telefono** (P-36b, P-38b, P-39): il gestore «Modelli sul dispositivo» in PampAI (P-38 § 5) e il lato PampAI
-della dettatura a pezzi diventano una sottofase **quando P-38a dà il sì** (H1); la sigla si dà allora.
+### F12.pampai.28 · Il nano sul telefono
+
+La prova del nano (P-38a) ha dato il **sì** il 10/12: 6 criteri pieni su 8, e i due «no alla lettera» (5 parole su
+3.355 coi tempi oltre i 500 ms, una clip su 20 col silenzio) contati come sì per i motivi del rapporto
+(`D:\fluid-engine-archivio\p-38a\RAPPORTO.md` §§ 1–2). Sul Tab S9 30 s di parlato diventano testo in circa 4 s, con poco
+più di 1 GB di memoria. La conversione è pubblica su Hugging Face, `Casual764636/cohere-transcribe-2.0-nano-onnx` al
+commit `2773f8b20cc00d289a0b3ee828b65132c4102e48` (626,0 MB, otto file del modello più `manifest.json` e `SHA256SUMS`).
+Per questo H1 diventa una sottofase.
+
+- **Dipende da:** la R38, pacchetto 10 `r38/modelli-locali` (P-38b, `engine-ai-local`, gruppo 3) per il gestore e il
+  motore; pacchetto 13 `r38/dispositivo-ponte` (P-36b e P-39, gruppo 5) per la trascrizione di Notes «Su questo
+  dispositivo» e la dettatura a pezzi della tastiera. Il gestore può partire col gruppo 3, le due capacità per le app
+  col gruppo 5. Dopo la .5 (le tabelle comuni e i consumi della trascrizione nascono lì).
+- **Cosa fa (B3, B4, B7–B10, E3, E4, H1; P-38 § 5, P-36b, P-39):**
+  - **«Modelli sul dispositivo»**, una pagina dentro «Modelli», solo per il nano (nessun altro modello nella v1). La
+    scheda: nome, lingue, peso, licenza Apache-2.0 col testo e la `NOTICE` di Cohere, stato (non installato, in
+    scaricamento, installato, da aggiornare, rovinato), la velocità misurata su quel telefono;
+  - **lo scaricamento**: con il Wi-Fi parte subito; **con i dati mobili** prima l'avviso col peso vero, poi parte (B4);
+    pausa e ripresa; serve il peso più 200 MB liberi, detto prima di cominciare; le cartelle del modello le crea l'app;
+  - **il manifesto in PampAI**: l'URL di Hugging Face alla revisione fissata e lo SHA-256 di ogni file (E4); un file con
+    l'impronta sbagliata si cancella e lo stato dice «rovinato, scarica di nuovo»; una versione nuova arriva solo con un
+    aggiornamento di PampAI, si scarica accanto alla vecchia e la sostituisce solo verificata, mai mentre lavora;
+  - **disinstallare** libera lo spazio: i lavori di Notes «Su questo dispositivo» vanno in `paused` /
+    `model_not_installed`, la tastiera torna al riconoscitore del telefono;
+  - **il collegamento** `pampai://modelli/trascrizione` apre la pagina: lo usano Notes e la tastiera («Installa in
+    PampAI», B10); la tastiera non ha impostazioni sue;
+  - **il lato PampAI di P-36b** (Notes, B7): `where = device` col nano, «Trascrivi qui» solo dopo un tocco, mai da solo;
+    la scelta `device` quando finisce la quota di chi dà i tempi per parola (F, P-36 § 7);
+  - **il lato PampAI di P-39** (tastiera, B8, B9): `assist_dictate_chunks` dentro il sì della dettatura di oggi; i
+    pezzi tagliati in una pausa prima dei ~35 s e col silenzio in testa tolto; il testo del nano sostituisce quello del
+    telefono pezzo per pezzo, in ordine; la pulizia di Aria solo sul vocabolario se il nano dà `clean`;
+  - **le avvertenze della prova** per chi usa il motore: un servizio in primo piano mentre lavora, 4 fili, un tetto ai
+    gettoni per finestra, il tokenizer dei tempi (`alignment_tokenizer/`) sempre caricato, altrimenti `timing:
+    "segment"` e mai tempi spostati.
+- **Room:** lo stato dell'installazione e la versione del manifesto; il numero dello schema lo scrive l'orchestratore nel
+  brief.
+- **Prova d'uscita:** le prove 1–3 e 6 di P-38 § 7 dal lato PampAI (impronta sbagliata mai caricata, aggiornamento
+  interrotto che lascia la versione vecchia, spazio insufficiente detto prima, i motivi di batteria, temperatura e ABI);
+  l'avviso dei dati mobili col peso; la disinstallazione che mette in pausa i lavori di Notes; sul Tab S9 lo scaricamento
+  vero dal repo a revisione fissata, l'impronta e una trascrizione col nano; poi sul Galaxy S25 una dettatura a pezzi
+  dalla tastiera, nella finestra data dal thread dell'engine.
 
 ## 6. L'ordine
 
@@ -1151,27 +1271,28 @@ della dettatura a pezzi diventano una sottofase **quando P-38a dà il sì** (H1)
 |---|---|---|
 | **1 · Fondamenta** | .1 → .3 (**fatte**) | la scelta 2 A; tutte e due toccano l'avvio dei dati e il database |
 | **2 · Il servizio per le app** | .4a1 → .4a2 → .4b → .4c → .4d, .19 (**fatte**); .5 quando c'è P-36a | Archive aspettava .4b, la tastiera .4c, Mail .4d |
-| **3 · La chat moderna** | .2a, .6a (**fatte**) → adozione R36 → **.6b1 → .6b2 → .6b3 → .6c → .20a** | la chat deve sembrare curata quanto le altre prima di tutto il resto; la .20a mentre l'engine prepara la R38 (DC-6) |
-| **4 · Le capacità della R38** | **.5 + .27c** (corsia 2) → **.27a** (corsia 3) → **.27b** | le altre app (Notes, MyCloud Gallery, Fluid Keyboard) aspettano PampAI; si seguono le corsie dell'engine |
+| **3 · La chat moderna** | .2a, .6a, .6b1 (**fatte**) → **.6b2 → .6b3 → .6c → .8a → .26 → .8b → .20a** | la chat deve sembrare curata quanto le altre prima di tutto il resto; il pop-up, la voce dal vivo e «Hey Aria» subito dopo il campo (DC-22…DC-24); la .20a mentre l'engine prepara la R38 (DC-6) |
+| **4 · Le capacità della R38** | **.5 + .27c** (corsia 2) → **.27a** (corsia 3) → **.27b**; **.28** coi pacchetti 10 e 13 | le altre app (Notes, MyCloud Gallery, Fluid Keyboard) aspettano PampAI; si seguono le corsie dell'engine |
 | **5 · Il telefono e la memoria** | **.7a → .7b** (con «Oggi»), **.20b → .20c** | DC-5: il telefono e le app Pampa salgono; la .20c quando c'è P-64 |
-| **6 · Vedere le cose** | **.21a → .21b**; **.25** appena ci sono P-33 e P-35; **.26** quando c'è P-65 | i grafici aspettano P-42, le pagine interattive P-54 con le prove passate |
-| **7 · L'app rifatta** | .8 → .9 → .12 → .15 → .18; .10, .11, .14 quando arrivano le dipendenze; poi .16 e .17 | il resto dell'onda 3 del 6/12 |
+| **6 · Vedere le cose** | **.21a → .21b**; **.25** appena ci sono P-33 e P-35 | i grafici aspettano P-42, le pagine interattive P-54 con le prove passate |
+| **7 · L'app rifatta** | .9 → .12 → .15 → .18 (la .8 è passata nell'onda 3); .10, .11, .14 quando arrivano le dipendenze; poi .16 e .17 | il resto dell'onda 3 del 6/12 |
 
 **L'ordine, passo per passo:**
 1. **Ora**: all'engine il **gruppo 1** (P-45, P-63, P-46, P-60, P-43, P-42, P-54 e P-44 se c'è posto:
    `esplorazione/richieste-gruppo-1.md`).
-2. L'adozione della R36, poi **.6b1 → .6b2 → .6b3 → .6c**.
-3. **.20a**, subito dopo la .6c, mentre l'engine prepara la R38. Se la R38 arriva prima della fine, la .20a si ferma al punto
+2. L'adozione della R36, poi **.6b1 → .6b2 → .6b3 → .6c**, poi il pop-up **.8a**, la voce dal vivo **.26** appena c'è
+   P-65 e «Hey Aria» **.8b** (DC-22…DC-24; se P-65 non è ancora pronta, la .8b viene prima della .26).
+3. **.20a**, subito dopo il passo 2, mentre l'engine prepara la R38. Se la R38 arriva prima della fine, la .20a si ferma al punto
    giusto e riprende dopo il passo 4.
 4. **La R38**, seguendo le corsie dell'engine: la .5 e la .27c quando c'è la corsia 2 (P-31b → P-37 → P-36a, P-40); la
-   .27a quando c'è la corsia 3 fino a P-32; la .27b quando c'è P-35 con `withoutLocation` e F12.gallery.7 rilasciato. Il
-   nano (P-36b, P-38b, P-39) solo dopo il sì di P-38a.
+   .27a quando c'è la corsia 3 fino a P-32; la .27b quando c'è P-35 con `withoutLocation` e F12.gallery.7 rilasciato. La
+   **.28** (il nano: P-38a ha detto sì il 10/12) dopo la .5: il gestore col pacchetto 10, Notes e la tastiera col 13.
 5. **.7a → .7b** con «Oggi». I domini della .7b si accendono quando le app mandano i campi; nel frattempo si va avanti.
 6. **.20b → .20c** (la .20c quando c'è P-64; il **gruppo 2** delle richieste parte prima della .20c e della .21a).
 7. **.21a → .21b** (P-42; per le pagine interattive P-54 con le prove passate). La prova delle 10 domande di formule nella
    .21a.
-8. **.8 → .9 → .12 → .15 → .18**.
-9. **.25**: le immagini create appena c'è P-33; quelle trovate appena ci sono P-35 e la .27b; **.26** quando c'è P-65.
+8. **.9 → .12 → .15 → .18** (la .8 è nel passo 2).
+9. **.25**: le immagini create appena c'è P-33; quelle trovate appena ci sono P-35 e la .27b.
 10. **.14** con la sincronizzazione quando l'account è acceso; .10 e .11 quando l'engine consegna.
 11. **.16 → .17**, con le tre domande regine accanto a ChatGPT.
 
@@ -1181,10 +1302,10 @@ della dettatura a pezzi diventano una sottofase **quando P-38a dà il sì** (H1)
 - **Lo schema Room** (PA-14, una sottofase alla volta): **non** lo toccano .6b1, .6b3, .6c, .20a, .20b, .21a, .21b, .25,
   .26, .27c. **Lo toccano** la .6b2 (**v15**, l'origine delle chat continuate, decisa il 10/12), la .5 e la .27a (la prima
   delle due crea le tre tabelle comuni: l'indice dei risultati, lo stato delle chiavi e i sì per modello), la .27b
-  (`touched`), forse la .20c («Ricordi usati» in una colonna) e la .14 (le chat sincronizzate). **Il prossimo cambio dopo
+  (`touched`), la .28 (lo stato del modello installato), forse la .20c («Ricordi usati» in una colonna) e la .14 (le chat sincronizzate). **Il prossimo cambio dopo
   la .6b2 prende la v16.** L'orchestratore dà il numero di versione nel brief.
 - **Le dipendenze vere dall'engine**: .20c (P-64), .21a (P-42), le pagine interattive della .21b (P-54), .26 (P-65), la
-  sincronizzazione della .14 (P-61), la .5 e la .27 (R38). La chat rifatta (.6b, .6c) ha un ripiego per ogni richiesta,
+  sincronizzazione della .14 (P-61), la .5, la .27 e la .28 (R38). La chat rifatta (.6b, .6c) ha un ripiego per ogni richiesta,
   tranne i suggerimenti (C5), che senza P-46 slittano. La .20a non dipende da niente.
 - Le richieste all'engine (§ 7) partono **appena il loro gruppo è pronto**: gruppo 1 subito, gruppo 2 prima della .20c e
   della .21a, gruppo 3 con le sue sottofasi.
@@ -1234,10 +1355,22 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
 | P-62 | I limiti rimasti dei servizi, e **il tipo del 429** (al minuto o del giorno), compreso quello di **Gemini** dai `details` (`quotaId`), che oggi non arriva all'app | .9, .6b1 (dove PampAI intanto usa una frase neutra per Gemini) | piccola | gruppo 3, facoltativa |
 | P-63 | La bolla della domanda: Markdown leggero, compatta, forma `22/22/22/6` sul vetro | .6b1, .6b3 | piccola-media | gruppo 1 |
 | P-64 | La cronologia e la provenienza dei ricordi | .20c | media | gruppo 2 |
-| P-65 | La voce dal vivo | .26 | grande | gruppo 3 |
-
-P-70, in carico all'engine nel gruppo 2 della R38, aggiunge `beforeTrailing` facoltativo a
-`FluidComposerSlots` e `fluidAssistantField`. La .6c lo usa per l'anello senza cambiare l'azione finale.
+| P-65 | La voce dal vivo | .26 | grande | **anticipata il 12/12** (DC-24), testo in `richieste/P-65-voce-dal-vivo.md`: **P-65a** (API, servizio finto, risposte) come delta accanto al gruppo 4 della R38; **P-65b** (Gemini vero, audio, prove sul telefono) dopo, con le misure dell'eco; modulo nuovo `engine-ai-live` |
+| P-66 | La dissolvenza fra le frasi di `FluidAssistantReasoning` | .6b1 (con ripiego) | piccola | R38 |
+| P-67 | L'ultimo messaggio che cresce durante la risposta senza restare coperto, e i due movimenti istantanei (DC-1) | .6b1, .6b3 | piccola-media | R38, pacchetto 5 |
+| P-68 | La forma «fatta» delle frasi di stato (`AiStatusPhrases`) | .6b1 (con ripiego) | piccola | R38 |
+| P-69 | `RegisterFluidScreenBottomEdge` pubblico | .6b1 (con ripiego) | piccola | R38 |
+| P-70 | `beforeTrailing` facoltativo in `FluidComposerSlots` e `fluidAssistantField`: la .6c ci mette l'anello del contesto senza cambiare l'azione finale | .6c | piccola | R38, gruppo 2 |
+| P-71 | Il raggio del popover personalizzabile anche durante l'animazione | ritocchi del § 3.4 | piccola | R38, in verifica sulla VM dell'engine |
+| P-72 | Lo spazio per i loghi nelle righe dei modelli | ritocchi del § 3.4, .9 | piccola | R38, in verifica sulla VM dell'engine |
+| P-73 | I modelli di trascrizione di OpenRouter nel foglio «Trascrizione della voce» (catalogo, stato vuoto, scelta in `sttOrder`, prezzo al minuto «sconosciuto») | .5, .9 | piccola | R38, in verifica sulla VM dell'engine |
+| P-74 | TalkBack e l'ordine del fuoco nel popover di `FluidGlassModalPortal` (il menu «+») | .6b1, .6c | piccola | dopo la R38 |
+| P-75 | L'inchiostro di un tasto di vetro annidato che resta a zero dopo rotazione e Indietro (il «+» senza segno; PampAI ha un ripiego) | .6b1, .6c | piccola | correzione a parte sopra la R38 |
+| P-76 | Le frasi visibili dell'engine con l'apostrofo al posto dell'accento («e'», «piu'») | tutte | piccola | accettata il 12/12 |
+| P-77 | Il velo della barra sopra il composer con la tastiera aperta in orizzontale: uno strato dell'overlay sopra il velo per i controlli (le pillole), mai oltre la riga dei tasti, anche nell'host delle pagine; i commenti di `topOverlayInset` (64,4 dp, non 61,6) | .6b1, .6c | piccola | lo strato dopo la R38 con P-74; i commenti nel delta con P-75 e P-76 |
+| P-78 | Il fascio di luce (lo stesso di K-12 della tastiera, dal codice MIT di `voice-glow`) attorno al campo del pop-up e dal bordo basso dello schermo, col livello della voce dai fotogrammi PCM e lo stato «elabora»; gli stati della Perla | .8a | media | in lavorazione con K-12, nella R38 (gruppo 3); la Perla c'è già (`FluidAriaMark`) |
+| P-79 | Il rilevatore della parola d'attivazione sul telefono («Hey Aria»), generico, in `engine-ai-local`: fotogrammi in ingresso, evento in uscita, nessuna rete; servizio, notifica, pause e consenso restano a PampAI | .8b | media | prima uno studio (licenze, Android, batteria) dopo la R38; il rilevatore in `engine-ai-local` |
+| P-80 | La tastiera nel pop-up di Aria con l'aspetto di K-13: fondo di vetro, tasti smerigliati, il fascio di P-78 che continua sotto la tastiera, un solo fascio in dettatura | .8a | piccola-media | con K-13, prima della .8a |
 
 ## 8. Come si lavora
 
@@ -1362,7 +1495,7 @@ Il testo delle domande, com'era:
   ClasseViva di .18 non si chiudono senza. Se le schede (P-03) arrivano tardi, Aria resta «a metà» sui domini delle app.
 - **Le altre app dipendono da PampAI**: Archive non esce senza .4b; la tastiera senza .4c; le app di F9.9 tengono le
   chiavi proprie finché non c'è .4a1.
-- **Le stime**: 40–44 pacchetti nel piano del 6/12, **77–81** con la chat moderna e il lato PampAI della R38 (§ 1, punto 10); .4 è cresciuta di cinque; il ritmo vero si misura su .1.
+- **Le stime**: 40–44 pacchetti nel piano del 6/12, **81–85** con la chat moderna, il lato PampAI della R38, la .28 e il pop-up nuovo (§ 1, punto 10); .4 è cresciuta di cinque; il ritmo vero si misura su .1.
 - **Il costo delle prove vere**: il banco costa poco a giro, ma i piani gratuiti si fermano; OpenRouter coi modelli
   gratuiti vuole almeno 10 $ di crediti; il tetto di spesa si fissa prima (.2b).
 - **Aria che si riscrive da sola** (DC-9/10): è il meccanismo che negli esperimenti sugli agenti fa salire molto gli
@@ -1425,3 +1558,11 @@ Il testo delle domande, com'era:
   12 tick al secondo come 84 ms, il riprovo di PampAI solo oltre le attese dell'engine, il tipo del 429 di Gemini in P-62.
 - **9/12, la R38 «IA»**: la proposta unica P-31…P-41 (`richieste/proposta-r37-ia.md`) è nella R38 a corsie; la .5 aspetta
   P-36a (non più P-10); il lato PampAI di P-32, P-35 e P-40 è la nuova .27 (.27a, .27b, .27c).
+- **12/12, la .6b1 su `main`** (`6d16fb7`) insieme ai ritocchi grafici chiesti da Alessio l'11 e il 12/12 (§ 3.4),
+  dopo tre verifiche indipendenti e due collaudi sull'emulatore (`revisioni/F6b1-design-*`). Nasce la **.28**, il nano
+  sul telefono, perché P-38a ha detto sì il 10/12. All'adozione della R38 si prova P-73, la trascrizione con OpenRouter.
+  Le richieste P-66…P-77 entrano nel § 7.
+- **12/12 sera, il pop-up** (§ 3.5): DC-22…DC-26. La .8 si divide in .8a (il pop-up rifatto, subito dopo la .6c) e .8b
+  («Hey Aria», spento di serie); la .26 passa subito dopo la .8a con P-65 anticipata; il «modo Aria» di Fluid Keyboard
+  si concorda col suo thread. Nuove P-78 (il fascio di luce e la Perla), P-79 (la parola d'attivazione) e P-80 (la tastiera
+  nel pop-up, con K-13: il contratto comune per la tastiera vestita da ogni app).
