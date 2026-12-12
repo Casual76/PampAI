@@ -1597,6 +1597,7 @@ Percorso base dei file: `feature-assistant/src/main/kotlin/dev/pampa/pampai/feat
 | `104d094` | Licenza di Lobe Icons, ricerca, «Stato di Aria», permesso dopo la rotazione, «questa chat» (punti 8, 11, 12, 13, 16) |
 | `6837729` | Menu dei modelli coi soli gratuiti, «Selezionato» una volta, Stop protetto dal doppio tocco (punti 6, 10, 13, 15) |
 | `1a0dafa` | Cronologia e riprovo, pannelli del composer, «+», tocco del modello in alto, prove mancanti (punti 1–5, 7, 17) |
+| `8101918` | Il catalogo completo nasconde i modelli a pagamento con «Solo modelli gratuiti»; «Nessun modello gratuito» porta a «Gestisci modelli» (seguito del punto 10) |
 
 ### 18.2 Punto per punto
 
@@ -1646,7 +1647,13 @@ Percorso base dei file: `feature-assistant/src/main/kotlin/dev/pampa/pampai/feat
     `quickModels` riceve le impostazioni e i cataloghi e scarta i modelli che `AiFreeOnly` non lascerebbe partire
     (solo OpenRouter: Groq e Gemini restano, come nel resto dell'app), anche se sono la scelta salvata o un
     preferito. Se il filtro toglie tutto compare la riga «Nessun modello gratuito», che apre «Tutti i modelli».
-    Il foglio completo non è cambiato (fuori dal perimetro del punto).
+    Con `8101918` anche il foglio completo («Tutti i modelli») nasconde i modelli a pagamento quando il filtro è
+    acceso, e lo dice con la nota «“Solo modelli gratuiti” è acceso: i modelli a pagamento non compaiono.»; se non
+    resta nessun gratuito, il foglio dice «Nessun modello gratuito disponibile. Puoi spegnere “Solo modelli gratuiti”
+    in Modelli.». La riga «Nessun modello gratuito» del menu rapido ora porta a «Gestisci modelli», dove il filtro si
+    spegne, quando chi usa il comando la offre (la barra della chat); altrimenti apre ancora il foglio. Prova:
+    `noFreeModelOpensModelSettings` (§ 18.3). Il giro 2 estende la stessa regola a Impostazioni → Modelli e
+    all'overlay (§ 18.6, punto 2).
 11. **Ricerca nelle impostazioni** (`settings/SettingsDirectory.kt`). Parole vuote ampliate (articoli,
     preposizioni, «come, dove, cosa, posso, voglio, metto, cambio, imposto…»; «non» resta, «non disturbare» è
     una voce); se la ricerca è fatta solo di parole vuote si tengono quelle. Le parole da cinque lettere in su si
@@ -1685,9 +1692,11 @@ Percorso base dei file: `feature-assistant/src/main/kotlin/dev/pampa/pampai/feat
   `Anchor.Edit(100)` col testo corretto), `modelChosenInPickerIsUsedByTheNextQuestion` (punto 17: menu in alto,
   scelta, invio → `modelPolicy` del modello scelto); `modelAtTopOpensQuickMenu` controlla anche i 48 dp e il
   tocco nel dp sopra il disegno (punto 5).
-- `chat/UiCorrectionsTest` (+2, due cambiate): `quickMenuRespectsFreeOnly` (punto 10), `pickerSaysSelectedOnce`
+- `chat/UiCorrectionsTest` (+3, due cambiate): `quickMenuRespectsFreeOnly` (punto 10), `pickerSaysSelectedOnce`
   (punto 15); `quickMenuProtectsVision` cerca lo stato `selected` invece di «Attivo»;
-  `preparingRequestShowsFeedbackAndCanStopWithoutConsumingDraft` preme Stop dopo `STOP_GUARD_MS`.
+  `preparingRequestShowsFeedbackAndCanStopWithoutConsumingDraft` preme Stop dopo `STOP_GUARD_MS`. Con `8101918`:
+  `quickMenuRespectsFreeOnly` controlla anche il foglio completo (nota del filtro, niente modelli a pagamento), e
+  `noFreeModelOpensModelSettings` tocca «Nessun modello gratuito» e si aspetta «Gestisci modelli» col foglio chiuso.
 - `settings/SettingsCorrectionsTest` (nuova, 5): `searchIgnoresFillerWordsAndRanksByMatches` e
   `searchFieldShowsTheRightPage` (punto 11), `aiStatusShowsCurrentModel` (punto 12), `lobeIconsLicenceIsShown`
   (punto 8), `askedPermissionSurvivesRotation` (punto 16, con `StateRestorationTester` e un registro dei
@@ -1744,13 +1753,324 @@ cartelle `consegna-*` non sono state toccate. Non li ho installati da nessuna pa
   Fatto: l'etichetta di chiusura e il Tab dalla tastiera. Da chiedere all'engine, se serve: un modo per dare al
   contenuto di `FluidGlassModalPortal` un posto nell'ordine di lettura vicino all'origine
   (`engine-ui/.../fluid/FluidGlassModal*`).
-- **Spazio minimo del pannello** (punto 3). Sotto 56 dp di spazio sopra la barra il pannello resta alto 56 dp e
-  può toccare il bordo della barra; con tastiera e quattro righe sul telefono lo spazio calcolato nel verbale è
-  di 60–90 dp, sopra la soglia. Non provato sul telefono.
+- **Spazio minimo del pannello** (punto 3). *Corretto nel giro 2 (verifica 2, nota 3): il conto di prima era
+  sbagliato.* Il pannello resta alto almeno 56 dp e copre la barra quando il suo bordo alto sta sotto circa
+  `statusTop` + 16 + 8 + 56 = `statusTop` + 80 dp, cioè circa 104 dp con una barra di stato di 24 dp. Il verbale
+  stima quel bordo a 60–90 dp: è **sotto** la soglia, e nel caso del verbale (S25 in orizzontale, tastiera, quattro
+  righe) il pannello copriva circa 15 dp della barra. Prima confrontavo il bordo della barra con lo spazio sopra la
+  barra. Anche la prova non arrivava al caso: alzava la barra a 100 dp senza barra di stato (`safeTop` = 16 dp),
+  quindi lo spazio era di 76 dp e il minimo di 56 dp non scattava mai. Il giro 2 toglie il caso alla radice: con la
+  tastiera e poco spazio il pannello aspetta che la tastiera scenda, e il campo non sale più sotto la barra (§ 18.6,
+  punto 3).
 - **Tocco del modello in alto** (punto 5). Il nodo è di 48 dp e la prova Robolectric tocca il dp sopra il disegno,
   ma il riquadro della barra dell'engine taglia i limiti visibili del nodo a 47 dp (`boundsInRoot`): il tocco
   arriva perché Compose non ritaglia il tocco al genitore senza un livello che ritagli. Da confermare sul
   telefono.
-- **Foglio completo dei modelli con «Solo gratuiti»** (punto 10): mostra ancora tutti i modelli, come prima;
-  il brief chiedeva il menu rapido.
+- **Foglio completo dei modelli con «Solo gratuiti»** (punto 10): chiuso da `8101918` per la chat e dal giro 2 per
+  Impostazioni → Modelli e l'overlay (§ 18.6, punto 2).
 - Niente provato su telefono, tablet o emulatore (escluso da questo incarico).
+
+### 18.6 Giro 2: correzioni dopo la verifica 2 e il collaudo sull'emulatore
+
+Chiude i rilievi e le note della [verifica 2](revisioni/F6b1-design-verifica2.md) e i difetti ancora aperti del
+[collaudo sull'emulatore](revisioni/F6b1-design-qa-emulatore.md): D-A, D-B, D-F e le note del 200 %. Base `d093a8e`,
+ramo `design/aria-minimale`. Non sono cambiati: l'engine, Room (v14), manifest e permessi,
+`AskInput(strictToolExecution = true)`, il prompt di sistema (`PromptBuilder.kt`), le descrizioni degli strumenti e i
+registri `Log.*`. Sono rimasti com'erano, come chiesto, anche la freccia contro il gesto Indietro, la risposta letta da
+TalkBack come un blocco solo e l'ordine di TalkBack nel menu «+» (chiesto all'engine come P-74).
+
+#### 18.6.1 Commit
+
+| Commit | Contenuto |
+|---|---|
+| `9789d0b` | Accenti veri nelle frasi che si vedono (punto 5) |
+| `3601515` | «Solo modelli gratuiti» anche in Impostazioni → Modelli e nell'overlay (punto 2) |
+| `314e3a2` | Il riprovo si ferma se dalla cronologia l'app va in secondo piano; rotte in `chatPages` (punto 1) |
+| `11f0882` | TalkBack dice il nome del modello una volta (punto 6) |
+| `4b126e4` | Lo Stop appena comparso sembra in attesa (punto 7) |
+| `9f14b14` | «Consenti» ha l'aspetto di un'azione (punto 9) |
+| `3f88e36` | Testo al 200 %: margine dei suggerimenti e «Cerca» (punto 10) |
+| `2fe0aba` | Orizzontale con la tastiera: righe del campo e pannelli che aspettano la tastiera (punto 3) |
+| `41ba64f` | Il menu «+» resta aperto quando la chat nuova riceve il suo id (punto 8) |
+| `a677900` | La prova del segnaposto al 200 % guarda la larghezza (punto 10, solo la prova) |
+| `e24d534` | Il «+» non perde il segno né il nome dopo una rotazione (punto 4) |
+
+`ChatComposer.kt` contiene i punti 3, 4, 5 e 8: nei commit intermedi ci sono solo le parti del punto di ciascun
+commit. I commit intermedi non li ho compilati uno per uno; la suite completa gira sull'ultimo.
+
+#### 18.6.2 Punto per punto
+
+1. **Riprovo appeso dalla cronologia** (`PampaiRoot.kt`, `chat/ChatRoute.kt`; verifica 2, rilievo 1).
+   - Le rotte Home e Conversazioni stanno in `NavGraphBuilder.chatPages`. `PampaiRoot` la usa, e le prove montano
+     proprio quella (verifica 2, nota 6: non c'è più una copia di `pausedBehind` nelle prove).
+   - Nella rotta Conversazioni, `HistoryStopsRetry` osserva il ciclo di vita della voce History. A `ON_STOP` chiama
+     `onChatHidden(false)`, e quindi ferma il conto, tranne in due casi: una rotazione (`isChangingConfigurations`)
+     e il ritorno alla chat.
+   - Il conto si ferma quindi se l'app va in secondo piano dalla cronologia e se dalla cronologia si apre un'altra
+     pagina. Con una rotazione resta in pausa come prima, e Indietro lo riprende.
+   - Le altre pagine aperte dalla cronologia fermavano il conto già col codice di prima. Lo mostra il rosso:
+     `pageOpenedFromHistoryStopsIt` passa anche senza la correzione. `FluidNavHost` tiene composta la Home sotto la
+     cronologia e la toglie quando sopra si apre un'altra pagina; in quel momento `pausedBehind()` è falso. Il § 18.2,
+     punto 1, era quindi sbagliato solo per il secondo piano.
+2. **«Solo modelli gratuiti» ovunque** (`chat/ExactModelPicker.kt`, `settings/ModelOverview.kt`,
+   `session/SessionOverlay.kt`, `session/SessionController.kt`, `core-assistant/.../runtime/ModelSelection.kt`;
+   rilievo 2).
+   - Il menu rapido e il foglio completo usano una sola regola, `offeredModels(options, settings, catalogues)`, e una
+     sola frase, `FREE_ONLY_NOTE`.
+   - In `ExactModelControl` le impostazioni non sono più facoltative.
+   - Impostazioni → Modelli passa `state.settings`.
+   - L'overlay passa le impostazioni del runtime (`SessionController.aiSettings`) e i cataloghi
+     (`ModelSelection.catalogues`). In `core-assistant` c'è una sola riga nuova, che espone un flusso già esistente.
+3. **Orizzontale con la tastiera** (`chat/ChatComposer.kt`, `chat/ContextRing.kt`; D-B, catture 56 e 57; verifica 2,
+   nota 3).
+   - Il campo mostra al massimo le righe che stanno tutte sotto la barra in alto; il resto della bozza scorre dentro il
+     campo. `fieldLinesUnderBar` misura lo spazio fra il fondo del composer e la riga dei tasti della barra, più 8 dp
+     di aria, e toglie i 24 dp dei margini del campo. Il fondo del composer sta sopra la tastiera e non dipende dalle
+     righe. Il risultato va da 1 a 4 righe.
+   - Il riferimento è la riga dei tasti (`FluidScreenDefaults.topBarHeight()`), non la fine del velo
+     (`topOverlayInset`), che sta circa 62 dp più in basso: in orizzontale, col velo, non starebbe nessuna riga.
+   - **Soglia: 240 dp.** Con la tastiera aperta e meno di 240 dp fra la barra e il composer, il «+» e l'anello del
+     contesto prima chiudono la tastiera, poi aprono il pannello quando è scesa (dopo al massimo 600 ms).
+     - Perché 240: il menu intero è alto circa 300 dp, e sotto i 240 dp diventava la striscia da scorrere della cattura
+       57.
+     - In verticale su un telefono, con la tastiera aperta, lo spazio supera i 400 dp, e il pannello si apre subito come
+       prima.
+4. **Il «+» senza segno dopo una rotazione** (`chat/ChatComposer.kt`; D-A). La causa viene dalla lettura dell'engine:
+   Robolectric non la riproduce (vedi § 18.6.3).
+   - Il contenuto di un tasto di vetro passa da `glassContentFade`. Se il tasto ha un `GlassInk`, l'alfa è
+     `currentIntensity() * adaptiveState.inkAlpha()` (`GlassMaterial.kt`, `contentAlpha`), anche quando il vetro non
+     lega quell'inchiostro.
+   - Il «+» sta sulla capsula del composer e campiona il materiale che lei pubblica. Quando se ne accorge, diventa
+     annidato e scioglie l'inchiostro (`ink.unbind()`). Se ne accorge solo dopo che la capsula ha pubblicato il
+     materiale (`GlassLiquidPanels.publish`, in un `DisposableEffect`).
+   - Fino a quel momento il «+» misura da solo e può cominciare a girare. Se scioglie l'inchiostro mentre questo cambia
+     lato, `GlassInkContent` non annota più il lato composto (`noteComposedInk`). Allora `inkAlpha()` resta a zero per
+     sempre (`FluidGlassAdaptive.kt`, `inkAlpha`): il segno non si disegna, e con lui sparisce il nome, che stava sul
+     segno.
+   - Tornando dalla cronologia dopo una rotazione, la Home si ricompone da capo nell'attività nuova, con tempi diversi,
+     e la corsa capita. Aprire il menu cambia la lettura sotto il «+» e fa ripartire il giro, che riporta l'alfa a
+     uno: è quello che si vedeva nel collaudo.
+   - **Correzione nell'app.**
+     - Il nome sta sul tasto che si tocca (`semantics` sul suo modificatore).
+     - Il segno si disegna **sopra** il vetro, non nel suo contenuto. Usa l'inchiostro della capsula, lo stesso che il
+       tasto annidato, che non gira, gli dava già. Col menu aperto ruota come prima.
+     - Una differenza a vista: premendo, il vetro cresce e si sfoca come prima, ma il segno resta della sua misura.
+   - Cosa servirebbe all'engine: § 18.6.5.
+5. **Accenti** (24 file, 47 righe, in `feature-assistant` e `core-assistant`).
+   - Le frasi che si vedono hanno gli accenti veri: «è», «più», «già», «così», «perché», «Sì», «lunedì»,
+     «disponibilità».
+   - Restano com'erano, di proposito:
+     - le frasi che vanno al modello: risultati e descrizioni degli strumenti, `PromptBuilder`, `PreRouter`,
+       `CalcTools`, e la `label` del Non disturbare in `PermissionGate`, che finisce solo nel testo per il modello;
+     - le parole confrontate con ciò che arriva (i `si'` in ingresso);
+     - `Dates.longDay` e i commenti.
+   - Nessuna prova confrontava le frasi vecchie, e `app/src/main` non ne aveva.
+   - Nell'engine le righe di stringa con l'apostrofo al posto dell'accento sono 312. L'elenco completo è in
+     [F6b1-giro2-engine-apostrofi.txt](F6b1-giro2-engine-apostrofi.txt); quelle che l'utente può vedere sono nel
+     § 18.6.5.
+6. **TalkBack dice il modello una volta** (`chat/AssistantControls.kt`; D-F, cattura 141). Il comando del modello ha
+   `clearAndSetSemantics` con «Modello: <nome>», ruolo pulsante e tocco. Il nome resta disegnato, ma non si aggiunge
+   più alla descrizione.
+7. **Stop nei primi 400 ms** (`chat/AssistantComposer.kt`; nota 5).
+   - Per i 400 ms in cui ignora i tocchi (`STOP_GUARD_MS`), lo Stop comparso al posto di Invio è disegnato al 45 %
+     (`STOP_WAITING_ALPHA`); poi torna pieno.
+   - La prova legge lo stato dalla semantica (`StopWaiting`).
+   - Nessuna vibrazione e nessun annuncio in più.
+8. **Menu «+» e chat nuova** (`chat/ChatComposer.kt`; nota 4).
+   - Il menu e l'anello si chiudono solo passando da una conversazione esistente a un'altra (`ChatSwitch`).
+   - Quando la chat nuova riceve il suo primo id, la chiave non cambia: il menu aperto mentre la domanda si prepara
+     resta aperto.
+9. **«Consenti» come azione** (`settings/PermissionsSettings.kt`, riga Microfono).
+   - Nella riga di un permesso ancora da chiedere, «Consenti» sta a destra, in `labelLarge` seminegrassetto e col
+     colore d'accento (`colorScheme.primary`).
+   - «Gestisci», per i permessi già negati, resta il testo grigio di prima.
+10. **Testo al 200 %** (catture 121 e 126).
+    - **Suggerimenti della chat vuota** (`chat/ChatMessages.kt`). La capsula è alta almeno una riga di `bodyMedium`
+      più 20 dp, quindi a ogni dimensione del testo restano 10 dp sopra e 10 sotto. Al 200 % la capsula Compact, alta
+      40 dp, era alta quanto la riga, e il testo toccava il bordo. La cattura 121 mostrava questo, non un margine
+      laterale.
+    - **Ricerca nelle impostazioni** (`settings/SettingsRoute.kt`). Dal 130 % il segnaposto è «Cerca».
+
+#### 18.6.3 Prove, rosso e verde
+
+Prove nuove, in `feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/`:
+
+- `chat/HistoryRetryTest`, riscritta sulle rotte di `chatPages` (7 prove). Prove nuove:
+  - `newChatFromHistoryStopsIt` tocca davvero «Nuova chat»;
+  - `pageOpenedFromHistoryStopsIt`;
+  - `backgroundFromHistoryStopsIt`: `CREATED` e poi `RESUMED`, Indietro, il conto è `null` e niente invii;
+  - `rotationOnHistoryKeepsTheHold`.
+
+  Indietro passa dall'`OnBackPressedDispatcher`. `ChatPageTest` usa anche lei `chatPages`.
+- `chat/FreeOnlyEverywhereTest` (3 prove):
+  - `offeredModelsHidesOnlyPaidOpenRouterModels`;
+  - `modelSettingsCatalogueHidesPaidModels`;
+  - `overlayCatalogueHidesPaidModels`, con un `SessionController` vero sopra un runtime simulato.
+- `chat/ComposerLandscapeKeyboardTest`, a 800×400 dp in orizzontale (5 prove):
+  - `linesThatFitUnderTheBar`;
+  - `longDraftStaysUnderTheBar`;
+  - `plusWithKeyboardAndLittleRoomLowersTheKeyboardFirst` e
+    `contextRingWithKeyboardAndLittleRoomLowersTheKeyboardFirst`: una tastiera finta conta le chiusure, poi il
+    pannello deve essere alto almeno 200 dp;
+  - `portraitWithKeyboardOpensRightAway`.
+
+  Il supporto comune sta in `chat/ComposerTestHost.kt`.
+- `chat/PlusAfterRotationTest` (2 prove):
+  - `plusNameAndSignLiveOutsideTheGlassContent`: il nome sta sul nodo che si tocca, e il segno non discende dal tasto;
+  - `plusKeepsItsSignAfterRotationWithHistoryOpen`: l'attività viene ricreata davvero, e si contano i pixel scuri del
+    segno prima e dopo.
+- `chat/ModelControlTalkBackTest`: `modelControlSaysTheNameOnce`.
+- `chat/StopGuardLookTest`: `stopLooksInactiveWhileItIgnoresTaps`.
+- `chat/PlusMenuChatKeyTest`:
+  - `chatSwitchCountsOnlyExistingConversations`;
+  - `menuStaysOpenWhenTheNewChatIsSaved`: da nessun id a 5 il menu resta aperto, da 5 a 6 si chiude.
+- `settings/PermissionActionTest`: `allowLooksLikeAnAction`, che legge il colore e il peso dal testo disegnato.
+- `chat/LargeTextRoundTwoTest`, al 200 %:
+  - `suggestionsBreatheAtDoubleText`: almeno 8 dp sopra e sotto;
+  - `settingsSearchPlaceholderFitsAtDoubleText`.
+
+Prove cambiate:
+
+- `UiCorrectionsTest` e `ModelOverviewTest`: passano le impostazioni a `ExactModelControl`.
+
+**Rosso prima della correzione.** Ho rimesso a mano il comportamento di prima nei punti toccati:
+- l'osservatore della cronologia senza effetto;
+- il foglio di Impostazioni → Modelli e quello dell'overlay senza filtro;
+- quattro righe fisse e i pannelli che si aprono subito;
+- la chiave del menu uguale all'id;
+- la semantica semplice del modello;
+- lo Stop senza attesa;
+- «Consenti» grigio come prima;
+- il segnaposto lungo;
+- i suggerimenti senza altezza minima.
+
+Lotti `pampai-giro2-1c-rosso`, `pampai-giro2-1d-rosso` e `pampai-giro2-3-rosso-piu`. Il primo ha dato 12 fallite su 23.
+Fallite per il motivo atteso:
+
+- `ComposerLandscapeKeyboardTest`:
+  - `longDraftStaysUnderTheBar`: il campo cominciava a 38 dp, sotto la barra che finisce a 46 dp;
+  - `plusWithKeyboardAndLittleRoomLowersTheKeyboardFirst` e
+    `contextRingWithKeyboardAndLittleRoomLowersTheKeyboardFirst`: nessuna chiusura della tastiera.
+- `HistoryRetryTest.backgroundFromHistoryStopsIt`: il conto restava a 70 s, in pausa.
+- `LargeTextRoundTwoTest`, tutte e due:
+  - 5 dp sopra e sotto il testo del suggerimento;
+  - «Cerca nelle impostazioni» invece di «Cerca».
+- `ModelControlTalkBackTest`: il nome era ancora nel testo unito.
+- `PlusMenuChatKeyTest.menuStaysOpenWhenTheNewChatIsSaved`: il menu si chiudeva da nessun id a 5.
+- `StopGuardLookTest`: lo Stop non sembrava in attesa.
+- `PermissionActionTest`: «Consenti» era grigio, non col colore d'accento.
+
+Nello stesso lotto, tre risultati sbagliati dipendevano dalle prove o dal rosso. Li ho corretti e rifatti nel lotto
+`pampai-giro2-1d-rosso`:
+
+- Le due prove dei fogli dei gratuiti passavano anche nel rosso. Il rosso passava `AiSettings()`, che ha il filtro
+  acceso di serie. Rifatte col filtro spento, cadono tutte e due: il modello a pagamento compare nel foglio.
+- `offeredModelsHidesOnlyPaidOpenRouterModels` usava `AiSettings()` per dire «filtro spento». Ora lo spegne davvero.
+- `PlusAfterRotationTest` cadeva per un problema della prova. Con la chat vuota, in grafica vera, `FluidFollowBottom`
+  scorreva durante la misura; ora la prova mette due messaggi. Dopo `recreate()`, la `ComposeView` rimessa a mano non
+  ritrovava la pila della navigazione; ora la prova la salva e la restituisce (`saveState`/`restoreState`), come fa
+  il sistema.
+
+Nel rosso del punto 4 (`pampai-giro2-3-rosso-piu`, solo il blocco del «+» com'era prima):
+
+- `plusNameAndSignLiveOutsideTheGlassContent` cade, perché il nome stava sul segno e non sul tasto;
+- `plusKeepsItsSignAfterRotationWithHistoryOpen` **passa**. Robolectric non riproduce la corsa del punto 4, cioè la
+  sonda del vetro e i tempi di pubblicazione della capsula. Quella prova resta come guardia della ricreazione vera.
+
+Passano anche sul codice di prima, e restano come guardie:
+
+- `linesThatFitUnderTheBar` (unità pura) e `portraitWithKeyboardOpensRightAway`;
+- `chatSwitchCountsOnlyExistingConversations` (classe nuova);
+- in `HistoryRetryTest`:
+  - `historyPageHoldsTheCountdownAndBackResumesIt`, `anotherChatFromHistoryStopsIt`, `settingsStillStopIt`,
+    `rotationOnHistoryKeepsTheHold`;
+  - `newChatFromHistoryStopsIt`, perché `newConversation` ferma già il conto;
+  - `pageOpenedFromHistoryStopsIt` (punto 1).
+
+**Verde.** Lotto `pampai-giro2-2-verde`: le prove nuove, più quelle che toccano le stesse parti (`ComposerPopoverTest`,
+`ChatPageTest`, `UiCorrectionsTest`, `ModelOverviewTest`, `LargeTextFixesTest`, `ContextRingUiTest`,
+`SettingsCorrectionsTest`, `SessionAdmissionTest`, `ExperienceArchitectureTest`). 112 prove, 2 fallite, tutte e due per
+colpa delle prove:
+
+- `ModelOverviewTest.toolbarNamesFourModelFamiliesIndependentlyOfTheirProviders`. Prima il comando non riceveva
+  impostazioni (`null`, cioè nessun filtro). Io gli passavo `AiSettings()`, che filtra, e i due modelli di OpenRouter
+  sparivano. Ora la prova, e le sette chiamate di `UiCorrectionsTest`, passano il filtro spento: è lo stesso
+  comportamento di prima.
+- `settingsSearchPlaceholderFitsAtDoubleText`. Il campo di ricerca dell'engine ha un'altezza sua; con il 200 % lineare
+  di Robolectric la riga sfora in altezza, e Compose segna come ellittica anche «Cerca». Ora la prova confronta solo la
+  larghezza: è quella dei puntini della cattura 126.
+
+Ricontrollate nel lotto `pampai-giro2-3-rosso-piu`: `ModelOverviewTest` (6 su 6) e `UiCorrectionsTest` (17 su 17)
+sono verdi. La prova del segnaposto corretta gira con la suite completa.
+
+#### 18.6.4 Suite completa
+
+Lotto `pampai-giro2-suite` sul commit `e24d534`, con due lavoratori: `:core-assistant:testDebugUnitTest
+:feature-assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleProva
+:app:lintVitalProva`. Il runner ha registrato `FINE` con esito PASS in 765 s (`BUILD SUCCESSFUL in 12m 44s`), al primo
+lancio: questa volta `ResearchSchedulerTest` non è caduta. Log in `D:\pampai-build\aria-android\pampai-giro2-suite.log`.
+Numeri dai riepiloghi XML, tutti scritti da questo lancio:
+
+| Modulo | Prove | Fallite | Errori | Saltate |
+|---|---:|---:|---:|---:|
+| core-assistant | 1.033 | 0 | 0 | 0 |
+| feature-assistant | 503 | 0 | 0 | 0 |
+| app | 130 | 0 | 0 | 0 |
+| **Totale** | **1.666** | **0** | **0** | **0** |
+
+In `feature-assistant` sono 22 prove in più rispetto al § 18.4: 21 del giro 2 e `noFreeModelOpensModelSettings` di
+`8101918`.
+
+| Variante | SHA-256 dell'APK |
+|---|---|
+| debug (`app/outputs/apk/debug/app-debug.apk`) | `EF292BE7E29D7BD5B3A53F1F4CF8385E11F968BC1517F0CFBC03B922EA824602` |
+| prova, R8 (`app/outputs/apk/prova/app-prova.apk`) | `37D8594AB18DB17E788022AA3CFE5313BC542250AB23EF46B87706700006CB5A` |
+
+I due APK stanno nella cartella di build del worktree (`D:\pampai-build\aria-android\app\outputs\apk\`). Non li ho
+installati da nessuna parte, e le cartelle `consegna-*` non le ho toccate.
+
+#### 18.6.5 Per l'engine
+
+- **Inchiostro di un tasto annidato** (punto 4). Ho letto queste parti:
+  - `engine-ui/.../fluid/GlassMaterial.kt`, `contentAlpha`;
+  - `FluidGlassAdaptive.kt`: `inkOnDark` (riga 519), `composedInkOnDark` (583), `inkAlpha` (631–645) e
+    `GlassInkContent` (1476–1496).
+
+  Due rimedi possibili:
+  - finché `probes` è falso (vetro annidato, o ospitato da un vetro adattivo), `contentAlpha` non usa
+    `adaptiveState.inkAlpha()`;
+  - oppure `GlassInk.unbind()` riallinea lo stato: lato composto uguale a quello dell'inchiostro, o giro fermato.
+
+  Con un rimedio nell'engine il «+» può tornare un tasto normale, col segno nel contenuto. Anche gli altri tasti di
+  vetro sopra un pannello che pubblica il suo materiale corrono lo stesso rischio.
+- **Frasi dell'engine con l'apostrofo che l'utente può vedere** (punto 5):
+  - `engine-ai/.../orchestrator/AiDiagnosticsLog.kt:45`: «non c'e' piu'»;
+  - `engine-ai/.../speech/SpeechCapture.kt:118, 139, 146`: «il microfono non e' partito», «la lettura del microfono
+    e' fallita», «il microfono non manda piu' niente»;
+  - `engine-ai-bridge/.../bridge/AiToolClient.kt:83, 84, 93`: «e' una build di sviluppo?», «non espone piu' i tool»,
+    «non risponde piu'»;
+  - `AiToolHostProvider.kt:198, 222`: «non e' pronta», «l'app e' stata riavviata?»;
+  - `RemoteTools.kt:148, 156`: «il lavoro e' fallito», «non e' finito in tempo»;
+  - `engine-ui/.../fluid/output/FluidPdf.kt:607, 610`: «Il documento e' troppo lungo…»;
+  - `FluidShareImage.kt:133`: «Il PNG non si e' scritto».
+
+  Le altre righe dell'elenco sono testi per il modello, registri e messaggi interni.
+
+#### 18.6.6 Punti aperti
+
+- **Punto 4: la causa viene dalla lettura, non da un'esecuzione.** Robolectric non riproduce la corsa (§ 18.6.3).
+  Il rimedio nell'app non dipende dalla corsa: il nome e il segno non stanno più nel contenuto del vetro. Da vedere sul
+  telefono:
+  - ruotare con «Conversazioni» aperta e tornare con Indietro;
+  - premere il «+»: il segno non cresce più insieme al vetro.
+
+  Il rimedio vero è nell'engine (§ 18.6.5). Con quello, il «+» può tornare un tasto normale.
+- **Punto 3: la soglia di 240 dp è una mia scelta.** Va confermata sul telefono in orizzontale, con la tastiera e una
+  bozza lunga. Chiudere la tastiera prima del pannello sposta il composer in basso: lo si vede, ma il pannello si apre
+  intero.
+- **Punto 7.** Il 45 % è una mia scelta. Non c'è né vibrazione né annuncio di rifiuto: la verifica 2 li proponeva in
+  alternativa, e restano da decidere al collaudo.
+- **Punto 10.** Il campo di ricerca dell'engine resta alto quanto prima. Con il 200 % lineare la riga sfora in altezza;
+  sull'emulatore, nella cattura 126, il testo si leggeva intero. Non l'ho misurato sul telefono.
+- **Ordine di TalkBack nel menu «+»**: resta aperto, chiesto all'engine come P-74.
+- Niente è stato provato su telefono, tablet o emulatore: era escluso da questo incarico.
