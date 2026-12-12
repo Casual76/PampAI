@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.material3.MaterialTheme
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -456,6 +457,9 @@ internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pill
  * Giro 2, punto 3 · Apre un pannello del composer con lo spazio vero, come Messaggi su iPhone: con la tastiera aperta e
  * meno di [PANEL_ROOM_WITH_KEYBOARD] fra la barra in alto e il composer, prima chiude la tastiera e poi apre (al piu' dopo
  * [KEYBOARD_HIDE_TIMEOUT_MS]); altrimenti apre subito.
+ *
+ * Giro 3, punto 5 (verifica 3, rilievo 6) · Una sola apertura alla volta: un tocco nuovo (il «+» e poi l'anello, mentre si
+ * aspetta la tastiera) prende il posto dell'attesa di prima, e si apre solo il pannello toccato per ultimo.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -467,19 +471,23 @@ internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> 
   val currentComposer by rememberUpdatedState(composer)
   val scope = rememberCoroutineScope()
   return remember(keyboard, density, bar, scope) {
-    { open ->
+    var waiting: Job? = null
+    val openWithRoom: (open: () -> Unit) -> Unit = { open ->
+      waiting?.cancel()
+      waiting = null
       val top = currentComposer()?.top
       val room = top?.let { it - with(density) { bar.toPx() } }
       if (!imeVisible.value || room == null || room >= with(density) { PANEL_ROOM_WITH_KEYBOARD.toPx() }) {
         open()
       } else {
         keyboard?.hide()
-        scope.launch {
+        waiting = scope.launch {
           withTimeoutOrNull(KEYBOARD_HIDE_TIMEOUT_MS) { snapshotFlow { imeVisible.value }.first { !it } }
           open()
         }
       }
     }
+    openWithRoom
   }
 }
 

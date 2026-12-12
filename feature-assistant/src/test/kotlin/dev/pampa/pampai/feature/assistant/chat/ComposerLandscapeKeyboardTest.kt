@@ -3,8 +3,10 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -97,5 +99,67 @@ class ComposerLandscapeKeyboardTest {
     rule.waitForIdle()
     assertEquals("con spazio la tastiera resta", 0, keyboard.hides)
     rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode()
+  }
+
+  private fun popovers() = rule.onAllNodesWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNodes().size
+
+  /**
+   * Giro 3, punto 5 (verifica 3, rilievo 6) · La tastiera non scende: dopo 600 ms il pannello si apre lo stesso, nello
+   * spazio che c'e', e niente resta bloccato: chiuso, il «+» lo riapre.
+   */
+  @Test fun keyboardThatStaysUpStillOpensThePanel() {
+    keyboard.lowers = false
+    show(keyboardDp = 250)
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(KEYBOARD_HIDE_TIMEOUT_MS + 400)
+    rule.waitForIdle()
+    assertEquals("la tastiera e' stata chiesta giu' una volta", 1, keyboard.hides)
+    assertEquals("dopo l'attesa il pannello c'e'", 1, popovers())
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(1_000)
+    rule.waitForIdle()
+    assertEquals("chiuso", 0, popovers())
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(KEYBOARD_HIDE_TIMEOUT_MS + 400)
+    rule.waitForIdle()
+    assertEquals("e si riapre", 1, popovers())
+  }
+
+  /**
+   * Giro 3, punto 5 · La tastiera fisica: il campo ha il fuoco ma l'IME non c'e' (`isImeVisible` falso). Anche in una
+   * finestra bassa, con poco spazio sopra il composer, il pannello si apre subito e la tastiera non si tocca.
+   */
+  @Config(qualifiers = "w800dp-h260dp-land-xxhdpi")
+  @Test fun hardwareKeyboardOpensRightAway() {
+    show(keyboardDp = 0)
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    assertEquals("nessuna tastiera da far scendere", 0, keyboard.hides)
+    assertEquals(1, popovers())
+  }
+
+  /**
+   * Giro 3, punto 5 · Due pannelli insieme: un tocco sul «+» e, mentre si aspetta la tastiera, uno sull'anello. Si apre un
+   * pannello solo, quello toccato per ultimo (il contesto): il tocco nuovo prende il posto dell'attesa di prima.
+   */
+  @Test fun plusThenRingWhileWaitingOpenOnlyTheLastPanel() {
+    keyboard.lowers = false
+    show(keyboardDp = 250)
+    rule.mainClock.autoAdvance = false
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.onNodeWithTag(ContextRingTag).performClick()
+    assertEquals("tutti e due chiedono la tastiera giu'", 2, keyboard.hides)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(0) }
+    rule.mainClock.advanceTimeBy(KEYBOARD_HIDE_TIMEOUT_MS + 400)
+    rule.mainClock.autoAdvance = true
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(1_000)
+    rule.waitForIdle()
+    assertEquals("un pannello solo", 1, popovers())
+    rule.onNodeWithText("Contesto usato").assertExists()
+    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
   }
 }
