@@ -128,7 +128,7 @@ class ModelOverviewTest {
         SessionModalRoot(1L) {
           Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background).padding(20.dp)) {
             Box(Modifier.width(156.dp).align(Alignment.TopEnd)) {
-              ExactModelControl(choice, 1L, inToolbar = true, onManageModels = {})
+              ExactModelControl(choice, 1L, inToolbar = true, onManageModels = {}, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false)))
             }
           }
         }

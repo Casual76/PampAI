@@ -88,8 +88,12 @@ internal fun ExactModelControl(
   showActiveAttempt: Boolean = true,
   launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
   onManageModels: (() -> Unit)? = null,
-  /** Le impostazioni dell'IA, per «Solo modelli gratuiti» nel menu rapido (verifica 1, impostazioni, rilievo 3). */
-  settings: dev.antigravity.fluidengine.ai.keys.AiSettings? = null,
+  /**
+   * Le impostazioni dell'IA, per «Solo modelli gratuiti» nel menu rapido e nel catalogo completo (verifica 1, impostazioni,
+   * rilievo 3). Obbligatorie dal giro 2 (punto 2): Impostazioni → Modelli e l'overlay le dimenticavano, e il loro catalogo
+   * mostrava i modelli a pagamento.
+   */
+  settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
 ) {
   val state by selection.state.collectAsState()
   val needsImages by selection.imageChoiceNeeded.collectAsState()
@@ -131,7 +135,7 @@ internal fun ExactModelControl(
     ) {
       Column(Modifier.width(340.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         val choices = quickModels(state, conversationId, settings, catalogues)
-        if (choices.isEmpty() && settings != null && freeOnlyHidesSome(state, settings, catalogues)) {
+        if (choices.isEmpty() && freeOnlyHidesSome(state, settings, catalogues)) {
           // Anche «Tutti i modelli» nasconde i modelli a pagamento: la strada utile e' «Gestisci modelli», dove il filtro si spegne.
           MenuRow(label = "Nessun modello gratuito", leading = { OptionMark(AriaGlyph.Models) },
             detail = "«Solo modelli gratuiti» è acceso e il catalogo non ne ha. Puoi spegnerlo in Modelli",
@@ -180,11 +184,10 @@ internal fun ExactModelControl(
     val current = if (helper) policy?.helper else policy?.identity
     // Con «Solo modelli gratuiti» acceso anche il catalogo completo nasconde i modelli a pagamento, come il menu rapido:
     // sceglierne uno farebbe rifiutare il primo invio.
-    val hiddenByFreeOnly = settings != null && freeOnlyHidesSome(state, settings, catalogues)
+    val hiddenByFreeOnly = freeOnlyHidesSome(state, settings, catalogues)
     val groups = remember(state, query, visual, catalogues, settings) {
       val search = query.trim()
-      val options = state.options.filter {
-        (settings == null || allowedByFreeOnly(it.identity, settings, catalogues)) &&
+      val options = offeredModels(state.options, settings, catalogues).filter {
         (!visual || it.images == ImageCapability.YES) && (search.isEmpty() ||
           it.label.contains(search, ignoreCase = true) ||
           it.identity.key.contains(search, ignoreCase = true) ||
@@ -210,7 +213,7 @@ internal fun ExactModelControl(
             style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() },
           )
           PickerNote("La scelta vale per questa chat e anche per le nuove. Le richieste già inviate o in coda mantengono il loro modello.")
-          if (hiddenByFreeOnly) PickerNote("«Solo modelli gratuiti» è acceso: i modelli a pagamento non compaiono.")
+          if (hiddenByFreeOnly) PickerNote(FREE_ONLY_NOTE)
           if (needsImages) {
             PickerNote("Qui trovi solo modelli che leggono le immagini. La bozza resta nel campo.")
           } else {
@@ -368,16 +371,15 @@ private fun ModelChoice(
 
 /**
  * Solo scelte già disponibili. Il catalogo completo conserva filtri, preferiti, impegno e supporto visivo. Con «Solo modelli
- * gratuiti» acceso ([settings]) i modelli a pagamento di OpenRouter non si propongono, come nel resto dell'app.
+ * gratuiti» acceso ([settings]) i modelli a pagamento di OpenRouter non si propongono, come nel resto dell'app ([offeredModels]).
  */
 internal fun quickModels(
   state: ModelPickerState,
   conversationId: Long?,
-  settings: dev.antigravity.fluidengine.ai.keys.AiSettings? = null,
+  settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
   catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
 ): List<ModelOption> {
-  val options = state.options.filter { settings == null || allowedByFreeOnly(it.identity, settings, catalogues) }
-    .associateBy { it.identity.key }
+  val options = offeredModels(state.options, settings, catalogues).associateBy { it.identity.key }
   val keys = buildList {
     state.selected(conversationId)?.identity?.key?.let { add(it) }
     addAll(state.favorites)
@@ -387,11 +389,25 @@ internal fun quickModels(
   return keys.asSequence().distinct().mapNotNull(options::get).take(4).toList()
 }
 
+/** La nota del catalogo quando «Solo modelli gratuiti» toglie qualcosa: la stessa nella chat, in Modelli e nell'overlay. */
+internal const val FREE_ONLY_NOTE = "«Solo modelli gratuiti» è acceso: i modelli a pagamento non compaiono."
+
+/**
+ * F6b1, giro 2, punto 2 · I modelli che PampAI propone con le impostazioni di adesso: con «Solo modelli gratuiti» acceso,
+ * niente modelli a pagamento di OpenRouter (Groq e Gemini restano: sono gratuiti fino al tetto della chiave). E' la sola
+ * regola per il menu rapido e per il catalogo completo, che si apre dalla chat, da Impostazioni → Modelli e dall'overlay.
+ */
+internal fun offeredModels(
+  options: List<ModelOption>,
+  settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
+  catalogues: Map<ProviderId, ModelCatalogue>,
+): List<ModelOption> = options.filter { allowedByFreeOnly(it.identity, settings, catalogues) }
+
 /** Il modello si può proporre con le impostazioni di adesso: fuori da OpenRouter, o gratuito, o col filtro spento. */
 private fun allowedByFreeOnly(id: ExactModel, settings: dev.antigravity.fluidengine.ai.keys.AiSettings, catalogues: Map<ProviderId, ModelCatalogue>) =
   !dev.antigravity.fluidengine.ai.keys.AiFreeOnly.applies(settings, id.provider) ||
     dev.antigravity.fluidengine.ai.keys.AiFreeOnly.isFree(id.model, catalogues[id.provider])
 
-/** «Solo modelli gratuiti» toglie almeno un modello dal menu rapido. */
+/** «Solo modelli gratuiti» toglie almeno un modello. */
 internal fun freeOnlyHidesSome(state: ModelPickerState, settings: dev.antigravity.fluidengine.ai.keys.AiSettings, catalogues: Map<ProviderId, ModelCatalogue>) =
-  state.options.any { !allowedByFreeOnly(it.identity, settings, catalogues) }
+  offeredModels(state.options, settings, catalogues).size < state.options.size

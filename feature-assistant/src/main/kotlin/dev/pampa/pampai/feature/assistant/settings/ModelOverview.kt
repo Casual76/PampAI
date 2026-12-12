@@ -78,7 +78,7 @@ internal fun ModelOverviewContent(state: AssistantSettingsUiState, ui: ChatUiSta
       FluidListRow(title = "Nessun servizio verificato", subtitle = "Collega un servizio per scegliere il modello.",
         onClick = { onOpenSection("chiavi") })
     } else if (selection != null) {
-      ExactModelControl(selection, ui.conversation?.id, state.catalogues, showActiveAttempt = active != null, launcher = { choose ->
+      ExactModelControl(selection, ui.conversation?.id, state.catalogues, settings = state.settings, showActiveAttempt = active != null, launcher = { choose ->
         FluidListRow(
           title = policy?.identity?.let { modelName(it, state.catalogues) } ?: "Scelta automatica",
           // Verifica 1 (impostazioni, rilievo 6): la scelta cambia anche la chat lasciata aperta, e la riga lo dice.

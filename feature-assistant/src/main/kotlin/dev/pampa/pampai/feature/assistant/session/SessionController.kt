@@ -69,6 +69,14 @@ class SessionController(
 
   val modelSelection get() = runtime.modelSelection
 
+  /**
+   * Le impostazioni dell'IA, per «Solo modelli gratuiti» nel selettore dell'overlay come nella chat (F6b1, giro 2, punto 2).
+   * Pigra: comincia a leggerle il primo selettore che le chiede.
+   */
+  val aiSettings: StateFlow<dev.antigravity.fluidengine.ai.keys.AiSettings> by lazy {
+    runtime.settings.stateIn(scope, SharingStarted.Eagerly, dev.antigravity.fluidengine.ai.keys.AiSettings())
+  }
+
   val conversationId: StateFlow<Long?> = runtime.sessionConversationId
 
   /**

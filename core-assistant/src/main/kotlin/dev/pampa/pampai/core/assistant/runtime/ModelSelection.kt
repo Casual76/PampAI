@@ -61,6 +61,8 @@ class ModelSelection @Inject constructor(@ApplicationContext context: Context, p
   val loaded = MutableStateFlow(false)
   val activeAttempt = MutableStateFlow<ModelPolicy?>(null)
   val imageChoiceNeeded = MutableStateFlow(false)
+  /** I cataloghi dei servizi, per i nomi e i prezzi del selettore anche nell'overlay (F6b1, giro 2, punto 2). */
+  val catalogues: StateFlow<Map<ProviderId, ModelCatalogue>> = catalogs.catalogues
   init { scope.launch {
     ProviderId.entries.forEach { catalogs.load(it) }
     combine(store.data, settings.settings, keys.states, catalogs.catalogues) { prefs, ai, verified, catalog ->

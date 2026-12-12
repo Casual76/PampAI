@@ -59,7 +59,7 @@ class UiCorrectionsTest {
   @Test fun rootPickerFavoriteSearchAndImageRecovery() {
     val selection = selection()
     rule.setContent { PampaiTheme(EngineSettings()) {
-      SessionModalRoot(1L) { ExactModelControl(selection, 42L) }
+      SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
     } }
     rule.waitUntil(10_000) {
       rule.waitForIdle()
@@ -154,7 +154,7 @@ class UiCorrectionsTest {
       PampaiTheme(EngineSettings()) {
       SessionModalRoot(1L) {
         Box(Modifier.width(148.dp)) {
-          ExactModelControl(selection, 42L, inToolbar = true, onManageModels = { management++ })
+          ExactModelControl(selection, 42L, inToolbar = true, onManageModels = { management++ }, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false)))
         }
       }
       }
@@ -226,7 +226,7 @@ class UiCorrectionsTest {
       CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f),
         LocalFluidMotionPolicy provides FluidMotionPolicy(0f)) {
         Box(Modifier.fillMaxWidth().height(340.dp)) {
-          SessionModalRoot(1L) { ExactModelControl(selection, null) }
+          SessionModalRoot(1L) { ExactModelControl(selection, null, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
         }
       }
     } }
@@ -272,7 +272,7 @@ class UiCorrectionsTest {
     val selection = selection()
     val fixtureOptions = listOf(ModelOption(model, "Favorite fixture", ImageCapability.NO), ModelOption(vision, "Recent fixture", ImageCapability.YES)) +
       (1..60).map { ModelOption(ExactModel(ProviderId.GROQ, "catalog-$it"), "Catalog $it", ImageCapability.UNKNOWN) }
-    rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { ExactModelControl(selection, 42L) } } }
+    rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) } } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(
       options = fixtureOptions,
@@ -344,7 +344,7 @@ class UiCorrectionsTest {
           onOpenSection = {},
         )
       }
-      else ExactModelControl(selection, 42L)
+      else ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false)))
     } } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(last = captured) }
@@ -370,7 +370,7 @@ class UiCorrectionsTest {
     val selection = selection()
     rule.setContent { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) {
       CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-        SessionModalRoot(1L) { ExactModelControl(selection, 42L) }
+        SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
       }
     } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
@@ -475,7 +475,7 @@ class UiCorrectionsTest {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {
-          Box(Modifier.width(148.dp)) { ExactModelControl(selection, 1L, inToolbar = true) }
+          Box(Modifier.width(148.dp)) { ExactModelControl(selection, 1L, inToolbar = true, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
         }
       }
     }
