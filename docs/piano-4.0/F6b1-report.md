@@ -1581,3 +1581,176 @@ la chiave finta rimossa, il pacchetto disinstallato e il lucchetto rilasciato.
 
 Il [verbale del ricontrollo](revisioni/F6b1-qa-emulatore-tablet-giro3.md) riporta tempi, limiti
 e prove del ripristino. La sottofase resta aperta prima dell'unione a `main`.
+
+## 18. Ritocchi grafici e correzioni dopo le verifiche
+
+Chiude i due verbali della verifica 1 dei ritocchi grafici:
+[chat](revisioni/F6b1-design-verifica1-chat.md) e [impostazioni](revisioni/F6b1-design-verifica1-impostazioni.md).
+Base `02f1e54`, ramo `design/aria-minimale`. Engine, Room (v14), manifest e permessi non sono cambiati.
+Percorso base dei file: `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`.
+
+### 18.1 Commit
+
+| Commit | Contenuto |
+|---|---|
+| `dcf13a9` | Marchi dal produttore e loghi WebP da 96 px (punti 9 e 14) |
+| `104d094` | Licenza di Lobe Icons, ricerca, «Stato di Aria», permesso dopo la rotazione, «questa chat» (punti 8, 11, 12, 13, 16) |
+| `6837729` | Menu dei modelli coi soli gratuiti, «Selezionato» una volta, Stop protetto dal doppio tocco (punti 6, 10, 13, 15) |
+| `1a0dafa` | Cronologia e riprovo, pannelli del composer, «+», tocco del modello in alto, prove mancanti (punti 1–5, 7, 17) |
+
+### 18.2 Punto per punto
+
+**Dal verbale della chat**
+
+1. **Riprovo e «Conversazioni» sul telefono** (`PampaiRoot.kt`, `chat/ChatRoute.kt`, `chat/ChatViewModel.kt`).
+   `ChatRoute` ha un parametro `pausedBehind`; la Home gli passa «la rotta in cima è `Routes.History`». Con la
+   cronologia davanti `ON_STOP` e l'uscita dalla composizione chiamano `onChatHidden` come per un cambio di
+   configurazione: il conto va in `hold()` e `onChatVisible()` lo riprende con Indietro. Scegliere un'altra
+   conversazione (`open`) o «Nuova chat» (`newConversation`) lo fermano come prima; le altre pagine
+   (impostazioni ecc.) lo fermano come prima. Come per la rotazione, coda e preparazioni in corso si fermano
+   comunque e la coda riparte al ritorno.
+2. **Pannelli al cambio di chat** (`chat/ContextRing.kt`, `chat/ChatComposer.kt`). L'anello ha `resetKey` (l'id
+   della conversazione): `open` è ricordato con quella chiave. Il menu «+» oltre alla generazione della bozza
+   guarda anche l'id della conversazione: si chiude anche quando la chat cambia senza passare dal ViewModel
+   (notifica, «Ultima»).
+3. **Pannello sopra la bozza in orizzontale** (`chat/ComposerPopover.kt`). Il pannello si appoggia sempre sopra
+   la barra intera (`bar.top`), mai sopra il «+» in fondo alla riga; l'altezza resta limitata allo spazio sopra
+   (minimo 56 dp) e il contenuto scorre.
+4. **Accessibilità del «+»** (`chat/ChatComposer.kt`, `chat/PlusMenu.kt`, `chat/ComposerMenus.kt`). A menu
+   aperto l'etichetta è «Chiudi il menu Allega o scegli». Con la tastiera, Tab dal «+» aperto va alla prima voce
+   (Fotocamera) con `focusProperties { next = … }`; il `FocusRequester` sta sulla voce, non su un gruppo (su un
+   gruppo Compose lancia «This function should only be used for 2-D focus search» al primo Tab: trovato dalla
+   prova e corretto prima del commit). L'ordine di TalkBack resta aperto (§ 18.5).
+5. **Tocco del modello in alto** (`chat/AssistantControls.kt`). In versione compatta il nodo che si tocca e che
+   TalkBack legge è alto 48 dp (`requiredHeightIn`), il disegno resta di 46 dp. La prova tocca il dp sopra il
+   disegno e il menu si apre.
+6. **Doppio tocco su Invio** (`chat/AssistantComposer.kt`). Il tasto finale ricorda quando ha inviato; uno Stop
+   entro `STOP_GUARD_MS` = 400 ms si ignora. Vale solo per il tasto finale: lo Stop separato accanto
+   all'invio in coda e quello della voce non cambiano.
+7. **Prove mancanti** (`ChatPageTest`, `ComposerPopoverTest`): vedi § 18.3.
+
+**Dal verbale delle impostazioni**
+
+8. **Licenza di Lobe Icons** (`settings/SettingsRoute.kt`). `PampaiLicenses` = licenze dell'engine + Lobe Icons
+   (LobeHub — Copyright 2023, MIT, con «I marchi appartengono ai rispettivi titolari»); la pagina Informazioni
+   usa `fluidLicensesSection(licences = PampaiLicenses)`. Il testo intero resta in
+   `assets/licenses/lobe-icons.txt`.
+9. **Loghi** (`res/drawable-nodpi/aria_logo_*`). Il disegno più grande è il marchio da 36 dp del selettore, con
+   l'immagine al 74%: 26,6 dp × 3,5 = 93 px, arrotondato a 96 px (multiplo di 8, mai sotto la misura). I 19 PNG
+   da 640×640 sono diventati WebP senza perdita (VP8L) da 96×96 con la trasparenza, ridotti con Lanczos; stessi
+   nomi delle risorse, codice invariato; 136 KB → 56 KB su disco, e ogni decodifica passa da circa 1,6 MB a
+   36 KB. Confronto: le due serie ridotte a 70 px (la misura sul telefono a 420 dpi) affiancate su fondo bianco
+   non mostrano differenze a vista; le differenze numeriche più alte (Gemma, Perplexity, MiniMax) vengono dal
+   campionamento bilineare del PNG grande, più seghettato di quello nuovo.
+10. **«Solo modelli gratuiti» nel menu rapido** (`chat/ExactModelPicker.kt`, `chat/ChatRoute.kt`).
+    `quickModels` riceve le impostazioni e i cataloghi e scarta i modelli che `AiFreeOnly` non lascerebbe partire
+    (solo OpenRouter: Groq e Gemini restano, come nel resto dell'app), anche se sono la scelta salvata o un
+    preferito. Se il filtro toglie tutto compare la riga «Nessun modello gratuito», che apre «Tutti i modelli».
+    Il foglio completo non è cambiato (fuori dal perimetro del punto).
+11. **Ricerca nelle impostazioni** (`settings/SettingsDirectory.kt`). Parole vuote ampliate (articoli,
+    preposizioni, «come, dove, cosa, posso, voglio, metto, cambio, imposto…»; «non» resta, «non disturbare» è
+    una voce); se la ricerca è fatta solo di parole vuote si tengono quelle. Le parole da cinque lettere in su si
+    confrontano senza l'ultima lettera («modello» → «modelli», «chiave» → «chiavi», «scura» → «scuro»). Basta
+    una parola trovata; l'ordine è per parole trovate, poi per parole nel titolo, poi l'ordine dell'indice.
+12. **«Stato di Aria»** (`settings/SettingsRoute.kt`). Il modello attuale e il marchio si calcolano anche per la
+    pagina `AI` (`SettingsPage.showsCurrentModel`), quindi la riga Modelli dice per esempio «Qwen 3.8 27B · Groq»
+    col logo Qwen, come l'indice.
+13. **«Questa chat»** (`settings/ModelOverview.kt`, `chat/ExactModelPicker.kt`). Nella pagina Modelli l'etichetta
+    della scelta è «Questa chat · prossimi invii» (senza chat aperta resta «Prossima chat»); «Ultima risposta» ha
+    sopra «In questa chat»; la nota del selettore dice «La scelta vale per questa chat e anche per le nuove».
+14. **Marchi** (`theme/AriaBrands.kt`). Una tabella di produttori (anthropic, qwen, openai, meta-llama, deepseek,
+    mistralai, x-ai, moonshotai, minimax, z-ai, perplexity, nvidia, microsoft, cohere) vince sul nome; `google/`
+    sceglie fra Gemma, Gemini e il logo Google; con un'organizzazione sconosciuta decide il nome; `openrouter/`
+    e `groq/` contano solo se il nome non dice niente.
+15. **«Selezionato» una volta** (`chat/ExactModelPicker.kt`, `chat/ComposerMenus.kt`). Nel selettore l'icona di
+    spunta non ha più descrizione (lo stato `selected` della riga basta). Nel menu rapido le righe con `checked`
+    sono scelte: `selected` e ruolo `RadioButton`, niente più icona «Attivo». Vale anche per le righe degli
+    strumenti del «+», che usano la stessa `MenuRow`.
+16. **Permesso dopo la rotazione** (`settings/PermissionsSettings.kt`). `asked` è `rememberSaveable`.
+17. **Modello scelto e domanda dopo**: prova in `ChatPageTest` (§ 18.3).
+
+### 18.3 Prove aggiunte o cambiate
+
+`feature-assistant/src/test/kotlin/dev/pampa/pampai/feature/assistant/`:
+
+- `chat/HistoryRetryTest` (nuova, 3): `historyPageHoldsTheCountdownAndBackResumesIt` (punto 1, con la pila
+  Home → Conversazioni di `FluidNavHost`), `anotherChatFromHistoryStopsIt`, `settingsStillStopIt`.
+- `chat/ComposerPopoverTest` (+5): `keyboardRaisedDraftStaysVisibleUnderShortenedPanel` (punto 3: orizzontale
+  640×340 dp, quattro righe, barra alzata a 100 dp dall'alto, «+» e contesto), `panelsCloseWhenTheChatChanges`
+  (punto 2), `plusSaysItClosesAndTabEntersTheMenu` (punto 4), `quickSecondTapOnSendDoesNotStopTheQuestion`
+  (punto 6), `wholeBarTintsWhenThereIsSomethingToSend` (punto 7: colore della capsula vuota, con testo, coi
+  soli allegati e di nuovo vuota). `assertPageVisible` accetta le due etichette del «+».
+- `chat/ChatPageTest` (+3, una cambiata): `otherChatFromHistoryOpensItWithoutTheDraft` (punto 7),
+  `editingSurvivesARealTripToSettings` (punto 7: matita sull'ultima domanda, impostazioni, Indietro, invio →
+  `Anchor.Edit(100)` col testo corretto), `modelChosenInPickerIsUsedByTheNextQuestion` (punto 17: menu in alto,
+  scelta, invio → `modelPolicy` del modello scelto); `modelAtTopOpensQuickMenu` controlla anche i 48 dp e il
+  tocco nel dp sopra il disegno (punto 5).
+- `chat/UiCorrectionsTest` (+2, due cambiate): `quickMenuRespectsFreeOnly` (punto 10), `pickerSaysSelectedOnce`
+  (punto 15); `quickMenuProtectsVision` cerca lo stato `selected` invece di «Attivo»;
+  `preparingRequestShowsFeedbackAndCanStopWithoutConsumingDraft` preme Stop dopo `STOP_GUARD_MS`.
+- `settings/SettingsCorrectionsTest` (nuova, 5): `searchIgnoresFillerWordsAndRanksByMatches` e
+  `searchFieldShowsTheRightPage` (punto 11), `aiStatusShowsCurrentModel` (punto 12), `lobeIconsLicenceIsShown`
+  (punto 8), `askedPermissionSurvivesRotation` (punto 16, con `StateRestorationTester` e un registro dei
+  risultati finto).
+- `theme/AriaBrandsTest` (+2): `knownOwnerWinsOverModelName` (punto 14), `logosAreSmallLosslessWebp` (punto 9,
+  legge l'intestazione VP8L: 96×96, trasparenza).
+
+**Rosso prima della correzione.** Con il comportamento vecchio rimesso a mano nei file (riprovo, tre file
+riportati a `02f1e54`, chiavi dei pannelli, etichetta del «+», guardia dello Stop, filtro dei gratuiti, spunte,
+pagina `AI`) il lotto `pampai-correzioni-rosso` ha dato 11 fallite su 41, tutte quelle attese:
+`historyPageHoldsTheCountdownAndBackResumesIt`, `panelsCloseWhenTheChatChanges`,
+`plusSaysItClosesAndTabEntersTheMenu`, `quickSecondTapOnSendDoesNotStopTheQuestion`,
+`keyboardRaisedDraftStaysVisibleUnderShortenedPanel`, `quickMenuProtectsVision`, `pickerSaysSelectedOnce`,
+`quickMenuRespectsFreeOnly`, `aiStatusShowsCurrentModel`, `askedPermissionSurvivesRotation`,
+`knownOwnerWinsOverModelName`. Senza rosso eseguito: ricerca, licenza, loghi, tocco da 48 dp e le prove del
+punto 7 (scritte dopo la correzione o su comportamenti già giusti: la tinta, l'altra chat, la modifica, il
+modello scelto). Per ricerca, licenza, loghi e 48 dp il fallimento sul codice di prima è dedotto dalla lettura
+(per esempio «cambio modello» non trovava niente perché ogni parola doveva essere nell'indice), non eseguito.
+
+### 18.4 Suite completa
+
+Lotto `pampai-correzioni-suite-2` sul commit `1a0dafa`, con due lavoratori: `:core-assistant:testDebugUnitTest
+:feature-assistant:testDebugUnitTest :app:testDebugUnitTest :app:assembleDebug :app:assembleProva
+:app:lintVitalProva`. Il runner ha registrato `FINE` con esito PASS in 384 s; log in
+`D:\pampai-build\aria-android\pampai-correzioni-suite-2.log`. Numeri dai riepiloghi XML:
+
+| Modulo | Prove | Fallite | Errori | Saltate |
+|---|---:|---:|---:|---:|
+| core-assistant | 1.033 | 0 | 0 | 0 |
+| feature-assistant | 481 | 0 | 0 | 0 |
+| app | 130 | 0 | 0 | 0 |
+| **Totale** | **1.644** | **0** | **0** | **0** |
+
+Il primo lancio della stessa suite (`pampai-correzioni-suite`, stesso commit) era fallito per una sola prova di
+`core-assistant`, che queste correzioni non toccano: `ResearchSchedulerTest.applicationOwnedObserverReconciles…`
+con `FileNotFoundException … aria_research_schedule.preferences_pb (Impossibile accedere al file. Il file è
+utilizzato da un altro processo)`, cioè un file di DataStore nella cartella temporanea di Robolectric ancora
+aperto da un'altra prova (Windows). Rilanciata la suite intera con `--continue`, è passata. La segnalo come prova
+instabile su Windows.
+
+| Variante | SHA-256 dell'APK |
+|---|---|
+| debug (`app/outputs/apk/debug/app-debug.apk`) | `9B611C3F446AF64FEC82C7D0A204513FA07032053A4124C6CF0DAFBF76BC7742` |
+| prova, R8 (`app/outputs/apk/prova/app-prova.apk`) | `90CE9B9D36703C907E6240F82C5760DD774F9377BB2EBFED4336D64D67E5268C` |
+
+I due APK stanno nella cartella di build del worktree (`D:\pampai-build\aria-android\app\outputs\apk\`); le
+cartelle `consegna-*` non sono state toccate. Non li ho installati da nessuna parte.
+
+### 18.5 Punti aperti
+
+- **Ordine di TalkBack del menu «+»** (punto 4). Il contenuto del pannello vive nell'host dei modali alla
+  radice: `traversalIndex` ordina solo dentro uno stesso gruppo, quindi per metterlo subito dopo il «+»
+  bisognerebbe spostare il pannello nell'albero del composer, cioè rifare il menu o cambiare l'host dell'engine.
+  Fatto: l'etichetta di chiusura e il Tab dalla tastiera. Da chiedere all'engine, se serve: un modo per dare al
+  contenuto di `FluidGlassModalPortal` un posto nell'ordine di lettura vicino all'origine
+  (`engine-ui/.../fluid/FluidGlassModal*`).
+- **Spazio minimo del pannello** (punto 3). Sotto 56 dp di spazio sopra la barra il pannello resta alto 56 dp e
+  può toccare il bordo della barra; con tastiera e quattro righe sul telefono lo spazio calcolato nel verbale è
+  di 60–90 dp, sopra la soglia. Non provato sul telefono.
+- **Tocco del modello in alto** (punto 5). Il nodo è di 48 dp e la prova Robolectric tocca il dp sopra il disegno,
+  ma il riquadro della barra dell'engine taglia i limiti visibili del nodo a 47 dp (`boundsInRoot`): il tocco
+  arriva perché Compose non ritaglia il tocco al genitore senza un livello che ritagli. Da confermare sul
+  telefono.
+- **Foglio completo dei modelli con «Solo gratuiti»** (punto 10): mostra ancora tutti i modelli, come prima;
+  il brief chiedeva il menu rapido.
+- Niente provato su telefono, tablet o emulatore (escluso da questo incarico).
