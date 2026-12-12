@@ -130,6 +130,8 @@ internal fun ContextRing(
   composer: () -> Rect? = { null },
   /** La chat aperta: se cambia, il pannello si chiude (verifica 1, chat, rilievo 3). */
   resetKey: Any? = null,
+  /** Come aprire il pannello: con la tastiera e poco spazio, prima la tastiera scende (giro 2, punto 3). */
+  openWithRoom: (open: () -> Unit) -> Unit = { it() },
 ) {
   var open by remember(resetKey) { mutableStateOf(false) }
   var bounds by remember { mutableStateOf<Rect?>(null) }
@@ -140,7 +142,7 @@ internal fun ContextRing(
       .onGloballyPositioned { bounds = it.boundsInRoot() }
       .testTag(ContextRingTag)
       .semantics { contentDescription = spoken }
-      .fluidPressable(onClick = { open = true }, role = Role.Button),
+      .fluidPressable(onClick = { openWithRoom { open = true } }, role = Role.Button),
     contentAlignment = Alignment.Center,
   ) {
     ContextRingGlyph(context, Modifier.size(24.dp))

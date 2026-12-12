@@ -1,6 +1,16 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.material3.MaterialTheme
+import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -8,6 +18,8 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
@@ -250,6 +262,25 @@ internal fun Composer(
   val menuFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   var composerRect by remember { mutableStateOf<Rect?>(null) }
   var plusRect by remember { mutableStateOf<Rect?>(null) }
+  // F6b1, giro 2, punto 3 (D-B, catture 56 e 57): in orizzontale con la tastiera il campo cresceva sotto la barra in alto.
+  // Le righe si contano dalla barra al fondo del composer (che sta sopra la tastiera e non dipende dalle righe); il resto
+  // della bozza scorre dentro il campo. E i pannelli, con poco spazio sopra il campo, aspettano che la tastiera scenda.
+  val density = LocalDensity.current
+  val barBottom = FluidScreenDefaults.topBarHeight()
+  val fieldLine = MaterialTheme.typography.bodyLarge.lineHeight
+  val fieldLines by remember(density, barBottom, fieldLine) {
+    derivedStateOf {
+      with(density) {
+        fieldLinesUnderBar(
+          composerBottom = composerRect?.bottom,
+          barBottom = (barBottom + FIELD_GAP_UNDER_BAR).toPx(),
+          fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
+          line = if (fieldLine.isSp) fieldLine.toPx() else 0f,
+        )
+      }
+    }
+  }
+  val openWithRoom = rememberOpenWithRoom { composerRect }
   val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
 
   // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
@@ -318,7 +349,7 @@ internal fun Composer(
         size = 48.dp, backdrop = controlBackdrop,
         modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() }
           .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus },
-        onClick = { plusPage = if (plusPage == null) PlusPage.Main else null },
+        onClick = { if (plusPage == null) openWithRoom { plusPage = PlusPage.Main } else plusPage = null },
       ) {
         // A menu aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
         Icon(Icons.Rounded.Add, if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL,
@@ -327,13 +358,13 @@ internal fun Composer(
     },
     chips = {
       contextForRing(state)?.let { context ->
-        ContextRing(context, composer = { composerRect }, resetKey = chatKey)
+        ContextRing(context, composer = { composerRect }, resetKey = chatKey, openWithRoom = openWithRoom)
       }
     },
     voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
     glow = glow,
     focusRequester = focus,
-    maxLines = 4,
+    maxLines = fieldLines,
     resampleIntervalMillis = resampleIntervalMillis,
   )
 
@@ -366,6 +397,67 @@ internal fun Composer(
       onPlugin = { id -> plusPage = null; actions.onPlugin(id) },
       firstFocus = menuFocus,
     )
+  }
+}
+
+/** Le righe del campo al massimo, con spazio: come prima del giro 2. */
+internal const val COMPOSER_MAX_LINES = 4
+
+/** I margini sopra e sotto il testo del campo (`FluidComposerField`: 12 dp per parte). */
+internal val FIELD_VERTICAL_PADDING = 24.dp
+
+/** L'aria fra la barra in alto e la prima riga del campo. */
+internal val FIELD_GAP_UNDER_BAR = 8.dp
+
+/**
+ * Giro 2, punto 3 · Sopra il campo, con la tastiera aperta, meno di questo spazio libero (dalla barra in alto al composer):
+ * un pannello del composer (il «+», il contesto) chiude prima la tastiera e si apre quando e' scesa. Il menu «+» intero e'
+ * alto circa 300 dp; sotto i 240 dp diventava una striscia da scorrere (cattura 57). In verticale su un telefono normale
+ * con la tastiera ce ne sono piu' di 400, e il pannello si apre subito come prima.
+ */
+internal val PANEL_ROOM_WITH_KEYBOARD = 240.dp
+
+/** Quanto aspettare, al massimo, che la tastiera scenda prima di aprire comunque il pannello. */
+internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
+
+/**
+ * Giro 2, punto 3 · Quante righe del campo stanno tutte sotto la barra in alto ([barBottom], gia' con l'aria), fra 1 e
+ * [COMPOSER_MAX_LINES]. Il campo cresce verso l'alto dal fondo del composer ([composerBottom]): alto [fieldPadding] piu'
+ * [line] per riga. Senza misura, le righe di sempre.
+ */
+internal fun fieldLinesUnderBar(composerBottom: Float?, barBottom: Float, fieldPadding: Float, line: Float): Int {
+  if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
+  return kotlin.math.floor((composerBottom - barBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
+}
+
+/**
+ * Giro 2, punto 3 · Apre un pannello del composer con lo spazio vero, come Messaggi su iPhone: con la tastiera aperta e
+ * meno di [PANEL_ROOM_WITH_KEYBOARD] fra la barra in alto e il composer, prima chiude la tastiera e poi apre (al piu' dopo
+ * [KEYBOARD_HIDE_TIMEOUT_MS]); altrimenti apre subito.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> Unit {
+  val keyboard = LocalSoftwareKeyboardController.current
+  val imeVisible = rememberUpdatedState(WindowInsets.isImeVisible)
+  val density = LocalDensity.current
+  val bar = FluidScreenDefaults.topBarHeight()
+  val currentComposer by rememberUpdatedState(composer)
+  val scope = rememberCoroutineScope()
+  return remember(keyboard, density, bar, scope) {
+    { open ->
+      val top = currentComposer()?.top
+      val room = top?.let { it - with(density) { bar.toPx() } }
+      if (!imeVisible.value || room == null || room >= with(density) { PANEL_ROOM_WITH_KEYBOARD.toPx() }) {
+        open()
+      } else {
+        keyboard?.hide()
+        scope.launch {
+          withTimeoutOrNull(KEYBOARD_HIDE_TIMEOUT_MS) { snapshotFlow { imeVisible.value }.first { !it } }
+          open()
+        }
+      }
+    }
   }
 }
 
