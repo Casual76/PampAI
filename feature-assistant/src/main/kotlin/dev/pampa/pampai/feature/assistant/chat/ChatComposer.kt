@@ -261,8 +261,8 @@ internal fun Composer(
     cameraUri = null
   }
   // Il menu e il pannello del contesto sono della chat aperta: se cambia (una notifica, «Ultima»), si chiudono.
-  // F6b1, giro 2, punto 8 (verifica 2, nota 4): solo passando da una conversazione esistente a un'altra. La chat nuova che
-  // riceve il suo id al primo invio (da nessun id a un id) e' la stessa chat, e il menu aperto resta.
+  // F6b1, giro 2, punto 8 (verifica 2, nota 4): la chat nuova che riceve il suo id al primo invio (da nessun id a un id) e'
+  // la stessa chat, e il menu aperto resta. Giro 3, punto 3: ogni altro cambio lo chiude, anche verso una chat nuova.
   val chatSwitch = remember { ChatSwitch() }
   val chatKey = chatSwitch.keyFor(state.conversation?.id)
   var plusPage by remember(composer, chatKey) { mutableStateOf<PlusPage?>(null) }
@@ -484,21 +484,21 @@ internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> 
 }
 
 /**
- * Il numero di cambi di conversazione visti dal composer: cresce solo passando da una conversazione esistente a un'altra
- * (giro 2, punto 8). Nessun id (una chat nuova, non ancora salvata) non conta come una conversazione: da un id a nessuno e
- * da nessuno al nuovo id della stessa chat la chiave resta. Letto in composizione: per lo stesso id rende sempre lo stesso.
+ * Il numero di cambi di chat visti dal composer. Cresce a ogni cambio, tranne uno: la chat nuova (nessun id) che riceve il
+ * suo primo id al primo invio, cioè da nessun id a un id, e' la stessa chat (giro 2, punto 8). Da un id a nessuno (da una
+ * conversazione a una chat nuova) e' un cambio, e chiude menu e pannelli (giro 3, punto 3; verifica 3, rilievo 3). Letto in
+ * composizione: per lo stesso id rende sempre lo stesso.
  */
 internal class ChatSwitch {
+  private var started = false
   private var last: Long? = null
   private var switches = 0
 
   fun keyFor(id: Long?): Int {
-    if (id == null) {
-      last = null
-    } else {
-      if (last != null && last != id) switches++
-      last = id
-    }
+    val firstId = last == null && id != null
+    if (started && id != last && !firstId) switches++
+    started = true
+    last = id
     return switches
   }
 }

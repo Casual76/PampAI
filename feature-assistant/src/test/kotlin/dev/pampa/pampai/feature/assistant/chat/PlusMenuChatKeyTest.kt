@@ -17,7 +17,10 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * F6b1, giro 2, punto 8 (verifica 2, nota 4) · Il menu «+» si chiudeva anche quando la chat nuova riceveva il suo id al
- * primo invio (da nessun id a un id): e' la stessa chat. Si chiude solo passando da una conversazione esistente a un'altra.
+ * primo invio (da nessun id a un id): e' la stessa chat, e il menu resta.
+ *
+ * F6b1, giro 3, punto 3 (verifica 3, rilievo 3) · Ogni altro cambio chiude menu e pannelli, compreso il passaggio da una
+ * conversazione a una chat nuova (da un id a nessuno): prima la chiave non cambiava e il menu restava aperto.
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -29,14 +32,18 @@ class PlusMenuChatKeyTest {
   private val chat = mutableStateOf(composerChat(null))
   private val draft = ComposerState("")
 
-  @Test fun chatSwitchCountsOnlyExistingConversations() {
+  @Test fun chatSwitchKeepsOnlyTheFirstIdOfANewChat() {
     val switch = ChatSwitch()
     assertEquals(0, switch.keyFor(null))
     assertEquals("la chat nuova riceve il suo id", 0, switch.keyFor(7L))
     assertEquals("la stessa chat", 0, switch.keyFor(7L))
     assertEquals("un'altra conversazione", 1, switch.keyFor(8L))
-    assertEquals("una chat nuova", 1, switch.keyFor(null))
-    assertEquals("che riceve il suo id", 1, switch.keyFor(9L))
+    assertEquals("da una conversazione a una chat nuova", 2, switch.keyFor(null))
+    assertEquals("la stessa chat nuova", 2, switch.keyFor(null))
+    assertEquals("la chat nuova riceve il suo id", 2, switch.keyFor(9L))
+    val opened = ChatSwitch()
+    assertEquals("si parte da una conversazione", 0, opened.keyFor(5L))
+    assertEquals("e si passa a una chat nuova", 1, opened.keyFor(null))
   }
 
   @Test fun menuStaysOpenWhenTheNewChatIsSaved() {
@@ -47,6 +54,17 @@ class PlusMenuChatKeyTest {
     rule.waitForIdle()
     rule.onNodeWithText("Fotocamera").assertIsDisplayed()
     rule.runOnIdle { chat.value = composerChat(6L) }
+    rule.waitForIdle()
+    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
+  }
+
+  /** Giro 3, punto 3 · Nella chat 8 si apre il «+»; una richiesta da fuori porta la Home su una chat nuova: il menu si chiude. */
+  @Test fun menuClosesWhenTheConversationBecomesANewChat() {
+    chat.value = composerChat(8L)
+    rule.setContent { ComposerTestHost(chat.value, draft) }
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    rule.runOnIdle { chat.value = composerChat(null) }
     rule.waitForIdle()
     rule.onNodeWithText("Fotocamera").assertDoesNotExist()
   }
