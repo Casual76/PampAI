@@ -89,7 +89,7 @@ fun OnboardingRoute(
       item { FluidButton(text = "Iniziamo", fillWidth = true, onClick = { step = StepKeys }) }
     }
 
-    StepKeys -> FluidScreen(title = "Le chiavi", subtitle = "Ne basta una. Groq e' gratuito ed e' il primo da provare.", onBack = { step = StepWelcome }, ambient = ambient, itemSpacing = 12.dp) {
+    StepKeys -> FluidScreen(title = "Le chiavi", subtitle = "Ne basta una. Groq è gratuito ed è il primo da provare.", onBack = { step = StepWelcome }, ambient = ambient, itemSpacing = 12.dp) {
       item {
         FluidListGroup(glass = true) {
           ProviderId.entries.forEachIndexed { index, provider ->
@@ -129,7 +129,7 @@ fun OnboardingRoute(
       )
     }
 
-    else -> FluidScreen(title = "Voce e tasto di accensione", subtitle = "Facoltativi, ma sono meta' del bello.", onBack = { step = StepConsent }, ambient = ambient, itemSpacing = 12.dp) {
+    else -> FluidScreen(title = "Voce e tasto di accensione", subtitle = "Facoltativi, ma sono metà del bello.", onBack = { step = StepConsent }, ambient = ambient, itemSpacing = 12.dp) {
       item { FluidSectionHeader(title = "Microfono") }
       item { MicrophoneCard() }
       item { FluidSectionHeader(title = "Assistente di sistema") }

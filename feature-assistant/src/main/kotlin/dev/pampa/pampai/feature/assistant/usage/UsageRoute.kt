@@ -18,6 +18,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import dev.pampa.pampai.core.assistant.runtime.ExactModel
+import dev.pampa.pampai.feature.assistant.theme.BrandMark
+import dev.pampa.pampai.feature.assistant.theme.ModelMark
+import dev.pampa.pampai.feature.assistant.theme.brand
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -309,22 +314,27 @@ internal fun UsageScreen(
     }
     summary.providers.forEach { provider ->
       item(key = "provider-h-${provider.provider.id}") {
-        FluidSectionHeader(
-          title = provider.provider.label,
-          detail = listOfNotNull(
-            "${provider.requests} richieste",
-            "${tokens(provider.tokens)} token",
-            if (provider.billed) cost(provider.costUsd) else "gratis (a listino ${cost(provider.costUsd)})",
-            provider.rateLimited.takeIf { it > 0 }?.let { "$it × 429" },
-            provider.remainingRequests?.let { "restano $it richieste" + (provider.remainingTokens?.let { t -> ", ${tokens(t)} token" } ?: "") },
-          ).joinToString(" · "),
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          BrandMark(provider.provider.brand)
+          FluidSectionHeader(
+            title = provider.provider.label,
+            detail = listOfNotNull(
+              "${provider.requests} richieste",
+              "${tokens(provider.tokens)} token",
+              if (provider.billed) cost(provider.costUsd) else "gratis (a listino ${cost(provider.costUsd)})",
+              provider.rateLimited.takeIf { it > 0 }?.let { "$it × 429" },
+              provider.remainingRequests?.let { "restano $it richieste" + (provider.remainingTokens?.let { t -> ", ${tokens(t)} token" } ?: "") },
+            ).joinToString(" · "),
+          )
+        }
       }
       item(key = "provider-g-${provider.provider.id}") {
         FluidListGroup(glass = true) {
           provider.models.forEachIndexed { index, model ->
             FluidListRow(
               title = model.model,
+              leadingTile = false,
+              leading = { ModelMark(ExactModel(provider.provider, model.model)) },
               subtitle = listOfNotNull(
                 usageKindLabel(model.kind),
                 "${model.requests} richieste",

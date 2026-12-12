@@ -47,7 +47,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 /** Come si ripete un promemoria. */
 enum class ReminderRepeat(val label: String) {
-  NONE("una volta"), DAILY("ogni giorno"), WEEKDAYS("dal lunedi' al venerdi'"), WEEKLY("ogni settimana");
+  NONE("una volta"), DAILY("ogni giorno"), WEEKDAYS("dal lunedì al venerdì"), WEEKLY("ogni settimana");
 
   companion object {
     fun parse(raw: String?): ReminderRepeat = when (raw?.lowercase()?.trim()) {

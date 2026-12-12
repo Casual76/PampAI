@@ -194,6 +194,22 @@ class FreeOnlyStartupStepTest {
     }
   }
 
+  /**
+   * Correzioni dopo il collaudo sul Tab S9 (riga 5) · Mentre il passo aspetta il catalogo (la rete), la chat segna il
+   * consiglio del modello come mostrato: il passo non deve riscrivere la scelta letta prima e cancellare `tipShown`.
+   */
+  @Test fun tipShownKeptWhileCatalogueLoads() = runBlocking {
+    World().use { w ->
+      val slow = FreeOnlyStartupStep(w.settings, {
+        w.settings.setModelStyle(w.settings.current().modelStyle.copy(tipShown = true))
+        CATALOGUE
+      }, { emptyList() }, { emptyList() }, w.marks)
+      slow.run()
+      assertEquals(true, w.settings.current().modelStyle.tipShown)
+      assertEquals(true, w.written())
+    }
+  }
+
   @Test fun `col costruttore di Hilt - i modelli della ricerca arrivano dal database`() = runBlocking {
     World().use { w ->
       val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()

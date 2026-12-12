@@ -1,46 +1,29 @@
 package dev.pampa.pampai.feature.assistant.settings
 
 import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
-import android.net.Uri
-import android.provider.Settings
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
-import dev.pampa.pampai.feature.assistant.assist.AssistantRoleCard
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsPart
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsActions
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsOptions
-import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsSlots
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsState
 import dev.antigravity.fluidengine.aiui.settings.fluidAiSettingsSection
 import dev.antigravity.fluidengine.aiui.strings.FluidAiSettingsStrings
-import dev.antigravity.fluidengine.ui.fluid.FluidButton
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.fluid.FluidChip
+import dev.antigravity.fluidengine.ui.fluid.FluidSectionFootnote
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.fluid.FluidToggleRow
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.settings.SttMode
 import dev.pampa.pampai.core.assistant.settings.TtsEngine
+import dev.pampa.pampai.core.assistant.settings.TypingHaptics
+import dev.pampa.pampai.feature.assistant.assist.AssistantRoleCard
 
 fun ThinkingLevel.label(): String = when (this) {
   ThinkingLevel.LOW -> "Basso"
@@ -49,15 +32,15 @@ fun ThinkingLevel.label(): String = when (this) {
 }
 
 fun SttMode.label(): String = when (this) {
-  SttMode.DUAL -> "Doppio"
+  SttMode.DUAL -> "Telefono e Whisper"
   SttMode.WHISPER -> "Whisper"
-  SttMode.SYSTEM -> "Sistema"
+  SttMode.SYSTEM -> "Telefono"
 }
 
 fun TtsEngine.label(): String = when (this) {
-  TtsEngine.SYSTEM -> "Sistema"
+  TtsEngine.SYSTEM -> "Voce del telefono"
   TtsEngine.GEMINI -> "Gemini"
-  TtsEngine.GROQ_EN -> "Groq (inglese)"
+  TtsEngine.GROQ_EN -> "Groq in inglese"
 }
 
 /**
@@ -65,27 +48,54 @@ fun TtsEngine.label(): String = when (this) {
  * dell'assistente e le frasi che dicono cosa fa PampAI (quali strumenti, cosa parte, cosa resta).
  */
 internal val AriaAiStrings = FluidAiSettingsStrings(
-  enabledTitle = "Aria",
-  enabledNeedsKey = "Configura una chiave verificata in Chiavi e privacy.",
-  enabledOn = "Accesa: risponde in chat e dal tasto di accensione.",
-  enabledOff = "Spenta: nessuna richiesta parte.",
-  // Con la chiave gia' verificata il campo sta stretto accanto a «Verifica» e «Rimuovi»: il segnaposto
-  // dell'engine ("Nuova chiave (vuoto = tieni quella salvata)") andava a capo in cinque righe. Cosa succede
-  // lasciandolo vuoto lo dice gia' il sottotitolo della scheda («Chiave verificata il ...»).
+  enabledTitle = "Usa Aria",
+  enabledNeedsKey = "Verifica una chiave in «Chiavi e privacy» per attivare Aria.",
+  enabledOn = "Aria può rispondere alle tue domande.",
+  enabledOff = "Aria è spenta. Non invia richieste ai servizi.",
+  keysTitle = "Servizi IA",
+  keysDetail = "Basta un servizio. Apri la guida per ottenere la chiave, incollala e tocca «Verifica».",
+  keyHowTo = "Guida",
   keyPlaceholderKeep = "Nuova chiave",
-  orderDetail = "Ordine predefinito dei servizi, usato anche per la trascrizione. In chat risponde il modello scelto nella conversazione.",
-  modelSameAsChat = " · uguale alla chat: scegline uno piu' capace e Aria ci passera' da sola sulle domande difficili",
-  orPolicyDenyDetail = "Aria chiede a OpenRouter di non usarli: i modelli i cui endpoint gratuiti registrano i prompt non rispondono.",
-  thinkingDetailAuto = "Impegno e supporto visivo si scelgono nel controllo della conversazione.",
-  actionsDetail = "Sveglie, chiamate, eventi, installazioni, azioni nelle app collegate. Quelle che contano chiedono conferma; le fidate le scegli tu.",
-  failoverDetail = "La conversazione mantiene il modello scelto, senza cambi automatici.",
-  privacyNote = "Le tue domande, gli allegati e i dati che gli strumenti leggono per rispondere partono verso il servizio scelto, con la tua chiave. Le conversazioni e la memoria restano su questo telefono.",
-  recentDetail = "Solo in memoria: sparisce chiudendo l'app. I consumi completi stanno nella pagina apposta.",
+  keySavedUnverified = "Chiave salvata, da verificare",
+  orderTitle = "Priorità",
+  orderDetail = "Sposta in alto il servizio che preferisci. La scelta fatta nella singola chat resta valida.",
+  orderChat = "Risposte",
+  orderStt = "Dettatura",
+  orderFirst = "Prima scelta",
+  orderBackup = "Scelta successiva, se disponibile",
+  styleTitle = "Stile delle risposte",
+  styleDetail = "Lo stile imposta i modelli per ogni compito. Puoi cambiarli singolarmente più sotto.",
+  styleFastDetail = "Per domande brevi e comandi di tutti i giorni.",
+  styleBalancedDetail = "Dedica più tempo alle domande difficili.",
+  styleAccurateDetail = "Ragiona più a lungo. Con alcuni servizi può costare di più.",
+  styleCustomDetail = "Hai scelto i modelli a mano. Scegli uno stile per sostituirli.",
+  freeOnlyDetail = "Esclude i modelli a pagamento. I servizi gratuiti possono avere limiti di utilizzo.",
+  tasksTitle = "Modelli per attività",
+  tasksDetail = "Servizio principale · %1\$s. Tocca una voce per cambiare modello.",
+  taskChat = "Risposte in chat",
+  taskDeep = "Domande complesse e allegati",
+  taskStt = "Trascrizione della voce",
+  taskRouter = "Scelta degli strumenti",
+  taskRouterHint = "Selezione degli strumenti e riassunti",
+  serviceTitle = "Servizio principale",
+  serviceDetail = "La dettatura segue il suo ordine. Una scelta esplicita nella chat ha la precedenza.",
+  advancedTitle = "Altre opzioni",
+  guideAgain = "Scelta guidata",
+  guideAgainDetail = "Rispondi a tre domande per trovare uno stile.",
+  modelSameAsChat = " · stesso modello usato per la chat",
+  orPolicyDenyDetail = "Aria chiede a OpenRouter di escludere chi registra le richieste. Alcuni modelli gratuiti potrebbero non rispondere.",
+  thinkingDetailAuto = "L’impegno e il supporto per le immagini si scelgono in «Modelli».",
+  actionsDetail = "Permette ad Aria di agire sul telefono e nelle app collegate, per esempio creando eventi.",
+  failoverDetail = "La scelta esplicita di un modello nella chat ha la precedenza.",
+  privacyNote = "Le chiavi restano cifrate sul telefono e vengono inviate solo ai rispettivi servizi. Per rispondere, il servizio scelto riceve la domanda, gli allegati e i dati letti dagli strumenti. Chat e ricordi restano sul telefono.",
+  recentTitle = "Ultime richieste",
+  recentDetail = "Questo elenco si svuota alla chiusura dell’app. Per lo storico apri «Consumi».",
 )
 
 /** Cosa l'engine mostra della sezione Aria: tutto, tranne le righe che PampAI tiene nel suo gruppo «Voce». */
 private val AriaAiOptions = FluidAiSettingsOptions(
   requireConsent = true,
+  initiallyExpandFirstKey = false,
   // La lettura delle risposte e il microfono stanno nel gruppo «Voce», con il riconoscimento e il motore.
   speakReplies = false,
   microphone = false,
@@ -152,18 +162,47 @@ internal fun LazyListScope.assistantSettingsItems(
     parts = parts, glass = true, keyPrefix = "aria",
   )
   when (page) {
+    SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
+      FluidListGroup(glass = true) {
+        FluidListRow("Nessuna richiesta recente", "Qui vedrai le richieste di questa sessione. Per lo storico apri «Consumi».")
+      }
+    }
     SettingsPage.VOICE -> {
-      item { VoicePreferences(viewModel, state) }
-      item { AssistantRoleCard() }
+      item(key = "voice-input") { VoicePreferences(viewModel, state) }
+      item(key = "voice-assistant-header") { FluidSectionHeader("Assistente del telefono") }
+      item(key = "voice-assistant") { AssistantRoleCard() }
+      item(key = "voice-shortcut") {
+        FluidListGroup(glass = true) {
+          FluidToggleRow(
+            title = "Apri con la tastiera",
+            subtitle = "Dal tasto di accensione, Aria aspetta che tu scriva invece di attivare il microfono.",
+            checked = state.pampai.startInText,
+            onCheckedChange = viewModel::setStartInText,
+          )
+        }
+      }
     }
     SettingsPage.ACTIONS -> {
-      item { FluidListGroup(glass = true) {
-        FluidToggleRow(title = "Azioni", subtitle = AriaAiStrings.actionsDetail,
-          checked = state.settings.actionsEnabled, onCheckedChange = viewModel::setActionsEnabled)
-        FluidListDivider()
-        FluidToggleRow(title = "Comandi rapidi", subtitle = "Comandi locali sul telefono, anche offline.",
-          checked = state.pampai.quickCommands, onCheckedChange = viewModel::setQuickCommands)
-      } }
+      item(key = "aria-actions-header") { FluidSectionHeader("Cosa può fare Aria") }
+      item(key = "aria-actions") {
+        FluidListGroup(glass = true) {
+          FluidToggleRow(
+            title = "Azioni di Aria", subtitle = AriaAiStrings.actionsDetail,
+            checked = state.settings.actionsEnabled, onCheckedChange = viewModel::setActionsEnabled,
+          )
+          FluidListDivider()
+          FluidToggleRow(
+            title = "Comandi rapidi",
+            subtitle = "Esegui subito i comandi riconosciuti, anche senza internet.",
+            checked = state.pampai.quickCommands, onCheckedChange = viewModel::setQuickCommands,
+          )
+        }
+      }
+      item(key = "aria-actions-note") {
+        FluidSectionFootnote(
+          "Puoi saltare alcune conferme in «Azioni fidate». Chiamate, installazioni e cancellazioni richiedono sempre conferma.",
+        )
+      }
     }
     SettingsPage.PERMISSIONS -> item { PermissionsSection() }
     SettingsPage.TRUSTED -> item { TrustedActionsSection(viewModel, state) }
@@ -172,87 +211,60 @@ internal fun LazyListScope.assistantSettingsItems(
   }
 }
 
-/**
- * Una riga di lista la cui impostazione e' una scelta fra chip.
- *
- * I chip **non** stanno nel `badge`: quello slot si prende la larghezza che gli serve e lascia al
- * testo quella che avanza, cosi' con tre o quattro voci il titolo finisce spezzato una lettera per
- * riga ("Ricono / scimen / to") e il sottotitolo una parola per riga. Vanno sotto, a tutta
- * larghezza, e scorrono in orizzontale quando non ci stanno.
- */
+/** L'interruttore mostra l'effetto reale. Se c'è una scelta esplicita si può tornare ad Auto. */
 @Composable
-private fun ChoiceRow(title: String, subtitle: String, chips: @Composable () -> Unit) {
-  FluidListRow(title = title, subtitle = subtitle)
-  Row(
-    Modifier
-      .horizontalScroll(rememberScrollState())
-      .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
-    horizontalArrangement = Arrangement.spacedBy(6.dp),
-  ) {
-    chips()
+internal fun TypingHapticsRow(choice: TypingHaptics, onChoice: (TypingHaptics) -> Unit) {
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
+  FluidToggleRow(
+    title = TYPING_HAPTICS_TITLE,
+    subtitle = typingHapticsSubtitle(choice, reducedMotion),
+    checked = choice.allowsTicks(reducedMotion),
+    onCheckedChange = { on -> onChoice(if (on) TypingHaptics.On else TypingHaptics.Off) },
+  )
+  if (choice != TypingHaptics.Auto) {
+    FluidListDivider()
+    FluidListRow(
+      title = "Segui il telefono",
+      subtitle = "Ripristina la modalità automatica per la vibrazione.",
+      onClick = { onChoice(TypingHaptics.Auto) },
+      disclosure = false,
+    )
   }
 }
 
+internal const val TYPING_HAPTICS_TITLE = "Vibrazione mentre scrive"
+
+internal fun typingHapticsSubtitle(choice: TypingHaptics, reducedMotion: Boolean): String =
+  when {
+    choice == TypingHaptics.Auto && reducedMotion -> "Disattivata automaticamente perché «Riduci animazioni» è attivo."
+    choice == TypingHaptics.Auto -> "Automatica. Un tocco leggero durante la risposta e le attese."
+    else -> "Un tocco leggero durante la risposta e le attese."
+  }
+
 @Composable
 private fun VoicePreferences(viewModel: AssistantSettingsViewModel, state: AssistantSettingsUiState) {
-  val context = LocalContext.current
-  var permissionEpoch by remember { mutableIntStateOf(0) }
-  val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { permissionEpoch++ }
-  val micGranted = remember(permissionEpoch) { context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED }
-  FluidListGroup(glass = true) {
-    FluidListRow(
-      title = "Microfono",
-      subtitle = if (micGranted) "Permesso concesso: il tasto e l'invocazione ascoltano." else "Serve per fare domande a voce.",
-      badge = if (micGranted) {
-        null
-      } else {
-        {
-          FluidButton(
-            text = "Consenti",
-            style = FluidButtonStyle.Tinted,
-            size = FluidButtonSize.Small,
-            onClick = {
-              micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-              // Negato per sempre: l'unica strada sono le impostazioni di sistema.
-              if (permissionEpoch > 0) {
-                runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
-              }
-            },
-          )
-        }
-      },
-    )
-    FluidListDivider()
-    ChoiceRow(
-      title = "Riconoscimento",
-      subtitle = "Doppio: le parole compaiono mentre parli (sistema) e alla fine le corregge Whisper. Whisper: solo la trascrizione finale. Sistema: solo il telefono, anche senza chiavi.",
-    ) {
-      SttMode.entries.forEach { mode ->
-        FluidChip(label = mode.label(), selected = state.pampai.sttMode == mode, onClick = { viewModel.setSttMode(mode) })
-      }
+  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    FluidSectionHeader("Parla ad Aria")
+    FluidListGroup(glass = true) {
+      RuntimePermissionRow(
+        title = "Microfono",
+        why = "Per fare domande a voce.",
+        permissions = listOf(Manifest.permission.RECORD_AUDIO),
+      )
+      FluidListDivider()
+      DictationPreference(state.pampai.sttMode, viewModel::setSttMode)
     }
-    FluidListDivider()
-    FluidToggleRow(
-      title = "Parti in testo",
-      subtitle = "Dal tasto di accensione la barra si apre come campo di testo, senza ascoltare subito.",
-      checked = state.pampai.startInText,
-      onCheckedChange = viewModel::setStartInText,
-    )
-    FluidListDivider()
-    FluidToggleRow(
-      title = "Leggi le risposte",
-      subtitle = "Dopo una domanda a voce, la risposta viene letta ad alta voce.",
-      checked = state.settings.speakReplies,
-      onCheckedChange = viewModel::setSpeakReplies,
-    )
-    FluidListDivider()
-    ChoiceRow(
-      title = "Voce",
-      subtitle = "Chi legge: la voce del telefono, o una voce cloud (Gemini in italiano; Groq solo in inglese) con ripiego sul telefono.",
-    ) {
-      TtsEngine.entries.forEach { engine ->
-        FluidChip(label = engine.label(), selected = state.pampai.ttsEngine == engine, onClick = { viewModel.setTtsEngine(engine) })
-      }
+    FluidSectionHeader("Risposte")
+    FluidListGroup(glass = true) {
+      FluidToggleRow(
+        title = "Leggi le risposte",
+        subtitle = "Dopo una domanda a voce, Aria legge la risposta ad alta voce.",
+        checked = state.settings.speakReplies,
+        onCheckedChange = viewModel::setSpeakReplies,
+      )
+      FluidListDivider()
+      ReadingVoicePreference(state.pampai.ttsEngine, viewModel::setTtsEngine)
     }
+    FluidListGroup(glass = true) { TypingHapticsRow(state.pampai.typingHaptics, viewModel::setTypingHaptics) }
   }
 }

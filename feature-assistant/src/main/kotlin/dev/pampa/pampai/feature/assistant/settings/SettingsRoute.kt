@@ -3,8 +3,28 @@ package dev.pampa.pampai.feature.assistant.settings
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import dev.pampa.pampai.feature.assistant.theme.AriaBrand
+import dev.pampa.pampai.feature.assistant.theme.modelBrand
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.foundation.lazy.rememberLazyListState
+import dev.antigravity.fluidengine.ui.fluid.FluidSearchField
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -19,12 +39,13 @@ import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidUpdateController
 import dev.antigravity.fluidengine.ui.fluid.fluidAppearanceSection
 import dev.antigravity.fluidengine.ui.fluid.fluidLicensesSection
+import dev.antigravity.fluidengine.ui.fluid.FluidEngineLicenses
+import dev.antigravity.fluidengine.ui.fluid.FluidLicense
 import dev.antigravity.fluidengine.ui.fluid.fluidUpdateSection
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.feature.assistant.theme.PampaiBrand
-import dev.pampa.pampai.feature.assistant.chat.ExactModelControl
 import dev.pampa.pampai.feature.assistant.chat.ChatViewModel
 import javax.inject.Inject
 
@@ -41,8 +62,8 @@ class AboutViewModel @Inject constructor(updater: AppUpdater, @ApplicationContex
 
 /** Routes contain no chat state; leaving a page never changes or submits the draft. */
 internal enum class SettingsPage(val title: String) {
-  HUB("Impostazioni"), AI("AI e modelli"), KEYS("Chiavi e privacy"),
-  MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Preferenze AI"), VOICE("Voce e assistente"),
+  HUB("Impostazioni"), AI("Stato di Aria"), KEYS("Chiavi e privacy"), OVERVIEW("Modelli"),
+  MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Attività recente"), VOICE("Voce e assistente"),
   ACTIONS("App e azioni"), PERMISSIONS("Permessi"), TRUSTED("Azioni fidate"),
   APPS("App collegate"), APPEARANCE("Aspetto"), ABOUT("Informazioni");
   companion object {
@@ -50,7 +71,8 @@ internal enum class SettingsPage(val title: String) {
       "aria", "ai" -> AI
       "chiavi" -> KEYS
       "ordine", "servizi" -> SERVICES
-      "modelli" -> MODELS
+      "modelli" -> OVERVIEW
+      "predefiniti" -> MODELS
       "riserva", "preferenze" -> POLICY
       "voce", "assistente" -> VOICE
       "azioni" -> ACTIONS
@@ -82,19 +104,24 @@ fun SettingsRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
+  val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
+  val currentModel = hubChat?.let { modelSummary(state, it) }
+  val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
+    it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
+  }
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenMemory, onOpenUsage,
     onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
+    currentModel = currentModel, currentBrand = currentBrand, state = state,
     content = {
-      assistantSettingsItems(viewModel, state, onOpenConsent, page)
-      if (page == SettingsPage.POLICY) item {
-        val ui by chat.state.collectAsStateWithLifecycle()
-        ui.modelSelection?.let { ConversationPolicySettings(it, ui.conversation?.id) }
+      if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
+        ModelOverview(state, chat, onOpenSection)
       }
+      assistantSettingsItems(viewModel, state, onOpenConsent, page)
       if ((page == SettingsPage.MODELS && state.verified.isEmpty()) ||
         (page == SettingsPage.SERVICES && state.verified.size < 2)) {
         item { FluidListGroup(glass = true) {
-          FluidListRow(title = "Configura i servizi", subtitle = if (state.verified.isEmpty())
-            "Verifica una chiave per scegliere i modelli." else "Con due servizi verificati puoi scegliere il loro ordine.",
+          FluidListRow(title = if (state.verified.isEmpty()) "Collega un servizio" else "Aggiungi un secondo servizio", subtitle = if (state.verified.isEmpty())
+            "Verifica una chiave per iniziare." else "Con due servizi verificati puoi scegliere quale usare per primo.",
             onClick = { onOpenSection("chiavi") })
         } }
       }
@@ -105,7 +132,7 @@ fun SettingsRoute(
         item { AboutGroup() }
         fluidUpdateSection(state = about.updates.state, onCheck = about.updates::check,
           onInstall = about.updates::install, lastCheckedAtMillis = about.updates.lastCheckedAtMillis, glass = true)
-        fluidLicensesSection()
+        fluidLicensesSection(licences = PampaiLicenses)
       }
     })
 }
@@ -118,54 +145,66 @@ internal fun SettingsPageContent(
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
   onOpenAssistApps: (() -> Unit)? = null,
+  currentModel: String? = null,
+  currentBrand: AriaBrand? = null,
+  state: AssistantSettingsUiState? = null,
   content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit = {},
 ) {
-  FluidScreen(title = page.title, onBack = onBack, extraBottomPadding = bottomInset, itemSpacing = 12.dp) {
-    fun links(vararg destinations: Pair<String, SettingsPage>) {
-      item { FluidListGroup(glass = true) {
-        destinations.forEachIndexed { index, (key, target) ->
-          if (index > 0) FluidListDivider()
-          FluidListRow(title = target.title, subtitle = "", onClick = { onOpenSection(key) })
-        }
-      } }
+  val focus = LocalFocusManager.current
+  val keyboard = LocalSoftwareKeyboardController.current
+  val list = rememberLazyListState()
+  var query by rememberSaveable { mutableStateOf("") }
+  val hub = page == SettingsPage.HUB
+  val open: (String) -> Unit = { key ->
+    focus.clearFocus()
+    keyboard?.hide()
+    when (key) {
+      "consumi" -> onOpenUsage()
+      "profilo" -> onOpenMemory()
+      "ricordi" -> onOpenMemoryPage?.invoke()
+      "promemoria" -> onOpenReminders?.invoke()
+      "consensi" -> onOpenAssistApps?.invoke()
+      else -> onOpenSection(key)
     }
-    when (page) {
-      SettingsPage.HUB -> {
-        links("ai" to SettingsPage.AI, "voce" to SettingsPage.VOICE,
-          "azioni" to SettingsPage.ACTIONS, "aspetto" to SettingsPage.APPEARANCE,
-          "informazioni" to SettingsPage.ABOUT)
-        item { FluidListGroup(glass = true) {
-          if (onOpenAssistApps != null) {
-            FluidListRow(title = "App che usano PampAI", subtitle = "Consensi, blocco, cronologia e ricordi delle altre app", onClick = onOpenAssistApps)
-            FluidListDivider()
-          }
-          if (onOpenMemoryPage != null) {
-            FluidListRow(title = "Cosa ricordo di te", subtitle = "Ricordi, conferme e app", onClick = onOpenMemoryPage)
-            FluidListDivider()
-          }
-          if (onOpenReminders != null) {
-            FluidListRow(title = "Promemoria", subtitle = "Quelli ancora da suonare", onClick = onOpenReminders)
-            FluidListDivider()
-          }
-          FluidListRow(title = "Il tuo profilo", subtitle = "Fonti collegate, aggiornamenti ed esclusioni", onClick = onOpenMemory)
-        } }
+  }
+  val links = androidx.compose.runtime.remember(
+    currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified,
+    onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null,
+  ) { settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand) }
+  FluidScreen(
+    ambient = FluidAmbient(tone = FluidHeroTone.Primary),
+    title = page.title, onBack = onBack, listState = list, extraBottomPadding = bottomInset, itemSpacing = 12.dp,
+  ) {
+    if (hub) {
+      item(key = "find-settings") {
+        FluidSearchField(
+          query, onQueryChange = { query = it }, autoFocus = false,
+          // F6b1, giro 2, punto 10 (N-10, cattura 126): al 200 % il segnaposto lungo diventava «Cerca nelle impostazi…».
+          placeholder = settingsSearchPlaceholder(androidx.compose.ui.platform.LocalDensity.current.fontScale),
+          onSearch = { focus.clearFocus(); keyboard?.hide() },
+          modifier = Modifier.fillMaxWidth().testTag("settings-search"),
+        )
       }
-      SettingsPage.AI -> {
-        links("chiavi" to SettingsPage.KEYS, "modelli" to SettingsPage.MODELS, "servizi" to SettingsPage.SERVICES, "preferenze" to SettingsPage.POLICY)
-        item { FluidListGroup(glass = true) { FluidListRow(title = "Consumi", subtitle = "", onClick = onOpenUsage) } }
+      settingsDirectory(links, query, open)
+      item(key = "settings-ime") {
+        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
       }
-      SettingsPage.ACTIONS -> {
-        links("app" to SettingsPage.APPS,
-          "permessi" to SettingsPage.PERMISSIONS, "fidate" to SettingsPage.TRUSTED)
-        if (onOpenAssistApps != null) {
-          item { FluidListGroup(glass = true) {
-            FluidListRow(title = "App che usano PampAI", subtitle = "Consensi, blocco e revoche", onClick = onOpenAssistApps)
-          } }
+    } else {
+      content()
+      when (page) {
+        SettingsPage.OVERVIEW -> {
+          if (state?.verified?.isEmpty() != true) {
+            settingsGroup("Configurazione", links, open, "predefiniti", "servizi", "chiavi")
+          }
+          settingsGroup("Utilizzo", links, open, "preferenze", "consumi")
         }
+        SettingsPage.AI -> settingsGroup(null, links, open, "chiavi", "modelli")
+        SettingsPage.ACTIONS -> settingsGroup("Accessi", links, open, "permessi", "fidate", "app", "consensi")
+        SettingsPage.PERMISSIONS -> settingsGroup("Microfono", links, open, "voce")
+        SettingsPage.POLICY -> settingsGroup(null, links, open, "consumi")
+        else -> Unit
       }
-      else -> Unit
     }
-    content()
   }
 }
 
@@ -176,7 +215,7 @@ private fun AboutGroup() {
     FluidListRow(title = "Versione", subtitle = "PampAI ${appVersion(context)}")
     FluidListDivider()
     FluidListRow(
-      title = "Sorgente",
+      title = "Codice sorgente",
       subtitle = "github.com/Casual76/PampAI · GPL-3.0",
       onClick = { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Casual76/PampAI"))) } },
     )
@@ -187,11 +226,27 @@ private fun appVersion(context: Context): String = runCatching {
   context.packageManager.getPackageInfo(context.packageName, 0).versionName
 }.getOrNull() ?: "?"
 
-/** The same functional exact-model control used by the conversation composer. */
-@Composable
-internal fun ConversationPolicySettings(selection: dev.pampa.pampai.core.assistant.runtime.ModelSelection, conversationId: Long?) {
-  FluidListGroup(glass = true) {
-    FluidListRow(title = "Modello della conversazione", subtitle = "Modello, impegno e supporto visivo valgono per i prossimi invii della conversazione. Nessun cambio automatico di modello; gli invii attivi e in coda mantengono la loro scelta.")
-    ExactModelControl(selection, conversationId)
-  }
-}
+/**
+ * Verifica 1 (impostazioni, rilievo 5) · Le pagine con la riga «Modelli» che dice il modello attuale col suo logo: l'indice e
+ * «Stato di Aria». Prima solo l'indice, e la stessa voce aveva due testi diversi.
+ */
+internal val SettingsPage.showsCurrentModel: Boolean get() = this == SettingsPage.HUB || this == SettingsPage.AI
+
+/**
+ * Verifica 1 (impostazioni, rilievo 1) · Le licenze della pagina Informazioni: quelle dell'engine più Lobe Icons, i loghi di
+ * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`).
+ */
+internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidLicense(
+  name = "Lobe Icons",
+  author = "LobeHub — Copyright 2023",
+  licence = "MIT License",
+  url = "https://github.com/lobehub/lobe-icons",
+  role = "I loghi dei modelli e dei servizi. I marchi appartengono ai rispettivi titolari.",
+)
+
+/**
+ * Il segnaposto della ricerca nelle impostazioni: intero finche' ci sta, «Cerca» con i caratteri grandi. Dal 130 % in su
+ * la frase intera non sta nel campo di un telefono stretto (360 dp) e finiva coi puntini (N-10).
+ */
+internal fun settingsSearchPlaceholder(fontScale: Float): String =
+  if (fontScale >= 1.3f) "Cerca" else "Cerca nelle impostazioni"

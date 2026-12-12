@@ -59,7 +59,7 @@ class UiCorrectionsTest {
   @Test fun rootPickerFavoriteSearchAndImageRecovery() {
     val selection = selection()
     rule.setContent { PampaiTheme(EngineSettings()) {
-      SessionModalRoot(1L) { ExactModelControl(selection, 42L) }
+      SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
     } }
     rule.waitUntil(10_000) {
       rule.waitForIdle()
@@ -70,7 +70,9 @@ class UiCorrectionsTest {
         options = listOf(ModelOption(model, "Text fixture", ImageCapability.NO), ModelOption(vision, "Vision fixture", ImageCapability.YES)),
         last = ModelPolicy(model), recent = listOf(vision.key))
     }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    // Giro 1 (Opus 9): il chip dice il nome umano, mai il codice `provider / model`.
+    rule.onNodeWithContentDescription("Modello: groq / text-fixture").assertDoesNotExist()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Modello della conversazione").assertIsDisplayed()
     rule.onNode(hasSetTextAction()).performTextInput("Vision")
     rule.onNodeWithText("Text fixture").assertDoesNotExist()
@@ -93,7 +95,7 @@ class UiCorrectionsTest {
     rule.waitForIdle()
     rule.onNodeWithText("Modello della conversazione").assertDoesNotExist()
     // A previous text-model search must not hide compatible choices in automatic image recovery.
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNode(hasSetTextAction()).performTextInput("text-fixture")
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.runOnIdle { selection.imageChoiceNeeded.value = true }
@@ -110,10 +112,93 @@ class UiCorrectionsTest {
       assertFalse(selection.imageChoiceNeeded.value)
       assertEquals(model, selection.state.value.selected(42L)?.identity)
     }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.onNodeWithText("Disattiva supporto visivo").performScrollTo().performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42L)?.helper == null }
     rule.runOnIdle { assertEquals(model, selection.state.value.selected(42L)?.identity) }
+  }
+
+  @Test fun keyboardOpensAnswerActions() {
+    lateinit var input: androidx.compose.ui.input.InputModeManager
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        input = androidx.compose.ui.platform.LocalInputModeManager.current
+        AssistantMessage(ChatVmFixture.answer(2, 1, "Risposta di Aria"), null, null, null, AnswerActions())
+      }
+    }
+    val answer = rule.onNodeWithText("Risposta di Aria")
+    rule.onNodeWithContentDescription("Copia").assertDoesNotExist()
+    rule.runOnIdle { input.requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+    rule.onRoot().performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Tab) }
+    rule.waitForIdle()
+    answer.assertIsFocused()
+    answer.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Enter) }
+    rule.waitForIdle()
+    listOf("Copia", "Condividi", "Rigenera").forEach { label ->
+      rule.onNodeWithContentDescription(label, useUnmergedTree = true).assertExists().assertIsDisplayed()
+    }
+  }
+
+  @Test fun quickMenuProtectsVision() {
+    val selection = io.mockk.mockk<ModelSelection>(relaxed = true)
+    var management = 0
+    val other = ExactModel(ProviderId.GEMINI, model.model)
+    val picker = ModelPickerState(
+      options = listOf(ModelOption(model, "Modello", ImageCapability.NO), ModelOption(other, "Modello", ImageCapability.NO)),
+      last = ModelPolicy(model, helper = vision),
+    )
+    io.mockk.every { selection.state } returns kotlinx.coroutines.flow.MutableStateFlow(picker)
+    io.mockk.every { selection.imageChoiceNeeded } returns kotlinx.coroutines.flow.MutableStateFlow(false)
+    io.mockk.every { selection.activeAttempt } returns kotlinx.coroutines.flow.MutableStateFlow(null)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+      SessionModalRoot(1L) {
+        Box(Modifier.width(148.dp)) {
+          ExactModelControl(selection, 42L, inToolbar = true, onManageModels = { management++ }, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false)))
+        }
+      }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    // Verifica 1 (impostazioni, rilievo 8): la riga scelta ha lo stato di selezione, non un'icona «Attivo».
+    rule.onNodeWithContentDescription("Attivo", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNode(isSelected() and hasClickAction()).assertExists()
+    rule.onNode(isNotSelected() and hasClickAction() and hasText("Gemini", substring = true)).assertExists()
+    rule.onNode(isSelected() and hasClickAction()).performClick()
+    rule.waitForIdle()
+    io.mockk.verify(exactly = 0) { selection.choose(42L, model, false) }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Groq", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithText("Gemini", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNode(hasText("Gemini", substring = true) and hasClickAction()).performClick()
+    io.mockk.verify(exactly = 1) { selection.choose(42L, other, false) }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Gestisci modelli").performClick()
+    rule.waitForIdle()
+    assertEquals(1, management)
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText("Tutti i modelli").assertDoesNotExist()
+  }
+
+  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
+  fun plusMenuScrollsInShortWindow() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          val density = LocalDensity.current
+          CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+            Composer(
+              backdrop = rememberChatBackdrops().canvas,
+              state = ChatUiState(conversation = ChatVmFixture.conversation(1)),
+              composer = rememberComposerState(),
+            )
+          }
+        }
+      }
+    }
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Strumenti").performScrollTo().assertIsDisplayed()
   }
 
   @Test fun longOverlayAnswerHasScrollableReadableEndAtLargeFont() {
@@ -141,7 +226,7 @@ class UiCorrectionsTest {
       CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.8f),
         LocalFluidMotionPolicy provides FluidMotionPolicy(0f)) {
         Box(Modifier.fillMaxWidth().height(340.dp)) {
-          SessionModalRoot(1L) { ExactModelControl(selection, null) }
+          SessionModalRoot(1L) { ExactModelControl(selection, null, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
         }
       }
     } }
@@ -187,12 +272,14 @@ class UiCorrectionsTest {
     val selection = selection()
     val fixtureOptions = listOf(ModelOption(model, "Favorite fixture", ImageCapability.NO), ModelOption(vision, "Recent fixture", ImageCapability.YES)) +
       (1..60).map { ModelOption(ExactModel(ProviderId.GROQ, "catalog-$it"), "Catalog $it", ImageCapability.UNKNOWN) }
-    rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { ExactModelControl(selection, 42L) } } }
+    rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) } } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(
       options = fixtureOptions,
       last = ModelPolicy(model), favorites = setOf(model.key), recent = listOf(vision.key)) }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
+    rule.onNodeWithText("Impegno per i prossimi invii").assertDoesNotExist()
+    rule.onNodeWithText("Impegno e immagini").assertIsDisplayed().performClick()
     rule.onNodeWithText("Impegno per i prossimi invii").assertIsDisplayed()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42L)?.effort == ThinkingLevel.HIGH }
@@ -229,6 +316,8 @@ class UiCorrectionsTest {
     } }
     rule.onNodeWithContentDescription("Invia").performClick()
     rule.onNodeWithText("Preparo la richiesta…").assertIsDisplayed()
+    // Verifica 1 (chat, rilievo 7): uno Stop entro STOP_GUARD_MS dall'invio col tasto e' il secondo tocco di un doppio tocco.
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(STOP_GUARD_MS + 50))
     rule.onNodeWithContentDescription(AriaChatStrings.stop).performClick()
     rule.runOnIdle {
       assertTrue(cancelled)
@@ -246,17 +335,27 @@ class UiCorrectionsTest {
     val queued = QueuedQuestion(request.question, policy = captured, conversationId = 42, request = request)
     var settingsOpen by mutableStateOf(true)
     rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) {
-      if (settingsOpen) dev.pampa.pampai.feature.assistant.settings.ConversationPolicySettings(selection, 42L)
-      else ExactModelControl(selection, 42L)
+      if (settingsOpen) {
+        val picker by selection.state.collectAsState()
+        dev.pampa.pampai.feature.assistant.settings.ModelOverviewContent(
+          dev.pampa.pampai.feature.assistant.settings.AssistantSettingsUiState(
+            settings = AiSettings(enabled = true), keys = mapOf(ProviderId.GROQ to KeyState(true, 1L))),
+          ChatUiState(conversation = ChatVmFixture.conversation(42L), modelSelection = selection, selection = picker),
+          onOpenSection = {},
+        )
+      }
+      else ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false)))
     } } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(last = captured) }
-    rule.onNodeWithText("Nessun cambio automatico di modello", substring = true).assertIsDisplayed()
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithTag("model-overview-choice").assertIsDisplayed().performClick()
+    rule.onNodeWithText("in coda mantengono il loro modello", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("Impegno e immagini").performClick()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42)?.effort == ThinkingLevel.HIGH }
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed(); settingsOpen = false }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").assertIsDisplayed().performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").assertIsDisplayed().performClick()
+    rule.onNodeWithText("Impegno e immagini").performClick()
     rule.onNodeWithText("Alto").assertIsDisplayed()
     rule.runOnIdle {
       assertEquals(model, selection.state.value.selected(42)?.identity)
@@ -271,14 +370,14 @@ class UiCorrectionsTest {
     val selection = selection()
     rule.setContent { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) {
       CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-        SessionModalRoot(1L) { ExactModelControl(selection, 42L) }
+        SessionModalRoot(1L) { ExactModelControl(selection, 42L, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
       }
     } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(
       options = listOf(ModelOption(model, "Text fixture", ImageCapability.NO), ModelOption(vision, "Vision fixture", ImageCapability.YES)),
       last = ModelPolicy(model), favorites = setOf(model.key), recent = listOf(vision.key)) }
-    rule.onNodeWithContentDescription("Modello: groq / text-fixture").performClick()
+    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
     rule.waitForIdle()
     val out = File(System.getenv("SCREENSHOT_DIR") ?: "build/screenshots").apply { mkdirs() }
     rule.onRoot().captureRoboImage(File(out, name + ".png").absolutePath)
@@ -287,4 +386,103 @@ class UiCorrectionsTest {
   @Test fun experiencePickerDark() = pickerShot("experience-picker-dark", ThemeMode.DARK)
   @Test fun experiencePickerLargeFont() = pickerShot("experience-picker-large-font", ThemeMode.LIGHT, 1.8f)
 
+
+  private fun pickerSelection(picker: ModelPickerState): ModelSelection {
+    val selection = io.mockk.mockk<ModelSelection>(relaxed = true)
+    io.mockk.every { selection.state } returns kotlinx.coroutines.flow.MutableStateFlow(picker)
+    io.mockk.every { selection.imageChoiceNeeded } returns kotlinx.coroutines.flow.MutableStateFlow(false)
+    io.mockk.every { selection.activeAttempt } returns kotlinx.coroutines.flow.MutableStateFlow(null)
+    return selection
+  }
+
+  /**
+   * Verifica 1 (impostazioni, rilievo 3) · Con «Solo modelli gratuiti» acceso il menu rapido propone solo i gratuiti di
+   * OpenRouter (Groq e Gemini restano: sono gratuiti fino al tetto della chiave). Se non ce n'è nessuno lo dice.
+   */
+  @Test fun quickMenuRespectsFreeOnly() {
+    val paid = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-a-pagamento")
+    val free = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-gratuito:free")
+    val listed = ExactModel(ProviderId.OPENROUTER, "fornitore/gratuito-da-catalogo")
+    val groq = ExactModel(ProviderId.GROQ, "llama-3.3-70b-versatile")
+    val catalogue = ModelCatalogue(listOf(ModelInfo(listed.model, "Gratuito da catalogo", ModelKind.CHAT, free = true),
+      ModelInfo(paid.model, "A pagamento", ModelKind.CHAT, pricePromptPerM = 0.3, priceCompletionPerM = 0.6)), emptyList())
+    val catalogues = mapOf(ProviderId.OPENROUTER to catalogue)
+    val options = listOf(paid, free, listed, groq).map { ModelOption(it, it.model, ImageCapability.NO) }
+    val freeOnly = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = true))
+    val anything = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = false))
+    val picker = ModelPickerState(options = options, favorites = setOf(paid.key))
+    assertEquals(listOf(free, listed, groq), quickModels(picker, 1L, freeOnly, catalogues).map { it.identity })
+    assertEquals(listOf(paid, free, listed, groq), quickModels(picker, 1L, anything, catalogues).map { it.identity })
+    // Nemmeno la scelta salvata, se e' a pagamento, torna nel menu rapido.
+    val chosen = picker.copy(last = ModelPolicy(paid))
+    assertFalse(paid in quickModels(chosen, 1L, freeOnly, catalogues).map { it.identity })
+
+    val onlyPaid = ModelPickerState(options = listOf(ModelOption(paid, paid.model, ImageCapability.NO)))
+    assertTrue(quickModels(onlyPaid, 1L, freeOnly, catalogues).isEmpty())
+    val selection = pickerSelection(onlyPaid)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) {
+            ExactModelControl(selection, 1L, catalogues, inToolbar = true, settings = freeOnly)
+          }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Nessun modello gratuito").assertIsDisplayed()
+    rule.onNodeWithText("A pagamento", substring = true).assertDoesNotExist()
+    rule.onNodeWithText("Nessun modello gratuito").performClick()
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertExists()
+    // Anche il catalogo completo nasconde il modello a pagamento e dice perche'.
+    rule.onNodeWithText("Nessun modello gratuito disponibile", substring = true, useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("i modelli a pagamento non compaiono", substring = true, useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("A pagamento", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText(paid.model, substring = true, useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  /** Con «Gestisci modelli» a disposizione, «Nessun modello gratuito» porta li', dove il filtro si spegne. */
+  @Test fun noFreeModelOpensModelSettings() {
+    val paid = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-a-pagamento")
+    val catalogue = ModelCatalogue(listOf(ModelInfo(paid.model, "A pagamento", ModelKind.CHAT, pricePromptPerM = 0.3,
+      priceCompletionPerM = 0.6)), emptyList())
+    val selection = pickerSelection(ModelPickerState(options = listOf(ModelOption(paid, paid.model, ImageCapability.NO))))
+    var managed = 0
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) {
+            ExactModelControl(selection, 1L, mapOf(ProviderId.OPENROUTER to catalogue), inToolbar = true,
+              onManageModels = { managed++ }, settings = AiSettings(modelStyle = AiModelStyleChoice(freeOnly = true)))
+          }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Nessun modello gratuito").performClick()
+    rule.waitForIdle()
+    assertEquals(1, managed)
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  /** Verifica 1 (impostazioni, rilievo 8) · Nel selettore completo la riga scelta ha lo stato di selezione e niente «Selezionato» in piu'. */
+  @Test fun pickerSaysSelectedOnce() {
+    val other = ExactModel(ProviderId.GROQ, "altro-fixture")
+    val selection = pickerSelection(ModelPickerState(
+      options = listOf(ModelOption(model, "Modello", ImageCapability.NO), ModelOption(other, "Altro", ImageCapability.NO)),
+      last = ModelPolicy(model),
+    ))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          Box(Modifier.width(148.dp)) { ExactModelControl(selection, 1L, inToolbar = true, settings = dev.antigravity.fluidengine.ai.keys.AiSettings(modelStyle = dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice(freeOnly = false))) }
+        }
+      }
+    }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Tutti i modelli").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithContentDescription("Selezionato", useUnmergedTree = true).assertDoesNotExist()
+    assertEquals(1, rule.onAllNodes(isSelected() and hasClickAction()).fetchSemanticsNodes().size)
+  }
 }

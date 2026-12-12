@@ -42,6 +42,7 @@ import java.util.Collections
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -85,22 +86,26 @@ class StrictToolExecutionTest {
     }
   }
 
-  private inner class Fixture(quickCommands: Boolean, private val badArgs: JsonObject?) : AutoCloseable {
+  private inner class Fixture(quickCommands: Boolean, private val badArgs: JsonObject?, private val badRounds: Set<Int> = setOf(1)) : AutoCloseable {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
     val voto = Recorder("segna_voto", "voto", "integer")
     /** Lo stesso nome dello strumento del timer: lo schema di prova vuole `secondi`, che il comando rapido non da'. */
     val timer = Recorder("timer_crea", "secondi", "integer")
     val toolResults = Collections.synchronizedList(mutableListOf<String>())
-    private var round = 0
+    /** I risultati degli strumenti nell'ultima richiesta al modello. */
+    @Volatile var lastToolResults: List<String> = emptyList()
+    var round = 0
+      private set
     val provider: ChatProvider = mockk<ChatProvider>().also { p ->
       every { p.id } returns ProviderId.GROQ
       coEvery { p.complete(any()) } returns ChatTurn(Message.Assistant("{}"), FinishReason.STOP, null, RateLimitInfo.EMPTY)
       every { p.stream(any()) } answers {
         val request = firstArg<ChatRequest>()
         request.messages.filterIsInstance<Message.ToolResult>().forEach { toolResults += it.content }
+        lastToolResults = request.messages.filterIsInstance<Message.ToolResult>().map { it.content }
         flow {
-          if (badArgs != null && ++round == 1) {
+          if (badArgs != null && ++round in badRounds) {
             emit(ChatDelta.ToolCallPart(0, "call-1", "segna_voto", badArgs.toString()))
             emit(ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY))
           } else {
@@ -151,6 +156,26 @@ class StrictToolExecutionTest {
       assertNotNull("la domanda finisce con una risposta del modello: ${result.failure}", result.answer)
       assertEquals("lo strumento non deve partire con un voto che non e' un numero", emptyList<JsonObject>(), f.voto.runs.toList())
       assertTrue("il modello riceve l'errore dello schema: ${f.toolResults}", f.toolResults.any { it.contains("errore") && it.contains("voto") })
+    }
+  }
+
+  /**
+   * F12.pampai.6b1 (giro 1, Opus 9) · «Rigenera» (la strada di «Riprova» e del riprovo da solo) passa dallo stesso `AskInput`
+   * con la validazione stretta: un argomento sbagliato nella risposta rigenerata non fa partire lo strumento.
+   */
+  @Test fun `rigenera - un argomento sbagliato non parte`() = runBlocking {
+    Fixture(quickCommands = false, badArgs = wrongVote(), badRounds = setOf(1, 3)).use { f ->
+      val conversation = f.repo.createConversation("prova stretta", 1)
+      f.engine.execute(AssistantRequest(conversation, "segna il voto di matematica", AskMode.TEXT), 1)
+      val answer = f.repo.observeMessages(conversation).first().last { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT }
+      val again = f.engine.execute(
+        AssistantRequest(conversation, "segna il voto di matematica", AskMode.TEXT, anchor = dev.pampa.pampai.core.assistant.db.Anchor.Regenerate(answer.id)),
+        2,
+      )
+      assertNotNull("la risposta rigenerata arriva: ${again.failure}", again.answer)
+      assertEquals("il giro rigenerato ha chiesto lo strumento", 4, f.round)
+      assertEquals("lo strumento non parte mai", emptyList<JsonObject>(), f.voto.runs.toList())
+      assertTrue("il modello riceve l'errore dello schema: ${f.lastToolResults}", f.lastToolResults.any { it.contains("errore") && it.contains("voto") })
     }
   }
 

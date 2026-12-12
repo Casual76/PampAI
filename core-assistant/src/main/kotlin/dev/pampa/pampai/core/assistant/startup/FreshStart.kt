@@ -57,9 +57,9 @@ class FreshStart internal constructor(
     when (outcome) {
       is ArchiveSwitch.Done -> null
       is ArchiveSwitch.NotOffered -> when (outcome.state) {
-        DataStartupState.Ready -> "L'archivio delle conversazioni e' aperto: non serve ricominciare."
-        is DataStartupState.Failed -> "Nel frattempo e' cambiato qualcosa: leggi di nuovo il messaggio, poi scegli."
-        else -> "Sto gia' preparando le conversazioni: aspetta un momento."
+        DataStartupState.Ready -> "L'archivio delle conversazioni è aperto: non serve ricominciare."
+        is DataStartupState.Failed -> "Nel frattempo è cambiato qualcosa: leggi di nuovo il messaggio, poi scegli."
+        else -> "Sto già preparando le conversazioni: aspetta un momento."
       }
       is ArchiveSwitch.Refused -> "Non sono riuscita a preparare un archivio nuovo (${describe(outcome.error)}). Non ho toccato niente."
     }

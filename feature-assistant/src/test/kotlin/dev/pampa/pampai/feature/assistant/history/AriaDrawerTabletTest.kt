@@ -24,6 +24,9 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onRoot
+import com.github.takahirom.roborazzi.captureRoboImage
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.click
@@ -66,6 +69,60 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], qualifiers = "w1280dp-h800dp-land-xhdpi")
 class AriaDrawerTabletTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  @Test
+  @Config(qualifiers = "w400dp-h860dp-xxhdpi")
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+  fun phoneCardsOpenAndSearch() {
+    var opened = 0L
+    var started = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        var query by remember { mutableStateOf("") }
+        PhoneHistoryPage(
+          query, { query = it }, onBack = {}, onNewChat = { started = true }, menu = { emptyList() },
+        ) {
+          drawerHistory(
+            conversations, 2L, query, HistorySearch(),
+            DrawerRowActions({ opened = it }, {}, {}, {}), cards = true, showDeleteAll = false,
+          )
+        }
+      }
+    }
+    val first = rule.onNodeWithTag(DrawerTags.conversation(1)).fetchSemanticsNode().boundsInRoot
+    val second = rule.onNodeWithTag(DrawerTags.conversation(2)).fetchSemanticsNode().boundsInRoot
+    assertTrue("due schede distinte e affiancate", first.right < second.left && first.top == second.top)
+    val window = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    val margin = (window.right - second.right) / rule.density.density
+    assertTrue("la cronologia usa tutta la pagina, margine $margin dp", margin in 8f..32f)
+    System.getenv("SCREENSHOT_DIR")?.let { dir ->
+      rule.onRoot().captureRoboImage(java.io.File(dir, "aria-history.png").absolutePath)
+    }
+    rule.onNodeWithTag(DrawerTags.conversation(2)).performClick()
+    assertEquals(2L, opened)
+    rule.onNodeWithContentDescription("Cerca nelle conversazioni").performClick()
+    rule.onNodeWithTag(DrawerTags.Search).assertIsDisplayed()
+    rule.onNodeWithContentDescription("Chiudi ricerca").performClick()
+    rule.onNodeWithTag(DrawerTags.Search).assertDoesNotExist()
+    rule.onNodeWithTag(DrawerTags.NewChat).performClick()
+    assertTrue(started)
+  }
+
+  @Test fun drawerIsReservedForWideTablets() {
+    assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(410, 410))
+    assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(916, 410))
+    assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(540, 800))
+    assertTrue(dev.pampa.pampai.feature.assistant.historyUsesDrawer(800, 800))
+    assertTrue(dev.pampa.pampai.feature.assistant.historyUsesDrawer(1280, 800))
+  }
+
+  @Test fun deletingChatsRemovesSearchHits() {
+    val hit = SearchHit(2, "Ricetta del ragù", 21, MessageRole.ASSISTANT, "soffritto, carne e pomodoro", now)
+    val results = HistorySearch("soffritto", listOf(hit))
+    assertEquals(listOf(hit), results.forExistingChats(conversations).hits)
+    assertTrue(results.forExistingChats(conversations.take(1)).hits.isEmpty())
+    assertTrue(results.forExistingChats(emptyList()).hits.isEmpty())
+  }
 
   private val now = System.currentTimeMillis()
   private val conversations = listOf(

@@ -1,15 +1,14 @@
 package dev.pampa.pampai.feature.assistant.settings
 
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ai.bridge.RemoteAvailability
-import dev.antigravity.fluidengine.ui.fluid.FluidButton
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
-import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.theme.FluidCard
+import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
+import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
@@ -23,41 +22,49 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 fun ConnectedAppsSection(viewModel: AssistantSettingsViewModel) {
   val apps by viewModel.connected.collectAsStateWithLifecycle()
   val refreshing by viewModel.connectedRefreshing.collectAsStateWithLifecycle()
-  if (apps.isEmpty()) {
-    FluidCard {
-      Text(
-        "Nessuna app collegata trovata. Le app Pampa espongono i loro strumenti ad Aria dalle versioni con il bridge: aggiornale dal Pampa Store, poi tocca Aggiorna.",
-        style = MaterialTheme.typography.bodyMedium,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
-      )
-      FluidButton(text = if (refreshing) "Cerco…" else "Aggiorna", onClick = viewModel::refreshConnected, style = FluidButtonStyle.Plain, size = FluidButtonSize.Small, enabled = !refreshing)
-    }
-    return
-  }
-  FluidListGroup(glass = true) {
-    apps.forEachIndexed { index, app ->
+  val (ready, other) = apps.partition { it.availability == RemoteAvailability.INSTALLED_OK }
+  Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    if (ready.isNotEmpty()) ConnectedAppGroup("Disponibili per Aria", ready)
+    if (other.isNotEmpty()) ConnectedAppGroup("Da controllare", other)
+    FluidListGroup(glass = true) {
+      if (apps.isEmpty() && !refreshing) {
+        FluidListRow(
+          title = "Nessuna app collegata",
+          subtitle = "Installa o aggiorna le app Pampa dal Pampa Store, poi ripeti la ricerca.",
+        )
+        FluidListDivider()
+      }
       FluidListRow(
-        title = app.label,
-        subtitle = when (app.availability) {
-          RemoteAvailability.INSTALLED_OK -> "${app.toolCount} strumenti · v${app.version}" + (app.hint?.let { " · $it" } ?: "")
-          RemoteAvailability.NOT_READY -> "Installata ma non pronta: aprila una volta (accesso, dati) e riprova."
-          RemoteAvailability.NEEDS_UPDATE -> "Installata senza il bridge: aggiornala dal Pampa Store."
-          RemoteAvailability.NO_PERMISSION -> "Rifiutata: firma diversa (una build di sviluppo?) o un'app ancora sul Fluid Engine 2.x senza il permesso del ponte. Gli strumenti passano solo fra app firmate con la stessa chiave."
-          RemoteAvailability.NOT_INSTALLED -> "Non installata."
-        },
-        meta = when (app.availability) {
-          RemoteAvailability.INSTALLED_OK -> "collegata"
-          RemoteAvailability.NOT_READY -> "non pronta"
-          else -> "no"
-        },
+        title = if (refreshing) "Ricerca in corso…" else "Cerca di nuovo",
+        subtitle = "Aria controlla quali app le permettono di usare le loro funzioni.",
+        onClick = if (refreshing) null else ({ viewModel.refreshConnected() }),
+        disclosure = false,
       )
-      if (index < apps.lastIndex) FluidListDivider()
     }
-    FluidListDivider()
-    FluidListRow(
-      title = if (refreshing) "Cerco…" else "Aggiorna",
-      subtitle = "Ricerca di nuovo le app che espongono strumenti.",
-      onClick = { if (!refreshing) viewModel.refreshConnected() },
-    )
   }
+}
+
+@Composable
+private fun ConnectedAppGroup(title: String, apps: List<ConnectedApp>) {
+  FluidSectionHeader(title = title)
+  apps.chunked(8).forEach { group ->
+    FluidListGroup(glass = true) {
+      group.forEachIndexed { index, app ->
+        if (index > 0) FluidListDivider()
+        FluidListRow(title = app.label, subtitle = connectedAppDetail(app))
+      }
+    }
+  }
+}
+
+internal fun connectedAppDetail(app: ConnectedApp): String = when (app.availability) {
+  RemoteAvailability.INSTALLED_OK -> listOfNotNull(
+    if (app.toolCount == 1) "1 strumento" else "${app.toolCount} strumenti",
+    app.hint?.takeIf { it.isNotBlank() },
+    app.version.takeIf { it.isNotBlank() }?.let { "v$it" },
+  ).joinToString(" · ")
+  RemoteAvailability.NOT_READY -> "Apri l’app e completa l’accesso, poi ripeti la ricerca."
+  RemoteAvailability.NEEDS_UPDATE -> "Aggiorna l’app dal Pampa Store per collegarla ad Aria."
+  RemoteAvailability.NO_PERMISSION -> "Accesso negato. Per collegarsi, le app devono avere la stessa firma e il permesso di comunicare. Verifica gli aggiornamenti nel Pampa Store."
+  RemoteAvailability.NOT_INSTALLED -> "L’app non è installata."
 }

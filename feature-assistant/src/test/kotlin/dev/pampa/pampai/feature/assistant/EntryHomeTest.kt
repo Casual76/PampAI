@@ -10,6 +10,8 @@ import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import org.junit.Assert.assertEquals
@@ -30,6 +32,32 @@ import org.robolectric.annotation.Config
 class EntryHomeTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  @Test
+  fun openHistorySurvivesWindowSizeChange() {
+    lateinit var nav: NavHostController
+    val drawer = FluidDrawerState(initiallyOpen = true)
+    var wide by mutableStateOf(true)
+    rule.setContent {
+      nav = rememberNavController()
+      val route = nav.currentBackStackEntryAsState().value?.destination?.route
+      HistoryLayoutEffect(nav, route, wide, drawer)
+      NavHost(nav, startDestination = Routes.Home) {
+        composable(Routes.Home) { Text("chat") }
+        composable(Routes.History) { Text("cronologia") }
+      }
+    }
+    rule.runOnIdle { wide = false }
+    rule.runOnIdle {
+      assertEquals(Routes.History, nav.currentDestination?.route)
+      assertTrue(!drawer.isOnScreen)
+      wide = true
+    }
+    rule.runOnIdle {
+      assertEquals(Routes.Home, nav.currentDestination?.route)
+      assertTrue(drawer.isOpen)
+    }
+  }
 
   @Test
   fun homeEntryReturnsFromAnyPage() {

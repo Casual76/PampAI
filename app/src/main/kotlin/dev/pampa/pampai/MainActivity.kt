@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -42,6 +43,9 @@ import dev.pampa.pampai.feature.assistant.EntryRequest
 import dev.antigravity.fluidengine.aiui.aria.FluidAriaWarmUp
 import dev.pampa.pampai.feature.assistant.PampaiRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import dev.pampa.pampai.feature.assistant.chat.AriaHapticLog
+import dev.pampa.pampai.feature.assistant.chat.ChatFollowLogcat
+import dev.pampa.pampai.feature.assistant.chat.LocalChatFollowLog
 import javax.inject.Inject
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.delay
@@ -149,11 +153,18 @@ class MainActivity : ComponentActivity() {
         if (screen == StartupScreen.Ready) {
           Box(Modifier.fillMaxSize()) {
             pampai?.let {
-              PampaiRoot(
-                startAtOnboarding = !it.onboardingDone,
-                entry = request,
-                onEntryConsumed = entryHolder::consume,
-              )
+              // F12.pampai.6b1 (§ 10.1): il registro dell'aptica nel logcat (tag AriaHaptics), solo in debug e prova.
+              AriaHapticLog(enabled = BuildConfig.TEST_VARIANT) {
+                // Correzioni dopo il collaudo sul Tab S9, giro 2 (riga 2): il registro del fondo della chat (tag ChatFollow),
+                // solo nella `debug` (`BuildConfig.DEBUG` e' falso nella `prova`, che non e' debuggable, e nella release).
+                CompositionLocalProvider(LocalChatFollowLog provides if (BuildConfig.DEBUG) ChatFollowLogcat else null) {
+                  PampaiRoot(
+                    startAtOnboarding = !it.onboardingDone,
+                    entry = request,
+                    onEntryConsumed = entryHolder::consume,
+                  )
+                }
+              }
             }
             notices?.let { DataNotices(it, Modifier.align(Alignment.TopCenter).statusBarsPadding()) }
           }

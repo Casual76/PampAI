@@ -63,6 +63,18 @@ class OperationLedgerTest {
     } finally { db.close(); context.deleteDatabase(name) }
   }
 
+  /** F12.pampai.6b1 giro 2 · La riga `DISPATCHED` e' una ricevuta non ancora chiusa: l'aptica aspetta l'esito. */
+  @Test fun dispatchedReceiptIsNotSettled() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val attempt = OperationLedger(db).attempt(1, "question-1", 2, { true })
+      val execution = attempt.prepare(call())
+      assertFalse(db.operations().get(execution.operationId)!!.toReceipt().settled)
+      attempt.onOutput(call(), execution, ClockReceipts.timer(60, "Test"))
+      assertTrue(db.operations().get(execution.operationId)!!.toReceipt().settled)
+    } finally { db.close() }
+  }
+
   @Test fun `retry is blocked but identical intentional next user request dispatches`() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     try {

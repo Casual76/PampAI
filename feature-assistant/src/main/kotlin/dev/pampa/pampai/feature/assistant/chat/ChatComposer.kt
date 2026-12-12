@@ -1,35 +1,44 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import kotlinx.coroutines.launch
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.material3.MaterialTheme
+import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Box
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.Psychology
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
@@ -37,6 +46,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -48,19 +58,24 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
-import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
-import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.antigravity.fluidengine.aiui.chat.FluidComposer
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerVoiceLine
-import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.SideEffect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.graphics.graphicsLayer
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.aiui.chat.fluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidListeningGlow
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -78,27 +93,34 @@ import kotlinx.coroutines.flow.emptyFlow
  * "modifica e rinvia", una domanda tolta dalla coda torna qui — e perche' gli screenshot possano
  * costruire un composer con una riga sola.
  *
- * Il testo si salva con la pagina (una rotazione non lo perde); la modifica in corso no: e' un
- * messaggio intero, e dopo una rotazione ricominciare la correzione costa un tocco.
+ * La bozza segue la pagina anche quando dalla cronologia si apre una terza schermata.
+ * Di una modifica si salvano solo gli id, senza duplicare il messaggio o gli allegati.
  */
 @Stable
 internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var text by mutableStateOf(text)
   /** R11: la provenienza della bozza (`app` o `share`), salvata insieme al testo nel Saver. */
   var source by mutableStateOf(source)
-  var editing by mutableStateOf<Message?>(null)
+  data class Edit(val conversationId: Long, val messageId: Long) {
+    fun resolve(messages: List<Message>): Message? = messages.firstOrNull {
+      it.conversationId == conversationId && it.id == messageId &&
+        it.role == dev.pampa.pampai.core.assistant.db.MessageRole.USER
+    }
+  }
+
+  var editing by mutableStateOf<Edit?>(null)
     private set
 
   /** "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. */
   fun startEditing(message: Message) {
-    editing = message
+    editing = Edit(message.conversationId, message.id)
     text = message.text
     source = SOURCE_APP
   }
 
   /** Niente correzione: se il campo e' ancora la domanda di prima si svuota, se l'ha cambiata resta. */
-  fun cancelEditing() {
-    val original = editing?.text
+  fun cancelEditing(messages: List<Message>) {
+    val original = editing?.resolve(messages)?.text
     editing = null
     if (text == original) {
       text = ""
@@ -124,8 +146,17 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     const val SOURCE_SHARE = "share"
 
     val Saver: Saver<ComposerState, Any> = listSaver(
-      save = { listOf(it.text, it.source) },
-      restore = { saved -> ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }) },
+      save = { state ->
+        listOf(state.text, state.source, state.editing?.conversationId?.toString().orEmpty(),
+          state.editing?.messageId?.toString().orEmpty())
+      },
+      restore = { saved ->
+        ComposerState(saved.getOrElse(0) { "" }, saved.getOrElse(1) { SOURCE_APP }).apply {
+          val chatId = saved.getOrNull(2)?.toLongOrNull()
+          val messageId = saved.getOrNull(3)?.toLongOrNull()
+          if (chatId != null && messageId != null) editing = Edit(chatId, messageId)
+        }
+      },
     )
   }
 }
@@ -173,28 +204,21 @@ internal class ComposerActions(
   val onAttach: (Uri) -> Unit = {},
   val onRemoveAttachment: (Int) -> Unit = {},
   val onOpenSettings: () -> Unit = {},
-  val onProvider: (ProviderId) -> Unit = {},
-  val onThinking: (ThinkingLevel) -> Unit = {},
-  val onThinkingAuto: (Boolean) -> Unit = {},
   val onPlugin: (String?) -> Unit = {},
-  val onToggleDeep: () -> Unit = {},
   val onToggleTemporary: () -> Unit = {},
+  val onNewChat: () -> Unit = {},
 )
 
 /**
- * La barra in fondo, nella forma delle chat che si usano: e' il `FluidComposer` dell'engine (campo,
- * capsula di vetro, alone in ascolto, tasto a destra: microfono, invio, stop, zitta), e qui restano
- * gli slot che sono di Aria: il "+" con le sue due pagine (allegati, plugin, "pensa piu' a fondo",
- * chat temporanea), il chip del modello, e le pillole sopra (allegati, plugin scelto, modifica in
- * corso, la strada per le impostazioni quando manca una chiave).
+ * Il campo di Aria. Una sola riga a riposo, più le eventuali pillole per allegati, plugin,
+ * modifica in corso o configurazione. Il modello si sceglie dalla barra in alto.
  *
  * Il campo e' sempre usabile. Senza chiavi rispondono i comandi rapidi ("timer di 10 minuti"), che
  * girano sul telefono; il resto finisce nella risposta "nessuna chiave", con la pillola che porta
  * alle impostazioni. Mentre Aria lavora si scrive e si manda lo stesso: la domanda va in coda e
  * parte quando ha finito (accanto all'invio resta lo stop).
  *
- * Il "+" apre un menu di vetro **sul tasto** (allegati, contesto e nuova chat temporanea); il modello apre un pop-up sul suo chip. Entrambi vengono dal padrone di casa dei
- * modali alla radice, sullo stesso vetro della chat.
+ * Il "+" apre il menu degli allegati e delle conversazioni. Il modello si sceglie in alto a destra.
  *
  * @param resampleIntervalMillis ogni quanto, al massimo, la capsula rifa' la propria cattura; zero
  *   e' "quando serve". Sopra un fondale animato lo alza chi anima il fondale.
@@ -241,17 +265,41 @@ internal fun Composer(
     if (saved && uri != null) actions.onAttach(uri)
     cameraUri = null
   }
-  var plusMenu by remember { mutableStateOf(false) }
-  var pluginPage by remember { mutableStateOf(false) }
-  var modelMenu by remember { mutableStateOf(false) }
-  // L'ancora dei due pop-up e' il composer intero, non il tasto: ancorati a un tasto in fondo allo
-  // schermo si aprivano addosso al campo di testo. Contro il bordo alto del composer stanno sopra.
+  // Il menu e il pannello del contesto sono della chat aperta: se cambia (una notifica, «Ultima»), si chiudono.
+  // F6b1, giro 2, punto 8 (verifica 2, nota 4): la chat nuova che riceve il suo id al primo invio (da nessun id a un id) e'
+  // la stessa chat, e il menu aperto resta. Giro 3, punto 3: ogni altro cambio lo chiude, anche verso una chat nuova.
+  val chatSwitch = remember { ChatSwitch() }
+  val chatKey = chatSwitch.keyFor(state.conversation?.id)
+  var plusPage by remember(composer, chatKey) { mutableStateOf<PlusPage?>(null) }
+  // Verifica 1 (chat, rilievo 5): con la tastiera, Tab dal «+» aperto entra nel menu invece di saltarlo fino alla fine.
+  val menuFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   var composerRect by remember { mutableStateOf<Rect?>(null) }
-  // Il "+" invece si apre *su se stesso*: il menu parte dal suo rettangolo e ci ritorna.
   var plusRect by remember { mutableStateOf<Rect?>(null) }
-  // Non il rettangolo intero ma il suo bordo alto, spesso un pixel: il pop-up nasce *contro*
-  // l'ancora, e contro una riga sottile vuol dire sopra il composer, non a cavallo.
-  val menuAnchor: () -> Rect? = { composerRect?.let { Rect(it.left, it.top - 4f, it.right, it.top) } }
+  // F6b1, giro 2, punto 3 (D-B, catture 56 e 57): in orizzontale con la tastiera il campo cresceva sotto la barra in alto.
+  // Le righe si contano dal fondo del composer (che sta sopra la tastiera e non dipende dalle righe); il resto della bozza
+  // scorre dentro il campo. E i pannelli, con poco spazio sopra il campo, aspettano che la tastiera scenda.
+  // F6b1, giro 3, punti 1 e 2 (verifica 3, rilievi 1 e 2): il riferimento e' il fondo del velo della barra, non la riga dei
+  // tasti. Il composer sta nell'overlay, che si disegna sotto il velo, e sotto il velo il testo non si legge. Le pillole
+  // sopra il campo («Modifico il messaggio», gli allegati con la «×»…) contano: se non c'e' posto, il campo perde righe e
+  // le pillole restano.
+  val density = LocalDensity.current
+  val veilBottom = FluidScreenDefaults.topOverlayInset()
+  val fieldLine = MaterialTheme.typography.bodyLarge.lineHeight
+  var pillsHeight by remember { mutableIntStateOf(0) }
+  val fieldLines by remember(density, veilBottom, fieldLine) {
+    derivedStateOf {
+      with(density) {
+        fieldLinesBelowVeil(
+          composerBottom = composerRect?.bottom,
+          veilBottom = veilBottom.toPx(),
+          pills = pillsHeight.toFloat(),
+          fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
+          line = if (fieldLine.isSp) fieldLine.toPx() else 0f,
+        )
+      }
+    }
+  }
+  val openWithRoom = rememberOpenWithRoom { composerRect }
   val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
 
   // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
@@ -272,7 +320,7 @@ internal fun Composer(
   // funzionano, il resto no) e con Aria spenta.
   val settingsPill = when {
     !state.hasKeys -> "Aggiungi una chiave"
-    state.blockedByConsent -> "Aria e' spenta: accendila"
+    state.blockedByConsent -> "Aria è spenta: accendila"
     else -> null
   }
   val hasPills = editing != null || state.attachments.isNotEmpty() || chosenPlugin != null || settingsPill != null
@@ -280,6 +328,7 @@ internal fun Composer(
 
   AssistantComposer(
     modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
+    inlineField = true,
     value = text,
     onValueChange = {
       composer.text = it
@@ -305,92 +354,186 @@ internal fun Composer(
     onMute = actions.onStopSpeaking,
     pills = if (!hasPills) null else ({
       settingsPill?.let { FluidComposerPill(Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
-      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing() })
+      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
       chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
       state.attachments.forEachIndexed { index, attachment -> AttachmentChip(attachment) { actions.onRemoveAttachment(index) } }
     }),
     leading = { controlBackdrop ->
-      FluidGlassRoundButton(
-        icon = Icons.Rounded.Add,
-        description = "Allega o scegli",
-        backdrop = controlBackdrop,
-        modifier = Modifier.size(48.dp).onGloballyPositioned { plusRect = it.boundsInRoot() },
-        onClick = { pluginPage = false; plusMenu = true },
+      val reduced = LocalFluidMotionPolicy.current.reducedMotion
+      val angle = animateFloatAsState(
+        if (plusPage == null) 0f else 45f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+        label = "Allegati",
       )
+      // A menu aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
+      val plusLabel = if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL
+      // F6b1, giro 2, punto 4 (D-A, catture 49 e 50): ruotando con «Conversazioni» aperta e tornando, il «+» restava un disco
+      // senza segno e senza nome per TalkBack. Il contenuto di un tasto di vetro prende l'alfa dell'inchiostro del suo vetro
+      // (`contentAlpha`); se quell'alfa resta a zero (engine, report § 18.6.5) il contenuto sparisce. Il nome sta sul tasto
+      // che si tocca e il segno si disegna sopra il vetro, non nel suo contenuto.
+      // F6b1, giro 3, punto 4 (verifica 3, rilievo 4): nel modo in linea il «+» sta accanto alla capsula, non sopra, e
+      // `ChatInputRow` gli passa la pila della pagina, non il materiale della capsula: e' un vetro radice, con la sonda, che
+      // gira chiaro o scuro secondo cosa passa dietro.
+      // Il segno prende l'inchiostro che il vetro da' al suo contenuto: lo legge il contenuto vuoto del tasto e lo passa qui.
+      var glassInk by remember { mutableStateOf(Color.Unspecified) }
+      val signInk = glassInk.takeOrElse { LocalContentColor.current }
+      Box(contentAlignment = Alignment.Center) {
+        FluidGlassIconButton(
+          size = 48.dp, backdrop = controlBackdrop,
+          modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() }
+            .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus }
+            .semantics { contentDescription = plusLabel },
+          onClick = { if (plusPage == null) openWithRoom { plusPage = PlusPage.Main } else plusPage = null },
+        ) {
+          val ink = LocalContentColor.current
+          SideEffect { if (glassInk != ink) glassInk = ink }
+        }
+        Icon(Icons.Rounded.Add, contentDescription = null,
+          Modifier.size(22.dp).testTag(PLUS_SIGN_TAG).semantics { plusSignInk = signInk }
+            .graphicsLayer { rotationZ = angle.value },
+          tint = signInk)
+      }
     },
     chips = {
-      // Il chip del modello prende lo spazio che resta; l'anello del contesto e' un bersaglio suo, da 48 dp, a destra.
-      Box(Modifier.weight(1f)) {
-        state.modelSelection?.let { ExactModelControl(it, state.conversation?.id) } ?: AssistantModelControl(modelLabel(state, model.thinkingAuto), onClick = { modelMenu = true })
-      }
       contextForRing(state)?.let { context ->
-        // Il pop-up nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto: e' lo stile dei
-        // pop-up dell'engine per tutto cio' che nasce da un controllo.
-        ContextRing(context)
+        ContextRing(context, composer = { composerRect }, resetKey = chatKey, openWithRoom = openWithRoom)
       }
     },
     voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
     glow = glow,
     focusRequester = focus,
-    maxLines = 4,
+    maxLines = fieldLines,
     resampleIntervalMillis = resampleIntervalMillis,
+    onPillsHeight = { pillsHeight = it },
   )
 
-  // Il menu del "+": il tasto *diventa* il menu (presentazione `Expand`: parte dal suo
-  // rettangolo, cresce con le molle della Fluid-physics, e ci ritorna quando si sceglie).
-  // Due pagine: le azioni, e la scelta del plugin.
-  FluidGlassModalPortal(
-    visible = plusMenu,
-    onDismissRequest = { plusMenu = false; pluginPage = false },
-    origin = { plusRect },
-    presentation = FluidGlassModalPresentation.Expand,
-    paneTitle = if (pluginPage) "Plugin" else "Allega",
-  ) {
-    Column(Modifier.width(264.dp).padding(vertical = 4.dp)) {
-      if (!pluginPage) {
-        MenuSectionLabel("Allegati")
-        MenuRow(Icons.Rounded.PhotoCamera, "Fotocamera") { plusMenu = false; runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }.getOrNull()?.let { cameraLauncher.launch(it) } }
-        MenuRow(Icons.Rounded.Image, "Foto") { plusMenu = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        MenuRow(Icons.Rounded.AttachFile, "File") { plusMenu = false; filePicker.launch(arrayOf("application/pdf", "text/*", "image/*")) }
-        MenuDivider()
-        MenuSectionLabel("Conversazione")
-        MenuRow(Icons.Rounded.Extension, "Contesto e plugin", detail = chosenPlugin?.label, trailing = Icons.Rounded.ChevronRight) { pluginPage = true }
-        // Always starts a separate temporary conversation; never changes storage of this one.
-        MenuRow(Icons.Rounded.VisibilityOff, "Nuova chat temporanea", detail = "Non resta in cronologia o in memoria") { actions.onToggleTemporary(); plusMenu = false }
-      } else {
-        MenuRow(Icons.Rounded.ArrowBack, "Indietro") { pluginPage = false }
-        MenuDivider()
-        MenuRow(Icons.Rounded.Close, "Nessun plugin", detail = "Aria sceglie da sola", checked = model.plugin == null) { actions.onPlugin(null); plusMenu = false; pluginPage = false }
-        model.plugins.forEach { option ->
-          MenuRow(Icons.Rounded.Extension, option.label, detail = option.hint.take(48), checked = option.id == model.plugin) { actions.onPlugin(option.id); plusMenu = false; pluginPage = false }
-        }
-      }
-    }
-  }
-
-  // Il modello: chi risponde e quanto ci pensa, in un pop-up sul chip.
-  FluidGlassModalPortal(
-    visible = modelMenu,
-    onDismissRequest = { modelMenu = false },
-    origin = menuAnchor,
-    presentation = FluidGlassModalPresentation.Popover,
-    paneTitle = "Modello",
-  ) {
-    ModelMenu(
-      state = state,
-      thinkingAuto = model.thinkingAuto,
-      onProvider = { actions.onProvider(it); modelMenu = false },
-      onEffort = { effort ->
-        when (effort) {
-          Effort.AUTO -> actions.onThinkingAuto(true)
-          Effort.LOW -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.LOW) }
-          Effort.MEDIUM -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.MEDIUM) }
-          Effort.HIGH -> { actions.onThinkingAuto(false); actions.onThinking(ThinkingLevel.HIGH) }
-        }
+  ComposerPopover(
+    item = plusPage,
+    width = 356.dp,
+    title = if (plusPage == PlusPage.Plugins) "Strumenti" else "Allega o scegli",
+    trigger = { plusRect },
+    composer = { composerRect },
+    onDismiss = { plusPage = null },
+  ) { page ->
+    PlusMenu(
+      page = page, visible = plusPage != null, model = model, isNew = state.isNew,
+      onPage = { plusPage = it },
+      onCamera = {
+        plusPage = null
+        runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }
+          .getOrNull()?.let { cameraLauncher.launch(it) }
       },
+      onPhotos = {
+        plusPage = null
+        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+      },
+      onFiles = {
+        plusPage = null
+        filePicker.launch(arrayOf("application/pdf", "text/*", "image/*"))
+      },
+      onNewChat = { plusPage = null; actions.onNewChat() },
+      onTemporary = { plusPage = null; actions.onToggleTemporary() },
+      onPlugin = { id -> plusPage = null; actions.onPlugin(id) },
+      firstFocus = menuFocus,
     )
   }
 }
+
+/** Le righe del campo al massimo, con spazio: come prima del giro 2. */
+internal const val COMPOSER_MAX_LINES = 4
+
+/** I margini sopra e sotto il testo del campo (`FluidComposerField`: 12 dp per parte). */
+internal val FIELD_VERTICAL_PADDING = 24.dp
+
+/**
+ * Giro 2, punto 3 · Sopra il campo, con la tastiera aperta, meno di questo spazio libero (dalla barra in alto al composer):
+ * un pannello del composer (il «+», il contesto) chiude prima la tastiera e si apre quando e' scesa. Il menu «+» intero e'
+ * alto circa 300 dp; sotto i 240 dp diventava una striscia da scorrere (cattura 57). In verticale su un telefono normale
+ * con la tastiera ce ne sono piu' di 400, e il pannello si apre subito come prima.
+ */
+internal val PANEL_ROOM_WITH_KEYBOARD = 240.dp
+
+/** Quanto aspettare, al massimo, che la tastiera scenda prima di aprire comunque il pannello. */
+internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
+
+/**
+ * Giro 2, punto 3, e giro 3, punti 1 e 2 · Quante righe del campo stanno, con le pillole sopra, tutte sotto il velo della
+ * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il composer cresce
+ * verso l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole,
+ * alte [pills] col loro margine (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre
+ * dentro il campo, le pillole non si toccano. Senza misura, le righe di sempre.
+ */
+internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pills: Float, fieldPadding: Float, line: Float): Int {
+  if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
+  return kotlin.math.floor((composerBottom - pills - veilBottom - fieldPadding) / line).toInt().coerceIn(1, COMPOSER_MAX_LINES)
+}
+
+/**
+ * Giro 2, punto 3 · Apre un pannello del composer con lo spazio vero, come Messaggi su iPhone: con la tastiera aperta e
+ * meno di [PANEL_ROOM_WITH_KEYBOARD] fra la barra in alto e il composer, prima chiude la tastiera e poi apre (al piu' dopo
+ * [KEYBOARD_HIDE_TIMEOUT_MS]); altrimenti apre subito.
+ *
+ * Giro 3, punto 5 (verifica 3, rilievo 6) · Una sola apertura alla volta: un tocco nuovo (il «+» e poi l'anello, mentre si
+ * aspetta la tastiera) prende il posto dell'attesa di prima, e si apre solo il pannello toccato per ultimo.
+ */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> Unit {
+  val keyboard = LocalSoftwareKeyboardController.current
+  val imeVisible = rememberUpdatedState(WindowInsets.isImeVisible)
+  val density = LocalDensity.current
+  val bar = FluidScreenDefaults.topBarHeight()
+  val currentComposer by rememberUpdatedState(composer)
+  val scope = rememberCoroutineScope()
+  return remember(keyboard, density, bar, scope) {
+    var waiting: Job? = null
+    val openWithRoom: (open: () -> Unit) -> Unit = { open ->
+      waiting?.cancel()
+      waiting = null
+      val top = currentComposer()?.top
+      val room = top?.let { it - with(density) { bar.toPx() } }
+      if (!imeVisible.value || room == null || room >= with(density) { PANEL_ROOM_WITH_KEYBOARD.toPx() }) {
+        open()
+      } else {
+        keyboard?.hide()
+        waiting = scope.launch {
+          withTimeoutOrNull(KEYBOARD_HIDE_TIMEOUT_MS) { snapshotFlow { imeVisible.value }.first { !it } }
+          open()
+        }
+      }
+    }
+    openWithRoom
+  }
+}
+
+/**
+ * Il numero di cambi di chat visti dal composer. Cresce a ogni cambio, tranne uno: la chat nuova (nessun id) che riceve il
+ * suo primo id al primo invio, cioè da nessun id a un id, e' la stessa chat (giro 2, punto 8). Da un id a nessuno (da una
+ * conversazione a una chat nuova) e' un cambio, e chiude menu e pannelli (giro 3, punto 3; verifica 3, rilievo 3). Letto in
+ * composizione: per lo stesso id rende sempre lo stesso.
+ */
+internal class ChatSwitch {
+  private var started = false
+  private var last: Long? = null
+  private var switches = 0
+
+  fun keyFor(id: Long?): Int {
+    val firstId = last == null && id != null
+    if (started && id != last && !firstId) switches++
+    started = true
+    last = id
+    return switches
+  }
+}
+
+/** L'etichetta del «+» chiuso e quella dello stesso tasto a menu aperto. */
+internal const val PLUS_LABEL = "Allega o scegli"
+internal const val PLUS_CLOSE_LABEL = "Chiudi il menu Allega o scegli"
+/** Il segno del «+», disegnato sopra il vetro del tasto (giro 2, punto 4). */
+internal const val PLUS_SIGN_TAG = "aria-plus-sign"
+
+/** Il colore del segno del «+» (giro 3, punto 4): l'inchiostro che il vetro del tasto da' al suo contenuto. Lo leggono le prove. */
+internal val PlusSignInk = androidx.compose.ui.semantics.SemanticsPropertyKey<Color>("PlusSignInk")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.plusSignInk by PlusSignInk
 
 /**
  * La riga della voce della chat: le parole parziali si raccolgono **qui**, non in cima alla pagina.

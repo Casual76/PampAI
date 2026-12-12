@@ -187,6 +187,20 @@ class ModelStyleWiringTest {
     assertEquals("salvare la scelta non tocca i modelli", after.chatModels, current().chatModels)
   }
 
+  @Test fun staleStylePreservesShownTip() {
+    val vm = viewModel()
+    val old = current().modelStyle
+    runBlocking { settings.setModelStyle(old.copy(tipShown = true)) }
+    val chosen = old.copy(style = AiModelStyle.ACCURATE, freeOnly = false, chosenAtMillis = 42L)
+    val apply = vm.applyModelStyle(chosen)
+    pumpMainUntil { apply.isCompleted }
+    assertEquals(chosen.copy(tipShown = true), current().modelStyle)
+    val manual = chosen.copy(mediaOften = true, chosenAtMillis = 47L)
+    val save = vm.saveModelStyle(manual)
+    pumpMainUntil { save.isCompleted }
+    assertEquals(manual.copy(tipShown = true), current().modelStyle)
+  }
+
   @Test fun `una chiave nuova dopo la scelta prende i modelli dello stile`() {
     runBlocking {
       // Chiave nuova: il servizio non era ancora verificato (C7: la riverifica di un servizio gia' verificato non sovrascrive).

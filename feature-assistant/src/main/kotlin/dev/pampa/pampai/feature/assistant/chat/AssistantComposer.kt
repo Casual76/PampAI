@@ -3,10 +3,18 @@ package dev.pampa.pampai.feature.assistant.chat
 import android.Manifest
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,21 +22,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.delay
 import androidx.compose.material3.Text
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.semantics.Role
+import kotlin.math.roundToInt
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.offset
+import androidx.compose.ui.unit.Constraints
 import dev.antigravity.fluidengine.aiui.chat.*
 import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
 import dev.antigravity.fluidengine.ui.fluid.*
 
 /** Shared app/session layout using Fluid fields, glass and actions.
- * The model occupies only the remaining toolbar width; action targets stay 48 dp.
+ * Chat puts context inside the field. The system overlay retains its model row.
  * Keep permissions and action selection identical to the engine composer contract.
  */
 @Composable
@@ -60,6 +77,12 @@ internal fun AssistantComposer(
   shape: Shape = ComposerShape,
   voiceActive: Boolean = action == FluidComposerAction.StopListening,
   preparing: Boolean = false,
+  inlineField: Boolean = false,
+  /**
+   * F6b1, giro 3, punto 2 · L'altezza delle pillole sopra il campo, col loro margine, in pixel; zero quando non ci sono. La
+   * chat la toglie dallo spazio sotto il velo della barra, prima di contare le righe del campo.
+   */
+  onPillsHeight: ((Int) -> Unit)? = null,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -71,74 +94,105 @@ internal fun AssistantComposer(
     rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if (granted) onVoice() else onMicDenied() }
   } else null
   val inputFocus = focusRequester ?: remember { FocusRequester() }
+  val focused = remember { mutableStateOf(false) }
+  val inputModifier = Modifier.fillMaxWidth().focusRequester(inputFocus)
+    .then(if (inlineField) Modifier.onFocusChanged { focused.value = it.isFocused } else Modifier)
+  val requestVoice: () -> Unit = {
+    if (!requestMicPermission || Microphone.granted(context)) onVoice()
+    else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
+  }
+
+  // Barra di sistema e chat hanno gli stessi comandi e permessi, con impaginazioni diverse.
+  val input: @Composable () -> Unit = {
+    if (voiceActive && voiceLine != null) voiceLine()
+    else FluidComposerField(
+      value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
+      onSend = onSend, maxLines = maxLines, modifier = inputModifier,
+    )
+  }
+  val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
+    when (action) {
+      FluidComposerAction.StopListening -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.voiceStop, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error, onClick = onStopListening)
+      FluidComposerAction.StopAndQueue -> {
+        FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
+        Spacer(Modifier.width(8.dp))
+        FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+      }
+      FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
+      FluidComposerAction.Mute -> FluidGlassRoundButton(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, buttons, modifier = Modifier.size(48.dp), onClick = onMute)
+      FluidComposerAction.Voice -> FluidGlassRoundButton(
+        Icons.Rounded.Mic,
+        strings.voiceStart,
+        buttons,
+        modifier = Modifier.size(48.dp),
+        onClick = requestVoice,
+      )
+      FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+    }
+  }
+  val ready = action == FluidComposerAction.Send || action == FluidComposerAction.StopAndQueue
+  val accent = MaterialTheme.colorScheme.primary
+  val tintAmount = animateFloatAsState(
+    if (inlineField && ready) .16f else 0f,
+    animationSpec = if (LocalFluidMotionPolicy.current.reducedMotion) snap() else FluidMotion.crossFade(),
+    label = "Bozza inviabile",
+  )
+  val surface = Modifier
+    .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInRoot()) }
+    .glassSurface(
+      state = backdrop, tint = GlassDefaults.floatingTint(), shape = shape, role = GlassRole.Floating,
+      exports = composerGlass, resampleIntervalMillis = resampleIntervalMillis,
+    )
+    .then(if (inlineField) Modifier.drawWithCache {
+      val rim = shape.createOutline(size, layoutDirection, this)
+      onDrawBehind {
+        val amount = tintAmount.value
+        if (amount > 0f) drawOutline(rim, accent, alpha = amount)
+      }
+    } else Modifier)
+  val listening = if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion)
+    Modifier.fluidListeningGlow(glow, shape) else Modifier
 
   Column(modifier) {
     if (preparing || pills != null) {
+      if (onPillsHeight != null) DisposableEffect(Unit) { onDispose { onPillsHeight(0) } }
       FlowRow(
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
-        modifier = Modifier.padding(bottom = 8.dp, start = 4.dp),
+        // La misura prima del margine: comprende gli 8 dp fra le pillole e il campo.
+        modifier = Modifier
+          .then(if (onPillsHeight != null) Modifier.onSizeChanged { onPillsHeight(it.height) } else Modifier)
+          .padding(bottom = 8.dp, start = 4.dp),
       ) {
         if (preparing) Text("Preparo la richiesta…", style = MaterialTheme.typography.labelMedium,
           modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         pills?.invoke()
       }
     }
-    // La scatola esterna porta l'alone: le macchie stanno dietro al vetro e sbordano attorno, l'anello
-    // sopra il bordo. Non clippa, e non deve: la luce vive fuori dalla capsula.
-    Box(if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion) Modifier.fluidListeningGlow(glow, shape) else Modifier) {
-      Column(
-        modifier = Modifier
-          .fillMaxWidth()
-          .onGloballyPositioned { onBoundsChange?.invoke(it.boundsInRoot()) }
-          .glassSurface(
-            state = backdrop,
-            tint = GlassDefaults.floatingTint(),
-            shape = shape,
-            role = GlassRole.Floating,
-            exports = composerGlass,
-            resampleIntervalMillis = resampleIntervalMillis,
-          )
-          .padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp),
-      ) {
-        if (voiceActive && voiceLine != null) {
-          voiceLine?.invoke()
-        } else {
-          FluidComposerField(
-            value = value,
-            onValueChange = onValueChange,
-            placeholder = placeholder,
-            enabled = true,
-            onSend = onSend,
-            maxLines = maxLines,
-            modifier = Modifier.fillMaxWidth().focusRequester(inputFocus),
-          )
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
-          leading?.invoke(this, controlBackdrop)
-          if (leading != null) Spacer(Modifier.width(8.dp))
-          Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { chips?.invoke(this) }
-          when (action) {
-            FluidComposerAction.StopListening -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.voiceStop, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error, onClick = onStopListening)
-            FluidComposerAction.StopAndQueue -> {
-              FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onStop)
-              Spacer(Modifier.width(8.dp))
-              FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
-            }
-            FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onStop)
-            FluidComposerAction.Mute -> FluidGlassRoundButton(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, controlBackdrop, modifier = Modifier.size(48.dp), onClick = onMute)
-            FluidComposerAction.Voice -> FluidGlassRoundButton(
-              Icons.Rounded.Mic,
-              strings.voiceStart,
-              controlBackdrop,
-              modifier = Modifier.size(48.dp),
-              onClick = {
-                if (!requestMicPermission || Microphone.granted(context)) onVoice()
-                else micLauncher?.launch(Manifest.permission.RECORD_AUDIO)
-              },
-            )
-            FluidComposerAction.Send -> FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.send, controlBackdrop, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
+    if (inlineField) {
+      // Finché P-70 non è disponibile. Rimane un solo campo anche mentre si apre la tastiera.
+      ChatInputRow(
+        surface = listening.then(surface), focused = focused.value,
+        action = action, ready = ready, backdrop = backdrop, controlBackdrop = controlBackdrop,
+        leading = leading, chips = chips, input = input,
+        strings = strings, onStop = onStop, onAction = when (action) {
+          FluidComposerAction.StopListening -> onStopListening
+          FluidComposerAction.Stop -> onStop
+          FluidComposerAction.Mute -> onMute
+          FluidComposerAction.Voice -> requestVoice
+          FluidComposerAction.StopAndQueue, FluidComposerAction.Send -> onSend
+        },
+      )
+    } else {
+      Box(listening) {
+        Column(Modifier.fillMaxWidth().then(surface).padding(start = 8.dp, end = 8.dp, top = 6.dp, bottom = 8.dp)) {
+          input()
+          Spacer(Modifier.height(6.dp))
+          Row(verticalAlignment = Alignment.CenterVertically) {
+            leading?.invoke(this, controlBackdrop)
+            if (leading != null) Spacer(Modifier.width(8.dp))
+            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) { chips?.invoke(this) }
+            controls(controlBackdrop)
           }
         }
       }
@@ -146,3 +200,146 @@ internal fun AssistantComposer(
   }
 }
 
+/**
+ * Il vetro avanza dietro al microfono. I 48 dp del tasto restano sempre nello stesso posto,
+ * anche se durante il movimento arriva il primo carattere o la persona comincia a dettare.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ChatInputRow(
+  surface: Modifier,
+  focused: Boolean,
+  action: FluidComposerAction,
+  ready: Boolean,
+  backdrop: GlassBackdropState,
+  controlBackdrop: GlassBackdropState,
+  leading: (@Composable RowScope.(GlassBackdropState) -> Unit)?,
+  chips: (@Composable RowScope.() -> Unit)?,
+  input: @Composable () -> Unit,
+  strings: FluidChatStrings,
+  onStop: () -> Unit,
+  onAction: () -> Unit,
+) {
+  val mic = action == FluidComposerAction.Voice
+  val reduced = LocalFluidMotionPolicy.current.reducedMotion
+  // Verifica 1 (chat, rilievo 7): Invio diventa Stop nello stesso punto. Un secondo tocco abituale, entro STOP_GUARD_MS
+  // dall'invio fatto con questo tasto, non annulla la domanda appena partita.
+  val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
+  // F6b1, giro 2, punto 7 (verifica 2, nota 5): finche' lo Stop ignora i tocchi deve sembrare non ancora attivo. Un invio
+  // col tasto apre la finestra di STOP_GUARD_MS; lo Stop che compare al suo posto e' piu' chiaro fino alla fine.
+  var guardStamp by remember { mutableLongStateOf(0L) }
+  var guarded by remember { mutableStateOf(false) }
+  LaunchedEffect(guardStamp) {
+    if (guardStamp == 0L) return@LaunchedEffect
+    guarded = true
+    delay(STOP_GUARD_MS)
+    guarded = false
+  }
+  val currentAction by rememberUpdatedState(action)
+  val currentOnAction by rememberUpdatedState(onAction)
+  val tap: () -> Unit = {
+    val now = android.os.SystemClock.uptimeMillis()
+    when (currentAction) {
+      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; currentOnAction() }
+      FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
+      else -> currentOnAction()
+    }
+  }
+  val keyboard = WindowInsets.isImeVisible
+  var dismissed by remember { mutableStateOf(false) }
+  var hadKeyboard by remember { mutableStateOf(false) }
+  LaunchedEffect(focused, keyboard) {
+    if (!focused || keyboard) dismissed = false
+    else if (hadKeyboard) dismissed = true
+    hadKeyboard = keyboard
+  }
+  val open = !mic || (focused && !dismissed)
+  val join = animateFloatAsState(
+    if (open) 1f else 0f, animationSpec = if (reduced) snap() else FluidMotion.standard(),
+    label = "Unione campo e microfono",
+  )
+  // La lente cambia intensità insieme al simbolo. Il bersaglio non cambia identità
+  // quando arriva o scompare il primo carattere della bozza.
+  val actionLens = animateFloatAsState(
+    if (mic || ready) 0f else 1f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+    label = "Vetro del comando",
+  )
+  // La comparsa è di tutta la barra. Nessun movimento verticale verso l'area dei gesti.
+  val entrance = remember { Animatable(if (reduced) 1f else 0f) }
+  LaunchedEffect(reduced) {
+    if (reduced) entrance.snapTo(1f)
+    else entrance.animateTo(1f, FluidMotion.fluid())
+  }
+  Row(
+    Modifier.fillMaxWidth().graphicsLayer {
+      val amount = if (reduced) 1f else entrance.value
+      scaleX = 0.94f + 0.06f * amount
+      scaleY = 0.92f + 0.08f * amount
+    },
+    horizontalArrangement = Arrangement.spacedBy(8.dp),
+    verticalAlignment = Alignment.Bottom,
+  ) {
+    leading?.invoke(this, backdrop)
+    Box(Modifier.weight(1f)) {
+      // Lo sfondo viene misurato dopo il testo. Solo il vetro copre la corsa intera.
+      Box(
+        Modifier.matchParentSize().layout { measurable, constraints ->
+          val gap = (56.dp.toPx() * (1f - join.value).coerceIn(0f, 1f)).roundToInt()
+          val glass = measurable.measure(constraints.offset(horizontal = -gap))
+          layout(constraints.maxWidth, constraints.maxHeight) { glass.placeRelative(0, 0) }
+        }.then(surface),
+      )
+      Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 6.dp, end = 2.dp),
+        verticalAlignment = Alignment.Bottom) {
+        Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { input() }
+        if (action == FluidComposerAction.StopAndQueue) {
+          FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop,
+            modifier = Modifier.size(48.dp), onClick = onStop)
+        }
+        chips?.invoke(this)
+        // Il campo recupera gli 8 dp fra le due superfici. Il testo non passa mai sotto il tasto.
+        Spacer(Modifier.layout { measurable, _ ->
+          val gap = (8.dp.toPx() * (1f - join.value).coerceIn(0f, 1f)).roundToInt()
+          val placeable = measurable.measure(Constraints.fixed(gap, 0))
+          layout(gap, 0) { placeable.placeRelative(0, 0) }
+        })
+        val waiting = guarded && action == FluidComposerAction.Stop
+        Box(
+          Modifier.size(48.dp).testTag("aria-final-action").fluidPressable(onClick = tap, role = Role.Button)
+            .semantics { stopWaiting = waiting }
+            .graphicsLayer { alpha = if (waiting) STOP_WAITING_ALPHA else 1f },
+          contentAlignment = Alignment.Center,
+        ) {
+          Box(Modifier.size(if (mic) 48.dp else 34.dp).graphicsLayer {
+            alpha = maxOf(1f - join.value * 3f, actionLens.value).coerceIn(0f, 1f)
+          }.glassControlSurface(backdrop = if (mic) backdrop else controlBackdrop, shape = FluidCapsuleShape))
+          val colors = MaterialTheme.colorScheme
+          // Il disco visibile lascia aria nella capsula. L'area di tocco resta 48 dp.
+          if (ready) Box(Modifier.size(34.dp).testTag("aria-send-fill").background(colors.primary, FluidCapsuleShape))
+          val (icon, label, tint) = when (action) {
+            FluidComposerAction.Voice -> Triple(Icons.Rounded.Mic, strings.voiceStart, colors.onSurface)
+            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send, colors.onPrimary)
+            FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.onPrimary)
+            FluidComposerAction.Stop -> Triple(Icons.Rounded.Stop, strings.stop, colors.onSurface)
+            FluidComposerAction.StopListening -> Triple(Icons.Rounded.Stop, strings.voiceStop, colors.error)
+            FluidComposerAction.Mute -> Triple(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, colors.onSurface)
+          }
+          // Nessun doppio comando durante la sostituzione. L'etichetta segue subito la funzione.
+          val symbolSize = if (ready) 18.dp else 20.dp
+          if (reduced) Icon(icon, label, Modifier.size(symbolSize), tint = tint)
+          else FluidSymbol(icon, label, size = symbolSize, tint = tint)
+        }
+      }
+    }
+  }
+}
+
+/** Quanto, dopo un invio col tasto finale, un tocco sullo Stop comparso al suo posto si ignora. */
+internal const val STOP_GUARD_MS = 400L
+
+/** Quanto e' visibile lo Stop mentre ignora i tocchi (giro 2, punto 7): piu' chiaro, come un comando non ancora attivo. */
+internal const val STOP_WAITING_ALPHA = 0.45f
+
+/** Vero mentre lo Stop ignora ancora i tocchi; lo leggono le prove. */
+internal val StopWaiting = androidx.compose.ui.semantics.SemanticsPropertyKey<Boolean>("StopWaiting")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.stopWaiting by StopWaiting

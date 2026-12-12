@@ -215,6 +215,27 @@ Testo intero in `esplorazione/decisioni-chat-9-12.md`. In breve, e dove vanno:
 | DC-20 | Le azioni sul telefono, le «azioni fidate» e la politica dei dati di OpenRouter **si cambiano subito dalla chat**, con Annulla (nessun tocco) | .20b |
 | DC-21 | Un ricordo che Aria giudica inutile **lo cancella da sola**, con Annulla e la cronologia (eccezione voluta) | .20c |
 
+### 3.4 Direzione visiva di Aria, 11 e 12 dicembre [U]
+
+La [direzione minimale](esplorazione/aria-minimale.md) aggiorna la presentazione della chat
+e della cronologia dalla .6b2 in poi. Domanda neutra a destra, risposta sul fondo libero,
+vetro sui comandi flottanti. Il **modello** si sceglie in alto a destra con un menu a discesa.
+L'**anello del contesto** è dentro il campo immediatamente prima di Invio. I pacchetti già
+collaudati conservano la documentazione della versione provata.
+
+Dal 12 dicembre sul telefono **Conversazioni è una pagina intera** in entrambi gli orientamenti.
+PA-11 continua a valere per il tablet largo. La barra si alza sopra i gesti di Android. Il campo
+si estende fino al microfono quando si comincia a scrivere. Invio ne prende il posto e il «+»
+rimane separato. La .6c deve conservare questi comportamenti con il campo dell'engine.
+
+Il secondo intervento del 12 dicembre è descritto in [Menu della chat e impostazioni](esplorazione/aria-menu-impostazioni.md).
+Aprendo i menu brevi, bozza e comandi restano visibili e fermi. La scelta del modello e il suo
+servizio si leggono direttamente nell'indice. Le pagine figlie tornano al livello da cui si è arrivati.
+
+Il passaggio successivo è in [Icone, vetro e invio](esplorazione/aria-icone-vetro.md).
+Conservare il marchio del modello distinto da quello del servizio, il fondale dei pannelli
+di opzioni e la tinta della barra quando si può inviare. P-71 e P-72 sono richieste all'engine.
+
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
 ### 4.1 Le opzioni da impostare
@@ -693,8 +714,8 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
 #### F12.pampai.6b2 · Le azioni
 
 - **Cosa fa:**
-  - **C4**: sotto **l'ultima** risposta sempre **Copia · Leggi · Rigenera ▾ · Condividi · ⋯**; sulle precedenti con un
-    tocco. **Rigenera ▾**: di nuovo, più breve, più dettagliata, più semplice, più formale, «Chiedi a un altro servizio»;
+  - **C4**: su una risposta riuscita, anche l'ultima, un tocco mostra **Copia · Leggi · Rigenera ▾ · Condividi · ⋯**.
+    Errori e versioni restano visibili. **Rigenera ▾**: di nuovo, più breve, più dettagliata, più semplice, più formale, «Chiedi a un altro servizio»;
     ogni variante è una versione nuova con le frecce. **⋯** o la pressione lunga: Copia come testo semplice, Nuova chat da
     qui, Leggi ad alta voce, e finché non c'è P-43 «Seleziona testo». Sulla domanda Copia e Modifica e rinvia. **Niente
     pollici** (DC-4). Il contrasto delle icone sotto la risposta (G4 del collaudo della .6a);
@@ -736,6 +757,9 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
   senza ricordi né titoli; il prompt ancora sotto il tetto della .2a con la riga dei suggerimenti.
 
 #### F12.pampai.6c · Il campo
+
+Il § 3.4 fissa l'ordine dei controlli. Usare lo slot P-70 per il contesto appena disponibile.
+Il modello rimane nella barra superiore. Il campo occupa una sola riga a riposo.
 
 - **Cosa fa:** il campo `fluidAssistantField` in `FluidScreen(search = …)`, che cresce, col «+» del pannello allegati di
   `engine-media` (foto, file, scanner; Gallery quando la espone); il solo ritaglio (P-06); la consegna animata (P-07);
@@ -791,7 +815,13 @@ nella card; i grafici nella card (.21a); «Parla dal vivo» nell'overlay quando 
 
 ### F12.pampai.9 · Impostazioni, chiavi, consumi, modelli e connettori
 
-Come il 27/11 (13 pagine senza fondale, chiavi col valore riservato per 30 s e la copia delicata, consumi coi numeri che
+Ripartire dall'indice con ricerca del § 3.4 e dalla pagina Modelli. La nuova indicazione di Alessio
+del 12 dicembre sostituisce il precedente vincolo delle impostazioni senza fondale. I gruppi
+di opzioni usano il vetro sul fondale Fluid. La fase resta aperta per le
+funzioni che seguono. Le pagine già raggiungibili hanno voci nella ricerca locale e i collegamenti
+esistenti dalle app mantengono le stesse chiavi.
+
+Come il 27/11 (13 pagine, chiavi col valore riservato per 30 s e la copia delicata, consumi coi numeri che
 scorrono e i grafici, la pagina «Connettori», l'onboarding coi passi di F8.11), più:
 - **i modelli di Aria (F9.12)**: il passo «Come vuoi Aria?» (`FluidAiStyleGuide`) nell'onboarding dopo chiave e
   consenso; `FluidAiSettingsSlots.tasks` con la riga «Voce di Aria»; lo stile riapplicato dopo `onVerified`, tenendo
@@ -1205,6 +1235,9 @@ le prime, le altre come secondo gruppo). Dettagli tecnici in `analisi-engine-ia.
 | P-63 | La bolla della domanda: Markdown leggero, compatta, forma `22/22/22/6` sul vetro | .6b1, .6b3 | piccola-media | gruppo 1 |
 | P-64 | La cronologia e la provenienza dei ricordi | .20c | media | gruppo 2 |
 | P-65 | La voce dal vivo | .26 | grande | gruppo 3 |
+
+P-70, in carico all'engine nel gruppo 2 della R38, aggiunge `beforeTrailing` facoltativo a
+`FluidComposerSlots` e `fluidAssistantField`. La .6c lo usa per l'anello senza cambiare l'azione finale.
 
 ## 8. Come si lavora
 

@@ -85,7 +85,7 @@ class ExperienceArchitectureTest {
     rule.onNode(hasText("Chiavi e privacy") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
     rule.onNodeWithText("Aspetto").assertDoesNotExist()
     rule.runOnIdle { assertEquals("chiavi", nav.currentBackStackEntry?.arguments?.getString("section")); nav.backFromSettings() }
-    rule.onNodeWithText("AI e modelli").assertIsDisplayed()
+    rule.onNodeWithText("Modelli").assertIsDisplayed()
     rule.runOnIdle { nav.backFromSettings() }
     rule.onNodeWithText("Bozza da ritrovare").assertIsDisplayed()
     rule.runOnIdle {
@@ -138,7 +138,7 @@ class ExperienceArchitectureTest {
     }
     rule.onNode(hasText("Permessi") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)).assertIsDisplayed()
     rule.runOnIdle { nav.backFromSettings() }
-    rule.onNodeWithText("AI e modelli").assertIsDisplayed()
+    rule.onNodeWithText("Modelli").assertIsDisplayed()
     rule.runOnIdle { nav.backFromSettings() }
     rule.onNodeWithText("Non inviare").assertIsDisplayed()
     rule.runOnIdle {
@@ -181,7 +181,7 @@ class ExperienceArchitectureTest {
     rule.onNodeWithText("Allegati").assertIsDisplayed()
     rule.onNodeWithText("Fotocamera").assertIsDisplayed()
     rule.onNodeWithText("Conversazione").assertIsDisplayed()
-    rule.onNodeWithText("Contesto e plugin").assertIsDisplayed()
+    rule.onNodeWithText("Strumenti").assertIsDisplayed()
     rule.onNodeWithText("Pensa piu' a fondo").assertDoesNotExist()
     rule.onNodeWithText("Nuova chat temporanea").performClick()
     rule.runOnIdle { assertEquals(1, temporaryStarts) }

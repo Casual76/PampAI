@@ -19,7 +19,7 @@ data class RuntimeAttemptBounds(val inputTokens: Long, val totalOutputTokens: Lo
 data class RuntimeBudgetStop(val executionId: String, val reason: String, val storageFailure: Boolean)
 /** Preparation boundary error: callers display it while retaining their unconsumed draft. */
 class RuntimeBudgetRefusal(val reason: String, cause: Throwable) : IllegalStateException(
-  "Esecuzione sospesa ($reason). La bozza e' conservata; verifica limiti e disponibilita prima di riprovare.", cause)
+  "Esecuzione sospesa ($reason). La bozza è conservata; verifica limiti e disponibilità prima di riprovare.", cause)
 
 
 sealed interface BudgetExecutionResult<out T> {

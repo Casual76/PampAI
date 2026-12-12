@@ -27,6 +27,18 @@ enum class TtsEngine { SYSTEM, GEMINI, GROQ_EN }
 enum class ThinkingChoice { EXPLICIT, STYLE, AUTO }
 
 /**
+ * F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»: tre stati salvati, due visibili. [Auto] (di serie, chiave assente)
+ * segue «Riduci animazioni» del telefono: acceso quello, il tick per carattere si spegne. [On] e [Off] sono la scelta
+ * dell'utente dalla riga delle impostazioni. Gli altri momenti (fine, errore, attesa…) suonano sempre.
+ */
+enum class TypingHaptics {
+  Auto, On, Off;
+
+  /** Il tick per carattere suona: con [On], o con [Auto] e «Riduci animazioni» spento; mai con [Off]. */
+  fun allowsTicks(reducedMotion: Boolean): Boolean = this == On || (this == Auto && !reducedMotion)
+}
+
+/**
  * Le impostazioni di PampAI che non stanno nell'engine (quelle dell'assistente — chiavi, ordine
  * dei provider, modelli — sono di `AiSettingsStore`, e restano li').
  */
@@ -69,6 +81,8 @@ data class PampaiSettings(
   val quickCommands: Boolean = true,
   /** Tetto giornaliero opzionale di richieste (AI-06): null = nessun tetto extra configurato. */
   val spendCapDailyRequests: Int? = null,
+  /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»; chiave assente = [TypingHaptics.Auto]. */
+  val typingHaptics: TypingHaptics = TypingHaptics.Auto,
 )
 
 private val Context.pampaiStore: DataStore<Preferences> by preferencesDataStore(name = "pampai")
@@ -107,6 +121,11 @@ class PampaiSettingsStore(private val context: Context) {
   }
   suspend fun setFailoverEnabled(enabled: Boolean) = edit { it[Keys.FailoverEnabled] = enabled }
   suspend fun setQuickCommands(enabled: Boolean) = edit { it[Keys.QuickCommands] = enabled }
+
+  /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»: la riga scrive [TypingHaptics.On] o [TypingHaptics.Off]. */
+  suspend fun setTypingHaptics(choice: TypingHaptics) = edit {
+    if (choice == TypingHaptics.Auto) it.remove(Keys.TypingHaptics) else it[Keys.TypingHaptics] = choice.name
+  }
   suspend fun setSpendCapDailyRequests(limit: Int?) = edit {
     if (limit == null) {
       it.remove(Keys.SpendCapDailyRequests)
@@ -139,6 +158,7 @@ class PampaiSettingsStore(private val context: Context) {
       failoverEnabled = this[Keys.FailoverEnabled] ?: defaults.failoverEnabled,
       quickCommands = this[Keys.QuickCommands] ?: defaults.quickCommands,
       spendCapDailyRequests = this[Keys.SpendCapDailyRequests]?.takeIf { it > 0 },
+      typingHaptics = this[Keys.TypingHaptics]?.let { name -> runCatching { TypingHaptics.valueOf(name) }.getOrNull() } ?: defaults.typingHaptics,
     )
   }
 
@@ -155,5 +175,6 @@ class PampaiSettingsStore(private val context: Context) {
     val FailoverEnabled = booleanPreferencesKey("failover_enabled")
     val QuickCommands = booleanPreferencesKey("quick_commands")
     val SpendCapDailyRequests = intPreferencesKey("spend_cap_daily_requests")
+    val TypingHaptics = stringPreferencesKey("typing_haptics")
   }
 }

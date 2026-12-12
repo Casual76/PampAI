@@ -215,7 +215,7 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions)
               onVoice = controller::startVoice, onStopVoice = controller::stopVoice,
               onVoiceToText = controller::voiceToText, onStop = controller::cancel,
               onStopSpeaking = controller::stopSpeaking, onAttachScreen = { controller.attachScreen() },
-              modelControl = { dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId) })
+              modelControl = { SessionModelControl(controller, conversationId) })
           }
         }
       }
@@ -291,3 +291,14 @@ private fun SelectionMarquee(rect: Rect, colour: Color) {
 private fun Rect.normalized(): Rect = Rect(minOf(left, right), minOf(top, bottom), maxOf(left, right), maxOf(top, bottom))
 
 private const val ScrimAlpha = 0.45f
+
+/**
+ * Il selettore del modello nell'overlay, con i cataloghi e «Solo modelli gratuiti» come nella chat (F6b1, giro 2, punto 2).
+ * Prima l'overlay non passava ne' i cataloghi ne' le impostazioni, e il catalogo completo mostrava i modelli a pagamento.
+ */
+@Composable
+internal fun SessionModelControl(controller: SessionController, conversationId: Long?) {
+  val settings = controller.aiSettings.collectAsStateWithLifecycle().value
+  val catalogues = controller.modelSelection.catalogues.collectAsStateWithLifecycle().value
+  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, settings = settings)
+}

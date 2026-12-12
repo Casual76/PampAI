@@ -1,5 +1,7 @@
 package dev.pampa.pampai.feature.assistant.memory
 
+import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
+import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.runtime.Composable
@@ -75,6 +77,7 @@ internal fun RemindersScreen(
   var deletingReminder by remember { mutableStateOf<Long?>(null) }
 
   FluidScreen(
+    ambient = FluidAmbient(tone = FluidHeroTone.Primary),
     title = "Promemoria",
     subtitle = "Quelli ancora da suonare. \"Ricordami alle 18 di…\" per crearne uno.",
     onBack = onBack,

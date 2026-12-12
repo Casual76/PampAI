@@ -26,7 +26,7 @@ internal object AttachmentFiles {
   fun open(context: Context, attachment: Attachment) {
     val file = File(attachment.path)
     if (!file.exists()) {
-      Toast.makeText(context, "Il file non c'e' piu'", Toast.LENGTH_SHORT).show()
+      Toast.makeText(context, "Il file non c'è più", Toast.LENGTH_SHORT).show()
       return
     }
     val uri = runCatching { FileProvider.getUriForFile(context, authority(context), file) }.getOrNull() ?: return

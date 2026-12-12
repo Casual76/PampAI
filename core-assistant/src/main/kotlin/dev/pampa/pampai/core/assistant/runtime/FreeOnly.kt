@@ -66,8 +66,8 @@ internal object FreeOnly {
     if (!AiFreeOnly.applies(settings, provider)) return null
     val candidates = (listOf(model) + modelCandidates).distinct()
     val paid = candidates.firstOrNull { !AiFreeOnly.isFree(it, catalogue) }
-    if (paid != null) return "$paid e' a pagamento"
-    if (webSearch) return "la ricerca web di OpenRouter e' a pagamento"
+    if (paid != null) return "$paid è a pagamento"
+    if (webSearch) return "la ricerca web di OpenRouter è a pagamento"
     return null
   }
 
@@ -86,7 +86,7 @@ internal object FreeOnly {
   fun blocksStt(settings: AiSettings, provider: ProviderId, model: String?, catalogue: ModelCatalogue?): String? {
     if (!AiFreeOnly.applies(settings, provider)) return null
     val effective = model?.takeIf { it.isNotBlank() } ?: settings.sttModel(provider)
-    if (!isFreeStt(effective)) return "$effective (trascrizione) e' a pagamento"
+    if (!isFreeStt(effective)) return "$effective (trascrizione) è a pagamento"
     return null
   }
 

@@ -44,7 +44,7 @@ fun LazyListScope.consentItems(
   item {
     ConsentCard(
       "Verso il servizio che hai scelto e verificato con la tua chiave: Groq, Google (Gemini) o OpenRouter. " +
-        "Non c'e' nessun server di PampAI in mezzo: i dati vanno dal telefono al servizio e basta, e valgono le regole di quel servizio sulla tua chiave.",
+        "Non c'è nessun server di PampAI in mezzo: i dati vanno dal telefono al servizio e basta, e valgono le regole di quel servizio sulla tua chiave.",
     )
   }
   item { FluidSectionHeader(title = "Cosa resta qui") }
@@ -58,7 +58,7 @@ fun LazyListScope.consentItems(
   item {
     ConsentCard(
       "Non chiama, non installa, non cancella e non prenota niente senza che tu confermi con un tasto o a voce. " +
-        "Le azioni che decidi di fidarti (un timer, la torcia) le fa senza chiedere, e sei tu a scegliere quali. E' spenta finche' non la accendi qui.",
+        "Le azioni che decidi di fidarti (un timer, la torcia) le fa senza chiedere, e sei tu a scegliere quali. È spenta finché non la accendi qui.",
     )
   }
   item {

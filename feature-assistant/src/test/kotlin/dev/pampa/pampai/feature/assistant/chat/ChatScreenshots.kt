@@ -27,6 +27,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import org.junit.Assert.assertTrue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import dev.antigravity.fluidengine.ui.fluid.icons.Edit
+import dev.antigravity.fluidengine.ui.fluid.icons.Menu
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.unit.dp
@@ -132,11 +134,9 @@ class ChatScreenshots {
     val actions = AnswerActions(regenerateWith = listOf(ProviderId.GROQ, ProviderId.GEMINI))
     val composerHeight = remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val padding = remember(density) {
-      ChatListPadding(top = { 80.dp }, horizontal = 16.dp) {
-        with(density) { composerHeight.intValue.toDp() } + 12.dp
-      }
-    }
+    // F12.pampai.6b1: ChatListPadding non c'e' piu' (il padding lo fa FluidScreen); qui un padding fisso con la misura del
+    // composer, letta in composizione (e' una fotografia).
+    val padding = PaddingValues(start = 16.dp, end = 16.dp, top = 80.dp, bottom = with(density) { composerHeight.intValue.toDp() } + 12.dp)
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
       LazyColumn(
         modifier = Modifier.fluidReadingWidth().fillMaxSize().padding(bottom = (padding.calculateBottomPadding() - 12.dp).coerceAtLeast(0.dp)).testTag("flow-conversation"),
@@ -151,9 +151,9 @@ class ChatScreenshots {
           }
         }
       }
-      ChatTopBar(title = if (empty) "" else "Meteo a Firenze", facet = null, backdrop = backdrops.chrome, intensity = { 1f }, onMenu = {}, onNew = {}, temporary = false)
+      ScreenshotBar(title = if (empty) "" else "Meteo a Firenze")
       Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight.intValue = it.height }.fluidReadingWidth().padding(12.dp)) {
-        Composer(backdrop = backdrops.chrome, state = state, composer = rememberComposerState())
+        Composer(backdrop = backdrops.canvas, state = state, composer = rememberComposerState())
       }
     }
   }
@@ -182,11 +182,9 @@ class ChatScreenshots {
     val actions = AnswerActions(regenerateWith = listOf(ProviderId.GROQ, ProviderId.GEMINI))
     val composerHeight = remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
-    val padding = remember(density) {
-      ChatListPadding(top = { 80.dp }, horizontal = 16.dp) {
-        with(density) { composerHeight.intValue.toDp() } + 12.dp
-      }
-    }
+    // F12.pampai.6b1: ChatListPadding non c'e' piu' (il padding lo fa FluidScreen); qui un padding fisso con la misura del
+    // composer, letta in composizione (e' una fotografia).
+    val padding = PaddingValues(start = 16.dp, end = 16.dp, top = 80.dp, bottom = with(density) { composerHeight.intValue.toDp() } + 12.dp)
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
       LazyColumn(
         modifier = Modifier.fluidReadingWidth().fillMaxSize().padding(bottom = (padding.calculateBottomPadding() - 12.dp).coerceAtLeast(0.dp)).testTag("flow-conversation"),
@@ -201,9 +199,9 @@ class ChatScreenshots {
         }
         item { QueuedBubble(QueuedQuestion("E per cena?"), onCancel = {}) }
       }
-      ChatTopBar(title = "Meteo a Firenze", facet = null, backdrop = backdrops.chrome, intensity = { 1f }, onMenu = {}, onNew = {}, temporary = false)
+      ScreenshotBar(title = "Meteo a Firenze")
       Box(Modifier.align(Alignment.BottomCenter).onSizeChanged { composerHeight.intValue = it.height }.fluidReadingWidth().padding(12.dp)) {
-        Composer(backdrop = backdrops.chrome, state = state, composer = composer)
+        Composer(backdrop = backdrops.canvas, state = state, composer = composer)
       }
     }
   }
@@ -311,4 +309,20 @@ class ChatScreenshots {
   @Test fun flowDark() = shoot("flow-dark", ThemeMode.DARK) { Flow() }
   @Test fun detailsLight() = shoot("details-light", ThemeMode.LIGHT) { Details() }
   @Test fun detailsDark() = shoot("details-dark", ThemeMode.DARK) { Details() }
+
+  /**
+   * F12.pampai.6b1 · La barra della chat nelle fotografie: i tasti di vetro della barra (menu a sinistra, la matita della
+   * nuova chat a destra) col titolo piccolo, come la barra dichiarata della pagina vera.
+   */
+  @Composable
+  private fun ScreenshotBar(title: String) {
+    androidx.compose.foundation.layout.Row(
+      Modifier.padding(top = 32.dp, start = 12.dp, end = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      dev.antigravity.fluidengine.aiui.chat.FluidSmallAction(dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons.Menu, "Conversazioni", onClick = {})
+      androidx.compose.material3.Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f).padding(horizontal = 12.dp))
+      dev.antigravity.fluidengine.aiui.chat.FluidSmallAction(dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons.Edit, "Nuova conversazione", onClick = {})
+    }
+  }
 }

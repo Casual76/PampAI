@@ -68,6 +68,6 @@ class RemoteSwitches @Inject constructor(private val config: EngineRemoteConfig)
   }
 
   companion object {
-    const val DEFAULT_STOP = "Aria e' sospesa per un problema noto a questa versione. Arriva presto un aggiornamento dal Pampa Store."
+    const val DEFAULT_STOP = "Aria è sospesa per un problema noto a questa versione. Arriva presto un aggiornamento dal Pampa Store."
   }
 }

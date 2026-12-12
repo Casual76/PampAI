@@ -348,6 +348,9 @@ class FromAppsSearchUiTest {
       assertEquals(word, search().query)
       assertFalse(search().open)
     }
+    // Invio salva la parola fra le recenti. Cambia la generazione dell'indice e parte una seconda
+    // ricerca, anche a campo chiuso. L'attesa di Compose da sola non aspetta il lavoro dell'indice.
+    rule.waitUntil(10_000) { rule.onAllNodesWithTextCount("1 risultato") == 1 }
     rule.onNodeWithTag(FROM_APPS_SEARCH_SUMMARY_TAG).assertIsDisplayed()
     rule.onNodeWithText("Risultati per «$word»").assertIsDisplayed()
     rule.onNodeWithText("1 risultato").assertIsDisplayed()
@@ -397,6 +400,7 @@ class FromAppsSearchUiTest {
     val search = showLive(live.index) { true }
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
+    rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
     assertKeptResults(search, "notaro")
     live.close()
   }
@@ -422,6 +426,7 @@ class FromAppsSearchUiTest {
     val search = showLive(live.index) { true }
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
+    rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
     assertKeptResults(search, "notaro")
     rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).performClick()
     assertWholePage(search)
@@ -438,6 +443,7 @@ class FromAppsSearchUiTest {
     val search = showLive(live.index) { true }
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
+    rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
     assertKeptResults(search, "notaro")
     rule.onNodeWithTag(FROM_APPS_SHOW_ALL_TAG).performClick()
     assertWholePage(search)

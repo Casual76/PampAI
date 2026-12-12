@@ -7,11 +7,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
-import dev.antigravity.fluidengine.aiui.markdown.FluidAssistantMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdown
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
-import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.db.Message
 
 /*
@@ -62,13 +60,15 @@ internal fun responseText(message: Message?, live: AssistantState?): String {
 internal fun ResponseBody(text: String, streaming: Boolean, live: Boolean, memo: ResponseMemo) {
   val reduced = LocalFluidMotionPolicy.current.reducedMotion
   val sizing = if (live && !reduced) Modifier.animateContentSize(FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy)) else Modifier
-  val markdown = remember(text) { MathText.rewrite(text) }
+  // F12.pampai.6b1 (§ 3.3): le stesse regole della chat, da AriaMarkdown: l'arrivo, le opzioni, le formule e il `[[` aperto.
+  val markdown = remember(text, streaming) { AriaMarkdown.shown(text, answering = streaming) }
   Box(Modifier.fillMaxWidth().then(sizing)) {
     FluidMarkdown(
       markdown = markdown,
       streaming = streaming && !reduced,
       animateFirst = memo.freshStart && !reduced,
-      options = FluidAssistantMarkdownOptions,
+      options = AriaMarkdownOptions,
+      arrival = AriaArrival,
     )
   }
 }

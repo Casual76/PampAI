@@ -24,6 +24,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.ModelStyleEdits
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
@@ -142,9 +143,14 @@ class AssistantSettingsViewModel @Inject constructor(
             val pampai = pampaiStore.current()
             val keepExplicit = pampai.thinkingChoice == dev.pampa.pampai.core.assistant.settings.ThinkingChoice.EXPLICIT ||
               (pampai.thinkingChoice == null && !pampai.thinkingAuto)
-            settingsStore.applyModelStyle(choice, mapOf(provider to result.catalogue), listOf(provider))
-            // PA-12 (NB-05/N3): verificare una chiave nuova non cancella un livello di ragionamento esplicito dell'utente.
-            if (keepExplicit) settingsStore.setThinking(current.thinking)
+            // La verifica non cambia la scelta. Dopo la lettura dei cataloghi si applica quella corrente.
+            ModelStyleEdits.update(settingsStore, write = { latest ->
+              if (latest.chosen) {
+                settingsStore.applyModelStyle(latest, mapOf(provider to result.catalogue), listOf(provider))
+                // PA-12 (NB-05/N3): non cancellare un livello di ragionamento esplicito.
+                if (keepExplicit) settingsStore.setThinking(current.thinking)
+              }
+            }) { it }
           }
         }
       }
@@ -162,12 +168,7 @@ class AssistantSettingsViewModel @Inject constructor(
     return viewModelScope.launch {
       styleLock.withLock {
         if (gen != styleGeneration.get()) return@withLock
-        val verified = keyStore.currentStates().filterValues { it.verified }.keys
-        val catalogues = verified.mapNotNull { provider -> (catalogs.catalogues.value[provider] ?: catalogs.load(provider))?.let { provider to it } }.toMap()
-        if (gen != styleGeneration.get()) return@withLock
-        settingsStore.applyModelStyle(choice, catalogues, verified)
-        // PA-12: scegliere uno stile riporta il ragionamento allo stile, sopra un livello esplicito di prima.
-        pampaiStore.useStyleThinking()
+        applyModelStyleNow(choice, settingsStore, keyStore, catalogs, pampaiStore) { gen == styleGeneration.get() }
       }
     }.also { lastStyleJob = it }
   }
@@ -178,9 +179,8 @@ class AssistantSettingsViewModel @Inject constructor(
     return viewModelScope.launch {
       styleLock.withLock {
         if (gen != styleGeneration.get()) return@withLock
-        val wasChosen = settingsStore.current().modelStyle.chosen
         val pampai = pampaiStore.current()
-        settingsStore.setModelStyle(choice)
+        val wasChosen = ModelStyleEdits.update(settingsStore) { choice }.chosen
         // N3: scegliere un modello a mano («Su misura») senza aver mai scelto uno stile lascia l'euristica automatica attiva.
         if (!wasChosen && choice.chosen && pampai.thinkingChoice == null && pampai.thinkingAuto) {
           pampaiStore.setThinkingAuto(true)
@@ -239,6 +239,9 @@ class AssistantSettingsViewModel @Inject constructor(
   fun setStartInText(enabled: Boolean) = viewModelScope.launch { pampaiStore.setStartInText(enabled) }
   fun setThinkingAuto(auto: Boolean) = viewModelScope.launch { styleLock.withLock { pampaiStore.setThinkingAuto(auto) } }
   fun setFailoverEnabled(enabled: Boolean) = viewModelScope.launch { pampaiStore.setFailoverEnabled(enabled) }
+
+  /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive». */
+  fun setTypingHaptics(choice: dev.pampa.pampai.core.assistant.settings.TypingHaptics) = viewModelScope.launch { pampaiStore.setTypingHaptics(choice) }
   fun setQuickCommands(enabled: Boolean) = viewModelScope.launch { pampaiStore.setQuickCommands(enabled) }
   fun setTtsEngine(engine: TtsEngine) = viewModelScope.launch { pampaiStore.setTtsEngine(engine) }
   fun setOnboardingDone() = viewModelScope.launch { pampaiStore.setOnboardingDone(true) }

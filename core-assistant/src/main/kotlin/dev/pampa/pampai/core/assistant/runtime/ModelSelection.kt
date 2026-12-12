@@ -61,6 +61,8 @@ class ModelSelection @Inject constructor(@ApplicationContext context: Context, p
   val loaded = MutableStateFlow(false)
   val activeAttempt = MutableStateFlow<ModelPolicy?>(null)
   val imageChoiceNeeded = MutableStateFlow(false)
+  /** I cataloghi dei servizi, per i nomi e i prezzi del selettore anche nell'overlay (F6b1, giro 2, punto 2). */
+  val catalogues: StateFlow<Map<ProviderId, ModelCatalogue>> = catalogs.catalogues
   init { scope.launch {
     ProviderId.entries.forEach { catalogs.load(it) }
     combine(store.data, settings.settings, keys.states, catalogs.catalogues) { prefs, ai, verified, catalog ->
@@ -106,7 +108,7 @@ class ModelSelection @Inject constructor(@ApplicationContext context: Context, p
   private val imageCache = ImageInterpretationCache()
   suspend fun interpretImages(parts: List<ContentPart>, policy: ModelPolicy, conversationId: Long? = null, onInterpretation: (RunImageInterpretation) -> Unit = {}): List<ContentPart> {
     if (policy.helper == null) return parts
-    check(settings.current().enabled) { "Aria e' spenta; la bozza e' conservata." }
+    check(settings.current().enabled) { "Aria è spenta; la bozza è conservata." }
     return imageCache.interpret(parts, policy, onInterpretation) { helper, part ->
       val ready = providers.build(helper.provider, settings.current().copy(openRouterFallbacks = emptyList())) ?: error("Supporto visivo non disponibile")
       val started = System.nanoTime()

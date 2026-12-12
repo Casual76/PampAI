@@ -1,0 +1,272 @@
+package dev.pampa.pampai.core.assistant.runtime
+
+import android.content.Context
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.net.AiResponse
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ProviderFactory
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.chat.AriaFailureCase
+import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
+import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.receipts.OperationLedger
+import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
+import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import java.util.Collections
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.6b1 (R1 del verbale di verifica di D1) · I rami d'errore di `AssistantEngine.answer` provati col codice vero:
+ * `AssistantEngine.execute`, Room in memoria e una rete finta che risponde come il servizio. Quattro casi: il 429, il 401,
+ * un errore generico e una risposta del modello fermata a meta'. Per ognuno si guarda il risultato, l'ultimo stato
+ * pubblicato e la riga salvata su disco, **com'erano prima della divisione di `answer`** (le prove non cambiano il codice).
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AnswerFailureBranchesTest {
+  private val context: Context = ApplicationProvider.getApplicationContext()
+
+  private class FakeCipher : SecretCipher {
+    override fun encrypt(plain: String): String = "cifrata:$plain"
+    override fun decrypt(blob: String): String? = blob.removePrefix("cifrata:").takeIf { blob.startsWith("cifrata:") }
+  }
+
+  /** Cosa risponde il servizio: [stream] decide il flusso della risposta, [status] e' il codice HTTP che si vede. */
+  private class Service(val status: Int, val stream: () -> Flow<String>) {
+    val urls = Collections.synchronizedList(mutableListOf<String>())
+    val http: AiHttp = mockk<AiHttp>().also { http ->
+      coEvery { http.postJson(any(), any(), any(), any(), any()) } coAnswers {
+        urls += arg<String>(0)
+        arg<(Int, Map<String, String>) -> Unit>(4).invoke(status, emptyMap())
+        if (status != 200) throw errorFor(status)
+        AiResponse(200, Json.parseToJsonElement(COMPLETION), emptyMap(), RateLimitInfo.EMPTY)
+      }
+      every { http.postJsonStream(any(), any(), any(), any(), any(), any()) } answers {
+        urls += arg<String>(0)
+        arg<(Int, Map<String, String>) -> Unit>(5).invoke(status, emptyMap())
+        stream()
+      }
+      val internalStream = AiHttp::class.java.declaredMethods
+        .firstOrNull { it.name.startsWith("postJsonStream") && it.parameterCount == 7 }
+      if (internalStream != null) {
+        every {
+          internalStream.invoke(
+            http, any<String>(), any<Map<String, String>>(), any<JsonObject>(), anyNullable<Int>(),
+            any<(Map<String, String>) -> Unit>(), any<(Int, Map<String, String>) -> Unit>(), any<() -> Unit>(),
+          )
+        } answers {
+          urls += arg<String>(0)
+          arg<(Int, Map<String, String>) -> Unit>(5).invoke(status, emptyMap())
+          stream()
+        }
+      }
+    }
+  }
+
+  private inner class World(service: Service) : AutoCloseable {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val dir = File(context.cacheDir, "answer-failures-${UUID.randomUUID()}").also { it.mkdirs() }
+    val keys = AiKeyStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "keys.preferences_pb") }), FakeCipher())
+    val settings = AiSettingsStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "settings.preferences_pb") }))
+    val catalogs = ModelCatalogStore(File(dir, "models"))
+    val factory = ProviderFactory(service.http, keys, settings, "https://example.invalid", "PampAI prove", catalogs)
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+    val quiet = QuietResearch(context, db)
+    val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
+
+    /** Gli stati che l'engine ha pubblicato al runtime, nell'ordine; e il lavoro della domanda (per fermarla come l'utente). */
+    val states = Collections.synchronizedList(mutableListOf<AssistantState>())
+    @Volatile var questionJob: Job? = null
+
+    init {
+      runBlocking {
+        keys.set(ProviderId.OPENROUTER, "chiave-di-prova-openrouter")
+        keys.markVerified(ProviderId.OPENROUTER, 1L)
+        settings.setEnabled(true)
+        settings.setChatOrder(listOf(ProviderId.OPENROUTER))
+        settings.setChatModel(ProviderId.OPENROUTER, FreeOnlyTest.FREE)
+        settings.setModelStyle(AiModelStyleChoice(freeOnly = false))
+        catalogs.save(ProviderId.OPENROUTER, FreeOnlyTest.CATALOGUE)
+      }
+    }
+
+    fun engine(appSettings: PampaiSettingsStore = mockk<PampaiSettingsStore>().also { coEvery { it.current() } returns PampaiSettings(quickCommands = false) }): AssistantEngine {
+      val remote = mockk<RemoteSwitches>(relaxed = true)
+      coEvery { remote.stopMessage() } returns null
+      val selection = mockk<ModelSelection>(relaxed = true)
+      every { selection.state } returns MutableStateFlow(ModelPickerState())
+      val runtime = mockk<AssistantRuntime>(relaxed = true)
+      every { runtime.attach(any(), any()) } answers { questionJob = secondArg(); true }
+      every { runtime.publish(any(), any()) } answers { states += secondArg<AssistantState>(); true }
+      every { runtime.modelSelection } returns selection
+      every { runtime.scope } returns CoroutineScope(Job().apply { cancel() })
+      coEvery { runtime.preflight(any()) } returns Unit
+      return AssistantEngine(context, runtime, RegistryHolder(), factory, settings, appSettings, repo, MemoryRepository(db.memories()),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        ScreenContextStore(), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        remote, mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), quiet.budgets, quiet.foreground)
+    }
+
+    suspend fun conversation(): Long = repo.createConversation("prova errori", 1)
+    fun request(cid: Long) = AssistantRequest(cid, "ciao", AskMode.TEXT)
+
+    /** Il messaggio della risposta salvato su disco (l'ultimo dell'assistente) e la sua riga di `runs`. */
+    suspend fun savedAnswer(cid: Long) = repo.observeMessages(cid).first().last { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT }
+    suspend fun savedRun(cid: Long, messageId: Long) = repo.observeRuns(cid).first().single { it.messageId == messageId }
+
+    override fun close() {
+      db.close()
+      scope.cancel()
+      dir.deleteRecursively()
+    }
+  }
+
+  @Test fun `429 - limite al minuto salvato e mostrato`() = runBlocking {
+    World(Service(429) { flow { throw errorFor(429) } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      assertNull(result.answer)
+      assertEquals(FailureKind.RATE_LIMITED, result.failure)
+      assertEquals(false, result.cancelled)
+      assertEquals(ProviderId.OPENROUTER, result.provider)
+      // 600 s di attesa sono piu' del massimo che l'engine aspetta da solo (60 s): fallisce subito, senza riprovare.
+      assertEquals(AriaFailureCase.LIMIT_SHORT, result.failureCase)
+      assertEquals(600, result.retryAfterSec)
+      assertTrue("il servizio e' stato chiamato", service.urls.isNotEmpty())
+      val last = w.states.last()
+      assertTrue("l'ultimo stato e' Failed: $last", last is AssistantState.Failed)
+      assertEquals(FailureKind.RATE_LIMITED, (last as AssistantState.Failed).kind)
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, saved.status)
+      assertEquals(FailureKind.RATE_LIMITED, saved.failureKind)
+      val run = w.savedRun(cid, saved.id)
+      assertEquals("failed", run.outcome)
+      assertEquals(429, run.failure?.httpCode)
+    }
+  }
+
+  @Test fun `401 - chiave rifiutata salvata e mostrata`() = runBlocking {
+    World(Service(401) { flow { throw errorFor(401) } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      assertNull(result.answer)
+      assertEquals(FailureKind.UNAUTHORIZED, result.failure)
+      assertEquals(AriaFailureCase.KEY_REFUSED, result.failureCase)
+      assertEquals(false, result.cancelled)
+      val last = w.states.last()
+      assertTrue("l'ultimo stato e' Failed: $last", last is AssistantState.Failed)
+      assertEquals(FailureKind.UNAUTHORIZED, (last as AssistantState.Failed).kind)
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, saved.status)
+      assertEquals(FailureKind.UNAUTHORIZED, saved.failureKind)
+      val run = w.savedRun(cid, saved.id)
+      assertEquals("failed", run.outcome)
+      assertEquals(401, run.failure?.httpCode)
+    }
+  }
+
+  @Test fun `errore generico - qualcosa e' andato storto`() = runBlocking {
+    // Un difetto dopo l'avvio del turno: la lettura delle impostazioni dell'app lancia la seconda volta.
+    World(Service(200) { flow { emit(PARTIAL) ; awaitCancellation() } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      var calls = 0
+      val appSettings = mockk<PampaiSettingsStore>()
+      coEvery { appSettings.current() } answers {
+        if (++calls > 1) throw IllegalStateException("difetto di prova") else PampaiSettings(quickCommands = false)
+      }
+      val result = withTimeout(60_000) { w.engine(appSettings).execute(w.request(cid), 1) }
+      assertNull(result.answer)
+      assertEquals(FailureKind.UNKNOWN, result.failure)
+      assertEquals(false, result.cancelled)
+      assertTrue("l'errore e' passato da una seconda lettura: $calls", calls > 1)
+      val last = w.states.last()
+      assertTrue("l'ultimo stato e' Failed: $last", last is AssistantState.Failed)
+      assertEquals(FailureKind.UNKNOWN, (last as AssistantState.Failed).kind)
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, saved.status)
+      assertEquals(FailureKind.UNKNOWN, saved.failureKind)
+      assertEquals("failed", w.savedRun(cid, saved.id).outcome)
+    }
+  }
+
+  @Test fun `risposta fermata a meta - resta il parziale`() = runBlocking {
+    World(Service(200) { flow { emit(PARTIAL); awaitCancellation() } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val pending = async(Dispatchers.IO) { w.engine().execute(w.request(cid), 1) }
+      // Aspetta che il primo pezzo di testo sia arrivato allo stato, poi ferma la domanda come il tasto «Ferma».
+      withTimeout(30_000) {
+        while (w.states.none { it is AssistantState.Answering && it.partial.isNotBlank() }) delay(20)
+      }
+      w.questionJob!!.cancel()
+      val result = withTimeout(30_000) { pending.await() }
+      assertNull(result.answer)
+      assertNull(result.failure)
+      assertEquals(true, result.cancelled)
+      val last = w.states.last()
+      assertTrue("l'ultimo stato e' Cancelled: $last", last is AssistantState.Cancelled)
+      assertTrue("il parziale e' nello stato: $last", (last as AssistantState.Cancelled).partial.orEmpty().contains("pezzo"))
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.CANCELLED, saved.status)
+      assertTrue("il parziale e' su disco: '${saved.text}'", saved.text.contains("pezzo"))
+      assertEquals("cancelled", w.savedRun(cid, saved.id).outcome)
+    }
+  }
+
+  // La rete finta che la prova in corso ha messo su (le prove girano una alla volta, ognuna ne ha una sua).
+  private lateinit var service: Service
+
+  companion object {
+    private const val COMPLETION = """{"id":"prova","model":"prova","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
+    private const val PARTIAL = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"role":"assistant","content":"un pezzo di risposta lungo piu di ventiquattro lettere"}}]}"""
+
+    fun errorFor(status: Int): AiError = when (status) {
+      429 -> AiError.RateLimited(retryAfterSec = 600.0, rateLimit = RateLimitInfo.EMPTY, message = "Rate limit exceeded: free-models-per-min", httpCode = 429)
+      401 -> AiError.Unauthorized("User not found.", httpCode = 401)
+      else -> error("codice non previsto: $status")
+    }
+  }
+}

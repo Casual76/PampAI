@@ -26,7 +26,22 @@ import javax.inject.Singleton
 class CopioneState(private val prefs: SharedPreferences) {
   var copione: Copione?
     get() = Copione.of(prefs.getString(KEY, null))
-    set(value) = save { if (value == null) remove(KEY) else putString(KEY, value.wire) }
+    // F12.pampai.6b1: ogni cambio di copione azzera il contatore delle chiamate.
+    set(value) = save {
+      if (value == null) remove(KEY) else putString(KEY, value.wire)
+      remove(CALLS)
+    }
+
+  /** Quante domande vere il copione ha gia' servito dall'accensione (i copioni del limite cambiano alla seconda). */
+  val calls: Int get() = prefs.getInt(CALLS, 0)
+
+  /** Conta una domanda vera e ne restituisce il numero (1, 2, …). Una sola alla volta, anche fra due client. */
+  @Synchronized
+  fun nextCall(): Int {
+    val next = calls + 1
+    save { putInt(CALLS, next) }
+    return next
+  }
 
   /** La chiave finta l'ha messa il copione: allo spegnimento si toglie (solo lei). */
   var fakeKeyOurs: Boolean
@@ -56,6 +71,7 @@ class CopioneState(private val prefs: SharedPreferences) {
     private const val KEY = "copione"
     private const val FAKE_KEY_OURS = "chiave_finta"
     private const val FAKE_KEY_PROVIDER = "chiave_finta_provider"
+    private const val CALLS = "chiamate"
   }
 }
 
@@ -76,7 +92,7 @@ class CopioneAi internal constructor(
   override val order: Int = -100
 
   override fun decorate(provider: ChatProvider): ChatProvider =
-    state.copione?.let { ScriptedProvider(provider, it) { catalogue(provider.id) } } ?: provider
+    state.copione?.let { ScriptedProvider(provider, it, savedCatalogue = { catalogue(provider.id) }, nextCall = state::nextCall) } ?: provider
 }
 
 /** Solo nelle build di prova (`app/src/diProva`): il servizio finto fra i `ProviderDecorator` di `AssistantModule`. */

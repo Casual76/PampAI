@@ -53,6 +53,9 @@ enum class ChatAmbientEconomy { Full, Economy, Off }
  */
 internal const val ChatGlassResampleMillis = 100L
 
+/** I controlli flottanti possono evitare ricampionamenti quando la voce illumina lo sfondo. */
+internal val LocalChatAuroraPresent = androidx.compose.runtime.compositionLocalOf { false }
+
 /**
  * Sotto questo livello di qualita' del vetro (la lista sta correndo, o una rotta sta passando)
  * l'aurora va in economia: e' lo stesso momento in cui il materiale rinuncia alla lente, e per la

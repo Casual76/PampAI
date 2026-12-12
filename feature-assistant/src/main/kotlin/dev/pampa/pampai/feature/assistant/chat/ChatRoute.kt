@@ -1,6 +1,17 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.layout.exclude
+import androidx.compose.foundation.layout.windowInsetsBottomHeight
+import androidx.compose.ui.platform.testTag
+import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.fluid.icons.ArrowBackIosNew
+import dev.antigravity.fluidengine.ui.fluid.icons.VisibilityOff
+import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPlacement
+import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
+import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -8,7 +19,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.add
+import androidx.compose.foundation.layout.mandatorySystemGestures
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
@@ -52,11 +67,9 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
-import dev.antigravity.fluidengine.aiui.chat.FluidFollowBottom
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScrollKeys
 import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
-import dev.antigravity.fluidengine.aiui.halo.haloMood
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureDetailsSheet
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.foundation.EngineCompatibility
@@ -89,9 +102,9 @@ import java.io.File
  * continuare. Mentre una risposta arriva la si vede formarsi qui; lo stato vivo viene dal runtime,
  * il testo che resta da Room.
  *
- * Gli strati sono quelli di `FluidScreen` con `ambient`: un fondale opaco registrato per primo
- * (fondo, velatura, e l'aurora quando arrivera'), il corpo trasparente registrato a parte, e sopra
- * la barra e il composer che rifrangono la pila dei due. Vedi [ChatBackdrops].
+ * F12.pampai.6b1 (§ 1): la pagina e' una `FluidScreen` con la barra dichiarata dell'engine. Il fondale opaco (fondo,
+ * luce della voce) e' di PampAI, registrato per primo in [ChatBackdrops.canvas] e passato alla schermata come canvas
+ * ereditato; il corpo lo registra la schermata; la barra e il composer (nell'`overlay`) rifrangono la pila dei due.
  */
 @Composable
 fun ChatRoute(
@@ -104,6 +117,15 @@ fun ChatRoute(
   onOpenConsent: () -> Unit = onOpenSettings,
   /** Apre «Cosa ricordo di te» al tocco su una card memoria in chat. */
   onOpenMemory: () -> Unit = {},
+  /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
+  onOpenKeys: () -> Unit = onOpenSettings,
+  /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
+  onOpenModels: () -> Unit = onOpenSettings,
+  /**
+   * Verifica 1 (chat, rilievo 1) · Vero quando la chat va dietro alla pagina «Conversazioni» del telefono: come il cassetto
+   * del tablet, il riprovo da solo si mette in pausa e riparte tornando con Indietro, invece di fermarsi.
+   */
+  pausedBehind: () -> Boolean = { false },
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -118,16 +140,21 @@ fun ChatRoute(
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val context = LocalContext.current
   val preparationLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
-  androidx.compose.runtime.DisposableEffect(viewModel, preparationLifecycle) {
+  val behind by androidx.compose.runtime.rememberUpdatedState(pausedBehind)
+  androidx.compose.runtime.DisposableEffect(viewModel, preparationLifecycle, context) {
+    // Giro 1 (Opus 1, Sonnet 1): l'app non dichiara `configChanges`, quindi una rotazione (o il tema, o la finestra allargata
+    // sul Tab) ricrea l'attivita'. Quella non e' un'uscita dalla chat: il conto del riprovo da solo resta, in pausa.
+    val activity = context.findActivity()
+    val changing = { activity?.isChangingConfigurations == true || behind() }
     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-      if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onChatHidden()
+      if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onChatHidden(changing())
     }
     preparationLifecycle.lifecycle.addObserver(observer)
-    onDispose { preparationLifecycle.lifecycle.removeObserver(observer); viewModel.onChatHidden() }
+    onDispose { preparationLifecycle.lifecycle.removeObserver(observer); viewModel.onChatHidden(changing()) }
   }
   val preparingVoice by viewModel.preparingVoice.collectAsStateWithLifecycle()
   val composerEpoch by viewModel.composerEpoch.collectAsStateWithLifecycle()
-  val composer = rememberComposerState(composerEpoch)
+  val composer = androidx.compose.runtime.key(composerEpoch) { rememberComposerState(composerEpoch) }
   // L'immagine aperta resta ricordata anche a visualizzatore chiuso: l'uscita del foglio la disegna ancora.
   var viewing by remember { mutableStateOf<Attachment?>(null) }
   var viewerOpen by remember { mutableStateOf(false) }
@@ -164,13 +191,31 @@ fun ChatRoute(
     viewModel.handoffDraft.value = null
   }
 
+  // F12.pampai.6b1 (C10, DC-1, DC-1b) · L'aptica della risposta: gli eventi del ViewModel in primo piano e il tick per
+  // carattere coi suoi cancelli.
+  val typingHaptics by viewModel.typingHaptics.collectAsStateWithLifecycle()
+  val currentSpeaking by rememberUpdatedState(speaking)
+  ReplyHaptics(
+    answering = viewModel.replySamples,
+    events = viewModel.replyEvents,
+    typing = typingHaptics,
+    speaking = { currentSpeaking },
+  )
+  // Giro 2 (Sonnet 5): TalkBack dice «Risposta pronta.» e la frase di un errore, una volta.
+  ChatAnnouncer(viewModel.announcements)
+
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
   val scroll = rememberFluidChatScroll(scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null))
   val listState = scroll.list
-  FluidFollowBottom(scroll)
+  // Correzioni dopo il collaudo sul Tab S9, giro 2 (riga 2): la regola del fondo dell'engine e, accanto, quella di PampAI per
+  // il residuo che lo scorrimento animato lascia sopra il fondo (ChatFollow.kt).
+  ChatFollow(scroll)
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
+  val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
+    mutableStateOf<Long?>(null)
+  }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
   val readyProviders = remember(state.settings.chatOrder, state.keys) { state.settings.chatOrder.filter { state.keys[it]?.verified == true } }
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
@@ -179,6 +224,20 @@ fun ChatRoute(
   val currentOnOpenSettings by rememberUpdatedState(onOpenSettings)
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
+  val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
+  // Le impostazioni e i cataloghi per «Usa ‹servizio›» (C3): letti quando una risposta fallita li chiede, senza rifare le azioni.
+  val currentSettings by rememberUpdatedState(state.settings)
+  val currentCatalogues by rememberUpdatedState(state.catalogues)
+  // Il conto del riprovo da solo (§ 6.3): ogni item lo legge con un derivedStateOf, cosi' a ogni secondo si ricompone solo
+  // la risposta che ce l'ha.
+  val autoRetryState = viewModel.autoRetry.collectAsStateWithLifecycle()
+  // Giro 1 (Sonnet 4): i servizi gia' al limite per ogni domanda, anche nelle versioni sorelle che non si vedono.
+  val limitedState = viewModel.limitedProviders.collectAsStateWithLifecycle()
+  // F12.pampai.6b1 (§ 5.2): il consiglio del modello, una volta, e la scelta guidata in un foglio.
+  val modelTip by viewModel.modelTip.collectAsStateWithLifecycle()
+  val modelTipAnchor by viewModel.modelTipAnchor.collectAsStateWithLifecycle()
+  var styleGuide by remember { mutableStateOf(false) }
+  val currentOnOpenModels by rememberUpdatedState(onOpenModels)
   // "Rigenera" aspetta finche' Aria lavora (qui o per l'overlay): partirebbe fermandola. Le frecce
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
@@ -201,67 +260,42 @@ fun ChatRoute(
       regenerateWith = readyProviders,
       locked = locked,
       versionsLocked = versionsLocked,
+      onOpenKeys = { currentOnOpenKeys() },
+      alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
+      onCancelAutoRetry = viewModel::cancelAutoRetry,
+      runSteps = { run -> ChatSteps.fromRun(run, viewModel::appPackage) },
     )
   }
   // A quale risposta appartiene lo stato vivo (vedi [LiveAnchor]).
   val liveAnchor = remember { LiveAnchor() }
   val liveId = liveAnchor.resolve(state.messages, state.live)
 
-  val headerHeight = remember { mutableIntStateOf(0) }
-  val headerDensity = LocalDensity.current
-  val topSpace = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 64.dp
-
-  // Il padding in fondo alla lista e' l'area che il composer copre davvero: la sua altezza misurata
-  // (cresce con le righe, le pillole, gli allegati), piu' tastiera o barra di navigazione. Prima era
-  // un numero fisso, e con tre righe nel campo o la tastiera aperta le ultime parole finivano sotto
-  // il vetro. Limitiamo anche il viewport: scroll-to e accessibilita' non devono considerare
-  // visibile una bolla coperta dal composer.
+  // Il padding in fondo alla lista e' l'area che il composer copre davvero: la sua altezza misurata (cresce con le righe,
+  // le pillole, gli allegati). F12.pampai.6b1 (§ 1.4): barra di sistema e 28 dp li mette FluidScreen, la tastiera l'ultimo
+  // item della lista (letta nella misura, non in composizione). La qualita' del vetro sullo scorrimento la da' la schermata,
+  // anche all'overlay.
   val density = LocalDensity.current
   val composerHeight = remember { mutableIntStateOf(0) }
-  val navigationBars = WindowInsets.navigationBars
-  val ime = WindowInsets.ime
-  val belowComposer = remember(navigationBars, ime) { navigationBars.union(ime) }
-  val listPadding = remember(density, belowComposer, topSpace, bottomInset) {
-    ChatListPadding(top = { with(headerDensity) { headerHeight.intValue.toDp() }.coerceAtLeast(topSpace) }, horizontal = 16.dp) {
-      with(density) { (composerHeight.intValue + belowComposer.getBottom(density)).toDp() } + bottomInset + ListBottomGap
-    }
-  }
 
-  // Il vetro si assottiglia mentre la lista corre e torna intero quando si ferma, come in
-  // `FluidScreen`: la velocita' e' un fatto della pagina, e sta sul `nestedScroll` del corpo cosi'
-  // vede trascinamento, inerzia e overscroll insieme. Il tetto viene dal movimento fra pagine.
-  // E' questo, non un riflesso congelato, a tenere giu' il conto di uno scorrimento.
-  val routeSignals = LocalRouteMotionSignals.current
-  val glassQuality = rememberFluidGlassQuality { routeSignals.glassQuality }
-  val qualityConnection = remember(glassQuality) { fluidGlassQualityScrollConnection(glassQuality) }
-
-  // L'aurora sul fondale segue l'umore di Aria: c'e' mentre ascolta, lavora o scrive, e non c'e' a
-  // riposo, a risposta finita, o con il moto ridotto. Vedi ChatAmbient.
-  val mood = state.live?.haloMood() ?: FluidHaloMood.HIDDEN
+  // Solo la voce accende il fondale. Il testo scorre su una superficie neutra.
+  val mood = if (state.live is AssistantState.Listening) FluidHaloMood.LISTENING else FluidHaloMood.HIDDEN
   val aurora = rememberChatAurora(mood)
-
-  // La barra in cima e' assente finche' la lista sta in cima e si addensa appena si scorre. Sopra
-  // il saluto di una chat appena aperta non c'e' niente da sfocare, e una lastra li' era soltanto un
-  // film. La zona morta e' quella di `FluidScreen`, la rampa no: li' il contenuto parte sotto un
-  // titolo grande e ha strada prima di arrivare alla barra, qui parte subito sotto una barra bassa e
-  // dopo una ventina di dp la prima domanda e' gia' sotto il titolo. Con i 64 dp di FluidScreen il
-  // vetro era ancora quasi trasparente e titolo e domanda si leggevano uno sopra l'altro.
-  val deadZonePx = with(density) { FluidScreenDefaults.ScrollEdgeDeadZone.toPx() }
-  val rampPx = with(density) { ChatBarRamp.toPx() }
-  val barIntensity = remember(listState, deadZonePx, rampPx) {
-    derivedStateOf {
-      val travelled = if (listState.firstVisibleItemIndex > 0) Float.MAX_VALUE else listState.firstVisibleItemScrollOffset.toFloat()
-      smoothStep(((travelled - deadZonePx) / rampPx.coerceAtLeast(1f)).coerceIn(0f, 1f))
-    }
-  }
 
   val feeds = remember(viewModel) { ComposerFeeds(micLevel = viewModel.micLevel, partial = viewModel.runtimePartial, voiceEvents = viewModel.voiceEvents) }
   val composerActions = remember(viewModel, composer, scroll) {
     ComposerActions(
       onSend = { text ->
-        val target = composer.editing
+        val edit = composer.editing
+        val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        val accepted = if (target != null) viewModel.editAndResend(target, text) else viewModel.send(text, source)
+        val accepted = when {
+          edit == null -> viewModel.send(text, source)
+          target != null -> viewModel.editAndResend(target, text)
+          else -> {
+            android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
+            false
+          }
+        }
         if (accepted) scroll.revealLatest()
         accepted
       },
@@ -282,54 +316,110 @@ fun ChatRoute(
           currentOnOpenSettings()
         }
       },
-      onProvider = viewModel::useProvider,
-      onThinking = viewModel::setThinking,
-      onThinkingAuto = viewModel::setThinkingAuto,
       onPlugin = viewModel::setPlugin,
-      onToggleDeep = viewModel::toggleDeepNext,
       // Acceso: una chat nuova che non restera'. Spento: si esce dalla temporanea, e uscire
       // vuol dire che quella di prima non c'e' piu' — in entrambi i casi si riparte da bianco.
       onToggleTemporary = { viewModel.newTemporaryConversation() },
+      onNewChat = viewModel::newConversation,
     )
   }
 
-  CompositionLocalProvider(LocalFluidGlassQuality provides glassQuality) {
+  // F12.pampai.6b1 (§ 1, G1) · La pagina e' una FluidScreen con la barra dichiarata dell'engine (i tasti di vetro come le
+  // altre pagine): il fondale (fondo e luce della voce) resta di PampAI e passa alla schermata come canvas ereditato, che
+  // non dipinge il suo e non si rende opaca. La barra e il campo rifrangono la pila canvas + corpo.
+  // Il titolo della conversazione si legge nella cronologia.
+  val pageTitle = state.conversation?.title.orEmpty()
+  val explainTemporary: () -> Unit = {
+    val text = TEMPORARY_EXPLANATION
+    val host = notifications
+    if (host != null) scope.launch { host.show(FluidNotification(id = "chat-temporanea-${System.nanoTime()}", title = "Chat temporanea", message = text, durationMillis = 3_500L)) }
+    else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
+  }
+  val composerHeightDp = with(density) { composerHeight.intValue.toDp() }
+
+  CompositionLocalProvider(
+    LocalFluidCanvasBackdrop provides backdrops.canvas,
+    LocalChatAuroraPresent provides aurora.present,
+  ) {
     Box(Modifier.fillMaxSize()) {
-      // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta
-      //    PRIMA di fondo e velatura nella catena, perche' `glassBackdropSource` registra solo i
-      //    modifier dopo di se' e i figli: con il fondo fuori dalla registrazione il vetro
-      //    campionava testo su trasparenza, ed era quello il "vetro che non sfoca".
-      //    A riposo il fondale e' congelato: non cambia, e ri-registrarlo sarebbe lavoro per niente.
-      //    Con l'aurora si rifa' a ogni fotogramma, ed e' l'unica cosa che si rifa': la lista sta
-      //    nella registrazione accanto, e il testo non lo tocca nessuno.
+      // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta PRIMA di fondo e velatura
+      //    nella catena, perche' `glassBackdropSource` registra solo i modifier dopo di se' e i figli. A riposo e'
+      //    congelato; con l'aurora si rifa' a ogni fotogramma, ed e' l'unica cosa che si rifa': il corpo lo registra la
+      //    schermata a parte, e il testo non lo tocca nessuno.
       Box(
         Modifier
           .fillMaxSize()
           .glassBackdropSource(backdrops.canvas, frozen = { !aurora.present })
-          .background(MaterialTheme.colorScheme.background)
-          .chatWash(),
+          .background(MaterialTheme.colorScheme.surfaceContainerLowest),
       ) {
-        // L'aurora (ChatAmbient): vive in questa registrazione, mai in quella del corpo, cosi' un
-        // fondale che si muove non rifa' mai il testo. Il microfono lo legge il loop di frame.
+        // L'aurora (ChatAmbient): vive in questa registrazione, mai in quella del corpo.
         ChatAurora(state = aurora, mood = mood, level = { viewModel.micLevel.value.level })
       }
-      // 2. Il corpo: solo la lista, trasparente sul fondale, registrata a parte e sempre. Niente
-      //    `frozen`: un riflesso fermo mentre la lista scorre e' la prima cosa che si vede sotto
-      //    la barra, e il costo lo tiene giu' la qualita' che scala con la velocita'.
-      //    Finche' una conversazione appena aperta non e' in fondo la lista non si disegna: sono
-      //    uno o due fotogrammi, e senza si vedeva la cima prima del salto.
-      LazyColumn(
-        state = listState,
+      // 2. La schermata: il corpo trasparente sul fondale, registrato dalla schermata stessa; la barra la disegna l'host.
+      //    Finche' una conversazione appena aperta non e' in fondo la lista (e l'overlay, cioe' il composer) non si
+      //    disegna: sono uno o due fotogrammi, e senza si vedeva la cima prima del salto.
+      FluidScreen(
+        title = pageTitle,
+        listState = listState,
+        horizontalPadding = 24.dp,
+        itemSpacing = 26.dp,
+        // Solo il composer: barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
+        extraBottomPadding = composerHeightDp,
         modifier = Modifier
-          .fillMaxSize()
-          .padding(bottom = (listPadding.calculateBottomPadding() - ListBottomGap).coerceAtLeast(0.dp))
-          .nestedScroll(qualityConnection)
-          .glassBackdropSource(backdrops.body)
-          .fluidReadingWidth()
-          .drawWithContent { if (scroll.positioned) drawContent() },
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp,
-          top = listPadding.calculateTopPadding(), bottom = ListBottomGap),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+          .drawWithContent { if (scroll.positioned) drawContent() }
+          .testTag(CHAT_PAGE_TAG),
+        toolbar = {
+          button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
+          title(if (state.temporary) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
+            subtitle = if (state.temporary) "Temporanea" else null)
+          // C3: la chat temporanea si dice (il sottotitolo e l'occhio); il tocco sull'occhio spiega cosa vuol dire.
+          if (state.temporary) button("temporanea", FluidIcons.VisibilityOff, "Chat temporanea, non resta", onClick = explainTemporary)
+          state.modelSelection?.let { selection ->
+            val selected = state.selection.selected(state.conversation?.id)
+            item(
+              id = "modello", placement = FluidToolbarPlacement.PinnedTrailing,
+              priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
+            ) {
+              ExactModelControl(selection, state.conversation?.id, state.catalogues,
+                inToolbar = true, onManageModels = { currentOnOpenModels() }, settings = state.settings)
+            }
+          }
+        },
+        overlay = { stack ->
+          // Il Composer di oggi, fino alla .6c: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista
+          // quanto copre (la tastiera esclusa). Rifrange la pila che la schermata gli passa (canvas + corpo).
+          Box(
+            Modifier
+              .align(Alignment.BottomCenter)
+              .navigationBarsPadding()
+              .imePadding()
+              .padding(bottom = bottomInset)
+              // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
+              .onSizeChanged { composerHeight.intValue = it.height }
+              .fluidReadingWidth()
+              .ariaBottomClearance()
+              .padding(horizontal = 12.dp, vertical = 8.dp),
+          ) {
+            Composer(
+              backdrop = stack,
+              state = state,
+              composer = composer,
+              model = ComposerModel(
+                speaking = speaking,
+                preparingVoice = preparingVoice,
+                thinkingAuto = thinkingAuto,
+                plugins = plugins,
+                plugin = plugin,
+                deepNext = deepNext,
+                temporary = state.temporary,
+              ),
+              feeds = feeds,
+              actions = composerActions,
+              // Sopra un fondale animato i vetri ricampionano a intervalli, non a ogni fotogramma.
+              resampleIntervalMillis = if (aurora.present) ChatGlassResampleMillis else 0L,
+            )
+          }
+        },
       ) {
         remoteBanner(remote)?.let { banner ->
           item(key = "remoto") {
@@ -347,15 +437,19 @@ fun ChatRoute(
             )
           }
         }
-        state.messages.forEach { message ->
+        state.messages.forEachIndexed { index, message ->
           // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
           // stesso item (con il crossfade di MessageSlot) e la lista non salta.
           item(key = slotKey(message), contentType = message.role) {
-            MessageSlot(message) { shown ->
+            if (index == 0) Spacer(Modifier.height(24.dp))
+            // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1). Giro 1:
+            // il taglio dipende dal messaggio, non da `liveId`, quindi la prima freccia dopo «Rigenera» sfuma e la risposta di
+            // prima non si ricrea quando parte la domanda dopo.
+            MessageSlot(message, cut = slotCuts(message)) { shown ->
               when (shown.role) {
                 MessageRole.USER -> UserBubble(
                   shown,
-                  showEdit = shown.id == lastUserId,
+                  showEdit = shown.id == lastUserId && shown.version != null,
                   onEdit = { composer.startEditing(shown) },
                   onOpenAttachment = { attachment ->
                     if (attachment.kind == AttachmentKind.IMAGE) {
@@ -368,70 +462,42 @@ fun ChatRoute(
                   versionsEnabled = !versionsLocked,
                   onVersion = viewModel::selectVersion,
                 )
-                MessageRole.ASSISTANT -> AssistantMessage(
-                  message = shown,
-                  run = state.runs[shown.id],
-                  live = liveFor(shown, state.live, liveId),
-                  pending = state.pending,
-                  actions = answerActions,
-                )
+                MessageRole.ASSISTANT -> {
+                  val countdown by remember(shown.id) { derivedStateOf { autoRetryState.value?.takeIf { it.messageId == shown.id } } }
+                  AssistantMessage(
+                    message = shown,
+                    run = state.runs[shown.id],
+                    live = liveFor(shown, state.live, liveId),
+                    pending = state.pending,
+                    actions = answerActions,
+                    expandedAnswer = expandedAnswer,
+                    autoRetry = countdown,
+                    limited = limitedState.value[shown.parentId].orEmpty(),
+                    liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
+                    liveStory = shown.id == liveId && state.liveStory,
+                    failedAtMillis = state.liveFailedAtMillis.takeIf { shown.id == liveId },
+                    tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
+                      ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
+                    }) else null,
+                  )
+                }
               }
             }
           }
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco.
         if (state.messages.isEmpty() && state.live != null) {
-          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }) }
+          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps, story = state.liveStory, failedAtMillis = state.liveFailedAtMillis) }
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") { QueuedBubble(question, onCancel = { viewModel.unqueue(question) }) }
         }
-      }
-
-      Box(Modifier.onSizeChanged { headerHeight.intValue = it.height }) {
-        ChatTopBar(
-        title = state.conversation?.title ?: "",
-        // Il contatore del contesto sta nel composer, accanto al chip del modello (l'anello, [ContextRing]).
-        facet = null,
-        backdrop = backdrops.chrome,
-        intensity = { barIntensity.value },
-        onMenu = onOpenMenu,
-        // "Nuova chat" non ferma il lavoro in corso: la risposta finisce nella sua conversazione.
-        onNew = if (state.isNew) null else viewModel::newConversation,
-        temporary = state.temporary,
-        // Sopra un fondale animato i vetri ricampionano a intervalli, non a ogni fotogramma.
-        resampleIntervalMillis = if (aurora.present) ChatGlassResampleMillis else 0L,
-      )
-      }
-
-      Box(
-        Modifier
-          .align(Alignment.BottomCenter)
-          .navigationBarsPadding()
-          .imePadding()
-          .padding(bottom = bottomInset)
-          // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
-          .onSizeChanged { composerHeight.intValue = it.height }
-          .fluidReadingWidth()
-          .padding(horizontal = 12.dp, vertical = 8.dp),
-      ) {
-        Composer(
-          backdrop = backdrops.chrome,
-          state = state,
-          composer = composer,
-          model = ComposerModel(
-            speaking = speaking,
-            preparingVoice = preparingVoice,
-            thinkingAuto = thinkingAuto,
-            plugins = plugins,
-            plugin = plugin,
-            deepNext = deepNext,
-            temporary = state.temporary,
-          ),
-          feeds = feeds,
-          actions = composerActions,
-          resampleIntervalMillis = if (aurora.present) ChatGlassResampleMillis else 0L,
-        )
+        // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
+        // sistema, che la schermata conta gia'). Cosi' la schermata non si ricompone a ogni passo dell'animazione dell'IME,
+        // e il seguito insegue il fondo che si allontana quando la tastiera sale.
+        item(key = KEYBOARD_ITEM_KEY) {
+          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
+        }
       }
     }
   }
@@ -447,23 +513,23 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
+  ModelStyleGuideSheet(
+    visible = styleGuide,
+    state = state,
+    onDismiss = { styleGuide = false },
+    onDone = { choice -> styleGuide = false; viewModel.applyModelStyle(choice) },
+    onManual = { styleGuide = false; currentOnOpenModels() },
+  )
 }
 
-/** L'aria fra l'ultima riga e il bordo del composer. */
-private val ListBottomGap = 12.dp
+/** Il tag della pagina della chat (la FluidScreen). */
+internal const val CHAT_PAGE_TAG = "chat-page"
 
-/**
- * Il padding della lista, con il fondo letto in misura: [bottom] legge l'altezza del composer e gli
- * inset, due stati che cambiano mentre si scrive o si apre la tastiera, e letti qui rimisurano la
- * lista senza ricomporre la pagina.
- */
-@Stable
-internal class ChatListPadding(private val top: () -> Dp, private val horizontal: Dp, private val bottom: () -> Dp) : PaddingValues {
-  override fun calculateLeftPadding(layoutDirection: LayoutDirection): Dp = horizontal
-  override fun calculateTopPadding(): Dp = top()
-  override fun calculateRightPadding(layoutDirection: LayoutDirection): Dp = horizontal
-  override fun calculateBottomPadding(): Dp = bottom()
-}
+/** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
+internal const val KEYBOARD_ITEM_KEY = "tastiera"
+
+/** La frase dell'occhio sbarrato della chat temporanea (C3). */
+internal const val TEMPORARY_EXPLANATION = "Questa chat non resta: sparisce quando ne apri un'altra."
 
 /**
  * Quale risposta sta ricevendo lo stato vivo. Lo stato non porta l'id del messaggio: e' l'ultima
@@ -492,20 +558,24 @@ private class LiveAnchor {
  * `Answering` (Room puo' chiuderla un attimo prima che il runtime pubblichi `Done`). Mai il
  * lavoro della domanda dopo: quello, finche' la sua risposta non e' su disco, non e' di nessuno.
  */
+/**
+ * F12.pampai.6b1 (§ 3.1, giro 1) · Il posto di [message] taglia (niente crossfade) quando ci arriva una versione che sta
+ * nascendo: la risposta di «Rigenera», ancora `PENDING` o `STREAMING`. Le versioni gia' scritte (le frecce ‹ ›) sfumano.
+ */
+internal fun slotCuts(message: Message): Boolean =
+  message.status == MessageStatus.PENDING || message.status == MessageStatus.STREAMING
+
+/** L'attivita' dietro un contesto (anche dentro un `ContextWrapper`), per sapere se si sta ricreando. */
+internal tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {
+  is android.app.Activity -> this
+  is android.content.ContextWrapper -> baseContext.findActivity()
+  else -> null
+}
+
 private fun liveFor(message: Message, live: AssistantState?, liveId: Long?): AssistantState? {
   if (live == null || message.id != liveId) return null
   val open = message.status == MessageStatus.PENDING || message.status == MessageStatus.STREAMING
   return if (open || live is AssistantState.Answering || !live.isBusy) live else null
-}
-
-/**
- * La curva della rampa della barra, la stessa di `FluidScreen` (`t * t * (3 - 2t)`): parte e
- * arriva piatta, cosi' il materiale non scatta ne' al primo pixel ne' all'ultimo. Copiata perche'
- * quella dell'engine e' `internal`, e sono tre operazioni.
- */
-private fun smoothStep(value: Float): Float {
-  val t = value.coerceIn(0f, 1f)
-  return t * t * (3f - 2f * t)
 }
 
 /**
@@ -533,11 +603,21 @@ private data class RemoteBanner(val title: String, val message: String, val urge
  * versione troppo vecchia, un avviso. Prima tutto questo finiva nel log e nessuno lo vedeva.
  */
 private fun remoteBanner(status: RemoteStatus): RemoteBanner? = when {
-  status.stopped -> RemoteBanner("Aria e' in pausa", status.message ?: RemoteSwitches.DEFAULT_STOP, urgent = true, update = true)
-  status.compatibility == EngineCompatibility.UPDATE_REQUIRED -> RemoteBanner("Serve un aggiornamento", "Questa versione di PampAI e' troppo vecchia: alcune cose potrebbero non funzionare. Aggiorna dal Pampa Store.", urgent = true, update = true)
-  status.compatibility == EngineCompatibility.UPDATE_RECOMMENDED -> RemoteBanner("C'e' un aggiornamento", status.notice ?: "Una versione nuova di PampAI e' pronta nel Pampa Store.", urgent = false, update = true)
+  status.stopped -> RemoteBanner("Aria è in pausa", status.message ?: RemoteSwitches.DEFAULT_STOP, urgent = true, update = true)
+  status.compatibility == EngineCompatibility.UPDATE_REQUIRED -> RemoteBanner("Serve un aggiornamento", "Questa versione di PampAI è troppo vecchia: alcune cose potrebbero non funzionare. Aggiorna dal Pampa Store.", urgent = true, update = true)
+  status.compatibility == EngineCompatibility.UPDATE_RECOMMENDED -> RemoteBanner("C'è un aggiornamento", status.notice ?: "Una versione nuova di PampAI è pronta nel Pampa Store.", urgent = false, update = true)
   else -> status.notice?.takeIf { it.isNotBlank() }?.let { RemoteBanner("Avviso", it, urgent = false, update = false) }
 }
 
-/** Quanto scorre la lista prima che la barra in cima sia vetro pieno: meno della meta' della barra. */
-private val ChatBarRamp = 24.dp
+
+/**
+ * Il sistema e la tastiera hanno già consumato i propri margini. Riserviamo ancora 12 dp oltre
+ * il più alto dei due bordi di sistema. Con l’IME aperto restano solo gli 8 dp della barra.
+ * La lettura avviene nella misura e il margine è incluso nell'altezza che la lista deve lasciare.
+ */
+@Composable
+internal fun Modifier.ariaBottomClearance(): Modifier = windowInsetsPadding(
+  WindowInsets.navigationBars.union(WindowInsets.mandatorySystemGestures)
+    .only(WindowInsetsSides.Bottom).add(WindowInsets(bottom = 12.dp)),
+)
+

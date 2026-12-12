@@ -25,6 +25,13 @@ import kotlinx.coroutines.launch
 /** Il risultato di una ricerca nel cassetto: per quale domanda (gia' ripulita) e cosa ha trovato. */
 data class HistorySearch(val query: String = "", val hits: List<SearchHit> = emptyList())
 
+/** Un risultato può precedere l'ultima emissione di Room, per esempio dopo una cancellazione. */
+internal fun HistorySearch.forExistingChats(items: List<Conversation>): HistorySearch {
+  if (hits.isEmpty()) return this
+  val live = items.mapTo(hashSetOf()) { it.id }
+  return copy(hits = hits.filter { it.conversationId in live })
+}
+
 /**
  * La lista delle conversazioni, dalla piu' recente, e la ricerca dentro di esse.
  *
@@ -101,7 +108,7 @@ class HistoryViewModel @Inject constructor(
     } catch (ignored: Exception) {
       null
     } ?: hit.conversationId
-    open(id)
+    if (items.value.any { it.id == id }) open(id)
   }
 
   fun delete(id: Long) = viewModelScope.launch {
@@ -120,6 +127,8 @@ class HistoryViewModel @Inject constructor(
     // resta con la loro storia in memoria su un id che SQLite puo' riassegnare.
     engine.dropTemporary()
     conversations.deleteAll()
+    queryFlow.value = ""
+    resultsFlow.value = HistorySearch()
   }
 }
 

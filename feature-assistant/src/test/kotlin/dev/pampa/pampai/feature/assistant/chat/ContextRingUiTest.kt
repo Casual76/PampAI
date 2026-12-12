@@ -25,6 +25,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.keys.AiSettings
@@ -91,20 +92,25 @@ class ContextRingUiTest {
   private var primary = Color.Unspecified
   private var error = Color.Unspecified
 
-  private fun mount(initial: ChatUiState) {
+  private fun mount(initial: ChatUiState, reduced: Boolean = false) {
     ui.value = initial
     rule.setContent {
       PampaiTheme(EngineSettings(themeMode = theme.value, dynamicColorEnabled = false)) {
         val scheme = MaterialTheme.colorScheme
         SideEffect { primary = scheme.primary; error = scheme.error }
+        androidx.compose.runtime.CompositionLocalProvider(
+          dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy provides
+            dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy(if (reduced) 0f else 1f),
+        ) {
         SessionModalRoot(1L) {
           Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             Box(Modifier.align(Alignment.BottomCenter).padding(12.dp)) {
-              Composer(backdrop = rememberChatBackdrops().chrome, state = ui.value, composer = rememberComposerState())
+              Composer(backdrop = rememberChatBackdrops().canvas, state = ui.value, composer = rememberComposerState())
             }
           }
         }
       }
+    }
     }
     rule.waitForIdle()
   }
@@ -224,45 +230,117 @@ class ContextRingUiTest {
     }
   }
 
-  @Test fun `toccare l'anello mostra il numero, toccare il chip apre il modello`() {
+  @Test fun contextOpensWithoutModelMenu() {
     val state = chat(ContextEstimate(13_000, million, measured = true))
     mount(state)
     val node = rule.onNodeWithTag(ring)
     node.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
-    val chip = rule.onNodeWithContentDescription("Modello: ${modelLabel(state, ComposerModel().thinkingAuto)}")
-    chip.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+    rule.onNodeWithContentDescription("Modello: ${modelLabel(state, ComposerModel().thinkingAuto)}").assertDoesNotExist()
     val ringBounds = node.fetchSemanticsNode().boundsInRoot
-    val chipBounds = chip.fetchSemanticsNode().boundsInRoot
-    assertFalse("l'anello e il chip si sovrappongono: $ringBounds $chipBounds", ringBounds.overlaps(chipBounds))
-
     node.performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("13k di 1M token").assertIsDisplayed()
     rule.onNodeWithText("Chi risponde").assertDoesNotExist()
     // Il pop-up nasce dall'anello (lo stile dei pop-up dell'engine: cresce sopra cio' che e' stato toccato), resta
     // nello schermo e non scende sotto il composer.
-    val popup = rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).fetchSemanticsNode().boundsInRoot
+    rule.onNodeWithText("Contesto usato").assertIsDisplayed()
+    rule.onNodeWithText("1%").assertIsDisplayed()
+    val popup = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
     val composer = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
-    assertTrue("il pop-up non nasce dall'anello: $popup $ringBounds $composer", popup.bottom <= ringBounds.bottom && popup.bottom >= composer.top)
+    assertTrue("il pop-up non nasce dall'anello: $popup $ringBounds $composer", popup.bottom < composer.top && popup.right > ringBounds.center.x && popup.left < ringBounds.center.x)
     assertTrue("il pop-up esce dallo schermo: $popup $screen", popup.left >= screen.left && popup.right <= screen.right)
     rule.onRoot().captureRoboImage(File(out, "anello-pop-up-light.png").absolutePath)
 
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.waitForIdle()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
+    rule.onNodeWithText("13k di 1M token").assertDoesNotExist()
 
-    chip.performClick()
+    rule.onNodeWithText("Chi risponde").assertDoesNotExist()
+    rule.onNodeWithText("13k di 1M token").assertDoesNotExist()
+  }
+
+  @Test fun contextBetweenTextAndSend() {
+    mount(chat(ContextEstimate(13_000, million, measured = true)))
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    input.performTextInput("Domani")
     rule.waitForIdle()
-    rule.onNodeWithText("Chi risponde").assertIsDisplayed()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
+    val text = input.fetchSemanticsNode().boundsInRoot
+    val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
+    val send = rule.onNodeWithContentDescription("Invia").fetchSemanticsNode().boundsInRoot
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    assertTrue("il testo e il contesto condividono la riga", text.center.y in meter.top..meter.bottom)
+    assertTrue("ordine campo, anello e invio", text.right <= meter.left + 1 && meter.right <= send.left + 1)
+    assertTrue("una riga a riposo", field.height <= with(rule.density) { 64.dp.toPx() })
+    rule.onNodeWithTag(ring).performClick()
+    rule.onNodeWithText("Domani", useUnmergedTree = true).assertExists()
+  }
+
+  @Test fun reducedMotionJoinsWithoutSpring() {
+    mount(chat(ContextEstimate(13_000, million)), reduced = true)
+    fun edge() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    val start = edge()
+    rule.mainClock.autoAdvance = false
+    rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val immediate = edge()
+    rule.mainClock.advanceTimeBy(600)
+    assertTrue("il campo si unisce anche senza effetti", immediate > start)
+    assertEquals("nessuna coda di animazione", immediate, edge(), 0.1f)
+  }
+
+  @Test fun focusJoinsFieldToVoiceButton() {
+    mount(chat(ContextEstimate(13_000, million, measured = true)))
+    val field = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    fun ringRight() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    fun voice() = rule.onNodeWithContentDescription(AriaChatStrings.voiceStart).fetchSemanticsNode().boundsInRoot
+    fun shot(stage: String) {
+      rule.onNodeWithTag("aria-composer").captureRoboImage(File(out, "apertura-$stage.png").absolutePath)
+    }
+    shot("1-riposo")
+    val start = ringRight()
+    val mic = voice()
+    rule.mainClock.autoAdvance = false
+    field.performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val middle = ringRight()
+    shot("2-in-corso")
+    rule.mainClock.advanceTimeBy(600)
+    val end = ringRight()
+    shot("3-aperto")
+    println("Bordo destro anello in px: $start, $middle, $end")
+    assertTrue("il campo si estende per gradi: $start, $middle, $end", start < middle && middle < end)
+    assertTrue("l'anello rimane prima del microfono", end <= voice().left + 1f)
+    assertTrue("il bersaglio del microfono resta stabile", kotlin.math.abs(mic.center.x - voice().center.x) <= 1f)
+    field.performTextInput("Domani")
+    rule.mainClock.advanceTimeBy(500)
+    shot("4-invio")
+    val send = rule.onNodeWithContentDescription(AriaChatStrings.send).fetchSemanticsNode().boundsInRoot
+    assertTrue("Invio prende il posto del microfono", kotlin.math.abs(mic.center.x - send.center.x) <= 1f)
+  }
+
+  @Test @Config(qualifiers = "w320dp-h730dp-xxhdpi")
+  fun contextPrecedesQueuedSendOnNarrowPhone() {
+    mount(chat(ContextEstimate(12_800, million)).copy(busyElsewhere = true))
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    input.performTextInput("E poi?")
+    rule.waitForIdle()
+    val stop = rule.onNodeWithContentDescription(AriaChatStrings.stop).fetchSemanticsNode().boundsInRoot
+    val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
+    val queue = rule.onNodeWithContentDescription(AriaChatStrings.sendQueued).fetchSemanticsNode().boundsInRoot
+    assertTrue("lo stop rimane autonomo", stop.right <= meter.left + 1)
+    assertTrue("l'anello è immediatamente prima dell'invio", kotlin.math.abs(queue.left - meter.right) <= 1)
+    val width = input.fetchSemanticsNode().boundsInRoot.width
+    assertTrue("il testo mantiene spazio, larghezza $width px", width >= with(rule.density) { 64.dp.toPx() })
   }
 
   @Test fun `il pop-up della stima e quello senza finestra lo dicono`() {
     mount(chat(ContextEstimate(7_900, million, measured = false)))
     rule.onNodeWithTag(ring).performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("~7,9k (stima)", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("7,9k di 1M token").assertIsDisplayed()
+    rule.onNodeWithText("Contesto stimato").assertIsDisplayed()
+    rule.onNodeWithText("<1%").assertIsDisplayed()
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.waitForIdle()
 
