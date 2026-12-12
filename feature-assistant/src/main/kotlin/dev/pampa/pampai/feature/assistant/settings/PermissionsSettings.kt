@@ -58,7 +58,9 @@ internal fun RuntimePermissionRow(title: String, why: String, permissions: List<
   val context = LocalContext.current
   val resume = rememberResumeEpoch()
   var epoch by remember { mutableIntStateOf(0) }
-  var asked by remember { mutableStateOf(false) }
+  // Verifica 1 (impostazioni, rilievo 9): «gia' chiesto» resta dopo una rotazione. Se no, dopo un rifiuto definitivo, il
+  // primo tocco su «Consenti» non apriva niente di visibile.
+  var asked by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
   val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
     asked = true
     epoch++

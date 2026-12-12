@@ -27,11 +27,52 @@ internal data class SettingLink(
   val keywords: String,
 ) {
   private val terms = normalized("$title $summary $keywords")
-  fun matches(words: List<String>) = words.all { it in terms }
+  private val titleTerms = normalized(title)
+
+  /** Quante delle parole cercate ([searchStem]) compaiono nella voce. */
+  fun found(stems: List<String>) = stems.count { it in terms }
+
+  /** Quante compaiono nel titolo: a parità di parole trovate, la voce che si chiama così viene prima. */
+  fun foundInTitle(stems: List<String>) = stems.count { it in titleTerms }
 }
 
 private val accents = Regex("\\p{M}+")
-private val searchFillers = setOf("di", "da", "le", "i", "il", "la", "lo", "del", "della", "dei", "delle", "per", "al", "alla", "l", "un", "una")
+
+/**
+ * Verifica 1 (impostazioni, rilievo 4) · Le parole che non dicono quale impostazione si cerca: articoli e preposizioni, le
+ * domande («come», «dove») e i verbi di chi chiede («metto», «cambio», «voglio»). «Non» resta: «non disturbare» è una voce.
+ */
+private val searchFillers = setOf(
+  "di", "da", "le", "i", "il", "la", "lo", "gli", "del", "dello", "della", "dei", "degli", "delle", "per", "al", "allo", "alla",
+  "ai", "agli", "alle", "nel", "nella", "nei", "nelle", "sul", "sulla", "dal", "dalla", "l", "un", "uno", "una", "a", "e", "o",
+  "ed", "in", "con", "su", "tra", "fra", "che", "mi", "ti", "si", "ci", "vi", "me", "te", "se", "ho", "c",
+  "come", "dove", "cosa", "quando", "quale", "quali", "perche", "chi",
+  "posso", "puoi", "voglio", "vorrei", "devo", "serve", "metto", "mettere", "metti", "cambio", "cambiare", "cambia", "cambiarlo",
+  "imposto", "impostare", "imposta", "trovo", "trovare", "faccio", "fare", "uso", "usare", "scelgo", "scegliere", "modifico",
+  "modificare", "attivo", "aggiungo", "aggiungere", "vedo", "vedere",
+)
+
+/**
+ * La parte di una parola che si confronta con l'indice: senza l'ultima lettera quando è lunga almeno cinque, così «modello»
+ * trova «modelli», «chiave» trova «chiavi» e «scura» trova «scuro».
+ */
+private fun searchStem(word: String) = if (word.length >= 5) word.dropLast(1) else word
+
+/** Le parole significative della ricerca, già ridotte. Se sono tutte parole vuote si tengono quelle scritte. */
+internal fun searchStems(query: String): List<String> {
+  val all = normalized(query).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotBlank() }
+  val meaningful = all.filter { it !in searchFillers }.ifEmpty { all }
+  return meaningful.map(::searchStem).distinct()
+}
+
+/** Le voci trovate: basta una parola significativa; prima chi ne trova di più, poi chi le ha nel titolo. */
+internal fun searchSettings(links: Collection<SettingLink>, query: String): List<SettingLink> {
+  val stems = searchStems(query)
+  if (stems.isEmpty()) return emptyList()
+  return links.map { it to it.found(stems) }.filter { it.second > 0 }
+    .sortedWith(compareByDescending<Pair<SettingLink, Int>> { it.second }.thenByDescending { it.first.foundInTitle(stems) })
+    .map { it.first }
+}
 private fun normalized(value: String) = Normalizer.normalize(value.lowercase(Locale.ITALIAN), Normalizer.Form.NFD)
   .replace(accents, "").trim()
 
@@ -105,17 +146,14 @@ internal fun LazyListScope.settingsDirectory(
   query: String,
   open: (String) -> Unit,
 ) {
-  val words = normalized(query).split(Regex("[^\\p{L}\\p{N}]+"))
-    .filter { it.isNotBlank() && it !in searchFillers }
-  if (words.isEmpty()) {
+  if (searchStems(query).isEmpty()) {
     settingsGroup("Aria", links, open, "modelli", "chiavi", "voce", "ai", "consumi")
     settingsGroup("Personale", links, open, "ricordi", "profilo", "promemoria")
     settingsGroup("App e dispositivo", links, open, "azioni", "consensi")
     settingsGroup("PampAI", links, open, "aspetto", "informazioni")
     return
   }
-  val matching = links.values.filter { it.matches(words) }
-    .sortedByDescending { normalized(it.title).startsWith(words.first()) }
+  val matching = searchSettings(links.values, query)
   if (matching.isEmpty()) {
     item("settings-empty") {
       FluidListGroup(glass = true) {

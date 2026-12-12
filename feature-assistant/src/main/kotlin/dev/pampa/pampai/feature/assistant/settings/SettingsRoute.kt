@@ -39,6 +39,8 @@ import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidUpdateController
 import dev.antigravity.fluidengine.ui.fluid.fluidAppearanceSection
 import dev.antigravity.fluidengine.ui.fluid.fluidLicensesSection
+import dev.antigravity.fluidengine.ui.fluid.FluidEngineLicenses
+import dev.antigravity.fluidengine.ui.fluid.FluidLicense
 import dev.antigravity.fluidengine.ui.fluid.fluidUpdateSection
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
@@ -102,7 +104,7 @@ fun SettingsRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
-  val hubChat = if (page == SettingsPage.HUB) chat.state.collectAsStateWithLifecycle().value else null
+  val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
   val currentModel = hubChat?.let { modelSummary(state, it) }
   val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
     it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
@@ -130,7 +132,7 @@ fun SettingsRoute(
         item { AboutGroup() }
         fluidUpdateSection(state = about.updates.state, onCheck = about.updates::check,
           onInstall = about.updates::install, lastCheckedAtMillis = about.updates.lastCheckedAtMillis, glass = true)
-        fluidLicensesSection()
+        fluidLicensesSection(licences = PampaiLicenses)
       }
     })
 }
@@ -221,3 +223,21 @@ private fun AboutGroup() {
 private fun appVersion(context: Context): String = runCatching {
   context.packageManager.getPackageInfo(context.packageName, 0).versionName
 }.getOrNull() ?: "?"
+
+/**
+ * Verifica 1 (impostazioni, rilievo 5) · Le pagine con la riga «Modelli» che dice il modello attuale col suo logo: l'indice e
+ * «Stato di Aria». Prima solo l'indice, e la stessa voce aveva due testi diversi.
+ */
+internal val SettingsPage.showsCurrentModel: Boolean get() = this == SettingsPage.HUB || this == SettingsPage.AI
+
+/**
+ * Verifica 1 (impostazioni, rilievo 1) · Le licenze della pagina Informazioni: quelle dell'engine più Lobe Icons, i loghi di
+ * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`).
+ */
+internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidLicense(
+  name = "Lobe Icons",
+  author = "LobeHub — Copyright 2023",
+  licence = "MIT License",
+  url = "https://github.com/lobehub/lobe-icons",
+  role = "I loghi dei modelli e dei servizi. I marchi appartengono ai rispettivi titolari.",
+)

@@ -81,7 +81,8 @@ internal fun ModelOverviewContent(state: AssistantSettingsUiState, ui: ChatUiSta
       ExactModelControl(selection, ui.conversation?.id, state.catalogues, showActiveAttempt = active != null, launcher = { choose ->
         FluidListRow(
           title = policy?.identity?.let { modelName(it, state.catalogues) } ?: "Scelta automatica",
-          eyebrow = if (ui.conversation == null) "Prossima chat" else "Prossimi invii",
+          // Verifica 1 (impostazioni, rilievo 6): la scelta cambia anche la chat lasciata aperta, e la riga lo dice.
+          eyebrow = if (ui.conversation == null) "Prossima chat" else "Questa chat · prossimi invii",
           subtitle = when {
             policy == null -> "Scegli un modello"
             else -> policy.identity.provider.label + " · " + (state.unavailable(policy.identity) ?: "Cambia modello")
@@ -107,7 +108,7 @@ internal fun ModelOverviewContent(state: AssistantSettingsUiState, ui: ChatUiSta
     }
     previous?.let {
       FluidListDivider()
-      FluidListRow(title = "Ultima risposta", leadingTile = false, leading = { ModelMark(it) }, subtitle = state.describe(it))
+      FluidListRow(title = "Ultima risposta", eyebrow = "In questa chat", leadingTile = false, leading = { ModelMark(it) }, subtitle = state.describe(it))
     }
   }
 }
