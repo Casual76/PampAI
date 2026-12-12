@@ -93,6 +93,12 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     // PA-08: prima di tutto il resto, cosi' anche le parole dell'engine dette senza Context sono in italiano.
     PampaiLanguage.install(this)
     super.onCreate()
+    // F12.pampai.6b2 (§ 10.1): il registro di «Leggi ad alta voce» nel logcat (tag AriaVoce), senza contenuto, solo in debug e prova.
+    if (BuildConfig.TEST_VARIANT) {
+      dev.pampa.pampai.core.assistant.voice.AriaVoiceLog.sink = { line ->
+        android.util.Log.i(dev.pampa.pampai.core.assistant.voice.AriaVoiceLog.TAG, line)
+      }
+    }
     // Prima di tutto l'avvio dei dati (PA-22), in background: copia di sicurezza, migrazione e
     // apertura del database girano li', su IO, una volta sola. La ricerca programmata legge il
     // database: parte solo quando i dati si possono usare. Se l'avvio fallisce aspetta il giro che

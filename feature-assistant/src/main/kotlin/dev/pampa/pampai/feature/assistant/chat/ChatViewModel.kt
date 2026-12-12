@@ -59,6 +59,7 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.appPackage
 import dev.pampa.pampai.core.assistant.tools.toolApp
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.voice.AriaVoiceLog
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -1024,6 +1025,8 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request)
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
+    silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
@@ -1064,6 +1067,8 @@ class ChatViewModel @Inject constructor(
     queuedAdmission.cancel()
     voicePreparation.cancel()
     if (changingConfigurations) retryClock.hold() else retryClock.cancel()
+    // D-3 (10/12): uscendo dall'app o spegnendo lo schermo la lettura si ferma; la rotazione no.
+    if (!changingConfigurations) silenceReading("uscita")
   }
 
   /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso; un conto in pausa riparte. */
@@ -1131,7 +1136,101 @@ class ChatViewModel @Inject constructor(
 
   fun cancelVoice() { voicePreparation.cancel(); runtime.cancelListening() }
 
-  fun stopSpeaking() = runtime.stopSpeaking()
+  /** «Zitta» nel campo: la voce si ferma, anche quella di «Leggi ad alta voce». */
+  fun stopSpeaking() {
+    runtime.stopSpeaking()
+    stopReading("campo")
+  }
+
+  // ---- F12.pampai.6b2 (§ 4) · «Leggi ad alta voce» -----------------------------------------------------------------------
+
+  private val readingFlow = MutableStateFlow<Long?>(null)
+
+  /**
+   * L'id della risposta che si sta leggendo ad alta voce, o null. Si mette con «Leggi»; si toglie alla fine della voce, con
+   * «Ferma» (tasto, menu, «Zitta»), con una domanda nuova, «Rigenera» o una variante, aprendo un'altra conversazione, con
+   * «Leggi» su un'altra risposta, uscendo dall'app (D-3; non nella rotazione), o se la voce non parte.
+   */
+  val reading: StateFlow<Long?> = readingFlow
+
+  /** La voce ha gia' parlato per la lettura di adesso: da qui un silenzio lungo vale come fine. */
+  private var readingStarted = false
+  private var readingWatch: kotlinx.coroutines.Job? = null
+  private var readingEnd: kotlinx.coroutines.Job? = null
+
+  /** Quanto aspettare che la voce parta ([READ_START_MS], [READ_START_CLOUD_MS]): le prove lo cambiano. */
+  internal var readingStartWait: suspend (Long) -> Unit = { delay(it) }
+
+  /**
+   * Quanto silenzio dopo una frase vale come fine: fra due frasi la voce del telefono (e piu' ancora quella cloud, che sintetizza
+   * la frase dopo) torna un attimo a «non parla» [O]. Le prove lo cambiano.
+   */
+  internal var readingPause: suspend () -> Unit = { delay(if (runtime.readsWithCloud) READ_END_CLOUD_MS else READ_END_MS) }
+
+  /** «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto. */
+  fun readAloud(message: Message) {
+    stopReading("altra")
+    val read = runtime.readAloud(message.text)
+    readingFlow.value = message.id
+    readingStarted = false
+    AriaVoiceLog.log("inizio risposta=${message.id} frasi=${read.sentences.size} codice_saltato=${read.codeBlocks}")
+    val wait = if (runtime.readsWithCloud) READ_START_CLOUD_MS else READ_START_MS
+    readingWatch = viewModelScope.launch {
+      readingStartWait(wait)
+      // La voce non e' partita (il motore che non si accende, la rete che non risponde): il tasto torna «Leggi».
+      if (!readingStarted && readingFlow.value == message.id) endReading("fermata motivo=altra")
+    }
+  }
+
+  /** «Ferma la lettura», dal tasto o dal menu. */
+  fun stopReading() {
+    if (readingFlow.value == null) return
+    runtime.stopSpeaking()
+    stopReading("tasto")
+  }
+
+  private fun stopReading(reason: String) {
+    if (readingFlow.value == null) return
+    endReading("fermata motivo=$reason")
+  }
+
+  private fun endReading(line: String) {
+    readingWatch?.cancel()
+    readingWatch = null
+    readingEnd?.cancel()
+    readingEnd = null
+    readingFlow.value = null
+    readingStarted = false
+    AriaVoiceLog.log(line)
+  }
+
+  init {
+    // F12.pampai.6b2 (§ 4.2) · La fine di «Leggi»: la voce ha parlato e poi tace per un po' (fra due frasi torna un attimo
+    // muta, e quel silenzio breve non e' la fine).
+    viewModelScope.launch {
+      runtime.speaking.collect { speaking ->
+        if (readingFlow.value == null) return@collect
+        if (speaking) {
+          readingStarted = true
+          readingEnd?.cancel()
+          readingEnd = null
+        } else if (readingStarted) {
+          readingEnd?.cancel()
+          readingEnd = launch {
+            readingPause()
+            if (readingFlow.value != null && !runtime.speaking.value) endReading("fine")
+          }
+        }
+      }
+    }
+  }
+
+  /** La voce si ferma per un'uscita dalla lettura che non passa dal runtime (un'altra conversazione, l'app che va dietro). */
+  private fun silenceReading(reason: String) {
+    if (readingFlow.value == null) return
+    runtime.stopSpeaking()
+    stopReading(reason)
+  }
 
   fun cancel() {
     val preparing = preparingVoice.value
@@ -1260,6 +1359,7 @@ class ChatViewModel @Inject constructor(
 
   fun newConversation() {
     retryClock.cancel()
+    silenceReading("altra")
     // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato, quindi non torna.
     tipAnchor.value = null
     val previousId = runtime.activeConversationId.value
@@ -1288,6 +1388,7 @@ class ChatViewModel @Inject constructor(
   fun open(conversationId: Long) {
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
+      silenceReading("altra")
       // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
       tipAnchor.value = null
     }
@@ -1402,6 +1503,7 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request)
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    silenceReading("domanda")
     return true
   }
 
@@ -1416,6 +1518,8 @@ class ChatViewModel @Inject constructor(
   fun regenerate(message: Message, override: ProviderOverride? = null): kotlinx.coroutines.Job {
     // Un tocco su «Riprova» (o «Rigenera», «Usa ‹servizio›») ferma il conto del riprovo da solo: parte adesso.
     retryClock.cancel()
+    // § 4.2 · «Rigenera» o una variante ferma «Leggi».
+    silenceReading("domanda")
     return regenerateNow(message, override)
   }
 
@@ -1556,6 +1660,18 @@ class ChatViewModel @Inject constructor(
       current is AssistantState.Failed && before?.isBusy == true -> AssistantTexts.failure(AriaFailures.classify(current), inChat = true)
       else -> null
     }
+
+    /** F12.pampai.6b2 (§ 4.2) · Quanto si aspetta che la voce del telefono parta, prima di rimettere «Leggi» [O]. */
+    internal const val READ_START_MS = 5_000L
+
+    /** Lo stesso con la voce cloud, che sintetizza dalla rete [O]. */
+    internal const val READ_START_CLOUD_MS = 15_000L
+
+    /** Il silenzio dopo una frase che vale come fine della lettura, con la voce del telefono [O]. */
+    internal const val READ_END_MS = 1_500L
+
+    /** Lo stesso con la voce cloud: la frase dopo si sintetizza in al piu' 4 s (`AriaSpeaker.CLOUD_TIMEOUT_MILLIS`) [O]. */
+    internal const val READ_END_CLOUD_MS = 4_500L
 
     /** D-4 (10/12) · Per quanto, dopo un `Error`, il tick d'inizio di un'attesa non suona. */
     internal const val ERROR_QUIET_MS = 300L

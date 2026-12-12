@@ -435,6 +435,16 @@ class AssistantRuntime @Inject constructor(
   /** Zittisce la lettura, senza toccare la domanda. */
   fun stopSpeaking() = speaker.stop()
 
+  /**
+   * F12.pampai.6b2 (§ 4.1) · «Leggi ad alta voce» dalla chat: la risposta [markdown] con la voce scelta nelle impostazioni (di
+   * serie quella del telefono), senza i blocchi di codice ([PlainText.reading]). Torna quante frasi e quanti blocchi saltati,
+   * per il registro `AriaVoce`; [speaking] dice quando parla.
+   */
+  fun readAloud(markdown: String): dev.pampa.pampai.core.assistant.voice.PlainText.Reading = speaker.readAloud(markdown)
+
+  /** F12.pampai.6b2 (§ 4.2) · La voce cloud e' quella scelta (la sintesi passa dalla rete): la lettura ci mette di piu' a partire. */
+  val readsWithCloud: Boolean get() = speaker.usesCloud()
+
   /** Torna al silenzio: dopo una risposta letta, un errore visto, una card chiusa. */
   fun reset() {
     synchronized(lock) { if (!stateFlow.value.isBusy) stateFlow.value = AssistantState.Idle }

@@ -46,6 +46,8 @@ import dev.antigravity.fluidengine.ui.fluid.icons.ExpandMore
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.icons.MoreHoriz
 import dev.antigravity.fluidengine.ui.fluid.icons.Share
+import dev.antigravity.fluidengine.ui.fluid.icons.Stop
+import dev.antigravity.fluidengine.ui.fluid.icons.VolumeUp
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.db.Message
@@ -93,6 +95,12 @@ internal class AnswerActions(
   val onSelectText: (Message) -> Unit = {},
   /** F12.pampai.6b2 (§ 1.2) · La chat ha almeno una risposta finita: «Condividi» c'e'. */
   val canShare: Boolean = true,
+  /** F12.pampai.6b2 (§ 4) · La risposta che si sta leggendo ad alta voce (`ChatViewModel.reading`), o null. */
+  val reading: Long? = null,
+  /** «Leggi ad alta voce». */
+  val onRead: (Message) -> Unit = {},
+  /** «Ferma la lettura». */
+  val onStopReading: () -> Unit = {},
 )
 
 /**
@@ -224,8 +232,13 @@ internal fun askableProviders(ready: List<ProviderId>, settings: AiSettings, cat
  */
 internal fun answerMenu(message: Message, actions: AnswerActions): List<FluidContextAction> = listOf(
   FluidContextAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) },
+  readAction(message, actions).let { (label, run) -> FluidContextAction(label, if (actions.reading == message.id) FluidIcons.Stop else FluidIcons.VolumeUp, onClick = run) },
   FluidContextAction(SELECT_TEXT_LABEL, Icons.Rounded.SelectAll) { actions.onSelectText(message) },
 )
+
+/** «Leggi ad alta voce», o «Ferma la lettura» se si sta leggendo [message]: l'etichetta e cosa fa. */
+internal fun readAction(message: Message, actions: AnswerActions): Pair<String, () -> Unit> =
+  if (actions.reading == message.id) STOP_READING_LABEL to actions.onStopReading else READ_LABEL to { actions.onRead(message) }
 
 /**
  * F12.pampai.6b2 (§ 1.4) · Le azioni di TalkBack di ogni risposta finita, anche senza la riga: chi usa TalkBack non deve
@@ -241,6 +254,7 @@ internal fun answerAccessibilityActions(
   if (hasText) {
     add(CustomAccessibilityAction(COPY_LABEL) { actions.onCopy(message); true })
     add(CustomAccessibilityAction(COPY_PLAIN_LABEL) { actions.onCopyPlain(message); true })
+    readAction(message, actions).let { (label, run) -> add(CustomAccessibilityAction(label) { run(); true }) }
   }
   if (regenerable && !actions.locked) add(CustomAccessibilityAction(REGENERATE_LABEL) { openRegenerate(); true })
   if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
@@ -293,6 +307,16 @@ private fun AnswerButtons(
     val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
     val hasText = text.isNotBlank()
     if (hasText) AnswerAction(FluidIcons.ContentCopy, COPY_LABEL, { actions.onCopy(message) }, modifier = Modifier.testTag(COPY_TAG))
+    // § 4.2 · «Leggi» diventa «Ferma» per la risposta che si sta leggendo. Su una risposta da riprovare non c'e' (sta nel menu).
+    if (hasText && !retry) {
+      val readingThis = actions.reading == message.id
+      AnswerAction(
+        if (readingThis) FluidIcons.Stop else FluidIcons.VolumeUp,
+        if (readingThis) STOP_READING_LABEL else READ_LABEL,
+        { if (readingThis) actions.onStopReading() else actions.onRead(message) },
+        modifier = Modifier.testTag(READ_TAG),
+      )
+    }
     when {
       retry -> RetryAction(message, answering, actions)
       !local -> RegenerateMenuButton({ regenerateMenu(message, answering, actions) }, enabled = !actions.locked)
@@ -352,9 +376,12 @@ internal const val REGENERATE_LABEL = "Rigenera: apre le varianti"
 internal const val SHARE_LABEL = "Condividi"
 internal const val MORE_LABEL = "Altre azioni"
 internal const val SELECT_TEXT_LABEL = "Seleziona testo"
+internal const val READ_LABEL = "Leggi ad alta voce"
+internal const val STOP_READING_LABEL = "Ferma la lettura"
 
 internal const val ANSWER_ACTIONS_TAG = "chat-answer-actions"
 internal const val COPY_TAG = "chat-answer-copy"
 internal const val REGENERATE_TAG = "chat-answer-regenerate"
 internal const val SHARE_TAG = "chat-answer-share"
 internal const val MORE_TAG = "chat-answer-more"
+internal const val READ_TAG = "chat-answer-read"

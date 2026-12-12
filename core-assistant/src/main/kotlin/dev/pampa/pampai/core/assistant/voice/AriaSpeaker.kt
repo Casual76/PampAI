@@ -150,6 +150,28 @@ class AriaSpeaker @Inject constructor(
     }
   }
 
+  /**
+   * F12.pampai.6b2 (§ 4.1) · «Leggi ad alta voce»: la voce si azzera ([restart]) e legge le frasi di [PlainText.reading],
+   * **senza ripassare da [PlainText.advance]** (che riprenderebbe il testo da [PlainText.of], col codice): ogni blocco di
+   * codice e' gia' una frase sola. La voce e' quella delle impostazioni, come per le risposte a voce.
+   */
+  fun readAloud(markdown: String): PlainText.Reading {
+    restart()
+    val reading = PlainText.reading(markdown)
+    val asked = epoch.get()
+    scope.launch {
+      if (asked != epoch.get()) return@launch
+      // Il testo intero e' gia' «letto»: una risposta a voce che arrivasse dopo riparte da capo, non da meta' di questo.
+      spoken = ""
+      val cloud = if (cloudBroken) null else cloudFor(ttsEngine.value, "it")
+      if (cloud == null) reading.sentences.forEach { speakSystem(it, asked) } else reading.sentences.forEach { enqueueCloud(cloud, it, "it", asked) }
+    }
+    return reading
+  }
+
+  /** F12.pampai.6b2 (§ 4.2) · La voce scelta passa dalla rete (cloud): la lettura puo' metterci qualche secondo a partire. */
+  fun usesCloud(): Boolean = cloudAllowed.value && cloudFor(ttsEngine.value, "it") != null
+
   /** Legge un testo intero subito (la conferma a voce). */
   fun speakNow(text: String) {
     restart()

@@ -53,6 +53,36 @@ object PlainText {
 
   private val ChipMarker = Regex("\\[\\[[^\\]]*]]")
 
+  /** F12.pampai.6b2 (§ 4.1) · La frase che prende il posto di ogni blocco di codice in «Leggi ad alta voce» [O]. */
+  const val CODE_SENTENCE = "Qui c'è un blocco di codice, lo trovi nella chat."
+
+  /** Il testo da leggere ad alta voce: [text], le sue [sentences] e quanti blocchi di codice sono stati saltati. */
+  data class Reading(val text: String, val sentences: List<String>, val codeBlocks: Int)
+
+  /** Come [reading], solo il testo. */
+  fun forReading(markdown: String): String = reading(markdown).text
+
+  /**
+   * F12.pampai.6b2 (§ 4.1) · Il testo per «Leggi ad alta voce»: come [of] (formule riscritte, Markdown via, tabelle riga per
+   * riga, link col solo nome), ma **ogni blocco di codice diventa una frase sola** ([CODE_SENTENCE]): il codice letto ad alta
+   * voce e' rumore, e la persona lo trova nella chat. Il codice in linea si legge (e' corto: un comando, un nome).
+   */
+  fun reading(markdown: String): Reading {
+    var blocks = 0
+    val out = StringBuilder()
+    MarkdownCode.segments(MathText.rewrite(markdown)).forEach { segment ->
+      if (segment.kind == MarkdownCode.Kind.FENCE) {
+        blocks++
+        // Un blocco e' un paragrafo suo, staccato da quello che c'era prima e dopo.
+        out.append("\n\n").append(CODE_SENTENCE).append("\n\n")
+      } else {
+        out.append(segment.text)
+      }
+    }
+    val text = of(out.toString())
+    return Reading(text, sentencesFrom(text, 0, final = true).first, blocks)
+  }
+
   /** Fine di frase: punto, punto esclamativo, interrogativo o a capo, seguiti da spazio o fine. */
   val SENTENCE_END = Regex("[.!?…]+(?=\\s|$)|\\n")
 

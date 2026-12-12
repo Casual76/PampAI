@@ -82,7 +82,8 @@ class StopGuardLookTest {
     rule.mainClock.advanceTimeBy(SENT_HOLD_MS + 200)
     assertTrue("Aria al lavoro: Stop", shows("Ferma"))
     ui = ui.copy(live = null)
-    rule.mainClock.advanceTimeBy(1_000)
+    // Lo Stop tenuto dopo l'invio dura al piu' SENT_HOLD_MS da quando la preparazione finisce: passato quel tetto non resta.
+    rule.mainClock.advanceTimeBy(SENT_HOLD_MS * 2)
     // Aria ha finito: lo Stop tenuto dopo l'invio non resta (torna il tasto di sempre: il microfono, o Invia).
     assertFalse("Aria ha finito: niente Stop", shows("Ferma"))
     assertTrue(shows("Parla") || shows("Invia"))

@@ -224,6 +224,8 @@ fun ChatRoute(
   val canShare = remember(state.messages) { state.messages.any { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.DONE && it.text.isNotBlank() } }
   // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43).
   var selecting by remember { mutableStateOf<Message?>(null) }
+  // § 4.2 · La risposta che si sta leggendo ad alta voce: il suo tasto diventa «Ferma».
+  val reading by viewModel.reading.collectAsStateWithLifecycle()
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
   // restano lo stesso oggetto (altrimenti ogni item della lista si ricomporrebbe per niente).
   val currentOnChip by rememberUpdatedState(onChip)
@@ -248,7 +250,7 @@ fun ChatRoute(
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
   val versionsLocked = state.live?.isBusy == true
-  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked) {
+  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading) {
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
@@ -267,6 +269,9 @@ fun ChatRoute(
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
       onSelectText = { message -> selecting = message },
       canShare = canShare,
+      reading = reading,
+      onRead = viewModel::readAloud,
+      onStopReading = viewModel::stopReading,
       locked = locked,
       versionsLocked = versionsLocked,
       onOpenKeys = { currentOnOpenKeys() },

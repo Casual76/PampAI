@@ -97,7 +97,7 @@ class AnswerActionsTest {
     assertTrue("nessuna riga a riposo", rows().isEmpty())
     assertTrue("le frecce delle versioni restano", rule.onAllNodes(hasText("2", substring = true) and hasText("/", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
     tapAnswer("Seconda risposta")
-    assertEquals(listOf(COPY_LABEL, REGENERATE_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
+    assertEquals(listOf(COPY_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
   }
 
   @Test
@@ -162,6 +162,7 @@ class AnswerActionsTest {
     rule.onNodeWithText("Prima risposta", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
     rule.waitForIdle()
     rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
+    rule.onNodeWithText(READ_LABEL).assertExists()
     rule.onNodeWithText(SELECT_TEXT_LABEL).assertExists()
     assertTrue(rows().isEmpty())
   }
@@ -191,7 +192,7 @@ class AnswerActionsTest {
       .map { node -> node.config[SemanticsActions.CustomActions].map { it.label } }
       .filter { COPY_PLAIN_LABEL in it }
     assertEquals("su tutte e due le risposte", 2, labels.size)
-    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, REGENERATE_LABEL, SHARE_LABEL, SELECT_TEXT_LABEL))) }
+    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, SELECT_TEXT_LABEL))) }
   }
 
   /** § 9.1.6 · DC-4 e DC-3: nessun pollice e nessun «Pensa di più», nella pagina e nei menu aperti. */
@@ -257,7 +258,7 @@ class AnswerActionsTest {
     f.runs.value = listOf(localRun(101))
     show(f)
     tapAnswer("Timer di 10 minuti")
-    assertEquals(listOf(COPY_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
+    assertEquals(listOf(COPY_LABEL, READ_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
   }
 
   @Test
