@@ -473,6 +473,8 @@ private fun Home(
     onOpenMemory = { navController.navigate(Routes.Memory) },
     onOpenKeys = { navController.openSettingsSection("chiavi") },
     onOpenModels = { navController.openSettingsSection("modelli") },
+    // Sul telefono «Conversazioni» e' una pagina: la chat ci va dietro come dietro al cassetto, e il riprovo aspetta.
+    pausedBehind = { navController.currentDestination?.route == Routes.History },
     viewModel = chat,
   )
 }

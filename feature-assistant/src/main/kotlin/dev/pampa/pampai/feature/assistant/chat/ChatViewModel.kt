@@ -990,7 +990,9 @@ class ChatViewModel @Inject constructor(
   /**
    * La chat va dietro (l'app esce, un'altra pagina, la chat si ricrea). Giro 1 (Opus 1, Sonnet 1): con
    * [changingConfigurations] (rotazione, tema chiaro/scuro, finestra allargata) il conto del riprovo da solo si mette in
-   * pausa e riparte quando la chat torna davanti; solo un'uscita vera lo ferma.
+   * pausa e riparte quando la chat torna davanti; solo un'uscita vera lo ferma. Verifica 1 (chat, rilievo 1): vale lo
+   * stesso per la pagina «Conversazioni» del telefono, che fa le veci del cassetto; sceglierci un'altra chat o «Nuova chat»
+   * il conto lo ferma ([open], [newConversation]).
    */
   fun onChatHidden(changingConfigurations: Boolean = false) {
     chatVisible = false

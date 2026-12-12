@@ -128,8 +128,10 @@ internal fun ContextRing(
   context: ContextEstimate,
   modifier: Modifier = Modifier,
   composer: () -> Rect? = { null },
+  /** La chat aperta: se cambia, il pannello si chiude (verifica 1, chat, rilievo 3). */
+  resetKey: Any? = null,
 ) {
-  var open by remember { mutableStateOf(false) }
+  var open by remember(resetKey) { mutableStateOf(false) }
   var bounds by remember { mutableStateOf<Rect?>(null) }
   val spoken = ContextRingText.spoken(context)
   Box(

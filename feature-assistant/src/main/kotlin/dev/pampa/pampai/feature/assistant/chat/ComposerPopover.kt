@@ -59,7 +59,9 @@ internal fun <T : Any> ComposerPopover(
     val side = minOf(button.width, button.height) * 0.5f
     val left = button.center.x - side / 2f
     val below = bar.bottom + gap
-    val above = (if (bar.top - safeTop >= 2 * button.height) bar.top else button.top) - gap
+    // Verifica 1 (chat, rilievo 2): sempre sopra la barra intera, mai sopra il «+» in fondo alla riga. In orizzontale con la
+    // tastiera aperta e quattro righe di bozza lo spazio e' poco: il pannello si accorcia e scorre, la bozza resta in vista.
+    val above = bar.top - gap
     val belowSpace = visibleBottom - below - 2 * gap
     val aboveSpace = above - safeTop
     if (belowSpace >= aboveSpace && belowSpace >= 2 * button.height && below + side <= (screen - nav) / 2f) {

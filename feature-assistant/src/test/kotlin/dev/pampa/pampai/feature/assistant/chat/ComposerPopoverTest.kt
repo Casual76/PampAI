@@ -15,6 +15,7 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.graphics.asAndroidBitmap
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.KeyState
@@ -42,20 +43,29 @@ class ComposerPopoverTest {
   private val draft = ComposerState("E per il ritorno?")
   private var sent = 0
   private var plugin: String? = null
+  private val chat = androidx.compose.runtime.mutableStateOf<ChatUiState?>(null)
+  private val raised = androidx.compose.runtime.mutableIntStateOf(0)
+  private var inputModes: androidx.compose.ui.input.InputModeManager? = null
+  private var send: suspend (String) -> Boolean = { sent++; true }
+
+  private fun chatState(id: Long, dark: Boolean = false) = ChatUiState(
+    conversation = ChatVmFixture.conversation(id),
+    messages = listOf(ChatVmFixture.question(1L).copy(conversationId = id)),
+    settings = AiSettings(enabled = true),
+    keys = mapOf(ProviderId.GEMINI to KeyState(true, 1L)),
+    context = ContextEstimate(32_000, 128_000, measured = !dark),
+  )
 
   private fun show(dark: Boolean = false, scale: Float = 1f, reduced: Boolean = false, lift: Int = 0) {
-    val state = ChatUiState(
-      conversation = ChatVmFixture.conversation(1L),
-      messages = listOf(ChatVmFixture.question(1L)),
-      settings = AiSettings(enabled = true),
-      keys = mapOf(ProviderId.GEMINI to KeyState(true, 1L)),
-      context = ContextEstimate(32_000, 128_000, measured = !dark),
-    )
+    chat.value = chatState(1L, dark)
+    raised.intValue = lift
     rule.setContent {
+      val state = requireNotNull(chat.value)
       val density = LocalDensity.current
       CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) {
         PampaiTheme(EngineSettings(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT, dynamicColorEnabled = false)) {
           val host = rememberFluidGlassModalHostState()
+          inputModes = androidx.compose.ui.platform.LocalInputModeManager.current
           val backdrop = rememberGlassBackdrop()
           CompositionLocalProvider(
             LocalFluidGlassModalHostState provides host,
@@ -70,11 +80,11 @@ class ComposerPopoverTest {
                   Spacer(Modifier.height(24.dp))
                   Text("A che ora parti?", style = MaterialTheme.typography.bodyLarge)
                 }
-                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = lift.dp).padding(horizontal = 12.dp, vertical = 20.dp)) {
+                Box(Modifier.align(Alignment.BottomCenter).padding(bottom = raised.intValue.dp).padding(horizontal = 12.dp, vertical = 20.dp)) {
                   Composer(
                     backdrop, state, draft,
                     model = ComposerModel(plugins = listOf(PluginOption("viaggio", "Viaggio", "Spostamenti e percorsi"))),
-                    actions = ComposerActions(onSend = { sent++; true }, onPlugin = { plugin = it }),
+                    actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it }),
                   )
                 }
               }
@@ -104,7 +114,7 @@ class ComposerPopoverTest {
     assertFalse("la pagina sotto rimane accessibile", SemanticsProperties.HideFromAccessibility in page.config)
     rule.onNodeWithText("E per il ritorno?", useUnmergedTree = true).assertIsDisplayed()
     rule.onNodeWithContentDescription("Invia").assertIsDisplayed()
-    rule.onNodeWithContentDescription("Allega o scegli").assertIsDisplayed()
+    rule.onNode(hasContentDescription(PLUS_LABEL) or hasContentDescription(PLUS_CLOSE_LABEL)).assertIsDisplayed()
     assertEquals("E per il ritorno?", draft.text)
     assertEquals(0, sent)
   }
@@ -229,5 +239,149 @@ class ComposerPopoverTest {
     capture("contesto-grande")
     back()
     assertPageVisible()
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 2) · In orizzontale con la tastiera aperta e quattro righe di bozza la barra arriva in alto: sopra
+   * resta meno di due tasti. Il pannello non scende piu' sopra il «+» (cioe' sulla bozza): si accorcia sopra la barra e scorre.
+   * Robolectric non ha la tastiera: la barra si alza a mano finche' il suo bordo e' a 100 dp dall'alto.
+   */
+  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
+  fun keyboardRaisedDraftStaysVisibleUnderShortenedPanel() {
+    draft.text = "Prima riga\nSeconda riga\nTerza riga\nQuarta riga"
+    show(lift = 0)
+    fun bar() = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    val density = rule.density.density
+    val top = bar().top / density
+    rule.runOnIdle { raised.intValue = (top - 100f).toInt() }
+    rule.waitForIdle()
+    val raisedBar = bar()
+    assertTrue("barra alzata: ${raisedBar.top / density} dp", raisedBar.top / density in 95f..105f)
+    for (open in listOf<() -> Unit>(
+      { rule.onNodeWithContentDescription("Allega o scegli").performClick() },
+      { rule.onNodeWithTag(ContextRingTag).performClick() },
+    )) {
+      open()
+      rule.waitForIdle()
+      val panel = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+      capture("tastiera-${panel.height.toInt()}")
+      assertTrue("pannello $panel, barra $raisedBar", panel.bottom <= raisedBar.top + 1f)
+      rule.onNodeWithText("Quarta riga", substring = true, useUnmergedTree = true).assertIsDisplayed()
+      back()
+    }
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
+  }
+
+  /** Verifica 1 (chat, rilievo 3) · Il pannello del contesto e il menu del «+» sono della chat aperta: se cambia, si chiudono. */
+  @Test fun panelsCloseWhenTheChatChanges() {
+    show()
+    rule.onNodeWithTag(ContextRingTag).performClick()
+    rule.onNodeWithText("25%", substring = true).assertIsDisplayed()
+    rule.runOnIdle { chat.value = chatState(2L) }
+    rule.waitForIdle()
+    rule.onNodeWithText("25%", substring = true).assertDoesNotExist()
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    rule.runOnIdle { chat.value = chatState(3L) }
+    rule.waitForIdle()
+    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 5) · A menu aperto il «+» dice che chiude il menu, e con la tastiera fisica Tab dal «+» entra nel
+   * menu (il contenuto vive nell'host alla radice e altrimenti arriverebbe per ultimo).
+   */
+  @Test fun plusSaysItClosesAndTabEntersTheMenu() {
+    show()
+    rule.onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    rule.onNodeWithContentDescription("Allega o scegli").assertDoesNotExist()
+    val plus = rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL)
+    plus.assertIsDisplayed()
+    // La tastiera fisica: il fuoco sul «+» (in modo tastiera, come dopo un Tab), poi Tab entra nel menu.
+    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
+    rule.runOnIdle { requireNotNull(inputModes).requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
+    plus.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+    plus.assertIsFocused()
+    // Il pannello parallelo ha una finestra sua: i tasti vanno alla radice della pagina, dove sta il fuoco.
+    val page = rule.onAllNodes(isRoot()).onFirst()
+    page.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Tab) }
+    rule.waitForIdle()
+    rule.onNode(isFocused() and (hasText("Fotocamera") or hasAnyDescendant(hasText("Fotocamera"))), useUnmergedTree = true)
+      .assertExists()
+    plus.performClick()
+    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
+    rule.onNodeWithContentDescription("Allega o scegli").assertIsDisplayed()
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 7) · Due tocchi rapidi su Invio: il secondo cade sullo Stop comparso al suo posto e non annulla la
+   * domanda appena partita. Passati STOP_GUARD_MS lo Stop torna a fermare.
+   */
+  @Test fun quickSecondTapOnSendDoesNotStopTheQuestion() {
+    val gate = kotlinx.coroutines.CompletableDeferred<Boolean>()
+    var cancelled = 0
+    send = {
+      sent++
+      try { gate.await() } catch (e: kotlinx.coroutines.CancellationException) { cancelled++; throw e }
+    }
+    show()
+    val target = rule.onNodeWithTag("aria-final-action", useUnmergedTree = true)
+    target.performClick()
+    rule.waitForIdle()
+    assertEquals(1, sent)
+    target.performClick()
+    rule.waitForIdle()
+    assertEquals("il secondo tocco ravvicinato non ferma", 0, cancelled)
+    org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(STOP_GUARD_MS + 50))
+    target.performClick()
+    rule.waitForIdle()
+    assertEquals("dopo la pausa lo Stop ferma davvero", 1, cancelled)
+    assertEquals(1, sent)
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 4) · Con qualcosa da inviare tutta la barra prende la tinta dell'accento (16%), anche coi soli
+   * allegati; svuotata torna neutra. Si legge il colore della capsula vicino al bordo basso, lontano da testo e tasti.
+   */
+  @Test fun wholeBarTintsWhenThereIsSomethingToSend() {
+    draft.text = ""
+    show(reduced = true)
+    fun sample(): FloatArray {
+      val file = File(System.getenv("SCREENSHOT_DIR") ?: "build/screenshots", "aria-tinta-${System.nanoTime()}.png")
+      file.parentFile?.mkdirs()
+      rule.onNodeWithTag("aria-composer").captureRoboImage(file.absolutePath)
+      val image = requireNotNull(android.graphics.BitmapFactory.decodeFile(file.absolutePath))
+      file.delete()
+      val sum = FloatArray(3)
+      var n = 0
+      for (y in image.height - 7 until image.height - 3) for (x in (image.width * 0.35f).toInt() until (image.width * 0.45f).toInt()) {
+        val c = image.getPixel(x, y)
+        sum[0] += (c shr 16 and 0xFF).toFloat(); sum[1] += (c shr 8 and 0xFF).toFloat(); sum[2] += (c and 0xFF).toFloat(); n++
+      }
+      return FloatArray(3) { sum[it] / n }
+    }
+    fun distance(a: FloatArray, b: FloatArray) = kotlin.math.sqrt((0..2).sumOf { ((a[it] - b[it]) * (a[it] - b[it])).toDouble() })
+    val empty = sample()
+    // Il testo si scrive nello stato e non col dito: col campo a fuoco il cursore lampeggia e la cattura non trova mai la quiete.
+    rule.runOnIdle { draft.text = "Da mandare" }
+    rule.waitForIdle()
+    val text = sample()
+    rule.runOnIdle { draft.text = "" }
+    rule.runOnIdle {
+      chat.value = requireNotNull(chat.value).copy(attachments = listOf(
+        dev.pampa.pampai.core.assistant.attachments.PendingAttachment(
+          dev.pampa.pampai.core.assistant.db.AttachmentKind.IMAGE, "image/png", "foto-di-prova.png", ByteArray(4))))
+    }
+    rule.waitForIdle()
+    val attachments = sample()
+    rule.runOnIdle { chat.value = requireNotNull(chat.value).copy(attachments = emptyList()) }
+    rule.waitForIdle()
+    val cleared = sample()
+    assertTrue("il testo cambia la barra: ${empty.toList()} → ${text.toList()}", distance(empty, text) > 6.0)
+    assertTrue("i soli allegati la tingono come il testo: ${attachments.toList()}", distance(attachments, text) < distance(attachments, empty))
+    assertTrue("svuotata torna neutra: ${cleared.toList()}", distance(cleared, empty) < 2.0)
   }
 }

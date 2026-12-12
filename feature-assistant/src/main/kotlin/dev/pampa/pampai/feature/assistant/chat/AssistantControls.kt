@@ -25,11 +25,26 @@ import dev.pampa.pampai.feature.assistant.theme.ModelMark
 /** Shared picker anchor. The caller owns catalog, selection and menu presentation. */
 @Composable
 internal fun AssistantModelControl(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, backdrop: GlassBackdropState? = null, compact: Boolean = false, identity: ExactModel? = null) {
-  Row(modifier.fillMaxWidth().heightIn(min = if (compact) FluidMetrics.GlassButtonLens else 48.dp)
+  // Verifica 1 (rilievo 6 della chat, 8 delle impostazioni): nella barra in alto il disegno resta alto come i tasti di vetro
+  // (46 dp), ma il tocco e il nodo di TalkBack sono di 48 dp, un dp in piu' sopra e sotto.
+  if (compact) {
+    Box(modifier.fillMaxWidth().requiredHeightIn(min = 48.dp)
+      .semantics { contentDescription = "Modello: $label" }
+      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f), contentAlignment = Alignment.Center) {
+      ModelControlRow(label, Modifier.fillMaxWidth().heightIn(min = FluidMetrics.GlassButtonLens), backdrop, compact = true, identity)
+    }
+    return
+  }
+  ModelControlRow(label, modifier.fillMaxWidth().heightIn(min = 48.dp)
+    .semantics { contentDescription = "Modello: $label" }
+    .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f), backdrop, compact = false, identity)
+}
+
+@Composable
+private fun ModelControlRow(label: String, modifier: Modifier, backdrop: GlassBackdropState?, compact: Boolean, identity: ExactModel?) {
+  Row(modifier
     .then(if (backdrop != null) Modifier.glassSurface(state = backdrop, tint = GlassDefaults.barTint(),
       shape = ContinuousCornerShape(FluidRadius.Control), role = GlassRole.Interactive) else Modifier)
-    .semantics { contentDescription = "Modello: $label" }
-    .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f)
     .padding(horizontal = if (compact) 6.dp else 12.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
     if (identity != null) {
       ModelMark(identity, if (compact) 22.dp else 28.dp)

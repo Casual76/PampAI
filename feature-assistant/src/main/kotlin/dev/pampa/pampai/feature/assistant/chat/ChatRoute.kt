@@ -121,6 +121,11 @@ fun ChatRoute(
   onOpenKeys: () -> Unit = onOpenSettings,
   /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
   onOpenModels: () -> Unit = onOpenSettings,
+  /**
+   * Verifica 1 (chat, rilievo 1) · Vero quando la chat va dietro alla pagina «Conversazioni» del telefono: come il cassetto
+   * del tablet, il riprovo da solo si mette in pausa e riparte tornando con Indietro, invece di fermarsi.
+   */
+  pausedBehind: () -> Boolean = { false },
   viewModel: ChatViewModel = hiltViewModel(),
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
@@ -135,11 +140,12 @@ fun ChatRoute(
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val context = LocalContext.current
   val preparationLifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current
+  val behind by androidx.compose.runtime.rememberUpdatedState(pausedBehind)
   androidx.compose.runtime.DisposableEffect(viewModel, preparationLifecycle, context) {
     // Giro 1 (Opus 1, Sonnet 1): l'app non dichiara `configChanges`, quindi una rotazione (o il tema, o la finestra allargata
     // sul Tab) ricrea l'attivita'. Quella non e' un'uscita dalla chat: il conto del riprovo da solo resta, in pausa.
     val activity = context.findActivity()
-    val changing = { activity?.isChangingConfigurations == true }
+    val changing = { activity?.isChangingConfigurations == true || behind() }
     val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
       if (event == androidx.lifecycle.Lifecycle.Event.ON_STOP) viewModel.onChatHidden(changing())
     }
@@ -375,7 +381,7 @@ fun ChatRoute(
               priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
             ) {
               ExactModelControl(selection, state.conversation?.id, state.catalogues,
-                inToolbar = true, onManageModels = { currentOnOpenModels() })
+                inToolbar = true, onManageModels = { currentOnOpenModels() }, settings = state.settings)
             }
           }
         },

@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.boundsInRoot
@@ -242,7 +243,11 @@ internal fun Composer(
     if (saved && uri != null) actions.onAttach(uri)
     cameraUri = null
   }
-  var plusPage by remember(composer) { mutableStateOf<PlusPage?>(null) }
+  // Il menu e il pannello del contesto sono della chat aperta: se cambia (una notifica, «Ultima»), si chiudono.
+  val chatKey = state.conversation?.id
+  var plusPage by remember(composer, chatKey) { mutableStateOf<PlusPage?>(null) }
+  // Verifica 1 (chat, rilievo 5): con la tastiera, Tab dal «+» aperto entra nel menu invece di saltarlo fino alla fine.
+  val menuFocus = remember { androidx.compose.ui.focus.FocusRequester() }
   var composerRect by remember { mutableStateOf<Rect?>(null) }
   var plusRect by remember { mutableStateOf<Rect?>(null) }
   val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
@@ -311,15 +316,18 @@ internal fun Composer(
       )
       FluidGlassIconButton(
         size = 48.dp, backdrop = controlBackdrop,
-        modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() },
+        modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() }
+          .focusProperties { if (plusPage == PlusPage.Main) next = menuFocus },
         onClick = { plusPage = if (plusPage == null) PlusPage.Main else null },
       ) {
-        Icon(Icons.Rounded.Add, "Allega o scegli", Modifier.size(22.dp).graphicsLayer { rotationZ = angle.value })
+        // A menu aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
+        Icon(Icons.Rounded.Add, if (plusPage == null) PLUS_LABEL else PLUS_CLOSE_LABEL,
+          Modifier.size(22.dp).graphicsLayer { rotationZ = angle.value })
       }
     },
     chips = {
       contextForRing(state)?.let { context ->
-        ContextRing(context, composer = { composerRect })
+        ContextRing(context, composer = { composerRect }, resetKey = chatKey)
       }
     },
     voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
@@ -356,9 +364,14 @@ internal fun Composer(
       onNewChat = { plusPage = null; actions.onNewChat() },
       onTemporary = { plusPage = null; actions.onToggleTemporary() },
       onPlugin = { id -> plusPage = null; actions.onPlugin(id) },
+      firstFocus = menuFocus,
     )
   }
 }
+
+/** L'etichetta del «+» chiuso e quella dello stesso tasto a menu aperto. */
+internal const val PLUS_LABEL = "Allega o scegli"
+internal const val PLUS_CLOSE_LABEL = "Chiudi il menu Allega o scegli"
 
 /**
  * La riga della voce della chat: le parole parziali si raccolgono **qui**, non in cima alla pagina.

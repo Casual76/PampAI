@@ -13,7 +13,9 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.navigation.compose.rememberNavController
 import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
@@ -99,6 +101,14 @@ class ChatPageTest {
     val bounds = anchor.fetchSemanticsNode().boundsInRoot
     val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     assertTrue("modello in alto a destra", bounds.center.x > field.center.x && bounds.bottom < field.top / 3)
+    // Verifica 1 (chat, rilievo 6): il comando e' alto 48 dp, e un tocco nel dp sopra il disegno di 46 dp lo apre gia'.
+    val layout = anchor.fetchSemanticsNode().size
+    assertTrue("altezza ${layout.height / rule.density.density} dp", layout.height / rule.density.density >= 47.9f)
+    anchor.performTouchInput { click(androidx.compose.ui.geometry.Offset(center.x, 1f)) }
+    rule.onNodeWithText("Tutti i modelli").assertIsDisplayed()
+    rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Tutti i modelli").assertDoesNotExist()
     anchor.performClick()
     rule.onNodeWithText("Tutti i modelli").assertIsDisplayed()
     if (shots != null) rule.onRoot().captureRoboImage(File(shots, "aria-menu.png").absolutePath)
@@ -407,4 +417,123 @@ class ChatPageTest {
 
   private fun context() = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
 
+
+  /** La pila Home → Conversazioni / Impostazioni di PampaiRoot, con la chat vera nella Home. */
+  private fun mountWithPages(f: ChatVmFixture): () -> androidx.navigation.NavHostController {
+    lateinit var nav: androidx.navigation.NavHostController
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          nav = rememberNavController()
+          FluidNavHost(navController = nav, startDestination = Routes.Home) {
+            composable(Routes.Home) {
+              ChatRoute(0.dp, rememberChatBackdrops(), onChip = {}, onOpenMenu = { nav.navigate(Routes.History) },
+                onOpenSettings = { nav.navigate(Routes.Settings) },
+                pausedBehind = { nav.currentDestination?.route == Routes.History }, viewModel = f.vm)
+            }
+            composable(Routes.History) {
+              PhoneHistoryPage("", {}, onBack = { nav.popBackStack() },
+                onNewChat = { f.vm.newConversation(); nav.popBackStack() }, menu = { emptyList() }) {}
+            }
+            composable(Routes.Settings) { androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier) }
+          }
+        }
+      }
+    }
+    rule.waitForIdle()
+    return { nav }
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 4) · Dalla pagina «Conversazioni» si sceglie un'altra chat (come fa `finish { chat.open(id) }` in
+   * PampaiRoot): la bozza della chat lasciata non passa e si apre quella scelta.
+   */
+  @Test
+  fun otherChatFromHistoryOpensItWithoutTheDraft() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.messages.value = conversation(1)
+    val nav = mountWithPages(f)
+    rule.onNode(hasSetTextAction()).performTextInput("Bozza della chat 1")
+    rule.onNodeWithContentDescription("Conversazioni").performClick()
+    rule.waitForIdle()
+    assertEquals(Routes.History, nav().currentDestination?.route)
+    rule.runOnIdle {
+      f.vm.open(2L)
+      f.showConversation(2L)
+      nav().popBackStack()
+    }
+    rule.waitForIdle()
+    io.mockk.verify { f.runtime.selectConversation(2L) }
+    rule.onNodeWithText("Bozza della chat 1", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithTag("aria-composer").assertIsDisplayed()
+    assertTrue(f.submitted.isEmpty())
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 4) · Il giro vero: si comincia a modificare l'ultima domanda, si aprono le impostazioni e si torna
+   * con Indietro. Resta una modifica (la pillola «Modifico il messaggio») e l'invio e' una correzione, non una domanda nuova.
+   */
+  @Test
+  fun editingSurvivesARealTripToSettings() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = listOf(
+      ChatVmFixture.question(100, "Domanda da correggere").copy(version = dev.pampa.pampai.core.assistant.db.Version(1, 2, null, 4L)),
+      ChatVmFixture.answer(101, 100, "Risposta di prova."),
+    )
+    val nav = mountWithPages(f)
+    rule.onNodeWithTag(EDIT_QUESTION_TAG).performClick()
+    rule.onNodeWithText("Modifico il messaggio", useUnmergedTree = true).assertExists()
+    rule.onNode(hasSetTextAction()).performTextReplacement("Domanda corretta")
+    rule.runOnIdle { nav().navigate(Routes.Settings) }
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(2_000)
+    rule.onNodeWithTag("aria-composer").assertDoesNotExist()
+    rule.runOnIdle { nav().popBackStack() }
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(2_000)
+    rule.onNodeWithText("Modifico il messaggio", useUnmergedTree = true).assertExists()
+    rule.onNodeWithText("Domanda corretta", useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    val request = f.submitted.single()
+    assertEquals("e' la correzione della domanda 100", dev.pampa.pampai.core.assistant.db.Anchor.Edit(100L), request.anchor)
+    assertEquals("Domanda corretta", request.question)
+  }
+
+  /**
+   * Verifica 1 (impostazioni, rilievo 10) · Si sceglie un modello nel menu della barra in alto: la domanda dopo, nella chat
+   * aperta, parte con quel modello.
+   */
+  @Test
+  fun modelChosenInPickerIsUsedByTheNextQuestion() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = conversation(1)
+    val first = dev.pampa.pampai.core.assistant.runtime.ExactModel(ProviderId.GROQ, "qwen/qwen3-32b")
+    val second = dev.pampa.pampai.core.assistant.runtime.ExactModel(ProviderId.GROQ, "llama-3.3-70b-versatile")
+    // La selezione si prende una volta: `every { f.runtime.modelSelection.choose(…) }` registrerebbe di nuovo la catena e
+    // sostituirebbe la selezione del runtime con un'altra finta.
+    val selection = f.runtime.modelSelection
+    @Suppress("UNCHECKED_CAST")
+    val picker = selection.state as kotlinx.coroutines.flow.MutableStateFlow<dev.pampa.pampai.core.assistant.runtime.ModelPickerState>
+    picker.value = dev.pampa.pampai.core.assistant.runtime.ModelPickerState(
+      options = listOf(first, second).map { dev.pampa.pampai.core.assistant.runtime.ModelOption(it, it.model, dev.pampa.pampai.core.assistant.runtime.ImageCapability.NO) },
+      last = dev.pampa.pampai.core.assistant.runtime.ModelPolicy(first),
+    )
+    io.mockk.every { selection.choose(any(), any(), any()) } answers {
+      val chat = firstArg<Long?>()
+      val policy = dev.pampa.pampai.core.assistant.runtime.ModelPolicy(secondArg())
+      picker.value = picker.value.copy(choices = if (chat == null) picker.value.choices else picker.value.choices + (chat to policy), last = policy)
+    }
+    show(f)
+    rule.onNodeWithTag("aria-toolbar-model", useUnmergedTree = true).performClick()
+    rule.onNode(hasText("llama", substring = true, ignoreCase = true) and androidx.compose.ui.test.hasClickAction()).performClick()
+    rule.waitForIdle()
+    io.mockk.verify { selection.choose(1L, second, false) }
+    rule.onNode(hasSetTextAction()).performTextInput("Quale treno prendo?")
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(second, f.submitted.single().modelPolicy?.identity)
+  }
 }
