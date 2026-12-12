@@ -104,7 +104,7 @@ internal fun AssistantComposer(
       FluidComposerAction.StopListening -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.voiceStop, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.error, onClick = onStopListening)
       FluidComposerAction.StopAndQueue -> {
         FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
-        if (inlineField) chips?.invoke(this) else Spacer(Modifier.width(8.dp))
+        Spacer(Modifier.width(8.dp))
         FluidGlassRoundButton(Icons.Rounded.ArrowUpward, strings.sendQueued, buttons, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary, onClick = onSend)
       }
       FluidComposerAction.Stop -> FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, buttons, modifier = Modifier.size(48.dp), onClick = onStop)
@@ -145,8 +145,14 @@ internal fun AssistantComposer(
       ChatInputRow(
         surface = listening.then(surface), focused = focused.value,
         action = action, backdrop = backdrop, controlBackdrop = controlBackdrop,
-        leading = leading, chips = chips, input = input, controls = controls,
-        voiceLabel = strings.voiceStart, onVoice = requestVoice,
+        leading = leading, chips = chips, input = input,
+        strings = strings, onStop = onStop, onAction = when (action) {
+          FluidComposerAction.StopListening -> onStopListening
+          FluidComposerAction.Stop -> onStop
+          FluidComposerAction.Mute -> onMute
+          FluidComposerAction.Voice -> requestVoice
+          FluidComposerAction.StopAndQueue, FluidComposerAction.Send -> onSend
+        },
       )
     } else {
       Box(listening) {
@@ -180,9 +186,9 @@ private fun ChatInputRow(
   leading: (@Composable RowScope.(GlassBackdropState) -> Unit)?,
   chips: (@Composable RowScope.() -> Unit)?,
   input: @Composable () -> Unit,
-  controls: @Composable RowScope.(GlassBackdropState) -> Unit,
-  voiceLabel: String,
-  onVoice: () -> Unit,
+  strings: FluidChatStrings,
+  onStop: () -> Unit,
+  onAction: () -> Unit,
 ) {
   val mic = action == FluidComposerAction.Voice
   val reduced = LocalFluidMotionPolicy.current.reducedMotion
@@ -198,6 +204,12 @@ private fun ChatInputRow(
   val join = animateFloatAsState(
     if (open) 1f else 0f, animationSpec = if (reduced) snap() else FluidMotion.standard(),
     label = "Unione campo e microfono",
+  )
+  // La lente cambia intensità insieme al simbolo. Il bersaglio non cambia identità
+  // quando arriva o scompare il primo carattere della bozza.
+  val actionLens = animateFloatAsState(
+    if (mic) 0f else 1f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+    label = "Vetro del comando",
   )
   // La comparsa è di tutta la barra. Nessun movimento verticale verso l'area dei gesti.
   val entrance = remember { Animatable(if (reduced) 1f else 0f) }
@@ -227,26 +239,36 @@ private fun ChatInputRow(
       Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(start = 6.dp, end = 2.dp),
         verticalAlignment = Alignment.Bottom) {
         Box(Modifier.weight(1f).heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) { input() }
-        if (action != FluidComposerAction.StopAndQueue) chips?.invoke(this)
+        if (action == FluidComposerAction.StopAndQueue) {
+          FluidGlassRoundButton(Icons.Rounded.Stop, strings.stop, controlBackdrop,
+            modifier = Modifier.size(48.dp), onClick = onStop)
+        }
+        chips?.invoke(this)
         // Il campo recupera gli 8 dp fra le due superfici. Il testo non passa mai sotto il tasto.
         Spacer(Modifier.layout { measurable, _ ->
           val gap = (8.dp.toPx() * (1f - join.value).coerceIn(0f, 1f)).roundToInt()
           val placeable = measurable.measure(Constraints.fixed(gap, 0))
           layout(gap, 0) { placeable.placeRelative(0, 0) }
         })
-        if (mic) {
-          Box(
-            Modifier.size(48.dp).fluidPressable(onClick = onVoice, role = Role.Button),
-            contentAlignment = Alignment.Center,
-          ) {
-            // Il bordo del tasto si dissolve durante il raccordo. Non attraversa il vetro
-            // del campo fino all'icona e torna solo quando la capsula si ritrae.
-            Box(Modifier.matchParentSize().graphicsLayer { alpha = (1f - join.value * 3f).coerceIn(0f, 1f) }
-              .glassControlSurface(backdrop = backdrop, shape = FluidCapsuleShape))
-            Icon(Icons.Rounded.Mic, voiceLabel, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onSurface)
+        Box(
+          Modifier.size(48.dp).fluidPressable(onClick = onAction, role = Role.Button),
+          contentAlignment = Alignment.Center,
+        ) {
+          Box(Modifier.matchParentSize().graphicsLayer {
+            alpha = maxOf(1f - join.value * 3f, actionLens.value).coerceIn(0f, 1f)
+          }.glassControlSurface(backdrop = if (mic) backdrop else controlBackdrop, shape = FluidCapsuleShape))
+          val colors = MaterialTheme.colorScheme
+          val (icon, label, tint) = when (action) {
+            FluidComposerAction.Voice -> Triple(Icons.Rounded.Mic, strings.voiceStart, colors.onSurface)
+            FluidComposerAction.Send -> Triple(Icons.Rounded.ArrowUpward, strings.send, colors.primary)
+            FluidComposerAction.StopAndQueue -> Triple(Icons.Rounded.ArrowUpward, strings.sendQueued, colors.primary)
+            FluidComposerAction.Stop -> Triple(Icons.Rounded.Stop, strings.stop, colors.onSurface)
+            FluidComposerAction.StopListening -> Triple(Icons.Rounded.Stop, strings.voiceStop, colors.error)
+            FluidComposerAction.Mute -> Triple(Icons.AutoMirrored.Rounded.VolumeOff, strings.mute, colors.onSurface)
           }
-        } else {
-          controls(controlBackdrop)
+          // Nessun doppio comando durante la sostituzione. L'etichetta segue subito la funzione.
+          if (reduced) Icon(icon, label, Modifier.size(20.dp), tint = tint)
+          else FluidSymbol(icon, label, size = 20.dp, tint = tint)
         }
       }
     }

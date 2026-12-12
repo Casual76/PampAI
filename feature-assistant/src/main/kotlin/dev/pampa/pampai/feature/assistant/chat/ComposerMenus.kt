@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleShape
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidSegmentedControl
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.feature.assistant.settings.label
@@ -204,7 +205,7 @@ internal fun MenuRow(
     modifier = Modifier
       .fillMaxWidth()
       .then(Modifier.heightIn(min = 48.dp))
-      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f, haptic = null)
+      .fluidPressable(onClick = onClick, role = Role.Button, pressedScale = 1f, haptic = null, grip = FluidPressGrip.YieldsToScroll)
       .padding(horizontal = 16.dp, vertical = 11.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
@@ -212,7 +213,7 @@ internal fun MenuRow(
     Spacer(Modifier.width(14.dp))
     Column(Modifier.weight(1f)) {
       Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-      detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+      detail?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis) }
     }
     when {
       checked == true -> Icon(Icons.Rounded.Check, contentDescription = "Attivo", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))

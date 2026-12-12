@@ -84,17 +84,22 @@ internal fun ExactModelControl(
   /** F12.pampai.6b1 (§ 5.1) · I cataloghi dei servizi, per i nomi umani dei modelli. */
   catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
   inToolbar: Boolean = false,
+  showActiveAttempt: Boolean = true,
+  launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
+  onManageModels: (() -> Unit)? = null,
 ) {
   val state by selection.state.collectAsState()
   val needsImages by selection.imageChoiceNeeded.collectAsState()
   var open by remember(conversationId) { mutableStateOf(false) }
   var quick by remember(conversationId) { mutableStateOf(false) }
   var anchor by remember { mutableStateOf<Rect?>(null) }
-  var helper by remember { mutableStateOf(false) }
+  var helper by remember(conversationId) { mutableStateOf(false) }
+  var expanded by remember(conversationId) { mutableStateOf(false) }
   var query by remember { mutableStateOf("") }
   LaunchedEffect(needsImages) {
     if (needsImages) {
       quick = false
+      expanded = false
       query = ""
       helper = false
     }
@@ -102,8 +107,10 @@ internal fun ExactModelControl(
   val active by selection.activeAttempt.collectAsState()
   val policy = state.selected(conversationId)
   val scope = rememberCoroutineScope()
-  val showAll = { quick = false; helper = false; query = ""; open = true }
-  if (!inToolbar) {
+  val showAll = { quick = false; helper = false; expanded = false; query = ""; open = true }
+  if (launcher != null) {
+    launcher(showAll)
+  } else if (!inToolbar) {
     AssistantModelControl(policy?.identity?.let { modelName(it, catalogues) } ?: "Configura un modello", showAll)
   } else {
     val label = policy?.identity?.let { modelName(it, catalogues) } ?: if (state.options.isEmpty()) "Modello" else "Auto"
@@ -115,6 +122,9 @@ internal fun ExactModelControl(
     FluidGlassModalPortal(
       visible = quick && !needsImages, onDismissRequest = { quick = false },
       origin = { anchor }, presentation = FluidGlassModalPresentation.Popover, paneTitle = "Modello della conversazione",
+      compactAdaptation = FluidCompactAdaptation.Popover,
+      mode = FluidPresentationMode.Parallel,
+      outsideTouch = FluidOutsideTouch.Dismiss,
     ) {
       Column(Modifier.widthIn(max = 300.dp).heightIn(max = 420.dp).verticalScroll(rememberScrollState()).padding(vertical = 6.dp)) {
         val choices = quickModels(state, conversationId)
@@ -132,78 +142,202 @@ internal fun ExactModelControl(
           }
         }
         if (choices.isNotEmpty()) MenuDivider()
-        MenuRow(Icons.Rounded.Tune, "Tutti i modelli", trailing = Icons.Rounded.ChevronRight, onClick = showAll)
+        MenuRow(Icons.Rounded.AutoAwesome, "Tutti i modelli", detail = "Cambia chi risponde", trailing = Icons.Rounded.ChevronRight, onClick = showAll)
+        if (onManageModels != null) {
+          MenuDivider()
+          MenuRow(Icons.Rounded.Tune, "Gestisci modelli", detail = "Impostazioni e servizi", trailing = Icons.Rounded.ChevronRight) {
+            quick = false
+            onManageModels()
+          }
+        }
       }
     }
   }
-  FluidGlassModalPortal(visible = open || needsImages, onDismissRequest = { open = false; selection.imageChoiceNeeded.value = false }, presentation = FluidGlassModalPresentation.Sheet, paneTitle = "Scegli modello") {
-    LazyColumn(Modifier.testTag("picker-sheet").fillMaxWidth().heightIn(max = 560.dp).imePadding(), contentPadding = PaddingValues(16.dp)) {
-      item { Column {
-      Text(if (needsImages) "Queste immagini richiedono una scelta" else "Modello della conversazione", style = MaterialTheme.typography.titleMedium)
-      active?.let { Text("Tentativo attivo: ${modelName(it.identity, catalogues)}", style = MaterialTheme.typography.bodySmall) }
-      policy?.helper?.let { Text("Supporto visivo scelto: ${modelName(it, catalogues)}", style = MaterialTheme.typography.bodySmall) }
-      policy?.takeIf { it.helper != null }?.let { selected ->
-        TextButton(onClick = { scope.launch { selection.save(conversationId, selected.copy(helper = null)) } }) {
-          Text("Disattiva supporto visivo")
-        }
+  val close = {
+    open = false
+    selection.imageChoiceNeeded.value = false
+  }
+  FluidGlassModalPortal(
+    visible = open || needsImages,
+    onDismissRequest = close,
+    presentation = FluidGlassModalPresentation.Sheet,
+    paneTitle = "Scegli modello",
+  ) {
+    // Solo i modelli in grado di leggere davvero le immagini possono diventare il supporto.
+    val visual = needsImages || helper
+    val current = if (helper) policy?.helper else policy?.identity
+    val groups = remember(state, query, visual, catalogues) {
+      val search = query.trim()
+      val options = state.options.filter {
+        (!visual || it.images == ImageCapability.YES) && (search.isEmpty() ||
+          it.label.contains(search, ignoreCase = true) ||
+          it.identity.key.contains(search, ignoreCase = true) ||
+          modelName(it.identity, catalogues).contains(search, ignoreCase = true))
       }
-      if (needsImages) Text("Solo modelli con supporto immagini verificato. La bozza resta disponibile.", style = MaterialTheme.typography.bodySmall)
-      policy?.let { Text("Selezionato: ${modelName(it.identity, catalogues)}", style = MaterialTheme.typography.bodySmall) }
-      Text("Impegno per i prossimi invii", style = MaterialTheme.typography.labelMedium)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        (listOf<ThinkingLevel?>(null) + ThinkingLevel.entries).forEach { effort ->
-          FluidChip(selected = policy?.effort == effort, onClick = { selection.effort(conversationId, effort) },
-            modifier = Modifier.heightIn(min = 48.dp), label = when (effort) {
-              null -> "Auto"; ThinkingLevel.LOW -> "Basso"; ThinkingLevel.MEDIUM -> "Medio"; ThinkingLevel.HIGH -> "Alto"
-            })
-        }
-      }
-      TextButton(onClick = { helper = !helper }) { Text(if (helper) "Modello principale" else "Supporto visivo") }
-      if (helper) Text("Invia le immagini al supporto scelto. Il principale riceve una descrizione dichiarata, senza pixel.", style = MaterialTheme.typography.bodySmall)
-      FluidTextField(value = query, onValueChange = { query = it }, placeholder = "Cerca modello o provider")
-      if (state.options.isEmpty()) Text("Configura e verifica un provider nelle impostazioni.")
-      } }
+      listOf(
+        "Preferiti" to options.filter { it.identity.key in state.favorites },
+        "Recenti" to options.filter { it.identity.key !in state.favorites && it.identity.key in state.recent }
+          .sortedBy { state.recent.indexOf(it.identity.key) },
+        "Tutti i modelli" to options.filter { it.identity.key !in state.favorites && it.identity.key !in state.recent },
+      ).filter { it.second.isNotEmpty() }
+    }
+
+    LazyColumn(
+      modifier = Modifier.testTag("picker-sheet").fillMaxWidth().heightIn(max = 610.dp).imePadding(),
+      contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
+      verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
       item {
-        LazyColumn(Modifier.testTag("picker-catalog").fillMaxWidth().heightIn(max = 280.dp)) {
-          val options = state.options.filter {
-            (!needsImages && !helper || it.images == ImageCapability.YES) &&
-              (it.label + it.identity.key).contains(query, true)
-          }
-          val groups = listOf(
-            "Preferiti" to options.filter { it.identity.key in state.favorites },
-            "Recenti" to options.filter { it.identity.key !in state.favorites && it.identity.key in state.recent }
-              .sortedBy { state.recent.indexOf(it.identity.key) },
-            "Tutti i modelli" to options.filter { it.identity.key !in state.favorites && it.identity.key !in state.recent },
+        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+          Text(
+            if (needsImages) "Queste immagini richiedono una scelta" else "Modello della conversazione",
+            style = MaterialTheme.typography.titleLarge, modifier = Modifier.semantics { heading() },
           )
-          if (options.isEmpty() && state.options.isNotEmpty()) item { Text("Nessun modello trovato") }
-          groups.forEach { (title, models) ->
-            if (models.isNotEmpty()) item(key = "group-$title") {
-              Text(title, style = MaterialTheme.typography.labelMedium, modifier = Modifier.semantics { heading() }.padding(vertical = 8.dp))
-            }
-            items(models, key = { it.identity.key }) { option ->
-          Row(Modifier.fillMaxWidth()) {
-            Column(Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = option.identity == (if (helper) policy?.helper else policy?.identity) }.fluidPressable(onClick = { if (helper || needsImages || policy?.identity != option.identity) selection.choose(conversationId, option.identity, helper); open = false }).padding(vertical = 12.dp)) {
-              // Il nome umano in grande; sotto i tratti, il prezzo a parole e in coda il codice.
-              Text(catalogues[option.identity.provider]?.let { modelName(option.identity, catalogues) } ?: option.label, style = MaterialTheme.typography.bodyLarge)
-              Text(modelDetail(option.identity, option.images, catalogues), style = MaterialTheme.typography.labelSmall)
-            }
-            val favorite = option.identity.key in state.favorites
-            TextButton(
-              onClick = { selection.favorite(option.identity) },
-              modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
-                contentDescription = if (favorite) "Rimuovi ${option.label} dai preferiti" else "Aggiungi ${option.label} ai preferiti"
-                role = Role.Checkbox
-                toggleableState = if (favorite) ToggleableState.On else ToggleableState.Off
-              },
-            ) { Text(if (favorite) "\u2605" else "\u2606") }
+          PickerNote("La scelta vale anche per le nuove chat. Le richieste già inviate o in coda mantengono il loro modello.")
+          if (needsImages) {
+            PickerNote("Qui trovi solo modelli che leggono le immagini. La bozza resta nel campo.")
+          } else {
+            policy?.identity?.let { PickerNote("${modelName(it, catalogues)} · ${it.provider.label}") }
           }
+          if (showActiveAttempt) active?.identity?.let {
+            PickerNote("Richiesta in corso · ${modelName(it, catalogues)} · ${it.provider.label}")
+          }
+        }
+      }
+      if (policy != null) {
+        item {
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            if (!needsImages) {
+              MenuRow(
+                icon = Icons.Rounded.Tune, label = "Impegno e immagini",
+                trailing = if (expanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+              ) {
+                expanded = !expanded
+                if (!expanded) helper = false
+              }
+            }
+            if (expanded && !needsImages) {
+              Text("Impegno per i prossimi invii", style = MaterialTheme.typography.labelMedium)
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                (listOf<ThinkingLevel?>(null) + ThinkingLevel.entries).forEach { effort ->
+                  FluidChip(
+                    selected = policy.effort == effort, onClick = { selection.effort(conversationId, effort) },
+                    modifier = Modifier.heightIn(min = 48.dp), label = when (effort) {
+                      null -> "Auto"
+                      ThinkingLevel.LOW -> "Basso"
+                      ThinkingLevel.MEDIUM -> "Medio"
+                      ThinkingLevel.HIGH -> "Alto"
+                    },
+                  )
+                }
+              }
+            }
+            if (expanded || needsImages) {
+              FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FluidChip(label = "Modello principale", selected = !helper,
+                  modifier = Modifier.heightIn(min = 48.dp), onClick = { helper = false; query = "" })
+                FluidChip(label = "Supporto visivo", selected = helper,
+                  modifier = Modifier.heightIn(min = 48.dp), onClick = { helper = true; query = "" })
+              }
+              if (helper) PickerNote("Anche nelle nuove chat, questo servizio riceverà le immagini. Al modello principale arriverà la descrizione.")
+            }
+            policy.helper?.let { support ->
+              PickerNote("Immagini · ${modelName(support, catalogues)} · ${support.provider.label}")
+              TextButton(onClick = { scope.launch { selection.save(conversationId, policy.copy(helper = null)) } }) {
+                Text("Disattiva supporto visivo")
+              }
             }
           }
         }
       }
-      item { Column {
-      TextButton(onClick = { open = false; selection.imageChoiceNeeded.value = false }) { Text("Chiudi") }
-      } }
+      item {
+        FluidTextField(value = query, onValueChange = { query = it }, placeholder = "Cerca modello o servizio")
+      }
+      item {
+        // La ricerca e i comandi restano fermi mentre si scorre un catalogo lungo.
+        key(query, visual) {
+          LazyColumn(Modifier.testTag("picker-catalog").fillMaxWidth().heightIn(max = 304.dp)) {
+            if (groups.isEmpty()) item {
+              PickerNote(when {
+                state.options.isEmpty() -> "Nessun modello disponibile. Controlla le chiavi e aggiorna il catalogo."
+                visual && query.isBlank() -> "Nessun modello disponibile per le immagini."
+                else -> "Nessun modello trovato"
+              })
+            }
+            groups.forEach { (title, models) ->
+              item(key = "group-$title") {
+                Text(title, style = MaterialTheme.typography.labelMedium,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.semantics { heading() }.padding(vertical = 8.dp))
+              }
+              items(models, key = { it.identity.key }) { option ->
+                ModelChoice(
+                  option = option, catalogues = catalogues,
+                  chosen = current == option.identity, favorite = option.identity.key in state.favorites,
+                  details = expanded,
+                  onFavorite = { selection.favorite(option.identity) },
+                  onChoose = {
+                    if (helper || needsImages || policy?.identity != option.identity) {
+                      selection.choose(conversationId, option.identity, helper)
+                    }
+                    open = false
+                  },
+                )
+              }
+            }
+          }
+        }
+      }
+      item {
+        FluidButton("Chiudi", onClick = close, style = FluidButtonStyle.Tinted, fillWidth = true)
+      }
+    }
+  }
+}
+
+@Composable
+private fun PickerNote(text: String) {
+  Text(text, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+@Composable
+private fun ModelChoice(
+  option: ModelOption,
+  catalogues: Map<ProviderId, ModelCatalogue>,
+  chosen: Boolean,
+  favorite: Boolean,
+  details: Boolean,
+  onChoose: () -> Unit,
+  onFavorite: () -> Unit,
+) {
+  val id = option.identity
+  val title = if (id.provider in catalogues) modelName(id, catalogues) else option.label
+  val info = catalogues[id.provider]?.chat?.firstOrNull { it.id == id.model }
+  Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+    Row(
+      Modifier.weight(1f).heightIn(min = 48.dp).semantics { selected = chosen }
+        .fluidPressable(onClick = onChoose, role = Role.RadioButton, grip = FluidPressGrip.YieldsToScroll)
+        .padding(vertical = 10.dp),
+      verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+    ) {
+      Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(title, style = MaterialTheme.typography.bodyLarge)
+        val description = if (details) modelDetail(id, option.images, catalogues)
+        else modelCost(id.provider, info) + if (option.images == ImageCapability.YES) " · Foto" else ""
+        Text("${id.provider.label} · $description",
+          style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      if (chosen) Icon(Icons.Rounded.Check, "Selezionato", modifier = Modifier.size(20.dp))
+    }
+    Box(
+      modifier = Modifier.size(48.dp).semantics {
+        contentDescription = if (favorite) "Rimuovi $title dai preferiti" else "Aggiungi $title ai preferiti"
+        toggleableState = if (favorite) ToggleableState.On else ToggleableState.Off
+      }.fluidPressable(onClick = onFavorite, role = Role.Checkbox, grip = FluidPressGrip.YieldsToScroll),
+      contentAlignment = androidx.compose.ui.Alignment.Center,
+    ) {
+      Icon(if (favorite) Icons.Rounded.Star else Icons.Rounded.StarBorder, contentDescription = null,
+        modifier = Modifier.size(22.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
   }
 }

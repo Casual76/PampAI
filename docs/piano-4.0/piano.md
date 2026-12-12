@@ -228,6 +228,10 @@ PA-11 continua a valere per il tablet largo. La barra si alza sopra i gesti di A
 si estende fino al microfono quando si comincia a scrivere. Invio ne prende il posto e il «+»
 rimane separato. La .6c deve conservare questi comportamenti con il campo dell'engine.
 
+Il secondo intervento del 12 dicembre è descritto in [Menu della chat e impostazioni](esplorazione/aria-menu-impostazioni.md).
+Aprendo i menu brevi, bozza e comandi restano visibili e fermi. La scelta del modello e il suo
+servizio si leggono direttamente nell'indice. Le pagine figlie tornano al livello da cui si è arrivati.
+
 ## 4. L'engine: cosa si accende, cosa cambia da solo, cosa si riusa
 
 ### 4.1 Le opzioni da impostare
@@ -806,6 +810,10 @@ In più: la decisione sui due posti del Markdown (presa provvisoria nella .6b1) 
 nella card; i grafici nella card (.21a); «Parla dal vivo» nell'overlay quando c'è la .26.
 
 ### F12.pampai.9 · Impostazioni, chiavi, consumi, modelli e connettori
+
+Ripartire dall'indice con ricerca del § 3.4 e dalla pagina Modelli. La fase resta aperta per le
+funzioni che seguono. Le pagine già raggiungibili hanno voci nella ricerca locale e i collegamenti
+esistenti dalle app mantengono le stesse chiavi.
 
 Come il 27/11 (13 pagine senza fondale, chiavi col valore riservato per 30 s e la copia delicata, consumi coi numeri che
 scorrono e i grafici, la pagina «Connettori», l'onboarding coi passi di F8.11), più:

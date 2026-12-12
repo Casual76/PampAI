@@ -3,14 +3,23 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.animation.core.Animatable
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,8 +40,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.core.assistant.runtime.ContextMeter
@@ -61,20 +68,19 @@ internal const val ContextRingWarning = 0.8f
  */
 internal object ContextRingText {
 
-  /** La riga grande del pop-up: «contesto 13k di 1M · 1%», «contesto ~7,9k (stima) di 1M · <1%». */
-  fun headline(context: ContextEstimate): String {
-    val used = if (context.measured) ContextMeter.compact(context.tokens) else "~${ContextMeter.compact(context.tokens)} (stima)"
-    val window = context.window?.takeIf { it > 0 } ?: return "contesto $used" + (if (context.measured) " token" else "") + " · finestra del modello non nota"
-    return "contesto $used di ${ContextMeter.compact(window)} · ${ContextMeter.percent(context.tokens, window)}"
+  fun title(context: ContextEstimate) = if (context.measured) "Contesto usato" else "Contesto stimato"
+
+  fun amount(context: ContextEstimate): String {
+    val used = ContextMeter.compact(context.tokens)
+    val limit = context.window?.takeIf { it > 0 } ?: return "$used token"
+    return "$used di ${ContextMeter.compact(limit)} token"
   }
 
-  /** La riga piccola: da dove viene il numero, e perche' l'anello e' vuoto quando la finestra non si sa. */
-  fun detail(context: ContextEstimate): String = buildString {
-    append(
-      if (context.measured) "I token che il servizio ha contato nell'ultima risposta."
-      else "Una stima di quello che parte con la prossima domanda: istruzioni, ricordi, strumenti, storia e allegati.",
-    )
-    if (context.window == null || context.window!! <= 0) append(" Il catalogo non dice quanto contesto regge questo modello: l'anello resta vuoto.")
+  fun detail(context: ContextEstimate): String = when {
+    context.fraction == null -> "Finestra del modello non nota. L’anello resta vuoto."
+    (context.fraction ?: 0f) > ContextRingWarning -> "Lo spazio è quasi finito. Per avere più spazio puoi aprire una nuova chat."
+    context.measured -> "Il servizio ha contato questo spazio per l’ultima risposta."
+    else -> "Spazio previsto per la prossima domanda, inclusi messaggi, ricordi, strumenti e allegati."
   }
 
   /**
@@ -121,6 +127,7 @@ internal object ContextRingText {
 internal fun ContextRing(
   context: ContextEstimate,
   modifier: Modifier = Modifier,
+  composer: () -> Rect? = { null },
 ) {
   var open by remember { mutableStateOf(false) }
   var bounds by remember { mutableStateOf<Rect?>(null) }
@@ -136,19 +143,47 @@ internal fun ContextRing(
   ) {
     ContextRingGlyph(context, Modifier.size(24.dp))
   }
-  FluidGlassModalPortal(
-    visible = open,
-    onDismissRequest = { open = false },
-    // Nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto.
-    origin = { bounds },
-    presentation = FluidGlassModalPresentation.Popover,
-    paneTitle = "Contesto",
-  ) {
-    Column(Modifier.widthIn(max = 280.dp).padding(horizontal = 16.dp, vertical = 12.dp)) {
-      Text(ContextRingText.headline(context), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-      Spacer(Modifier.height(4.dp))
-      Text(ContextRingText.detail(context), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  ComposerPopover(
+    item = context.takeIf { open }, title = "Contesto",
+    trigger = { bounds }, composer = composer, onDismiss = { open = false },
+  ) { shown -> ContextDetails(shown) }
+}
+
+@Composable
+private fun ContextDetails(context: ContextEstimate) {
+  val window = context.window?.takeIf { it > 0 }
+  val fraction = context.fraction
+  val colors = MaterialTheme.colorScheme
+  val type = MaterialTheme.typography
+  val accent = if ((fraction ?: 0f) > ContextRingWarning) colors.error else colors.primary
+  Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 17.dp)) {
+    FlowRow(
+      modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      Text(ContextRingText.title(context), style = type.titleMedium,
+        modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp))
+      if (window != null) {
+        Text(ContextMeter.percent(context.tokens, window), style = type.titleLarge,
+          fontWeight = FontWeight.SemiBold, color = accent)
+      }
     }
+    Spacer(Modifier.height(10.dp))
+    if (fraction != null) {
+      val reduced = LocalFluidMotionPolicy.current.reducedMotion
+      val progress = remember { Animatable(if (reduced) fraction else 0f) }
+      LaunchedEffect(fraction, reduced) {
+        if (reduced) progress.snapTo(fraction) else progress.animateTo(fraction, FluidMotion.snappy())
+      }
+      LinearProgressIndicator(
+        progress = { progress.value }, modifier = Modifier.fillMaxWidth().height(6.dp),
+        color = accent, trackColor = colors.onSurface.copy(alpha = 0.1f),
+      )
+      Spacer(Modifier.height(12.dp))
+    }
+    Text(ContextRingText.amount(context), style = type.bodyMedium, fontWeight = FontWeight.Medium)
+    Spacer(Modifier.height(4.dp))
+    Text(ContextRingText.detail(context), style = type.bodySmall, color = colors.onSurfaceVariant)
   }
 }
 

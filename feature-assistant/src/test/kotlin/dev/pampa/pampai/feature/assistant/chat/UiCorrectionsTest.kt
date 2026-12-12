@@ -141,6 +141,7 @@ class UiCorrectionsTest {
 
   @Test fun quickMenuProtectsVision() {
     val selection = io.mockk.mockk<ModelSelection>(relaxed = true)
+    var management = 0
     val other = ExactModel(ProviderId.GEMINI, model.model)
     val picker = ModelPickerState(
       options = listOf(ModelOption(model, "Modello", ImageCapability.NO), ModelOption(other, "Modello", ImageCapability.NO)),
@@ -151,7 +152,11 @@ class UiCorrectionsTest {
     io.mockk.every { selection.activeAttempt } returns kotlinx.coroutines.flow.MutableStateFlow(null)
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        SessionModalRoot(1L) { Box(Modifier.width(148.dp)) { ExactModelControl(selection, 42L, inToolbar = true) } }
+      SessionModalRoot(1L) {
+        Box(Modifier.width(148.dp)) {
+          ExactModelControl(selection, 42L, inToolbar = true, onManageModels = { management++ })
+        }
+      }
       }
     }
     rule.onNodeWithTag("aria-toolbar-model").performClick()
@@ -164,6 +169,12 @@ class UiCorrectionsTest {
     rule.onNodeWithText("Gemini", substring = true, useUnmergedTree = true).assertIsDisplayed()
     rule.onNode(hasText("Gemini", substring = true) and hasClickAction()).performClick()
     io.mockk.verify(exactly = 1) { selection.choose(42L, other, false) }
+    rule.onNodeWithTag("aria-toolbar-model").performClick()
+    rule.onNodeWithText("Gestisci modelli").performClick()
+    rule.waitForIdle()
+    assertEquals(1, management)
+    rule.onNodeWithTag("picker-sheet", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText("Tutti i modelli").assertDoesNotExist()
   }
 
   @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
@@ -184,7 +195,7 @@ class UiCorrectionsTest {
     }
     rule.onNodeWithContentDescription("Allega o scegli").performClick()
     rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
-    rule.onNodeWithText("Contesto e plugin").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Strumenti").performScrollTo().assertIsDisplayed()
   }
 
   @Test fun longOverlayAnswerHasScrollableReadableEndAtLargeFont() {
@@ -264,6 +275,8 @@ class UiCorrectionsTest {
       options = fixtureOptions,
       last = ModelPolicy(model), favorites = setOf(model.key), recent = listOf(vision.key)) }
     rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
+    rule.onNodeWithText("Impegno per i prossimi invii").assertDoesNotExist()
+    rule.onNodeWithText("Impegno e immagini").assertIsDisplayed().performClick()
     rule.onNodeWithText("Impegno per i prossimi invii").assertIsDisplayed()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42L)?.effort == ThinkingLevel.HIGH }
@@ -317,17 +330,27 @@ class UiCorrectionsTest {
     val queued = QueuedQuestion(request.question, policy = captured, conversationId = 42, request = request)
     var settingsOpen by mutableStateOf(true)
     rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) {
-      if (settingsOpen) dev.pampa.pampai.feature.assistant.settings.ConversationPolicySettings(selection, 42L)
+      if (settingsOpen) {
+        val picker by selection.state.collectAsState()
+        dev.pampa.pampai.feature.assistant.settings.ModelOverviewContent(
+          dev.pampa.pampai.feature.assistant.settings.AssistantSettingsUiState(
+            settings = AiSettings(enabled = true), keys = mapOf(ProviderId.GROQ to KeyState(true, 1L))),
+          ChatUiState(conversation = ChatVmFixture.conversation(42L), modelSelection = selection, selection = picker),
+          onOpenSection = {},
+        )
+      }
       else ExactModelControl(selection, 42L)
     } } }
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.loaded.value }
     rule.runOnIdle { selection.state.value = ModelPickerState(last = captured) }
-    rule.onNodeWithText("Nessun cambio automatico di modello", substring = true).assertIsDisplayed()
-    rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").performClick()
+    rule.onNodeWithTag("model-overview-choice").assertIsDisplayed().performClick()
+    rule.onNodeWithText("in coda mantengono il loro modello", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("Impegno e immagini").performClick()
     rule.onNodeWithText("Alto").performClick()
     rule.waitUntil(10_000) { rule.waitForIdle(); selection.state.value.selected(42)?.effort == ThinkingLevel.HIGH }
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed(); settingsOpen = false }
     rule.onNodeWithContentDescription("Modello: ${modelName(model, emptyMap())}").assertIsDisplayed().performClick()
+    rule.onNodeWithText("Impegno e immagini").performClick()
     rule.onNodeWithText("Alto").assertIsDisplayed()
     rule.runOnIdle {
       assertEquals(model, selection.state.value.selected(42)?.identity)

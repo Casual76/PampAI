@@ -5,8 +5,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,14 +18,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
-import java.time.LocalTime
+import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -123,24 +128,49 @@ class LargeTextFixesTest {
 
   /**
    * D4 · Al 200 %, in una lista bassa, il saluto non ci sta in un'altezza: la riga cresce e la lista scorre. Il titolo
-   * si vede intero subito, il primo suggerimento intero scorrendo (prima era tagliato a meta' altezza).
+   * si vede intero subito e ogni suggerimento intero scorrendo, in tutte le fasce orarie.
    */
   @Test
   fun emptyGreetingGrowsInsteadOfCutting() {
-    val first = Greetings.suggestions(Greetings.band(LocalTime.now().hour)).first()
-    show { LazyColumn(Modifier.height(320.dp)) { item { EmptyGreeting() } } }
-    val list = 320.dp.value * rule.density.density
-    val item = rule.onNodeWithTag(EMPTY_GREETING_TAG).fetchSemanticsNode()
-    assertTrue("la riga e' alta almeno quanto la lista: ${item.size.height} su $list", item.size.height >= list - 1f)
-    assertTrue("«Aria» intero", rule.onNodeWithText("Aria", useUnmergedTree = true).fetchSemanticsNode().whole())
-    rule.onNodeWithText(first, useUnmergedTree = true).performScrollTo()
-    rule.mainClock.advanceTimeBy(200)
-    // Con l'altezza fissa il contenuto non sbordava: la colonna schiacciava gli ultimi figli, e il suggerimento restava
-    // tagliato dentro un riquadro troppo basso. Quindi si guarda anche il testo: alto quanto le sue righe.
-    listOf("Aria", first).forEach { text ->
-      val layout = layoutOf(text)
-      assertFalse("«$text» schiacciato: ${layout.size}, testo alto ${layout.multiParagraph.height}", layout.didOverflowHeight)
+    val hours = (0..23).distinctBy(Greetings::band)
+    val lists = hours.associateWith { LazyListState() }
+    val hour = mutableIntStateOf(hours.first())
+    val sent = mutableListOf<String>()
+    show {
+      val now = hour.intValue
+      key(now) {
+        LazyColumn(Modifier.height(320.dp), state = lists.getValue(now)) {
+          item { EmptyGreeting(hour = now) { sent.add(it) } }
+        }
+      }
     }
-    assertTrue("«$first» intero", rule.onNodeWithText(first, useUnmergedTree = true).fetchSemanticsNode().whole())
+    val list = 320.dp.value * rule.density.density
+    hours.forEach { now ->
+      rule.runOnIdle { hour.intValue = now }
+      rule.mainClock.advanceTimeBy(200)
+      val item = rule.onNodeWithTag(EMPTY_GREETING_TAG).fetchSemanticsNode()
+      assertTrue("la riga e' alta almeno quanto la lista: ${item.size.height} su $list", item.size.height >= list - 1f)
+      assertTrue("«Aria» intero", rule.onNodeWithText("Aria", useUnmergedTree = true).fetchSemanticsNode().whole())
+      assertFalse("titolo tagliato", layoutOf("Aria").didOverflowHeight)
+      Greetings.suggestions(Greetings.band(now)).forEach { text ->
+        val label = rule.onNodeWithText(text, useUnmergedTree = true)
+        // Un solo movimento, con un margine sopra la frase. performScrollTo può
+        // ripetere all'infinito lo stesso spostamento frazionario sul bordo del vetro.
+        val offset = label.fetchSemanticsNode().positionInRoot.y -
+          rule.onNodeWithTag(EMPTY_GREETING_TAG).fetchSemanticsNode().positionInRoot.y
+        rule.runOnIdle { lists.getValue(now).requestScrollToItem(0, (offset - list / 4).toInt().coerceAtLeast(0)) }
+        rule.mainClock.advanceTimeBy(200)
+        val layout = layoutOf(text)
+        assertFalse("«$text» schiacciato: ${layout.size}, testo alto ${layout.multiParagraph.height}", layout.didOverflowHeight)
+        assertEquals(text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+        assertTrue("«$text» intero", label.fetchSemanticsNode().whole())
+        if (text == Greetings.suggestions(Greetings.Band.MEZZOGIORNO).first()) {
+          System.getenv("SCREENSHOT_DIR")?.let { rule.onRoot().captureRoboImage(File(it, "saluto-grande.png").absolutePath) }
+        }
+        rule.onNodeWithText(text).performClick()
+        rule.mainClock.advanceTimeBy(300)
+      }
+    }
+    assertEquals(hours.flatMap { Greetings.suggestions(Greetings.band(it)) }, sent)
   }
 }

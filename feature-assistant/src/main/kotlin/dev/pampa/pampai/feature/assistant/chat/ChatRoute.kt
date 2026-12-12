@@ -373,7 +373,10 @@ fun ChatRoute(
             item(
               id = "modello", placement = FluidToolbarPlacement.PinnedTrailing,
               priority = FluidToolbarPriority.High, width = if (selected == null) 108.dp else 156.dp,
-            ) { ExactModelControl(selection, state.conversation?.id, state.catalogues, inToolbar = true) }
+            ) {
+              ExactModelControl(selection, state.conversation?.id, state.catalogues,
+                inToolbar = true, onManageModels = { currentOnOpenModels() })
+            }
           }
         },
         overlay = { stack ->

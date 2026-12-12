@@ -72,6 +72,7 @@ import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
 import dev.pampa.pampai.feature.assistant.settings.SettingsRoute
+import dev.pampa.pampai.feature.assistant.settings.SettingsPage
 import dev.pampa.pampai.feature.assistant.usage.UsageRoute
 import kotlinx.coroutines.launch
 
@@ -505,13 +506,19 @@ private fun ConsentRoute(onBack: () -> Unit, viewModel: AssistantSettingsViewMod
   }
 }
 
-/** A real hub entry under every category also makes Fluid's edge swipe return to the hub. */
+/** Un collegamento esterno passa dall'indice. Dentro le impostazioni ogni livello conserva il proprio ritorno. */
 internal fun NavHostController.openSettingsSection(section: String?) {
-  val inSettings = currentBackStackEntry?.destination?.route == Routes.SettingsWithSection
-  val inCategory = inSettings && currentBackStackEntry?.arguments?.getString("section") != null
-  if (inCategory) popBackStack()
-  if (!inSettings) navigate(Routes.Settings)
-  if (!section.isNullOrBlank() && dev.pampa.pampai.feature.assistant.settings.SettingsPage.fromSection(section) != dev.pampa.pampai.feature.assistant.settings.SettingsPage.HUB) navigate(Routes.settings(section))
+  val target = SettingsPage.fromSection(section)
+  if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
+  val current = currentBackStackEntry?.arguments?.getString("section")
+  if (target == SettingsPage.HUB) {
+    while (currentDestination?.route == Routes.SettingsWithSection &&
+      currentBackStackEntry?.arguments?.getString("section") != null) {
+      if (!popBackStack()) break
+    }
+  } else if (target != SettingsPage.fromSection(current)) {
+    navigate(Routes.settings(section))
+  }
 }
 
 internal fun NavHostController.backFromSettings() { popBackStack() }

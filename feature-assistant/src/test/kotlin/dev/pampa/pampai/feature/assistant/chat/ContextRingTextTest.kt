@@ -19,11 +19,16 @@ class ContextRingTextTest {
   private val million = 1_048_576
 
   @Test fun `il pop-up dice il numero, e se e' una stima`() {
-    assertEquals("contesto 13k di 1M · 1%", ContextRingText.headline(ContextEstimate(13_000, million, measured = true)))
-    assertEquals("contesto ~7,9k (stima) di 1M · <1%", ContextRingText.headline(ContextEstimate(7_900, million)))
-    assertEquals("contesto ~2,4k (stima) · finestra del modello non nota", ContextRingText.headline(ContextEstimate(2_400, null)))
-    assertEquals("contesto 4,4k token · finestra del modello non nota", ContextRingText.headline(ContextEstimate(4_400, null, measured = true)))
-    assertTrue(ContextRingText.detail(ContextEstimate(2_400, null)).contains("l'anello resta vuoto"))
+    val measured = ContextEstimate(13_000, million, measured = true)
+    val estimate = ContextEstimate(7_900, million)
+    assertEquals("Contesto usato", ContextRingText.title(measured))
+    assertEquals("13k di 1M token", ContextRingText.amount(measured))
+    assertEquals("Contesto stimato", ContextRingText.title(estimate))
+    assertEquals("7,9k di 1M token", ContextRingText.amount(estimate))
+    assertEquals("2,4k token", ContextRingText.amount(ContextEstimate(2_400, null)))
+    assertEquals("4,4k token", ContextRingText.amount(ContextEstimate(4_400, null, measured = true)))
+    assertTrue(ContextRingText.detail(ContextEstimate(2_400, null)).contains("anello resta vuoto"))
+    assertTrue(ContextRingText.detail(ContextEstimate(900, 1_000)).contains("nuova chat"))
   }
 
   @Test fun `TalkBack legge quota e finestra a parole`() {

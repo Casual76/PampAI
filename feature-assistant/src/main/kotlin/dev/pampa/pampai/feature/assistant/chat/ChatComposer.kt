@@ -6,25 +6,16 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AttachFile
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.PhotoCamera
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -50,15 +41,18 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
-import dev.antigravity.fluidengine.aiui.chat.FluidComposer
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerVoiceLine
-import dev.antigravity.fluidengine.aiui.chat.FluidGlassRoundButton
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.graphicsLayer
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.aiui.chat.fluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidListeningGlow
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -248,8 +242,8 @@ internal fun Composer(
     if (saved && uri != null) actions.onAttach(uri)
     cameraUri = null
   }
-  var plusMenu by remember { mutableStateOf(false) }
-  var pluginPage by remember { mutableStateOf(false) }
+  var plusPage by remember(composer) { mutableStateOf<PlusPage?>(null) }
+  var composerRect by remember { mutableStateOf<Rect?>(null) }
   var plusRect by remember { mutableStateOf<Rect?>(null) }
   val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
 
@@ -278,7 +272,7 @@ internal fun Composer(
   val hasInput = text.isNotBlank() || state.attachments.isNotEmpty()
 
   AssistantComposer(
-    modifier = Modifier.testTag("aria-composer"),
+    modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
     inlineField = true,
     value = text,
     onValueChange = {
@@ -310,19 +304,22 @@ internal fun Composer(
       state.attachments.forEachIndexed { index, attachment -> AttachmentChip(attachment) { actions.onRemoveAttachment(index) } }
     }),
     leading = { controlBackdrop ->
-      FluidGlassRoundButton(
-        icon = Icons.Rounded.Add,
-        description = "Allega o scegli",
-        backdrop = controlBackdrop,
-        modifier = Modifier.size(48.dp).onGloballyPositioned { plusRect = it.boundsInRoot() },
-        onClick = { pluginPage = false; plusMenu = true },
+      val reduced = LocalFluidMotionPolicy.current.reducedMotion
+      val angle = animateFloatAsState(
+        if (plusPage == null) 0f else 45f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+        label = "Allegati",
       )
+      FluidGlassIconButton(
+        size = 48.dp, backdrop = controlBackdrop,
+        modifier = Modifier.onGloballyPositioned { plusRect = it.boundsInRoot() },
+        onClick = { plusPage = if (plusPage == null) PlusPage.Main else null },
+      ) {
+        Icon(Icons.Rounded.Add, "Allega o scegli", Modifier.size(22.dp).graphicsLayer { rotationZ = angle.value })
+      }
     },
     chips = {
       contextForRing(state)?.let { context ->
-        // Il pop-up nasce dall'anello e cresce sopra di lui, come il menu del "+" dal suo tasto: e' lo stile dei
-        // pop-up dell'engine per tutto cio' che nasce da un controllo.
-        ContextRing(context)
+        ContextRing(context, composer = { composerRect })
       }
     },
     voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
@@ -332,40 +329,34 @@ internal fun Composer(
     resampleIntervalMillis = resampleIntervalMillis,
   )
 
-  // Il menu del "+": il tasto *diventa* il menu (presentazione `Expand`: parte dal suo
-  // rettangolo, cresce con le molle della Fluid-physics, e ci ritorna quando si sceglie).
-  // Due pagine: le azioni, e la scelta del plugin.
-  FluidGlassModalPortal(
-    visible = plusMenu,
-    onDismissRequest = { plusMenu = false; pluginPage = false },
-    origin = { plusRect },
-    presentation = FluidGlassModalPresentation.Expand,
-    paneTitle = if (pluginPage) "Plugin" else "Allega",
-  ) {
-    val scroll = androidx.compose.runtime.key(pluginPage) { rememberScrollState() }
-    Column(Modifier.width(264.dp).verticalScroll(scroll).padding(vertical = 4.dp)) {
-      if (!pluginPage) {
-        MenuSectionLabel("Allegati")
-        MenuRow(Icons.Rounded.PhotoCamera, "Fotocamera") { plusMenu = false; runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }.getOrNull()?.let { cameraLauncher.launch(it) } }
-        MenuRow(Icons.Rounded.Image, "Foto") { plusMenu = false; photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
-        MenuRow(Icons.Rounded.AttachFile, "File") { plusMenu = false; filePicker.launch(arrayOf("application/pdf", "text/*", "image/*")) }
-        MenuDivider()
-        MenuSectionLabel("Conversazione")
-        if (!state.isNew) MenuRow(Icons.Rounded.Edit, "Nuova conversazione") { plusMenu = false; actions.onNewChat() }
-        MenuRow(Icons.Rounded.Extension, "Contesto e plugin", detail = chosenPlugin?.label, trailing = Icons.Rounded.ChevronRight) { pluginPage = true }
-        // Always starts a separate temporary conversation; never changes storage of this one.
-        MenuRow(Icons.Rounded.VisibilityOff, "Nuova chat temporanea", detail = "Non resta in cronologia o in memoria") { actions.onToggleTemporary(); plusMenu = false }
-      } else {
-        MenuRow(Icons.Rounded.ArrowBack, "Indietro") { pluginPage = false }
-        MenuDivider()
-        MenuRow(Icons.Rounded.Close, "Nessun plugin", detail = "Aria sceglie da sola", checked = model.plugin == null) { actions.onPlugin(null); plusMenu = false; pluginPage = false }
-        model.plugins.forEach { option ->
-          MenuRow(Icons.Rounded.Extension, option.label, detail = option.hint.take(48), checked = option.id == model.plugin) { actions.onPlugin(option.id); plusMenu = false; pluginPage = false }
-        }
-      }
-    }
+  ComposerPopover(
+    item = plusPage,
+    title = if (plusPage == PlusPage.Plugins) "Strumenti" else "Allega o scegli",
+    trigger = { plusRect },
+    composer = { composerRect },
+    onDismiss = { plusPage = null },
+  ) { page ->
+    PlusMenu(
+      page = page, visible = plusPage != null, model = model, isNew = state.isNew,
+      onPage = { plusPage = it },
+      onCamera = {
+        plusPage = null
+        runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }
+          .getOrNull()?.let { cameraLauncher.launch(it) }
+      },
+      onPhotos = {
+        plusPage = null
+        photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+      },
+      onFiles = {
+        plusPage = null
+        filePicker.launch(arrayOf("application/pdf", "text/*", "image/*"))
+      },
+      onNewChat = { plusPage = null; actions.onNewChat() },
+      onTemporary = { plusPage = null; actions.onToggleTemporary() },
+      onPlugin = { id -> plusPage = null; actions.onPlugin(id) },
+    )
   }
-
 }
 
 /**

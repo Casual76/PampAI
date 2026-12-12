@@ -2,6 +2,9 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.animation.animateContentSize
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Arrangement
@@ -67,6 +70,9 @@ import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassButton
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassSize
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
@@ -98,21 +104,40 @@ import kotlin.random.Random
  * quanto la lista e il saluto stanno tutti e due al centro dello stesso `Box`).
  */
 @Composable
-internal fun LazyItemScope.EmptyGreeting(onSuggestion: (String) -> Unit = {}) {
-  val greeting = remember {
-    Greetings.greeting(hour = LocalTime.now().hour, pick = Random.nextLong())
-  }
-  val suggestions = remember { Greetings.suggestions(Greetings.band(LocalTime.now().hour)) }
+internal fun LazyItemScope.EmptyGreeting(
+  hour: Int = remember { LocalTime.now().hour },
+  onSuggestion: (String) -> Unit = {},
+) {
+  val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
+  val suggestions = remember(hour) { Greetings.suggestions(Greetings.band(hour)) }
   Box(Modifier.fillMaxWidth().testTag(EMPTY_GREETING_TAG), contentAlignment = Alignment.Center) {
     Spacer(Modifier.fillParentMaxHeight())
-    FluidEmptyGreeting(
-      title = "Aria",
-      greeting = greeting,
-      suggestions = suggestions,
-      onSuggestion = onSuggestion,
-      // F12.pampai.6a (PA-07): la Perla grande e animata, la sola della pagina (non ci sono ancora risposte).
-      mark = { AriaGreetingMark() },
-    )
+    Column(Modifier.padding(bottom = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+      FluidEmptyGreeting(
+        title = "Aria",
+        greeting = greeting,
+        suggestions = emptyList(),
+        onSuggestion = onSuggestion,
+        mark = { AriaGreetingMark() },
+        bottomInset = 24.dp,
+      )
+      // I chip del saluto R36 hanno una sola riga. Prima di inviare al tocco si deve
+      // poter leggere la frase completa anche con caratteri grandi o in finestra stretta.
+      FlowRow(
+        modifier = Modifier.padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+      ) {
+        suggestions.forEach { suggestion ->
+          FluidGlassButton(
+            text = suggestion,
+            onClick = { onSuggestion(suggestion) },
+            size = FluidGlassSize.Compact,
+            grip = FluidPressGrip.YieldsToScroll,
+          )
+        }
+      }
+    }
   }
 }
 
@@ -355,15 +380,21 @@ internal fun AssistantMessage(
           onCancel = actions.onCancelAutoRetry,
         )
       }
-      if (!expandable || actionsOpen) AnswerActionRow(
-        message = message,
-        run = run,
-        text = text,
-        failed = failed,
-        retry = failed || cancelled || text.isBlank(),
-        onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
-        actions = actions,
-      )
+      // Solo l'altezza della riga si muove. Un'azione richiusa non resta toccabile durante l'uscita.
+      val reduced = LocalFluidMotionPolicy.current.reducedMotion
+      Box(if (expandable && !reduced) Modifier.fillMaxWidth().animateContentSize(
+        FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy),
+      ) else Modifier) {
+        if (!expandable || actionsOpen) AnswerActionRow(
+          message = message,
+          run = run,
+          text = text,
+          failed = failed,
+          retry = failed || cancelled || text.isBlank(),
+          onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
+          actions = actions,
+        )
+      }
       }
     },
     animateSize = live != null && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,

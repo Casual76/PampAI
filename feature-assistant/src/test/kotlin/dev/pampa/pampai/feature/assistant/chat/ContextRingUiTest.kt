@@ -239,23 +239,25 @@ class ContextRingUiTest {
     val ringBounds = node.fetchSemanticsNode().boundsInRoot
     node.performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("13k di 1M token").assertIsDisplayed()
     rule.onNodeWithText("Chi risponde").assertDoesNotExist()
     // Il pop-up nasce dall'anello (lo stile dei pop-up dell'engine: cresce sopra cio' che e' stato toccato), resta
     // nello schermo e non scende sotto il composer.
-    val popup = rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).fetchSemanticsNode().boundsInRoot
+    rule.onNodeWithText("Contesto usato").assertIsDisplayed()
+    rule.onNodeWithText("1%").assertIsDisplayed()
+    val popup = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
     val composer = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
-    assertTrue("il pop-up non nasce dall'anello: $popup $ringBounds $composer", popup.bottom <= ringBounds.bottom && popup.bottom >= composer.top)
+    assertTrue("il pop-up non nasce dall'anello: $popup $ringBounds $composer", popup.bottom < composer.top && popup.right > ringBounds.center.x && popup.left < ringBounds.center.x)
     assertTrue("il pop-up esce dallo schermo: $popup $screen", popup.left >= screen.left && popup.right <= screen.right)
     rule.onRoot().captureRoboImage(File(out, "anello-pop-up-light.png").absolutePath)
 
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.waitForIdle()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
+    rule.onNodeWithText("13k di 1M token").assertDoesNotExist()
 
     rule.onNodeWithText("Chi risponde").assertDoesNotExist()
-    rule.onNodeWithText("contesto 13k di 1M · 1%", substring = true).assertDoesNotExist()
+    rule.onNodeWithText("13k di 1M token").assertDoesNotExist()
   }
 
   @Test fun contextBetweenTextAndSend() {
@@ -336,7 +338,9 @@ class ContextRingUiTest {
     mount(chat(ContextEstimate(7_900, million, measured = false)))
     rule.onNodeWithTag(ring).performClick()
     rule.waitForIdle()
-    rule.onNodeWithText("~7,9k (stima)", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("7,9k di 1M token").assertIsDisplayed()
+    rule.onNodeWithText("Contesto stimato").assertIsDisplayed()
+    rule.onNodeWithText("<1%").assertIsDisplayed()
     rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
     rule.waitForIdle()
 
