@@ -646,7 +646,9 @@ come chiede il § 6.5**: in `core-assistant/schemas` l'unico file nuovo è `15.j
   passa `keep` (con `openConversation(id, keep)`, privato; `open(id)` resta senza).
 - **§ 6.7, nella chat.** La guardia `copying` (un secondo tocco non fa niente; la voce del menu è spenta e TalkBack non la
   offre). «Non mentre Aria lavora su questa conversazione» è `state.live?.isBusy` (lo stato vivo di questa chat): **non**
-  `runtime.isBusy`, perché il lavoro per l'overlay o su un'altra chat non tocca il ramo da copiare. In più il repository rifiuta
+  `runtime.isBusy`, perché il lavoro per l'overlay o su un'altra chat non tocca il ramo da copiare. **«Non mentre Aria lavora»
+  vale per la conversazione mostrata, ed è voluto** (il § 6.1 del brief cita anche `runtime.isBusy`: qui non si segue, e la
+  verifica 3 lo conferma). L'apertura della copia è la stessa che il cassetto fa già mentre Aria lavora altrove. In più il repository rifiuta
   un cammino con una risposta `PENDING`/`STREAMING`. Se intanto si è passati a un'altra chat, la copia non si apre (è nel
   cassetto) e la notifica c'è lo stesso. Le frasi: «Nuova chat: riparti da qui.», con «1 allegato non c'era più.» o «N allegati
   non c'erano più.», «Non c'è abbastanza spazio per la chat nuova.», «Non sono riuscita a fare la chat nuova.».
@@ -667,7 +669,8 @@ come chiede il § 6.5**: in `core-assistant/schemas` l'unico file nuovo è `15.j
   lista (`Conversation`, `SearchHit`), nessuna query per riga. In `SearchHit` il titolo di partenza è nascosto quando è
   nascosto il titolo (un titolo che viene da un turno privato).
 - **Il modello scelto per la chat di partenza** non passa alla copia (si apre col modello di serie): sarebbe una chiave in più
-  nel DataStore (`chat.‹id›`), che il brief esclude. Vedi i punti aperti.
+  nel DataStore (`chat.‹id›`), che il brief esclude. Vedi i punti aperti. **Superato nel giro 2 (§ 11):** `chat.‹id›` non è un
+  tipo di chiave nuovo, e il modello ora passa.
 
 ### 10.3 La migrazione e le sue prove
 
@@ -814,13 +817,115 @@ accanto, e `dev.pampa.pampai.prova` non c'è da disinstallare. Gli APK di `10d8f
   `files/attachments` senza una riga che li usi. Nessuna pulizia automatica dei file «senza padrone», come chiede il brief.
 - **Il modello della chat di partenza** non passa alla copia: la copia usa il modello di serie finché non se ne sceglie uno.
   Portarlo vorrebbe una chiave `chat.‹id›` nel DataStore per la copia; il brief dice «nessuna chiave nuova». Da decidere.
+  **Chiuso nel giro 2 (§ 11):** il modello passa, con le chiavi `chat.‹id›` di sempre.
 - **La card di una sveglia fatta da una versione sorella** non c'è nella copia (§ 6.3b), mentre nell'originale si vede sotto
   ogni versione della stessa domanda. La sveglia resta bloccata nei due casi.
-- **«Non mentre Aria lavora»** vale per questa conversazione (`state.live`), non per il lavoro altrove (`runtime.isBusy`, che il
-  § 6.1 cita): se lo si vuole più stretto è una riga.
+- **«Non mentre Aria lavora»** vale per la conversazione mostrata (`state.live`), non per il lavoro altrove (`runtime.isBusy`,
+  che il § 6.1 cita), **ed è voluto**: il lavoro per l'overlay o su un'altra chat non tocca il cammino da copiare, e con
+  `runtime.isBusy` la voce sparirebbe senza motivo. Il brief va letto così (verifica 3, § 5). Il ricontrollo a copia finita
+  è nel giro 2 (§ 11, nota 3).
 - **La lettura di TalkBack del titolo e del sottotitolo** non è verificata (niente dispositivo): B7b.
 - **`liftPreviewBuilds`** è un contatore nel codice dell'app usato solo dalle prove (come `replayFileBytes` del repository).
 - **Le note della verifica 2** fuori da queste tre restano nel suo verbale (`D:\pampai-build\f12-6b2\qa\F6b2-verifica2.md`), non
   toccate qui.
 - **Chiusi qui** dal § 9.6: «Copia» su una risposta fermata (punto 0).
 
+
+## 11. Giro 2 di correzioni (13/12)
+
+Dal verbale della verifica 3 (`revisioni/F6b2-verifica3.md`, «UNISCE» con un rilievo e sei note) e dalla decisione sul modello
+della copia. Stesso ramo e stesso worktree, base `ef7c99a`, niente push, nessun emulatore né dispositivo. Ogni lotto Gradle è
+partito da `gradle-slots` lanciato dalla cartella del worktree, con `--max-workers=2` e `--rerun` sui test.
+
+**Invariati:** Room alla **v15** (`core-assistant/schemas` non toccata), manifest e permessi, `AskInput(strictToolExecution =
+true)` (i tre punti non toccati), `engine/`, `engine.properties`, `piano.md`, `STATO.md`, il `local.properties`. Nessun tipo
+di chiave nuovo nel DataStore. Lasciate com'erano, come chiesto: la nota 4 (la scrittura della sorella nelle `receipts` della
+domanda copiata) e la nota 6 («Leggi» su una risposta fermata, alla `.6b3`).
+
+### 11.1 I commit
+
+| Commit | Cosa | Punti |
+|---|---|---|
+| `cb6e4f9` | la copia del ramo: la ricevuta della sua riga, e niente annullamento a metà dal commit ai segni | rilievo 1, nota 2, la prova di `deleteTemporary` |
+| `8725c27` | «Nuova chat da qui» non salta alla copia se Aria lavora qui; il modello della chat di partenza passa alla copia | nota 3, punto 5 |
+| `4681303` | la prova del «Riprova» di TalkBack con un servizio solo | nota 5 |
+| (questo) | questo paragrafo, e nel § 10 «Non mentre Aria lavora» e il modello | punto 6 |
+
+### 11.2 I punti e le loro prove
+
+| # | Punto | Cosa si è fatto | Prove |
+|---|---|---|---|
+| 1 | Rilievo 1: la card di una playlist copiata non si rileggeva | In `writeBranchCopy` ogni scrittura copiata prende il suo `operationId` nuovo **e** `resultJson.operation.id` riscritto con lo stesso id, se era quello della riga di partenza (`remapReceiptOperation`, come `ExchangeCodec.remapRefs` per gli allegati). Un `operation.id` diverso (della fonte), un JSON senza `operation` o che non si legge restano come sono. `forReceipt` (`SourceBridgePolicy.kt:75–80`) non cambia: la ricevuta della copia ora è della sua riga. | `CopyBranchTest.copiedPlaylistCardRereads`: la ricevuta copiata ha l'id della riga nuova, l'originale non cambia; la rilettura dal ponte finto passa legata (`‹id nuovo›:read:playlist_details`), fuori da un turno, e resta `COMPLETED`, senza errore e senza `playlist_create`. `CopyBranchTest.copiedPlaylistStillBlocks`: nella copia una nuova `fluidify_playlist_create` sulla stessa linea si ferma con `PreviousOperationRequiresDecision` sulla riga copiata (la barriera regge); la riconciliazione rilegge e la riga resta `COMPLETED` (coi due brani riletti), nessuna riga nuova, la playlist non si rifà. `ledgerWritesCopiedPerLineage` resta verde: lì `resultJson` non ha `operation` e resta identico. |
+| 2 | Nota 2: i segni della condivisione dopo il commit | La transazione, la pulizia dei file non usati, i segni e la cancellazione di una copia senza segni stanno ora in un solo `withContext(NonCancellable)`. **Anche la transazione, e non solo il passo 4 come chiedeva la nota:** la prova ha mostrato che, annullata la coroutine **dentro** la transazione, Room fa il commit e poi lancia `CancellationException`; il `catch` di prima cancellava allora i file degli allegati di una copia già scritta (le righe restavano, i file no). Con la transazione dentro `NonCancellable` la copia finisce intera. | `CopyBranchTest.cancelAfterCommitKeepsTheGuard`: annullata appena dopo il commit (un gancio di prova, `afterCopyCommit`, come `beforeCopyCommit`), la copia resta col segno sulla domanda condivisa (la seconda, quindi la guardia vive solo nel segno) e col file dell'allegato; annullata dentro la transazione, o nessuna copia e nessun file, o una copia intera, col file e il segno. |
+| 3 | Nota 3: la pagina che saltava alla copia | A copia finita la pagina apre la copia solo se è ancora su questa chat **e** `state.live?.isBusy` non è vero. Se no resta dov'è, e la notifica è «La chat nuova è pronta: la trovi fra le chat.» (con gli allegati mancanti dopo, come l'altra). La stessa notifica anche quando nel frattempo si è andati altrove: prima diceva «Nuova chat: riparti da qui.» anche se la copia non si apriva. | `NewChatFromHereTest.busyChatDoesNotJumpToTheCopy`: durante la copia parte una domanda (risposta `STREAMING`, `Answering`); a copia finita nessun `selectConversation` della copia, la chat aperta resta la 1, la notifica «pronta» con «1 allegato non c'era più.». |
+| 4a | Nota 5: «Riprova» di TalkBack con un servizio solo | Solo la prova. | `AnswerActionsTest.talkBackRetryOneServiceRetries`: un servizio verificato, una risposta fallita senza testo; l'azione «Riprova» di TalkBack non apre il menu (nessun «Chiedi a Groq») e manda **una** domanda. Aria accesa nella prova: con una chiave e Aria spenta, «Riprova» si ferma sulla notifica del consenso. La domanda parte dopo un passo in `Dispatchers.IO`: la prova aspetta il looper principale. |
+| 4b | `deleteTemporary` con una cancellazione fallita | Solo la prova. | `CopyBranchTest.deleteTemporarySkipsAFailure`: quattro temporanee e una normale, una tenuta con `keep`, una la cui cancellazione lancia (un `AttachmentDao` finto che lancia solo per lei): tornano solo le due cancellate, quella fallita e quella tenuta restano, la chat normale anche; poi senza il guasto si cancella. |
+| 5 | Il modello della chat di partenza passa alla copia | `ModelSelection.copyChoice(from, to)` → `copyChatChoice(prefs, from, to)`: `chat.‹from›`, `chat.‹from›.effort` e `chat.‹from›.helper`, se ci sono, vanno su `chat.‹to›` con lo stesso suffisso. Nessun tipo di chiave nuovo (sono le chiavi che ogni chat scrive quando si sceglie un modello, e che `forget` pulisce alla cancellazione). Senza `chat.‹from›` non si scrive niente (la copia usa `last` o quello di serie, come prima); una temporanea non salva `chat.‹id›`, quindi la copia di una temporanea non scrive niente. `ChatViewModel.newChatFromHere` la chiama dopo la copia riuscita, **prima** di aprirla, anche quando non la apre; un errore lì non toglie la copia. | `CopyChatChoiceTest` (2, nuovo): `copyTakesTheOriginModel` (le tre chiavi, l'originale e le altre intatte, nessun'altra chiave; senza aiuto niente `.helper`), `noOriginModelWritesNothing`. `NewChatFromHereTest`: `newChatOpensTheCopyWithNotice` (`copyChoice(1, 7)` prima di `selectConversation(7)`), `copyNoticesTellWhatHappened` (solo per la copia riuscita), `busyChatDoesNotJumpToTheCopy` (anche senza aprirla). |
+| 6 | Il testo del brief | Nel § 10.2 e nel § 10.10: «Non mentre Aria lavora» vale per la conversazione mostrata, ed è voluto. Nel § 10.2 e § 10.10 anche il modello, chiuso qui. | — |
+
+### 11.3 Il rosso
+
+- **Davvero prima**, sul codice di `ef7c99a` col solo gancio `afterCopyCommit` aggiunto (lotto `pampai-6b2-g2-rosso`):
+  `copiedPlaylistCardRereads` rossa (l'`operation.id` della ricevuta copiata era quello di partenza),
+  `copiedPlaylistStillBlocks` rossa (la riga copiata finiva `UNCERTAIN`), `cancelAfterCommitKeepsTheGuard` rossa (la copia
+  restava senza il segno), `busyChatDoesNotJumpToTheCopy` rossa (`selectConversation(9)` chiamata).
+- **Il secondo pezzo della nota 2** è caduto al primo lotto verde (`pampai-6b2-g2-verde`), col solo passo 4 dentro
+  `NonCancellable`: «una copia intera ha il suo file» (il commit c'era, il file no). Da lì la transazione dentro `NonCancellable`.
+- **Le prove di sola copertura** (nota 5, `deleteTemporary`) e quelle del modello (funzioni nuove) col metodo del § 9.3: dopo i
+  commit, un lotto di mutazioni (`pampai-6b2-g2-mutazioni`), poi i sorgenti rimessi con `git checkout`:
+
+| # | Mutazione | Prove cadute |
+|---|---|---|
+| M1 | «Riprova» di TalkBack apre sempre il menu (`if (false && …)` in `ChatMessages.kt`) | `AnswerActionsTest.talkBackRetryOneServiceRetries` |
+| M2 | `deleteTemporary` di prima (cancella tutte e torna tutti gli id) | `CopyBranchTest.deleteTemporarySkipsAFailure` |
+| M3a | la pagina senza `copyChoice` | `NewChatFromHereTest`: `newChatOpensTheCopyWithNotice`, `copyNoticesTellWhatHappened`, `busyChatDoesNotJumpToTheCopy` |
+| M3b | `copyChatChoice` senza il controllo di `chat.‹from›` | `CopyChatChoiceTest.noOriginModelWritesNothing` |
+
+- **Cadute corrette nelle prove:** la prova di TalkBack cercava «Chiedi a» in tutta la pagina e trovava un altro testo (ora il
+  nome del servizio); Aria spenta nella fixture; l'attesa del passo in `Dispatchers.IO`; nelle verifiche di mockk la catena
+  `f.runtime.modelSelection.copyChoice` registrava anche il getter (ora una variabile prima della verifica). Un lotto di
+  diagnosi di una prova sola (`pampai-6b2-g2-debug`, passato) è partito dal runner senza il suo `gradle_prepare`: lo segnalo.
+
+### 11.4 La suite completa
+
+Una volta, sull'ultimo commit di codice `4681303`, lotto `pampai-6b2-g2-suite` dal worktree:
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+:app:assembleDebug :app:assembleProva :app:lintVitalProva --continue --max-workers=2`, `BUILD SUCCESSFUL` in 10 min 28 s. Dagli
+XML (`D:/pampai-build/f12-6b2/<modulo>/test-results/testDebugUnitTest/`, tutti scritti fra le 03:14 e le 03:19 UTC del 13/12,
+cioè da questo lotto):
+
+| Modulo | File XML | Prove | Fallite | Errori | Saltate |
+|---|---|---|---|---|---|
+| `core-assistant` | 142 | 1.113 | 0 | 0 | 0 |
+| `feature-assistant` | 85 | 590 | 0 | 0 | 0 |
+| `app` | 17 | 134 | 0 | 0 | 0 |
+
+- **1.837 prove, nessuna caduta** (8 in più del § 10.6: 4 in `CopyBranchTest`, 2 in `CopyChatChoiceTest`, 1 in
+  `AnswerActionsTest`, 1 in `NewChatFromHereTest`). `ResearchSchedulerTest` non è caduta: non è servito rilanciarla.
+- `assembleDebug`, `assembleProva` (con `minifyProvaWithR8`) e `lintVitalProva` riusciti. La guardia del dex: uguale al § 10.6
+  (`verificaMetodiDexDebug` 28.949 unità, per PampAI 11.280 in `ResearchRunner.runTranche`; `verificaMetodiDexProva` 11.016,
+  per PampAI 6.328).
+
+### 11.5 Gli APK
+
+In `D:\pampai-build\f12-6b2\consegna\`, dalla suite su `4681303`, firmati (`apksigner verify`: «Verifies», schema v3, lo stesso
+certificato `825738500ce9605429ffba3c4019228f992f2c37d1b70a2230a7ce2c25637e43` delle consegne di prima):
+
+| Variante | File | SHA-256 | Pacchetto, `versionCode` |
+|---|---|---|---|
+| debug | `app-debug-4681303.apk` | `ce30e75454bd62fdb67d4fb6cba3d33061d70b9a8bb94158089f762cf6516892` | `dev.pampa.pampai.debug`, 11, `1.4.0` |
+| prova (R8) | `app-prova-4681303.apk` | `1bbfa3a708f5cb13a3e93ea2e90840d685f1512c83ef61b25ae536d01dc699b5` | `dev.pampa.pampai.debug`, 11, `1.4.0-prova` |
+
+Stessa base dati (Room v15) degli APK di `ba20cca`, che restano accanto: un `install -r` sopra di loro tiene i dati.
+
+### 11.6 Punti aperti
+
+- **Il rilievo 1 non è visto su un dispositivo:** sui dispositivi gli strumenti che scrivono non si usano, quindi nessun
+  collaudo tocca una card di playlist copiata. Lo provano solo le due prove qui sopra, col ponte finto.
+- **La notifica «La chat nuova è pronta: la trovi fra le chat.»** è nuova, e vale anche per il caso di prima (si è andati
+  altrove durante la copia). Il testo è [O]: da guardare nel collaudo.
+- **Il modello copiato** è quello salvato per la chat di partenza; una scelta fatta nel selettore ma non ancora salvata (il
+  salvataggio è asincrono) può non arrivare alla copia se la copia parte nello stesso istante. Non provato su un dispositivo.
+- **Restano come prima:** la nota 4 (la scrittura della sorella attaccata alla domanda copiata), la nota 6 («Leggi» su una
+  risposta fermata, alla `.6b3`), i file copiati senza riga se il processo muore fra i file e la transazione (§ 10.10), la
+  lettura di TalkBack del titolo e del sottotitolo (B7b).
