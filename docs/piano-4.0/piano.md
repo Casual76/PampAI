@@ -320,7 +320,7 @@ e `FluidUpcomingRemindersPage` (in `engine-ui`, `FluidNotifyPages.kt:477`), `Flu
 | .6a | Aria, il cassetto anche sul tablet, la ricerca `engine-search` | grande (2) | .2a | **fatta** (`be0b4e0`) |
 | .6b1 | La pagina, la risposta e l'aptica | grande (2¼) | .6a, l'adozione della R36 | **fatta** (`6d16fb7`), coi ritocchi grafici del § 3.4 |
 | .6b2 | Le azioni | grande (2¾) | .6b1; P-43, P-44, P-60 (con ripieghi) | **fatta** (`41ccf92`), con la `.6b2-bis` («Nuova chat da qui», Room **v15**) |
-| .6b3 | La domanda e lo scorrimento | grande (2¼) | .6b2; P-45, P-63, P-46 (con ripieghi; senza P-46 i suggerimenti slittano) | **prossima** |
+| .6b3 | La domanda e lo scorrimento | grande (circa 3) | .6b2; P-45, P-63, P-46, P-67 sull'**anteprima della R38** (13/12: niente ripieghi; le tappe 1–4 sulla R36, poi l'anteprima; su `main` all'adozione della R38) | **in corso** (brief `F6b3-brief.md`) |
 | .6c | Il campo | grande (2) | .6b3; P-06, P-07 (consegnate) | dopo .6b3 |
 | .7a | Ricevute semplici, fonti apribili e le fonti del web | grande (2) | .20a; P-41 (R38) per Groq | onda 4 |
 | .7b | Le schede intelligenti, e «Oggi» | grande (4) | .7a, **P-03**, i campi nei tool delle app | onda 4 (un dominio alla volta) |
@@ -755,6 +755,13 @@ la cronologia in `FluidDrawer` anche sul tablet (PA-11); `engine-search` al post
   con Stop e salta il codice; un blocco con `[[1, 2]]` mostrato e copiato intero.
 
 #### F12.pampai.6b3 · La domanda e lo scorrimento
+
+**Aggiornamento del 13/12.** P-45, P-63, P-46 e P-67 sono già unite nella R38, che però non è ancora uscita. La .6b3 le usa
+dall'**anteprima della R38** e **non fa i ripieghi** scritti qui sotto. Le tappe che non dipendono dall'engine stanno sulla
+R36: le note aperte, la pagina vuota, la larghezza di lettura e la logica dei suggerimenti. Il ramo va su `main`
+all'adozione della R38. Alessio ha risposto alle domande Q-1…Q-3: la bolla grigia come oggi con la forma dell'engine, la
+colonna di 600 dp sul tablet per la risposta e il campo, i suggerimenti che restano riaprendo la chat finché non si
+scrive. I dettagli sono in `F6b3-brief.md`.
 
 - **Cosa fa:**
   - **C11**: la domanda in Markdown leggero (un asterisco isolato non è corsivo: `2*3*4` resta così) e **compatta** oltre
@@ -1313,7 +1320,10 @@ Per questo H1 diventa una sottofase.
   la .6b2 prende la v16.** L'orchestratore dà il numero di versione nel brief.
 - **Le dipendenze vere dall'engine**: .20c (P-64), .21a (P-42), le pagine interattive della .21b (P-54), .26 (P-65), la
   sincronizzazione della .14 (P-61), la .5, la .27 e la .28 (R38). La chat rifatta (.6b, .6c) ha un ripiego per ogni richiesta,
-  tranne i suggerimenti (C5), che senza P-46 slittano. La .20a non dipende da niente.
+  tranne i suggerimenti (C5), che senza P-46 slittano. **Eccezione decisa il 13/12:** la .6b3 non usa ripieghi, perché
+  P-45, P-63, P-46 e P-67 sono già unite nella R38. Lavora sull'anteprima della R38, che l'engine dà con
+  `engine-install.ps1`, e va su `main` all'adozione della R38; le sue tappe senza engine (note, pagina vuota, larghezza,
+  logica dei suggerimenti) stanno sulla R36 e possono uscire prima come `.6b3-a`. La .20a non dipende da niente.
 - Le richieste all'engine (§ 7) partono **appena il loro gruppo è pronto**: gruppo 1 subito, gruppo 2 prima della .20c e
   della .21a, gruppo 3 con le sue sottofasi.
 
