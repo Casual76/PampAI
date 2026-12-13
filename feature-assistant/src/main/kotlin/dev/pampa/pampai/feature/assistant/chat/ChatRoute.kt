@@ -233,6 +233,11 @@ fun ChatRoute(
   // Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima.
   dev.antigravity.fluidengine.ui.fluid.FluidBackHandler(enabled = state.returnsToBranch) { viewModel.backToBranch() }
 
+  // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
+  // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
+  val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+  val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
+
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
     mutableStateOf<Long?>(null)
@@ -396,6 +401,7 @@ fun ChatRoute(
   CompositionLocalProvider(
     LocalFluidCanvasBackdrop provides backdrops.canvas,
     LocalChatAuroraPresent provides aurora.present,
+    LocalChatReveal provides reveal,
   ) {
     Box(Modifier.fillMaxSize()) {
       // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta PRIMA di fondo e velatura
@@ -461,6 +467,7 @@ fun ChatRoute(
               .padding(bottom = bottomInset)
               // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
               .onSizeChanged { composerHeight.intValue = it.height }
+              .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
               .fluidReadingWidth()
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp),

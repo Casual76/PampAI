@@ -423,10 +423,14 @@ internal fun AssistantMessage(
       }
       // Solo l'altezza della riga si muove. Un'azione richiusa non resta toccabile durante l'uscita.
       val reduced = LocalFluidMotionPolicy.current.reducedMotion
-      Box(if (expandable && !reduced) Modifier.fillMaxWidth().animateContentSize(
+      // Giro 3 (N-T3) · La riga che si apre sotto il campo diventa visibile: finita l'apertura la pagina scorre fino a
+      // metterla sopra il campo; con «Riduci movimento» subito, con un salto (ChatReveal.kt).
+      val revealOnOpen = rememberRevealOnOpen(open = actionsOpen && expandable, key = message.id, reduced = reduced)
+      Box((if (expandable && !reduced) Modifier.fillMaxWidth().animateContentSize(
         FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy),
-      ) else Modifier) {
-        if (settled) AnswerActionRow(
+      ) else Modifier).then(revealOnOpen.outer)) {
+        if (settled) Box(revealOnOpen.inner) {
+         AnswerActionRow(
           message = message,
           run = run,
           text = text,
@@ -436,7 +440,8 @@ internal fun AssistantMessage(
           open = !expandable || actionsOpen,
           onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
           actions = actions,
-        )
+         )
+        }
       }
       }
     },
