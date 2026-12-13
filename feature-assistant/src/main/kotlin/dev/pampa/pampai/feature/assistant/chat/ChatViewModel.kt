@@ -603,7 +603,10 @@ class ChatViewModel @Inject constructor(
           retriedQuestions += questionId
           // Decisione del 10/12: un tick quando Aria riprova.
           emitHaptic(FluidHapticEvent.WaitTick)
-          regenerateNow(message)
+          // F12.pampai.6b2, giro 1 di correzioni (nota 6): se la domanda fallita era una variante di «Rigenera ▾», il riprovo
+          // rifa' la stessa variante sulla stessa risposta d'origine, non «Di nuovo» sulla fallita.
+          val variant = askedVariant?.takeIf { it.questionId == questionId }
+          if (variant != null) regenerateNow(variant.source, rewrite = variant.rewrite) else regenerateNow(message)
         }
       })
       // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo. D-4 (10/12): non subito dopo l'errore.
@@ -612,6 +615,17 @@ class ChatViewModel @Inject constructor(
       announce.tryEmit(autoRetrySpoken(seconds))
     }
   }
+
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 6 della verifica della logica) · L'ultima variante di «Rigenera ▾» chiesta:
+   * la domanda, la risposta d'origine e la variante. Se finisce in un limite e parte il riprovo da solo, il riprovo rifa'
+   * **la stessa variante** sulla risposta d'origine (prima mandava «Di nuovo» sulla fallita: arrivava una risposta lunga quanto
+   * la prima, che l'utente non aveva chiesto, e N-15 ne toglieva ogni traccia). «Di nuovo», «Riprova» e «Usa ‹servizio›»
+   * toccati a mano la dimenticano: li' sceglie l'utente, e «Riprova» resta senza varianti (§ 1.2).
+   */
+  private data class AskedVariant(val questionId: Long, val source: Message, val rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite)
+
+  private var askedVariant: AskedVariant? = null
 
   /** L'orologio dei colpi (monotono), per la regola di D-4: le prove lo cambiano. */
   internal var hapticClock: () -> Long = android.os.SystemClock::uptimeMillis
@@ -1582,6 +1596,10 @@ class ChatViewModel @Inject constructor(
   fun regenerate(message: Message, override: ProviderOverride? = null, rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite? = null): kotlinx.coroutines.Job {
     // Un tocco su «Riprova» (o «Rigenera», «Usa ‹servizio›») ferma il conto del riprovo da solo: parte adesso.
     retryClock.cancel()
+    // Giro 1 di correzioni (nota 6): la variante chiesta, per il riprovo da solo; ogni altra scelta la dimentica.
+    askedVariant = rewrite?.let { variant ->
+      message.parentId?.takeIf { message.role == MessageRole.ASSISTANT }?.let { AskedVariant(it, message, variant) }
+    }
     // § 4.2 · «Rigenera» o una variante ferma «Leggi».
     silenceReading("domanda")
     return regenerateNow(message, override, rewrite)
