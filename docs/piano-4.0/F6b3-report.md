@@ -534,3 +534,122 @@ Misure pixel reali (`captureRoboImage` → `BitmapFactory.decodeFile`, sfondo ch
 | Modulo / Task | XML | Prove | Fallite | Errori | Saltate | Esito e note |
 |---|---:|---:|---:|---:|---:|---|
 | `:feature-assistant:testDebugUnitTest --rerun` | 94 | 657 | 2 | 0 | 0 | **655 / 657 verdi** — **0 fallite in perimetro `.6b3`**; le sole 2 fallite sono le pre-esistenti `AriaDrawerTabletTest` P-55 (§ 15.4) |
+
+---
+
+## 18. Tappa 8 — I suggerimenti di seguito accesi (C5, P-46)
+
+- **Commit:** `93599f7e` (`F12.pampai.6b3 (tappa 8): suggerimenti di seguito P-46 accesi`)
+- **File toccati / aggiunti (16 file):**
+  - **`core-assistant` (produzione):**
+    - `core-assistant/.../chat/FollowUps.kt` — `FollowUpPolicy.AVAILABLE = true`.
+    - `core-assistant/.../runtime/AssistantEngine.kt` — passa lo stesso booleano `followUpsEnabled` sia in `PromptContext.followUps` sia in `AskInput.followUps` (`FollowUpPolicy.COUNT` = `3` oppure `0`) sia nella domanda (`prepareAsk`/`askInput`) sia in `estimateContext`, mantenendo `chipTypes` di serie (`ChipParser.KnownTypes`), `chipFilter = { AriaChips.accepts(chip) }` (stretto, senza `segue`) e `strictToolExecution = true`; aggiunte le funzioni dedicate fuori dalle fasi di `answerTurn` (guardia dex!) `applyFollowUps`, `followUpsApart` e `stripFollowUpMarkers`, invocate una volta subito dopo `repairAnswer` e prima di `commitTurn`, che su ogni superficie rimuovono sempre `segue` da `result.chips` (senza mai promuoverli a suggerimenti), rimuovono sempre `[[segue:…]]` fuori dal codice da `result.answer` via `MarkdownCode.mapProse` (preservando recinti e codice in linea, con normalizzazione spazi/a capo come `AriaChips`), filtrano `result.followUps` solo se `FollowUpPolicy.afterTurn` lo consente usando le `appLabel` di `run.catalog.rawSets`, e aggiornano Room (`conversations.complete(..., result.followUps)`), `AssistantState.Done(..., followUps = result.followUps)`, `ExecutionResult`, `autoTitle` e `conversation.exchanges[base]`.
+    - `core-assistant/.../db/ConversationsRepository.kt` — in `pathExchanges` (e `toModel`, via `splitChips`) separa `actionOnly` e `followUps` passando `followUps = followUps` a `Exchange(...)` della R38 e mantenendo `Exchange.chips` privo di `segue`. **Room resta v15** (`core-assistant/schemas/` invariato).
+  - **`feature-assistant` (produzione):**
+    - `feature-assistant/.../chat/AriaMarkdown.kt` — `AriaMarkdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT)`.
+    - `feature-assistant/.../chat/ChatMessages.kt` — `FluidAssistantBubble` riceve `markdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT)` sia per le risposte salvate (`AssistantMessage`) sia per `LiveBubble`, anche con l'interruttore spento (mantenendo `AriaMarkdown.shown`); `AssistantMessage` passa `followUps` ad `AnswerChipRow` solo quando `isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled`; `LiveBubble` non mostra mai suggerimenti.
+    - `feature-assistant/.../chat/AnswerActions.kt` — aggiunta callback `onFollowUp: (String) -> Unit = {}`.
+    - `feature-assistant/.../chat/AnswerChipRow.kt` — fila unica chip d'azione prima, poi suggerimenti di seguito, al più 4 (`ANSWER_CHIPS_MAX`, i suggerimenti non tolgono mai posto ai chip d'azione); `derivedStateOf` interno per leggere `showFollowUps()` solo nella fila dell'ultima risposta senza ricomporre la lista né gli item precedenti al primo tasto; `AnimatedVisibility` con dissolvenza `FluidMotion.fadeIn()/fadeOut()` (istantanea con «Riduci movimento») e zero vibrazioni alla comparsa; `FollowUpChip` in `FluidChip` (niente vetro) con freccina `Icons.Rounded.SubdirectoryArrowRight` (`contentDescription = null`, specchiata con `Modifier.graphicsLayer { scaleX = -1f }` in RTL) e semantica TalkBack `"Suggerimento: $text"` con `Role.Button`.
+    - `feature-assistant/.../chat/ChatViewModel.kt` — esposto `followUpsEnabled: StateFlow<Boolean>` reattivo da `pampaiSettings.settings`.
+    - `feature-assistant/.../chat/ChatRoute.kt` — raccoglie `followUpsEnabled` come `State<Boolean>` non delegato e costruisce `showFollowUps` (`followUpsEnabled && composer.text.isEmpty() && attachmentsEmpty && micOff`) letto solo dentro `AnswerChipRow` dell'ultima risposta (`lastTurnAnswerId`); tocco sul suggerimento chiama `composer.fill(suggestion)` con `anyBusy` (anche per l'overlay) oppure `viewModel.send(suggestion, onStarted = { currentRevealTurn(turnKey(foglia)) })` in modo testo senza `source` (`strictToolExecution = true`).
+    - Impostazioni (`AssistantSettingsItems.kt`, `SettingsDirectory.kt`): con `FollowUpPolicy.AVAILABLE = true` l'interruttore «Suggerimenti dopo la risposta» in `SettingsPage.ACTIONS` e le parole della ricerca sono automaticamente visibili.
+  - **Test aggiornati / aggiunti:**
+    - `core-assistant/.../chat/FollowUpsTest.kt` (+1 prova § 9.8.4)
+    - `core-assistant/.../db/ConversationsTreeRepositoryTest.kt` (estesa verifica `Exchange.followUps`)
+    - `core-assistant/.../runtime/HistoryHarness.kt` (cattura `published` e `askInputs`)
+    - `core-assistant/.../runtime/FollowUpsEngineTest.kt` (+4 prove § 9.8.1–3, incluso `estimateContext`)
+    - `feature-assistant/.../chat/FollowUpsUiTest.kt` (nuovo, 7 prove § 9.8.5–10 sulla pagina vera `ChatRoute`, TalkBack e pixel RTL)
+    - `feature-assistant/.../settings/FollowUpSettingsTest.kt` (aggiornato per `AVAILABLE = true`)
+    - `app/src/testDebug/.../prova/CopioneSeguitiTest.kt` (aggiornato alla R38: `seguiti` dà «Apri Meteo» + i 3 suggerimenti validi; `seguiti_lettura` solo «Apri Meteo»)
+
+### 18.1 Conferme E-4, E-5, E-6, Q-3 A e gettoni del prompt
+
+- **E-4 confermato:** `FluidAssistantBubble.below` sta prima di `actions` (`FluidChatBubbles.kt:512–532`), quindi `AnswerChipRow` resta in fondo alla colonna di `actions` preservando l'ordine § 5 (testo → ricevute → azioni → al più una card → fila unica chip+suggerimenti).
+- **E-5 confermato sul motore vero (`FollowUpsEngineTest.engineExtractsThreeFollowUpsCleanText`):** `AriaChips.accepts` resta stretto senza `segue`, e `ChipParser.parse` estrae correttamente `segue` in `followUps` con `followUps = 3` senza passarlo ad `accept`, scartandolo con `followUps = 0`.
+- **E-6 confermato:** `followUpsApart` ripulisce sempre `segue` da `result.chips` (senza mai promuoverlo) e `[[segue:…]]` fuori dal codice da `result.answer` su ogni superficie (voce, overlay, allegati, bloccato, interruttore spento, turno privato).
+- **Q-3 A confermato:** i suggerimenti salvati in Room restano sotto l'ultima risposta riaprendo la chat finché non si scrive, allega, accende il microfono, spegne l'interruttore o parte una domanda.
+- **Gettoni del prompt di sistema** (`PromptBuilderTest`, `HistoryCompactor.estimateTokens`, suite finale fresca):
+  - **TEXT:** **1.106** gettoni senza la riga (`3.874` car.), **1.176** gettoni con `FOLLOW_UPS_LINE` (**< 1.300**).
+  - **VOICE:** **1.113** gettoni (`3.896` car.), invariato con/senza opzione (la riga non entra a voce).
+
+### 18.2 Nuove prove `@Test` Tappa 8 (tutti i nomi < 50 caratteri)
+
+- `FollowUpsTest` (+1): `constantsMatchEngineChipParser` (30 car.).
+- `FollowUpsEngineTest` (+4, max 37 car.): `engineExtractsThreeFollowUpsCleanText` (37), `engineDropsFollowUpsOnBlockedCases` (34), `followUpsApartStripsChipsAndProse` (33), `singleValidFollowUpIsDropped` (28).
+- `FollowUpSettingsTest` (3 aggiornate, max 27 car.): `rowShownByDefaultAndToggles` (27), `rowHiddenWhenUnavailable` (24), `searchWordsShownByDefault` (25).
+- `FollowUpsUiTest` (7 nuove, max 36 car.): `rowCapAndOrderActionChipsFirst` (30), `followUpsOnlyUnderLastDoneSettled` (33), `firstKeyHidesWithoutRecomposingList` (35), `tapSendsTextOrFillsWhenOverlayBusy` (34), `streamingHidesFollowUpMarkersEvenOff` (36), `toggleOffHidesSavedFollowUpsLive` (32), `talkBackDescriptionRoleAndRtlArrow` (34).
+
+---
+
+## 19. Mutazioni complete (§ 9.9, 1–13)
+
+Le mutazioni 3, 4, 9, 10 e 13 sono state provate sul commit `c6c9af0` (§ 5, lotto `pampai-6b3-mutazioni-a`); le 8 rimanenti (1, 2, 5, 6, 7, 8, 11, 12) sono state provate sul commit della Tappa 8 `93599f7e` in due lotti non sovrapposti via `gradle-slots` (`pampai-6b3-mut-batch-a` per 1, 5, 6, 8, 12 e `pampai-6b3-mut-batch-b` per 2, 7, 11), poi ripristinate con `git checkout -- .` (`git status` pulito). **Tutte e 13 le mutazioni hanno fatto cadere almeno una prova reale:**
+
+| # | Mutazione (§ 9.9) | Lotto | Prove cadute |
+|---|---|---|---|
+| 1 | Suggerimenti tenuti dopo lettura esterna (`!facts.externalReads` tolto da `FollowUpPolicy.afterTurn`) | `pampai-6b3-mut-batch-a` | `FollowUpsTest.afterTurnOneRowAtATime` («dopo una lettura esterna»), `FollowUpsEngineTest.engineDropsFollowUpsOnBlockedCases` (`lettura_esterna`), `CopioneSeguitiTest.readingFirstThenFollowUps` |
+| 2 | Suggerimenti tenuti a voce (`mode == AskMode.TEXT` tolto da `FollowUpPolicy.beforeTurn`) | `pampai-6b3-mut-batch-b` | `FollowUpsTest.beforeTurnOneRowAtATime` («a voce»), `FollowUpsEngineTest.engineDropsFollowUpsOnBlockedCases` (`voce: AskInput.followUps expected:<0> but was:<3>`) |
+| 3 | (a) `beforeTurn` ignora `available`; (b) riga del prompt sempre accesa | `pampai-6b3-mutazioni-a` (§ 5) | `FollowUpsTest.beforeTurnOneRowAtATime` («non ancora disponibile»), `PromptBuilderTest.suggerimenti spenti, prompt della base` |
+| 4 | Filtro dei nomi d'app spento | `pampai-6b3-mutazioni-a` (§ 5) | `FollowUpsTest.cleanDropsAppNamesKeepsWords` («Apri Fluidify» resta) |
+| 5 | Suggerimenti prima dei chip d'azione nella fila (`AnswerChipRow`) | `pampai-6b3-mut-batch-a` | `FollowUpsUiTest.rowCapAndOrderActionChipsFirst` |
+| 6 | `revealTurn` non chiamata su «Rigenera» (`ChatRoute.onRegenerate`) | `pampai-6b3-mut-batch-a` | `ChatScrollPageTest.revealTurnKeysAllPathsAndQueue`, `ChatScrollPageTest.regenerateNoJumpNota16` |
+| 7 | Pillola ↓ visibile col seguito acceso (`!scroll.following.value` tolto in `ChatRoute`) | `pampai-6b3-mut-batch-b` | `ChatScrollPageTest.smallUpDragStopsFollowAndShowsPill` (`expected:<0> but was:<1>`), `ChatScrollPageTest.jumpPillRulesPositionAndReduced` |
+| 8 | `collapse = null` nella bolla domanda (`UserBubble`) | `pampai-6b3-mut-batch-a` | `AriaQuestionTest.long20LinesCompactsTogglesAndMenu`, `long450CharsSingleLineCompacts`, `reducedMotionExpandsAtOnce`, `collapseRestoresAndResetsPerChat`, `attachmentsAndBelowStayIntact`, `ChatScrollPageTest.longQuestionCompactAtTopShowsHeader` |
+| 9 | `originSpoken` di nuovo col titolo | `pampai-6b3-mutazioni-a` (§ 5) | `NewChatFromHereTest.originRowShowsAboveTheFirstMessage`, `originRowSaysOriginWasDeleted`, `originRowSaysTemporary`, `originRowTemporaryBranch` |
+| 10 | `readAloud` con `message.text` | `pampai-6b3-mutazioni-a` (§ 5) | `ReadAloudTest.stoppedAnswerReadsWithoutMarkers` |
+| 11 | Chiave del turno presa da `question.id` invece di `question.parentId` (`ChatTurns`) | `pampai-6b3-mut-batch-b` | `ChatTurnsTest.threeTurnsStableKeys`, `versionsKeepSameTurnKey`, `partialAndOrphanTurns`; `ChatScrollPageTest.newChatLiveToSavedKeepsTurnZero`, `sendPutsQuestionOnTopThenFollows`, `revealTurnKeysAllPathsAndQueue`, `longQuestionCompactAtTopShowsHeader`, `questionOnTopWithKeyboard` |
+| 12 | `segue` lasciati in `result.chips` nella funzione `followUpsApart` | `pampai-6b3-mut-batch-a` | `FollowUpsEngineTest.followUpsApartStripsChipsAndProse` |
+| 13 | Soglia minima di due tolta in `FollowUpPolicy.clean` | `pampai-6b3-mutazioni-a` (§ 5) | `FollowUpsTest.cleanNeedsAtLeastTwo` |
+
+---
+
+## 20. Suite completa finale, guardia dex e APK firmati su anteprima R38 (`35bafadd`)
+
+### 20.1 Suite completa `--rerun` (`pampai-6b3-tappa8-suite-finale`)
+
+Eseguita sul commit **`93599f7e`** (tappe 1–8 complete, `engine/` @ `35bafaddc529c5329f5ecae57abae5e5f8b503af`) tramite `gradle-slots` (`--no-daemon --no-watch-fs --continue -Ppampai.buildRoot=D:/pampai-build/f12-6b3 --max-workers=2`, vecchi XML svuotati prima dell'avvio, 595 s; `MemoryClassificationIntegrationTest` **verde** senza flake):
+
+| Modulo / Task | XML | Prove | Fallite | Errori | Saltate | Esito e note |
+|---|---:|---:|---:|---:|---:|---|
+| `:core-assistant:testDebugUnitTest --rerun` | 147 | 1.157 | 5 | 0 | 0 | **1.152 / 1.157 verdi** — **0 cadute in `.6b3`**; solo le 5 fuori `.6b3` del § 15.4 (`AssistProvidersTest` × 2, `FreeOnlyTest` × 3) |
+| `:feature-assistant:testDebugUnitTest --rerun` | 95 | 664 | 2 | 0 | 0 | **662 / 664 verdi** — **0 cadute in `.6b3`**; solo le 2 fuori `.6b3` del § 15.4 (`AriaDrawerTabletTest` × 2) |
+| `:app:testDebugUnitTest --rerun` | 18 | 138 | 0 | 0 | 0 | **VERDE (138 / 138)** |
+| **Totale unit test** | **260** | **1.959** | **7** | **0** | **0** | **1.952 / 1.959 verdi — 0 cadute in tutto il perimetro `.6b3`** |
+| `:app:assembleDebug` | — | — | — | — | — | **VERDE** |
+| `:app:assembleProva` (`compileProvaKotlin` + `minifyProvaWithR8`) | — | — | — | — | — | **VERDE** |
+| `:app:lintVitalProva` | — | — | — | — | — | **VERDE** |
+
+### 20.2 Guardia dei metodi dex (`verificaMetodiDex*`)
+
+- **`verificaMetodiDexDebug` (VERDE):**
+  - Metodo più grande globale: **28.949** unità (`0 catch, 24 registri`, `Lorg/bouncycastle/pqc/crypto/falcon/FPREngine;-><clinit>`, `classes26.dex`, soglia 60.000).
+  - Metodo più grande di PampAI: **11.280** unità (`114 catch, 56 registri`, `Ldev/pampa/pampai/core/assistant/research/ResearchRunner;->runTranche`, `classes14.dex`, soglia 20.000) — invariato rispetto alla base (`+0` unità).
+- **`verificaMetodiDexProva` (VERDE):**
+  - Metodo più grande globale: **11.062** unità (`0 catch, 232 registri`, `Ldev/antigravity/fluidengine/ai/orchestrator/AiOrchestrator;->askInternal`, `classes.dex`, soglia 60.000).
+  - Metodo più grande di PampAI: **6.328** unità (`105 catch, 45 registri`, `Ldev/pampa/pampai/core/assistant/research/ResearchRunner;->runTranche`, `classes.dex`, soglia 20.000) — invariato rispetto alla base (`+0` unità).
+
+### 20.3 APK firmati finali (commit `93599f7e` su R38 `35bafadd`)
+
+Copiati in `D:\pampai-build\f12-6b3\consegna\` e verificati con `apksigner verify --verbose` (Android SDK `build-tools/37.0.0`, senza leggere né stampare `local.properties` o segreti):
+
+| File | Variante | Dimensione | SHA-256 | `apksigner verify` |
+|---|---|---:|---|---|
+| `D:\pampai-build\f12-6b3\consegna\app-debug-93599f7e.apk` | `debug` (`dev.pampa.pampai.debug`, codice 11) | **135.671.116 byte** | `4ad9f15a54db7c3c43d788e24ba4f5391ac10d94cb1df00be54319773954fbf9` | **Verifies** (schema v3 = `true`, 1 firmatario, exit 0) |
+| `D:\pampai-build\f12-6b3\consegna\app-prova-93599f7e.apk` | `prova` R8 (`dev.pampa.pampai.debug`, codice 11) | **19.726.622 byte** | `ca6076d2fdb1721b1b8ffc5b74b53a9adb50c04ba4640b6f36507584718be396` | **Verifies** (schema v3 = `true`, 1 firmatario, exit 0) |
+
+### 20.4 Riepilogo regole immutabili, fallimenti fuori `.6b3`, ripieghi e note finali
+
+- **Regole immutabili confermate:** `engine/` (`35bafaddc529c5329f5ecae57abae5e5f8b503af`, `git -C engine status` pulito), `engine.properties`, `docs/piano-4.0/piano.md`, `STATO.md`, `core-assistant/schemas/` (`git diff 5e16433..HEAD -- core-assistant/schemas` vuoto: **Room v15 invariato**), permessi/provider del manifest e composer (`ChatComposer`, `AssistantComposer`, `ComposerPopover`, `PlusMenu`, `ContextRing`) non modificati; `AskInput(strictToolExecution = true)` intatto in tutti i percorsi; nessun pollice (DC-4) e nessun «Pensa di più» (DC-3); nessun `git push`, `main` non toccato.
+- **7 fallimenti pre-esistenti fuori `.6b3` (non mascherati, § 15.4):** `AriaDrawerTabletTest` × 2 (R38 P-55, padding testata `FluidDrawer`), `AssistProvidersTest` × 2 (R38 P-37 `DispatchCheck`/`openRouterFallbacks`), `FreeOnlyTest` × 3 (R38 P-37 deadlock `ModelCatalogStore.writes` su Main Thread, `ProviderAdmissionDenied("key_billing")` in `DualSttEngine`, `selection_changed` prima di `FreeOnlyGuard`).
+- **Ripieghi `.6b1`/`.6b2` lasciati intatti fino alla sottofase di adozione R38:** «Seleziona testo» (P-43), `AriaChips.repair` + protezione codice in linea (P-60), `ChatOriginRow` (P-82), `suggestionCapsule` (D8 / P-84). Rimossi in `.6b3`: `AriaUserBubble` (tappa 6, P-63 + P-83) e recupero locale `ChatFollow` (tappa 7, P-67).
+- **Note finali per l'engine:**
+  1. **P-85 (`performScrollToIndex(10)` su `FluidFollowBottom`, § 17.1 / § 11.1(d)):** già segnalata all'engine (`engine-ai-ui/.../FluidFollowBottom.kt:801, 826–827`, fuori dal totale verde). `dispatchRawDelta(-90 dp)` è invece verde e inclusa in suite.
+  2. **D8 / P-84 (`UIF/FluidCapsuleLabel.kt:103–130`):** margine verticale sui `FluidGlassButton` con etichetta su più righe (oggi coperto da `suggestionCapsule`).
+  3. **E-4 (`FluidChatBubbles.kt:512–532`):** eventuale slot dopo `actions` in `FluidAssistantBubble` se si vuole spostare lì `AnswerChipRow`.
+  4. **Fascia «Torna all'inizio» e TalkBack (`UIF/FluidLabels.kt:54`, `UIF/FluidCollapsingHeader.kt:186–219`):** primo fuoco di TalkBack.
+  5. **P-83 (chiusa):** la codina morbida della bolla domanda senza vetro e `FluidBubbleDefaults.SurfaceTestTag` funzionano al pixel in chiaro/scuro e LTR/RTL (§ 16.1); l'eccezione della codina (§ 11.2) è definitivamente caduta.
+- **Note finali per l'orchestratore:**
+  - **Piano § 5:** C5 non slitta — chiusa in `.6b3` con P-46 (tappa 8).
+  - **Piano § .6:** confermato ordine sotto la risposta (testo → ricevute → azioni → al più una card → fila unica chip+seguiti) e lettura «al più quattro» (chip d'azione prima, i suggerimenti riempiono i posti liberi senza togliere posto ai chip d'azione).
+  - **`STATO.md`:** registrare la nuova chiave DataStore `follow_up_suggestions` (assente = acceso, nessuna migrazione Room).
+  - **Collaudo su dispositivi:** ramo e APK firmati (`app-debug-93599f7e.apk`, `app-prova-93599f7e.apk`) pronti per Tab S9 (§ 10.2) ed emulatore (§ 10.3), inclusi i copioni `seguiti`, `seguiti_lettura` e `lento`.
