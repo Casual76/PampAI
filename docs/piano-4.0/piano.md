@@ -859,8 +859,10 @@ nell'overlay col telefono bloccato né nelle chat temporanee; una lettura per ap
     `under` coi colori del foglio del pop-up e della luce, proposti dalla tastiera e decisi qui (se cambiano, si mandano
     alla tastiera); la luce nella fascia della barra resta dentro `under`, perché le parole suggerite reggono 4,64:1 e
     4,79:1 sopra la luce senza velo; sui Samsung il foglio sotto il campo e la tastiera è quasi pieno (92 %). La riga
-    di riferimento e il resto sono in `richieste/P-80-modo-aria.md`; il pop-up **in dettatura** non si fissa prima del
-    prototipo T15.2b e del contratto 1.1. **Un fascio solo, quello di PampAI** (`glowBy:app`),
+    di riferimento e il resto sono in `richieste/P-80-modo-aria.md`. **In dettatura** (D-113 della tastiera, 13/12) la
+    tastiera toglie i tasti e la loro zona passa a PampAI (`dev.pampa.voice.canvas`): PampAI disegna le parole dette col
+    componente K-14 e, al tocco, le scrive così come sono. Arriva col contratto 1.1 e con K-14; la finestra del pop-up
+    deve coprire la zona della tastiera. **Un fascio solo, quello di PampAI** (`glowBy:app`),
     disegnato dietro la tastiera fino al bordo basso seguendo `WindowInsets.ime` animato, in uno strato a tutta
     altezza, col pop-up che non si ridimensiona; sui Samsung di Alessio la sfocatura fra finestre non c'è, quindi il
     vetro sotto la tastiera lo fa PampAI sfocando la sua pagina. A schermo bloccato il contratto è spento, ma in un
