@@ -20,13 +20,14 @@ class MigrationsTest {
 
   @Test
   fun `le migrazioni coprono ogni passo fino alla versione del database`() {
-    // 4 -> 13 sono Room AutoMigration (solo tabelle/colonne additive), registrate dal database stesso.
+    // 4 -> 15 sono Room AutoMigration (solo tabelle/colonne additive), registrate dal database stesso.
     // F12.pampai.4b: 10 -> 11 aggiunge `assist_chats`, `assist_chat_turns`, `assist_pending_deletes` (Migration10To11Test).
     // F12.pampai.4c: 11 -> 12 aggiunge `dictation_receipts` (Migration11To12Test).
     // F12.pampai.19: 12 -> 13 aggiunge `assist_imported_threads` (Migration12To13Test).
     // F12.pampai.2a: 13 -> 14 aggiunge `exchange_records`, `branch_summaries` e `conversations.loadedToolsJson` (Migration13To14Test).
-    val steps = PAMPAI_MIGRATIONS.map { it.startVersion to it.endVersion } + listOf(4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14)
-    assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14), steps)
+    // F12.pampai.6b2-bis: 14 -> 15 aggiunge `conversations.forkedFromId` e `conversations.forkedFromTitle` (Migration14To15Test).
+    val steps = PAMPAI_MIGRATIONS.map { it.startVersion to it.endVersion } + listOf(4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14, 14 to 15)
+    assertEquals(listOf(1 to 2, 2 to 3, 3 to 4, 4 to 5, 5 to 6, 6 to 7, 7 to 8, 8 to 9, 9 to 10, 10 to 11, 11 to 12, 12 to 13, 13 to 14, 14 to 15), steps)
     assertEquals(PAMPAI_DB_VERSION, steps.last().second)
     // Nessun salto: ogni migrazione riparte da dove finisce quella prima.
     steps.zipWithNext().forEach { (before, after) -> assertEquals(before.second, after.first) }

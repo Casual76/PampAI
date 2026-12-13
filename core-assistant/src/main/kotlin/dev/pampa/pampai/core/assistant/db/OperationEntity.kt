@@ -38,6 +38,12 @@ interface OperationDao {
   fun observe(conversationId: Long): Flow<List<OperationEntity>>
   @Query("SELECT * FROM tool_operations WHERE messageId = :messageId ORDER BY createdAtMillis, operationId")
   suspend fun forMessage(messageId: Long): List<OperationEntity>
+  /**
+   * F12.pampai.6b2-bis (§ 6.3b) · Le scritture di una conversazione, in **ogni** stato: «Nuova chat da qui» le copia per
+   * linea, perche' nella copia il registro blocchi le stesse azioni (`priorWrite`).
+   */
+  @Query("SELECT * FROM tool_operations WHERE conversationId = :conversationId AND isWrite = 1 ORDER BY rowid")
+  suspend fun writesOf(conversationId: Long): List<OperationEntity>
   @Query("DELETE FROM tool_operations WHERE messageId IN (:ids)")
   suspend fun deleteMessages(ids: List<Long>)
   @Query("DELETE FROM tool_operations WHERE conversationId = :id")

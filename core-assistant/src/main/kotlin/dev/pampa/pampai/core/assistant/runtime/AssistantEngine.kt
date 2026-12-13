@@ -1930,9 +1930,12 @@ class AssistantEngine @Inject constructor(
    * Le due cose insieme, e in un posto solo, perche' dimenticare l'una senza l'altra e' un buco:
    * SQLite puo' riassegnare l'id appena liberato, e gli scambi rimasti in memoria su quell'id
    * finirebbero nel prompt della prossima conversazione.
+   *
+   * F12.pampai.6b2-bis (§ 6.6) · Tranne [keep], la copia temporanea appena nata con «Nuova chat da qui» che si sta aprendo; e
+   * si dimenticano solo gli id davvero cancellati.
    */
-  suspend fun dropTemporary() {
-    runCatching { conversations.deleteTemporary() }.getOrDefault(emptyList()).forEach { forget(it) }
+  suspend fun dropTemporary(keep: Long? = null) {
+    runCatching { conversations.deleteTemporary(keep) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

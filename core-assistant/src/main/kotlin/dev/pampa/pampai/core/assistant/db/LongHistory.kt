@@ -204,6 +204,27 @@ object ExchangeCodec {
     }
   }.getOrDefault(emptyList())
 
+  /**
+   * F12.pampai.6b2-bis (§ 6.3) · Lo stesso JSON con gli id degli allegati rifatti per una copia («Nuova chat da qui»):
+   * ogni `attachmentRef` prende l'id nuovo di [oldToNew]; uno che non c'e' (l'allegato non copiato: il file non c'era piu')
+   * diventa `-1`, che alla lettura da' la riga «allegato di prima». Tutto il resto resta com'e'. Null se il JSON non si legge
+   * (lo scambio si rilegge come domanda e risposta, come per un JSON rotto).
+   */
+  fun remapRefs(text: String, oldToNew: Map<Long, Long>): String? = runCatching {
+    val root = json.parseToJsonElement(text).jsonObject
+    val messages = root["m"]!!.jsonArray.map { element ->
+      val message = element.jsonObject
+      val parts = message["parts"] as? JsonArray ?: return@map message
+      JsonObject(message + ("parts" to JsonArray(parts.map { part ->
+        val o = part.jsonObject
+        if (o.string("kind") != "attachmentRef") return@map o
+        val old = o["attachmentId"]?.jsonPrimitive?.longOrNull
+        JsonObject(o + ("attachmentId" to JsonPrimitive(old?.let { oldToNew[it] } ?: -1L)))
+      })))
+    }
+    JsonObject(root + ("m" to JsonArray(messages))).toString()
+  }.getOrNull()
+
   private fun encodeAll(messages: List<Message>, refOf: (ContentPart) -> AttachmentRef?, language: String, untrusted: Boolean): String =
     buildJsonObject {
       put("v", VERSION)

@@ -225,4 +225,70 @@ class RewriteEngineTest {
       assertEquals("una sola scrittura nel registro: $writes", 1, writes.size)
     }
   }
+
+  /** Una scrittura del registro fatta dalla risposta [answer] (la sua linea e' la domanda), chiusa con lo stato [state]. */
+  private suspend fun write(f: Fixture, conversation: Long, answer: dev.pampa.pampai.core.assistant.db.Message, state: String) {
+    val call = dev.antigravity.fluidengine.ai.provider.ToolCall("prima-${answer.id}", "fluidify_playlist_create", buildJsonObject { put("voto", 7) })
+    val execution = OperationLedger(f.db).attempt(conversation, answer.parentId!!.toString(), answer.id, { true }).prepare(call)
+    f.db.operations().finish(execution.operationId, state, "Playlist finta ($state)", "{\"outcome\":\"$state\"}", 2)
+  }
+
+  /**
+   * `.6b2-bis` (§ 6.3b, § 9.5.6, B2) · «Nuova chat da qui» copia le scritture del registro per linea. Nella copia «Rigenera» e
+   * «Più breve» sulle due risposte copiate (un'azione fatta, una con l'esito incerto) non chiamano lo strumento, non scrivono
+   * righe nuove e finiscono col rifiuto del registro; le card delle ricevute stanno sotto le due risposte copiate.
+   */
+  @Test
+  fun copyDoesNotRedoTheActions() = runBlocking {
+    // Giri 1 e 2: le due risposte. Poi ogni rigenerazione chiede lo strumento (giri dispari) e risponde (giri pari).
+    Fixture("fluidify_playlist_create", buildJsonObject { put("voto", 7) }, toolRounds = setOf(3, 5, 7, 9), action = false).use { f ->
+      val conversation = f.repo.createConversation("azioni", 1)
+      f.engine.execute(AssistantRequest(conversation, "Fammi una playlist per correre", AskMode.TEXT), 1)
+      val first = f.lastAnswer(conversation)
+      f.engine.execute(AssistantRequest(conversation, "E una per studiare", AskMode.TEXT), 2)
+      val second = f.lastAnswer(conversation)
+      write(f, conversation, first, "COMPLETED")
+      write(f, conversation, second, "UNCERTAIN")
+      val copy = (f.repo.copyBranch(conversation, second.id, 3) as dev.pampa.pampai.core.assistant.db.CopyResult.Copied).conversationId
+      val copied = f.repo.observeMessages(copy).first().filter { it.role == MessageRole.ASSISTANT }
+      assertEquals("le card sotto le due risposte copiate", listOf(1, 1), copied.map { it.receipts.size })
+      val before = f.db.operations().observe(copy).first().map { it.operationId }.toSet()
+      assertEquals(2, before.size)
+      var token = 10L
+      copied.zip(listOf("Fammi una playlist per correre", "E una per studiare")).forEach { (answer, question) ->
+        listOf(null, AnswerRewrite.SHORTER).forEach { rewrite ->
+          f.engine.execute(AssistantRequest(copy, question, AskMode.TEXT, anchor = Anchor.Regenerate(answer.id), rewrite = rewrite), ++token)
+          assertTrue("l'ha fermato il registro ($rewrite): ${f.lastToolResults}", f.lastToolResults.any { "comando esplicito" in it })
+        }
+      }
+      assertEquals("lo strumento non parte", emptyList<JsonObject>(), f.recorder.runs.toList())
+      val after = f.db.operations().observe(copy).first()
+      assertEquals("nessuna riga nuova nel registro della copia", before, after.map { it.operationId }.toSet())
+      assertTrue("nessuna riga DISPATCHED: $after", after.none { it.state == "DISPATCHED" })
+    }
+  }
+
+  /**
+   * `.6b2-bis` (§ 6.3b, § 9.5.6) · La scrittura l'aveva fatta una versione sorella, non copiata: nella copia la rigenerazione
+   * e' bloccata lo stesso, e nessuna card compare sotto la risposta copiata (non l'ha fatta lei).
+   */
+  @Test
+  fun copiedSisterWriteStillBlocks() = runBlocking {
+    Fixture("fluidify_playlist_create", buildJsonObject { put("voto", 7) }, toolRounds = setOf(2, 4), action = false).use { f ->
+      val conversation = f.repo.createConversation("sorella", 1)
+      f.engine.execute(AssistantRequest(conversation, "Fammi una playlist per correre", AskMode.TEXT), 1)
+      val first = f.lastAnswer(conversation)
+      write(f, conversation, first, "COMPLETED")
+      f.engine.execute(AssistantRequest(conversation, "Fammi una playlist per correre", AskMode.TEXT, anchor = Anchor.Regenerate(first.id)), 2)
+      val sister = f.lastAnswer(conversation)
+      assertTrue("la versione mostrata e' l'altra", sister.id != first.id)
+      val copy = (f.repo.copyBranch(conversation, sister.id, 3) as dev.pampa.pampai.core.assistant.db.CopyResult.Copied).conversationId
+      val copied = f.lastAnswer(copy)
+      assertTrue("nessuna card sotto una risposta che non l'ha fatta: ${copied.receipts}", copied.receipts.isEmpty())
+      f.engine.execute(AssistantRequest(copy, "Fammi una playlist per correre", AskMode.TEXT, anchor = Anchor.Regenerate(copied.id)), 3)
+      assertTrue("l'ha fermato il registro: ${f.lastToolResults}", f.lastToolResults.any { "comando esplicito" in it })
+      assertEquals("lo strumento non parte", emptyList<JsonObject>(), f.recorder.runs.toList())
+      assertEquals(1, f.db.operations().observe(copy).first().size)
+    }
+  }
 }

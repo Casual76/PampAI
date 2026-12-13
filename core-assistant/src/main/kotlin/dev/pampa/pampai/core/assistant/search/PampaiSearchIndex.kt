@@ -491,6 +491,10 @@ class PampaiSearchIndex(
           snippet = snippet,
           atMillis = message.createdAtMillis,
           snippetHighlights = highlights,
+          // F12.pampai.6b2-bis (§ 6.8) · Il segno del ramo, dalla riga gia' riletta. Il titolo della chat di partenza e' quello
+          // di questa al momento del ramo: con il titolo nascosto resta nascosto anche lui.
+          forkedFromId = conversation.forkedFromId,
+          forkedFromTitle = conversation.forkedFromTitle?.let { if (titleHidden) RedactedTitle else it },
         )
         if (!match.bodyMatched) {
           if (out.size >= limit) continue
