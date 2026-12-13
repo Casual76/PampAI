@@ -847,8 +847,13 @@ nell'overlay col telefono bloccato né nelle chat temporanee; una lettura per ap
     `listen`, stato e livello al più 20 volte al secondo, TalkBack annunciato solo da PampAI, con `incognito` niente
     vocabolario, cronologia e apprendimento); i `dev.pampa.aria.*` della prima proposta non si usano. **Prima del
     modulo non si scrive codice sul contratto.** Nella barra restano i suggerimenti di parola e la correzione, si
-    spengono la Perla e gli strumenti di Aria. L'aspetto (P-80, K-13.pampai.1): fondo `glass`, tasti smerigliati,
-    `under` coi colori della pagina e della luce al massimo; **un fascio solo, quello di PampAI** (`glowBy:app`),
+    spengono la Perla e gli strumenti di Aria. L'aspetto (P-80, K-13.pampai.1) è la **variante B «Quasi trasparente»**
+    scelta da Alessio il 13/12 (D-112 della tastiera): niente fondo (`bed:clear`), solo i tasti con un filo sottile;
+    `under` coi colori del foglio del pop-up e della luce, proposti dalla tastiera e decisi qui (se cambiano, si mandano
+    alla tastiera); la luce nella fascia della barra resta dentro `under`, perché le parole suggerite reggono 4,64:1 e
+    4,79:1 sopra la luce senza velo; sui Samsung il foglio sotto il campo e la tastiera è quasi pieno (92 %). La riga
+    di riferimento e il resto sono in `richieste/P-80-modo-aria.md`; il pop-up **in dettatura** non si fissa prima del
+    prototipo T15.2b e del contratto 1.1. **Un fascio solo, quello di PampAI** (`glowBy:app`),
     disegnato dietro la tastiera fino al bordo basso seguendo `WindowInsets.ime` animato, in uno strato a tutta
     altezza, col pop-up che non si ridimensiona; sui Samsung di Alessio la sfocatura fra finestre non c'è, quindi il
     vetro sotto la tastiera lo fa PampAI sfocando la sua pagina. A schermo bloccato il contratto è spento, ma in un
