@@ -1,9 +1,28 @@
 # Brief · F12.pampai.6b3 — La domanda e lo scorrimento
 
 > **Riquadro dell'orchestratore (vale sopra il resto del brief):**
-> - **Stato dell'engine al momento dell'apertura:** _(lo scrive l'orchestratore: la R di `main`, il commit dell'anteprima
->   della R38 installata nel worktree con `engine-install.ps1`, e come la si riconosce nel worktree, per esempio
->   `git -C engine rev-parse HEAD` o `engine/ENGINE_VERSION`)_ ……………………………………………………
+> - **Stato dell'engine (tappa 5 agganciata dall'orchestratore, 13/12):** `main` resta sulla **R36**
+>   (`9ef28de445ab9ddf9c867226cbbfad3e2a9e6981`). In questo worktree (`D:\t3-worktrees\pampai\f12-6b3`) è installata
+>   con `engine-install.ps1` l'**anteprima R38 + C-6b3** (`engine-doctor.ps1` OK, `engine/ENGINE_VERSION` = `4.0.0-dev`,
+>   `git -C engine rev-parse HEAD` = `35bafaddc529c5329f5ecae57abae5e5f8b503af`, `HEAD^{tree}` =
+>   `9301b4a2e3d4d805476e1be4cc495eb5ac6fd37e`) — **solo locale, niente push**.
+>   Tutte le 10 correzioni di `D:\pampai-build\engine-anteprima\risposte-6b3.md` sono dentro `35bafadd`:
+>   - **Q-1 A + P-83 (la codina NON si perde più!):** `FluidBubbleDefaults.neutralColors()` è ora il grigio neutro di
+>     PampAI (`onSurface` al 9,5% sopra `background`), e **`tail = true`** su `FluidUserBubble`, `FluidQueuedBubble` e
+>     `FluidLiveBubble` (con `shape = FluidBubbleDefaults.TailShape`, `glass = false`) disegna la codina sporgente
+>     speculare in RTL; `FluidBubbleDefaults.SurfaceTestTag` identifica la superficie nelle prove.
+>   - **E-1/E-2/E-3/E-9/E-10:** `fluidChatTurn` e `revealTurn` cercano l'ancora per chiave e sottraggono gli item dopo
+>     il turno (tastiera come item e coda restano item); `revealTurn` ha tetto 5 s + `cancelReveal()` + `awaitingTurn`;
+>     usare `androidx.compose.ui.test.junit4.v2.createComposeRule()` dove utile per `FluidScreen`.
+>   - **E-4:** `FluidAssistantBubble.below` sta *prima* di `actions` → la fila chip/seguiti resta in fondo ad `actions`.
+>   - **E-5/E-6:** con `followUps = 0`, `ChipParser` toglie sempre `[[segue:…]]` fuori dal codice e non crea mai chip
+>     `segue` (mantenere comunque `AriaChips.accepts` stretto).
+>   - **E-8:** `expanded`/`onExpandedChange` facoltativi, clic etichettato e testo intero per TalkBack; usare `messageKey`
+>     univoco per conversazione anche su `"live"` e `"coda-$i"`.
+>   - **P-84 (D8):** fuori da questa anteprima → tenere `suggestionCapsule` in `ChatMessages.kt`.
+>   - **Breaking dalla R36 (commit 5b minimo):** `ProviderId.MISTRAL` (P-37), `ModelKind.IMAGE` (P-33, e `setModel("")`
+>     per router automatico se usato), `P-60` (`AskInput.chipTypes` se PampAI usa tipi propri). Non toccare i ripieghi
+>     `.6b1`/`.6b2` (P-43, P-44, P-72, P-82…).
 > - **La base è la testa di `main` all'apertura del ramo**: il commit di questo brief corretto, sopra `9438fb6`.
 >   Rispetto a `2712adb` ci sono solo documenti (P-80, il piano, questo brief), quindi le righe di codice citate qui
 >   valgono uguali. Dentro c'è la `.6b2` unita (`41ccf92`, Room **v15**, D-G1) sull'Engine **R36**
