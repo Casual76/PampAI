@@ -89,9 +89,13 @@ object ChatMarkdownExport {
     MessageRole.ASSISTANT -> answerText(message)?.let { "\n### Aria\n\n$it\n" }
   }
 
-  /** La risposta come entra nel file: il testo salvato (Markdown e formule com'erano), o la riga di una fallita o fermata. */
+  /**
+   * La risposta come entra nel file: il testo salvato (Markdown e formule com'erano), o la riga di una fallita o fermata.
+   * Giro 1 di correzioni (rilievo 3): una fermata a meta' ha in Room il testo grezzo del giro, quindi passa da
+   * [AriaChips.withoutMarkers] (niente `[[apri:Meteo]]` ne' `[[segue:Fa` fuori dal codice); su una riuscita non cambia niente.
+   */
   private fun answerText(message: Message): String? {
-    val text = clean(message.text).trim()
+    val text = clean(AriaChips.withoutMarkers(message.text)).trim()
     return when (message.status) {
       MessageStatus.DONE -> text.ifEmpty { null }
       MessageStatus.FAILED -> FAILED_LINE

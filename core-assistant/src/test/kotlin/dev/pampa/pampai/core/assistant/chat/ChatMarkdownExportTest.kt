@@ -75,6 +75,24 @@ class ChatMarkdownExportTest {
     assertFalse("una risposta in corso non c'e'", "Sto scrivendo" in text)
   }
 
+  /**
+   * Giro 1 di correzioni (rilievo 3) · Una risposta fermata a meta' ha in Room il testo grezzo: nel file niente marcatori dei
+   * chip fuori dal codice, ne' interi ne' tagliati in coda; il codice in linea e i blocchi restano interi.
+   */
+  @Test
+  fun stoppedAnswerHasNoChipMarkers() {
+    val path = listOf(
+      q(11, "Domanda uno"), a(12, "Ecco `x[[1]]` fatto. [[apri:Meteo]]", MessageStatus.CANCELLED),
+      q(13, "Domanda due"), a(14, "Quasi:\n\n```\nm[[2]]\n```\n\nE poi [[segue:Fa", MessageStatus.CANCELLED),
+      q(15, "Domanda tre"), a(16, "Ecco `np.array([[", MessageStatus.CANCELLED),
+    )
+    val text = ChatMarkdownExport.build(header(), path)
+    listOf("[[apri:", "[[segue:", "[[segue").forEach { assertFalse("$it nel file:\n$text", it in text) }
+    assertTrue("Ecco `x[[1]]` fatto." in text && "m[[2]]" in text)
+    assertTrue("uno spezzone aperto in coda e' codice, resta", "Ecco `np.array([[" in text)
+    assertEquals(3, Regex(Regex.escape(ChatMarkdownExport.STOPPED_LINE)).findAll(text).count())
+  }
+
   @Test
   fun attachmentsByNameOnly() {
     val photo = Attachment(1, 11, AttachmentKind.IMAGE, "image/jpeg", "dispensa.jpg", "/data/user/0/dev.pampa.pampai/files/attachments/1-abc-dispensa.jpg", 1234)

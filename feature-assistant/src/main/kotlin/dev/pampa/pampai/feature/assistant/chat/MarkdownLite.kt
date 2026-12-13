@@ -2,6 +2,7 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser
+import dev.pampa.pampai.core.assistant.chat.AriaChips
 import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.voice.PlainText
 
@@ -22,8 +23,12 @@ object MarkdownLite {
  * parser toglie i `[[…]]` anche dal codice in linea, e `np.array([[1, 2]])` diventerebbe `np.array()`. Il testo salvato non
  * ha marcatori dei chip fuori dal codice (li toglie l'orchestratore, o `AriaChips.repair`), quindi le opzioni di serie non
  * lasciano niente in piu'.
+ *
+ * Giro 1 di correzioni (rilievo 3 della verifica della logica): una risposta fermata a meta' invece ha in Room il testo
+ * grezzo del giro, coi marcatori: prima passa da [AriaChips.withoutMarkers], che li toglie solo fuori dal codice.
  */
 object AriaPlainText {
-  fun of(text: String): String =
-    FluidMarkdownParser.plainText(MathText.rewrite(text), includeCode = true, bullets = true, options = FluidMarkdownOptions())
+  fun of(text: String): String = FluidMarkdownParser.plainText(
+    MathText.rewrite(AriaChips.withoutMarkers(text)), includeCode = true, bullets = true, options = FluidMarkdownOptions(),
+  )
 }

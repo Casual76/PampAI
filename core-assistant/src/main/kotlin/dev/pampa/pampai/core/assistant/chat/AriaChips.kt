@@ -43,6 +43,30 @@ object AriaChips {
     return Repaired(text, chips.filter { it in proseChips }, repaired = text != cleaned || chips.any { it !in proseChips })
   }
 
+  /**
+   * Giro 1 di correzioni (rilievo 3 della verifica della logica) · Il testo **senza marcatori dei chip fuori dal codice**,
+   * per quello che esce dall'app (il file di «Condividi», «Copia come testo semplice»). Serve alle risposte fermate o fallite
+   * a meta': in Room hanno `Answering.partial`, il testo **grezzo** del giro, coi marcatori interi (`[[apri:Meteo]]`) o
+   * tagliati in coda (`[[segue:Fa`). Si tolgono i marcatori interi solo fuori dal codice, e un `[[` rimasto aperto negli
+   * ultimi [OPEN_TAIL] caratteri, fuori dal codice (non dopo un apice inverso aperto sulla stessa riga), taglia il testo li'.
+   * Su una risposta riuscita non cambia niente: la riparazione li ha gia' tolti.
+   */
+  fun withoutMarkers(text: String): String {
+    if (!text.contains("[[")) return text
+    val cleaned = MarkdownCode.mapProse(text) { it.replace(Marker, "") }
+    val open = cleaned.lastIndexOf("[[")
+    if (open < 0 || open < cleaned.length - OPEN_TAIL || cleaned.indexOf("]]", open + 2) >= 0) return cleaned
+    val segments = MarkdownCode.segments(cleaned)
+    val segment = segments.firstOrNull { open >= it.start && open < it.end } ?: return cleaned
+    if (segment.kind != MarkdownCode.Kind.PROSE) return cleaned
+    val lineStart = maxOf(segment.start, cleaned.lastIndexOf('\n', open - 1) + 1)
+    if (cleaned.substring(lineStart, open).contains('`')) return cleaned
+    return cleaned.substring(0, open)
+  }
+
+  /** Quanto indietro un `[[` aperto conta come un chip tagliato (come `AriaMarkdown.OpenChipWindow`). */
+  const val OPEN_TAIL: Int = 80
+
   /** Come `ChipParser.extract(…).first`: i marcatori via dappertutto, gli spazi in fondo alle righe via, al piu' due a capo. */
   fun chipParserClean(text: String): String =
     Marker.replace(text, "").replace(Regex("[ \\t]+\\n"), "\n").replace(Regex("\\n{3,}"), "\n\n").trim()

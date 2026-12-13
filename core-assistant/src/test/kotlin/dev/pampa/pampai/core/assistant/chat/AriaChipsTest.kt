@@ -112,6 +112,22 @@ class AriaChipsTest {
     assertFalse(result.text, "[[apri:" in result.text)
   }
 
+  /**
+   * Giro 1 di correzioni (rilievo 3) · Il testo grezzo di una risposta fermata: i marcatori interi e il `[[` aperto in coda se
+   * ne vanno solo fuori dal codice; un testo senza marcatori resta com'e'.
+   */
+  @Test
+  fun partialLosesMarkersOutsideCode() {
+    assertEquals("Ecco `x[[1]]` fatto. ", AriaChips.withoutMarkers("Ecco `x[[1]]` fatto. [[apri:Meteo]]"))
+    assertEquals("Fatto. ", AriaChips.withoutMarkers("Fatto. [[apri:Meteo]][[segue:Fa"))
+    assertEquals("```\nm[[2]]\n```\n\nE poi ", AriaChips.withoutMarkers("```\nm[[2]]\n```\n\nE poi [[segue:Fa"))
+    assertEquals("dentro uno spezzone aperto e' codice", "Ecco `np.array([[", AriaChips.withoutMarkers("Ecco `np.array([["))
+    assertEquals("dentro un blocco aperto anche", "```\nx = [[", AriaChips.withoutMarkers("```\nx = [["))
+    val far = "[[ vecchio " + "x".repeat(200)
+    assertEquals("oltre gli ultimi 80 caratteri non e' un chip tagliato", far, AriaChips.withoutMarkers(far))
+    assertEquals(CODE_ANSWER.replace(" [[apri:Meteo]]", " "), AriaChips.withoutMarkers(CODE_ANSWER))
+  }
+
   /** § 3.4 · Il testo semplice di PampAI (voce, anteprime) tiene il codice in linea intero, e toglie i marcatori fuori. */
   @Test
   fun plainTextKeepsInlineCode() {

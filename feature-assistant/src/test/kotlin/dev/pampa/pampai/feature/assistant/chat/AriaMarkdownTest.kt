@@ -154,6 +154,13 @@ class AriaMarkdownTest {
     assertFalse(AriaMarkdown.WordJoiner.toString() in plain)
   }
 
+  /** Giro 1 di correzioni (rilievo 3) · «Copia come testo semplice» di una risposta fermata: nessun marcatore dei chip. */
+  @Test
+  fun plainCopyOfStoppedAnswer() {
+    val plain = AriaPlainText.of("Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa")
+    assertEquals("Ecco x[[1]] fatto.\nE poi", plain)
+  }
+
   @Test
   fun openCodeIsNotCutWhileArriving() {
     val fence = "Ecco:\n\n```python\nx = np.array([["
