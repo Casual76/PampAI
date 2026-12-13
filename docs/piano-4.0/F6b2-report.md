@@ -1323,3 +1323,38 @@ Stessa base dati (Room v15) degli APK di `44287df`, che restano accanto: un `ins
   l'avvio dopo si ferma su «rovinato» con la copia grezza.
 - **Restano come prima:** la nota 4 e la nota 6 della verifica 3, i file copiati senza riga se il processo muore fra i file e
   la transazione (§ 10.10), i `POSIX Error 9` a ogni avvio (§ 12.9).
+
+## 14. Chiusura e unione su `main` (13/12)
+
+- **Verifiche indipendenti** (Opus `high` secondario), tutte **UNISCE**:
+  - verifica 1, divisa in interfaccia e logica (`revisioni/F6b2-verifica1-*.md`);
+  - verifica 2 sul giro 1;
+  - verifica 3 sulla `.6b2-bis`;
+  - verifica di D-G1 (`revisioni/F6b2-verifica-DG1.md`);
+  - verifica 4 sul giro 3 (`revisioni/F6b2-verifica4.md`). Quest'ultima ha controllato sul `-wal` vero del Tab che `hasSaltedFrames` dà falso (101 posti di frame, nessuno col sale dell'intestazione), quindi la riprova sul Tab resta valida col codice finale.
+- **Collaudi:**
+  - emulatore su `10d8fb9` (`revisioni/F6b2-qa-emulatore.md`);
+  - emulatore sulla `.6b2-bis` `ba20cca` (`revisioni/F6b2-bis-qa-emulatore.md`, dove è nato D-3);
+  - **Tab S9 su `4681303`** (`revisioni/F6b2-qa-tabs9.md`, dove è nato **D-G1**);
+  - **riprova di D-G1 sul Tab su `44287df`**, A e B **PASS** (`revisioni/F6b2-qa-tabs9-DG1.md`);
+  - **collaudo lampo finale sull'emulatore su `b2af9d9`**, 8 punti su 8 **PASS** (`revisioni/F6b2-qa-finale.md`), comprese la migrazione, il caso B coi file del Tab e la variante con la lingua che fa scattare il `TRUNCATE`.
+- **Suite finale** su `b2af9d9`: **1.870 prove, 0 fallite** (1.132 + 604 + 134); `assembleDebug`, `assembleProva`, `lintVitalProva` e la guardia del dex verdi. Room **v15**.
+- **Note che restano** (nessuna blocca):
+  - **TalkBack**:
+    - fino a P-82 il titolo della pagina si legge due volte; si evita togliendo il titolo dalla frase letta della riga (verifica 4, nota 5);
+    - la riga non ha un'etichetta sua e manca `onClickLabel` (collaudo finale, N-1);
+    - con la partenza cancellata la riga non lo dice;
+    - N-T2: con una risposta molto lunga l'albero accessibile non riporta il campo né «Zitta».
+
+    Tutto da sentire con TalkBack vero, nella `.6b3`.
+  - **Grafica:**
+    - con la riga «Continuata da» su due righe il segno del ramo resta staccato (N-2);
+    - «Copia tutto» su due righe non ha margine nella capsula (N-3);
+    - N-T4 e N-T5 del collaudo sul Tab;
+    - N-G: il banco finto non ha modelli che leggono le immagini, quindi un allegato immagine non si prova col copione.
+  - **N-F:** il selettore delle foto non dà il nome vero. L'allegato si chiama «allegato». Proposta per dopo: «Foto», «Foto 2»… o la data dello scatto (`DATE_TAKEN`).
+  - **D-G1, frame col sale** (ipotetico): l'avvio si ferma e «Riprova» non basta; l'uscita è «Ricomincia», con l'archivio intero da parte e la copia grezza (verifica 4, nota 2). Resta aperto anche il § 12.9: se il `-wal` lo lascia la chiusura o lo rifà l'apertura del SQLite di Samsung.
+  - Le note 4 e 6 della verifica 3, i file senza riga del § 10.10 e il ritorno di N-E che si perde con la morte del processo.
+- **Richieste all'engine nate qui:**
+  - P-81, il gonfiore dell'ancora: dopo la R38;
+  - P-82, il sottotitolo col titolo in linea: R38, gruppo 4, pacchetto 15.
