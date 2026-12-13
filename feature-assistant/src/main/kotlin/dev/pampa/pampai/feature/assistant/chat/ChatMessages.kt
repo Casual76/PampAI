@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
@@ -215,7 +216,13 @@ internal fun UserBubble(
       }
     }),
     below = if (message.version == null && !showEdit) null else ({
-      androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+      // F12.pampai.6b3 (§ 1.5, nota 17 del Tab S9 della `.6b1`) · Il disegno dell'ultima icona (la matita, o la freccia ›)
+      // finisce al bordo della bolla: la riga va verso la fine di (48 − 18) / 2 dp, specchiata in RTL (`offset` segue il
+      // verso). Il bersaglio resta di 48 dp e sporge nel margine della pagina.
+      androidx.compose.foundation.layout.Row(
+        Modifier.offset(x = BELOW_OUTDENT),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+      ) {
         message.version?.let { version -> VersionSwitcher(version, enabled = versionsEnabled, onSelect = onVersion) }
         if (showEdit) FluidSmallAction(FluidIcons.Edit, "Modifica e rinvia", onEdit, modifier = Modifier.testTag(EDIT_QUESTION_TAG))
       }
@@ -225,6 +232,12 @@ internal fun UserBubble(
 
 /** Il tag della matita «Modifica e rinvia» sotto l'ultima domanda. */
 internal const val EDIT_QUESTION_TAG = "chat-edit-question"
+
+/**
+ * F12.pampai.6b3 (§ 1.5) · Di quanto la riga sotto la domanda va verso la fine: il margine fra il bersaglio di 48 dp di
+ * `FluidSmallAction` e la sua icona di 18 dp, cosi' il disegno dell'ultima icona finisce al bordo della bolla.
+ */
+internal val BELOW_OUTDENT = ((48 - 18) / 2).dp
 
 /** Il tag del saluto della chat vuota (D4: la sua riga e' alta almeno quanto la lista). */
 internal const val EMPTY_GREETING_TAG = "chat-empty-greeting"

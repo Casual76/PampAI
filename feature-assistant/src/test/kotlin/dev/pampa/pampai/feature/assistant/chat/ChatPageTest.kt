@@ -191,7 +191,8 @@ class ChatPageTest {
     show(f)
     rule.onNodeWithContentDescription("Conversazioni").assertExists()
     rule.onNodeWithContentDescription("Allega o scegli").assertIsDisplayed()
-    rule.onNodeWithText("Temporanea").assertExists()
+    // F12.pampai.6b3 (§ 7) · La riga della provenienza e' un nodo solo per TalkBack: «Temporanea» e' la sua descrizione.
+    rule.onNodeWithContentDescription("Temporanea").assertExists()
     rule.onNodeWithContentDescription("Chat temporanea, non resta").performClick()
     rule.waitForIdle()
     assertEquals(TEMPORARY_EXPLANATION, ShadowToast.getTextOfLatestToast())
@@ -417,6 +418,52 @@ class ChatPageTest {
   }
 
   private fun context() = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+
+  /** Una risposta lunga come quella del copione `lungo` (circa 4.000 caratteri, con elenco, tabella e codice), inventata. */
+  private val longAnswer: String = buildString {
+    append("## Una risposta lunga di prova\n\n")
+    repeat(26) { i ->
+      append("Paragrafo ${i + 1}: una frase di prova abbastanza lunga da andare a capo piu' volte sulla pagina del telefono, senza dati veri.\n\n")
+    }
+    append("- primo punto\n- secondo punto\n- terzo punto\n\n")
+    append("| Colonna A | Colonna B |\n|---|---|\n| 1 | 2 |\n\n")
+    append("```kotlin\nfun prova() = 42\n```\n")
+  }
+
+  /**
+   * F12.pampai.6b3 (§ 7, N-T2 della `.6b2`) · Con una risposta molto lunga (tre volte quella di `lungo`) il campo, «+» e il
+   * microfono restano nell'albero unito: nodi loro, non nascosti, sullo schermo, col loro tocco (o la scrittura). Sul Tab
+   * l'albero di `agent-device` non li riportava: al PC ci sono, quindi non e' la semantica di PampAI (si guarda con TalkBack
+   * vero nel collaudo, E1). La pagina parte corta e cresce, come in [failAtTheBottom].
+   */
+  @Test
+  fun longAnswerKeepsComposerReachable() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    val before = conversation(1)
+    f.messages.value = before
+    show(f)
+    rule.mainClock.autoAdvance = false
+    val question = ChatVmFixture.question(200, "Raccontami tutto").copy(parentId = before.last().id)
+    f.messages.value = before + question + ChatVmFixture.answer(201, 200, List(3) { longAnswer }.joinToString("\n\n"))
+    repeat(120) {
+      org.robolectric.shadows.ShadowLooper.idleMainLooper()
+      rule.mainClock.advanceTimeByFrame()
+    }
+    assertTrue("la risposta e' davvero lunga", f.messages.value.last().text.length > 10_000)
+    val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    listOf(
+      "il campo" to rule.onNode(hasSetTextAction()),
+      "«+»" to rule.onNodeWithContentDescription(PLUS_LABEL),
+      "il microfono" to rule.onNodeWithContentDescription(AriaChatStrings.voiceStart),
+    ).forEach { (name, node) ->
+      node.assertIsDisplayed()
+      val found = node.fetchSemanticsNode()
+      assertFalse("$name nascosto", androidx.compose.ui.semantics.SemanticsProperties.HideFromAccessibility in found.config)
+      val acts = androidx.compose.ui.semantics.SemanticsActions.OnClick in found.config || androidx.compose.ui.semantics.SemanticsActions.SetText in found.config
+      assertTrue("$name si tocca", acts)
+      assertTrue("$name sullo schermo: ${found.boundsInRoot}", found.boundsInRoot.bottom <= screen.bottom && found.boundsInRoot.top >= screen.top)
+    }
+  }
 
 
   /** La pila Home → Conversazioni / Impostazioni di PampaiRoot, con la chat vera nella Home. */

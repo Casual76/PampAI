@@ -4,18 +4,22 @@ import kotlinx.coroutines.launch
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.em
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
@@ -31,7 +35,6 @@ import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -505,7 +508,7 @@ fun ChatRoute(
             val fork = state.forkOrigin
             ChatOriginRow(
               text = origin,
-              spoken = originSpoken(pageTitle, state.temporary, fork),
+              spoken = originSpoken(state.temporary, fork),
               branch = fork != null,
               onOpen = if (fork != null && !fork.deleted) viewModel::openForkOrigin else null,
               modifier = Modifier.padding(top = 8.dp),
@@ -628,21 +631,40 @@ internal fun continuedFrom(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin):
 
 /** Il nome per TalkBack del segno del ramo: apre la chat di partenza, o dice che e' stata cancellata (D-5). */
 internal fun branchButtonLabel(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String =
-  if (fork.deleted) "${continuedFrom(fork)}. La chat di partenza è stata cancellata." else "${continuedFrom(fork)}: apri la chat di partenza"
+  if (fork.deleted) "${continuedFrom(fork)}. $ORIGIN_DELETED" else "${continuedFrom(fork)}: apri la chat di partenza"
 
 /**
- * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza, cioe' il titolo della pagina: «‹titolo›, continuata da ‹nome›»,
- * «‹titolo›, temporanea», o tutti e due. Senza titolo (una temporanea appena nata) solo il resto, con la maiuscola.
+ * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza: «Continuata da «‹nome›»», «Temporanea», o «Temporanea,
+ * continuata da «‹nome›»».
+ *
+ * F12.pampai.6b3 (§ 7, nota 5 della verifica 4) · **Senza il titolo**: la barra lo legge gia' (il titolo in linea), e con lui
+ * qui TalkBack lo diceva due volte. Con la chat di partenza cancellata la frase lo dice, come il segno della barra
+ * ([branchButtonLabel]).
  */
-internal fun originSpoken(title: String, temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String =
-  listOfNotNull(
-    title.replace('\n', ' ').trim().takeIf { it.isNotEmpty() },
+internal fun originSpoken(temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String {
+  val words = listOfNotNull(
     "temporanea".takeIf { temporary },
     fork?.let { "continuata da «${it.shownTitle}»" },
   ).joinToString(", ").replaceFirstChar { it.uppercaseChar() }
+  return if (fork?.deleted == true) "$words. $ORIGIN_DELETED" else words
+}
+
+/** La frase della chat di partenza cancellata, per TalkBack (la riga e il segno della barra). */
+internal const val ORIGIN_DELETED = "La chat di partenza è stata cancellata."
+
+/** Il nome del tocco sulla riga della provenienza, per TalkBack («Doppio tocco per aprire la chat di partenza»). */
+internal const val ORIGIN_OPEN_LABEL = "Apri la chat di partenza"
 
 /** Il tag della riga della provenienza in cima alla conversazione (giro 3, D-3). */
 internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
+
+/** Il tag del segno (il ramo o l'occhio) dentro il testo della riga della provenienza (N-2). */
+internal const val CHAT_ORIGIN_MARK_TAG = "chat-origin-mark"
+
+/** Il tag del testo della riga della provenienza. */
+internal const val CHAT_ORIGIN_TEXT_TAG = "chat-origin-text"
+
+private const val ORIGIN_MARK_ID = "segno"
 
 /**
  * Giro 3 (D-3) · **Ripiego di P-82.** «Temporanea», «Continuata da ‹nome›» o «Temporanea · Continuata da ‹nome›»: una riga
@@ -653,40 +675,72 @@ internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
  * La direzione minimale (`piano.md` § 3.4, `esplorazione/aria-minimale.md`): niente card ne' vetro, il testo sul fondo, al
  * centro, nel colore secondario, col segno del ramo (o l'occhio della temporanea) piccolo davanti, come nella barra.
  * Il tocco fa quello che fa il segno del ramo ([onOpen]: apre la chat di partenza, e Indietro torna qui); senza [onOpen]
- * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' il titolo della pagina: un'intestazione
- * che si legge [spoken].
+ * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' un'intestazione che si legge [spoken].
+ *
+ * F12.pampai.6b3 (§ 7):
+ * - **un nodo solo** per TalkBack (N-1 della `.6b2`): la frase, l'intestazione e, se si tocca, il ruolo pulsante con
+ *   l'azione «Apri la chat di partenza». Il testo che si vede non si legge una seconda volta: la semantica dei figli e quella
+ *   di `fluidPressable` (che non ha un'etichetta del tocco) le toglie `clearAndSetSemantics`, che sta **prima** del tocco
+ *   nella catena e mette lei il tocco per TalkBack; il tag sta prima ancora, se no si perderebbe anche lui;
+ * - **N-2**: il segno sta **dentro il testo** (`InlineTextContent` davanti alla prima parola), cosi' va a capo col testo
+ *   invece di restare staccato su una riga sua. La sua misura segue il testo (in `em`), come una lettera.
  */
 @Composable
 internal fun ChatOriginRow(text: String, spoken: String, branch: Boolean, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
   val colors = MaterialTheme.colorScheme
+  val shown = remember(text) {
+    androidx.compose.ui.text.buildAnnotatedString {
+      appendInlineContent(ORIGIN_MARK_ID, "·")
+      append(text)
+    }
+  }
+  val mark = remember(branch, colors.onSurfaceVariant) {
+    mapOf(
+      ORIGIN_MARK_ID to androidx.compose.foundation.text.InlineTextContent(
+        // Il segno di 14 dp al testo di serie (labelMedium, 12 sp) piu' i 6 dp che c'erano fra segno e testo.
+        androidx.compose.ui.text.Placeholder(
+          width = 1.7.em, height = 1.2.em,
+          placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
+        ),
+      ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+          Icon(
+            if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.fillMaxHeight().aspectRatio(1f).testTag(CHAT_ORIGIN_MARK_TAG),
+          )
+        }
+      },
+    )
+  }
   Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-    Row(
+    Box(
       Modifier
         .clip(ContinuousCornerShape(FluidRadius.Card))
-        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
-        .semantics(mergeDescendants = true) {
+        .testTag(CHAT_ORIGIN_ROW_TAG)
+        .clearAndSetSemantics {
           contentDescription = spoken
           heading()
+          if (onOpen != null) {
+            role = Role.Button
+            onClick(label = ORIGIN_OPEN_LABEL) { onOpen(); true }
+          }
         }
-        .testTag(CHAT_ORIGIN_ROW_TAG)
+        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
         .heightIn(min = 48.dp)
         .padding(horizontal = 12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      contentAlignment = Alignment.Center,
     ) {
-      Icon(
-        if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(14.dp),
-      )
       Text(
-        text,
+        shown,
         style = MaterialTheme.typography.labelMedium,
         color = colors.onSurfaceVariant,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         maxLines = 2,
         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        inlineContent = mark,
+        modifier = Modifier.testTag(CHAT_ORIGIN_TEXT_TAG),
       )
     }
   }

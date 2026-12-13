@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -13,6 +14,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -129,6 +131,50 @@ class ChatBubblesTest {
     val bubble = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().last().boundsInRoot
     assertTrue("sotto la bolla", pencil.top >= bubble.bottom - 1)
     assertTrue("alla destra delle frecce", pencil.left >= arrows.right - 1)
+  }
+
+  /**
+   * La superficie della domanda trovata dal nodo che porta le azioni personalizzate (Copia, Modifica e rinvia), non da un tag
+   * sul `modifier` (F12.pampai.6b3, § 1.1): resta giusto anche quando la bolla sara' quella dell'engine.
+   */
+  private fun questionSurface() = rule.onAllNodes(
+    SemanticsMatcher("le azioni della domanda") { node ->
+      node.config.getOrNull(SemanticsActions.CustomActions)?.any { it.label == "Modifica e rinvia" } == true
+    },
+  ).fetchSemanticsNodes().last().boundsInRoot
+
+  /**
+   * F12.pampai.6b3 (§ 1.5, nota 17 del Tab S9 della `.6b1`) · Il disegno della matita finisce al bordo della bolla (entro 2 dp:
+   * prima stava 15 dp dentro); il bersaglio resta di 48 dp; in RTL lo stesso, dall'altra parte.
+   */
+  @Test
+  fun pencilDrawingEndsAtBubbleEdge() {
+    var direction by mutableStateOf(LayoutDirection.Ltr)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides direction) {
+          Column(Modifier.width(400.dp).padding(horizontal = 24.dp)) {
+            UserBubble(ChatVmFixture.question(3, "Ultima").copy(version = Version(1, 2, null, 4L)), onEdit = {}, showEdit = true)
+          }
+        }
+      }
+    }
+    val dp = rule.density.density
+    fun measure(): Triple<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect> {
+      rule.waitForIdle()
+      val target = rule.onNodeWithTag(EDIT_QUESTION_TAG, useUnmergedTree = true).fetchSemanticsNode()
+      val icon = target.children.single { SemanticsProperties.ContentDescription in it.config }.boundsInRoot
+      return Triple(target.boundsInRoot, icon, questionSurface())
+    }
+    val (target, icon, bubble) = measure()
+    assertEquals("bersaglio di 48 dp", 48f, target.width / dp, 0.5f)
+    assertEquals("icona di 18 dp", 18f, icon.width / dp, 0.5f)
+    assertEquals("il disegno finisce al bordo della bolla: $icon / $bubble", 0f, (icon.right - bubble.right) / dp, 2f)
+    assertTrue("sotto la bolla", target.top >= bubble.bottom - 1)
+    direction = LayoutDirection.Rtl
+    val (targetRtl, iconRtl, bubbleRtl) = measure()
+    assertEquals(48f, targetRtl.width / dp, 0.5f)
+    assertEquals("in RTL dall'altra parte: $iconRtl / $bubbleRtl", 0f, (iconRtl.left - bubbleRtl.left) / dp, 2f)
   }
 
   /** Un cambio di stato fatto dalla prova, con l'orologio fermo: le notifiche dello snapshot e i fotogrammi a mano. */

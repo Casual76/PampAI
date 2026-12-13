@@ -1251,10 +1251,16 @@ class ChatViewModel @Inject constructor(
     }
   }
 
-  /** «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto. */
+  /**
+   * «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto.
+   *
+   * F12.pampai.6b3 (§ 7, nota 6 della verifica 3 della `.6b2`) · Il testo di «Copia» ([AriaCopy]): su una risposta fermata,
+   * fallita o rimasta aperta Room ha il testo grezzo del giro, e un `[[segue:Fa` tagliato in coda si leggeva «segue Fa»; su
+   * una riuscita e' `message.text` com'e'.
+   */
   fun readAloud(message: Message) {
     stopReading("altra")
-    val read = runtime.readAloud(message.text)
+    val read = runtime.readAloud(AriaCopy.of(message))
     readingFlow.value = message.id
     readingStarted = false
     AriaVoiceLog.log("inizio risposta=${message.id} frasi=${read.sentences.size} codice_saltato=${read.codeBlocks}")
