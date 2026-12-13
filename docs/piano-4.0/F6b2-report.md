@@ -19,6 +19,10 @@ Nessun emulatore né dispositivo: i collaudi del § 10 li fa partire l'orchestra
 - **Giro 1 di correzioni (13/12):** le due verifiche 1 e il collaudo sull'emulatore, in 12 commit fino a `c65b10d`;
   suite completa verde a parte la caduta nota di `ResearchSchedulerTest` (rifatta verde); APK nuovi
   `app-debug-c65b10d.apk` e `app-prova-c65b10d.apk` (§ 9).
+- **La `.6b2-bis` (13/12):** «Nuova chat da qui» e **Room v15** (le due colonne `forkedFromId`, `forkedFromTitle`; la
+  migrazione `14 → 15` nello stesso commit della copia), il punto 0 («Copia» su una fermata) e tre aggiunte della verifica 2, in
+  tre commit fino a `ba20cca`; mutazioni tutte rosse; suite completa verde senza cadute (1.107 + 588 + 134 prove); APK
+  `app-debug-ba20cca.apk` e `app-prova-ba20cca.apk` (§ 10). La riga «Room resta alla v14» qui sopra vale per la `.6b2`.
 
 | Tappa | Commit | Cosa |
 |---|---|---|
@@ -579,3 +583,244 @@ Gli APK di `10d8fb9` restano accanto.
 - **`PampaiDatabase.kt`** (§ 8: «della tappa 7») è toccato solo per la query `RunDao.updateGroups`, che non cambia lo
   schema.
 - Non toccati, come chiesto: N-B, N-C, «Nuova chat da qui» e la v15, la lettura che continua mentre si scrive nel campo.
+
+## 10. La `.6b2-bis` (13/12): «Nuova chat da qui» e Room v15
+
+La tappa 7 rimandata con la linea di taglio (§ 1), sullo stesso ramo e nello stesso worktree, dalla testa `633c21d`. Niente
+push, nessun emulatore né dispositivo. Ogni lotto Gradle da `gradle-slots`, lanciato dalla cartella del worktree, con
+`--max-workers=2` e `--rerun` sui test. Prima di tutto il punto 0 («Copia» su una fermata) e le tre aggiunte della verifica 2
+del giro 1 (`D:\pampai-build\f12-6b2\qa\F6b2-verifica2.md`).
+
+**Invariati** (controllati con `git diff 633c21d..HEAD`): `engine/`, `engine.properties`, `piano.md`, `STATO.md`, il manifest
+(nessun permesso né provider nuovo), `AskInput(strictToolExecution = true)` (tre punti, non toccati), il `local.properties`.
+Nessun pollice né «Pensa di più» nel codice nuovo; i nomi dei `@Test` nuovi sotto i 50 caratteri. **Lo schema cambia solo
+come chiede il § 6.5**: in `core-assistant/schemas` l'unico file nuovo è `15.json`, gli altri sono identici.
+
+### 10.1 I commit
+
+| Commit | Cosa |
+|---|---|
+| `359193c` | punto 0: «Copia» e «Seleziona testo» senza marcatori su una risposta fermata; dalla verifica 2: l'anteprima della pressione lunga solo a risposta finita, le prove delle azioni TalkBack «Rigenera» e «Riprova» |
+| `17a9028` | il core: Room v15 (le due colonne, `AutoMigration(14, 15)`, `15.json`, `Migration14To15Test`, `14.json` fra gli immutabili, `Migration13To14Test` e `MigrationsTest` aggiornate) **nello stesso commit** della copia del ramo (`copyBranch`), di `delete` che azzera il legame, di `keep` sulle temporanee e di `ForkOrigin` |
+| `ba20cca` | la chat: la voce del menu e l'azione di TalkBack, `ChatViewModel.newChatFromHere`, la barra col segno del ramo e «Continuata da», il segno nel cassetto, «Continuata da» nel file di Condividi |
+| (questo) | questo paragrafo |
+
+### 10.2 Le scelte
+
+**Punto 0 e verifica 2.**
+- **«Copia» su una fermata** (`AriaCopy.of`, `F/chat/MarkdownLite.kt`): su una risposta riuscita resta `message.text`
+  **identico** (§ 2.1: un `[[` rimasto nel testo di una riuscita è del testo, e la riparazione ha già tolto i marcatori); su
+  una fermata, fallita o rimasta aperta il testo grezzo passa da `AriaChips.withoutMarkers` (i marcatori interi via solo fuori
+  dal codice, quello tagliato in coda via) e perde gli spazi in fondo. Lo usano il tasto, l'azione di TalkBack «Copia» e il
+  foglio «Seleziona testo» (il testo mostrato **e** «Copia tutto»: punto 1 della verifica 2).
+- **L'anteprima della pressione lunga** (punto 2): `remember(text, settled) { if (settled) liftPreview(text) else null }`.
+  I due menu che la usano esistono solo a risposta finita; prima si rifaceva a ogni pezzo di testo (sei volte in cinque pezzi,
+  nella prova).
+- **Le azioni di TalkBack** (punto 3): solo prove; il menu si apre dall'ancora alta zero anche su una fallita senza testo
+  (senza anteprima).
+
+**«Nuova chat da qui»** ([O] del brief e le scelte prese qui):
+- **§ 6.1, cosa copia.** Come la tabella del brief. In più: **non** si copia il passaggio `research_checkpoint` (il segno di
+  una ricerca in sospeso, legato con l'id alla domanda di partenza: nella copia `researchRetry` lo rifiuterebbe con
+  `TURN_SCOPE_MISMATCH`). I turni privati si copiano come si vedono, col loro `run`: restano fuori da `branch()` e dalla ricerca
+  senza i privati.
+- **§ 6.2, i file.** Lo spazio prima: `usableSpace < somma + ⌈somma/10⌉` → «spazio», senza moltiplicare lo spazio libero (che
+  con un valore enorme traboccava: l'ha trovato la prova del disco pieno, corretto prima del commit). Una sorgente che non si
+  apre (`FileInputStream` che lancia) si salta e si conta; un errore di scrittura ferma tutto e cancella i file già copiati e
+  quello a metà; «spazio» se il messaggio dell'errore o delle sue cause dice `ENOSPC` / «No space left». Il cammino si
+  **rilegge dentro la transazione** (se nel frattempo è cambiato, la copia non si fa); un file copiato la cui riga è sparita
+  intanto si cancella dopo.
+- **§ 6.3.** `ExchangeCodec.remapRefs` rifà solo gli `attachmentId` (`-1` per un allegato non copiato); un JSON che non si
+  legge diventa null (lo scambio si rilegge come domanda e risposta, come oggi per un JSON rotto).
+- **§ 6.3b, il registro.** La strada 1: le scritture per linea, in ogni stato, coi quattro campi nuovi. **Una scelta in più:**
+  in `observeMessages` una ricevuta di linea non si mostra sotto una risposta se la sua riga è legata alla domanda
+  (`messageId` = la domanda: solo le righe della copia scritte da una versione sorella non copiata). Senza, la riga «che blocca
+  ma non mette una card» del § 6.3b la metteva lo stesso, perché le ricevute si mostrano per linea sotto ogni versione. Le chat
+  di prima non cambiano (nessuna riga vi ha `messageId` = una domanda). Così nella copia la card della sveglia fatta dalla
+  sorella non compare, mentre nell'originale compare sotto ogni versione: è la differenza voluta dal § 6.3b.
+- **§ 6.4, la condivisione.** Il segno si rimette sulle domande copiate che lo avevano; se `markShared` torna `false` la copia
+  si cancella (con `delete`, che pulisce anche file e segni) e torna «copia». `source` resta, quindi resta anche la regola della
+  prima domanda di una chat condivisa.
+- **§ 6.6, le temporanee.** `keep` nei tre livelli; `deleteTemporary` cancella una per una e torna **solo** gli id davvero
+  cancellati (una cancellazione che lancia non finisce più nella lista da dimenticare). Solo `ChatViewModel.newChatFromHere`
+  passa `keep` (con `openConversation(id, keep)`, privato; `open(id)` resta senza).
+- **§ 6.7, nella chat.** La guardia `copying` (un secondo tocco non fa niente; la voce del menu è spenta e TalkBack non la
+  offre). «Non mentre Aria lavora su questa conversazione» è `state.live?.isBusy` (lo stato vivo di questa chat): **non**
+  `runtime.isBusy`, perché il lavoro per l'overlay o su un'altra chat non tocca il ramo da copiare. In più il repository rifiuta
+  un cammino con una risposta `PENDING`/`STREAMING`. Se intanto si è passati a un'altra chat, la copia non si apre (è nel
+  cassetto) e la notifica c'è lo stesso. Le frasi: «Nuova chat: riparti da qui.», con «1 allegato non c'era più.» o «N allegati
+  non c'erano più.», «Non c'è abbastanza spazio per la chat nuova.», «Non sono riuscita a fare la chat nuova.».
+- **§ 6.8, il nome.** `ForkOrigin` (`C/db/ForkOrigin.kt`): il nome di adesso della chat di partenza, o `forkedFromTitle` se è
+  stata cancellata (`id` null, D-5); vuoto → «una chat senza titolo». `ForkOrigin.observe` per la pagina (segue un cambio di
+  nome e la cancellazione), `ForkOrigin.of` per il file di Condividi (una volta). Al posto di un `forkOrigin` nel repository
+  [O]: la `ChatViewModel` lo costruisce dai flussi che legge già (`observeConversation`), e così le prove della pagina, che
+  hanno un archivio finto, lo provano davvero.
+- **§ 6.8, la barra.** La direzione minimale vuole il centro libero; il titolo in linea si mostra solo dove dice qualcosa in
+  più: già per una temporanea, ora anche per un ramo. Il sottotitolo è «Continuata da «‹nome›»» (con le virgolette basse,
+  come nel file: il nome di una chat dentro una frase si legge meglio), «Temporanea · Continuata da «‹nome›»» per una
+  temporanea. Il segno del ramo è un tasto della barra (`button("ramo", Icons.AutoMirrored.Rounded.CallSplit, …)`): apre la
+  chat di partenza; cancellata, `enabled = false`. I nomi per TalkBack: «Continuata da «‹nome›»: apri la chat di partenza» e
+  «Continuata da «‹nome›». La chat di partenza è stata cancellata.».
+- **§ 6.8, il cassetto.** Le righe delle chat non hanno icona: il segno (16 dp, `onSurfaceVariant`, la descrizione
+  «Continuata da «‹nome›»») sta in `trailing`, prima di «…», quindi il testo delle righe non si sposta (provato). Sulle schede
+  del telefono accanto alla data, sul titolo di un risultato della ricerca in `trailing`. Si legge da `forkedFromTitle` della
+  lista (`Conversation`, `SearchHit`), nessuna query per riga. In `SearchHit` il titolo di partenza è nascosto quando è
+  nascosto il titolo (un titolo che viene da un turno privato).
+- **Il modello scelto per la chat di partenza** non passa alla copia (si apre col modello di serie): sarebbe una chiave in più
+  nel DataStore (`chat.‹id›`), che il brief esclude. Vedi i punti aperti.
+
+### 10.3 La migrazione e le sue prove
+
+- `PAMPAI_DB_VERSION = 15`; `AutoMigration(from = 14, to = 15)` col commento come le altre; due colonne
+  `@ColumnInfo(defaultValue = "NULL")` in fondo a `ConversationEntity`: `forkedFromId INTEGER DEFAULT NULL`,
+  `forkedFromTitle TEXT DEFAULT NULL`. Nessun indice, nessuna chiave esterna. `ConversationDao.clearForkedFrom` (una query,
+  non una colonna) la usa `delete` nella sua transazione.
+- **`15.json`** (identityHash `92704e3446dcc0dba7c3e4b052ac04b5`): confrontato per struttura con `14.json`, cambia solo
+  `conversations`, con le due colonne; indici, chiavi esterne e viste uguali; le stesse 32 tabelle.
+- **`Migration14To15Test`** (2): `migratesV14ToV15KeepingRows`, da un v14 con una chat ad albero e una versione sorella
+  (fallita), una temporanea, un allegato, uno scambio salvato con un riferimento all'allegato, un riassunto del ramo, una
+  scrittura nel registro, un consumo, un ricordo e una domanda con una riga che sembra una chiave (inventata): `user_version =
+  15`, le due colonne nullabili e NULL sulle righe di prima, **tutte le tabelle contate** e le righe di otto tabelle (e di
+  `conversations` sulle colonne v14) **confrontate una per una**, `foreign_key_check` vuoto, `integrity_check = ok`, nessun
+  indice né chiave esterna nuovi su `conversations`, lo schema validato con `15.json` (`runMigrationsAndValidate`); poi Room v15
+  sul file migrato: un ramo coi due campi si scrive e si rilegge, e `ConversationsRepository.delete` della chat di partenza
+  mette il legame a NULL e lascia il nome. `schemasV7ToV14KeptAndV15Exported`: `7.json..14.json` immutati (identityHash e
+  SHA-256 a fine riga LF; per `14.json` `33b6f441acfc69e010ff2ea26139177a` / `f166dc2a7fcd66c7d960511a59ac8dba6f4401167a93a31f80b2f190b3a1b450`,
+  calcolati sul file di `main`), `15.json` esportato con le due colonne.
+- **`Migration13To14Test`**: `assertTrue(PAMPAI_DB_VERSION >= 14)`. **`MigrationsTest`**: `14 to 15` nelle due liste.
+- La copia di sicurezza prima della migrazione (`pampai.db.v14-backup`) la fa `DatabaseSafety` con `PAMPAI_DB_VERSION`,
+  senza cambi (`DatabaseBackupTest` verde): si guarda sul Tab al passo M.
+
+### 10.4 Le prove nuove
+
+| Prova | Cosa (brief) |
+|---|---|
+| `AnswerActionsTest.stoppedCopyHasNoChipMarkers`, `doneSheetKeepsTheSavedText`; `AriaMarkdownTest.copyTouchesOnlyUnfinishedAnswers` | punto 0 e verifica 2.1: «Copia» e il foglio su una fermata senza marcatori, il codice intero; una riuscita identica |
+| `AnswerActionsTest.previewWaitsForTheFinishedAnswer` | verifica 2.2: nessuna anteprima durante cinque pezzi, una a risposta finita, e il menu si apre |
+| `AnswerActionsTest.talkBackRegenerateOpensItsMenu`, `talkBackRetryMenuWithoutText` | verifica 2.3 |
+| `AnswerActionsTest.longPressOpensTheMenu`, `talkBackActionsWithoutTheRow` (estese) | § 9.1.4–5: la voce e l'azione «Nuova chat da qui» |
+| `NewChatFromHereTest` (8): `menuOffersNewChatOnlyWhenAllowed`, `talkBackOffersNewChatOnDone`, `newChatOpensTheCopyWithNotice`, `copyNoticesTellWhatHappened`, `doubleTapMakesOneCopy`, `branchBarFollowsTheOrigin`, `temporaryBranchSubtitle`, `plainChatHasNoBranchMark` | § 9.1.4–5, § 9.5.8 (la pagina passa `keep`, gli altri chiamanti no), § 9.5.10–13: la voce solo su una riuscita e non con Aria al lavoro qui, spenta durante la copia; un doppio tocco, una copia; le notifiche; la barra col nome che segue i cambi, il tasto che apre la chat di partenza e, a chat cancellata, spento e detto da TalkBack |
+| `BranchMarkTest` (3) | § 9.5.12: il segno sulle righe (anche a chat di partenza cancellata), il testo che non si sposta, le schede, i risultati della ricerca |
+| `ChatShareTest.branchFileSaysContinuedFrom` | § 9.2b.1 e D-5: «Continuata da «‹nome›»» nel file, col nome di adesso e a chat cancellata |
+| `CopyBranchTest` (15) | § 9.5.1–13 sul repository vero: `copiesOnlyTheShownPath`, `onlyFromAFinishedAnswer`, `recordsAndSummaryFollowTheCopy`, `attachmentsAreCopiedFiles`, `runsCopiedWithoutTokens`, `privateTurnStaysPrivate`, `ledgerWritesCopiedPerLineage`, `sharedQuestionStaysGuarded`, `temporaryCopyKeptByKeep`, `searchFindsTheBranch`, `failureMidCopyLeavesNothing`, `fullDiskStopsTheWholeCopy`, `lowSpaceDoesNotStart`, `missingFileIsSkippedAndCounted`, `originRenamedOrDeleted` |
+| `RewriteEngineTest.copyDoesNotRedoTheActions`, `copiedSisterWriteStillBlocks` | § 9.5.6 e § 6.3b, **dal motore vero**: nella copia «Rigenera» e «Più breve» su una risposta con l'azione fatta (`COMPLETED`) e su una con l'esito incerto (`UNCERTAIN`) non chiamano lo strumento (contatore a zero), nessuna riga nuova né `DISPATCHED`, il rifiuto del registro («comando esplicito») nel risultato dello strumento, le card sotto le due risposte copiate; la sveglia della versione sorella blocca lo stesso e non mette una card |
+| `MemoryR2EngineTest.copyKeepsTheShareGuard` | § 9.5.7 dal motore: la seconda domanda, condivisa e non confermata, rigenerata nella copia non fa partire l'estrattore |
+| `ExchangeCodecTest.remapRefsRewritesOnlyAttachmentIds` | § 6.3 |
+| `Migration14To15Test` (2), `Migration13To14Test`, `MigrationsTest` | § 9.5b |
+
+### 10.5 Il rosso prima
+
+- **Punto 0**, davvero prima: `stoppedCopyHasNoChipMarkers` scritta e lanciata sul codice di `633c21d` (lotto
+  `pampai-6b2bis-0-rosso`): rossa, negli appunti `[[apri:Meteo]]` e `[[segue:Fa`. Poi la correzione e verde
+  (`pampai-6b2bis-0-verde`).
+- **Verifica 2.2**, davvero prima: `previewWaitsForTheFinishedAnswer` sul codice di prima (lotto `pampai-6b2bis-v2-rosso`):
+  rossa, 6 anteprime durante l'arrivo. Le due prove di TalkBack (verifica 2.3) sono di copertura: verdi anche prima.
+- **«Nuova chat da qui»**: le prove usano funzioni nuove (`copyBranch`, `ForkOrigin`, `newChatFromHere`), quindi sul codice di
+  prima non si compilano. Il rosso l'ho preso come nel § 9.3: dopo i commit, ogni mutazione rimette il comportamento sbagliato
+  senza togliere le funzioni; tre lotti (A con tutte insieme tranne quelle che si nascondono a vicenda; B e C da sole), poi i
+  sorgenti rimessi con `git checkout`.
+
+| # | Mutazione (§ 9.8 tappa 7, punto 0, verifica 2) | Lotto | Prove cadute |
+|---|---|---|---|
+| T1 | i file degli allegati condivisi invece che copiati | A | `CopyBranchTest`: `attachmentsAreCopiedFiles`, `failureMidCopyLeavesNothing` (la pulizia toglie i file dell'originale), `fullDiskStopsTheWholeCopy`, `missingFileIsSkippedAndCounted` |
+| T2 | i gettoni e il costo copiati | A | `CopyBranchTest.runsCopiedWithoutTokens` (240 → 480) |
+| T3a | la pagina che apre la copia senza `keep` | A | `NewChatFromHereTest.newChatOpensTheCopyWithNotice` |
+| T3b | `deleteTemporary` che ignora `keep` | A | `CopyBranchTest.temporaryCopyKeptByKeep` |
+| T4 | `delete` che non azzera `forkedFromId` | A | `Migration14To15Test.migratesV14ToV15KeepingRows`, `CopyBranchTest.originRenamedOrDeleted` |
+| T5a | le scritture del registro non copiate | B | `CopyBranchTest.ledgerWritesCopiedPerLineage`, `RewriteEngineTest.copyDoesNotRedoTheActions`, `copiedSisterWriteStillBlocks` (lo strumento parte) |
+| T5b | le scritture copiate per messaggio invece che per linea | A | `CopyBranchTest.ledgerWritesCopiedPerLineage`, `RewriteEngineTest.copiedSisterWriteStillBlocks` (lo strumento parte) |
+| T6 | i riferimenti agli allegati non rifatti | A | `CopyBranchTest.recordsAndSummaryFollowTheCopy` |
+| T7 | i segni della condivisione non copiati | A | `CopyBranchTest.sharedQuestionStaysGuarded`, `MemoryR2EngineTest.copyKeepsTheShareGuard` (l'estrattore parte) |
+| T8 | la guardia `copying` tolta | A | `NewChatFromHereTest.doubleTapMakesOneCopy` |
+| T9 | il filtro delle ricevute di prima (la card della sorella sotto la risposta copiata) | C | `CopyBranchTest.ledgerWritesCopiedPerLineage`, `RewriteEngineTest.copiedSisterWriteStillBlocks` |
+| P0 | «Copia» col testo grezzo | A | `AnswerActionsTest.stoppedCopyHasNoChipMarkers`, `AriaMarkdownTest.copyTouchesOnlyUnfinishedAnswers` |
+| V2 | l'anteprima a ogni pezzo | A | `AnswerActionsTest.previewWaitsForTheFinishedAnswer` (5 anteprime) |
+
+Esito dei lotti: A (`pampai-6b2bis-mutazioni-A`) `core-assistant` 36 prove, 13 cadute; `feature-assistant` 47, 5 cadute.
+B (`-B`) 20 prove, 3 cadute. C (`-C`) 20 prove, 2 cadute. Le mutazioni del file Markdown con le versioni sorelle e della
+cartella `chat-*` (§ 9.8) sono della tappa 6, già nel § 5.3.
+
+Cadute durante il lavoro e corrette **nell'app**: lo spazio libero moltiplicato per 10 traboccava (sopra). Corrette **nelle
+prove**: `15.json` non era ancora fra le risorse delle prove nel lotto che l'ha generato (al lotto dopo c'era); la verifica di
+`dropTemporary(null)` contava anche la chiamata dell'osservatore all'apertura della chat (ora si azzerano le chiamate dopo la
+prima composizione); il filtro delle azioni di TalkBack per «Copia» prendeva anche le domande; la pagina di un ramo **vuota**
+(che non esiste: una copia ha sempre il suo cammino) cade sotto Robolectric in `FluidFollowBottom.jumpToEnd`
+(«performMeasureAndLayout called during measure layout», come nel § 9.3), e la prova ora ha i messaggi copiati.
+
+### 10.6 La suite completa
+
+Una volta, sull'ultimo commit di codice `ba20cca`, lotto `pampai-6b2bis-suite` dal worktree:
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+:app:assembleDebug :app:assembleProva :app:lintVitalProva --continue --max-workers=2`, `BUILD SUCCESSFUL` in 10 min 13 s.
+Dagli XML (`D:/pampai-build/f12-6b2/<modulo>/test-results/testDebugUnitTest/`, tutti scritti fra le 02:31 e le 02:36 UTC
+del 13/12, cioè da questo lotto):
+
+| Modulo | File XML | Prove | Fallite | Errori | Saltate |
+|---|---|---|---|---|---|
+| `core-assistant` | 141 | 1.107 | 0 | 0 | 0 |
+| `feature-assistant` | 85 | 588 | 0 | 0 | 0 |
+| `app` | 17 | 134 | 0 | 0 | 0 |
+
+- **Nessuna caduta**, nemmeno quella nota di `ResearchSchedulerTest` (non è servito rilanciarla).
+- `assembleDebug`, `assembleProva` (con `minifyProvaWithR8`) e `lintVitalProva` riusciti. La guardia del dex:
+  `verificaMetodiDexDebug` 28.949 unità al più (`FPREngine.<clinit>`, soglia 60.000), per PampAI 11.280
+  (`ResearchRunner.runTranche`, soglia 20.000); `verificaMetodiDexProva` 11.016 (`AiOrchestrator.askInternal`), per PampAI
+  6.328. **Uguali al giro di prima**: in `AssistantEngine` cambia solo `dropTemporary(keep)`, una riga; la copia sta nel
+  repository, in funzioni sue (`copyBranch`, `copyablePath`, `writeBranchCopy`).
+
+### 10.7 Gli APK
+
+In `D:\pampai-build\f12-6b2\consegna\`, dalla suite su `ba20cca`, firmati (`apksigner verify`: «Verifies», schema v3, lo
+stesso certificato `825738500ce9605429ffba3c4019228f992f2c37d1b70a2230a7ce2c25637e43` delle consegne di prima e della `debug`
+di `884415c`):
+
+| Variante | File | SHA-256 | Pacchetto, `versionCode` |
+|---|---|---|---|
+| debug | `app-debug-ba20cca.apk` | `c600f2fe3ff8af8b8761a4cf61ebb66c44d3d3ac6429634ba2fc0c89ee3eaff1` | `dev.pampa.pampai.debug`, 11, `1.4.0` |
+| prova (R8) | `app-prova-ba20cca.apk` | `87d9bd9ece20294ff33fcb852104ad0fec830a39a8ad5ffccc94946a5abbdedd` | `dev.pampa.pampai.debug`, 11, `1.4.0-prova` |
+
+La base del passo M, `D:\pampai-build\aria-android\qa-design3\apk\app-debug-884415c.apk` (Room v14), ha lo SHA-256 del brief
+(`7d52a3d4…f97a24b8`), lo stesso pacchetto, la stessa firma e `versionCode` 11: `install -r` della `debug` qui sopra la
+aggiorna coi dati. **Da sapere per il copione:** anche la `prova` ha il pacchetto `dev.pampa.pampai.debug` (era così già in
+`c65b10d`, non l'ho toccato), quindi al passo A7 la sua installazione sostituisce la `debug` coi dati invece di stare
+accanto, e `dev.pampa.pampai.prova` non c'è da disinstallare. Gli APK di `10d8fb9` e `c65b10d` restano accanto.
+
+### 10.8 Per l'orchestratore
+
+- **Lo schema:** la `.6b2` (con la `.6b2-bis`) porta Room alla **v15**; la prossima sottofase che cambia lo schema (la `.5` o
+  la `.27a`) prende la v16. Va scritto nel § 5 (riga `.6b2`) e nel § 6 del piano e in `STATO.md` (non li tocco).
+- **La `.14`** (le chat nell'account, DC-19) dovrà tradurre `forkedFromId` fra un dispositivo e l'altro (§ 6.5).
+- **Il collaudo breve della `.6b2-bis`** (linea di taglio): sul Tab i passi **M** (la migrazione dalla `debug` di `884415c`,
+  v14, con `install -r` della `debug` qui sotto: stesso pacchetto `dev.pampa.pampai.debug`, `versionCode` 11, stessa firma) e
+  **A5**; sull'emulatore **B2**, **B7**, **B7b**, e la parte «Nuova chat da qui» di **B3**. Nessun copione nuovo: bastano
+  `testo` e `codice`. Alla fine del Tab la v15 va disinstallata (`brief-comune.md`).
+- **Da guardare nel collaudo:** come TalkBack legge il titolo della barra col sottotitolo (B7b: il brief vuole «‹titolo›,
+  continuata da ‹nome›»; titolo e sottotitolo li disegna `FluidToolbar` dell'engine e non ho modo di unirli da PampAI); il
+  segno del ramo nel cassetto e nella barra (C11, C12) e che non sposti il testo delle altre righe; il foglio «Seleziona testo»
+  su una fermata (punto 0).
+
+### 10.9 Note per l'engine nate qui
+
+- `FluidIcons` senza un'icona per il ramo (si usa `Icons.AutoMirrored.Rounded.CallSplit` di Material, come la voce del menu).
+- `FluidToolbar.title` (`engine-ui/…/toolbar/FluidToolbar.kt:285`) senza un posto per un'icona accanto al titolo, e senza modo
+  di far leggere titolo e sottotitolo come una frase sola a TalkBack.
+- `FluidFollowBottom.jumpToEnd` (`engine-ai-ui/…/chat/FluidFollowBottom.kt:262`) sotto Robolectric lancia «performMeasureAndLayout
+  called during measure layout» su una pagina della chat vuota col titolo in linea: solo nelle prove (sul dispositivo una copia
+  ha sempre dei messaggi), ma è la stessa caduta del § 9.3 col testo al 200 %.
+
+### 10.10 Punti aperti
+
+- **I file senza riga** (§ 6.2.5): se il processo muore fra la copia dei file e la transazione, i file copiati restano in
+  `files/attachments` senza una riga che li usi. Nessuna pulizia automatica dei file «senza padrone», come chiede il brief.
+- **Il modello della chat di partenza** non passa alla copia: la copia usa il modello di serie finché non se ne sceglie uno.
+  Portarlo vorrebbe una chiave `chat.‹id›` nel DataStore per la copia; il brief dice «nessuna chiave nuova». Da decidere.
+- **La card di una sveglia fatta da una versione sorella** non c'è nella copia (§ 6.3b), mentre nell'originale si vede sotto
+  ogni versione della stessa domanda. La sveglia resta bloccata nei due casi.
+- **«Non mentre Aria lavora»** vale per questa conversazione (`state.live`), non per il lavoro altrove (`runtime.isBusy`, che il
+  § 6.1 cita): se lo si vuole più stretto è una riga.
+- **La lettura di TalkBack del titolo e del sottotitolo** non è verificata (niente dispositivo): B7b.
+- **`liftPreviewBuilds`** è un contatore nel codice dell'app usato solo dalle prove (come `replayFileBytes` del repository).
+- **Le note della verifica 2** fuori da queste tre restano nel suo verbale (`D:\pampai-build\f12-6b2\qa\F6b2-verifica2.md`), non
+  toccate qui.
+- **Chiusi qui** dal § 9.6: «Copia» su una risposta fermata (punto 0).
+
