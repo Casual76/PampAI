@@ -19,8 +19,12 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,6 +44,7 @@ import org.robolectric.annotation.Config
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 class ChatShareTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
@@ -105,5 +110,63 @@ class ChatShareTest {
     assertTrue(file.exists())
     val text = file.readText()
     assertTrue("la chat intera", "Come si fa la carbonara?" in text && "Con le uova e il guanciale." in text && "_Risposta non riuscita._" in text)
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica) · Il file e' pronto mentre nessuna pagina lo aspetta
+   * (l'attivita' si sta ricreando per una rotazione): resta li', e la pagina nuova lo riceve e apre il selettore. Prima un
+   * `SharedFlow` senza `replay` lo perdeva.
+   */
+  @Test
+  fun readyWithoutPageWaits() = kotlinx.coroutines.runBlocking {
+    kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Unconfined)
+    try {
+      val f = ChatVmFixture(context)
+      f.messages.value = listOf(ChatVmFixture.question(10, "Come si fa la carbonara?"), ChatVmFixture.answer(11, 10, "Con le uova e il guanciale."))
+      f.vm.shareChat()
+      kotlinx.coroutines.withTimeout(10_000) { while (f.vm.sharing.value) kotlinx.coroutines.delay(20) }
+      val shared = kotlinx.coroutines.withTimeoutOrNull(2_000) { f.vm.shareRequests.first() }
+      assertNotNull("il file aspetta la pagina nuova", shared)
+      assertTrue(shared!!.file.exists())
+    } finally {
+      kotlinx.coroutines.Dispatchers.resetMain()
+    }
+  }
+
+  /**
+   * Giro 1 di correzioni (rilievo 2 della verifica della logica) · In una temporanea il titolo e' la prima domanda: una chiave
+   * incollata li' (inventata) non esce ne' nel nome del file (che finisce nell'Uri), ne' nell'oggetto, ne' nel titolo del
+   * selettore. Prima era ripulito solo il `# titolo` dentro il file.
+   */
+  @Test
+  fun secretTitleNeverLeaves() {
+    val secret = "sk-proj-chiaveinventataperlaprova99"
+    val f = ChatVmFixture(context, temporary = true)
+    io.mockk.coEvery { f.conversations.conversation(any()) } answers {
+      ChatVmFixture.conversation(firstArg(), temporary = true).copy(title = "La mia chiave $secret non va, perché?")
+    }
+    f.messages.value = listOf(ChatVmFixture.question(10, "La mia chiave non va"), ChatVmFixture.answer(11, 10, "Rigenerala dalle impostazioni."))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+        }
+      }
+    }
+    rule.waitForIdle()
+    // La riga della risposta riuscita si apre al tocco.
+    rule.onNodeWithText("Rigenerala", substring = true, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true)[0].performClick()
+    rule.waitUntil(10_000) { shadowOf(rule.activity).peekNextStartedActivity() != null }
+    val chooser = shadowOf(rule.activity).nextStartedActivity
+    @Suppress("DEPRECATION") val send = chooser.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+    @Suppress("DEPRECATION") val uri = send.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!
+    val file = chatFolders().single().listFiles()!!.single()
+    val seen = listOf(file.name, uri.toString(), send.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty(), send.getStringExtra(Intent.EXTRA_TITLE).orEmpty(),
+      send.clipData?.description?.label?.toString().orEmpty())
+    seen.forEach { assertFalse("la chiave esce: $it", "sk-proj" in it || "inventataperlaprova99" in it) }
+    assertEquals("La mia chiave ${dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.SCRUBBED} non va, perché?", send.getStringExtra(Intent.EXTRA_SUBJECT))
+    assertFalse("inventataperlaprova99" in file.readText())
   }
 }

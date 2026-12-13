@@ -83,6 +83,20 @@ class ChatMarkdownExportTest {
     assertFalse("/data/" in text || "files/attachments" in text)
   }
 
+  /**
+   * Giro 1 di correzioni (nota 8) · Un fornitore senza `DISPLAY_NAME` lascia un pezzo di Uri come nome: nel file mai un
+   * percorso ne' il prefisso del fornitore; un nome vuoto diventa «allegato».
+   */
+  @Test
+  fun unnamedAttachmentNeverAPath() {
+    fun doc(name: String) = Attachment(3, 11, AttachmentKind.DOCUMENT, "image/jpeg", name, "/x", 10)
+    val names = listOf("primary:Download/Ricette/dispensa.jpg", "msf:1234", "", "raw:/storage/emulated/0/Download/conto.pdf", "Nota: spesa.txt")
+    val text = ChatMarkdownExport.build(header(), listOf(q(11, "Cosa sono?", attachments = names.map(::doc)), a(12, "Documenti.")))
+    assertTrue(text, "Allegati: dispensa.jpg, 1234, allegato, conto.pdf, Nota: spesa.txt\n" in text)
+    listOf("primary:", "Download/", "msf:", "raw:", "/storage").forEach { assertFalse(it, it in text) }
+    assertEquals("allegato", ChatMarkdownExport.attachmentName("primary:"))
+  }
+
   @Test
   fun noSecretsInTitleQuestionOrName() {
     val secret = "token: valoreinventatoperlaprova1234"

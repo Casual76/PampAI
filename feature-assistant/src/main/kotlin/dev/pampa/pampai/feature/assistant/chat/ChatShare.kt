@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareIntents
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareItem
+import dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport
 import java.io.File
 
 /**
@@ -17,8 +18,12 @@ internal object ChatShare {
   const val MIME = "text/markdown"
   const val CHOOSER_TITLE = "Condividi la chat"
 
+  /**
+   * Il selettore per [file]. [title] passa da `ChatMarkdownExport.title` (giro 1 di correzioni, rilievo 2): l'oggetto della
+   * mail e l'anteprima del selettore non portano mai una chiave incollata nel titolo.
+   */
   fun chooser(context: Context, file: File, title: String): Intent {
-    val subject = title.trim().ifEmpty { "Chat con Aria" }
+    val subject = ChatMarkdownExport.title(title)
     val item = FluidShareItem.file(context, file, mimeType = MIME, title = subject).copy(subject = subject)
     return FluidShareIntents.chooser(context, item, title = CHOOSER_TITLE)
   }

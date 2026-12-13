@@ -58,7 +58,8 @@ class ChatShareFiles(private val context: Context) {
       // Prima la cartella, poi l'indice: l'indice tiene solo le cartelle che ci sono.
       dir.mkdirs()
       remember(dir.name, conversationId)
-      val file = File(dir, fileName(header.title))
+      // Giro 1, rilievo 2: il nome dal titolo ripulito, come il `# titolo` del file (il nome finisce nell'Uri).
+      val file = File(dir, fileName(ChatMarkdownExport.title(header.title)))
       var stopped = false
       val truncated = file.bufferedWriter(Charsets.UTF_8).use { out ->
         ChatMarkdownExport.write(out, header, messages.asSequence(), keepGoing = { keepGoing().also { if (!it) stopped = true } })

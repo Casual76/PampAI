@@ -228,6 +228,8 @@ fun ChatRoute(
   val reading by viewModel.reading.collectAsStateWithLifecycle()
   // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
   val sharing by viewModel.sharing.collectAsStateWithLifecycle()
+  // Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica): un file pronto mentre la pagina si ricrea (una
+  // rotazione) aspetta nel canale la pagina nuova, che apre il selettore lo stesso.
   LaunchedEffect(viewModel) {
     viewModel.shareRequests.collect { shared ->
       runCatching { context.startActivity(ChatShare.chooser(context, shared.file, shared.title)) }

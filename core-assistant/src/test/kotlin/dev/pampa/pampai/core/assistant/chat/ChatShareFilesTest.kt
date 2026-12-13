@@ -116,6 +116,17 @@ class ChatShareFilesTest {
     assertFalse(folder.exists())
   }
 
+  /** Giro 1 di correzioni (rilievo 2) · Il nome del file viene dal titolo ripulito: una chiave (inventata) non va nell'Uri. */
+  @Test
+  fun fileNameFromScrubbedTitle() = runBlocking {
+    val id = chat("Chiave")
+    val title = "La mia chiave sk-proj-chiaveinventataperlaprova99 non va, perché?"
+    val file = files.write(id, header(title), repo.observeMessages(id).first())!!.file
+    assertFalse(file.name, "sk-proj" in file.name || "inventataperlaprova99" in file.name)
+    assertEquals(ChatShareFiles.fileName(ChatMarkdownExport.title(title)), file.name)
+    assertTrue(file.name, file.name.startsWith("La mia chiave"))
+  }
+
   @Test
   fun cancelledWriteLeavesNoFolder() = runBlocking {
     val id = chat("Annullata")

@@ -60,7 +60,7 @@ object ChatMarkdownExport {
       out.append(text)
       written += text.toByteArray(Charsets.UTF_8).size
     }
-    put("# ${clean(header.title).replace('\n', ' ').trim().ifEmpty { "Chat con Aria" }}\n\n")
+    put("# ${title(header.title)}\n\n")
     put("Chat con Aria in PampAI · esportata il ${exportedFormat.format(Instant.ofEpochMilli(header.exportedAtMillis).atZone(header.zone))}\n")
     header.forkedFrom?.let { put("Continuata da «${clean(it).replace('\n', ' ').trim().ifEmpty { "una chat senza titolo" }}»\n") }
     if (header.temporary) put("Chat temporanea\n")
@@ -83,7 +83,7 @@ object ChatMarkdownExport {
       append(clean(message.text).trim()).append('\n')
       if (message.attachments.isNotEmpty()) {
         // Solo i nomi: mai il file, mai il percorso.
-        append("\nAllegati: ").append(message.attachments.joinToString(", ") { clean(it.name).replace('\n', ' ').trim() }).append('\n')
+        append("\nAllegati: ").append(message.attachments.joinToString(", ") { clean(attachmentName(it.name)).replace('\n', ' ').trim() }).append('\n')
       }
     }
     MessageRole.ASSISTANT -> answerText(message)?.let { "\n### Aria\n\n$it\n" }
@@ -99,6 +99,34 @@ object ChatMarkdownExport {
       MessageStatus.PENDING, MessageStatus.STREAMING -> null
     }
   }
+
+  /** Il nome di un allegato che non ne ha uno (giro 1 di correzioni, nota 8). */
+  const val UNNAMED_ATTACHMENT = "allegato"
+
+  /**
+   * Giro 1 di correzioni (nota 8 della verifica della logica) · Il nome di un allegato come entra nel file: **mai un
+   * percorso**. Un fornitore di documenti senza `DISPLAY_NAME` lascia l'ultimo pezzo dell'Uri (`primary:Download/Ricette/
+   * dispensa.jpg`, `msf:1234`): resta solo il nome dopo l'ultima `/` o `\`, senza il prefisso del fornitore (`primary:`,
+   * `msf:`); vuoto, [UNNAMED_ATTACHMENT]. Un nome con «: » e uno spazio («Nota: spesa.txt») resta com'e'.
+   */
+  fun attachmentName(raw: String): String {
+    val last = raw.substringAfterLast('/').substringAfterLast('\\')
+    return last.replace(ProviderPrefix, "").trim().ifEmpty { UNNAMED_ATTACHMENT }
+  }
+
+  /** Il prefisso di un fornitore di documenti davanti al nome (`primary:`, `msf:`, `raw:`), senza spazio dopo i due punti. */
+  private val ProviderPrefix = Regex("^[A-Za-z0-9_-]+:(?=\\S|$)")
+
+  /** Il titolo di una chat che non ne ha uno. */
+  const val UNTITLED = "Chat con Aria"
+
+  /**
+   * Il titolo della chat **ripulito** ([clean]: niente credenziali, niente word joiner) su una riga, o [UNTITLED]. Giro 1 di
+   * correzioni (rilievo 2 della verifica della logica): e' lo stesso per il `# titolo` del file, per il nome del file (che
+   * finisce nell'Uri che riceve l'altra app) e per l'oggetto e l'anteprima del selettore. Prima solo il `# titolo` era
+   * ripulito: in una temporanea il titolo e' la prima domanda, e una chiave incollata li' usciva nel nome e nell'oggetto.
+   */
+  fun title(raw: String): String = clean(raw).replace('\n', ' ').trim().ifEmpty { UNTITLED }
 
   /** Il testo che entra nel file: senza credenziali e mai col word joiner del testo mostrato (§ 3.3). */
   private fun clean(text: String): String = AiCredentialText.scrub(text, SCRUBBED).replace("⁠", "")

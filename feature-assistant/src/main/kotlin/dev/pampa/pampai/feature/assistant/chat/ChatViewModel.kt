@@ -75,6 +75,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -1237,7 +1238,14 @@ class ChatViewModel @Inject constructor(
   /** Vero mentre il file si prepara: il tasto «Condividi» e' spento (un secondo tocco non apre due selettori). */
   val sharing: StateFlow<Boolean> = sharingFlow
 
-  internal val shareRequests = MutableSharedFlow<SharedChat>(extraBufferCapacity = 1)
+  /**
+   * I file pronti per il selettore, uno per «Condividi». Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica):
+   * un canale e non un `SharedFlow` senza `replay`. Se il file e' pronto mentre l'attivita' si ricrea (una rotazione), nessuno
+   * raccoglie: col `SharedFlow` il selettore non si apriva e il tasto tornava acceso senza dire niente; col canale il file
+   * aspetta la pagina nuova, che lo apre. Lo legge una pagina sola alla volta.
+   */
+  private val shareChannel = kotlinx.coroutines.channels.Channel<SharedChat>(kotlinx.coroutines.channels.Channel.BUFFERED)
+  internal val shareRequests: kotlinx.coroutines.flow.Flow<SharedChat> = shareChannel.receiveAsFlow()
   private var shareJob: kotlinx.coroutines.Job? = null
 
   /** I file della chat condivisa (le prove ne mettono uno loro). */
@@ -1266,7 +1274,7 @@ class ChatViewModel @Inject constructor(
         // § 2.5 · La pulizia un'ora dopo, per quando l'app non si riapre.
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(context) }
         if (written.truncated) notices.tryEmit("La chat è troppo lunga: il file si ferma a 5 MB.")
-        shareRequests.tryEmit(SharedChat(written.file, conversation.title))
+        shareChannel.trySend(SharedChat(written.file, dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.title(conversation.title)))
       } finally {
         sharingFlow.value = false
         shareJob = null
@@ -1654,9 +1662,11 @@ class ChatViewModel @Inject constructor(
     val resolver = context.contentResolver
     // Un provider che lancia (permesso revocato, URI scaduto) non deve far cadere la chat.
     val mime = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
+    // Giro 1 di correzioni (nota 8): senza `DISPLAY_NAME` l'ultimo pezzo dell'Uri puo' essere un percorso
+    // (`primary:Download/Ricette/dispensa.jpg`): ne resta solo il nome, o «allegato».
     val name = runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    }.getOrNull() ?: uri.lastPathSegment ?: "allegato"
+    }.getOrNull()?.takeIf { it.isNotBlank() } ?: dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.attachmentName(uri.lastPathSegment.orEmpty())
     val size = runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null }
     }.getOrNull()
