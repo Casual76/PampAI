@@ -192,6 +192,50 @@ class ReadAloudTest {
     assertEquals("fermata motivo=uscita", log.last())
   }
 
+  /** Giro 1 di correzioni (nota 11 dell'interfaccia) · Il microfono ferma «Leggi» subito, col motivo «domanda». */
+  @Test
+  fun micStopsReadingAtOnce() {
+    Dispatchers.setMain(Dispatchers.Unconfined)
+    try {
+      val f = fixture()
+      f.vm.readAloud(f.messages.value[3])
+      f.speaking.value = true
+      f.vm.startVoice()
+      assertNull("«Ferma» torna «Leggi» al tocco sul microfono", f.vm.reading.value)
+      verify { f.runtime.stopSpeaking() }
+      assertEquals("fermata motivo=domanda", log.last())
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
+  /**
+   * Giro 1 di correzioni (D-1 del collaudo) · La voce dice «sto parlando» e poi non da' piu' segni (nel collaudo: la prima
+   * lettura dopo l'avvio, «Ferma» per piu' di 90 s): il paracadute zittisce, rimette «Leggi» e scrive `fermata motivo=altra`.
+   * Ogni segno della voce (una frase che comincia o finisce, un cambio di «sta parlando») lo fa ripartire.
+   */
+  @Test
+  fun stalledVoiceGivesUp() {
+    Dispatchers.setMain(Dispatchers.Unconfined)
+    try {
+      val f = fixture()
+      val waits = mutableListOf<Long>()
+      val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+      f.vm.readingStallWait = { millis -> waits += millis; gate.await() }
+      f.vm.readAloud(f.messages.value[3])
+      f.speaking.value = true
+      f.voiceSigns.value = 1L
+      assertEquals("riparte a ogni segno", listOf(30_000L, 30_000L, 30_000L), waits)
+      assertEquals(103L, f.vm.reading.value)
+      gate.complete(Unit)
+      assertNull("il tasto torna «Leggi»", f.vm.reading.value)
+      assertEquals("fermata motivo=altra", log.last())
+      verify { f.runtime.stopSpeaking() }
+    } finally {
+      Dispatchers.resetMain()
+    }
+  }
+
   /** § 9.3.5 · Se la voce non parte entro 5 s (telefono) o 15 s (cloud), il tasto torna. */
   @Test
   fun voiceThatNeverStartsGivesUp() {

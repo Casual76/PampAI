@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
@@ -61,8 +62,41 @@ class AriaSpeaker @Inject constructor(
   private val scope = CoroutineScope(SupervisorJob() + serial)
   private val speakingFlow = MutableStateFlow(false)
 
-  /** Vero mentre una frase e' in riproduzione: la UI lo usa per il tasto "zitta". */
+  /**
+   * Vero mentre una frase e' in riproduzione o in coda: la UI lo usa per il tasto "zitta" e per la fine di «Leggi».
+   *
+   * F12.pampai.6b2, giro 1 di correzioni (D-1 del collaudo) · Con la voce del telefono vale finche' c'e' una frase chiesta al
+   * motore e non ancora finita ([systemPending]), non piu' `TextToSpeech.isSpeaking` letto in `onDone`: alla prima lettura
+   * dopo l'avvio il motore, appena acceso, diceva ancora «sto parlando» dentro l'`onDone` dell'ultima frase, e dopo non
+   * arrivava piu' niente. `speaking` restava vero per sempre e «Leggi» restava «Ferma».
+   */
   val speaking: StateFlow<Boolean> = speakingFlow
+
+  private val signsFlow = MutableStateFlow(0L)
+
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (D-1) · Cresce a ogni segno della voce: una frase che comincia, finisce, si ferma o
+   * fallisce, col telefono o col cloud. Chi aspetta la fine di una lettura sa cosi' che la voce e' viva; se non cresce per
+   * molto, la voce si e' persa (`ChatViewModel`, il paracadute di «Leggi»).
+   */
+  val signs: StateFlow<Long> = signsFlow
+
+  /** Le frasi chieste alla voce del telefono e non ancora finite, per id (D-1). */
+  private val systemPending: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+
+  /** Una frase cloud in riproduzione. */
+  @Volatile private var cloudPlaying = false
+
+  private fun publishSpeaking() {
+    speakingFlow.value = systemPending.isNotEmpty() || cloudPlaying
+  }
+
+  private fun sign() {
+    signsFlow.update { it + 1 }
+  }
+
+  /** Come si accende la voce del telefono: le prove ne mettono una finta. */
+  internal var ttsFactory: (Context, TextToSpeech.OnInitListener) -> TextToSpeech = { context, listener -> TextToSpeech(context, listener) }
 
   /**
    * La voce scelta, tenuta sempre pronta: leggerla dal DataStore a ogni frase era una sospensione
@@ -108,7 +142,7 @@ class AriaSpeaker @Inject constructor(
   @Volatile private var tts: TextToSpeech? = null
 
   private fun engine(): TextToSpeech = tts ?: synchronized(this) {
-    tts ?: TextToSpeech(context.applicationContext) { status -> scope.launch { onEngineReady(status == TextToSpeech.SUCCESS) } }.also { tts = it }
+    tts ?: ttsFactory(context.applicationContext) { status -> scope.launch { onEngineReady(status == TextToSpeech.SUCCESS) } }.also { tts = it }
   }
 
   private fun onEngineReady(success: Boolean) {
@@ -122,10 +156,16 @@ class AriaSpeaker @Inject constructor(
     if (result == TextToSpeech.LANG_MISSING_DATA || result == TextToSpeech.LANG_NOT_SUPPORTED) engine.setLanguage(Locale.getDefault())
     engine.setOnUtteranceProgressListener(
       object : UtteranceProgressListener() {
-        override fun onStart(utteranceId: String?) { speakingFlow.value = true }
-        override fun onDone(utteranceId: String?) { speakingFlow.value = engine.isSpeaking }
+        override fun onStart(utteranceId: String?) {
+          sign()
+          if (utteranceId != null && utteranceId in systemPending) speakingFlow.value = true
+        }
+        // D-1: la frase e' finita, qualunque cosa dica `isSpeaking` in questo momento.
+        override fun onDone(utteranceId: String?) = finished(utteranceId)
         @Deprecated("Deprecated in Java")
-        override fun onError(utteranceId: String?) { speakingFlow.value = false }
+        override fun onError(utteranceId: String?) = finished(utteranceId)
+        override fun onError(utteranceId: String?, errorCode: Int) = finished(utteranceId)
+        override fun onStop(utteranceId: String?, interrupted: Boolean) = finished(utteranceId)
       },
     )
     val queued = pendingSystem.toList()
@@ -193,6 +233,8 @@ class AriaSpeaker @Inject constructor(
     epoch.incrementAndGet()
     player.stop()
     runCatching { tts?.stop() }
+    systemPending.clear()
+    cloudPlaying = false
     speakingFlow.value = false
     scope.launch {
       pendingSystem.clear()
@@ -218,8 +260,21 @@ class AriaSpeaker @Inject constructor(
       pendingSystem += text to asked
       return
     }
-    speakingFlow.value = true
-    engine.speak(text, TextToSpeech.QUEUE_ADD, null, "aria-${utterance++}")
+    val id = "aria-${utterance++}"
+    systemPending += id
+    publishSpeaking()
+    // Una frase che il motore rifiuta non avra' mai un `onDone`: non resta «in coda».
+    if (engine.speak(text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS) {
+      systemPending -= id
+      publishSpeaking()
+    }
+  }
+
+  /** Una frase del telefono e' finita (detta, fermata o fallita): D-1. */
+  private fun finished(utteranceId: String?) {
+    utteranceId?.let { systemPending -= it }
+    sign()
+    publishSpeaking()
   }
 
   /**
@@ -259,7 +314,9 @@ class AriaSpeaker @Inject constructor(
           }
           // L'attesa della sintesi puo' essere durata: uno stop arrivato intanto vince.
           if (asked != epoch.get()) break
-          speakingFlow.value = true
+          cloudPlaying = true
+          sign()
+          publishSpeaking()
           try {
             player.play(audio)
           } catch (e: CancellationException) {
@@ -267,7 +324,9 @@ class AriaSpeaker @Inject constructor(
           } catch (e: Throwable) {
             // Un file audio che non si riproduce: si passa alla frase dopo.
           } finally {
-            speakingFlow.value = false
+            cloudPlaying = false
+            sign()
+            publishSpeaking()
           }
         }
       }

@@ -116,6 +116,7 @@ class MemoryR2UiTest {
     every { runtime.pendingConfirmation } returns MutableStateFlow(null)
     every { runtime.voiceEvents } returns MutableSharedFlow()
     every { runtime.speaking } returns MutableStateFlow(false)
+    every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     every { runtime.isBusy } returns false
     every { engine.turnContext } returns MutableStateFlow(null)

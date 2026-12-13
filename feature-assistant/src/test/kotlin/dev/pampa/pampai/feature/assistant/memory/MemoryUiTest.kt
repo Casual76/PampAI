@@ -288,6 +288,7 @@ class MemoryUiTest {
     every { runtime.pendingConfirmation } returns MutableStateFlow(null)
     every { runtime.voiceEvents } returns MutableSharedFlow()
     every { runtime.speaking } returns MutableStateFlow(false)
+    every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     val engine = mockk<AssistantEngine>(relaxed = true)
     every { engine.turnContext } returns MutableStateFlow(null)

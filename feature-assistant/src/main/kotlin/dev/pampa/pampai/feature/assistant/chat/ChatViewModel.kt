@@ -1135,6 +1135,9 @@ class ChatViewModel @Inject constructor(
 
   fun startVoice(hasComposerText: Boolean) {
     if (runtime.isBusy) return
+    // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
+    // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
+    silenceReading("domanda")
     val attached = pendingAttachments.value
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
@@ -1189,6 +1192,28 @@ class ChatViewModel @Inject constructor(
    */
   internal var readingPause: suspend () -> Unit = { delay(if (runtime.readsWithCloud) READ_END_CLOUD_MS else READ_END_MS) }
 
+  /** Quanto aspettare senza segni della voce prima del paracadute ([READ_STALL_MS]): le prove lo cambiano. */
+  internal var readingStallWait: suspend (Long) -> Unit = { delay(it) }
+  private var readingStall: kotlinx.coroutines.Job? = null
+
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (D-1 del collaudo) · Il paracadute: riparte a ogni segno della voce
+   * (`AssistantRuntime.voiceSigns`, `speaking`); se scade con la lettura ancora aperta, la voce si zittisce, il tasto torna
+   * «Leggi» e il registro dice `fermata motivo=altra`. Nel collaudo la prima lettura dopo l'avvio era rimasta «Ferma» per piu'
+   * di 90 s, senza `fine` ne' `fermata`.
+   */
+  private fun watchReading() {
+    val id = readingFlow.value ?: return
+    readingStall?.cancel()
+    readingStall = viewModelScope.launch {
+      readingStallWait(READ_STALL_MS)
+      if (readingFlow.value == id) {
+        runtime.stopSpeaking()
+        endReading("fermata motivo=altra")
+      }
+    }
+  }
+
   /** «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto. */
   fun readAloud(message: Message) {
     stopReading("altra")
@@ -1196,6 +1221,7 @@ class ChatViewModel @Inject constructor(
     readingFlow.value = message.id
     readingStarted = false
     AriaVoiceLog.log("inizio risposta=${message.id} frasi=${read.sentences.size} codice_saltato=${read.codeBlocks}")
+    watchReading()
     val wait = if (runtime.readsWithCloud) READ_START_CLOUD_MS else READ_START_MS
     readingWatch = viewModelScope.launch {
       readingStartWait(wait)
@@ -1219,6 +1245,8 @@ class ChatViewModel @Inject constructor(
   private fun endReading(line: String) {
     readingWatch?.cancel()
     readingWatch = null
+    readingStall?.cancel()
+    readingStall = null
     readingEnd?.cancel()
     readingEnd = null
     readingFlow.value = null
@@ -1230,8 +1258,13 @@ class ChatViewModel @Inject constructor(
     // F12.pampai.6b2 (§ 4.2) · La fine di «Leggi»: la voce ha parlato e poi tace per un po' (fra due frasi torna un attimo
     // muta, e quel silenzio breve non e' la fine).
     viewModelScope.launch {
+      // Giro 1 di correzioni (D-1): ogni segno della voce rimanda il paracadute.
+      runtime.voiceSigns.collect { if (readingFlow.value != null) watchReading() }
+    }
+    viewModelScope.launch {
       runtime.speaking.collect { speaking ->
         if (readingFlow.value == null) return@collect
+        watchReading()
         if (speaking) {
           readingStarted = true
           readingEnd?.cancel()
@@ -1763,6 +1796,13 @@ class ChatViewModel @Inject constructor(
 
     /** Lo stesso con la voce cloud: la frase dopo si sintetizza in al piu' 4 s (`AriaSpeaker.CLOUD_TIMEOUT_MILLIS`) [O]. */
     internal const val READ_END_CLOUD_MS = 4_500L
+
+    /**
+     * Giro 1 di correzioni (D-1) · Il paracadute di «Leggi»: se per tanto la voce non da' segni (nessuna frase che comincia o
+     * finisce, nessun cambio di «sta parlando»), la lettura e' finita per forza [O]. 30 s sono una frase di una settantina di
+     * parole senza un punto ne' un a capo: le risposte di Aria non ne hanno; la voce cloud ha in piu' al piu' 4 s di sintesi.
+     */
+    internal const val READ_STALL_MS = 30_000L
 
     /** D-4 (10/12) · Per quanto, dopo un `Error`, il tick d'inizio di un'attesa non suona. */
     internal const val ERROR_QUIET_MS = 300L

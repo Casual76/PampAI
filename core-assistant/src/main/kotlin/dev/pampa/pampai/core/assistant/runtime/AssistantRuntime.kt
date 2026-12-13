@@ -163,6 +163,9 @@ class AssistantRuntime @Inject constructor(
   /** Vero mentre Aria sta leggendo: il tasto per zittirla. */
   val speaking: StateFlow<Boolean> = speaker.speaking
 
+  /** F12.pampai.6b2, giro 1 di correzioni (D-1) · I segni della voce ([AriaSpeaker.signs]): cresce finche' la voce e' viva. */
+  val voiceSigns: StateFlow<Long> get() = speaker.signs
+
   private val activeConversation = MutableStateFlow<Long?>(null)
 
   /** La conversazione della chat dell'app. */

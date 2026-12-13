@@ -73,6 +73,8 @@ internal class ChatVmFixture(
   val runs = MutableStateFlow<List<Run>>(emptyList())
   val pending = MutableStateFlow<PendingConfirmation?>(null)
   val speaking = MutableStateFlow(false)
+  /** F12.pampai.6b2, giro 1 di correzioni (D-1) · I segni della voce finta. */
+  val voiceSigns = MutableStateFlow(0L)
   val pampaiSettings = MutableStateFlow(pampai)
   val submitted = mutableListOf<AssistantRequest>()
   val resolved = mutableListOf<Pair<Long, Boolean>>()
@@ -103,6 +105,7 @@ internal class ChatVmFixture(
     every { rt.pendingConfirmation } returns pending
     every { rt.voiceEvents } returns MutableSharedFlow()
     every { rt.speaking } returns speaking
+    every { rt.voiceSigns } returns voiceSigns
     every { rt.micLevel } returns MutableStateFlow(dev.antigravity.fluidengine.ai.orchestrator.MicLevel())
     every { rt.partialTranscript } returns MutableStateFlow(null)
     every { rt.lastMode } returns MutableStateFlow(AskMode.TEXT)
