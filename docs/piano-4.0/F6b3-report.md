@@ -449,3 +449,88 @@ Eseguita tramite `gradle-slots` (`--no-daemon --no-watch-fs --continue -Ppampai.
 **Misure `verificaMetodiDex*`:**
 - `verificaMetodiDexDebug`: metodo più grande **28.949** unità (`FPREngine.<clinit>`, `classes26.dex`, soglia 60.000); più grande di PampAI **11.280** unità (`ResearchRunner.runTranche`, `classes14.dex`, 114 catch, 56 registri, soglia 20.000).
 - `verificaMetodiDexProva`: metodo più grande **11.060** unità (`AiOrchestrator.askInternal`, `classes.dex`, 0 catch, 232 registri, soglia 60.000); più grande di PampAI **6.328** unità (`ResearchRunner.runTranche`, `classes.dex`, 105 catch, 45 registri, soglia 20.000).
+
+---
+
+## 16. Tappa 6 — La domanda (C11, P-63 + P-83)
+
+- **Commit:** `bf180ab` (`F12.pampai.6b3 (tappa 6): bolla domanda engine con codina P-83 e Markdown leggero`)
+- **File toccati / aggiunti / rimossi:**
+  - **Aggiunto:** `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/AriaQuestion.kt` (centralizza `Shape = FluidBubbleDefaults.TailShape`, `Collapse = FluidBubbleCollapse()`, `Tail = true`, `Glass = false`, `Strings = AriaChatStrings`, `colors() = FluidBubbleDefaults.neutralColors()`, e le chiavi `messageKey` univoche per conversazione E-8: `messageKey`, `liveKey`, `queuedKey`, `assistKey`).
+  - **Rimosso:** `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/AriaUserBubble.kt` (**0 occorrenze** di `AriaUserBubble` in tutto il codice sorgente e di test).
+  - **Modificati (produzione):** `feature-assistant/.../chat/ChatMessages.kt` (`UserBubble`, `LiveBubble`, `QueuedBubble`), `feature-assistant/.../chat/ChatRoute.kt` (passa `conversationId` a `LiveBubble` e `QueuedBubble` + `index` a `QueuedBubble`), `feature-assistant/.../assist/AssistFileChatRoute.kt` (`FluidUserBubble` con `markdown = false`, `links = false`, `messageKey = AriaQuestion.assistKey(chatId, turn.seq)`).
+  - **Aggiunti / aggiornati (test):** `AriaQuestionTest.kt` (nuovo, 9 prove), `ChatBubblesTest.kt`, `ComposerPopoverTest.kt`, `AssistChatAlignTest.kt` (+1 prova) — tutti migrati a `FluidBubbleDefaults.SurfaceTestTag` (`"FluidBubbleSurface"`).
+
+### 16.1 Confronto bolla vecchia vs nuova (§ 1.2) — l'eccezione della codina è CADUTA
+
+Catture affiancate generate in Robolectric a grafica nativa prima della rimozione di `AriaUserBubble.kt`, con 1 riga, 3 righe e domanda lunga compatta (salvate in `D:\pampai-build\f12-6b3\confronto-bolla\`):
+- `D:\pampai-build\f12-6b3\confronto-bolla\chiaro-confronto.png`
+- `D:\pampai-build\f12-6b3\confronto-bolla\scuro-confronto.png`
+- `D:\pampai-build\f12-6b3\confronto-bolla\rtl-confronto.png` (nuova `FluidUserBubble(tail = true)` affiancata LTR vs RTL)
+- `D:\pampai-build\f12-6b3\confronto-bolla\misure.txt`
+
+Misure pixel reali (`captureRoboImage` → `BitmapFactory.decodeFile`, sfondo chat `surfaceContainerLowest`):
+
+| Tema / Direzione | Bolla | RGB atteso | RGB misurato al centro | Sfondo chat | Pixel codina `bottomEnd` | Pixel `bottomStart` |
+|---|---|---|---|---|---:|---:|
+| Chiaro · LTR | Vecchia `AriaUserBubble` | `rgb(232,232,233)` `#E8E8E9` | `rgb(232,232,233)` `#E8E8E9` | `#FEFEFF` | **44 px** | 0 px |
+| Chiaro · LTR | Nuova `FluidUserBubble(tail=true)` | `rgb(220,219,226)` `#DCDBE2` | `rgb(220,219,226)` `#DCDBE2` | `#FEFEFF` | **44 px** | 0 px |
+| Chiaro · RTL | Vecchia `AriaUserBubble` | `rgb(232,232,233)` `#E8E8E9` | `rgb(232,232,233)` `#E8E8E9` | `#FEFEFF` | **45 px** | 0 px |
+| Chiaro · RTL | Nuova `FluidUserBubble(tail=true)` | `rgb(220,219,226)` `#DCDBE2` | `rgb(220,219,226)` `#DCDBE2` | `#FEFEFF` | **45 px** | 0 px |
+| Scuro · LTR | Vecchia `AriaUserBubble` | `rgb(38,38,40)` `#262628` | `rgb(38,38,40)` `#262628` | `#111113` | **44 px** | 0 px |
+| Scuro · LTR | Nuova `FluidUserBubble(tail=true)` | `rgb(36,35,38)` `#242326` | `rgb(36,35,38)` `#242326` | `#111113` | **44 px** | 0 px |
+| Scuro · RTL | Vecchia `AriaUserBubble` | `rgb(38,38,40)` `#262628` | `rgb(38,38,40)` `#262628` | `#111113` | **45 px** | 0 px |
+| Scuro · RTL | Nuova `FluidUserBubble(tail=true)` | `rgb(36,35,38)` `#242326` | `rgb(36,35,38)` `#242326` | `#111113` | **45 px** | 0 px |
+
+**Conferma P-83:** la codina morbida sporgente oltre `bottomEnd` (specchiata in RTL) è identica al pixel fra vecchia e nuova bolla (44 px LTR / 45 px RTL, 0 px sul lato opposto) anche con `glass = false`. **L'eccezione della codina (§ 1.2 / § 11.2) è definitivamente CADUTA.** Le parole italiane di compattazione (`Mostra tutto`, `Mostra meno`, `Espansa`, `Compatta`) vengono dalle risorse dell'engine (`R.string.fluid_question_{show,hide,open,closed}`), verificate con qualificatore `it-rIT`. *(Nota tecnica Robolectric: in Robolectric `captureToImage()` scade su `WindowCapture.forceRedraw`, quindi le prove pixel usano `captureRoboImage` → `BitmapFactory.decodeFile`, coerente con `ComposerPopoverTest` e `StatusRowTest`.)*
+
+### 16.2 Nuove prove `@Test` Tappa 6 (tutti i nomi < 50 caratteri) e conteggi XML
+
+- `AriaQuestionTest` (9 prove, max 33 car.): `lightweightMarkdownAndPlainText` (31), `long20LinesCompactsTogglesAndMenu` (33), `long450CharsSingleLineCompacts` (30), `belowThresholdQuestionStaysFull` (31), `reducedMotionExpandsAtOnce` (26), `collapseRestoresAndResetsPerChat` (32), `savedLiveQueuedSameColorAndTail` (31), `attachmentsAndBelowStayIntact` (29), `noLegacyUserBubbleRemaining` (27).
+- `AssistChatAlignTest` (+1 prova): `assistQuestionHasNoMdOrLinks` (28).
+- **Lotto completo `:feature-assistant:testDebugUnitTest --rerun`** (`pampai-6b3-t6-full`, `gradle-slots`, 186 s): **92 XML, 638 prove, 636 verdi, 2 fallite** (0 errori, 0 saltate; le sole 2 fallite sono le pre-esistenti `AriaDrawerTabletTest` P-55 del § 15.4 fuori `.6b3`).
+
+---
+
+## 17. Tappa 7 — Lo scorrimento (C2, P-45, P-67)
+
+- **Commit:** `9034a02` (`F12.pampai.6b3 (tappa 7): turni, domanda in cima, pillola e P-67`)
+- **File toccati / aggiunti:**
+  - **Aggiunti (produzione):**
+    - `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatTurns.kt` (`ChatTurn`, `turnKey`, `chatTurns`, `regenerateTurnKey`, `turnLogNumber`).
+    - `feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatJumpButton.kt` (`FluidGlassIconButton` rotondo `FluidGlassSize.Compact` con `FluidIcons.ArrowDownward`, `"Vai in fondo"`, `Fade+Scale` da `FluidMotion`, istantaneo con «Riduci movimento»).
+  - **Modificati (produzione):**
+    - `feature-assistant/.../chat/ChatFollow.kt` (rimosso `FollowAtRestRule` e recupero P-67; resta `FluidFollowBottom(scroll)` + registro `debug` con `seguito acceso`/`seguito spento` da `scroll.following` e `logRevealTurn` → `domanda in cima turno=<n>`, mai testo dei messaggi).
+    - `feature-assistant/.../chat/ChatViewModel.kt` (`onStarted: () -> Unit = {}` su `send` ed `editAndResend`, chiamato **solo** nel ramo `submitPrepared` immediato e mai in coda; `queuedStarts: StateFlow<Long>` incrementato solo quando `queuedAdmission` avvia davvero una domanda in coda).
+    - `feature-assistant/.../chat/ChatRoute.kt` (turni con `fluidChatTurn(scroll, key = turn.key)` e chat nuova `fluidChatTurn(scroll, key = turnKey(null))`; tutti i 6 percorsi migrati a `scroll.revealTurn(key)` con sicurezza `cancelReveal()` su fallimento pre-Room e percorso 6 per la coda solo se `scroll.following.value` al momento della comparsa in Room; `ChatJumpButton` nell'`overlay` con stessa catena margini del composer + `composerHeightDp` + `8.dp`; **0 chiamate a `revealLatest`** in tutta la chat).
+    - `feature-assistant/.../chat/ChatMessages.kt` (spazio in `LiveBubble` portato da `20.dp` a `26.dp`, pari ai turni salvati).
+  - **Aggiunti / aggiornati (test):** `ChatTurnsTest.kt` (nuovo, 4 prove), `ChatScrollPageTest.kt` (nuovo, 13 prove sulla **pagina vera `ChatRoute`** con regola Compose v2), `ChatFollowTest.kt` (+2 prove, aggiornamento `debugLogTellsWhoScrolled`), `ChatPageTest.kt` (aggiornate `followBottomRunsOnTheScreenList` e `keyboardItemLastAndWithoutSemantics`), `ChatBubblesTest.kt` (chiave `"turn-0"` per la chat nuova).
+
+### 17.1 Decisione su P-67 (`ChatFollow.kt`) e movimenti istantanei (§ 2.5)
+
+1. **Tre prove decisive P-67 col recupero spento (`local = false`, solo `FluidFollowBottom(scroll)`):**
+   - `growthDuringAnimatedScrollEndsAtBottom` → **VERDE** (`follow = true`, distanza ≤ 3 px).
+   - `growthWithKeyboardSlotReachesEnd` → **VERDE** (`follow = true`, distanza = `0`).
+   - `growthInAnchoredTurnReachesBottom` (crescita +110 dp dentro `fluidChatTurn` ancorato con `revealTurn` e `KEYBOARD_ITEM_KEY`) → **VERDE** (`following = true`, distanza ≤ 3 px).
+   - **Decisione:** `FollowAtRestRule` e la sua `collect` di recupero sono state **rimosse** da `ChatFollow.kt`. Le prove `stopDescent` restano tutte verdi sui controlli di posizione e seguito.
+2. **Due movimenti istantanei (§ 2.5 / § 11.1(d)):**
+   - `dispatchRawDelta(-90 dp)` (`rawDeltaUpStopsFollow`) → **VERDE** (`distance=270 expected=270 follow=false`) — **inclusa nella suite verde** di `ChatFollowTest`.
+   - `performScrollToIndex(10)` → **ancora ROSSA** sull'anteprima `35bafadd` (`INSTANT scrollToIndex(10): idx=25 follow=true distance=0`), tenuta fuori dal totale verde come da § 2.5 / § 11.1(d).
+     - **Causa verificata nel sorgente dell'engine (`engine-ai-ui/.../FluidFollowBottom.kt:801, 826–827`):** `performScrollToIndex(10)` invoca `LazyListState.scrollToItem(10)`, che aggiorna `firstVisibleItemIndex = 10` prima della rimisura di `layoutInfo` (che espone ancora gli item `24..29` con `distance = 0`). Nel campione intermedio `FollowSample.readerDirection` vede `direction < 0 && distance == 0` e azzera `direction` a `0` (`:801`) salvando `previous.position.index = 10`; al fotogramma successivo (dopo la rimisura, con `distance = null` e `index == previous.index == 10`) `direction` risulta `0` e `FluidFollowRule.decide` sceglie `ScrollToEnd`, riportando la lista in fondo (`idx=25, follow=true`).
+
+### 17.2 Esito E-9 (pagina vera `ChatRoute`), `questionOnTopWithKeyboard` e Nota 16
+
+- **E-9 (regola Compose v2):** `androidx.compose.ui.test.junit4.v2.createAndroidComposeRule<ComponentActivity>()` pilota la **pagina vera `ChatRoute`** (con `FluidScreen`, `ChatFollow`, `fluidChatTurn`, `ChatJumpButton`, `Composer` e `ChatVmFixture`) senza nessun errore di misura annidata. Tutte le prove § 9.7.2–9.7.7, § 9.7.9 e le due prove N-T3 (`actionsRowRevealOnRealPage`, `actionsRowRevealReducedRealPage`) girano sulla pagina vera in `ChatScrollPageTest` (per § 9.7.10 la rotazione verifica `FluidChatScroll.Saver` con `StateRestorationTester` su `ChatFollow` + `fluidChatTurn` sia a seguito acceso sia a seguito spento).
+- **`questionOnTopWithKeyboard` (§ 2.6 / § 9.7.7):** sia la versione con tastiera simulata (`simulateKeyboard(260)`) sia `questionOnTopWithKeyboardAndQueue` (con domanda in coda dopo il turno ancorato) **PASSANO sulla pagina vera** lasciando `KEYBOARD_ITEM_KEY` come ultimo item senza leggere la tastiera in composizione: la bolla domanda si posa sotto `FluidScreenDefaults.topBarHeight()` (`46.0 dp`, scarto `0.0 dp ≤ 2 dp`), visibile sopra il composer alzato, la crescita finisce sopra il composer e la bolla in coda non viene nascosta.
+- **Nota 16 («Rigenera», § 2.7 / § 9.7.9):** `regenerateNoJumpNota16` **PASSA sulla pagina vera**: taglio netto preservato (`0` fotogrammi con versione vecchia e nuova insieme), superficie bolla domanda ancorata sotto la barra (`46.0 dp`, entro `2 dp`) e nessuno salto `> 48 dp` fra fotogrammi consecutivi.
+
+### 17.3 Nuove prove `@Test` Tappa 7 (tutti i nomi < 50 caratteri) e conteggi XML freschi
+
+- `ChatTurnsTest` (4 prove, max 29 car.): `threeTurnsStableKeys` (20), `versionsKeepSameTurnKey` (23), `partialAndOrphanTurns` (21), `onStartedNeverFiresWhenQueued` (29).
+- `ChatFollowTest` (+2 prove, max 33 car.): `growthInAnchoredTurnReachesBottom` (33), `rawDeltaUpStopsFollow` (21).
+- `ChatScrollPageTest` (13 prove, max 35 car.): `newChatLiveToSavedKeepsTurnZero` (31), `sendPutsQuestionOnTopThenFollows` (32), `revealTurnKeysAllPathsAndQueue` (30), `emptySuggestionRevealsTurnZero` (30), `longQuestionCompactAtTopShowsHeader` (35), `smallUpDragStopsFollowAndShowsPill` (34), `jumpPillRulesPositionAndReduced` (31), `questionOnTopWithKeyboard` (25), `questionOnTopWithKeyboardAndQueue` (33), `regenerateNoJumpNota16` (22), `rotationMidAnswerKeepsTopAndFollow` (34), `actionsRowRevealOnRealPage` (26), `actionsRowRevealReducedRealPage` (31).
+- **Lotto completo `:feature-assistant:testDebugUnitTest --rerun`** (`pampai-6b3-t7-finale`, `gradle-slots`, 287 s, XML puliti prima dell'avvio):
+
+| Modulo / Task | XML | Prove | Fallite | Errori | Saltate | Esito e note |
+|---|---:|---:|---:|---:|---:|---|
+| `:feature-assistant:testDebugUnitTest --rerun` | 94 | 657 | 2 | 0 | 0 | **655 / 657 verdi** — **0 fallite in perimetro `.6b3`**; le sole 2 fallite sono le pre-esistenti `AriaDrawerTabletTest` P-55 (§ 15.4) |
