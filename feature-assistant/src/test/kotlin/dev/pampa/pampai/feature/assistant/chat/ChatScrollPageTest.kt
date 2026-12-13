@@ -41,6 +41,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.aiui.chat.FluidBubbleDefaults
@@ -134,7 +135,7 @@ class ChatScrollPageTest {
 
   private fun composerBounds() = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
-  private fun dragList(dyPx: Float, steps: Int = 6) {
+  private fun dragList(dyPx: Float, steps: Int = 6, settleFrames: Int = 25) {
     val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
     val start = Offset(root.center.x, root.height * 0.45f)
     val slop = ViewConfiguration.get(rule.activity).scaledTouchSlop.toFloat()
@@ -149,7 +150,7 @@ class ChatScrollPageTest {
       }
       up()
     }
-    tick(25)
+    if (settleFrames > 0) tick(settleFrames)
   }
 
   /** § 9.7.2 · Chat nuova: l'item vivo ha chiave `turn-0` e quando Room scrive non salta la posizione della domanda. */
@@ -325,6 +326,68 @@ class ChatScrollPageTest {
     assertTrue("Modifica e rinvia chiama revealTurn: $log", log.any { it == "domanda in cima turno=12" })
   }
 
+  /** Verifica 5-8 DC-1 · La coda partita subito dopo un turno `Failed` non azzera `awaitingQueuedQuestion` sul vecchio errore. */
+  @Test
+  fun queuedAfterFailedStillRevealsTurn() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    val initialMessages = history(12)
+    f.messages.value = initialMessages
+    mountPage(f)
+    f.vm.onChatVisible()
+    tick(10)
+
+    f.runtimeState.value = AssistantState.Working("Lavoro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    tick(10)
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda dopo errore")
+    tick(5)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    tick(15)
+    assertEquals(1, f.vm.state.value.queued.size)
+    log.clear()
+
+    // Il turno precedente fallisce: flushQueue(Failed) fa partire la coda mentre state.live e' ancora il vecchio Failed.
+    f.runtimeState.value = AssistantState.Failed("Lavoro", FailureKind.NETWORK, null, null, null, ProviderId.GROQ)
+    tick(10)
+    val qQueued = ChatVmFixture.question(510, "Domanda in coda dopo errore").copy(parentId = initialMessages.last().id)
+    val aQueued = ChatVmFixture.answer(511, 510, "Risposta coda dopo errore")
+    f.messages.value = initialMessages + qQueued + aQueued
+    tick(60)
+    assertTrue("coda dopo Failed chiama comunque revealTurn: $log", log.any { it.startsWith("domanda in cima") })
+  }
+
+  /** Verifica 5-8 DC-2 · Se `live` torna `Idle` (`null`) dopo essere stato occupato prima di Room, `cancelReveal` chiude l'attesa. */
+  @Test
+  fun cancelRevealWhenLiveReturnsIdle() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    val before = history(12)
+    f.messages.value = before
+    mountPage(f)
+
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda che torna a riposo")
+    tick(5)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    tick(5)
+    f.runtimeState.value = AssistantState.Working("Domanda che torna a riposo", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    tick(10)
+    // Lo stato torna Idle (`state.live == null`) prima che Room scriva la domanda: `cancelReveal` deve annullare l'ancora.
+    f.runtimeState.value = AssistantState.Idle
+    tick(10)
+
+    // Un turno arrivato dopo senza un nuovo invio non viene ancorato in cima sotto la barra.
+    val qLate = ChatVmFixture.question(520, "Domanda arrivata dopo").copy(parentId = before.last().id)
+    val aLate = ChatVmFixture.answer(521, 520, "Risposta corta.")
+    f.messages.value = before + qLate + aLate
+    tick(60)
+    val qBounds = rule.onAllNodesWithTag(FluidBubbleDefaults.SurfaceTestTag).fetchSemanticsNodes().last().boundsInRoot
+    val dp = rule.density.density
+    assertTrue(
+      "dopo cancelReveal su Idle la domanda non resta ancorata in cima: top=${qBounds.top / dp}dp bar=${topBarPx / dp}dp",
+      qBounds.top > topBarPx + 100f * dp,
+    )
+  }
+
   /** § 9.7.3 · Un suggerimento della pagina vuota chiama `revealTurn("turn-0")` tramite `onStarted`. */
   @Test
   fun emptySuggestionRevealsTurnZero() {
@@ -435,8 +498,8 @@ class ChatScrollPageTest {
     tick(60)
     assertEquals("nascosta col seguito acceso", 0, rule.onAllNodesWithTag(CHAT_JUMP_BUTTON_TAG).fetchSemanticsNodes().size)
 
-    // Con «Riduci movimento» entra in 1 fotogramma dopo la risalita.
-    dragList(dyPx = 200f, steps = 4)
+    // Con «Riduci movimento» entra subito (senza attendere animazioni di comparsa).
+    dragList(dyPx = 200f, steps = 4, settleFrames = 0)
     tick(2)
     val pill = rule.onNodeWithTag(CHAT_JUMP_BUTTON_TAG)
     pill.assertIsDisplayed()

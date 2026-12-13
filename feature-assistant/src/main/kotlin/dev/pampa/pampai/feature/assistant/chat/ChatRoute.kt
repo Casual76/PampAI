@@ -241,21 +241,26 @@ fun ChatRoute(
   val currentLive by rememberUpdatedState(state.live)
   var lastRevealedKey by remember(scrollKey) { mutableStateOf<String?>(null) }
   var revealStartLive by remember(scrollKey) { mutableStateOf<AssistantState?>(null) }
+  var revealSawBusy by remember(scrollKey) { mutableStateOf(false) }
   val revealTurn: (String) -> Unit = { key ->
     lastRevealedKey = key
     revealStartLive = currentLive
+    revealSawBusy = false
     logRevealTurn(followLog, turnLogNumber(currentTurns, key))
     scroll.revealTurn(key)
   }
   val currentRevealTurn by rememberUpdatedState(revealTurn)
-  // Se un invio fallisce prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
+  // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
   LaunchedEffect(scrollKey, state.live, turns) {
     val live = state.live
+    if (scroll.awaitingTurn.value && live?.isBusy == true) revealSawBusy = true
     val key = lastRevealedKey
     val present = key != null && (turns.any { it.key == key } || (turns.isEmpty() && live != null && live !is AssistantState.Idle && key == turnKey(null)))
-    if (scroll.awaitingTurn.value && !present && live !== revealStartLive &&
-      (live is AssistantState.Failed || live is AssistantState.Cancelled || live is AssistantState.Idle)
+    if (scroll.awaitingTurn.value && !present &&
+      (((live is AssistantState.Failed || live is AssistantState.Cancelled) && live !== revealStartLive) ||
+        (live == null && revealSawBusy))
     ) {
+      revealSawBusy = false
       scroll.cancelReveal()
     }
   }
@@ -267,20 +272,31 @@ fun ChatRoute(
   }
   var handledQueuedStart by remember(scrollKey) { mutableLongStateOf(queuedStarts) }
   var awaitingQueuedQuestion by remember(scrollKey) { mutableStateOf(false) }
+  var queuedStartLive by remember(scrollKey) { mutableStateOf<AssistantState?>(null) }
+  var queuedSawBusy by remember(scrollKey) { mutableStateOf(false) }
   LaunchedEffect(scrollKey, queuedStarts, state.messages, state.live) {
     if (queuedStarts != handledQueuedStart) {
       handledQueuedStart = queuedStarts
       awaitingQueuedQuestion = true
+      queuedStartLive = state.live
+      queuedSawBusy = false
     }
+    if (awaitingQueuedQuestion && state.live?.isBusy == true) queuedSawBusy = true
     val users = state.messages.filter { it.role == MessageRole.USER }
     val fresh = users.lastOrNull { it.id !in seenUserIds }
     seenUserIds = users.mapTo(HashSet()) { it.id }
     if (awaitingQueuedQuestion) {
+      val live = state.live
       if (fresh != null) {
         awaitingQueuedQuestion = false
+        queuedSawBusy = false
         if (scroll.following.value) currentRevealTurn(turnKey(fresh.parentId))
-      } else if (state.live is AssistantState.Failed || state.live is AssistantState.Cancelled) {
+      } else if (
+        ((live is AssistantState.Failed || live is AssistantState.Cancelled) && live !== queuedStartLive) ||
+        (live == null && queuedSawBusy)
+      ) {
         awaitingQueuedQuestion = false
+        queuedSawBusy = false
       }
     }
   }
