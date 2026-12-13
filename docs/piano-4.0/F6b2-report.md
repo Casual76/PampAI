@@ -929,3 +929,258 @@ Stessa base dati (Room v15) degli APK di `ba20cca`, che restano accanto: un `ins
 - **Restano come prima:** la nota 4 (la scrittura della sorella attaccata alla domanda copiata), la nota 6 («Leggi» su una
   risposta fermata, alla `.6b3`), i file copiati senza riga se il processo muore fra i file e la transazione (§ 10.10), la
   lettura di TalkBack del titolo e del sottotitolo (B7b).
+
+## 12. D-G1: il WAL dopo la migrazione sul Tab (13/12)
+
+Il difetto grave del collaudo sul Galaxy Tab S9 (`qa-tab\F6b2-qa-tabs9.md`, riga D-G1): dopo la migrazione 14 → 15, un
+`force-stop` e un avvio a freddo, PampAI si fermava su «Le conversazioni salvate sono rovinate … (causa: WAL non valido:
+firma WAL non riconosciuta (0x0) …)», anche dopo «Riprova». Il file principale era intero.
+
+### 12.0 I commit
+
+| Commit | Cosa |
+|---|---|
+| `ea2c782` | la correzione (`DatabaseSafety.kt`, `DatabaseModule.kt`) e `WalLeftoverTest` |
+| `44287df` | le righe della `debug`: i descrittori si riconoscono dal nome (sull'emulatore dicevano sempre «nessuno») |
+| questo | il report (§ 12) |
+
+### 12.1 La causa
+
+**In due righe:** dopo una migrazione (o una creazione) `FrameworkSQLiteOpenHelper` di androidx **chiude e riapre** il
+database; la chiusura dell'ultima connessione fa il punto di controllo e toglie `-wal` e `-shm`. Sul SQLite di Samsung al
+posto del `-wal` resta un file che non è un WAL. SQLite lo ignora (zero frame) e lo sovrascriverebbe alla prima scrittura.
+Se la sessione non scrive niente e il processo muore, il file resta, e la nostra guardia lo prendeva per un WAL rovinato.
+
+Come l'ho provato, passo per passo:
+
+1. **La chiusura e la riapertura ci sono.** In `androidx.sqlite:sqlite-framework-android:2.6.2` (quella che usa Room
+   2.8.4), `FrameworkSQLiteOpenHelper.OpenHelper.onUpgrade` (e `onCreate`, `onDowngrade`) mette `migrated = true`, e
+   `getSupportDatabase` dopo `innerGetDatabase` fa `if (migrated) { close(); return getSupportDatabase(writable) }` (letto
+   nel bytecode con `javap`). È l'unico punto che chiude l'archivio durante una sessione: «Ricomincia» si rifiuta con un
+   archivio aperto (`OpenArchives`), e Room resta aperto per tutto il processo.
+2. **La memoria condivisa lo dice.** Il `-shm` lasciato sul Tab (`db\dopo\pampai.db-shm`) ha le due intestazioni uguali e il
+   checksum giusto, con `mxFrame` 0, `iChange` 0, sale a zero, `szPage` 0, `aReadMark[1]` libero: è quella che scrive
+   `walIndexRecover` quando trova un WAL vuoto (o senza firma), e nessuna scrittura dopo. Il `-shm` è passato da `0600` a
+   `0660`: è un file nuovo, cioè quello di prima era stato tolto (lo toglie solo SQLite, chiudendo l'ultima connessione dopo
+   un punto di controllo completo). Il file principale è v15 con le righe migrate: il punto di controllo c'è stato.
+3. **Sull'emulatore lo stesso giro lascia un WAL vuoto.** Nel collaudo dell'emulatore (`qa-bis\db\dopo\`, SQLite AOSP), dopo
+   la stessa sessione v15, il `-shm` è **identico byte per byte nell'intestazione** a quello del Tab (`mxFrame` 0, sale a zero,
+   `0660`) e il `-wal` è lungo **0 byte**. Sul Tab, al posto di quei 0 byte, c'è il file strano (417.792 byte, firma a zero,
+   sale e checksum del WAL v14 ai byte 16–31, casuale da 4096). I byte 16–31 vengono dal WAL di prima: un file nuovo non
+   li avrebbe. Quindi sul Tab il WAL di prima **non è stato tolto** come su AOSP, ma lasciato senza firma e senza frame.
+4. **Senza migrazione non succede** perché senza migrazione non c'è la chiusura in mezzo; e su un archivio nuovo (`onCreate`)
+   la chiusura c'è, ma poi la sessione scrive (una domanda), e la prima scrittura riscrive l'intestazione all'offset 0: il WAL
+   torna valido (r01, r02 del Tab). Nella sessione del D-G1 dopo la migrazione si sono solo aperte due chat: nessuna scrittura
+   (`mxFrame` 0, `iChange` 0), poi `force-stop`.
+5. **I `POSIX Error : 9` / `LOCK : Getting lock (4) failed due to (9)` non sono la causa.** Sono le chiusure delle nostre
+   connessioni in sola lettura: alla chiusura SQLite prova il lucchetto `EXCLUSIVE` (4) sul file principale per fare il punto
+   di controllo, e su un descrittore aperto in sola lettura `fcntl(F_SETLK, F_WRLCK)` dà `EBADF` (9): niente punto di
+   controllo, niente danno. Quattro nella sessione della migrazione = le quattro aperture in sola lettura (la versione, la
+   fotografia, i due controlli della copia). **Ne compare uno a ogni avvio a freddo** anche senza migrazione e senza difetto
+   (pid 27208 alle 04:37:57, pid 10438 e 10688 nella `prova` alle 05:01, `log\logcat-debug-sessione.txt` e `logcat-prova.txt`),
+   e quegli avvii vanno bene. Il SQLite di Samsung lo scrive nel registro, quello AOSP no (e infatti sull'emulatore non c'è).
+6. **Nessun descrittore chiuso due volte.** Il nostro codice legge gli originali solo in lettura (`FileInputStream`,
+   `RandomAccessFile(…, "r")`), ogni descrittore in un `use {}` solo, e nessuno è aperto mentre Room lo è (le copie si fanno
+   prima di Room, dentro `DatabaseLock`; sull'emulatore la riga dei descrittori lo mostra, § 12.5b C). Un descrittore chiuso due volte su Android lo ferma `fdsan` (nessuna riga `fdsan` in
+   nessun registro del Tab). Un descrittore scambiato porterebbe nel WAL i byte di un altro file aperto in quel momento, ma
+   quando Room apre e chiude l'archivio le nostre copie sono finite e i loro descrittori chiusi; e i byte 16–31 sono del WAL
+   di prima, non di un altro file. Il casuale da 4096 in poi assomiglia a blocchi del file system cifrato (FBE) letti per
+   un file che non li ha mai scritti: è un'ipotesi, non una prova. Quello che conta per la correzione è provato: è il WAL di prima, SQLite non lo usa
+   (zero frame), e nessun altro file riceve i suoi byte.
+
+Il punto preciso (la chiusura lascia il file o la riapertura lo rifà) e il perché del contenuto restano dentro il SQLite e
+il file system di Samsung, che da qui non si leggono: la `debug` nuova lo scrive nel registro (§ 12.5), e la prova sul Tab
+lo dice. Perché sul Tab la sessione non ha scritto niente dopo la riapertura lo ha mostrato l'emulatore (§ 12.5b): Android
+scrive aprendo solo se la lingua in `android_metadata` è cambiata, e sul Tab non lo era.
+
+### 12.2 La correzione
+
+Due parti, in `core-assistant/…/di/DatabaseSafety.kt` e `DatabaseModule.kt`:
+
+1. **Dopo l'apertura di Room, il file si svuota** (`settleWalAfterOpen`, passo 6 di `openDatabase`): se sul disco c'è un
+   `-wal` non vuoto con un'intestazione che SQLite butta per intero, si fa `PRAGMA wal_checkpoint(TRUNCATE)` sulla
+   connessione di Room. SQLite, che quel file l'ha già ignorato (zero frame), lo tronca a 0 byte. Non cambia una riga, non è
+   PampAI che tronca un file dell'archivio: è SQLite, come a ogni punto di controllo. Così un `force-stop` subito dopo la
+   migrazione trova un WAL vuoto. Con l'archivio aperto si legge **solo il `-wal`** (la pagina la dice SQLite,
+   `db.pageSize`): un nostro descrittore sul file principale o sul `-shm`, chiuso, toglierebbe a SQLite i suoi lucchetti POSIX
+   su quel file (la pista 2 del brief); sul `-wal` SQLite non ne tiene.
+2. **La guardia rivista** (§ 12.3), per chi c'è già dentro e per un processo che muore fra la riapertura e il passo 6.
+
+Il resto non cambia: le copie, la copia grezza, i resti, i registri.
+
+### 12.3 La guardia rivista
+
+`checkWalHeader` dice ora anche **se SQLite butterebbe il WAL per intero** (`Damaged.sqliteIgnoresWal`), con le regole di
+`walIndexRecover`: meno di 32 byte, firma sconosciuta, dimensione della pagina non valida, checksum dell'intestazione
+sbagliato. Una versione del formato diversa (SQLite non apre) o una pagina diversa dal file principale restano danni che
+fermano come prima.
+
+Per un file che SQLite butta, `guardWalBeforeRead` si chiede se **c'è qualcosa da perdere** (`walHasNothingToLose`):
+
+- **nessun frame intero** (il file è più corto di 32 + 24 + pagina): niente da perdere;
+- se no servono **tutte e due** le prove:
+  1. il `-shm` c'è, le sue due intestazioni sono uguali, inizializzate, alla versione 3007000 e col checksum giusto, e
+     dicono **zero frame**: l'ultimo processo non aveva niente nel WAL. Senza `-shm` o con uno che non torna: «da proteggere»;
+  2. **nessun frame** porta il sale dell'intestazione (byte 16–23), e **nessun sale si ripete** fra due frame: i frame veri di
+     una sessione hanno tutti lo stesso sale di 8 byte, dei byte a caso no. Si leggono solo i 24 byte d'intestazione di ogni
+     frame, mai le pagine.
+
+Se non c'è niente da perdere, la copia grezza **si tenta lo stesso** (si riusa se ce n'è già una con gli stessi byte, come
+sul Tab), una riga nel registro, e si apre; il passo 6 svuota poi il file. Se no, si ferma come prima: copia grezza e
+«rovinato».
+
+**Il perché, con le prove.** Sul Tab il `-shm` dice `mxFrame` 0 e nessuno dei 101 posti di frame del file ha il sale
+dell'intestazione o un sale ripetuto (letto con Python sui file del Tab). Sul WAL v14 di prima (`db\prima\`), invece, 21
+frame hanno il sale dell'intestazione (proprio `mxFrame` 21 del suo `-shm`), e gli altri 81 hanno due sali, ripetuti: con
+la firma rovinata resterebbe fermo. Il pericolo che la guardia della `.1a` vuole evitare (un WAL con transazioni confermate
+e l'intestazione rovinata, che SQLite butterebbe in silenzio) ha sempre i suoi frame col sale e un `-shm` che li conta; il
+file di Samsung non ha né l'uno né l'altro.
+
+**Chi c'è già dentro** (oggi solo il Tab, con `pampai.db` messo da parte): con la `debug` nuova, «Riprova» (o un avvio)
+passa, la copia grezza `pampai.db.v15-grezza-…` di allora si riusa, e il passo 6 svuota il file. Non serve «Ricomincia». Per
+riaprire quell'archivio sul Tab bisogna rimetterlo in uso a mano (§ 12.6, prova B), perché il Tab adesso usa `pampai-2.db`.
+
+### 12.4 Il rischio per gli altri file e per le altre migrazioni
+
+- **Gli altri file** (DataStore, cassaforte della memoria, chiavi, registri): nessun rischio da qui. Il difetto non sposta
+  byte fra file; il nostro codice non tiene descrittori sugli originali mentre Room è aperto; nessuna chiusura doppia.
+- **Le migrazioni v7 … v14 e la `.1a`**: stesso rischio latente da quando c'è la guardia (`.1a`, quarto giro B1), su ogni
+  telefono il cui SQLite non toglie il WAL alla chiusura. Ogni migrazione (e ogni creazione, anche dopo «Ricomincia») passa
+  dalla chiusura e riapertura di androidx. Sul Tab le migrazioni v10 → v14 sono passate perché dopo ognuna la sessione ha
+  scritto. Il passo 6 copre tutte le versioni (gira a ogni apertura, non solo alla 14 → 15). Le prove che già c'erano
+  (`DatabaseSafetyTest`, `DatabaseBackupTest`, `SnapshotCopyTest`, `WalGuardTest`, `ArchiveSafetyTest`,
+  `DatabaseCorrectionsTest`, `TransientErrorsTest`, `Migration*Test`, `DataStartup*`) restano verdi senza cambiarle (§ 12.7).
+- **Il S25 di Alessio** (Room v14): con la `.6b2` di prima il rischio c'era (migrazione, poi una sessione senza scritture,
+  poi un processo ucciso dal sistema). Con questa no.
+
+### 12.5 Le prove
+
+`WalLeftoverTest` (nuova, 7 prove, Robolectric su file veri). Lo stato del Tab rifatto: un archivio v15 vero con una chat
+inventata, il `-wal` del Tab (417.792 byte, firma a zero, i byte 16–31 del Tab, casuali da 4096 con un seme fisso) e i primi
+136 byte veri del `-shm` del Tab (solo contatori).
+
+| Prova | Cosa | Prima della correzione |
+|---|---|---|
+| `il WAL del Tab non ferma l'avvio` | `openDatabase` apre, le righe ci sono | **rossa**: «WAL non valido: firma WAL non riconosciuta (0x0) · copia grezza in pampai.db.v15-grezza-1000», lo stesso messaggio del Tab |
+| `dopo l'apertura il WAL e' pulito` | subito dopo l'apertura il `-wal` sul disco è vuoto o valido; un `force-stop` lì e un avvio aprono | **rossa** prima; **rossa anche con la sola guardia rivista** (passo 6 spento): «sul disco resta un WAL senza firma valida (417792 byte, …)» |
+| `frame veri - ferma` | un WAL vero con un ricordo solo nel WAL, la firma a zero come sul Tab e il `-shm` del Tab (zero frame): si ferma, copia grezza, byte uguali | verde (deve restarlo) |
+| `shm con frame - ferma` | il file del Tab con un `-shm` che dice 3 frame: si ferma | verde |
+| `senza shm - ferma` | il file del Tab senza `-shm`: si ferma | verde |
+| `riga del collaudo` | la riga della `debug` ha dimensioni, intestazione e contatori, mai il testo della chat; senza contatori non legge il `-shm` | — |
+| `shm come quella del Tab` | il `-shm` costruito nelle prove ha gli stessi byte di quello del Tab | — |
+
+**Registri in più, solo nella `debug`** (`FLAG_DEBUGGABLE`; la `prova` no), etichetta `PampaiDatabase`, righe `file [passo]`:
+`avvio`, `prima di Room` (coi contatori del `-shm`), `configura 1`, `dopo la migrazione 14 → 15, prima di chiudere e
+riaprire`, `configura 2` (la riapertura: il `-wal` come l'ha lasciato la chiusura), `Room aperto`, `WAL svuotato`. Ogni riga:
+nome, dimensione e ora del file principale, del `-wal` e del `-shm`; i 32 byte d'intestazione del `-wal` (firma, versione,
+pagina, sequenza, sale, checksum); `mxFrame` del `-shm` solo quando nessuna connessione è aperta; i descrittori del processo
+su quei file (`/proc/self/fd`, «numero→nome»). Mai pagine né righe. In più, in tutte le varianti, una riga di avviso quando la
+guardia lascia passare un file che SQLite butta e quando il passo 6 lo svuota.
+
+### 12.5b La prova sull'emulatore
+
+`Medium_Phone` (`emulator-5554`, SQLite AOSP), riavviato con `-gpu host -memory 4096 -no-snapshot-save`, lucchetto
+`pampai-dg1`; per A, B e B2 la `debug` di `ea2c782` (la logica è quella di `44287df`, cambia solo la riga dei descrittori),
+per C quella di `44287df`. Registri, copie e catture in `D:\pampai-build\f12-6b2\qa-dg1\` (`log\`, `db\`, `shots\`).
+
+- **A, la migrazione 14 → 15** (base `884415c`, poi `install -r`): `file [configura 2]` dice `pampai.db 368640 B`, `-wal 0 B`.
+  La chiusura di androidx ha fatto il punto di controllo e tolto il WAL, la riapertura ne ha uno vuoto: è il meccanismo
+  del § 12.1, visto dal vivo. Su AOSP il passo 6 non ha niente da fare (nessuna riga «non era un WAL»). Dopo `force-stop`
+  il `-wal` è a 0 byte, e la riapertura va bene (`log\A-sessione.txt`, `log\A-riapertura.txt`).
+- **B, lo stato del D-G1** (i tre file di `qa-tab\db\errore\` messi al posto dell'archivio, SHA-256 uguali): due righe «il WAL
+  di pampai.db non e' un WAL (firma WAL non riconosciuta (0x0)) ma non ha frame da perdere: SQLite lo ignora, si apre», una
+  copia grezza `pampai.db.v15-grezza-…` col suo `-wal`, e l'archivio si apre: 2 chat («Domanda migrazione uno», «Chat
+  rinominata di prova»), 8 messaggi, v15, `integrity_check` ok. Qui però Android ha scritto aprendo (una pagina,
+  `android_metadata`: l'archivio del Tab dice `it_IT`, l'app sull'emulatore `it`), e la prima scrittura ha riscritto
+  l'intestazione: il passo 6 non è servito. **È anche il perché del Tab**: là la lingua era la stessa, Android non ha
+  scritto niente, e il file è rimasto.
+- **B2, lo stesso con la lingua uguale** (una copia del file principale del Tab con `android_metadata` = `it`, il `-wal` e il
+  `-shm` del Tab): `file [configura 1]` e `file [Room aperto]` col `-wal` ancora senza firma (417.792 byte), poi **«dopo
+  l'apertura il -wal di pampai.db non era un WAL (firma WAL non riconosciuta (0x0)): punto di controllo TRUNCATE fatto, ora
+  0 byte»** e `file [WAL svuotato]` con `-wal 0 B`. `force-stop`: `-wal` a 0 byte; riapertura pulita; le stesse 2 chat e 8
+  messaggi, `integrity_check` ok (`log\B2-sessione.txt`, `log\B2-riapertura.txt`, `shots\B2-riapertura.png`: l'app al
+  benvenuto, nessuna pagina d'errore).
+- **C, la riga dei descrittori con `44287df`** (`install -r` sopra B2): a `avvio` e `prima di Room` l'unico descrittore sui
+  file dell'archivio è `pampai.db.lock` (le copie e le letture in sola lettura hanno chiuso tutto); da `configura 1` ci sono
+  quelli di SQLite (`pampai.db`, `-wal`, `-shm`) (`log\C-44287df.txt`).
+- Alla fine: `dev.pampa.pampai.debug` disinstallata, emulatore spento senza salvare lo stato, lucchetto rilasciato.
+
+### 12.6 La prova da rifare sul Tab
+
+Sul Galaxy Tab S9 (`-s R52X50DKRBW` in ogni comando; **mai** `dev.pampa.pampai`, mai il S25). APK da
+`D:\pampai-build\f12-6b2\consegna\`, con lo SHA-256 ricalcolato prima di installare:
+`aria-android\qa-design3\apk\app-debug-884415c.apk` (base v14) e `app-debug-44287df.apk` (§ 12.8). Prima di tutto copiare
+`databases/` di `dev.pampa.pampai.debug` (sono dati dei copioni), poi `adb uninstall dev.pampa.pampai.debug`.
+
+**A. La migrazione, come nel D-G1, con la correzione.**
+
+1. `install` della base `884415c`; onboarding come nel collaudo; due chat col copione `testo`, una rinominata (come M).
+2. `am force-stop dev.pampa.pampai.debug`; copia di `databases/` (`prima`).
+3. `logcat -c`; `install -r app-debug-44287df.apk`; avvio a freddo; aprire le due chat **senza fare domande** (nessuna
+   scrittura: è il caso del D-G1); aspettare 30 s.
+4. `logcat -d -s PampaiDatabase:* SQLiteLog:*` nel file `log\g1-A-sessione.txt`. Righe attese, nell'ordine: `file [avvio]`,
+   `file [prima di Room]`, `copia di sicurezza della versione 14`, `file [configura 1]`, `file [dopo la migrazione 14 → 15,
+   prima di chiudere e riaprire]`, **`file [configura 2]`** (il `-wal` come l'ha lasciato la chiusura di androidx: se è il
+   difetto, una dimensione non zero e `intestazione=00000000…`), `file [Room aperto]`, poi **`dopo l'apertura il -wal di
+   pampai.db non era un WAL (firma WAL non riconosciuta (0x0)): punto di controllo TRUNCATE fatto, ora 0 byte`** e
+   `file [WAL svuotato]` con `-wal 0 B`. Le righe dicono anche i descrittori aperti su quei file: prima di Room deve esserci
+   solo `pampai.db.lock`. Se in `configura 2` il `-wal` è a 0 byte o valido e la riga del punto di controllo
+   non c'è, il SQLite di Samsung questa volta l'ha tolto: annotarlo (la correzione non ha avuto niente da fare).
+5. `am force-stop`; `run-as … ls -la databases/` e copia del gruppo (`dopo`). Atteso: `pampai.db-wal` di **0 byte** (o un WAL
+   valido, con la firma `377f0682`).
+6. Avvio a freddo: **nessuna pagina d'errore**, le due chat si aprono; nel registro nessun «WAL non valido». Ancora
+   `force-stop` e avvio a freddo: uguale.
+
+**B. Lo stato del D-G1, già dentro («Riprova» senza «Ricomincia»).**
+
+1. Con `app-debug-44287df` installata (dopo A, archivio in uso `pampai.db`), `am force-stop`.
+2. Rimettere i file del D-G1 al posto dell'archivio, coi byte di allora (`qa-tab\db\errore\`):
+   `adb exec-in run-as dev.pampa.pampai.debug sh -c 'cat > databases/pampai.db' < errore\pampai.db`, e lo stesso per
+   `pampai.db-wal` e `pampai.db-shm`. Controllare con `run-as … ls -la databases/` le dimensioni: 368.640, 417.792, 32.768.
+3. `logcat -c`; avvio a freddo. Righe attese: `il WAL di pampai.db non e' un WAL (firma WAL non riconosciuta (0x0)) ma non ha
+   frame da perdere: SQLite lo ignora, si apre`, una copia grezza `pampai.db.v15-grezza-…` (col suo `-wal`), poi il punto di
+   controllo `TRUNCATE fatto, ora 0 byte`. **Nessuna pagina d'errore**; nel cassetto le chat del collaudo del D-G1
+   («Domanda migrazione uno», «Chat rinominata di prova»).
+4. `am force-stop`; `-wal` di 0 byte; avvio a freddo: uguale.
+
+Alla fine: `logcat` senza `FATAL EXCEPTION`, `am_crash` o `ANR` di `dev.pampa.pampai.debug`; l'uninstall lo decide
+l'orchestratore.
+
+### 12.7 La suite completa
+
+Sul codice finale (`44287df`), dalla coda `gradle-slots` (`pampai-dg1-suite-2`, 391 s):
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+:app:assembleDebug :app:assembleProva :app:lintVitalProva --max-workers=2`, **BUILD SUCCESSFUL**. (La stessa suite era già
+verde su `ea2c782`, prima del ritocco della riga dei descrittori: rifatta per avere gli APK e la suite sul codice finale.)
+
+- **1.844 prove, nessuna caduta** (core-assistant 1.120, feature-assistant 590, app 134): le 1.837 del § 11.4 più le 7 di
+  `WalLeftoverTest`. Nessuna prova di prima è cambiata.
+- `assembleDebug`, `assembleProva` e `lintVitalProva` riusciti. La guardia del dex uguale al § 11.4
+  (`verificaMetodiDexDebug` 28.949, PampAI 11.280; `verificaMetodiDexProva` 11.016, PampAI 6.328).
+
+### 12.8 Gli APK
+
+In `D:\pampai-build\f12-6b2\consegna\`, dalla suite su `44287df`, firmati (`apksigner verify`: «Verifies», schema v3, lo
+stesso certificato `825738500ce9605429ffba3c4019228f992f2c37d1b70a2230a7ce2c25637e43` delle consegne di prima):
+
+| Variante | File | SHA-256 | Pacchetto, `versionCode` |
+|---|---|---|---|
+| debug | `app-debug-44287df.apk` | `96df3877930367ae54f5c8af7c67374c031838fcdcf901137a7972f412092fcd` | `dev.pampa.pampai.debug`, 11, `1.4.0` |
+| prova (R8) | `app-prova-44287df.apk` | `84bfda8ab7c2c12cb9fca1b14627092c398221528ee617f3e87f50a7d9df98e4` | `dev.pampa.pampai.debug`, 11, `1.4.0-prova` |
+
+Stessa base dati (Room v15) degli APK di `4681303`, che restano accanto: un `install -r` sopra di loro tiene i dati. Quelli di
+`ea2c782` (fatti a metà giro) li ho tolti, perché nessuno installi quelli senza il ritocco.
+
+### 12.9 Punti aperti
+
+- **Il punto preciso nel SQLite di Samsung** (la chiusura lascia il file o la riapertura lo rifà, e perché da 4096 in poi è
+  casuale) non si legge da qui: lo dicono le righe `configura 2` e `Room aperto` della prova A sul Tab (§ 12.6).
+- **Non provato su un telefono Samsung:** la correzione è provata sui file del Tab, rifatti in Robolectric e messi tali e
+  quali sull'emulatore (SQLite AOSP, § 12.5b). Il `TRUNCATE` è il punto di controllo standard di SQLite; che il SQLite di
+  Samsung tronchi davvero a 0 byte lo dicono le righe «ora 0 byte» delle prove A e B sul Tab (là la lingua dell'archivio è
+  quella del tablet, quindi Android non scrive aprendo e il passo 6 lavora davvero).
+- **Il S25 di Alessio** è a Room v14: va aggiornato con questa `.6b2`, non con quella di `4681303`.
+- **La copia grezza nel caso «niente da perdere»** si fa ancora (regola della `.1a`): sul Tab si riusa quella di allora;
+  altrove, una per volta (il passo 6 toglie il caso alla sessione stessa). La rotazione non tocca le copie grezze, come prima.
+- **I `POSIX Error 9` a ogni avvio** restano (sono le chiusure delle connessioni in sola lettura sul SQLite di Samsung,
+  innocue). Toglierli vorrebbe dire non leggere più in sola lettura prima di Room: non qui.
