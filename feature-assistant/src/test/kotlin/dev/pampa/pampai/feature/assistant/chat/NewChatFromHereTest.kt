@@ -4,11 +4,14 @@ import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
@@ -305,6 +308,104 @@ class NewChatFromHereTest {
     rule.onNodeWithContentDescription(branchButtonLabel(ForkOrigin(1L, "Gita finta al lago"))).assertExists()
   }
 
+  /** Il nodo della riga della provenienza in cima alla conversazione (giro 3, D-3). */
+  private fun originRow() = rule.onNodeWithTag("chat-origin-row", useUnmergedTree = true)
+
+  /**
+   * Giro 3 (D-3) · «Continuata da ‹nome›» si vede: una riga in cima alla conversazione, sopra il primo messaggio, sullo schermo
+   * (il sottotitolo della barra si vede solo a titolo agganciato, e nella chat non si aggancia mai). TalkBack la legge come il
+   * titolo della pagina, «‹titolo›, continuata da ‹nome›», ed e' un'intestazione. Il tocco apre la chat di partenza; cancellata,
+   * niente.
+   */
+  @Test
+  fun originRowShowsAboveTheFirstMessage() {
+    val (f, rows) = branchFixture()
+    show(f)
+    val row = originRow()
+    row.assertIsDisplayed()
+    val node = row.fetchSemanticsNode()
+    assertEquals(listOf("Gita finta al lago, continuata da «Gita finta al lago»"), node.config.getOrNull(SemanticsProperties.ContentDescription))
+    assertTrue("e' l'intestazione della pagina", SemanticsProperties.Heading in node.config)
+    val first = rule.onNodeWithText("Dove andiamo?", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("sopra il primo messaggio: ${node.boundsInRoot} / $first", node.boundsInRoot.bottom <= first.top)
+    rule.onNodeWithText("Continuata da «Gita finta al lago»", useUnmergedTree = true).assertIsDisplayed()
+    row.performClick()
+    rule.waitForIdle()
+    verify(exactly = 1) { f.runtime.selectConversation(1L) }
+    // D-5 · Cancellata: la riga resta, il tocco non apre niente.
+    rows.origin.value = null
+    rows.branch.value = rows.branch.value!!.copy(forkedFromId = null)
+    rule.waitForIdle()
+    originRow().assertIsDisplayed()
+    originRow().performClick()
+    rule.waitForIdle()
+    verify(exactly = 1) { f.runtime.selectConversation(1L) }
+  }
+
+  /** Giro 3 (D-3) · Una temporanea: «Temporanea», e «Temporanea · Continuata da ‹nome›» se e' anche un ramo. */
+  @Test
+  fun originRowSaysTemporary() {
+    val f = ChatVmFixture(context, temporary = true)
+    f.messages.value = chat("Prima risposta.")
+    show(f)
+    rule.onNodeWithText("Temporanea", useUnmergedTree = true).assertIsDisplayed()
+    assertEquals(listOf("Conversazione di prova, temporanea"), originRow().fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+    assertTrue("la riga solo «Temporanea» non si tocca", SemanticsActions.OnClick !in originRow().fetchSemanticsNode().config)
+  }
+
+  @Test
+  fun originRowTemporaryBranch() {
+    val (f, _) = branchFixture(temporary = true)
+    show(f)
+    rule.onNodeWithText("Temporanea · Continuata da «Gita finta al lago»", useUnmergedTree = true).assertIsDisplayed()
+    assertEquals(
+      listOf("Gita finta al lago, temporanea, continuata da «Gita finta al lago»"),
+      originRow().fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription),
+    )
+  }
+
+  /**
+   * Giro 3 (N-E, N-T1) · Dalla copia il segno del ramo apre la chat di partenza, e Indietro torna alla copia invece di uscire
+   * dall'app. Una volta tornati, Indietro e' di nuovo quello di sempre; aperta un'altra chat dalla partenza, Indietro non
+   * riporta alla copia; con la copia cancellata intanto, nemmeno.
+   */
+  @Test
+  fun backFromTheOriginReturnsToTheCopy() {
+    val (f, _) = branchFixture()
+    every { f.runtime.selectConversation(any()) } answers { f.showConversation(firstArg()) }
+    show(f)
+    rule.onNodeWithContentDescription(branchButtonLabel(ForkOrigin(1L, "Gita finta al lago"))).performClick()
+    rule.waitForIdle()
+    assertEquals(1L, f.active.value)
+    back()
+    assertEquals("Indietro torna alla copia", 2L, f.active.value)
+    assertFalse(rule.activity.isFinishing)
+    // Dalla riga, lo stesso; poi un'altra chat dalla partenza: Indietro non riporta piu' alla copia.
+    originRow().performClick()
+    rule.waitForIdle()
+    assertEquals(1L, f.active.value)
+    rule.runOnIdle { f.vm.open(5L) }
+    rule.waitForIdle()
+    back()
+    assertEquals("un'altra chat aperta: Indietro e' quello di sempre", 5L, f.active.value)
+  }
+
+  @Test
+  fun backSkipsADeletedCopy() {
+    val (f, rows) = branchFixture()
+    every { f.runtime.selectConversation(any()) } answers { f.showConversation(firstArg()) }
+    show(f)
+    rule.onNodeWithContentDescription(branchButtonLabel(ForkOrigin(1L, "Gita finta al lago"))).performClick()
+    rule.waitForIdle()
+    assertEquals(1L, f.active.value)
+    // La copia cancellata dal cassetto mentre si e' sulla partenza.
+    rows.branch.value = null
+    rule.waitForIdle()
+    back()
+    assertEquals(1L, f.active.value)
+    assertTrue("Indietro esce come sempre", rule.activity.isFinishing)
+  }
+
   /** § 6.8 · Una chat che non e' un ramo: niente segno ne' «Continuata da» (e il centro della barra resta libero). */
   @Test
   fun plainChatHasNoBranchMark() {
@@ -313,5 +414,6 @@ class NewChatFromHereTest {
     show(f)
     assertTrue(rule.onAllNodes(hasText("Continuata da", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     assertEquals(null, f.vm.state.value.forkOrigin)
+    assertTrue("nessuna riga della provenienza", rule.onAllNodes(androidx.compose.ui.test.hasTestTag("chat-origin-row"), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
   }
 }

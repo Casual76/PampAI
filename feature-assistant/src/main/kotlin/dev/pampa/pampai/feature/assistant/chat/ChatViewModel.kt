@@ -160,6 +160,11 @@ data class ChatUiState(
    * un ramo. La barra ci mette il segno del ramo e «Continuata da».
    */
   val forkOrigin: dev.pampa.pampai.core.assistant.db.ForkOrigin? = null,
+  /**
+   * Giro 3 (N-E, N-T1) · La chat aperta e' la chat di partenza di un ramo, aperta dal suo segno (o dalla riga in cima): Indietro
+   * torna alla copia ([ChatViewModel.backToBranch]) invece di uscire dall'app. Falso se intanto la copia e' stata cancellata.
+   */
+  val returnsToBranch: Boolean = false,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -412,6 +417,19 @@ class ChatViewModel @Inject constructor(
       .survivingDatabaseErrors(null, "ramo $id")
   }
 
+  /**
+   * Giro 3 (N-E, N-T1) · Il ritorno alla copia: (la copia, la sua chat di partenza), scritto da [openForkOrigin]. Vale solo
+   * finche' la chat aperta e' quella di partenza e la copia c'e' ancora; aprire un'altra chat, o una chat nuova, lo toglie.
+   */
+  private val branchReturn = MutableStateFlow<Pair<Long, Long>?>(null)
+
+  private val returnsToBranchFlow = combine(branchReturn, runtime.activeConversationId) { back, active -> back?.takeIf { it.second == active } }
+    .distinctUntilChanged()
+    .flatMapLatest { back ->
+      if (back == null) flowOf(false)
+      else conversations.observeConversation(back.first).map { it != null }.survivingDatabaseErrors(false, "ritorno al ramo ${back.first}")
+    }
+
   // La riserva passa da qui e non da un flow suo: e' un dettaglio dello stesso menu che mostra
   // chiavi e cataloghi, e `distinctUntilChanged` evita di ricomporre la chat per ogni altra
   // impostazione di PampAI che cambia.
@@ -519,6 +537,7 @@ class ChatViewModel @Inject constructor(
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
     .combine(forkOriginFlow) { ui, origin -> ui.copy(forkOrigin = origin) }
+    .combine(returnsToBranchFlow) { ui, back -> ui.copy(returnsToBranch = back) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
   val micLevel = runtime.micLevel
@@ -1492,6 +1511,7 @@ class ChatViewModel @Inject constructor(
   private fun selectedPolicy(id: Long?) = handoffPolicy?.takeIf { it.first == id }?.second ?: runtime.modelSelection.state.value.selected(id)
 
   fun newConversation() {
+    branchReturn.value = null
     retryClock.cancel()
     silenceReading("altra")
     cancelShare()
@@ -1527,6 +1547,8 @@ class ChatViewModel @Inject constructor(
    * chat di partenza non deve buttare con le altre temporanee. Solo [newChatFromHere] la passa.
    */
   private fun openConversation(conversationId: Long, keep: Long?) {
+    // Giro 3 (N-E) · Ogni apertura toglie il ritorno alla copia; [openForkOrigin] lo rimette dopo.
+    branchReturn.value = null
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
       silenceReading("altra")
@@ -1549,6 +1571,32 @@ class ChatViewModel @Inject constructor(
     }
     runtime.selectConversation(conversationId)
     runtime.reset()
+  }
+
+  /**
+   * Giro 3 (N-E, N-T1) · Il segno del ramo (o la riga in cima alla conversazione): apre la chat di partenza della copia aperta,
+   * e Indietro da li' torna alla copia ([backToBranch]). Niente se la chat di partenza e' stata cancellata (D-5).
+   *
+   * La navigazione delle chat di oggi non ha una pagina per chat: la chat e' una sola rotta (`Routes.Home` in `PampaiRoot`) che
+   * cambia conversazione nel ViewModel, e «Conversazioni» e' la pagina sopra. Il ritorno quindi non e' una voce della pila di
+   * navigazione: e' un passo solo, ricordato qui, che vale finche' si resta sulla chat di partenza.
+   */
+  fun openForkOrigin() {
+    val copy = runtime.activeConversationId.value ?: return
+    val origin = state.value.forkOrigin?.id ?: return
+    openConversation(origin, keep = null)
+    branchReturn.value = copy to origin
+  }
+
+  /** Giro 3 (N-E) · Indietro dalla chat di partenza: si torna alla copia. Falso (e niente) se non c'e' un ritorno valido. */
+  fun backToBranch(): Boolean {
+    val (copy, origin) = branchReturn.value ?: return false
+    if (runtime.activeConversationId.value != origin || !state.value.returnsToBranch) {
+      branchReturn.value = null
+      return false
+    }
+    openConversation(copy, keep = null)
+    return true
   }
 
   /** F12.pampai.6b2-bis (§ 6.7) · «Nuova chat da qui» in corso: un secondo tocco non fa una seconda copia, e la voce e' spenta. */
