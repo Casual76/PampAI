@@ -85,7 +85,26 @@ enum class Copione(val wire: String) {
   VARIANTI("varianti"),
 
   /** F12.pampai.6b2 (§ 10.1) · Una risposta con un link Markdown e un indirizzo nudo. **Solo per l'emulatore** (passo B3b). */
-  LINK("link");
+  LINK("link"),
+
+  /**
+   * F12.pampai.6b3 (§ 10.1) · Una risposta coi suggerimenti di seguito ([ScriptedProvider.FOLLOW_UPS_TEXT]): un `[[segue:…]]`
+   * dentro un blocco di codice, uno a meta' frase, e in fondo `[[apri:Meteo]]`, tre `segue` validi e uno troppo lungo.
+   * **Niente link.** Sulla R36 si vede solo «Apri Meteo»; con la R38 anche i tre suggerimenti validi.
+   */
+  SEGUITI("seguiti"),
+
+  /**
+   * F12.pampai.6b3 (§ 10.1) · La prima chiamata chiede lo strumento `app_collegate` (un lettore esterno), la seconda risponde
+   * col testo di `seguiti`: dopo una lettura esterna nessun suggerimento, solo «Apri Meteo».
+   */
+  SEGUITI_LETTURA("seguiti_lettura"),
+
+  /**
+   * F12.pampai.6b3 (§ 10.1) · Il testo di `lungo` a pezzi di 12 caratteri **ogni 60 ms** (circa 20 s): il tempo per i gesti
+   * sul Tab e sull'emulatore (la risalita, la pillola, la rotazione).
+   */
+  LENTO("lento");
 
   companion object {
     fun of(wire: String?): Copione? = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() }
@@ -135,9 +154,14 @@ class ScriptedProvider(
     when (val step = step(request)) {
       is Step.Text -> {
         // A pezzi, come uno stream vero: l'interfaccia deve vedere arrivare il testo. Il copione `lungo` va al passo di
-        // Groq (12 caratteri ogni 15 ms).
-        if (copione == Copione.LUNGO) {
-          step.text.chunked(LONG_PIECE_CHARS).forEach { emit(ChatDelta.Text(it)); pause(LONG_PIECE_MILLIS) }
+        // Groq (12 caratteri ogni 15 ms), `lento` (F12.pampai.6b3) a 12 caratteri ogni 60 ms.
+        val pace = when (copione) {
+          Copione.LUNGO -> LONG_PIECE_MILLIS
+          Copione.LENTO -> SLOW_PIECE_MILLIS
+          else -> null
+        }
+        if (pace != null) {
+          step.text.chunked(LONG_PIECE_CHARS).forEach { emit(ChatDelta.Text(it)); pause(pace) }
         } else {
           step.text.chunked(24).forEach { emit(ChatDelta.Text(it)) }
         }
@@ -169,7 +193,13 @@ class ScriptedProvider(
   private fun step(request: ChatRequest): Step = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: servizio finto non disponibile (503)")
     Copione.TESTO -> Step.Text(TEXT)
-    Copione.LUNGO -> Step.Text(LONG_TEXT)
+    Copione.LUNGO, Copione.LENTO -> Step.Text(LONG_TEXT)
+    Copione.SEGUITI -> Step.Text(FOLLOW_UPS_TEXT)
+    Copione.SEGUITI_LETTURA -> when {
+      request.messages.lastOrNull() is Message.ToolResult -> Step.Text(FOLLOW_UPS_TEXT)
+      request.tools.any { it.name == EXTERNAL_READ_TOOL } -> Step.Tool(EXTERNAL_READ_TOOL)
+      else -> Step.Text("Copione «seguiti_lettura»: lo strumento «$EXTERNAL_READ_TOOL» non e' fra quelli offerti.")
+    }
     Copione.CODICE -> Step.Text(CODE_TEXT)
     Copione.VARIANTI -> Step.Text(variantText(request, nextCall()))
     Copione.LINK -> Step.Text(LINK_TEXT)
@@ -229,6 +259,31 @@ class ScriptedProvider(
     /** Il passo di Groq per il copione `lungo`. */
     const val LONG_PIECE_CHARS = 12
     const val LONG_PIECE_MILLIS = 15L
+
+    /** F12.pampai.6b3 · Il passo del copione `lento`: 12 caratteri ogni 60 ms. */
+    const val SLOW_PIECE_MILLIS = 60L
+
+    /** F12.pampai.6b3 · Il lettore esterno del copione `seguiti_lettura` (`MemoryProvenance`): le app collegate. */
+    const val EXTERNAL_READ_TOOL = "app_collegate"
+
+    /**
+     * F12.pampai.6b3 (§ 10.1) · Il testo del copione `seguiti`: un paragrafo, un blocco di codice con un `[[segue:…]]` dentro,
+     * un paragrafo con un `[[segue:…]]` a meta' frase, un paragrafo finale e, una riga ciascuno, `[[apri:Meteo]]`, tre
+     * suggerimenti validi e uno oltre i 60 caratteri. Niente link.
+     */
+    val FOLLOW_UPS_TEXT: String = buildString {
+      append("Risposta di prova del copione «seguiti»: serve a vedere i suggerimenti di seguito sotto la risposta.\n\n")
+      append("```kotlin\n")
+      append("val nota = \"[[segue:Dentro il codice]]\"\n")
+      append("```\n\n")
+      append("Un paragrafo con [[segue:Nel mezzo]] a meta' frase, che non conta come suggerimento.\n\n")
+      append("Il paragrafo finale della risposta di prova.\n\n")
+      append("[[apri:Meteo]]\n")
+      append("[[segue:Fammi un esempio]]\n")
+      append("[[segue:E per domani?]]\n")
+      append("[[segue:Spiegalo più semplice]]\n")
+      append("[[segue:Questo suggerimento è troppo lungo perché supera di molto i sessanta caratteri]]")
+    }
 
     const val AFTER_LIMIT_TEXT = "Risposta di prova dopo il limite: il copione ha lasciato passare la seconda chiamata."
 

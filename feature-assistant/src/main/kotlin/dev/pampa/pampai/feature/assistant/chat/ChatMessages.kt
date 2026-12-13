@@ -435,24 +435,18 @@ internal fun AssistantMessage(
     onConfirm = actions.onResolve,
     outcome = outcome,
     busy = busy,
-    chips = message.chips,
-    chipLabel = AssistantTexts::chipLabel,
-    onChip = actions.onChip,
+    // F12.pampai.6b3 (§ 5) · I chip non stanno piu' nella bolla: la fila la disegna PampAI in fondo, dopo azioni e card.
+    chips = emptyList(),
     switchLine = switchLine,
     actions = {
       // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
       // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
+      // F12.pampai.6b3 (§ 5, piano § .6) · Sotto una risposta l'ordine e' sempre lo stesso: il testo (con la riga d'esito e
+      // quella del servizio, nella bolla) → le ricevute → le azioni (la riga d'errore, la riga a richiesta) → al piu' una
+      // card (un ricordo, o «N cambi · Vedi», o il consiglio del modello) → la fila dei chip. TalkBack legge nello stesso ordine.
       Column(Modifier.fillMaxWidth()) {
       regenerateController?.let { RegenerateTalkBackAnchor(it) }
       ToolResultCards(message.receipts)
-      MemoryNoticeCards(
-        messageId = message.id,
-        notices = message.memoryNotices,
-        onUndo = { noticeId -> actions.onUndoMemory(message.id, noticeId) },
-        onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
-        onOpen = actions.onOpenMemory,
-      )
-      tip?.invoke()
       if (failed) {
         FailureActionRow(
           failure = failure,
@@ -486,6 +480,15 @@ internal fun AssistantMessage(
          )
         }
       }
+      AnswerCard(
+        messageId = message.id,
+        notices = message.memoryNotices,
+        onUndo = { noticeId -> actions.onUndoMemory(message.id, noticeId) },
+        onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
+        onOpen = actions.onOpenMemory,
+        tip = tip,
+      )
+      AnswerChipRow(message.chips, AssistantTexts::chipLabel, actions.onChip)
       }
     },
     animateSize = live != null && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
