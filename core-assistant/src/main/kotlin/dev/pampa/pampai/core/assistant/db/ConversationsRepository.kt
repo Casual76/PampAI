@@ -135,6 +135,12 @@ data class Message(
   val receipts: List<ToolReceipt> = emptyList(),
   /** Card «Ho ricordato…» / «Vuoi che lo ricordi?» legate a questa risposta, persistenti dopo riavvio. */
   val memoryNotices: List<PersistedMemoryNotice> = emptyList(),
+  /**
+   * F12.pampai.6b3 (§ 3.4) · I suggerimenti di seguito di questa risposta (`[[segue:…]]`), separati dai chip d'azione: chi
+   * legge [chips] (la bolla, la copia del ramo, l'esportazione) non vede mai un suggerimento. Stanno nella stessa colonna dei
+   * chip (`messages.chipsJson`), come chip con `id = "segue"`: niente schema nuovo.
+   */
+  val followUps: List<AnswerChip> = emptyList(),
 )
 
 /**
@@ -784,8 +790,9 @@ class ConversationsRepository internal constructor(
   suspend fun updatePartial(messageId: Long, text: String) =
     messageDao.updatePartial(messageId, text, MessageStatus.STREAMING.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
 
-  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>) {
-    messageDao.complete(messageId, text, json.encodeToString(chips.map { ChipJson(it.id, it.value) }), MessageStatus.DONE.name)
+  /** La risposta conclusa. F12.pampai.6b3 (§ 3.4) · I [followUps] vanno nello stesso JSON dei [chips], dopo di loro. */
+  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>, followUps: List<AnswerChip> = emptyList()) {
+    messageDao.complete(messageId, text, json.encodeToString((chips + followUps).map { ChipJson(it.id, it.value) }), MessageStatus.DONE.name)
     // F12.pampai.6a: la risposta conclusa entra nell'indice (mai se la conversazione e' temporanea: lo decide l'indice).
     index { indexMessage(messageId) }
   }
@@ -1003,7 +1010,8 @@ class ConversationsRepository internal constructor(
         MessageRole.ASSISTANT.name -> {
           val question = pendingQuestion
           if (question != null && message.status == MessageStatus.DONE.name && message.text.isNotBlank() && message.id !in privateMessages) {
-            found += PathExchange(Exchange(question.text, message.text, decodeChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis), question.id, message.id)
+            // F12.pampai.6b3 (§ 3.4): i suggerimenti di seguito non sono chip d'azione (sulla R36 restano fuori dallo scambio).
+            found += PathExchange(Exchange(question.text, message.text, actionChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis), question.id, message.id)
           }
           pendingQuestion = null
         }
@@ -1485,7 +1493,7 @@ class ConversationsRepository internal constructor(
     conversationId = conversationId,
     role = MessageRole.entries.firstOrNull { it.name == role } ?: MessageRole.ASSISTANT,
     text = text,
-    chips = decodeChips(chipsJson),
+    chips = actionChips(chipsJson),
     status = MessageStatus.entries.firstOrNull { it.name == status } ?: MessageStatus.DONE,
     failureKind = failureKind?.let { name -> FailureKind.entries.firstOrNull { it.name == name } },
     createdAtMillis = createdAtMillis,
@@ -1494,7 +1502,16 @@ class ConversationsRepository internal constructor(
     parentId = parentId,
     version = version,
     memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
+    followUps = followUpChips(chipsJson),
   )
+
+  /** F12.pampai.6b3 (§ 3.4) · I chip d'azione della colonna dei chip: tutti tranne i suggerimenti di seguito. */
+  private fun actionChips(raw: String?): List<AnswerChip> =
+    decodeChips(raw).filterNot { it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID }
+
+  /** F12.pampai.6b3 (§ 3.4) · I suggerimenti di seguito della colonna dei chip. */
+  private fun followUpChips(raw: String?): List<AnswerChip> =
+    decodeChips(raw).filter { it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID }
 
   private fun RunEntity.toModel(): Run {
     val stored = groupsJson?.let { decodeGroups(it) }

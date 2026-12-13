@@ -34,6 +34,7 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.antigravity.fluidengine.ai.orchestrator.AiOrchestratorConfig
 import dev.antigravity.fluidengine.ai.orchestrator.AskInput
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.Conversation
@@ -795,6 +796,8 @@ class AssistantEngine @Inject constructor(
       // F12.pampai.6b2 (§ 5.2, § 5.3): la variante di «Rigenera ▾» e la risposta da riscrivere, in coda.
       rewrite = request.rewrite,
       rewriteSource = rewriteSourceFor(run, begun),
+      // F12.pampai.6b3 (§ 3.3): la riga dei suggerimenti, solo coi fatti stabili (spenta sulla R36).
+      followUps = followUpsBefore(request.surface, request.mode),
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
@@ -1000,6 +1003,25 @@ class AssistantEngine @Inject constructor(
   }
 
   /**
+   * C11 · Il turno ha letto qualcosa scritto da altri (web, schermo, notifiche, un'altra app): la lista unica dei lettori
+   * esterni (MemoryProvenance), le app di mezzo e gli strumenti usati. F12.pampai.6b3 (§ 3.1): in una funzione sua, perche' la
+   * usano i ricordi del dopo-turno e (dalla tappa 8) i suggerimenti di seguito.
+   */
+  private fun readsExternal(toolContext: PampaiToolContext, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult): Boolean =
+    toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
+      result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
+      result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+
+  /**
+   * F12.pampai.6b3 (§ 3.1, § 3.3) · I suggerimenti di seguito si chiedono in questa domanda (la riga del prompt di sistema,
+   * e dalla tappa 8 `AskInput.followUps`)? Solo coi fatti stabili per la conversazione: l'interruttore, la superficie, il modo.
+   * Sulla R36 sempre no (`FollowUpPolicy.AVAILABLE`), quindi il prompt resta quello di prima, e l'impostazione non si legge
+   * nemmeno (l'anello del contesto non leggeva le impostazioni di PampAI, e non comincia adesso).
+   */
+  private suspend fun followUpsBefore(surface: Surface, mode: AskMode): Boolean =
+    FollowUpPolicy.AVAILABLE && FollowUpPolicy.beforeTurn(pampaiSettings.current().followUps, surface, mode)
+
+  /**
    * Dopo il salvataggio: gli avvisi della memoria, il conto del contesto, la cache in memoria, lo stato `Done`, il
    * dopo-turno della memoria e il titolo.
    */
@@ -1035,9 +1057,7 @@ class AssistantEngine @Inject constructor(
     context?.let { turnContexts.value = TurnContext(conversationId, it) }
     val isTemporary = stored?.temporary == true || request.temporary
     // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
-    val hasExternalReads = toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
-      result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
-      result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+    val hasExternalReads = readsExternal(toolContext, result)
     val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
     // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
     // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
@@ -1629,6 +1649,8 @@ class AssistantEngine @Inject constructor(
       temporary = stored?.temporary == true,
       reachableApps = catalog.reachableApps,
       loadedTools = conversation.loadedTools.toList(),
+      // F12.pampai.6b3 (§ 3.3): lo stesso valore della domanda vera, cosi' l'anello conta la stessa riga.
+      followUps = followUpsBefore(Surface.APP, AskMode.TEXT),
     )
     val pre = PreRouter(catalog.preRules).decide("", settings.actionsEnabled, attachments.isNotEmpty())
     val skipRouter = requestRegistry.searchable
