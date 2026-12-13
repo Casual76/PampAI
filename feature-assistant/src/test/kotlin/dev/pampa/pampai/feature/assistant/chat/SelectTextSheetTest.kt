@@ -174,6 +174,17 @@ class SelectTextSheetTest {
     assertTrue("la fine del testo sta sopra i tasti", end.bottom <= copy.top + 0.5f)
   }
 
+  /** Giro 3 (N-H) · Al 200 %, su un telefono stretto, «Copia tutto» va su due righe: «Chiudi» accanto e' alto uguale, e i due tasti stanno allineati. */
+  @Test
+  @Config(qualifiers = "w320dp-h760dp-xxhdpi")
+  fun bigTextButtonsHaveOneHeight() {
+    sheet("Una risposta breve da copiare.", fontScale = 2f)
+    val copy = rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val close = rule.onNodeWithTag(SELECT_CLOSE_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertEquals("la stessa altezza: $copy / $close", copy.height, close.height, 0.5f)
+    assertEquals("lo stesso bordo in alto", copy.top, close.top, 0.5f)
+  }
+
   /** Nota 7 dell'interfaccia, D-2 · Girando lo schermo il foglio resta aperto sulla stessa risposta. */
   @Test
   fun rotationKeepsTheSheet() {

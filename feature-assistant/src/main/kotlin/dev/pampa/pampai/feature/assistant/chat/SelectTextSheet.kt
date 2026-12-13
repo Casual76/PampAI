@@ -1,6 +1,9 @@
 // Ripiego P-43: si toglie quando FluidAssistantBubble è selezionabile
 package dev.pampa.pampai.feature.assistant.chat
 
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -71,12 +74,14 @@ internal fun SelectTextSheet(message: Message?, onDismiss: () -> Unit) {
         options = FluidMarkdownOptions(),
       )
     }
+    // Giro 3 (N-H) · Al 200 % «Copia tutto» va su due righe: i due tasti prendono l'altezza del piu' alto, cosi' «Chiudi»
+    // accanto non resta piu' basso.
     Row(
-      Modifier.fillMaxWidth().padding(horizontal = FluidMetrics.ScreenEdgeMargin).padding(top = 8.dp, bottom = 12.dp).testTag(SELECT_FOOTER_TAG),
+      Modifier.fillMaxWidth().height(IntrinsicSize.Max).padding(horizontal = FluidMetrics.ScreenEdgeMargin).padding(top = 8.dp, bottom = 12.dp).testTag(SELECT_FOOTER_TAG),
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      FluidButton(text = "Copia tutto", onClick = { copy(context, text); onDismiss() }, modifier = Modifier.weight(1f).testTag(SELECT_COPY_ALL_TAG))
-      FluidButton(text = "Chiudi", onClick = onDismiss, style = FluidButtonStyle.Tinted, modifier = Modifier.weight(1f).testTag(SELECT_CLOSE_TAG))
+      FluidButton(text = "Copia tutto", onClick = { copy(context, text); onDismiss() }, modifier = Modifier.weight(1f).fillMaxHeight().testTag(SELECT_COPY_ALL_TAG))
+      FluidButton(text = "Chiudi", onClick = onDismiss, style = FluidButtonStyle.Tinted, modifier = Modifier.weight(1f).fillMaxHeight().testTag(SELECT_CLOSE_TAG))
     }
   }
 }

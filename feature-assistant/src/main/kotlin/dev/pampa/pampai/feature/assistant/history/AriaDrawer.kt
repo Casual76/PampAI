@@ -289,6 +289,15 @@ internal fun BranchMark(conversationId: Long, forkedFromTitle: String) {
   )
 }
 
+/**
+ * Giro 3 (N-I) · Un figlio che non conta in altezza: misurato per intero e disegnato centrato sulla riga, ma per la riga e'
+ * alto zero. Il segno del ramo accanto alla data della scheda non la fa piu' alta di quella delle altre schede.
+ */
+private fun Modifier.withoutHeight(): Modifier = layout { measurable, constraints ->
+  val placeable = measurable.measure(constraints.copy(minHeight = 0, maxHeight = androidx.compose.ui.unit.Constraints.Infinity))
+  layout(placeable.width, 0) { placeable.place(0, -placeable.height / 2) }
+}
+
 /** Da quante lettere la ricerca cerca (engine-search trova gli inizi di parola: «ri» trova «riunione»). */
 internal const val DrawerSearchMinChars = 2
 
@@ -637,8 +646,9 @@ private fun ConversationTile(
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
       Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
         color = colors.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
-      // .6b2-bis (§ 6.8) · Il segno del ramo accanto alla data, non sopra il titolo.
-      conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
+      // .6b2-bis (§ 6.8) · Il segno del ramo accanto alla data, non sopra il titolo. Giro 3 (N-I): senza alzare la riga della
+      // data (16 dp contro la riga piu' bassa di `labelSmall`), cosi' il titolo della scheda non scende rispetto alle altre.
+      conversation.forkedFromTitle?.let { title -> Box(Modifier.withoutHeight()) { BranchMark(conversation.id, title) } }
     }
     Text(conversation.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
       maxLines = 5, overflow = TextOverflow.Ellipsis)

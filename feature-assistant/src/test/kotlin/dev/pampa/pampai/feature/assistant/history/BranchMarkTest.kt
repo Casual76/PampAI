@@ -73,6 +73,22 @@ class BranchMarkTest {
     assertTrue(rule.onAllNodesWithTag(DrawerTags.branch(1), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
   }
 
+  /**
+   * Giro 3 (N-I) · Nella scheda del ramo il titolo non scende: il segno accanto alla data non alza la sua riga, e il titolo sta
+   * alla stessa distanza dalla cima della scheda che nelle altre.
+   */
+  @Test
+  fun branchCardTitleDoesNotDrop() {
+    show(cards = true)
+    fun titleOffset(id: Long): Float {
+      val card = rule.onNodeWithTag(DrawerTags.conversation(id)).fetchSemanticsNode().boundsInRoot
+      val title = rule.onAllNodesWithText("Gita finta al lago", useUnmergedTree = true).fetchSemanticsNodes()
+        .map { it.boundsInRoot }.single { it.top >= card.top && it.bottom <= card.bottom && it.left >= card.left && it.right <= card.right }
+      return title.top - card.top
+    }
+    assertEquals("il titolo del ramo alla stessa altezza", titleOffset(1), titleOffset(2), 0.5f)
+  }
+
   @Test
   fun searchResultsCarryTheMark() {
     val hits = listOf(
