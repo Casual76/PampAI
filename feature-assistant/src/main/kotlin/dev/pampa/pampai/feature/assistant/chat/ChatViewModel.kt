@@ -69,6 +69,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -153,6 +154,12 @@ data class ChatUiState(
    * non in un `remember` della riga: una riga ricomposta da zero (uscita dalla lista e tornata) lo rifaceva da adesso.
    */
   val liveFailedAtMillis: Long? = null,
+  /**
+   * F12.pampai.6b2-bis (§ 6.8, D-2, D-5, D-6) · La chat aperta e' nata con «Nuova chat da qui»: da quale chat
+   * ([dev.pampa.pampai.core.assistant.db.ForkOrigin], il nome di adesso, o quello del ramo se e' stata cancellata). Null se non e'
+   * un ramo. La barra ci mette il segno del ramo e «Continuata da».
+   */
+  val forkOrigin: dev.pampa.pampai.core.assistant.db.ForkOrigin? = null,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -395,6 +402,16 @@ class ChatViewModel @Inject constructor(
     }
   }
 
+  /**
+   * F12.pampai.6b2-bis (§ 6.8) · Da quale chat e' nata quella aperta: dalla sua riga e, se la chat di partenza c'e' ancora,
+   * dalla sua (un cambio di nome o la cancellazione si vedono subito).
+   */
+  private val forkOriginFlow = runtime.activeConversationId.flatMapLatest { id ->
+    if (id == null) flowOf(null)
+    else dev.pampa.pampai.core.assistant.db.ForkOrigin.observe(conversations.observeConversation(id), conversations::observeConversation)
+      .survivingDatabaseErrors(null, "ramo $id")
+  }
+
   // La riserva passa da qui e non da un flow suo: e' un dettaglio dello stesso menu che mostra
   // chiavi e cataloghi, e `distinctUntilChanged` evita di ricomporre la chat per ogni altra
   // impostazione di PampAI che cambia.
@@ -501,6 +518,7 @@ class ChatViewModel @Inject constructor(
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
+    .combine(forkOriginFlow) { ui, origin -> ui.copy(forkOrigin = origin) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
   val micLevel = runtime.micLevel
@@ -1317,7 +1335,9 @@ class ChatViewModel @Inject constructor(
         val conversation = conversations.conversation(id) ?: return@launch
         val messages = conversations.observeMessages(id).first()
         val job = coroutineContext[kotlinx.coroutines.Job]
-        val header = dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.Header(conversation.title, wallClock(), conversation.temporary)
+        // F12.pampai.6b2-bis (§ 2.3, D-5) · «Continuata da», anche a chat di partenza cancellata.
+        val origin = dev.pampa.pampai.core.assistant.db.ForkOrigin.of(conversation) { conversations.conversation(it) }
+        val header = dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.Header(conversation.title, wallClock(), conversation.temporary, forkedFrom = origin?.title)
         val written = withContext(Dispatchers.IO) { shareFiles.write(id, header, messages, keepGoing = { job?.isActive != false }) }
         if (written == null) {
           if (job?.isActive != false) notices.tryEmit("Non sono riuscita a preparare il file della chat.")
@@ -1500,7 +1520,13 @@ class ChatViewModel @Inject constructor(
     temporaryNext.value = true
   }
 
-  fun open(conversationId: Long) {
+  fun open(conversationId: Long) = openConversation(conversationId, keep = null)
+
+  /**
+   * [open], e F12.pampai.6b2-bis (§ 6.6): con [keep] la copia temporanea appena nata con «Nuova chat da qui», che lasciare la
+   * chat di partenza non deve buttare con le altre temporanee. Solo [newChatFromHere] la passa.
+   */
+  private fun openConversation(conversationId: Long, keep: Long?) {
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
       silenceReading("altra")
@@ -1519,10 +1545,49 @@ class ChatViewModel @Inject constructor(
       leaveCurrent()
       previousId?.let(engine::closeConversation)
       temporaryNext.value = false
-      dropTemporary()
+      dropTemporary(keep)
     }
     runtime.selectConversation(conversationId)
     runtime.reset()
+  }
+
+  /** F12.pampai.6b2-bis (§ 6.7) · «Nuova chat da qui» in corso: un secondo tocco non fa una seconda copia, e la voce e' spenta. */
+  private val copyingFlow = MutableStateFlow(false)
+  val copying: StateFlow<Boolean> = copyingFlow.asStateFlow()
+
+  /**
+   * F12.pampai.6b2-bis (§§ 6.1, 6.7) · **«Nuova chat da qui»**: una chat nuova col ramo mostrato fino a [message] compresa
+   * (`ConversationsRepository.copyBranch`), che si apre al posto di questa col campo vuoto e la notifica «Nuova chat: riparti
+   * da qui.» (e quanti allegati non c'erano piu'). Solo su una risposta riuscita e non mentre Aria lavora su questa
+   * conversazione; una copia alla volta ([copying]). Se non riesce si resta qui, con la notifica dello spazio o quella
+   * generale.
+   */
+  fun newChatFromHere(message: Message) {
+    if (copyingFlow.value) return
+    val id = runtime.activeConversationId.value ?: return
+    if (message.conversationId != id || message.role != MessageRole.ASSISTANT || message.status != MessageStatus.DONE) return
+    if (state.value.live?.isBusy == true) return
+    copyingFlow.value = true
+    viewModelScope.launch {
+      try {
+        when (val result = conversations.copyBranch(id, message.id, wallClock())) {
+          is dev.pampa.pampai.core.assistant.db.CopyResult.Copied -> {
+            // Se nel frattempo si e' andati altrove, la copia c'e' (nel cassetto) ma non si strappa via chi e' altrove.
+            if (runtime.activeConversationId.value == id) openConversation(result.conversationId, keep = result.conversationId)
+            notices.tryEmit(newChatNotice(result.missingAttachments))
+          }
+          is dev.pampa.pampai.core.assistant.db.CopyResult.Failed -> notices.tryEmit(
+            if (result.reason == dev.pampa.pampai.core.assistant.db.CopyFailure.SPACE) NEW_CHAT_NO_SPACE else NEW_CHAT_FAILED,
+          )
+        }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        notices.tryEmit(NEW_CHAT_FAILED)
+      } finally {
+        copyingFlow.value = false
+      }
+    }
   }
 
   /**
@@ -1553,8 +1618,8 @@ class ChatViewModel @Inject constructor(
    * appena aperta non e' temporanea. Chi chiude l'app e' coperto da [onCleared] e, se il processo
    * muore, dalla pulizia all'avvio in `AssistantRuntime`.
    */
-  private fun dropTemporary() {
-    viewModelScope.launch { engine.dropTemporary() }
+  private fun dropTemporary(keep: Long? = null) {
+    viewModelScope.launch { engine.dropTemporary(keep) }
   }
 
   override fun onCleared() {
@@ -1827,3 +1892,14 @@ class ChatViewModel @Inject constructor(
     }
   }
 }
+
+/** F12.pampai.6b2-bis (§ 6.7) · La notifica della chat nuova di «Nuova chat da qui», con gli allegati che non c'erano piu'. */
+internal fun newChatNotice(missingAttachments: Int): String = when (missingAttachments) {
+  0 -> NEW_CHAT_NOTICE
+  1 -> "$NEW_CHAT_NOTICE 1 allegato non c'era più."
+  else -> "$NEW_CHAT_NOTICE $missingAttachments allegati non c'erano più."
+}
+
+internal const val NEW_CHAT_NOTICE = "Nuova chat: riparti da qui."
+internal const val NEW_CHAT_NO_SPACE = "Non c'è abbastanza spazio per la chat nuova."
+internal const val NEW_CHAT_FAILED = "Non sono riuscita a fare la chat nuova."

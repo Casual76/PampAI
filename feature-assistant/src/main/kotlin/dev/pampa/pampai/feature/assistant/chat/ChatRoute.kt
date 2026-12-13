@@ -9,6 +9,8 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.icons.ArrowBackIosNew
 import dev.antigravity.fluidengine.ui.fluid.icons.VisibilityOff
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPlacement
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
@@ -230,6 +232,8 @@ fun ChatRoute(
   val reading by viewModel.reading.collectAsStateWithLifecycle()
   // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
   val sharing by viewModel.sharing.collectAsStateWithLifecycle()
+  // F12.pampai.6b2-bis (§ 6.7) · «Nuova chat da qui» in corso: la voce e' spenta, un secondo tocco non fa niente.
+  val copying by viewModel.copying.collectAsStateWithLifecycle()
   // Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica): un file pronto mentre la pagina si ricrea (una
   // rotazione) aspetta nel canale la pagina nuova, che apre il selettore lo stesso.
   LaunchedEffect(viewModel) {
@@ -261,7 +265,7 @@ fun ChatRoute(
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
   val versionsLocked = state.live?.isBusy == true
-  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading, sharing) {
+  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading, sharing, copying) {
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
@@ -288,6 +292,9 @@ fun ChatRoute(
       onStopReading = viewModel::stopReading,
       // § 5 · Le varianti fanno una versione nuova: si va in fondo a vederla nascere, come «Rigenera».
       onRewrite = { message, rewrite -> viewModel.regenerate(message, rewrite = rewrite); scroll.revealLatest() },
+      // .6b2-bis (§ 6.7) · La copia si apre al posto di questa, in fondo come ogni conversazione aperta.
+      onNewChatFromHere = viewModel::newChatFromHere,
+      copying = copying,
       locked = locked,
       versionsLocked = versionsLocked,
       onOpenKeys = { currentOnOpenKeys() },
@@ -400,10 +407,16 @@ fun ChatRoute(
           .testTag(CHAT_PAGE_TAG),
         toolbar = {
           button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
-          title(if (state.temporary) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
-            subtitle = if (state.temporary) "Temporanea" else null)
+          // Il centro resta libero (aria-minimale): il titolo si mostra solo dove dice qualcosa in piu', una chat temporanea e,
+          // dalla .6b2-bis (D-2, D-6), un ramo, col sottotitolo «Continuata da ‹nome›».
+          val fork = state.forkOrigin
+          title(if (state.temporary || fork != null) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
+            subtitle = chatSubtitle(state.temporary, fork))
           // C3: la chat temporanea si dice (il sottotitolo e l'occhio); il tocco sull'occhio spiega cosa vuol dire.
           if (state.temporary) button("temporanea", FluidIcons.VisibilityOff, "Chat temporanea, non resta", onClick = explainTemporary)
+          // .6b2-bis (§ 6.8) · Il segno del ramo accanto al titolo: apre la chat di partenza; cancellata (D-5), resta spento.
+          // `title` dell'engine non ha un posto per un'icona accanto al testo (nota per l'engine): e' un tasto della barra.
+          if (fork != null) button("ramo", Icons.AutoMirrored.Rounded.CallSplit, branchButtonLabel(fork), onClick = { fork.id?.let(viewModel::open) }, enabled = !fork.deleted)
           state.modelSelection?.let { selection ->
             val selected = state.selection.selected(state.conversation?.id)
             item(
@@ -558,6 +571,20 @@ internal const val CHAT_PAGE_TAG = "chat-page"
 
 /** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
 internal const val KEYBOARD_ITEM_KEY = "tastiera"
+
+/**
+ * F12.pampai.6b2-bis (§ 6.8, D-6) · Il sottotitolo della barra: «Temporanea», «Continuata da «‹nome›»», o tutti e due
+ * («Temporanea · Continuata da …»). Null senza niente da dire.
+ */
+internal fun chatSubtitle(temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String? =
+  listOfNotNull("Temporanea".takeIf { temporary }, fork?.let { continuedFrom(it) }).joinToString(" · ").ifEmpty { null }
+
+/** «Continuata da «‹nome›»» (D-6: al femminile, «la chat»). */
+internal fun continuedFrom(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String = "Continuata da «${fork.shownTitle}»"
+
+/** Il nome per TalkBack del segno del ramo: apre la chat di partenza, o dice che e' stata cancellata (D-5). */
+internal fun branchButtonLabel(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String =
+  if (fork.deleted) "${continuedFrom(fork)}. La chat di partenza è stata cancellata." else "${continuedFrom(fork)}: apri la chat di partenza"
 
 /** La frase dell'occhio sbarrato della chat temporanea (C3). */
 internal const val TEMPORARY_EXPLANATION = "Questa chat non resta: sparisce quando ne apri un'altra."

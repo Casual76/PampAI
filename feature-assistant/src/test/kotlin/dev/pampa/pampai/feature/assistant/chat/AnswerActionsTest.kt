@@ -166,6 +166,8 @@ class AnswerActionsTest {
     rule.waitForIdle()
     rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
     rule.onNodeWithText(READ_LABEL).assertExists()
+    // .6b2-bis (§ 9.1.4): «Nuova chat da qui».
+    rule.onNodeWithText(NEW_CHAT_LABEL).assertExists()
     rule.onNodeWithText(SELECT_TEXT_LABEL).assertExists()
     assertTrue(rows().isEmpty())
   }
@@ -198,7 +200,7 @@ class AnswerActionsTest {
       .map { node -> node.config[SemanticsActions.CustomActions].map { it.label } }
       .filter { COPY_PLAIN_LABEL in it }
     assertEquals("su tutte e due le risposte", 2, labels.size)
-    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, SELECT_TEXT_LABEL))) }
+    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, NEW_CHAT_LABEL, SELECT_TEXT_LABEL))) }
   }
 
   /** § 9.1.6 · DC-4 e DC-3: nessun pollice e nessun «Pensa di più», nella pagina e nei menu aperti. */

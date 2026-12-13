@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SelectAll
@@ -56,6 +57,7 @@ import dev.antigravity.fluidengine.ui.fluid.icons.VolumeUp
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
 import dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME
@@ -111,6 +113,10 @@ internal class AnswerActions(
   val onStopReading: () -> Unit = {},
   /** F12.pampai.6b2 (§ 5) · Una variante di «Rigenera ▾»: «Più breve», «Più dettagliata», «Più semplice», «Più formale». */
   val onRewrite: (Message, dev.pampa.pampai.core.assistant.runtime.AnswerRewrite) -> Unit = { _, _ -> },
+  /** F12.pampai.6b2-bis (§ 6) · «Nuova chat da qui»: una chat nuova col ramo mostrato fino a questa risposta. */
+  val onNewChatFromHere: (Message) -> Unit = {},
+  /** F12.pampai.6b2-bis (§ 6.7) · Una copia e' in corso (`ChatViewModel.copying`): la voce «Nuova chat da qui» e' spenta. */
+  val copying: Boolean = false,
 )
 
 /**
@@ -261,14 +267,24 @@ internal fun askableProviders(ready: List<ProviderId>, settings: AiSettings, cat
   ready.filter { !AiFreeOnly.applies(settings, it) || AiFreeOnly.limit(settings, catalogues[it]).chat != null }
 
 /**
- * F12.pampai.6b2 (§ 1.3) · Le voci di **⋯** e della pressione lunga: Copia come testo semplice, Seleziona testo (finche' non
- * c'e' P-43).
+ * F12.pampai.6b2 (§ 1.3) · Le voci di **⋯** e della pressione lunga: Copia come testo semplice, Leggi ad alta voce, Nuova chat
+ * da qui (`.6b2-bis`), Seleziona testo (finche' non c'e' P-43).
  */
-internal fun answerMenu(message: Message, actions: AnswerActions): List<FluidContextAction> = listOf(
-  FluidContextAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) },
-  readAction(message, actions).let { (label, run) -> FluidContextAction(label, if (actions.reading == message.id) FluidIcons.Stop else FluidIcons.VolumeUp, onClick = run) },
-  FluidContextAction(SELECT_TEXT_LABEL, Icons.Rounded.SelectAll) { actions.onSelectText(message) },
-)
+internal fun answerMenu(message: Message, actions: AnswerActions): List<FluidContextAction> = buildList {
+  add(FluidContextAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) })
+  readAction(message, actions).let { (label, run) -> add(FluidContextAction(label, if (actions.reading == message.id) FluidIcons.Stop else FluidIcons.VolumeUp, onClick = run)) }
+  // `FluidIcons` non ha un'icona per il ramo (nota per l'engine): quella di Material, come per «Seleziona testo».
+  if (canBranch(message, actions)) add(FluidContextAction(NEW_CHAT_LABEL, Icons.AutoMirrored.Rounded.CallSplit, enabled = !actions.copying) { actions.onNewChatFromHere(message) })
+  add(FluidContextAction(SELECT_TEXT_LABEL, Icons.Rounded.SelectAll) { actions.onSelectText(message) })
+}
+
+/**
+ * F12.pampai.6b2-bis (§ 1.3, § 6.1) · «Nuova chat da qui» c'e' solo su una risposta **riuscita**, e non mentre Aria lavora su
+ * questa conversazione ([AnswerActions.versionsLocked]: la domanda in corso si attacca al ramo di adesso). Con Aria al lavoro
+ * altrove (l'overlay) c'e': la copia non tocca quel lavoro.
+ */
+internal fun canBranch(message: Message, actions: AnswerActions): Boolean =
+  message.status == MessageStatus.DONE && !actions.versionsLocked
 
 /** «Leggi ad alta voce», o «Ferma la lettura» se si sta leggendo [message]: l'etichetta e cosa fa. */
 internal fun readAction(message: Message, actions: AnswerActions): Pair<String, () -> Unit> =
@@ -297,6 +313,8 @@ internal fun answerAccessibilityActions(
   }
   if (regenerable && !actions.locked) add(CustomAccessibilityAction(if (retry) RETRY_LABEL else REGENERATE_LABEL) { openRegenerate(); true })
   if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
+  // F12.pampai.6b2-bis (§ 1.4) · «Nuova chat da qui», alle stesse condizioni della voce del menu ([canBranch]).
+  if (hasText && canBranch(message, actions) && !actions.copying) add(CustomAccessibilityAction(NEW_CHAT_LABEL) { actions.onNewChatFromHere(message); true })
   if (hasText) add(CustomAccessibilityAction(SELECT_TEXT_LABEL) { actions.onSelectText(message); true })
 }
 
@@ -442,6 +460,8 @@ internal const val RETRY_LABEL = "Riprova"
 internal const val SHARE_LABEL = "Condividi la chat come file"
 internal const val MORE_LABEL = "Altre azioni"
 internal const val SELECT_TEXT_LABEL = "Seleziona testo"
+/** F12.pampai.6b2-bis (§ 1.3, § 6) · La voce del menu e l'azione di TalkBack. */
+internal const val NEW_CHAT_LABEL = "Nuova chat da qui"
 internal const val READ_LABEL = "Leggi ad alta voce"
 internal const val STOP_READING_LABEL = "Ferma la lettura"
 

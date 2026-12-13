@@ -134,6 +134,33 @@ class ChatShareTest {
   }
 
   /**
+   * `.6b2-bis` (§ 2.3, § 6.8, D-5) · Il file di un ramo dice «Continuata da «‹nome›»»: col nome di adesso della chat di
+   * partenza, e a chat di partenza cancellata con quello preso al momento del ramo.
+   */
+  @Test
+  fun branchFileSaysContinuedFrom() = kotlinx.coroutines.runBlocking {
+    kotlinx.coroutines.Dispatchers.setMain(kotlinx.coroutines.Dispatchers.Unconfined)
+    try {
+      var origin: dev.pampa.pampai.core.assistant.db.Conversation? = ChatVmFixture.conversation(1L).copy(title = "Gita al lago, nome nuovo")
+      val f = ChatVmFixture(context, conversationId = 2L) { repo ->
+        io.mockk.coEvery { repo.conversation(2L) } returns ChatVmFixture.conversation(2L).copy(title = "Gita finta al lago", forkedFromId = 1L, forkedFromTitle = "Gita finta al lago")
+        io.mockk.coEvery { repo.conversation(1L) } answers { origin }
+      }
+      f.messages.value = listOf(ChatVmFixture.question(10, "Dove andiamo?", conversationId = 2L), ChatVmFixture.answer(11, 10, "Al lago finto.", conversationId = 2L))
+      suspend fun shared(): String {
+        f.vm.shareChat()
+        kotlinx.coroutines.withTimeout(10_000) { while (f.vm.sharing.value) kotlinx.coroutines.delay(20) }
+        return kotlinx.coroutines.withTimeout(2_000) { f.vm.shareRequests.first() }.file.readText()
+      }
+      assertTrue("il nome di adesso", "Continuata da «Gita al lago, nome nuovo»" in shared())
+      origin = null
+      assertTrue("cancellata: il nome del ramo", "Continuata da «Gita finta al lago»" in shared())
+    } finally {
+      kotlinx.coroutines.Dispatchers.resetMain()
+    }
+  }
+
+  /**
    * Giro 1 di correzioni (rilievo 2 della verifica della logica) · In una temporanea il titolo e' la prima domanda: una chiave
    * incollata li' (inventata) non esce ne' nel nome del file (che finisce nell'Uri), ne' nell'oggetto, ne' nel titolo del
    * selettore. Prima era ripulito solo il `# titolo` dentro il file.

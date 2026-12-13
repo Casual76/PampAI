@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Delete
@@ -268,6 +269,24 @@ internal object DrawerTags {
   fun conversation(id: Long) = "aria-drawer-conversation-$id"
   fun hit(messageId: Long) = "aria-drawer-hit-$messageId"
   fun hitTitle(conversationId: Long) = "aria-drawer-hit-title-$conversationId"
+  /** F12.pampai.6b2-bis (§ 6.8) · Il segno del ramo di una conversazione (riga, scheda, titolo di un risultato). */
+  fun branch(conversationId: Long) = "aria-drawer-branch-$conversationId"
+}
+
+/**
+ * F12.pampai.6b2-bis (§ 6.8, D-2) · Il segno del ramo di una chat nata con «Nuova chat da qui», piccolo: sulle righe del
+ * cassetto sta in `trailing` (le righe delle chat non hanno icona, cosi' il testo delle altre non si sposta). Si legge dalla
+ * lista che il cassetto ha gia' (`forkedFromTitle`): nessuna query per riga. La stessa icona della voce del menu (`FluidIcons`
+ * non ne ha una: nota per l'engine).
+ */
+@Composable
+internal fun BranchMark(conversationId: Long, forkedFromTitle: String) {
+  Icon(
+    Icons.AutoMirrored.Rounded.CallSplit,
+    contentDescription = "Continuata da «${dev.pampa.pampai.core.assistant.db.ForkOrigin(null, forkedFromTitle).shownTitle}»",
+    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+    modifier = Modifier.size(16.dp).testTag(DrawerTags.branch(conversationId)),
+  )
 }
 
 /** Da quante lettere la ricerca cerca (engine-search trova gli inizi di parola: «ri» trova «riunione»). */
@@ -394,11 +413,14 @@ internal fun LazyListScope.drawerHistory(
       // Collaudo Tab S9 (9/12): il titolo era un'intestazione di sezione e toccarlo non faceva niente. Ora e' una riga
       // che apre la conversazione com'e' (il ramo attivo); i passaggi sotto aprono il ramo che li contiene.
       item(key = "hits-h-$conversationId") {
+        val first = found.first()
         FluidSidebarRow(
-          label = found.first().conversationTitle,
+          label = first.conversationTitle,
           selected = false,
           onClick = { actions.open(conversationId) },
           detail = if (found.size > 1) found.size.toString() else null,
+          // .6b2-bis (§ 6.8) · Il segno del ramo anche nei risultati, da `SearchHit`.
+          trailing = first.forkedFromTitle?.let { title -> { BranchMark(conversationId, title) } },
           // Giro 3: 48 dp come le altre righe toccabili del cassetto.
           minHeight = FluidSidebarDefaults.ComfortableRowHeight,
           modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
@@ -561,6 +583,8 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
       .testTag(DrawerTags.conversation(conversation.id))
       .semantics { customActions = conversationAccessibility(conversation, actions) },
     trailing = {
+      // .6b2-bis (§ 6.8) · Il segno del ramo prima di «…».
+      conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
       Box(
         Modifier.size(40.dp).fluidContextMenuAnchor(buttonMenu)
           .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
@@ -610,8 +634,12 @@ private fun ConversationTile(
       .padding(14.dp),
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
-    Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
-      color = colors.onSurfaceVariant)
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
+        color = colors.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
+      // .6b2-bis (§ 6.8) · Il segno del ramo accanto alla data, non sopra il titolo.
+      conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
+    }
     Text(conversation.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
       maxLines = 5, overflow = TextOverflow.Ellipsis)
   }
