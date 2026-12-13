@@ -578,10 +578,28 @@ fun ChatRoute(
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco.
         if (state.messages.isEmpty() && state.live != null) {
-          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps, story = state.liveStory, failedAtMillis = state.liveFailedAtMillis) }
+          item(key = "live") {
+            LiveBubble(
+              state.live!!,
+              state.pending,
+              viewModel::resolve,
+              onChip = { currentOnChip(it) },
+              steps = state.liveSteps,
+              story = state.liveStory,
+              failedAtMillis = state.liveFailedAtMillis,
+              conversationId = state.conversation?.id,
+            )
+          }
         }
         state.queued.forEachIndexed { index, question ->
-          item(key = "coda-$index") { QueuedBubble(question, onCancel = { viewModel.unqueue(question) }) }
+          item(key = "coda-$index") {
+            QueuedBubble(
+              question,
+              onCancel = { viewModel.unqueue(question) },
+              conversationId = state.conversation?.id,
+              index = index,
+            )
+          }
         }
         // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
         // sistema, che la schermata conta gia'). Cosi' la schermata non si ricompone a ogni passo dell'animazione dell'IME,

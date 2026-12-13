@@ -79,6 +79,7 @@ import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
+import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
@@ -201,7 +202,7 @@ internal fun UserBubble(
   onVersion: (Long) -> Unit = {},
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
-  AriaUserBubble(
+  FluidUserBubble(
     text = message.text,
     actions = listOf(
       FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, message.text) },
@@ -246,6 +247,16 @@ internal fun UserBubble(
         if (showEdit) FluidSmallAction(FluidIcons.Edit, "Modifica e rinvia", onEdit, modifier = Modifier.testTag(EDIT_QUESTION_TAG))
       }
     }),
+    strings = AriaQuestion.Strings,
+    glass = AriaQuestion.Glass,
+    markdown = true,
+    collapse = AriaQuestion.Collapse,
+    shape = AriaQuestion.Shape,
+    colors = AriaQuestion.colors(),
+    messageKey = AriaQuestion.messageKey(message.conversationId, message.id),
+    onLinkClick = null,
+    links = true,
+    tail = AriaQuestion.Tail,
   )
 }
 
@@ -302,8 +313,27 @@ internal const val SUGGESTION_TAG = "chat-suggestion"
  * tenue, con sotto "In coda" e la X che la riporta nel campo. Parte da sola quando Aria finisce.
  */
 @Composable
-internal fun QueuedBubble(question: QueuedQuestion, onCancel: () -> Unit) {
-  FluidQueuedBubble(text = question.text, onCancel = onCancel, attachmentCount = question.attachments.size, strings = AriaChatStrings)
+internal fun QueuedBubble(
+  question: QueuedQuestion,
+  onCancel: () -> Unit,
+  conversationId: Long? = question.conversationId,
+  index: Int = 0,
+) {
+  FluidQueuedBubble(
+    text = question.text,
+    onCancel = onCancel,
+    attachmentCount = question.attachments.size,
+    strings = AriaQuestion.Strings,
+    markdown = true,
+    collapse = AriaQuestion.Collapse,
+    shape = AriaQuestion.Shape,
+    colors = AriaQuestion.colors(),
+    messageKey = AriaQuestion.queuedKey(conversationId, index),
+    glass = AriaQuestion.Glass,
+    onLinkClick = null,
+    links = true,
+    tail = AriaQuestion.Tail,
+  )
 }
 
 /**
@@ -702,6 +732,8 @@ internal fun LiveBubble(
   story: Boolean = true,
   /** Giro 2 · Quando la chat ha visto fallire la domanda (`ChatUiState.liveFailedAtMillis`). */
   failedAtMillis: Long? = null,
+  /** F12.pampai.6b3 (E-8) · Conversazione corrente per rendere univoca `messageKey` della domanda viva. */
+  conversationId: Long? = null,
 ) {
   // F12.pampai.6b1 (R-2, § 2.4): non piu' `FluidLiveBubble` (la domanda opaca a 18 dp per tutta la prima risposta, il testo
   // senza il taglio del `[[`, niente Perla ne' passi), ma gli stessi pezzi dei messaggi salvati. La chiave dell'item resta
@@ -717,9 +749,19 @@ internal fun LiveBubble(
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
-      AriaUserBubble(
+      FluidUserBubble(
         text = question,
         actions = listOf(FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, question) }),
+        strings = AriaQuestion.Strings,
+        glass = AriaQuestion.Glass,
+        markdown = true,
+        collapse = AriaQuestion.Collapse,
+        shape = AriaQuestion.Shape,
+        colors = AriaQuestion.colors(),
+        messageKey = AriaQuestion.liveKey(conversationId),
+        onLinkClick = null,
+        links = true,
+        tail = AriaQuestion.Tail,
       )
     }
     FluidAssistantBubble(
