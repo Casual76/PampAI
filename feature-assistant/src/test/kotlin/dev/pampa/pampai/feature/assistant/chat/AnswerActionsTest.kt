@@ -443,7 +443,8 @@ class AnswerActionsTest {
     rule.waitForIdle()
     val box = rule.onNodeWithTag(LIFT_PREVIEW_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
     val text = rule.onNodeWithText("Risposta breve", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-    val margin = with(rule.density) { PREVIEW_PADDING.toPx() }
+    // Il minimo e' scritto qui, non letto da PREVIEW_PADDING: la prova cade anche se il margine torna a zero.
+    val margin = with(rule.density) { 16.dp.toPx() }
     assertTrue("margine a sinistra: ${text.left - box.left} px", text.left - box.left >= margin - 0.5f)
     assertTrue(liftPreview("") == null)
   }

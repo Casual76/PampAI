@@ -173,10 +173,14 @@ internal fun AnswerAction(
 
 /**
  * F12.pampai.6b2, giro 1 di correzioni (rilievo 2 della verifica dell'interfaccia) · Un tasto **spento** prende comunque il
- * tocco. Un `clickable` spento non lo prende, e il tocco arrivava alla bolla, che chiudeva la riga: «Rigenera» mentre Aria
- * lavora, «Condividi» mentre il file si prepara, le frecce delle versioni ferme. Il § 1.1 vuole che un tocco su un tasto
- * faccia solo la sua azione, e uno spento nessuna. Si consuma solo il rilascio: lo scorrimento che parte da un tasto spento
- * resta della pagina, e la pressione lunga resta della bolla.
+ * tocco, che non arriva alla bolla (chiuderebbe la riga): «Rigenera» mentre Aria lavora, «Condividi» mentre il file si
+ * prepara, le frecce delle versioni ferme. Il § 1.1 vuole che un tocco su un tasto faccia solo la sua azione, e uno spento
+ * nessuna. Si consuma solo il rilascio: lo scorrimento che parte da un tasto spento resta della pagina, e la pressione lunga
+ * resta della bolla.
+ *
+ * Con Compose 1.11.4, sotto Robolectric, il tocco sul `clickable` spento di `fluidPressable` non arriva comunque alla bolla:
+ * la mutazione che toglie questo modificatore lascia verde `offButtonKeepsTheRow`. Il rilievo partiva dall'idea contraria
+ * (non provata); questo modificatore tiene la regola anche se il `clickable` cambia, e il collaudo A1 la guarda sul Tab.
  */
 internal fun Modifier.holdsTapWhenOff(off: Boolean): Modifier = if (!off) this else pointerInput(Unit) {
   awaitEachGesture {
