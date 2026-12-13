@@ -385,6 +385,13 @@ interface RunDao {
   @Query("DELETE FROM runs")
   suspend fun deleteAll()
 
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 7) · Riscrive l'oggetto JSON di `groupsJson` di un passaggio (una chiave
+   * facoltativa in piu', nessuna colonna nuova: lo schema resta quello della v14).
+   */
+  @Query("UPDATE runs SET groupsJson = :groupsJson WHERE id = :id")
+  suspend fun updateGroups(id: Long, groupsJson: String?)
+
   /** Le tracce degli strumenti pesano: oltre una certa eta' si tengono costi e modelli, non i dettagli. */
   @Query("UPDATE runs SET toolTracesJson = NULL WHERE startedAtMillis < :beforeMillis AND toolTracesJson IS NOT NULL")
   suspend fun dropOldTraces(beforeMillis: Long)

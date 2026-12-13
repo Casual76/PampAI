@@ -199,6 +199,12 @@ data class Run(
   val contextMeasured: Boolean? = null,
   /** Il modello di cui [contextWindow] e' la finestra: dietro un router, quello che ha risposto. */
   val contextModel: String? = null,
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 7) · I servizi al **limite del giorno** nei tentativi falliti senza testo che
+   * N-15 ha tolto dopo questa risposta ([ConversationsRepository.dropEmptyFailedSiblings]): con loro se ne andavano le loro
+   * corse, e «Usa ‹servizio›» tornava a proporre un servizio che per oggi non risponde. Vuoto di solito.
+   */
+  val dayLimitedBefore: List<ProviderId> = emptyList(),
 ) {
   val totalTokens: Int? get() = if (promptTokens == null && completionTokens == null) null else (promptTokens ?: 0) + (completionTokens ?: 0)
   val durationMillis: Long? get() = finishedAtMillis?.let { it - startedAtMillis }
@@ -272,6 +278,8 @@ private data class GroupsJson(
   val researchCheckpoint: ResearchCheckpointJson? = null,
   /** Il contatore del contesto: se i token li ha contati il servizio, e di quale modello e' la finestra. */
   val context: ContextJson? = null,
+  /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
+  val dayLimitedBefore: List<String> = emptyList(),
 )
 
 @Serializable
@@ -591,9 +599,17 @@ class ConversationsRepository internal constructor(
    * che un'azione forse c'e' stata) e uno con un seguito (una domanda attaccata sotto). Come [discardVersion], insieme ai suoi
    * passaggi, alle letture e alla storia lunga.
    *
+   * Giro 1 di correzioni (nota 7 della verifica della logica):
+   * - come [discardVersion], anche i **file** degli allegati dei tentativi tolti, non solo le loro righe;
+   * - il **limite del giorno** di un tentativo tolto non si perde: i suoi servizi passano a [Run.dayLimitedBefore] della
+   *   corsa della risposta riuscita (una chiave in piu' nel JSON di `groupsJson`, nessuno schema nuovo), dove li legge
+   *   «Usa ‹servizio›» (`ChatViewModel.limitedProviders`). Senza una corsa della risposta (non succede dal motore) restano
+   *   persi, come prima.
+   *
    * @return gli id tolti.
    */
   suspend fun dropEmptyFailedSiblings(conversationId: Long, answerId: Long): List<Long> {
+    var paths: List<String> = emptyList()
     val removed = db.withTransaction {
       val all = messageDao.listByConversation(conversationId)
       val answer = all.firstOrNull { it.id == answerId } ?: return@withTransaction emptyList()
@@ -601,11 +617,14 @@ class ConversationsRepository internal constructor(
       val question = answer.parentId ?: return@withTransaction emptyList()
       val parents = all.mapNotNullTo(HashSet()) { it.parentId }
       val empty = setOf(MessageStatus.FAILED.name, MessageStatus.CANCELLED.name)
-      val ids = all.filter {
+      val dropped = all.filter {
         it.id != answerId && it.parentId == question && it.role == MessageRole.ASSISTANT.name &&
           it.status in empty && it.text.isBlank() && it.id !in parents
-      }.map { it.id }.filter { id -> db.operations().forMessage(id).none { it.isWrite } }
+      }.filter { message -> db.operations().forMessage(message.id).none { it.isWrite } }
+      val ids = dropped.map { it.id }
       if (ids.isEmpty()) return@withTransaction emptyList()
+      keepDayLimits(conversationId, answerId, dropped)
+      paths = attachmentDao.listByMessages(ids).map { it.path }
       db.operations().deleteMessages(ids)
       attachmentDao.deleteByMessages(ids)
       runDao.deleteByMessages(ids)
@@ -615,7 +634,29 @@ class ConversationsRepository internal constructor(
       ids
     }
     if (removed.isNotEmpty()) index { removeMessages(conversationId, removed) }
+    deleteFiles(paths)
     return removed
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 7) · I servizi al limite del giorno dei tentativi [dropped] (come li classifica la chat:
+   * `AriaFailures.classify` sul tipo del fallimento e sul dettaglio della corsa) vanno nella corsa piu' recente della
+   * risposta [answerId], insieme a quelli che aveva gia'. Dentro la transazione di [dropEmptyFailedSiblings].
+   */
+  private suspend fun keepDayLimits(conversationId: Long, answerId: Long, dropped: List<MessageEntity>) {
+    val runs = runDao.listByConversation(conversationId)
+    val kinds = dropped.associate { it.id to it.failureKind }
+    val limited = runs.filter { it.messageId in kinds.keys }.mapNotNull { entity ->
+      val kind = kinds[entity.messageId]?.let { name -> FailureKind.entries.firstOrNull { it.name == name } } ?: return@mapNotNull null
+      val run = entity.toModel()
+      val provider = run.failure?.provider ?: run.provider ?: return@mapNotNull null
+      provider.takeIf { dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(kind, run.failure, provider).case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }
+    }
+    if (limited.isEmpty()) return
+    val target = runs.filter { it.messageId == answerId }.maxByOrNull { it.id } ?: return
+    val stored = target.groupsJson?.let { decodeGroups(it) } ?: GroupsJson()
+    val merged = (stored.dayLimitedBefore + limited.map { it.id }).distinct()
+    runDao.updateGroups(target.id, json.encodeToString(stored.copy(dayLimitedBefore = merged)))
   }
 
   /**
@@ -1219,6 +1260,7 @@ class ConversationsRepository internal constructor(
       tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }) } ?: emptyList(),
       outcome = outcome, error = error, contextTokens = contextTokens, contextWindow = contextWindow,
       contextMeasured = stored?.context?.measured, contextModel = stored?.context?.model,
+      dayLimitedBefore = stored?.dayLimitedBefore?.mapNotNull { ProviderId.fromId(it) }.orEmpty(),
     )
   }
 

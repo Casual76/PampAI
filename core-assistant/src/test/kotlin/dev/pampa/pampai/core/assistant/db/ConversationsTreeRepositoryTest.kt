@@ -316,6 +316,34 @@ class ConversationsTreeRepositoryTest {
   }
 
   /**
+   * Giro 1 di correzioni (nota 7) · Un tentativo tolto se ne va coi **file** dei suoi allegati, non solo con le righe; e il suo
+   * limite del giorno (Groq, «requests per day») resta sulla corsa della risposta riuscita, dove lo legge «Usa ‹servizio›».
+   * Un limite al minuto no: passa.
+   */
+  @Test fun droppedAttemptKeepsDayLimitOnly() = runBlocking {
+    val c = repo.createConversation("limite", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, first.assistantId, tick(), tick(), "failed", "429",
+      failure = FailureDetail(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED, 429,
+        "Rate limit reached for model `modello-di-prova` on requests per day (RPD): Limit 1000, Used 1000, Requested 1."))
+    val file = File(context.filesDir, "attachments/tentativo-inventato.png").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+    db.attachments().insert(AttachmentEntity(messageId = first.assistantId, kind = AttachmentKind.IMAGE.name, mime = "image/png", name = "tentativo.png", path = file.path, bytes = 3))
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    repo.fail(second.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, second.assistantId, tick(), tick(), "failed", "429",
+      failure = FailureDetail(dev.antigravity.fluidengine.ai.provider.ProviderId.OPENROUTER, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED, 429,
+        "Rate limit exceeded: free-models-per-min."))
+    val done = ask(c, "", Anchor.Regenerate(second.assistantId))
+    repo.addFailedRun(c, done.assistantId, tick(), tick(), "ok", null)
+    assertEquals(2, repo.dropEmptyFailedSiblings(c, done.assistantId).size)
+    assertFalse("il file del tentativo tolto", file.exists())
+    assertTrue(db.attachments().listByMessages(listOf(first.assistantId)).isEmpty())
+    val kept = repo.observeRuns(c).first().single { it.messageId == done.assistantId }
+    assertEquals("il limite del giorno resta, quello al minuto no", listOf(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ), kept.dayLimitedBefore)
+  }
+
+  /**
    * Giro 1 di correzioni (rilievo 4) · Il testo da riscrivere con una variante ([ConversationsRepository.rewriteSourceOf]):
    * c'e' per una risposta riuscita qualunque, **non** per un turno privato o di ricerca, uno scambio col sigillo, una risposta
    * non riuscita o di un'altra conversazione. Se una di queste righe si toglie, la prova cade.

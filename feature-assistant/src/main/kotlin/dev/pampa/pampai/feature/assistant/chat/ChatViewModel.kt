@@ -799,20 +799,25 @@ class ChatViewModel @Inject constructor(
   private suspend fun limitedByQuestion(runs: List<Run>, parents: HashMap<Long, Message>): Map<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>> {
     // Per ogni domanda le sue versioni che hanno incontrato un limite (o un cambio di servizio per un limite).
     val byQuestion = LinkedHashMap<Long, MutableList<Pair<Run, Message>>>()
+    // Giro 1 di correzioni (nota 7): i limiti del giorno dei tentativi che N-15 ha tolto, salvati sulla risposta riuscita.
+    val droppedDay = HashMap<Long, MutableSet<dev.antigravity.fluidengine.ai.provider.ProviderId>>()
     for (run in runs) {
       val switchedForLimit = run.switches.any { it.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED }
-      if (!switchedForLimit && run.failure == null) continue
+      if (!switchedForLimit && run.failure == null && run.dayLimitedBefore.isEmpty()) continue
       // La risposta del run, per la sua domanda e il suo esito: si legge una volta sola quando e' chiusa.
       val message = parents[run.messageId] ?: runCatching { conversations.message(run.messageId) }.getOrNull()?.also {
         if (it.status == MessageStatus.DONE || it.status == MessageStatus.FAILED || it.status == MessageStatus.CANCELLED) parents[run.messageId] = it
       } ?: continue
       val question = message.parentId ?: continue
+      if (run.dayLimitedBefore.isNotEmpty()) droppedDay.getOrPut(question) { LinkedHashSet() } += run.dayLimitedBefore
+      if (!switchedForLimit && run.failure == null) continue
       byQuestion.getOrPut(question) { ArrayList() } += run to message
     }
     val out = HashMap<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>>()
+    droppedDay.forEach { (question, providers) -> out[question] = providers }
     for ((question, versions) in byQuestion) {
       val latest = versions.maxWith(compareBy<Pair<Run, Message>>({ it.first.startedAtMillis }, { it.first.id })).first
-      val limited = LinkedHashSet<dev.antigravity.fluidengine.ai.provider.ProviderId>()
+      val limited = LinkedHashSet<dev.antigravity.fluidengine.ai.provider.ProviderId>(droppedDay[question].orEmpty())
       for ((run, message) in versions) {
         val recent = run === latest
         if (recent) limited += run.switches.filter { it.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED }.map { it.from }

@@ -74,6 +74,26 @@ class LimitedProvidersTest {
     assertEquals(setOf(ProviderId.GROQ, ProviderId.GEMINI), f.vm.limitedProviders.value[10])
   }
 
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 7 della logica) · N-15 ha tolto il tentativo di Groq fallito per il limite del
+   * giorno; la risposta riuscita (OpenRouter) ne porta il servizio (`Run.dayLimitedBefore`). Se la stessa domanda fallisce di
+   * nuovo, Groq e' ancora al limite: «Usa Groq» non torna, e la frase lo nomina.
+   */
+  @Test
+  fun droppedDayLimitStaysLimited() {
+    val f = ChatVmFixture(context)
+    val done = ChatVmFixture.answer(11, 10, "Risposta di OpenRouter.")
+    f.messages.value = listOf(ChatVmFixture.question(10), done, failed(12))
+    f.runs.value = listOf(
+      run(1, 11, started = 1).copy(provider = ProviderId.OPENROUTER, dayLimitedBefore = listOf(ProviderId.GROQ)),
+      run(2, 12, started = 2, failure = limit(ProviderId.OPENROUTER, MINUTE)),
+    )
+    assertEquals(setOf(ProviderId.GROQ, ProviderId.OPENROUTER), f.vm.limitedProviders.value[10])
+    // Anche da sola, senza un'altra fallita: il limite del giorno resta per la domanda.
+    f.runs.value = listOf(run(1, 11, started = 1).copy(provider = ProviderId.OPENROUTER, dayLimitedBefore = listOf(ProviderId.GROQ)))
+    assertEquals(setOf(ProviderId.GROQ), f.vm.limitedProviders.value[10])
+  }
+
   /** Un limite al minuto conta solo nella versione piu' recente: una versione dopo, il servizio torna proponibile. */
   @Test
   fun minuteLimitDoesNotStayForever() {
