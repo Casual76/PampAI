@@ -182,6 +182,9 @@ class AnswerActionsTest {
     rule.waitForIdle()
     rule.onNodeWithText(COPY_PLAIN_LABEL).assertDoesNotExist()
     assertTrue(rows().isEmpty())
+    // Giro 1 di correzioni (nota 6 dell'interfaccia): anche un tocco sulla risposta che arriva non apre la riga.
+    tapAnswer("Sto scrivendo")
+    assertTrue("nessuna riga sotto la risposta che arriva", rows().isEmpty())
   }
 
   /** § 9.1.5 · TalkBack: le azioni su ogni risposta finita, anche senza la riga. */
@@ -296,6 +299,9 @@ class AnswerActionsTest {
     assertTrue("Rigenera spento", SemanticsProperties.Disabled in regenerate.config)
     val copy = rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).fetchSemanticsNode()
     assertFalse("Copia acceso", SemanticsProperties.Disabled in copy.config)
+    // Giro 1 di correzioni (nota 6 dell'interfaccia, § 9.1.8): con Aria al lavoro altrove «Leggi» resta acceso.
+    val read = rule.onNodeWithTag(READ_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    assertFalse("Leggi acceso", SemanticsProperties.Disabled in read.config)
   }
 
   /**
@@ -374,6 +380,56 @@ class AnswerActionsTest {
     rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Risposta riuscita", substring = true)).performSemanticsAction(SemanticsActions.OnClick)
     rule.waitForIdle()
     assertEquals("e chiude", before, rows().size)
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 6 dell'interfaccia, § 9.1.3) · Un tocco su un link apre il link e non la riga; un tocco
+   * sull'intestazione «Ci ho lavorato» fa la sua cosa e non apre la riga.
+   */
+  @Test
+  fun linkAndHeaderOpenNoRow() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("[la pagina di prova](https://example.com/pampai/prova)")
+    f.runs.value = listOf(localRun(101).copy(outcome = "ok", steps = 1, startedAtMillis = 0L, finishedAtMillis = 4_000L, provider = ProviderId.GROQ, chatModel = "modello-di-prova",
+      tools = listOf(dev.pampa.pampai.core.assistant.tools.PampaiToolTrace("meteo_previsioni", "{}", 100, true, 10, ""))))
+    show(f)
+    rule.onNodeWithText("la pagina di prova", substring = true, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    val opened = org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity
+    assertEquals("il link si apre", "https://example.com/pampai/prova", opened?.dataString)
+    assertTrue("il link non apre la riga", rows().isEmpty())
+    rule.onNode(androidx.compose.ui.test.hasContentDescription("Ci ho lavorato", substring = true)).performClick()
+    rule.waitForIdle()
+    assertTrue("l'intestazione non apre la riga", rows().isEmpty())
+  }
+
+  /** Giro 1 di correzioni (nota 6 dell'interfaccia) · Con «Riduci movimento» la riga compare di colpo, al primo fotogramma. */
+  @Test
+  fun reducedMotionRowAtOnce() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta, senza movimento.")
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        androidx.compose.runtime.CompositionLocalProvider(
+          dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy provides dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy(durationScale = 0f),
+        ) {
+          SessionModalRoot(1L) {
+            ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+          }
+        }
+      }
+    }
+    rule.waitForIdle()
+    rule.mainClock.autoAdvance = false
+    rule.onNodeWithText("Prima risposta", substring = true, useUnmergedTree = true).performClick()
+    rule.mainClock.advanceTimeByFrame()
+    rule.mainClock.advanceTimeByFrame()
+    val first = rule.onNodeWithTag(ANSWER_ACTIONS_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
+    rule.mainClock.advanceTimeBy(2_000)
+    val settled = rule.onNodeWithTag(ANSWER_ACTIONS_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height
+    rule.mainClock.autoAdvance = true
+    assertTrue("la riga c'e'", settled > 0f)
+    assertEquals("intera subito, senza l'altezza che si apre", settled, first)
   }
 
   /**

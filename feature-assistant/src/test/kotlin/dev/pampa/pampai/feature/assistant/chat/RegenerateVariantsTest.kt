@@ -63,7 +63,16 @@ class RegenerateVariantsTest {
       val last = menu.last()
       assertEquals("Chiedi a un altro servizio", last.label)
       assertEquals(many.size, last.children.size)
+    } else {
+      // Giro 1 di correzioni (nota 8 dell'interfaccia): con tre servizi o meno la prova controlla anche qualcosa.
+      assertEquals(many.map { "Chiedi a ${it.label}" }, menu.takeLast(many.size).map { it.label })
+      assertTrue(menu.none { it.children.isNotEmpty() })
     }
+    // Oltre tre voci il sottomenu, qualunque siano i servizi dell'engine.
+    val four = listOf(ProviderId.GROQ, ProviderId.GEMINI, ProviderId.OPENROUTER, ProviderId.GROQ)
+    val grouped = regenerateMenu(answer, null, AnswerActions(regenerateWith = four)).last()
+    assertEquals("Chiedi a un altro servizio", grouped.label)
+    assertEquals(4, grouped.children.size)
   }
 
   @Test
@@ -78,6 +87,20 @@ class RegenerateVariantsTest {
     // Il filtro tocca solo i servizi a cui si applica (`AiFreeOnly.applies`, OpenRouter), con la regola di «Usa ‹servizio›».
     assertTrue("Groq resta coi soli gratuiti", ProviderId.GROQ in askableProviders(ready, free, emptyMap()))
     assertEquals(ready, askableProviders(ready, AiSettings(modelStyle = AiModelStyleChoice(freeOnly = false)), emptyMap()))
+    // Giro 1 di correzioni (nota 8 dell'interfaccia): OpenRouter senza un modello gratuito nel catalogo resta fuori, con uno
+    // gratuito torna; col filtro spento c'e' sempre.
+    val paid = dev.antigravity.fluidengine.ai.provider.ModelInfo("vendor/costoso", "Costoso", dev.antigravity.fluidengine.ai.provider.ModelKind.CHAT,
+      contextWindow = 128_000, pricePromptPerM = 3.0, priceCompletionPerM = 15.0)
+    val gratis = dev.antigravity.fluidengine.ai.provider.ModelInfo("vendor/gratuito:free", "Gratuito", dev.antigravity.fluidengine.ai.provider.ModelKind.CHAT,
+      contextWindow = 65_536, free = true, pricePromptPerM = 0.0, priceCompletionPerM = 0.0)
+    val paidOnly = mapOf(ProviderId.OPENROUTER to dev.antigravity.fluidengine.ai.provider.ModelCatalogue(listOf(paid), emptyList()))
+    val withFree = mapOf(ProviderId.OPENROUTER to dev.antigravity.fluidengine.ai.provider.ModelCatalogue(listOf(paid, gratis), emptyList()))
+    assertEquals("a pagamento: fuori", listOf(ProviderId.GROQ), askableProviders(ready, free, paidOnly))
+    assertEquals(ready, askableProviders(ready, free, withFree))
+    assertEquals(ready, askableProviders(ready, AiSettings(modelStyle = AiModelStyleChoice(freeOnly = false)), paidOnly))
+    // E nel menu: con «Solo modelli gratuiti» nessun «Chiedi a OpenRouter».
+    val menu = regenerateMenu(answer, ProviderId.GROQ, AnswerActions(regenerateWith = askableProviders(ready, free, paidOnly))).map { it.label }
+    assertFalse(menu.toString(), menu.any { "OpenRouter" in it })
   }
 
   /** § 9.4.2 · «Più breve» manda «Rigenera» della risposta con la variante, la stessa politica del modello, senza `deep`. */
