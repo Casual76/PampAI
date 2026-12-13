@@ -665,8 +665,9 @@ Copiati in `D:\pampai-build\f12-6b3\consegna\` e verificati con `apksigner verif
 - **APK firmati aggiornati per il collaudo (commit `84414783`, verificati `apksigner verify --verbose`, v3 = `true`, 1 firmatario):**
   - `D:\pampai-build\f12-6b3\consegna\app-debug-84414783.apk` — **135.675.052 byte** — SHA-256 `9346d207aea89d1b50a63a2e6ff942ba4800df0ec8307e801c5c08690890b656`
   - `D:\pampai-build\f12-6b3\consegna\app-prova-84414783.apk` — **19.726.627 byte** — SHA-256 `05c995d31628c4f1bb125a26deefadf34f0e393a82283844fc2eb5a7aa19e396`
+- **Verbale giro 2 Tappe 5–8:** `docs/piano-4.0/revisioni/F6b3-verifica2-tappe5-8-neon.md` (Gemini 4 Neon `high` su `9c68fd6`, sola lettura): **0 bloccanti, 0 da correggere — verdetto `PRONTO PER COLLAUDO`**.
 - **Note finali per l'orchestratore:**
   - **Piano § 5:** C5 non slitta — chiusa in `.6b3` con P-46 (tappa 8).
   - **Piano § .6:** confermato ordine sotto la risposta (testo → ricevute → azioni → al più una card → fila unica chip+seguiti) e lettura «al più quattro» (chip d'azione prima, i suggerimenti riempiono i posti liberi senza togliere posto ai chip d'azione).
   - **`STATO.md`:** registrare la nuova chiave DataStore `follow_up_suggestions` (assente = acceso, nessuna migrazione Room).
-  - **Collaudo su dispositivi:** ramo e APK firmati (`app-debug-93599f7e.apk`, `app-prova-93599f7e.apk`) pronti per Tab S9 (§ 10.2) ed emulatore (§ 10.3), inclusi i copioni `seguiti`, `seguiti_lettura` e `lento`.
+  - **Collaudo su dispositivi:** ramo e APK firmati (`app-debug-84414783.apk`, `app-prova-84414783.apk`) pronti per Tab S9 (§ 10.2) ed emulatore (§ 10.3), inclusi i copioni `seguiti`, `seguiti_lettura` e `lento`.
