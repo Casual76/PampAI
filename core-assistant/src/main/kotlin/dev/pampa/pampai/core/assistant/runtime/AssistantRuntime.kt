@@ -92,6 +92,12 @@ data class AssistantRequest(
   val source: String = "app",
   /** Conferma esplicita dell'utente per una domanda arrivata da «Condividi»: se falso, niente dopo-turno. */
   val shareConfirmed: Boolean = false,
+  /**
+   * F12.pampai.6b2 (§ 5.2) · La variante di «Rigenera ▾» ([AnswerRewrite]), solo con [Anchor.Regenerate]: una riga nel
+   * contesto in coda e la risposta di prima riletta da Room. Modello, livello e `strictToolExecution` restano quelli di
+   * «Rigenera».
+   */
+  val rewrite: AnswerRewrite? = null,
 )
 
 /** Cosa e' successo a un ascolto che non ha prodotto una domanda: la barra decide cosa fare. */
@@ -156,6 +162,9 @@ class AssistantRuntime @Inject constructor(
 
   /** Vero mentre Aria sta leggendo: il tasto per zittirla. */
   val speaking: StateFlow<Boolean> = speaker.speaking
+
+  /** F12.pampai.6b2, giro 1 di correzioni (D-1) · I segni della voce ([AriaSpeaker.signs]): cresce finche' la voce e' viva. */
+  val voiceSigns: StateFlow<Long> get() = speaker.signs
 
   private val activeConversation = MutableStateFlow<Long?>(null)
 
@@ -434,6 +443,16 @@ class AssistantRuntime @Inject constructor(
 
   /** Zittisce la lettura, senza toccare la domanda. */
   fun stopSpeaking() = speaker.stop()
+
+  /**
+   * F12.pampai.6b2 (§ 4.1) · «Leggi ad alta voce» dalla chat: la risposta [markdown] con la voce scelta nelle impostazioni (di
+   * serie quella del telefono), senza i blocchi di codice ([PlainText.reading]). Torna quante frasi e quanti blocchi saltati,
+   * per il registro `AriaVoce`; [speaking] dice quando parla.
+   */
+  fun readAloud(markdown: String): dev.pampa.pampai.core.assistant.voice.PlainText.Reading = speaker.readAloud(markdown)
+
+  /** F12.pampai.6b2 (§ 4.2) · La voce cloud e' quella scelta (la sintesi passa dalla rete): la lettura ci mette di piu' a partire. */
+  val readsWithCloud: Boolean get() = speaker.usesCloud()
 
   /** Torna al silenzio: dopo una risposta letta, un errore visto, una card chiusa. */
   fun reset() {

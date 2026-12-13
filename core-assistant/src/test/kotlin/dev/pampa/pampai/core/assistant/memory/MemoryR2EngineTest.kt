@@ -369,6 +369,29 @@ class MemoryR2EngineTest {
     assertEquals("Rigenerare un turno condiviso non deve attivare l'estrattore", 0, h.extractCalls.get())
   }
 
+  /**
+   * `.6b2-bis` (§ 6.4, § 9.5.7) · Una domanda condivisa non confermata (non la prima: il segno e' quello di
+   * `SharedMessageProvenance`, non la regola della prima domanda di una chat condivisa) resta tale nella copia di «Nuova chat
+   * da qui»: rigenerata li', niente dopo-turno.
+   */
+  @Test
+  fun copyKeepsTheShareGuard() = runBlocking {
+    val h = EngineHarness(context, db, bg, autoSave = true)
+    val first = h.ask(null, "Domanda mia finta sul meteo")
+    h.awaitAfterTurn()
+    val shared = h.ask(first.conversationId, "Frequento la 4Z al liceo immaginario Volta") { it.copy(source = "share", shareConfirmed = false) }
+    assertNotNull(shared.answer)
+    h.awaitAfterTurn()
+    val calls = h.extractCalls.get()
+    val answer = db.messages().listByConversation(first.conversationId).last { it.role == MessageRole.ASSISTANT.name }
+    val copy = (h.conversations.copyBranch(first.conversationId, answer.id, 9_000L) as dev.pampa.pampai.core.assistant.db.CopyResult.Copied).conversationId
+    val copied = db.messages().listByConversation(copy).last { it.role == MessageRole.ASSISTANT.name }
+    val regen = h.ask(copy, "Frequento la 4Z al liceo immaginario Volta") { it.copy(anchor = Anchor.Regenerate(copied.id)) }
+    assertNotNull(regen.answer)
+    h.awaitAfterTurn()
+    assertEquals("Rigenerare nella copia un turno condiviso non deve attivare l'estrattore", calls, h.extractCalls.get())
+  }
+
   @Test
   fun r9OutboxReplayOffBranchRollsBack() = runBlocking {
     // Sol R9 + Opus m5: se un messaggio nell'outbox e' finito fuori dal ramo attivo, replayOutboxOnce non appende la card e annulla nel book.

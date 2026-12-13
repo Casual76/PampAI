@@ -109,4 +109,14 @@ class ExchangeCodecTest {
     val decodedTool = ExchangeCodec.decode(fencedJson) { error("no") }!!.filterIsInstance<Message.ToolResult>().single()
     assertTrue(decodedTool.content.endsWith("</tool-deadbeef>"))
   }
+
+  /** `.6b2-bis` (§ 6.3) · `remapRefs`: gli id degli allegati rifatti, -1 per uno non copiato, il resto identico. */
+  @Test
+  fun remapRefsRewritesOnlyAttachmentIds() {
+    val text = """{"v":1,"m":[{"r":"user","parts":[{"kind":"text","text":"guarda"},{"kind":"attachmentRef","attachmentId":7,"displayName":"a.jpg"},{"kind":"attachmentRef","attachmentId":8}]},{"r":"assistant","text":"fatto"}]}"""
+    val remapped = ExchangeCodec.remapRefs(text, mapOf(7L to 70L))!!
+    assertEquals(listOf(AttachmentRef(70, "a.jpg"), AttachmentRef(-1, null)), ExchangeCodec.refs(remapped))
+    assertEquals(text.replace("\"attachmentId\":7,", "\"attachmentId\":70,").replace("\"attachmentId\":8}", "\"attachmentId\":-1}"), remapped)
+    assertEquals(null, ExchangeCodec.remapRefs("non e' json", emptyMap()))
+  }
 }

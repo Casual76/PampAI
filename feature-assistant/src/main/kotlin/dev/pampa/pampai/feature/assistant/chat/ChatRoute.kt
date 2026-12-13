@@ -1,6 +1,21 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import kotlinx.coroutines.launch
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
+import dev.antigravity.fluidengine.ui.fluid.FluidRadius
+import dev.antigravity.fluidengine.ui.fluid.fluidPressable
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
@@ -9,6 +24,8 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.icons.ArrowBackIosNew
 import dev.antigravity.fluidengine.ui.fluid.icons.VisibilityOff
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPlacement
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
@@ -212,12 +229,42 @@ fun ChatRoute(
   // il residuo che lo scorrimento animato lascia sopra il fondo (ChatFollow.kt).
   ChatFollow(scroll)
 
+  // Giro 3 (N-E, N-T1) · Sulla chat di partenza aperta dal segno del ramo, Indietro torna alla copia (ChatViewModel.backToBranch).
+  // Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima.
+  dev.antigravity.fluidengine.ui.fluid.FluidBackHandler(enabled = state.returnsToBranch) { viewModel.backToBranch() }
+
+  // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
+  // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
+  val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+  val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
+
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
     mutableStateOf<Long?>(null)
   }
   // I servizi pronti per "Rigenera con…", nell'ordine dell'utente.
   val readyProviders = remember(state.settings.chatOrder, state.keys) { state.settings.chatOrder.filter { state.keys[it]?.verified == true } }
+  // F12.pampai.6b2 (§ 5.1) · «Chiedi a ‹servizio›»: con «Solo modelli gratuiti» acceso solo i servizi con un modello gratuito.
+  val askable = remember(readyProviders, state.settings, state.catalogues) { askableProviders(readyProviders, state.settings, state.catalogues) }
+  // § 1.2 · «Condividi» c'e' se la chat ha almeno una risposta finita.
+  val canShare = remember(state.messages) { state.messages.any { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.DONE && it.text.isNotBlank() } }
+  // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43). Giro 1 di correzioni (nota 7 dell'interfaccia,
+  // D-2): l'id in un `rememberSaveable`, cosi' girando lo schermo il foglio resta aperto sulla stessa risposta.
+  var selectingId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+  val selecting = remember(selectingId, state.messages) { selectingId?.let { id -> state.messages.firstOrNull { it.id == id } } }
+  // § 4.2 · La risposta che si sta leggendo ad alta voce: il suo tasto diventa «Ferma».
+  val reading by viewModel.reading.collectAsStateWithLifecycle()
+  // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
+  val sharing by viewModel.sharing.collectAsStateWithLifecycle()
+  // F12.pampai.6b2-bis (§ 6.7) · «Nuova chat da qui» in corso: la voce e' spenta, un secondo tocco non fa niente.
+  val copying by viewModel.copying.collectAsStateWithLifecycle()
+  // Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica): un file pronto mentre la pagina si ricrea (una
+  // rotazione) aspetta nel canale la pagina nuova, che apre il selettore lo stesso.
+  LaunchedEffect(viewModel) {
+    viewModel.shareRequests.collect { shared ->
+      runCatching { context.startActivity(ChatShare.chooser(context, shared.file, shared.title)) }
+    }
+  }
   // Le lambda della home cambiano a ogni sua ricomposizione: si legge sempre l'ultima, e le azioni
   // restano lo stesso oggetto (altrimenti ogni item della lista si ricomporrebbe per niente).
   val currentOnChip by rememberUpdatedState(onChip)
@@ -242,7 +289,7 @@ fun ChatRoute(
   // aspettano solo il lavoro su questa conversazione, che si attacca al ramo di adesso.
   val locked = state.anyBusy
   val versionsLocked = state.live?.isBusy == true
-  val answerActions = remember(viewModel, scroll, readyProviders, locked, versionsLocked) {
+  val answerActions = remember(viewModel, scroll, readyProviders, askable, canShare, locked, versionsLocked, reading, sharing, copying) {
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
@@ -250,14 +297,28 @@ fun ChatRoute(
       // si va in fondo a vederla nascere.
       onRegenerate = { message -> viewModel.regenerate(message); scroll.revealLatest() },
       onRegenerateWith = { message, provider -> viewModel.regenerate(message, ProviderOverride(provider, chatModel = null)); scroll.revealLatest() },
-      onCopy = { message -> copy(context, message.text) },
-      onShare = { message -> share(context, message.text) },
+      // .6b2-bis, punto 0 · Su una risposta fermata o fallita, senza i marcatori dei chip del testo grezzo ([AriaCopy]).
+      onCopy = { message -> copy(context, AriaCopy.of(message)) },
+      // F12.pampai.6b2 (D-1): la chat intera, qualunque sia la risposta da cui si tocca. Il testo di una risposta sola: Copia.
+      onShare = { _ -> viewModel.shareChat() },
       onVersion = viewModel::selectVersion,
       onDetails = { details = it },
       onUndoMemory = viewModel::undoMemoryNotice,
       onAnswerMemory = viewModel::answerMemoryNotice,
       onOpenMemory = { currentOnOpenMemory() },
-      regenerateWith = readyProviders,
+      regenerateWith = askable,
+      onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
+      onSelectText = { message -> selectingId = message.id },
+      canShare = canShare,
+      sharing = sharing,
+      reading = reading,
+      onRead = viewModel::readAloud,
+      onStopReading = viewModel::stopReading,
+      // § 5 · Le varianti fanno una versione nuova: si va in fondo a vederla nascere, come «Rigenera».
+      onRewrite = { message, rewrite -> viewModel.regenerate(message, rewrite = rewrite); scroll.revealLatest() },
+      // .6b2-bis (§ 6.7) · La copia si apre al posto di questa, in fondo come ogni conversazione aperta.
+      onNewChatFromHere = viewModel::newChatFromHere,
+      copying = copying,
       locked = locked,
       versionsLocked = versionsLocked,
       onOpenKeys = { currentOnOpenKeys() },
@@ -340,6 +401,7 @@ fun ChatRoute(
   CompositionLocalProvider(
     LocalFluidCanvasBackdrop provides backdrops.canvas,
     LocalChatAuroraPresent provides aurora.present,
+    LocalChatReveal provides reveal,
   ) {
     Box(Modifier.fillMaxSize()) {
       // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta PRIMA di fondo e velatura
@@ -370,10 +432,19 @@ fun ChatRoute(
           .testTag(CHAT_PAGE_TAG),
         toolbar = {
           button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
-          title(if (state.temporary) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
-            subtitle = if (state.temporary) "Temporanea" else null)
+          // Il centro resta libero (aria-minimale): il titolo si mostra solo dove dice qualcosa in piu', una chat temporanea e,
+          // dalla .6b2-bis (D-2, D-6), un ramo.
+          // Giro 3 (D-3) · Niente sottotitolo qui: `FluidScreen` lo mostra solo mentre il titolo si aggancia, e nella chat non si
+          // aggancia mai, quindi «Temporanea» e «Continuata da» non si vedevano. Li dice la riga in cima alla conversazione
+          // (ChatOriginRow, ripiego). Con P-82 (R38) il sottotitolo torna qui, `subtitle = chatSubtitle(…)`, e la riga si toglie.
+          val fork = state.forkOrigin
+          title(if (state.temporary || fork != null) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None)
           // C3: la chat temporanea si dice (il sottotitolo e l'occhio); il tocco sull'occhio spiega cosa vuol dire.
           if (state.temporary) button("temporanea", FluidIcons.VisibilityOff, "Chat temporanea, non resta", onClick = explainTemporary)
+          // .6b2-bis (§ 6.8) · Il segno del ramo accanto al titolo: apre la chat di partenza; cancellata (D-5), resta spento.
+          // `title` dell'engine non ha un posto per un'icona accanto al testo (nota per l'engine): e' un tasto della barra.
+          // Giro 3 (N-E) · Da li' Indietro torna alla copia.
+          if (fork != null) button("ramo", Icons.AutoMirrored.Rounded.CallSplit, branchButtonLabel(fork), onClick = viewModel::openForkOrigin, enabled = !fork.deleted)
           state.modelSelection?.let { selection ->
             val selected = state.selection.selected(state.conversation?.id)
             item(
@@ -396,6 +467,7 @@ fun ChatRoute(
               .padding(bottom = bottomInset)
               // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
               .onSizeChanged { composerHeight.intValue = it.height }
+              .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
               .fluidReadingWidth()
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -426,6 +498,20 @@ fun ChatRoute(
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
           }
         }
+        // Giro 3 (D-3) · Ripiego di P-82: «Temporanea», «Continuata da ‹nome›» o tutti e due, in cima alla conversazione.
+        val origin = chatSubtitle(state.temporary, state.forkOrigin)
+        if (origin != null) {
+          item(key = "provenienza") {
+            val fork = state.forkOrigin
+            ChatOriginRow(
+              text = origin,
+              spoken = originSpoken(pageTitle, state.temporary, fork),
+              branch = fork != null,
+              onOpen = if (fork != null && !fork.deleted) viewModel::openForkOrigin else null,
+              modifier = Modifier.padding(top = 8.dp),
+            )
+          }
+        }
         if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
           item(key = "saluto") {
             EmptyGreeting(
@@ -441,7 +527,8 @@ fun ChatRoute(
           // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
           // stesso item (con il crossfade di MessageSlot) e la lista non salta.
           item(key = slotKey(message), contentType = message.role) {
-            if (index == 0) Spacer(Modifier.height(24.dp))
+            // Con la riga della provenienza sopra (giro 3, D-3) l'aria in cima ce l'ha lei.
+            if (index == 0 && origin == null) Spacer(Modifier.height(24.dp))
             // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1). Giro 1:
             // il taglio dipende dal messaggio, non da `liveId`, quindi la prima freccia dopo «Rigenera» sfuma e la risposta di
             // prima non si ricrea quando parte la domanda dopo.
@@ -513,6 +600,7 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
+  SelectTextSheet(message = selecting, onDismiss = { selectingId = null })
   ModelStyleGuideSheet(
     visible = styleGuide,
     state = state,
@@ -527,6 +615,82 @@ internal const val CHAT_PAGE_TAG = "chat-page"
 
 /** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
 internal const val KEYBOARD_ITEM_KEY = "tastiera"
+
+/**
+ * F12.pampai.6b2-bis (§ 6.8, D-6) · Il sottotitolo della barra: «Temporanea», «Continuata da «‹nome›»», o tutti e due
+ * («Temporanea · Continuata da …»). Null senza niente da dire.
+ */
+internal fun chatSubtitle(temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String? =
+  listOfNotNull("Temporanea".takeIf { temporary }, fork?.let { continuedFrom(it) }).joinToString(" · ").ifEmpty { null }
+
+/** «Continuata da «‹nome›»» (D-6: al femminile, «la chat»). */
+internal fun continuedFrom(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String = "Continuata da «${fork.shownTitle}»"
+
+/** Il nome per TalkBack del segno del ramo: apre la chat di partenza, o dice che e' stata cancellata (D-5). */
+internal fun branchButtonLabel(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String =
+  if (fork.deleted) "${continuedFrom(fork)}. La chat di partenza è stata cancellata." else "${continuedFrom(fork)}: apri la chat di partenza"
+
+/**
+ * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza, cioe' il titolo della pagina: «‹titolo›, continuata da ‹nome›»,
+ * «‹titolo›, temporanea», o tutti e due. Senza titolo (una temporanea appena nata) solo il resto, con la maiuscola.
+ */
+internal fun originSpoken(title: String, temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String =
+  listOfNotNull(
+    title.replace('\n', ' ').trim().takeIf { it.isNotEmpty() },
+    "temporanea".takeIf { temporary },
+    fork?.let { "continuata da «${it.shownTitle}»" },
+  ).joinToString(", ").replaceFirstChar { it.uppercaseChar() }
+
+/** Il tag della riga della provenienza in cima alla conversazione (giro 3, D-3). */
+internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
+
+/**
+ * Giro 3 (D-3) · **Ripiego di P-82.** «Temporanea», «Continuata da ‹nome›» o «Temporanea · Continuata da ‹nome›»: una riga
+ * piccola e discreta in cima alla conversazione, sopra il primo messaggio. Il sottotitolo della barra di `FluidScreen` si vede
+ * solo mentre il titolo si aggancia (`FluidScreen.kt:2552` e `:2591` dell'engine), e nella chat non si aggancia mai.
+ * **Con P-82 (R38) il sottotitolo torna nella barra e questa riga si toglie.**
+ *
+ * La direzione minimale (`piano.md` § 3.4, `esplorazione/aria-minimale.md`): niente card ne' vetro, il testo sul fondo, al
+ * centro, nel colore secondario, col segno del ramo (o l'occhio della temporanea) piccolo davanti, come nella barra.
+ * Il tocco fa quello che fa il segno del ramo ([onOpen]: apre la chat di partenza, e Indietro torna qui); senza [onOpen]
+ * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' il titolo della pagina: un'intestazione
+ * che si legge [spoken].
+ */
+@Composable
+internal fun ChatOriginRow(text: String, spoken: String, branch: Boolean, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
+  val colors = MaterialTheme.colorScheme
+  Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+    Row(
+      Modifier
+        .clip(ContinuousCornerShape(FluidRadius.Card))
+        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
+        .semantics(mergeDescendants = true) {
+          contentDescription = spoken
+          heading()
+        }
+        .testTag(CHAT_ORIGIN_ROW_TAG)
+        .heightIn(min = 48.dp)
+        .padding(horizontal = 12.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+      Icon(
+        if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
+        contentDescription = null,
+        tint = colors.onSurfaceVariant,
+        modifier = Modifier.size(14.dp),
+      )
+      Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = colors.onSurfaceVariant,
+        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        maxLines = 2,
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+      )
+    }
+  }
+}
 
 /** La frase dell'occhio sbarrato della chat temporanea (C3). */
 internal const val TEMPORARY_EXPLANATION = "Questa chat non resta: sparisce quando ne apri un'altra."

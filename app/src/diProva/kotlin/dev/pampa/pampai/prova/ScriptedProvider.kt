@@ -68,7 +68,24 @@ enum class Copione(val wire: String) {
    * Nell'app vera succede prima di chiamare il servizio; qui il servizio finto lo dice con lo stesso fallimento
    * dell'orchestratore (`AssistantFailure(NO_KEYS)`), che l'engine lascia passare cosi' com'e'.
    */
-  SENZA_CHIAVE("senza_chiave");
+  SENZA_CHIAVE("senza_chiave"),
+
+  /**
+   * F12.pampai.6b2 (§ 10.1) · Una risposta con un blocco Python pieno di parentesi quadre doppie (`np.array([[1, 2]])`,
+   * `grid[[0]]`, `[[0] * 3 for _ in range(3)]`) e due righe vuote fra due funzioni, lo stesso codice in linea e in fondo
+   * il chip `[[apri:Meteo]]`: il ripiego di P-60, «Copia» e «Leggi» che salta il codice. **Niente link.**
+   */
+  CODICE("codice"),
+
+  /**
+   * F12.pampai.6b2 (§ 10.1) · La risposta dice quale variante di «Rigenera ▾» ha letto nel contesto in coda all'ultima
+   * domanda («Versione: più breve», …, «Versione: di nuovo»), più un paragrafo e un piccolo blocco di codice: le versioni
+   * si riconoscono e «Leggi» ha del codice da saltare. **Niente link.**
+   */
+  VARIANTI("varianti"),
+
+  /** F12.pampai.6b2 (§ 10.1) · Una risposta con un link Markdown e un indirizzo nudo. **Solo per l'emulatore** (passo B3b). */
+  LINK("link");
 
   companion object {
     fun of(wire: String?): Copione? = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() }
@@ -153,6 +170,9 @@ class ScriptedProvider(
     Copione.ERRORE -> throw AiError.Server(503, "copione: servizio finto non disponibile (503)")
     Copione.TESTO -> Step.Text(TEXT)
     Copione.LUNGO -> Step.Text(LONG_TEXT)
+    Copione.CODICE -> Step.Text(CODE_TEXT)
+    Copione.VARIANTI -> Step.Text(variantText(request, nextCall()))
+    Copione.LINK -> Step.Text(LINK_TEXT)
     Copione.LIMITE_BREVE -> if (nextCall() == 1) throw limit(retryAfterSec = 20, body = MINUTE_BODY_20) else Step.Text(AFTER_LIMIT_TEXT)
     Copione.LIMITE -> if (nextCall() == 1) throw limit(retryAfterSec = 75, body = MINUTE_BODY_75) else Step.Text(AFTER_LIMIT_TEXT)
     Copione.LIMITE_GIORNO -> { nextCall(); throw limit(retryAfterSec = 432, body = DAY_BODY) }
@@ -169,6 +189,22 @@ class ScriptedProvider(
           ?: Step.Text("Copione «strumento»: nessuno strumento di lettura del copione fra quelli offerti (${READ_TOOLS.joinToString()}).")
       }
     }
+  }
+
+  /**
+   * F12.pampai.6b2 · Il testo del copione `varianti`. La riga della variante sta nel contesto in coda alla domanda
+   * (`AskInput.turnContext`), cioe' nell'**ultimo** messaggio dell'utente: le domande di prima nella storia tornano col loro
+   * contesto, e non contano.
+   */
+  private fun variantText(request: ChatRequest, call: Int): String {
+    val last = request.messages.lastOrNull { it is Message.User } as? Message.User
+    val variant = dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.entries.firstOrNull { last != null && it.line in last.text }
+    val version = when {
+      variant != null -> variant.label.replaceFirstChar { it.lowercase() }
+      call <= 1 -> "la prima"
+      else -> "di nuovo"
+    }
+    return "Versione: $version (risposta $call del copione).\n\n$VARIANT_BODY"
   }
 
   /** Un 429 nella forma vera, passato dal mapper dell'engine: il copione prova la stessa strada di un servizio vero. */
@@ -243,6 +279,38 @@ class ScriptedProvider(
       }
       append("Fine della risposta lunga di prova. [[impostazioni:chiavi]]")
     }
+    /** F12.pampai.6b2 · Il testo del copione `codice` (§ 10.1): niente link, il chip in fondo su una riga da solo. */
+    val CODE_TEXT: String = buildString {
+      append("Ecco un esempio in Python con le parentesi quadre doppie, che devono restare come sono:\n\n")
+      append("```python\n")
+      append("import numpy as np\n")
+      append("\n\n")
+      append("def griglia(n):\n")
+      append("    return [[0] * 3 for _ in range(3)]\n")
+      append("\n\n")
+      append("def prima_riga(grid):\n")
+      append("    righe = np.array([[1, 2]])\n")
+      append("    return grid[[0]], righe\n")
+      append("```\n\n")
+      append("In linea: `np.array([[1, 2]])` crea una matrice con una riga sola. Copiala e incollala: deve restare uguale.\n\n")
+      append("[[apri:Meteo]]")
+    }
+
+    /** F12.pampai.6b2 · Il corpo del copione `varianti`, dopo la riga «Versione: …». Niente link. */
+    val VARIANT_BODY: String = buildString {
+      append("Questo e' il copione «varianti»: la prima riga dice quale variante di «Rigenera» ho letto nel contesto della ")
+      append("domanda, cosi' le versioni si riconoscono a colpo d'occhio. Sotto c'e' un piccolo blocco di codice, che ")
+      append("«Leggi ad alta voce» salta.\n\n")
+      append("```kotlin\n")
+      append("fun saluta(nome: String) = \"Ciao, \" + nome\n")
+      append("```\n\n")
+      append("Fine della risposta di prova.")
+    }
+
+    /** F12.pampai.6b2 · Il testo del copione `link`, **solo per l'emulatore**: un link Markdown e un indirizzo nudo, finti. */
+    const val LINK_TEXT = "Copione «link», solo per l'emulatore: un link scritto in Markdown, [la pagina di prova](https://example.com/pampai/prova), " +
+      "e un indirizzo nudo, https://example.org/aria. Toccarli apre il browser."
+
     private val USAGE = Usage(promptTokens = 12, completionTokens = 18, totalTokens = 30)
   }
 }

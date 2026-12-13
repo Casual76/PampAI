@@ -256,12 +256,83 @@ class AnswerFailureBranchesTest {
     }
   }
 
+  /**
+   * F12.pampai.6b2 (§ 3.2, § 9.2.5) · Dal motore vero: il servizio finto scrive nello stesso testo il blocco Python con
+   * `np.array([[1, 2]])` e il marcatore `[[apri:Meteo]]` in fondo. In Room il codice e' intero, il chip c'e', il marcatore no,
+   * e il `Done` ha lo stesso testo di Room. Senza la riparazione `ChipParser` salvava `np.array()`.
+   */
+  @Test fun codeAnswerKeepsDoubleBrackets() = runBlocking {
+    val text = "Ecco, con `np.array([[1, 2]])`:\n\n```python\nx = np.array([[1, 2]])\nfirst = grid[[0]]\n\n\ndef f():\n    return x\n```\n\nFatto. [[apri:Meteo]]"
+    World(Service(200) { flow { emit(chunk(text)); emit(STOP) } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      val result = withTimeout(60_000) { w.engine().execute(w.request(cid), 1) }
+      val saved = w.savedAnswer(cid)
+      assertEquals(MessageStatus.DONE, saved.status)
+      listOf("`np.array([[1, 2]])`", "x = np.array([[1, 2]])", "first = grid[[0]]", "    return x\n```").forEach {
+        assertTrue("$it in Room: ${saved.text}", it in saved.text)
+      }
+      assertTrue("le due righe vuote del blocco restano", "grid[[0]]\n\n\ndef f():" in saved.text)
+      assertTrue("il marcatore del chip no", "[[apri:" !in saved.text)
+      assertEquals(listOf(dev.antigravity.fluidengine.ai.orchestrator.AnswerChip("apri", "Meteo")), saved.chips)
+      val done = w.states.last() as AssistantState.Done
+      assertEquals(saved.text, done.answer)
+      assertEquals(saved.text, result.answer)
+    }
+  }
+
+  /**
+   * Giro 1 di correzioni della `.6b2` (rilievo 4 della logica, nota 9 dell'interfaccia) · N-15 dal motore vero: la domanda
+   * fallisce senza testo (un difetto dopo l'avvio del turno), poi «Riprova» (`Anchor.Regenerate`) riesce. In Room resta una
+   * risposta sola, senza frecce (`version == null`): il tentativo vuoto l'ha tolto `pruneFailedAttempts` dopo `commitTurn`.
+   * Se si toglie quella chiamata, la risposta si mostra «2/2» e la prova cade.
+   */
+  @Test fun failedThenRetryLeavesOneVersion() = runBlocking {
+    World(Service(200) { flow { emit(chunk("Risposta di prova dopo il riprovo.")); emit(STOP) } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      var calls = 0
+      val broken = mockk<PampaiSettingsStore>()
+      coEvery { broken.current() } answers {
+        if (++calls > 1) throw IllegalStateException("difetto di prova") else PampaiSettings(quickCommands = false)
+      }
+      val failed = withTimeout(60_000) { w.engine(broken).execute(w.request(cid), 1) }
+      assertEquals(FailureKind.UNKNOWN, failed.failure)
+      val attempt = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, attempt.status)
+      assertTrue("il tentativo non ha testo: '${attempt.text}'", attempt.text.isBlank())
+      val retried = withTimeout(60_000) {
+        w.engine().execute(w.request(cid).copy(anchor = dev.pampa.pampai.core.assistant.db.Anchor.Regenerate(attempt.id)), 2)
+      }
+      assertEquals("Risposta di prova dopo il riprovo.", retried.answer)
+      val answers = w.repo.observeMessages(cid).first().filter { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT }
+      assertEquals("una risposta sola: $answers", 1, answers.size)
+      assertNull("nessuna freccia «2/2»", answers.single().version)
+      assertNull("il tentativo vuoto non c'e' piu'", w.repo.message(attempt.id))
+      assertTrue(w.repo.observeRuns(cid).first().none { it.messageId == attempt.id })
+    }
+  }
+
   // La rete finta che la prova in corso ha messo su (le prove girano una alla volta, ognuna ne ha una sua).
   private lateinit var service: Service
 
   companion object {
     private const val COMPLETION = """{"id":"prova","model":"prova","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}"""
     private const val PARTIAL = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{"role":"assistant","content":"un pezzo di risposta lungo piu di ventiquattro lettere"}}]}"""
+    private const val STOP = """{"id":"prova","model":"prova","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}"""
+
+    /** Un pezzo dello stream con [content] (le virgolette e gli a capo scritti come JSON). */
+    fun chunk(content: String): String = kotlinx.serialization.json.buildJsonObject {
+      put("id", kotlinx.serialization.json.JsonPrimitive("prova"))
+      put("model", kotlinx.serialization.json.JsonPrimitive("prova"))
+      put("choices", kotlinx.serialization.json.buildJsonArray {
+        add(kotlinx.serialization.json.buildJsonObject {
+          put("index", kotlinx.serialization.json.JsonPrimitive(0))
+          put("delta", kotlinx.serialization.json.buildJsonObject {
+            put("role", kotlinx.serialization.json.JsonPrimitive("assistant"))
+            put("content", kotlinx.serialization.json.JsonPrimitive(content))
+          })
+        })
+      })
+    }.toString()
 
     fun errorFor(status: Int): AiError = when (status) {
       429 -> AiError.RateLimited(retryAfterSec = 600.0, rateLimit = RateLimitInfo.EMPTY, message = "Rate limit exceeded: free-models-per-min", httpCode = 429)

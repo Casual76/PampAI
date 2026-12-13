@@ -240,7 +240,9 @@ private fun ChatInputRow(
   val tap: () -> Unit = {
     val now = android.os.SystemClock.uptimeMillis()
     when (currentAction) {
-      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; currentOnAction() }
+      // F12.pampai.6b2 (D-H): lo Stop che prende il posto di Invio e' «in attesa» gia' dal primo fotogramma. Prima lo diventava
+      // solo quando l'effetto della guardia partiva, un fotogramma dopo, e si vedeva uno Stop pieno.
+      FluidComposerAction.Send, FluidComposerAction.StopAndQueue -> { sentAt[0] = now; guardStamp = now; guarded = true; currentOnAction() }
       FluidComposerAction.Stop -> if (now - sentAt[0] >= STOP_GUARD_MS) currentOnAction()
       else -> currentOnAction()
     }

@@ -243,11 +243,18 @@ object AriaFailures {
     FailureKind.UNKNOWN -> "Qualcosa è andato storto."
   }
 
-  /** «7 min», «circa un'ora»: l'attesa lunga a parole, arrotondata (il servizio la dice al secondo, ma qui conta l'ordine). */
-  fun durationWords(seconds: Int): String = when {
-    seconds < 90 -> "circa $seconds s"
-    seconds < 3_600 -> "circa ${(seconds / 60.0).roundToInt()} min"
-    else -> (seconds / 3_600.0).roundToInt().let { hours -> if (hours <= 1) "circa un'ora" else "circa $hours ore" }
+  /**
+   * «circa 7 minuti», «circa un'ora»: l'attesa lunga a parole, arrotondata (il servizio la dice al secondo, ma qui conta
+   * l'ordine). F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 3): a parole intere, niente sigle «min» e «s», che le sintesi
+   * vocali leggono a lettere; e' la stessa frase nella bolla, nella notifica e nell'annuncio di TalkBack.
+   */
+  fun durationWords(seconds: Int): String {
+    fun unit(n: Int, one: String, many: String) = "$n ${if (n == 1) one else many}"
+    return when {
+      seconds < 90 -> "circa ${unit(seconds, "secondo", "secondi")}"
+      seconds < 3_600 -> "circa ${unit((seconds / 60.0).roundToInt(), "minuto", "minuti")}"
+      else -> (seconds / 3_600.0).roundToInt().let { hours -> if (hours <= 1) "circa un'ora" else "circa $hours ore" }
+    }
   }
 
   private fun limitCase(retryAfterSec: Int?, provider: ProviderId?, message: String?, freeModelCap: Boolean): AriaFailureCase {

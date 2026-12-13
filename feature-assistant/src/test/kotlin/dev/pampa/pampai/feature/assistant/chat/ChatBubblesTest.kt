@@ -355,6 +355,34 @@ class ChatBubblesTest {
     assertEquals(listOf("Risposta pronta."), said)
   }
 
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 4) · Con la chat dietro (l'attivita' solo `STARTED`: un'altra app o una
+   * finestra sopra) TalkBack non parla, anche acceso: la frase la dice la notifica.
+   */
+  @Test
+  fun announcerQuietWithPageBehind() {
+    val flow = kotlinx.coroutines.flow.MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val said = mutableListOf<String>()
+    val owner = object : androidx.lifecycle.LifecycleOwner {
+      val registry = androidx.lifecycle.LifecycleRegistry.createUnsafe(this).also { it.currentState = androidx.lifecycle.Lifecycle.State.STARTED }
+      override val lifecycle: androidx.lifecycle.Lifecycle get() = registry
+    }
+    rule.setContent {
+      CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+        ChatAnnouncer(flow, talkBackOn = { true }, speak = { _, text -> said += text })
+      }
+    }
+    rule.waitForIdle()
+    flow.tryEmit("Risposta pronta.")
+    rule.waitForIdle()
+    assertTrue("chat dietro: niente, $said", said.isEmpty())
+    rule.runOnIdle { owner.registry.currentState = androidx.lifecycle.Lifecycle.State.RESUMED }
+    rule.waitForIdle()
+    flow.tryEmit("Risposta pronta.")
+    rule.waitForIdle()
+    assertEquals("davanti di nuovo: si', una volta", listOf("Risposta pronta."), said)
+  }
+
   @Test
   fun reducedMotionSwapsAtOnce() {
     var message by mutableStateOf(ChatVmFixture.answer(11, 10, "Prima versione"))

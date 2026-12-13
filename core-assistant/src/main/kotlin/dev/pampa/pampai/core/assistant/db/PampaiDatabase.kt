@@ -59,6 +59,16 @@ data class ConversationEntity(
    * nome, come `loadedGroupsJson`: si ridanno all'orchestratore (`Conversation.loadedTools`) quando si ricostruisce.
    */
   @ColumnInfo(defaultValue = "NULL") val loadedToolsJson: String? = null,
+  /**
+   * F12.pampai.6b2-bis (§ 6.5, D-2) · La chat da cui e' nata con «Nuova chat da qui», o null. Senza chiave esterna: la mette
+   * a NULL `ConversationsRepository.delete` quando quella chat si cancella ([ConversationDao.clearForkedFrom]).
+   */
+  @ColumnInfo(defaultValue = "NULL") val forkedFromId: Long? = null,
+  /**
+   * F12.pampai.6b2-bis (§ 6.5, D-2, D-5) · Il titolo della chat di partenza al momento della copia: resta se quella viene
+   * cancellata. Una chat e' un ramo se e solo se questo non e' null (un titolo vuoto e' la stringa vuota).
+   */
+  @ColumnInfo(defaultValue = "NULL") val forkedFromTitle: String? = null,
 )
 
 /**
@@ -250,6 +260,13 @@ interface ConversationDao {
 
   @Query("DELETE FROM conversations")
   suspend fun deleteAll()
+
+  /**
+   * F12.pampai.6b2-bis (§ 6.4, D-5) · La chat [id] si cancella: le chat nate da lei non puntano piu' al vuoto. Il titolo
+   * (`forkedFromTitle`) resta, e «Continuata da» continua a dire il nome.
+   */
+  @Query("UPDATE conversations SET forkedFromId = NULL WHERE forkedFromId = :id")
+  suspend fun clearForkedFrom(id: Long)
 }
 
 @Dao
@@ -385,6 +402,13 @@ interface RunDao {
   @Query("DELETE FROM runs")
   suspend fun deleteAll()
 
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 7) · Riscrive l'oggetto JSON di `groupsJson` di un passaggio (una chiave
+   * facoltativa in piu', nessuna colonna nuova: lo schema resta quello della v14).
+   */
+  @Query("UPDATE runs SET groupsJson = :groupsJson WHERE id = :id")
+  suspend fun updateGroups(id: Long, groupsJson: String?)
+
   /** Le tracce degli strumenti pesano: oltre una certa eta' si tengono costi e modelli, non i dettagli. */
   @Query("UPDATE runs SET toolTracesJson = NULL WHERE startedAtMillis < :beforeMillis AND toolTracesJson IS NOT NULL")
   suspend fun dropOldTraces(beforeMillis: Long)
@@ -474,7 +498,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 14
+const val PAMPAI_DB_VERSION = 15
 
 @Database(
   autoMigrations = [
@@ -498,6 +522,9 @@ const val PAMPAI_DB_VERSION = 14
     // F12.pampai.2a: `exchange_records` (FK CASCADE su `messages`), `branch_summaries` (FK CASCADE su `messages` e
     // `conversations`) e la colonna `conversations.loadedToolsJson`, solo aggiunte. Verificata da Migration13To14Test.
     androidx.room.AutoMigration(from = 13, to = 14),
+    // F12.pampai.6b2-bis: le colonne `conversations.forkedFromId` e `conversations.forkedFromTitle` («Nuova chat da qui»,
+    // D-2), nullabili, solo aggiunte. Verificata da Migration14To15Test.
+    androidx.room.AutoMigration(from = 14, to = 15),
   ],
   entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class],
   version = PAMPAI_DB_VERSION,

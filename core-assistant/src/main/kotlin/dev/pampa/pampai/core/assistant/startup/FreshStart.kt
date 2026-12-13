@@ -30,11 +30,14 @@ class FreshStart internal constructor(
   private val recovery: DatabaseRecovery,
   private val startup: DataStartup,
   private val now: () -> Long = System::currentTimeMillis,
+  /** F12.pampai.6b2 (§ 2.5) · Cosa si toglie con l'archivio di prima: i file delle chat condivise (`ChatShareFiles.deleteAll`). */
+  private val afterFreshArchive: () -> Unit = {},
 ) {
 
   @Inject
   constructor(@ApplicationContext context: Context, recovery: DatabaseRecovery, startup: DataStartup) :
-    this({ context.getDatabasePath(PAMPAI_DB_NAME).parentFile!! }, recovery, startup)
+    this({ context.getDatabasePath(PAMPAI_DB_NAME).parentFile!! }, recovery, startup,
+      afterFreshArchive = { dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context).deleteAll() })
 
   /** Il nome del file dell'archivio in uso, per il dialogo di conferma; null se lo stato non si legge. Su IO. */
   suspend fun archiveInUse(): String? = withContext(Dispatchers.IO) { runCatching { readArchiveState(dir()).inUse }.getOrNull() }
@@ -53,6 +56,7 @@ class FreshStart internal constructor(
       // I problemi di prima erano dell'archivio messo da parte; la storia ora dice dov'e'.
       recovery.dismiss()
       recovery.reload()
+      runCatching { afterFreshArchive() }
     }
     when (outcome) {
       is ArchiveSwitch.Done -> null

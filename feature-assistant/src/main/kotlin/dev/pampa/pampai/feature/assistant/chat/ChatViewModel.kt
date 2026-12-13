@@ -59,6 +59,7 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.appPackage
 import dev.pampa.pampai.core.assistant.tools.toolApp
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.voice.AriaVoiceLog
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -68,12 +69,14 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -151,6 +154,17 @@ data class ChatUiState(
    * non in un `remember` della riga: una riga ricomposta da zero (uscita dalla lista e tornata) lo rifaceva da adesso.
    */
   val liveFailedAtMillis: Long? = null,
+  /**
+   * F12.pampai.6b2-bis (§ 6.8, D-2, D-5, D-6) · La chat aperta e' nata con «Nuova chat da qui»: da quale chat
+   * ([dev.pampa.pampai.core.assistant.db.ForkOrigin], il nome di adesso, o quello del ramo se e' stata cancellata). Null se non e'
+   * un ramo. La barra ci mette il segno del ramo e «Continuata da».
+   */
+  val forkOrigin: dev.pampa.pampai.core.assistant.db.ForkOrigin? = null,
+  /**
+   * Giro 3 (N-E, N-T1) · La chat aperta e' la chat di partenza di un ramo, aperta dal suo segno (o dalla riga in cima): Indietro
+   * torna alla copia ([ChatViewModel.backToBranch]) invece di uscire dall'app. Falso se intanto la copia e' stata cancellata.
+   */
+  val returnsToBranch: Boolean = false,
 ) {
   /** Almeno una chiave verificata: senza, rispondono solo i comandi rapidi. */
   val hasKeys: Boolean get() = keys.any { it.value.verified }
@@ -393,6 +407,29 @@ class ChatViewModel @Inject constructor(
     }
   }
 
+  /**
+   * F12.pampai.6b2-bis (§ 6.8) · Da quale chat e' nata quella aperta: dalla sua riga e, se la chat di partenza c'e' ancora,
+   * dalla sua (un cambio di nome o la cancellazione si vedono subito).
+   */
+  private val forkOriginFlow = runtime.activeConversationId.flatMapLatest { id ->
+    if (id == null) flowOf(null)
+    else dev.pampa.pampai.core.assistant.db.ForkOrigin.observe(conversations.observeConversation(id), conversations::observeConversation)
+      .survivingDatabaseErrors(null, "ramo $id")
+  }
+
+  /**
+   * Giro 3 (N-E, N-T1) · Il ritorno alla copia: (la copia, la sua chat di partenza), scritto da [openForkOrigin]. Vale solo
+   * finche' la chat aperta e' quella di partenza e la copia c'e' ancora; aprire un'altra chat, o una chat nuova, lo toglie.
+   */
+  private val branchReturn = MutableStateFlow<Pair<Long, Long>?>(null)
+
+  private val returnsToBranchFlow = combine(branchReturn, runtime.activeConversationId) { back, active -> back?.takeIf { it.second == active } }
+    .distinctUntilChanged()
+    .flatMapLatest { back ->
+      if (back == null) flowOf(false)
+      else conversations.observeConversation(back.first).map { it != null }.survivingDatabaseErrors(false, "ritorno al ramo ${back.first}")
+    }
+
   // La riserva passa da qui e non da un flow suo: e' un dettaglio dello stesso menu che mostra
   // chiavi e cataloghi, e `distinctUntilChanged` evita di ricomporre la chat per ogni altra
   // impostazione di PampAI che cambia.
@@ -499,6 +536,8 @@ class ChatViewModel @Inject constructor(
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
+    .combine(forkOriginFlow) { ui, origin -> ui.copy(forkOrigin = origin) }
+    .combine(returnsToBranchFlow) { ui, back -> ui.copy(returnsToBranch = back) }
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatUiState())
 
   val micLevel = runtime.micLevel
@@ -544,39 +583,102 @@ class ChatViewModel @Inject constructor(
    * strada di «Riprova» ([regenerate]: `strictToolExecution` e tutto il resto). Il messaggio fallito e' gia' su disco:
    * l'engine lo chiude prima di pubblicare `Failed`.
    */
-  private fun considerAutoRetry(failed: AssistantState.Failed) {
-    val conversationId = runtime.activeConversationId.value ?: return
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 3) · Una risposta appena fallita qui: prima la frase per TalkBack, con i
+   * servizi gia' al limite per la domanda ([limitedFor]: la stessa frase della bolla), poi il riprovo da solo
+   * ([considerAutoRetry]). Una coroutine sola, cosi' l'ordine resta quello di prima: la frase dell'errore, poi il conto.
+   */
+  private fun onLiveFailed(failed: AssistantState.Failed) {
+    val conversationId = runtime.activeConversationId.value
     val waits = facts.engineWaits
     val asked = facts.confirmationAsked
     val tools = facts.tools.toList()
     val failure = AriaFailures.classify(failed)
-    // Senza un limite da riprovare non serve nemmeno leggere il messaggio.
-    if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
     viewModelScope.launch {
+      // Giro 1 (Opus 6): l'ultima risposta di Aria della conversazione aperta.
+      val last = conversationId?.let { id -> runCatching { conversations.observeMessages(id).first() }.getOrNull() }
+        ?.lastOrNull { it.role == MessageRole.ASSISTANT }
+      announce.tryEmit(AssistantTexts.failure(failure, limitedFor(conversationId, last), inChat = true))
+      if (conversationId != null) considerAutoRetry(conversationId, failure, last, waits, asked, tools)
+    }
+  }
+
+  /**
+   * I servizi gia' al limite per la domanda di [answer]: quelli delle sue versioni ([limitedProviders]) e i cambi di servizio
+   * per un limite del suo passaggio, appena salvato (l'engine chiude la risposta prima di pubblicare `Failed`).
+   */
+  private suspend fun limitedFor(conversationId: Long?, answer: Message?): Set<dev.antigravity.fluidengine.ai.provider.ProviderId> {
+    val question = answer?.parentId ?: return emptySet()
+    val run = conversationId?.let { id -> runCatching { conversations.observeRuns(id).first() }.getOrNull() }
+      ?.filter { it.messageId == answer.id }?.maxByOrNull { it.id }
+    return limitedProviders.value[question].orEmpty() + AssistantTexts.limited(run?.switches.orEmpty())
+  }
+
+  private fun considerAutoRetry(
+    conversationId: Long,
+    failure: dev.pampa.pampai.core.assistant.chat.AriaFailure,
+    last: Message?,
+    waits: Int,
+    asked: Boolean,
+    tools: List<String>,
+  ) {
+    // Senza un limite da riprovare non serve nemmeno guardare il messaggio.
+    if (AutoRetryPolicy.delaySec(failure, waits, acted = false, visible = true, retried = false) == null) return
+    run {
       // Giro 1 (Opus 6): l'ultima risposta di Aria, e solo se e' lei quella fallita. Mai una risposta fallita di prima: il
       // conto partirebbe sotto di lei e «Riprova» aprirebbe un ramo nuovo nella conversazione.
-      val message = runCatching { conversations.observeMessages(conversationId).first() }.getOrNull()
-        ?.lastOrNull { it.role == MessageRole.ASSISTANT }?.takeIf { it.status == MessageStatus.FAILED } ?: return@launch
+      val message = last?.takeIf { it.status == MessageStatus.FAILED } ?: return
       val questionId = message.parentId ?: message.id
       val registry = registryHolder.catalog.value.registry
       val acted = asked || message.receipts.isNotEmpty() || tools.any { registry.find(it)?.isAction == true }
       val visible = chatVisible && runtime.appInForeground && runtime.activeConversationId.value == conversationId
-      val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return@launch
+      val seconds = AutoRetryPolicy.delaySec(failure, waits, acted, visible, retried = questionId in retriedQuestions) ?: return
       // Nel frattempo e' ripartito qualcosa (una domanda nuova, «Riprova»): niente conto.
-      if (runtime.state.value !is AssistantState.Failed) return@launch
+      if (runtime.state.value !is AssistantState.Failed) return
       retryClock.start(message.id, seconds, questionId, onFire = {
         if (chatVisible && runtime.activeConversationId.value == conversationId && !runtime.isBusy) {
           retriedQuestions += questionId
           // Decisione del 10/12: un tick quando Aria riprova.
           emitHaptic(FluidHapticEvent.WaitTick)
-          regenerateNow(message)
+          // F12.pampai.6b2, giro 1 di correzioni (nota 6): se la domanda fallita era una variante di «Rigenera ▾», il riprovo
+          // rifa' la stessa variante sulla stessa risposta d'origine, non «Di nuovo» sulla fallita.
+          val variant = askedVariant?.takeIf { it.questionId == questionId }
+          if (variant != null) regenerateNow(variant.source, rewrite = variant.rewrite) else regenerateNow(message)
         }
       })
-      // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo.
-      emitHaptic(FluidHapticEvent.WaitTick)
+      // Decisione del 10/12: un tick quando l'attesa comincia, nessuno a ogni secondo. D-4 (10/12): non subito dopo l'errore.
+      emitWaitStart()
       // Giro 2 (Sonnet 4, 5): TalkBack lo sente una volta, dopo la frase dell'errore.
       announce.tryEmit(autoRetrySpoken(seconds))
     }
+  }
+
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 6 della verifica della logica) · L'ultima variante di «Rigenera ▾» chiesta:
+   * la domanda, la risposta d'origine e la variante. Se finisce in un limite e parte il riprovo da solo, il riprovo rifa'
+   * **la stessa variante** sulla risposta d'origine (prima mandava «Di nuovo» sulla fallita: arrivava una risposta lunga quanto
+   * la prima, che l'utente non aveva chiesto, e N-15 ne toglieva ogni traccia). «Di nuovo», «Riprova» e «Usa ‹servizio›»
+   * toccati a mano la dimenticano: li' sceglie l'utente, e «Riprova» resta senza varianti (§ 1.2).
+   */
+  private data class AskedVariant(val questionId: Long, val source: Message, val rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite)
+
+  private var askedVariant: AskedVariant? = null
+
+  /** L'orologio dei colpi (monotono), per la regola di D-4: le prove lo cambiano. */
+  internal var hapticClock: () -> Long = android.os.SystemClock::uptimeMillis
+
+  /** Quando e' suonato l'ultimo `Error` ([hapticClock]). */
+  private var lastErrorAt = Long.MIN_VALUE / 2
+
+  /**
+   * F12.pampai.6b2 (D-4 di Alessio, 10/12) · Il tick d'inizio di un'attesa: il conto del riprovo da solo, o un'attesa
+   * dell'engine. **Non suona** se un `Error` e' suonato da meno di [ERROR_QUIET_MS]: l'engine fonde solo i colpi di controllo
+   * (`FluidHapticPatterns.coalescible`), un esito e un tick continuo passano tutti e due, e il vibratore puo' troncare il
+   * primo per suonare il secondo. Un colpo solo, quello d'errore. Il tick di quando Aria riprova resta.
+   */
+  private fun emitWaitStart() {
+    if (hapticClock() - lastErrorAt < ERROR_QUIET_MS) return
+    emitHaptic(FluidHapticEvent.WaitTick)
   }
 
   /**
@@ -596,6 +698,7 @@ class ChatViewModel @Inject constructor(
     private set
 
   private fun emitHaptic(event: FluidHapticEvent) {
+    if (event == FluidHapticEvent.Error) lastErrorAt = hapticClock()
     hapticsEmitted++
     haptic.tryEmit(ReplyEvent(reply.value.id, event))
   }
@@ -696,8 +799,16 @@ class ChatViewModel @Inject constructor(
    * e quella non suona. Ogni «Si'» ricorda le scritture ancora aperte al momento del tocco (fra queste c'e' la sua): se una di
    * loro si chiude, il «Si'» va a lei per prima; un'azione fidata partita dopo il «Si'» non e' fra le candidate e suona.
    * Con due scritture in parallelo nello stesso giro il legame resta un'euristica.
+   *
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 1) · Ogni «Si'» ricorda anche l'ora del tocco ([YesTap.atMillis]): uno
+   * senza candidate (il raccoglitore non aveva ancora visto la sua scrittura) si lega solo a una scrittura **nata prima** del
+   * tocco (`ToolReceipt.createdAtMillis`). Prima si legava alla prossima scrittura qualunque, anche un'azione fidata partita
+   * dopo, e la zittiva.
    */
-  private val pendingYes = ArrayList<Set<String>>()
+  private val pendingYes = ArrayList<YesTap>()
+
+  /** Un «Si'» del foglio: le scritture aperte al momento del tocco e l'ora del tocco (orologio di parete). */
+  private class YesTap(val candidates: Set<String>, val atMillis: Long)
 
   /** Le scritture della risposta viva ancora senza esito, come le ha viste l'ultima volta il raccoglitore delle ricevute. */
   private var openWrites: Set<String> = emptySet()
@@ -725,20 +836,25 @@ class ChatViewModel @Inject constructor(
   private suspend fun limitedByQuestion(runs: List<Run>, parents: HashMap<Long, Message>): Map<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>> {
     // Per ogni domanda le sue versioni che hanno incontrato un limite (o un cambio di servizio per un limite).
     val byQuestion = LinkedHashMap<Long, MutableList<Pair<Run, Message>>>()
+    // Giro 1 di correzioni (nota 7): i limiti del giorno dei tentativi che N-15 ha tolto, salvati sulla risposta riuscita.
+    val droppedDay = HashMap<Long, MutableSet<dev.antigravity.fluidengine.ai.provider.ProviderId>>()
     for (run in runs) {
       val switchedForLimit = run.switches.any { it.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED }
-      if (!switchedForLimit && run.failure == null) continue
+      if (!switchedForLimit && run.failure == null && run.dayLimitedBefore.isEmpty()) continue
       // La risposta del run, per la sua domanda e il suo esito: si legge una volta sola quando e' chiusa.
       val message = parents[run.messageId] ?: runCatching { conversations.message(run.messageId) }.getOrNull()?.also {
         if (it.status == MessageStatus.DONE || it.status == MessageStatus.FAILED || it.status == MessageStatus.CANCELLED) parents[run.messageId] = it
       } ?: continue
       val question = message.parentId ?: continue
+      if (run.dayLimitedBefore.isNotEmpty()) droppedDay.getOrPut(question) { LinkedHashSet() } += run.dayLimitedBefore
+      if (!switchedForLimit && run.failure == null) continue
       byQuestion.getOrPut(question) { ArrayList() } += run to message
     }
     val out = HashMap<Long, Set<dev.antigravity.fluidengine.ai.provider.ProviderId>>()
+    droppedDay.forEach { (question, providers) -> out[question] = providers }
     for ((question, versions) in byQuestion) {
       val latest = versions.maxWith(compareBy<Pair<Run, Message>>({ it.first.startedAtMillis }, { it.first.id })).first
-      val limited = LinkedHashSet<dev.antigravity.fluidengine.ai.provider.ProviderId>()
+      val limited = LinkedHashSet<dev.antigravity.fluidengine.ai.provider.ProviderId>(droppedDay[question].orEmpty())
       for ((run, message) in versions) {
         val recent = run === latest
         if (recent) limited += run.switches.filter { it.reason == dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED }.map { it.from }
@@ -757,8 +873,9 @@ class ChatViewModel @Inject constructor(
    * l'aveva fra le candidate (era aperta al momento del tocco), poi uno senza candidate (il raccoglitore non l'aveva ancora
    * vista aperta).
    */
-  private fun bindYes(operation: String): Boolean {
-    val index = pendingYes.indexOfFirst { operation in it }.takeIf { it >= 0 } ?: pendingYes.indexOfFirst { it.isEmpty() }
+  private fun bindYes(operation: String, createdAtMillis: Long): Boolean {
+    val index = pendingYes.indexOfFirst { operation in it.candidates }.takeIf { it >= 0 }
+      ?: pendingYes.indexOfFirst { it.candidates.isEmpty() && createdAtMillis <= it.atMillis }
     if (index < 0) return false
     pendingYes.removeAt(index)
     return true
@@ -830,7 +947,11 @@ class ChatViewModel @Inject constructor(
             // Il tick «Aria riprova» e' gia' suonato quando la richiesta e' ripartita: il primo stato dopo l'attesa non lo
             // ripete. Un'attesa nuova (il conto che risale) suona sempre: e' anche l'inizio di un'altra attesa.
             val leaving = before is AssistantState.WaitingRateLimit && current !is AssistantState.WaitingRateLimit
-            if (!(leaving && restartTicked)) waitTicks(before, current).forEach { emitHaptic(it) }
+            // D-4: il tick d'inizio di un'attesa (anche il conto che risale) tace subito dopo un errore; quello di Aria che
+            // riprova no.
+            if (!(leaving && restartTicked)) waitTicks(before, current).forEach {
+              if (current is AssistantState.WaitingRateLimit) emitWaitStart() else emitHaptic(it)
+            }
             // L'ultimo secondo dell'attesa: l'engine riprova un secondo dopo senza pubblicare uno stato. Se lo stato e'
             // ancora questo allora, la richiesta e' ripartita: il tick suona li', non col primo testo della risposta.
             restartTicked = false
@@ -841,14 +962,15 @@ class ChatViewModel @Inject constructor(
                 emitHaptic(FluidHapticEvent.WaitTick)
               }
             }
-            announcementFor(before, current, events)?.let { announce.tryEmit(it) }
+            // La frase di un errore la dice `onLiveFailed`, coi servizi al limite della domanda (rilievo 3).
+            if (current !is AssistantState.Failed) announcementFor(before, current, events)?.let { announce.tryEmit(it) }
           }
           first = false
           previousTrack = track
           if (current.isBusy && before?.isBusy != true) pendingYes.clear()
           facts.onState(current)
           if (current.isBusy) retryClock.cancel()
-          if (current is AssistantState.Failed && before?.isBusy == true) considerAutoRetry(current)
+          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current)
           previous = current
         }
     }
@@ -879,7 +1001,7 @@ class ChatViewModel @Inject constructor(
               for (receipt in writes) {
                 val operation = receipt.operationId
                 if (operation in before || operation in closed || !receipt.settled) continue
-                if (settledSeen.add(operation) && bindYes(operation)) {
+                if (settledSeen.add(operation) && bindYes(operation, receipt.createdAtMillis)) {
                   // L'azione di un «Si'»: il colpo l'ha gia' dato il «Si'», qualunque sia l'esito.
                   closed += operation
                   continue
@@ -960,6 +1082,8 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request)
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
+    silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
@@ -1000,6 +1124,10 @@ class ChatViewModel @Inject constructor(
     queuedAdmission.cancel()
     voicePreparation.cancel()
     if (changingConfigurations) retryClock.hold() else retryClock.cancel()
+    // D-3 (10/12): uscendo dall'app o spegnendo lo schermo la lettura si ferma; la rotazione no.
+    if (!changingConfigurations) silenceReading("uscita")
+    // § 2.3 · Un file che si prepara uscendo dalla chat si annulla.
+    if (!changingConfigurations) cancelShare()
   }
 
   /** La chat e' tornata davanti: se c'era una domanda in coda e Aria e' ferma, parte adesso; un conto in pausa riparte. */
@@ -1044,6 +1172,9 @@ class ChatViewModel @Inject constructor(
 
   fun startVoice(hasComposerText: Boolean) {
     if (runtime.isBusy) return
+    // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
+    // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
+    silenceReading("domanda")
     val attached = pendingAttachments.value
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
@@ -1067,7 +1198,192 @@ class ChatViewModel @Inject constructor(
 
   fun cancelVoice() { voicePreparation.cancel(); runtime.cancelListening() }
 
-  fun stopSpeaking() = runtime.stopSpeaking()
+  /** «Zitta» nel campo: la voce si ferma, anche quella di «Leggi ad alta voce». */
+  fun stopSpeaking() {
+    runtime.stopSpeaking()
+    stopReading("campo")
+  }
+
+  // ---- F12.pampai.6b2 (§ 4) · «Leggi ad alta voce» -----------------------------------------------------------------------
+
+  private val readingFlow = MutableStateFlow<Long?>(null)
+
+  /**
+   * L'id della risposta che si sta leggendo ad alta voce, o null. Si mette con «Leggi»; si toglie alla fine della voce, con
+   * «Ferma» (tasto, menu, «Zitta»), con una domanda nuova, «Rigenera» o una variante, aprendo un'altra conversazione, con
+   * «Leggi» su un'altra risposta, uscendo dall'app (D-3; non nella rotazione), o se la voce non parte.
+   */
+  val reading: StateFlow<Long?> = readingFlow
+
+  /** La voce ha gia' parlato per la lettura di adesso: da qui un silenzio lungo vale come fine. */
+  private var readingStarted = false
+  private var readingWatch: kotlinx.coroutines.Job? = null
+  private var readingEnd: kotlinx.coroutines.Job? = null
+
+  /** Quanto aspettare che la voce parta ([READ_START_MS], [READ_START_CLOUD_MS]): le prove lo cambiano. */
+  internal var readingStartWait: suspend (Long) -> Unit = { delay(it) }
+
+  /**
+   * Quanto silenzio dopo una frase vale come fine: fra due frasi la voce del telefono (e piu' ancora quella cloud, che sintetizza
+   * la frase dopo) torna un attimo a «non parla» [O]. Le prove lo cambiano.
+   */
+  internal var readingPause: suspend () -> Unit = { delay(if (runtime.readsWithCloud) READ_END_CLOUD_MS else READ_END_MS) }
+
+  /** Quanto aspettare senza segni della voce prima del paracadute ([READ_STALL_MS]): le prove lo cambiano. */
+  internal var readingStallWait: suspend (Long) -> Unit = { delay(it) }
+  private var readingStall: kotlinx.coroutines.Job? = null
+
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (D-1 del collaudo) · Il paracadute: riparte a ogni segno della voce
+   * (`AssistantRuntime.voiceSigns`, `speaking`); se scade con la lettura ancora aperta, la voce si zittisce, il tasto torna
+   * «Leggi» e il registro dice `fermata motivo=altra`. Nel collaudo la prima lettura dopo l'avvio era rimasta «Ferma» per piu'
+   * di 90 s, senza `fine` ne' `fermata`.
+   */
+  private fun watchReading() {
+    val id = readingFlow.value ?: return
+    readingStall?.cancel()
+    readingStall = viewModelScope.launch {
+      readingStallWait(READ_STALL_MS)
+      if (readingFlow.value == id) {
+        runtime.stopSpeaking()
+        endReading("fermata motivo=altra")
+      }
+    }
+  }
+
+  /** «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto. */
+  fun readAloud(message: Message) {
+    stopReading("altra")
+    val read = runtime.readAloud(message.text)
+    readingFlow.value = message.id
+    readingStarted = false
+    AriaVoiceLog.log("inizio risposta=${message.id} frasi=${read.sentences.size} codice_saltato=${read.codeBlocks}")
+    watchReading()
+    val wait = if (runtime.readsWithCloud) READ_START_CLOUD_MS else READ_START_MS
+    readingWatch = viewModelScope.launch {
+      readingStartWait(wait)
+      // La voce non e' partita (il motore che non si accende, la rete che non risponde): il tasto torna «Leggi».
+      if (!readingStarted && readingFlow.value == message.id) endReading("fermata motivo=altra")
+    }
+  }
+
+  /** «Ferma la lettura», dal tasto o dal menu. */
+  fun stopReading() {
+    if (readingFlow.value == null) return
+    runtime.stopSpeaking()
+    stopReading("tasto")
+  }
+
+  private fun stopReading(reason: String) {
+    if (readingFlow.value == null) return
+    endReading("fermata motivo=$reason")
+  }
+
+  private fun endReading(line: String) {
+    readingWatch?.cancel()
+    readingWatch = null
+    readingStall?.cancel()
+    readingStall = null
+    readingEnd?.cancel()
+    readingEnd = null
+    readingFlow.value = null
+    readingStarted = false
+    AriaVoiceLog.log(line)
+  }
+
+  init {
+    // F12.pampai.6b2 (§ 4.2) · La fine di «Leggi»: la voce ha parlato e poi tace per un po' (fra due frasi torna un attimo
+    // muta, e quel silenzio breve non e' la fine).
+    viewModelScope.launch {
+      // Giro 1 di correzioni (D-1): ogni segno della voce rimanda il paracadute.
+      runtime.voiceSigns.collect { if (readingFlow.value != null) watchReading() }
+    }
+    viewModelScope.launch {
+      runtime.speaking.collect { speaking ->
+        if (readingFlow.value == null) return@collect
+        watchReading()
+        if (speaking) {
+          readingStarted = true
+          readingEnd?.cancel()
+          readingEnd = null
+        } else if (readingStarted) {
+          readingEnd?.cancel()
+          readingEnd = launch {
+            readingPause()
+            if (readingFlow.value != null && !runtime.speaking.value) endReading("fine")
+          }
+        }
+      }
+    }
+  }
+
+  // ---- F12.pampai.6b2 (§ 2.3–2.5, D-1) · «Condividi»: la chat intera come file Markdown --------------------------------
+
+  /** Il file della chat pronto per il selettore di Android: lo apre la pagina, che ha l'attivita'. */
+  internal data class SharedChat(val file: java.io.File, val title: String)
+
+  private val sharingFlow = MutableStateFlow(false)
+
+  /** Vero mentre il file si prepara: il tasto «Condividi» e' spento (un secondo tocco non apre due selettori). */
+  val sharing: StateFlow<Boolean> = sharingFlow
+
+  /**
+   * I file pronti per il selettore, uno per «Condividi». Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica):
+   * un canale e non un `SharedFlow` senza `replay`. Se il file e' pronto mentre l'attivita' si ricrea (una rotazione), nessuno
+   * raccoglie: col `SharedFlow` il selettore non si apriva e il tasto tornava acceso senza dire niente; col canale il file
+   * aspetta la pagina nuova, che lo apre. Lo legge una pagina sola alla volta.
+   */
+  private val shareChannel = kotlinx.coroutines.channels.Channel<SharedChat>(kotlinx.coroutines.channels.Channel.BUFFERED)
+  internal val shareRequests: kotlinx.coroutines.flow.Flow<SharedChat> = shareChannel.receiveAsFlow()
+  private var shareJob: kotlinx.coroutines.Job? = null
+
+  /** I file della chat condivisa (le prove ne mettono uno loro). */
+  internal var shareFiles: dev.pampa.pampai.core.assistant.chat.ChatShareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+
+  /**
+   * «Condividi»: la chat aperta, **tutta**, come file Markdown ([dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport]):
+   * la versione che si vede (`observeMessages`, come la lista), scritta su IO in una cartella sua della cache. Qualunque sia
+   * la risposta da cui la si tocca. Si annulla uscendo dalla chat (la cartella a meta' non resta).
+   */
+  fun shareChat() {
+    if (sharingFlow.value) return
+    val id = runtime.activeConversationId.value ?: return
+    sharingFlow.value = true
+    shareJob = viewModelScope.launch {
+      try {
+        val conversation = conversations.conversation(id) ?: return@launch
+        val messages = conversations.observeMessages(id).first()
+        val job = coroutineContext[kotlinx.coroutines.Job]
+        // F12.pampai.6b2-bis (§ 2.3, D-5) · «Continuata da», anche a chat di partenza cancellata.
+        val origin = dev.pampa.pampai.core.assistant.db.ForkOrigin.of(conversation) { conversations.conversation(it) }
+        val header = dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.Header(conversation.title, wallClock(), conversation.temporary, forkedFrom = origin?.title)
+        val written = withContext(Dispatchers.IO) { shareFiles.write(id, header, messages, keepGoing = { job?.isActive != false }) }
+        if (written == null) {
+          if (job?.isActive != false) notices.tryEmit("Non sono riuscita a preparare il file della chat.")
+          return@launch
+        }
+        // § 2.5 · La pulizia un'ora dopo, per quando l'app non si riapre.
+        runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(context) }
+        if (written.truncated) notices.tryEmit("La chat è troppo lunga: il file si ferma a 5 MB.")
+        shareChannel.trySend(SharedChat(written.file, dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.title(conversation.title)))
+      } finally {
+        sharingFlow.value = false
+        shareJob = null
+      }
+    }
+  }
+
+  private fun cancelShare() {
+    shareJob?.cancel()
+    shareJob = null
+  }
+
+  /** La voce si ferma per un'uscita dalla lettura che non passa dal runtime (un'altra conversazione, l'app che va dietro). */
+  private fun silenceReading(reason: String) {
+    if (readingFlow.value == null) return
+    runtime.stopSpeaking()
+    stopReading(reason)
+  }
 
   fun cancel() {
     val preparing = preparingVoice.value
@@ -1081,7 +1397,7 @@ class ChatViewModel @Inject constructor(
 
   /** Il «Si'» o il «No» del foglio della conferma: `ActionConfirmed` o `Reject`, come l'overlay dell'engine. */
   fun resolve(id: Long, confirmed: Boolean) {
-    if (confirmed) pendingYes += openWrites
+    if (confirmed) pendingYes += YesTap(openWrites, wallClock())
     emitHaptic(if (confirmed) FluidHapticEvent.ActionConfirmed else FluidHapticEvent.Reject)
     runtime.resolveConfirmation(id, confirmed)
   }
@@ -1195,7 +1511,10 @@ class ChatViewModel @Inject constructor(
   private fun selectedPolicy(id: Long?) = handoffPolicy?.takeIf { it.first == id }?.second ?: runtime.modelSelection.state.value.selected(id)
 
   fun newConversation() {
+    branchReturn.value = null
     retryClock.cancel()
+    silenceReading("altra")
+    cancelShare()
     // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato, quindi non torna.
     tipAnchor.value = null
     val previousId = runtime.activeConversationId.value
@@ -1221,9 +1540,19 @@ class ChatViewModel @Inject constructor(
     temporaryNext.value = true
   }
 
-  fun open(conversationId: Long) {
+  fun open(conversationId: Long) = openConversation(conversationId, keep = null)
+
+  /**
+   * [open], e F12.pampai.6b2-bis (§ 6.6): con [keep] la copia temporanea appena nata con «Nuova chat da qui», che lasciare la
+   * chat di partenza non deve buttare con le altre temporanee. Solo [newChatFromHere] la passa.
+   */
+  private fun openConversation(conversationId: Long, keep: Long?) {
+    // Giro 3 (N-E) · Ogni apertura toglie il ritorno alla copia; [openForkOrigin] lo rimette dopo.
+    branchReturn.value = null
     if (conversationId != runtime.activeConversationId.value) {
       retryClock.cancel()
+      silenceReading("altra")
+      cancelShare()
       // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
       tipAnchor.value = null
     }
@@ -1238,10 +1567,86 @@ class ChatViewModel @Inject constructor(
       leaveCurrent()
       previousId?.let(engine::closeConversation)
       temporaryNext.value = false
-      dropTemporary()
+      dropTemporary(keep)
     }
     runtime.selectConversation(conversationId)
     runtime.reset()
+  }
+
+  /**
+   * Giro 3 (N-E, N-T1) · Il segno del ramo (o la riga in cima alla conversazione): apre la chat di partenza della copia aperta,
+   * e Indietro da li' torna alla copia ([backToBranch]). Niente se la chat di partenza e' stata cancellata (D-5).
+   *
+   * La navigazione delle chat di oggi non ha una pagina per chat: la chat e' una sola rotta (`Routes.Home` in `PampaiRoot`) che
+   * cambia conversazione nel ViewModel, e «Conversazioni» e' la pagina sopra. Il ritorno quindi non e' una voce della pila di
+   * navigazione: e' un passo solo, ricordato qui, che vale finche' si resta sulla chat di partenza.
+   */
+  fun openForkOrigin() {
+    val copy = runtime.activeConversationId.value ?: return
+    val origin = state.value.forkOrigin?.id ?: return
+    openConversation(origin, keep = null)
+    branchReturn.value = copy to origin
+  }
+
+  /** Giro 3 (N-E) · Indietro dalla chat di partenza: si torna alla copia. Falso (e niente) se non c'e' un ritorno valido. */
+  fun backToBranch(): Boolean {
+    val (copy, origin) = branchReturn.value ?: return false
+    if (runtime.activeConversationId.value != origin || !state.value.returnsToBranch) {
+      branchReturn.value = null
+      return false
+    }
+    openConversation(copy, keep = null)
+    return true
+  }
+
+  /** F12.pampai.6b2-bis (§ 6.7) · «Nuova chat da qui» in corso: un secondo tocco non fa una seconda copia, e la voce e' spenta. */
+  private val copyingFlow = MutableStateFlow(false)
+  val copying: StateFlow<Boolean> = copyingFlow.asStateFlow()
+
+  /**
+   * F12.pampai.6b2-bis (§§ 6.1, 6.7) · **«Nuova chat da qui»**: una chat nuova col ramo mostrato fino a [message] compresa
+   * (`ConversationsRepository.copyBranch`), che si apre al posto di questa col campo vuoto e la notifica «Nuova chat: riparti
+   * da qui.» (e quanti allegati non c'erano piu'). Solo su una risposta riuscita e non mentre Aria lavora su questa
+   * conversazione; una copia alla volta ([copying]). Se non riesce si resta qui, con la notifica dello spazio o quella
+   * generale.
+   */
+  fun newChatFromHere(message: Message) {
+    if (copyingFlow.value) return
+    val id = runtime.activeConversationId.value ?: return
+    if (message.conversationId != id || message.role != MessageRole.ASSISTANT || message.status != MessageStatus.DONE) return
+    if (state.value.live?.isBusy == true) return
+    copyingFlow.value = true
+    viewModelScope.launch {
+      try {
+        when (val result = conversations.copyBranch(id, message.id, wallClock())) {
+          is dev.pampa.pampai.core.assistant.db.CopyResult.Copied -> {
+            // Giro 2 · Il modello scelto per la chat di partenza passa alla copia (le chiavi `chat.‹id›` di sempre); se non
+            // ce n'e' uno, niente. Un errore qui non toglie la copia: si apre col modello di serie.
+            try {
+              runtime.modelSelection.copyChoice(id, result.conversationId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+              throw e
+            } catch (ignored: Exception) {
+            }
+            // Se nel frattempo si e' andati altrove, la copia c'e' (nel cassetto) ma non si strappa via chi e' altrove. Giro 2
+            // (verifica 3, nota 3): nemmeno se intanto e' partita una domanda qui, perche' la risposta arriva in questa chat.
+            // In tutti e due i casi la notifica dice che la chat nuova e' pronta fra le chat.
+            val opened = runtime.activeConversationId.value == id && state.value.live?.isBusy != true
+            if (opened) openConversation(result.conversationId, keep = result.conversationId)
+            notices.tryEmit(newChatNotice(result.missingAttachments, opened))
+          }
+          is dev.pampa.pampai.core.assistant.db.CopyResult.Failed -> notices.tryEmit(
+            if (result.reason == dev.pampa.pampai.core.assistant.db.CopyFailure.SPACE) NEW_CHAT_NO_SPACE else NEW_CHAT_FAILED,
+          )
+        }
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        notices.tryEmit(NEW_CHAT_FAILED)
+      } finally {
+        copyingFlow.value = false
+      }
+    }
   }
 
   /**
@@ -1272,8 +1677,8 @@ class ChatViewModel @Inject constructor(
    * appena aperta non e' temporanea. Chi chiude l'app e' coperto da [onCleared] e, se il processo
    * muore, dalla pulizia all'avvio in `AssistantRuntime`.
    */
-  private fun dropTemporary() {
-    viewModelScope.launch { engine.dropTemporary() }
+  private fun dropTemporary(keep: Long? = null) {
+    viewModelScope.launch { engine.dropTemporary(keep) }
   }
 
   override fun onCleared() {
@@ -1338,6 +1743,7 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request)
     if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    silenceReading("domanda")
     return true
   }
 
@@ -1349,13 +1755,19 @@ class ChatViewModel @Inject constructor(
    * impostazioni: altrimenti la domanda difficile rigenerata "con Gemini" andrebbe al modello
    * profondo di default, non a quello che l'utente ha scelto.
    */
-  fun regenerate(message: Message, override: ProviderOverride? = null): kotlinx.coroutines.Job {
+  fun regenerate(message: Message, override: ProviderOverride? = null, rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite? = null): kotlinx.coroutines.Job {
     // Un tocco su «Riprova» (o «Rigenera», «Usa ‹servizio›») ferma il conto del riprovo da solo: parte adesso.
     retryClock.cancel()
-    return regenerateNow(message, override)
+    // Giro 1 di correzioni (nota 6): la variante chiesta, per il riprovo da solo; ogni altra scelta la dimentica.
+    askedVariant = rewrite?.let { variant ->
+      message.parentId?.takeIf { message.role == MessageRole.ASSISTANT }?.let { AskedVariant(it, message, variant) }
+    }
+    // § 4.2 · «Rigenera» o una variante ferma «Leggi».
+    silenceReading("domanda")
+    return regenerateNow(message, override, rewrite)
   }
 
-  private fun regenerateNow(message: Message, override: ProviderOverride? = null) = viewModelScope.launch {
+  private fun regenerateNow(message: Message, override: ProviderOverride? = null, rewrite: dev.pampa.pampai.core.assistant.runtime.AnswerRewrite? = null) = viewModelScope.launch {
     val epoch = textPreparationGeneration
     val generation = runtime.requestGeneration
     if (message.conversationId != runtime.activeConversationId.value) return@launch
@@ -1382,6 +1794,8 @@ class ChatViewModel @Inject constructor(
       retryResearch = override == null && message.role == MessageRole.ASSISTANT && message.status != MessageStatus.DONE,
       source = if (sharedOrigin) SOURCE_SHARE else SOURCE_APP,
       shareConfirmed = false,
+      // F12.pampai.6b2 (§ 5.2): la variante e' solo una riga nel contesto in coda; il resto e' «Rigenera» di sempre.
+      rewrite = rewrite?.takeIf { message.role == MessageRole.ASSISTANT },
     )
     try {
       SendAdmission(engine::preflight).dispatch(request, {
@@ -1428,9 +1842,11 @@ class ChatViewModel @Inject constructor(
     val resolver = context.contentResolver
     // Un provider che lancia (permesso revocato, URI scaduto) non deve far cadere la chat.
     val mime = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
-    val name = runCatching {
+    // Giro 1 di correzioni (nota 8): senza `DISPLAY_NAME` l'ultimo pezzo dell'Uri puo' essere un percorso
+    // (`primary:Download/Ricette/dispensa.jpg`): ne resta solo il nome, o «allegato».
+    val name = AttachmentFiles.shownName(uri, runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    }.getOrNull() ?: uri.lastPathSegment ?: "allegato"
+    }.getOrNull())
     val size = runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null }
     }.getOrNull()
@@ -1472,7 +1888,9 @@ class ChatViewModel @Inject constructor(
     internal fun waitTicks(before: AssistantState?, current: AssistantState): List<FluidHapticEvent> = when {
       current is AssistantState.WaitingRateLimit && before !is AssistantState.WaitingRateLimit -> listOf(FluidHapticEvent.WaitTick)
       // Giro 2 (Opus 2): il conto che riparte piu' in alto e' un'attesa nuova dopo un riprovo andato a vuoto (l'engine non
-      // pubblica uno stato quando riprova). Un tick solo vale per tutte e due: Aria riprova, e comincia ad aspettare di nuovo.
+      // pubblica uno stato quando riprova). F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 2): la ripresa ha gia' il suo tick
+      // (`restartTick`, un secondo dopo `WaitingRateLimit(…, 1)`), quindi dopo una ripresa gia' suonata questo e' l'inizio di
+      // un'altra attesa: un tick. Senza ripresa suonata (l'engine che riparte prima del secondo) e' il tick solo dei due.
       // E' la stessa regola di `LiveQuestionFacts` e di `WaitSpeech`.
       current is AssistantState.WaitingRateLimit && before is AssistantState.WaitingRateLimit &&
         current.secondsLeft > before.secondsLeft -> listOf(FluidHapticEvent.WaitTick)
@@ -1490,6 +1908,28 @@ class ChatViewModel @Inject constructor(
       current is AssistantState.Failed && before?.isBusy == true -> AssistantTexts.failure(AriaFailures.classify(current), inChat = true)
       else -> null
     }
+
+    /** F12.pampai.6b2 (§ 4.2) · Quanto si aspetta che la voce del telefono parta, prima di rimettere «Leggi» [O]. */
+    internal const val READ_START_MS = 5_000L
+
+    /** Lo stesso con la voce cloud, che sintetizza dalla rete [O]. */
+    internal const val READ_START_CLOUD_MS = 15_000L
+
+    /** Il silenzio dopo una frase che vale come fine della lettura, con la voce del telefono [O]. */
+    internal const val READ_END_MS = 1_500L
+
+    /** Lo stesso con la voce cloud: la frase dopo si sintetizza in al piu' 4 s (`AriaSpeaker.CLOUD_TIMEOUT_MILLIS`) [O]. */
+    internal const val READ_END_CLOUD_MS = 4_500L
+
+    /**
+     * Giro 1 di correzioni (D-1) · Il paracadute di «Leggi»: se per tanto la voce non da' segni (nessuna frase che comincia o
+     * finisce, nessun cambio di «sta parlando»), la lettura e' finita per forza [O]. 30 s sono una frase di una settantina di
+     * parole senza un punto ne' un a capo: le risposte di Aria non ne hanno; la voce cloud ha in piu' al piu' 4 s di sintesi.
+     */
+    internal const val READ_STALL_MS = 30_000L
+
+    /** D-4 (10/12) · Per quanto, dopo un `Error`, il tick d'inizio di un'attesa non suona. */
+    internal const val ERROR_QUIET_MS = 300L
 
     /** Gli esiti di una scrittura riuscita (`ToolOutcome`). */
     private val DoneOutcomes = setOf(dev.antigravity.fluidengine.ai.tools.ToolOutcome.COMPLETED, dev.antigravity.fluidengine.ai.tools.ToolOutcome.ACCEPTED)
@@ -1511,3 +1951,20 @@ class ChatViewModel @Inject constructor(
     }
   }
 }
+
+/** F12.pampai.6b2-bis (§ 6.7) · La notifica della chat nuova di «Nuova chat da qui», con gli allegati che non c'erano piu'. */
+internal fun newChatNotice(missingAttachments: Int, opened: Boolean = true): String {
+  val head = if (opened) NEW_CHAT_NOTICE else NEW_CHAT_READY
+  return when (missingAttachments) {
+    0 -> head
+    1 -> "$head 1 allegato non c'era più."
+    else -> "$head $missingAttachments allegati non c'erano più."
+  }
+}
+
+internal const val NEW_CHAT_NOTICE = "Nuova chat: riparti da qui."
+
+/** Giro 2 (verifica 3, nota 3) · La copia e' fatta ma la pagina non la apre (Aria lavora qui, o si e' andati altrove). */
+internal const val NEW_CHAT_READY = "La chat nuova è pronta: la trovi fra le chat."
+internal const val NEW_CHAT_NO_SPACE = "Non c'è abbastanza spazio per la chat nuova."
+internal const val NEW_CHAT_FAILED = "Non sono riuscita a fare la chat nuova."

@@ -277,4 +277,97 @@ class ConversationsTreeRepositoryTest {
     assertEquals(before, db.messages().listByConversation(c).size)
     assertTrue(File(context.filesDir, "attachments").listFiles().orEmpty().isEmpty())
   }
+
+  /**
+   * F12.pampai.6b2 (N-15) · Una risposta fallita senza testo, poi «Riprova» riuscito: il tentativo fallito non e' una
+   * versione, e la risposta si mostra senza frecce (prima «2/2»). Anche due tentativi falliti di fila se ne vanno insieme.
+   */
+  @Test fun failedEmptyAttemptIsNoVersion() = runBlocking {
+    val c = repo.createConversation("riprova", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, first.assistantId, tick(), tick(), "error", "429")
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    repo.fail(second.assistantId, FailureKind.NETWORK, "")
+    val third = ask(c, "", Anchor.Regenerate(second.assistantId))
+    assertEquals(listOf(first.assistantId, second.assistantId).sorted(), repo.dropEmptyFailedSiblings(c, third.assistantId).sorted())
+    val path = shown(c)
+    assertEquals(listOf("domanda", "risposta a "), path.map { it.text })
+    assertNull("nessuna freccia", path.last().version)
+    assertTrue(db.runs().listByConversation(c).none { it.messageId == first.assistantId })
+  }
+
+  /** F12.pampai.6b2 (N-15) · Restano: un tentativo con del testo, uno con una scrittura nel registro, e niente se e' fallita. */
+  @Test fun attemptsWithTextOrWriteStay() = runBlocking {
+    val c = repo.createConversation("restano", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.NETWORK, "mezza risposta")
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    val ledger = dev.pampa.pampai.core.assistant.receipts.OperationLedger(db)
+    val call = dev.antigravity.fluidengine.ai.provider.ToolCall("uno", "sveglia_imposta", kotlinx.serialization.json.buildJsonObject {})
+    ledger.attempt(c, second.questionId.toString(), second.assistantId, { true }).prepare(call)
+    repo.fail(second.assistantId, FailureKind.NETWORK, null)
+    val retry = ask(c, "", Anchor.Regenerate(second.assistantId), answer = null)
+    repo.fail(retry.assistantId, FailureKind.NETWORK, null)
+    assertTrue("una risposta fallita non toglie niente", repo.dropEmptyFailedSiblings(c, retry.assistantId).isEmpty())
+    val done = ask(c, "", Anchor.Regenerate(retry.assistantId))
+    assertEquals(listOf(retry.assistantId), repo.dropEmptyFailedSiblings(c, done.assistantId))
+    assertEquals("2 versioni restano: il testo a meta' e la scrittura, piu' la riuscita", 3, shown(c).last().version?.count)
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 7) · Un tentativo tolto se ne va coi **file** dei suoi allegati, non solo con le righe; e il suo
+   * limite del giorno (Groq, «requests per day») resta sulla corsa della risposta riuscita, dove lo legge «Usa ‹servizio›».
+   * Un limite al minuto no: passa.
+   */
+  @Test fun droppedAttemptKeepsDayLimitOnly() = runBlocking {
+    val c = repo.createConversation("limite", tick())
+    val first = ask(c, "domanda", answer = null)
+    repo.fail(first.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, first.assistantId, tick(), tick(), "failed", "429",
+      failure = FailureDetail(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED, 429,
+        "Rate limit reached for model `modello-di-prova` on requests per day (RPD): Limit 1000, Used 1000, Requested 1."))
+    val file = File(context.filesDir, "attachments/tentativo-inventato.png").apply { parentFile!!.mkdirs(); writeBytes(byteArrayOf(1, 2, 3)) }
+    db.attachments().insert(AttachmentEntity(messageId = first.assistantId, kind = AttachmentKind.IMAGE.name, mime = "image/png", name = "tentativo.png", path = file.path, bytes = 3))
+    val second = ask(c, "", Anchor.Regenerate(first.assistantId), answer = null)
+    repo.fail(second.assistantId, FailureKind.RATE_LIMITED, null)
+    repo.addFailedRun(c, second.assistantId, tick(), tick(), "failed", "429",
+      failure = FailureDetail(dev.antigravity.fluidengine.ai.provider.ProviderId.OPENROUTER, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED, 429,
+        "Rate limit exceeded: free-models-per-min."))
+    val done = ask(c, "", Anchor.Regenerate(second.assistantId))
+    repo.addFailedRun(c, done.assistantId, tick(), tick(), "ok", null)
+    assertEquals(2, repo.dropEmptyFailedSiblings(c, done.assistantId).size)
+    assertFalse("il file del tentativo tolto", file.exists())
+    assertTrue(db.attachments().listByMessages(listOf(first.assistantId)).isEmpty())
+    val kept = repo.observeRuns(c).first().single { it.messageId == done.assistantId }
+    assertEquals("il limite del giorno resta, quello al minuto no", listOf(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ), kept.dayLimitedBefore)
+  }
+
+  /**
+   * Giro 1 di correzioni (rilievo 4) · Il testo da riscrivere con una variante ([ConversationsRepository.rewriteSourceOf]):
+   * c'e' per una risposta riuscita qualunque, **non** per un turno privato o di ricerca, uno scambio col sigillo, una risposta
+   * non riuscita o di un'altra conversazione. Se una di queste righe si toglie, la prova cade.
+   */
+  @Test fun rewriteSourceSkipsPrivateAndFenced() = runBlocking {
+    val c = repo.createConversation("varianti", tick())
+    val plain = ask(c, "uno")
+    assertEquals("risposta a uno", repo.rewriteSourceOf(c, plain.assistantId))
+    listOf("private", "research", "privacy_invalidated").forEach { outcome ->
+      val turn = ask(c, outcome)
+      repo.addFailedRun(c, turn.assistantId, tick(), tick(), outcome, null)
+      assertNull("turno $outcome", repo.rewriteSourceOf(c, turn.assistantId))
+    }
+    val fenced = ask(c, "sigillo")
+    db.exchangeRecords().upsert(ExchangeRecordEntity(fenced.assistantId, c, null, "sigillo-inventato"))
+    assertNull("scambio col sigillo", repo.rewriteSourceOf(c, fenced.assistantId))
+    val stopped = ask(c, "fermata", answer = null)
+    repo.cancel(stopped.assistantId, "mezza risposta")
+    assertNull("risposta fermata", repo.rewriteSourceOf(c, stopped.assistantId))
+    val failed = ask(c, "fallita", answer = null)
+    repo.fail(failed.assistantId, FailureKind.NETWORK, "mezza risposta")
+    assertNull("risposta fallita", repo.rewriteSourceOf(c, failed.assistantId))
+    val other = repo.createConversation("altra", tick())
+    assertNull("un'altra conversazione", repo.rewriteSourceOf(other, plain.assistantId))
+    assertNull("la domanda non e' una risposta", repo.rewriteSourceOf(c, plain.questionId))
+  }
 }

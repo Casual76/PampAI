@@ -22,6 +22,27 @@ internal object AttachmentFiles {
     return FileProvider.getUriForFile(context, authority(context), file)
   }
 
+  /**
+   * Il nome con cui un allegato si mostra: `DISPLAY_NAME` del fornitore se e' un nome vero, altrimenti il ripiego di sempre
+   * (giro 1 di correzioni, nota 8: l'ultimo pezzo dell'Uri senza percorso, o «allegato»).
+   *
+   * Giro 3 (N-F) · Il selettore di foto di Android (`content://media/picker/…/media/234`, anche `picker_get_content`) **non dice
+   * il nome del file**: per riservatezza al suo posto mette l'id e l'estensione del tipo («234.png»). E' quello che il
+   * collaudo ha visto. Quel numero non e' un nome: vale come nessun nome, e il ripiego e' «allegato» (l'ultimo pezzo dell'Uri
+   * li' e' di nuovo il numero). Il nome vero non lo da' nessuna colonna del selettore; lo darebbe solo il selettore dei
+   * documenti, che non e' «Foto».
+   */
+  fun shownName(uri: Uri, displayName: String?): String {
+    val name = displayName?.trim()?.takeIf { it.isNotEmpty() }
+    val last = uri.lastPathSegment.orEmpty()
+    if (isPhotoPicker(uri)) return name?.takeUnless { it.substringBeforeLast('.') == last } ?: dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.UNNAMED_ATTACHMENT
+    return name ?: dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.attachmentName(last)
+  }
+
+  /** Un Uri del selettore di foto di Android: `content://media/picker…/…`. */
+  private fun isPhotoPicker(uri: Uri): Boolean =
+    uri.scheme == "content" && uri.authority == android.provider.MediaStore.AUTHORITY && uri.pathSegments.firstOrNull()?.startsWith("picker") == true
+
   /** Apre un allegato salvato con l'app che lo sa mostrare (un PDF, un testo). */
   fun open(context: Context, attachment: Attachment) {
     val file = File(attachment.path)

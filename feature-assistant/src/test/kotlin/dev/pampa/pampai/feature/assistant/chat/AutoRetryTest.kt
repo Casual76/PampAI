@@ -218,6 +218,44 @@ class AutoRetryTest {
     assertEquals(Anchor.Regenerate(11), f.submitted.single().anchor)
   }
 
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 6 della logica) · «Più breve» finisce in un limite al minuto: il riprovo da solo
+   * rifa' **la stessa variante** sulla stessa risposta d'origine (prima rifaceva «Di nuovo» sulla fallita). «Riprova» toccato
+   * a mano resta senza variante (§ 1.2), e un «Di nuovo» dopo fa dimenticare la variante.
+   */
+  @Test
+  fun variantRetryKeepsTheVariant() = runBlocking {
+    val f = ChatVmFixture(context)
+    val origin = ChatVmFixture.answer(11, parentId = 10, text = "Per quattro persone ti servono 400 g di spaghetti e 6 uova.")
+    f.messages.value = listOf(ChatVmFixture.question(10), origin)
+    f.vm.autoRetryPause = { seconds.receive() }
+    f.vm.onChatVisible()
+    f.vm.regenerate(origin, rewrite = dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.SHORTER).join()
+    // La variante e' fallita: la fallita e' l'ultima risposta del ramo.
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(12, parentId = 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED))
+    fail(f, limit(75))
+    tick(75)
+    withTimeout(2_000) { while (f.submitted.size < 2) kotlinx.coroutines.delay(5) }
+    val retry = f.submitted[1]
+    assertEquals("sulla risposta d'origine", Anchor.Regenerate(11), retry.anchor)
+    assertEquals(dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.SHORTER, retry.rewrite)
+    assertEquals("la stessa politica del modello", f.submitted[0].modelPolicy, retry.modelPolicy)
+
+    // «Di nuovo» dopo: la variante e' dimenticata, e il suo riprovo da solo e' «Riprova» di sempre.
+    val g = ChatVmFixture(context)
+    g.messages.value = listOf(ChatVmFixture.question(10), origin)
+    g.vm.autoRetryPause = { seconds.receive() }
+    g.vm.onChatVisible()
+    g.vm.regenerate(origin, rewrite = dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.SHORTER).join()
+    g.vm.regenerate(origin).join()
+    g.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(13, parentId = 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED))
+    fail(g, limit(75))
+    tick(75)
+    withTimeout(2_000) { while (g.submitted.size < 3) kotlinx.coroutines.delay(5) }
+    assertEquals(Anchor.Regenerate(13), g.submitted[2].anchor)
+    assertNull(g.submitted[2].rewrite)
+  }
+
   /** Giro 1 (Opus 1, Sonnet 1) · Ruotare il tablet a meta' conto: il conto resta, riparte da dov'era, e a zero riprova. */
   @Test
   fun rotationKeepsTheCountdown() = runBlocking {

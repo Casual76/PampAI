@@ -157,6 +157,35 @@ class FreshStartTest {
     assertSameGroup(damaged, "dopo il riavvio")
   }
 
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (rilievo 4) · Col passaggio a un archivio nuovo se ne vanno anche i file delle chat
+   * condivise (`ChatShareFiles.deleteAll`, collegato nel costruttore di Hilt): le chat di prima non sono piu' nell'archivio in
+   * uso. Le uscite dell'engine restano. Senza la scelta («Ricomincia» rifiutato) non si tocca niente.
+   */
+  @Test
+  fun `archivio nuovo - via i file condivisi`() = runBlocking {
+    val shared = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+    shared.deleteAll()
+    val chatFolder = File(shared.root(), "${dev.pampa.pampai.core.assistant.chat.ChatShareFiles.PREFIX}inventata").apply { mkdirs(); File(this, "Chat.md").writeText("# Chat") }
+    val engineFolder = File(shared.root(), "abc123def456").apply { mkdirs(); File(this, "foto.png").writeText("x") }
+    val ready = DataStartup(setOf(DatabaseStartupStep(Database(DatabaseRecovery(context)))), FileDataStartupMarks(context), context)
+    assertEquals(DataStartupState.Ready, ready.ensureStarted())
+    assertNotNull("senza fallimento niente cambia", FreshStart(context, DatabaseRecovery(context), ready).confirm("per sbaglio (inventato)"))
+    assertTrue("rifiutato: la cartella resta", chatFolder.exists())
+
+    // L'archivio si rovina; la persona sceglie di ricominciare.
+    opened.forEach { runCatching { it.close() } }
+    RandomAccessFile(file, "rw").use { it.write(ByteArray(100)) }
+    val recovery = DatabaseRecovery(context)
+    val startup = DataStartup(setOf(DatabaseStartupStep(Database(recovery))), FileDataStartupMarks(context), context)
+    assertTrue(startup.ensureStarted() is DataStartupState.Failed)
+    assertNull(FreshStart(context, recovery, startup).confirm("rovinato (inventato)"))
+    assertFalse("i file delle chat condivise se ne vanno", chatFolder.exists())
+    assertTrue("le uscite dell'engine restano", engineFolder.exists())
+    shared.root().deleteRecursively()
+    Unit
+  }
+
   /** Con l'archivio aperto «Ricomincia» non fa niente: e' una scelta solo della pagina del fallimento. */
   @Test
   fun `ricomincia senza fallimento - niente cambia`() = runBlocking {

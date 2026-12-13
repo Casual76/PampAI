@@ -67,8 +67,17 @@ class ChatHapticsTest {
 
   private fun fixtures() = listOf(ChatVmFixture(context), ChatVmFixture(context, conversationId = null))
 
+  /**
+   * F12.pampai.6b2 (D-4) · Un orologio dei colpi che avanza di un secondo a ogni lettura: ogni `Error` e' «vecchio» quando
+   * arriva il tick dopo. Robolectric tiene fermo `SystemClock`, e le prove che non parlano di D-4 vogliono i tick di prima.
+   */
+  private fun ChatVmFixture.ticking() = apply {
+    var now = 0L
+    vm.hapticClock = { now += 1_000L; now }
+  }
+
   @Test
-  fun everyMomentLeavesItsEventOnce() = fixtures().forEach { f ->
+  fun everyMomentLeavesItsEventOnce() = fixtures().map { it.ticking() }.forEach { f ->
     val events = record(f)
     f.runtimeState.value = working()
     f.runtimeState.value = answering("Ciao")
@@ -153,25 +162,111 @@ class ChatHapticsTest {
     }
   }
 
-  /** Decisione del 10/12: il conto del riprovo da solo da' un tick quando comincia e uno quando Aria riprova, non a ogni secondo. */
+  /**
+   * Decisione del 10/12: il conto del riprovo da solo da' un tick quando comincia e uno quando Aria riprova, non a ogni secondo.
+   * F12.pampai.6b2 (D-4 di Alessio, 10/12): con l'`Error` appena suonato (meno di 300 ms) il tick d'inizio si salta, un colpo
+   * solo; resta quello di quando Aria riprova. Con l'`Error` piu' vecchio, i due tick come prima.
+   */
   @Test
   fun autoRetryTicksAtStartAndRetry() {
-    val f = ChatVmFixture(context)
-    val seconds = Channel<Unit>(Channel.UNLIMITED)
-    f.vm.autoRetryPause = { seconds.receive() }
-    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED))
-    f.vm.onChatVisible()
-    val events = record(f)
-    val error = AiErrorMapper.map(429, mapOf("retry-after" to listOf("75")), """{"error":{"message":"requests per minute (RPM)"}}""")
-    f.runtimeState.value = working()
-    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.RATE_LIMITED, error, 75, null, provider = ProviderId.GROQ)
-    assertEquals(listOf(FluidHapticEvent.Error, FluidHapticEvent.WaitTick), events)
-    events.clear()
-    repeat(74) { seconds.trySend(Unit) }
-    assertTrue("nessun tick a ogni secondo: $events", events.isEmpty())
-    seconds.trySend(Unit)
-    assertEquals("Aria riprova: un tick", listOf(FluidHapticEvent.WaitTick), events)
+    listOf(100L to listOf(FluidHapticEvent.Error), 400L to listOf(FluidHapticEvent.Error, FluidHapticEvent.WaitTick)).forEach { (gap, start) ->
+      val f = ChatVmFixture(context)
+      // L'errore a 1.000 ms, il tick d'inizio [gap] dopo; poi il riprovo, molto dopo.
+      val clock = ArrayDeque(listOf(1_000L, 1_000L + gap))
+      f.vm.hapticClock = { clock.removeFirstOrNull() ?: 100_000L }
+      val seconds = Channel<Unit>(Channel.UNLIMITED)
+      f.vm.autoRetryPause = { seconds.receive() }
+      f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED))
+      f.vm.onChatVisible()
+      val events = record(f)
+      val error = AiErrorMapper.map(429, mapOf("retry-after" to listOf("75")), """{"error":{"message":"requests per minute (RPM)"}}""")
+      f.runtimeState.value = working()
+      f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.RATE_LIMITED, error, 75, null, provider = ProviderId.GROQ)
+      assertEquals("errore e tick a $gap ms", start, events)
+      events.clear()
+      repeat(74) { seconds.trySend(Unit) }
+      assertTrue("nessun tick a ogni secondo: $events", events.isEmpty())
+      seconds.trySend(Unit)
+      assertEquals("Aria riprova: un tick", listOf(FluidHapticEvent.WaitTick), events)
+      f.runtimeState.value = working()
+      f.runtimeState.value = answering("Eccomi")
+      f.runtimeState.value = done()
+      assertEquals(listOf(FluidHapticEvent.WaitTick, FluidHapticEvent.ReplyReady), events)
+    }
   }
+
+  /**
+   * F12.pampai.6b2 (verifica 3 della `.6b1`, rilievo 1) · Un «Si'» toccato quando il raccoglitore non aveva ancora visto
+   * nessuna scrittura aperta (nessuna candidata) non zittisce una scrittura nata **dopo** il tocco: l'azione fidata T suona.
+   */
+  @Test
+  fun yesWithoutCandidatesSparesLaterWrite() {
+    val f = ChatVmFixture(context)
+    f.vm.wallClock = { 5_000L }
+    val events = record(f)
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.STREAMING))
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.AwaitingConfirmation("Domanda", PendingConfirmation(3L, "Imposto la sveglia", null), ProviderId.GROQ)
+    f.vm.resolve(3L, confirmed = true)
+    f.runtimeState.value = working()
+    showReceipts(f, dispatched("op-t").copy(createdAtMillis = 6_000L))
+    showReceipts(f, receipt("op-t", ToolOutcome.COMPLETED).copy(createdAtMillis = 6_000L))
+    assertEquals("il «Si'» e poi l'azione fidata nata dopo", listOf(FluidHapticEvent.ActionConfirmed, FluidHapticEvent.ActionConfirmed), events)
+  }
+
+  /**
+   * F12.pampai.6b2 (verifica 3, rilievo 2) · Due attese dell'engine nell'ordine vero: la ripresa dopo la prima attesa passa
+   * (il `Channel` la lascia andare) e trova di nuovo il limite. Un tick all'inizio, uno alla ripresa, uno all'attesa nuova
+   * (dopo una ripresa gia' suonata e' l'inizio di un'altra attesa), uno alla ripresa dopo.
+   */
+  @Test
+  fun twoEngineWaitsInRealOrder() {
+    val f = ChatVmFixture(context)
+    val restart = Channel<Unit>(Channel.UNLIMITED)
+    f.vm.engineRetryPause = { restart.receive() }
+    val events = record(f)
+    f.runtimeState.value = working()
+    for (left in 3 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    restart.trySend(Unit)
+    for (left in 60 downTo 1) f.runtimeState.value = AssistantState.WaitingRateLimit("Domanda", ProviderId.GROQ, left)
+    restart.trySend(Unit)
+    f.runtimeState.value = answering("Eccomi")
+    f.runtimeState.value = done()
+    assertEquals(List(4) { FluidHapticEvent.WaitTick } + FluidHapticEvent.ReplyReady, events)
+  }
+
+  /**
+   * F12.pampai.6b2 (verifica 3, rilievo 3) · L'annuncio di TalkBack dice la stessa frase della bolla: coi servizi gia' al
+   * limite per la domanda (una versione sorella al limite del giorno di OpenRouter) e coi cambi del passaggio (Groq al limite,
+   * poi Gemini).
+   */
+  @Test
+  fun announcementNamesAllLimited() {
+    val sibling = ChatVmFixture.answer(12, 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED)
+    val f = ChatVmFixture(context, repoSetup = { repo -> io.mockk.coEvery { repo.message(12L) } returns sibling })
+    val said = mutableListOf<String>()
+    scope.launch { f.vm.announcements.collect { said += it } }
+    f.messages.value = listOf(ChatVmFixture.question(10), ChatVmFixture.answer(11, 10, status = MessageStatus.FAILED, failureKind = FailureKind.RATE_LIMITED))
+    f.runs.value = listOf(
+      limitRun(1, 12, ProviderId.OPENROUTER, "Rate limit exceeded: free-models-per-day"),
+      limitRun(2, 11, ProviderId.GEMINI, "Resource has been exhausted").copy(
+        switches = listOf(dev.antigravity.fluidengine.ai.orchestrator.ProviderSwitch(ProviderId.GROQ, ProviderId.GEMINI, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED)),
+      ),
+    )
+    f.runtimeState.value = working()
+    f.runtimeState.value = AssistantState.Failed("Domanda", FailureKind.RATE_LIMITED, null, null, null, provider = ProviderId.GEMINI)
+    val line = said.first()
+    listOf("OpenRouter", "Groq", "Gemini").forEach { assertTrue("$it in «$line»", line.contains(it)) }
+    assertTrue(line, line.endsWith("hanno raggiunto il limite."))
+  }
+
+  private fun limitRun(id: Long, messageId: Long, provider: ProviderId, message: String) = dev.pampa.pampai.core.assistant.db.Run(
+    id = id, conversationId = 1, messageId = messageId, startedAtMillis = id, finishedAtMillis = id + 1, steps = 1,
+    provider = provider, routerModel = null, chatModel = null, deepModel = null, tierReached = null,
+    groups = emptyList(), promptTokens = null, completionTokens = null, costUsd = null, waitedSeconds = 0, tools = emptyList(),
+    outcome = "error", error = null, contextTokens = null, contextWindow = null,
+    failure = dev.pampa.pampai.core.assistant.db.FailureDetail(provider, dev.antigravity.fluidengine.ai.orchestrator.SwitchReason.RATE_LIMITED, 429, message),
+  )
 
   /** Giro 1 (Opus 7) · Un «Si'» seguito da un'azione fallita non zittisce l'azione fidata che viene dopo. */
   @Test

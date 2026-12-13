@@ -2,6 +2,14 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import dev.antigravity.fluidengine.aiui.chat.fluidOutcomeLines
+import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
+import dev.antigravity.fluidengine.ui.haptics.LocalFluidHaptics
 import androidx.compose.animation.animateContentSize
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -65,7 +73,6 @@ import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
-import dev.antigravity.fluidengine.aiui.chat.fluidShareText
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
@@ -89,6 +96,7 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME
 import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
 import java.time.LocalTime
 import kotlin.random.Random
@@ -234,43 +242,6 @@ internal fun QueuedBubble(question: QueuedQuestion, onCancel: () -> Unit) {
 }
 
 /**
- * Cosa si puo' fare con una risposta: callback e stato della conversazione, in un oggetto solo.
- * Prima erano dieci parametri, e ogni azione nuova rompeva ogni chiamata (anche negli screenshot).
- *
- * @param regenerateWith i servizi con una chiave verificata, per "Rigenera con…": con meno di due
- *   il tasto rigenera e basta.
- * @param locked Aria sta lavorando, qui o altrove: "rigenera" aspetta, perche' partirebbe fermando
- *   il lavoro in corso (anche quello dell'overlay).
- * @param versionsLocked Aria sta lavorando su questa conversazione: le frecce aspettano, perche' la
- *   domanda in corso si attacca al ramo di adesso.
- */
-@Stable
-internal class AnswerActions(
-  val onResolve: (Long, Boolean) -> Unit = { _, _ -> },
-  val onChip: (AnswerChip) -> Unit = {},
-  val onRegenerate: (Message) -> Unit = {},
-  val onRegenerateWith: (Message, ProviderId) -> Unit = { _, _ -> },
-  val onCopy: (Message) -> Unit = {},
-  val onShare: (Message) -> Unit = {},
-  val onVersion: (Long) -> Unit = {},
-  val onDetails: (FluidFailureReport) -> Unit = {},
-  val onUndoMemory: (Long, String) -> Unit = { _, _ -> },
-  val onAnswerMemory: (Long, String, Boolean) -> Unit = { _, _, _ -> },
-  val onOpenMemory: () -> Unit = {},
-  val regenerateWith: List<ProviderId> = emptyList(),
-  val locked: Boolean = false,
-  val versionsLocked: Boolean = locked,
-  /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
-  val onOpenKeys: () -> Unit = {},
-  /** Il servizio da proporre con «Usa ‹servizio›» per un fallimento e i servizi gia' provati ([alternativeProvider]). */
-  val alternativeFor: (AriaFailure?, List<ProviderId>) -> ProviderId? = { _, _ -> null },
-  /** «Annulla» sotto il conto del riprovo da solo. */
-  val onCancelAutoRetry: () -> Unit = {},
-  /** F12.pampai.6b1 (§ 4.2) · I passi di una risposta salvata, dal suo run ([ChatSteps.fromRun]). */
-  val runSteps: (Run) -> List<AiStatusStep> = { run -> ChatSteps.fromRun(run) { null } },
-)
-
-/**
  * La risposta: testo a tutta larghezza, senza card.
  *
  * Una risposta chiusa in un riquadro si legge come una scheda; una conversazione vuole che le
@@ -340,18 +311,77 @@ internal fun AssistantMessage(
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   val outcome = answerOutcome(failed, failure?.let { AssistantTexts.failure(it, limitedHere, inChat = true, nowMillis = now) }, failureKind, cancelled, live, message.status)
   val switchLine = answerSwitchLine(busy, failed, text, run, live)
-  // Solo il testo concluso può nascondere le azioni. Errori, consenso e varianti restano raggiungibili.
-  val expandable = settled && !failed && !cancelled && text.isNotBlank() && message.version == null
+  // F12.pampai.6b2 (§ 1.1): ogni risposta riuscita, anche l'ultima e anche con piu' versioni, parte con la riga chiusa; un
+  // tocco la apre. Le frecce delle versioni, gli errori, «Riprova» e «Dettagli» restano sempre in vista.
+  val hasText = text.isNotBlank()
+  val retry = failed || cancelled || !hasText
+  val expandable = settled && !retry
   val expanded = expandedAnswer ?: remember(message.id) { mutableStateOf<Long?>(null) }
   val actionsOpen = expanded.value == message.id
-  // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga.
-  val actionToggle = if (!expandable) Modifier else Modifier.clickable(
-    interactionSource = null, indication = null,
-    onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
-  ) { expanded.value = if (actionsOpen) null else message.id }
+  val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
+  // § 1.3 · Il menu della pressione lunga (lo stesso di «⋯») su ogni risposta finita con del testo, anche le precedenti;
+  // e quello di «Rigenera ▾» (o di «Riprova»), che TalkBack apre dalla risposta anche con la riga chiusa (§ 1.4).
+  // Giro 1 di correzioni (N-A): l'anteprima sollevata e' sempre una card col suo margine ([liftPreview]), anche per una
+  // risposta corta: la bolla registrata tocca i bordi, e la prima lettera finiva tagliata dall'angolo della card.
+  val withMenu = settled && hasText
+  // .6b2-bis (verifica 2 del giro 1, punto 2): solo a risposta finita. Mentre Aria scrive ogni pezzo cambiava il testo, e
+  // l'anteprima (il Markdown di una risposta breve) si rifaceva a ogni pezzo per due menu che non c'erano ancora.
+  val preview = remember(text, settled) { if (settled) liftPreview(text) else null }
+  val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = preview) else null
+  // Giro 1 di correzioni (rilievo 1 e nota 4 della verifica dell'interfaccia): il menu di «Rigenera» per TalkBack **non** si
+  // ancora alla bolla. Ogni ancora accende bagliore e gonfiore al contatto: con due la bolla si illuminava e si allargava due
+  // volte a ogni tocco e a ogni inizio di scorrimento. La sua ancora e' un nodo piccolo in fondo alla bolla
+  // ([RegenerateTalkBackAnchor]), con l'anteprima corta: non solleva piu' la risposta intera.
+  val regenerateController = if (settled && !local) rememberFluidContextMenu(actions = {
+    if (retry) retryMenu(message, answering, actions)
+    else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
+  }, preview = preview) else null
+  val haptics = LocalFluidHaptics.current
+  val openMore: (() -> Unit)? = moreMenu?.let { menu -> { if (menu.open()) haptics.play(FluidHapticEvent.Open) } }
+  // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un
+  // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso. Un'ancora sola, quella
+  // di «⋯» (giro 1, rilievo 1).
+  val interaction = when {
+    expandable -> Modifier
+      .then(if (moreMenu != null) Modifier.fluidContextMenuAnchor(moreMenu) else Modifier)
+      .combinedClickable(
+        interactionSource = null, indication = null,
+        // Una vibrazione per momento: il colpo della pressione lunga e' `Open`, come `Modifier.fluidContextMenu` dell'engine.
+        hapticFeedbackEnabled = false,
+        onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
+        onLongClickLabel = if (moreMenu != null) MORE_LABEL else null,
+        onLongClick = openMore,
+        onClick = { expanded.value = if (actionsOpen) null else message.id },
+      )
+    // Giro 1 di correzioni (nota 3): una risposta fallita o fermata col suo testo non ha la riga a richiesta (la sua c'e'
+    // sempre). Niente tocco, quindi TalkBack non annuncia un «tocca due volte» che non fa niente: solo la pressione lunga.
+    moreMenu != null -> Modifier
+      .fluidContextMenuAnchor(moreMenu)
+      .pointerInput(moreMenu) { detectTapGestures(onLongPress = { openMore?.invoke() }) }
+      // Il nodo unisce i figli come faceva il tocco: TalkBack legge la risposta e ne trova le azioni sullo stesso nodo.
+      .semantics(mergeDescendants = true) { onLongClick(label = MORE_LABEL) { openMore?.invoke(); true } }
+    else -> Modifier
+  }
+  val talkBack = if (!settled) emptyList() else answerAccessibilityActions(
+    message, hasText, regenerable = regenerateController != null, actions = actions, retry = retry,
+    openRegenerate = {
+      // Una «Riprova» con un servizio solo riprova subito, come la pillola; con piu' servizi apre il suo menu.
+      if (retry && askOthersMenu(message, answering, actions).isEmpty()) actions.onRegenerate(message) else regenerateController?.open()
+    },
+  )
+  // Giro 1 di correzioni (N-D): il WORD JOINER fra le due `[` del codice in linea (ripiego di P-60) e' solo per gli occhi.
+  // Quando c'e', TalkBack legge la risposta da una descrizione senza di lui (e coi `[[…]]` del codice interi), piu' le righe
+  // che la bolla mette sotto il testo.
+  val outcomeAfter = fluidOutcomeLines(outcome, hasText = hasText, busy = busy, settled = settled, strings = AriaChatStrings).after?.text
+  val spoken = remember(shown, outcomeAfter, switchLine) {
+    AriaMarkdown.spoken(shown)?.let { listOfNotNull(it, outcomeAfter, switchLine).joinToString("\n") }
+  }
   FluidAssistantBubble(
     text = shown,
-    modifier = modifier.then(actionToggle).semantics { customActions = versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion) },
+    modifier = modifier.then(interaction).semantics {
+      customActions = talkBack + versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion)
+      spoken?.let { contentDescription = it }
+    },
     streaming = live is AssistantState.Answering && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     settled = settled,
     // Una per messaggio: una versione vecchia ritrovata con le frecce e' gia' letta, non si rivela.
@@ -370,6 +400,7 @@ internal fun AssistantMessage(
       // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
       // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
       Column(Modifier.fillMaxWidth()) {
+      regenerateController?.let { RegenerateTalkBackAnchor(it) }
       ToolResultCards(message.receipts)
       MemoryNoticeCards(
         messageId = message.id,
@@ -392,18 +423,25 @@ internal fun AssistantMessage(
       }
       // Solo l'altezza della riga si muove. Un'azione richiusa non resta toccabile durante l'uscita.
       val reduced = LocalFluidMotionPolicy.current.reducedMotion
-      Box(if (expandable && !reduced) Modifier.fillMaxWidth().animateContentSize(
+      // Giro 3 (N-T3) · La riga che si apre sotto il campo diventa visibile: finita l'apertura la pagina scorre fino a
+      // metterla sopra il campo; con «Riduci movimento» subito, con un salto (ChatReveal.kt).
+      val revealOnOpen = rememberRevealOnOpen(open = actionsOpen && expandable, key = message.id, reduced = reduced)
+      Box((if (expandable && !reduced) Modifier.fillMaxWidth().animateContentSize(
         FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy),
-      ) else Modifier) {
-        if (!expandable || actionsOpen) AnswerActionRow(
+      ) else Modifier).then(revealOnOpen.outer)) {
+        if (settled) Box(revealOnOpen.inner) {
+         AnswerActionRow(
           message = message,
           run = run,
           text = text,
           failed = failed,
-          retry = failed || cancelled || text.isBlank(),
+          retry = retry,
+          answering = answering,
+          open = !expandable || actionsOpen,
           onDetails = { actions.onDetails(failureReportOf(message, run, live)) },
           actions = actions,
-        )
+         )
+        }
       }
       }
     },
@@ -414,15 +452,17 @@ internal fun AssistantMessage(
 }
 
 /**
- * La riga sotto una risposta finita.
- *
- * Nell'ordine: le versioni (se ce n'e' piu' d'una), Copia e Condividi (se c'e' del testo), poi
- * "Rigenera" su ogni risposta — non solo sull'ultima: rigenerarne una vecchia fa una versione
- * nuova in quel punto, e le altre restano — e la telemetria. Una risposta fallita, fermata o vuota
- * al posto di "Rigenera" ha "Riprova", in parole e non solo in icona, e se e' fallita "Dettagli".
- * Un comando rapido (o il kill switch) non si rigenera: rifarlo con il modello sarebbe un secondo
- * timer.
+ * F12.pampai.6b2, giro 1 di correzioni (rilievo 1 della verifica dell'interfaccia) · L'ancora del menu di «Rigenera» (o di
+ * «Riprova») che TalkBack apre dalla risposta con la riga chiusa: un nodo alto zero in cima alle azioni, cioe' sotto il testo.
+ * Non e' la bolla, che ha gia' l'ancora di «⋯»; non si tocca (non ha altezza), quindi non si accende ne' si gonfia.
  */
+@Composable
+private fun RegenerateTalkBackAnchor(controller: dev.antigravity.fluidengine.ui.fluid.FluidContextMenuController) {
+  Box(Modifier.fillMaxWidth().height(0.dp).fluidContextMenuAnchor(controller).testTag(REGENERATE_TALKBACK_ANCHOR_TAG))
+}
+
+internal const val REGENERATE_TALKBACK_ANCHOR_TAG = "chat-answer-regenerate-talkback"
+
 @Composable
 internal fun MemoryNoticeCards(
   messageId: Long,
@@ -457,36 +497,6 @@ internal fun MemoryNoticeCards(
       }
     }
   }
-}
-
-@Composable
-private fun AnswerActionRow(
-  message: Message,
-  run: Run?,
-  text: String,
-  failed: Boolean,
-  retry: Boolean,
-  onDetails: () -> Unit,
-  actions: AnswerActions,
-) {
-  FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-  val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
-  val hasText = text.isNotBlank()
-  message.version?.let { version -> VersionSwitcher(version, enabled = !actions.versionsLocked, onSelect = actions.onVersion) }
-  // Una risposta fallita con qualcosa di scritto tiene Copia; Condividi resta a quelle riuscite,
-  // cosi' con le frecce, "Riprova" e "Dettagli" la riga ci sta ancora su un telefono stretto.
-  if (hasText && !(retry && message.version != null)) FluidSmallAction(Icons.Rounded.ContentCopy, "Copia", { actions.onCopy(message) })
-  if (hasText && !retry) FluidSmallAction(Icons.Rounded.Share, "Condividi", { actions.onShare(message) })
-  when {
-    retry -> RegenerateAction("Riprova", actions.regenerateWith, !actions.locked, pill = true, onRegenerate = { actions.onRegenerate(message) }, onRegenerateWith = { actions.onRegenerateWith(message, it) })
-    !local -> RegenerateAction("Rigenera", actions.regenerateWith, !actions.locked, pill = false, onRegenerate = { actions.onRegenerate(message) }, onRegenerateWith = { actions.onRegenerateWith(message, it) })
-  }
-  if (failed) {
-    Spacer(Modifier.width(4.dp))
-    FluidPillAction(Icons.Rounded.Info, "Dettagli", onClick = onDetails)
-  }
-  }
-
 }
 
 /**
@@ -696,38 +706,6 @@ internal fun answerSwitchLine(busy: Boolean, failed: Boolean, text: String, run:
   return if (!busy && !failed && text.isNotBlank()) AssistantTexts.switchLine(switches) else null
 }
 
-/**
- * Rigenera (o Riprova), e "…con…": con piu' di un servizio pronto il tocco apre un menu con lo
- * stesso servizio e gli altri. Una risposta sbagliata di un modello e' spesso giusta per un altro,
- * e prima per provarlo bisognava cambiare l'ordine nelle impostazioni.
- *
- * @param pill con la parola accanto ("Riprova"), per le risposte fallite; altrimenti solo l'icona.
- */
-@Composable
-private fun RegenerateAction(
-  label: String,
-  providers: List<ProviderId>,
-  enabled: Boolean,
-  pill: Boolean,
-  onRegenerate: () -> Unit,
-  onRegenerateWith: (ProviderId) -> Unit,
-) {
-  val several = providers.size >= 2
-  val menu = rememberFluidContextMenu(actions = {
-    listOf(FluidContextAction(label, Icons.Rounded.Refresh, onClick = onRegenerate)) +
-      providers.map { provider -> FluidContextAction("$label con ${provider.label}", Icons.Rounded.SwapHoriz) { onRegenerateWith(provider) } }
-  })
-  val onClick = if (several) ({ menu.open(); Unit }) else onRegenerate
-  val anchor = if (several) Modifier.fluidContextMenuAnchor(menu) else Modifier
-  val description = if (several) "$label, anche con un altro servizio" else label
-  if (pill) {
-    FluidPillAction(Icons.Rounded.Refresh, label, onClick = onClick, modifier = anchor, enabled = enabled)
-  } else {
-    FluidSmallAction(Icons.Rounded.Refresh, description, onClick = onClick, modifier = anchor, enabled = enabled)
-  }
-}
-
 internal fun copy(context: android.content.Context, text: String) = fluidCopyToClipboard(context, text, label = "Aria", confirmation = "Copiato")
 
-/** Condivide la risposta come testo semplice: gli asterischi e i cancelletti del Markdown in un messaggio sono rumore. */
-internal fun share(context: android.content.Context, text: String) = fluidShareText(context, text, chooserTitle = "Condividi la risposta")
+

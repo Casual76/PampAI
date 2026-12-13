@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.di
 
 import dev.pampa.pampai.core.assistant.durable.*
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Looper
 import android.util.Log
 import androidx.room.Room
@@ -92,6 +93,10 @@ object DatabaseModule {
  *    o un archivio che non si puo' guardare senza rischi, ci si ferma qui senza scrivere niente;
  * 5. Room, senza nessun ritorno indietro distruttivo. L'archivio aperto si annota ([OpenArchives]): finche'
  *    e' aperto, lo stato non cambia.
+ * 6. **D-G1 (.6b2)**: se dopo l'apertura sul disco c'e' un `-wal` che non e' un WAL (lo lascia il SQLite di Samsung
+ *    quando Room chiude e riapre dopo una migrazione o una creazione), lo svuota SQLite col suo punto di controllo
+ *    `TRUNCATE` ([settleWalAfterOpen]). SQLite l'aveva gia' buttato: non cambia una riga. Non e' PampAI che tronca un
+ *    file dell'archivio: e' SQLite, sull'archivio che ha aperto, come fa da solo a ogni punto di controllo.
  *
  * **Niente si rinomina, si sposta, si tronca o si cancella** dei file dell'archivio, in nessun ramo. Se
  * Room non apre, si chiude e si lancia [DatabaseUnavailableException] con la causa vera: «rovinato» solo
@@ -136,6 +141,12 @@ private fun openLocked(
   }
   val name = state.inUse
   val file = File(dir, name)
+  // D-G1: nelle build che si possono collegare (debug), una riga sui file dell'archivio a ogni passo dell'apertura.
+  // I contatori del -shm solo quando nessuna connessione e' aperta (avvio, prima di Room).
+  val debuggable = isDebuggable(context)
+  val traceClosed: (String) -> Unit = { stage -> if (debuggable) Log.i(TAG, "file [$stage]: ${databaseFilesFacts(file, shmCounters = true)}") }
+  val trace: (String) -> Unit = { stage -> if (debuggable) Log.i(TAG, "file [$stage]: ${databaseFilesFacts(file, shmCounters = false)}") }
+  traceClosed("avvio")
 
   // 2. I resti nostri, prima di ogni uscita anticipata.
   try {
@@ -185,9 +196,14 @@ private fun openLocked(
   val verifiedCopy = backup is BackupResult.Done || backup is BackupResult.AlreadyThere
 
   // 5. Room.
-  val database = buildDatabase(context, name, file, recovery, now, migrations)
+  traceClosed("prima di Room")
+  val database = buildDatabase(context, name, file, recovery, now, migrations, trace)
   try {
-    database.openHelper.writableDatabase
+    val opened = database.openHelper.writableDatabase
+    trace("Room aperto")
+    // 6. D-G1: dopo una migrazione o una creazione Room chiude e riapre; il SQLite di Samsung lascia al posto del WAL
+    // un file che non e' un WAL. SQLite lo ha gia' buttato: qui lo svuota il suo punto di controllo.
+    if (settleWalAfterOpen(file, opened, now(), files)) trace("WAL svuotato")
   } catch (e: Throwable) {
     runCatching { database.close() }
     val problem = when {
@@ -216,11 +232,11 @@ private fun classify(error: Throwable, file: File, targetVersion: Int): Database
   else -> DatabaseProblem.OPEN_FAILED
 }
 
-private fun buildDatabase(context: Context, name: String, file: File, recovery: DatabaseRecovery, now: () -> Long, migrations: Array<out Migration>): PampaiDatabase =
+private fun buildDatabase(context: Context, name: String, file: File, recovery: DatabaseRecovery, now: () -> Long, migrations: Array<out Migration>, trace: (String) -> Unit): PampaiDatabase =
   Room.databaseBuilder(context, PampaiDatabase::class.java, name)
     // Un file rovinato non si cancella mai: prima dell'apertura lo guarda openDatabase, dopo lascia un
     // segno per il prossimo avvio (vedi KeepCorruptOpenHelperFactory).
-    .openHelperFactory(KeepCorruptOpenHelperFactory { markCorrupted(file, recovery, now()) })
+    .openHelperFactory(KeepCorruptOpenHelperFactory(onCorruptionAfterOpen = { markCorrupted(file, recovery, now()) }, trace = trace))
     .addMigrations(*migrations)
     // Nessun fallbackToDestructiveMigration*, nemmeno all'indietro: una versione sul disco piu' nuova
     // la ferma gia' openDatabase, e se Room la vede lo stesso (un'intestazione vecchia) lancia, e il
@@ -257,18 +273,34 @@ private fun markCorrupted(file: File, recovery: DatabaseRecovery, at: Long) {
 internal class KeepCorruptOpenHelperFactory(
   private val delegate: SupportSQLiteOpenHelper.Factory = FrameworkSQLiteOpenHelperFactory(),
   private val onCorruptionAfterOpen: () -> Unit = {},
+  /**
+   * D-G1: una riga sui file a ogni configurazione di una connessione e dopo una migrazione (solo debug). Dopo
+   * `onUpgrade` o `onCreate` `FrameworkSQLiteOpenHelper` chiude e riapre: la seconda «configura» mostra il `-wal`
+   * come l'ha lasciato la chiusura.
+   */
+  private val trace: (String) -> Unit = {},
 ) : SupportSQLiteOpenHelper.Factory {
 
   override fun create(configuration: SupportSQLiteOpenHelper.Configuration): SupportSQLiteOpenHelper {
     val room = configuration.callback
     val keeping = object : SupportSQLiteOpenHelper.Callback(room.version) {
       @Volatile private var opened = false
+      private var configured = 0
 
-      override fun onConfigure(db: SupportSQLiteDatabase) = room.onConfigure(db)
+      override fun onConfigure(db: SupportSQLiteDatabase) {
+        trace("configura ${++configured}")
+        room.onConfigure(db)
+      }
 
-      override fun onCreate(db: SupportSQLiteDatabase) = room.onCreate(db)
+      override fun onCreate(db: SupportSQLiteDatabase) {
+        room.onCreate(db)
+        trace("dopo la creazione, prima di chiudere e riaprire")
+      }
 
-      override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onUpgrade(db, oldVersion, newVersion)
+      override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        room.onUpgrade(db, oldVersion, newVersion)
+        trace("dopo la migrazione $oldVersion → $newVersion, prima di chiudere e riaprire")
+      }
 
       override fun onDowngrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = room.onDowngrade(db, oldVersion, newVersion)
 
@@ -296,6 +328,10 @@ internal class KeepCorruptOpenHelperFactory(
     )
   }
 }
+
+/** Le build che si possono collegare (debug): solo li' le righe sui file dell'archivio (D-G1). */
+private fun isDebuggable(context: Context): Boolean =
+  runCatching { (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 }.getOrDefault(false)
 
 /** Una riga nel registro se il database si apre sul filo principale: vuol dire che qualcuno l'ha chiesto prima dell'avvio dei dati. */
 private fun warnIfMainThread() {

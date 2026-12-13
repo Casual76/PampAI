@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ui.fluid.FluidTextExit
 import dev.antigravity.fluidengine.ui.fluid.FluidTextMotion
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -23,8 +24,11 @@ class AriaMarkdownTest {
   fun noOpenChipInAnyFrame() {
     var before = ""
     for (end in 1..full.length) {
-      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true)
-      val tail = shown.takeLast(AriaMarkdown.OpenChipWindow)
+      // F12.pampai.6b2 (§ 3.3): il `[[` del codice in linea (anche aperto) non conta: e' codice, e resta. Si guarda il testo
+      // mostrato senza il word joiner e senza il codice.
+      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true).replace(AriaMarkdown.WordJoiner.toString(), "")
+      val prose = proseOnly(shown)
+      val tail = prose.takeLast(AriaMarkdown.OpenChipWindow)
       val open = tail.lastIndexOf("[[")
       assertTrue("fotogramma $end: «$tail»", open < 0 || tail.indexOf("]]", open) >= 0)
       assertTrue("il testo mostrato non si accorcia (fotogramma $end)", shown.startsWith(before))
@@ -35,10 +39,155 @@ class AriaMarkdownTest {
   @Test
   fun savedTextIsUnchanged() {
     val done = AssistantState.Done("Domanda", full, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 1L)
-    assertEquals(full, AriaMarkdown.shown(full, done))
-    assertEquals(full, AriaMarkdown.shown(full, answering = false))
-    // Un `[[` chiuso nel codice di una risposta salvata resta com'e' (il difetto vero e' P-60, nella .6b2).
-    assertTrue("[[1, 2]]" in AriaMarkdown.shown(full, null))
+    // F12.pampai.6b2 (§ 3.3): il testo mostrato e' quello salvato, piu' il word joiner fra le `[` del codice in linea.
+    val joiner = AriaMarkdown.WordJoiner.toString()
+    assertEquals(full, AriaMarkdown.shown(full, done).replace(joiner, ""))
+    assertEquals(full, AriaMarkdown.shown(full, answering = false).replace(joiner, ""))
+    assertTrue("[$joiner[1, 2]]" in AriaMarkdown.shown(full, null))
+    assertFalse("il testo salvato non ha mai il word joiner", joiner in full)
+  }
+
+  /** Il testo senza il codice (blocchi e spezzoni in linea, anche aperti in coda), per guardare solo i marcatori dei chip. */
+  private fun proseOnly(text: String): String = dev.pampa.pampai.core.assistant.chat.MarkdownCode.segments(text)
+    .filter { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.PROSE }
+    .joinToString("") { segment -> segment.text.lines().joinToString("\n") { line -> line.substringBefore('`') } }
+
+  /**
+   * F12.pampai.6b2 (§ 3.3, § 9.2.6–7) · Il codice in linea mostra `np.array([[1, 2]])` intero (fra le due `[` un U+2060,
+   * invisibile, cosi' la regex dei chip dell'engine non lo prende); i blocchi recintati non si toccano. Mentre arriva, un `[[`
+   * dentro un blocco aperto o uno spezzone aperto non si taglia; `[[segue:Fai` fuori dal codice si'.
+   */
+  @Test
+  fun inlineCodeKeepsDoubleBrackets() {
+    val joiner = AriaMarkdown.WordJoiner
+    val text = "Usa `np.array([[1, 2]])` e `grid[[0]]`.\n\n```python\nm[[1, 2]]\n```"
+    val shown = AriaMarkdown.shown(text, answering = false)
+    assertTrue(shown, "`np.array([$joiner[1, 2]])`" in shown && "`grid[$joiner[0]]`" in shown)
+    assertTrue("il blocco resta com'e'", "m[[1, 2]]" in shown)
+    val markers = Regex("\\[\\[[^\\]\\n]*]]")
+    assertFalse("la regex dell'engine non trova niente nel codice in linea", markers.containsMatchIn(shown.substringBefore("```")))
+    assertEquals(text, shown.replace(joiner.toString(), ""))
+  }
+
+  /**
+   * Giro 1 di correzioni (rilievo 1 e nota 5 della verifica della logica) · `MarkdownCode` vede il codice come il parser
+   * dell'engine che disegna la bolla: gli stessi spezzoni in linea e lo stesso numero di blocchi, anche con un apice isolato,
+   * i blocchi che chiudono uno spezzone, l'apice preceduto da `\`, le tilde, i recinti rientrati e con apici
+   * nell'informazione, il codice rientrato senza recinto, un `[[` in un link.
+   */
+  @Test
+  fun codeMatchesTheEngineParser() {
+    listOf(
+      "Il tasto ` sta in alto a sinistra.\n\nPoi scrivi `x = a[[0]]` e premi Invio.\n\n[[apri:Terminale]]",
+      "# Il tasto `\nUsa `a[[1]]` qui.",
+      "- il tasto `\n- usa `a[[1]]` qui\n- e `b`",
+      "> il tasto `\nusa `a[[1]]` qui",
+      "il tasto `\n---\nusa `a[[1]]` qui",
+      "Un apice \\` e poi `c[[1]]` e \\\\`d[[2]]`.",
+      "Prima:\n\n~~~python\nx = a[[0]]\n~~~\n\nDopo `z` e ``doppi ` apici``.",
+      "- uno\n    ```\n    m[[1]]\n    ```\n- due `z`",
+      "- uno\n      ~~~\n      m[[1]]\n      ~~~\n- due",
+      "Esempio:\n\n    x = a[[0]]\n\nFine `f`.",
+      "Vedi [la guida [[1]]](https://example.com/a[[2]]) e `c[[3]]`.",
+      "```js`x`\nm[[1]]\n```\n\nPoi `q`.",
+      full,
+    ).forEach { text ->
+      val segments = dev.pampa.pampai.core.assistant.chat.MarkdownCode.segments(text)
+      val ours = segments.filter { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.INLINE_CODE }.map { segment ->
+        val ticks = segment.text.takeWhile { it == '`' }.length
+        engineSpaces(segment.text.substring(ticks, segment.text.length - ticks))
+      }
+      val blocks = dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser.parse(text, dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions())
+      val engine = ArrayList<String>()
+      var engineFences = 0
+      fun inlines(items: List<dev.antigravity.fluidengine.ui.fluid.FluidMdInline>) {
+        items.forEach { item ->
+          when (item) {
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Code -> engine += item.text
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Bold -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Italic -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Strike -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Link -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Text -> Unit
+          }
+        }
+      }
+      fun walk(list: List<dev.antigravity.fluidengine.ui.fluid.FluidMdBlock>) {
+        list.forEach { block ->
+          when (block) {
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Paragraph -> inlines(block.inlines)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Heading -> inlines(block.inlines)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.ListBlock -> block.items.forEach { inlines(it.inlines); walk(it.children) }
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Quote -> walk(block.blocks)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.CodeBlock -> engineFences++
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Table -> (block.header + block.rows.flatten()).forEach { inlines(it) }
+            dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Rule -> Unit
+          }
+        }
+      }
+      walk(blocks)
+      assertEquals("spezzoni in «$text»", engine, ours)
+      assertEquals("blocchi in «$text»", engineFences, segments.count { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.FENCE })
+    }
+  }
+
+  /** Lo spazio ai due capi di uno spezzone, tolto come fa l'engine. */
+  private fun engineSpaces(code: String): String =
+    if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.isNotBlank()) code.substring(1, code.length - 1) else code
+
+  /** Giro 1, rilievo 1 · Nella bolla il codice dopo un apice isolato ha il suo U+2060: l'engine non gli toglie `[[0]]`. */
+  @Test
+  fun loneTickStillProtectsCode() {
+    val joiner = AriaMarkdown.WordJoiner
+    val shown = AriaMarkdown.shown("Il tasto ` sta in alto.\n\nPoi scrivi `x = a[[0]]` e premi Invio.", answering = false)
+    assertTrue(shown, "`x = a[$joiner[0]]`" in shown)
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 2.2, § 9.2.9) · «Copia come testo semplice»: niente Markdown, il codice intero (anche `[[1, 2]]`, in
+   * linea e nel blocco), gli elenchi coi puntini, nessun U+2060.
+   */
+  @Test
+  fun plainCopyKeepsCodeAndBullets() {
+    val text = "## Titolo\n\nUsa **sempre** `np.array([[1, 2]])`:\n\n- uno\n- due\n\n```python\nx = np.array([[1, 2]])\n```"
+    val plain = AriaPlainText.of(text)
+    assertEquals("Titolo\nUsa sempre np.array([[1, 2]]):\n- uno\n- due\nx = np.array([[1, 2]])", plain)
+    assertFalse(AriaMarkdown.WordJoiner.toString() in plain)
+  }
+
+  /** Giro 1 di correzioni (rilievo 3) · «Copia come testo semplice» di una risposta fermata: nessun marcatore dei chip. */
+  @Test
+  fun plainCopyOfStoppedAnswer() {
+    val plain = AriaPlainText.of("Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa")
+    assertEquals("Ecco x[[1]] fatto.\nE poi", plain)
+  }
+
+  /** `.6b2-bis`, punto 0 · «Copia»: una riuscita resta identica (anche con un `[[` suo); le altre perdono i marcatori. */
+  @Test
+  fun copyTouchesOnlyUnfinishedAnswers() {
+    fun answer(text: String, status: MessageStatus) = dev.pampa.pampai.core.assistant.db.Message(
+      id = 2, conversationId = 1, role = dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT, text = text, chips = emptyList(),
+      status = status, failureKind = null, createdAtMillis = 2, mode = AskMode.TEXT, parentId = 1,
+    )
+    val done = answer("Su Wikipedia un collegamento si apre con [[", MessageStatus.DONE)
+    assertEquals(done.text, AriaCopy.of(done))
+    val raw = "Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa"
+    for (status in listOf(MessageStatus.CANCELLED, MessageStatus.FAILED, MessageStatus.STREAMING)) {
+      assertEquals("$status", "Ecco `x[[1]]` fatto. \n\nE poi", AriaCopy.of(answer(raw, status)))
+    }
+  }
+
+  @Test
+  fun openCodeIsNotCutWhileArriving() {
+    val fence = "Ecco:\n\n```python\nx = np.array([["
+    assertEquals(fence, AriaMarkdown.shown(fence, answering = true))
+    val span = "Ecco `np.array([["
+    assertEquals(span, AriaMarkdown.shown(span, answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
+    val closedBeforeTick = "Ecco `np.array([[1, 2]])"
+    assertTrue("un `]]` prima dell'apice di chiusura non fa sparire il codice",
+      "[${AriaMarkdown.WordJoiner}[1, 2]]" in AriaMarkdown.shown(closedBeforeTick, answering = true))
+    assertEquals("Fatto. ", AriaMarkdown.shown("Fatto. [[segue:Fai", answering = true))
+    assertEquals("Fatto `x`. ", AriaMarkdown.shown("Fatto `x`. [[segue:Fai", answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
   }
 
   @Test

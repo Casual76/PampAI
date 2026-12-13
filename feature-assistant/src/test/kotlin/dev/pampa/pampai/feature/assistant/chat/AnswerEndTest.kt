@@ -346,7 +346,7 @@ class AnswerEndTest {
       }
     }
     rule.waitForIdle()
-    fun says(minutes: Int) = rule.onAllNodes(hasText("Tornano fra circa $minutes min", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    fun says(minutes: Int) = rule.onAllNodes(hasText("Tornano fra circa $minutes minuti", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     assertTrue("mancano circa 4 minuti", says(4))
     epoch++
     rule.waitForIdle()

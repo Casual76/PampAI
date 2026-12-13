@@ -101,13 +101,27 @@ class WalGuardTest {
       source.close()
     }
     SQLITE_SUFFIXES.forEach { File(origin.path + it).delete() }
+    // Giro 3 della .6b2 (verifica del D-G1, rilievo 2): una memoria condivisa che dice zero frame (vecchia, o rifatta come sul
+    // Tab). Senza, ogni fermata qui scattava gia' per il `-shm` che manca; cosi' si ferma per i frame veri.
+    File(file.path + "-shm").writeBytes(WalTestBytes.shm(mxFrame = 0))
     assertEquals("precondizione: versione nel file principale", version, readHeaderVersion(file))
+  }
+
+  /**
+   * Giro 3 (verifica del D-G1, rilievo 2) · Il motivo giusto: il `-shm` c'e' e dice zero frame, quindi la guardia si ferma per
+   * i frame del ricordo, che hanno il sale dell'intestazione.
+   */
+  private fun assertStopsForTheFrames() {
+    assertEquals("il -shm c'e' e dice zero frame", 0, shmFrameCount(file))
+    assertTrue("i frame veri hanno il sale", hasSaltedFrames(File(file.path + "-wal"), 24L + 4096))
+    assertFalse("niente da perdere?", walHasNothingToLose(file))
   }
 
   @Test
   fun `v6 con magic WAL rovinato - ferma Room e fa grezza`() {
     roomWal(version = 6)
     RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    assertStopsForTheFrames()
     val before = group()
 
     val error = runCatching {
@@ -127,6 +141,7 @@ class WalGuardTest {
   fun `v6 con WAL rovinato e grezza fallita - ferma comunque`() {
     roomWal(version = 6)
     RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    assertStopsForTheFrames()
     val before = group()
 
     val error = runCatching {
@@ -142,6 +157,7 @@ class WalGuardTest {
   fun `v7 con magic WAL rovinato - ferma Room e fa grezza`() {
     roomWal(version = PAMPAI_DB_VERSION)
     RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    assertStopsForTheFrames()
     val before = group()
 
     val error = runCatching {
@@ -167,6 +183,7 @@ class WalGuardTest {
       raf.seek(24)
       raf.write(checksum)
     }
+    assertStopsForTheFrames()
     val before = group()
 
     val error = runCatching {
@@ -233,6 +250,7 @@ class WalGuardTest {
   fun `corrupt marker e WAL rovinato - ferma e fa grezza`() {
     roomWal(version = PAMPAI_DB_VERSION)
     RandomAccessFile(File(file.path + "-wal"), "rw").use { it.write(byteArrayOf(0x42, 0x42, 0x42, 0x42)) }
+    assertStopsForTheFrames()
     val before = group()
     val marker = corruptMarker(file)
     marker.writeText("1000\n")

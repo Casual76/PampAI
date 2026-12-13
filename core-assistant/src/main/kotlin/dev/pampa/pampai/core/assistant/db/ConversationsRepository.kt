@@ -39,6 +39,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
 import dev.pampa.pampai.core.assistant.search.PampaiSearchIndex
 
@@ -70,7 +73,17 @@ data class Conversation(
   val temporary: Boolean = false,
   /** F12.pampai.2a · Gli strumenti caricati dalla ricerca nella conversazione, per nome. */
   val loadedTools: List<String> = emptyList(),
-)
+  /**
+   * F12.pampai.6b2-bis (§ 6.5, D-2) · La chat da cui e' nata con «Nuova chat da qui», o null: non e' un ramo, o quella chat
+   * e' stata cancellata (D-5).
+   */
+  val forkedFromId: Long? = null,
+  /** F12.pampai.6b2-bis · Il titolo della chat di partenza al momento del ramo; non null se e solo se e' un ramo. */
+  val forkedFromTitle: String? = null,
+) {
+  /** F12.pampai.6b2-bis (§ 6.5) · Nata con «Nuova chat da qui», anche se la chat di partenza non c'e' piu'. */
+  val isBranch: Boolean get() = forkedFromTitle != null
+}
 
 /**
  * F12.pampai.2a · Il ramo come lo rilegge il modello: gli scambi conclusi dalla radice (con i loro messaggi salvati e il
@@ -199,6 +212,12 @@ data class Run(
   val contextMeasured: Boolean? = null,
   /** Il modello di cui [contextWindow] e' la finestra: dietro un router, quello che ha risposto. */
   val contextModel: String? = null,
+  /**
+   * F12.pampai.6b2, giro 1 di correzioni (nota 7) · I servizi al **limite del giorno** nei tentativi falliti senza testo che
+   * N-15 ha tolto dopo questa risposta ([ConversationsRepository.dropEmptyFailedSiblings]): con loro se ne andavano le loro
+   * corse, e «Usa ‹servizio›» tornava a proporre un servizio che per oggi non risponde. Vuoto di solito.
+   */
+  val dayLimitedBefore: List<ProviderId> = emptyList(),
 ) {
   val totalTokens: Int? get() = if (promptTokens == null && completionTokens == null) null else (promptTokens ?: 0) + (completionTokens ?: 0)
   val durationMillis: Long? get() = finishedAtMillis?.let { it - startedAtMillis }
@@ -243,7 +262,54 @@ data class SearchHit(
   val snippet: String,
   val atMillis: Long,
   val snippetHighlights: List<IntRange> = emptyList(),
-)
+  /** F12.pampai.6b2-bis (§ 6.8) · Il ramo, dalla riga della conversazione che la ricerca rilegge gia': il segno nel cassetto. */
+  val forkedFromId: Long? = null,
+  val forkedFromTitle: String? = null,
+) {
+  val isBranch: Boolean get() = forkedFromTitle != null
+}
+
+/** F12.pampai.6b2-bis (§ 6.2) · Com'e' andata «Nuova chat da qui» ([ConversationsRepository.copyBranch]). */
+sealed interface CopyResult {
+  /** La copia [conversationId]; [missingAttachments] allegati non c'erano piu' (il file sparito o illeggibile). */
+  data class Copied(val conversationId: Long, val missingAttachments: Int) : CopyResult
+
+  /** Niente copia: nessuna riga e nessun file nuovo restano. */
+  data class Failed(val reason: CopyFailure) : CopyResult
+}
+
+/** F12.pampai.6b2-bis (§ 6.7) · Perche' la copia non c'e': lo spazio (la sua frase), o tutto il resto. */
+enum class CopyFailure { SPACE, COPY }
+
+/**
+ * F12.pampai.6b2-bis (§ 6.2) · I file di «Nuova chat da qui»: lo spazio libero e la copia di un file. Le prove li cambiano
+ * (il disco pieno a meta').
+ */
+internal interface BranchFiles {
+  fun usableSpace(dir: File): Long
+
+  /**
+   * Copia [from] in [to]. **Falso** se [from] non c'e' o non si apre: l'allegato si salta e si conta. Un errore di scrittura
+   * (il disco pieno a meta') **lancia**: la copia intera si ferma.
+   */
+  fun copy(from: File, to: File): Boolean
+
+  object Disk : BranchFiles {
+    override fun usableSpace(dir: File): Long = dir.usableSpace
+
+    override fun copy(from: File, to: File): Boolean {
+      val input = try {
+        java.io.FileInputStream(from)
+      } catch (e: java.io.IOException) {
+        return false
+      } catch (e: SecurityException) {
+        return false
+      }
+      input.use { source -> java.io.FileOutputStream(to).use { target -> source.copyTo(target) } }
+      return true
+    }
+  }
+}
 
 @Serializable
 private data class ChipJson(val id: String, val value: String? = null)
@@ -272,6 +338,8 @@ private data class GroupsJson(
   val researchCheckpoint: ResearchCheckpointJson? = null,
   /** Il contatore del contesto: se i token li ha contati il servizio, e di quale modello e' la finestra. */
   val context: ContextJson? = null,
+  /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
+  val dayLimitedBefore: List<String> = emptyList(),
 )
 
 @Serializable
@@ -349,6 +417,21 @@ class ConversationsRepository internal constructor(
 
   private val shareProvenance = SharedMessageProvenance(context)
 
+  /** F12.pampai.6b2-bis (§ 6.2) · Lo spazio e la copia dei file di [copyBranch]: le prove li cambiano. */
+  @Volatile internal var branchFiles: BranchFiles = BranchFiles.Disk
+
+  /** F12.pampai.6b2-bis (§ 6.4) · Il segno della condivisione su una domanda copiata: le prove lo fanno fallire. */
+  @Volatile internal var markShared: (Long, Long) -> Boolean = { conversation, question -> shareProvenance.markShared(conversation, question) }
+
+  /** Per le prove (§ 9.5.10): dentro la transazione di [copyBranch], dopo le righe; un errore qui la riporta indietro. */
+  @Volatile internal var beforeCopyCommit: (() -> Unit)? = null
+
+  /** Per le prove (giro 2, nota 2 della verifica 3): appena dopo il commit di [copyBranch], prima dei segni della condivisione. */
+  @Volatile internal var afterCopyCommit: (() -> Unit)? = null
+
+  /** F12.pampai.6b2 (§ 2.5, I5) · I file della chat condivisa: si cancellano subito con la loro chat. */
+  private val shareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
+
   /** La ricerca, per chi la usa dal repository (lo strumento `conversazioni_cerca`, il cassetto). */
   val search: PampaiSearchEngine get() = searchEngine()
 
@@ -386,7 +469,7 @@ class ConversationsRepository internal constructor(
     ) { messages, attachments, activeLeafId, operations ->
       val byMessage = attachments.groupBy { it.messageId }
       MessageTree.path(messages, activeLeafId).map { node ->
-        node.message.toModel(byMessage[node.message.id].orEmpty().map { it.toModel() }, node.version.takeIf { it.count > 1 }).copy(receipts = operations.filter { it.messageId == node.message.id || (it.isWrite && node.message.role == "ASSISTANT" && it.lineageId == node.message.parentId?.toString()) }.map { it.toReceipt() })
+        node.message.toModel(byMessage[node.message.id].orEmpty().map { it.toModel() }, node.version.takeIf { it.count > 1 }).copy(receipts = operations.filter { it.messageId == node.message.id || (it.isWrite && node.message.role == "ASSISTANT" && it.lineageId == node.message.parentId?.toString() && it.messageId != node.message.parentId) }.map { it.toReceipt() })
       }
     }
 
@@ -581,6 +664,88 @@ class ConversationsRepository internal constructor(
     return discarded
   }
 
+  /**
+   * F12.pampai.6b2 (N-15 del collaudo del giro 3) · «Riprova» (o il riprovo da solo) e' andato bene: i tentativi falliti o
+   * fermati **senza testo** della stessa domanda non sono versioni, e se ne vanno, cosi' la risposta non si mostra «2/2».
+   * Restano un tentativo con del testo (e' una versione vera, anche se a meta'), uno con una scrittura nel registro (la prova
+   * che un'azione forse c'e' stata) e uno con un seguito (una domanda attaccata sotto). Come [discardVersion], insieme ai suoi
+   * passaggi, alle letture e alla storia lunga.
+   *
+   * Giro 1 di correzioni (nota 7 della verifica della logica):
+   * - come [discardVersion], anche i **file** degli allegati dei tentativi tolti, non solo le loro righe;
+   * - il **limite del giorno** di un tentativo tolto non si perde: i suoi servizi passano a [Run.dayLimitedBefore] della
+   *   corsa della risposta riuscita (una chiave in piu' nel JSON di `groupsJson`, nessuno schema nuovo), dove li legge
+   *   «Usa ‹servizio›» (`ChatViewModel.limitedProviders`). Senza una corsa della risposta (non succede dal motore) restano
+   *   persi, come prima.
+   *
+   * @return gli id tolti.
+   */
+  suspend fun dropEmptyFailedSiblings(conversationId: Long, answerId: Long): List<Long> {
+    var paths: List<String> = emptyList()
+    val removed = db.withTransaction {
+      val all = messageDao.listByConversation(conversationId)
+      val answer = all.firstOrNull { it.id == answerId } ?: return@withTransaction emptyList()
+      if (answer.role != MessageRole.ASSISTANT.name || answer.status != MessageStatus.DONE.name) return@withTransaction emptyList()
+      val question = answer.parentId ?: return@withTransaction emptyList()
+      val parents = all.mapNotNullTo(HashSet()) { it.parentId }
+      val empty = setOf(MessageStatus.FAILED.name, MessageStatus.CANCELLED.name)
+      val dropped = all.filter {
+        it.id != answerId && it.parentId == question && it.role == MessageRole.ASSISTANT.name &&
+          it.status in empty && it.text.isBlank() && it.id !in parents
+      }.filter { message -> db.operations().forMessage(message.id).none { it.isWrite } }
+      val ids = dropped.map { it.id }
+      if (ids.isEmpty()) return@withTransaction emptyList()
+      keepDayLimits(conversationId, answerId, dropped)
+      paths = attachmentDao.listByMessages(ids).map { it.path }
+      db.operations().deleteMessages(ids)
+      attachmentDao.deleteByMessages(ids)
+      runDao.deleteByMessages(ids)
+      db.exchangeRecords().deleteByMessages(ids)
+      db.branchSummaries().deleteByMessages(ids)
+      messageDao.deleteByIds(ids)
+      ids
+    }
+    if (removed.isNotEmpty()) index { removeMessages(conversationId, removed) }
+    deleteFiles(paths)
+    return removed
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 7) · I servizi al limite del giorno dei tentativi [dropped] (come li classifica la chat:
+   * `AriaFailures.classify` sul tipo del fallimento e sul dettaglio della corsa) vanno nella corsa piu' recente della
+   * risposta [answerId], insieme a quelli che aveva gia'. Dentro la transazione di [dropEmptyFailedSiblings].
+   */
+  private suspend fun keepDayLimits(conversationId: Long, answerId: Long, dropped: List<MessageEntity>) {
+    val runs = runDao.listByConversation(conversationId)
+    val kinds = dropped.associate { it.id to it.failureKind }
+    val limited = runs.filter { it.messageId in kinds.keys }.mapNotNull { entity ->
+      val kind = kinds[entity.messageId]?.let { name -> FailureKind.entries.firstOrNull { it.name == name } } ?: return@mapNotNull null
+      val run = entity.toModel()
+      val provider = run.failure?.provider ?: run.provider ?: return@mapNotNull null
+      provider.takeIf { dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(kind, run.failure, provider).case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }
+    }
+    if (limited.isEmpty()) return
+    val target = runs.filter { it.messageId == answerId }.maxByOrNull { it.id } ?: return
+    val stored = target.groupsJson?.let { decodeGroups(it) } ?: GroupsJson()
+    val merged = (stored.dayLimitedBefore + limited.map { it.id }).distinct()
+    runDao.updateGroups(target.id, json.encodeToString(stored.copy(dayLimitedBefore = merged)))
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 5.3) · Il testo della risposta [answerId] da riscrivere con una variante di «Rigenera ▾»: il testo
+   * salvato in Room (mai quello della UI). Null per una risposta che non e' finita bene, per un turno privato o di ricerca
+   * ([PRIVATE_OUTCOMES]) e per uno scambio col sigillo delle domande non fidate (`ExchangeRecordEntity.fence`): li' va solo
+   * la riga della variante.
+   */
+  suspend fun rewriteSourceOf(conversationId: Long, answerId: Long): String? {
+    val answer = messageDao.get(answerId) ?: return null
+    if (answer.conversationId != conversationId || answer.role != MessageRole.ASSISTANT.name) return null
+    if (answer.status != MessageStatus.DONE.name || answer.text.isBlank()) return null
+    if (runDao.listByConversation(conversationId).any { it.messageId == answerId && it.outcome in PRIVATE_OUTCOMES }) return null
+    if (db.exchangeRecords().listByMessages(listOf(answerId)).any { it.fence != null }) return null
+    return answer.text
+  }
+
   /** Read text/arguments are staged in memory until the enclosing turn privacy transaction accepts them.
    * Writes continue to reserve and settle immediately through OperationLedger. */
   internal suspend fun acceptRead(conversationId: Long, lineage: String, messageId: Long, attempt: String,
@@ -609,7 +774,7 @@ class ConversationsRepository internal constructor(
         m.status in setOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name)) { "TURN_SCOPE_MISMATCH" }
       check(acceptance.descriptor.conversationId == c.id || (c.temporary && acceptance.descriptor.conversationId == null)) { "CONVERSATION_SCOPE_MISMATCH" }
       complete(turn.assistantId, answer.text, emptyList())
-      addFailedRun(c.id, turn.assistantId, startedAt, finishedAt, "research", null)
+      addFailedRun(c.id, turn.assistantId, startedAt, finishedAt, dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, null)
       touch(c.id, finishedAt, answer.policy.identity.provider)
     }
   }
@@ -920,6 +1085,182 @@ class ConversationsRepository internal constructor(
   suspend fun search(query: String, limit: Int = 20, includePrivate: Boolean = true): List<SearchHit> =
     searchEngine().searchConversations(query, limit, includePrivate)
 
+  /**
+   * F12.pampai.6b2-bis (§§ 6.1–6.4) · **«Nuova chat da qui»**: una chat nuova col ramo mostrato dalla prima domanda fino alla
+   * risposta [upToAnswerId] compresa (solo quel cammino, non le altre versioni), coi suoi allegati.
+   *
+   * - **La conversazione**: lo stesso titolo (D-2) con `autoTitled = true` (Aria non lo rinomina), `source`, plugin, gruppi e
+   *   strumenti caricati, `temporary` e servizio uguali; non fissata; `createdAt`/`updatedAt` = [now]; la foglia sulla risposta
+   *   copiata; `forkedFromId` e `forkedFromTitle` dalla chat di partenza.
+   * - **I messaggi** del cammino con id nuovi e i padri rifatti, le ore di prima, senza le card dei ricordi.
+   * - **Gli allegati** delle domande coi file **copiati** (ogni chat ha i suoi). Lo spazio prima: sotto la somma dei byte
+   *   × 1,1 non comincia ([CopyFailure.SPACE]). Un file che non c'e' o non si apre si salta e si conta; un errore di scrittura
+   *   ferma tutto e i file gia' copiati si cancellano ([CopyFailure.SPACE] se e' il disco pieno).
+   * - **Le scritture del registro** (§ 6.3b) delle domande copiate, **per linea** (anche quelle di una versione sorella), in
+   *   ogni stato: `operationId` nuovo, la linea sulla domanda nuova, il messaggio sulla risposta nuova se e' copiata, se no
+   *   sulla domanda (blocca, ma non mette una card sotto una risposta che non l'ha fatta). Le letture no.
+   * - **I passaggi** delle risposte copiate (un turno privato resta privato), coi gettoni e il costo a null (i totali non
+   *   contano due volte); non il segno di una ricerca in sospeso (`research_checkpoint`, legato alla domanda di partenza).
+   * - **La storia lunga**: gli scambi salvati coi riferimenti agli allegati rifatti ([ExchangeCodec.remapRefs]), e i
+   *   riassunti del ramo.
+   *
+   * Le righe in una transazione, i messaggi per primi (le chiavi esterne della storia lunga). Dopo: i segni della
+   * condivisione non confermata sulle domande copiate (se non si scrivono, la copia si cancella) e l'indice di ricerca.
+   * Non le chiamate ai servizi, i consumi, le letture del registro: sono il registro di quello che e' successo di la'.
+   */
+  suspend fun copyBranch(conversationId: Long, upToAnswerId: Long, now: Long): CopyResult {
+    val before = copyablePath(conversationId, upToAnswerId) ?: return CopyResult.Failed(CopyFailure.COPY)
+    val rows = before.filter { it.role == MessageRole.USER.name }.map { it.id }.chunked(SQL_CHUNK).flatMap { attachmentDao.listByMessages(it) }
+    val files = branchFiles
+    // 1. Lo spazio, prima di cominciare.
+    val needed = withContext(Dispatchers.IO) { rows.sumOf { File(it.path).length() } }
+    // La somma × 1,1, per eccesso, senza moltiplicare lo spazio libero (che puo' essere enorme e traboccare).
+    if (needed > 0 && files.usableSpace(context.filesDir) < needed + (needed + 9) / 10) return CopyResult.Failed(CopyFailure.SPACE)
+    // 2. I file, fuori dalla transazione (come `stage`).
+    val staged = LinkedHashMap<Long, StagedFile>()
+    try {
+      withContext(Dispatchers.IO) {
+        rows.forEach { row ->
+          val target = fileFor(row.name, now)
+          val done = try {
+            files.copy(File(row.path), target)
+          } catch (e: Throwable) {
+            runCatching { target.delete() }
+            throw e
+          }
+          if (done) staged[row.id] = StagedFile(AttachmentKind.entries.firstOrNull { it.name == row.kind } ?: AttachmentKind.DOCUMENT, row.mime, row.name, target.absolutePath, target.length())
+          else runCatching { target.delete() }
+        }
+      }
+    } catch (e: Exception) {
+      withContext(NonCancellable + Dispatchers.IO) { staged.values.forEach { runCatching { File(it.path).delete() } } }
+      if (e is kotlinx.coroutines.CancellationException) throw e
+      return CopyResult.Failed(if (noSpace(e)) CopyFailure.SPACE else CopyFailure.COPY)
+    }
+    // Giro 2 (verifica 3, nota 2) · Da qui alla fine dei segni non ci si ferma a meta': una chat chiusa proprio adesso (la
+    // coroutine annullata) non deve lasciare una copia senza i segni della condivisione. Anche la transazione: Room fa il
+    // commit e poi, se la coroutine e' stata annullata intanto, lancia `CancellationException`; la pulizia qui sotto
+    // cancellerebbe allora i file di una copia gia' scritta.
+    val copy = withContext(NonCancellable) {
+      // 3. Le righe, in una transazione.
+      val written = try {
+        db.withTransaction { writeBranchCopy(conversationId, upToAnswerId, staged, now) }
+      } catch (e: Exception) {
+        withContext(Dispatchers.IO) { staged.values.forEach { runCatching { File(it.path).delete() } } }
+        return@withContext null
+      }
+      afterCopyCommit?.invoke()
+      deleteFiles(staged.filterKeys { it !in written.usedAttachments }.values.map { it.path })
+      // 4. I segni della condivisione non confermata: copiando non si scavalca la guardia. Senza, la copia non resta.
+      val marked = withContext(Dispatchers.IO) {
+        written.questions.all { (old, new) -> !shareProvenance.isShared(conversationId, old) || markShared(written.conversationId, new) }
+      }
+      if (!marked) delete(written.conversationId)
+      written.takeIf { marked }
+    } ?: return CopyResult.Failed(CopyFailure.COPY)
+    if (!copy.temporary) index { indexConversation(copy.conversationId) }
+    return CopyResult.Copied(copy.conversationId, copy.missingAttachments)
+  }
+
+  /** Il cammino da copiare, dalla radice a [answerId]: null se non e' una risposta riuscita o se c'e' qualcosa in corso. */
+  private suspend fun copyablePath(conversationId: Long, answerId: Long): List<MessageEntity>? {
+    if (conversationDao.get(conversationId) == null) return null
+    val path = MessageTree.ancestors(messageDao.listByConversation(conversationId), answerId)
+    val answer = path.lastOrNull() ?: return null
+    if (answer.role != MessageRole.ASSISTANT.name || answer.status != MessageStatus.DONE.name) return null
+    val open = setOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name)
+    return path.takeIf { messages -> messages.none { it.status in open } }
+  }
+
+  /** Cio' che [writeBranchCopy] ha scritto: la chat nuova, le domande (vecchia → nuova), gli allegati usati e quelli mancati. */
+  private class BranchCopy(
+    val conversationId: Long,
+    val temporary: Boolean,
+    val questions: List<Pair<Long, Long>>,
+    val usedAttachments: Set<Long>,
+    val missingAttachments: Int,
+  )
+
+  /** Le righe di [copyBranch], dentro la sua transazione: il cammino si rilegge qui, e i messaggi vanno per primi. */
+  private suspend fun writeBranchCopy(conversationId: Long, upToAnswerId: Long, staged: Map<Long, StagedFile>, now: Long): BranchCopy {
+    val source = conversationDao.get(conversationId) ?: error("conversazione $conversationId sparita")
+    val path = copyablePath(conversationId, upToAnswerId) ?: error("risposta $upToAnswerId non piu' copiabile")
+    val newId = conversationDao.insert(
+      ConversationEntity(
+        title = source.title, createdAtMillis = now, updatedAtMillis = now, lastProvider = source.lastProvider, source = source.source,
+        pinned = false, loadedGroupsJson = source.loadedGroupsJson, autoTitled = true, plugin = source.plugin, temporary = source.temporary,
+        loadedToolsJson = source.loadedToolsJson, forkedFromId = source.id, forkedFromTitle = source.title,
+      ),
+    )
+    // I messaggi, coi padri rifatti sulla catena nuova (un padre sparito resta radice, come per MessageTree).
+    val ids = HashMap<Long, Long>()
+    path.forEach { message ->
+      ids[message.id] = messageDao.insert(message.copy(id = 0L, conversationId = newId, parentId = message.parentId?.let { ids[it] }, memoryNoticesJson = null))
+    }
+    val questions = path.filter { it.role == MessageRole.USER.name }
+    // Gli allegati: le righe nuove sui file copiati; uno senza file copiato non nasce (nello scambio salvato diventa -1).
+    val attachmentIds = HashMap<Long, Long>()
+    var missing = 0
+    questions.map { it.id }.chunked(SQL_CHUNK).flatMap { attachmentDao.listByMessages(it) }.forEach { row ->
+      val file = staged[row.id]
+      if (file == null) {
+        missing++
+      } else {
+        attachmentIds[row.id] = attachmentDao.insert(AttachmentEntity(messageId = ids.getValue(row.messageId), kind = file.kind.name, mime = file.mime, name = file.name, path = file.path, bytes = file.bytes))
+      }
+    }
+    // § 6.3b · Le scritture del registro, per linea.
+    val lineages = questions.associate { it.id.toString() to ids.getValue(it.id) }
+    db.operations().writesOf(conversationId).filter { it.lineageId in lineages }.forEach { write ->
+      val question = lineages.getValue(write.lineageId)
+      val operationId = UUID.randomUUID().toString()
+      // Giro 2 (verifica 3, rilievo 1): la ricevuta e' della riga nuova, cosi' la rilettura di una card (una playlist) resta legata.
+      val reserved = db.operations().reserve(
+        write.copy(
+          operationId = operationId, conversationId = newId, lineageId = question.toString(), messageId = ids[write.messageId] ?: question,
+          resultJson = remapReceiptOperation(write.resultJson, write.operationId, operationId),
+        ),
+      )
+      check(reserved != -1L) { "scrittura del registro ${write.operationId} non copiata" }
+    }
+    // I passaggi delle risposte copiate, senza gettoni ne' costo.
+    runDao.listByConversation(conversationId).filter { it.messageId in ids && it.outcome != RESEARCH_CHECKPOINT }.forEach { run ->
+      runDao.insert(run.copy(id = 0L, conversationId = newId, messageId = ids.getValue(run.messageId), promptTokens = null, completionTokens = null, costUsd = null))
+    }
+    // La storia lunga: gli scambi salvati coi riferimenti rifatti, e i riassunti del ramo.
+    val answers = path.filter { it.role == MessageRole.ASSISTANT.name }.map { it.id }
+    answers.chunked(SQL_CHUNK).flatMap { db.exchangeRecords().listByMessages(it) }.forEach { record ->
+      db.exchangeRecords().upsert(ExchangeRecordEntity(ids.getValue(record.messageId), newId, record.messagesJson?.let { ExchangeCodec.remapRefs(it, attachmentIds) }, record.fence))
+    }
+    answers.chunked(SQL_CHUNK).flatMap { db.branchSummaries().listByMessages(it) }.forEach { summary ->
+      db.branchSummaries().upsert(summary.copy(coveredMessageId = ids.getValue(summary.coveredMessageId), conversationId = newId))
+    }
+    conversationDao.setActiveLeaf(newId, ids.getValue(upToAnswerId))
+    beforeCopyCommit?.invoke()
+    return BranchCopy(newId, source.temporary, questions.map { it.id to ids.getValue(it.id) }, attachmentIds.keys, missing)
+  }
+
+  /**
+   * Giro 2 (verifica 3, rilievo 1) · La ricevuta di una scrittura copiata da «Nuova chat da qui»: `operation.id` uguale all'id
+   * della riga di partenza ([from]) diventa quello della riga nuova ([to]), come [ExchangeCodec.remapRefs] per gli allegati.
+   * Cosi' la rilettura di una playlist nella copia passa dal controllo di `SourceBridgeCalls.forReceipt` (l'id della ricevuta
+   * e' quello della riga) e non scrive `UNCERTAIN`. Un altro `operation.id` (della fonte), un JSON senza `operation` o che
+   * non si legge restano come sono.
+   */
+  private fun remapReceiptOperation(resultJson: String?, from: String, to: String): String? {
+    resultJson ?: return null
+    val root = runCatching { Json.parseToJsonElement(resultJson) }.getOrNull() as? JsonObject ?: return resultJson
+    val operation = root["operation"] as? JsonObject ?: return resultJson
+    if ((operation["id"] as? JsonPrimitive)?.contentOrNull != from) return resultJson
+    return JsonObject(root + ("operation" to JsonObject(operation + ("id" to JsonPrimitive(to))))).toString()
+  }
+
+  /** Il disco pieno: `ENOSPC` nel messaggio dell'errore o delle sue cause (`ErrnoException`, `IOException`). */
+  private fun noSpace(error: Throwable): Boolean = generateSequence(error) { it.cause }.take(8).any { e ->
+    val text = e.message.orEmpty()
+    "ENOSPC" in text || text.contains("No space left", ignoreCase = true)
+  }
+
   /** Una conversazione intera, con tutti i suoi rami: messaggi, passaggi, allegati e file. */
   suspend fun delete(conversationId: Long) {
     val files = attachmentDao.listByConversation(conversationId).map { it.path }
@@ -932,12 +1273,16 @@ class ConversationsRepository internal constructor(
       runDao.deleteByConversation(conversationId)
       messageDao.deleteByConversation(conversationId)
       conversationDao.delete(conversationId)
+      // F12.pampai.6b2-bis (§ 6.4, D-5): le chat nate da questa non puntano al vuoto; il loro «Continuata da» tiene il nome.
+      conversationDao.clearForkedFrom(conversationId)
     }
     // F12.pampai.6a: fuori subito anche dall'indice di ricerca.
     index { removeConversation(conversationId) }
     withContext(Dispatchers.IO) {
       files.forEach { runCatching { File(it).delete() } }
       shareProvenance.clearConversation(conversationId)
+      // F12.pampai.6b2 (§ 2.5): anche il file condiviso, subito (e quindi anche quello di una temporanea lasciata).
+      runCatching { shareFiles.deleteFor(conversationId) }
     }
   }
 
@@ -946,15 +1291,24 @@ class ConversationsRepository internal constructor(
    * passaggi. Non ci sono chiavi esterne in questo database, quindi niente cascata: si passa da
    * [delete], che l'ordine giusto ce l'ha gia'.
    *
-   * @return gli id cancellati, cosi' chi chiama puo' dimenticarli anche dalla memoria del processo
+   * F12.pampai.6b2-bis (§ 6.6) · Tranne [keep]: la copia temporanea appena nata con «Nuova chat da qui», che si sta aprendo
+   * (aprirla butta le temporanee, e lei nasce prima). Di serie nessuna, come prima.
+   *
+   * @return **solo** gli id davvero cancellati, cosi' chi chiama puo' dimenticarli anche dalla memoria del processo
    *   (SQLite riusa il ROWID piu' alto dopo una cancellazione: una conversazione in memoria rimasta
    *   su quell'id finirebbe dentro la prossima chat).
    */
-  suspend fun deleteTemporary(): List<Long> {
-    val ids = conversationDao.temporaryIds()
-    ids.forEach { delete(it) }
-    return ids
-  }
+  suspend fun deleteTemporary(keep: Long? = null): List<Long> =
+    conversationDao.temporaryIds().filter { it != keep }.filter { id ->
+      try {
+        delete(id)
+        true
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        false
+      }
+    }
 
   suspend fun deleteAll() {
     db.withTransaction {
@@ -971,6 +1325,7 @@ class ConversationsRepository internal constructor(
     withContext(Dispatchers.IO) {
       File(context.filesDir, "attachments").deleteRecursively()
       shareProvenance.clearAll()
+      runCatching { shareFiles.deleteAll() }
     }
   }
 
@@ -1119,6 +1474,8 @@ class ConversationsRepository internal constructor(
     plugin = plugin,
     temporary = temporary,
     loadedTools = loadedToolsJson?.let { runCatching { json.decodeFromString<List<String>>(it) }.getOrNull() } ?: emptyList(),
+    forkedFromId = forkedFromId,
+    forkedFromTitle = forkedFromTitle,
   )
 
   private fun AttachmentEntity.toModel() = Attachment(id, messageId, AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.DOCUMENT, mime, name, path, bytes)
@@ -1164,6 +1521,7 @@ class ConversationsRepository internal constructor(
       tools = toolTracesJson?.let { runCatching { json.decodeFromString<List<TraceJson>>(it) }.getOrNull() }?.map { PampaiToolTrace(it.name, it.args, it.millis, it.ok, it.chars, it.preview, it.app, it.outcome?.let { name -> ToolOutcome.entries.firstOrNull { it.name == name } }) } ?: emptyList(),
       outcome = outcome, error = error, contextTokens = contextTokens, contextWindow = contextWindow,
       contextMeasured = stored?.context?.measured, contextModel = stored?.context?.model,
+      dayLimitedBefore = stored?.dayLimitedBefore?.mapNotNull { ProviderId.fromId(it) }.orEmpty(),
     )
   }
 
@@ -1179,7 +1537,10 @@ class ConversationsRepository internal constructor(
 private class PathExchange(val exchange: Exchange, val questionId: Long, val answerId: Long)
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
-internal val PRIVATE_OUTCOMES = setOf("private", "research", "privacy_invalidated")
+internal val PRIVATE_OUTCOMES = setOf("private", dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, "privacy_invalidated")
+
+/** Il segno di una ricerca in sospeso legata a una domanda (`associateResearch`): non si copia in un ramo. */
+private const val RESEARCH_CHECKPOINT = "research_checkpoint"
 
 /** Quanti id per `IN (...)`: sotto il tetto delle variabili di SQLite. */
 private const val SQL_CHUNK = 500

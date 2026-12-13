@@ -126,6 +126,13 @@ const val LOCAL_OUTCOME = "local"
 /** L'esito di una domanda fermata dal kill switch remoto. */
 const val STOPPED_OUTCOME = "sospesa"
 
+/**
+ * L'esito del passaggio di una risposta della ricerca nelle fonti (`ConversationsRepository.acceptResearch`). Giro 1 di
+ * correzioni della `.6b2` (rilievo 4): una costante sola per chi lo scrive e per chi lo legge (la chat toglie le varianti di
+ * «Rigenera ▾» e mostra i passi della ricerca); prima la chat aveva due copie sue della stessa stringa.
+ */
+const val RESEARCH_OUTCOME = "research"
+
 private const val TAG = "AssistantEngine"
 
 /**
@@ -452,13 +459,15 @@ class AssistantEngine @Inject constructor(
     run.turnBase = conversation.exchanges.size
     run.summaryBefore = conversation.summary
     // P-09: l'anello parte dal primo giro vero (dopo router, precaricamento, riassunto e ripieghi degli allegati).
-    val result = withContext(turnPrivacy) {
+    val asked = withContext(turnPrivacy) {
       ask.orchestrator.askWithRequestPreview(ask.input, progress) { preview ->
         val prepared = ContextMeter.fromPreview(preview, history.first, history.ordered)
         run.estimate = prepared
         turnContexts.value = TurnContext(begun.conversationId, prepared)
       }
     }
+    // F12.pampai.6b2 (§ 3.2): il codice con `[[…]]` intero (ripiego di P-60) in Room, nel `Done`, nel titolo e nello scambio.
+    val result = repairAnswer(conversation, run.turnBase, asked)
     // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
     // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
     // ne' nel riassunto.
@@ -474,6 +483,7 @@ class AssistantEngine @Inject constructor(
     commitTurn(run, begun, history, tools, ask, result, finished, context)
     // Lo scambio e' su disco: da qui un errore non lo toglie piu' dalla conversazione in memoria.
     run.turnBase = -1
+    pruneFailedAttempts(run, begun)
     currentCoroutineContext().ensureActive()
     return finishTurn(run, begun, history, tools, ask, result, finished, context)
   }
@@ -576,6 +586,7 @@ class AssistantEngine @Inject constructor(
     saver.cancelAndJoin()
     val finished = System.currentTimeMillis()
     conversations.acceptResearch(started, answer, now, finished)
+    pruneFailedAttempts(run, begun)
     // Publish only after the Room transaction commits. Research never enters the replay cache/title path.
     memoryConversations.remove(conversationId)
     run.live.value = AssistantState.Done(question = question, answer = answer.text, chips = emptyList(),
@@ -781,10 +792,15 @@ class AssistantEngine @Inject constructor(
       // Da bloccato nessuna app collegata, ne' nel prompt ne' in coda.
       reachableApps = if (locked) emptyList() else catalog.reachableApps,
       loadedTools = conversation.loadedTools.filter { registry.find(it) != null },
+      // F12.pampai.6b2 (§ 5.2, § 5.3): la variante di «Rigenera ▾» e la risposta da riscrivere, in coda.
+      rewrite = request.rewrite,
+      rewriteSource = rewriteSourceFor(run, begun),
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
-    val strippedTurnContextText = PromptBuilder.stripMemoryFromTurnContext(turnContextText)
+    // F12.pampai.6b2 (§ 5.3): il contesto che resta nella storia si ricostruisce senza ricordi e senza la risposta da
+    // riscrivere; senza variante e' identico a `stripMemoryFromTurnContext(turnContextText)` (RewritePromptTest).
+    val strippedTurnContextText = PromptBuilder.strippedTurnContext(promptContext)
     val pre = PreRouter(catalog.preRules).decide(question, settings.actionsEnabled, parts.isNotEmpty())
     // Da bloccato solo i gruppi che il catalogo ridotto ha davvero: un gruppo tolto non si apre
     // passando dal pre-router.
@@ -928,6 +944,59 @@ class AssistantEngine @Inject constructor(
         }
       }
     } // Room must finish committing before either runtime publication or cache acceptance.
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 3.2) · **Ripiego di P-60.** `AskResult.answer` ha perso i `[[…]]` del codice (`ChipParser` li toglie
+   * anche li'); il testo com'e' stato scritto e' l'ultimo messaggio dello scambio appena aggiunto. [AriaChips.repair] rifa'
+   * il testo e i chip (con la rete di sicurezza: se il grezzo non torna con la risposta, resta la risposta); lo scambio in
+   * memoria si aggiorna, cosi' riassunto, storia lunga e titolo vedono lo stesso testo. La storia per il modello non cambia:
+   * con la storia lunga rimanda `Exchange.messages`, gia' grezzo.
+   */
+  private fun repairAnswer(
+    conversation: Conversation,
+    base: Int,
+    result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
+  ): dev.antigravity.fluidengine.ai.orchestrator.AskResult {
+    val exchange = conversation.exchanges.getOrNull(base) ?: return result
+    val raw = (exchange.messages.lastOrNull() as? Message.Assistant)?.text
+    val repaired = dev.pampa.pampai.core.assistant.chat.AriaChips.repair(cleaned = result.answer, raw = raw, chips = result.chips)
+    if (!repaired.repaired) return result
+    if (exchange.answer == result.answer) conversation.exchanges[base] = exchange.copy(answer = repaired.text, chips = repaired.chips)
+    return result.copy(answer = repaired.text, chips = repaired.chips)
+  }
+
+  /**
+   * F12.pampai.6b2 (§ 5.3) · La risposta di prima per una variante di «Rigenera ▾»: dal testo salvato in Room
+   * ([ConversationsRepository.rewriteSourceOf]), mai dalla UI. Null senza variante, per un turno privato o di ricerca, o
+   * per uno scambio col sigillo: allora va solo la riga della variante.
+   */
+  private suspend fun rewriteSourceFor(run: AnswerRun, begun: BegunTurn): String? {
+    if (run.request.rewrite == null) return null
+    val anchor = run.anchor as? Anchor.Regenerate ?: return null
+    return try {
+      conversations.rewriteSourceOf(begun.conversationId, anchor.replacing)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      null
+    }
+  }
+
+  /**
+   * F12.pampai.6b2 (N-15) · «Riprova» (o il riprovo da solo) riuscito: i tentativi falliti senza testo della stessa domanda
+   * se ne vanno prima del `Done`, cosi' la risposta non si mostra «2/2» ([ConversationsRepository.dropEmptyFailedSiblings]).
+   * Un errore qui non tocca la risposta, gia' salvata.
+   */
+  private suspend fun pruneFailedAttempts(run: AnswerRun, begun: BegunTurn) {
+    if (run.anchor !is Anchor.Regenerate) return
+    try {
+      conversations.dropEmptyFailedSiblings(begun.conversationId, begun.messageId)
+    } catch (e: CancellationException) {
+      throw e
+    } catch (e: Exception) {
+      Log.w(TAG, "tentativi falliti non tolti", e)
+    }
   }
 
   /**
@@ -1861,9 +1930,12 @@ class AssistantEngine @Inject constructor(
    * Le due cose insieme, e in un posto solo, perche' dimenticare l'una senza l'altra e' un buco:
    * SQLite puo' riassegnare l'id appena liberato, e gli scambi rimasti in memoria su quell'id
    * finirebbero nel prompt della prossima conversazione.
+   *
+   * F12.pampai.6b2-bis (§ 6.6) · Tranne [keep], la copia temporanea appena nata con «Nuova chat da qui» che si sta aprendo; e
+   * si dimenticano solo gli id davvero cancellati.
    */
-  suspend fun dropTemporary() {
-    runCatching { conversations.deleteTemporary() }.getOrDefault(emptyList()).forEach { forget(it) }
+  suspend fun dropTemporary(keep: Long? = null) {
+    runCatching { conversations.deleteTemporary(keep) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

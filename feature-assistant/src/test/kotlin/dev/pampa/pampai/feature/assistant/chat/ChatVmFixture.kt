@@ -52,6 +52,8 @@ internal class ChatVmFixture(
   /** Le impostazioni dell'IA (lo stile del modello, per il consiglio). */
   val aiSettings: MutableStateFlow<AiSettings> = MutableStateFlow(AiSettings()),
   verifiedForLayout: Boolean = false,
+  /** F12.pampai.6b2-bis · Altri servizi con la chiave verificata: «Chiedi a…», il menu di «Riprova». */
+  verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -73,6 +75,8 @@ internal class ChatVmFixture(
   val runs = MutableStateFlow<List<Run>>(emptyList())
   val pending = MutableStateFlow<PendingConfirmation?>(null)
   val speaking = MutableStateFlow(false)
+  /** F12.pampai.6b2, giro 1 di correzioni (D-1) · I segni della voce finta. */
+  val voiceSigns = MutableStateFlow(0L)
   val pampaiSettings = MutableStateFlow(pampai)
   val submitted = mutableListOf<AssistantRequest>()
   val resolved = mutableListOf<Pair<Long, Boolean>>()
@@ -103,6 +107,7 @@ internal class ChatVmFixture(
     every { rt.pendingConfirmation } returns pending
     every { rt.voiceEvents } returns MutableSharedFlow()
     every { rt.speaking } returns speaking
+    every { rt.voiceSigns } returns voiceSigns
     every { rt.micLevel } returns MutableStateFlow(dev.antigravity.fluidengine.ai.orchestrator.MicLevel())
     every { rt.partialTranscript } returns MutableStateFlow(null)
     every { rt.lastMode } returns MutableStateFlow(AskMode.TEXT)
@@ -135,11 +140,16 @@ internal class ChatVmFixture(
     val keys = if (verifiedForLayout) mapOf(
       dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ to dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L),
     ) else emptyMap()
-    every { k.states } returns MutableStateFlow(keys)
+    every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
   val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
   private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
+
+  /** Il lettore degli allegati: le immagini restano coi loro byte (giro 3, N-F). */
+  val reader = mockk<dev.pampa.pampai.core.assistant.attachments.AttachmentReader>(relaxed = true).also { r ->
+    coEvery { r.shrinkImage(any(), any(), any()) } answers { firstArg() }
+  }
 
   val vm = ChatViewModel(
     context = context,
@@ -147,7 +157,7 @@ internal class ChatVmFixture(
     memory = memory,
     runtime = runtime,
     engine = engine,
-    reader = mockk(relaxed = true),
+    reader = reader,
     settingsStore = aiSettingsStore,
     keyStore = keyStore,
     catalogs = catalogs,

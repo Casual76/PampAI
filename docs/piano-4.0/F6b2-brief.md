@@ -1,5 +1,24 @@
 # Brief · F12.pampai.6b2 — Le azioni
 
+> **Aggiornamento dell'orchestratore, 12/12 sera (vale sopra il resto del brief):**
+> - **La base è `main @ 916db3c`**: contiene la `.6b1` **e i quattro giri di ritocchi grafici** di Alessio
+>   (`piano.md` § 3.4; § 18 di `F6b1-report.md`). Le righe di PampAI citate qui (ramo della `.6b1` a `c5c76a7`) si sono
+>   spostate parecchio: rileggi i file. In particolare `ChatTopBar.kt` non c'è più (la barra è quella di `FluidScreen`,
+>   col selettore del modello a destra: il segno del ramo e «Continuata da» del § 6.8 vanno lì) e la riga a richiesta
+>   esiste già per le risposte di prima (`actionsOpen`, `F/chat/ChatMessages.kt:398`): il § 1.1 la estende all'ultima.
+> - **Si lavora solo sul PC**, nel worktree `D:\t3-worktrees\pampai\f12-6b2`, build in `D:/pampai-build/f12-6b2`. Niente
+>   VM Cloud, quindi **niente push** del ramo (l'eccezione del § 12 non vale).
+> - **I comportamenti dei ritocchi non regrediscono**: la barra di scrittura, Conversazioni a pagina intera sul
+>   telefono, il menu «+» e l'anello, il riprovo che non riparte da solo, «Solo modelli gratuiti» ovunque, gli accenti.
+>   Il limite dell'orizzontale con la tastiera (D-B2, P-77) è noto e **fuori da questa sottofase**.
+> - **Due note del collaudo del giro 3 entrano nella tappa 1** (§ 8): **N-15**, la risposta arrivata dopo il riprovo
+>   automatico si mostra come «2/2» (capire se il tentativo fallito deve restare una versione; di serie no, se non ha
+>   testo); **D-H**, subito dopo l'invio il tasto a destra a volte sfarfalla (Stop pieno, microfono per circa 300 ms, poi
+>   lo Stop grigio dei primi 400 ms; `D:\pampai-build\aria-android\qa-design3\video\p8-stop.mp4`). Le altre note di quel
+>   collaudo e della verifica 4 (§ 18.8 di `F6b1-report.md`) sono della `.6b3` e della `.6c`.
+> - **I collaudi del § 10 (Tab S9 ed emulatore) li fa partire l'orchestratore** con agenti a parte, dopo la consegna:
+>   chi implementa prepara i copioni del § 10.1 e gli APK, e non usa dispositivi.
+
 - **Pacchetto:** 2 di 3 della `.6b` («La chat rifatta»), dopo la `.6b1` (la pagina, la risposta e l'aptica) e prima della
   `.6b3` (la domanda e lo scorrimento) e della `.6c` (il campo). Il perimetro è la sezione «F12.pampai.6b2 · Le azioni»
   del § 5 di `piano.md` (su `main` da `a2cd3b7`; nel worktree della `.6b1` c'è ancora la versione di prima) e il § 3 di
@@ -8,7 +27,7 @@
 - **Ramo / worktree:** `f12/6b2-azioni`. I worktree li crea l'orchestratore: sulla VM Cloud
   `/home/builder/worktrees/pampai-f12-6b2` (build e prove), sul PC `D:\t3-worktrees\pampai\f12-6b2` (APK firmati,
   dispositivi). Build sul PC in `D:/pampai-build/f12-6b2`.
-- **Base:** **`main` dopo l'unione della `.6b1`, `main @ ‹HASH-UNIONE-6b1›`** (lo scrive l'orchestratore quando apre il
+- **Base:** **`main` dopo l'unione della `.6b1`, `main @ 916db3c` (unione della `.6b1` in `6d16fb7`)** (lo scrive l'orchestratore quando apre il
   ramo), con Engine **R36** `9ef28de445ab9ddf9c867226cbbfad3e2a9e6981`. Tutte le API dell'engine citate qui sono
   controllate su quel commit. Se l'orchestratore adotta prima la **R36.1** (`e0466b466e21a56c6e294784b353d27005920a12`),
   il brief vale uguale: la R36.1 tocca solo `FluidOverscroll`, `FluidScrollPhysics` e `FluidPageHost`, nessuna API di
@@ -1063,7 +1082,7 @@ Gli appunti si controllano incollando **nel campo di PampAI**, mai in un'altra a
 
 **La migrazione `14 → 15` dall'APK della `.6b1`** (passo M, prima di tutto). L'APK di base è la `debug` della `.6b1` usata
 per il suo collaudo (`D:\pampai-build\f12-6b1\app\outputs\apk\debug\app-debug.apk`, Room v14, firmata `pampa.jks`), col suo
-SHA-256 scritto nel copione della finestra: ‹SHA-256-DEBUG-6b1›. La `debug` della `.6b2` deve avere lo stesso pacchetto, la
+SHA-256 scritto nel copione della finestra: `7D52A3D454A8CC3F860A796383140C4054680712EC2AC75BDD3633DFF97A24B8` (la `debug` di `884415c`, stesso codice di `main` dopo l'unione, in `D:\pampai-build\aria-android\qa-design3\apk\app-debug-884415c.apk`). La `debug` della `.6b2` deve avere lo stesso pacchetto, la
 stessa firma e un `versionCode` uguale o più alto, così `install -r` la mette sopra con i dati. Il database si legge
 copiandolo sul PC **sempre insieme ai suoi laterali** (`adb exec-out run-as dev.pampa.pampai.debug cat databases/pampai.db
 > …`, e lo stesso per `pampai.db-wal` e `pampai.db-shm` se ci sono, nella stessa cartella `D:\pampai-build\f12-6b2\qa\`) e
