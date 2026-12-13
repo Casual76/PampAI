@@ -69,6 +69,80 @@ class AriaMarkdownTest {
   }
 
   /**
+   * Giro 1 di correzioni (rilievo 1 e nota 5 della verifica della logica) · `MarkdownCode` vede il codice come il parser
+   * dell'engine che disegna la bolla: gli stessi spezzoni in linea e lo stesso numero di blocchi, anche con un apice isolato,
+   * i blocchi che chiudono uno spezzone, l'apice preceduto da `\`, le tilde, i recinti rientrati e con apici
+   * nell'informazione, il codice rientrato senza recinto, un `[[` in un link.
+   */
+  @Test
+  fun codeMatchesTheEngineParser() {
+    listOf(
+      "Il tasto ` sta in alto a sinistra.\n\nPoi scrivi `x = a[[0]]` e premi Invio.\n\n[[apri:Terminale]]",
+      "# Il tasto `\nUsa `a[[1]]` qui.",
+      "- il tasto `\n- usa `a[[1]]` qui\n- e `b`",
+      "> il tasto `\nusa `a[[1]]` qui",
+      "il tasto `\n---\nusa `a[[1]]` qui",
+      "Un apice \\` e poi `c[[1]]` e \\\\`d[[2]]`.",
+      "Prima:\n\n~~~python\nx = a[[0]]\n~~~\n\nDopo `z` e ``doppi ` apici``.",
+      "- uno\n    ```\n    m[[1]]\n    ```\n- due `z`",
+      "- uno\n      ~~~\n      m[[1]]\n      ~~~\n- due",
+      "Esempio:\n\n    x = a[[0]]\n\nFine `f`.",
+      "Vedi [la guida [[1]]](https://example.com/a[[2]]) e `c[[3]]`.",
+      "```js`x`\nm[[1]]\n```\n\nPoi `q`.",
+      full,
+    ).forEach { text ->
+      val segments = dev.pampa.pampai.core.assistant.chat.MarkdownCode.segments(text)
+      val ours = segments.filter { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.INLINE_CODE }.map { segment ->
+        val ticks = segment.text.takeWhile { it == '`' }.length
+        engineSpaces(segment.text.substring(ticks, segment.text.length - ticks))
+      }
+      val blocks = dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser.parse(text, dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions())
+      val engine = ArrayList<String>()
+      var engineFences = 0
+      fun inlines(items: List<dev.antigravity.fluidengine.ui.fluid.FluidMdInline>) {
+        items.forEach { item ->
+          when (item) {
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Code -> engine += item.text
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Bold -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Italic -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Strike -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Link -> inlines(item.children)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdInline.Text -> Unit
+          }
+        }
+      }
+      fun walk(list: List<dev.antigravity.fluidengine.ui.fluid.FluidMdBlock>) {
+        list.forEach { block ->
+          when (block) {
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Paragraph -> inlines(block.inlines)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Heading -> inlines(block.inlines)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.ListBlock -> block.items.forEach { inlines(it.inlines); walk(it.children) }
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Quote -> walk(block.blocks)
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.CodeBlock -> engineFences++
+            is dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Table -> (block.header + block.rows.flatten()).forEach { inlines(it) }
+            dev.antigravity.fluidengine.ui.fluid.FluidMdBlock.Rule -> Unit
+          }
+        }
+      }
+      walk(blocks)
+      assertEquals("spezzoni in «$text»", engine, ours)
+      assertEquals("blocchi in «$text»", engineFences, segments.count { it.kind == dev.pampa.pampai.core.assistant.chat.MarkdownCode.Kind.FENCE })
+    }
+  }
+
+  /** Lo spazio ai due capi di uno spezzone, tolto come fa l'engine. */
+  private fun engineSpaces(code: String): String =
+    if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.isNotBlank()) code.substring(1, code.length - 1) else code
+
+  /** Giro 1, rilievo 1 · Nella bolla il codice dopo un apice isolato ha il suo U+2060: l'engine non gli toglie `[[0]]`. */
+  @Test
+  fun loneTickStillProtectsCode() {
+    val joiner = AriaMarkdown.WordJoiner
+    val shown = AriaMarkdown.shown("Il tasto ` sta in alto.\n\nPoi scrivi `x = a[[0]]` e premi Invio.", answering = false)
+    assertTrue(shown, "`x = a[$joiner[0]]`" in shown)
+  }
+
+  /**
    * F12.pampai.6b2 (§ 2.2, § 9.2.9) · «Copia come testo semplice»: niente Markdown, il codice intero (anche `[[1, 2]]`, in
    * linea e nel blocco), gli elenchi coi puntini, nessun U+2060.
    */

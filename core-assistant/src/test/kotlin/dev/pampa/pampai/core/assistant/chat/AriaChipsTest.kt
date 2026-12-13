@@ -90,6 +90,28 @@ class AriaChipsTest {
     }
   }
 
+  /**
+   * Giro 1 di correzioni, rilievo 1 · Un apice inverso isolato in un paragrafo non sposta il codice dei paragrafi dopo: in Room
+   * resta `x = a[[0]]` (prima diventava `x = a`), e il chip vero in fondo resta un chip.
+   */
+  @Test
+  fun loneTickDoesNotShiftLaterCode() {
+    val raw = "Il tasto ` sta in alto a sinistra.\n\nPoi scrivi `x = a[[0]]` e premi Invio.\n\n[[apri:Terminale]]"
+    val result = repaired(raw)
+    assertTrue(result.text, "`x = a[[0]]`" in result.text)
+    assertEquals(listOf(AnswerChip("apri", "Terminale")), result.chips)
+    assertFalse("[[apri:" in result.text)
+  }
+
+  /** Giro 1, rilievo 1 · Il contrario: un chip vero dopo l'apice isolato non finisce nel «codice» sbagliato. */
+  @Test
+  fun loneTickKeepsLaterChips() {
+    val raw = "Il tasto ` sta in alto.\n\nApri il terminale. [[apri:Terminale]]\n\nPoi scrivi `x` e premi Invio."
+    val result = repaired(raw)
+    assertEquals(listOf(AnswerChip("apri", "Terminale")), result.chips)
+    assertFalse(result.text, "[[apri:" in result.text)
+  }
+
   /** § 3.4 · Il testo semplice di PampAI (voce, anteprime) tiene il codice in linea intero, e toglie i marcatori fuori. */
   @Test
   fun plainTextKeepsInlineCode() {
