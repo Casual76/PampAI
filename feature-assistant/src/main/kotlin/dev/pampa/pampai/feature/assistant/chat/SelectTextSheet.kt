@@ -2,8 +2,12 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -15,10 +19,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassSheet
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdown
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
+import dev.antigravity.fluidengine.ui.fluid.FluidMetrics
 import dev.pampa.pampai.core.assistant.chat.MathText
 import dev.pampa.pampai.core.assistant.db.Message
 
@@ -31,6 +35,12 @@ import dev.pampa.pampai.core.assistant.db.Message
  * **Le opzioni di serie e il testo salvato**, non `AriaMarkdown.shown`: il word joiner del codice in linea (§ 3.3) finirebbe
  * nel testo selezionato. Con le opzioni di serie i `[[1, 2]]` del codice si vedono, e il testo salvato non ha marcatori dei
  * chip fuori dal codice.
+ *
+ * Giro 1 di correzioni (D-2 del collaudo sull'emulatore): il foglio e' un `FluidGlassSheet` dell'engine (sopra c'e' lo stesso
+ * `FluidGlassModalPortal(Sheet)`), che da' al contenuto l'altezza del foglio e lo tiene sopra la barra dei gesti. Il testo
+ * scorre in uno spazio suo e ha i margini laterali delle pagine ([FluidMetrics.ScreenEdgeMargin]); «Copia tutto» e
+ * «Chiudi» stanno sotto, fermi, coi margini, sopra la barra dei gesti. Al 200 % il testo scorre fino in fondo. Prima il
+ * testo toccava i bordi, il foglio non scorreva e i due tasti finivano sotto la barra o fuori dallo schermo.
  */
 @Composable
 internal fun SelectTextSheet(message: Message?, onDismiss: () -> Unit) {
@@ -39,26 +49,39 @@ internal fun SelectTextSheet(message: Message?, onDismiss: () -> Unit) {
   var last by remember { mutableStateOf<Message?>(null) }
   if (message != null && message !== last) last = message
   val text = last?.text.orEmpty()
-  FluidGlassModalPortal(
+  FluidGlassSheet(
     visible = message != null,
     onDismissRequest = onDismiss,
-    presentation = FluidGlassModalPresentation.Sheet,
     paneTitle = SELECT_TEXT_LABEL,
-    footer = {
-      Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        FluidButton(text = "Copia tutto", onClick = { copy(context, text); onDismiss() }, modifier = Modifier.weight(1f).testTag(SELECT_COPY_ALL_TAG))
-        FluidButton(text = "Chiudi", onClick = onDismiss, style = FluidButtonStyle.Tinted, modifier = Modifier.weight(1f))
-      }
-    },
   ) {
-    FluidMarkdown(
-      markdown = MathText.rewrite(text),
-      modifier = Modifier.fillMaxWidth().testTag(SELECT_TEXT_TAG),
-      selectable = true,
-      options = FluidMarkdownOptions(),
-    )
+    Column(
+      Modifier
+        .weight(1f)
+        .fillMaxWidth()
+        .verticalScroll(rememberScrollState())
+        .padding(horizontal = FluidMetrics.ScreenEdgeMargin)
+        .padding(bottom = 12.dp)
+        .testTag(SELECT_TEXT_SCROLL_TAG),
+    ) {
+      FluidMarkdown(
+        markdown = MathText.rewrite(text),
+        modifier = Modifier.fillMaxWidth().testTag(SELECT_TEXT_TAG),
+        selectable = true,
+        options = FluidMarkdownOptions(),
+      )
+    }
+    Row(
+      Modifier.fillMaxWidth().padding(horizontal = FluidMetrics.ScreenEdgeMargin).padding(top = 8.dp, bottom = 12.dp).testTag(SELECT_FOOTER_TAG),
+      horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+      FluidButton(text = "Copia tutto", onClick = { copy(context, text); onDismiss() }, modifier = Modifier.weight(1f).testTag(SELECT_COPY_ALL_TAG))
+      FluidButton(text = "Chiudi", onClick = onDismiss, style = FluidButtonStyle.Tinted, modifier = Modifier.weight(1f).testTag(SELECT_CLOSE_TAG))
+    }
   }
 }
 
 internal const val SELECT_TEXT_TAG = "chat-select-text"
+internal const val SELECT_TEXT_SCROLL_TAG = "chat-select-text-scroll"
+internal const val SELECT_FOOTER_TAG = "chat-select-footer"
 internal const val SELECT_COPY_ALL_TAG = "chat-select-copy-all"
+internal const val SELECT_CLOSE_TAG = "chat-select-close"

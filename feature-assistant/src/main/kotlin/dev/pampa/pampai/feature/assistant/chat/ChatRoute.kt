@@ -222,8 +222,10 @@ fun ChatRoute(
   val askable = remember(readyProviders, state.settings, state.catalogues) { askableProviders(readyProviders, state.settings, state.catalogues) }
   // § 1.2 · «Condividi» c'e' se la chat ha almeno una risposta finita.
   val canShare = remember(state.messages) { state.messages.any { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.DONE && it.text.isNotBlank() } }
-  // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43).
-  var selecting by remember { mutableStateOf<Message?>(null) }
+  // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43). Giro 1 di correzioni (nota 7 dell'interfaccia,
+  // D-2): l'id in un `rememberSaveable`, cosi' girando lo schermo il foglio resta aperto sulla stessa risposta.
+  var selectingId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
+  val selecting = remember(selectingId, state.messages) { selectingId?.let { id -> state.messages.firstOrNull { it.id == id } } }
   // § 4.2 · La risposta che si sta leggendo ad alta voce: il suo tasto diventa «Ferma».
   val reading by viewModel.reading.collectAsStateWithLifecycle()
   // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
@@ -277,7 +279,7 @@ fun ChatRoute(
       onOpenMemory = { currentOnOpenMemory() },
       regenerateWith = askable,
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
-      onSelectText = { message -> selecting = message },
+      onSelectText = { message -> selectingId = message.id },
       canShare = canShare,
       sharing = sharing,
       reading = reading,
@@ -540,7 +542,7 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
-  SelectTextSheet(message = selecting, onDismiss = { selecting = null })
+  SelectTextSheet(message = selecting, onDismiss = { selectingId = null })
   ModelStyleGuideSheet(
     visible = styleGuide,
     state = state,
