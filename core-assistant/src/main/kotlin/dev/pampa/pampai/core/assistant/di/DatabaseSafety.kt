@@ -805,25 +805,42 @@ internal fun shmFrameCount(file: File): Int? {
 
 /**
  * Vero se nel `-wal` c'e' almeno un frame che sembra vero: col sale dell'intestazione (byte 16–23, se non e' a zero), o
- * con lo stesso sale di un altro frame. Si leggono solo i 24 byte d'intestazione di ogni frame, mai le pagine.
+ * con lo stesso sale di un altro frame. Si leggono solo i 24 byte d'intestazione di ogni frame, mai le pagine; apre solo il
+ * `-wal`, quindi si puo' chiamare anche ad archivio aperto (vedi [checkWalFileHeader]).
+ *
+ * Le due regole sono indipendenti, e ognuna ha la sua prova (`WalGuardRulesTest`): il sale dell'intestazione ferma anche un
+ * frame solo; il sale ripetuto ferma i frame veri quando l'intestazione ha perso anche il sale.
+ *
+ * Giro 3 (verifica del D-G1, nota 7) · I sali sono `Long` (gli 8 byte del sale), in un `LongArray` ordinato alla fine: 8 byte
+ * per frame, niente oggetti per frame, anche su un `-wal` grande di byte a caso, dove non si esce presto.
  */
-private fun hasSaltedFrames(wal: File, frameSize: Long): Boolean = RandomAccessFile(wal, "r").use { raf ->
+internal fun hasSaltedFrames(wal: File, frameSize: Long): Boolean = RandomAccessFile(wal, "r").use { raf ->
   val header = ByteArray(32)
   if (readUpTo(raf, header) < 32) return@use false
-  val headerSalt = header.copyOfRange(16, 24).toList()
-  val zero = List(8) { 0.toByte() }
-  val seen = HashSet<List<Byte>>()
+  val headerSalt = longBE(header, 16)
+  val length = raf.length()
+  val frames = if (length < 32L + frameSize) 0L else (length - 32L) / frameSize
+  val salts = LongArray(frames.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+  var count = 0
   val frameHeader = ByteArray(24)
   var offset = 32L
-  while (offset + frameSize <= raf.length()) {
+  while (count < salts.size && offset + frameSize <= length) {
     raf.seek(offset)
     if (readUpTo(raf, frameHeader) < 24) break
-    val salt = frameHeader.copyOfRange(8, 16).toList()
-    if (salt != zero && (salt == headerSalt || !seen.add(salt))) return@use true
+    val salt = longBE(frameHeader, 8)
+    if (salt != 0L) {
+      if (salt == headerSalt) return@use true
+      salts[count++] = salt
+    }
     offset += frameSize
   }
-  false
+  salts.sort(0, count)
+  (1 until count).any { salts[it] == salts[it - 1] }
 }
+
+/** Otto byte in ordine big-endian, come stanno nel `-wal` (i sali). */
+private fun longBE(bytes: ByteArray, offset: Int): Long =
+  (intBE(bytes, offset).toLong() shl 32) or (intBE(bytes, offset + 4).toLong() and 0xFFFFFFFFL)
 
 /**
  * Dopo l'apertura di Room (D-G1, `.6b2`): se sul disco c'e' un `-wal` che non e' un WAL (quello che il SQLite di Samsung
@@ -833,15 +850,30 @@ private fun hasSaltedFrames(wal: File, frameSize: Long): Boolean = RandomAccessF
  * Non cambia una riga. Vero se l'ha svuotato; un errore si scrive nel registro e basta (la guardia rivista lo lascia
  * passare al prossimo avvio, e il riordino si rifa').
  *
- * Con l'archivio aperto si legge **solo il `-wal`** ([checkWalFileHeader], la pagina la dice SQLite): un nostro
- * descrittore sul file principale o sul `-shm`, chiuso, toglierebbe a SQLite i suoi lucchetti POSIX su quel file.
- * Si svuota solo un file che SQLite butta per intero ([WalHeaderCheck.Damaged.sqliteIgnoresWal]).
+ * Con l'archivio aperto per decidere si legge **solo il `-wal`** ([checkWalFileHeader] e [hasSaltedFrames], la pagina la
+ * dice SQLite): un nostro descrittore sul file principale o sul `-shm`, chiuso, toglierebbe a SQLite i suoi lucchetti POSIX
+ * su quel file. Si svuota solo un file che SQLite butta per intero ([WalHeaderCheck.Damaged.sqliteIgnoresWal]).
+ *
+ * Giro 3 (verifica del D-G1, rilievo 1) · **Niente `TRUNCATE` se nel file ci sono frame col sale** ([hasSaltedFrames]): sono
+ * frame veri (della stessa generazione, col sale dei byte 16–23) che SQLite non vede piu', e il `TRUNCATE` ne cancellerebbe
+ * l'unica traccia. Al loro posto la **copia grezza** ([rawCopyOrNull], con [now] e [files]) e una riga nel registro; il file
+ * resta, e al prossimo avvio la guardia ([guardWalBeforeRead]) si ferma come per ogni WAL da proteggere, riusando la copia.
+ * La copia legge anche il file principale ad archivio aperto: e' l'unico ramo che lo fa, ed e' raro. PampAI ha un processo
+ * solo e qui tiene il lucchetto dei database ([DatabaseLock]), e il `-shm` non si apre: un lucchetto POSIX tolto sul file
+ * principale conta solo fra processi. Se la copia non riesce, l'apertura va avanti lo stesso (la guardia ferma dopo).
  */
-internal fun settleWalAfterOpen(file: File, db: SupportSQLiteDatabase): Boolean {
+internal fun settleWalAfterOpen(file: File, db: SupportSQLiteDatabase, now: Long, files: DatabaseFiles = RealDatabaseFiles): Boolean {
   val wal = File(file.path + "-wal")
   if (!wal.isFile || wal.length() == 0L) return false
-  val check = runCatching { checkWalFileHeader(wal, db.pageSize.toInt()) }.getOrNull()
+  val pageSize = db.pageSize.toInt()
+  val check = runCatching { checkWalFileHeader(wal, pageSize) }.getOrNull()
   if (check !is WalHeaderCheck.Damaged || !check.sqliteIgnoresWal) return false
+  // Un errore leggendo i frame vale «da proteggere», come nella guardia.
+  if (runCatching { hasSaltedFrames(wal, 24L + pageSize) }.getOrDefault(true)) {
+    val raw = rawCopyOrNull(file, db.version, now, files)
+    Log.e(TAG, "dopo l'apertura il -wal di ${file.name} non e' un WAL (${check.reason}) ma ha frame col sale: niente TRUNCATE, copia grezza ${raw?.name ?: "non riuscita"}; al prossimo avvio la guardia si ferma")
+    return false
+  }
   return try {
     val busy = db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor -> !cursor.moveToFirst() || cursor.getInt(0) != 0 }
     val after = wal.length()

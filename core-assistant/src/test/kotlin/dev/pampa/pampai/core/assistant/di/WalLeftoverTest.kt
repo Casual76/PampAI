@@ -215,31 +215,8 @@ class WalLeftoverTest {
     assertArrayEquals(hex(TAB_SHM_HEAD).copyOfRange(0, 48), shmHeader(mxFrame = 0))
   }
 
-  /**
-   * L'intestazione della memoria condivisa come la scrive SQLite (`WalIndexHdr`, 48 byte, ordine dei byte del
-   * telefono), col checksum dei primi 40 byte.
-   */
-  private fun shmHeader(mxFrame: Int): ByteArray {
-    val head = ByteArray(48)
-    fun putLE(offset: Int, value: Int) {
-      for (i in 0 until 4) head[offset + i] = (value ushr (8 * i)).toByte()
-    }
-    putLE(0, 3007000)
-    head[12] = 1
-    putLE(16, mxFrame)
-    var s1 = 0
-    var s2 = 0
-    for (offset in 0 until 40 step 8) {
-      s1 += le(head, offset) + s2
-      s2 += le(head, offset + 4) + s1
-    }
-    putLE(40, s1)
-    putLE(44, s2)
-    return head
-  }
-
-  private fun le(bytes: ByteArray, offset: Int): Int =
-    (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8) or ((bytes[offset + 2].toInt() and 0xFF) shl 16) or ((bytes[offset + 3].toInt() and 0xFF) shl 24)
+  /** L'intestazione della memoria condivisa come la scrive SQLite ([WalTestBytes.shmHeader]). */
+  private fun shmHeader(mxFrame: Int): ByteArray = WalTestBytes.shmHeader(mxFrame)
 
   private fun hex(text: String): ByteArray = ByteArray(text.length / 2) { text.substring(it * 2, it * 2 + 2).toInt(16).toByte() }
 

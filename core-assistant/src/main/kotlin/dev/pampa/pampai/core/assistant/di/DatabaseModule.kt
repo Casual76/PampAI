@@ -203,7 +203,7 @@ private fun openLocked(
     trace("Room aperto")
     // 6. D-G1: dopo una migrazione o una creazione Room chiude e riapre; il SQLite di Samsung lascia al posto del WAL
     // un file che non e' un WAL. SQLite lo ha gia' buttato: qui lo svuota il suo punto di controllo.
-    if (settleWalAfterOpen(file, opened)) trace("WAL svuotato")
+    if (settleWalAfterOpen(file, opened, now(), files)) trace("WAL svuotato")
   } catch (e: Throwable) {
     runCatching { database.close() }
     val problem = when {
