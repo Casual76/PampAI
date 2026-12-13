@@ -354,7 +354,7 @@ Qui solo cosa cambia nel brief; le correzioni al brief le fa l'orchestratore.
 
 ## 15. Tappa 5 — Passaggio all'anteprima R38 + C-6b3 (`35bafadd`)
 
-Base di lavoro della tappa 5b: `HEAD` `b666a88` sul ramo `f12/6b3-domanda-scorrimento`, con `engine/` al commit locale `35bafaddc529c5329f5ecae57abae5e5f8b503af` (`HEAD^{tree}` `9301b4a2e3d4d805476e1be4cc495eb5ac6fd37e`, `git -C engine status` pulito). Nessuna modifica a `engine/`, `engine.properties`, `docs/piano-4.0/piano.md`, `STATO.md`, `core-assistant/schemas/` (Room resta v15) o permessi/provider del manifest; `AskInput(strictToolExecution = true)` è rimasto intatto (`AssistExecutor.kt:391`).
+Base di lavoro della tappa 5b: `HEAD` `b666a88` sul ramo `f12/6b3-domanda-scorrimento`, con `engine/` al commit locale `35bafaddc529c5329f5ecae57abae5e5f8b503af` (`HEAD^{tree}` `9301b4a2e3d4d805476e1be4cc495eb5ac6fd37e`, `git -C engine status` pulito). Nessuna modifica a `engine/`, `engine.properties`, `docs/piano-4.0/piano.md`, `STATO.md`, `core-assistant/schemas/` (Room resta v15) o permessi/provider del manifest; `AskInput(strictToolExecution = true)` è rimasto intatto (`AssistantEngine.kt:907`, `:1732` e `AssistExecutor.kt:391`).
 
 ### 15.1 Firme verificate nei sorgenti dell'anteprima (`35bafadd`) e differenze per le tappe 6–8
 
@@ -643,11 +643,28 @@ Copiati in `D:\pampai-build\f12-6b3\consegna\` e verificati con `apksigner verif
 - **7 fallimenti pre-esistenti fuori `.6b3` (non mascherati, § 15.4):** `AriaDrawerTabletTest` × 2 (R38 P-55, padding testata `FluidDrawer`), `AssistProvidersTest` × 2 (R38 P-37 `DispatchCheck`/`openRouterFallbacks`), `FreeOnlyTest` × 3 (R38 P-37 deadlock `ModelCatalogStore.writes` su Main Thread, `ProviderAdmissionDenied("key_billing")` in `DualSttEngine`, `selection_changed` prima di `FreeOnlyGuard`).
 - **Ripieghi `.6b1`/`.6b2` lasciati intatti fino alla sottofase di adozione R38:** «Seleziona testo» (P-43), `AriaChips.repair` + protezione codice in linea (P-60), `ChatOriginRow` (P-82), `suggestionCapsule` (D8 / P-84). Rimossi in `.6b3`: `AriaUserBubble` (tappa 6, P-63 + P-83) e recupero locale `ChatFollow` (tappa 7, P-67).
 - **Note finali per l'engine:**
-  1. **P-85 (`performScrollToIndex(10)` su `FluidFollowBottom`, § 17.1 / § 11.1(d)):** già segnalata all'engine (`engine-ai-ui/.../FluidFollowBottom.kt:801, 826–827`, fuori dal totale verde). `dispatchRawDelta(-90 dp)` è invece verde e inclusa in suite.
+  1. **`performScrollToIndex(10)` su `FluidFollowBottom` (§ 17.1 / § 11.1(d)):** nota per l'engine (`engine-ai-ui/.../FluidFollowBottom.kt:801, 826–827`, fuori dal totale verde). `dispatchRawDelta(-90 dp)` è invece verde e inclusa in suite. (Nota: `P-85` nell'engine è il bug P-37 in `ProviderFactory` / `ModelCatalogStore` emerso al § 15.4.)
   2. **D8 / P-84 (`UIF/FluidCapsuleLabel.kt:103–130`):** margine verticale sui `FluidGlassButton` con etichetta su più righe (oggi coperto da `suggestionCapsule`).
   3. **E-4 (`FluidChatBubbles.kt:512–532`):** eventuale slot dopo `actions` in `FluidAssistantBubble` se si vuole spostare lì `AnswerChipRow`.
   4. **Fascia «Torna all'inizio» e TalkBack (`UIF/FluidLabels.kt:54`, `UIF/FluidCollapsingHeader.kt:186–219`):** primo fuoco di TalkBack.
   5. **P-83 (chiusa):** la codina morbida della bolla domanda senza vetro e `FluidBubbleDefaults.SurfaceTestTag` funzionano al pixel in chiaro/scuro e LTR/RTL (§ 16.1); l'eccezione della codina (§ 11.2) è definitivamente caduta.
+
+---
+
+## 21. Verifica indipendente Tappe 5–8 e correzioni (`DC-1`, `DC-2`, `N-1`, `N-6`)
+
+- **Verbale giro 1 Tappe 5–8:** `docs/piano-4.0/revisioni/F6b3-verifica-tappe5-8-neon.md` (Gemini 4 Neon `xhigh` su `bb09706`, sola lettura): **0 bloccanti**, **2 da correggere** (`DC-1`, `DC-2`), **6 note** (`N-1`…`N-6`).
+- **Correzioni applicate nel commit `84414783`:**
+  - **`DC-1` (`ChatRoute.kt:269–298`):** tracciati `queuedStartLive = state.live` e `queuedSawBusy` all'incremento di `queuedStarts`, condizionando il reset di `awaitingQueuedQuestion` su `((live is Failed || Cancelled) && live !== queuedStartLive) || (live == null && queuedSawBusy)` — risolve la race quando una domanda in coda parte subito dopo un turno `Failed` prima dell'emissione di `throttledState`. Prova dedicata: `ChatScrollPageTest.queuedAfterFailedStillRevealsTurn` (33 car.).
+  - **`DC-2` (`ChatRoute.kt:244–264`):** rimosso il ramo morto `live is AssistantState.Idle` in `cancelReveal` (poiché `ChatUiState.live` trasforma `Idle` in `null`) e sostituito con `revealSawBusy` (`true` appena `live?.isBusy == true` mentre `awaitingTurn`) + `live == null && revealSawBusy`. Prova dedicata: `ChatScrollPageTest.cancelRevealWhenLiveReturnsIdle` (31 car.).
+  - **`N-1` (`ChatScrollPageTest.kt:137–154, 439–441`):** parametro `settleFrames: Int = 25` su `dragList`, chiamato con `settleFrames = 0` in `jumpPillRulesPositionAndReduced` per verificare davvero la comparsa immediata della pillola con «Riduci movimento».
+  - **`N-6` (`F6b3-report.md:357`):** citati tutti e 3 i siti di `AskInput(strictToolExecution = true)` (`AssistantEngine.kt:907`, `:1732`, `AssistExecutor.kt:391`).
+- **Verifica mirata `--rerun` + rebuild APK firmati (`pampai-6b3-dc1-dc2-apks`, `gradle-slots`, 207 s, exit 0):**
+  - `ChatScrollPageTest`: **15 / 15 verdi** (`0` fallite, `0` errori, `0` saltate).
+  - `:app:assembleDebug`, `:app:assembleProva`, `:app:lintVitalProva`, `verificaMetodiDexDebug` (max PampAI **11.280**) e `verificaMetodiDexProva` (max PampAI **6.328**): **tutti verdi**.
+- **APK firmati aggiornati per il collaudo (commit `84414783`, verificati `apksigner verify --verbose`, v3 = `true`, 1 firmatario):**
+  - `D:\pampai-build\f12-6b3\consegna\app-debug-84414783.apk` — **135.675.052 byte** — SHA-256 `9346d207aea89d1b50a63a2e6ff942ba4800df0ec8307e801c5c08690890b656`
+  - `D:\pampai-build\f12-6b3\consegna\app-prova-84414783.apk` — **19.726.627 byte** — SHA-256 `05c995d31628c4f1bb125a26deefadf34f0e393a82283844fc2eb5a7aa19e396`
 - **Note finali per l'orchestratore:**
   - **Piano § 5:** C5 non slitta — chiusa in `.6b3` con P-46 (tappa 8).
   - **Piano § .6:** confermato ordine sotto la risposta (testo → ricevute → azioni → al più una card → fila unica chip+seguiti) e lettura «al più quattro» (chip d'azione prima, i suggerimenti riempiono i posti liberi senza togliere posto ai chip d'azione).
