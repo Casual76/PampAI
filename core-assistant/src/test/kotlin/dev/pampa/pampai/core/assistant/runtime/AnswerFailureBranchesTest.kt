@@ -280,6 +280,37 @@ class AnswerFailureBranchesTest {
     }
   }
 
+  /**
+   * Giro 1 di correzioni della `.6b2` (rilievo 4 della logica, nota 9 dell'interfaccia) · N-15 dal motore vero: la domanda
+   * fallisce senza testo (un difetto dopo l'avvio del turno), poi «Riprova» (`Anchor.Regenerate`) riesce. In Room resta una
+   * risposta sola, senza frecce (`version == null`): il tentativo vuoto l'ha tolto `pruneFailedAttempts` dopo `commitTurn`.
+   * Se si toglie quella chiamata, la risposta si mostra «2/2» e la prova cade.
+   */
+  @Test fun failedThenRetryLeavesOneVersion() = runBlocking {
+    World(Service(200) { flow { emit(chunk("Risposta di prova dopo il riprovo.")); emit(STOP) } }.also { service = it }).use { w ->
+      val cid = w.conversation()
+      var calls = 0
+      val broken = mockk<PampaiSettingsStore>()
+      coEvery { broken.current() } answers {
+        if (++calls > 1) throw IllegalStateException("difetto di prova") else PampaiSettings(quickCommands = false)
+      }
+      val failed = withTimeout(60_000) { w.engine(broken).execute(w.request(cid), 1) }
+      assertEquals(FailureKind.UNKNOWN, failed.failure)
+      val attempt = w.savedAnswer(cid)
+      assertEquals(MessageStatus.FAILED, attempt.status)
+      assertTrue("il tentativo non ha testo: '${attempt.text}'", attempt.text.isBlank())
+      val retried = withTimeout(60_000) {
+        w.engine().execute(w.request(cid).copy(anchor = dev.pampa.pampai.core.assistant.db.Anchor.Regenerate(attempt.id)), 2)
+      }
+      assertEquals("Risposta di prova dopo il riprovo.", retried.answer)
+      val answers = w.repo.observeMessages(cid).first().filter { it.role == dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT }
+      assertEquals("una risposta sola: $answers", 1, answers.size)
+      assertNull("nessuna freccia «2/2»", answers.single().version)
+      assertNull("il tentativo vuoto non c'e' piu'", w.repo.message(attempt.id))
+      assertTrue(w.repo.observeRuns(cid).first().none { it.messageId == attempt.id })
+    }
+  }
+
   // La rete finta che la prova in corso ha messo su (le prove girano una alla volta, ognuna ne ha una sua).
   private lateinit var service: Service
 

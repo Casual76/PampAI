@@ -106,6 +106,19 @@ class ChatShareFilesTest {
     assertFalse("niente indice", File(context.cacheDir, ChatShareFiles.INDEX).exists())
   }
 
+  /** Giro 1 di correzioni (rilievo 4) · `deleteAll` toglie tutte le cartelle `chat-*` e l'indice, non le uscite dell'engine. */
+  @Test
+  fun deleteAllKeepsEngineFolders() = runBlocking {
+    val one = share(chat("Una")).parentFile!!
+    val two = share(chat("Due")).parentFile!!
+    val engine = File(files.root(), "abc123def456").apply { mkdirs(); File(this, "foto.png").writeText("x") }
+    files.deleteAll()
+    assertFalse(one.exists())
+    assertFalse(two.exists())
+    assertFalse("niente indice", File(context.cacheDir, ChatShareFiles.INDEX).exists())
+    assertTrue("le uscite dell'engine non si toccano", engine.exists())
+  }
+
   @Test
   fun temporaryLeftTakesItsFiles() = runBlocking {
     val temporary = chat("Temporanea", temporary = true)

@@ -19,8 +19,8 @@ import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
  */
 internal object ChatSteps {
 
-  /** L'esito del run di una ricerca approfondita (`ConversationsRepository.acceptResearch`). */
-  const val RESEARCH_OUTCOME = "research"
+  /** L'esito del run di una ricerca approfondita (`ConversationsRepository.acceptResearch`): la costante del core. */
+  const val RESEARCH_OUTCOME = dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME
 
   /**
    * Il passo di uno stato vivo. Due eccezioni [O], perche' C3 vuole i servizi detti per nome: nell'attesa per un limite e

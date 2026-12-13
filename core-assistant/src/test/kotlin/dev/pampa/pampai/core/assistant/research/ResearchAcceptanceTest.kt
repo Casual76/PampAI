@@ -185,7 +185,9 @@ class ResearchAcceptanceTest {
       repo.acceptResearch(turn, answer, 2, 3)
       assertEquals(descriptor, answer.descriptor)
       assertEquals(answer.text, repo.message(turn.assistantId)!!.text)
-      assertEquals("research", repo.observeRuns(turn.conversationId).first().last().outcome)
+      // Giro 1 di correzioni (rilievo 4): la stessa costante che legge la chat per togliere le varianti di «Rigenera ▾».
+      assertEquals(RESEARCH_OUTCOME, repo.observeRuns(turn.conversationId).first().last().outcome)
+      assertEquals("research", RESEARCH_OUTCOME)
       assertTrue(repo.exchanges(turn.conversationId, null, 8).isEmpty())
       assertTrue(repo.search("partial", includePrivate = false).isEmpty())
       assertFalse(repo.search("partial").isEmpty())

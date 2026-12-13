@@ -661,7 +661,7 @@ class ConversationsRepository internal constructor(
         m.status in setOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name)) { "TURN_SCOPE_MISMATCH" }
       check(acceptance.descriptor.conversationId == c.id || (c.temporary && acceptance.descriptor.conversationId == null)) { "CONVERSATION_SCOPE_MISMATCH" }
       complete(turn.assistantId, answer.text, emptyList())
-      addFailedRun(c.id, turn.assistantId, startedAt, finishedAt, "research", null)
+      addFailedRun(c.id, turn.assistantId, startedAt, finishedAt, dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, null)
       touch(c.id, finishedAt, answer.policy.identity.provider)
     }
   }
@@ -1234,7 +1234,7 @@ class ConversationsRepository internal constructor(
 private class PathExchange(val exchange: Exchange, val questionId: Long, val answerId: Long)
 
 /** I passaggi dei turni privati: fuori dal replay, dal riassunto e dalla storia lunga. */
-internal val PRIVATE_OUTCOMES = setOf("private", "research", "privacy_invalidated")
+internal val PRIVATE_OUTCOMES = setOf("private", dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME, "privacy_invalidated")
 
 /** Quanti id per `IN (...)`: sotto il tetto delle variabili di SQLite. */
 private const val SQL_CHUNK = 500

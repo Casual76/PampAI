@@ -91,6 +91,7 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME
 import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
 import java.time.LocalTime
 import kotlin.random.Random

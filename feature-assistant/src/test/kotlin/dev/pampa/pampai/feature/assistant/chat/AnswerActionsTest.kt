@@ -263,6 +263,23 @@ class AnswerActionsTest {
     assertEquals(listOf(COPY_LABEL, READ_LABEL, SHARE_LABEL, MORE_LABEL), buttons())
   }
 
+  /**
+   * Giro 1 di correzioni (rilievo 4 della logica, § 5.4) · Una risposta della ricerca: la riga la riconosce dal `Run` con
+   * l'esito che scrive `acceptResearch` (la costante del core, `ResearchAcceptanceTest`), e «Rigenera ▾» non ha varianti.
+   */
+  @Test
+  fun researchRunHasNoVariants() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Risposta dalle fonti.")
+    f.runs.value = listOf(localRun(101).copy(outcome = dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME))
+    show(f)
+    tapAnswer("Risposta dalle fonti")
+    rule.onNodeWithTag(REGENERATE_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Di nuovo").assertExists()
+    rule.onNodeWithText("Più breve").assertDoesNotExist()
+  }
+
   @Test
   fun busyElsewhereDisablesRegenerate() {
     val f = ChatVmFixture(context)

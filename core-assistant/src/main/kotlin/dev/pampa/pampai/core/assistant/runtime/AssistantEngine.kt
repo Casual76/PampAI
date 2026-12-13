@@ -126,6 +126,13 @@ const val LOCAL_OUTCOME = "local"
 /** L'esito di una domanda fermata dal kill switch remoto. */
 const val STOPPED_OUTCOME = "sospesa"
 
+/**
+ * L'esito del passaggio di una risposta della ricerca nelle fonti (`ConversationsRepository.acceptResearch`). Giro 1 di
+ * correzioni della `.6b2` (rilievo 4): una costante sola per chi lo scrive e per chi lo legge (la chat toglie le varianti di
+ * «Rigenera ▾» e mostra i passi della ricerca); prima la chat aveva due copie sue della stessa stringa.
+ */
+const val RESEARCH_OUTCOME = "research"
+
 private const val TAG = "AssistantEngine"
 
 /**

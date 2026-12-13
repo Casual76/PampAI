@@ -53,6 +53,7 @@ import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.runtime.RESEARCH_OUTCOME
 import dev.pampa.pampai.core.assistant.runtime.STOPPED_OUTCOME
 
 /**
@@ -214,9 +215,6 @@ internal fun regenerateMenu(
   }
   return listOf(again) + variants + askOthersMenu(message, answering, actions)
 }
-
-/** § 5.4 · Il passaggio di una risposta della ricerca nelle fonti (`AssistantEngine.answerResearch`, `acceptResearch`). */
-internal const val RESEARCH_OUTCOME = "research"
 
 /** La sezione «Chiedi a ‹servizio›» di [regenerateMenu] e del menu di «Riprova». */
 internal fun askOthersMenu(message: Message, answering: ProviderId?, actions: AnswerActions): List<FluidContextAction> {

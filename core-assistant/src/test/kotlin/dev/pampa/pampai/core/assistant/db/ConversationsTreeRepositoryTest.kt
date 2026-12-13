@@ -314,4 +314,32 @@ class ConversationsTreeRepositoryTest {
     assertEquals(listOf(retry.assistantId), repo.dropEmptyFailedSiblings(c, done.assistantId))
     assertEquals("2 versioni restano: il testo a meta' e la scrittura, piu' la riuscita", 3, shown(c).last().version?.count)
   }
+
+  /**
+   * Giro 1 di correzioni (rilievo 4) · Il testo da riscrivere con una variante ([ConversationsRepository.rewriteSourceOf]):
+   * c'e' per una risposta riuscita qualunque, **non** per un turno privato o di ricerca, uno scambio col sigillo, una risposta
+   * non riuscita o di un'altra conversazione. Se una di queste righe si toglie, la prova cade.
+   */
+  @Test fun rewriteSourceSkipsPrivateAndFenced() = runBlocking {
+    val c = repo.createConversation("varianti", tick())
+    val plain = ask(c, "uno")
+    assertEquals("risposta a uno", repo.rewriteSourceOf(c, plain.assistantId))
+    listOf("private", "research", "privacy_invalidated").forEach { outcome ->
+      val turn = ask(c, outcome)
+      repo.addFailedRun(c, turn.assistantId, tick(), tick(), outcome, null)
+      assertNull("turno $outcome", repo.rewriteSourceOf(c, turn.assistantId))
+    }
+    val fenced = ask(c, "sigillo")
+    db.exchangeRecords().upsert(ExchangeRecordEntity(fenced.assistantId, c, null, "sigillo-inventato"))
+    assertNull("scambio col sigillo", repo.rewriteSourceOf(c, fenced.assistantId))
+    val stopped = ask(c, "fermata", answer = null)
+    repo.cancel(stopped.assistantId, "mezza risposta")
+    assertNull("risposta fermata", repo.rewriteSourceOf(c, stopped.assistantId))
+    val failed = ask(c, "fallita", answer = null)
+    repo.fail(failed.assistantId, FailureKind.NETWORK, "mezza risposta")
+    assertNull("risposta fallita", repo.rewriteSourceOf(c, failed.assistantId))
+    val other = repo.createConversation("altra", tick())
+    assertNull("un'altra conversazione", repo.rewriteSourceOf(other, plain.assistantId))
+    assertNull("la domanda non e' una risposta", repo.rewriteSourceOf(c, plain.questionId))
+  }
 }
