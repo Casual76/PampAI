@@ -4,7 +4,8 @@
 > - **Stato dell'engine al momento dell'apertura:** _(lo scrive l'orchestratore: la R di `main`, il commit dell'anteprima
 >   della R38 installata nel worktree con `engine-install.ps1`, e come la si riconosce nel worktree, per esempio
 >   `git -C engine rev-parse HEAD` o `engine/ENGINE_VERSION`)_ ……………………………………………………
-> - **La base è `main @ db073a8`**: rispetto a `2712adb` ha solo documenti (P-80), quindi le righe di codice citate qui
+> - **La base è la testa di `main` all'apertura del ramo**: il commit di questo brief corretto, sopra `9438fb6`.
+>   Rispetto a `2712adb` ci sono solo documenti (P-80, il piano, questo brief), quindi le righe di codice citate qui
 >   valgono uguali. Dentro c'è la `.6b2` unita (`41ccf92`, Room **v15**, D-G1) sull'Engine **R36**
 >   `9ef28de445ab9ddf9c867226cbbfad3e2a9e6981`. **`main` resta sulla R36** finché l'orchestratore non adotta la R38.
 > - **Il ramo `f12/6b3-domanda-scorrimento` va su `main` solo all'adozione della R38**, non prima: le tappe 6–8 usano
@@ -31,7 +32,7 @@
   (riga `.6b3`: «P-63 deve mantenere una forma personalizzabile e il fondo neutro per domanda viva, salvata e in coda. Con
   P-45 e P-67 provare crescita, risalita e tastiera. Suggerimenti solo quando portano a un passo utile.»).
 - **Ramo / worktree:** `f12/6b3-domanda-scorrimento`, worktree `D:\t3-worktrees\pampai\f12-6b3` (lo crea l'orchestratore da
-  `main @ db073a8`), build `D:/pampai-build/f12-6b3`. Solo PC, niente push.
+  la testa di `main`), build `D:/pampai-build/f12-6b3`. Solo PC, niente push.
 - **Room:** **resta alla v15.** La `.6b3` non tocca lo schema (§ 6 del piano, PA-14): nessuna tabella, colonna, indice,
   migrazione o `*.json` nuovo; `core-assistant/schemas/` non cambia. I suggerimenti di seguito si salvano nella colonna che
   c'è già (`messages.chipsJson`, § 3.4). **Una chiave nuova nel DataStore** di PampAI: `follow_up_suggestions`
@@ -56,7 +57,8 @@
   `FluidGlassModalPortal(presentation = Sheet)` (`engine-ui/…/ui/fluid/FluidGlassModalPortal.kt:260`).
 
 **Percorsi abbreviati.** **C/** = `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/`, **F/** =
-`feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`. Le righe di PampAI sono quelle di `main @ 2712adb`.
+`feature-assistant/src/main/kotlin/dev/pampa/pampai/feature/assistant/`. Le righe di PampAI sono quelle della **base** scritta
+nel riquadro: il suo codice è identico a `2712adb` (dopo ci sono solo documenti). Dove il brief dice «la base», vale questo.
 
 - **Engine R36** (`engine/` a `9ef28de`, controllato qui): **FFB36** = `engine-ai-ui/…/aiui/chat/FluidFollowBottom.kt`,
   **BUB36** = `engine-ai-ui/…/aiui/chat/FluidChatBubbles.kt`, **UIF** = `engine-ui/…/ui/fluid/`.
@@ -113,17 +115,18 @@ suite dei moduli toccati verde. **Prima le tappe che stanno sulla R36**, poi il 
 5. **Il passaggio all'anteprima della R38** (§ 8): lo fa l'orchestratore. Chi implementa controlla, poi lancia la suite
    intera sull'anteprima e fa solo gli adattamenti minimi in un commit a parte. **Se l'anteprima non c'è, si ferma qui.**
 6. **La domanda (C11, P-63)** (§ 1). **½**
-7. **Lo scorrimento (C2, P-45, P-67)** (§ 2): i turni, la domanda in cima a ogni invio, la pillola ↓, il recupero di
-   PampAI tolto se P-67 basta, la nota 16. **¾**
-8. **I suggerimenti accesi (C5, P-46)** (§§ 3.5, 3.6, 3.7): `AVAILABLE = true`, `AskInput.followUps`, il salvataggio, la
-   fila unica, il primo tasto, l'interruttore visibile. **½**
+7. **Lo scorrimento (C2, P-45, P-67)** (§ 2): i turni, la domanda in cima a ogni invio partito (non a quelli in coda,
+   `onStarted`), la pillola ↓, il recupero di PampAI tolto se P-67 basta, la nota 16; le prove sulla pagina vera o, se non
+   si pilota, su una lista di prova coi pezzi veri. **¾ abbondante**
+8. **I suggerimenti accesi (C5, P-46)** (§§ 3.5, 3.6, 3.7): `AVAILABLE = true`, `AskInput.followUps`, i `segue` tolti
+   sempre da chip e testo, il salvataggio, la fila unica, il primo tasto, l'interruttore visibile. **½**
 9. **Il collaudo** (§ 10): APK e copioni pronti; lo fa partire l'orchestratore.
 
 **La linea di taglio.**
 - **Se l'anteprima tarda molto:** le tappe 1–4 stanno in piedi da sole sulla R36 e non lasciano niente di mezzo fatto (i
   suggerimenti sono spenti e invisibili). L'orchestratore può aspettare, o unire le tappe 1–4 su `main` (R36) come
-  **`.6b3-a`**, con un collaudo breve (E1 solo la riga della provenienza, E2 solo la pagina vuota e la riga a capo, E8, T1 e
-  T6 del Tab). C11, C2 e C5 aspettano la R38: **nessuna bolla compatta, nessuna regola di scorrimento e nessun
+  **`.6b3-a`**, con un collaudo breve (E1 solo la riga della provenienza, E2 solo la pagina vuota e la riga a capo, E8 se si
+  può, T1, T6 e T7 del Tab). C11, C2 e C5 aspettano la R38: **nessuna bolla compatta, nessuna regola di scorrimento e nessun
   suggerimento fatti da PampAI** (decisione dell'orchestratore del 13/12: niente ripieghi da buttare).
 - **Se dopo il passaggio il tempo non basta:** la tappa 8 (C5) passa a una consegna **`.6b3-bis`** sullo stesso ramo, col
   suo collaudo breve (T5 del Tab, E1 solo i suggerimenti, E9), **senza toccare la `.6c`**; `AVAILABLE` resta falso e
@@ -171,11 +174,25 @@ coda hanno la stessa forma e il passaggio dall'una all'altra non si vede:
 | `messageKey` | `message.id` (salvata), `"live"` (viva), `"coda-$index"` (in coda) | lo stato «compatta / aperta» si salva per chiave (EST:91, :203) |
 | `links` / `onLinkClick` | `true` / `null` (il gestore di sistema, come le risposte); **`false` in «Dalle app»** | sul Tab i link non si toccano mai |
 | `actions`, `extraAccessibilityActions`, `attachments`, `below` | quelli di oggi (`ChatMessages.kt:186–222`) | Copia, Modifica e rinvia, le versioni per TalkBack, le miniature, le frecce e la matita |
+| `strings` | `AriaChatStrings` (`F/chat/AriaStrings.kt:24–30`) | **in tutti e quattro i punti**, come oggi la coda (`ChatMessages.kt:241`): il valore di serie di `FluidUserBubble` è `FluidChatStrings.of(fluidLanguage())` (EST:123), un'altra istanza, e le parole di «Mostra tutto» / «Mostra meno» verrebbero di lì |
 
 - **Via `F/chat/AriaUserBubble.kt`** (forma, coda disegnata, chiave di semantica `ariaUserBubble`). Le prove che la usano
   si aggiornano: `ChatBubblesTest`, `ComposerPopoverTest`, `AssistChatAlignTest` (oggi leggono `AriaUserBubbleKey` o
-  `AriaUserBubbleShape`). Il colore lo leggono da `AriaQuestion.colors()` (la funzione nuova, sotto) e la bolla da un tag
-  `QUESTION_BUBBLE_TAG` sul `modifier`.
+  `AriaUserBubbleShape`).
+- **Come le prove trovano la bolla.** **Non** con un tag sul `modifier`: in `FluidUserBubble` il `modifier` va sulla `Column`
+  esterna a tutta larghezza, che contiene anche `below` (BUB36:148; nella R38 i parametri nuovi sono «aggiunti in coda»,
+  EST:109, quindi è probabile che resti così), mentre la forma che si vede è una `Column` interna senza modificatore
+  dell'app (BUB36:152–160). Un tag sul `modifier` misurerebbe la riga intera e farebbe cadere
+  `userBubbleSameActionsShapeAndWidth` (la larghezza ≤ 86 %, `ChatBubblesTest.kt:83–84`), `pencilSitsBelowOnlyOnLastQuestion`
+  (`:129–130`) e la misura della matita (§ 1.5). La bolla si trova **dal nodo che porta le azioni personalizzate** (Copia,
+  Modifica e rinvia: la `Column` interna con `customActions`), oppure dal genitore del nodo del testo. Se nell'anteprima
+  nessuno dei due è stabile, lo si scrive come nota per l'engine (un tag o un parametro per la superficie della bolla) e le
+  prove usano il nodo del testo.
+- **Come le prove leggono il colore.** Sui **pixel**: `captureToImage()` del nodo della bolla, il colore al centro di una
+  zona senza testo, confrontato con `AriaQuestion.colors().container` entro una tolleranza di 2 per canale (come le catture
+  del § 1.2). Confrontare il parametro con la funzione che lo produce non prova niente; oggi
+  `neutralQuestionKeepsItsSurfaceAboveGlass` legge il colore disegnato attraverso la semantica (`AriaUserBubble.kt:65`), che
+  con la bolla dell'engine non c'è più.
 - **`AriaQuestion`** (nuovo, `F/chat/AriaQuestion.kt`): `colors()` = `FluidBubbleColors(container =
   onSurface.copy(alpha = 0.095f).compositeOver(surfaceContainerLowest), content = onSurface)`, lo stesso conto di
   `AriaUserBubble.kt:53` (FQ:76 per `FluidBubbleColors`), e i parametri comuni della tabella in una funzione sola, così i
@@ -191,13 +208,22 @@ prima di passare. Le differenze che si vedono già dal codice:
   tinta d'accento (`engine-ui/…/ui/theme/FluidTheme.kt:850`); la domanda dei ritocchi è `onSurface` al 9,5 % sul fondo
   opaco (`AriaUserBubble.kt:53`, «il colore del testo a bassa opacità sul fondo opaco», aria-minimale riga 25), cioè grigia;
 - **la coda**: `AriaUserBubble` dipinge una codina morbida che sporge oltre l'angolo (`questionTail`,
-  `AriaUserBubble.kt:89–103`); `TailShape` è l'angolo stretto di 6 dp. La scheda della R38 parla di «raccordo da 6 dp»
-  (EST:196): **se la bolla dell'engine dipinge la codina, bene; se no, è una differenza**.
+  `AriaUserBubble.kt:89–103`), un disegno **fuori** dalla forma; `TailShape` è l'angolo stretto di 6 dp. Senza vetro la
+  bolla dell'engine è solo `background(color, shape)` (EST:107): il pennello che dipinge oltre l'angolo c'è solo per il
+  vetro (`questionSurface`, con `glass = true`). Dall'esterno la codina non si rifà, perché il `modifier` copre tutta la
+  riga (§ 1.1). **Quindi con Q-1 A la codina si perde**, finché l'engine non la dà come opzione della bolla.
+
+**La codina: eccezione accettata.** La perdita della codina è l'**unica eccezione** alla regola «i ritocchi non regrediscono»
+(§ 11.2): resta l'angolo stretto di 6 dp dal lato di chi parla. **Non** si tiene `AriaUserBubble` come ripiego (la decisione
+del 13/12 è niente ripieghi). La **richiesta all'engine** (il numero P-… lo dà l'orchestratore) è fra le note del § 12: in
+`FluidUserBubble`, `FluidQueuedBubble` e `FluidLiveBubble`, **un'opzione per la codina che sporge** (la forma di
+`questionTail`, dipinta dal lato di chi parla e specchiata in RTL) anche senza vetro. Nella tappa 5 si rilegge la ricetta
+della scheda: se il «raccordo da 6 dp» (EST:196) è proprio la codina, si usa e l'eccezione cade.
 
 **Come si fa, all'inizio della tappa 6:** due catture Robolectric affiancate (`ChatScreenshots.kt`), la bolla di oggi (il
-codice di `2712adb`) e `FluidUserBubble` con `TailShape` e `AriaQuestion.colors()`, in chiaro e in scuro, con una riga, tre
-righe e compatta; il colore misurato al centro della bolla e i pixel della coda nel report. **Finché Q-1 non è chiusa vale
-l'opzione raccomandata**: `TailShape` con i colori di oggi. Le catture vanno all'orchestratore, che le mostra ad Alessio.
+codice della base) e `FluidUserBubble` con `TailShape` e `AriaQuestion.colors()`, in chiaro e in scuro, con una riga, tre
+righe e compatta; il colore misurato al centro della bolla e i pixel dell'angolo nel report. Vale **Q-1 A** (§ 13):
+`TailShape` con i colori di oggi. Le catture vanno all'orchestratore, che le mostra ad Alessio con la perdita della codina.
 
 ### 1.3 Compatta
 
@@ -206,8 +232,9 @@ Lo fa l'engine (P-63); PampAI controlla con le prove (§ 9.6) che:
 - **il tocco** sulla bolla apre e richiude; **la pressione lunga** apre ancora il menu (Copia, Modifica e rinvia); il tocco
   sulla risposta (la riga delle azioni della `.6b2`) resta un'altra cosa;
 - lo stato resta girando lo schermo (per `messageKey`), si azzera cambiando conversazione;
-- TalkBack ha l'azione «Mostra tutto» / «Mostra meno» e lo stato (le parole sono quelle di `FluidChatStrings` della R38:
-  la prova le legge di lì, non le scrive a mano);
+- TalkBack ha l'azione «Mostra tutto» / «Mostra meno» e lo stato (le parole sono i campi di `FluidChatStrings` della R38,
+  presi da `AriaChatStrings` che la bolla riceve: la prova le legge di lì, non le scrive a mano; se `AriaChatStrings` non
+  li sovrascrive, valgono quelli di serie dell'italiano, e lo si scrive);
 - con «Riduci movimento» niente altezza animata;
 - con gli allegati (le miniature) e con `below` (le frecce e la matita) la bolla resta giusta;
 - **la domanda lunga che sale in cima (§ 2.2) è compatta**, quindi lascia vedere l'inizio della risposta (prova d'uscita del
@@ -234,9 +261,9 @@ pagina (24 dp). Si fa nella tappa 1 sul `below` di oggi, e resta uguale quando `
 - **In coda:** `FluidQueuedBubble(text, onCancel, attachmentCount, strings = AriaChatStrings, markdown = true, collapse,
   shape, colors, messageKey = "coda-$index", glass = false)` (BUB:181–182). «In coda» e la X restano dell'engine.
 - **Viva** (la prima domanda di una chat nuova, in `LiveBubble`): `FluidUserBubble` coi parametri della tabella,
-  `messageKey = "live"`, solo l'azione Copia come oggi (`ChatMessages.kt:654`).
-- **«Dalle app»** (`AssistFileChatRoute.kt:415`): `markdown = false`, `links = false`, la stessa forma e gli stessi colori,
-  `collapse` sì. Nessun'altra modifica a «Dalle app» (né scorrimento né suggerimenti: P-45 lì è facoltativa).
+  `messageKey = "live"`, `strings = AriaChatStrings`, solo l'azione Copia come oggi (`ChatMessages.kt:654`).
+- **«Dalle app»** (`AssistFileChatRoute.kt:415`): `markdown = false`, `links = false`, `strings = AriaChatStrings`, la stessa
+  forma e gli stessi colori, `collapse` sì. Nessun'altra modifica a «Dalle app» (né scorrimento né suggerimenti: P-45 lì è facoltativa).
 
 ---
 
@@ -267,7 +294,8 @@ Oggi la lista ha un item per messaggio, con la chiave del posto `slotKey(message
 - **La lista:** per ogni turno `fluidChatTurn(scroll, key = turn.key) { … }` (FFB:358), dentro la domanda, uno `Spacer` di
   **26 dp** (lo spazio di oggi fra due item, `itemSpacing = 26.dp`, `ChatRoute.kt:427`) e la risposta, ognuna nel suo
   `MessageSlot` come oggi. Il primo turno tiene lo `Spacer` di 24 dp sopra se non c'è la riga della provenienza
-  (`ChatRoute.kt:531`). `contentType = "turno"`.
+  (`ChatRoute.kt:531`). **Nessun `contentType`**: la firma di `fluidChatTurn` non lo ha (EST:51, FFB:358), e non si
+  inventa.
 - **La chat nuova:** l'item `"live"` (`ChatRoute.kt:576–578`) diventa `fluidChatTurn(scroll, key = "turn-0")` con
   `LiveBubble` dentro: **la stessa chiave** del primo turno salvato, così quando Room scrive la conversazione l'item resta lo
   stesso e la lista non salta. Dentro `LiveBubble` lo spazio fra domanda e risposta passa da 20 dp
@@ -288,14 +316,23 @@ asincrona e il ramo può cambiare intanto:
 
 | Da dove parte | Oggi | La chiave |
 |---|---|---|
-| Invio dal campo (`onSend`) | `ChatRoute.kt:360` | `turnKey(foglia)`: la foglia è l'ultimo messaggio mostrato (`state.messages.lastOrNull()?.id`, `0` in una chat nuova) |
-| «Modifica e rinvia» (stesso `onSend`, `edit != null`) | `ChatRoute.kt:349–355` | `turnKey(target.parentId)` |
+| Invio dal campo (`onSend`), **partito subito** | `ChatRoute.kt:360` | `turnKey(foglia)`: la foglia è l'ultimo messaggio mostrato (`state.messages.lastOrNull()?.id`, `0` in una chat nuova) |
+| «Modifica e rinvia» (stesso `onSend`, `edit != null`), **partito subito** | `ChatRoute.kt:349–355` | `turnKey(target.parentId)` |
 | «Rigenera», «Chiedi a ‹servizio›», le varianti | `ChatRoute.kt:298–299`, `:318` | `turnKey(domanda.parentId)`, dove la domanda è il genitore della risposta (`message.parentId`) cercato in `state.messages` |
 | Un suggerimento della pagina vuota | `ChatRoute.kt:521` | `"turn-0"` |
 | Un suggerimento di seguito (§ 3.6) | — | `turnKey(foglia)` |
-| Una domanda in coda quando parte | — (oggi nessuno scorrimento) | [O] `turnKey(nuova.parentId)`, **solo se `scroll.following.value` è vero** quando compare in Room: chi sta rileggendo più in alto non viene spostato |
+| **Una domanda in coda, quando parte davvero** (anche quella di un invio o di «Modifica e rinvia» fatti con Aria al lavoro) | — (oggi nessuno scorrimento) | [O] `turnKey(nuova.parentId)`, **solo se `scroll.following.value` è vero** quando la sua domanda compare in Room: chi sta rileggendo più in alto non viene spostato |
 
-- Solo se la domanda è stata accettata (`send` e `editAndResend` tornano un `Boolean`), come oggi.
+- Solo se la domanda è stata accettata (`send` e `editAndResend` tornano un `Boolean`), come oggi, **e solo se è partita
+  subito, non in coda.** Oggi `send` torna `true` anche quando la mette in coda (`if (runtime.isBusy) queue.value = … else
+  submitPrepared(…)`, `ChatViewModel.kt:1084`, poi `return true` a `:1091`), e così `editAndResend` (`:1745–1747`). Con Aria
+  al lavoro la chiave della foglia è quella del turno che nascerà **dopo** la risposta in corso: chiamare `revealTurn`
+  subito sposterebbe la lista quando la coda parte, anche se intanto chi legge è risalito. Per saperlo [O], `send` ed
+  `editAndResend` prendono un parametro facoltativo **`onStarted: () -> Unit = {}`**, che la `ChatViewModel` chiama **solo**
+  nel ramo in cui la domanda parte (`submitPrepared` riuscito), mai in quello della coda: la pagina ci mette
+  `scroll.revealTurn(chiave)`. Il `Boolean` resta com'è, quindi gli altri chiamanti e le prove di oggi non cambiano (leggere
+  `isBusy` prima di `send` non basta: fra il controllo e la coda `send` aspetta, `:1053–1080`). Una domanda in coda segue
+  solo l'ultima riga della tabella.
 - **Quando chiamarla.** Se `revealTurn(key)` accetta una chiave che non è ancora fra gli item (la domanda non è ancora in
   Room) si chiama subito; se no, la chiama un effetto quando la chiave compare fra gli item, con un tetto di 600 ms (come
   `FirstLayoutTimeoutMillis` della R38, EST:64). Punto **E-1** del § 14; la prova del § 9.7 copre il caso scelto.
@@ -308,7 +345,8 @@ asincrona e il ramo può cambiare intanto:
   decide quando staccare o riagganciare.
 - **La pillola** (nuovo, `F/chat/ChatJumpButton.kt`): un `FluidGlassIconButton` (`UIF/FluidGlassControls.kt:909`) rotondo con
   `FluidIcons.ArrowDownward` (`UIF/icons/FluidIconsOutline.kt:86`), nome per TalkBack **«Vai in fondo»** [O]. **Si vede ⇔
-  `scroll.positioned && !scroll.following.value`** (FFB:128; EST:77) e la lista ha almeno un turno; mai sulla pagina vuota.
+  `scroll.positioned && !scroll.following.value`** (`following` a FFB:128, EST:77; `positioned` è nella R36 a FFB36:116 e
+  l'estratto non lo riporta: si ricontrolla nella tappa 5, § 8) e la lista ha almeno un turno; mai sulla pagina vuota.
   Il tocco: `scroll.jumpToEndAndFollow()` (FFB:279). La vibrazione è il `Tap` del tasto (una per momento).
 - **Dove:** nell'`overlay` della `FluidScreen`, in basso al centro, **sopra il composer**, con la stessa catena di margini
   del composer (`ChatRoute.kt:463–473`: barra di sistema, tastiera, `bottomInset`) più l'altezza misurata del composer
@@ -321,19 +359,41 @@ asincrona e il ramo può cambiare intanto:
 `F/chat/ChatFollow.kt` ha due parti: il registro della `debug` (tag `ChatFollow`) e il **recupero del residuo**
 (`FollowAtRestRule`, `:62–70`, e la `collect` di `:105–156`), scritto nella `.6b1` perché la R36 lasciava sopra il fondo la
 crescita arrivata durante la molla (FFB36:220–233, 240 px misurati, `F6b1-report.md:1125–1128`). Con la R38 «la molla del
-seguito ricalcola il fondo a ogni fotogramma» (EST:283), e la R38 dice di «le risalite anche senza DragInteraction»
-(EST:287).
+seguito ricalcola il fondo a ogni fotogramma» (EST:283). La frase «le risalite anche senza DragInteraction» (EST:287) è il
+KDoc di una prova dell'engine (`R38P67FollowInputTest`), non una promessa del CHANGELOG.
 
-- **Il recupero si toglie solo se le prove lo dicono.** Si lanciano le prove di `ChatFollowTest` (`engineStopKeepsPosition`,
-  `userStopAfterGrowthStays`, `quickTouchDuringDescent`, `dragDuringDescentStays`, la crescita durante la discesa) **col
-  recupero spento** sull'anteprima: se passano tutte, il recupero si toglie (la funzione e la sua `collect`) e le prove
-  restano come prove del comportamento dell'engine dentro la chat; se una cade, il recupero resta e il report dice quale e
-  perché. L'estratto avverte che «le due file di tasti sotto una risposta fallita» non compaiono alla lettera nel
-  CHANGELOG (EST:287): la prova che lo copre è quella che decide.
-- **I due movimenti istantanei** della `.6b1` (`F6b1-report.md:1141–1148`; DC-1) diventano prove in `ChatFollowTest`:
-  dal fondo, `performScrollToIndex(10)` → il primo indice resta 10 e il seguito è spento; `dispatchRawDelta(-90 dp)` → la
-  distanza dal fondo resta 90 dp e la lista non torna giù. Con la R36 erano rosse ed escluse dal totale; ora devono essere
-  verdi.
+- **Le prove che decidono sono le due della crescita**, non le altre. In `ChatFollowTest`:
+  - `growthDuringAnimatedScrollEndsAtBottom` (`ChatFollowTest.kt:105–121`): la risposta cresce di ~110 dp durante la corsa
+    animata (la frase d'errore e due file di tasti, KDoc a `:101–104`: è proprio il caso di **E-10**);
+  - `growthWithKeyboardSlotReachesEnd` (`:123–139`), con l'item della tastiera.
+
+  Si lanciano sull'anteprima **col recupero spento**, cioè montate con `FluidFollowBottom(scroll)` da solo invece di
+  `ChatFollow(scroll)` (il parametro `local` di `mount`, `:59` e `:65`, lo fa già). Nella seconda la condizione sulla riga del
+  registro di PampAI (`log.any { it.startsWith("torna in fondo da distanza=80dp") }`, `:136`) col recupero spento cade per
+  forza: diventa `distance() == 0` e `scroll.follow`, e la riga del registro si controlla solo nella versione col recupero.
+  **Se le due passano col recupero spento**, il recupero si toglie (`FollowAtRestRule` e la sua `collect`) e restano come
+  prove del comportamento dell'engine nella chat; **se una cade**, il recupero resta e il report dice quale e perché.
+- **La crescita va rifatta anche dentro un `fluidChatTurn`**, perché dalla tappa 7 è quello l'item che cresce: una terza
+  prova con la stessa scena, la risposta dentro un turno ancorato con `revealTurn`, deve finire anch'essa col bordo basso
+  sopra il fondo.
+- **Le quattro prove `stopDescent`** (`engineStopKeepsPosition`, `userStopAfterGrowthStays`, `quickTouchDuringDescent`,
+  `dragDuringDescentStays`, `:186–194`) controllano che il recupero **non** scatti (`log.none { … "torna in fondo" }`,
+  `:173`): col recupero spento passano per forza, quindi **non** decidono niente su P-67. Restano finché il recupero resta,
+  come prove che non scatta a sproposito; se il recupero si toglie, si tengono solo le loro parti sulla posizione e sul
+  seguito.
+- **Finché si decide, il recupero c'è anche nelle prove della domanda in cima** (§ 9.7.3, 9.7.4, 9.7.7): `ChatFollow`
+  com'è nella pagina, recupero compreso. Il rischio da guardare: a fine corsa di `revealTurn`, con una distanza dal fondo
+  sopra i 48 dp (lo spazio libero, l'item della tastiera), il recupero può chiamare `jumpToEnd()` (`ChatFollow.kt:66–70`,
+  `:143–152`) e tirare giù la domanda. Se succede, il recupero si spegne mentre c'è un turno ancorato, o si toglie, e lo si
+  scrive.
+- **I due movimenti istantanei** della `.6b1` (`F6b1-report.md:1134–1148`; DC-1) diventano prove in `ChatFollowTest`:
+  dal fondo, `performScrollToIndex(10)` (l'azione di TalkBack) → il primo indice resta 10 e il seguito è spento;
+  `dispatchRawDelta(-90 dp)` → la distanza dal fondo resta 90 dp e la lista non torna giù. Sulla R36 cadevano perché lo
+  spostamento si chiude fra due campioni. **Se sull'anteprima restano rosse**, si scrivono nel report col registro, come
+  nota per l'engine accanto a E-10; **non bloccano la tappa 7** e restano escluse dal totale verde come oggi.
+- **`requestReadingPosition(index, scrollOffset)`** (FFB:234, «sospende il seguito») è la strada dell'engine per un salto
+  voluto dall'app: PampAI oggi non fa salti suoi, quindi non serve. Se un pezzo di PampAI deve portare la lista a un punto
+  (per esempio il recupero, se resta), passa di lì e non da `scrollToItem`.
 - **Il registro** resta (solo `debug`, mai testo dei messaggi) e dice anche `seguito spento` / `seguito acceso` letti da
   `scroll.following`, e `domanda in cima turno=<n>` quando PampAI chiama `revealTurn` (il numero del turno, non il testo).
   È la misura del collaudo (T3, E7).
@@ -347,13 +407,28 @@ seguito ricalcola il fondo a ogni fotogramma» (EST:283), e la R38 dice di «le 
   aperta, domanda mandata, la domanda sta sotto la barra **e si vede** sopra la tastiera, la risposta cresce e il fondo resta
   sopra la tastiera. Se passa, si resta come oggi. Se cade, si prova a passare la tastiera nel padding **solo** per la
   lista del turno ancorato, e si misura; se nemmeno così, ci si ferma e lo si scrive (punto **E-2** del § 14).
+  **Robolectric non fa salire la tastiera** (KDoc di `keyboardItemLastAndWithoutSemantics`, `ChatPageTest.kt:311–314`):
+  nella prova la tastiera si **simula**, in uno dei due modi che le prove hanno già: gli inset finti dell'IME di
+  `simulateKeyboard(heightDp)` (`ComposerTestHost.kt:138–148`), che fanno crescere anche l'item della tastiera
+  (`windowInsetsBottomHeight(ime)`), oppure, su una lista di prova, un item della tastiera di altezza fissa come in
+  `ChatFollowTest` (`keyboardSlot`, `:69–76`). La pillola «sopra la tastiera» (§ 9.7.6) si prova allo stesso modo.
 - **Le domande in coda** sono item dopo il turno: la stessa prova con una domanda in coda (lo spazio libero del turno non le
   copre).
 - **La riga delle azioni che si apre sotto il campo** (N-T3, `F/chat/ChatReveal.kt`): resta; `ChatRevealTest` resta verde.
-  Con la R38 si **prova una volta** a rifare sulla pagina vera le due prove che la `.6b2` aveva dovuto fare su una lista
-  (`F6b2-report.md:1230`, la caduta in `FluidFollowBottom.jumpToEnd`): la R38 ha una prova dell'engine dentro `FluidScreen`
-  (`R38P45FollowInScreenTest`, EST:74). Se la pagina ora si pilota, le prove passano sulla pagina; se no, restano sulla
-  lista e il report lo dice.
+- **Dove girano le prove dello scorrimento (la pagina vera o una lista di prova).** Sulla R36 la pagina intera non si pilota
+  in Robolectric: cade in `FluidFollowBottom.jumpToEnd` con «performMeasureAndLayout called during measure layout»
+  (`F6b2-report.md:1230`), e per questo `ChatPageTest` ha solo una prova sul sorgente (`followBottomRunsOnTheScreenList`,
+  `ChatPageTest.kt:299–308`). La R38 ha una prova dell'engine dentro `FluidScreen` (`R38P45FollowInScreenTest`, EST:74), e
+  l'engine verifica il punto **E-9** anche con una prova. Due strade, decise **una volta**, all'inizio della tappa 7:
+  - **la pagina si pilota** (lo dice la risposta a E-9, o lo mostra un primo tentativo): le prove del § 9.7 (3–7 e 10) e
+    le due di N-T3 girano sulla **pagina vera** (`ChatRoute` con `ChatVmFixture`);
+  - **la pagina non si pilota**: si usa il ripiego di N-T3 della `.6b2` (`ChatRevealTest`, `F6b2-report.md:1230`): una
+    **lista di prova coi pezzi veri**, cioè `fluidChatTurn` coi turni di `chatTurns`, `FluidFollowBottom` dentro
+    `ChatFollow`, `ChatJumpButton`, l'item della tastiera (simulata come sopra), lo stesso padding del composer; più una
+    **prova sul sorgente** che controlla che `ChatRoute` usi quei pezzi (come `followBottomRunsOnTheScreenList`).
+
+  In tutti e due i casi `followBottomRunsOnTheScreenList` si aggiorna: oggi controlla `if (accepted) scroll.revealLatest()`
+  (`ChatPageTest.kt:307`), che dalla tappa 7 non c'è più; controlla invece `revealTurn`, `fluidChatTurn` e `ChatJumpButton`.
 - **La fascia «Torna all'inizio»** dell'engine sopra la barra (`UIF/FluidLabels.kt:54`) porta in cima: con la R38 è una
   risalita, quindi il seguito si sospende. Si guarda nel collaudo (E7).
 - **«Riduci movimento»:** `revealTurn` è un salto, non la molla (lo fa l'engine); la pillola entra di colpo.
@@ -374,28 +449,36 @@ della risposta tagliata. **Il taglio netto resta** (la versione vecchia e la nuo
 
 ### 3.1 Quando (la regola) — tappa 3
 
-**`FollowUpPolicy`** (nuovo, Kotlin puro, `C/chat/FollowUps.kt`), con `FollowUpTurn` che porta i fatti del turno. I
-suggerimenti ci sono **solo se tutte** queste cose sono vere:
+**`FollowUpPolicy`** (nuovo, Kotlin puro, `C/chat/FollowUps.kt`). I suggerimenti ci sono **solo se tutte** queste cose
+sono vere. Si guardano in **due momenti** (colonna «Quando»):
+- **prima del turno** (`FollowUpPolicy.beforeTurn`), **solo coi fatti stabili** per la conversazione: decide la riga del
+  prompt di sistema e `AskInput.followUps`. Il prompt di sistema è «fermo per la conversazione» (`C/prompt/PromptBuilder.kt:59`)
+  e non contiene mai allegati, schermo o telefono bloccato (KDoc di `buildSystem`, `:84–87`): una foto mandata a metà chat
+  non deve togliere la riga e rompere la cache del fornitore due volte;
+- **dopo il turno** (`FollowUpPolicy.afterTurn`), con tutto il resto, che cambia da una domanda all'altra: butta i seguiti
+  che l'engine ha dato.
 
-| Condizione | Da dove si sa | Perché |
-|---|---|---|
-| `AVAILABLE` (costante, `false` fino alla tappa 8) | `FollowUpPolicy` | sulla R36 nessun suggerimento può nascere: `ChipParser` conta tre chip in tutto (`engine-ai/…/ai/orchestrator/AiOrchestrator.kt:2219–2234` della R36) e ruberebbe il posto ai chip d'azione |
-| l'interruttore acceso | `PampaiSettings.followUps` (§ 3.7) | DC-2: «si spengono dalle impostazioni» |
-| la chat di PampAI | `request.surface == Surface.APP` | non l'overlay, non «Dalle app», non le domande delle altre app |
-| scritta, non a voce | `request.mode == AskMode.TEXT` | «mai a voce» |
-| telefono non bloccato | `run.locked` falso | da bloccato niente dati personali, e niente proposte |
-| nessuna lettura esterna nel turno | la stessa formula di `hasExternalReads` (`C/runtime/AssistantEngine.kt:1038–1040`, `MemoryProvenance.readsExternal`, `C/memory/MemoryProvenance.kt:12–27`), **tirata fuori in una funzione sua** usata dai due punti | «mai dopo un turno che ha letto web, schermo, notifiche…» (O-5): un testo scritto da altri non deve poter suggerire la domanda dopo |
-| nessun allegato nella domanda | `history.parts.isEmpty()` | «… o allegati» |
-| non una condivisione non confermata | `tools.isShareUnconfirmed` falso | è testo arrivato da fuori, come per i ricordi (`AssistantEngine.kt:1044`) |
-| non da un'altra app | `request.fromExternalApp` falso | come sopra |
-| non un turno privato né di ricerca | `history.turnPrivacy.privateTurn` falso; la ricerca nelle fonti (`answerResearch`, `:568`) non passa mai di qui (il suo `Done` ha `chips = emptyList()`, `:592`) | la ricerca legge il web |
-| la risposta è finita bene | c'è un `Done`; un errore, uno Stop, un comando rapido (`:1310`, `:1330`) non hanno suggerimenti | «mai dopo un errore» |
+| Condizione | Quando | Da dove si sa | Perché |
+|---|---|---|---|
+| `AVAILABLE` (costante, `false` fino alla tappa 8) | prima | `FollowUpPolicy` | sulla R36 nessun suggerimento può nascere: `ChipParser` conta tre chip in tutto (`engine-ai/…/ai/orchestrator/AiOrchestrator.kt:2219–2234` della R36) e ruberebbe il posto ai chip d'azione |
+| l'interruttore acceso | prima | `PampaiSettings.followUps` (§ 3.7) | DC-2: «si spengono dalle impostazioni» |
+| la chat di PampAI | prima | `request.surface == Surface.APP` | non l'overlay, non «Dalle app», non le domande delle altre app |
+| scritta, non a voce | prima | `request.mode == AskMode.TEXT` | «mai a voce»; il modo è già nel prompt di sistema (`:111–114`) |
+| telefono non bloccato | dopo | `run.locked` falso | da bloccato niente dati personali, e niente proposte |
+| nessuna lettura esterna nel turno | dopo | la stessa formula di `hasExternalReads` (`C/runtime/AssistantEngine.kt:1038–1040`, `MemoryProvenance.readsExternal`, `C/memory/MemoryProvenance.kt:12–27`), **tirata fuori in una funzione sua** usata dai due punti | «mai dopo un turno che ha letto web, schermo, notifiche…» (O-5): un testo scritto da altri non deve poter suggerire la domanda dopo |
+| nessun allegato nella domanda | dopo | `history.parts.isEmpty()` | «… o allegati» |
+| non una condivisione non confermata | dopo | `tools.isShareUnconfirmed` falso | è testo arrivato da fuori, come per i ricordi (`AssistantEngine.kt:1044`) |
+| non da un'altra app | dopo | `request.fromExternalApp` falso | come sopra |
+| non un turno privato né di ricerca | dopo | `history.turnPrivacy.privateTurn` falso; la ricerca nelle fonti (`answerResearch`, `:568`) non passa mai di qui (il suo `Done` ha `chips = emptyList()`, `:592`) | la ricerca legge il web |
+| la risposta è finita bene | dopo | c'è un `Done`; un errore, uno Stop, un comando rapido (`:1310`, `:1330`) non hanno suggerimenti | «mai dopo un errore» |
+| **almeno due** suggerimenti dopo il filtro | dopo | `FollowUpPolicy.clean` (§ 3.2) | DC-2: «due o tre». Se dopo il filtro ne resta **uno solo, non se ne tiene nessuno** [O]: vale come «nessun passo utile» |
 
 La chat temporanea **non** li esclude [O]: niente in DC-2 lo chiede, e non resta niente su disco dopo.
 
-**La regola si guarda due volte** (tappa 8): **prima** del turno, coi fatti che si sanno (interruttore, superficie, modo,
-blocco, allegati, condivisione, altra app) per decidere `AskInput.followUps` e la riga del prompt; **dopo**, coi fatti del
-turno (letture esterne, turno privato) per tenerli o buttarli.
+**Quindi, nella stessa chat, una domanda con un allegato e una senza hanno lo stesso prompt di sistema e lo stesso
+`AskInput.followUps`** (una prova lo controlla, § 9.3.3): il modello può scrivere i `[[segue:…]]` anche nella prima, e
+`afterTurn` li butta. Per questo i `segue` si tolgono **sempre** dai chip e dal testo salvato (§ 3.5), qualunque cosa
+faccia l'engine.
 
 ### 3.2 Quali (il filtro) — tappa 3
 
@@ -412,9 +495,12 @@ turno (letture esterne, turno privato) per tenerli o buttarli.
   collegate (`MountedCatalog.rawSets[*].catalog.appLabel`, `C/tools/RegistryBuilder.kt:59`) o a un nome proprio d'app
   della tabella di `apri_app` (`Device.KNOWN`, `C/tools/device/DeviceSupport.kt:47–59`), **solo i nomi propri** [O]:
   classeviva, fluid weather, fluidweather, fluid transit, convert to it, pampa store, fluidify, spotify, pampai, whatsapp,
-  telegram, youtube, chrome, gmail, instagram. Le parole comuni della stessa tabella («meteo», «musica», «registro»,
-  «calendario», «orologio», «impostazioni», «aria»…) **non** contano: «E il meteo di domani?» è un buon suggerimento;
-- non uguale alla domanda appena fatta (senza distinguere maiuscole e spazi), niente doppioni, **al più tre** (`COUNT = 3`).
+  telegram, youtube, chrome, maps, gmail, instagram (`DeviceSupport.kt:56` ha «maps» e «mappe» per Google Maps: «maps» è un
+  nome proprio, «mappe» no). Le parole comuni della stessa tabella («meteo», «musica», «registro», «calendario», «orologio»,
+  «impostazioni», «mappe», «aria»…) **non** contano: «E il meteo di domani?» è un buon suggerimento;
+- non uguale alla domanda appena fatta (senza distinguere maiuscole e spazi), niente doppioni, **al più tre** (`COUNT = 3`);
+- **almeno due** (`MIN = 2`): se dopo tutte le regole qui sopra ne resta uno solo, `clean` torna la lista vuota [O] (DC-2:
+  «due o tre»; uno solo vale come «nessun passo utile»).
 
 ### 3.3 La riga del prompt e il tetto della `.2a` — tappa 3
 
@@ -426,16 +512,19 @@ turno (letture esterne, turno privato) per tenerli o buttarli.
   > c'è un passo utile, nessuno.`
 
   Il prompt di sistema dipende già da cose che cambiano di rado e non dentro una domanda (la superficie, il modo, le azioni
-  accese: `:121–122`): l'interruttore è una di queste. Cambiarlo a metà conversazione rompe la cache del fornitore una volta,
-  come oggi le azioni.
-- **Con `followUps = false` il prompt di sistema è identico, byte per byte, a quello di `main @ 2712adb`** (regola della
-  `.2a`): una prova lo confronta col testo di oggi, salvato nella prova, per i due modi.
+  accese: `:121–122`): l'interruttore è una di queste, e **nient'altro** decide la riga (§ 3.1, «prima»). Cambiarlo a metà
+  conversazione rompe la cache del fornitore una volta, come oggi le azioni.
+- **Con `followUps = false` il prompt di sistema è identico, byte per byte, a quello della base** (regola della `.2a`): una
+  prova lo confronta col testo di oggi, salvato nella prova, per i due modi.
+- **Il prompt resta identico byte per byte per tutta la conversazione** finché non cambiano l'interruttore, la superficie o
+  il modo: una domanda con un allegato, una condivisa, una da bloccato o dopo una lettura esterna **non** lo cambiano.
 - **Il tetto si misura in** `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/prompt/PromptBuilderTest.kt:60–67`
   (`prompt di sistema sotto i 1300 gettoni`, `HistoryCompactor.estimateTokens`, con le sette app collegate della prova):
   si estende a `followUps = true` nei due modi (a voce la riga non c'è). Deve restare **sotto i 1.300 gettoni**; il numero
   stimato con e senza la riga va nel report (la `.2a` misurava 1.106, `STATO.md`).
 - **Dove si accende** (`C/runtime/AssistantEngine.kt`): `PromptContext(…)` a `:773–797` prende `followUps =
-  FollowUpPolicy.beforeTurn(…)`, letto da `pampaiSettings.current()` (`:811`, da spostare prima di `:773` se serve);
+  FollowUpPolicy.beforeTurn(enabled, surface, mode)` (solo i quattro fatti stabili del § 3.1, `AVAILABLE` compreso), con
+  l'interruttore letto da `pampaiSettings.current()` (`:811`, da spostare prima di `:773` se serve);
   **lo stesso valore** nel `PromptContext` dell'anello del contesto (`estimateContext`, `:1592`, `PromptContext` a `:1615`),
   così l'anello conta la riga come la domanda vera. Nella tappa 3 `beforeTurn` torna `false` (`AVAILABLE`), quindi il
   prompt non cambia.
@@ -457,19 +546,30 @@ come chip con `id = "segue"`: è la forma dell'engine (EST:234), e niente schema
 ### 3.5 L'engine (P-46) — tappa 8
 
 - `FollowUpPolicy.AVAILABLE = true`.
-- **La domanda:** `AskInput(…, followUps = if (prima) FollowUpPolicy.COUNT else 0)` (ORC:124/:233, @`a6e959b1`) in
-  `askInput` (`AssistantEngine.kt:862–895`) **e** in `estimateContext` (`:1645–1662`). `chipTypes` resta quello di serie
-  (`ChipParser.KnownTypes`, CP:53: `apri`, `url`, `conversazione`, `luogo`, `impostazioni`, `promemoria`, `segue`, gli
-  stessi di `C/prompt/AriaChips.kt` più `segue`).
-- **`chipFilter`** (`AriaChips.accepts`, `:875`; `C/prompt/AriaChips.kt:16–20`): se `ChipParser.parse` passa anche i
-  seguiti dal filtro `accept` (CP:203), `AriaChips` accetta `segue` con un valore non vuoto; se no, non si tocca. Lo dice il
-  codice di `parse` nell'anteprima; la prova sul motore vero del § 9.8 (tre seguiti arrivano) copre i due casi. Punto
-  **E-5** del § 14.
-- **La risposta:** `result.followUps` (ORC:57/:81). **Una funzione sua**, chiamata una volta dopo l'orchestratore e
-  prima di `commitTurn` (`:899`), calcola `kept = if (FollowUpPolicy.afterTurn(…)) FollowUpPolicy.clean(result.followUps,
-  question, appNames) else emptyList()`. `kept` va **nello stesso modo** in Room (`conversations.complete(messageId,
-  result.answer, result.chips, kept)`, `:926`) e nel `Done` (`AssistantState.Done(…, followUps = kept)`, AST:112/:132, a
-  `:1060`).
+- **La domanda:** `AskInput(…, followUps = if (FollowUpPolicy.beforeTurn(…)) FollowUpPolicy.COUNT else 0)` (ORC:124/:233,
+  @`a6e959b1`), **lo stesso valore della riga del prompt** (§ 3.3), in `askInput` (`AssistantEngine.kt:862–895`) **e** in
+  `estimateContext` (`:1645–1662`). `chipTypes` resta quello di serie (`ChipParser.KnownTypes`, CP:53: `apri`, `url`,
+  `conversazione`, `luogo`, `impostazioni`, `promemoria`, `segue`, gli stessi di `C/prompt/AriaChips.kt` più `segue`).
+- **`chipFilter`** (`AriaChips.accepts`, `:875`; `C/prompt/AriaChips.kt:16–20`) è il filtro dei chip d'azione **per tutte le
+  superfici**: `segue` ci entra **solo se serve davvero**, cioè se la prova sul motore vero del § 9.8.1 mostra che senza i
+  seguiti non arrivano in `result.followUps` (`parse` li passa da `accept`, CP:203, punto **E-5**). Anche allora, i `segue`
+  che finiscono fra i chip si tolgono sotto.
+- **La risposta.** **Una funzione sua** (per esempio `followUpsApart`), chiamata **una volta subito dopo `repairAnswer`**
+  (`AssistantEngine.kt:470`, la funzione a `:956–967`), prima di `commitTurn` (`:899`). Fa tre cose, **qualunque cosa
+  rispondano E-5 ed E-6** e su ogni superficie (anche a voce, sull'overlay, con un allegato):
+  1. **toglie sempre i `segue` da `result.chips`**: un `[[segue:…]]` non diventa mai un chip d'azione;
+  2. **toglie sempre i `[[segue:…]]` dal testo della risposta fuori dal codice**: `MarkdownCode.mapProse(text)`
+     (`C/chat/MarkdownCode.kt:197`) con un marcatore solo `segue`, poi gli spazi come `AriaChips` (via gli spazi in fondo
+     alle righe, al più due a capo, `C/chat/AriaChips.kt:75`, `:81–82`). Così «Copia», «Leggi», il file di «Condividi» e il
+     titolo non portano fuori un `[[segue:Nel mezzo]]`: su una risposta riuscita `AriaCopy.of` dà `message.text` com'è
+     (`F/chat/MarkdownLite.kt:47–50`). Il testo pulito va **dove va già il testo riparato** di `repairAnswer` (Room, `Done`,
+     `ExecutionResult`, il titolo) e nello scambio in memoria (`conversation.exchanges[base]`, come fa `repairAnswer` a
+     `:965`);
+  3. calcola `kept = if (FollowUpPolicy.afterTurn(…)) FollowUpPolicy.clean(result.followUps, question, appNames) else
+     emptyList()`. `kept` va **nello stesso modo** in Room (`conversations.complete(messageId, answer, chips, kept)`, `:926`)
+     e nel `Done` (`AssistantState.Done(…, followUps = kept)`, AST:112/:132, a `:1060`).
+
+  I candidati sono **solo** `result.followUps`: i `segue` tolti dai chip non si recuperano come suggerimenti.
 - **Il testo mostrato:** `FluidAssistantBubble(…, markdownOptions = fluidAssistantMarkdownOptions(followUps =
   FollowUpPolicy.COUNT))` (BUB:349–350, FAM:26), per le risposte salvate (`ChatMessages.kt:379`) e per `LiveBubble`
   (`:657`), **anche con l'interruttore spento** [O]: un `[[segue:…` scritto lo stesso dal modello non si vede mai, nemmeno
@@ -480,7 +580,8 @@ come chip con `id = "segue"`: è la forma dell'engine (EST:234), e niente schema
 - **La fila** è quella del § 5 (`AnswerChipRow`, tappa 4): **prima i chip d'azione, poi i suggerimenti, al più quattro in
   tutto** [O, la lettura di «una sola fila di chip (prima quelli d'azione, poi i suggerimenti, al più quattro)», piano § .6]:
   con tre chip d'azione e tre suggerimenti si vedono i tre chip e un suggerimento; **i suggerimenti non tolgono mai posto ai
-  chip d'azione**.
+  chip d'azione**. Il minimo di due (§ 3.2) vale per i suggerimenti tenuti, non per la fila: con tre chip d'azione la fila
+  corta (un suggerimento) resta così.
 - **Dove:** nello slot `below` di `FluidAssistantBubble` (BUB:349–350, «il posto dei seguiti», EST:257) **se l'engine lo
   mette dopo lo slot `actions`**; se no, in fondo alla colonna di `actions` come nella tappa 4. Punto **E-4** del § 14.
 - **Si vedono solo** sotto **l'ultima** risposta del cammino, `DONE` e finita (`settled`), con l'interruttore acceso
@@ -490,15 +591,18 @@ come chip con `id = "segue"`: è la forma dell'engine (EST:234), e niente schema
   Entrano con la risposta finita (la dissolvenza di `settled`) ed escono con una dissolvenza di `FluidMotion`; con «Riduci
   movimento» di colpo. **Nessuna vibrazione** quando compaiono (c'è già `ReplyReady`).
 - **Il tocco** fa quello dei suggerimenti della pagina vuota (`ChatRoute.kt:521`): con Aria al lavoro (anche per
-  l'overlay) il testo va nel campo (`composer.fill`); se no parte come domanda (`viewModel.send(testo)`, testo **in modo
-  testo**, nessuna `source`) e `revealTurn(turnKey(foglia))` (§ 2.3).
+  l'overlay) il testo va nel campo (`composer.fill`); se no parte come domanda (`viewModel.send(testo, onStarted = {
+  scroll.revealTurn(turnKey(foglia)) })`, testo **in modo testo**, nessuna `source`; § 2.3).
 - **Come si vedono** [O]: `FluidChip` come i chip d'azione, con davanti una freccina piccola
-  (`Icons.AutoMirrored.Rounded.SubdirectoryArrowRight`, da `compose-material-icons-extended`, che PampAI ha già); niente
-  vetro (direzione minimale). **TalkBack**: «Suggerimento: ‹testo›», ruolo pulsante.
+  **`Icons.Rounded.SubdirectoryArrowRight`** (da `compose-material-icons-extended` 1.7.8, che PampAI ha già,
+  `gradle/libs.versions.toml:39`; la versione `AutoMirrored` **non esiste**): **specchiata a mano** quando il testo va da
+  destra a sinistra (`Modifier.graphicsLayer { scaleX = -1f }` con `LocalLayoutDirection.current == LayoutDirection.Rtl`),
+  con una prova in RTL (§ 9.8.10). Niente vetro (direzione minimale). **TalkBack**: «Suggerimento: ‹testo›», ruolo pulsante;
+  l'icona senza descrizione.
 - **`LiveBubble`** (la prima risposta di una chat nuova) non li mostra: dura un fotogramma prima che Room scriva la
   risposta, e da lì li mostra la risposta salvata.
 - **Riaprendo la chat** i suggerimenti dell'ultima risposta ci sono ancora (sono in Room), finché si scrive o parte una
-  domanda: domanda **Q-3** del § 13. Con l'opzione B di Q-3 non si mostrano più una volta lasciata la chat.
+  domanda: **Q-3 A** del § 13.
 
 ### 3.7 L'interruttore — tappa 3 (nascosto), tappa 8 (visibile)
 
@@ -542,8 +646,11 @@ suggerimenti dell'ora (`Greetings.suggestions`, `:31–37`) in `FluidGlassButton
   4. **«Riprendi l'ultima chat»**, **senza titolo**: apre l'ultima conversazione non temporanea **per `updatedAtMillis`**.
      Attenzione: la lista che il ViewModel osserva mette **prima le fissate** (`observeAll`, `C/db/PampaiDatabase.kt:196`;
      `openLast` usa il primo di quella lista, `ChatViewModel.kt:1696–1699`): qui serve il massimo per `updatedAtMillis`
-     (come `latest()`, `PampaiDatabase.kt:206`, `ConversationsRepository.kt:491`), letto dalla lista che c'è già
-     (`observeConversations()`, `ConversationsRepository.kt:452`), senza una query nuova. **Non c'è** se non ci sono
+     (come `latest()`, `PampaiDatabase.kt:206`, `ConversationsRepository.kt:491`), letto dal flusso che c'è già
+     (`observeConversations()`, `ConversationsRepository.kt:452`), senza una query nuova. Oggi la `ChatViewModel` quel flusso
+     lo legge **una volta sola** (`openLast`, `.first()`, `ChatViewModel.kt:1697`) e non lo osserva: serve **una raccolta
+     nuova** dello stesso flusso (uno `StateFlow` con l'id dell'ultima chat, `SharingStarted.WhileSubscribed`), così
+     «Riprendi» compare o sparisce quando le chat cambiano. **Non c'è** se non ci sono
      conversazioni salvate, se l'ultima è quella aperta, o **in una chat temporanea** [O] (aprirne un'altra butterebbe la
      temporanea senza che lo si sia scelto).
 - **`Greetings.emptyPage(band, domains, hasLastChat)`** (nuovo, puro, in `C/chat/Greetings.kt`) restituisce la lista
@@ -552,7 +659,7 @@ suggerimenti dell'ora (`Greetings.suggestions`, `:31–37`) in `FluidGlassButton
   l'ultima chat» non dice quale.
 - **La frase della notte** «Ancora sveglio? Dimmi pure.» (`Greetings.kt:65`) presume il genere: diventa «Ancora in piedi?
   Dimmi pure.» [O].
-- Il tocco su un suggerimento fa quello di oggi (`ChatRoute.kt:519–522`), con `revealTurn("turn-0")` (§ 2.3); «Riprendi
+- Il tocco su un suggerimento fa quello di oggi (`ChatRoute.kt:519–522`), con `revealTurn("turn-0")` in `onStarted` (§ 2.3); «Riprendi
   l'ultima chat» chiama `open(id)` (`ChatViewModel.kt:1543`). TalkBack: ogni suggerimento è un pulsante col suo testo intero.
 - **D8** (i suggerimenti tagliati senza puntini al 200 %) al § 6.
 
@@ -619,18 +726,24 @@ consiglio del modello, riga d'errore, riga delle azioni.
 | **N-2**: «Continuata da» su due righe, il segno staccato | `F6b2-qa-finale.md:45` | il segno del ramo (o l'occhio) **dentro il testo**, come `InlineTextContent` davanti alla prima parola, così va a capo col testo [O] | al 200 % su 320 dp il centro del segno sta nella prima riga del testo |
 | **N-T2**: con una risposta molto lunga l'albero di `agent-device` non riportava il campo, «+», «Zitta» | `revisioni/F6b2-qa-tabs9.md:47`, `F6b2-report.md:1347` | al PC una prova; sull'emulatore TalkBack vero (E1). Se il campo non si raggiunge davvero, si cerca il perché (la descrizione della risposta, `spoken`, `ChatMessages.kt:376–383`, o un limite dell'albero) e si scrive; si corregge qui solo se è di PampAI | Robolectric: con una risposta di tre volte `LONG_TEXT`, il campo, «+» e il microfono ci sono nell'albero unito e sono raggiungibili |
 | **Nota 6 della verifica 3**: «Leggi» su una risposta fermata legge «segue Fa» | `revisioni/F6b2-verifica3.md:222–226`, `F6b2-report.md:843`, `:929–930` | `ChatViewModel.readAloud` passa `AriaCopy.of(message)` (`F/chat/MarkdownLite.kt:47–50`) invece di `message.text` (`ChatViewModel.kt:1257`): su una non riuscita senza i marcatori tagliati, su una riuscita uguale | `ReadAloudTest`: una fermata con `… [[segue:Fa` in coda → il testo passato a `readAloud` non ha «segue» |
-| **Nota 17**: la matita rientra di 16 dp | `revisioni/F6b1-qa-tabs9-visivo.md:80` | § 1.5 | il disegno della matita finisce entro 2 dp dal bordo della bolla; il bersaglio resta di 48 dp; in RTL specchiato |
+| **Nota 17**: la matita rientra di 16 dp | `revisioni/F6b1-qa-tabs9-visivo.md:80` | § 1.5 | il disegno della matita finisce entro 2 dp dal bordo della bolla (la bolla trovata come al § 1.1, non dal `modifier`); il bersaglio resta di 48 dp; in RTL specchiato |
 | **D8** | `F6b1-collaudo-emulatore-2.md:105–113`; `F6b2-brief.md:863–864` | § 6 (tappa 2) | § 9.2 |
 | **O3** | `F6b1-collaudo-emulatore.md:60`; `F6b2-brief.md:865–866` | § 6 (tappa 2) | § 9.2 |
 | **Nota 16**: il salto di circa 440 px nel taglio di «Rigenera» | `F6b1-qa-tabs9-visivo.md:203`, `:289` | § 2.7 (tappa 7) | § 9.7 e video V2 |
+| **N-T3 sul telefono**: la riga che si apre sotto il campo «va guardata… anche con la tastiera aperta e con Riduci movimento» | `F6b2-report.md:1311–1313` | la `.6b3` cambia proprio lo scorrimento: nessun codice nuovo per N-T3 (`ChatReveal` resta, § 2.6), ma si guarda nel collaudo | `ChatRevealTest` verde; collaudo E5 e E6 |
 
 **Scartate, o di un'altra sottofase** (col motivo):
 - **Nota 18** (il bordo sfocato della barra è corto, `F6b1-qa-tabs9-visivo.md:38`, `:291`): è il bordo dello scorrimento
   dell'engine (`FluidScrollEdgeDefaults.reach`, `UIF/FluidScrollEdge.kt:98`), uguale in tutte le pagine; `FluidScreen` non ha
   un parametro per allungarlo. Nota per l'engine se Alessio lo vuole. Nel collaudo si guarda la domanda in cima sotto la
   barra (T2), che è il caso nuovo.
-- **N-3** («Copia tutto» su due righe senza margine, `F6b2-qa-finale.md:46`): è nel foglio «Seleziona testo», il ripiego di
-  P-43 che l'adozione della R38 toglie (P-43 è nel pacchetto 6 dell'anteprima). Correggerlo ora è lavoro da buttare.
+- **N-3** («Copia tutto» su due righe senza margine, `F6b2-qa-finale.md:46`) e **N-H al 200 %** («va guardato»,
+  `F6b2-report.md:1317`): sono nel foglio «Seleziona testo», il ripiego di P-43 che l'adozione della R38 toglie (P-43 è nel
+  pacchetto 6 dell'anteprima). Correggerli o guardarli ora è lavoro da buttare.
+- **Il ritorno di N-E di un passo solo** (`F6b2-report.md:1318–1320`), **la nota 4 della verifica 3** (la scrittura della
+  versione sorella attaccata alla domanda copiata, `F6b2-report.md:929`, `:1357`) e **la notifica «La chat nuova è pronta: la
+  trovi fra le chat.»** ([O] della `.6b2`, `F6b2-report.md:925–926`): sono della `.6b2` («Nuova chat da qui»), senza
+  un'etichetta `.6b3`, e la `.6b3` non tocca quella parte. Restano note della `.6b2`.
 - **N-4** (`F6b2-qa-finale.md:47`): è una nota sull'atteso del brief della `.6b2` per D-G1 sull'emulatore; niente da fare.
 - **N-T4** (nell'anteprima sollevata la riga di codice arriva al bordo del blocco, `F6b2-qa-tabs9.md:49`): il blocco di
   codice è di `FluidMarkdown`, che P-44 cambia nella R38; si riguarda all'adozione della R38.
@@ -641,9 +754,9 @@ consiglio del modello, riga d'errore, riga delle azioni.
   composer passano alla **`.6c`**; D-H e N-15 sono chiuse nella `.6b2`. **N-1 della `.6b1`** (il primo fuoco di TalkBack
   prende la fascia «Torna all'inizio» sopra la barra, `revisioni/F6b1-design-qa3-emulatore.md:49`) è della fascia
   dell'engine (`UIF/FluidLabels.kt:54`, `UIF/FluidCollapsingHeader.kt:186–219`): nota per l'engine, accanto a P-74.
-- **La misura dei fotogrammi** proposta dall'analisi del Tab della `.6b1` (`F6b1-qa-tabs9-visivo.md:266`): nel collaudo T3 si
-  prende `framestats` durante `lento` e si riporta accanto ai numeri della `.6b1`, senza un obiettivo (nessun lavoro di
-  prestazioni qui).
+- **La misura dei fotogrammi** proposta dall'analisi del Tab della `.6b1` (`F6b1-qa-tabs9-visivo.md:266`): non entra.
+  Servirebbe `dumpsys gfxinfo`, che non è fra i comandi `adb` permessi da `brief-comune.md` (§ 10.2), e la `.6b3` non fa
+  lavoro di prestazioni. Se l'orchestratore la vuole, la mette lui nel copione della finestra.
 - **D-B2** (orizzontale con la tastiera, P-77): fuori.
 
 ---
@@ -653,8 +766,12 @@ consiglio del modello, riga d'errore, riga delle azioni.
 1. **L'orchestratore** installa l'anteprima nel worktree con `engine-install.ps1` (tocca `engine/` ed `engine.properties`:
    chi implementa **non** li tocca) e scrive nel riquadro in testa come riconoscerla.
 2. **Chi implementa**, finita la tappa 4, controlla. **Se l'anteprima non c'è**: si ferma, scrive nel report a che punto
-   sono le tappe 1–4 (commit, suite) e chiude il turno.
-3. Se c'è: **ricontrolla le firme** che usa (le tabelle di EST e di questo brief) sui file veri dell'anteprima, e legge le
+   sono le tappe 1–4 (commit, suite) e chiude il turno. Se c'è, legge anche le **risposte dell'engine ai punti del § 14**
+   (`D:\pampai-build\engine-anteprima\risposte-6b3.md`), se ci sono, e scrive nel report quali strade del brief cambiano.
+3. Se c'è: **ricontrolla le firme** che usa (le tabelle di EST e di questo brief) sui file veri dell'anteprima, **anche
+   quelle che l'estratto non riporta**: `FluidChatScroll.positioned` (nella R36 `var positioned by mutableStateOf(…)`,
+   FFB36:116; l'estratto dà solo il costruttore, EST:42), la `Column` interna di `FluidUserBubble` che porta le azioni (§ 1.1),
+   la posizione dello slot `below` rispetto ad `actions` (E-4), e la ricetta del «raccordo da 6 dp» (§ 1.2). Legge le
    ricette della scheda (`moduli/ai-ui-chat.md` righe 69–246, 253, 616–621; `moduli/ai-orchestrator.md:122`, `:678`; `ai.md:114`;
    il CHANGELOG alle voci di P-45/P-67, P-63, P-46). Dove non torna, lo scrive nel report **prima** di scrivere codice.
 4. **La suite intera** sull'anteprima (`--rerun`, tre moduli, `assembleDebug`, `assembleProva`, `lintVitalProva`,
@@ -695,14 +812,18 @@ Le prove della tabella del § 7.
    stessa larghezza e lo stesso bordo sinistro della colonna; a 411 dp niente cambia rispetto a oggi.
 
 ### 9.3 I suggerimenti spenti (tappa 3; `FollowUpsTest` puro, `PromptBuilderTest`, `ConversationsTreeRepositoryTest` estesi)
-1. `allowed`: ogni riga della tabella del § 3.1 da sola toglie i suggerimenti (un caso per riga); tutte vere → sì; con
-   `AVAILABLE = false` mai (la prova lo passa come parametro, non cambia la costante).
+1. `beforeTurn` e `afterTurn`: ogni riga della tabella del § 3.1 da sola toglie i suggerimenti (un caso per riga, nel
+   momento della sua colonna «Quando»); tutte vere → sì; con `AVAILABLE = false` mai (la prova lo passa come parametro, non
+   cambia la costante). **`beforeTurn` non prende** allegati, condivisione, altra app, blocco, letture esterne né turno
+   privato (la firma lo dice).
 2. `clean`: 61 caratteri via, 60 resta; a capo, U+200B, U+2060 via; `https://x`, `www.x`, `a@b`, `prova.it` via; `[[`
-   via; «Apri Fluidify», «Chiedi a ClasseViva», un'etichetta di un catalogo di prova via; «E il meteo di domani?» e «Che
-   musica mi consigli?» restano; doppioni e la domanda stessa via; al più tre, nell'ordine.
-3. Il prompt: con `followUps = false` **identico byte per byte** a quello di `2712adb` (il testo salvato nella prova) nei
-   due modi; con `followUps = true` la riga c'è solo in `TEXT` e su `APP`; **sotto i 1.300 gettoni** con le sette app; il
-   numero stampato.
+   via; «Apri Fluidify», «Chiedi a ClasseViva», «Apri Maps», un'etichetta di un catalogo di prova via; «E il meteo di
+   domani?», «Che musica mi consigli?» e «Cerca sulle mappe» restano; doppioni e la domanda stessa via; al più tre,
+   nell'ordine; **uno solo valido → lista vuota**, due validi → due.
+3. Il prompt: con `followUps = false` **identico byte per byte** a quello della base (il testo salvato nella prova) nei due
+   modi; con `followUps = true` la riga c'è solo in `TEXT` e su `APP`; **sotto i 1.300 gettoni** con le sette app; il numero
+   stampato. **Nella stessa chat, una domanda con un allegato e una senza** (e una condivisa non confermata) **danno lo
+   stesso prompt di sistema e lo stesso `AskInput.followUps`** (sul motore vero, come `LongHistoryEngineTest`).
 4. Room: un `chipsJson` con `apri` e due `segue` → `Message.chips` ha solo `apri`, `Message.followUps` i due `segue`;
    `complete(…, followUps)` li riscrive tutti e due nello stesso JSON; `pathExchanges` non mette i `segue` fra i chip; lo
    schema non cambia (`git diff core-assistant/schemas` vuoto).
@@ -732,12 +853,22 @@ La suite intera sull'anteprima, prima e dopo il commit degli adattamenti: i nume
    richiude; la pressione lunga apre ancora Copia e Modifica e rinvia; Copia copia il testo scritto, uguale; TalkBack ha
    l'azione e lo stato. Una di 5 righe e 300 caratteri: intera.
 3. Lo stato compatta / aperta resta con `StateRestorationTester` e si azzera cambiando conversazione.
-4. Salvata, viva e in coda: la stessa forma (`TailShape`) e lo stesso colore (`AriaQuestion.colors()`, o quello di Q-1);
-   le frecce e la matita in `below` come prima; le miniature in `attachments`.
-5. Il confronto del § 1.2: le catture, il colore misurato e i pixel della coda nel report.
+4. Salvata, viva e in coda: la stessa forma (`TailShape`) e lo stesso colore, **misurato sui pixel** (`captureToImage`,
+   § 1.1) contro `AriaQuestion.colors().container`; la bolla trovata dal nodo con le azioni personalizzate (§ 1.1), e su
+   quella `userBubbleSameActionsShapeAndWidth` (≤ 86 %) e `pencilSitsBelowOnlyOnLastQuestion` restano verdi; le frecce e la
+   matita in `below` come prima; le miniature in `attachments`; le parole di «Mostra tutto» da `AriaChatStrings`.
+5. Il confronto del § 1.2: le catture, il colore misurato e i pixel dell'angolo nel report (la codina che non c'è più è
+   l'eccezione del § 11.2).
 6. `AriaUserBubble.kt` non c'è più; nessun riferimento.
 
 ### 9.7 Lo scorrimento (tappa 7; `ChatTurnsTest` puro, `ChatFollowTest` e `ChatPageTest` estesi)
+
+**Dove girano** (§ 2.6): le prove 3–7 e 10 sulla **pagina vera** se si pilota in Robolectric con l'anteprima (risposta a
+E-9, o un primo tentativo); se no su una **lista di prova coi pezzi veri** (`fluidChatTurn`, `FluidFollowBottom` dentro
+`ChatFollow`, `ChatJumpButton`, l'item della tastiera, lo stesso padding), più una prova sul sorgente che controlla che
+`ChatRoute` usi quei pezzi. La tastiera si **simula** (`simulateKeyboard`, o un item di altezza fissa). Le prove della
+domanda in cima girano con `ChatFollow` com'è nella pagina, **recupero compreso**, finché il § 2.5 non decide.
+
 1. `chatTurns`: un cammino di tre turni → tre turni con le chiavi `turn-0`, `turn-<risposta 1>`, `turn-<risposta 2>`; una
    versione nuova della domanda o della risposta **non** cambia la chiave; una domanda senza risposta fa un turno.
 2. La chat nuova: l'item vivo ha la chiave `turn-0` e, quando Room scrive la conversazione, l'item resta lo stesso (nessun
@@ -746,47 +877,74 @@ La suite intera sull'anteprima, prima e dopo il commit degli adattamenti: i nume
    (entro 2 dp dal bordo che la scheda indica) e la lista non scorre finché la risposta non supera il fondo; poi segue. La
    chiave passata a `revealTurn` è giusta per: invio, «Modifica e rinvia», «Rigenera», una variante, «Chiedi a», un
    suggerimento della pagina vuota, una domanda in coda che parte col seguito acceso (e **nessuna** chiamata col seguito
-   spento). `revealLatest` non è più chiamata nella chat.
+   spento). **Un invio (o «Modifica e rinvia») con Aria al lavoro non chiama `revealTurn`** quando va in coda (`onStarted`
+   non scatta); la chiama solo quando quel turno parte, e solo col seguito acceso. `revealLatest` non è più chiamata nella
+   chat.
 4. **La domanda lunga** mandata: compatta, in cima, e sotto si vede l'intestazione della risposta.
 5. **La risalita:** durante la risposta, un trascinamento di 4 px verso il basso (risalita) → `following` falso, la lista
    non si muove più per 2 s mentre la risposta cresce, la pillola c'è; il tocco sulla pillola → in fondo e `following` vero;
    tornando in fondo col dito, `following` vero e la pillola sparisce.
 6. **La pillola:** non c'è sulla pagina vuota né col seguito acceso; sta sopra il composer (il suo bordo basso sopra il
    bordo alto del campo) anche a tastiera aperta; ha «Vai in fondo»; con «Riduci movimento» entra senza animazione.
-7. **`questionOnTopWithKeyboard`** (§ 2.6) e la stessa con una domanda in coda.
-8. **P-67:** le prove di `ChatFollowTest` col recupero di PampAI spento (§ 2.5), e i due movimenti istantanei verdi.
+7. **`questionOnTopWithKeyboard`** (§ 2.6, tastiera simulata) e la stessa con una domanda in coda.
+8. **P-67** (§ 2.5): `growthDuringAnimatedScrollEndsAtBottom` e `growthWithKeyboardSlotReachesEnd` (questa con
+   `distance() == 0` e `scroll.follow` al posto della riga del registro) **col recupero spento** (`mount(local = false)`); la
+   stessa crescita dentro un `fluidChatTurn` ancorato; le quattro `stopDescent` solo come prove che il recupero non scatta;
+   i due movimenti istantanei (se restano rossi: nel report, fuori dal totale, non bloccano).
 9. **Nota 16:** se Robolectric lo regge, nel fotogramma del taglio di «Rigenera» su una risposta lunga in fondo il bordo
    alto della domanda non salta più di 48 dp; se no, lo si scrive e vale il video V2.
-10. La rotazione a metà risposta (`StateRestorationTester` o `ActivityScenario.recreate()` sulla pagina vera): la domanda
-    resta in cima e il seguito com'era.
+10. La rotazione a metà risposta (`StateRestorationTester` sulla lista, o `ActivityScenario.recreate()` sulla pagina vera
+    se si pilota): la domanda resta in cima e il seguito com'era.
 11. `ChatRevealTest` verde; se la pagina ora si pilota in Robolectric, le due prove di N-T3 sulla pagina vera (§ 2.6).
+12. `followBottomRunsOnTheScreenList` (`ChatPageTest.kt:299–308`) aggiornata: `revealTurn`, `fluidChatTurn` e `ChatJumpButton`
+    al posto di `if (accepted) scroll.revealLatest()`.
 
 ### 9.8 I suggerimenti accesi (tappa 8)
 1. **Dal motore vero** (`AssistantEngine.execute` col servizio finto, come `AnswerFailureBranchesTest`): una risposta col
-   blocco finale `[[apri:Meteo]]` e quattro `[[segue:…]]` validi → in Room `chips` = `apri` e `followUps` = i primi tre; il
-   `Done` ha gli stessi; un `[[segue:…]]` dentro un blocco di codice e uno nel mezzo non contano (lo fa l'engine, si
-   controlla); `AskInput.followUps = 3` e `strictToolExecution = true` (come `StrictToolExecutionTest`).
+   blocco finale `[[apri:Meteo]]` e quattro `[[segue:…]]` validi → in Room `chips` = **solo** `apri` e `followUps` = i primi
+   tre; il `Done` ha gli stessi; un `[[segue:…]]` dentro un blocco di codice resta nel codice e non conta; **uno nel mezzo
+   non conta e non resta nel testo**; `AskInput.followUps = 3` e `strictToolExecution = true` (come
+   `StrictToolExecutionTest`). **Il testo in Room** (e nel `Done`) non ha `[[segue:` fuori dal codice. Questa prova dice
+   anche se `AriaChips.accepts` deve accettare `segue` (E-5): la si scrive prima di toccare `AriaChips`.
 2. Lo stesso dopo una lettura esterna (`app_collegate`), con un allegato, a voce, sull'overlay, da bloccato, con
-   l'interruttore spento, in un turno privato: `followUps` vuoto in Room e nel `Done`, e `AskInput.followUps = 0` dove si sa
-   prima.
-3. `FollowUpPolicy.FOLLOW_UP_ID == ChipParser.FOLLOW_UP_ID` e `MAX_CHARS == ChipParser.FOLLOW_UP_MAX_CHARS`.
-4. **La fila:** tre chip d'azione e tre suggerimenti → i tre chip e un suggerimento; un chip e tre suggerimenti → quattro;
+   l'interruttore spento, in un turno privato: `followUps` vuoto in Room e nel `Done`; **`chips` senza nessun `segue`** e
+   **il testo salvato senza `[[segue:` fuori dal codice**, in Room e nel `Done`; `AskInput.followUps = 0` **solo** a voce,
+   sull'overlay e con l'interruttore spento (gli altri casi hanno `3`, § 3.1). E la funzione del § 3.5 provata da sola, con
+   un `AskResult` scritto a mano che ha un `segue` fra i `chips` e un `[[segue:…]]` nel testo fuori e dentro un blocco di
+   codice → il chip sparisce, il marcatore fuori dal codice sparisce, quello nel codice resta.
+3. **Uno solo valido** dopo il filtro → `followUps` vuoto in Room e nel `Done`.
+4. `FollowUpPolicy.FOLLOW_UP_ID == ChipParser.FOLLOW_UP_ID` e `MAX_CHARS == ChipParser.FOLLOW_UP_MAX_CHARS`.
+5. **La fila:** tre chip d'azione e tre suggerimenti → i tre chip e un suggerimento; un chip e tre suggerimenti → quattro;
    l'ordine è chip prima; solo sotto l'ultima risposta; non su una fallita, fermata o in corso.
-5. **Il primo tasto:** una lettera nel campo → i suggerimenti spariscono; il campo svuotato → tornano; un allegato o il
+6. **Il primo tasto:** una lettera nel campo → i suggerimenti spariscono; il campo svuotato → tornano; un allegato o il
    microfono → spariscono; scrivendo, la lista non si ricompone (un contatore di composizione sull'item di prima).
-6. **Il tocco:** manda la domanda (in modo testo, `revealTurn` col suo turno); con Aria al lavoro per l'overlay il testo va nel
-   campo.
-7. Il testo mostrato non ha mai `[[segue:` mentre arriva, anche con l'interruttore spento.
-8. L'interruttore: visibile; spento → il prompt di sistema torna quello di `2712adb` e i suggerimenti già salvati non si
+7. **Il tocco:** manda la domanda (in modo testo, `revealTurn` col suo turno in `onStarted`); con Aria al lavoro per
+   l'overlay il testo va nel campo.
+8. Il testo mostrato non ha mai `[[segue:` mentre arriva, anche con l'interruttore spento.
+9. L'interruttore: visibile; spento → il prompt di sistema torna quello della base e i suggerimenti già salvati non si
    vedono.
-9. TalkBack: «Suggerimento: ‹testo›», pulsante.
+10. TalkBack: «Suggerimento: ‹testo›», pulsante, l'icona senza descrizione. **In RTL** la freccina è specchiata (la prova
+    legge lo `scaleX` del livello grafico o confronta i pixel con quelli in LTR).
 
 ### 9.9 Le mutazioni
-Come nella `.6b2`: prima della consegna, dieci modifiche a parte, ognuna deve far cadere almeno una prova (scrivi quali nel
-report): i suggerimenti tenuti dopo una lettura esterna; tenuti a voce; la riga del prompt sempre accesa; il filtro dei nomi
-d'app spento; i suggerimenti prima dei chip d'azione nella fila; `revealTurn` non chiamata su «Rigenera»; la pillola
-visibile col seguito acceso; `collapse = null`; `originSpoken` di nuovo col titolo; `readAloud` con `message.text`; la
-chiave del turno presa dall'id del messaggio invece che dal padre.
+Come nella `.6b2`: prima della consegna, **tredici** modifiche a parte (le undici della prima versione del brief più le due
+nate con la revisione, 12 e 13), ognuna deve far cadere almeno una prova (scrivi quali nel report):
+1. i suggerimenti tenuti dopo una lettura esterna;
+2. tenuti a voce;
+3. la riga del prompt sempre accesa (con `AVAILABLE` passato come parametro);
+4. il filtro dei nomi d'app spento;
+5. i suggerimenti prima dei chip d'azione nella fila;
+6. `revealTurn` non chiamata su «Rigenera»;
+7. la pillola visibile col seguito acceso;
+8. `collapse = null`;
+9. `originSpoken` di nuovo col titolo;
+10. `readAloud` con `message.text`;
+11. la chiave del turno presa dall'id del messaggio invece che dal padre;
+12. i `segue` lasciati in `result.chips` (§ 3.5, punto 1);
+13. la soglia di due tolta: uno solo valido resta (§ 3.2).
+
+**Con la linea di taglio `.6b3-a`** (solo le tappe 1–4, sulla R36) valgono le mutazioni 3, 4, 9, 10 e 13: sono funzioni
+pure o codice della tappa 1, e la 3 si prova con `AVAILABLE` passato come parametro. Le altre aspettano la R38.
 
 ---
 
@@ -826,17 +984,22 @@ La finestra la chiede l'orchestratore al thread dell'engine, col copione (APK co
 TalkBack, aptica di sistema, «Riduci animazioni», rotazione, tema, volume (tutto questo è sull'emulatore); video e catture
 analizzati come scritto lì, con la sezione «Difetti visivi in tutta l'app».
 
+**`adb` solo come lo permette `brief-comune.md`** («per aprire app, toccare e catturare si usano gli strumenti dei
+dispositivi di T3 … `adb` solo per installare e leggere i registri»): `install` / `uninstall --user 0` e `logcat`. Tutto il
+resto (aprire, toccare, scrivere, catturare, il video, l'albero accessibile) passa da `device_open` e dal comando
+`agent-device`. Sul Tab **nessuna impostazione di sistema si legge né si cambia**: non serve rileggerle alla fine.
+
 | Min | Passo | Catture e registri | Cosa si guarda |
 |---|---|---|---|
-| 0–4 | **T0 Preparazione.** Se c'è, `uninstall --user 0 dev.pampa.pampai.debug`; `install --user 0` della `debug` della `.6b3` (SHA-256 controllato); primo avvio («Lo faccio dopo», il consenso); solo letture: `animator_duration_scale`, `font_scale`, `haptic_feedback_enabled`; copione `testo` | — | niente di sporco all'avvio |
+| 0–4 | **T0 Preparazione.** Se c'è, `uninstall --user 0 dev.pampa.pampai.debug`; `install --user 0` della `debug` della `.6b3` (SHA-256 controllato); primo avvio («Lo faccio dopo», il consenso); copione `testo` | — | niente di sporco all'avvio |
 | 4–7 | **T1 La pagina vuota.** Chat nuova | **C1** | Perla grande, saluto, **tre** suggerimenti (niente «Riprendi»: nessuna chat ancora), testo intero; nessun titolo né ricordo |
 | 7–12 | **T2 La domanda lunga.** Copione `lento`; si scrive la domanda lunga del § 10.1 e si manda; catture subito dopo; tocco sulla domanda; di nuovo; pressione lunga (poi Indietro, nessuna voce scelta) | **C2** subito dopo l'invio, **C3** aperta, **C4** richiusa, **C5** il menu | la domanda **in cima** sotto la barra, **compatta** in tre righe con la sfumatura e «Mostra tutto», sotto l'inizio della risposta; **grassetto** e `codice` disegnati, `2*3*4` e `snake_case` intatti; il tocco apre e richiude; il menu ha Copia e Modifica e rinvia; la forma e il colore (§ 1.2) |
-| 12–18 | **T3 Lo scorrimento.** Copione `lento`, domanda corta; video **V1** dall'invio alla fine, `framestats` durante; a metà, quando la lista segue, un trascinamento **di circa 30 px verso il basso** (risalita); 3 s fermi; tocco sulla pillola ↓; si lascia finire | **C6** dopo la risalita (la pillola), **C6b** 3 s dopo; registro `ChatFollow` | la domanda va in cima; la lista segue solo dopo che la risposta passa il fondo; **alla risalita si ferma** (`seguito spento` nel registro; C6 e C6b uguali nella zona della lista mentre la risposta cresce); la pillola sopra il campo; il tocco torna in fondo e riprende a seguire; a fine risposta l'ultima riga e la fila dei chip **sopra il campo** (P-67) |
-| 18–21 | **T4 «Rigenera».** Sulla risposta di `lento` in fondo: «Rigenera ▾» → «Di nuovo»; video **V2** a 120 Hz | — | nel fotogramma del taglio **nessun salto di circa 440 px** (nota 16): la domanda resta o va in cima con la molla; mai le due versioni nello stesso fotogramma (il taglio della `.6b1`) |
-| 21–27 | **T5 I suggerimenti.** Copione `seguiti`: una domanda; si scrive una lettera nel campo, la si cancella; tocco su «Fammi un esempio». Poi `seguiti_lettura`, poi `errore`. Poi Impostazioni → «Cosa può fare Aria» → «Suggerimenti dopo la risposta» spento, `seguiti`; riacceso | **C7** la fila, **C8** con la lettera, **C9** dopo `seguiti_lettura`, **C10** dopo `errore`, **C11** a interruttore spento | la fila «Apri Meteo» + tre suggerimenti, nessuno di quelli che non valgono; spariscono alla lettera e tornano; il tocco manda la domanda (che va in cima); dopo la lettura, l'errore e a interruttore spento **nessun suggerimento** |
-| 27–30 | **T6 L'ordine e «Riprendi».** Si fissa dal cassetto la **prima** chat di prova; chat nuova; «Riprendi l'ultima chat» | **C12** la pagina vuota, **C13** dopo il tocco | quattro suggerimenti, «Riprendi» senza titolo; apre la chat **più recente**, non la fissata |
+| 12–18 | **T3 Lo scorrimento.** **Su una chat nuova** («Nuova chat»: la chat di T2 resta come chat **A**, questa è la chat **B**). Copione `lento`, domanda corta; video **V1** dall'invio alla fine (con `agent-device`); a metà, quando la lista segue, un trascinamento **di circa 30 px verso il basso** (risalita); 3 s fermi; tocco sulla pillola ↓; si lascia finire | **C6** dopo la risalita (la pillola), **C6b** 3 s dopo; registro `ChatFollow` | la domanda va in cima; la lista segue solo dopo che la risposta passa il fondo; **alla risalita si ferma** (`seguito spento` nel registro; C6 e C6b uguali nella zona della lista mentre la risposta cresce); la pillola sopra il campo; il tocco torna in fondo e riprende a seguire; a fine risposta l'ultima riga e la fila dei chip **sopra il campo** (P-67) |
+| 18–21 | **T4 «Rigenera».** Nella chat B, sulla risposta di `lento` in fondo: «Rigenera ▾» → «Di nuovo»; video **V2** a 120 Hz | — | nel fotogramma del taglio **nessun salto di circa 440 px** (nota 16): la domanda resta o va in cima con la molla; mai le due versioni nello stesso fotogramma (il taglio della `.6b1`) |
+| 21–27 | **T5 I suggerimenti.** Nella chat B. Copione `seguiti`: una domanda; si scrive una lettera nel campo, la si cancella; tocco su «Fammi un esempio». Poi `seguiti_lettura`, poi `errore`. Poi Impostazioni → «Cosa può fare Aria» → «Suggerimenti dopo la risposta» spento, `seguiti`; riacceso | **C7** la fila, **C8** con la lettera, **C9** dopo `seguiti_lettura`, **C10** dopo `errore`, **C11** a interruttore spento | la fila «Apri Meteo» + tre suggerimenti, nessuno di quelli che non valgono; spariscono alla lettera e tornano; il tocco manda la domanda (che va in cima); dopo la lettura, l'errore e a interruttore spento **nessun suggerimento** |
+| 27–30 | **T6 L'ordine e «Riprendi».** Si fissa dal cassetto la chat **più vecchia, A** (fissare non cambia `updatedAtMillis`, `C/db/PampaiDatabase.kt:243`), così A sta in cima alla lista; «Nuova chat»; «Riprendi l'ultima chat» | **C12** la pagina vuota, **C13** dopo il tocco | quattro suggerimenti, «Riprendi» senza titolo; apre **B**, la più recente, **non A**, la fissata: in C13 c'è la domanda corta di T3 o la risposta di `seguiti`, non la domanda lunga di T2 |
 | 30–31 | **T7 La larghezza.** Una risposta di `lungo` nell'orientamento in cui il Tab già sta | **C14** | il testo in una colonna di circa 70–75 caratteri; il campo allineato alla colonna |
-| 31–35 | **T8 `prova` (R8) e pulizia.** `install --user 0` della `prova`, avvio a freddo, T2 (solo C2), T5 (solo C7); `logcat` senza `FATAL`, ANR, SEC-35. Copione `spento`, `uninstall --user 0` di `dev.pampa.pampai.debug`, rilettura delle tre impostazioni | **C15** | nessun crash; il Tab come prima |
+| 31–35 | **T8 `prova` (R8) e pulizia.** `install --user 0` della `prova`, avvio a freddo, T2 (solo C2), T5 (solo C7); `logcat` senza `FATAL`, ANR, SEC-35. Copione `spento`, `uninstall --user 0` di `dev.pampa.pampai.debug` | **C15** | nessun crash; il Tab come prima |
 
 **Da tagliare per primo, se il tempo stringe:** T7, poi T6. Da tenere sempre: T2, T3, T5.
 
@@ -844,35 +1007,46 @@ analizzati come scritto lì, con la sezione «Difetti visivi in tutta l'app».
 
 `Medium_Phone` con `-gpu host -memory 4096`, col lucchetto comune (`emu-lock.ps1`), `--user 0`, `debug` installata
 all'inizio e disinstallata prima di rilasciarlo. Qui si cambiano le impostazioni di sistema, e alla fine si rimettono (o si
-spegne l'emulatore senza salvare lo stato).
+spegne l'emulatore senza salvare lo stato). **`adb` solo per installare, disinstallare e leggere i registri**, come sul Tab
+(§ 10.2): le impostazioni di sistema (dimensione del testo e della visualizzazione, tema scuro, «Rimuovi animazioni»,
+TalkBack e «Display speech output») si cambiano **dall'app Impostazioni di Android** con `agent-device`; l'albero
+accessibile si legge con lo snapshot di `agent-device`; il permesso del microfono si dà dal suo dialogo nell'app.
 
 1. **E1 TalkBack.** La domanda lunga compatta: TalkBack dice lo stato e ha «Mostra tutto», che la apre; la pillola ↓ si
    chiama «Vai in fondo» e funziona; i suggerimenti «Suggerimento: …»; **la riga della provenienza** (una copia fatta con
    «Nuova chat da qui»): il titolo **una volta** (la barra), la riga «Continuata da «…»» con «Apri la chat di partenza»;
    cancellata la partenza, «La chat di partenza è stata cancellata.»; **N-T2**: con `lungo` si arriva al campo scorrendo
-   col dito. Con «Display speech output» o `uiautomator dump` se il parlato non si legge.
+   col dito. Con «Display speech output», o lo snapshot di `agent-device` se il parlato non si legge.
 2. **E2 Testo al 200 % e densità 560.** La pagina vuota coi quattro suggerimenti interi (D8); la domanda compatta con
    «Mostra tutto» intero; la fila dei chip che va a capo; la pillola che non copre il campo; la riga «Temporanea ·
    Continuata da …» su due righe col segno dentro il testo (N-2).
 3. **E3 Tema scuro.** La domanda (forma e colore, catture accanto a quelle della `debug` di `main`); i suggerimenti leggibili.
 4. **E4 Rotazione** a metà risposta (`lento`): la domanda resta in cima, il seguito com'era; una domanda aperta resta
    aperta.
-5. **E5 «Riduci animazioni»** (`animator_duration_scale 0`): la domanda va in cima con un salto; la pillola entra di colpo;
-   la bolla si apre senza animare l'altezza.
+5. **E5 «Riduci animazioni»** («Rimuovi animazioni» nelle Impostazioni di accessibilità): la domanda va in cima con un
+   salto; la pillola entra di colpo; la bolla si apre senza animare l'altezza; **N-T3**: su una risposta lunga di `lungo`,
+   con la pagina non in fondo, il tocco sull'ultima risposta apre la riga delle azioni e la pagina salta fino a metterla
+   sopra il campo.
 6. **E6 Tastiera.** Con la tastiera aperta si manda una domanda: la domanda sta sotto la barra **e si vede**; la risposta
-   cresce sopra la tastiera; la pillola sopra il campo e la tastiera.
-7. **E7 I movimenti senza dito.** Durante `lento`, lo scorrimento all'indietro di TalkBack (o `uiautomator` con un'azione di
-   scorrimento) e il tocco sulla fascia «Torna all'inizio»: la lista resta dove la si porta, non torna in fondo; registro
-   `ChatFollow`.
-8. **E8 Schermo largo** (`wm size 1600x2560`, `wm density 320`): la risposta in una colonna di circa 70–75 caratteri, il
-   campo allineato (O3).
-9. **E9 La voce** (facoltativo): `pm grant` del microfono, copione `seguiti`, una domanda a voce: **nessun suggerimento**.
-10. **E10 Pulizia.** Impostazioni rimesse, copione `spento`, `uninstall --user 0`, lucchetto rilasciato.
+   cresce sopra la tastiera; la pillola sopra il campo e la tastiera. **N-T3** con la tastiera aperta: la riga delle azioni
+   dell'ultima risposta lunga, aperta col tocco, finisce sopra il campo.
+7. **E7 I movimenti senza dito.** Durante `lento`, con TalkBack acceso, il gesto di scorrimento all'indietro di TalkBack
+   fatto col comando di `agent-device` (se `agent-device` non lo sa fare, questa metà si salta e resta la prova al PC,
+   § 9.7.8), e il tocco sulla fascia «Torna all'inizio»: la lista resta dove la si porta, non torna in fondo; registro
+   `ChatFollow` (dal `logcat`).
+8. **E8 Schermo largo**: **solo se** `agent-device` sa cambiare la dimensione della finestra dell'emulatore (con `adb wm` no,
+   § 10.2): la risposta in una colonna di circa 70–75 caratteri, il campo allineato (O3). Se no si salta: O3 si guarda sul
+   Tab (T7) e al PC (§ 9.2.5).
+9. **E9 La voce** (facoltativo): il permesso del microfono dato dal dialogo dell'app, copione `seguiti`, una domanda a voce:
+   **nessun suggerimento**.
+10. **E10 Pulizia.** Impostazioni rimesse dall'app Impostazioni (o l'emulatore spento senza salvare lo stato), copione
+    `spento`, `uninstall --user 0`, lucchetto rilasciato.
 
 ### 10.4 Per Alessio, a mano, quando vuole (2–3 minuti)
 
 - **Il dito sul Tab** durante una risposta di `lento`: si ferma davvero alla prima risalita? La pillola ↓ è comoda?
-- **La domanda**: forma, colore e codina (Q-1), con le catture del § 1.2.
+- **La domanda**: forma e colore (Q-1 A), con le catture del § 1.2; la codina che non c'è più (l'eccezione del § 11.2) gli
+  va bene finché l'engine non la dà?
 
 ---
 
@@ -883,11 +1057,13 @@ spegne l'emulatore senza salvare lo stato).
   0 saltati; nomi `@Test` sotto i 50 caratteri; `:app:compileProvaKotlin` e `:app:minifyProvaWithR8` riusciti; APK `debug`
   e `prova` firmati e verificati; **`verificaMetodiDex` verde** su `debug` e `prova` (il metodo più grande di PampAI nel
   report).
-- **Room a v15**, `core-assistant/schemas/` identico a `2712adb`; una chiave nuova nel DataStore, `follow_up_suggestions`.
+- **Room a v15**, `core-assistant/schemas/` identico alla base; una chiave nuova nel DataStore, `follow_up_suggestions`.
 - `engine/` ed `engine.properties` toccati **solo** dall'orchestratore (l'anteprima); nessun permesso né provider nuovo;
   `piano.md` e `STATO.md` invariati.
-- Il prompt di sistema identico a `2712adb` con i suggerimenti spenti; **sotto i 1.300 gettoni** con la riga accesa (il
-  numero nel report).
+- Il prompt di sistema identico a quello della base con i suggerimenti spenti, e fermo per la conversazione con la riga
+  accesa (allegati, condivisioni, blocco e letture esterne non lo cambiano); **sotto i 1.300 gettoni** con la riga accesa
+  (il numero nel report).
+- Nessun `segue` fra i chip d'azione e nessun `[[segue:` fuori dal codice nel testo salvato, su nessuna superficie.
 - Le prove d'uscita del piano: una domanda lunga compatta che sale in cima e lascia vedere l'inizio della risposta; aperta e
   richiusa col tocco; `2*3*4` che resta `2*3*4`; il seguito che parte quando la risposta supera il fondo e **si ferma a una
   risalita di pochi pixel**, con la pillola ↓ che riaggancia; i suggerimenti solo a risposta finita, mai dopo una lettura
@@ -897,8 +1073,9 @@ spegne l'emulatore senza salvare lo stato).
 - Nessun pollice e nessun «Pensa di più» nella chat.
 - Collaudo Tab S9 **PASS** e analisi visiva **PULITO** (o solo note); emulatore **PASS**.
 - **Le sole eccezioni accettate**, da scrivere nel report se capitano: (a) il lucchetto dell'emulatore non si libera: i passi
-  E si fanno appena si libera, prima dell'unione; (b) il parlato di TalkBack non si legge: semantica con `uiautomator dump`,
-  il parlato resta ad Alessio.
+  E si fanno appena si libera, prima dell'unione; (b) il parlato di TalkBack non si legge: semantica con lo snapshot di
+  `agent-device`, il parlato resta ad Alessio; (c) **la codina della domanda** (§ 11.2); (d) i due movimenti istantanei
+  ancora rossi sull'anteprima (§ 2.5), fuori dal totale.
 - Con la **linea di taglio**: la `.6b3-a` (tappe 1–4 sulla R36) o la `.6b3-bis` (tappa 8) hanno il loro report.
 
 ### 11.2 Cosa non deve regredire (si controlla nelle prove e nel collaudo)
@@ -907,8 +1084,12 @@ spegne l'emulatore senza salvare lo stato).
   tablet largo (PA-11); **la barra di scrittura** (la capsula che si allunga fino al microfono, Invio al suo posto, il «+»
   separato, l'**anello del contesto** subito prima di Invio, 20 dp sopra i gesti a tastiera chiusa e 8 dp sopra la tastiera);
   i pannelli del «+» che restano sopra la bozza; **il riprovo che non riparte da solo** (in pausa con «Conversazioni»
-  davanti); **«Solo modelli gratuiti» ovunque**; gli accenti; la **domanda neutra a destra con la coda** e la risposta sul
-  fondo libero, senza cornice; la Perla.
+  davanti); **«Solo modelli gratuiti» ovunque**; gli accenti; la **domanda neutra a destra** (il grigio di oggi, l'angolo
+  stretto dal lato di chi parla) e la risposta sul fondo libero, senza cornice; la Perla.
+- **L'unica eccezione accettata: la codina.** La codina morbida che oggi sporge oltre l'angolo della domanda
+  (`AriaUserBubble.kt:89–103`) si perde con la bolla dell'engine finché l'engine non la dà come opzione (§ 1.2): resta
+  l'angolo di 6 dp di `TailShape`. La richiesta all'engine è fra le note del § 12; l'orchestratore la conferma con Alessio
+  sulle catture del § 1.2.
 - **La `.6b2`**: la riga delle azioni a richiesta (il tocco su una risposta, anche l'ultima) e il menu della pressione lunga;
   «Rigenera ▾» e le varianti; «Leggi» / «Ferma»; «Condividi» la chat come file; «Seleziona testo»; «Nuova chat da qui» con
   la riga della provenienza, il segno del ramo e Indietro che torna alla copia (N-E); la riga che si apre sotto il campo e
@@ -931,7 +1112,15 @@ spegne l'emulatore senza salvare lo stato).
   - i numeri: i gettoni del prompt con e senza la riga; il confronto della bolla (colori misurati, la coda); la larghezza
     della colonna; il recupero di `ChatFollow` tolto o no, e perché;
   - i ripieghi rimasti (quelli della `.6b1` e della `.6b2` per P-43, P-60, P-82…) con la sottofase che li toglie;
-  - le note per l'engine nate qui, con file e riga;
+  - le note per l'engine nate qui, con file e riga. **Almeno queste** (il numero P-… lo dà l'orchestratore):
+    - **la codina della domanda come opzione della bolla**: in `FluidUserBubble`, `FluidQueuedBubble` e `FluidLiveBubble`
+      (BUB:139–140, :181–182, :664–665), anche senza vetro, la codina morbida che sporge dal lato di chi parla (la forma di
+      `questionTail`, `F/chat/AriaUserBubble.kt:89–103`, specchiata in RTL), oggi impossibile dall'app perché senza vetro la
+      bolla è solo `background(color, shape)` (EST:107) e il `modifier` copre la riga intera;
+    - **un modo stabile per trovare la superficie della bolla della domanda** (un tag o un parametro), se le prove non la
+      trovano dal nodo con le azioni (§ 1.1);
+    - i due movimenti istantanei, se restano rossi (§ 2.5);
+    - la fascia «Torna all'inizio» che prende il primo fuoco di TalkBack (§ 7);
   - per l'orchestratore: il § 5 del piano (C5 non slitta: la `.6b3` la chiude con P-46); il § .6 del piano (l'ordine sotto
     la risposta come applicato qui, la lettura di «al più quattro»); la riga di `STATO.md` sulla chiave nuova.
 - **I file di questa sottofase:** `F/chat/` (`ChatRoute`, `ChatMessages`, `ChatFollow`, `ChatViewModel`, `VersionSwitcher` solo
@@ -960,18 +1149,21 @@ report.
 
 ## 14. Punti da chiedere all'engine prima della tappa 6
 
-Dall'estratto non si capiscono. L'orchestratore li chiede all'engine; la risposta va nel report. Finché non c'è, vale la
-strada scritta nel paragrafo citato.
+Dall'estratto non si capiscono. L'engine li sta verificando sul codice della R38 (E-2 ed E-9 anche con prove); le risposte
+arriveranno in `D:\pampai-build\engine-anteprima\risposte-6b3.md`, che alla revisione di questo brief non c'era ancora. **Chi
+implementa lo legge all'inizio della tappa 5**; la risposta va nel report. Finché non c'è, vale la strada scritta nel
+paragrafo citato. **Due cose valgono comunque**, qualunque sia la risposta: i `segue` si tolgono sempre dai chip e dal testo
+salvato (E-5, E-6, § 3.5), e la codina è un'eccezione accettata finché l'engine non la dà (E-7, § 11.2).
 
 | # | Il punto | Perché conta | Strada intanto |
 |---|---|---|---|
-| **E-1** | `scroll.revealTurn(key)` (FFB:270) accetta una chiave che non è ancora fra gli item (la domanda non è ancora in Room), e la aspetta? | PampAI calcola la chiave all'invio, prima che la domanda arrivi in Room | § 2.3: chiamata subito, o da un effetto che aspetta la chiave (600 ms) |
+| **E-1** | `scroll.revealTurn(key)` (FFB:270) accetta una chiave che non è ancora fra gli item (la domanda non è ancora in Room), e la aspetta? | PampAI calcola la chiave all'invio, prima che la domanda arrivi in Room | § 2.3: chiamata in `onStarted`, subito, o da un effetto che aspetta la chiave (600 ms); mai per una domanda finita in coda |
 | **E-2** | Lo spazio libero di `fluidChatTurn` (FFB:358) tiene conto degli item **dopo** il turno (l'item della tastiera di PampAI, le domande in coda)? La scheda dice che il padding in fondo deve contenere anche la tastiera (EST:72), ma PampAI dalla `.6b1` mette la tastiera in un item per non ricomporre la pagina a ogni passo dell'animazione | con la tastiera aperta la domanda in cima potrebbe uscire di vista | § 2.6: prima la prova, poi si decide |
-| **E-3** | `fluidChatTurn` per **ogni** turno, o solo per quello nuovo coi messaggi storici in item loro (EST:78)? Si possono mescolare con item normali (la riga della provenienza, la coda, la tastiera)? | la forma della lista | § 2.2: ogni turno, salvo che la scheda dica altro |
+| **E-3** | `fluidChatTurn` per **ogni** turno, o solo per quello nuovo coi messaggi storici in item loro (EST:78)? Si possono mescolare con item normali (la riga della provenienza, la coda, la tastiera)? Serve un `contentType` (la firma non lo ha, EST:51)? | la forma della lista | § 2.2: ogni turno, salvo che la scheda dica altro; nessun `contentType` |
 | **E-4** | Lo slot `below` di `FluidAssistantBubble` (BUB:349–350) sta **dopo** `actions` (e dopo chip e riga del servizio)? Compare solo con `settled`? | l'ordine sotto la risposta vuole i chip in fondo | § 3.6: `below` se sta dopo, se no in fondo alla colonna di `actions` |
-| **E-5** | `ChipParser.parse(accept, …, followUps)` (CP:203) passa anche i seguiti da `accept` (`AskInput.chipFilter`)? | `AriaChips.accepts` oggi non conosce `segue` e li butterebbe | § 3.5: si legge il codice; la prova sul motore vero copre i due casi |
-| **E-6** | Con `followUps = 0` un `[[segue:…]]` scritto lo stesso (`segue` è fra i `KnownTypes`, CP:53) si toglie dal testo salvato o resta? | a voce e sull'overlay la riga del prompt non c'è, ma un modello può scriverli lo stesso | il testo mostrato li nasconde comunque (§ 3.5); il testo salvato si guarda nella prova § 9.8.2 |
-| **E-7** | `neutralColors()` (FQ:88–89) non è il colore della domanda dell'11/12 (`onSurface` al 9,5 % sul fondo opaco); il «raccordo da 6 dp» della scheda (EST:196) è la codina che sporge? | i ritocchi non devono regredire | § 1.2 e Q-1 |
+| **E-5** | `ChipParser.parse(accept, …, followUps)` (CP:203) passa anche i seguiti da `accept` (`AskInput.chipFilter`)? Con `followUps = 0` (o un `segue` non valido) il `segue` può finire nei `chips`? | `AriaChips.accepts` è il filtro dei chip d'azione di tutte le superfici | § 3.5: i `segue` si tolgono **sempre** da `result.chips`; `AriaChips` accetta `segue` solo se la prova § 9.8.1 dice che serve |
+| **E-6** | Con `followUps = 0`, o fuori dalle ultime righe, un `[[segue:…]]` scritto lo stesso (`segue` è fra i `KnownTypes`, CP:53) si toglie dal testo salvato o resta? | «Copia», «Leggi» e «Condividi» lo porterebbero fuori | § 3.5: PampAI lo toglie **sempre** dal testo fuori dal codice; prove § 9.8.1–2 sul testo in Room |
+| **E-7** | Il «raccordo da 6 dp» della scheda (EST:196) è la codina che sporge? Si può avere la codina senza vetro? | i ritocchi non devono regredire | § 1.2: senza vetro la bolla è `background(color, shape)` (EST:107), quindi la codina si perde: **eccezione accettata** (§ 11.2) e richiesta all'engine (§ 12); i colori di oggi passano con `AriaQuestion.colors()` (Q-1 A) |
 | **E-8** | Lo stato «compatta / aperta» lo salva la bolla per `messageKey` (con la rotazione e la morte del processo), o l'app deve tenerlo? Quali sono le parole di TalkBack? | prova § 9.6.3 | si prova; se non resta, l'app lo tiene in un `rememberSaveable` per conversazione |
-| **E-9** | La R38 rende pilotabile in Robolectric `FluidFollowBottom` dentro `FluidScreen` (oggi cade in `jumpToEnd` con «performMeasureAndLayout called during measure layout», `F6b2-report.md:1230`)? | le prove della pagina vera (§ 9.7) | § 2.6: si prova una volta, se no le prove restano su una lista |
-| **E-10** | P-67 copre «le due file di tasti sotto una risposta fallita» (l'estratto dice che non è scritto alla lettera, EST:287)? | il recupero di `ChatFollow` si toglie solo se sì | § 2.5: decide la prova |
+| **E-9** | La R38 rende pilotabile in Robolectric `FluidFollowBottom` dentro `FluidScreen` (oggi cade in `jumpToEnd` con «performMeasureAndLayout called during measure layout», `F6b2-report.md:1230`)? | le prove della pagina vera (§ 9.7) | § 2.6: le due strade (la pagina vera, o la lista di prova coi pezzi veri e la prova sul sorgente) |
+| **E-10** | P-67 copre «le due file di tasti sotto una risposta fallita» (l'estratto dice che non è scritto alla lettera, EST:287)? E i due movimenti istantanei? | il recupero di `ChatFollow` si toglie solo se sì | § 2.5: decidono `growthDuringAnimatedScrollEndsAtBottom` e `growthWithKeyboardSlotReachesEnd` col recupero spento; i movimenti istantanei rossi non bloccano |
