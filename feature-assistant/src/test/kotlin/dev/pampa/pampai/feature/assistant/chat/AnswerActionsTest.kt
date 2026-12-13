@@ -635,6 +635,34 @@ class AnswerActionsTest {
     assertTrue("il menu, non il riprovo subito", f.submitted.isEmpty())
   }
 
+  /**
+   * Giro 2 (verifica 3, nota 5) · «Riprova» di TalkBack con un servizio solo: riprova subito, come la pillola, senza menu.
+   */
+  @Test
+  fun talkBackRetryOneServiceRetries() {
+    // Aria accesa (con una chiave e Aria spenta «Riprova» si ferma sulla notifica del consenso).
+    val f = ChatVmFixture(
+      context, verifiedProviders = listOf(ProviderId.GROQ),
+      aiSettings = kotlinx.coroutines.flow.MutableStateFlow(dev.antigravity.fluidengine.ai.keys.AiSettings(enabled = true)),
+    )
+    f.messages.value = chat("Risposta riuscita.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "", status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK),
+    )
+    show(f)
+    rule.runOnIdle { talkBackAction(RETRY_LABEL).action() }
+    rule.waitForIdle()
+    // La domanda parte dopo un passo in `Dispatchers.IO` (il segno della condivisione), che torna sul looper principale.
+    repeat(250) {
+      if (f.submitted.isEmpty()) {
+        Thread.sleep(20)
+        rule.waitForIdle()
+      }
+    }
+    assertTrue("nessun menu", rule.onAllNodes(hasText("Chiedi a ${ProviderId.GROQ.label}")).fetchSemanticsNodes().isEmpty())
+    assertEquals("riprova subito, una volta", 1, f.submitted.size)
+  }
+
   private fun clipboard(): String =
     (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
 
