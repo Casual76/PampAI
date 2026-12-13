@@ -671,3 +671,22 @@ Copiati in `D:\pampai-build\f12-6b3\consegna\` e verificati con `apksigner verif
   - **Piano § .6:** confermato ordine sotto la risposta (testo → ricevute → azioni → al più una card → fila unica chip+seguiti) e lettura «al più quattro» (chip d'azione prima, i suggerimenti riempiono i posti liberi senza togliere posto ai chip d'azione).
   - **`STATO.md`:** registrare la nuova chiave DataStore `follow_up_suggestions` (assente = acceso, nessuna migrazione Room).
   - **Collaudo su dispositivi:** ramo e APK firmati (`app-debug-84414783.apk`, `app-prova-84414783.apk`) pronti per Tab S9 (§ 10.2) ed emulatore (§ 10.3), inclusi i copioni `seguiti`, `seguiti_lettura` e `lento`.
+
+---
+
+## 22. Collaudo Tab S9 (`T0–T8`), audit visivo/video e chiusura `DC-V1` / `DC-V2`
+
+- **Emulatore `Medium_Phone` (tentativo `84414783`):** bloccato in P0 per instabilità del device hub / pressione `lowmemorykiller` sull'AVD `android-37.1` da 2 GB RAM (`hw.ramSize=2048`, 5/5 cadute dopo 40–100 s); pulizia E10 e rilascio `emu-lock.ps1` completati (`D:\pampai-build\f12-6b3\qa-emulatore\F6b3-collaudo-emulatore.md`).
+- **Tab S9 (`R52X50DKRBW`, Android 17.0, `1600x2560`, APK `84414783` `debug` + `prova` R8):**
+  - Tutti e 9 i passi **`T0..T8`** completati in ~13 min con **0 `FATAL`**, **0 `ANR`**, **0 `SEC-35`**, **0 testi chat in `logcat`** e rilascio pulito (`COPIONE=spento`, `uninstall --user 0` `Success`, `device_close(shutdown=false)`, 0 impostazioni toccate).
+  - **Audit visivo/video offline** (`docs/piano-4.0/revisioni/F6b3-qa-tabs9-visivo.md`, 18 PNG `C0..C15` + video `V1-scorrimento.mp4` e `V2-rigenera.mp4` su 357 frame nativi):
+    - **PASS** su onboarding (`C0`), pagina vuota + pillola modello (`C1`), domanda lunga compatta + codina P-83 + Markdown leggero + menu (`C2..C5`), scorrimento/risalita `0 px` in 3 s + pillola ↓ + P-67 (`C6..C6c`, `V1`), **Nota 16 taglio netto «Rigenera» senza salto da 440 px** (`V2`), logica C5 (`C7..C11`), «Riprendi l'ultima chat» (`C12..C13`), colonna `600 dp` (`C14`) e **`prova` R8** (`C15`).
+    - Scovati **2 difetti reali in `.6b3`** (`DC-V1`, `DC-V2`), entrambi **già corretti nel commit `c88ea134`**:
+      - **`DC-V1` (`ChatRoute.kt`):** spostati `ChatTurnTopClearance = 24.dp` in testa a ogni `fluidChatTurn` (e sopra `QueuedBubble`) con `itemSpacing = 2.dp` ed `extraBottomPadding = composerHeightDp + ChatTurnTopClearance`, così ogni turno ancorato (anche `index > 0` o con riga provenienza) resta sotto la sfocatura superiore mantenendo invariati i `26 dp` fra turni e lo stacco sopra il composer.
+      - **`DC-V2` (`AnswerChipRow.kt`):** `FollowUpChip` avvolto in `Box` con `mergeDescendants = true` (`contentDescription`, `Role.Button`, `onClick`) + `clearAndSetSemantics {}` su `FluidChip`, eliminando la doppia lettura TalkBack («Suggerimento: X, X») e lo stato `[unchecked]`.
+- **Verifica `--rerun` + rebuild APK (`pampai-6b3-dcv1-dcv2-apks-3`, `gradle-slots`, 178 s, exit 0):**
+  - **65 / 65 verdi** su 6 classi (`ChatScrollPageTest` 15, `FollowUpsUiTest` 7, `AnswerOrderTest` 5, `NewChatFromHereTest` 16, `ChatPageTest` 18, `ChatRevealTest` 4).
+  - `:app:assembleDebug`, `:app:assembleProva`, `:app:lintVitalProva`, `verificaMetodiDexDebug` (max PampAI **11.280**) e `verificaMetodiDexProva` (max PampAI **6.328**): **tutti verdi**.
+- **APK firmati finali (commit `c88ea134`, verificati `apksigner verify --verbose`, v3 = `true`, 1 firmatario):**
+  - `D:\pampai-build\f12-6b3\consegna\app-debug-c88ea134.apk` — **135.679.296 byte** — SHA-256 `dd79ad555fa4a8cb02278dfcf6c94086784043e47ffd255d4169f826809131e8`
+  - `D:\pampai-build\f12-6b3\consegna\app-prova-c88ea134.apk` — **19.726.626 byte** — SHA-256 `8eba2557d8dd27232200c09032eab4dab2ea06a6dcc619209865e4fe4040d8c3`
