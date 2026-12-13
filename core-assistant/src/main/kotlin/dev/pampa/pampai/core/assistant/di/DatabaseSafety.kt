@@ -883,11 +883,15 @@ internal fun databaseFilesFacts(file: File, shmCounters: Boolean): String = buil
   append("; descrittori: ").append(openDescriptors(file))
 }
 
-/** I descrittori del processo aperti sui file di [file] (da `/proc/self/fd`): «numero→nome», o «nessuno». */
+/**
+ * I descrittori del processo aperti sui file di [file] (da `/proc/self/fd`): «numero→nome», o «nessuno». Si confrontano
+ * la cartella e il nome, non il percorso intero: `/proc` dice `/data/data/<app>/databases/…`, `getDatabasePath`
+ * `/data/user/0/<app>/databases/…` (lo stesso posto).
+ */
 private fun openDescriptors(file: File): String {
   val entries = File("/proc/self/fd").listFiles().orEmpty().mapNotNull { fd ->
-    val target = runCatching { android.system.Os.readlink(fd.path) }.getOrNull() ?: return@mapNotNull null
-    if (target.startsWith(file.path)) "${fd.name}→${File(target).name}" else null
+    val target = runCatching { File(android.system.Os.readlink(fd.path)) }.getOrNull() ?: return@mapNotNull null
+    if (target.parentFile?.name == file.parentFile?.name && target.name.startsWith(file.name)) "${fd.name}→${target.name}" else null
   }
   return if (entries.isEmpty()) "nessuno" else entries.sortedBy { it.substringBefore('→').toIntOrNull() ?: 0 }.joinToString(",")
 }
