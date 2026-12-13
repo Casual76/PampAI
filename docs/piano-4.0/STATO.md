@@ -79,7 +79,7 @@ Il piano è `piano.md` (approvato con le risposte di Alessio del 6/12). Qui si s
 
 ## Dispositivi
 
-- **Dal 12/12 notte l'S25 non è disponibile** (Alessio lo porta con sé, forse torna il 13/12, senza date). Il Tab S9 resta, col VIA dell'engine.
+- **Dal 13/12 13:55 l'S25 è di nuovo collegato** (con il VIA dell'engine). Il Tab S9 resta, col VIA dell'engine.
 - **Galaxy S25 (`RFCY61FZDHW`)** e **Galaxy Tab S9 (`R52X50DKRBW`)**: condivisi; la mattina non ci sono fino verso le 13. Le finestre si chiedono al thread dell'engine col copione (APK con SHA-256, passi, ripristino).
-- Sull'S25 c'è **PampAI vero aggiornato in loco a `main@65e2ea2`** (12/12 22:26, prima `c200040`; esito in `D:\pampai-build\aria-android\controllo-s25-65e2ea2\esito.txt`), su richiesta di Alessio: solo aggiornamento con lo stesso certificato, nessun avvio, nessun dato toccato. Le prossime versioni vanno sul telefono, non più su Drive.
+- Sull'S25 c'è **PampAI vero aggiornato in loco a `main@2712adb`** (`.6b2` + `.6b2-bis` + D-G1, Room v15 al primo avvio; 13/12 13:57, prima `65e2ea2`; esito in `D:\pampai-build\aria-android\controllo-s25-2712adb\esito.txt`), su richiesta di Alessio: solo aggiornamento con lo stesso certificato (`AE8B4C60…3674D35`), nessun avvio, nessun dato toccato. Le prossime versioni vanno sul telefono, non più su Drive.
 - **Emulatore** `Medium_Phone` sempre con `-gpu host` e il lucchetto comune; avviato staccato dalla shell, perché i compiti in background si fermano dopo 30 minuti.
