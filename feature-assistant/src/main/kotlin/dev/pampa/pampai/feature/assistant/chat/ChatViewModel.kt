@@ -1844,9 +1844,9 @@ class ChatViewModel @Inject constructor(
     val mime = runCatching { resolver.getType(uri) }.getOrNull() ?: "application/octet-stream"
     // Giro 1 di correzioni (nota 8): senza `DISPLAY_NAME` l'ultimo pezzo dell'Uri puo' essere un percorso
     // (`primary:Download/Ricette/dispensa.jpg`): ne resta solo il nome, o «allegato».
-    val name = runCatching {
+    val name = AttachmentFiles.shownName(uri, runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-    }.getOrNull()?.takeIf { it.isNotBlank() } ?: dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.attachmentName(uri.lastPathSegment.orEmpty())
+    }.getOrNull())
     val size = runCatching {
       resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor -> if (cursor.moveToFirst() && !cursor.isNull(0)) cursor.getLong(0) else null }
     }.getOrNull()

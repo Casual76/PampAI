@@ -146,13 +146,18 @@ internal class ChatVmFixture(
   val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
   private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
 
+  /** Il lettore degli allegati: le immagini restano coi loro byte (giro 3, N-F). */
+  val reader = mockk<dev.pampa.pampai.core.assistant.attachments.AttachmentReader>(relaxed = true).also { r ->
+    coEvery { r.shrinkImage(any(), any(), any()) } answers { firstArg() }
+  }
+
   val vm = ChatViewModel(
     context = context,
     conversations = conversations,
     memory = memory,
     runtime = runtime,
     engine = engine,
-    reader = mockk(relaxed = true),
+    reader = reader,
     settingsStore = aiSettingsStore,
     keyStore = keyStore,
     catalogs = catalogs,
