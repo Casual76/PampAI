@@ -16,6 +16,9 @@ Nessun emulatore né dispositivo: i collaudi del § 10 li fa partire l'orchestra
   `17f8ca035a2c3d536161d2aabea353f62865292a6f437bc16c0a788ab69ca5f3`) e `app-prova-10d8fb9.apk` (SHA-256
   `b951f6e70ab35684c521e4720d5d71181b59f53feb6e2aa26f3fd6e59ef95160`), firmati (schema v3, `apksigner verify`: «Verifies»).
 - **Mutazioni** (§ 9.8): le cinque che riguardano le tappe 1–6, più quattro sulle note della tappa 1, tutte rosse (§ 5.3).
+- **Giro 1 di correzioni (13/12):** le due verifiche 1 e il collaudo sull'emulatore, in 12 commit fino a `c65b10d`;
+  suite completa verde a parte la caduta nota di `ResearchSchedulerTest` (rifatta verde); APK nuovi
+  `app-debug-c65b10d.apk` e `app-prova-c65b10d.apk` (§ 9).
 
 | Tappa | Commit | Cosa |
 |---|---|---|
@@ -89,7 +92,8 @@ proprio il caso per cui il brief ha messo la linea di taglio. Nessun difetto del
 - **La riga a richiesta anche sull'ultima risposta**: un tocco sulla bolla la apre e la chiude; un tocco su un chip non
   la apre; le versioni restano sempre visibili; sotto una risposta fallita restano Copia, «Riprova», Condividi e
   Dettagli. La riga è un `FlowRow` con `spacedBy(0.dp)`.
-- **La riga:** Copia, Leggi (o Ferma), Rigenera ▾ (la freccia rifà la risposta, la ▾ apre le varianti), Condividi,
+- **La riga:** Copia, Leggi (o Ferma), Rigenera ▾ (tutto il tasto, freccia e ▾, apre il menu: «Di nuovo» rifà la
+  risposta, le altre voci sono le varianti; correzione del giro 1, nota 14 della verifica dell'interfaccia), Condividi,
   **⋯** (Altre azioni). Un comando rapido non ha Rigenera; con Aria al lavoro altrove Rigenera è spento.
 - **La pressione lunga** apre lo stesso menu di **⋯** (con `FluidHapticEvent.Open`, una vibrazione): Copia come testo
   semplice, Leggi (o Ferma la lettura), Seleziona testo; l'anteprima che si alza è la bolla, o le prime righe se la
@@ -387,3 +391,191 @@ stesso: fra i due giri è cambiata solo una prova); `lintVitalProva` è stato ri
 - I file del § 12 del brief che non ho toccato perché sono della tappa 7 (`LongHistory`, `OperationEntity`,
   `PampaiDatabase`, gli schemi, `MemoryProvenance`, `OperationLedger` per la copia, `AriaDrawer`, `HistoryViewModel`):
   con la `.6b2-bis`.
+
+## 9. Giro 1 di correzioni (13/12)
+
+Sulla base `57bf40c`: le due verifiche 1 (`revisioni/F6b2-verifica1-logica.md`, `F6b2-verifica1-interfaccia.md`) e il
+collaudo sull'emulatore di `10d8fb9` (`revisioni/F6b2-qa-emulatore.md`). Stesso ramo e stesso worktree, niente push,
+nessun emulatore né dispositivo. Ogni lotto Gradle è partito da `gradle-slots`, **lanciato dalla cartella del worktree**
+(`cd "D:/t3-worktrees/pampai/f12-6b2" && …`), con `--max-workers=2` e `--rerun` sui test.
+
+**Invariati:** Room alla **v14** (`core-assistant/schemas` identica; `RunDao.updateGroups` è una query nuova, non una
+tabella né una colonna), manifest e permessi, `AskInput(strictToolExecution = true)`, `engine/`, `engine.properties`,
+`piano.md`, `STATO.md`, il `local.properties`. Non toccati, come chiesto: «Nuova chat da qui» e la v15 (`.6b2-bis`), la
+lettura che continua mentre si scrive nel campo (la ferma «Zitta», come prima), N-B e N-C.
+
+### 9.1 I commit
+
+| Commit | Cosa | Punti |
+|---|---|---|
+| `ff1308f` | lo spezzone in linea resta nel suo paragrafo, i recinti come l'engine | logica: rilievo 1, nota 5 |
+| `d4b1c91` | il file di Condividi: titolo ripulito, nomi senza percorso, selettore dopo la rotazione | logica: rilievo 2, note 8 e 9; interfaccia: nota 13 |
+| `d704c38` | niente marcatori dei chip nelle risposte fermate, nel file e nella copia semplice | logica: rilievo 3 |
+| `900cd66` | le prove che mancavano: varianti, N-15 dal motore, ricerca, archivio nuovo | logica: rilievo 4; interfaccia: nota 9 |
+| `9efca1d` | il riprovo da solo di una variante rifà la stessa variante | logica: nota 6 |
+| `5f426d3` | N-15 toglie anche i file degli allegati e tiene il limite del giorno | logica: nota 7 |
+| `3d6028b` | la bolla con un'ancora sola, TalkBack su «Riprova», l'anteprima col margine, niente word joiner letto | interfaccia: rilievo 1, note 3 e 4; collaudo: N-A, N-D |
+| `62ac0b3` | un tocco su un tasto spento non chiude la riga | interfaccia: rilievo 2 |
+| `becf73b` | «Leggi» non resta «Ferma»: la voce segue le frasi, il paracadute, il microfono | collaudo: D-1; interfaccia: nota 11 |
+| `65b85aa` | il foglio «Seleziona testo» coi margini, che scorre e resta girando lo schermo | collaudo: D-2; interfaccia: note 6 e 7 |
+| `b82c26b` | le prove che mancavano sulla riga e su «Chiedi a…» | interfaccia: note 6 e 8 |
+| `c65b10d` | il commento del tasto spento dice cosa si è visto; la prova del margine non si legge da sola | dopo le mutazioni (§ 9.3) |
+| (questo) | questo paragrafo, e la frase su «Rigenera ▾» del § 2.3 | interfaccia: nota 14 |
+
+Il messaggio di `65b85aa` nomina «FluidGlassModalSheet»: il componente usato è `FluidGlassSheet` dell'engine (che sotto usa
+quello).
+
+### 9.2 I punti e le loro prove
+
+**Logica** (`F6b2-verifica1-logica.md`):
+
+| # | Punto | Cosa si è fatto | Prove |
+|---|---|---|---|
+| 1 | Rilievo 1: l'apice isolato | `MarkdownCode.inline` cerca la chiusura di uno spezzone solo nel suo blocco: un blocco finisce a una riga vuota, a un titolo, a una voce d'elenco, a una riga orizzontale, dove comincia o finisce una citazione (dentro la citazione, le stesse regole). Un apice preceduto da `\` è testo, come nell'engine. Lo usano `AriaChips.repair`, `AriaMarkdown` (il word joiner, il `[[` aperto) e `PlainText`. | `MarkdownCodeTest` (7, nuovo): `loneTickStaysInItsParagraph`, `spanStopsAtBlockStarts`, `escapedTickIsText`, `tildeFenceIsCode`, `indentedFencesAreCode`, `indentedCodeWithoutFenceIsProse`, `doubleBracketInLinkIsProse`; `AriaChipsTest.loneTickDoesNotShiftLaterCode`, `loneTickKeepsLaterChips`; `AriaMarkdownTest.codeMatchesTheEngineParser` (gli stessi spezzoni e lo stesso numero di blocchi di `FluidMarkdownParser` su 13 testi difficili), `loneTickStillProtectsCode` |
+| 1 | Nota 5: i recinti | Come l'engine: un recinto si apre con qualunque rientro (anche 4 spazi o più, dentro un elenco) e anche con apici nell'informazione, e si chiude con qualunque rientro. Così un `~~~` rientrato tiene i suoi `[[…]]` nel salvato, e «Leggi» salta il blocco rientrato. Il codice rientrato **senza** recinto resta testo per tutti e due, come prima. | le stesse |
+| 2 | Rilievo 2: il titolo | `ChatMarkdownExport.title`: il titolo ripulito (`scrub`, niente word joiner) è lo stesso per il `# titolo`, per il nome del file (che finisce nell'Uri), per l'oggetto e per il titolo del selettore (`ChatShare.chooser`, `SharedChat`). | `ChatShareTest.secretTitleNeverLeaves` (nome del file, Uri, oggetto, titolo e anteprima del selettore, contenuto), `ChatShareFilesTest.fileNameFromScrubbedTitle` |
+| 3 | Rilievo 3: le fermate | `AriaChips.withoutMarkers`: i marcatori interi via solo fuori dal codice, e un `[[` aperto negli ultimi 80 caratteri, fuori dal codice e non dopo un apice aperto sulla stessa riga, taglia il testo. Lo usano il file (`answerText`) e «Copia come testo semplice» (`AriaPlainText.of`). Su una risposta riuscita non cambia niente. | `AriaChipsTest.partialLosesMarkersOutsideCode`, `ChatMarkdownExportTest.stoppedAnswerHasNoChipMarkers`, `AriaMarkdownTest.plainCopyOfStoppedAnswer` |
+| 4 | Rilievo 4: `rewriteSourceOf` | solo una prova | `ConversationsTreeRepositoryTest.rewriteSourceSkipsPrivateAndFenced` (privato, ricerca, `privacy_invalidated`, sigillo, fermata, fallita, altra conversazione, una domanda) |
+| 4 | Rilievo 4: N-15 nel motore | solo una prova | `AnswerFailureBranchesTest.failedThenRetryLeavesOneVersion`: dal motore vero un tentativo fallito senza testo, poi `Anchor.Regenerate` riuscito: una risposta sola, `version == null`, il tentativo e la sua corsa non ci sono più |
+| 4 | Rilievo 4: la ricerca dal `Run` | `RESEARCH_OUTCOME` è una costante sola del core (`runtime`), scritta da `acceptResearch` e letta dalla chat (prima la chat aveva due copie sue della stringa, `AnswerActions` e `ChatSteps`) | `ResearchAcceptanceTest` (l'esito del `Run` è la costante), `AnswerActionsTest.researchRunHasNoVariants` (la riga la riconosce dal `Run` e «Rigenera ▾» non ha varianti) |
+| 4 | Rilievo 4: la pulizia | solo prove | `FreshStartTest` «archivio nuovo - via i file condivisi» (il costruttore di Hilt collega `ChatShareFiles.deleteAll`; con «Ricomincia» rifiutato i file restano; le uscite dell'engine restano), `ChatShareFilesTest.deleteAllKeepsEngineFolders` |
+| 5 | Nota 6: la variante e il riprovo | `ChatViewModel` ricorda l'ultima variante chiesta (domanda, risposta d'origine, variante); il riprovo da solo la rifà sulla risposta d'origine. «Di nuovo», «Riprova» e «Usa ‹servizio›» toccati a mano la dimenticano. | `AutoRetryTest.variantRetryKeepsTheVariant` |
+| 5 | Nota 7: i file | `dropEmptyFailedSiblings` cancella anche i file degli allegati dei tentativi tolti, come `discardVersion`. | `ConversationsTreeRepositoryTest.droppedAttemptKeepsDayLimitOnly` |
+| 5 | Nota 7: il limite del giorno | I servizi al limite del giorno dei tentativi tolti (classificati come fa la chat) passano a `Run.dayLimitedBefore` della corsa della risposta riuscita: una chiave facoltativa nel JSON di `groupsJson`, scritta con `RunDao.updateGroups`, **nessuno schema nuovo**. `ChatViewModel.limitedProviders` la legge: «Usa ‹servizio›» non ripropone quel servizio e la frase lo nomina. | la stessa (il giorno resta, il minuto no), `LimitedProvidersTest.droppedDayLimitStaysLimited` |
+| 5 | Nota 8: i nomi | `ChatMarkdownExport.attachmentName`: dopo l'ultima `/` o `\`, senza il prefisso del fornitore (`primary:`, `msf:`, `raw:`); vuoto, «allegato». Lo stesso quando l'allegato si carica senza `DISPLAY_NAME`. | `ChatMarkdownExportTest.unnamedAttachmentNeverAPath` |
+
+**Interfaccia** (`F6b2-verifica1-interfaccia.md`):
+
+| # | Punto | Cosa si è fatto | Prove |
+|---|---|---|---|
+| 6 | Rilievo 1: un'ancora sola | Sulla bolla resta solo l'ancora di «⋯». Il menu di «Rigenera» (o «Riprova») per TalkBack si ancora a un nodo alto zero in cima alle azioni (`RegenerateTalkBackAnchor`), che nessun dito tocca. | `AnswerActionsTest.oneAnchorOnTheBubble`: col dito sulla bolla la larghezza va a **1,02** (il gonfiore di un'ancora dell'engine, `FluidContextAnchorSwell`; con due ancore la prova cade, soglia 1,021), e l'ancora di TalkBack è alta 0 |
+| 7 | Rilievo 2: il tasto spento | `Modifier.holdsTapWhenOff` consuma il rilascio sui tasti spenti (`AnswerAction`, le frecce delle versioni). **Il difetto non si riproduce:** con Compose 1.11.4, sotto Robolectric, il tocco su un `clickable` spento non arriva comunque alla bolla (la mutazione che toglie il modificatore lascia verde la prova, § 9.3). Il modificatore resta come garanzia; il commento lo dice. | `AnswerActionsTest.offButtonKeepsTheRow` («‹» della prima versione, «Rigenera» con Aria al lavoro altrove: la riga resta, il menu non si apre) |
+| 8 | Nota 3: TalkBack sulle fallite | L'azione si chiama «Riprova» (`RETRY_LABEL`) e apre lo stesso menu della pillola (`retryMenu`); con un servizio solo riprova subito. La bolla di una fallita o fermata col suo testo non ha più un «tocca due volte» muto: solo la pressione lunga (`semantics(mergeDescendants = true) { onLongClick }`). | `AnswerActionsTest.talkBackRetryAndDoubleTap` |
+| 8 | Nota 3: il doppio tocco | Su una risposta riuscita il doppio tocco di TalkBack (`OnClick`) apre e chiude la riga. | la stessa |
+| 8 | Nota 4: il sollevamento | Il menu di TalkBack di «Rigenera» solleva l'anteprima corta (`liftPreview`), non la risposta intera. | (visivo, nel collaudo) |
+| 8 | Nota 11: il microfono | `startVoice` ferma «Leggi» subito, motivo `domanda`. | `ReadAloudTest.micStopsReadingAtOnce` |
+| 8 | Nota 13: la rotazione | I file pronti passano da un `Channel` (`receiveAsFlow`): se il file è pronto mentre l'attività si ricrea, la pagina nuova apre il selettore. | `ChatShareTest.readyWithoutPageWaits` |
+| 8 | Nota 14: il report | La frase del § 2.3 su «Rigenera ▾» ora dice che tutto il tasto apre il menu. | — |
+| 9 | Nota 6: le prove | — | `AnswerActionsTest.linkAndHeaderOpenNoRow` (il link apre `https://example.com/pampai/prova`, l'intestazione «Ci ho lavorato» fa la sua cosa, nessuna riga), `reducedMotionRowAtOnce` (con «Riduci movimento» la riga è intera al primo fotogramma), `noMenuWhileAriaWrites` (ora con un tocco), `busyElsewhereDisablesRegenerate` (anche «Leggi» acceso) |
+| 9 | Nota 7: «Seleziona testo» selezionabile | — | `SelectTextSheetTest.sheetTextIsSelectable` (la pressione lunga apre la selezione: lente 1, maniglie 2), `sheetLinkOpens` |
+| 9 | Nota 8: «Solo modelli gratuiti» | — | `RegenerateVariantsTest.freeOnlyLeavesPaidServicesOut` (OpenRouter con un catalogo solo a pagamento resta fuori da «Chiedi a…», con un gratuito torna), `moreThanThreeGoInASubmenu` (ora controlla anche con tre servizi) |
+| 9 | Nota 9: N-15 dal motore | — | `AnswerFailureBranchesTest.failedThenRetryLeavesOneVersion` (sopra) |
+
+**Collaudo** (`F6b2-qa-emulatore.md`):
+
+| # | Punto | Cosa si è fatto | Prove |
+|---|---|---|---|
+| 10 | D-1: «Ferma» che resta | **La causa, dal codice:** `AriaSpeaker` nell'`onDone` rileggeva `TextToSpeech.isSpeaking`. Alla prima lettura dopo l'avvio il motore, appena acceso, diceva ancora «sto parlando» dentro l'`onDone` dell'ultima frase; dopo non arrivava più niente, e `speaking` restava vero per sempre (nel registro né `fine` né `fermata`). Ora `speaking` è vero finché c'è una frase chiesta al motore e non finita (detta, fermata o fallita: `onDone`, `onStop`, `onError`), più la frase cloud in riproduzione; una frase che `speak` rifiuta non resta in coda; uno stop svuota tutto. **Il paracadute:** `AriaSpeaker.signs` cresce a ogni frase che comincia o finisce; `ChatViewModel` riparte un conto di **30 s** [O] (`READ_STALL_MS`) a ogni segno e a ogni cambio di `speaking`; se scade con la lettura aperta, la voce si zittisce, il tasto torna «Leggi» e il registro scrive `fermata motivo=altra`. | `AriaSpeakerTest.speakingEndsWithTheLastSentence` (un motore finto che dice sempre «sto parlando»), `stoppedOrFailedSentencesEnd`; `ReadAloudTest.stalledVoiceGivesUp` |
+| 11 | D-2: il foglio | Il foglio è un `FluidGlassSheet` dell'engine (lo stesso `FluidGlassModalPortal(Sheet)` sotto): il contenuto ha l'altezza del foglio e sta sopra la barra di navigazione (`FluidSheetBody`). Il testo scorre in uno spazio suo coi margini delle pagine (`FluidMetrics.ScreenEdgeMargin`, 16 dp); «Copia tutto» e «Chiudi» stanno sotto, fermi, coi margini. `ChatRoute` tiene l'id della risposta in un `rememberSaveable`: girando lo schermo il foglio resta. | `SelectTextSheetTest.bigTextScrollsToTheEnd` (al 200 %: margini, i due tasti sullo schermo, il testo che scorre fino a «Fine della risposta di prova.» sopra i tasti), `rotationKeepsTheSheet` |
+| 12 | N-A: la prima lettera | L'anteprima della pressione lunga è sempre una card col suo margine di 16 dp (`PREVIEW_PADDING`): una risposta breve si solleva intera col suo Markdown, una lunga con le prime tre righe. | `AnswerActionsTest.liftPreviewHasItsMargin` |
+| 12 | N-D: il word joiner | Quando il testo mostrato ha il WORD JOINER del codice in linea, la bolla ha una descrizione per TalkBack senza di lui (`AriaMarkdown.spoken`: il testo semplice coi `[[…]]` del codice interi, più le righe sotto il testo). Il testo mostrato e quello copiato non cambiano. | `AnswerActionsTest.talkBackReadsNoWordJoiner` |
+
+### 9.3 Il rosso
+
+Le prove nuove usano funzioni nuove (`withoutMarkers`, `title`, `signs`…), quindi sul codice di `57bf40c` non si
+compilano. Il rosso l'ho preso come nel § 5.3: dopo i commit, venti mutazioni insieme, ognuna rimette **il comportamento di
+prima** di un punto senza togliere le funzioni; poi le prove mirate dei due moduli (lotto `pampai-6b2-g1-mutazioni`,
+`--continue`); poi il codice rimesso com'era (`git checkout` dei sorgenti).
+
+| # | Mutazione (il comportamento di prima) | Prove cadute |
+|---|---|---|
+| L1 | lo spezzone che cerca la chiusura su tutto il testo; i recinti fino a 3 spazi; niente `\` | `MarkdownCodeTest`: `loneTickStaysInItsParagraph`, `spanStopsAtBlockStarts`, `escapedTickIsText`, `indentedFencesAreCode`; `AriaChipsTest`: `loneTickDoesNotShiftLaterCode`, `loneTickKeepsLaterChips`; `AriaMarkdownTest`: `codeMatchesTheEngineParser`, `loneTickStillProtectsCode` |
+| L2 | il titolo grezzo nel nome, nell'oggetto e nel selettore | `ChatShareFilesTest.fileNameFromScrubbedTitle`, `ChatShareTest.secretTitleNeverLeaves` |
+| L3 | i marcatori lasciati nelle fermate | `AriaChipsTest.partialLosesMarkersOutsideCode`, `ChatMarkdownExportTest.stoppedAnswerHasNoChipMarkers`, `AriaMarkdownTest.plainCopyOfStoppedAnswer` |
+| L4 | `rewriteSourceOf` senza le righe dei turni privati e del sigillo | `ConversationsTreeRepositoryTest.rewriteSourceSkipsPrivateAndFenced` |
+| L5 | `pruneFailedAttempts` non chiamato dopo `commitTurn` | `AnswerFailureBranchesTest.failedThenRetryLeavesOneVersion` |
+| L6 | la ricerca che scrive un altro esito; la riga che non guarda il `Run` | `ResearchAcceptanceTest` (2), `AnswerActionsTest.researchRunHasNoVariants` |
+| L7 | l'archivio nuovo che non toglie i file; `deleteAll` che non toglie le cartelle | `FreshStartTest` «archivio nuovo - via i file condivisi», `ChatShareFilesTest.deleteAllKeepsEngineFolders` (e `deletedChatTakesItsFiles`) |
+| L8 | il riprovo che dimentica la variante | `AutoRetryTest.variantRetryKeepsTheVariant` |
+| L9 | N-15 senza il limite del giorno e senza i file; la chat che non legge `dayLimitedBefore` | `ConversationsTreeRepositoryTest.droppedAttemptKeepsDayLimitOnly`, `LimitedProvidersTest.droppedDayLimitStaysLimited` |
+| L10 | il nome dell'allegato così com'è | `ChatMarkdownExportTest.unnamedAttachmentNeverAPath` |
+| U1 | di nuovo due ancore sulla bolla | `AnswerActionsTest.oneAnchorOnTheBubble` |
+| U2 | `holdsTapWhenOff` che non fa niente | **nessuna**: vedi il punto 7 del § 9.2 |
+| U3 | «Rigenera: apre le varianti» anche sulle fermate; il tocco muto | `AnswerActionsTest.talkBackRetryAndDoubleTap` |
+| U4 | il microfono che non ferma «Leggi» | `ReadAloudTest.micStopsReadingAtOnce` |
+| U5 | il `SharedFlow` senza `replay` | `ChatShareTest.readyWithoutPageWaits` |
+| U6 | `speaking` da `isSpeaking` nell'`onDone`; niente paracadute | `AriaSpeakerTest.speakingEndsWithTheLastSentence`, `ReadAloudTest.stalledVoiceGivesUp` |
+| U7 | il foglio senza scorrimento e senza margini; lo stato in un `remember` | `SelectTextSheetTest.bigTextScrollsToTheEnd`, `rotationKeepsTheSheet` |
+| U8 | l'anteprima senza margine | nessuna nel lotto: la prova confrontava il margine con `PREVIEW_PADDING` stesso. Corretta in `c65b10d` (16 dp scritti nella prova) e rifatta rossa da sola (lotto `pampai-6b2-g1-m8`) |
+| U9 | la descrizione per TalkBack tolta | `AnswerActionsTest.talkBackReadsNoWordJoiner` |
+| U10 | il foglio non selezionabile | `SelectTextSheetTest.sheetTextIsSelectable` |
+
+Esito del lotto delle mutazioni: `core-assistant` 76 prove, 19 cadute; `feature-assistant` 77, 16 cadute. Verdi anche sul
+codice di prima, perché sono prove di copertura e non di un difetto: `tildeFenceIsCode`, `indentedCodeWithoutFenceIsProse`,
+`doubleBracketInLinkIsProse`, `stoppedOrFailedSentencesEnd`, `sheetLinkOpens`, `linkAndHeaderOpenNoRow`,
+`reducedMotionRowAtOnce`, il tocco in `noMenuWhileAriaWrites`, «Leggi» acceso in `busyElsewhereDisablesRegenerate`,
+`freeOnlyLeavesPaidServicesOut`, `moreThanThreeGoInASubmenu`.
+
+Cadute durante il lavoro e corrette nelle prove, non nell'app: `FreshStartTest` restituiva un `Boolean` (JUnit la
+rifiutava); `liftPreviewHasItsMargin` misurava dal nodo già dentro il margine; `talkBackRetryAndDoubleTap` contava anche la
+riga sempre aperta della fermata; `secretTitleNeverLeaves` cercava «Condividi» con la riga chiusa; `SelectTextSheetTest`:
+la lente di Android cade sotto Robolectric quando si chiude (ora è finta, `QuietMagnifier`, e conta le volte che si
+mostra), e al 200 % la pagina della chat intera cadeva in «performMeasureAndLayout called during measure layout» dallo
+scorrimento della lista (ora il foglio si prova da solo; la pagina vera al 200 % la guarda il collaudo B4).
+
+### 9.4 La suite completa
+
+Una volta, sull'ultimo commit di codice `c65b10d`, lotto `pampai-6b2-g1-suite` dal worktree:
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+:app:assembleDebug :app:assembleProva :app:lintVitalProva --continue --max-workers=2`. Dagli XML
+(`D:/pampai-build/f12-6b2/<modulo>/test-results/testDebugUnitTest/`):
+
+| Modulo | File XML | Prove | Fallite | Errori | Saltate |
+|---|---|---|---|---|---|
+| `core-assistant` | 139 | 1.086 | 1 | 0 | 0 |
+| `feature-assistant` | 83 | 570 | 0 | 0 | 0 |
+| `app` | 17 | 134 | 0 | 0 | 0 |
+
+- **La caduta, nota:** `ResearchSchedulerTest.applicationOwnedObserverReconcilesDisabledStartupAndRuntimeChanges`,
+  `FileNotFoundException` sul file del DataStore usato da un altro processo (Windows), come nel § 5.4. **Rifatta una
+  volta** da sola (lotto `pampai-6b2-g1-diag`): 21 prove, 0 cadute.
+- `FromAppsSearchUiTest` (con `showAllBringsBackWholePage`): 22 prove, verde.
+- `assembleDebug`, `assembleProva` (con `minifyProvaWithR8`) e `lintVitalProva` riusciti. La guardia del dex:
+  `verificaMetodiDexDebug` 28.949 unità al più (`FPREngine.<clinit>`, soglia 60.000) e per PampAI 11.280
+  (`ResearchRunner.runTranche`, soglia 20.000); `verificaMetodiDexProva` 11.016 (`AiOrchestrator.askInternal`) e per
+  PampAI 6.328. Uguali al giro di prima: il codice nuovo di `AssistantEngine` non c'è (solo la costante
+  `RESEARCH_OUTCOME`).
+- Gradle: `BUILD FAILED` solo per quella prova (`--continue`: tutti i task sono girati).
+
+### 9.5 Gli APK
+
+In `D:\pampai-build\f12-6b2\consegna\`, dalla suite su `c65b10d`, firmati (`apksigner verify`: «Verifies», schema v3):
+
+| Variante | File | SHA-256 |
+|---|---|---|
+| debug | `app-debug-c65b10d.apk` | `263a34bca65548b51d1b77e5c8c2d8e408757f801d84f4115cded731ff887f27` |
+| prova (R8) | `app-prova-c65b10d.apk` | `239ab1ef358c7f4dc216aa35a39f15f0b20b275e2f4dbd7bf2fde43b24e06abd` |
+
+Gli APK di `10d8fb9` restano accanto.
+
+### 9.6 Punti aperti
+
+- **Rilievo 2 dell'interfaccia, non riprodotto.** Con Compose 1.11.4, sotto Robolectric, il tocco su un tasto spento non
+  arriva alla bolla anche senza la correzione. `holdsTapWhenOff` resta come garanzia; il collaudo A1 lo guarda sul Tab
+  («Rigenera» grigio con Aria al lavoro nell'overlay).
+- **Rilievo 1: il gonfiore di un'ancora resta.** Con un'ancora sola la bolla si accende e si gonfia del 2% a ogni contatto,
+  anche all'inizio di uno scorrimento: è l'ancora dell'engine, senza l'attesa di 80 ms delle righe di lista
+  (`FluidContextRowHighlightDelayMillis`, solo per `listRow`, API interna). Se nel collaudo A1 si vede brutto, la richiesta
+  all'engine è un'ancora pubblica con quell'attesa.
+- **N-D:** TalkBack legge la descrizione senza il WORD JOINER; il testo del nodo (`SemanticsProperties.Text`) lo ha ancora,
+  perché lo disegna `FluidAssistantBubble` (che usa sempre `FluidAssistantMarkdownOptions`). L'effetto sul parlato non è
+  verificato (niente dispositivo). Lo toglie P-60.
+- **D-1:** la causa l'ho trovata leggendo il codice e l'ho rifatta con un motore della voce finto; sul dispositivo non è
+  verificata. Il paracadute di 30 s è [O]: una frase di più di 30 s senza segni verrebbe fermata (le risposte di Aria non ne
+  hanno).
+- **D-2:** che i tasti stiano sopra la barra dei gesti viene da `FluidGlassSheet` (la barra di navigazione in
+  `FluidSheetBody`); sotto Robolectric le barre misurano zero, quindi la prova controlla margini, scorrimento e tasti sullo
+  schermo, non la barra. Va guardato al passo B4 (200 %, densità 560). La pagina della chat intera al 200 % cade sotto
+  Robolectric nello scorrimento della lista, quindi la prova prende il foglio da solo.
+- **Nota 7:** il limite del giorno si conserva solo per i tentativi tolti da qui in avanti. Un limite di Gemini resta «di tipo
+  non noto» (P-62), quindi non si conserva, come già per le versioni di prima.
+- **«Copia» su una risposta fermata** dà ancora `message.text`, cioè il testo grezzo coi marcatori (§ 2.1: «Copia» è il
+  testo com'è). La consegna chiedeva il file e «Copia come testo semplice», che sono corretti. Toglierli anche da «Copia»
+  è una decisione da prendere.
+- **Note dell'interfaccia fuori da questo giro:** la 5 (la prova del contrasto sull'icona disegnata), la 10 (i tre limiti
+  di D-H) e la 12 (`AnswerActions` ricreato a ogni «Leggi» e «Condividi»). Restano note.
+- **I limiti di `MarkdownCode`:** un recinto dentro una citazione (`> ```…`) e uno spezzone che attraversa due celle di
+  una tabella non si vedono come li vede l'engine. Sono casi rari.
+- **`PampaiDatabase.kt`** (§ 8: «della tappa 7») è toccato solo per la query `RunDao.updateGroups`, che non cambia lo
+  schema.
+- Non toccati, come chiesto: N-B, N-C, «Nuova chat da qui» e la v15, la lettura che continua mentre si scrive nel campo.
