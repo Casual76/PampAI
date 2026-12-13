@@ -51,6 +51,8 @@ internal fun VersionSwitcher(version: Version, enabled: Boolean, onSelect: (Long
       description = "Versione precedente",
       onClick = { version.prevId?.let(onSelect) },
       enabled = enabled && version.prevId != null,
+      // F12.pampai.6b2, giro 1 di correzioni (rilievo 2): una freccia ferma prende il tocco, e la riga non si chiude.
+      modifier = Modifier.holdsTapWhenOff(!(enabled && version.prevId != null)),
     )
     Text(
       text = "${version.index}/${version.count}",
@@ -67,6 +69,7 @@ internal fun VersionSwitcher(version: Version, enabled: Boolean, onSelect: (Long
       description = "Versione successiva",
       onClick = { version.nextId?.let(onSelect) },
       enabled = enabled && version.nextId != null,
+      modifier = Modifier.holdsTapWhenOff(!(enabled && version.nextId != null)),
     )
   }
 }

@@ -1,5 +1,8 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
@@ -25,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
@@ -157,12 +161,27 @@ internal fun AnswerAction(
   Box(
     modifier = modifier
       .size(48.dp)
+      .holdsTapWhenOff(!enabled)
       .fluidPressable(onClick = onClick, enabled = enabled, role = Role.Button, haptic = null)
       .semantics { contentDescription = description },
     contentAlignment = Alignment.Center,
   ) {
     Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp).semantics { answerActionTintKey = tint })
     trailing?.invoke()
+  }
+}
+
+/**
+ * F12.pampai.6b2, giro 1 di correzioni (rilievo 2 della verifica dell'interfaccia) · Un tasto **spento** prende comunque il
+ * tocco. Un `clickable` spento non lo prende, e il tocco arrivava alla bolla, che chiudeva la riga: «Rigenera» mentre Aria
+ * lavora, «Condividi» mentre il file si prepara, le frecce delle versioni ferme. Il § 1.1 vuole che un tocco su un tasto
+ * faccia solo la sua azione, e uno spento nessuna. Si consuma solo il rilascio: lo scorrimento che parte da un tasto spento
+ * resta della pagina, e la pressione lunga resta della bolla.
+ */
+internal fun Modifier.holdsTapWhenOff(off: Boolean): Modifier = if (!off) this else pointerInput(Unit) {
+  awaitEachGesture {
+    awaitFirstDown(requireUnconsumed = false)
+    waitForUpOrCancellation()?.consume()
   }
 }
 

@@ -299,6 +299,30 @@ class AnswerActionsTest {
   }
 
   /**
+   * Giro 1 di correzioni (rilievo 2 dell'interfaccia) · Un tocco su un tasto spento non chiude la riga: «Rigenera» con Aria al
+   * lavoro altrove (e il suo menu non si apre), la freccia «‹» della prima versione.
+   */
+  @Test
+  fun offButtonKeepsTheRow() {
+    val f = ChatVmFixture(context)
+    val versioned = ChatVmFixture.answer(101, 100, "Prima risposta, la prima di due.").copy(version = Version(1, 2, null, 105))
+    f.messages.value = listOf(ChatVmFixture.question(100, "Domanda 0"), versioned)
+    show(f)
+    tapAnswer("Prima risposta")
+    assertEquals(1, rows().size)
+    rule.onNodeWithContentDescription("Versione precedente", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals("la freccia ferma non chiude la riga", 1, rows().size)
+    f.track.value = f.track.value.copy(owner = dev.pampa.pampai.core.assistant.runtime.LiveOwner(dev.pampa.pampai.core.assistant.tools.Surface.SESSION, null))
+    f.runtimeState.value = AssistantState.Working("Altro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
+    rule.waitForIdle()
+    rule.onNodeWithTag(REGENERATE_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals("Rigenera spento non chiude la riga", 1, rows().size)
+    rule.onNodeWithText("Di nuovo").assertDoesNotExist()
+  }
+
+  /**
    * Giro 1 di correzioni (rilievo 1 dell'interfaccia) · Sulla bolla un'ancora sola: il dito sulla risposta la gonfia al piu'
    * del 2% dell'engine (con due ancore circa il 4%), e il menu di «Rigenera» per TalkBack ha la sua ancora, alta zero.
    */
