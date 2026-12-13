@@ -487,7 +487,7 @@ class ChatBubblesTest {
     assertEquals(listOf(AriaPearlSpec(dev.antigravity.fluidengine.aiui.aria.FluidAriaMarkDefaults.Small, animated = true, announce = false)), pearls())
     assertTrue("nessun [[ aperto", rule.onAllNodes(androidx.compose.ui.test.hasText("[[", substring = true)).fetchSemanticsNodes().isEmpty())
     val route = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
-    assertTrue("la chiave dell'item resta \"live\"", "item(key = \"live\")" in route)
+    assertTrue("la chiave dell'item della chat nuova e' turn-0", "fluidChatTurn(scroll, key = turnKey(null))" in route)
   }
 
   @Test

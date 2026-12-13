@@ -305,7 +305,10 @@ class ChatPageTest {
     val screen = page.substringAfter("FluidScreen(")
     assertTrue("la lista di FluidChatScroll, non una nuova", "listState = listState," in screen.substringBefore("toolbar ="))
     assertTrue("il primo fotogramma e' gia' in fondo", ".drawWithContent { if (scroll.positioned) drawContent() }" in screen.substringBefore("toolbar ="))
-    assertTrue("revealLatest all'invio", "if (accepted) scroll.revealLatest()" in page)
+    assertTrue("turni con fluidChatTurn", "fluidChatTurn(scroll, key = turn.key)" in page)
+    assertTrue("domanda in cima con revealTurn", "scroll.revealTurn(key)" in page)
+    assertTrue("pillola ↓ nell'overlay", "ChatJumpButton(" in page)
+    assertFalse("nessuna chiamata a revealLatest nella chat", "revealLatest" in page)
   }
 
   /**
@@ -323,8 +326,9 @@ class ChatPageTest {
       .map { it.config[SemanticsProperties.IndexForKey] }
       .first { it(KEYBOARD_ITEM_KEY) >= 0 }
     val keyboard = indexOf(KEYBOARD_ITEM_KEY)
-    assertEquals("la tastiera subito dopo l'ultima risposta", indexOf(slotKey(messages.last())) + 1, keyboard)
-    assertTrue("e dopo ogni messaggio", messages.all { indexOf(slotKey(it)) < keyboard })
+    val turns = chatTurns(messages)
+    assertEquals("la tastiera subito dopo l'ultimo turno", indexOf(turns.last().key) + 1, keyboard)
+    assertTrue("e dopo ogni turno", turns.all { indexOf(it.key) < keyboard })
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
     val list2 = page.substringAfter("FluidScreen(")
     assertTrue("misurata", list2.contains("windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars))"))

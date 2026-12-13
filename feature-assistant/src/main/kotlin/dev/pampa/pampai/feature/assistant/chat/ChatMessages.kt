@@ -747,7 +747,7 @@ internal fun LiveBubble(
   val failed = live is AssistantState.Failed
   val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider, failedAtMillis) }
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
-  Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+  Column(verticalArrangement = Arrangement.spacedBy(26.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
       FluidUserBubble(
         text = question,

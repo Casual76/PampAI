@@ -329,6 +329,9 @@ class ChatViewModel @Inject constructor(
 
   /** La coda delle domande scritte mentre Aria lavorava. Vedi [send]. */
   private val queue = MutableStateFlow<List<QueuedQuestion>>(emptyList())
+  private val _queuedStarts = MutableStateFlow(0L)
+  /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
+  val queuedStarts: StateFlow<Long> = _queuedStarts
   // Separate from composerEpoch: hiding/Stop invalidates work without clearing the visible draft.
   private var textPreparationGeneration = 0L
   private var chatVisible = false
@@ -341,7 +344,11 @@ class ChatViewModel @Inject constructor(
         val owns = { epoch == textPreparationGeneration && conversation == runtime.activeConversationId.value }
         owns
       },
-      submit = ::submitPrepared,
+      submit = { question ->
+        submitPrepared(question).also { started ->
+          if (started) _queuedStarts.value++
+        }
+      },
       failed = { question, error ->
         backToField(listOf(question))
         notices.tryEmit(error.message ?: "Invio non riuscito; bozza conservata.")
@@ -1066,7 +1073,7 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String, sourceOverride: String? = null): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
@@ -1097,7 +1104,12 @@ class ChatViewModel @Inject constructor(
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request)
-    if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    if (runtime.isBusy) {
+      queue.value = queue.value + question
+    } else {
+      if (!submitPrepared(question)) return false
+      onStarted()
+    }
     // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
@@ -1747,7 +1759,7 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  suspend fun editAndResend(message: Message, newText: String): Boolean {
+  suspend fun editAndResend(message: Message, newText: String, onStarted: () -> Unit = {}): Boolean {
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
@@ -1764,7 +1776,12 @@ class ChatViewModel @Inject constructor(
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request)
-    if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    if (runtime.isBusy) {
+      queue.value = queue.value + question
+    } else {
+      if (!submitPrepared(question)) return false
+      onStarted()
+    }
     silenceReading("domanda")
     return true
   }
