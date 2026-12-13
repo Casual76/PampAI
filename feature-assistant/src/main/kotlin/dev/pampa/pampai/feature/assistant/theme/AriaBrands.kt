@@ -38,6 +38,7 @@ internal val ProviderId.brand: AriaBrand get() = when (this) {
   ProviderId.GROQ -> AriaBrand.Groq
   ProviderId.GEMINI -> AriaBrand.Google
   ProviderId.OPENROUTER -> AriaBrand.OpenRouter
+  ProviderId.MISTRAL -> AriaBrand.Mistral
 }
 
 // Il fornitore della connessione e la famiglia del modello sono due cose diverse.

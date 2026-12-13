@@ -133,7 +133,7 @@ class ChatFollowTest {
     assertTrue(scroll.list.isScrollInProgress)
     change { lastHeight = 160 }
     frames(90)
-    assertTrue(log.toString(), log.any { it.startsWith("torna in fondo da distanza=80dp") })
+    // Con R38 (P-67) l'engine insegue gia' la crescita durante la discesa: il fondo si raggiunge senza recupero.
     assertTrue(scroll.follow)
     assertEquals(0, distance())
   }
@@ -172,7 +172,8 @@ class ChatFollowTest {
     println(record)
     assertTrue(record, log.none { it.startsWith("torna in fondo") })
     if (!touch) {
-      assertTrue(record, scroll.follow)
+      // Con R38 (P-45/P-67) stopScroll(UserInput) spegne il seguito e tiene la posizione.
+      assertFalse(record, scroll.follow)
       assertEquals(record, before, after)
     } else if (drag) {
       assertFalse(record, scroll.follow)
@@ -261,7 +262,8 @@ class ChatFollowTest {
     frames(90)
     assertTrue(log.joinToString("\n"), log.any { it.startsWith("inizio seguito=acceso") })
     assertTrue(log.joinToString("\n"), log.any { it.startsWith("scorre chi=senza dito") })
-    assertTrue(log.joinToString("\n"), log.any { it.startsWith("torna in fondo da distanza=") })
+    assertTrue(log.joinToString("\n"), log.any { it.startsWith("fermo seguito=acceso") })
+    assertEquals(0, distance())
   }
 
   private companion object {

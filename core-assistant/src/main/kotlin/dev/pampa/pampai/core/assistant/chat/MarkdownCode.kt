@@ -7,8 +7,9 @@ package dev.pampa.pampai.core.assistant.chat
  * marcatori dei chip `[[…]]` si toccano solo **fuori** dal codice, perche' `np.array([[1, 2]])` e' codice, non un chip.
  *
  * Le regole sono quelle del parser dell'engine (`FluidMarkdownParser`), che e' quello che disegna la bolla:
- * - un recinto e' una riga che comincia, con **qualunque** rientro, con tre o piu' apici inversi o tilde (anche con altri
- *   apici dopo), e si chiude con una riga dello stesso carattere, lunga almeno uguale, e nient'altro, con qualunque rientro;
+ * - un recinto e' una riga che comincia, con **qualunque** rientro, con tre o piu' apici inversi o tilde (con gli apici
+ *   inversi, senza altri apici sulla stessa riga come da R38; con la tilde puo' averne), e si chiude con una riga dello
+ *   stesso carattere, lunga almeno uguale, e nient'altro, con qualunque rientro;
  * - uno spezzone in linea comincia con una fila di N apici inversi e finisce alla prossima fila di esattamente N **dello
  *   stesso paragrafo** (senza, e' testo): come in CommonMark e nell'engine, che legge il testo in linea un blocco alla volta,
  *   uno spezzone non attraversa una riga vuota, un titolo, una voce d'elenco, una citazione o una riga orizzontale. Un
@@ -60,11 +61,13 @@ object MarkdownCode {
       val open = fence
       if (open == null) {
         val match = FenceOpen.find(bare)
-        if (match != null) {
+        val mark = match?.groupValues?.get(1)
+        val opens = mark != null && !(mark[0] == '`' && bare.indexOf('`', match.range.last + 1) >= 0)
+        if (opens) {
           flushProse()
           fence = StringBuilder(line)
           fenceStart = index
-          fenceMark = match.groupValues[1]
+          fenceMark = mark!!
         } else {
           if (prose.isEmpty()) proseStart = index
           prose.append(line)
