@@ -1572,9 +1572,20 @@ class ChatViewModel @Inject constructor(
       try {
         when (val result = conversations.copyBranch(id, message.id, wallClock())) {
           is dev.pampa.pampai.core.assistant.db.CopyResult.Copied -> {
-            // Se nel frattempo si e' andati altrove, la copia c'e' (nel cassetto) ma non si strappa via chi e' altrove.
-            if (runtime.activeConversationId.value == id) openConversation(result.conversationId, keep = result.conversationId)
-            notices.tryEmit(newChatNotice(result.missingAttachments))
+            // Giro 2 · Il modello scelto per la chat di partenza passa alla copia (le chiavi `chat.‹id›` di sempre); se non
+            // ce n'e' uno, niente. Un errore qui non toglie la copia: si apre col modello di serie.
+            try {
+              runtime.modelSelection.copyChoice(id, result.conversationId)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+              throw e
+            } catch (ignored: Exception) {
+            }
+            // Se nel frattempo si e' andati altrove, la copia c'e' (nel cassetto) ma non si strappa via chi e' altrove. Giro 2
+            // (verifica 3, nota 3): nemmeno se intanto e' partita una domanda qui, perche' la risposta arriva in questa chat.
+            // In tutti e due i casi la notifica dice che la chat nuova e' pronta fra le chat.
+            val opened = runtime.activeConversationId.value == id && state.value.live?.isBusy != true
+            if (opened) openConversation(result.conversationId, keep = result.conversationId)
+            notices.tryEmit(newChatNotice(result.missingAttachments, opened))
           }
           is dev.pampa.pampai.core.assistant.db.CopyResult.Failed -> notices.tryEmit(
             if (result.reason == dev.pampa.pampai.core.assistant.db.CopyFailure.SPACE) NEW_CHAT_NO_SPACE else NEW_CHAT_FAILED,
@@ -1894,12 +1905,18 @@ class ChatViewModel @Inject constructor(
 }
 
 /** F12.pampai.6b2-bis (§ 6.7) · La notifica della chat nuova di «Nuova chat da qui», con gli allegati che non c'erano piu'. */
-internal fun newChatNotice(missingAttachments: Int): String = when (missingAttachments) {
-  0 -> NEW_CHAT_NOTICE
-  1 -> "$NEW_CHAT_NOTICE 1 allegato non c'era più."
-  else -> "$NEW_CHAT_NOTICE $missingAttachments allegati non c'erano più."
+internal fun newChatNotice(missingAttachments: Int, opened: Boolean = true): String {
+  val head = if (opened) NEW_CHAT_NOTICE else NEW_CHAT_READY
+  return when (missingAttachments) {
+    0 -> head
+    1 -> "$head 1 allegato non c'era più."
+    else -> "$head $missingAttachments allegati non c'erano più."
+  }
 }
 
 internal const val NEW_CHAT_NOTICE = "Nuova chat: riparti da qui."
+
+/** Giro 2 (verifica 3, nota 3) · La copia e' fatta ma la pagina non la apre (Aria lavora qui, o si e' andati altrove). */
+internal const val NEW_CHAT_READY = "La chat nuova è pronta: la trovi fra le chat."
 internal const val NEW_CHAT_NO_SPACE = "Non c'è abbastanza spazio per la chat nuova."
 internal const val NEW_CHAT_FAILED = "Non sono riuscita a fare la chat nuova."

@@ -26,6 +26,19 @@ internal suspend fun savedModelChoices(context: Context): List<ExactModel> =
 
 private val SAVED_CHOICE = Regex("""(last|chat\.\d+)(\.helper)?""")
 
+/**
+ * F12.pampai.6b2, giro 2 · Il modello di una chat ([from]) passa a un'altra ([to]): `chat.‹from›`, `.effort` e `.helper`, se ci
+ * sono, vanno su `chat.‹to›` con lo stesso suffisso. Nessun tipo di chiave nuovo. Senza `chat.‹from›` non scrive niente.
+ * @return se ha scritto.
+ */
+internal fun copyChatChoice(prefs: MutablePreferences, from: Long, to: Long): Boolean {
+  if (prefs[stringPreferencesKey("chat.$from")] == null) return false
+  listOf("", ".effort", ".helper").forEach { suffix ->
+    prefs[stringPreferencesKey("chat.$from$suffix")]?.let { prefs[stringPreferencesKey("chat.$to$suffix")] = it }
+  }
+  return true
+}
+
 enum class ImageCapability { YES, NO, UNKNOWN }
 data class ExactModel(val provider: ProviderId, val model: String) {
   val key: String get() = "${provider.name}|$model"
@@ -74,6 +87,14 @@ class ModelSelection @Inject constructor(@ApplicationContext context: Context, p
       ModelPickerState(options, prefs.asMap().keys.mapNotNull { it.name.removePrefix("chat.").toLongOrNull() }.associateWith { policy("chat.$it")!! }, policy("last") ?: fallback, prefs[stringSetPreferencesKey("favorites")].orEmpty(), prefs[stringPreferencesKey("recent")]?.split('\n').orEmpty())
     }.collect { state.value = it; loaded.value = true }
   } }
+  /**
+   * F12.pampai.6b2, giro 2 · «Nuova chat da qui»: la copia [to] prende il modello scelto per la chat di partenza [from], con le
+   * stesse chiavi `chat.‹id›` di ogni chat ([copyChatChoice]). Se la chat di partenza non ne ha uno (anche una temporanea, che
+   * non lo salva), non si scrive niente e la copia usa quello di serie, come prima.
+   */
+  suspend fun copyChoice(from: Long, to: Long) {
+    store.edit { prefs -> copyChatChoice(prefs, from, to) }
+  }
   fun forget(id: Long) { scope.launch { store.edit { p -> p.asMap().keys.filter { it.name == "chat.$id" || it.name.startsWith("chat.$id.") }.forEach { p.remove(it) } } } }
   fun choose(id: Long?, identity: ExactModel, helper: Boolean = false) { scope.launch {
     val old = state.value.selected(id)

@@ -149,6 +149,12 @@ class NewChatFromHereTest {
     rule.onNodeWithText(NEW_CHAT_LABEL).performClick()
     rule.waitForIdle()
     verify { f.runtime.selectConversation(7L) }
+    // Giro 2 · Il modello della chat di partenza passa alla copia, prima di aprirla.
+    val selection = f.runtime.modelSelection
+    io.mockk.coVerifyOrder {
+      selection.copyChoice(1L, 7L)
+      f.runtime.selectConversation(7L)
+    }
     coVerify { f.engine.dropTemporary(7L) }
     coVerify(exactly = 0) { f.engine.dropTemporary(null) }
     assertEquals(NEW_CHAT_NOTICE, ShadowToast.getTextOfLatestToast())
@@ -179,6 +185,9 @@ class NewChatFromHereTest {
     rule.waitForIdle()
     assertEquals(NEW_CHAT_FAILED, ShadowToast.getTextOfLatestToast())
     verify(exactly = 1) { f.runtime.selectConversation(7L) }
+    // Il modello solo per la copia fatta.
+    val selection = f.runtime.modelSelection
+    coVerify(exactly = 1) { selection.copyChoice(any(), any()) }
   }
 
   /** § 6.7, § 9.5.11 · Un doppio tocco fa una copia sola; intanto la voce del menu e' spenta e TalkBack non la offre. */
@@ -202,6 +211,37 @@ class NewChatFromHereTest {
     rule.waitForIdle()
     coVerify(exactly = 1) { f.conversations.copyBranch(any(), any(), any()) }
     assertFalse(f.vm.copying.value)
+  }
+
+  /**
+   * Giro 2 (verifica 3, nota 3) · Mentre la copia e' in corso parte una domanda in questa chat: a copia finita la pagina resta
+   * qui (la risposta e' qui) e una notifica dice che la chat nuova e' pronta fra le chat.
+   */
+  @Test
+  fun busyChatDoesNotJumpToTheCopy() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.")
+    val gate = CompletableDeferred<CopyResult>()
+    coEvery { f.conversations.copyBranch(1L, 101L, any()) } coAnswers { gate.await() }
+    show(f)
+    f.vm.newChatFromHere(f.messages.value.last())
+    rule.waitForIdle()
+    // Intanto una domanda: Aria lavora su questa conversazione.
+    f.messages.value = chat("Prima risposta.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "Sto scrivendo", status = MessageStatus.STREAMING),
+    )
+    f.runtimeState.value = AssistantState.Answering("Domanda 1", "Sto scrivendo", ProviderId.GROQ)
+    rule.waitForIdle()
+    gate.complete(CopyResult.Copied(9L, 1))
+    rule.waitForIdle()
+    verify(exactly = 0) { f.runtime.selectConversation(9L) }
+    assertEquals(1L, f.active.value)
+    assertEquals("La chat nuova è pronta: la trovi fra le chat. 1 allegato non c'era più.", ShadowToast.getTextOfLatestToast())
+    assertEquals(newChatNotice(1, opened = false), ShadowToast.getTextOfLatestToast())
+    // La copia c'e' anche se non si apre: il suo modello passa lo stesso.
+    val selection = f.runtime.modelSelection
+    coVerify { selection.copyChoice(1L, 9L) }
   }
 
   /** La chat aperta e' un ramo della chat 1: le due righe si cambiano a mano (un cambio di nome, la cancellazione). */
