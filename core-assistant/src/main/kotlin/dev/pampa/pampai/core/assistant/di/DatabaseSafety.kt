@@ -11,6 +11,7 @@ import android.database.sqlite.SQLiteOutOfMemoryException
 import android.database.sqlite.SQLiteReadOnlyDatabaseException
 import android.database.sqlite.SQLiteTableLockedException
 import android.util.Log
+import androidx.sqlite.db.SupportSQLiteDatabase
 import dev.pampa.pampai.core.assistant.db.DatabaseProblem
 import dev.pampa.pampai.core.assistant.db.DatabaseUnavailableException
 import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_VERSION
@@ -381,12 +382,26 @@ internal fun backupBeforeMigration(
  * danneggiato tenta sempre la copia grezza e ferma Room con [DatabaseProblem.CORRUPT]; un errore di
  * I/O in lettura ferma con causa riprovabile. Null se non c'e' un WAL con dati (o se il file principale
  * non esiste / e' vuoto, gestito dai rami orfani).
+ *
+ * **D-G1 (.6b2)**: null anche per un file che SQLite butterebbe per intero (firma, dimensione della pagina o
+ * checksum dell'intestazione non validi: [WalHeaderCheck.Damaged.sqliteIgnoresWal]) e che non ha niente da
+ * perdere ([walHasNothingToLose]): e' quello che il SQLite di Samsung lascia al posto del WAL quando Room chiude e
+ * riapre dopo una migrazione. La copia grezza si tenta lo stesso. Un WAL con frame veri si ferma come prima.
  */
 internal fun guardWalBeforeRead(file: File, now: Long, files: DatabaseFiles = RealDatabaseFiles): BackupResult.Stop? {
   if (!file.exists() || file.length() == 0L) return null
   val wal = File(file.path + "-wal")
   if (!wal.exists() || (!wal.isDirectory && wal.length() == 0L)) return null
-  return when (val walCheck = checkWalHeader(file)) {
+  val walCheck = checkWalHeader(file)
+  if (walCheck is WalHeaderCheck.Damaged && walCheck.sqliteIgnoresWal && walHasNothingToLose(file)) {
+    // D-G1 (.6b2): il file al posto del WAL non e' un WAL, SQLite lo butta per intero, e non ha un frame da perdere.
+    // La copia grezza si tenta lo stesso (si riusa se c'e' gia' coi suoi byte); poi si apre: SQLite lo ignora, e dopo
+    // l'apertura [settleWalAfterOpen] lo svuota col punto di controllo di SQLite.
+    Log.w(TAG, "il WAL di ${file.name} non e' un WAL (${walCheck.reason}) ma non ha frame da perdere: SQLite lo ignora, si apre")
+    rawCopyOrNull(file, readHeaderVersion(file), now, files)
+    return null
+  }
+  return when (walCheck) {
     WalHeaderCheck.Ok -> null
     is WalHeaderCheck.Damaged -> {
       Log.w(TAG, "il WAL di ${file.name} non e' valido (${walCheck.reason}): copia grezza e fermata")
@@ -630,7 +645,14 @@ private fun checkpoint(copy: File) {
 /** Esito della verifica dell'intestazione del gruppo database + WAL (quarto giro, B1). */
 internal sealed interface WalHeaderCheck {
   data object Ok : WalHeaderCheck
-  data class Damaged(val reason: String) : WalHeaderCheck
+
+  /**
+   * [sqliteIgnoresWal] vero quando SQLite, aprendo, butta il WAL per intero e legge solo il file principale
+   * (`walIndexRecover`: meno di 32 byte, firma sconosciuta, dimensione della pagina non valida, checksum
+   * dell'intestazione sbagliato). Falso per gli altri danni (una versione del formato che SQLite rifiuta, una pagina
+   * diversa dal file principale, l'intestazione del file principale).
+   */
+  data class Damaged(val reason: String, val sqliteIgnoresWal: Boolean = false) : WalHeaderCheck
   data class IoError(val error: Exception) : WalHeaderCheck
 }
 
@@ -663,29 +685,41 @@ internal fun checkWalHeader(file: File): WalHeaderCheck {
   if (mainHeader[18].toInt() != 2 || mainHeader[19].toInt() != 2) {
     return WalHeaderCheck.Damaged("database non in modo WAL (${mainHeader[18].toInt() and 0xFF}, ${mainHeader[19].toInt() and 0xFF}) con WAL presente")
   }
+  return checkWalFileHeader(File(file.path + "-wal"), mainPageSize)
+}
 
-  val walFile = File(file.path + "-wal")
+/**
+ * Solo l'intestazione del `-wal` [walFile], per un database con pagine di [mainPageSize] byte. Apre soltanto il `-wal`:
+ * si puo' chiamare anche con l'archivio aperto da SQLite, che sul `-wal` non tiene lucchetti (li tiene sul file
+ * principale e sul `-shm`, e chiudere un nostro descrittore su quei due li toglierebbe al processo intero).
+ */
+internal fun checkWalFileHeader(walFile: File, mainPageSize: Int): WalHeaderCheck {
   val walHeader = ByteArray(32)
   val walRead = try {
     RandomAccessFile(walFile, "r").use { raf ->
-      if (raf.length() < 32L) return WalHeaderCheck.Damaged("intestazione WAL piu' corta di 32 byte")
+      if (raf.length() < 32L) return WalHeaderCheck.Damaged("intestazione WAL piu' corta di 32 byte", sqliteIgnoresWal = true)
       readUpTo(raf, walHeader)
     }
   } catch (e: Exception) {
     return WalHeaderCheck.IoError(e)
   }
   if (walRead < 32) return WalHeaderCheck.Damaged("intestazione WAL incompleta")
+  // Nell'ordine di `walIndexRecover`: la firma e la dimensione della pagina (SQLite butta il WAL), poi la versione
+  // (SQLite non apre), poi il checksum (SQLite butta il WAL).
   val magic = intBE(walHeader, 0)
   val littleEndian = when (magic) {
     0x377f0682 -> true
     0x377f0683 -> false
-    else -> return WalHeaderCheck.Damaged("firma WAL non riconosciuta (0x${magic.toUInt().toString(16)})")
+    else -> return WalHeaderCheck.Damaged("firma WAL non riconosciuta (0x${magic.toUInt().toString(16)})", sqliteIgnoresWal = true)
+  }
+  val walPageSize = intBE(walHeader, 8)
+  if (walPageSize !in 512..65536 || (walPageSize and (walPageSize - 1)) != 0) {
+    return WalHeaderCheck.Damaged("dimensione pagina WAL non valida ($walPageSize)", sqliteIgnoresWal = true)
   }
   val formatVersion = intBE(walHeader, 4)
   if (formatVersion != 3007000) {
     return WalHeaderCheck.Damaged("versione formato WAL non riconosciuta ($formatVersion)")
   }
-  val walPageSize = intBE(walHeader, 8)
   if (walPageSize != mainPageSize) {
     return WalHeaderCheck.Damaged("dimensione pagina WAL ($walPageSize) diversa dal database ($mainPageSize)")
   }
@@ -698,9 +732,164 @@ internal fun checkWalHeader(file: File): WalHeaderCheck {
     s1 += x1 + s0
   }
   if (s0 != intBE(walHeader, 24) || s1 != intBE(walHeader, 28)) {
-    return WalHeaderCheck.Damaged("checksum dell'intestazione WAL non valido")
+    return WalHeaderCheck.Damaged("checksum dell'intestazione WAL non valido", sqliteIgnoresWal = true)
   }
   return WalHeaderCheck.Ok
+}
+
+// --- D-G1: il file che il SQLite di Samsung lascia al posto del WAL ----------------------------------
+
+/**
+ * Vero se il `-wal` di [file] non puo' avere un frame da perdere (D-G1, `.6b2`). Serve solo per un `-wal` che SQLite
+ * butterebbe per intero ([WalHeaderCheck.Damaged.sqliteIgnoresWal]): la domanda e' se dietro l'intestazione rovinata
+ * ci sono frame veri, scritti e confermati, che SQLite perderebbe in silenzio.
+ *
+ * - **Nessun frame intero** (meno di 32 + 24 + pagina byte): niente da perdere.
+ * - Se no servono **tutte e due** le prove:
+ *   1. la memoria condivisa (`-shm`) c'e', le sue due intestazioni sono uguali, inizializzate, col checksum giusto, e
+ *      dicono **zero frame** (`mxFrame` 0): l'ultimo processo che ha usato l'archivio non aveva niente nel WAL. Senza
+ *      `-shm`, o con una che non torna, non si sa: vale «da proteggere»;
+ *   2. **nessun frame** porta il sale dell'intestazione, e nessun sale si ripete fra due frame: i frame veri di una
+ *      sessione hanno tutti lo stesso sale (8 byte), dei byte a caso no.
+ *
+ * Sul Tab (D-G1) il `-shm` dice `mxFrame` 0 e nessuno dei 101 posti di frame ha il sale dell'intestazione o un sale
+ * ripetuto. Un WAL vero con la firma rovinata ha i suoi frame col sale dell'intestazione (o lo stesso sale fra loro),
+ * e il `-shm` del processo che li ha scritti dice quanti sono: resta fermo. Ogni errore di lettura vale «da proteggere».
+ */
+internal fun walHasNothingToLose(file: File): Boolean = try {
+  val pageSize = mainPageSize(file)
+  val wal = File(file.path + "-wal")
+  val frameSize = 24L + (pageSize ?: 0)
+  when {
+    pageSize == null -> false
+    wal.length() < 32L + frameSize -> true
+    shmFrameCount(file) != 0 -> false
+    else -> !hasSaltedFrames(wal, frameSize)
+  }
+} catch (e: Exception) {
+  Log.w(TAG, "il WAL di ${file.name} non si legge per intero: resta da proteggere", e)
+  false
+}
+
+/** La dimensione della pagina dall'intestazione del file principale, o null se non e' un database SQLite valido. */
+private fun mainPageSize(file: File): Int? = RandomAccessFile(file, "r").use { raf ->
+  val head = ByteArray(100)
+  if (raf.length() < 100L || readUpTo(raf, head) < 100) return@use null
+  if (!head.copyOfRange(0, SQLITE_MAGIC.size).contentEquals(SQLITE_MAGIC)) return@use null
+  val raw = ((head[16].toInt() and 0xFF) shl 8) or (head[17].toInt() and 0xFF)
+  val size = if (raw == 1) 65536 else raw
+  size.takeIf { it in 512..65536 && (it and (it - 1)) == 0 }
+}
+
+/**
+ * Quanti frame dice la memoria condivisa di [file] (`mxFrame` dell'intestazione `WalIndexHdr`), o null se il `-shm`
+ * manca o non torna: piu' corto di 96 byte, le due copie dell'intestazione diverse, non inizializzata, un'altra
+ * versione o il checksum sbagliato. Il `-shm` e' nell'ordine dei byte del telefono (piccolo, su Android).
+ */
+internal fun shmFrameCount(file: File): Int? {
+  val shm = File(file.path + "-shm")
+  if (!shm.isFile || shm.length() < 96L) return null
+  val head = ByteArray(96)
+  if (RandomAccessFile(shm, "r").use { readUpTo(it, head) } < 96) return null
+  if (!head.copyOfRange(0, 48).contentEquals(head.copyOfRange(48, 96))) return null
+  if (intLE(head, 0) != 3007000 || head[12].toInt() != 1) return null
+  var s1 = 0
+  var s2 = 0
+  for (offset in 0 until 40 step 8) {
+    s1 += intLE(head, offset) + s2
+    s2 += intLE(head, offset + 4) + s1
+  }
+  if (s1 != intLE(head, 40) || s2 != intLE(head, 44)) return null
+  return intLE(head, 16)
+}
+
+/**
+ * Vero se nel `-wal` c'e' almeno un frame che sembra vero: col sale dell'intestazione (byte 16–23, se non e' a zero), o
+ * con lo stesso sale di un altro frame. Si leggono solo i 24 byte d'intestazione di ogni frame, mai le pagine.
+ */
+private fun hasSaltedFrames(wal: File, frameSize: Long): Boolean = RandomAccessFile(wal, "r").use { raf ->
+  val header = ByteArray(32)
+  if (readUpTo(raf, header) < 32) return@use false
+  val headerSalt = header.copyOfRange(16, 24).toList()
+  val zero = List(8) { 0.toByte() }
+  val seen = HashSet<List<Byte>>()
+  val frameHeader = ByteArray(24)
+  var offset = 32L
+  while (offset + frameSize <= raf.length()) {
+    raf.seek(offset)
+    if (readUpTo(raf, frameHeader) < 24) break
+    val salt = frameHeader.copyOfRange(8, 16).toList()
+    if (salt != zero && (salt == headerSalt || !seen.add(salt))) return@use true
+    offset += frameSize
+  }
+  false
+}
+
+/**
+ * Dopo l'apertura di Room (D-G1, `.6b2`): se sul disco c'e' un `-wal` che non e' un WAL (quello che il SQLite di Samsung
+ * lascia quando `FrameworkSQLiteOpenHelper` chiude e riapre dopo una migrazione o una creazione), lo svuota SQLite stesso
+ * col punto di controllo `TRUNCATE`. SQLite l'ha gia' buttato aprendo (zero frame), e lo sovrascriverebbe alla prima
+ * scrittura: se la sessione non scrive niente e il processo muore, restava sul disco e la guardia fermava l'avvio dopo.
+ * Non cambia una riga. Vero se l'ha svuotato; un errore si scrive nel registro e basta (la guardia rivista lo lascia
+ * passare al prossimo avvio, e il riordino si rifa').
+ *
+ * Con l'archivio aperto si legge **solo il `-wal`** ([checkWalFileHeader], la pagina la dice SQLite): un nostro
+ * descrittore sul file principale o sul `-shm`, chiuso, toglierebbe a SQLite i suoi lucchetti POSIX su quel file.
+ * Si svuota solo un file che SQLite butta per intero ([WalHeaderCheck.Damaged.sqliteIgnoresWal]).
+ */
+internal fun settleWalAfterOpen(file: File, db: SupportSQLiteDatabase): Boolean {
+  val wal = File(file.path + "-wal")
+  if (!wal.isFile || wal.length() == 0L) return false
+  val check = runCatching { checkWalFileHeader(wal, db.pageSize.toInt()) }.getOrNull()
+  if (check !is WalHeaderCheck.Damaged || !check.sqliteIgnoresWal) return false
+  return try {
+    val busy = db.query("PRAGMA wal_checkpoint(TRUNCATE)").use { cursor -> !cursor.moveToFirst() || cursor.getInt(0) != 0 }
+    val after = wal.length()
+    Log.w(TAG, "dopo l'apertura il -wal di ${file.name} non era un WAL (${check.reason}): punto di controllo TRUNCATE ${if (busy) "occupato" else "fatto"}, ora $after byte")
+    !busy && after == 0L
+  } catch (e: Exception) {
+    Log.w(TAG, "il -wal di ${file.name} non si svuota: ci riprova la prossima apertura", e)
+    false
+  }
+}
+
+/**
+ * Una riga sui file dell'archivio [file] per il collaudo (D-G1): nomi, dimensioni, ore, i 32 byte d'intestazione del
+ * `-wal` (firma, versione, pagina, sequenza, sale, checksum), i contatori del `-shm` e i descrittori aperti dal processo
+ * su quei file. **Mai il contenuto**: niente pagine, niente righe. Solo nelle build che si possono collegare (debug).
+ *
+ * Del file principale e del `-shm` solo dimensione e ora (`stat`, nessun descrittore). I contatori del `-shm` si
+ * leggono solo con [shmCounters] vero, cioe' quando nessuna connessione SQLite e' aperta: chiudere un nostro descrittore
+ * sul `-shm` toglierebbe a SQLite i suoi lucchetti.
+ */
+internal fun databaseFilesFacts(file: File, shmCounters: Boolean): String = buildString {
+  append(file.name).append(' ').append(file.length()).append(" B @").append(file.lastModified())
+  val wal = File(file.path + "-wal")
+  if (wal.isFile) {
+    val head = ByteArray(32)
+    val read = runCatching { RandomAccessFile(wal, "r").use { readUpTo(it, head) } }.getOrDefault(0)
+    append("; -wal ").append(wal.length()).append(" B @").append(wal.lastModified())
+    append(" intestazione=").append(head.copyOf(read).joinToString("") { "%02x".format(it) })
+  } else {
+    append("; -wal assente")
+  }
+  val shm = File(file.path + "-shm")
+  if (shm.isFile) {
+    append("; -shm ").append(shm.length()).append(" B @").append(shm.lastModified())
+    if (shmCounters) append(" mxFrame=").append(runCatching { shmFrameCount(file) }.getOrNull() ?: "non valido")
+  } else {
+    append("; -shm assente")
+  }
+  append("; descrittori: ").append(openDescriptors(file))
+}
+
+/** I descrittori del processo aperti sui file di [file] (da `/proc/self/fd`): «numero→nome», o «nessuno». */
+private fun openDescriptors(file: File): String {
+  val entries = File("/proc/self/fd").listFiles().orEmpty().mapNotNull { fd ->
+    val target = runCatching { android.system.Os.readlink(fd.path) }.getOrNull() ?: return@mapNotNull null
+    if (target.startsWith(file.path)) "${fd.name}→${File(target).name}" else null
+  }
+  return if (entries.isEmpty()) "nessuno" else entries.sortedBy { it.substringBefore('→').toIntOrNull() ?: 0 }.joinToString(",")
 }
 
 private fun readUpTo(raf: RandomAccessFile, buffer: ByteArray): Int {
