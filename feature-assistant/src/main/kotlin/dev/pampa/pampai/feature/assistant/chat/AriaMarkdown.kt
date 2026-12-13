@@ -80,6 +80,15 @@ object AriaMarkdown {
   private val DoubleBracket = Regex("\\[(?=\\[)")
 
   /**
+   * F12.pampai.6b2, giro 1 di correzioni (N-D del collaudo) · Il testo per TalkBack di una risposta il cui testo mostrato ha
+   * il [WordJoiner] (codice in linea con `[[`), o null se non ce l'ha: senza il carattere di protezione, senza il Markdown,
+   * coi `[[…]]` del codice interi e senza marcatori dei chip fuori dal codice ([AriaPlainText.of]). Il testo mostrato e
+   * copiato non cambia.
+   */
+  fun spoken(shown: String): String? =
+    if (WordJoiner !in shown) null else AriaPlainText.of(shown.replace(WordJoiner.toString(), ""))
+
+  /**
    * Il testo che si ferma prima di un `[[` aperto negli ultimi [OpenChipWindow] caratteri: mentre arriva, il modello puo'
    * aver scritto `[[segue:Fai` senza ancora `]]`, e `hideChipMarkers` toglie solo i marcatori chiusi.
    *

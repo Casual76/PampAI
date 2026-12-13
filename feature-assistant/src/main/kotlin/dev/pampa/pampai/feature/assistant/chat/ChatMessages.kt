@@ -3,6 +3,11 @@ package dev.pampa.pampai.feature.assistant.chat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.onLongClick
+import dev.antigravity.fluidengine.aiui.chat.fluidOutcomeLines
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.LocalFluidHaptics
 import androidx.compose.animation.animateContentSize
@@ -315,35 +320,65 @@ internal fun AssistantMessage(
   val actionsOpen = expanded.value == message.id
   val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
   // § 1.3 · Il menu della pressione lunga (lo stesso di «⋯») su ogni risposta finita con del testo, anche le precedenti;
-  // e quello di «Rigenera ▾», che TalkBack apre dalla risposta anche con la riga chiusa (§ 1.4).
+  // e quello di «Rigenera ▾» (o di «Riprova»), che TalkBack apre dalla risposta anche con la riga chiusa (§ 1.4).
+  // Giro 1 di correzioni (N-A): l'anteprima sollevata e' sempre una card col suo margine ([liftPreview]), anche per una
+  // risposta corta: la bolla registrata tocca i bordi, e la prima lettera finiva tagliata dall'angolo della card.
   val withMenu = settled && hasText
-  val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = remember(text) { liftPreview(text) }) else null
+  val preview = remember(text) { liftPreview(text) }
+  val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = preview) else null
+  // Giro 1 di correzioni (rilievo 1 e nota 4 della verifica dell'interfaccia): il menu di «Rigenera» per TalkBack **non** si
+  // ancora alla bolla. Ogni ancora accende bagliore e gonfiore al contatto: con due la bolla si illuminava e si allargava due
+  // volte a ogni tocco e a ogni inizio di scorrimento. La sua ancora e' un nodo piccolo in fondo alla bolla
+  // ([RegenerateTalkBackAnchor]), con l'anteprima corta: non solleva piu' la risposta intera.
   val regenerateController = if (settled && !local) rememberFluidContextMenu(actions = {
-    if (retry) listOf(FluidContextAction("Riprova", Icons.Rounded.Refresh) { actions.onRegenerate(message) }) + askOthersMenu(message, answering, actions)
+    if (retry) retryMenu(message, answering, actions)
     else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
-  }) else null
+  }, preview = preview) else null
   val haptics = LocalFluidHaptics.current
+  val openMore: (() -> Unit)? = moreMenu?.let { menu -> { if (menu.open()) haptics.play(FluidHapticEvent.Open) } }
   // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un
-  // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso.
-  val interaction = if (!expandable && moreMenu == null) Modifier else Modifier
-    .then(if (moreMenu != null) Modifier.fluidContextMenuAnchor(moreMenu) else Modifier)
-    .then(if (regenerateController != null) Modifier.fluidContextMenuAnchor(regenerateController) else Modifier)
-    .combinedClickable(
-      interactionSource = null, indication = null,
-      // Una vibrazione per momento: il colpo della pressione lunga e' `Open`, come `Modifier.fluidContextMenu` dell'engine.
-      hapticFeedbackEnabled = false,
-      onClickLabel = if (!expandable) null else if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
-      onLongClickLabel = if (moreMenu != null) MORE_LABEL else null,
-      onLongClick = moreMenu?.let { menu -> { if (menu.open()) haptics.play(FluidHapticEvent.Open) } },
-      onClick = { if (expandable) expanded.value = if (actionsOpen) null else message.id },
-    )
+  // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso. Un'ancora sola, quella
+  // di «⋯» (giro 1, rilievo 1).
+  val interaction = when {
+    expandable -> Modifier
+      .then(if (moreMenu != null) Modifier.fluidContextMenuAnchor(moreMenu) else Modifier)
+      .combinedClickable(
+        interactionSource = null, indication = null,
+        // Una vibrazione per momento: il colpo della pressione lunga e' `Open`, come `Modifier.fluidContextMenu` dell'engine.
+        hapticFeedbackEnabled = false,
+        onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
+        onLongClickLabel = if (moreMenu != null) MORE_LABEL else null,
+        onLongClick = openMore,
+        onClick = { expanded.value = if (actionsOpen) null else message.id },
+      )
+    // Giro 1 di correzioni (nota 3): una risposta fallita o fermata col suo testo non ha la riga a richiesta (la sua c'e'
+    // sempre). Niente tocco, quindi TalkBack non annuncia un «tocca due volte» che non fa niente: solo la pressione lunga.
+    moreMenu != null -> Modifier
+      .fluidContextMenuAnchor(moreMenu)
+      .pointerInput(moreMenu) { detectTapGestures(onLongPress = { openMore?.invoke() }) }
+      // Il nodo unisce i figli come faceva il tocco: TalkBack legge la risposta e ne trova le azioni sullo stesso nodo.
+      .semantics(mergeDescendants = true) { onLongClick(label = MORE_LABEL) { openMore?.invoke(); true } }
+    else -> Modifier
+  }
   val talkBack = if (!settled) emptyList() else answerAccessibilityActions(
-    message, hasText, regenerable = regenerateController != null, actions = actions, openRegenerate = { regenerateController?.open() },
+    message, hasText, regenerable = regenerateController != null, actions = actions, retry = retry,
+    openRegenerate = {
+      // Una «Riprova» con un servizio solo riprova subito, come la pillola; con piu' servizi apre il suo menu.
+      if (retry && askOthersMenu(message, answering, actions).isEmpty()) actions.onRegenerate(message) else regenerateController?.open()
+    },
   )
+  // Giro 1 di correzioni (N-D): il WORD JOINER fra le due `[` del codice in linea (ripiego di P-60) e' solo per gli occhi.
+  // Quando c'e', TalkBack legge la risposta da una descrizione senza di lui (e coi `[[…]]` del codice interi), piu' le righe
+  // che la bolla mette sotto il testo.
+  val outcomeAfter = fluidOutcomeLines(outcome, hasText = hasText, busy = busy, settled = settled, strings = AriaChatStrings).after?.text
+  val spoken = remember(shown, outcomeAfter, switchLine) {
+    AriaMarkdown.spoken(shown)?.let { listOfNotNull(it, outcomeAfter, switchLine).joinToString("\n") }
+  }
   FluidAssistantBubble(
     text = shown,
     modifier = modifier.then(interaction).semantics {
       customActions = talkBack + versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion)
+      spoken?.let { contentDescription = it }
     },
     streaming = live is AssistantState.Answering && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     settled = settled,
@@ -363,6 +398,7 @@ internal fun AssistantMessage(
       // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
       // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
       Column(Modifier.fillMaxWidth()) {
+      regenerateController?.let { RegenerateTalkBackAnchor(it) }
       ToolResultCards(message.receipts)
       MemoryNoticeCards(
         messageId = message.id,
@@ -407,6 +443,18 @@ internal fun AssistantMessage(
     assistantStrings = AriaAssistantStrings,
   )
 }
+
+/**
+ * F12.pampai.6b2, giro 1 di correzioni (rilievo 1 della verifica dell'interfaccia) · L'ancora del menu di «Rigenera» (o di
+ * «Riprova») che TalkBack apre dalla risposta con la riga chiusa: un nodo alto zero in cima alle azioni, cioe' sotto il testo.
+ * Non e' la bolla, che ha gia' l'ancora di «⋯»; non si tocca (non ha altezza), quindi non si accende ne' si gonfia.
+ */
+@Composable
+private fun RegenerateTalkBackAnchor(controller: dev.antigravity.fluidengine.ui.fluid.FluidContextMenuController) {
+  Box(Modifier.fillMaxWidth().height(0.dp).fluidContextMenuAnchor(controller).testTag(REGENERATE_TALKBACK_ANCHOR_TAG))
+}
+
+internal const val REGENERATE_TALKBACK_ANCHOR_TAG = "chat-answer-regenerate-talkback"
 
 @Composable
 internal fun MemoryNoticeCards(

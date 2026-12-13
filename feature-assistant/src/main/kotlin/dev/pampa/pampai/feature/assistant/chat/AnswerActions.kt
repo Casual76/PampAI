@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
@@ -253,6 +254,9 @@ internal fun readAction(message: Message, actions: AnswerActions): Pair<String, 
 /**
  * F12.pampai.6b2 (§ 1.4) · Le azioni di TalkBack di ogni risposta finita, anche senza la riga: chi usa TalkBack non deve
  * passare dal tocco che apre la riga.
+ *
+ * Giro 1 di correzioni (nota 3 dell'interfaccia): su una risposta fallita, fermata o vuota ([retry]) l'azione si chiama
+ * «Riprova», come il menu che apre ([retryMenu]); prima diceva «Rigenera: apre le varianti».
  */
 internal fun answerAccessibilityActions(
   message: Message,
@@ -260,13 +264,15 @@ internal fun answerAccessibilityActions(
   regenerable: Boolean,
   actions: AnswerActions,
   openRegenerate: () -> Unit,
+  retry: Boolean = false,
 ): List<CustomAccessibilityAction> = buildList {
   if (hasText) {
     add(CustomAccessibilityAction(COPY_LABEL) { actions.onCopy(message); true })
     add(CustomAccessibilityAction(COPY_PLAIN_LABEL) { actions.onCopyPlain(message); true })
+    // Su una risposta da riprovare la riga non ha «Leggi» (sta nel menu): TalkBack invece si', ha il testo.
     readAction(message, actions).let { (label, run) -> add(CustomAccessibilityAction(label) { run(); true }) }
   }
-  if (regenerable && !actions.locked) add(CustomAccessibilityAction(REGENERATE_LABEL) { openRegenerate(); true })
+  if (regenerable && !actions.locked) add(CustomAccessibilityAction(if (retry) RETRY_LABEL else REGENERATE_LABEL) { openRegenerate(); true })
   if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
   if (hasText) add(CustomAccessibilityAction(SELECT_TEXT_LABEL) { actions.onSelectText(message); true })
 }
@@ -347,9 +353,7 @@ private fun AnswerButtons(
 @Composable
 private fun RetryAction(message: Message, answering: ProviderId?, actions: AnswerActions) {
   val others = askOthersMenu(message, answering, actions)
-  val menu = rememberFluidContextMenu(actions = {
-    listOf(FluidContextAction("Riprova", Icons.Rounded.Refresh) { actions.onRegenerate(message) }) + askOthersMenu(message, answering, actions)
-  })
+  val menu = rememberFluidContextMenu(actions = { retryMenu(message, answering, actions) })
   val several = others.isNotEmpty()
   FluidPillAction(
     Icons.Rounded.Refresh, "Riprova",
@@ -359,16 +363,33 @@ private fun RetryAction(message: Message, answering: ProviderId?, actions: Answe
   )
 }
 
+/** Il menu di «Riprova» su una risposta fallita, fermata o vuota: «Riprova» e «Chiedi a ‹servizio›». Niente varianti. */
+internal fun retryMenu(message: Message, answering: ProviderId?, actions: AnswerActions): List<FluidContextAction> =
+  listOf(FluidContextAction(RETRY_LABEL, Icons.Rounded.Refresh) { actions.onRegenerate(message) }) + askOthersMenu(message, answering, actions)
+
 /**
  * F12.pampai.6b2 (§ 1.3) · Il menu della pressione lunga solleva l'elemento: con una risposta di trenta righe la card
  * sollevata copriva lo schermo. Oltre [LONG_ANSWER_CHARS] caratteri si solleva un'anteprima corta: le prime tre righe del
- * testo semplice [O]. Le risposte brevi si sollevano intere, come gli altri menu dell'engine.
+ * testo semplice [O].
+ *
+ * Giro 1 di correzioni (N-A del collaudo): anche una risposta breve si solleva come anteprima, intera e col suo Markdown
+ * (le stesse regole della bolla, [AriaMarkdown.shown]), ma dentro un margine suo ([PREVIEW_PADDING]). Sollevata cosi' com'e',
+ * la bolla (testo a tutta larghezza, senza margine) toccava il bordo della card, e l'angolo tondo tagliava la prima lettera.
+ * Null senza testo.
  */
 internal fun liftPreview(text: String): (@Composable () -> Unit)? {
-  if (text.length <= LONG_ANSWER_CHARS) return null
+  if (text.isBlank()) return null
+  if (text.length <= LONG_ANSWER_CHARS) {
+    val shown = AriaMarkdown.shown(text, answering = false)
+    return {
+      Box(Modifier.testTag(LIFT_PREVIEW_TAG).widthIn(max = 340.dp).padding(PREVIEW_PADDING)) {
+        dev.antigravity.fluidengine.ui.fluid.FluidMarkdown(markdown = shown, options = AriaMarkdownOptions)
+      }
+    }
+  }
   val lines = AriaPlainText.of(text).lines().filter { it.isNotBlank() }.take(3).joinToString("\n")
   return {
-    Box(Modifier.width(320.dp).padding(16.dp)) {
+    Box(Modifier.testTag(LIFT_PREVIEW_TAG).width(320.dp).padding(PREVIEW_PADDING)) {
       androidx.compose.material3.Text(
         lines, maxLines = 3, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
         style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface,
@@ -377,12 +398,19 @@ internal fun liftPreview(text: String): (@Composable () -> Unit)? {
   }
 }
 
+/** Il margine del testo dentro l'anteprima sollevata (N-A). */
+internal val PREVIEW_PADDING = 16.dp
+
+internal const val LIFT_PREVIEW_TAG = "chat-answer-lift-preview"
+
 /** Oltre questi caratteri il menu della pressione lunga solleva l'anteprima corta ([liftPreview]). */
 internal const val LONG_ANSWER_CHARS = 600
 
 internal const val COPY_LABEL = "Copia"
 internal const val COPY_PLAIN_LABEL = "Copia come testo semplice"
 internal const val REGENERATE_LABEL = "Rigenera: apre le varianti"
+/** «Riprova» su una risposta fallita, fermata o vuota (la pillola, il suo menu e l'azione di TalkBack). */
+internal const val RETRY_LABEL = "Riprova"
 /** F12.pampai.6b2 (§ 1.2, D-1) · «Condividi» manda la chat intera: il nome per TalkBack lo dice. */
 internal const val SHARE_LABEL = "Condividi la chat come file"
 internal const val MORE_LABEL = "Altre azioni"

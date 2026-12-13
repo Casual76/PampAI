@@ -14,6 +14,8 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -294,6 +296,101 @@ class AnswerActionsTest {
     assertTrue("Rigenera spento", SemanticsProperties.Disabled in regenerate.config)
     val copy = rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).fetchSemanticsNode()
     assertFalse("Copia acceso", SemanticsProperties.Disabled in copy.config)
+  }
+
+  /**
+   * Giro 1 di correzioni (rilievo 1 dell'interfaccia) · Sulla bolla un'ancora sola: il dito sulla risposta la gonfia al piu'
+   * del 2% dell'engine (con due ancore circa il 4%), e il menu di «Rigenera» per TalkBack ha la sua ancora, alta zero.
+   */
+  @Test
+  fun oneAnchorOnTheBubble() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta, da toccare.")
+    show(f)
+    val bubble = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Prima risposta", substring = true))
+    val rest = bubble.fetchSemanticsNode().boundsInRoot.width
+    rule.mainClock.autoAdvance = false
+    bubble.performTouchInput { down(center) }
+    rule.mainClock.advanceTimeBy(600)
+    val pressed = bubble.fetchSemanticsNode().boundsInRoot.width
+    bubble.performTouchInput { cancel() }
+    rule.mainClock.autoAdvance = true
+    rule.waitForIdle()
+    println("gonfiore della bolla: ${pressed / rest}")
+    assertTrue("il dito si vede: $rest -> $pressed", pressed > rest)
+    assertTrue("un gonfiore solo: ${pressed / rest}", pressed / rest <= 1.021f)
+    val anchor = rule.onNodeWithTag(REGENERATE_TALKBACK_ANCHOR_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    assertEquals(0f, anchor.boundsInRoot.height)
+  }
+
+  /**
+   * Giro 1 di correzioni (nota 3 dell'interfaccia) · TalkBack: su una risposta fermata col suo testo l'azione si chiama
+   * «Riprova» (il menu che apre), e la bolla non ha un «tocca due volte» muto (solo la pressione lunga). Su una riuscita il
+   * doppio tocco apre e chiude la riga.
+   */
+  @Test
+  fun talkBackRetryAndDoubleTap() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Risposta riuscita.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "Mezza risposta fermata", status = MessageStatus.CANCELLED),
+    )
+    show(f)
+    val stopped = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions) and hasText("Mezza risposta", substring = true)).fetchSemanticsNode()
+    val labels = stopped.config[SemanticsActions.CustomActions].map { it.label }
+    assertTrue("$labels", RETRY_LABEL in labels && REGENERATE_LABEL !in labels)
+    assertFalse("nessun tocco muto", SemanticsActions.OnClick in stopped.config)
+    assertTrue("la pressione lunga c'e'", SemanticsActions.OnLongClick in stopped.config)
+    // La fermata ha sempre la sua riga; la riuscita parte chiusa.
+    val before = rows().size
+    val done = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Risposta riuscita", substring = true))
+    done.performSemanticsAction(SemanticsActions.OnClick)
+    rule.waitForIdle()
+    assertEquals("il doppio tocco apre", before + 1, rows().size)
+    rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Risposta riuscita", substring = true)).performSemanticsAction(SemanticsActions.OnClick)
+    rule.waitForIdle()
+    assertEquals("e chiude", before, rows().size)
+  }
+
+  /**
+   * Giro 1 di correzioni (N-A del collaudo) · L'anteprima della pressione lunga ha il suo margine, anche per una risposta
+   * breve: la prima lettera non tocca il bordo della card.
+   */
+  @Test
+  fun liftPreviewHasItsMargin() {
+    val preview = liftPreview("Risposta breve da sollevare.")!!
+    rule.setContent { PampaiTheme(EngineSettings()) { preview() } }
+    rule.waitForIdle()
+    val box = rule.onNodeWithTag(LIFT_PREVIEW_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val text = rule.onNodeWithText("Risposta breve", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val margin = with(rule.density) { PREVIEW_PADDING.toPx() }
+    assertTrue("margine a sinistra: ${text.left - box.left} px", text.left - box.left >= margin - 0.5f)
+    assertTrue(liftPreview("") == null)
+  }
+
+  /**
+   * Giro 1 di correzioni (N-D del collaudo) · TalkBack legge la risposta senza il WORD JOINER del codice in linea: la bolla ha
+   * una descrizione senza di lui, col codice intero; il testo mostrato lo tiene (e l'engine non toglie `[[1, 2]]`), e
+   * «Copia» da' il testo salvato.
+   */
+  @Test
+  fun talkBackReadsNoWordJoiner() {
+    val text = "Usa `np.array([[1, 2]])` qui."
+    val f = ChatVmFixture(context)
+    f.messages.value = chat(text)
+    show(f)
+    val joiner = AriaMarkdown.WordJoiner.toString()
+    val bubble = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Usa", substring = true)).fetchSemanticsNode()
+    val spoken = bubble.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString()
+    assertTrue("descrizione: $spoken", "np.array([[1, 2]])" in spoken)
+    assertFalse("nessun word joiner per TalkBack", joiner in spoken)
+    val shown = rule.onAllNodes(hasText("np.array", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+      .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+    assertTrue("il testo mostrato e' protetto: $shown", shown.any { "[$joiner[1, 2]]" in it })
+    tapAnswer("Usa")
+    rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(text, clipboard())
   }
 
   /** § 9.2.9 · Copia: negli appunti `message.text` identico; Copia come testo semplice: il testo senza Markdown, il codice intero. */
