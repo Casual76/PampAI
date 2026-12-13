@@ -535,9 +535,13 @@ fun ChatRoute(
         horizontalPadding = 24.dp,
         // F12.pampai.6b3 (§ 6, O3, Q-2 A) · Sullo schermo grande una colonna di lettura comoda, non i 760 dp di serie.
         contentMaxWidth = ChatReadingWidth,
-        itemSpacing = 26.dp,
-        // Solo il composer: barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
-        extraBottomPadding = composerHeightDp,
+        // F12.pampai.6b3 (DC-V1) · I 24 dp sopra ogni turno stanno dentro `fluidChatTurn`, cosi' ogni turno ancorato da
+        // `revealTurn` (anche `index > 0` o con riga provenienza) resta sotto la sfocatura progressiva della barra; i 2 dp
+        // qui mantengono invariato lo stacco totale di 26 dp tra turni e domande in coda.
+        itemSpacing = ChatListItemGap,
+        // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
+        // composer resta identico): barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
+        extraBottomPadding = composerHeightDp + ChatTurnTopClearance,
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
           .testTag(CHAT_PAGE_TAG),
@@ -645,13 +649,12 @@ fun ChatRoute(
             })
           }
         }
-        turns.forEachIndexed { index, turn ->
-          // F12.pampai.6b3 (tappa 7, § 2.2, P-45) · Un `fluidChatTurn` per turno (domanda + risposta), con chiave
-          // stabile legata al padre della domanda: le versioni si scambiano dentro `MessageSlot` e la domanda sale in cima.
+        turns.forEach { turn ->
+          // F12.pampai.6b3 (tappa 7, § 2.2, P-45; DC-V1) · Un `fluidChatTurn` per turno (domanda + risposta), con chiave
+          // stabile legata al padre della domanda e `ChatTurnTopClearance` in testa cosi' la bolla ancorata e' sempre nitida.
           fluidChatTurn(scroll, key = turn.key) {
             LocalTurnComposeProbe.current?.invoke(turn.key)
-            // Con la riga della provenienza sopra (giro 3, D-3) l'aria in cima ce l'ha lei.
-            if (index == 0 && origin == null) Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(ChatTurnTopClearance))
             turn.question?.let { question ->
               MessageSlot(question, cut = slotCuts(question)) { shown ->
                 UserBubble(
@@ -705,7 +708,7 @@ fun ChatRoute(
         // turno salvato, cosi' quando Room scrive la conversazione l'item resta lo stesso e la lista non salta.
         if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
-            if (origin == null) Spacer(Modifier.height(24.dp))
+            Spacer(Modifier.height(ChatTurnTopClearance))
             LiveBubble(
               state.live!!,
               state.pending,
@@ -720,12 +723,14 @@ fun ChatRoute(
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") {
-            QueuedBubble(
-              question,
-              onCancel = { viewModel.unqueue(question) },
-              conversationId = state.conversation?.id,
-              index = index,
-            )
+            Box(Modifier.padding(top = ChatTurnTopClearance)) {
+              QueuedBubble(
+                question,
+                onCancel = { viewModel.unqueue(question) },
+                conversationId = state.conversation?.id,
+                index = index,
+              )
+            }
           }
         }
         // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
@@ -774,6 +779,12 @@ internal val LocalTurnComposeProbe = androidx.compose.runtime.staticCompositionL
  * Sul telefono non cambia niente: la colonna e' piu' larga dello schermo.
  */
 internal val ChatReadingWidth: Dp = 600.dp
+
+/** Aria sopra ogni `fluidChatTurn` (e sopra le bolle in coda) per superare la coda del velo superiore di `FluidScreen` (DC-V1). */
+internal val ChatTurnTopClearance: Dp = 24.dp
+
+/** Stacco fra gli item della `LazyColumn`: sommato a [ChatTurnTopClearance] mantiene i 26 dp tra turni consecutivi. */
+private val ChatListItemGap: Dp = 2.dp
 
 /**
  * F12.pampai.6b3 (§ 4) · Quale chat apre «Riprendi l'ultima chat»: l'ultima per `updatedAtMillis` ([last]), se c'e', se non

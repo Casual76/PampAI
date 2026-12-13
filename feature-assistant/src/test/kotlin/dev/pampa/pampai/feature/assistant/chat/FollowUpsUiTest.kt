@@ -20,6 +20,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -184,9 +185,9 @@ class FollowUpsUiTest {
     f.messages.value = listOf(q1, a1, q2, a2)
     mountPage(f, reduced = true)
 
-    assertEquals(0, rule.onAllNodesWithText("Vecchio 1").fetchSemanticsNodes().size)
-    assertEquals(1, rule.onAllNodesWithText("Nuovo 1").fetchSemanticsNodes().size)
-    assertEquals(1, rule.onAllNodesWithText("Nuovo 2").fetchSemanticsNodes().size)
+    assertEquals(0, rule.onAllNodesWithContentDescription(followUpSpoken("Vecchio 1")).fetchSemanticsNodes().size)
+    assertEquals(1, rule.onAllNodesWithContentDescription(followUpSpoken("Nuovo 1")).fetchSemanticsNodes().size)
+    assertEquals(1, rule.onAllNodesWithContentDescription(followUpSpoken("Nuovo 2")).fetchSemanticsNodes().size)
 
     // Fallita
     f.messages.value = listOf(q1, a1, q2, a2.copy(status = MessageStatus.FAILED))
@@ -214,7 +215,7 @@ class FollowUpsUiTest {
     )
     tick(20)
     assertEquals(0, rule.onAllNodesWithTag(FOLLOW_UP_CHIP_TAG).fetchSemanticsNodes().size)
-    assertEquals(0, rule.onAllNodesWithText("Non su live 1").fetchSemanticsNodes().size)
+    assertEquals(0, rule.onAllNodesWithContentDescription(followUpSpoken("Non su live 1")).fetchSemanticsNodes().size)
   }
 
   /**
@@ -306,7 +307,7 @@ class FollowUpsUiTest {
     mountPage(f, log = log, reduced = true)
 
     // 1. Con Aria libera: tocco → invia in modo testo (source = "app") e chiama `revealTurn` in `onStarted`.
-    rule.onNodeWithText("Fammi un esempio").performClick()
+    rule.onNodeWithContentDescription(followUpSpoken("Fammi un esempio")).performClick()
     tick(20)
     assertEquals(1, f.submitted.size)
     val sent = f.submitted.single()
@@ -320,7 +321,7 @@ class FollowUpsUiTest {
     f.runtimeState.value = AssistantState.Working("Altra domanda overlay", 0, 1, "thinking", 0, ProviderId.GROQ)
     tick(20)
     assertEquals("suggerimenti visibili con risposta settled", 2, rule.onAllNodesWithTag(FOLLOW_UP_CHIP_TAG).fetchSemanticsNodes().size)
-    rule.onNodeWithText("E per domani?").performClick()
+    rule.onNodeWithContentDescription(followUpSpoken("E per domani?")).performClick()
     tick(20)
     assertEquals("non invia se overlay e' al lavoro", 1, f.submitted.size)
     val composerText = rule.onNode(hasSetTextAction()).fetchSemanticsNode()
@@ -414,10 +415,13 @@ class FollowUpsUiTest {
     }
     rule.waitForIdle()
 
-    // Semantica TalkBack: descrizione «Suggerimento: …», ruolo pulsante, icona senza descrizione.
+    // Semantica TalkBack (DC-V2): descrizione «Suggerimento: …» senza testo duplicato né stato selected/unchecked, ruolo pulsante.
     val chipNode = rule.onNodeWithContentDescription("Suggerimento: E per domani?").fetchSemanticsNode()
     assertEquals(Role.Button, chipNode.config.getOrNull(SemanticsProperties.Role))
     assertEquals(listOf("Suggerimento: E per domani?"), chipNode.config.getOrNull(SemanticsProperties.ContentDescription))
+    assertNull("nessun testo duplicato nell'albero unito (DC-V2)", chipNode.config.getOrNull(SemanticsProperties.Text))
+    assertNull("nessuno stato selected/unchecked su chip suggerimento", chipNode.config.getOrNull(SemanticsProperties.Selected))
+    assertTrue("nessun figlio semantico nell'albero unito", chipNode.children.isEmpty())
     val iconNodes = rule.onAllNodesWithTag(FOLLOW_UP_ICON_TAG, useUnmergedTree = true).fetchSemanticsNodes()
     assertEquals(2, iconNodes.size)
     iconNodes.forEach { icon ->

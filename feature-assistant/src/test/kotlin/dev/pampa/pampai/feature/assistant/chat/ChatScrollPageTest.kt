@@ -85,6 +85,7 @@ class ChatScrollPageTest {
 
   private val log = mutableListOf<String>()
   private var topBarPx = 0f
+  private var anchoredTopPx = 0f
 
   private fun context(): Context = ApplicationProvider.getApplicationContext()
 
@@ -113,6 +114,7 @@ class ChatScrollPageTest {
     rule.setContent {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
         topBarPx = with(rule.density) { FluidScreenDefaults.topBarHeight().toPx() }
+        anchoredTopPx = topBarPx + with(rule.density) { ChatTurnTopClearance.toPx() }
         CompositionLocalProvider(
           LocalChatFollowLog provides { line -> log += line },
           LocalFluidMotionPolicy provides FluidMotionPolicy(if (reduced) 0f else 1f),
@@ -216,7 +218,10 @@ class ChatScrollPageTest {
     val qBounds = rule.onAllNodesWithTag(FluidBubbleDefaults.SurfaceTestTag).fetchSemanticsNodes().last().boundsInRoot
     val composer = composerBounds()
     val dp = rule.density.density
-    assertTrue("domanda sotto la barra entro 2 dp: top=${qBounds.top / dp}dp bar=${topBarPx / dp}dp", abs(qBounds.top - topBarPx) <= 2f * dp)
+    assertTrue(
+      "domanda sotto la barra + clearance 24dp entro 2 dp (DC-V1): top=${qBounds.top / dp}dp atteso=${anchoredTopPx / dp}dp",
+      abs(qBounds.top - anchoredTopPx) <= 2f * dp,
+    )
 
     // Risposta cresce poco (resta dentro lo schermo): la domanda non si muove dalla cima.
     f.messages.value = before + qNew + ChatVmFixture.answer(301, 300, "Risposta corta.\n\nSeconda riga breve.", status = MessageStatus.STREAMING)
@@ -541,8 +546,8 @@ class ChatScrollPageTest {
     val qBounds = rule.onAllNodesWithTag(FluidBubbleDefaults.SurfaceTestTag).fetchSemanticsNodes().last().boundsInRoot
     val dp = rule.density.density
     assertTrue(
-      "domanda sotto la barra entro 2 dp e visibile sopra il campo: top=${qBounds.top / dp}dp bar=${topBarPx / dp}dp bottom=${qBounds.bottom} composerTop=${composer.top}",
-      abs(qBounds.top - topBarPx) <= 2f * dp && qBounds.bottom <= composer.top,
+      "domanda sotto la barra + clearance 24dp entro 2 dp e visibile sopra il campo: top=${qBounds.top / dp}dp atteso=${anchoredTopPx / dp}dp bottom=${qBounds.bottom} composerTop=${composer.top}",
+      abs(qBounds.top - anchoredTopPx) <= 2f * dp && qBounds.bottom <= composer.top,
     )
 
     // La risposta cresce oltre lo spazio libero sopra la tastiera: il fondo resta sopra il composer alzato.
@@ -631,7 +636,10 @@ class ChatScrollPageTest {
     val dp = rule.density.density
     assertTrue("nuova versione comparsa", seenNew)
     assertEquals("taglio netto mantenuto (mai vecchia e nuova insieme)", 0, together)
-    assertTrue("domanda ancorata sotto la barra: top=${prevQTop?.div(dp)}dp bar=${topBarPx / dp}dp", prevQTop != null && abs(prevQTop!! - topBarPx) <= 2f * dp)
+    assertTrue(
+      "domanda ancorata sotto la barra + clearance 24dp: top=${prevQTop?.div(dp)}dp atteso=${anchoredTopPx / dp}dp",
+      prevQTop != null && abs(prevQTop!! - anchoredTopPx) <= 2f * dp,
+    )
     assertTrue("nessun salto > 48 dp tra fotogrammi (Nota 16): ${maxDeltaAfterArrival / dp}dp", maxDeltaAfterArrival <= 48f * dp)
   }
 

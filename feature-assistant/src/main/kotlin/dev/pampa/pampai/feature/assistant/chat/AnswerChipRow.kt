@@ -6,6 +6,7 @@ import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -33,7 +34,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -119,24 +124,38 @@ private fun FollowUpChip(
   modifier: Modifier = Modifier,
 ) {
   val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
-  FluidChip(
-    label = text,
-    selected = false,
-    onClick = onClick,
+  // F12.pampai.6b3 (DC-V2) · `Box` esterno con `mergeDescendants = true` dichiara descrizione, ruolo e click (impedendo
+  // alla bolla padre `combinedClickable` di inglobare il chip), mentre `clearAndSetSemantics {}` su `FluidChip` rimuove
+  // il `Text` interno e `selected = false`: TalkBack legge un nodo pulsante autonomo con la sola frase «Suggerimento: ‹testo›».
+  Box(
     modifier = modifier
       .testTag(FOLLOW_UP_CHIP_TAG)
-      .semantics { contentDescription = followUpSpoken(text) },
-    leading = {
-      Icon(
-        imageVector = Icons.Rounded.SubdirectoryArrowRight,
-        contentDescription = null,
-        modifier = Modifier
-          .size(15.dp)
-          .testTag(FOLLOW_UP_ICON_TAG)
-          .graphicsLayer { scaleX = if (isRtl) -1f else 1f },
-      )
-    },
-  )
+      .semantics(mergeDescendants = true) {
+        contentDescription = followUpSpoken(text)
+        role = Role.Button
+        onClick {
+          onClick()
+          true
+        }
+      },
+  ) {
+    FluidChip(
+      label = text,
+      selected = false,
+      onClick = onClick,
+      modifier = Modifier.clearAndSetSemantics {},
+      leading = {
+        Icon(
+          imageVector = Icons.Rounded.SubdirectoryArrowRight,
+          contentDescription = null,
+          modifier = Modifier
+            .size(15.dp)
+            .testTag(FOLLOW_UP_ICON_TAG)
+            .graphicsLayer { scaleX = if (isRtl) -1f else 1f },
+        )
+      },
+    )
+  }
 }
 
 /** Etichetta TalkBack per un chip di suggerimento di seguito (§ 3.6, § 9.8.10). */
