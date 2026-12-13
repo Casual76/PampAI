@@ -39,6 +39,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
 import dev.pampa.pampai.core.assistant.search.PampaiSearchIndex
 
@@ -422,6 +425,9 @@ class ConversationsRepository internal constructor(
 
   /** Per le prove (§ 9.5.10): dentro la transazione di [copyBranch], dopo le righe; un errore qui la riporta indietro. */
   @Volatile internal var beforeCopyCommit: (() -> Unit)? = null
+
+  /** Per le prove (giro 2, nota 2 della verifica 3): appena dopo il commit di [copyBranch], prima dei segni della condivisione. */
+  @Volatile internal var afterCopyCommit: (() -> Unit)? = null
 
   /** F12.pampai.6b2 (§ 2.5, I5) · I file della chat condivisa: si cancellano subito con la loro chat. */
   private val shareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
@@ -1131,23 +1137,27 @@ class ConversationsRepository internal constructor(
       if (e is kotlinx.coroutines.CancellationException) throw e
       return CopyResult.Failed(if (noSpace(e)) CopyFailure.SPACE else CopyFailure.COPY)
     }
-    // 3. Le righe, in una transazione.
-    val copy = try {
-      db.withTransaction { writeBranchCopy(conversationId, upToAnswerId, staged, now) }
-    } catch (e: Exception) {
-      withContext(NonCancellable + Dispatchers.IO) { staged.values.forEach { runCatching { File(it.path).delete() } } }
-      if (e is kotlinx.coroutines.CancellationException) throw e
-      return CopyResult.Failed(CopyFailure.COPY)
-    }
-    deleteFiles(staged.filterKeys { it !in copy.usedAttachments }.values.map { it.path })
-    // 4. I segni della condivisione non confermata: copiando non si scavalca la guardia. Senza, la copia non resta.
-    val marked = withContext(Dispatchers.IO) {
-      copy.questions.all { (old, new) -> !shareProvenance.isShared(conversationId, old) || markShared(copy.conversationId, new) }
-    }
-    if (!marked) {
-      withContext(NonCancellable) { delete(copy.conversationId) }
-      return CopyResult.Failed(CopyFailure.COPY)
-    }
+    // Giro 2 (verifica 3, nota 2) · Da qui alla fine dei segni non ci si ferma a meta': una chat chiusa proprio adesso (la
+    // coroutine annullata) non deve lasciare una copia senza i segni della condivisione. Anche la transazione: Room fa il
+    // commit e poi, se la coroutine e' stata annullata intanto, lancia `CancellationException`; la pulizia qui sotto
+    // cancellerebbe allora i file di una copia gia' scritta.
+    val copy = withContext(NonCancellable) {
+      // 3. Le righe, in una transazione.
+      val written = try {
+        db.withTransaction { writeBranchCopy(conversationId, upToAnswerId, staged, now) }
+      } catch (e: Exception) {
+        withContext(Dispatchers.IO) { staged.values.forEach { runCatching { File(it.path).delete() } } }
+        return@withContext null
+      }
+      afterCopyCommit?.invoke()
+      deleteFiles(staged.filterKeys { it !in written.usedAttachments }.values.map { it.path })
+      // 4. I segni della condivisione non confermata: copiando non si scavalca la guardia. Senza, la copia non resta.
+      val marked = withContext(Dispatchers.IO) {
+        written.questions.all { (old, new) -> !shareProvenance.isShared(conversationId, old) || markShared(written.conversationId, new) }
+      }
+      if (!marked) delete(written.conversationId)
+      written.takeIf { marked }
+    } ?: return CopyResult.Failed(CopyFailure.COPY)
     if (!copy.temporary) index { indexConversation(copy.conversationId) }
     return CopyResult.Copied(copy.conversationId, copy.missingAttachments)
   }
@@ -1203,8 +1213,13 @@ class ConversationsRepository internal constructor(
     val lineages = questions.associate { it.id.toString() to ids.getValue(it.id) }
     db.operations().writesOf(conversationId).filter { it.lineageId in lineages }.forEach { write ->
       val question = lineages.getValue(write.lineageId)
+      val operationId = UUID.randomUUID().toString()
+      // Giro 2 (verifica 3, rilievo 1): la ricevuta e' della riga nuova, cosi' la rilettura di una card (una playlist) resta legata.
       val reserved = db.operations().reserve(
-        write.copy(operationId = UUID.randomUUID().toString(), conversationId = newId, lineageId = question.toString(), messageId = ids[write.messageId] ?: question),
+        write.copy(
+          operationId = operationId, conversationId = newId, lineageId = question.toString(), messageId = ids[write.messageId] ?: question,
+          resultJson = remapReceiptOperation(write.resultJson, write.operationId, operationId),
+        ),
       )
       check(reserved != -1L) { "scrittura del registro ${write.operationId} non copiata" }
     }
@@ -1223,6 +1238,21 @@ class ConversationsRepository internal constructor(
     conversationDao.setActiveLeaf(newId, ids.getValue(upToAnswerId))
     beforeCopyCommit?.invoke()
     return BranchCopy(newId, source.temporary, questions.map { it.id to ids.getValue(it.id) }, attachmentIds.keys, missing)
+  }
+
+  /**
+   * Giro 2 (verifica 3, rilievo 1) · La ricevuta di una scrittura copiata da «Nuova chat da qui»: `operation.id` uguale all'id
+   * della riga di partenza ([from]) diventa quello della riga nuova ([to]), come [ExchangeCodec.remapRefs] per gli allegati.
+   * Cosi' la rilettura di una playlist nella copia passa dal controllo di `SourceBridgeCalls.forReceipt` (l'id della ricevuta
+   * e' quello della riga) e non scrive `UNCERTAIN`. Un altro `operation.id` (della fonte), un JSON senza `operation` o che
+   * non si legge restano come sono.
+   */
+  private fun remapReceiptOperation(resultJson: String?, from: String, to: String): String? {
+    resultJson ?: return null
+    val root = runCatching { Json.parseToJsonElement(resultJson) }.getOrNull() as? JsonObject ?: return resultJson
+    val operation = root["operation"] as? JsonObject ?: return resultJson
+    if ((operation["id"] as? JsonPrimitive)?.contentOrNull != from) return resultJson
+    return JsonObject(root + ("operation" to JsonObject(operation + ("id" to JsonPrimitive(to))))).toString()
   }
 
   /** Il disco pieno: `ENOSPC` nel messaggio dell'errore o delle sue cause (`ErrnoException`, `IOException`). */

@@ -8,13 +8,30 @@ import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.Exchange
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ToolCall
+import dev.antigravity.fluidengine.ai.tools.ToolOperationRef
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.bridge.SourceBridgeCalls
+import dev.pampa.pampai.core.assistant.bridge.SourceFixture
+import dev.pampa.pampai.core.assistant.bridge.originalPlaylist
+import dev.pampa.pampai.core.assistant.bridge.readSignedPlaylist
+import dev.pampa.pampai.core.assistant.bridge.sourceCatalog
+import dev.pampa.pampai.core.assistant.receipts.OperationLedger
+import dev.pampa.pampai.core.assistant.receipts.PreviousOperationRequiresDecision
+import dev.pampa.pampai.core.assistant.receipts.toReceipt
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import java.io.File
 import java.io.IOException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.put
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -23,6 +40,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -449,5 +467,138 @@ class CopyBranchTest {
     assertEquals(copy, repo.conversation(grandchild)!!.forkedFromId)
     // Un titolo vuoto si mostra «una chat senza titolo».
     assertEquals(ForkOrigin.UNTITLED, ForkOrigin(null, "  ").shownTitle)
+  }
+
+  /** Una playlist fatta con Fluidify nella chat [c], dal registro vero: la ricevuta `COMPLETED` col suo `operation.id`. */
+  private suspend fun playlistMade(c: Long, turn: Turn): String {
+    val call = ToolCall("crea", "fluidify_playlist_create", buildJsonObject { put("account", "alice"); put("name", "Playlist finta") })
+    val attempt = OperationLedger(db).attempt(c, turn.questionId.toString(), turn.assistantId, { it == call.name })
+    val identity = attempt.prepare(call)
+    attempt.onOutput(call, identity, ToolOutput("Playlist finta creata", result = originalPlaylist().copy(outcome = ToolOutcome.COMPLETED, operation = ToolOperationRef(identity.operationId, "fluidify"))))
+    return identity.operationId
+  }
+
+  /**
+   * Giro 2 (verifica 3, rilievo 1) · La ricevuta di una playlist copiata e' della sua riga (`operation.id` = l'id nuovo): toccata
+   * nella copia, la card si rilegge legata alla ricevuta (`‹id nuovo›:read:playlist_details`) e resta fatta. L'originale non cambia.
+   */
+  @Test
+  fun copiedPlaylistCardRereads() = runBlocking {
+    val c = repo.createConversation("Playlist finta", tick())
+    val turn = ask(c, "Fammi una playlist")
+    val made = playlistMade(c, turn)
+    val copy = copied(c, turn.assistantId)
+    val row = db.operations().writesOf(copy).single()
+    assertNotEquals(made, row.operationId)
+    val receipt = row.toReceipt()
+    assertEquals("la ricevuta e' della riga copiata", row.operationId, receipt.result.operation?.id)
+    assertEquals("fluidify", receipt.result.operation?.source)
+    assertEquals("l'originale non cambia", made, db.operations().get(made)!!.toReceipt().result.operation?.id)
+    val fake = SourceFixture()
+    val catalog = sourceCatalog()
+    val fresh = readSignedPlaylist(SourceBridgeCalls(fake, catalog), catalog.authority, receipt.result, row.operationId)
+    assertNull("${fresh.error}", fresh.error)
+    assertEquals(ToolOutcome.COMPLETED, fresh.outcome)
+    assertTrue("la rilettura legata alla ricevuta: ${fake.invocations}", fake.invocations.any { it.first == "playlist_details" && it.third == "${row.operationId}:read:playlist_details" })
+    assertTrue(fake.invocations.none { it.first == "playlist_create" })
+  }
+
+  /**
+   * Giro 2 (verifica 3, rilievo 1) · Con la ricevuta rifatta la barriera regge: nella copia una nuova `playlist_create` sulla
+   * stessa linea si ferma (`PreviousOperationRequiresDecision` sulla riga copiata), la riconciliazione rilegge e la riga resta
+   * `COMPLETED`, nessuna riga nuova, la playlist non si rifà.
+   */
+  @Test
+  fun copiedPlaylistStillBlocks() = runBlocking {
+    val c = repo.createConversation("Playlist finta", tick())
+    val turn = ask(c, "Fammi una playlist")
+    playlistMade(c, turn)
+    val copy = copied(c, turn.assistantId)
+    val row = db.operations().writesOf(copy).single()
+    val (question, answer) = shown(copy).map { it.id }
+    val fake = SourceFixture()
+    val catalog = sourceCatalog()
+    val retry = OperationLedger(db).attempt(copy, question.toString(), answer, { it == "fluidify_playlist_create" }, reconcile = { previous ->
+      ToolOutput(previous.outputText.orEmpty(), result = readSignedPlaylist(SourceBridgeCalls(fake, catalog), catalog.authority, previous.toReceipt().result, previous.operationId))
+    })
+    try {
+      retry.prepare(ToolCall("di-nuovo", "fluidify_playlist_create", buildJsonObject { put("account", "alice"); put("name", "Playlist finta 2") }))
+      fail("la copia rifarebbe la playlist")
+    } catch (e: PreviousOperationRequiresDecision) {
+      assertEquals(row.operationId, e.previous.operationId)
+    }
+    val after = db.operations().get(row.operationId)!!
+    assertEquals("la rilettura non rovina la ricevuta", "COMPLETED", after.state)
+    assertEquals(2, after.toReceipt().result.data!!["items"]!!.jsonArray.size)
+    assertEquals(listOf(row.operationId), db.operations().writesOf(copy).map { it.operationId })
+    assertTrue(fake.invocations.none { it.first == "playlist_create" })
+  }
+
+  /**
+   * Giro 2 (verifica 3, nota 2) · La chat si chiude (la coroutine si annulla) appena dopo il commit della copia: la copia resta
+   * coi segni della condivisione sulle domande copiate. Qui la domanda condivisa non e' la prima, quindi la guardia vive solo
+   * nel segno. Annullata dentro la transazione: o nessuna copia e nessun file, o una copia intera, coi file e il segno.
+   */
+  @Test
+  fun cancelAfterCommitKeepsTheGuard() = runBlocking {
+    val c = repo.createConversation("Condivisa finta", tick(), source = "share")
+    ask(c, "Domanda mia")
+    val shared = ask(c, "Testo condiviso finto", attachments = listOf(photo()))
+    val provenance = SharedMessageProvenance(context)
+    provenance.markShared(c, shared.questionId)
+    lateinit var job: Job
+    repo.afterCopyCommit = { job.cancel() }
+    job = launch { repo.copyBranch(c, shared.assistantId, tick()) }
+    job.join()
+    assertTrue(job.isCancelled)
+    val copy = repo.observeConversations().first().single { it.forkedFromId == c }.id
+    val questions = shown(copy).filter { it.role == MessageRole.USER }.map { it.id }
+    assertTrue("la copia resta con la guardia", provenance.isShared(copy, questions[1]))
+    assertFalse(provenance.isShared(copy, questions[0]))
+    val photoRow = db.attachments().listByConversation(copy).single()
+    assertTrue("il file della copia c'e'", File(photoRow.path).exists())
+    // Annullata dentro la transazione.
+    repo.afterCopyCommit = null
+    val before = files()
+    lateinit var inner: Job
+    repo.beforeCopyCommit = { inner.cancel() }
+    inner = launch { repo.copyBranch(c, shared.assistantId, tick()) }
+    inner.join()
+    repo.beforeCopyCommit = null
+    val second = repo.observeConversations().first().filter { it.forkedFromId == c && it.id != copy }
+    if (second.isEmpty()) {
+      assertEquals("nessun file nuovo", before, files())
+    } else {
+      val id = second.single().id
+      val row = db.attachments().listByConversation(id).single()
+      assertTrue("una copia intera ha il suo file", File(row.path).exists())
+      assertTrue("e la guardia", provenance.isShared(id, shown(id).filter { it.role == MessageRole.USER }[1].id))
+    }
+  }
+
+  /**
+   * Giro 2 (verifica 3, § 6 «i buchi») · `deleteTemporary` salta una cancellazione che fallisce senza perdere le altre: torna
+   * solo gli id davvero cancellati, e quella fallita resta.
+   */
+  @Test
+  fun deleteTemporarySkipsAFailure() = runBlocking {
+    val a = repo.createConversation("Temporanea A", tick(), temporary = true)
+    val stuck = repo.createConversation("Temporanea che non si cancella", tick(), temporary = true)
+    val kept = repo.createConversation("Temporanea tenuta", tick(), temporary = true)
+    val d = repo.createConversation("Temporanea D", tick(), temporary = true)
+    val plain = repo.createConversation("Chat normale", tick())
+    listOf(a, stuck, kept, d, plain).forEach { ask(it, "Uno") }
+    val attachments = db.attachments()
+    val failing = ConversationsRepository(context, db.conversations(), db.messages(), object : AttachmentDao by attachments {
+      override suspend fun listByConversation(conversationId: Long): List<AttachmentEntity> =
+        if (conversationId == stuck) throw IllegalStateException("DAO finto che lancia") else attachments.listByConversation(conversationId)
+    }, db.runs(), Json { ignoreUnknownKeys = true; encodeDefaults = true }, db)
+    assertEquals(listOf(a, d), failing.deleteTemporary(keep = kept).sorted())
+    assertNull(repo.conversation(a))
+    assertNull(repo.conversation(d))
+    assertNotNull("quella fallita resta", repo.conversation(stuck))
+    assertNotNull(repo.conversation(kept))
+    assertNotNull(repo.conversation(plain))
+    assertEquals(listOf(stuck), repo.deleteTemporary(keep = kept))
   }
 }
