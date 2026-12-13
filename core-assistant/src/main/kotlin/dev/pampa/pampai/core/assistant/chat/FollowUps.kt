@@ -17,14 +17,13 @@ import java.text.Normalizer
  * - **dopo il turno** ([afterTurn]) con tutto il resto, che cambia da una domanda all'altra: butta i seguiti che l'engine ha
  *   dato.
  *
- * Sulla R36 nessun suggerimento puo' nascere: `ChipParser` conta tre chip in tutto e ruberebbe il posto ai chip d'azione.
- * Per questo [AVAILABLE] e' falso finche' PampAI non passa alla R38 (P-46, tappa 8): la regola, il filtro, la chiave e la riga
- * del prompt ci sono, ma spenti e invisibili.
+ * Sulla R38 (P-46, tappa 8) [AVAILABLE] e' acceso: la riga del prompt, `AskInput.followUps`, la separazione dopo la risposta
+ * e l'interruttore nelle impostazioni sono attivi.
  */
 object FollowUpPolicy {
 
-  /** Falso sulla R36 (fino alla tappa 8 della `.6b3`): niente riga del prompt, niente seguiti chiesti, niente interruttore. */
-  const val AVAILABLE: Boolean = false
+  /** Acceso dalla tappa 8 della `.6b3` su R38 (P-46): riga del prompt, `AskInput.followUps`, filtro e interruttore attivi. */
+  const val AVAILABLE: Boolean = true
 
   /** Il tipo dei chip di seguito: `[[segue:…]]` (nella tappa 8 uguale a `ChipParser.FOLLOW_UP_ID` della R38). */
   const val FOLLOW_UP_ID: String = "segue"

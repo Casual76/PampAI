@@ -81,6 +81,7 @@ import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
 import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
+import dev.antigravity.fluidengine.aiui.markdown.fluidAssistantMarkdownOptions
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
@@ -97,6 +98,7 @@ import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
+import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.db.Attachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -376,6 +378,10 @@ internal fun AssistantMessage(
    */
   limited: Set<ProviderId> = emptySet(),
   expandedAnswer: MutableState<Long?>? = null,
+  /** F12.pampai.6b3 (tappa 8, § 3.6, P-46) · Vero solo per l'ultima risposta del cammino (i seguiti si vedono solo qui). */
+  isLastAnswer: Boolean = false,
+  /** F12.pampai.6b3 (tappa 8, § 3.6) · Stato «campo vuoto e interruttore acceso», letto via `derivedStateOf` solo nella fila. */
+  showFollowUps: () -> Boolean = { true },
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -540,12 +546,25 @@ internal fun AssistantMessage(
         onOpen = actions.onOpenMemory,
         tip = tip,
       )
-      AnswerChipRow(message.chips, AssistantTexts::chipLabel, actions.onChip)
+      val followUps = if (isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled) {
+        message.followUps
+      } else {
+        emptyList()
+      }
+      AnswerChipRow(
+        chips = message.chips,
+        chipLabel = AssistantTexts::chipLabel,
+        onChip = actions.onChip,
+        followUps = followUps,
+        showFollowUps = showFollowUps,
+        onFollowUp = actions.onFollowUp,
+      )
       }
     },
     animateSize = live != null && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     strings = AriaChatStrings,
     assistantStrings = AriaAssistantStrings,
+    markdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT),
   )
 }
 
@@ -782,6 +801,7 @@ internal fun LiveBubble(
       animateSize = !reduced,
       strings = AriaChatStrings,
       assistantStrings = AriaAssistantStrings,
+      markdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT),
     )
   }
 }

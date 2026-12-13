@@ -117,6 +117,8 @@ internal class AnswerActions(
   val onNewChatFromHere: (Message) -> Unit = {},
   /** F12.pampai.6b2-bis (§ 6.7) · Una copia e' in corso (`ChatViewModel.copying`): la voce «Nuova chat da qui» e' spenta. */
   val copying: Boolean = false,
+  /** F12.pampai.6b3 (tappa 8, § 3.6, P-46) · Tocco su un suggerimento di seguito sotto l'ultima risposta. */
+  val onFollowUp: (String) -> Unit = {},
 )
 
 /**

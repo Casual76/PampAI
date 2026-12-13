@@ -1010,8 +1010,15 @@ class ConversationsRepository internal constructor(
         MessageRole.ASSISTANT.name -> {
           val question = pendingQuestion
           if (question != null && message.status == MessageStatus.DONE.name && message.text.isNotBlank() && message.id !in privateMessages) {
-            // F12.pampai.6b3 (§ 3.4): i suggerimenti di seguito non sono chip d'azione (sulla R36 restano fuori dallo scambio).
-            found += PathExchange(Exchange(question.text, message.text, actionChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis), question.id, message.id)
+            // F12.pampai.6b3 (tappa 8, § 3.4, P-46): chip d'azione e suggerimenti di seguito separati anche nello scambio R38.
+            val (actionOnly, followUps) = splitChips(message.chipsJson)
+            found += PathExchange(
+              Exchange(
+                question.text, message.text, actionOnly, providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis,
+                followUps = followUps,
+              ),
+              question.id, message.id,
+            )
           }
           pendingQuestion = null
         }
@@ -1489,9 +1496,7 @@ class ConversationsRepository internal constructor(
   private fun AttachmentEntity.toModel() = Attachment(id, messageId, AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.DOCUMENT, mime, name, path, bytes)
 
   private fun MessageEntity.toModel(attachments: List<Attachment>, version: Version?): Message {
-    val (followUps, actionOnly) = decodeChips(chipsJson).partition {
-      it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID
-    }
+    val (actionOnly, followUps) = splitChips(chipsJson)
     return Message(
       id = id,
       conversationId = conversationId,
@@ -1510,9 +1515,13 @@ class ConversationsRepository internal constructor(
     )
   }
 
-  /** F12.pampai.6b3 (§ 3.4) · I chip d'azione della colonna dei chip: tutti tranne i suggerimenti di seguito. */
-  private fun actionChips(raw: String?): List<AnswerChip> =
-    decodeChips(raw).filterNot { it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID }
+  /** F12.pampai.6b3 (§ 3.4) · Separa chip d'azione (first) e suggerimenti di seguito (second) dalla colonna `chipsJson`. */
+  private fun splitChips(raw: String?): Pair<List<AnswerChip>, List<AnswerChip>> {
+    val (followUps, actionOnly) = decodeChips(raw).partition {
+      it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID
+    }
+    return actionOnly to followUps
+  }
 
   private fun RunEntity.toModel(): Run {
     val stored = groupsJson?.let { decodeGroups(it) }

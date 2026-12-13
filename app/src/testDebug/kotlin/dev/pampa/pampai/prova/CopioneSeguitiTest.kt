@@ -49,7 +49,7 @@ class CopioneSeguitiTest {
     assertEquals(Copione.LENTO, Copione.of("lento"))
   }
 
-  /** `seguiti`: il blocco finale una riga ciascuno; sulla R36 il filtro dei chip di PampAI lascia solo «Apri Meteo». */
+  /** `seguiti`: sulla R38 dà «Apri Meteo» + i 3 suggerimenti validi (via codice, metà frase e > 60 car.). */
   @Test
   fun followUpsTextEndsWithTheBlock() {
     val raw = text(streamed(Copione.SEGUITI))
@@ -65,11 +65,20 @@ class CopioneSeguitiTest {
     )
     assertTrue("l'ultimo supera i 60 caratteri", raw.lines().last().removePrefix("[[segue:").removeSuffix("]]").length > 60)
     assertFalse("niente link", "http" in raw || "](" in raw || "www." in raw)
-    val (_, chips) = ChipParser.extract(raw, { dev.pampa.pampai.core.assistant.prompt.AriaChips.accepts(it) })
-    assertEquals(listOf(AnswerChip("apri", "Meteo")), chips)
+    val parsed = ChipParser.parse(
+      raw,
+      accept = { dev.pampa.pampai.core.assistant.prompt.AriaChips.accepts(it) },
+      followUps = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.COUNT,
+    )
+    assertEquals(listOf(AnswerChip("apri", "Meteo")), parsed.chips)
+    val kept = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.clean(parsed.followUps, "Ciao Aria", emptyList())
+    assertEquals(listOf("Fammi un esempio", "E per domani?", "Spiegalo più semplice"), kept.map { it.value })
+    assertTrue("nel codice resta", "[[segue:Dentro il codice]]" in parsed.text)
+    val proseOnly = parsed.text.replace("[[segue:Dentro il codice]]", "")
+    assertFalse("nessun [[segue: fuori dal codice: $proseOnly", "[[segue:" in proseOnly)
   }
 
-  /** `seguiti_lettura`: prima lo strumento `app_collegate` (un lettore esterno), poi il testo di `seguiti`. */
+  /** `seguiti_lettura`: prima lo strumento `app_collegate` (lettore esterno), poi il testo di `seguiti` → solo «Apri Meteo». */
   @Test
   fun readingFirstThenFollowUps() = runBlocking {
     val provider = scripted(Copione.SEGUITI_LETTURA)
@@ -77,9 +86,22 @@ class CopioneSeguitiTest {
     assertEquals(FinishReason.TOOL_CALLS, first.finishReason)
     val call = first.message.toolCalls.single()
     assertEquals("app_collegate", call.name)
+    assertTrue(dev.pampa.pampai.core.assistant.memory.MemoryProvenance.readsExternal(call.name))
     val second = provider.complete(ask(listOf("app_collegate"), first.message, Message.ToolResult(call.id, "app_collegate", "Nessuna app finta collegata.")))
     assertEquals(FinishReason.STOP, second.finishReason)
     assertEquals(ScriptedProvider.FOLLOW_UPS_TEXT, second.message.text)
+    val parsed = ChipParser.parse(
+      second.message.text.orEmpty(),
+      accept = { dev.pampa.pampai.core.assistant.prompt.AriaChips.accepts(it) },
+      followUps = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.COUNT,
+    )
+    val kept = if (dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.afterTurn(
+        before = true,
+        facts = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.TurnFacts(externalReads = true),
+      )
+    ) parsed.followUps else emptyList()
+    assertEquals(listOf(AnswerChip("apri", "Meteo")), parsed.chips)
+    assertEquals(emptyList<AnswerChip>(), kept)
     val parts = streamed(Copione.SEGUITI_LETTURA, ask(listOf("app_collegate"))).filterIsInstance<ChatDelta.ToolCallPart>()
     assertEquals("app_collegate", parts.single().name)
   }

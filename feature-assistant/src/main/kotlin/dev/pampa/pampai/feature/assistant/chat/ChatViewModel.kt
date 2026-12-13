@@ -307,6 +307,12 @@ class ChatViewModel @Inject constructor(
     .map { it.thinkingAuto }
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
+  /** F12.pampai.6b3 (tappa 8, § 3.6–3.7, P-46) · Interruttore «Suggerimenti dopo la risposta», letto reattivamente dalla chat. */
+  val followUpsEnabled: StateFlow<Boolean> = pampaiSettings.settings
+    .map { it.followUps }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
   fun setPlugin(id: String?) {
     plugin.value = id
     val conversationId = runtime.activeConversationId.value ?: return

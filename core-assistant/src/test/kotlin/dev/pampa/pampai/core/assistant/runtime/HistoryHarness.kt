@@ -12,7 +12,9 @@ import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate
 import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.orchestrator.AskInput
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
@@ -88,6 +90,10 @@ internal class HistoryHarness(
 
   /** Le chiamate senza stream: router, riassunto, titolo, estrattore. */
   val completeRequests = CopyOnWriteArrayList<ChatRequest>()
+  /** Ogni stato pubblicato verso il runtime (compresi `Done` con `chips` e `followUps`). */
+  val published = CopyOnWriteArrayList<AssistantState>()
+  /** Ogni [AskInput] preparato dall'engine (domande e `estimateContext`). */
+  val askInputs = CopyOnWriteArrayList<AskInput<dev.pampa.pampai.core.assistant.tools.PampaiToolContext>>()
   val routerCalls = AtomicInteger()
   val summaryCalls = AtomicInteger()
 
@@ -112,6 +118,7 @@ internal class HistoryHarness(
     every { selection.state } returns MutableStateFlow(ModelPickerState())
     every { runtime.modelSelection } returns selection
     every { runtime.attach(any(), any()) } returns true
+    every { runtime.publish(any(), any()) } answers { published += secondArg<AssistantState>(); true }
     coEvery { runtime.preflight(any()) } returns Unit
     every { runtime.scope } returns scope
     val settingsStore = mockk<AiSettingsStore>()
@@ -158,7 +165,7 @@ internal class HistoryHarness(
       ReminderRepository(context, db.reminders()), FluidifyClient(context), remote,
       mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, research,
       freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),
-    )
+    ).also { built -> built.observeAskInput = { askInputs += it } }
   }
 
   private val fakeClock = object : ResearchClock { override fun wall() = 1_000L; override fun tick() = 1_000L }

@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.chat
 
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.ChipParser
 import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.TurnFacts
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -33,8 +34,15 @@ class FollowUpsTest {
     assertFalse("l'overlay", before(surface = Surface.SESSION))
     assertFalse("a voce", before(mode = AskMode.VOICE))
     assertFalse("non ancora disponibile", before(available = false))
-    assertFalse("sulla R36 la costante e' spenta", FollowUpPolicy.AVAILABLE)
-    assertFalse("di serie spento", FollowUpPolicy.beforeTurn(true, Surface.APP, AskMode.TEXT))
+    assertTrue("sulla R38 (tappa 8) la costante e' accesa", FollowUpPolicy.AVAILABLE)
+    assertTrue("di serie acceso scrivendo in chat", FollowUpPolicy.beforeTurn(true, Surface.APP, AskMode.TEXT))
+  }
+
+  /** § 9.8.4 · Costanti di PampAI allineate a `ChipParser` della R38. */
+  @Test
+  fun constantsMatchEngineChipParser() {
+    assertEquals(ChipParser.FOLLOW_UP_ID, FollowUpPolicy.FOLLOW_UP_ID)
+    assertEquals(ChipParser.FOLLOW_UP_MAX_CHARS, FollowUpPolicy.MAX_CHARS)
   }
 
   /**

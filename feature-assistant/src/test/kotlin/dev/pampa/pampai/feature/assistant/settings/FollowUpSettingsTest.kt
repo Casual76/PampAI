@@ -19,9 +19,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * F12.pampai.6b3 (§ 3.7, § 9.3.6) · «Suggerimenti dopo la risposta»: con i suggerimenti non ancora disponibili (la R36,
- * `FollowUpPolicy.AVAILABLE` falso) la riga e le parole della ricerca non ci sono; quando lo saranno (la prova lo passa come
- * parametro) la riga c'e' e il tocco la spegne.
+ * F12.pampai.6b3 (tappa 8, § 3.7, § 9.8.9) · «Suggerimenti dopo la risposta»: sulla R38 (`FollowUpPolicy.AVAILABLE` acceso)
+ * la riga e le parole della ricerca ci sono di serie nella pagina «Cosa può fare Aria» dopo «Comandi rapidi», il tocco la
+ * spegne, e con `available = false` restano nascoste.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
@@ -30,10 +30,17 @@ class FollowUpSettingsTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
   @Test
-  fun rowHiddenWhileUnavailable() {
-    assertFalse(FollowUpPolicy.AVAILABLE)
-    rule.setContent { PampaiTheme(EngineSettings()) { Column { FollowUpsToggle(checked = true, onCheckedChange = {}) } } }
-    rule.onNodeWithText(FOLLOW_UPS_TITLE).assertDoesNotExist()
+  fun rowShownByDefaultAndToggles() {
+    assertTrue(FollowUpPolicy.AVAILABLE)
+    val changes = mutableListOf<Boolean>()
+    rule.setContent {
+      PampaiTheme(EngineSettings()) { Column { FollowUpsToggle(checked = true, onCheckedChange = { changes += it }) } }
+    }
+    rule.onNodeWithText(FOLLOW_UPS_TITLE).assertExists()
+    rule.onNodeWithText(FOLLOW_UPS_DETAIL, useUnmergedTree = true).assertExists()
+    rule.onNodeWithText(FOLLOW_UPS_TITLE).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(false), changes)
     val items = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/settings/AssistantSettingsItems.kt").readText()
     val actions = items.substringAfter("SettingsPage.ACTIONS ->").substringBefore("SettingsPage.PERMISSIONS")
     assertTrue("la riga sta nella pagina «Cosa può fare Aria», dopo i comandi rapidi", "Comandi rapidi" in actions &&
@@ -41,24 +48,20 @@ class FollowUpSettingsTest {
   }
 
   @Test
-  fun rowShownWhenAvailable() {
-    val changes = mutableListOf<Boolean>()
+  fun rowHiddenWhenUnavailable() {
     rule.setContent {
-      PampaiTheme(EngineSettings()) { Column { FollowUpsToggle(checked = true, onCheckedChange = { changes += it }, available = true) } }
+      PampaiTheme(EngineSettings()) { Column { FollowUpsToggle(checked = true, onCheckedChange = {}, available = false) } }
     }
-    rule.onNodeWithText(FOLLOW_UPS_TITLE).assertExists()
-    rule.onNodeWithText(FOLLOW_UPS_DETAIL, useUnmergedTree = true).assertExists()
-    rule.onNodeWithText(FOLLOW_UPS_TITLE).performClick()
-    rule.waitForIdle()
-    assertEquals(listOf(false), changes)
+    rule.onNodeWithText(FOLLOW_UPS_TITLE).assertDoesNotExist()
   }
 
   @Test
-  fun searchWordsOnlyWhenAvailable() {
-    val off = settingsLinks(null, null, hasMemories = false, hasReminders = false, hasAssistApps = false)
+  fun searchWordsShownByDefault() {
+    val on = settingsLinks(null, null, hasMemories = false, hasReminders = false, hasAssistApps = false)
+    assertTrue("suggerimenti" in on.getValue("azioni").keywords)
+    assertTrue(searchSettings(on.values, "suggerimenti").any { it.section == "azioni" })
+    val off = settingsLinks(null, null, hasMemories = false, hasReminders = false, hasAssistApps = false, followUpsAvailable = false)
     assertFalse("suggerimenti" in off.getValue("azioni").keywords)
     assertTrue(searchSettings(off.values, "suggerimenti").none { it.section == "azioni" })
-    val on = settingsLinks(null, null, hasMemories = false, hasReminders = false, hasAssistApps = false, followUpsAvailable = true)
-    assertTrue(searchSettings(on.values, "suggerimenti").any { it.section == "azioni" })
   }
 }

@@ -234,6 +234,7 @@ fun ChatRoute(
   // F12.pampai.6b3 (tappa 7, § 2.5, P-45 + P-67): seguito dell'engine (`FluidFollowBottom`) e registro `debug` (`ChatFollow`).
   ChatFollow(scroll)
   val turns = remember(state.messages) { chatTurns(state.messages) }
+  val lastTurnAnswerId = remember(turns) { turns.lastOrNull()?.answer?.id }
   val hasTurns = turns.isNotEmpty() || state.live != null
   val followLog by rememberUpdatedState(LocalChatFollowLog.current)
   val currentTurns by rememberUpdatedState(turns)
@@ -327,6 +328,18 @@ fun ChatRoute(
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
+  val currentComposer by rememberUpdatedState(composer)
+  // F12.pampai.6b3 (tappa 8, § 3.6) · I suggerimenti si vedono solo con interruttore acceso e campo vuoto (testo, allegati,
+  // microfono): la lambda viene letta via `derivedStateOf` SOLO dentro `AnswerChipRow` dell'ultima risposta, cosi' scrivere
+  // nel composer non ricompone la pagina ne' gli item precedenti della lista.
+  val followUpsEnabledState = viewModel.followUpsEnabled.collectAsStateWithLifecycle()
+  val attachmentsEmptyState = rememberUpdatedState(state.attachments.isEmpty())
+  val micOffState = rememberUpdatedState(
+    state.live !is AssistantState.Listening && state.live !is AssistantState.Transcribing && !preparingVoice,
+  )
+  val showFollowUps: () -> Boolean = remember(composer, followUpsEnabledState) {
+    { followUpsEnabledState.value && composer.text.isEmpty() && attachmentsEmptyState.value && micOffState.value }
+  }
   // Le impostazioni e i cataloghi per «Usa ‹servizio›» (C3): letti quando una risposta fallita li chiede, senza rifare le azioni.
   val currentSettings by rememberUpdatedState(state.settings)
   val currentCatalogues by rememberUpdatedState(state.catalogues)
@@ -392,6 +405,15 @@ fun ChatRoute(
       alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
       onCancelAutoRetry = viewModel::cancelAutoRetry,
       runSteps = { run -> ChatSteps.fromRun(run, viewModel::appPackage) },
+      // F12.pampai.6b3 (tappa 8, § 3.6) · Con Aria al lavoro (anche per l'overlay) mette il suggerimento nel campo;
+      // altrimenti invia la domanda in modo testo portando in cima il turno nuovo con `revealTurn`.
+      onFollowUp = { suggestion ->
+        if (viewModel.state.value.anyBusy) currentComposer.fill(suggestion)
+        else scope.launch {
+          val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
+          viewModel.send(suggestion, onStarted = { currentRevealTurn(key) })
+        }
+      },
     )
   }
   // A quale risposta appartiene lo stato vivo (vedi [LiveAnchor]).
@@ -611,6 +633,7 @@ fun ChatRoute(
           // F12.pampai.6b3 (tappa 7, § 2.2, P-45) · Un `fluidChatTurn` per turno (domanda + risposta), con chiave
           // stabile legata al padre della domanda: le versioni si scambiano dentro `MessageSlot` e la domanda sale in cima.
           fluidChatTurn(scroll, key = turn.key) {
+            LocalTurnComposeProbe.current?.invoke(turn.key)
             // Con la riga della provenienza sopra (giro 3, D-3) l'aria in cima ce l'ha lei.
             if (index == 0 && origin == null) Spacer(Modifier.height(24.dp))
             turn.question?.let { question ->
@@ -639,6 +662,7 @@ fun ChatRoute(
               // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1).
               MessageSlot(answer, cut = slotCuts(answer)) { shown ->
                 val countdown by remember(shown.id) { derivedStateOf { autoRetryState.value?.takeIf { it.messageId == shown.id } } }
+                val isLastAnswer = shown.id == lastTurnAnswerId
                 AssistantMessage(
                   message = shown,
                   run = state.runs[shown.id],
@@ -654,6 +678,8 @@ fun ChatRoute(
                   tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
                     ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
                   }) else null,
+                  isLastAnswer = isLastAnswer,
+                  showFollowUps = if (isLastAnswer) showFollowUps else AlwaysFalse,
                 )
               }
             }
@@ -719,6 +745,12 @@ fun ChatRoute(
 
 /** Il tag della pagina della chat (la FluidScreen). */
 internal const val CHAT_PAGE_TAG = "chat-page"
+
+/** Lambda costante per gli item non ultimi, cosi' non si ricompongono quando cambia la bozza del composer. */
+private val AlwaysFalse: () -> Boolean = { false }
+
+/** Solo per le prove (§ 9.8.6): conta le composizioni di ogni turno (`turn.key`) nella pagina vera `ChatRoute`. */
+internal val LocalTurnComposeProbe = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
 
 /**
  * F12.pampai.6b3 (§ 6, O3, Q-2 A) · La colonna di lettura della chat sullo schermo grande: circa 70–75 caratteri per riga a
