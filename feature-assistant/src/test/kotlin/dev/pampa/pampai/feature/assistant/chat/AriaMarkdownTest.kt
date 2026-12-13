@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ui.fluid.FluidTextExit
 import dev.antigravity.fluidengine.ui.fluid.FluidTextMotion
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -159,6 +160,21 @@ class AriaMarkdownTest {
   fun plainCopyOfStoppedAnswer() {
     val plain = AriaPlainText.of("Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa")
     assertEquals("Ecco x[[1]] fatto.\nE poi", plain)
+  }
+
+  /** `.6b2-bis`, punto 0 · «Copia»: una riuscita resta identica (anche con un `[[` suo); le altre perdono i marcatori. */
+  @Test
+  fun copyTouchesOnlyUnfinishedAnswers() {
+    fun answer(text: String, status: MessageStatus) = dev.pampa.pampai.core.assistant.db.Message(
+      id = 2, conversationId = 1, role = dev.pampa.pampai.core.assistant.db.MessageRole.ASSISTANT, text = text, chips = emptyList(),
+      status = status, failureKind = null, createdAtMillis = 2, mode = AskMode.TEXT, parentId = 1,
+    )
+    val done = answer("Su Wikipedia un collegamento si apre con [[", MessageStatus.DONE)
+    assertEquals(done.text, AriaCopy.of(done))
+    val raw = "Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa"
+    for (status in listOf(MessageStatus.CANCELLED, MessageStatus.FAILED, MessageStatus.STREAMING)) {
+      assertEquals("$status", "Ecco `x[[1]]` fatto. \n\nE poi", AriaCopy.of(answer(raw, status)))
+    }
   }
 
   @Test

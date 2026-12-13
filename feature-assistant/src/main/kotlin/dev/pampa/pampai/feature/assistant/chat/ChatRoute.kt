@@ -269,7 +269,8 @@ fun ChatRoute(
       // si va in fondo a vederla nascere.
       onRegenerate = { message -> viewModel.regenerate(message); scroll.revealLatest() },
       onRegenerateWith = { message, provider -> viewModel.regenerate(message, ProviderOverride(provider, chatModel = null)); scroll.revealLatest() },
-      onCopy = { message -> copy(context, message.text) },
+      // .6b2-bis, punto 0 · Su una risposta fermata o fallita, senza i marcatori dei chip del testo grezzo ([AriaCopy]).
+      onCopy = { message -> copy(context, AriaCopy.of(message)) },
       // F12.pampai.6b2 (D-1): la chat intera, qualunque sia la risposta da cui si tocca. Il testo di una risposta sola: Copia.
       onShare = { _ -> viewModel.shareChat() },
       onVersion = viewModel::selectVersion,

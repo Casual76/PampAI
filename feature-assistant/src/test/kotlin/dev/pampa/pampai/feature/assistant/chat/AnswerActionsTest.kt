@@ -4,6 +4,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
@@ -510,6 +511,126 @@ class AnswerActionsTest {
     rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
     rule.waitForIdle()
     assertEquals(text, clipboard())
+  }
+
+  /**
+   * `.6b2-bis`, punto 0 · «Copia» su una risposta fermata a meta' (in Room il testo grezzo del giro): niente marcatori dei
+   * chip fuori dal codice, ne' interi ne' tagliati in coda, come il file e «Copia come testo semplice»; il codice resta
+   * intero. Lo stesso per «Copia tutto» del foglio «Seleziona testo».
+   */
+  @Test
+  fun stoppedCopyHasNoChipMarkers() {
+    val raw = "Ecco `x[[1]]` fatto. [[apri:Meteo]]\n\nE poi [[segue:Fa"
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, raw, status = MessageStatus.CANCELLED),
+    )
+    show(f)
+    rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals("Ecco `x[[1]]` fatto. \n\nE poi", clipboard())
+    rule.onNodeWithText("Ecco", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
+    rule.waitForIdle()
+    // Verifica 2 del giro 1, punto 1 · Il foglio non mostra i marcatori (e il codice resta intero).
+    val sheet = rule.onAllNodes(hasText("fatto.", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+      .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
+    assertTrue("il foglio c'e': $sheet", sheet.isNotEmpty())
+    assertFalse("nessun marcatore nel foglio: $sheet", sheet.any { "[[apri:" in it || "[[segue:" in it })
+    assertTrue("il codice intero nel foglio: $sheet", rule.onAllNodes(hasText("x[[1]]", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
+    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals("Ecco `x[[1]]` fatto. \n\nE poi", clipboard())
+  }
+
+  /** Verifica 2 del giro 1, punto 1 · Su una risposta riuscita il foglio e «Copia tutto» non cambiano: il testo salvato. */
+  @Test
+  fun doneSheetKeepsTheSavedText() {
+    val text = "Su Wikipedia un collegamento si apre con [["
+    val f = ChatVmFixture(context)
+    f.messages.value = chat(text)
+    show(f)
+    rule.onNodeWithText("Su Wikipedia", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(text, clipboard())
+  }
+
+  /**
+   * Verifica 2 del giro 1, punto 2 · L'anteprima della pressione lunga non si calcola a ogni pezzo di testo mentre Aria
+   * scrive: solo a risposta finita.
+   */
+  @Test
+  fun previewWaitsForTheFinishedAnswer() {
+    liftPreviewBuilds.set(0)
+    val f = ChatVmFixture(context)
+    val question = ChatVmFixture.question(100, "Domanda 0")
+    f.messages.value = listOf(question, ChatVmFixture.answer(101, 100, "Sto", status = MessageStatus.STREAMING))
+    f.runtimeState.value = AssistantState.Answering("Domanda 0", "Sto", ProviderId.GROQ)
+    show(f)
+    // Si conta dai pezzi: al primo fotogramma la risposta aperta su disco puo' sembrare finita finche' non arriva lo stato
+    // vivo (una risposta aperta senza nessuno che la scriva e' finita, `AssistantMessage`), e l'anteprima si fa una volta.
+    liftPreviewBuilds.set(0)
+    var text = "Sto"
+    repeat(5) { step ->
+      text += " scrivendo ancora $step"
+      f.messages.value = listOf(question, ChatVmFixture.answer(101, 100, text, status = MessageStatus.STREAMING))
+      f.runtimeState.value = AssistantState.Answering("Domanda 0", text, ProviderId.GROQ)
+      rule.waitForIdle()
+    }
+    assertEquals("nessuna anteprima mentre arriva", 0, liftPreviewBuilds.get())
+    f.messages.value = listOf(question, ChatVmFixture.answer(101, 100, "$text. Fine."))
+    f.runtimeState.value = AssistantState.Idle
+    rule.waitForIdle()
+    assertTrue("l'anteprima a risposta finita: ${liftPreviewBuilds.get()}", liftPreviewBuilds.get() >= 1)
+    rule.onNodeWithText("Fine.", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
+  }
+
+  /** L'azione di TalkBack [label] della prima risposta che ce l'ha. */
+  private fun talkBackAction(label: String): CustomAccessibilityAction =
+    rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.CustomActions)).fetchSemanticsNodes()
+      .flatMap { it.config[SemanticsActions.CustomActions] }.first { it.label == label }
+
+  /**
+   * Verifica 2 del giro 1, punto 3 · L'azione di TalkBack «Rigenera» apre il menu delle varianti dalla sua ancora alta zero,
+   * con la riga chiusa.
+   */
+  @Test
+  fun talkBackRegenerateOpensItsMenu() {
+    val f = ChatVmFixture(context)
+    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
+    show(f)
+    assertTrue(rows().isEmpty())
+    rule.runOnIdle { talkBackAction(REGENERATE_LABEL).action() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Di nuovo").assertExists()
+    dev.pampa.pampai.core.assistant.runtime.AnswerRewrite.entries.forEach { rule.onNodeWithText(it.label).assertExists() }
+    assertTrue("niente parte da solo", f.submitted.isEmpty())
+  }
+
+  /**
+   * Verifica 2 del giro 1, punto 3 · «Riprova» su una fallita **senza testo** (quindi senza anteprima) e con due servizi:
+   * l'azione di TalkBack apre il menu di «Riprova» con «Chiedi a…», e non riprova da sola.
+   */
+  @Test
+  fun talkBackRetryMenuWithoutText() {
+    val f = ChatVmFixture(context, verifiedProviders = listOf(ProviderId.GROQ, ProviderId.GEMINI))
+    f.messages.value = chat("Risposta riuscita.") + listOf(
+      ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
+      ChatVmFixture.answer(103, 102, "", status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK),
+    )
+    show(f)
+    rule.runOnIdle { talkBackAction(RETRY_LABEL).action() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Chiedi a ${ProviderId.GEMINI.label}").assertExists()
+    assertTrue("il menu, non il riprovo subito", f.submitted.isEmpty())
   }
 
   private fun clipboard(): String =

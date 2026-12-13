@@ -324,7 +324,9 @@ internal fun AssistantMessage(
   // Giro 1 di correzioni (N-A): l'anteprima sollevata e' sempre una card col suo margine ([liftPreview]), anche per una
   // risposta corta: la bolla registrata tocca i bordi, e la prima lettera finiva tagliata dall'angolo della card.
   val withMenu = settled && hasText
-  val preview = remember(text) { liftPreview(text) }
+  // .6b2-bis (verifica 2 del giro 1, punto 2): solo a risposta finita. Mentre Aria scrive ogni pezzo cambiava il testo, e
+  // l'anteprima (il Markdown di una risposta breve) si rifaceva a ogni pezzo per due menu che non c'erano ancora.
+  val preview = remember(text, settled) { if (settled) liftPreview(text) else null }
   val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = preview) else null
   // Giro 1 di correzioni (rilievo 1 e nota 4 della verifica dell'interfaccia): il menu di «Rigenera» per TalkBack **non** si
   // ancora alla bolla. Ogni ancora accende bagliore e gonfiore al contatto: con due la bolla si illuminava e si allargava due

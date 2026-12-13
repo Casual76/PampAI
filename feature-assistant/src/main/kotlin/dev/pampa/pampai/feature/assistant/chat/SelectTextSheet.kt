@@ -33,8 +33,8 @@ import dev.pampa.pampai.core.assistant.db.Message
  * chat, e in fondo «Copia tutto» e la chiusura.
  *
  * **Le opzioni di serie e il testo salvato**, non `AriaMarkdown.shown`: il word joiner del codice in linea (§ 3.3) finirebbe
- * nel testo selezionato. Con le opzioni di serie i `[[1, 2]]` del codice si vedono, e il testo salvato non ha marcatori dei
- * chip fuori dal codice.
+ * nel testo selezionato. Con le opzioni di serie i `[[1, 2]]` del codice si vedono, e il testo di «Copia» ([AriaCopy]) non
+ * ha marcatori dei chip fuori dal codice, nemmeno su una risposta fermata a meta' (`.6b2-bis`, punto 0).
  *
  * Giro 1 di correzioni (D-2 del collaudo sull'emulatore): il foglio e' un `FluidGlassSheet` dell'engine (sopra c'e' lo stesso
  * `FluidGlassModalPortal(Sheet)`), che da' al contenuto l'altezza del foglio e lo tiene sopra la barra dei gesti. Il testo
@@ -48,7 +48,8 @@ internal fun SelectTextSheet(message: Message?, onDismiss: () -> Unit) {
   // Il testo resta durante l'uscita del foglio, quando [message] e' gia' tornato nullo.
   var last by remember { mutableStateOf<Message?>(null) }
   if (message != null && message !== last) last = message
-  val text = last?.text.orEmpty()
+  // .6b2-bis, punto 0 · Il testo di «Copia» ([AriaCopy]): su una risposta fermata, senza i marcatori dei chip del testo grezzo.
+  val text = last?.let(AriaCopy::of).orEmpty()
   FluidGlassSheet(
     visible = message != null,
     onDismissRequest = onDismiss,

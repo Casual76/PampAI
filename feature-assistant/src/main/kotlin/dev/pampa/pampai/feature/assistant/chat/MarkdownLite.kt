@@ -4,6 +4,8 @@ import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser
 import dev.pampa.pampai.core.assistant.chat.AriaChips
 import dev.pampa.pampai.core.assistant.chat.MathText
+import dev.pampa.pampai.core.assistant.db.Message
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.voice.PlainText
 
 /**
@@ -31,4 +33,18 @@ object AriaPlainText {
   fun of(text: String): String = FluidMarkdownParser.plainText(
     MathText.rewrite(AriaChips.withoutMarkers(text)), includeCode = true, bullets = true, options = FluidMarkdownOptions(),
   )
+}
+
+/**
+ * F12.pampai.6b2-bis (punto 0) · Il testo di **«Copia»** (il tasto, l'azione di TalkBack) e di «Copia tutto» del foglio
+ * «Seleziona testo»: il testo come l'ha scritto Aria (§ 2.1).
+ * - Su una risposta riuscita, `message.text` **identico**: la riparazione (`AriaChips.repair`) ha gia' tolto i marcatori dei
+ *   chip fuori dal codice, e un `[[` rimasto nel testo e' del testo.
+ * - Su una risposta fermata, fallita o rimasta aperta, in Room c'e' il testo **grezzo** del giro, coi marcatori interi
+ *   (`[[apri:Meteo]]`) o tagliati in coda (`[[segue:Fa`): via, solo fuori dal codice ([AriaChips.withoutMarkers]), come gia'
+ *   il file di «Condividi» e «Copia come testo semplice». Il codice resta intero.
+ */
+object AriaCopy {
+  fun of(message: Message): String =
+    if (message.status == MessageStatus.DONE) message.text else AriaChips.withoutMarkers(message.text).trimEnd()
 }

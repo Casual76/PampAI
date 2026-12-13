@@ -402,6 +402,7 @@ internal fun retryMenu(message: Message, answering: ProviderId?, actions: Answer
  */
 internal fun liftPreview(text: String): (@Composable () -> Unit)? {
   if (text.isBlank()) return null
+  liftPreviewBuilds.incrementAndGet()
   if (text.length <= LONG_ANSWER_CHARS) {
     val shown = AriaMarkdown.shown(text, answering = false)
     return {
@@ -420,6 +421,9 @@ internal fun liftPreview(text: String): (@Composable () -> Unit)? {
     }
   }
 }
+
+/** Per le prove: quante anteprime [liftPreview] ha costruito (la verifica 2 del giro 1: mai mentre Aria scrive). */
+internal val liftPreviewBuilds = java.util.concurrent.atomic.AtomicInteger(0)
 
 /** Il margine del testo dentro l'anteprima sollevata (N-A). */
 internal val PREVIEW_PADDING = 16.dp

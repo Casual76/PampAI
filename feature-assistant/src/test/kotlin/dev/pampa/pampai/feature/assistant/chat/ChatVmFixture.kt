@@ -52,6 +52,8 @@ internal class ChatVmFixture(
   /** Le impostazioni dell'IA (lo stile del modello, per il consiglio). */
   val aiSettings: MutableStateFlow<AiSettings> = MutableStateFlow(AiSettings()),
   verifiedForLayout: Boolean = false,
+  /** F12.pampai.6b2-bis · Altri servizi con la chiave verificata: «Chiedi a…», il menu di «Riprova». */
+  verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -138,7 +140,7 @@ internal class ChatVmFixture(
     val keys = if (verifiedForLayout) mapOf(
       dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ to dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L),
     ) else emptyMap()
-    every { k.states } returns MutableStateFlow(keys)
+    every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
   val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
