@@ -965,9 +965,18 @@ Come l'ho provato, passo per passo:
    un punto di controllo completo). Il file principale è v15 con le righe migrate: il punto di controllo c'è stato.
 3. **Sull'emulatore lo stesso giro lascia un WAL vuoto.** Nel collaudo dell'emulatore (`qa-bis\db\dopo\`, SQLite AOSP), dopo
    la stessa sessione v15, il `-shm` è **identico byte per byte nell'intestazione** a quello del Tab (`mxFrame` 0, sale a zero,
-   `0660`) e il `-wal` è lungo **0 byte**. Sul Tab, al posto di quei 0 byte, c'è il file strano (417.792 byte, firma a zero,
-   sale e checksum del WAL v14 ai byte 16–31, casuale da 4096). I byte 16–31 vengono dal WAL di prima: un file nuovo non
-   li avrebbe. Quindi sul Tab il WAL di prima **non è stato tolto** come su AOSP, ma lasciato senza firma e senza frame.
+   `0660`) e il `-wal` è lungo **0 byte**. Sul Tab, al posto di quei 0 byte, c'è il file strano: 417.792 byte, i byte 0–15 a
+   zero, ai byte 16–31 sale e checksum del WAL di prima, **i byte 32–4095 tutti a zero**, casuale da 4096. **Corretto nel
+   giro 3** (§ 13, con le misure del revisore della verifica del D-G1): del WAL di prima in quel file **restano solo i byte
+   16–31**. Il primo blocco è stato riscritto per intero (il WAL di prima, fra 32 e 4095, aveva 70 byte non nulli), e nessuno
+   dei blocchi da 64 byte da 4096 in poi si trova nel WAL di prima o nel file principale: il resto **non viene da nessun file
+   dell'archivio**. Non sono quindi i frame vecchi «senza firma». La lunghezza è **102 × 4096**, e il WAL di prima aveva
+   proprio **102 posti di frame** (420.272 = 32 + 102 × 4120): un indizio di un file preallocato sul numero dei frame, coi
+   blocchi mai scritti che sul file system cifrato si leggono come byte a caso (un'ipotesi). I byte 16–31 sono
+   l'intestazione del WAL **al momento della chiusura**: i 21 frame della v14 non erano ancora nel file principale (le
+   chiusure in sola lettura non fanno il punto di controllo, punto 5), quindi i frame della migrazione si sono aggiunti
+   **alla stessa generazione, con lo stesso sale**. Per questo un frame vero lasciato lì avrebbe quel sale, e la guardia lo
+   fermerebbe (§ 12.3).
 4. **Senza migrazione non succede** perché senza migrazione non c'è la chiusura in mezzo; e su un archivio nuovo (`onCreate`)
    la chiusura c'è, ma poi la sessione scrive (una domanda), e la prima scrittura riscrive l'intestazione all'offset 0: il WAL
    torna valido (r01, r02 del Tab). Nella sessione del D-G1 dopo la migrazione si sono solo aperte due chat: nessuna scrittura
@@ -985,8 +994,9 @@ Come l'ho provato, passo per passo:
    nessun registro del Tab). Un descrittore scambiato porterebbe nel WAL i byte di un altro file aperto in quel momento, ma
    quando Room apre e chiude l'archivio le nostre copie sono finite e i loro descrittori chiusi; e i byte 16–31 sono del WAL
    di prima, non di un altro file. Il casuale da 4096 in poi assomiglia a blocchi del file system cifrato (FBE) letti per
-   un file che non li ha mai scritti: è un'ipotesi, non una prova. Quello che conta per la correzione è provato: è il WAL di prima, SQLite non lo usa
-   (zero frame), e nessun altro file riceve i suoi byte.
+   un file che non li ha mai scritti: è un'ipotesi, non una prova. Quello che conta per la correzione è provato: SQLite
+   non usa quel file (zero frame), il `-shm` dice zero, e nessun altro file riceve i suoi byte. Chi riscrive il primo blocco
+   e da dove vengono i 101 blocchi a caso resta dentro il SQLite e il file system di Samsung (§ 12.9).
 
 Il punto preciso (la chiusura lascia il file o la riapertura lo rifà) e il perché del contenuto restano dentro il SQLite e
 il file system di Samsung, che da qui non si leggono: la `debug` nuova lo scrive nel registro (§ 12.5), e la prova sul Tab
@@ -1026,8 +1036,9 @@ Per un file che SQLite butta, `guardWalBeforeRead` si chiede se **c'è qualcosa 
      frame, mai le pagine.
 
 Se non c'è niente da perdere, la copia grezza **si tenta lo stesso** (si riusa se ce n'è già una con gli stessi byte, come
-sul Tab), una riga nel registro, e si apre; il passo 6 svuota poi il file. Se no, si ferma come prima: copia grezza e
-«rovinato».
+sul Tab), una riga nel registro, e si apre; il passo 6 svuota poi il file. **Se la copia grezza non riesce** (disco pieno),
+l'apertura va avanti lo stesso: il file non ha niente da perdere, e SQLite lo ignora (giro 3, nota 6 della verifica). Se no,
+si ferma come prima: copia grezza e «rovinato». Dal giro 3 (§ 13) anche il passo 6 guarda i frame col sale prima di svuotare.
 
 **Il perché, con le prove.** Sul Tab il `-shm` dice `mxFrame` 0 e nessuno dei 101 posti di frame del file ha il sale
 dell'intestazione o un sale ripetuto (letto con Python sui file del Tab). Sul WAL v14 di prima (`db\prima\`), invece, 21
@@ -1184,3 +1195,131 @@ Stessa base dati (Room v15) degli APK di `4681303`, che restano accanto: un `ins
   altrove, una per volta (il passo 6 toglie il caso alla sessione stessa). La rotazione non tocca le copie grezze, come prima.
 - **I `POSIX Error 9` a ogni avvio** restano (sono le chiusure delle connessioni in sola lettura sul SQLite di Samsung,
   innocue). Toglierli vorrebbe dire non leggere più in sola lettura prima di Room: non qui.
+
+## 13. Giro 3 di correzioni (13/12)
+
+Dai verbali dei due collaudi: emulatore, `qa-bis\F6b2-bis-qa-emulatore.md` (D-3, N-E, N-F, N-H, N-I); Tab S9,
+`qa-tab\F6b2-qa-tabs9.md` (N-T1, N-T3). Poi, a verifica del D-G1 finita, i punti del suo verbale
+(`qa-tab\F6b2-verifica-DG1.md`): rilievi 1 e 2, note 3, 6 e 7. Stesso ramo e stesso worktree, base `831b092`, niente push,
+nessun dispositivo. Ogni lotto Gradle è passato da `gradle-slots`, lanciato dalla cartella del worktree, con `--max-workers=2` e
+`--rerun` sui test.
+
+**Invariati** (`git diff 831b092..HEAD`): `engine/`, `engine.properties`, `core-assistant/schemas` (Room alla **v15**), i
+manifest e i permessi, `piano.md`, `STATO.md`, il `local.properties`. `AskInput(strictToolExecution = true)` è ancora nei suoi
+tre punti, non toccati. I nomi dei `@Test` nuovi stanno sotto i 50 caratteri. `DatabaseSafety.kt` e `DatabaseModule.kt` li ho
+toccati solo dopo il via dell'orchestratore, a verifica del D-G1 chiusa. Di `DatabaseModule.kt` cambia una riga: la chiamata
+del passo 6 riceve l'ora e le operazioni sui file.
+
+### 13.1 I commit
+
+| Commit | Cosa |
+|---|---|
+| `c3a5a00` | D-3 (la riga della provenienza, ripiego di P-82) e N-E / N-T1 (dalla partenza, Indietro torna alla copia) |
+| `6ae7948` | N-T3: la riga delle azioni che si apre sotto il campo fa scorrere la pagina |
+| `4e64ef2` | N-H (i tasti del foglio alti uguali) e N-I (il titolo della scheda del ramo non scende) |
+| `d6e2e9c` | D-G1: niente `TRUNCATE` su un `-wal` con frame col sale; le regole della guardia provate una per una; i sali come `Long` |
+| `b2af9d9` | N-F: un'immagine dal selettore di foto non si chiama più col suo numero |
+| questo | questo paragrafo, e nel § 12 i punti 3 del § 12.1 e il § 12.3 corretti (note 3 e 6 della verifica) |
+
+### 13.2 I punti e le loro prove
+
+| # | Punto | Cosa si è fatto | Prove |
+|---|---|---|---|
+| D-3 | «Continuata da» e «Temporanea» non si vedevano | **Ripiego di P-82.** Una riga piccola in cima alla conversazione, sopra il primo messaggio (`ChatOriginRow`, `F/chat/ChatRoute.kt`). Dice «Temporanea», «Continuata da «‹nome›»» o «Temporanea · Continuata da «‹nome›»» (lo stesso testo di `chatSubtitle`). La direzione minimale: niente card né vetro, testo `labelMedium` in `onSurfaceVariant`, al centro, col segno del ramo (o l'occhio della temporanea) da 14 dp davanti, come nella barra. Il tocco fa quello del segno del ramo: apre la chat di partenza, oppure niente se è cancellata (D-5); la riga solo «Temporanea» non si tocca. Per TalkBack la riga è l'**intestazione** della pagina (`heading()`) e si legge «‹titolo›, continuata da «‹nome›»», «‹titolo›, temporanea» oppure «‹titolo›, temporanea, continuata da «‹nome›»». Alla barra il sottotitolo non si passa più (sul Tab si sarebbe visto due volte). Il commento dice che con P-82 il sottotitolo torna lì e la riga si toglie. Il titolo in linea resta per i rami e le temporanee (D-2). | `NewChatFromHereTest`: `originRowShowsAboveTheFirstMessage` (la riga sullo schermo e sopra il primo messaggio; la descrizione e l'intestazione; il tocco apre la partenza, a partenza cancellata non apre niente), `originRowSaysTemporary`, `originRowTemporaryBranch`, `plainChatHasNoBranchMark` (estesa: nessuna riga). `branchBarFollowsTheOrigin` e `temporaryBranchSubtitle` ora trovano il testo nella riga. |
+| N-E, N-T1 | Dalla copia il segno apriva la partenza, poi Indietro usciva dall'app | **La scelta.** La chat è una rotta sola (`Routes.Home` in `PampaiRoot`) che cambia conversazione nel ViewModel; «Conversazioni» è la pagina sopra di lei. Il ritorno quindi non è una voce nuova della pila di navigazione: è un passo solo, ricordato in `ChatViewModel`. Il segno del ramo e la riga chiamano `openForkOrigin()`, che apre la partenza e ricorda (copia, partenza). Indietro lo prende un `FluidBackHandler` acceso solo quando `ChatUiState.returnsToBranch` è vero, cioè quando la chat aperta è la partenza e la copia c'è ancora (`observeConversation`). Chiama `backToBranch()`, che riapre la copia. Ogni altra apertura (il cassetto, una notifica, un chip, «Nuova chat», «Nuova chat da qui») toglie il ritorno. Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima. Con la pagina «Conversazioni» davanti, la rotta della chat è ferma e il suo Indietro è spento. | `NewChatFromHereTest.backFromTheOriginReturnsToTheCopy`: dal segno, Indietro torna alla copia e l'attività resta. Dalla riga si apre la partenza, poi un'altra chat: Indietro non riporta più alla copia. `backSkipsADeletedCopy`: con la copia cancellata intanto, Indietro esce come sempre. |
+| N-T3 | Sull'ultima risposta lunga la riga si apriva sotto il campo | Il campo è disegnato sopra la lista (l'`overlay`), quindi `bringIntoView` non basta: per la lista la parte coperta è ancora «in vista». `ChatReveal` (`F/chat/ChatReveal.kt`) conosce il bordo alto del campo, in coordinate della radice (8 dp d'aria sopra la capsula compresi), e fa scorrere la lista di quanto la riga lo supera. `rememberRevealOnOpen` sta nella risposta. Solo quando la riga passa da chiusa ad aperta (non quando torna aperta da sola dopo una rotazione), aspetta la fine dell'apertura animata, poi scorre con la molla `FluidMotion.pixels(DampingChrome, ResponseStandard)`. Con «Riduci movimento» l'apertura non è animata e lo scorrimento è un salto (`scrollBy`) al primo fotogramma utile. | `ChatRevealTest` (4, nuovo): `openedRowScrollsAboveTheComposer` (la riga si apre 40 dp sotto il campo; finita l'apertura sta sopra), `reducedMotionRowScrollsAtOnce` (sopra il campo dopo tre fotogrammi), `alreadyOpenRowDoesNotScroll`, `answerAndPageUseTheReveal`. Le prove usano una lista come quella della chat, con lo stesso `rememberRevealOnOpen`. La pagina intera, con una risposta più lunga dello schermo, non si pilota in Robolectric: le prime prove sulla pagina sono cadute in `FluidFollowBottom.jumpToEnd` con «performMeasureAndLayout called during measure layout», anche con l'orologio a mano (è il caso di `ChatPageTest.followBottomRunsOnTheScreenList`). Che la risposta e la pagina usino questi pezzi lo controlla la quarta prova sul sorgente. |
+| N-F | L'immagine allegata si chiamava «234.png» | **La causa:** PampAI chiedeva già `OpenableColumns.DISPLAY_NAME`. È il selettore di foto di Android che, per riservatezza, al posto del nome del file mette l'id e l'estensione del tipo: «234.png» per `content://media/picker/…/media/234`. Il nome vero non lo dà nessuna colonna del selettore. `AttachmentFiles.shownName` tiene `DISPLAY_NAME` quando è un nome vero. Per un Uri del selettore (`content://media/picker…`) il numero vale come nessun nome, e si usa il ripiego di sempre, «allegato» (lì anche l'ultimo pezzo dell'Uri è il numero). Gli altri fornitori restano come prima. | `AttachmentNameTest` (3, nuovo): `realNameOrTheFallback` (le regole: il numero del selettore, anche con `picker_get_content`; un nome vero dal selettore resta; fuori dal selettore «234.png» è un nome vero; senza nome il ripiego di prima), `pickerNumberIsNotTheName` e `providerNameIsTheName` (da `ChatViewModel.attach` con un fornitore finto, fino allo stato della pagina). Nel fixture il lettore degli allegati ora restituisce i byte dell'immagine: il mock rilassato di una `suspend` che dà un `ByteArray` lanciava `ClassCastException`. |
+| N-H | Al 200 % «Copia tutto» più alto di «Chiudi» | La riga dei due tasti è alta quanto il più alto (`height(IntrinsicSize.Max)`), e i tasti la riempiono (`fillMaxHeight()`). | `SelectTextSheetTest.bigTextButtonsHaveOneHeight` (al 200 %, su 320 dp): stessa altezza e stesso bordo alto. |
+| N-I | Il titolo della scheda del ramo scendeva di circa 6 px | Il segno del ramo da 16 dp, accanto alla data (`labelSmall`, riga più bassa), alzava la riga. Ora non conta in altezza: è misurato per intero e disegnato centrato sulla riga, ma per la riga è alto zero (`withoutHeight`, `F/history/AriaDrawer.kt`). | `BranchMarkTest.branchCardTitleDoesNotDrop`: il titolo della scheda del ramo sta alla stessa distanza dalla cima della scheda che nelle altre. Prima: 108 px contro 102, i 6 px del collaudo. |
+| D-G1 r. 1 | Il `TRUNCATE` dopo l'apertura non guardava i frame | `settleWalAfterOpen` chiama `hasSaltedFrames`, che legge solo il `-wal`, prima del `TRUNCATE`. Se nel file ci sono frame col sale (o se leggerli dà errore): niente `TRUNCATE`, la **copia grezza** (`rawCopyOrNull` con l'ora e le operazioni sui file di `openDatabase`) e una riga `Log.e`. Il file resta, e al prossimo avvio la guardia si ferma come per ogni WAL da proteggere, riusando la stessa copia. Se la copia non riesce, l'apertura va avanti lo stesso. Questa copia legge anche il file principale ad archivio aperto: è l'unico ramo che lo fa, ed è raro. PampAI ha un processo solo e lì tiene il lucchetto dei database; il `-shm` non si apre. Un lucchetto POSIX tolto sul file principale conta solo fra processi. Lo dice il commento. | `WalGuardRulesTest`: `frame col sale dopo l'apertura - niente TRUNCATE` (nessuna domanda a SQLite, il `-wal` intatto, la copia grezza col suo `-wal`, poi la guardia che si ferma e riusa la copia), `copia grezza fallita - niente TRUNCATE`, `file del Tab - TRUNCATE chiesto`. |
+| D-G1 r. 2 | Le prove non separavano le due regole | `WalGuardRulesTest` (12, nuovo), su file fatti a mano (`WalTestBytes`, condiviso con `WalLeftoverTest`). **Solo la regola del sale dell'intestazione:** un frame solo col sale, `-shm` a zero. **Solo quella del sale ripetuto:** i primi 4096 byte a zero (l'intestazione ha perso anche il sale, il primo frame la sua intestazione), poi due frame della stessa generazione. Poi il file del Tab in piccolo (passa); il WAL più corto di un frame (passa anche senza `-shm`); il WAL troncato a metà frame (il frame intero col sale ferma, il mezzo frame non si legge); il `-shm` con le copie diverse, il checksum sbagliato, non inizializzato o troppo corto (fermano), e con `mxFrame` 3; il `TRUNCATE` su un WAL valido di Room (non si tocca), occupato o con un errore (falso, il `-wal` intatto). **`WalGuardTest`** ha ora un `-shm` che dice zero frame, e prima di ogni fermata controlla il motivo (`assertStopsForTheFrames`): il `-shm` c'è e dice zero, e i frame hanno il sale. Le sue fermate scattano per i frame, non perché manca il `-shm`. | sopra; `WalGuardTest` (5 fermate col motivo), `WalLeftoverTest` invariata nel contenuto |
+| D-G1 n. 7 | `HashSet<List<Byte>>` | I sali sono `Long` (gli 8 byte del sale) in un `LongArray`, ordinato alla fine: 8 byte per frame, nessun oggetto per frame. Il sale dell'intestazione esce subito. | `WalGuardRulesTest.WAL grande di byte a caso` (16 MiB, 4.096 posti di frame: passa) |
+| D-G1 n. 3 e 6 | Il report | § 12.1, punto 3: le misure del revisore. I byte 32–4095 sono tutti a zero e del WAL di prima restano solo i byte 16–31; il resto non viene da nessun file dell'archivio. 102 blocchi = i 102 posti di frame del WAL di prima. I sali sono della stessa generazione, e un frame vero lasciato lì avrebbe quel sale. § 12.3: se la copia grezza non riesce, l'apertura va avanti. | — |
+
+### 13.3 Il rosso
+
+- **Davvero prima**, sul codice di `831b092`, con solo le prove nuove e `AttachmentFiles.shownName` estratta senza cambiare
+  comportamento (lotto `pampai-6b2-g3-rosso`). Sono cadute `originRowShowsAboveTheFirstMessage` («not displayed»),
+  `originRowSaysTemporary` e `originRowTemporaryBranch` (nessuna riga), `backFromTheOriginReturnsToTheCopy` (atteso 2, era 1:
+  Indietro usciva), `realNameOrTheFallback` (atteso «allegato», era «234.png») e `branchCardTitleDoesNotDrop` (108 contro 102).
+  `backSkipsADeletedCopy` è di sola copertura: verde anche prima.
+- **Cadute non per il difetto**, nello stesso lotto. Le due prove di N-T3 sulla pagina intera e le due di `attach` sono cadute
+  in `FluidFollowBottom.jumpToEnd` («performMeasureAndLayout called during measure layout»): la risposta più lunga dello
+  schermo, e la pagina vuota. Le prime le ho rifatte su una lista (`ChatRevealTest`); alle seconde ho dato una chat con un
+  messaggio. Nel lotto dopo le due di `attach` sono cadute per il mock rilassato del lettore (sopra) e per il fornitore finto
+  senza `openFile`. Sistemato nelle prove; il codice dell'app non è cambiato per questo.
+- **Le prove di funzioni nuove** (N-T3 e il rilievo 2), col metodo del § 9.3. Dopo i commit, due lotti di mutazioni
+  (`pampai-6b2-g3-mutazioni-A`, `-B`), poi i sorgenti rimessi con `git checkout`:
+
+| # | Mutazione | Lotto | Prove cadute |
+|---|---|---|---|
+| M1 | `hasSaltedFrames` senza la regola del sale dell'intestazione | A | `WalGuardRulesTest`: `un frame solo col sale dell'intestazione - ferma`, `WAL troncato a meta' di un frame`, `frame col sale dopo l'apertura - niente TRUNCATE`, `copia grezza fallita - niente TRUNCATE` |
+| M2 | `hasSaltedFrames` senza la regola del sale ripetuto | B | `WalGuardRulesTest.intestazione rovinata col suo sale - ferma` |
+| M3 | `settleWalAfterOpen` senza il controllo dei frame | B | `WalGuardRulesTest`: `frame col sale dopo l'apertura - niente TRUNCATE`, `copia grezza fallita - niente TRUNCATE` |
+| M4 | `ChatReveal.reveal` che non scorre | A | `ChatRevealTest`: `openedRowScrollsAboveTheComposer`, `reducedMotionRowScrollsAtOnce` |
+| M5 | il `FluidBackHandler` della chat sempre spento | A | `NewChatFromHereTest.backFromTheOriginReturnsToTheCopy` |
+| M6 | il segno nella scheda di nuovo in un `Box` normale | A | `BranchMarkTest.branchCardTitleDoesNotDrop` |
+| M7 | il foglio coi due tasti di prima (il codice di `831b092`) | B | **nessuna**: vedi sotto |
+
+- **N-H non è rosso in Robolectric.** Col codice di prima, al 200 % e su 320 dp, i due tasti escono alti uguali: sotto
+  Robolectric «Copia tutto» non va a capo, perché i caratteri non hanno le misure del telefono. La prova resta come guardia:
+  stessa altezza e stesso bordo alto. Che sul telefono al 200 % i due tasti siano pari è da guardare nel collaudo. Un primo
+  tentativo di M7, che toglieva solo `IntrinsicSize.Max` e lasciava `fillMaxHeight()`, faceva prendere ai tasti tutta
+  l'altezza del foglio: sono cadute le altre tre prove del foglio. Era la mutazione a essere sbagliata, non il codice; rifatta
+  col codice di prima intero.
+
+### 13.4 La suite completa
+
+Una volta, sull'ultimo commit di codice `b2af9d9`, lotto `pampai-6b2-g3-suite` dal worktree:
+`:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun :app:testDebugUnitTest --rerun
+:app:assembleDebug :app:assembleProva :app:lintVitalProva --continue --max-workers=2`, **BUILD SUCCESSFUL** in 8 min 24 s.
+Dagli XML (`D:/pampai-build/f12-6b2/<modulo>/test-results/testDebugUnitTest/`, scritti fra le 05:31 e le 05:35 UTC del 13/12,
+cioè da questo lotto):
+
+| Modulo | File XML | Prove | Fallite | Errori | Saltate |
+|---|---|---|---|---|---|
+| `core-assistant` | 144 | 1.132 | 0 | 0 | 0 |
+| `feature-assistant` | 87 | 604 | 0 | 0 | 0 |
+| `app` | 17 | 134 | 0 | 0 | 0 |
+
+- **1.870 prove, nessuna caduta**: le 1.844 del § 12.7 più 26 nuove. In `core-assistant` le 12 di `WalGuardRulesTest`. In
+  `feature-assistant` 5 in `NewChatFromHereTest`, 3 in `AttachmentNameTest`, 4 in `ChatRevealTest`, 1 in `SelectTextSheetTest`
+  e 1 in `BranchMarkTest`.
+- `assembleDebug`, `assembleProva` (con R8) e `lintVitalProva` riusciti. La guardia del dex è uguale al § 12.7:
+  `verificaMetodiDexDebug` 28.949 unità, per PampAI 11.280 (`ResearchRunner.runTranche`); `verificaMetodiDexProva` 11.016,
+  per PampAI 6.328.
+
+### 13.5 Gli APK
+
+In `D:\pampai-build\f12-6b2\consegna\`, dalla suite su `b2af9d9`. Sono firmati (`apksigner verify`: «Verifies», schema v3) con
+lo stesso certificato `825738500ce9605429ffba3c4019228f992f2c37d1b70a2230a7ce2c25637e43` delle consegne di prima:
+
+| Variante | File | SHA-256 | Pacchetto, `versionCode` |
+|---|---|---|---|
+| debug | `app-debug-b2af9d9.apk` | `4172d5a3cd76c0f4f3cfa30e1a4a947b9b9367f08cbf6ed96d94293485851103` | `dev.pampa.pampai.debug`, 11, `1.4.0` |
+| prova (R8) | `app-prova-b2af9d9.apk` | `435012b8801bb768d46f9ebb2602ad2d28cc6001b5debd69396955caea9e300e` | `dev.pampa.pampai.debug`, 11, `1.4.0-prova` |
+
+Stessa base dati (Room v15) degli APK di `44287df`, che restano accanto: un `install -r` sopra di loro tiene i dati.
+
+### 13.6 Punti aperti
+
+- **Il ripiego del D-3 resta finché non arriva P-82** (R38). Allora la riga si toglie e torna `subtitle = chatSubtitle(…)`
+  nella barra; il commento in `ChatRoute.kt` lo dice. Intanto **TalkBack legge due volte il titolo**: il titolo in linea della
+  barra («‹titolo›», un testo dell'engine che da PampAI non si può nascondere né unire) e poi la riga, che è l'intestazione
+  della pagina con la frase intera. Chi scorre per intestazioni trova la frase giusta. Il parlato vero è da sentire nel
+  collaudo (B7b).
+- **N-T3 non è provato sulla pagina intera** (Robolectric, sopra), ma su una lista uguale e coi pezzi veri. Sul telefono va
+  guardato: la riga dell'ultima risposta lunga, con la pagina non in fondo, deve finire sopra il campo, anche con la tastiera
+  aperta e con «Riduci movimento».
+- **N-F: il nome vero di una foto non c'è.** Dal selettore di foto Android non lo dà. Ora l'allegato si chiama «allegato»
+  invece di «234.png». Per avere il nome vero, «Foto» dovrebbe usare il selettore dei documenti (`OpenDocument`) invece del
+  selettore di foto: è un cambio d'uso, e non l'ho fatto. Da decidere.
+- **N-H** non è rosso in Robolectric (§ 13.3): sul telefono al 200 % va guardato.
+- **Il ritorno di N-E è di un passo solo.** Dalla partenza, se si apre il suo segno del ramo (un ramo di un ramo), il ritorno
+  diventa quello nuovo: non c'è una pila di ritorni. Con la pagina «Conversazioni» in mezzo il ritorno si perde, perché aprire
+  una chat da lì è un'apertura come le altre. Mi pare giusto così; da guardare nel collaudo.
+- **D-G1:** restano le prove A e B sul Tab (§ 12.6). Il nuovo ramo del rilievo 1 (frame col sale dopo l'apertura) sul Tab non
+  dovrebbe scattare. Se scatta, nel registro c'è la riga `Log.e` «… ha frame col sale: niente TRUNCATE, copia grezza …», e
+  l'avvio dopo si ferma su «rovinato» con la copia grezza.
+- **Restano come prima:** la nota 4 e la nota 6 della verifica 3, i file copiati senza riga se il processo muore fra i file e
+  la transazione (§ 10.10), i `POSIX Error 9` a ogni avvio (§ 12.9).
