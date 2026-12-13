@@ -55,7 +55,7 @@ class CopioneSeguitiTest {
     val raw = text(streamed(Copione.SEGUITI))
     assertEquals(ScriptedProvider.FOLLOW_UPS_TEXT, raw)
     assertTrue("un segue nel codice", "```kotlin\nval nota = \"[[segue:Dentro il codice]]\"\n```" in raw)
-    assertTrue("un segue a meta' frase", "con [[segue:Nel mezzo]] a meta'" in raw)
+    assertTrue("un segue a metà frase", "con [[segue:Nel mezzo]] a metà" in raw)
     assertEquals(
       listOf(
         "[[apri:Meteo]]", "[[segue:Fammi un esempio]]", "[[segue:E per domani?]]", "[[segue:Spiegalo più semplice]]",

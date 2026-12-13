@@ -66,6 +66,7 @@ class AnswerOrderTest {
   private val undone = mutableListOf<String>()
   private val answered = mutableListOf<Pair<String, Boolean>>()
   private val tapped = mutableListOf<AnswerChip>()
+  private var openedMemory = 0
 
   private fun show(message: Message, tip: Boolean = false) {
     val expanded = mutableStateOf<Long?>(message.id)
@@ -73,6 +74,7 @@ class AnswerOrderTest {
       onChip = { tapped += it },
       onUndoMemory = { _, id -> undone += id },
       onAnswerMemory = { _, id, accept -> answered += id to accept },
+      onOpenMemory = { openedMemory++ },
     )
     rule.setContent {
       PampaiTheme(EngineSettings()) {
@@ -122,13 +124,29 @@ class AnswerOrderTest {
     assertEquals("una card sola: le card intere non sono sotto la risposta", 0,
       rule.onAllNodes(hasText("Ricordo di prova", substring = true), useUnmergedTree = true).fetchSemanticsNodes().size)
     val read = order(rule.onRoot(useUnmergedTree = true).fetchSemanticsNode())
-    fun at(word: String) = read.indexOfFirst { word in it }.also { assertTrue("«$word» nell'albero: $read", it >= 0) }
-    assertTrue("TalkBack nello stesso ordine: $read",
-      at("Risposta di prova finita") < at("Playlist finta") && at("Playlist finta") < at(COPY_LABEL) &&
-        at(COPY_LABEL) < at("2 cambi") && at("2 cambi") < at("Apri Meteo"))
+    fun at(list: List<String>, word: String) = list.indexOfFirst { word in it }.also { assertTrue("«$word» nell'albero: $list", it >= 0) }
+    assertTrue("TalkBack nello stesso ordine (non unito): $read",
+      at(read, "Risposta di prova finita") < at(read, "Playlist finta") && at(read, "Playlist finta") < at(read, COPY_LABEL) &&
+        at(read, COPY_LABEL) < at(read, "2 cambi") && at(read, "2 cambi") < at(read, "Apri Meteo"))
+    // DC-2: verifica anche sull'albero unito (quello letto da TalkBack): «2 cambi» non e' fuso nella risposta e «Vedi» ha il contesto.
+    val bubbleMerged = rule.onNodeWithText("Risposta di prova finita", substring = true, useUnmergedTree = false).fetchSemanticsNode()
+    val bubbleText = bubbleMerged.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
+    assertTrue("la bolla risposta non deve assorbire «2 cambi»: $bubbleText", "2 cambi" !in bubbleText)
+    val cardMerged = rule.onNodeWithTag(MEMORY_CHANGES_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    val cardText = cardMerged.config.getOrNull(SemanticsProperties.Text)?.joinToString(" ") { it.text }.orEmpty()
+    assertTrue("la card ha il suo nodo semantico con «2 cambi · 1 da confermare»: $cardText", "2 cambi · 1 da confermare" in cardText)
+    val openMerged = rule.onNodeWithTag(MEMORY_CHANGES_OPEN_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    val openDesc = openMerged.config.getOrNull(SemanticsProperties.ContentDescription)?.joinToString(" ").orEmpty()
+    assertTrue("«Vedi» porta il contesto per TalkBack: $openDesc", "Vedi" in openDesc && "2 cambi" in openDesc)
+    val mergedRead = order(rule.onRoot(useUnmergedTree = false).fetchSemanticsNode())
+    assertTrue("TalkBack nello stesso ordine (unito): $mergedRead",
+      at(mergedRead, "Risposta di prova finita") < at(mergedRead, "Playlist finta") &&
+        at(mergedRead, "Playlist finta") < at(mergedRead, COPY_LABEL) &&
+        at(mergedRead, COPY_LABEL) < at(mergedRead, "2 cambi") &&
+        at(mergedRead, "2 cambi") < at(mergedRead, "Apri Meteo"))
   }
 
-  /** § 9.4.2 · «Vedi» apre il foglio con le due card intere, e i loro tasti funzionano come prima. */
+  /** § 9.4.2 + DC-1 · «Vedi» apre il foglio con le due card intere, i tasti funzionano e il tocco su una card chiude il foglio prima di aprire Ricordi. */
   @Test
   fun seeOpensTheSheetWithBothCards() {
     show(answer(listOf(remembered, asking)))
@@ -144,6 +162,11 @@ class AnswerOrderTest {
     rule.onNodeWithText(strings.undo, useUnmergedTree = true).performClick()
     rule.waitForIdle()
     assertEquals(listOf("n1"), undone)
+    // DC-1: toccare una card apre Ricordi e chiude subito il foglio.
+    rule.onNodeWithText("Ricordo di prova", substring = true, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(1, openedMemory)
+    rule.onNodeWithTag(MEMORY_CHANGES_SHEET_TAG, useUnmergedTree = true).assertDoesNotExist()
   }
 
   /** § 9.4.3 · Con una card sola, la card di oggi; senza ricordi, il consiglio del modello al suo posto. */

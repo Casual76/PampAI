@@ -23,11 +23,15 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.memory.AiMemory
+import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.db.Conversation
+import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.verify
 import java.io.File
@@ -138,13 +142,16 @@ class EmptyPageTest {
   }
 
   /**
-   * § 9.2.3 · Niente ricordi ne' titoli: con un ricordo «si chiama Luca» e una chat intitolata «Titolo di prova segreto»,
-   * l'albero della pagina vuota non li contiene; «Riprendi l'ultima chat» non dice quale.
+   * § 9.2.3 (DC-4) · Niente ricordi ne' titoli: con un ricordo reale «si chiama Luca» nella memoria e una chat intitolata
+   * «Titolo di prova segreto», l'albero della pagina vuota non li contiene; «Riprendi l'ultima chat» non dice quale.
    */
   @Test
   fun noMemoriesNorTitlesOnEmptyPage() {
     val f = fixture()
-    every { f.memory.observeMemories() } returns MutableStateFlow(null)
+    val luca = AiMemory(id = "m-luca", text = "L'utente si chiama Luca", source = AiMemorySource.chat(5L), createdAtMillis = 10L)
+    every { f.memory.observeMemories() } returns MutableStateFlow(listOf(luca))
+    coEvery { f.memory.listAiMemories() } returns listOf(luca)
+    coEvery { f.memory.list() } returns listOf(Memory(1L, luca.text, 10L, 5L, pinned = false))
     show(f)
     listOf("Luca", "Titolo di prova segreto", "Gita finta in montagna").forEach { secret ->
       assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(hasText(secret, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
@@ -197,6 +204,42 @@ class EmptyPageTest {
       checkNotNull(textOf(chip)).config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
       layouts.first().lineCount > 1
     })
+  }
+
+  /**
+   * DC-3 (D8) · Anche a testo 100 % su schermo stretto (320 dp), un suggerimento che va su 2 righe (es. «Cosa ho ascoltato
+   * di più questa settimana?») cresce oltre il pavimento 48 dp di `fluidTouchTarget` con almeno 8 dp di respiro sopra e sotto.
+   */
+  @Test
+  @Config(qualifiers = "w320dp-h740dp-xxhdpi")
+  fun suggestionsBreatheAtNormalTwoLines() {
+    rule.setContent {
+      val base = LocalDensity.current
+      CompositionLocalProvider(LocalDensity provides Density(base.density, 1f)) {
+        PampaiTheme(EngineSettings()) {
+          LazyColumn { item { EmptyGreeting(hour = 15, domains = listOf("fy"), hasLastChat = true) } }
+        }
+      }
+    }
+    rule.waitForIdle()
+    val chips = rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true).fetchSemanticsNodes()
+    var wrappedFound = false
+    chips.forEach { chip ->
+      val text = checkNotNull(textOf(chip))
+      val layouts = mutableListOf<TextLayoutResult>()
+      text.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+      val layout = layouts.first()
+      if (layout.lineCount >= 2) {
+        wrappedFound = true
+        val chipDp = chip.size.height / rule.density.density
+        val textDp = layout.size.height / rule.density.density
+        assertTrue(
+          "«${layout.layoutInput.text.text}» su ${layout.lineCount} righe a 100 %: capsula $chipDp dp, testo $textDp dp (servono >= ${textDp + 16f} dp e > 52 dp)",
+          chipDp >= textDp + 16f && chipDp > 52f,
+        )
+      }
+    }
+    assertTrue("almeno un suggerimento deve andare su 2 righe su 320 dp a 100 %", wrappedFound)
   }
 
   /** § 4 · Il tipo dei suggerimenti: «Riprendi» e' l'ultimo e ha la sua parola. */

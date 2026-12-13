@@ -276,7 +276,7 @@ class ScriptedProvider(
       append("```kotlin\n")
       append("val nota = \"[[segue:Dentro il codice]]\"\n")
       append("```\n\n")
-      append("Un paragrafo con [[segue:Nel mezzo]] a meta' frase, che non conta come suggerimento.\n\n")
+      append("Un paragrafo con [[segue:Nel mezzo]] a metà frase, che non conta come suggerimento.\n\n")
       append("Il paragrafo finale della risposta di prova.\n\n")
       append("[[apri:Meteo]]\n")
       append("[[segue:Fammi un esempio]]\n")

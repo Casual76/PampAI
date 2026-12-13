@@ -124,13 +124,17 @@ object FollowUpPolicy {
   private fun hasAddress(text: String): Boolean =
     "://" in text || "www." in text.lowercase() || "@" in text || ADDRESS.containsMatchIn(text)
 
+  private val WORD_TOKENS = Regex("""[\p{L}\p{N}]+""")
+  private val WHITESPACE = Regex("""\s+""")
+  private val DIACRITICS = Regex("""\p{M}+""")
+
   /** Minuscolo, senza accenti, parole intere separate da uno spazio. */
   private fun words(text: String): String =
-    Regex("""[\p{L}\p{N}]+""").findAll(foldAccents(text.lowercase())).joinToString(" ") { it.value }
+    WORD_TOKENS.findAll(foldAccents(text.lowercase())).joinToString(" ") { it.value }
 
   /** Per i doppioni e la domanda: senza distinguere maiuscole e spazi. */
-  private fun plain(text: String): String = text.trim().lowercase().replace(Regex("""\s+"""), " ")
+  private fun plain(text: String): String = text.trim().lowercase().replace(WHITESPACE, " ")
 
   private fun foldAccents(text: String): String =
-    Normalizer.normalize(text, Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "")
+    Normalizer.normalize(text, Normalizer.Form.NFD).replace(DIACRITICS, "")
 }

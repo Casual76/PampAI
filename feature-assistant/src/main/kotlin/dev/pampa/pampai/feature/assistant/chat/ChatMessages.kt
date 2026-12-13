@@ -45,6 +45,11 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
@@ -148,10 +153,10 @@ internal fun LazyItemScope.EmptyGreeting(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        // F6b1, giro 2, punto 10 (N-10, cattura 121): la capsula Compact e' alta 40 dp e al 200 % la riga di testo e' alta
-        // quanto lei, cosi' le lettere toccavano il bordo. L'altezza minima segue la riga: una riga piu' 10 dp sopra e sotto.
-        val line = MaterialTheme.typography.bodyMedium.lineHeight
-        val lineHeight = if (line.isSp) with(LocalDensity.current) { line.toDp() } else 20.dp
+        // F6b1, giro 2, punto 10 (N-10, cattura 121) + F6b3 D8 / DC-3: l'altezza minima della capsula segue il testo reale
+        // (una o piu' righe, a qualunque scala di testo da 100 % a 200 %), sempre con 10 dp di respiro sopra e sotto.
+        val labelStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+        val textMeasurer = rememberTextMeasurer()
         suggestions.forEach { suggestion ->
           FluidGlassButton(
             text = suggestion.label,
@@ -161,7 +166,7 @@ internal fun LazyItemScope.EmptyGreeting(
                 EmptySuggestion.ResumeLast -> onResumeLast()
               }
             },
-            modifier = Modifier.suggestionCapsule(lineHeight).testTag(SUGGESTION_TAG),
+            modifier = Modifier.suggestionCapsule(suggestion.label, labelStyle, textMeasurer).testTag(SUGGESTION_TAG),
             size = FluidGlassSize.Compact,
             grip = FluidPressGrip.YieldsToScroll,
           )
@@ -245,17 +250,34 @@ internal fun UserBubble(
 }
 
 /**
- * F12.pampai.6b3 (§ 6, D8) · Il respiro della capsula di un suggerimento della pagina vuota. Su una riga resta quello della
- * `.6b1` (N-10): la riga piu' 10 dp sopra e sotto. Su piu' righe (un suggerimento lungo al 200 %) la capsula dell'engine e'
- * alta quanto il testo e le righe toccavano il bordo: si aggiungono gli stessi 20 dp. Quanto e' alto il testo che va a capo
- * lo dicono le misure intrinseche del tasto, le stesse che il tasto usa per i suoi margini (`fluidCapsuleLabelPadding`).
+ * F12.pampai.6b3 (§ 6, D8, DC-3) · Il respiro della capsula di un suggerimento della pagina vuota. Su una riga resta quello
+ * della `.6b1` (N-10): la riga piu' 10 dp sopra e sotto. Su piu' righe — anche a testo 100 %–115 %, dove il pavimento 48 dp di
+ * `fluidTouchTarget` mascherava `minIntrinsicHeight` — misura l'altezza del paragrafo sul vincolo disponibile (e prende il
+ * massimo con `minIntrinsicHeight` quando supera i 48 dp, cosi' tiene conto anche della curva della capsula al 200 %) e
+ * aggiunge sempre [breath] (20 dp: 10 sopra e 10 sotto).
  */
-private fun Modifier.suggestionCapsule(line: androidx.compose.ui.unit.Dp, breath: androidx.compose.ui.unit.Dp = 20.dp): Modifier =
+private fun Modifier.suggestionCapsule(
+  text: String,
+  style: TextStyle,
+  measurer: TextMeasurer,
+  sidePadding: androidx.compose.ui.unit.Dp = 16.dp,
+  breath: androidx.compose.ui.unit.Dp = 20.dp,
+): Modifier =
   layout { measurable, constraints ->
-    // Una riga: il tasto e' alto quanto la sua taglia o il bersaglio del dito, se la riga e' piu' bassa.
-    val oneLine = maxOf(line, FluidGlassSize.Compact.buttonHeight, 48.dp).roundToPx()
+    val maxTextWidth = if (constraints.hasBoundedWidth) {
+      (constraints.maxWidth - 2 * sidePadding.roundToPx()).coerceAtLeast(1)
+    } else {
+      Constraints.Infinity
+    }
+    val measured = measurer.measure(
+      text = text,
+      style = style,
+      constraints = Constraints(maxWidth = maxTextWidth),
+    )
+    val touchFloor = 48.dp.roundToPx()
     val natural = if (constraints.hasBoundedWidth) measurable.minIntrinsicHeight(constraints.maxWidth) else 0
-    val wanted = if (natural > oneLine + 1) natural + breath.roundToPx() else (line + breath).roundToPx()
+    val contentHeight = maxOf(measured.size.height, if (natural > touchFloor) natural else 0)
+    val wanted = contentHeight + breath.roundToPx()
     val placeable = measurable.measure(constraints.copy(minHeight = constraints.constrainHeight(maxOf(constraints.minHeight, wanted))))
     layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
   }

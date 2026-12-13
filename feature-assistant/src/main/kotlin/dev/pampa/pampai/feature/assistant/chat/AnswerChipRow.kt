@@ -20,6 +20,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
@@ -100,7 +102,12 @@ private fun MemoryChangesCard(
 ) {
   var open by rememberSaveable(messageId) { mutableStateOf(false) }
   val label = memoryChangesLabel(notices)
-  FluidCard(modifier = Modifier.padding(vertical = 4.dp).testTag(MEMORY_CHANGES_TAG), glass = false) {
+  // DC-2: confine semantico proprio (come ModelTip), cosi' la bolla della risposta non assorbe «N cambi»
+  // e TalkBack legge la card e il pulsante «Vedi» con il contesto completo.
+  FluidCard(
+    modifier = Modifier.padding(vertical = 4.dp).testTag(MEMORY_CHANGES_TAG).semantics(mergeDescendants = true) {},
+    glass = false,
+  ) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
       Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
       FluidButton(
@@ -108,7 +115,7 @@ private fun MemoryChangesCard(
         onClick = { open = true },
         style = FluidButtonStyle.Tinted,
         size = FluidButtonSize.Small,
-        modifier = Modifier.testTag(MEMORY_CHANGES_OPEN_TAG),
+        modifier = Modifier.testTag(MEMORY_CHANGES_OPEN_TAG).semantics { contentDescription = "$MEMORY_CHANGES_OPEN, $label" },
       )
     }
   }
@@ -122,7 +129,8 @@ private fun MemoryChangesCard(
         .padding(bottom = 12.dp)
         .testTag(MEMORY_CHANGES_SHEET_TAG),
     ) {
-      MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen)
+      // DC-1: chiude il foglio prima di aprire «Ricordi», se no il foglio (sopra FluidNavHost) resta aperto sopra la nuova pagina.
+      MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen = { open = false; onOpen() })
     }
   }
 }

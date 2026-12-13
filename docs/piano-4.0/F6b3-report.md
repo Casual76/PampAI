@@ -340,3 +340,14 @@ Qui solo cosa cambia nel brief; le correzioni al brief le fa l'orchestratore.
   copioni. `local.properties` non l'ho letto né stampato.
 - La pagina vuota intera non è montata in Robolectric (regola v1, § 3.2).
 - Le build sono passate tutte da `gradle-slots`, con `--max-workers=2`, una alla volta; nessuna build è rimasta accesa.
+
+## 14. Verifica 1 sulle tappe 1–4 e correzioni (`DC-1`…`DC-4`)
+
+- **Verbale:** `docs/piano-4.0/revisioni/F6b3-verifica1-neon.md` (Gemini 4 Neon `xhigh` su `9270b50`): **0 bloccanti**, **4 da correggere** (`DC-1`…`DC-4`), 9 note; confermato anche che l'instabilità sporadica di `MemoryClassificationIntegrationTest` è preesistente (avviene alla riga 289 prima di qualunque percorso delle tappe 1–4).
+- **Correzioni applicate nel commit successivo:**
+  - **DC-1:** `MemoryChangesCard` (`AnswerChipRow.kt`) chiude il `FluidGlassSheet` (`open = false`) prima di chiamare `onOpen()`, coperto in `AnswerOrderTest.seeOpensTheSheetWithBothCards`.
+  - **DC-2:** `MemoryChangesCard` dichiara `.semantics(mergeDescendants = true) {}` sulla `FluidCard` (come `ModelTip`) e `contentDescription = "$MEMORY_CHANGES_OPEN, $label"` sul pulsante «Vedi», verificato sull'albero semantico unito in `AnswerOrderTest.belowAnswerTheOrderIsFixed`.
+  - **DC-3:** `suggestionCapsule` (`ChatMessages.kt`) usa `TextMeasurer` (con `maxOf` su `minIntrinsicHeight` sopra i 48 dp) per garantire 10 dp di respiro sopra e sotto anche quando un suggerimento va su 2 righe a testo 100 %–115 %, coperto da `EmptyPageTest.suggestionsBreatheAtNormalTwoLines` (`w320dp`, `1.0×`).
+  - **DC-4:** `EmptyPageTest.noMemoriesNorTitlesOnEmptyPage` popola un ricordo reale (`"L'utente si chiama Luca"`) in `observeMemories()`, `listAiMemories()` e `list()`.
+  - **Note chiuse (`N-1`, `N-7`, `N-8`):** valore iniziale sincrono di `ChatViewModel.connectedDomains`, singola decodifica `decodeChips(chipsJson).partition` in `ConversationsRepository.toModel`, `Regex` hoisted in `FollowUpPolicy`, accento su `"a metà frase"` in `ScriptedProvider` / `CopioneSeguitiTest`.
+- **Prove mirate `--rerun`** (`pampai-6b3-dc1-dc4-check`, `gradle-slots`, exit 0 in 323 s): **51 / 51 verdi** (`FollowUpsTest` 10, `ConversationsTreeRepositoryTest` 16, `AnswerOrderTest` 5, `EmptyPageTest` 9, `LargeTextFixesTest` 5, `LargeTextRoundTwoTest` 2, `CopioneSeguitiTest` 4; 0 fallite, 0 errori, 0 saltate). Gli APK in `D:\pampai-build\f12-6b3\consegna\` restano quelli di `c6c9af0`; prima di un eventuale collaudo su dispositivo senza passare dalla tappa 5 andranno ricostruiti su questa testa.

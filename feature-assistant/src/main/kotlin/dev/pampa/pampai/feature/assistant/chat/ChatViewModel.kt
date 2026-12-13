@@ -297,11 +297,11 @@ class ChatViewModel @Inject constructor(
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
-  /** F12.pampai.6b3 (§ 4) · I domini delle app collegate montate, per il suggerimento delle app della pagina vuota. */
+  /** F12.pampai.6b3 (§ 4, N-1) · I domini delle app collegate montate, per il suggerimento delle app della pagina vuota. */
   val connectedDomains: StateFlow<List<String>> = registryHolder.catalog
     .map { catalog -> catalog.rawSets.map { it.catalog.domain } }
     .distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), registryHolder.catalog.value.rawSets.map { it.catalog.domain })
 
   val thinkingAuto: StateFlow<Boolean> = pampaiSettings.settings
     .map { it.thinkingAuto }

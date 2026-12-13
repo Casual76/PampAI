@@ -1488,30 +1488,31 @@ class ConversationsRepository internal constructor(
 
   private fun AttachmentEntity.toModel() = Attachment(id, messageId, AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.DOCUMENT, mime, name, path, bytes)
 
-  private fun MessageEntity.toModel(attachments: List<Attachment>, version: Version?) = Message(
-    id = id,
-    conversationId = conversationId,
-    role = MessageRole.entries.firstOrNull { it.name == role } ?: MessageRole.ASSISTANT,
-    text = text,
-    chips = actionChips(chipsJson),
-    status = MessageStatus.entries.firstOrNull { it.name == status } ?: MessageStatus.DONE,
-    failureKind = failureKind?.let { name -> FailureKind.entries.firstOrNull { it.name == name } },
-    createdAtMillis = createdAtMillis,
-    mode = AskMode.entries.firstOrNull { it.name == mode } ?: AskMode.TEXT,
-    attachments = attachments,
-    parentId = parentId,
-    version = version,
-    memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
-    followUps = followUpChips(chipsJson),
-  )
+  private fun MessageEntity.toModel(attachments: List<Attachment>, version: Version?): Message {
+    val (followUps, actionOnly) = decodeChips(chipsJson).partition {
+      it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID
+    }
+    return Message(
+      id = id,
+      conversationId = conversationId,
+      role = MessageRole.entries.firstOrNull { it.name == role } ?: MessageRole.ASSISTANT,
+      text = text,
+      chips = actionOnly,
+      status = MessageStatus.entries.firstOrNull { it.name == status } ?: MessageStatus.DONE,
+      failureKind = failureKind?.let { name -> FailureKind.entries.firstOrNull { it.name == name } },
+      createdAtMillis = createdAtMillis,
+      mode = AskMode.entries.firstOrNull { it.name == mode } ?: AskMode.TEXT,
+      attachments = attachments,
+      parentId = parentId,
+      version = version,
+      memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
+      followUps = followUps,
+    )
+  }
 
   /** F12.pampai.6b3 (§ 3.4) · I chip d'azione della colonna dei chip: tutti tranne i suggerimenti di seguito. */
   private fun actionChips(raw: String?): List<AnswerChip> =
     decodeChips(raw).filterNot { it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID }
-
-  /** F12.pampai.6b3 (§ 3.4) · I suggerimenti di seguito della colonna dei chip. */
-  private fun followUpChips(raw: String?): List<AnswerChip> =
-    decodeChips(raw).filter { it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID }
 
   private fun RunEntity.toModel(): Run {
     val stored = groupsJson?.let { decodeGroups(it) }
