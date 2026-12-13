@@ -45,6 +45,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -89,6 +90,7 @@ import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.db.Attachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -117,10 +119,17 @@ import kotlin.random.Random
 @Composable
 internal fun LazyItemScope.EmptyGreeting(
   hour: Int = remember { LocalTime.now().hour },
+  /** F12.pampai.6b3 (§ 4) · I domini delle app collegate, per il terzo suggerimento. */
+  domains: List<String> = emptyList(),
+  /** F12.pampai.6b3 (§ 4) · C'e' una chat da riprendere: il quarto suggerimento, «Riprendi l'ultima chat». */
+  hasLastChat: Boolean = false,
+  onResumeLast: () -> Unit = {},
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
-  val suggestions = remember(hour) { Greetings.suggestions(Greetings.band(hour)) }
+  // F12.pampai.6b3 (§ 4, C6): due generali per l'ora, uno dalle app collegate e «Riprendi l'ultima chat», senza titoli ne'
+  // ricordi. L'ora si sceglie una volta per apertura, come la frase.
+  val suggestions = remember(hour, domains, hasLastChat) { Greetings.emptyPage(Greetings.band(hour), domains, hasLastChat) }
   Box(Modifier.fillMaxWidth().testTag(EMPTY_GREETING_TAG), contentAlignment = Alignment.Center) {
     Spacer(Modifier.fillParentMaxHeight())
     Column(Modifier.padding(bottom = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -142,12 +151,17 @@ internal fun LazyItemScope.EmptyGreeting(
         // F6b1, giro 2, punto 10 (N-10, cattura 121): la capsula Compact e' alta 40 dp e al 200 % la riga di testo e' alta
         // quanto lei, cosi' le lettere toccavano il bordo. L'altezza minima segue la riga: una riga piu' 10 dp sopra e sotto.
         val line = MaterialTheme.typography.bodyMedium.lineHeight
-        val chipHeight = if (line.isSp) with(LocalDensity.current) { line.toDp() } + 20.dp else 40.dp
+        val lineHeight = if (line.isSp) with(LocalDensity.current) { line.toDp() } else 20.dp
         suggestions.forEach { suggestion ->
           FluidGlassButton(
-            text = suggestion,
-            onClick = { onSuggestion(suggestion) },
-            modifier = Modifier.heightIn(min = chipHeight).testTag(SUGGESTION_TAG),
+            text = suggestion.label,
+            onClick = {
+              when (suggestion) {
+                is EmptySuggestion.Ask -> onSuggestion(suggestion.text)
+                EmptySuggestion.ResumeLast -> onResumeLast()
+              }
+            },
+            modifier = Modifier.suggestionCapsule(lineHeight).testTag(SUGGESTION_TAG),
             size = FluidGlassSize.Compact,
             grip = FluidPressGrip.YieldsToScroll,
           )
@@ -229,6 +243,22 @@ internal fun UserBubble(
     }),
   )
 }
+
+/**
+ * F12.pampai.6b3 (§ 6, D8) · Il respiro della capsula di un suggerimento della pagina vuota. Su una riga resta quello della
+ * `.6b1` (N-10): la riga piu' 10 dp sopra e sotto. Su piu' righe (un suggerimento lungo al 200 %) la capsula dell'engine e'
+ * alta quanto il testo e le righe toccavano il bordo: si aggiungono gli stessi 20 dp. Quanto e' alto il testo che va a capo
+ * lo dicono le misure intrinseche del tasto, le stesse che il tasto usa per i suoi margini (`fluidCapsuleLabelPadding`).
+ */
+private fun Modifier.suggestionCapsule(line: androidx.compose.ui.unit.Dp, breath: androidx.compose.ui.unit.Dp = 20.dp): Modifier =
+  layout { measurable, constraints ->
+    // Una riga: il tasto e' alto quanto la sua taglia o il bersaglio del dito, se la riga e' piu' bassa.
+    val oneLine = maxOf(line, FluidGlassSize.Compact.buttonHeight, 48.dp).roundToPx()
+    val natural = if (constraints.hasBoundedWidth) measurable.minIntrinsicHeight(constraints.maxWidth) else 0
+    val wanted = if (natural > oneLine + 1) natural + breath.roundToPx() else (line + breath).roundToPx()
+    val placeable = measurable.measure(constraints.copy(minHeight = constraints.constrainHeight(maxOf(constraints.minHeight, wanted))))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+  }
 
 /** Il tag della matita «Modifica e rinvia» sotto l'ultima domanda. */
 internal const val EDIT_QUESTION_TAG = "chat-edit-question"

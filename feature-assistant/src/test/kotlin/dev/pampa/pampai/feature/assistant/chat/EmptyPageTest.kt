@@ -1,0 +1,208 @@
+package dev.pampa.pampai.feature.assistant.chat
+
+import android.content.Context
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
+import dev.pampa.pampai.core.assistant.chat.Greetings
+import dev.pampa.pampai.core.assistant.db.Conversation
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.every
+import io.mockk.verify
+import java.io.File
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * F12.pampai.6b3 (§ 4, § 6, § 9.2.2–4) · La pagina vuota: quattro suggerimenti (due generali, uno dalle app collegate,
+ * «Riprendi l'ultima chat»), la chat da riprendere per `updatedAtMillis` anche con una fissata piu' vecchia in cima, niente
+ * ricordi ne' titoli; e D8, i suggerimenti interi al 200 %.
+ *
+ * La pagina vera con la lista vuota non si monta in Robolectric (il seguito riparte dentro la misura, `ChatPageTest`): qui si
+ * monta il suo item, [ChatEmptyPage], col `ChatViewModel` vero sopra l'archivio finto, e una prova sul sorgente controlla che
+ * la pagina lo usi.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
+class EmptyPageTest {
+
+  @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
+
+  private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+  /** Due chat salvate: la fissata, piu' vecchia, in cima alla lista (come `observeAll`), e la piu' recente sotto. */
+  private val saved = MutableStateFlow(
+    listOf(
+      ChatVmFixture.conversation(5).copy(title = "Titolo di prova segreto", pinned = true, updatedAtMillis = 10L),
+      ChatVmFixture.conversation(7).copy(title = "Gita finta in montagna", updatedAtMillis = 50L),
+    ),
+  )
+
+  private fun fixture(temporary: Boolean = false, conversationId: Long? = null, chats: MutableStateFlow<List<Conversation>> = saved) =
+    ChatVmFixture(context, conversationId = conversationId, temporary = temporary) { repo ->
+      every { repo.observeConversations() } returns chats
+    }.also { f -> every { f.runtime.selectConversation(any()) } answers { f.showConversation(firstArg()) } }
+
+  private fun show(f: ChatVmFixture, sent: MutableList<String> = mutableListOf()) {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val state by f.vm.state.collectAsState()
+        LazyColumn { item { ChatEmptyPage(f.vm, state, onSuggestion = { sent += it }) } }
+      }
+    }
+    rule.waitForIdle()
+  }
+
+  private fun suggestions(): List<String> = rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true).fetchSemanticsNodes()
+    .map { node -> textOf(node)?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty() }
+
+  private fun textOf(node: SemanticsNode): SemanticsNode? =
+    if (node.config.contains(SemanticsActions.GetTextLayoutResult)) node else node.children.firstNotNullOfOrNull { textOf(it) }
+
+  /**
+   * § 9.2.2 · Quattro suggerimenti; «Riprendi l'ultima chat» apre la piu' recente per `updatedAtMillis` (la 7), non la fissata
+   * piu' vecchia in cima alla lista (la 5); gli altri partono come domande.
+   */
+  @Test
+  fun fourSuggestionsResumeTheLatest() {
+    val f = fixture()
+    val sent = mutableListOf<String>()
+    show(f, sent)
+    val shown = suggestions()
+    assertEquals(shown.toString(), 4, shown.size)
+    assertEquals(Greetings.RESUME_LAST, shown.last())
+    assertEquals(7L, f.vm.lastChatId.value)
+    rule.onNodeWithText(Greetings.RESUME_LAST).performClick()
+    rule.waitForIdle()
+    verify { f.runtime.selectConversation(7L) }
+    verify(exactly = 0) { f.runtime.selectConversation(5L) }
+    rule.onNodeWithText(shown.first()).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(shown.first()), sent)
+  }
+
+  /** § 9.2.2 · «Riprendi» non c'e' senza chat salvate, in una chat temporanea, o se l'ultima e' quella aperta. */
+  @Test
+  fun resumeOnlyWhenThereIsAnother() {
+    assertEquals(7L, resumeTarget(7L, open = null, temporary = false))
+    assertNull("senza chat salvate", resumeTarget(null, open = null, temporary = false))
+    assertNull("e' quella aperta", resumeTarget(7L, open = 7L, temporary = false))
+    assertNull("in una temporanea", resumeTarget(7L, open = 3L, temporary = true))
+    val none = fixture(chats = MutableStateFlow(emptyList()))
+    show(none)
+    assertEquals(3, suggestions().size)
+    assertFalse(Greetings.RESUME_LAST in suggestions())
+  }
+
+  @Test
+  fun noResumeInATemporaryChat() {
+    show(fixture(temporary = true, conversationId = 9L))
+    assertEquals(3, suggestions().size)
+  }
+
+  @Test
+  fun noResumeWhenTheLatestIsOpen() {
+    show(fixture(conversationId = 7L))
+    assertEquals(3, suggestions().size)
+  }
+
+  /**
+   * § 9.2.3 · Niente ricordi ne' titoli: con un ricordo «si chiama Luca» e una chat intitolata «Titolo di prova segreto»,
+   * l'albero della pagina vuota non li contiene; «Riprendi l'ultima chat» non dice quale.
+   */
+  @Test
+  fun noMemoriesNorTitlesOnEmptyPage() {
+    val f = fixture()
+    every { f.memory.observeMemories() } returns MutableStateFlow(null)
+    show(f)
+    listOf("Luca", "Titolo di prova segreto", "Gita finta in montagna").forEach { secret ->
+      assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(hasText(secret, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    }
+  }
+
+  /** La pagina vera usa [ChatEmptyPage] per la lista vuota, e la chat da riprendere si apre con `open`. */
+  @Test
+  fun chatPageUsesTheEmptyPage() {
+    val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
+    assertTrue("item(key = \"saluto\") {" in page && "ChatEmptyPage(viewModel, state" in page)
+    assertTrue("resumeTarget(lastChat, state.conversation?.id, state.temporary)" in page)
+  }
+
+  /**
+   * § 9.2.4 (D8) · Al 200 % su 320 dp, e con la densita' di 560, ogni suggerimento ha il testo intero (nessuna ellissi, niente
+   * che sfora in altezza) e la capsula segue le righe: anche quando va a capo, almeno 8 dp sopra e sotto il testo (prima, su
+   * due o tre righe, la capsula era alta quanto il testo e le righe toccavano il bordo). In larghezza `didOverflowWidth` non
+   * dice niente qui (`LargeTextFixesTest`): il paragrafo letto dalla semantica e' largo quanto il vincolo.
+   */
+  @Test
+  @Config(qualifiers = "w320dp-h740dp-560dpi")
+  fun suggestionsWholeAtDoubleText() {
+    rule.setContent {
+      val base = LocalDensity.current
+      CompositionLocalProvider(LocalDensity provides Density(base.density, 2f)) {
+        PampaiTheme(EngineSettings()) {
+          LazyColumn { item { EmptyGreeting(hour = 15, domains = listOf("fy"), hasLastChat = true) } }
+        }
+      }
+    }
+    rule.waitForIdle()
+    val chips = rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true).fetchSemanticsNodes()
+    val expected = Greetings.emptyPage(Greetings.band(15), listOf("fy"), hasLastChat = true).map { it.label }
+    assertEquals(4, chips.size)
+    chips.forEachIndexed { i, chip ->
+      val text = checkNotNull(textOf(chip))
+      val layouts = mutableListOf<TextLayoutResult>()
+      text.config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+      val layout = layouts.first()
+      val label = expected[i]
+      assertEquals(label, layout.layoutInput.text.text)
+      assertFalse("«$label» sfora in altezza: ${layout.size}", layout.didOverflowHeight)
+      assertEquals("«$label» intero", label.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+      val room = (chip.size.height - layout.size.height) / 2f / rule.density.density
+      assertTrue("«$label» su ${layout.lineCount} righe: ${"%.1f".format(room)} dp sopra e sotto, almeno 8", room >= 8f)
+    }
+    assertTrue("almeno uno va a capo, se no la prova non dice niente", chips.any { chip ->
+      val layouts = mutableListOf<TextLayoutResult>()
+      checkNotNull(textOf(chip)).config[SemanticsActions.GetTextLayoutResult].action!!(layouts)
+      layouts.first().lineCount > 1
+    })
+  }
+
+  /** § 4 · Il tipo dei suggerimenti: «Riprendi» e' l'ultimo e ha la sua parola. */
+  @Test
+  fun resumeIsTheLastSuggestion() {
+    val page = Greetings.emptyPage(Greetings.Band.SERA, emptyList(), hasLastChat = true)
+    assertEquals(EmptySuggestion.ResumeLast, page.last())
+  }
+}

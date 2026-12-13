@@ -287,6 +287,22 @@ class ChatViewModel @Inject constructor(
     .map { catalog -> (catalog.categories + catalog.deferredCategories).map { PluginOption(it.id, it.label, it.hint) } }
     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+  /**
+   * F12.pampai.6b3 (§ 4) · L'ultima chat non temporanea **per `updatedAtMillis`**, per «Riprendi l'ultima chat» della pagina
+   * vuota. Non la prima della lista: `observeAll` mette prima le fissate. Lo stesso flusso di Room che c'e' gia', senza una
+   * query nuova, raccolto solo mentre la pagina vuota lo guarda.
+   */
+  val lastChatId: StateFlow<Long?> = conversations.observeConversations()
+    .map { list -> list.maxByOrNull { it.updatedAtMillis }?.id }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+  /** F12.pampai.6b3 (§ 4) · I domini delle app collegate montate, per il suggerimento delle app della pagina vuota. */
+  val connectedDomains: StateFlow<List<String>> = registryHolder.catalog
+    .map { catalog -> catalog.rawSets.map { it.catalog.domain } }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
   val thinkingAuto: StateFlow<Boolean> = pampaiSettings.settings
     .map { it.thinkingAuto }
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)

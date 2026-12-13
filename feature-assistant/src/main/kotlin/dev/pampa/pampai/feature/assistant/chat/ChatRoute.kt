@@ -427,6 +427,8 @@ fun ChatRoute(
         title = pageTitle,
         listState = listState,
         horizontalPadding = 24.dp,
+        // F12.pampai.6b3 (§ 6, O3, Q-2 A) · Sullo schermo grande una colonna di lettura comoda, non i 760 dp di serie.
+        contentMaxWidth = ChatReadingWidth,
         itemSpacing = 26.dp,
         // Solo il composer: barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
         extraBottomPadding = composerHeightDp,
@@ -471,7 +473,8 @@ fun ChatRoute(
               // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
               .onSizeChanged { composerHeight.intValue = it.height }
               .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
-              .fluidReadingWidth()
+              // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
+              .fluidReadingWidth(ChatReadingWidth)
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp),
           ) {
@@ -517,13 +520,11 @@ fun ChatRoute(
         }
         if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
           item(key = "saluto") {
-            EmptyGreeting(
-              onSuggestion = { suggestion ->
-                // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
-                // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
-                if (viewModel.state.value.anyBusy) composer.fill(suggestion) else scope.launch { if (viewModel.send(suggestion)) scroll.revealLatest() }
-              },
-            )
+            ChatEmptyPage(viewModel, state, onSuggestion = { suggestion ->
+              // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
+              // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
+              if (viewModel.state.value.anyBusy) composer.fill(suggestion) else scope.launch { if (viewModel.send(suggestion)) scroll.revealLatest() }
+            })
           }
         }
         state.messages.forEachIndexed { index, message ->
@@ -615,6 +616,40 @@ fun ChatRoute(
 
 /** Il tag della pagina della chat (la FluidScreen). */
 internal const val CHAT_PAGE_TAG = "chat-page"
+
+/**
+ * F12.pampai.6b3 (§ 6, O3, Q-2 A) · La colonna di lettura della chat sullo schermo grande: circa 70–75 caratteri per riga a
+ * `bodyLarge` (la colonna di serie di `FluidScreen`, 760 dp, ne faceva circa 100). La stessa per la risposta e per il campo.
+ * Sul telefono non cambia niente: la colonna e' piu' larga dello schermo.
+ */
+internal val ChatReadingWidth: Dp = 600.dp
+
+/**
+ * F12.pampai.6b3 (§ 4) · Quale chat apre «Riprendi l'ultima chat»: l'ultima per `updatedAtMillis` ([last]), se c'e', se non
+ * e' quella aperta ([open]) e se non si e' in una chat temporanea (aprirne un'altra la butterebbe senza che lo si sia scelto).
+ */
+internal fun resumeTarget(last: Long?, open: Long?, temporary: Boolean): Long? = last?.takeIf { !temporary && it != open }
+
+/**
+ * F12.pampai.6b3 (§ 4, C6) · L'item della pagina vuota: il saluto coi quattro suggerimenti. L'ultima chat e le app collegate
+ * si raccolgono solo qui, cioe' solo mentre la pagina e' vuota; nessun titolo ne' ricordo arriva fin qui.
+ */
+@Composable
+internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
+  viewModel: ChatViewModel,
+  state: ChatUiState,
+  onSuggestion: (String) -> Unit,
+) {
+  val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
+  val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
+  val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary)
+  EmptyGreeting(
+    domains = domains,
+    hasLastChat = resume != null,
+    onResumeLast = { resume?.let(viewModel::open) },
+    onSuggestion = onSuggestion,
+  )
+}
 
 /** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
 internal const val KEYBOARD_ITEM_KEY = "tastiera"
