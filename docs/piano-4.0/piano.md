@@ -319,8 +319,8 @@ e `FluidUpcomingRemindersPage` (in `engine-ui`, `FluidNotifyPages.kt:477`), `Flu
 | .5 | La trascrizione per Pampa Notes | grande (2) | .4a2, **P-36a** e P-37 (R38), la corsia di Notes | aspetta l'engine |
 | .6a | Aria, il cassetto anche sul tablet, la ricerca `engine-search` | grande (2) | .2a | **fatta** (`be0b4e0`) |
 | .6b1 | La pagina, la risposta e l'aptica | grande (2¼) | .6a, l'adozione della R36 | **fatta** (`6d16fb7`), coi ritocchi grafici del § 3.4 |
-| .6b2 | Le azioni | grande (2¼) | .6b1; P-43, P-44, P-60 (con ripieghi) | **prossima** |
-| .6b3 | La domanda e lo scorrimento | grande (2¼) | .6b2; P-45, P-63, P-46 (con ripieghi; senza P-46 i suggerimenti slittano) | dopo .6b2 |
+| .6b2 | Le azioni | grande (2¾) | .6b1; P-43, P-44, P-60 (con ripieghi) | **fatta** (`41ccf92`), con la `.6b2-bis` («Nuova chat da qui», Room **v15**) |
+| .6b3 | La domanda e lo scorrimento | grande (2¼) | .6b2; P-45, P-63, P-46 (con ripieghi; senza P-46 i suggerimenti slittano) | **prossima** |
 | .6c | Il campo | grande (2) | .6b3; P-06, P-07 (consegnate) | dopo .6b3 |
 | .7a | Ricevute semplici, fonti apribili e le fonti del web | grande (2) | .20a; P-41 (R38) per Groq | onda 4 |
 | .7b | Le schede intelligenti, e «Oggi» | grande (4) | .7a, **P-03**, i campi nei tool delle app | onda 4 (un dominio alla volta) |
@@ -1273,7 +1273,7 @@ Per questo H1 diventa una sottofase.
 |---|---|---|
 | **1 · Fondamenta** | .1 → .3 (**fatte**) | la scelta 2 A; tutte e due toccano l'avvio dei dati e il database |
 | **2 · Il servizio per le app** | .4a1 → .4a2 → .4b → .4c → .4d, .19 (**fatte**); .5 quando c'è P-36a | Archive aspettava .4b, la tastiera .4c, Mail .4d |
-| **3 · La chat moderna** | .2a, .6a, .6b1 (**fatte**) → **.6b2 → .6b3 → .6c → .8a → .26 → .8b → .20a** | la chat deve sembrare curata quanto le altre prima di tutto il resto; il pop-up, la voce dal vivo e «Hey Aria» subito dopo il campo (DC-22…DC-24); la .20a mentre l'engine prepara la R38 (DC-6) |
+| **3 · La chat moderna** | .2a, .6a, .6b1, .6b2 (**fatte**) → **.6b3 → .6c → .8a → .26 → .8b → .20a** | la chat deve sembrare curata quanto le altre prima di tutto il resto; il pop-up, la voce dal vivo e «Hey Aria» subito dopo il campo (DC-22…DC-24); la .20a mentre l'engine prepara la R38 (DC-6) |
 | **4 · Le capacità della R38** | **.5 + .27c** (corsia 2) → **.27a** (corsia 3) → **.27b**; **.28** coi pacchetti 10 e 13 | le altre app (Notes, MyCloud Gallery, Fluid Keyboard) aspettano PampAI; si seguono le corsie dell'engine |
 | **5 · Il telefono e la memoria** | **.7a → .7b** (con «Oggi»), **.20b → .20c** | DC-5: il telefono e le app Pampa salgono; la .20c quando c'è P-64 |
 | **6 · Vedere le cose** | **.21a → .21b**; **.25** appena ci sono P-33 e P-35 | i grafici aspettano P-42, le pagine interattive P-54 con le prove passate |
@@ -1568,3 +1568,8 @@ Il testo delle domande, com'era:
   («Hey Aria», spento di serie); la .26 passa subito dopo la .8a con P-65 anticipata; il «modo Aria» di Fluid Keyboard
   si concorda col suo thread. Nuove P-78 (il fascio di luce e la Perla), P-79 (la parola d'attivazione) e P-80 (la tastiera
   nel pop-up, con K-13: il contratto comune per la tastiera vestita da ogni app).
+- **13/12, la .6b2 su `main`** (`41ccf92`) con la `.6b2-bis` («Nuova chat da qui»): Room passa a **v15**, quindi il prossimo
+  cambio di schema prende la **v16**. Sul Tab S9 il collaudo ha trovato **D-G1**: dopo una migrazione il SQLite di Samsung
+  lascia un `-wal` senza firma e la guardia della `.1a` bloccava l'avvio. È corretto per tutte le migrazioni, e la riprova
+  sul Tab è passata. Nuove P-81 (il gonfiore dell'ancora del menu) e P-82 (il sottotitolo col titolo in linea, per
+  «Continuata da» e «Temporanea»; intanto c'è una riga in cima alla conversazione).
