@@ -64,17 +64,18 @@ class UtilityChatsEngineTest {
     assertTrue(h.conversations.observeConversations().first().isEmpty())
   }
 
-  @Test fun modelTorchTurnSkipsTitleThenPromotes() = runBlocking {
+  @Test fun modelBatteryTurnSkipsTitleThenPromotes() = runBlocking {
     val h = HistoryHarness(context, database("utility-model.db"), scope)
-    val cid = h.conversations.createConversation("puoi accendere un attimo la torcia?", 1_000L)
+    val cid = h.conversations.createConversation("quanta batteria mi resta?", 1_000L)
     h.streamHandler = { req ->
-      if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("Fatto, torcia accesa."), HistoryHarness.finish())
-      else HistoryHarness.toolCall("torcia", """{"stato":"on"}""")
+      if (req.messages.last() is Message.ToolResult) listOf(HistoryHarness.text("La batteria e' all'80%."), HistoryHarness.finish())
+      else HistoryHarness.toolCall("batteria", "{}")
     }
-    assertNotNull(h.ask(cid, "puoi accendere un attimo la torcia?").answer)
+    assertNotNull(h.ask(cid, "quanta batteria mi resta?").answer)
     h.settle()
     val run = h.conversations.observeRuns(cid).first().single()
-    assertEquals(listOf("torcia"), run.tools.map { it.name })
+    assertEquals(listOf("batteria"), run.tools.map { it.name })
+    assertTrue("lo strumento effimero e' riuscito davvero (R-4)", run.tools.single().ok)
     assertTrue(h.conversations.isUtilityOnly(cid))
     assertTrue(h.conversations.observeConversations().first().isEmpty())
     assertEquals(0, h.titleCalls())
@@ -89,8 +90,8 @@ class UtilityChatsEngineTest {
     assertEquals(cid, h.conversations.latest()?.id)
     assertEquals(1, h.titleCalls())
     assertEquals("Titolo di prova", h.conversations.conversation(cid)!!.title)
-    assertEquals("puoi accendere un attimo la torcia?", h.conversations.observeMessages(cid).first().first().text)
-    assertEquals(setOf(cid), h.conversations.search("torcia").map { it.conversationId }.toSet())
+    assertEquals("quanta batteria mi resta?", h.conversations.observeMessages(cid).first().first().text)
+    assertEquals(setOf(cid), h.conversations.search("batteria").map { it.conversationId }.toSet())
   }
 
   @Test fun normalQuestionGetsTitleAsBefore() = runBlocking {
@@ -126,7 +127,8 @@ class UtilityChatsEngineTest {
       voiceConfirmation = mockk(relaxed = true),
     )
     try {
-      // Crea le chat dopo l'init del runtime così la pulizia d'avvio gira su DB vuoto.
+      // Lascia chiudere la pulizia d'avvio di `init` sul DB vuoto prima di creare le chat di prova (N2-1).
+      kotlinx.coroutines.delay(50)
       val inFlight = h.conversations.createConversation("timer 5 min", 1_000L)
       val abandoned = h.conversations.createConversation("che ore sono", 1_000L)
       assertNotNull(h.ask(inFlight, "che ore sono?").answer)
