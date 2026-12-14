@@ -321,4 +321,32 @@ class AssistWritingToolsTest {
   private companion object {
     const val NOTES = "dev.pampa.pampanotes"
   }
+
+  /**
+   * F12.pampai.20a (PA-21) · Negli strumenti di scrittura della tastiera (riscrivi, traduci, riassumi) e nella pulizia della
+   * dettatura non entrano ne' la base corta di Aria ne' `soul.md`: solo il preambolo minimale e le regole dell'engine.
+   */
+  @Test
+  fun writingToolsCarryNoBaseOrSoul() {
+    model.stream = { listOf(FakeModel.text("Testo sistemato."), FakeModel.finish()) }
+    val r1 = call("assist_ask", """{"protocol":5,"history":"none","task":{"kind":"rewrite","style":"proofread","input":"Ciao, questo e un testo."},"tools":"none","lang":"it","timeoutMillis":20000}""")
+    assertEquals("done", events(r1.str("requestId")!!).last().str("type"))
+    val r2 = call("assist_ask", """{"protocol":5,"history":"none","task":{"kind":"translate","targetLang":"en","input":"Buongiorno, come stai oggi?"},"tools":"none","lang":"it","timeoutMillis":20000}""")
+    assertEquals("done", events(r2.str("requestId")!!).last().str("type"))
+    WritingGate.caller = NOTES
+    val r3 = call("assist_ask", """{"protocol":5,"history":"none","task":{"kind":"summarize","style":"summary","input":"Primo punto lungo. Secondo punto importante."},"tools":"none","lang":"it","timeoutMillis":20000}""")
+    assertEquals("done", events(r3.str("requestId")!!).last().str("type"))
+    WritingGate.caller = AiAssistPolicy.KeyboardPackage
+    val opId = AiAssistDictation.newOpId()
+    val r4 = call("dictate", """{"protocol":5,"opId":"$opId","history":"none","lang":"it","dictate":{"language":"it","style":"clean","text":"ehm domani parto"}}""")
+    assertEquals("done", events(r4.str("requestId")!!).last().str("type"))
+    assertEquals(4, model.requests.size)
+    val baseApp = dev.pampa.pampai.core.assistant.personality.AriaPersonalityResources.externalAppBasePrompt()
+    for (i in 0..3) {
+      val sent = model.requests[i].messages.joinToString("\n") { it.toString() }
+      assertFalse("niente base corta ($i)", sent.contains(baseApp))
+      assertFalse("niente soul.md ($i)", sent.contains(dev.pampa.pampai.core.assistant.prompt.PromptBuilder.SOUL_HEADER))
+      assertFalse("niente sezioni della personalita' ($i)", sent.contains("## Il mio carattere"))
+    }
+  }
 }

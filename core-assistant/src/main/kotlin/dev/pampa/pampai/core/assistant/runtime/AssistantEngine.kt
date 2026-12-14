@@ -71,6 +71,9 @@ import dev.pampa.pampai.core.assistant.memory.MemoryProvenance
 import dev.pampa.pampai.core.assistant.memory.MemoryRoomSync
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
+import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
+import dev.pampa.pampai.core.assistant.personality.PersonalityText
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.prompt.PreRouter
 import dev.pampa.pampai.core.assistant.prompt.PromptBuilder
@@ -200,7 +203,19 @@ class AssistantEngine @Inject constructor(
   private val variant: PampaiVariant = PampaiVariant.Release,
   /** Estrattore dopo-turno della memoria sul modello del router protetto da FreeOnlyGuard (F12.pampai.3). */
   private val extractorFactory: MemoryExtractorFactory = MemoryExtractorFactory(providers, settingsStore, freeOnly, usage),
+  /**
+   * F12.pampai.20a · La personalita' di Aria (`soul.md`): nel prompt di sistema dopo la base, e la cassaforte di
+   * `aggiorna_personalita`. Nelle prove di serie una in memoria col testo di partenza.
+   */
+  val personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
 ) {
+
+  /**
+   * F12.pampai.20a · La versione del prompt e l'impronta di `soul.md` dell'ultima domanda (`20a.1·3f9c0a1b2c3d`), per la
+   * diagnostica (.15): dice quale prompt e quale personalita' c'erano senza scriverne il testo. Niente Room.
+   */
+  @Volatile var promptStamp: String? = null
+    private set
 
   internal fun screenNote(request: AssistantRequest): String? = screenNoteOf(screen.current, request) { pkg ->
     pkg?.let { runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(it, 0)).toString() }.getOrNull() }
@@ -717,6 +732,10 @@ class AssistantEngine @Inject constructor(
       locked = run.locked,
       fromExternalApp = request.fromExternalApp,
       untrustedInput = isShareUnconfirmed,
+      // F12.pampai.20a: `aggiorna_personalita` scrive nella cassaforte e mette la card sul messaggio della risposta.
+      personality = personality,
+      messageId = begun.messageId,
+      rewrite = request.rewrite != null,
     )
     run.traced = toolContext
 
@@ -775,6 +794,12 @@ class AssistantEngine @Inject constructor(
         })
     }
     val followUpsEnabled = followUpsBefore(request.surface, request.mode)
+    // F12.pampai.20a: `soul.md` dopo la base; mai per un'altra app (PA-21); da bloccato solo «Il mio carattere» (le altre
+    // sezioni possono parlare dell'utente, e chi parla potrebbe non essere lui).
+    val external = request.fromExternalApp || request.surface == Surface.ASSIST
+    val soul = if (external) "" else personality.currentSoulForPrompt().let { if (locked) PersonalityText.characterOnly(it) else it }
+    val temporaryChat = stored?.temporary == true || request.temporary
+    promptStamp = PromptBuilder.PROMPT_VERSION + "·" + PromptBuilder.promptFingerprint(soul)
     // F12.pampai.2a: il prompt di sistema resta fermo per tutta la conversazione; l'ora, lo schermo, gli allegati, le
     // categorie e gli strumenti aperti, il titolo, il plugin, la chat temporanea, il telefono bloccato e i ricordi vanno
     // nel contesto in coda alla domanda (`AskInput.turnContext`), i ricordi per ultimi.
@@ -807,6 +832,9 @@ class AssistantEngine @Inject constructor(
       followUps = followUpsEnabled,
       // F12.pampai.6c (C7): la pillola «Cerca sul web», solo in coda.
       forceWebSearch = request.forceWebSearch,
+      // F12.pampai.20a: la personalita' e la riga del suo strumento (mai da bloccato, in una temporanea o da un'altra app).
+      soulBlock = soul,
+      personalityTool = !external && !locked && !temporaryChat,
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
@@ -1703,6 +1731,9 @@ class AssistantEngine @Inject constructor(
       loadedTools = conversation.loadedTools.toList(),
       // F12.pampai.6b3 (tappa 8, § 3.3, § 3.5): lo stesso valore della domanda vera, cosi' l'anello conta la stessa riga.
       followUps = followUpsEnabled,
+      // F12.pampai.20a: la stessa personalita' e la stessa riga dello strumento della domanda vera, per la stessa stima.
+      soulBlock = personality.currentSoulForPrompt(),
+      personalityTool = stored?.temporary != true,
     )
     val pre = PreRouter(catalog.preRules).decide("", settings.actionsEnabled, attachments.isNotEmpty())
     val skipRouter = requestRegistry.searchable
