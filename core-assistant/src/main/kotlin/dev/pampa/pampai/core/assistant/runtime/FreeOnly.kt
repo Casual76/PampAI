@@ -184,14 +184,23 @@ class FreeOnlyGuard internal constructor(
     return FreeOnly.blocksStt(current, provider, model, cat)
   }
 
-  /** Lo stesso [ready], col client di OpenRouter avvolto dal limite (gli altri servizi restano com'erano). */
-  fun wrap(ready: ReadyProvider): ReadyProvider =
+  /**
+   * Lo stesso [ready], col client di OpenRouter avvolto dal limite (gli altri servizi restano com'erano).
+   * [built] sono le impostazioni con cui [ready] e' stato costruito (`ProviderFactory.build`): servono a distinguere
+   * un vero cambio `freeOnly` sulle riserve montate da un `selection_changed` causato da revoca chiave o cambio di
+   * `openRouterDataPolicy`/`openRouterRouting` con riserve dormienti nel DataStore (R38 verifica 1, R-1).
+   */
+  fun wrap(ready: ReadyProvider, built: AiSettings? = null): ReadyProvider =
     if (ready.provider.id != ProviderId.OPENROUTER || ready.provider is Guarded) ready
-    else ready.copy(provider = Guarded(ready.provider, ready.catalogue))
+    else ready.copy(provider = Guarded(ready.provider, ready.catalogue, built))
 
   private class AttemptBlocked(val refusal: AiError.RateLimited) : CancellationException(refusal.message)
 
-  private inner class Guarded(private val inner: ChatProvider, private val catalogue: ModelCatalogue?) : ChatProvider by inner {
+  private inner class Guarded(
+    private val inner: ChatProvider,
+    private val catalogue: ModelCatalogue?,
+    private val built: AiSettings?,
+  ) : ChatProvider by inner {
     private suspend fun effectiveCatalogue(): ModelCatalogue? = catalogue ?: this@FreeOnlyGuard.catalogue(inner.id)
 
     private suspend fun check(request: ChatRequest) {
@@ -232,20 +241,26 @@ class FreeOnlyGuard internal constructor(
     }
 
     /**
-     * R38 (P-37 / P-85): se `freeOnly` si accende a runtime su un client OpenRouter gia' costruito con riserve a
-     * pagamento, `ProviderFactory.DispatchCheck` ferma la chiamata prima di `beforeAttempt` con
-     * `ProviderAdmissionDenied("selection_changed")`. Traduciamo in rifiuto «Solo modelli gratuiti» solo quel caso,
-     * lasciando intatti i dinieghi di `RuntimeBudgetCoordinator` (`FREE_ONLY`, ecc.) e gli altri cambi selezione.
+     * R38 (P-37 / P-85, verifica 1 R-1): se `freeOnly` si accende a runtime su un client OpenRouter costruito con
+     * riserve a pagamento, `ProviderFactory.DispatchCheck` ferma la chiamata prima di `beforeAttempt` con
+     * `ProviderAdmissionDenied("selection_changed")`. Traduciamo in rifiuto «Solo modelli gratuiti» solo quando la
+     * richiesta stessa e' ora vietata oppure quando `freeOnly` e' passato da spento ad acceso sulle riserve effettivamente
+     * montate in `built` (`built.openRouterFallbacks`), preservando sempre la barriera `CancellationException` in caso di
+     * revoca chiave, cambio `openRouterDataPolicy`/`openRouterRouting` o dinieghi di `RuntimeBudgetCoordinator`.
      */
     private suspend fun handleAdmissionDenied(e: ProviderAdmissionDenied, request: ChatRequest): Nothing {
       if (e.reason != "selection_changed") throw e
       val cat = effectiveCatalogue()
       val current = settings()
+      FreeOnly.blocks(current, inner.id, request, cat)?.let { throw FreeOnly.refusal(it, clock()) }
+      val fallbackUpgrade = current.modelStyle.freeOnly && (built == null || !built.modelStyle.freeOnly)
+      if (!fallbackUpgrade) throw e
+      val mountedFallbacks = built?.openRouterFallbacks ?: current.openRouterFallbacks
       val reason = FreeOnly.blocksAttempt(
         current,
         inner.id,
         request.model,
-        current.openRouterFallbacks,
+        mountedFallbacks,
         request.webSearch,
         cat,
       ) ?: throw e

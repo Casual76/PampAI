@@ -402,8 +402,8 @@ internal fun AssistFileChatScreen(
 /**
  * Un turno, allineato alla chat (F12.pampai.6b1, § 8; F12.pampai.6b3, § 1.6): sopra, piccolo, da dove viene la domanda
  * («Da <app>» o «In PampAI»); la domanda nella stessa bolla della chat ([FluidUserBubble] con [AriaQuestion], senza
- * Markdown ne' link); la risposta a tutta larghezza senza card, **in testo semplice** (promessa 6: niente link attivi);
- * sotto, in rosso, l'esito se non e' riuscito.
+ * Markdown ne' link); la risposta a tutta larghezza senza card, in Markdown senza link attivi (R38 P-43, promessa 6:
+ * niente link ne' risorse remote); sotto, in rosso, l'esito se non e' riuscito.
  */
 @Composable
 private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {

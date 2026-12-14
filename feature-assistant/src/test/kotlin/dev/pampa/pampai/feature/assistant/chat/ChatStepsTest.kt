@@ -167,6 +167,8 @@ class ChatStepsTest {
       assertEquals(AiStatusPhrases.finished(AiStatusPhrases.thinking(AiStatusPhrases.firstThinking(run.messageId.hashCode()), "it"), "it"), thought)
       assertTrue("meteo al passato italiano: «$weather»", weather.startsWith("Ho ") && !weather.endsWith("…"))
       assertTrue("voti al passato italiano: «$grades»", grades.startsWith("Ho ") && !grades.endsWith("…"))
+      val custom = ChatSteps.done(AiStatusStep(AiStatusPhrases.KindTool, "Groq era al limite: passo a Gemini…", icon = AiStatusPhrases.IconTool))
+      assertEquals("Groq era al limite: passo a Gemini", custom.line)
     } finally {
       Locale.setDefault(before)
     }

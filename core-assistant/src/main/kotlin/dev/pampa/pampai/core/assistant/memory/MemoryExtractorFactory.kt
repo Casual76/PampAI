@@ -67,8 +67,9 @@ class MemoryExtractorFactory @Inject constructor(
   ): MemoryExtractorTarget? {
     val base = preferred ?: providers.ordered(ProviderFactory.Kind.CHAT).firstOrNull() ?: return null
     val settings = settingsStore.current()
-    val clean = providers.build(base.provider.id, settings.copy(openRouterFallbacks = emptyList())) ?: base
-    val guarded = freeOnly.wrap(clean)
+    val plain = settings.copy(openRouterFallbacks = emptyList())
+    val builtProvider = providers.build(base.provider.id, plain)
+    val guarded = if (builtProvider != null) freeOnly.wrap(builtProvider, built = plain) else freeOnly.wrap(base, built = settings)
     val routerModel = guarded.model(ModelTier.ROUTER)
     val extractor = AiMemoryExtractor(
       provider = ExtractorShield(guarded.provider, gate),

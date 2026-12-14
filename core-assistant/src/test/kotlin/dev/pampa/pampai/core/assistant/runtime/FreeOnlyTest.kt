@@ -475,6 +475,61 @@ class FreeOnlyTest {
     }
   }
 
+  /** R38 verifica 1 (R-1) · Cambio openRouterDataPolicy con fallback dormiente in DataStore resta ProviderAdmissionDenied. */
+  @Test fun dataPolicyChangeWithDormantFallbackStaysDenied() = runBlocking {
+    World(freeOnly = true).use { w ->
+      w.settings.setOpenRouterFallbacks(listOf(PAID))
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val built = w.settings.current().copy(openRouterFallbacks = emptyList())
+      val ready = w.factory.build(ProviderId.OPENROUTER, built)!!
+      val wrapped = guard.wrap(ready, built = built)
+
+      w.settings.setOpenRouterDataPolicy(dev.antigravity.fluidengine.ai.keys.OpenRouterDataPolicy.DENY)
+
+      val completeErr = runCatching {
+        wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
+      }.exceptionOrNull()
+      assertTrue("deve restare ProviderAdmissionDenied(selection_changed), avuto: $completeErr",
+        completeErr is ProviderAdmissionDenied && completeErr.reason == "selection_changed")
+
+      val streamErr = runCatching {
+        wrapped.provider.stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao")))))).toList()
+      }.exceptionOrNull()
+      assertTrue("stream deve restare ProviderAdmissionDenied(selection_changed), avuto: $streamErr",
+        streamErr is ProviderAdmissionDenied && streamErr.reason == "selection_changed")
+
+      assertEquals("nessun POST HTTP dopo cambio politica dati", emptyList<JsonObject>(), w.net.bodies.toList())
+    }
+  }
+
+  /** R38 verifica 1 (R-1) · freeOnly acceso e fallback svuotati dopo build() usa i fallback montati in built. */
+  @Test fun clearedFallbackAfterBuildStillGivesFreeCap() = runBlocking {
+    World(freeOnly = false).use { w ->
+      w.settings.setOpenRouterFallbacks(listOf(PAID))
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val built = w.settings.current()
+      val ready = w.factory.build(ProviderId.OPENROUTER, built)!!
+      val wrapped = guard.wrap(ready, built = built)
+
+      w.settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+      w.settings.setOpenRouterFallbacks(emptyList())
+
+      val completeErr = runCatching {
+        wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("titolo"))))))
+      }.exceptionOrNull()
+      assertTrue("complete deve dare freeModelCap sui fallback montati in built: $completeErr",
+        completeErr is AiError.RateLimited && completeErr.freeModelCap)
+
+      val streamErr = runCatching {
+        wrapped.provider.stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("step 2")))))).toList()
+      }.exceptionOrNull()
+      assertTrue("stream deve dare freeModelCap sui fallback montati in built: $streamErr",
+        streamErr is AiError.RateLimited && streamErr.freeModelCap)
+
+      assertEquals("nessun POST HTTP con fallback montato a pagamento", emptyList<JsonObject>(), w.net.bodies.toList())
+    }
+  }
+
   @Test fun `C3 caso inverso - spegnere freeOnly dopo un catalogo senza gratuiti non trattiene NoFreeModels al turno successivo`() = runBlocking {
     val paidOnly = ModelCatalogue(listOf(
       ModelInfo(PAID, "Solo a pagamento", ModelKind.CHAT, contextWindow = 128_000, pricePromptPerM = 3.0, priceCompletionPerM = 15.0),

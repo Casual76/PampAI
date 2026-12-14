@@ -1389,16 +1389,19 @@ class AssistantEngine @Inject constructor(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
-  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map(freeOnly::wrap)
+  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map { (ready, built) ->
+    freeOnly.wrap(ready, built = built)
+  }
 
   private suspend fun chosenProviders(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
-  ): List<ReadyProvider> {
+  ): List<Pair<ReadyProvider, dev.antigravity.fluidengine.ai.keys.AiSettings>> {
     request.modelPolicy?.let { policy ->
-      val chosen = providers.build(policy.identity.provider, settings.copy(openRouterFallbacks = emptyList())) ?: throw AssistantFailure(FailureKind.NO_KEYS, null)
-      return listOf(chosen.pinTo(policy.identity))
+      val plain = settings.copy(openRouterFallbacks = emptyList())
+      val chosen = providers.build(policy.identity.provider, plain) ?: throw AssistantFailure(FailureKind.NO_KEYS, null)
+      return listOf(chosen.pinTo(policy.identity) to plain)
     }
     val override = request.override
     if (override != null) {
@@ -1406,10 +1409,10 @@ class AssistantEngine @Inject constructor(
       val chosen = providers.build(override.provider, settings)
       if (chosen != null) {
         val ready = chosen.copy(chatModel = override.chatModel ?: chosen.chatModel, deepModel = override.chatModel ?: chosen.chatModel, classifierModel = override.chatModel ?: chosen.chatModel)
-        return listOf(ready)
+        return listOf(ready to settings)
       }
     }
-    return preferReader(providers.ordered(ProviderFactory.Kind.CHAT), attachments)
+    return preferReader(providers.ordered(ProviderFactory.Kind.CHAT), attachments).map { it to settings }
   }
 
   /**

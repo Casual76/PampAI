@@ -93,17 +93,19 @@ internal fun modelBrand(model: String): AriaBrand? {
   }
 }
 
+private fun AriaBrand.tintFilter(): ColorFilter? = when (this) {
+  AriaBrand.Groq -> ColorFilter.tint(Color(0xFFE44823))
+  else -> null
+}
+
+private fun AriaBrand.tileSurface(): Color = if (this == AriaBrand.OpenRouter) Color(0xFF202629) else Color.White
+
 /** Il testo vicino dà sempre il nome. Queste immagini non aggiungono fermate a TalkBack. */
 @Composable
 internal fun BrandMark(brand: AriaBrand, size: Dp = 34.dp) {
-  val ink = when (brand) {
-    AriaBrand.Groq -> ColorFilter.tint(Color(0xFFE44823))
-    else -> null
-  }
-  val surface = if (brand == AriaBrand.OpenRouter) Color(0xFF202629) else Color.White
   Box(Modifier.size(size).testTag("aria-brand-" + brand.name)
-    .background(surface, ContinuousCornerShape(size * 0.32f)), contentAlignment = Alignment.Center) {
-    Image(painterResource(brand.image), null, Modifier.size(size * .74f), colorFilter = ink)
+    .background(brand.tileSurface(), ContinuousCornerShape(size * 0.32f)), contentAlignment = Alignment.Center) {
+    Image(painterResource(brand.image), null, Modifier.size(size * .74f), colorFilter = brand.tintFilter())
   }
 }
 
@@ -119,16 +121,11 @@ internal fun ModelMark(id: ExactModel?, size: Dp = 34.dp) {
  */
 @Composable
 internal fun BrandTileFill(brand: AriaBrand) {
-  val ink = when (brand) {
-    AriaBrand.Groq -> ColorFilter.tint(Color(0xFFE44823))
-    else -> null
-  }
-  val surface = if (brand == AriaBrand.OpenRouter) Color(0xFF202629) else Color.White
   Box(
-    Modifier.fillMaxSize().background(surface).testTag("aria-brand-" + brand.name),
+    Modifier.fillMaxSize().background(brand.tileSurface()).testTag("aria-brand-" + brand.name),
     contentAlignment = Alignment.Center,
   ) {
-    Image(painterResource(brand.image), contentDescription = null, modifier = Modifier.fillMaxSize(0.74f), colorFilter = ink)
+    Image(painterResource(brand.image), contentDescription = null, modifier = Modifier.fillMaxSize(0.74f), colorFilter = brand.tintFilter())
   }
 }
 
