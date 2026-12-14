@@ -16,17 +16,17 @@ object ResearchQuestionPlanner {
   }
   private fun refusal(question: String): Refusal {
     if (onlyProvidedContent(question)) return Refusal(profile = true, all = true)
-    val text = question.lowercase()
+    val text = question.lowercase().replace('’', '\'').replace('‘', '\'').replace('`', '\'')
     val directives = (Regex("\\b(?:(?:non|senza)\\s+(?:(?:devi|puoi|dovresti|voglio(?:\\s+che(?:\\s+tu)?)?)\\s+)?(?:consultare|consultate|consulti|usare|usate|usi|utilizzare|utilizzi|leggere|accedere|recuperare|attingere|guardare|guardi|controllare|controlli|aprire|toccare|tocchi)|ignora|escludi|lascia (?:stare|perdere)|(?:do not|don't|without)\\s+(?:use|consult|read|access))\\b[^.;!?\\n]{0,150}")
       .findAll(text).map { it.value.split(Regex("\\b(ma|invece|but|instead)\\b"), limit = 2).first() }.toList() +
       // «senza dati privati», «senza il registro»: il rifiuto senza verbo.
-      Regex("\\bsenza\\s+(?:(?:i|il|le|la|lo|gli|l')\\s*)?(?:(?:miei|mie|mio|mia)\\s+)?(?:dati personali|dati privati|fonti|app collegate|classeviva|registro|fluidify|spotify|profilo|memoria|memorie)\\b")
+      Regex("\\bsenza\\s+(?:(?:i|il|le|la|lo|gli|l')\\s*)?(?:(?:miei|mie|mio|mia)\\s+)?(?:dati personali|dati privati|dati scolastici|fonti|app collegate|classeviva|registro|fluidify|spotify|profilo|memoria|memorie)\\b")
         .findAll(text).map { it.value }.toList())
     val all = directives.any { Regex("\\b(fonti|app collegate|dati personali|dati privati|conoscenza personale|connected sources|private data)\\b").containsMatchIn(it) }
     val profile = all || directives.any { Regex("\\b(profilo|memoria|memorie|profile|memory)\\b").containsMatchIn(it) }
     val domains = buildSet {
-      // «Ignora il registro», «non guardare il registro elettronico»: il registro e' ClasseViva.
-      if (directives.any { Regex("\\b(classeviva|registro)\\b").containsMatchIn(it) }) add("cv")
+      // «Ignora il registro», «non guardare il registro elettronico», «dati scolastici»: il registro e' ClasseViva.
+      if (directives.any { Regex("\\b(classeviva|registro|dati scolastici)\\b").containsMatchIn(it) }) add("cv")
       if (directives.any { Regex("\\b(fluidify|spotify)\\b").containsMatchIn(it) }) add("fluidify")
     }
     return Refusal(profile, domains, all)

@@ -236,9 +236,9 @@ class AssistantRuntime @Inject constructor(
     scope.launch {
       runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
       // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
-      // quelle gia' riaperte (app, overlay), mai una con un turno in corso.
+      // quelle gia' riaperte (app, overlay), ne' quelle con una richiesta in coda o in avvio (R-1).
       runCatching {
-        conversations.deleteAbandonedUtilityChats(setOfNotNull(activeConversation.value, sessionConversation.value))
+        conversations.deleteAbandonedUtilityChats(protectedConversationIds())
           .forEach { modelSelection.forget(it) }
       }
     }
@@ -308,6 +308,20 @@ class AssistantRuntime @Inject constructor(
 
   /** Snapshot for a preparation which must never replace a newer request or listening session. */
   val requestGeneration: Long get() = synchronized(lock) { generation }
+
+  /**
+   * R-1: tutte le conversazioni che la pulizia delle chat «solo comandi rapidi» non deve toccare: aperte nell'app o
+   * nell'overlay, oppure con una richiesta gia' in coda ([pending]) o in avvio ([liveOwnerFlow] mentre [isBusy]) prima
+   * ancora che `startTurn` scriva la riga `PENDING` in Room.
+   */
+  internal fun protectedConversationIds(): Set<Long> = synchronized(lock) {
+    setOfNotNull(
+      activeConversation.value,
+      sessionConversation.value,
+      pending?.request?.conversationId,
+      liveOwnerFlow.value.conversationId.takeIf { stateFlow.value.isBusy },
+    )
+  }
 
   /** Recheck and dispatch atomically: a suspended preparation cannot cancel a newer owner. */
   fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean = synchronized(lock) {

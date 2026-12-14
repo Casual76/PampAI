@@ -682,8 +682,11 @@ class ConversationsRepository internal constructor(
       conversationDao.setActiveLeaf(turn.conversationId, back)
       true to paths
     }
-    // F12.pampai.6a: la versione buttata esce subito anche dall'indice di ricerca.
-    if (discarded && removed.isNotEmpty()) index { removeMessages(turn.conversationId, removed) }
+    // F12.pampai.6a + R-2: la versione buttata esce subito dall'indice; se la chat e' tornata «solo utility» esce tutta.
+    if (discarded && removed.isNotEmpty()) {
+      if (conversationDao.isUtilityOnly(turn.conversationId)) index { removeConversation(turn.conversationId) }
+      else index { removeMessages(turn.conversationId, removed) }
+    }
     deleteFiles(files)
     return discarded
   }
@@ -729,7 +732,11 @@ class ConversationsRepository internal constructor(
       messageDao.deleteByIds(ids)
       ids
     }
-    if (removed.isNotEmpty()) index { removeMessages(conversationId, removed) }
+    // R-2: se togliere i tentativi falliti vuoti riporta la chat a «solo utility», svuota tutti i suoi documenti dall'indice.
+    if (removed.isNotEmpty()) {
+      if (conversationDao.isUtilityOnly(conversationId)) index { removeConversation(conversationId) }
+      else index { removeMessages(conversationId, removed) }
+    }
     deleteFiles(paths)
     return removed
   }
@@ -815,11 +822,17 @@ class ConversationsRepository internal constructor(
     index { indexMessage(messageId) }
   }
 
-  suspend fun fail(messageId: Long, kind: FailureKind, partial: String?) =
+  suspend fun fail(messageId: Long, kind: FailureKind, partial: String?) {
     messageDao.fail(messageId, partial, MessageStatus.FAILED.name, kind.name)
+    // R-2: un turno fallito promuove una chat utility in cronologia; l'indice riallinea tutta la conversazione.
+    index { indexMessage(messageId) }
+  }
 
-  suspend fun cancel(messageId: Long, partial: String?) =
+  suspend fun cancel(messageId: Long, partial: String?) {
     messageDao.cancel(messageId, partial, MessageStatus.CANCELLED.name)
+    // R-2: un turno fermato promuove una chat utility in cronologia; l'indice riallinea tutta la conversazione.
+    index { indexMessage(messageId) }
+  }
 
   /** Al riavvio: una risposta rimasta aperta non e' piu' "in corso". */
   suspend fun failStale() = messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
@@ -893,11 +906,14 @@ class ConversationsRepository internal constructor(
 
   /**
    * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
-   * ([UtilityChats.isEphemeralTurn]): gli strumenti sono quelli che il passaggio salva ([traces], o quelli del registro
-   * dell'engine se non ce ne sono).
+   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1).
    */
-  private fun phoneUtilityTurn(outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean =
-    outcome == "ok" && UtilityChats.isEphemeralTurn(if (traces.isNotEmpty()) traces.map { it.name } else log.tools.map { it.name })
+  private fun phoneUtilityTurn(outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
+    if (outcome != "ok") return false
+    if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
+    val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
+    return UtilityChats.isEphemeralTurn(names)
+  }
 
   /**
    * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un passaggio usa-e-getta

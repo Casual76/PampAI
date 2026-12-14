@@ -3,9 +3,13 @@ package dev.pampa.pampai.core.assistant.runtime
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -97,5 +101,52 @@ class UtilityChatsEngineTest {
     assertFalse(h.conversations.isUtilityOnly(cid))
     assertEquals(listOf(cid), h.conversations.observeConversations().first().map { it.id })
     assertEquals(1, h.titleCalls())
+  }
+
+  /** R-1 · Una chat utility con una richiesta in coda o in avvio prima di `startTurn` non viene cancellata dalla pulizia. */
+  @Test fun inFlightUtilityChatProtectedFromCleanup() = runBlocking {
+    val h = HistoryHarness(context, database("utility-inflight.db"), scope)
+    h.pampai = PampaiSettings(quickCommands = true)
+    val selection = mockk<ModelSelection>(relaxed = true).also {
+      every { it.state } returns MutableStateFlow(ModelPickerState())
+      every { it.activeAttempt } returns MutableStateFlow(null)
+    }
+    val runtime = AssistantRuntime(
+      context = context,
+      settingsStore = mockk(relaxed = true),
+      modelSelection = selection,
+      keyStore = mockk(relaxed = true),
+      gate = mockk(relaxed = true),
+      conversations = h.conversations,
+      stt = mockk(relaxed = true),
+      speaker = mockk(relaxed = true),
+      usage = mockk(relaxed = true),
+      budgets = mockk(relaxed = true),
+      notifications = mockk(relaxed = true),
+      voiceConfirmation = mockk(relaxed = true),
+    )
+    try {
+      // Crea le chat dopo l'init del runtime così la pulizia d'avvio gira su DB vuoto.
+      val inFlight = h.conversations.createConversation("timer 5 min", 1_000L)
+      val abandoned = h.conversations.createConversation("che ore sono", 1_000L)
+      assertNotNull(h.ask(inFlight, "che ore sono?").answer)
+      assertNotNull(h.ask(abandoned, "che ore sono?").answer)
+      h.settle()
+      assertTrue(h.conversations.isUtilityOnly(inFlight))
+      assertTrue(h.conversations.isUtilityOnly(abandoned))
+      // L'utente invia un 2o turno su `inFlight` e subito tocca «Nuova chat» prima che `beginTurn` arrivi a `startTurn`.
+      runtime.selectConversation(inFlight)
+      assertTrue(runtime.submitIfCurrent(AssistantRequest(inFlight, "e spiegami la fotosintesi", AskMode.TEXT), runtime.requestGeneration))
+      runtime.selectConversation(null)
+      assertTrue("protetta finche' in coda/in avvio", inFlight in runtime.protectedConversationIds())
+      val deleted = h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds())
+      assertEquals("solo quella davvero abbandonata sparisce", listOf(abandoned), deleted)
+      assertNotNull("la chat utility in avvio resta intatta su disco", h.conversations.conversation(inFlight))
+      // Una volta annullato il lavoro in corso, non e' piu' protetta.
+      runtime.cancel()
+      assertFalse(inFlight in runtime.protectedConversationIds())
+    } finally {
+      runtime.scope.cancel()
+    }
   }
 }

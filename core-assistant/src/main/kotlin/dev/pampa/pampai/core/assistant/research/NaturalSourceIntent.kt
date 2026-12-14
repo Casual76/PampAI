@@ -78,19 +78,20 @@ internal object NaturalSourceIntent {
   private val rules = listOf(
     // ── Agenda: verifiche, compiti, interrogazioni ─────────────────────────────────────────────────────────────────
     Rule(listOf("cv.agenda"), "${LEAD}(?:$HAVE)\\s+$DET(?:$TASK)$E(?:\\s+(?:da fare|da consegnare|da studiare|in programma|fissat[ei]|per casa|a casa))?$ANCHORED"),
-    Rule(listOf("cv.agenda"), "${LEAD}(?:quando|per quando|che giorno)\\s+(?:ho|abbiamo|avr[oò]|avremo|c'[eè]|ce|ci sono|[eè]|e'|sono|ci sar[aà]|sar[aà]|cade|cadono)\\s+$DET(?:prossim[ao]\\s+)?(?:$TASK)$E$ANCHORED"),
+    Rule(listOf("cv.agenda"), "${LEAD}(?:quando|per quando|che giorno)\\s+(?:ho|abbiamo|avr[oò]|avremo|c'[eè]|ce|ci sono|[eè]|e'|sono|ci sar[aà]|sar[aà]|cade|cadono)\\s+$DET(?:prossim[aeio]\\s+)?(?:$TASK)$E$ANCHORED"),
     Rule(listOf("cv.agenda"), "${LEAD}(?:che|quali|quanti|quante|cosa|che cosa)\\s+(?:$TASK)\\s+(?:$HAVE)$E$ANCHORED"),
     Rule(listOf("cv.agenda"), "${LEAD}(?:cosa|che cosa|che)\\s+ha\\s+(?:assegnato|dato da fare|dato per casa)\\s+(?:il|la|lo)\\s+prof\\p{L}*\\s+(?:di\\s+)?(?:$SUBJECT)$E"),
     // «Agenda» da sola e' anche il calendario del telefono: serve la scuola nella frase.
     Rule(listOf("cv.agenda"), "${LEAD}(?:cosa|che cosa|che)\\s+(?:c'[eè]|c è|ce|ho|abbiamo)\\s+(?:in|nell'|sull'|nella|sulla)\\s*agenda$E", has(school)),
     // ── Voti e media ───────────────────────────────────────────────────────────────────────────────────────────────
-    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:sono|son|[eè]|e')\\s+andat[oaie]\\s+(?:(?:in|a|al|alla|all'|nel|nella|nell'|la|il|l'|le|i)\\s*)(?:$SUBJECT)$E"),
-    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:sono|son|[eè]|e')\\s+andat[oaie]\\s+(?:(?:in|a|al|alla|all'|nel|nella|nell'|la|il|l'|le|i)\\s*)(?:$TASK|esame|esami|scritto|orale)$E$ANCHORED"),
-    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:vado|sto andando|sto|va|vanno|stanno andando|me la cavo|me la sto cavando)\\s+(?:in|a)\\s+(?:$SUBJECT)$E"),
+    // R-3: solo prima persona con preposizione (niente 3a persona + articolo tipo «com'è andata la storia del Titanic?»).
+    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:sono|son)\\s+andat[oaie]\\s+(?:in|a|nel|nella|nell')\\s*(?:$SUBJECT)(?:\\s+(?:(?:per|di|in)\\s+)?(?:$TIME|quest'anno|a scuola|nell'ultim[ao]\\s+(?:$TASK)|nel\\s+(?:primo|secondo)\\s+(?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
+    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:sono|son|[eè]|e')\\s+andat[oaie]\\s+(?:(?:in|a|al|alla|all'|nel|nella|nell'|la|il|l'|le|i)\\s*)(?:(?:$TASK)(?:\\s+(?:di\\s+)?(?:$SUBJECT))?|(?:scritto|orale|esame|esami)\\s+(?:di\\s+)?(?:$SUBJECT)|esame\\s+(?:scolastico|di stato|di maturit[àa]))(?:\\s+(?:$TIME|$SCHOOL|quest'anno))?\\s*$"),
+    Rule(listOf("cv.grades"), "${LEAD}(?:come|com')\\s*(?:vado|sto andando|sto|me la cavo|me la sto cavando)\\s+(?:in|a)\\s+(?:$SUBJECT)(?:\\s+(?:$TIME|quest'anno|a scuola|nel\\s+(?:primo|secondo)\\s+(?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
     Rule(listOf("cv.grades"), "${LEAD}(?:quanto|che voto|che voti|quali voti|che valutazione)\\s+(?:ho|abbiamo|avevo)\\s+(?:preso|avuto|fatto|rimediato|beccato)\\s+(?:(?:in|a|al|alla|all'|nel|nella|nell'|di)\\s*)(?:(?:$SUBJECT)$E|(?:$TASK|esame|scritto|orale)$E$ANCHORED)"),
-    Rule(listOf("cv.grades"), "${LEAD}(?:che|quale|quali)\\s+medi[ae]\\s+(?:ho|abbiamo|avevo|avr[oò])(?:\\s+(?:in|di|a)\\s+(?:$SUBJECT)$E(?:\\s*(?:,|e)\\s+(?:(?:in|di|a)\\s+)?(?:$SUBJECT)$E)*|\\s+(?:generale|totale|in pagella|quest'anno|nel (?:primo|secondo) (?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
-    Rule(listOf("cv.grades"), "${LEAD}(?:qual\\s*'?\\s*(?:[eè]|e')|quale\\s+(?:[eè]|e')|com'\\s*[eè]|come\\s+[eè]|dimmi)\\s+la\\s+mia\\s+media(?:\\s+(?:in|di|a)\\s+(?:$SUBJECT)$E|\\s+(?:scolastica|generale|totale|dei voti|in pagella|quest'anno))?\\s*$"),
-    Rule(listOf("cv.grades"), "${LEAD}(?:quanto|che)\\s+ho\\s+di\\s+media(?:\\s+(?:in|a)\\s+(?:$SUBJECT)$E)?\\s*$"),
+    Rule(listOf("cv.grades"), "${LEAD}(?:che|quale|quali)\\s+medi[ae]\\s+(?:ho|abbiamo|avevo|avr[oò])(?:\\s+(?:in|di|a)\\s+(?:$SUBJECT)$E(?:\\s*(?:,|e)\\s+(?:(?:in|di|a)\\s+)?(?:$SUBJECT)$E)*)?(?:\\s+(?:a scuola|generale|totale|in pagella|quest'anno|nel (?:primo|secondo) (?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
+    Rule(listOf("cv.grades"), "${LEAD}(?:qual\\s*'?\\s*(?:[eè]|e')|quale\\s+(?:[eè]|e')|com'\\s*[eè]|come\\s+[eè]|dimmi)\\s+la\\s+mia\\s+media(?:\\s+(?:in|di|a)\\s+(?:$SUBJECT)$E)?(?:\\s+(?:a scuola|scolastica|generale|totale|dei voti|in pagella|quest'anno|nel (?:primo|secondo) (?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
+    Rule(listOf("cv.grades"), "${LEAD}(?:quanto|che)\\s+ho\\s+di\\s+media(?:\\s+(?:in|a)\\s+(?:$SUBJECT)$E)?(?:\\s+(?:a scuola|quest'anno|nel (?:primo|secondo) (?:quadrimestre|trimestre|pentamestre|periodo)))?\\s*$"),
     // ── Orario e lezioni ───────────────────────────────────────────────────────────────────────────────────────────
     Rule(listOf("cv.lessons"), "${LEAD}(?:che|quale)\\s+orario\\s+(?:ho|abbiamo|avr[oò]|avremo|faccio|facciamo|c'[eè]|ce)(?:\\s+(?:a scuola|di lezione|di scuola))?(?:\\s+(?:per\\s+|di\\s+)?(?:$TIME))?(?:\\s+a scuola)?\\s*$"),
     Rule(listOf("cv.lessons"), "${LEAD}(?:qual\\s*'?\\s*(?:[eè]|e')|quale\\s+(?:[eè]|e')|com'\\s*[eè]|come\\s+[eè]|dimmi|mostrami)\\s+l'orario\\s+(?:(?:di|per|del|della|delle)\\s+)?(?:$TIME|scolastico|lezioni|scuola|classe)(?:\\s+(?:(?:di|per)\\s+)?(?:$TIME))?\\s*$"),
@@ -115,12 +116,13 @@ internal object NaturalSourceIntent {
       { school.containsMatchIn(it) || (Regex("${S}circolari$E").containsMatchIn(it) && newness.containsMatchIn(it)) }),
     Rule(listOf("cv.communications"), "${LEAD}(?:cosa|che cosa|che)\\s+(?:c'[eè]|c è|ce)\\s+(?:di nuovo\\s+)?(?:in|nella|sulla)\\s+bacheca$E", has(Regex("$S(?:scuola|registro|classeviva|classe|scolastic\\p{L}*)$E"))),
     // ── Note disciplinari («note» da sole sono anche gli appunti e le note musicali) ──────────────────────────────
-    Rule(listOf("cv.notes"), "${LEAD}(?:ho|abbiamo)\\s+(?:mai\\s+|gi[aà]\\s+|ancora\\s+)?(?:preso|ricevuto|avuto|beccato|rimediato)\\s+(?:una\\s+nota|(?:(?:delle|altre|nuove|qualche|\\d+)\\s+)?note)(?:\\s+disciplinar\\p{L}*)?(?:\\s*$|.*$S(?:$TIME|$SCHOOL|disciplinar\\p{L}*|$SUBJECT|quest'anno)$E)"),
+    // R-3: niente `.*$TIME` permissivo (evita «ho preso note oggi durante la riunione» / «note ieri su Pampa Notes»).
+    Rule(listOf("cv.notes"), "${LEAD}(?:ho|abbiamo)\\s+(?:mai\\s+|gi[aà]\\s+|ancora\\s+)?(?:preso|ricevuto|avuto|beccato|rimediato)\\s+(?:una\\s+nota|(?:(?:delle|altre|nuove|qualche|\\d+)\\s+)?note)(?:\\s+disciplinar\\p{L}*)?(?:\\s+(?:(?:di|in|a|per|con|da)\\s+)?(?:$TIME|$SCHOOL|disciplinar\\p{L}*|$SUBJECT|quest'anno|sul registro|nel registro)){0,2}\\s*$"),
     Rule(listOf("cv.notes"), "${LEAD}(?:ho|abbiamo|ci sono|c'[eè]|ce)\\s+(?:(?:delle|altre|nuove|qualche|una)\\s+)?not[ae]\\s+(?:sul|nel)\\s+registro$E"),
     Rule(listOf("cv.notes"), "${LEAD}(?:ho|abbiamo|quante|quali|che)\\s+(?:.{0,30}\\s)?not[ae]\\s+disciplinar\\p{L}*"),
-    Rule(listOf("cv.notes"), "${LEAD}(?:quante|quali|che)\\s+note\\s+(?:ho|abbiamo|avevo)\\s+(?:preso|ricevuto|avuto|beccato|rimediato)$E"),
+    Rule(listOf("cv.notes"), "${LEAD}(?:quante|quali|che)\\s+note\\s+(?:ho|abbiamo|avevo)\\s+(?:preso|ricevuto|avuto|beccato|rimediato)(?:\\s+(?:(?:di|in|a|per|con|da)\\s+)?(?:$TIME|$SCHOOL|disciplinar\\p{L}*|$SUBJECT|quest'anno|sul registro|nel registro)){0,2}\\s*$"),
     // ── Ascolti (mai un comando: «metti», «riproduci», «play» li ferma prima il pianificatore) ──────────────────────
-    Rule(musicHistory, "${LEAD}(?:qual\\s*'?\\s*(?:[eè]|e')|quale\\s+(?:[eè]|e')|chi\\s+(?:[eè]|e')|quali\\s+sono|chi\\s+sono)\\s+(?:(?:il|la|lo|i|gli|le)\\s+|l')?(?:artista|artisti|cantante|cantanti|canzone|canzoni|brano|brani|album|genere|generi|gruppo|gruppi|band)\\s+che\\s+(?:ascolto|ascoltavo|ho ascoltato)$E"),
+    Rule(musicHistory, "${LEAD}(?:qual\\s*'?\\s*(?:[eè]|e')|quale\\s+(?:[eè]|e')|chi\\s+(?:[eè]|e')|quali\\s+sono|chi\\s+sono)\\s+(?:(?:(?:il|la|lo|i|gli|le)\\s+|l')?(?:artista|artisti|cantante|cantanti|canzone|canzoni|brano|brani|album|genere|generi|gruppo|gruppi|band)\\s+che\\s+(?:ascolto|ascoltavo|ho ascoltato)$E|(?:il mio|la mia|i miei|le mie)\\s+(?:artista|artisti|cantante|cantanti|canzone|canzoni|brano|brani|album|genere|generi|gruppo|gruppi|band)\\s+pi[uù]\\s+ascoltat[oaie]$E)"),
     Rule(musicHistory, "${LEAD}(?:quante volte|quanto)\\s+ho\\s+ascoltato$E"),
   )
 

@@ -2008,8 +2008,7 @@ class AssistantEngine @Inject constructor(
    * corso, mai una chat normale.
    */
   suspend fun dropAbandonedUtility(keep: Long? = null) {
-    val open = setOfNotNull(keep, runCatching { runtime.activeConversationId.value }.getOrNull(),
-      runCatching { runtime.sessionConversationId.value }.getOrNull())
+    val open = runCatching { runtime.protectedConversationIds() }.getOrDefault(emptySet()) + setOfNotNull(keep)
     runCatching { conversations.deleteAbandonedUtilityChats(open) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }

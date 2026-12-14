@@ -270,4 +270,61 @@ class UtilityChatsTest {
       assertFalse(it, UtilityChats.isEphemeralTurn(listOf("timer_crea", it)))
     }
   }
+
+  /** R-2 (parte 1) · Se il 2o turno su una chat utility fallisce o viene fermato, entra in cronologia e nella ricerca. */
+  @Test fun failedSecondTurnPromotesAndIndexesAll() = runBlocking {
+    val failedChat = chat("timer e poi rete giu")
+    val q1 = quick(failedChat, "timer di 4 minuti per il te")
+    assertTrue(indexedMessages(failedChat).isEmpty())
+    val t2 = repo.startTurn(failedChat, Anchor.Continue, "spiegami la fotosintesi clorofilliana", AskMode.TEXT, emptyList(), tick())
+    assertTrue("mentre e' in corso resta fuori dall'indice", indexedMessages(failedChat).isEmpty())
+    repo.fail(t2.assistantId, FailureKind.NETWORK, null)
+    assertFalse(repo.isUtilityOnly(failedChat))
+    assertTrue(failedChat in listed())
+    assertTrue(q1.userId!! in indexedMessages(failedChat))
+    assertEquals(setOf(failedChat), found("fotosintesi"))
+    assertEquals(setOf(failedChat), found("timer"))
+
+    val cancelledChat = chat("torcia e poi stop")
+    quick(cancelledChat, "accendi la torcia")
+    val c2 = repo.startTurn(cancelledChat, Anchor.Continue, "riassumi la divina commedia", AskMode.TEXT, emptyList(), tick())
+    repo.cancel(c2.assistantId, "Nel mezzo del cammin")
+    assertFalse(repo.isUtilityOnly(cancelledChat))
+    assertEquals(setOf(cancelledChat), found("commedia"))
+    assertEquals(setOf(cancelledChat), found("torcia"))
+  }
+
+  /** R-2 (parte 2) · Rimuovere i fratelli falliti vuoti che riportano la chat a utility svuota anche l'indice. */
+  @Test fun droppedFailedSiblingClearsUtilityIndex() = runBlocking {
+    val cid = chat("timer ritentato")
+    quick(cid, "timer di 2 minuti")
+    val failed = repo.startTurn(cid, Anchor.Continue, "spegni la torcia", AskMode.TEXT, emptyList(), tick())
+    repo.fail(failed.assistantId, FailureKind.NETWORK, null)
+    assertFalse(repo.isUtilityOnly(cid))
+    assertTrue(indexedMessages(cid).isNotEmpty())
+    // Rigenera riesce come comando utility: finche' il fratello fallito c'e' la chat e' ancora visibile; poi viene potato.
+    val retry = repo.startTurn(cid, Anchor.Regenerate(failed.assistantId), "spegni la torcia", AskMode.TEXT, emptyList(), tick())
+    repo.atomically {
+      repo.complete(retry.assistantId, "Torcia spenta.", emptyList())
+      repo.addFailedRun(cid, retry.assistantId, clock, tick(), LOCAL_OUTCOME, null)
+    }
+    val dropped = repo.dropEmptyFailedSiblings(cid, retry.assistantId)
+    assertEquals(listOf(failed.assistantId), dropped)
+    assertTrue(repo.isUtilityOnly(cid))
+    assertTrue("indice svuotato dopo la retrocessione a utility", indexedMessages(cid).isEmpty())
+  }
+
+  /** N-1 · Un turno del modello con uno strumento effimero fallito (`ok = false`) resta visibile in cronologia. */
+  @Test fun failedToolTraceDoesNotHideChat() = runBlocking {
+    val cid = chat("torcia senza permesso")
+    val turn = repo.startTurn(cid, Anchor.Continue, "accendi la torcia", AskMode.TEXT, emptyList(), tick())
+    repo.atomically {
+      repo.complete(turn.assistantId, "Non posso accendere la torcia: fotocamera occupata.", emptyList())
+      repo.addRun(cid, turn.assistantId, log("accendi la torcia"), tick(), "ok", null,
+        listOf(PampaiToolTrace("torcia", "{}", 5, ok = false, chars = 18, preview = "errore")), null, null)
+      repo.touch(cid, clock, ProviderId.GROQ)
+    }
+    assertFalse(repo.isUtilityOnly(cid))
+    assertEquals(listOf(cid), listed())
+  }
 }
