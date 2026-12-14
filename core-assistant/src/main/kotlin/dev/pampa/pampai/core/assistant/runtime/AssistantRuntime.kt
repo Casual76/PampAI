@@ -554,6 +554,88 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
+  /**
+   * F12.pampai.8a · La dettatura nel campo (P-80, «modo Aria»): lo **stesso microfono** di [startListening] (stesso
+   * [lock], stessa generazione, stesso `voiceJob`, stesso [DualSttEngine]), ma il testo va a [onResult] e **non** diventa
+   * una domanda per il modello. Cosi' la Fluid Keyboard (`dev.pampa.voice=1`) e il tasto del campo comandano un ascolto
+   * solo, e Perla, campo e tastiera leggono lo stesso [state].
+   *
+   * - Un turno del modello in corso non si sostituisce in silenzio: torna falso e chi chiama risponde «occupato». Un
+   *   ascolto in corso invece si chiude (pulizie comprese) prima che questo cominci, come in [startListening]: chi vuole
+   *   continuare lo stesso ascolto controlla lo stato prima di chiamare.
+   * - [incognito] (la tastiera lo dice, o il campo chiede `IME_FLAG_NO_PERSONALIZED_LEARNING`) e [locked]: niente
+   *   suggerimento del vocabolario alla trascrizione (`hint = null`). La dettatura non scrive mai in cronologia ne' in
+   *   memoria.
+   * - Testo pronto: [onResult] e poi `Idle`. Niente parlato: `Idle` e [onNoSpeech]. Un errore: `Idle` e [onFailure].
+   *   I richiami partono solo se l'ascolto e' ancora quello di adesso (un «annulla» o un ascolto nuovo vincono).
+   *
+   * @return falso se Aria sta lavorando a una domanda: niente microfono aperto.
+   */
+  fun startDictation(
+    surface: Surface = Surface.SESSION,
+    locked: Boolean = false,
+    incognito: Boolean = false,
+    onResult: (String) -> Unit,
+    onNoSpeech: () -> Unit = {},
+    onFailure: (AssistantFailure) -> Unit = {},
+  ): Boolean {
+    val previous = voiceJob
+    val token = synchronized(lock) {
+      val shown = stateFlow.value
+      if (shown.isBusy && !shown.isVoice()) return false
+      val token = ++generation
+      voiceToken = token
+      beforeConfirmation = null
+      track(surface, if (surface == Surface.SESSION) sessionConversation.value else activeConversation.value)
+      stateFlow.value = AssistantState.Listening(0L)
+      token
+    }
+    speaker.stop()
+    voiceJob = scope.launch {
+      previous?.cancelAndJoin()
+      try {
+        val mirror = launch {
+          stt.state.collect { s ->
+            when (s) {
+              is SttState.Listening -> publish(token, AssistantState.Listening(s.elapsedMillis / 1000 * 1000))
+              is SttState.Transcribing -> publish(token, AssistantState.Transcribing)
+              else -> Unit
+            }
+          }
+        }
+        val result = try {
+          // In incognito (e a telefono bloccato) nessun suggerimento alla trascrizione: niente vocabolario.
+          stt.listen(hint = if (incognito || locked) null else Transcriber.hint(HINT, emptyList()))
+        } finally {
+          mirror.cancel()
+        }
+        if (result != null && result.text.isNotBlank()) {
+          if (isCurrent(token)) {
+            onResult(result.text)
+            publish(token, AssistantState.Idle)
+          }
+        } else if (publish(token, AssistantState.Idle)) {
+          stt.reset()
+          onNoSpeech()
+        }
+      } catch (e: CancellationException) {
+        stt.reset()
+        throw e
+      } catch (e: Throwable) {
+        val failure = AssistantFailure.of(e)
+        if (publish(token, AssistantState.Idle)) {
+          stt.reset()
+          onFailure(failure)
+        }
+      }
+    }
+    return true
+  }
+
+  private fun isCurrent(token: Long): Boolean = synchronized(lock) { token == generation }
+
+  private fun AssistantState.isVoice(): Boolean = this is AssistantState.Listening || this == AssistantState.Transcribing
+
   /** Il secondo tocco mentre ascolta: si chiude la cattura e si trascrive quello che c'e'. */
   fun stopListening() = stt.stopNow()
 
