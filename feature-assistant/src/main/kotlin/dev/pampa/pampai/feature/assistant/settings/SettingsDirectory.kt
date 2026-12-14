@@ -120,10 +120,15 @@ internal fun settingsLinks(
       "microfono permessi permesso accesso registrazione riconoscimento audio parole whisper assistente predefinito tastiera tasto di accensione leggi risposte vibra aptica volume voce di lettura")
     link("ai", AriaGlyph.Power, enabled, "attiva accendi disattiva spegni abilita consenso assistente")
     link("consumi", AriaGlyph.Usage, "Richieste, token e costi", "spesa costo prezzo budget quota limite credito", "Consumi")
+    // F12.pampai.20a · «Aria e tu»: la personalita', i ricordi, i promemoria. «Il tuo profilo» non c'e' piu': i suoi fatti
+    // sono gia' ricordi; le fonti, gli aggiornamenti e le esclusioni restano in «Fonti e apprendimento».
+    link("personalita", AriaGlyph.Personality, "Il carattere di Aria, come ti parla e la cronologia",
+      PERSONALITY_WORDS, PERSONALITY_TITLE)
     if (hasMemories) link("ricordi", AriaGlyph.Memories, "Rivedi o cancella ciò che Aria ricorda",
       "memoria conferma cancella dimentica ricordo", "Ricordi")
-    link("profilo", AriaGlyph.Profile, "Fonti, aggiornamenti ed esclusioni", "impara apprendimento profilo personale", "Il tuo profilo")
     if (hasReminders) link("promemoria", AriaGlyph.Reminder, "Avvisi programmati", "notifiche ricordamelo", "Promemoria")
+    link("fonti", AriaGlyph.Profile, "Fonti collegate, aggiornamenti ed esclusioni",
+      "fonti impara apprendimento profilo aggiornamenti esclusioni escluse account", SOURCES_TITLE)
     link("azioni", AriaGlyph.Actions, "Comandi rapidi, permessi e conferme",
       "telefono azioni esegui offline" + if (followUpsAvailable) " $FOLLOW_UPS_WORDS" else "")
     if (hasAssistApps) link("consensi", AriaGlyph.Apps, "Consensi e cronologia per ogni app",
@@ -151,8 +156,8 @@ internal fun LazyListScope.settingsDirectory(
 ) {
   if (searchStems(query).isEmpty()) {
     settingsGroup("Aria", links, open, "modelli", "chiavi", "voce", "ai", "consumi")
-    settingsGroup("Personale", links, open, "ricordi", "profilo", "promemoria")
-    settingsGroup("App e dispositivo", links, open, "azioni", "consensi")
+    settingsGroup(ARIA_AND_YOU, links, open, "personalita", "ricordi", "promemoria")
+    settingsGroup("App e dispositivo", links, open, "azioni", "fonti", "consensi")
     settingsGroup("PampAI", links, open, "aspetto", "informazioni")
     return
   }
@@ -194,6 +199,16 @@ internal fun LazyListScope.settingsGroup(
     }
   }
 }
+
+/** F12.pampai.20a · Il gruppo delle impostazioni personali (piano § 912). */
+internal const val ARIA_AND_YOU = "Aria e tu"
+
+/** F12.pampai.20a · La voce della personalita' e le parole che la trovano. */
+internal const val PERSONALITY_TITLE = "La personalità di Aria"
+internal const val PERSONALITY_WORDS = "personalità carattere tono stile soul aria base cronologia versioni"
+
+/** F12.pampai.20a · Le fonti, gli aggiornamenti e le esclusioni della ricerca (la pagina che era «Il tuo profilo»). */
+internal const val SOURCES_TITLE = "Fonti e apprendimento"
 
 /** F12.pampai.6b3 (§ 3.7) · Le parole che trovano «Suggerimenti dopo la risposta» nella ricerca delle impostazioni. */
 internal const val FOLLOW_UPS_WORDS = "suggerimenti seguito proposte domande"

@@ -22,7 +22,7 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Insights
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.NotificationsActive
-import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Face
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Settings
@@ -105,7 +105,8 @@ fun AriaDrawer(
    */
   onOpen: (Long) -> Unit,
   onNewChat: () -> Unit,
-  onOpenMemory: () -> Unit = {},
+  /** F12.pampai.20a · «La personalità di Aria» (al posto di «Il tuo profilo»). */
+  onOpenPersonality: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
   onOpenFromApps: (() -> Unit)? = null,
@@ -123,7 +124,7 @@ fun AriaDrawer(
   AriaHistoryContent(
     viewModel = viewModel, drawer = state, backdrop = backdrop, modifier = modifier,
     onOpen = onOpen, onNewChat = onNewChat, onSettings = onOpenSettings, onUsage = onOpenUsage,
-    onMemory = onOpenMemory, onMemoryPage = onOpenMemoryPage, onReminders = onOpenReminders,
+    onPersonality = onOpenPersonality, onMemoryPage = onOpenMemoryPage, onReminders = onOpenReminders,
     onFromApps = onOpenFromApps,
   )
 }
@@ -136,7 +137,7 @@ internal fun AriaHistoryContent(
   onNewChat: () -> Unit,
   onSettings: () -> Unit,
   onUsage: () -> Unit,
-  onMemory: () -> Unit,
+  onPersonality: () -> Unit,
   onMemoryPage: (() -> Unit)?,
   onReminders: (() -> Unit)?,
   onFromApps: (() -> Unit)?,
@@ -178,7 +179,7 @@ internal fun AriaHistoryContent(
     DrawerWorkspace(
       query = query, onQuery = { viewModel?.setQuery(it) },
       onNewChat = closing(onNewChat), onSettings = closing(onSettings),
-      onMemory = closing(onMemory), onMemoryPage = onMemoryPage?.let(closing),
+      onPersonality = closing(onPersonality), onMemoryPage = onMemoryPage?.let(closing),
       onReminders = onReminders?.let(closing), onFromApps = onFromApps?.let(closing),
       onUsage = closing(onUsage), state = drawer, backdrop = backdrop, modifier = modifier,
       history = content,
@@ -190,9 +191,9 @@ internal fun AriaHistoryContent(
       menu = {
         buildList {
           onFromApps?.let { add(FluidContextAction("Dalle app", Icons.Rounded.Apps, onClick = it)) }
+          add(FluidContextAction(PERSONALITY_LABEL, Icons.Rounded.Face, onClick = onPersonality))
           onMemoryPage?.let { add(FluidContextAction("Cosa ricordo di te", Icons.Rounded.Psychology, onClick = it)) }
           onReminders?.let { add(FluidContextAction("Promemoria", Icons.Rounded.NotificationsActive, onClick = it)) }
-          add(FluidContextAction("Il tuo profilo", Icons.Rounded.Person, onClick = onMemory))
           add(FluidContextAction("Consumi", Icons.Rounded.Insights, onClick = onUsage))
           add(FluidContextAction("Impostazioni", Icons.Rounded.Settings, onClick = onSettings))
           if (query.isBlank() && items.isNotEmpty() && rowActions != null) {
@@ -309,7 +310,7 @@ internal fun DrawerWorkspace(
   onQuery: (String) -> Unit,
   onNewChat: () -> Unit,
   onSettings: () -> Unit,
-  onMemory: () -> Unit,
+  onPersonality: () -> Unit,
   onMemoryPage: (() -> Unit)? = null,
   onReminders: (() -> Unit)? = null,
   onFromApps: (() -> Unit)? = null,
@@ -355,13 +356,16 @@ internal fun DrawerWorkspace(
   ) {
     item(key = "aria-section") { FluidSidebarSection(title = "Aria") }
     if (onFromApps != null) item(key = "nav-from-apps") { NavRow(Icons.Rounded.Apps, "Dalle app", onFromApps) }
+    item(key = "nav-personality") { NavRow(Icons.Rounded.Face, PERSONALITY_LABEL, onPersonality) }
     if (onMemoryPage != null) item(key = "nav-memory") { NavRow(Icons.Rounded.Psychology, "Cosa ricordo di te", onMemoryPage) }
     if (onReminders != null) item(key = "nav-reminders") { NavRow(Icons.Rounded.NotificationsActive, "Promemoria", onReminders) }
-    item(key = "nav-profile") { NavRow(Icons.Rounded.Person, "Il tuo profilo", onMemory) }
     if (onUsage != null) item(key = "nav-usage") { NavRow(Icons.Rounded.Insights, "Consumi", onUsage) }
     history()
   }
 }
+
+/** F12.pampai.20a · La scorciatoia del cassetto e del menu della cronologia (al posto di «Il tuo profilo»). */
+internal const val PERSONALITY_LABEL = "La personalità di Aria"
 
 /** La larghezza del cassetto: quella di prima (docs/aria-adaptive-layout.md), anche sul tablet. */
 internal val DrawerWidth = 360.dp

@@ -153,7 +153,7 @@ class ModelOverviewTest {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {
           SettingsPageContent(SettingsPage.OVERVIEW, onBack = {}, onOpenSection = {},
-            onOpenMemory = {}, onOpenUsage = {}, state = settings) {
+            onOpenPersonality = {}, onOpenUsage = {}, state = settings) {
             item { ModelOverviewContent(settings, ui.copy(modelSelection = choice), onOpenSection = {}) }
           }
         }

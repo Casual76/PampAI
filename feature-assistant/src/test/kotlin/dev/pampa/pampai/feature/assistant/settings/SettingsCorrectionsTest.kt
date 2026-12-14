@@ -72,7 +72,7 @@ class SettingsCorrectionsTest {
     var opened = ""
     rule.setContent {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
-        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = { opened = it }, onOpenMemory = {}, onOpenUsage = {},
+        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = { opened = it }, onOpenPersonality = {}, onOpenUsage = {},
           currentModel = "Qwen 3.8 27B · Groq", currentBrand = AriaBrand.Qwen, state = state)
       }
     }
@@ -91,7 +91,7 @@ class SettingsCorrectionsTest {
     assertTrue(SettingsPage.HUB.showsCurrentModel)
     rule.setContent {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
-        SettingsPageContent(SettingsPage.AI, onBack = {}, onOpenSection = {}, onOpenMemory = {}, onOpenUsage = {},
+        SettingsPageContent(SettingsPage.AI, onBack = {}, onOpenSection = {}, onOpenPersonality = {}, onOpenUsage = {},
           currentModel = "Qwen 3.8 27B · Groq", currentBrand = AriaBrand.Qwen, state = state)
       }
     }

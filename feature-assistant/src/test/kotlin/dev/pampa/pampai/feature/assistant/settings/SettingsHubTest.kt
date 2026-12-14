@@ -39,7 +39,7 @@ class SettingsHubTest {
     rule.setContent {
       PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
         SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = { opened = it },
-          onOpenMemory = { opened = "profilo" }, onOpenUsage = { opened = "consumi" },
+          onOpenPersonality = { opened = "personalita" }, onOpenSources = { opened = "fonti" }, onOpenUsage = { opened = "consumi" },
           onOpenMemoryPage = { opened = "memoria" }, onOpenReminders = { opened = "promemoria" },
           onOpenAssistApps = { opened = "consensi" },
           currentModel = "Qwen 3.8 27B · Groq",
@@ -118,5 +118,29 @@ class SettingsHubTest {
       nav.backFromSettings()
       assertEquals(Routes.Home, nav.currentDestination?.route)
     }
+  }
+
+  /** F12.pampai.20a · «Aria e tu» con «La personalità di Aria»; «Il tuo profilo» non c'e' piu'. */
+  @Test fun ariaAndYouListsPersonality() {
+    show()
+    rule.onNodeWithText(ARIA_AND_YOU, ignoreCase = true).performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Il tuo profilo").assertDoesNotExist()
+    rule.onNodeWithText(PERSONALITY_TITLE).performScrollTo().assertIsDisplayed().performClick()
+    assertEquals("personalita", opened)
+    // «Fonti e apprendimento» sta in «App e dispositivo», piu' giu' nella lista pigra: ci si scorre.
+    rule.onNode(hasScrollToNodeAction()).performScrollToNode(hasText(SOURCES_TITLE))
+    rule.onNodeWithText(SOURCES_TITLE).assertIsDisplayed().performClick()
+    assertEquals("fonti", opened)
+  }
+
+  @Test fun searchFindsPersonalityAndSources() {
+    show()
+    val field = rule.onNode(hasSetTextAction())
+    field.performTextReplacement("carattere")
+    rule.onNodeWithText(PERSONALITY_TITLE).assertIsDisplayed().performClick()
+    assertEquals("personalita", opened)
+    field.performTextReplacement("esclusioni")
+    rule.onNodeWithText(SOURCES_TITLE).assertIsDisplayed().performClick()
+    assertEquals("fonti", opened)
   }
 }

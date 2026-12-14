@@ -70,7 +70,7 @@ class ExperienceArchitectureTest {
           arguments = listOf(navArgument("section") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
           val page = SettingsPage.fromSection(entry.arguments?.getString("section"))
           SettingsPageContent(page = page, onBack = { nav.backFromSettings() },
-            onOpenSection = nav::openSettingsSection, onOpenMemory = {}, onOpenUsage = {}) {
+            onOpenSection = nav::openSettingsSection, onOpenPersonality = {}, onOpenUsage = {}) {
             if (page == SettingsPage.KEYS) fluidAiSettingsSection(
               state = FluidAiSettingsState(),
               actions = FluidAiSettingsActions(saveAndVerify = { _, _ -> error("No live verification") }, removeKey = {}, setEnabled = {}),
@@ -120,7 +120,7 @@ class ExperienceArchitectureTest {
         composable(Routes.SettingsWithSection,
           arguments = listOf(navArgument("section") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
           SettingsPageContent(SettingsPage.fromSection(entry.arguments?.getString("section")), onBack = { nav.backFromSettings() },
-            onOpenSection = nav::openSettingsSection, onOpenMemory = {}, onOpenUsage = {})
+            onOpenSection = nav::openSettingsSection, onOpenPersonality = {}, onOpenUsage = {})
         }
       }
     } }
@@ -160,7 +160,7 @@ class ExperienceArchitectureTest {
         else item { Text("Nessun risultato") }
       }
     } }
-    val labels = listOf("Nuova chat", "Il tuo profilo", "Impostazioni")
+    val labels = listOf("Nuova chat", "La personalità di Aria", "Impostazioni")
     val before = labels.map { rule.onNodeWithText(it).fetchSemanticsNode().boundsInRoot }
     rule.onNode(hasSetTextAction()).performTextInput("ricerca senza risultato")
     rule.onNodeWithText("Nessun risultato").assertIsDisplayed()
@@ -202,7 +202,7 @@ class ExperienceArchitectureTest {
   private fun hubShot(name: String, mode: ThemeMode, fontScale: Float = 1f) {
     rule.setContent { PampaiTheme(EngineSettings(themeMode = mode, dynamicColorEnabled = false)) {
       CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
-        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = {}, onOpenMemory = {}, onOpenUsage = {})
+        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = {}, onOpenPersonality = {}, onOpenUsage = {})
       }
     } }
     rule.waitForIdle()

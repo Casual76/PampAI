@@ -86,6 +86,10 @@ internal class AnswerActions(
   val onUndoMemory: (Long, String) -> Unit = { _, _ -> },
   val onAnswerMemory: (Long, String, Boolean) -> Unit = { _, _, _ -> },
   val onOpenMemory: () -> Unit = {},
+  /** F12.pampai.20a · «Annulla» sulla card «Ho cambiato la mia personalità» (messaggio, card). */
+  val onUndoPersonality: (Long, String) -> Unit = { _, _ -> },
+  /** F12.pampai.20a · «Personalità» sulla card: apre «La personalità di Aria». */
+  val onOpenPersonality: () -> Unit = {},
   val regenerateWith: List<ProviderId> = emptyList(),
   val locked: Boolean = false,
   val versionsLocked: Boolean = locked,

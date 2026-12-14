@@ -153,7 +153,7 @@ class AriaDrawerTabletTest {
             FluidButton(text = "Apri il menu", onClick = { drawer.open() })
           }
           DrawerWorkspace(
-            query = query, onQuery = { query = it }, onNewChat = onNewChat, onSettings = {}, onMemory = {},
+            query = query, onQuery = { query = it }, onNewChat = onNewChat, onSettings = {}, onPersonality = {},
             onFromApps = {}, onUsage = {}, state = drawer,
           ) {
             drawerHistory(
@@ -246,7 +246,7 @@ class AriaDrawerTabletTest {
     rule.onNodeWithText("Apri il menu").performClick()
     rule.waitForIdle()
     rule.onNodeWithTag(DrawerTags.NewChat).assertIsDisplayed()
-    rule.onNodeWithText("Il tuo profilo").assertIsDisplayed()
+    rule.onNodeWithText("La personalità di Aria").assertIsDisplayed()
     // I titoli delle sezioni (FluidSidebarSection) si scrivono in maiuscolo.
     rule.onNodeWithText("Fissate", ignoreCase = true).assertIsDisplayed()
     rule.onNodeWithTag(DrawerTags.conversation(2)).assertIsDisplayed()
@@ -284,7 +284,7 @@ class AriaDrawerTabletTest {
     rule.onNodeWithTag(DrawerTags.hit(21)).assertIsDisplayed()
     rule.onNodeWithText("…soffritto, carne e pomodoro…").assertIsDisplayed()
     // Cercando, le scorciatoie di Aria restano dove sono.
-    rule.onNodeWithText("Il tuo profilo").assertIsDisplayed()
+    rule.onNodeWithText("La personalità di Aria").assertIsDisplayed()
   }
 
   /** Collaudo Tab S9 (9/12): il titolo della conversazione trovata si tocca e apre la conversazione. */
@@ -328,7 +328,7 @@ class AriaDrawerTabletTest {
     val density = rule.activity.resources.displayMetrics.density
     val newChat = rule.onNodeWithTag(DrawerTags.NewChat).fetchSemanticsNode().boundsInRoot
     val tab = SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
-    listOf("Dalle app", "Il tuo profilo", "Consumi").forEach { label ->
+    listOf("Dalle app", "La personalità di Aria", "Consumi").forEach { label ->
       val row = rule.onNode(hasText(label) and tab).fetchSemanticsNode().boundsInRoot
       assertEquals("bordo sinistro di «Nuova chat» e di «$label»", row.left / density, newChat.left / density, 0.5f)
       assertEquals("bordo destro di «Nuova chat» e di «$label»", row.right / density, newChat.right / density, 0.5f)
@@ -352,7 +352,7 @@ class AriaDrawerTabletTest {
           Box(Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize().testTag("drawer-host").fluidGlassModalObscured()) {
               DrawerWorkspace(
-                query = "", onQuery = {}, onNewChat = {}, onSettings = {}, onMemory = {},
+                query = "", onQuery = {}, onNewChat = {}, onSettings = {}, onPersonality = {},
                 onFromApps = {}, onUsage = {}, state = drawer,
               ) {
                 drawerHistory(
