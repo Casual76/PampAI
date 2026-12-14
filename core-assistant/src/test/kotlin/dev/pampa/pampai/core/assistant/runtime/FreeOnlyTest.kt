@@ -23,6 +23,7 @@ import dev.antigravity.fluidengine.ai.provider.ModelCatalog
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.OpenRouterDataPolicy
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -484,7 +485,7 @@ class FreeOnlyTest {
       val ready = w.factory.build(ProviderId.OPENROUTER, built)!!
       val wrapped = guard.wrap(ready, built = built)
 
-      w.settings.setOpenRouterDataPolicy(dev.antigravity.fluidengine.ai.keys.OpenRouterDataPolicy.DENY)
+      w.settings.setOpenRouterDataPolicy(OpenRouterDataPolicy.DENY)
 
       val completeErr = runCatching {
         wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
