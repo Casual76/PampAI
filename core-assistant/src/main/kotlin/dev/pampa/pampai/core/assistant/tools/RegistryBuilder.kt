@@ -331,7 +331,7 @@ class RegistryHolder @Inject constructor(
      * casa, e "manda una mail a Luca" deve trovare i contatti come "scrivi a Luca".
      */
     val HOME_WORDS: Map<AiToolGroup, String> = mapOf(
-      PampaiGroup.ARIA to "ricorda ricordi memoria dimentica conversazioni passate impostazioni consumi token aiuto",
+      PampaiGroup.ARIA to "ricorda ricordi memoria dimentica conversazioni passate impostazioni consumi token aiuto personalita carattere tono stile soul",
       PampaiGroup.OROLOGIO to "sveglia sveglie svegliami timer conto rovescia allarme orologio",
       PampaiGroup.PROMEMORIA to "promemoria ricordami avvisami scadenza",
       PampaiGroup.CALENDARIO to "calendario appuntamento appuntamenti evento eventi riunione impegni agenda libero",

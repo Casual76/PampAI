@@ -53,6 +53,7 @@ import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
+import dev.pampa.pampai.feature.assistant.chat.PersonalityNoticeCard
 import dev.pampa.pampai.feature.assistant.chat.ResponseBody
 import dev.pampa.pampai.feature.assistant.chat.ResponseMemo
 import dev.pampa.pampai.feature.assistant.chat.RunSteps
@@ -163,6 +164,8 @@ internal fun SessionCard(
   onResolve: (Long, Boolean) -> Unit,
   onChip: (AnswerChip) -> Unit,
   onExpand: () -> Unit,
+  onUndoPersonality: (Long, String) -> Unit = { _, _ -> },
+  onOpenPersonality: () -> Unit = {},
 ) {
   val keys = remember { ExchangeKeys() }
   val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
@@ -172,7 +175,7 @@ internal fun SessionCard(
       overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
-      key(keyed.key) { ExchangeBody(keyed, live, pending, onResolve, onChip) }
+      key(keyed.key) { ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality) }
     }
   }
 }
@@ -225,6 +228,8 @@ private fun ExchangeBody(
   pending: PendingConfirmation?,
   onResolve: (Long, Boolean) -> Unit,
   onChip: (AnswerChip) -> Unit,
+  onUndoPersonality: (Long, String) -> Unit,
+  onOpenPersonality: () -> Unit,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -281,6 +286,20 @@ private fun ExchangeBody(
     // I chip arrivano con il messaggio finale: sfumano dentro invece di comparire di colpo. "Zitta"
     // non sta qui: e' il tasto tondo della barra, uno solo.
     ToolResultCards(answer?.receipts.orEmpty())
+    // F12.pampai.20a (B1, DC-9/10): nel pop-up sbloccato `aggiorna_personalita` mostra subito la card con Annulla e fonte.
+    val personalityNotices = answer?.memoryNotices.orEmpty().filter { it.isPersonality }
+    if (answer != null && personalityNotices.isNotEmpty()) {
+      Spacer(Modifier.height(10.dp))
+      Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        personalityNotices.forEach { card ->
+          PersonalityNoticeCard(
+            notice = card,
+            onUndo = { onUndoPersonality(answer.id, card.id) },
+            onOpen = onOpenPersonality,
+          )
+        }
+      }
+    }
     val chips = answer?.chips.orEmpty()
     // F12.pampai.8a · Col movimento ridotto i chip compaiono e spariscono di colpo.
     val reducedChips = LocalFluidMotionPolicy.current.reducedMotion

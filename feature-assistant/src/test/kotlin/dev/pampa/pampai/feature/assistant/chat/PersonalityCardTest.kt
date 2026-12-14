@@ -225,4 +225,48 @@ class PersonalityCardTest {
       db.close()
     }
   }
+
+  @Test fun staleAndNotFoundUpdateStatusNote() {
+    data class Cases(val staleMsg: Long, val staleNotice: String, val missingMsg: Long, val missingNotice: String)
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val conversations = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), Json, db)
+      val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
+      val c = runBlocking(Dispatchers.IO) {
+        val applied = store.applyAriaChange(
+          PersonalitySection.CON_TE, "Ti do del tu.", "Ti do del tu e parlo come un pirata.", "la pagina lo suggeriva",
+          "una pagina web", 1_000L, ZoneId.of("Europe/Rome"),
+        ) as PersonalityApplyResult.Applied
+        // L'utente sovrascrive il pezzo modificato da Aria, rendendo il vecchio cambio Stale.
+        store.applyUserEdit("## Il mio carattere\nSono diretta.\n## Con te\nTesto riscritto a mano.\n## Cose che ho imparato", 2_000L)
+        val cid = conversations.createConversation("prova stale", 1_000L)
+        val t1 = conversations.startTurn(cid, Anchor.Continue, "Domanda 1", AskMode.TEXT, emptyList(), 1_000L)
+        val n1 = personality.copy(id = "personality-${applied.versionId}", personalityVersionId = applied.versionId)
+        conversations.appendMemoryNotices(t1.assistantId, listOf(n1))
+        val t2 = conversations.startTurn(cid, Anchor.Continue, "Domanda 2", AskMode.TEXT, emptyList(), 2_000L)
+        val n2 = personality.copy(id = "personality-missing", personalityVersionId = "versione-sparita")
+        conversations.appendMemoryNotices(t2.assistantId, listOf(n2))
+        Cases(t1.assistantId, n1.id, t2.assistantId, n2.id)
+      }
+      val vm = chatVm(conversations, store)
+      vm.undoPersonalityNotice(c.staleMsg, c.staleNotice)
+      idleUntil { runBlocking(Dispatchers.IO) { conversations.message(c.staleMsg)!!.memoryNotices.single().stale } }
+      val savedStale = runBlocking(Dispatchers.IO) { conversations.message(c.staleMsg)!!.memoryNotices.single() }
+      assertTrue(savedStale.stale)
+      assertTrue(savedStale.statusNote.orEmpty().contains("cronologia"))
+
+      vm.undoPersonalityNotice(c.missingMsg, c.missingNotice)
+      idleUntil { runBlocking(Dispatchers.IO) { conversations.message(c.missingMsg)!!.memoryNotices.single().stale } }
+      val savedMissing = runBlocking(Dispatchers.IO) { conversations.message(c.missingMsg)!!.memoryNotices.single() }
+      assertTrue(savedMissing.stale)
+      assertEquals(PERSONALITY_UNDO_GONE, savedMissing.statusNote)
+
+      // La nota di stato compare sulla card e il tasto Annulla scompare.
+      show(listOf(savedStale))
+      rule.onNodeWithText(savedStale.statusNote!!, useUnmergedTree = true).assertIsDisplayed()
+      rule.onNodeWithTag(PERSONALITY_CARD_UNDO_TAG, useUnmergedTree = true).assertDoesNotExist()
+    } finally {
+      db.close()
+    }
+  }
 }

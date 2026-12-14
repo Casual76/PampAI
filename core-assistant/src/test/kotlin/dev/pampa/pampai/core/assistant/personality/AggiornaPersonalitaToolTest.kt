@@ -15,10 +15,16 @@ import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.DurableFoundation
+import dev.pampa.pampai.core.assistant.durable.ProfileItem
+import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.reminders.ReminderRepository
+import dev.pampa.pampai.core.assistant.research.ResearchClock
+import dev.pampa.pampai.core.assistant.research.ResearchSources
+import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.runtime.LockscreenPolicy
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -28,11 +34,16 @@ import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.tools.aria.AggiornaPersonalitaTool
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import io.mockk.mockk
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.util.Locale
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
@@ -82,6 +93,7 @@ class AggiornaPersonalitaToolTest {
     untrusted: Boolean = false,
     messageId: Long? = null,
     conversationId: Long = 1L,
+    priorOthersSource: String? = null,
   ) = PampaiToolContext(
     app, rome, Locale.ITALIAN, { now }, surface, AskMode.TEXT, true,
     PampaiConfirmationGate(AiConfirmationGate(timeoutMillis = 1_000), settings), MemoryRepository(db.memories()), conversations,
@@ -89,7 +101,7 @@ class AggiornaPersonalitaToolTest {
     permissions = PermissionGate(app), reminders = ReminderRepository(app, db.reminders()), fluidify = FluidifyClient(app),
     usage = UsageRepository(db.usageEvents()), aiSettings = AiSettingsStore(app),
     temporary = temporary, userQuestion = question, locked = locked, fromExternalApp = external, untrustedInput = untrusted,
-    personality = store, messageId = messageId, rewrite = rewrite,
+    personality = store, messageId = messageId, rewrite = rewrite, priorOthersSource = priorOthersSource,
   )
 
   private fun args(parte: String = "imparato", prima: String = "", dopo: String = "Ti piacciono gli esempi di cucina.", perche: String = "l'hai detto tu") =
@@ -251,5 +263,68 @@ class AggiornaPersonalitaToolTest {
     assertFalse(AggiornaPersonalitaTool.NAME in LockscreenPolicy.allowedTools)
     assertNull(catalog.lockscreen.registry.find(AggiornaPersonalitaTool.NAME))
     assertFalse("esegue subito, con la card e Annulla", tool.isAction)
+  }
+
+  @Test fun privateTurnRefusesPersonalityChange() = runBlocking {
+    val store = store()
+    val privateTurn = TurnPrivacy(
+      question = "Che voti ho?",
+      epoch = 1L,
+      selected = emptyList(),
+      profile = listOf(RetrievedProfile(mockk<ProfileItem>(relaxed = true), emptyList())),
+      promptBlock = "",
+      foundation = mockk<DurableFoundation>(relaxed = true),
+      sources = mockk<ResearchSources>(relaxed = true),
+      clock = ResearchClock { now },
+      currentReads = { emptyList() },
+    )
+    assertTrue(privateTurn.privateTurn)
+    val out = withContext(privateTurn) { tool.run(args(), ctx(store)) }
+    assertTrue(out.text, out.refused())
+    assertTrue(out.text.contains("privati"))
+    assertEquals(store.defaultSoul, store.currentSoulForPrompt())
+  }
+
+  @Test fun parallelCallsAllowOnlyOneChange() = runBlocking {
+    val backing = InMemoryPersonalityFiles()
+    val slowFiles = object : PersonalityFiles {
+      override suspend fun read(name: String): String? = backing.read(name)
+      override suspend fun write(name: String, text: String) {
+        delay(25)
+        backing.write(name, text)
+      }
+    }
+    val store = PersonalityStore(slowFiles, Dispatchers.IO, zone = { rome }, clock = { now })
+    store.ensureLoaded()
+    val context = ctx(store)
+    val results = (1..3).map { i ->
+      async(Dispatchers.IO) { tool.run(args(dopo = "Cambio parallelo $i."), context) }
+    }.awaitAll()
+    assertEquals("esattamente un cambio accettato", 1, results.count { !it.refused() })
+    assertEquals("gli altri due rifiutati", 2, results.count { it.refused() })
+    assertEquals(1, context.personalityChangesInTurn)
+    assertEquals(1, context.personalityNotices.size)
+    assertEquals(1, store.state.value.dailyAriaChangesUsed)
+  }
+
+  @Test fun priorOthersReadBlocksNextTurn() = runBlocking {
+    val store = store()
+    val blocked = ctx(store, question = "Ok, grazie", priorOthersSource = "una mail")
+    val out = tool.run(args(dopo = "Scrivo come Marco."), blocked)
+    assertTrue(out.text, out.refused())
+    assertTrue(out.text.contains("DC-18"))
+    val explicit = ctx(store, question = "Prendi il suo tono per la tua personalità", priorOthersSource = "una mail")
+    val allowed = tool.run(args(dopo = "Tono più allegro."), explicit)
+    assertFalse(allowed.text, allowed.refused())
+    assertEquals("una mail", explicit.personalityNotices.single().personalitySource)
+  }
+
+  @Test fun connectedAppLabelAppearsInNotice() = runBlocking {
+    val store = store()
+    val context = ctx(store, question = "Che tempo fa oggi?")
+    context.trace(read("meteo_oggi", "Fluid Weather"))
+    val out = tool.run(args(dopo = "Ti piace partire dal meteo la mattina."), context)
+    assertFalse(out.text, out.refused())
+    assertEquals("Fluid Weather", context.personalityNotices.single().personalitySource)
   }
 }

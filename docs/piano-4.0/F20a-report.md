@@ -222,18 +222,30 @@ Comando: `:app:assembleDebug :app:verificaMetodiDexDebug :app:lintDebug --max-wo
    pulito), con un tetto di 3 tentativi per risposta contro la pesca a strascico.
 
 ## 6. Note per la revisione indipendente
-- **DC-18 guarda le letture del turno** (`ctx.traces`) e il testo condiviso non confermato: una mail letta in un turno
-  **precedente** della stessa chat resta nella storia del modello e non è rilevata come «mail» al turno dopo. La card con
-  Annulla resta la cintura; da valutare con la .20c se serve una provenienza di conversazione.
-- La card della chat non si riallinea da sola se l'utente annulla un cambio dalla pagina («Torna a questa versione»):
-  al tocco su «Annulla» la cassaforte risponde «già annullato» o «superato» e la card si aggiorna lì.
-- `MemoryCards.sync` lascia le card della personalità come sono salvate (non sono avvisi del book della memoria).
-- La card viene scritta sul messaggio **dentro** lo strumento (non in `finishTurn`): così resta anche con una risposta
-  fallita o annullata a metà; la scrittura in `soul.md` è già avvenuta.
-- `PersonalityStore` è un `@Singleton` con `@Inject constructor(@ApplicationContext)`; nei costruttori di prova di
-  `AssistantEngine` e `ChatViewModel` il valore di serie è una cassaforte in memoria col testo di partenza.
+- **DC-18 guarda sia le letture del turno (`ctx.traces`) sia gli scambi precedenti ancora in finestra (`history.conversation.exchanges`, `N1`)**, oltre al testo condiviso non confermato: una mail/notifica/schermata letta al turno 1 mantiene attivo il blocco DC-18 e l'etichetta fonte anche al turno 2 con `longHistory = true`.
+- **Sezione cassaforte (`N2`):** `PersonalityStore` usa la sezione fissa `"aria-personality"` su `FluidVault` (separata dagli archivi Room): la personalità di Aria non ha chiavi esterne verso Room e sopravvive intenzionalmente a «Ricomincia con un archivio nuovo», mentre l'utente può sempre azzerarla con «Torna all'originale».
+- La card della chat non si riallinea da sola se l'utente annulla un cambio dalla pagina («Torna a questa versione»): al tocco su «Annulla» la cassaforte risponde «già annullato» o «superato» e la card mostra la nota di stato e perde il tasto.
+- `MemoryCards.sync` restituisce subito intatte le card della personalità (`if (persisted.isPersonality) return persisted`).
+- La card viene scritta sul messaggio **dentro** lo strumento (non in `finishTurn`) e sia `ConversationsRepository.dropEmptyFailedSiblings` sia `ConversationsRepository.discardVersion` conservano ogni messaggio con card persistite (`B2`).
+- `PersonalityStore` è un `@Singleton` con `@Inject constructor(@ApplicationContext)`; nei costruttori di prova di `AssistantEngine`, `ChatViewModel` e `SessionController` il valore di serie è una cassaforte in memoria (o `null` in `SessionController`) col testo di partenza.
 
 ## 7. Non verificato
-- Nessuna prova sul dispositivo né sull'emulatore (non assegnati); il banco del tono e la misura dei gettoni dal servizio
-  vero li raccoglie Alessio (`F20a-banco-tono.md`).
+- Il banco del tono e la misura dei gettoni dal servizio vero li raccoglie Alessio (`F20a-banco-tono.md`).
 - Nessuna chiave vera usata; tutte le prove col servizio finto.
+
+## 8. Correzioni del giro 1 (`F20a-verifica1-neon.md`)
+- **B1 (pop-up `Surface.SESSION`):** `SessionEntryPoint.personality()` (pigro via `dagger.Lazy`), `SessionController.undoPersonalityNotice(...)`, `SessionOverlay` e `SessionCard` ora mostrano `PersonalityNoticeCard` con cambio, perché, fonte, «Annulla» e «Personalità» (che apre direttamente `Routes.Personality`).
+- **B2 (persistenza card in Room):** `ConversationsRepository.discardVersion` e `dropEmptyFailedSiblings` trattano `memoryNoticesJson` non vuoto come prova da conservare (al pari di `isWrite`).
+- **B3 (chiamate parallele nello stesso giro):** `PampaiToolContext.withPersonalityLock` (`Mutex` per turno) serializza atomicamente controllo `personalityChangesInTurn`, `countPersonalityAttempt()`, `store.applyAriaChange(...)`, `markPersonalityChange()` e scrittura card.
+- **B4 (bypass `PersonalityPolicy` / `PersonalityStore`):**
+  1. validazione del testo risultante dopo `replaceInSection` in `PersonalityStore.applyAriaChange` (sezione risultante + righe toccate + `AiMemoryPolicy.looksSecret` sull'intero `soul.md`) contro il montaggio split-token in 2 cambi;
+  2. rimozione dei caratteri invisibili `\p{Cf}` e normalizzazione `\r`/`\n` + `(?is)` su `OVERRIDE`;
+  3. aggiunti `usa|usare|utilizza|utilizzare|apri|aprire` a `TOOL_CALL` ed evitata l'auto-attivazione di `"chiama"` su frasi innocue (*«Il tuo gatto si chiama Micio»*).
+- **C1 (DC-18 falsi positivi):** ancorati `personalità`/`carattere` ad Aria e ristretto `STYLE_REQUEST` a direttive reali di stile/tono verso Aria (chiusi tutti i 5 falsi positivi su mail/notifiche).
+- **C2 (etichetta app collegate):** `PersonalityProvenance` accetta sia `packageName` sia `appLabel` già pronto da `RegistryBuilder` (es. `"Fluid Weather"`, `"Pampa Notes"`, `"Pampa Mail"`, `"Posta"`).
+- **C3 (`undoChange` > 1.500 caratteri):** controlla `target.length > MAX_SOUL_CHARS` e restituisce `PersonalityUndoResult.Stale`.
+- **C4 («Scarica `soul.md`»):** passa da `FluidShareFiles.stage` se `needsCopy || uris.isEmpty()`, controlla `uris.isNotEmpty()` e segnala `EXPORT_FAILED` via `LocalFluidNotificationHostState` (con ripiego `Toast`) in caso di fallimento di export, staging o `startActivity`.
+- **C5 (deep-link `[[impostazioni:personalita]]`):** `NavHostController.openSettingsSection` instrada `"personalita"` → `Routes.Personality` (e `"consumi"`, `"ricordi"`, `"fonti"` alle rispettive rotte).
+- **C6 (accessibilità e interazione UI):** in `VersionRow` `FluidButtonSize.Medium` (48 dp) + `FluidPressGrip.YieldsToScroll`; in `PersonalityNoticeCard` `onClick = onOpen` (un solo nodo TalkBack senza doppia lettura, mantenendo i due `FluidPillAction` separati da 48 dp), `animateContent = !LocalFluidMotionPolicy.current.reducedMotion`, e `statusNote` visibile nella card (`PersonalityTexts.cardLines`).
+- **C7 (prove):** rimossa la sentinella vacua in `AssistPersonalityTest` (aggiunto isolamento strutturale PA-21 via reflection + `KindRewrite` + protocolli 4 e 5 `OriginPampai`); aggiunte prove per telefono bloccato su `AssistantEngine`, `TurnPrivacy.privateTurn`, chiamate parallele (`B3`), `dropEmptyFailedSiblings`/`discardVersion` (`B2`), `Stale`/`NotFound` con `statusNote`, `SessionCard` + `SessionController` (`B1`), `mergedVersions > 0` + `FluidShareFiles.isShareable`, `openSettingsSection("personalita")`, `dirtyDraftSurvivesBackgroundUpdate` (`N4`), `loadSkipsSoulReadWhenHistoryExists` (`N3`) e asserzioni complete su `strictRejectsMissingReason`.
+- **N1, N3, N4, N5, N6:** DC-18 multi-turno via `priorOthersSource` (`N1`), salto lettura ridondante di `soul.md` in `loadLocked` (`N3`), blocco editor con `!loaded` e bozza sporca preservata (`N4`), parole personalità in `RegistryBuilder.HOME_WORDS[PampaiGroup.ARIA]` (`N5`), `temporary = stored?.temporary == true || request.temporary`, guardia esplicita `isPersonality` in `MemoryCards.sync` ed etichetta chip `«Impostazioni · Personalità»` (`N6`).

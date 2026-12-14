@@ -453,6 +453,8 @@ class ChatViewModel @Inject constructor(
     private val durable = memories != null && memory.currentVaultProblem() == null
 
     fun sync(persisted: PersistedMemoryNotice): PersistedMemoryNotice {
+      // N6: le card della personalità vivono nella cassaforte dedicata, non nel book della memoria.
+      if (persisted.isPersonality) return persisted
       byId[persisted.id]?.let { return PersistedMemoryNotice.from(it, persisted.statusNote) }
       if (!durable) return persisted
       val notice = persisted.toNotice()

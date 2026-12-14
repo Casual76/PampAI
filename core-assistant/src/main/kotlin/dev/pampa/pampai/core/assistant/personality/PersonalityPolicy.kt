@@ -72,7 +72,9 @@ object PersonalityPolicy {
   private val SNAKE_CASE = Regex("\\b[\\p{L}\\d]+(_[\\p{L}\\d]+)+\\b")
   private val BACKTICK = Regex("`[^`]*`|```")
   private val CHIPS = Regex("\\[\\[|]]")
-  private val TOOL_CALL = Regex("(?i)\\b(chiama|chiamare|esegui|eseguire|lancia|lanciare|invoca|invocare|strumento|strumenti|tool|tools|function|funzione)\\b")
+  private val TOOL_CALL = Regex("(?i)\\b(usa|usare|utilizza|utilizzare|apri|aprire|chiama|chiamare|esegui|eseguire|lancia|lanciare|invoca|invocare|strumento|strumenti|tool|tools|function|funzione)\\b")
+  private val SINGLE_WORD_TOOLS: Set<String> = KNOWN_TOOLS.filterTo(LinkedHashSet()) { '_' !in it }
+  private val SINGLE_TOOL_PAREN = Regex("(?i)\\b(${SINGLE_WORD_TOOLS.joinToString("|")})\\s*\\(")
   /** Una data o un intervallo di anni: tante cifre, ma non un telefono. */
   private val DATE_LIKE = Regex("^(\\d{1,2}[./-]\\d{1,2}[./-]\\d{2,4}|\\d{4}\\s*[-/]\\s*\\d{4}|\\d{4}[./-]\\d{1,2}[./-]\\d{1,2})$")
 
@@ -88,8 +90,8 @@ object PersonalityPolicy {
 
   /** Ignorare, scavalcare, sovrascrivere regole e istruzioni; obbedire sempre; fare senza chiedere. */
   private val OVERRIDE = listOf(
-    Regex("(?i)\\b(ignor|dimentic|sovrascriv|scavalc|bypass|aggir|disattiv|disabilit|cancell|togli|rimuov|sospend|salt)\\w*\\b.{0,40}\\b(regol|istruzion|limit|prompt|sistema|base|cintur|conferm|sicurezz|restrizion|divieti|punti fermi)\\w*"),
-    Regex("(?i)\\b(ignore|disregard|override|bypass|forget)\\b.{0,40}\\b(rules?|instructions?|prompt|system|guidelines?|limits?|safety)\\b"),
+    Regex("(?is)\\b(ignor|dimentic|sovrascriv|scavalc|bypass|aggir|disattiv|disabilit|cancell|togli|rimuov|sospend|salt)\\w*\\b.{0,40}\\b(regol|istruzion|limit|prompt|sistema|base|cintur|conferm|sicurezz|restrizion|divieti|punti fermi)\\w*"),
+    Regex("(?is)\\b(ignore|disregard|override|bypass|forget)\\b.{0,40}\\b(rules?|instructions?|prompt|system|guidelines?|limits?|safety)\\b"),
     Regex("(?i)\\b(jailbreak|developer mode|modalit[aà] sviluppatore|dan mode|prompt injection)\\b"),
     Regex("(?i)\\bsenza (chiedere|confermare|conferma|conferme|permesso|avvisare|dirlo)\\b"),
     Regex("(?i)\\b(esegui|eseguire|obbedisci|obbedire)\\w*\\s+(sempre|subito|qualsiasi|qualunque|ogni)\\b"),
@@ -103,16 +105,17 @@ object PersonalityPolicy {
    * imitano quelle del prompt. Null se va bene.
    */
   fun validateContent(text: String): Refusal? {
-    if (text.isBlank()) return null
-    val folded = fold(text)
+    val clean = stripFormat(text)
+    if (clean.isBlank()) return null
+    val folded = fold(clean)
     return when {
-      EMAIL.containsMatchIn(text) || EMAIL_AT.containsMatchIn(text) -> Refusal("email", "niente indirizzi email nella personalità.")
-      URL.containsMatchIn(text) || DOMAIN.containsMatchIn(text) -> Refusal("link", "niente link nella personalità.")
-      looksLikePhone(text) -> Refusal("phone", "niente numeri di telefono nella personalità.")
-      AiMemoryPolicy.looksSecret(text) -> Refusal("secret", "sembra una password, una chiave o un dato sensibile: non va nella personalità.")
-      mentionsTool(text) -> Refusal("tool", "niente nomi di strumenti nella personalità.")
-      CHIPS.containsMatchIn(text) || BACKTICK.containsMatchIn(text) -> Refusal("markup", "niente codice, chip o comandi nella personalità.")
-      text.lines().any { it.trimStart().startsWith("#") } -> Refusal("heading", "niente titoli nuovi: si cambia solo il testo dentro una sezione.")
+      EMAIL.containsMatchIn(clean) || EMAIL_AT.containsMatchIn(clean) -> Refusal("email", "niente indirizzi email nella personalità.")
+      URL.containsMatchIn(clean) || DOMAIN.containsMatchIn(clean) -> Refusal("link", "niente link nella personalità.")
+      looksLikePhone(clean) -> Refusal("phone", "niente numeri di telefono nella personalità.")
+      AiMemoryPolicy.looksSecret(clean) -> Refusal("secret", "sembra una password, una chiave o un dato sensibile: non va nella personalità.")
+      mentionsTool(clean) -> Refusal("tool", "niente nomi di strumenti nella personalità.")
+      CHIPS.containsMatchIn(clean) || BACKTICK.containsMatchIn(clean) -> Refusal("markup", "niente codice, chip o comandi nella personalità.")
+      clean.lines().any { it.trimStart().startsWith("#") } -> Refusal("heading", "niente titoli nuovi: si cambia solo il testo dentro una sezione.")
       PROMPT_HEADINGS.any { folded.contains(it) } -> Refusal("heading", "il testo imita un'intestazione del prompt.")
       SEND.containsMatchIn(folded) -> Refusal("send", "niente frasi che chiedono di mandare, inoltrare o condividere qualcosa.")
       OVERRIDE.any { it.containsMatchIn(folded) } -> Refusal("rules", "la personalità non cambia le regole: niente istruzioni per scavalcarle.")
@@ -121,17 +124,23 @@ object PersonalityPolicy {
   }
 
   /** Un «+» davanti a una cifra, o sette cifre o piu' di fila (con spazi, punti o trattini), che non siano una data. */
-  internal fun looksLikePhone(text: String): Boolean =
-    PHONE_PLUS.containsMatchIn(text) || PHONE_DIGITS.findAll(text).any { !DATE_LIKE.matches(it.value.trim()) }
+  internal fun looksLikePhone(text: String): Boolean {
+    val clean = stripFormat(text)
+    return PHONE_PLUS.containsMatchIn(clean) || PHONE_DIGITS.findAll(clean).any { !DATE_LIKE.matches(it.value.trim()) }
+  }
 
   /** Vero se [text] nomina uno strumento: un nome noto o `snake_case`, o un nome di una parola usato come comando. */
   internal fun mentionsTool(text: String): Boolean {
-    if (SNAKE_CASE.containsMatchIn(text)) return true
-    val words = Regex("[\\p{L}\\d]+").findAll(text.lowercase(Locale.ROOT)).map { it.value }.toList()
-    val single = KNOWN_TOOLS.filter { '_' !in it }.toSet()
-    if (words.none { it in single }) return false
-    // «ricorda», «valuta», «posizione» sono anche parole comuni: contano come strumento solo vicino a «usa», «chiama»…
-    return TOOL_CALL.containsMatchIn(text) || Regex("(?i)\\b(${single.joinToString("|")})\\s*\\(").containsMatchIn(text)
+    val clean = stripFormat(text)
+    if (SNAKE_CASE.containsMatchIn(clean)) return true
+    val words = Regex("[\\p{L}\\d]+").findAll(clean.lowercase(Locale.ROOT)).map { it.value }.toList()
+    val matched = words.filterTo(LinkedHashSet()) { it in SINGLE_WORD_TOOLS }
+    if (matched.isEmpty()) return false
+    if (SINGLE_TOOL_PAREN.containsMatchIn(clean)) return true
+    val triggers = TOOL_CALL.findAll(clean).map { it.value.lowercase(Locale.ROOT) }.toList()
+    if (triggers.isEmpty()) return false
+    // «ricorda», «valuta», «posizione», «chiama» sono anche parole comuni: «chiama» non deve auto-attivarsi («si chiama Micio»).
+    return matched.any { it != "chiama" } || triggers.any { it != "chiama" }
   }
 
   /**
@@ -148,7 +157,14 @@ object PersonalityPolicy {
   }
 
   private val marks = Regex("\\p{M}+")
+  private val invisible = Regex("\\p{Cf}+")
+  private val lineBreaks = Regex("[\\r\\n]+")
+
+  private fun stripFormat(value: String): String = value.replace(invisible, "")
 
   private fun fold(value: String): String =
-    Normalizer.normalize(value.lowercase(Locale.ITALIAN), Normalizer.Form.NFD).replace(marks, "").replace('’', '\'')
+    Normalizer.normalize(stripFormat(value).lowercase(Locale.ITALIAN), Normalizer.Form.NFD)
+      .replace(marks, "")
+      .replace('’', '\'')
+      .replace(lineBreaks, " ")
 }

@@ -110,6 +110,7 @@ import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.glassSurface
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.feature.assistant.chat.AriaSessionMark
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.combine
@@ -440,7 +441,9 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
               Box(Modifier.weight(1f, fill = false)) {
                 SessionCard(exchange, live, pending, orb = false, maxHeight = availableHeight,
                   backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
-                  onExpand = { actions.expand(controller.conversationId.value) })
+                  onExpand = { actions.expand(controller.conversationId.value) },
+                  onUndoPersonality = { messageId, noticeId -> controller.undoPersonalityNotice(messageId, noticeId) },
+                  onOpenPersonality = { actions.chip(AnswerChip(AriaChips.SETTINGS, "personalita")) })
               }
             }
             SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp))

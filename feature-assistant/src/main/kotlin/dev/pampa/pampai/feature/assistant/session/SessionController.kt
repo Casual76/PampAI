@@ -16,6 +16,8 @@ import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
+import dev.pampa.pampai.core.assistant.personality.PersonalityUndoResult
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.LiveOwner
@@ -63,6 +65,8 @@ class SessionController(
    * non le passa (le prove di prima) ha un elenco vuoto: il pop-up funziona uguale.
    */
   val connectedApps: StateFlow<List<ConnectedApp>> = MutableStateFlow(emptyList()),
+  /** F12.pampai.20a (B1) · La cassaforte della personalità, per «Annulla» dalla card nel pop-up. Null nelle prove che non la toccano. */
+  private val personality: PersonalityStore? = null,
 ) {
 
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
@@ -601,6 +605,30 @@ class SessionController(
   fun stopSpeaking() = runtime.stopSpeaking()
 
   fun resolve(id: Long, confirmed: Boolean) = runtime.resolveConfirmation(id, confirmed)
+
+  /**
+   * F12.pampai.20a (B1) · «Annulla» sulla card «Ho cambiato la mia personalità» nel pop-up: riporta `soul.md` com'era e
+   * aggiorna la card salvata su Room, esattamente come [dev.pampa.pampai.feature.assistant.chat.ChatViewModel.undoPersonalityNotice].
+   */
+  fun undoPersonalityNotice(messageId: Long, noticeId: String) = scope.launch {
+    val store = personality ?: return@launch
+    val notice = runCatching { conversations.message(messageId) }.getOrNull()?.memoryNotices?.firstOrNull { it.id == noticeId }
+    val versionId = notice?.personalityVersionId ?: return@launch
+    when (val result = store.undoChange(versionId, System.currentTimeMillis())) {
+      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(undone = true, statusNote = null) }
+      }
+      is PersonalityUndoResult.Stale -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = result.message) }
+      }
+      PersonalityUndoResult.NotFound -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) {
+          it.copy(stale = true, statusNote = dev.pampa.pampai.feature.assistant.chat.PERSONALITY_UNDO_GONE)
+        }
+      }
+      is PersonalityUndoResult.Refused -> this@SessionController.notice.value = result.message
+    }
+  }
 
   fun removeAttachment(index: Int) {
     attachmentsFlow.value = attachmentsFlow.value.filterIndexed { i, _ -> i != index }

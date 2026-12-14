@@ -204,6 +204,8 @@ class PersonalityStore(
         )
       }
       if (text == current.current) return@withLock PersonalityApplyResult.Refused("unchanged", "il cambio non cambia niente.")
+      // B4: chiude il montaggio split-token su 2+ cambi validando il testo risultante (sezione + contesto toccato + segreti su tutto soul.md).
+      refuseResultingSoul(current.current, text, section)?.let { return@withLock it }
       val version = PersonalityVersion(
         id = newId(), atMillis = nowMillis, author = PersonalityAuthor.ARIA, text = text, previousText = current.current,
         section = section.argument, before = cleanBefore, after = cleanAfter, reason = cleanReason, source = sourceLabel,
@@ -240,6 +242,45 @@ class PersonalityStore(
   }
 
   /**
+   * B4 · Controlla il risultato di [PersonalityText.replaceInSection] contro il montaggio split-token in piu' cambi:
+   * - segreti sull'intero `soul.md` risultante;
+   * - se la sezione era gia' pulita, valida l'intera sezione risultante;
+   * - se l'utente aveva gia' testo proprio non conforme altrove nella stessa sezione, valida comunque le righe toccate dal
+   *   cambio piu' quelle adiacenti, cosi' un cambio di Aria non puo' mai comporre link/email/telefoni/tool/override.
+   */
+  private fun refuseResultingSoul(
+    previousSoul: String,
+    newSoul: String,
+    section: PersonalitySection,
+  ): PersonalityApplyResult.Refused? {
+    if (AiMemoryPolicy.looksSecret(newSoul)) {
+      return PersonalityApplyResult.Refused("secret", "sembra una password, una chiave o un dato sensibile: non va nella personalità.")
+    }
+    val beforeSection = PersonalityText.sections(previousSoul)[section].orEmpty()
+    val afterSection = PersonalityText.sections(newSoul)[section].orEmpty()
+    if (PersonalityPolicy.validateContent(beforeSection) == null) {
+      PersonalityPolicy.validateContent(afterSection)?.let { return PersonalityApplyResult.Refused(it.code, it.message) }
+      return null
+    }
+    val oldLines = beforeSection.lines()
+    val newLines = afterSection.lines()
+    var prefix = 0
+    while (prefix < oldLines.size && prefix < newLines.size && oldLines[prefix] == newLines[prefix]) prefix++
+    var suffix = 0
+    while (suffix < oldLines.size - prefix && suffix < newLines.size - prefix &&
+      oldLines[oldLines.lastIndex - suffix] == newLines[newLines.lastIndex - suffix]) {
+      suffix++
+    }
+    val from = (prefix - 1).coerceAtLeast(0)
+    val to = (newLines.size - suffix).coerceAtMost(newLines.lastIndex)
+    if (from <= to && newLines.isNotEmpty()) {
+      val touched = newLines.subList(from, to + 1).joinToString("\n")
+      PersonalityPolicy.validateContent(touched)?.let { return PersonalityApplyResult.Refused(it.code, it.message) }
+    }
+    return null
+  }
+
+  /**
    * «Annulla» dalla card della chat: se il cambio e' ancora l'ultimo, torna esattamente al testo di prima; se dopo ci sono
    * stati altri cambi, toglie solo il suo pezzo, se c'e' ancora com'era. Una versione nuova ([PersonalityAuthor.UNDO]) lo
    * registra; un secondo «Annulla» non fa niente.
@@ -255,6 +296,11 @@ class PersonalityStore(
       val target = undoTarget(current.current, version) ?: return@withLock PersonalityUndoResult.Stale(
         "Questo cambio è già stato modificato dopo: puoi tornare a una versione dalla cronologia.",
       )
+      if (target.length > PersonalityPolicy.MAX_SOUL_CHARS) {
+        return@withLock PersonalityUndoResult.Stale(
+          "Annullare questo cambio farebbe superare i ${PersonalityPolicy.MAX_SOUL_CHARS} caratteri: puoi tornare a una versione dalla cronologia.",
+        )
+      }
       val undo = PersonalityVersion(
         id = newId(), atMillis = nowMillis, author = PersonalityAuthor.UNDO, text = target, restoredFrom = version.id,
         section = version.section, before = version.after, after = version.before,
@@ -325,13 +371,16 @@ class PersonalityStore(
     try {
       val loaded = withContext(dispatcher) {
         val history = files.read(HISTORY_FILE)
-        val soul = files.read(SOUL_FILE)
         when {
           history != null -> json.decodeFromString<PersonalityHistoryFile>(history).let { file ->
             file.copy(current = PersonalityText.normalize(file.current))
           }
-          soul != null -> PersonalityHistoryFile(current = PersonalityText.normalize(soul))
-          else -> PersonalityHistoryFile(current = defaultSoul)
+          else -> {
+            // N3: `soul.md` si legge solo se manca la cronologia (fonte di verita'), evitando una decifratura inutile.
+            val soul = files.read(SOUL_FILE)
+            if (soul != null) PersonalityHistoryFile(current = PersonalityText.normalize(soul))
+            else PersonalityHistoryFile(current = defaultSoul)
+          }
         }
       }
       data = loaded

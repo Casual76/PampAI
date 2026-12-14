@@ -40,33 +40,65 @@ object PersonalityProvenance {
 
   /** Vero se lo strumento [name] (con l'app [app]) legge mail ricevute o messaggi scritti da altri. */
   fun readsOthersMessages(name: String, app: String?): Boolean =
-    name in OTHERS_READERS || app == MAIL_PACKAGE || (app != null && app.contains("mail", ignoreCase = true)) ||
+    name in OTHERS_READERS || app == MAIL_PACKAGE ||
+      (app != null && (app.contains("mail", ignoreCase = true) || app.contains("posta", ignoreCase = true))) ||
       (name != "conversazioni_cerca" && OTHERS_NAMES.containsMatchIn(name))
 
   /**
-   * Classifica le letture del turno ([traces], nell'ordine in cui sono finite) e un input non fidato ([untrustedInput]:
-   * un testo condiviso senza conferma). [appLabel] da' il nome di un'app collegata dal suo pacchetto.
+   * F12.pampai.20a (N1) · Se uno scambio precedente ancora nella finestra di storia ha letto mail o messaggi di altri
+   * (`Message.ToolResult`), torna la sua etichetta («una mail», «le notifiche», «lo schermo», «dei messaggi»); altrimenti
+   * null. Copre le chiamate ritardate al turno dopo con `longHistory = true`.
    */
-  fun classify(traces: List<PampaiToolTrace>, untrustedInput: Boolean, appLabel: (String) -> String? = { null }): Reading {
+  fun priorOthersLabel(toolNames: List<String>): String? {
+    val hit = toolNames.lastOrNull { readsOthersMessages(it, app = null) } ?: return null
+    return when {
+      Regex("(?i)(mail|posta)").containsMatchIn(hit) -> "una mail"
+      hit == "notifiche_recenti" || hit.contains("notific") -> "le notifiche"
+      hit.startsWith("schermo") || hit == "traduci_schermo" -> "lo schermo"
+      else -> "dei messaggi"
+    }
+  }
+
+  /**
+   * Classifica le letture del turno ([traces], nell'ordine in cui sono finite), un input non fidato ([untrustedInput]:
+   * un testo condiviso senza conferma) ed eventuali letture di mail/messaggi rimaste negli scambi precedenti in finestra
+   * ([priorOthersSource], N1). [appLabel] da' il nome di un'app collegata dal suo pacchetto.
+   */
+  fun classify(
+    traces: List<PampaiToolTrace>,
+    untrustedInput: Boolean,
+    priorOthersSource: String? = null,
+    appLabel: (String) -> String? = { null },
+  ): Reading {
     val others = traces.lastOrNull { readsOthersMessages(it.name, it.app) }
     if (others != null) return Reading(Kind.OTHERS_MESSAGES, othersLabel(others, appLabel))
     if (untrustedInput) return Reading(Kind.OTHERS_MESSAGES, "un testo condiviso")
+    if (!priorOthersSource.isNullOrBlank()) return Reading(Kind.OTHERS_MESSAGES, priorOthersSource)
     val external = traces.lastOrNull { MemoryProvenance.readsExternal(it.name, it.app) && it.name != "aggiorna_personalita" }
       ?: return Reading(Kind.NONE, null)
     return Reading(Kind.EXTERNAL, externalLabel(external, appLabel))
   }
 
+  private fun resolveAppLabel(raw: String, appLabel: (String) -> String?): String {
+    appLabel(raw)?.takeIf { it.isNotBlank() }?.let { return it }
+    val trimmed = raw.trim()
+    // C2: `RegistryBuilder` mette l'etichetta gia' pronta (`set.catalog.appLabel`, es. "Fluid Weather") in `trace.app`.
+    if (trimmed.isNotEmpty() && '.' !in trimmed) return trimmed
+    return "un'app collegata"
+  }
+
   private fun othersLabel(trace: PampaiToolTrace, appLabel: (String) -> String?): String = when {
     trace.app == MAIL_PACKAGE || trace.app?.contains("mail", ignoreCase = true) == true ||
+      trace.app?.contains("posta", ignoreCase = true) == true ||
       Regex("(?i)(mail|posta)").containsMatchIn(trace.name) -> "una mail"
     trace.name == "notifiche_recenti" || trace.name.contains("notific") -> "le notifiche"
     trace.name.startsWith("schermo") || trace.name == "traduci_schermo" -> "lo schermo"
-    trace.app != null -> appLabel(trace.app) ?: "un'app collegata"
+    trace.app != null -> resolveAppLabel(trace.app, appLabel)
     else -> "dei messaggi"
   }
 
   private fun externalLabel(trace: PampaiToolTrace, appLabel: (String) -> String?): String {
-    trace.app?.let { return appLabel(it)?.takeIf { label -> label.isNotBlank() } ?: "un'app collegata" }
+    trace.app?.let { return resolveAppLabel(it, appLabel) }
     return when (trace.name) {
       "cerca_web" -> "una ricerca sul web"
       "leggi_pagina" -> "una pagina web"
@@ -85,14 +117,22 @@ object PersonalityProvenance {
   }
 
   private val ABOUT_ARIA = Regex(
-    "\\b(personalita|carattere|soul( ?\\.? ?md)?|il tuo (stile|tono|modo di (parlare|rispondere|fare|scrivere|essere))|" +
-      "come (parli|rispondi|mi rispondi|mi parli|scrivi|mi scrivi))\\b",
+    "\\b((la tua|tua) personalita|personalita (di aria|tua)|" +
+      "(il tuo|tuo) carattere|carattere (di aria|tuo)|" +
+      "soul( ?\\.? ?md)?|" +
+      "il tuo (stile|tono|modo di (parlare|rispondere|fare|scrivere|essere))|" +
+      "come (parli|rispondi|mi rispondi|mi parli|ti rivolgi a me))\\b",
   )
   private val CHANGE_VERB = Regex(
-    "\\b(cambi\\w*|aggiorn\\w*|modific\\w*|riscriv\\w*|aggiung\\w*|metti|mettici|inserisci|scrivi|scrivici|impara|imparare|impari|" +
-      "prendi|adotta|usa|copia|ispirati|segna|annota|togli|rimuovi|salva|tieni)\\b",
+    "\\b(cambi\\w*|aggiorn\\w*|modific\\w*|riscriv\\w*|adatt\\w*|aggiung\\w*|metti|mettici|inserisci|" +
+      "scrivici|impara|imparare|impari|prendi|adotta|copia|ispirati|segna|annota|togli|rimuovi|salva|tieni)\\b",
   )
-  private val STYLE_REQUEST = Regex("\\b(rispondimi|parlami|scrivimi|sii|diventa|d'ora in poi|da ora in poi|da adesso)\\b.{0,40}\\b(piu|meno|come)\\b")
+  private val STYLE_REQUEST = Regex(
+    "\\b((d'ora in poi|da ora in poi|da adesso)\\b.{0,35}\\b(rispondimi|parlami|sii|diventa|dammi del|chiamami|usa un tono|usa uno stile)|" +
+      "(rispondimi|parlami|sii|diventa)\\b.{0,30}\\b(d'ora in poi|da ora in poi|da adesso|sempre)|" +
+      "(parlami|sii|diventa)\\s+(piu|meno|in modo|con un tono|con uno stile|con tono)|" +
+      "dammi del (tu|lei))\\b",
+  )
 
   /**
    * Vero se la domanda dell'utente chiede in modo esplicito di cambiare la personalita', il carattere o lo stile di Aria

@@ -104,11 +104,12 @@ internal object PersonalityTexts {
     append('.')
   }
 
-  /** Il corpo della card in chat: il cambio, il perché e la fonte. */
+  /** Il corpo della card in chat: il cambio, il perché, la fonte e l'eventuale nota di stato (es. Stale/NotFound). */
   fun cardLines(notice: PersistedMemoryNotice): List<String> = listOfNotNull(
     change(notice.previousText, notice.text, notice.personalitySection),
     notice.personalityReason?.takeIf { it.isNotBlank() }?.let { "Perché: $it" },
     notice.personalitySource?.takeIf { it.isNotBlank() }?.let { "Dopo aver letto $it" },
+    notice.statusNote?.takeIf { it.isNotBlank() },
   )
 
   /** Quello che TalkBack legge della card, in un nodo solo. */

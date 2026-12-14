@@ -17,6 +17,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
+import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -202,7 +203,9 @@ class PersonalityEngineTest {
   @Test fun strictRejectsMissingReason() = runBlocking {
     Fixture(args(perche = null)).use { f ->
       val result = f.ask("Cambia il tuo carattere: più ironica")
+      assertNotNull(result.answer)
       assertEquals(f.store.defaultSoul, f.store.currentSoulForPrompt())
+      assertTrue("l'errore dello schema torna al modello: ${f.toolResults}", f.toolResults.any { it.contains("errore") })
       assertTrue(f.notices(result.conversationId).isEmpty())
     }
   }
@@ -218,6 +221,52 @@ class PersonalityEngineTest {
       assertEquals("imparato", card.personalitySection)
       // La conversazione non e' «solo comandi rapidi»: la card la tiene in cronologia.
       assertFalse(f.repo.isUtilityOnly(result.conversationId))
+    }
+  }
+
+  @Test fun lockedSessionGetsOnlyCharacterNoTool() = runBlocking {
+    Fixture(null).use { f ->
+      f.withSentinel()
+      val result = f.ask("Ciao") { it.copy(surface = Surface.SESSION, locked = true) }
+      assertNotNull(result.answer)
+      val system = f.system()
+      assertTrue(system.contains("Carattere-sentinella-5521."))
+      assertFalse("niente «Con te» da bloccato", system.contains("Con-te-sentinella-8810."))
+      assertFalse(system.contains("## Con te"))
+      assertFalse(system.contains(PromptBuilder.PERSONALITY_TOOL_LINE))
+      assertTrue(f.requests.all { req -> req.tools.none { it.name == AggiornaPersonalitaTool.NAME } })
+    }
+  }
+
+  @Test fun dropSiblingsAndDiscardKeepCard() = runBlocking {
+    Fixture(null).use { f ->
+      val cid = f.repo.createConversation("prova b2", 1L)
+      val notice = PersistedMemoryNotice(
+        id = "personality-v1",
+        kind = PersistedMemoryNotice.KIND_PERSONALITY_UPDATED,
+        text = "Ti piacciono gli esempi di cucina.",
+        atMillis = 2L,
+        personalityVersionId = "v1",
+        personalitySection = "imparato",
+        personalityReason = "l'hai detto tu",
+      )
+      // 1) Fallimento senza testo dopo aver scritto la card + riprova riuscita: `dropEmptyFailedSiblings` tiene la card.
+      val first = f.repo.startTurn(cid, Anchor.Continue, "Cambia personalità", AskMode.TEXT, emptyList(), 2L)
+      f.repo.appendMemoryNotices(first.assistantId, listOf(notice))
+      f.repo.failTurn(first.assistantId, dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK)
+      val retry = f.repo.startTurn(cid, Anchor.Regenerate(first.assistantId), "Cambia personalità", AskMode.TEXT, emptyList(), 3L)
+      f.repo.finishTurn(retry.assistantId, "Fatto.", emptyList())
+      val dropped = f.repo.dropEmptyFailedSiblings(cid, retry.assistantId)
+      assertFalse("il fratello con la card resta: $dropped", first.assistantId in dropped)
+      assertEquals(listOf(notice), f.repo.message(first.assistantId)!!.memoryNotices)
+
+      // 2) «Modifica e rinvia» annullato prima del testo dopo aver scritto la card: `discardVersion` conserva la riga.
+      val edited = f.repo.startTurn(cid, Anchor.Edit(first.questionId), "Cambia ancora", AskMode.TEXT, emptyList(), 4L)
+      val notice2 = notice.copy(id = "personality-v2", personalityVersionId = "v2")
+      f.repo.appendMemoryNotices(edited.assistantId, listOf(notice2))
+      val discarded = f.repo.discardVersion(edited)
+      assertFalse("discardVersion non deve cancellare la card", discarded)
+      assertEquals(listOf(notice2), f.repo.message(edited.assistantId)!!.memoryNotices)
     }
   }
 }

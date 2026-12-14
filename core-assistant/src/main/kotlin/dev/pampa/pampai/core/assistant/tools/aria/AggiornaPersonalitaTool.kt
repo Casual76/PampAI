@@ -78,31 +78,34 @@ class AggiornaPersonalitaTool : AiTool<PampaiToolContext> {
     val after = raw(args, "dopo") ?: return ToolOutput.error("manca «dopo»")
     val reason = raw(args, "perche") ?: return ToolOutput.error("manca «perche»")
 
-    // 2. DC-18: mail ricevute e messaggi scritti da altri solo su richiesta esplicita dell'utente.
-    val reading = PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput) { pkg -> ProfileFieldLabels.appLabel(ctx.app, pkg) }
+    // 2. DC-18: mail ricevute e messaggi scritti da altri (anche in scambi precedenti in finestra, N1) solo su richiesta esplicita.
+    val reading = PersonalityProvenance.classify(ctx.traces, ctx.untrustedInput, ctx.priorOthersSource) { pkg ->
+      ProfileFieldLabels.appLabel(ctx.app, pkg)
+    }
     val explicit = PersonalityProvenance.userExplicitlyRequestedPersonalityChange(ctx.userQuestion)
     if (reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES && !explicit) return refused(OTHERS_MESSAGES)
     val sourceLabel = reading.label?.takeIf { reading.kind != PersonalityProvenance.Kind.NONE }
 
-    // 3. Un cambio per risposta (e pochi tentativi: niente pesca a strascico contro i filtri).
-    if (ctx.personalityChangesInTurn >= PersonalityPolicy.MAX_CHANGES_PER_ANSWER) return refused(ONE_PER_ANSWER)
-    if (ctx.countPersonalityAttempt() > MAX_ATTEMPTS_PER_ANSWER) return refused(TOO_MANY_ATTEMPTS)
+    // 3-4. B3: lucchetto per turno cosi' chiamate parallele nello stesso giro non aggirano mai «al più 1 cambio per risposta».
+    return ctx.withPersonalityLock {
+      if (ctx.personalityChangesInTurn >= PersonalityPolicy.MAX_CHANGES_PER_ANSWER) return@withPersonalityLock refused(ONE_PER_ANSWER)
+      if (ctx.countPersonalityAttempt() > MAX_ATTEMPTS_PER_ANSWER) return@withPersonalityLock refused(TOO_MANY_ATTEMPTS)
 
-    // 3-4. Il tetto del giorno, le lunghezze e il contenuto li controlla la cassaforte, nella stessa fila della scrittura.
-    val now = ctx.now()
-    // Un turno privato e' gia' rifiutato sopra: la scrittura non dipende da letture private, basta la cassaforte.
-    val outcome = store.applyAriaChange(section, before, after, reason, sourceLabel, now, ctx.zone)
-    return when (outcome) {
-      is PersonalityApplyResult.Refused -> refused(outcome.userSafeMessage)
-      is PersonalityApplyResult.Applied -> {
-        ctx.markPersonalityChange()
-        val notice = noticeOf(outcome, ctx, now)
-        ctx.addPersonalityNotice(notice)
-        // La card va subito sul messaggio della risposta: resta anche se la risposta poi fallisce.
-        ctx.messageId?.let { id -> runCatching { ctx.conversations.appendMemoryNotices(id, listOf(notice)) } }
-        ToolText.output {
-          line("fatto", "personalità aggiornata in «${section.heading}»")
-          line("nota", "l'utente vede il cambio in una card con Annulla: non ripeterlo per esteso nella risposta")
+      val now = ctx.now()
+      // Un turno privato e' gia' rifiutato sopra: la scrittura non dipende da letture private, basta la cassaforte.
+      val outcome = store.applyAriaChange(section, before, after, reason, sourceLabel, now, ctx.zone)
+      when (outcome) {
+        is PersonalityApplyResult.Refused -> refused(outcome.userSafeMessage)
+        is PersonalityApplyResult.Applied -> {
+          ctx.markPersonalityChange()
+          val notice = noticeOf(outcome, ctx, now)
+          ctx.addPersonalityNotice(notice)
+          // La card va subito sul messaggio della risposta: resta anche se la risposta poi fallisce.
+          ctx.messageId?.let { id -> runCatching { ctx.conversations.appendMemoryNotices(id, listOf(notice)) } }
+          ToolText.output {
+            line("fatto", "personalità aggiornata in «${section.heading}»")
+            line("nota", "l'utente vede il cambio in una card con Annulla: non ripeterlo per esteso nella risposta")
+          }
         }
       }
     }

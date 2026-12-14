@@ -572,8 +572,17 @@ private fun ConsentRoute(onBack: () -> Unit, viewModel: AssistantSettingsViewMod
   }
 }
 
-/** Un collegamento esterno passa dall'indice. Dentro le impostazioni ogni livello conserva il proprio ritorno. */
+/**
+ * Un collegamento esterno passa dall'indice. Dentro le impostazioni ogni livello conserva il proprio ritorno.
+ * C5: le pagine dedicate raggiungibili da chip o pop-up («personalita», «consumi», «ricordi», «fonti») aprono la loro rotta.
+ */
 internal fun NavHostController.openSettingsSection(section: String?) {
+  when (section) {
+    "personalita" -> { navigate(Routes.Personality); return }
+    "consumi" -> { navigate(Routes.Usage); return }
+    "ricordi" -> { navigate(Routes.Memory); return }
+    "fonti" -> { navigate(Routes.Profile); return }
+  }
   val target = SettingsPage.fromSection(section)
   if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
   val current = currentBackStackEntry?.arguments?.getString("section")

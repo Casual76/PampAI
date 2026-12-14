@@ -17,13 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.ui.fluid.FluidIcon
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.icons.Undo
 import dev.antigravity.fluidengine.ui.theme.FluidCard
@@ -51,7 +51,7 @@ internal fun PersonalityNoticeCard(
   modifier: Modifier = Modifier,
 ) {
   val canUndo = !notice.undone && !notice.stale && notice.personalityVersionId != null
-  val spoken = PersonalityTexts.cardSpoken(notice)
+  val reduced = LocalFluidMotionPolicy.current.reducedMotion
   val actions = remember(canUndo, onUndo, onOpen) {
     listOfNotNull(
       CustomAccessibilityAction(PersonalityTexts.CARD_UNDO) { onUndo(); true }.takeIf { canUndo },
@@ -59,12 +59,15 @@ internal fun PersonalityNoticeCard(
     )
   }
   val quiet = notice.undone
+  // C6: `onClick = onOpen` fonde i `Text` figli in un solo nodo TalkBack (niente doppia lettura con `contentDescription`),
+  // lasciando separati e da 48 dp i due `FluidPillAction`; `animateContent` rispetta «Riduci movimento».
   FluidCard(
     modifier = modifier.testTag(PERSONALITY_CARD_TAG).semantics {
-      contentDescription = spoken
       liveRegion = LiveRegionMode.Polite
       customActions = actions
     },
+    onClick = onOpen,
+    animateContent = !reduced,
     glass = false,
   ) {
     Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(12.dp)) {

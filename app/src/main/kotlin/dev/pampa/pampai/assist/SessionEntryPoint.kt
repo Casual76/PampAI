@@ -6,6 +6,7 @@ import dagger.hilt.components.SingletonComponent
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
@@ -36,4 +37,6 @@ interface SessionEntryPoint {
    * nell'elenco `withoutDatabase` di `DataStartupWiringTest`): legge i cataloghi dai provider delle app.
    */
   fun remoteCatalogs(): RemoteCatalogs
+  /** F12.pampai.20a (B1) · La cassaforte della personalità per «Annulla» dalla card nel pop-up. Pigra come le conversazioni. */
+  fun personality(): dagger.Lazy<PersonalityStore>
 }

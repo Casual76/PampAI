@@ -30,12 +30,15 @@ import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
+import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidSectionHeader
 import dev.antigravity.fluidengine.ui.fluid.FluidTextField
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
+import dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareIntents
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareItem
+import dev.antigravity.fluidengine.ui.fluid.share.FluidShareStaged
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
@@ -66,24 +69,26 @@ fun PersonalityRoute(onBack: () -> Unit, viewModel: PersonalityViewModel = hiltV
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  LaunchedEffect(viewModel) {
-    viewModel.messages.collect { text ->
-      val host = notifications
-      if (host != null) {
-        host.show(
-          FluidNotification(
-            id = "personality-${System.nanoTime()}",
-            title = PersonalityTexts.TITLE,
-            message = text,
-            tone = FluidNotificationTone.Info,
-            durationMillis = 4_500L,
-            replaceGroup = "pampai-personality",
-          ),
-        )
-      } else {
-        android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
-      }
+  fun showNotice(text: String) {
+    val host = notifications
+    if (host != null) {
+      host.show(
+        FluidNotification(
+          id = "personality-${System.nanoTime()}",
+          title = PersonalityTexts.TITLE,
+          message = text,
+          tone = FluidNotificationTone.Info,
+          durationMillis = 4_500L,
+          replaceGroup = "pampai-personality",
+        ),
+      )
+    } else {
+      android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
     }
+  }
+
+  LaunchedEffect(viewModel) {
+    viewModel.messages.collect { text -> showNotice(text) }
   }
 
   PersonalityScreen(
@@ -97,11 +102,25 @@ fun PersonalityRoute(onBack: () -> Unit, viewModel: PersonalityViewModel = hiltV
       scope.launch {
         val file = viewModel.exportFile()
         if (file == null) {
-          android.widget.Toast.makeText(context, PersonalityTexts.EXPORT_FAILED, android.widget.Toast.LENGTH_SHORT).show()
-        } else {
-          val item = FluidShareItem.file(context, file, mimeType = "text/markdown", title = "soul.md")
-          runCatching { context.startActivity(FluidShareIntents.chooser(context, item, title = PersonalityTexts.CHOOSER)) }
+          showNotice(PersonalityTexts.EXPORT_FAILED)
+          return@launch
         }
+        // C4: se l'oggetto ha ancora file locali da copiare o nessun Uri pronto, passa da `FluidShareFiles.stage`.
+        val raw = FluidShareItem.file(context, file, mimeType = "text/markdown", title = "soul.md")
+        val ready = if (raw.needsCopy || raw.uris.isEmpty()) {
+          when (val staged = FluidShareFiles.stage(context, raw)) {
+            is FluidShareStaged.Ready -> staged.item
+            is FluidShareStaged.Failed -> null
+          }
+        } else {
+          raw
+        }
+        if (ready == null || ready.uris.isEmpty()) {
+          showNotice(PersonalityTexts.EXPORT_FAILED)
+          return@launch
+        }
+        runCatching { context.startActivity(FluidShareIntents.chooser(context, ready, title = PersonalityTexts.CHOOSER)) }
+          .onFailure { showNotice(PersonalityTexts.EXPORT_FAILED) }
       }
     },
   )
@@ -119,7 +138,20 @@ internal fun PersonalityScreen(
   onDownload: () -> Unit = {},
 ) {
   val readOnly = state.readOnlyProblem != null
-  var draft by rememberSaveable(state.soulText) { mutableStateOf(state.soulText) }
+  // N4: editor e salvataggio restano disabilitati finche' la cassaforte non ha finito di caricare; una bozza sporca non si azzera.
+  val editable = state.loaded && !readOnly
+  var draft by rememberSaveable { mutableStateOf(state.soulText) }
+  var dirty by rememberSaveable { mutableStateOf(false) }
+  var syncedSoul by rememberSaveable { mutableStateOf(state.soulText) }
+  LaunchedEffect(state.loaded, state.soulText) {
+    if (!dirty || state.soulText == draft) {
+      draft = state.soulText
+      syncedSoul = state.soulText
+      dirty = false
+    } else if (state.soulText != syncedSoul) {
+      syncedSoul = state.soulText
+    }
+  }
   var confirmDefault by rememberSaveable { mutableStateOf(false) }
   var restoring by rememberSaveable { mutableStateOf<String?>(null) }
   val tooLong = draft.length > PersonalityPolicy.MAX_SOUL_CHARS
@@ -162,10 +194,13 @@ internal fun PersonalityScreen(
       Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         FluidTextField(
           value = draft,
-          onValueChange = { draft = it },
+          onValueChange = {
+            draft = it
+            dirty = it != state.soulText
+          },
           singleLine = false,
           minLines = 8,
-          enabled = !readOnly,
+          enabled = editable,
           isError = tooLong,
           supportingText = PersonalityTexts.counter(draft.length),
           label = PersonalityTexts.SOUL_TITLE,
@@ -174,8 +209,11 @@ internal fun PersonalityScreen(
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
           FluidButton(
             text = PersonalityTexts.SAVE,
-            onClick = { onSave(draft) },
-            enabled = !readOnly && changed && !tooLong,
+            onClick = {
+              dirty = false
+              onSave(draft)
+            },
+            enabled = editable && changed && !tooLong,
             modifier = Modifier.testTag(PERSONALITY_SAVE_TAG),
           )
         }
@@ -193,7 +231,7 @@ internal fun PersonalityScreen(
         FluidListRow(
           title = PersonalityTexts.RESTORE_DEFAULT,
           subtitle = PersonalityTexts.RESTORE_DEFAULT_DETAIL,
-          onClick = if (!readOnly && !state.isDefault) ({ confirmDefault = true }) else null,
+          onClick = if (editable && !state.isDefault) ({ confirmDefault = true }) else null,
           disclosure = false,
           modifier = Modifier.testTag(PERSONALITY_DEFAULT_TAG),
         )
@@ -204,7 +242,7 @@ internal fun PersonalityScreen(
         FluidSectionHeader(PersonalityTexts.HISTORY_TITLE, detail = PersonalityTexts.historyDetail(state.history.size, state.mergedVersions))
       }
       state.history.forEach { version ->
-        item(key = "version-${version.id}") { VersionRow(version, current = version.id == currentId, enabled = !readOnly) { restoring = version.id } }
+        item(key = "version-${version.id}") { VersionRow(version, current = version.id == currentId, enabled = editable) { restoring = version.id } }
       }
     }
   }
@@ -216,7 +254,7 @@ internal fun PersonalityScreen(
       message = "Aria torna al testo di partenza. Quello di adesso resta nella cronologia: puoi tornarci quando vuoi.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmDefault = false }),
-        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_DEFAULT, { confirmDefault = false; dirty = false; onRestoreDefault() }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
@@ -227,7 +265,7 @@ internal fun PersonalityScreen(
       message = "La personalità torna com'era in quella versione. Anche questo resta nella cronologia.",
       actions = listOf(
         FluidAlertAction("Annulla", { restoring = null }),
-        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
+        FluidAlertAction(PersonalityTexts.RESTORE_VERSION, { restoring = null; dirty = false; onRestoreVersion(id) }, FluidAlertAction.Emphasis.Preferred),
       ),
     )
   }
@@ -248,7 +286,8 @@ private fun VersionRow(version: PersonalityVersion, current: Boolean, enabled: B
           text = PersonalityTexts.RESTORE_VERSION,
           onClick = onRestore,
           style = FluidButtonStyle.Tinted,
-          size = FluidButtonSize.Small,
+          size = FluidButtonSize.Medium,
+          grip = FluidPressGrip.YieldsToScroll,
           modifier = Modifier.testTag(personalityRestoreTag(version.id)),
         )
       }

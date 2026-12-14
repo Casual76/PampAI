@@ -1188,7 +1188,7 @@ class AssistExecutor internal constructor(
     override fun toString(): String = "ConfirmedOperations(${titles.size})"
   }
 
-  private fun systemPrompt(
+  internal fun systemPrompt(
     call: AiAssistCall,
     turn: AiAssistPrompt,
     language: String,

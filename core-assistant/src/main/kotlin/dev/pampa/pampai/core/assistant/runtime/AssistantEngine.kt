@@ -716,6 +716,10 @@ class AssistantEngine @Inject constructor(
             (stored?.source == "share" && conversations.isFirstUserMessage(conversationId, started.questionId))
           ))
       )
+    val priorToolNames = history.conversation.exchanges.flatMap { exchange ->
+      exchange.messages.filterIsInstance<dev.antigravity.fluidengine.ai.provider.Message.ToolResult>().map { it.name }
+    }
+    val priorOthersSource = dev.pampa.pampai.core.assistant.personality.PersonalityProvenance.priorOthersLabel(priorToolNames)
     val toolContext = PampaiToolContext(
       app = context, zone = history.zone, locale = Locale.getDefault(), now = System::currentTimeMillis,
       surface = request.surface, mode = request.mode, actionsEnabled = settings.actionsEnabled,
@@ -725,7 +729,7 @@ class AssistantEngine @Inject constructor(
       screen = screen.takeIf { request.surface == Surface.SESSION },
       permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
       connectedPackages = { catalog.connectedPackages },
-      temporary = stored?.temporary == true,
+      temporary = stored?.temporary == true || request.temporary,
       webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
       variant = variant,
       userQuestion = run.question,
@@ -733,9 +737,12 @@ class AssistantEngine @Inject constructor(
       fromExternalApp = request.fromExternalApp,
       untrustedInput = isShareUnconfirmed,
       // F12.pampai.20a: `aggiorna_personalita` scrive nella cassaforte e mette la card sul messaggio della risposta.
+      // `rewrite` resta legato a `request.rewrite != null` (le varianti «Rigenera ▾»): «Riprova» su una risposta fallita
+      // usa `Anchor.Regenerate` con `rewrite == null` e deve poter completare anche una richiesta di cambio personalità.
       personality = personality,
       messageId = begun.messageId,
       rewrite = request.rewrite != null,
+      priorOthersSource = priorOthersSource,
     )
     run.traced = toolContext
 

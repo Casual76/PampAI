@@ -5,6 +5,8 @@ import android.os.Looper
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -18,14 +20,24 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.navigation.NavHostController
+import androidx.navigation.NavType
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.navArgument
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.FluidNavHost
+import dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles
 import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
 import dev.pampa.pampai.core.assistant.personality.PersonalityApplyResult
 import dev.pampa.pampai.core.assistant.personality.PersonalityAuthor
 import dev.pampa.pampai.core.assistant.personality.PersonalitySection
 import dev.pampa.pampai.core.assistant.personality.PersonalitySnapshot
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
+import dev.pampa.pampai.core.assistant.personality.PersonalityVersion
+import dev.pampa.pampai.feature.assistant.Routes
+import dev.pampa.pampai.feature.assistant.openSettingsSection
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.time.ZoneId
@@ -160,7 +172,95 @@ class PersonalityUiTest {
     val file = runBlocking { vm.exportFile() }
     assertNotNull(file)
     assertTrue("nella cartella di condivisione dell'engine: ${file!!.path}", file.path.contains("fluid-share"))
+    assertTrue("coperto dal FileProvider dell'engine", FluidShareFiles.isShareable(context, file))
     assertEquals("soul.md", file.name)
     assertEquals(store.state.value.soulText + "\n", file.readText())
+  }
+
+  @Test fun mergedVersionsNoteAndShareableFile() {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
+    runBlocking { store.ensureLoaded() }
+    val base = store.state.value
+    val merged = PersonalityVersion(
+      id = "merged-v31",
+      atMillis = 1_000L,
+      author = PersonalityAuthor.MERGED,
+      text = base.soulText,
+      mergedCount = 32,
+    )
+    val latest = PersonalityVersion(
+      id = "v130",
+      atMillis = 2_000L,
+      author = PersonalityAuthor.USER,
+      text = base.soulText,
+    )
+    show(base.copy(history = listOf(latest, merged)))
+    rule.onNodeWithText("Le 32 più vecchie sono accorpate", substring = true, useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("32 versioni più vecchie accorpate in una", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    val vm = PersonalityViewModel(context, store)
+    val file = runBlocking { vm.exportFile() }
+    assertNotNull(file)
+    assertTrue("FileProvider copre il file esportato", FluidShareFiles.isShareable(context, file!!))
+  }
+
+  @Test fun openSettingsRoutesToPersonality() {
+    lateinit var nav: NavHostController
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        nav = rememberNavController()
+        FluidNavHost(navController = nav, startDestination = Routes.Home) {
+          composable(Routes.Home) {}
+          composable(Routes.Personality) {}
+          composable(Routes.Usage) {}
+          composable(Routes.Memory) {}
+          composable(Routes.Profile) {}
+          composable(
+            Routes.SettingsWithSection,
+            arguments = listOf(navArgument("section") { type = NavType.StringType; nullable = true; defaultValue = null }),
+          ) {}
+        }
+      }
+    }
+    rule.runOnIdle {
+      nav.openSettingsSection("personalita")
+      assertEquals(Routes.Personality, nav.currentDestination?.route)
+      nav.openSettingsSection("consumi")
+      assertEquals(Routes.Usage, nav.currentDestination?.route)
+      nav.openSettingsSection("ricordi")
+      assertEquals(Routes.Memory, nav.currentDestination?.route)
+      nav.openSettingsSection("fonti")
+      assertEquals(Routes.Profile, nav.currentDestination?.route)
+    }
+  }
+
+  @Test fun dirtyDraftSurvivesBackgroundUpdate() {
+    val store = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined)
+    runBlocking { store.ensureLoaded() }
+    val initial = store.state.value
+    var state by mutableStateOf(initial.copy(loaded = false, soulText = ""))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          PersonalityScreen(state = state, onBack = {}, onSave = {}, onRestoreDefault = {}, onRestoreVersion = {})
+        }
+      }
+    }
+    rule.waitForIdle()
+    rule.onNodeWithTag(PERSONALITY_SAVE_TAG).assertIsNotEnabled()
+    rule.onNode(hasSetTextAction()).assertIsNotEnabled()
+
+    // Appena caricata, la bozza prende il testo vero e l'editor si attiva.
+    rule.runOnIdle { state = initial }
+    rule.waitForIdle()
+    val editor = rule.onNode(hasSetTextAction())
+    editor.assertIsEnabled()
+    editor.performTextReplacement("## Il mio carattere\nBozza utente non salvata.\n## Con te\n## Cose che ho imparato")
+    rule.waitForIdle()
+
+    // Un cambio in background non azzera la bozza sporca dell'utente.
+    rule.runOnIdle { state = initial.copy(soulText = initial.soulText + "\nAggiornamento di fondo.") }
+    rule.waitForIdle()
+    rule.onNodeWithText("Bozza utente non salvata.", substring = true, useUnmergedTree = true).assertExists()
   }
 }

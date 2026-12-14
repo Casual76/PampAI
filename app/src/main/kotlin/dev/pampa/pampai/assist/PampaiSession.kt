@@ -122,7 +122,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       microphoneGranted = { dev.pampa.pampai.feature.assistant.chat.Microphone.granted(context) },
       onSessionClosed = { id -> engine.get().closeConversation(id) },
       // F12.pampai.8a: le app collegate per le bolle dei suggerimenti (mai sul telefono bloccato: lo decide la UI).
-      connectedApps = entry.remoteCatalogs().state).also { controllerState.value = it }
+      connectedApps = entry.remoteCatalogs().state,
+      // F12.pampai.20a (B1): «Annulla» sulla card «Ho cambiato la mia personalità» nel pop-up.
+      personality = entry.personality().get()).also { controllerState.value = it }
     val pending = pendingShow ?: return
     pendingShow = null
     if (showing != 0L) startShow(ready, pending.voice, pending.locked)
