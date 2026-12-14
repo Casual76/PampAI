@@ -248,7 +248,8 @@ class PersonalityUiTest {
     }
     rule.waitForIdle()
     rule.onNodeWithTag(PERSONALITY_SAVE_TAG).assertIsNotEnabled()
-    rule.onNodeWithTag(PERSONALITY_EDITOR_TAG).assertIsNotEnabled()
+    rule.onNodeWithTag(PERSONALITY_EDITOR_TAG).assertExists()
+    // Con `loaded = false` il campo interno di `FluidTextField` e' disabilitato (nessuna azione SetText esposta).
     assertEquals(0, rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
 
     // Appena caricata, la bozza prende il testo vero e l'editor si attiva.
