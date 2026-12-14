@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+  <!-- F12.pampai.8a (P-80, vincolo 1): su Android 11+ (API 30+) la finestra del pop-up non si sposta ne' si
+       ridimensiona con la tastiera. Va dichiarato nel tema prima che VoiceInteractionSession.ensureWindowCreated()
+       chiami mWindow.setToken() / addView(): ViewRootImpl fissa mSoftInputMode in setView() e lo ignora in
+       updateViewLayout(), quindi un setSoftInputMode() solo in onCreateContentView() lasciava UNSPECIFIED e
+       ViewRootImpl.performTraversals() lo sovrascriveva con adjustPan. -->
+  <style name="Theme.PampAI.Session" parent="Theme.PampAI.SessionBase">
+    <item name="android:windowSoftInputMode">adjustNothing</item>
+  </style>
+</resources>

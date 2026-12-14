@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.view.View
@@ -119,7 +120,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     val engine = entry.engine()
     val ready = controller ?: SessionController(lazyRuntime.get(), entry.conversations().get(), screen, scope,
       microphoneGranted = { dev.pampa.pampai.feature.assistant.chat.Microphone.granted(context) },
-      onSessionClosed = { id -> engine.get().closeConversation(id) }).also { controllerState.value = it }
+      onSessionClosed = { id -> engine.get().closeConversation(id) },
+      // F12.pampai.8a: le app collegate per le bolle dei suggerimenti (mai sul telefono bloccato: lo decide la UI).
+      connectedApps = entry.remoteCatalogs().state).also { controllerState.value = it }
     val pending = pendingShow ?: return
     pendingShow = null
     if (showing != 0L) startShow(ready, pending.voice, pending.locked)
@@ -148,7 +151,12 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     window?.window?.let { w ->
       w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
       WindowCompat.setDecorFitsSystemWindows(w, false)
-      w.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+      // F12.pampai.8a (P-80, vincolo 1): la finestra resta a tutta altezza **sotto** la tastiera e non si ridimensiona
+      // ne' si sposta (adjustNothing e' dichiarato in Theme.PampAI.Session su values-v30/themes.xml prima di
+      // ViewRootImpl.setView(), e ribadito qui); il pop-up sale da se' con `WindowInsets.ime`. Solo cosi' copre la
+      // zona dei tasti che la Fluid Keyboard lascia a PampAI in dettatura (K-14): il tocco che passa dalla tastiera
+      // arriva qui e non all'app dietro. Su Android 10 (values/themes.xml) usa adjustResize e va in ripiego P4.
+      w.setSoftInputMode(sessionSoftInputMode(Build.VERSION.SDK_INT))
       w.statusBarColor = Color.TRANSPARENT
       w.navigationBarColor = Color.TRANSPARENT
     }
@@ -354,7 +362,15 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     }
   }
 
-  private companion object {
+  internal companion object {
+    /**
+     * F12.pampai.8a · Il modo della tastiera per la finestra del pop-up: `ADJUST_NOTHING` (P-80) da Android 11, dove
+     * gli inset della tastiera arrivano comunque; su Android 10 `ADJUST_RESIZE`, senza cui il pop-up finirebbe sotto la
+     * tastiera.
+     */
+    fun sessionSoftInputMode(sdk: Int): Int =
+      if (sdk >= Build.VERSION_CODES.R) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+
     /** Quanto aspettare che nasca la conversazione di una domanda appena partita, prima di aprire l'app. */
     const val ConversationWaitMillis = 1_000L
 

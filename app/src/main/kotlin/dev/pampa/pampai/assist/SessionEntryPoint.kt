@@ -3,6 +3,7 @@ package dev.pampa.pampai.assist
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
+import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
@@ -30,4 +31,9 @@ interface SessionEntryPoint {
   fun pampaiSettings(): PampaiSettingsStore
   fun engineSettings(): EngineSettingsStore
   fun remote(): RemoteSwitches
+  /**
+   * F12.pampai.8a · Le app Pampa collegate, per le bolle dei suggerimenti del pop-up. Non apre il database (e' gia'
+   * nell'elenco `withoutDatabase` di `DataStartupWiringTest`): legge i cataloghi dai provider delle app.
+   */
+  fun remoteCatalogs(): RemoteCatalogs
 }
