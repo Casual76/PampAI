@@ -13,6 +13,7 @@ import com.github.takahirom.roborazzi.captureRoboImage
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
@@ -100,7 +101,7 @@ class ChatPageTest {
     if (shots != null) rule.onRoot().captureRoboImage(File(shots, "aria-page.png").absolutePath)
     val anchor = rule.onNodeWithTag("aria-toolbar-model", useUnmergedTree = true)
     val bounds = anchor.fetchSemanticsNode().boundsInRoot
-    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    val field = rule.fieldBounds()
     assertTrue("modello in alto a destra", bounds.center.x > field.center.x && bounds.bottom < field.top / 3)
     // Verifica 1 (chat, rilievo 6): il comando e' alto 48 dp, e un tocco nel dp sopra il disegno di 46 dp lo apre gia'.
     val layout = anchor.fetchSemanticsNode().size
@@ -152,7 +153,7 @@ class ChatPageTest {
         }
       }
     }
-    rule.onNode(hasSetTextAction()).performTextInput("Bozza da conservare")
+    rule.openField().performTextInput("Bozza da conservare")
     fun openHistory() {
       rule.onNodeWithContentDescription("Conversazioni").performClick()
       rule.waitForIdle()
@@ -160,7 +161,7 @@ class ChatPageTest {
       // FluidPageHost mantiene la pagina sotto per il back predittivo. La pagina coperta
       // è fuori dall'albero accessibile e non deve offrire un campo in cui scrivere.
       assertEquals(Routes.History, nav.currentDestination?.route)
-      rule.onNodeWithTag("aria-composer").assertDoesNotExist()
+      rule.onNodeWithTag(PLUS_TAG).assertDoesNotExist()
       rule.onNodeWithContentDescription("Allega o scegli").assertDoesNotExist()
     }
     openHistory()
@@ -169,7 +170,7 @@ class ChatPageTest {
     openHistory()
     rule.onNodeWithTag(DrawerTags.NewChat).performClick()
     rule.onNodeWithText("Bozza da conservare", useUnmergedTree = true).assertDoesNotExist()
-    rule.onNodeWithTag("aria-composer").assertIsDisplayed()
+    rule.onNodeWithTag(PLUS_TAG).assertIsDisplayed()
     assertTrue(f.submitted.isEmpty())
   }
 
@@ -178,7 +179,7 @@ class ChatPageTest {
     val f = ChatVmFixture(context(), verifiedForLayout = true)
     f.messages.value = conversation(1)
     show(f)
-    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    val field = rule.fieldBounds()
     val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
     val gap = (screen.bottom - field.bottom) / rule.density.density
     assertTrue("margine inferiore $gap dp", gap >= 20f)
@@ -312,29 +313,25 @@ class ChatPageTest {
   }
 
   /**
-   * Giro 1 (Opus 9, Sonnet B) · La tastiera e' **l'ultimo** item della lista: lo dice la lista stessa (l'indice della sua
-   * chiave subito dopo l'ultima risposta), non una stringa del sorgente. Che non si legga in composizione resta una regola
-   * del sorgente (Robolectric non fa salire la tastiera: collaudo, passo della tastiera).
+   * Giro 1 (Opus 9, Sonnet B) e F12.pampai.6c · Con il campo dell'engine nella schermata (`FluidScreen(search = …)`) la
+   * tastiera la conta la lista nella misura (F6B.13): niente piu' item della tastiera dopo l'ultimo turno, e la tastiera non
+   * si legge in composizione.
    */
   @Test
-  fun keyboardItemLastAndWithoutSemantics() {
+  fun keyboardRoomIsTheScreenField() {
     val f = ChatVmFixture(context())
     val messages = conversation(3)
     f.messages.value = messages
     show(f)
     val indexOf = rule.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.IndexForKey)).fetchSemanticsNodes()
       .map { it.config[SemanticsProperties.IndexForKey] }
-      .first { it(KEYBOARD_ITEM_KEY) >= 0 }
-    val keyboard = indexOf(KEYBOARD_ITEM_KEY)
-    val turns = chatTurns(messages)
-    assertEquals("la tastiera subito dopo l'ultimo turno", indexOf(turns.last().key) + 1, keyboard)
-    assertTrue("e dopo ogni turno", turns.all { indexOf(it.key) < keyboard })
+      .first { it(chatTurns(messages).last().key) >= 0 }
+    assertTrue("niente item della tastiera", indexOf(KEYBOARD_ITEM_KEY) < 0)
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
     val list2 = page.substringAfter("FluidScreen(")
-    assertTrue("misurata", list2.contains("windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars))"))
+    assertTrue("il campo nella schermata", "search = field," in list2.substringBefore("toolbar ="))
     val modifierOfScreen = list2.substringAfter("modifier = Modifier").substringBefore("toolbar =")
     assertFalse("mai imePadding sulla schermata", "imePadding" in modifierOfScreen)
-    assertFalse("niente semantica sull'item della tastiera", list2.substringAfter("item(key = KEYBOARD_ITEM_KEY)").substringBefore("}").contains("semantics"))
     // La tastiera non si legge in composizione: niente getBottom nella pagina.
     assertFalse("WindowInsets.ime.getBottom" in page)
   }
@@ -402,7 +399,7 @@ class ChatPageTest {
       rule.mainClock.advanceTimeByFrame()
     }
     val details = rule.onAllNodes(hasText("Dettagli"), useUnmergedTree = true).fetchSemanticsNodes().single().boundsInRoot
-    val field = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val field = rule.fieldBounds()
     assertTrue("l'ultimo tasto (fino a ${details.bottom}) sta sopra il campo (da ${field.top})", details.bottom <= field.top)
   }
 
@@ -456,9 +453,9 @@ class ChatPageTest {
     assertTrue("la risposta e' davvero lunga", f.messages.value.last().text.length > 10_000)
     val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
     listOf(
-      "il campo" to rule.onNode(hasSetTextAction()),
+      "il campo" to rule.onNode(fieldAtRest()),
       "«+»" to rule.onNodeWithContentDescription(PLUS_LABEL),
-      "il microfono" to rule.onNodeWithContentDescription(AriaChatStrings.voiceStart),
+      "il microfono" to rule.onNodeWithContentDescription(FIELD_MIC_LABEL),
     ).forEach { (name, node) ->
       node.assertIsDisplayed()
       val found = node.fetchSemanticsNode()
@@ -508,7 +505,7 @@ class ChatPageTest {
     val f = ChatVmFixture(context(), verifiedForLayout = true)
     f.messages.value = conversation(1)
     val nav = mountWithPages(f)
-    rule.onNode(hasSetTextAction()).performTextInput("Bozza della chat 1")
+    rule.openField().performTextInput("Bozza della chat 1")
     rule.onNodeWithContentDescription("Conversazioni").performClick()
     rule.waitForIdle()
     assertEquals(Routes.History, nav().currentDestination?.route)
@@ -520,7 +517,7 @@ class ChatPageTest {
     rule.waitForIdle()
     io.mockk.verify { f.runtime.selectConversation(2L) }
     rule.onNodeWithText("Bozza della chat 1", useUnmergedTree = true).assertDoesNotExist()
-    rule.onNodeWithTag("aria-composer").assertIsDisplayed()
+    rule.onNodeWithTag(PLUS_TAG).assertIsDisplayed()
     assertTrue(f.submitted.isEmpty())
   }
 
@@ -539,17 +536,17 @@ class ChatPageTest {
     val nav = mountWithPages(f)
     rule.onNodeWithTag(EDIT_QUESTION_TAG).performClick()
     rule.onNodeWithText("Modifico il messaggio", useUnmergedTree = true).assertExists()
-    rule.onNode(hasSetTextAction()).performTextReplacement("Domanda corretta")
+    rule.openField("Domanda da correggere").performTextReplacement("Domanda corretta")
     rule.runOnIdle { nav().navigate(Routes.Settings) }
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(2_000)
-    rule.onNodeWithTag("aria-composer").assertDoesNotExist()
+    rule.onNodeWithTag(PLUS_TAG).assertDoesNotExist()
     rule.runOnIdle { nav().popBackStack() }
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(2_000)
     rule.onNodeWithText("Modifico il messaggio", useUnmergedTree = true).assertExists()
     rule.onNodeWithText("Domanda corretta", useUnmergedTree = true).assertIsDisplayed()
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     rule.waitForIdle()
     val request = f.submitted.single()
     assertEquals("e' la correzione della domanda 100", dev.pampa.pampai.core.assistant.db.Anchor.Edit(100L), request.anchor)
@@ -586,8 +583,8 @@ class ChatPageTest {
     rule.onNode(hasText("llama", substring = true, ignoreCase = true) and androidx.compose.ui.test.hasClickAction()).performClick()
     rule.waitForIdle()
     io.mockk.verify { selection.choose(1L, second, false) }
-    rule.onNode(hasSetTextAction()).performTextInput("Quale treno prendo?")
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performTextInput("Quale treno prendo?")
+    rule.openField().performImeAction()
     rule.waitForIdle()
     assertEquals(second, f.submitted.single().modelPolicy?.identity)
   }

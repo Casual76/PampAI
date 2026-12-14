@@ -103,6 +103,8 @@ data class QueuedQuestion(
   val selectedPlugin: String? = null,
   val temporary: Boolean = false,
   val request: AssistantRequest? = null,
+  /** F12.pampai.6c (C7) · La domanda porta la pillola «Cerca sul web»: viaggia con lei anche in coda. */
+  val forceWebSearch: Boolean = false,
 )
 
 data class ChatUiState(
@@ -257,6 +259,17 @@ class ChatViewModel @Inject constructor(
   val deepNext = MutableStateFlow(false)
 
   /**
+   * F12.pampai.6c (C7) · La pillola «Cerca sul web» nel campo, per la prossima domanda: la ricerca resta automatica, la
+   * pillola la obbliga. Si toglie con la X e sparisce all'invio (anche se la domanda va in coda, dove la porta con se').
+   */
+  val webSearchNext = MutableStateFlow(false)
+
+  /** F12.pampai.6c (C7) · Accende o toglie la pillola «Cerca sul web». */
+  fun setWebSearchNext(on: Boolean) {
+    webSearchNext.value = on
+  }
+
+  /**
    * La prossima conversazione nasce temporanea.
    *
    * Vive qui e non su disco perche' una chat temporanea, finche' non le si scrive dentro, non
@@ -306,6 +319,20 @@ class ChatViewModel @Inject constructor(
   val thinkingAuto: StateFlow<Boolean> = pampaiSettings.settings
     .map { it.thinkingAuto }
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+  /**
+   * F12.pampai.6c (C7) · Il suggerimento della prima volta su «Cosa vuoi fare» e' gia' stato mostrato (DataStore,
+   * `composer_actions_hint_seen`). Di serie vero finche' le impostazioni non sono lette: il suggerimento non lampeggia.
+   */
+  val actionsHintSeen: StateFlow<Boolean> = pampaiSettings.settings
+    .map { it.composerActionsHintSeen }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+  /** F12.pampai.6c (C7) · Il suggerimento della prima volta e' comparso: non torna piu'. */
+  fun markActionsHintSeen() {
+    viewModelScope.launch { runCatching { pampaiSettings.markComposerActionsHintSeen() } }
+  }
 
   /** F12.pampai.6b3 (tappa 8, § 3.6–3.7, P-46) · Interruttore «Suggerimenti dopo la risposta», letto reattivamente dalla chat. */
   val followUpsEnabled: StateFlow<Boolean> = pampaiSettings.settings
@@ -1096,20 +1123,21 @@ class ChatViewModel @Inject constructor(
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
     val capturedDeep = deepNext.value
+    val capturedWebSearch = webSearchNext.value
     // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
     val capturedSource = if (sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val policy = selectedPolicy(capturedConversation)
     val request = AssistantRequest(
       capturedConversation, text, AskMode.TEXT, attachments, Surface.APP,
       plugin = capturedPlugin, deep = capturedDeep, temporary = capturedTemporary, modelPolicy = policy,
-      source = capturedSource, shareConfirmed = false,
+      source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
-    val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request)
+    val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request, forceWebSearch = capturedWebSearch)
     if (runtime.isBusy) {
       queue.value = queue.value + question
     } else {
@@ -1120,6 +1148,8 @@ class ChatViewModel @Inject constructor(
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false
+    // C7: la pillola «Cerca sul web» sparisce all'invio (in coda la porta la domanda).
+    if (capturedWebSearch) webSearchNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
     if (draftSource == capturedSource) draftSource = SOURCE_APP
     return true
@@ -1192,6 +1222,8 @@ class ChatViewModel @Inject constructor(
     draft.value = (listOfNotNull(draft.value) + questions.map { it.text }).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
     pendingAttachments.value = (questions.flatMap { it.attachments } + pendingAttachments.value).take(MAX_ATTACHMENTS)
     if (questions.any { it.deep }) deepNext.value = true
+    // C7: una domanda con la pillola «Cerca sul web» che torna nel campo la riporta.
+    if (questions.any { it.forceWebSearch }) webSearchNext.value = true
     // C11: una domanda condivisa che torna nel campo resta condivisa.
     if (questions.any { it.request?.source == SOURCE_SHARE }) draftSource = SOURCE_SHARE
   }
@@ -1562,6 +1594,7 @@ class ChatViewModel @Inject constructor(
     releaseQueue()
     plugin.value = null
     deepNext.value = false
+    webSearchNext.value = false
     leaveCurrent()
     previousId?.let(engine::closeConversation)
     temporaryNext.value = false
@@ -1775,19 +1808,21 @@ class ChatViewModel @Inject constructor(
       return false
     }
     val policy = runtime.modelSelection.state.value.selected(message.conversationId)
-    val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, anchor = Anchor.Edit(message.id), modelPolicy = policy)
+    val capturedWebSearch = webSearchNext.value
+    val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
-    val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request)
+    val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request, forceWebSearch = capturedWebSearch)
     if (runtime.isBusy) {
       queue.value = queue.value + question
     } else {
       if (!submitPrepared(question)) return false
       onStarted()
     }
+    if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")
     return true
   }
@@ -1870,17 +1905,35 @@ class ChatViewModel @Inject constructor(
   val notices = MutableSharedFlow<String>(extraBufferCapacity = 4)
 
   /** Un file scelto dal picker: immagini rimpicciolite, PDF e testi come documenti. */
-  fun attach(uri: Uri) = viewModelScope.launch {
+  fun attach(uri: Uri) = viewModelScope.launch { attachNow(uri) }
+
+  /**
+   * F12.pampai.6c (P-07) · Lo stesso allegato di [attach], aspettato: vero quando e' fra quelli della prossima domanda. Il
+   * campo lo usa per chiudere la consegna animata della foto con il suo esito.
+   */
+  suspend fun attachNow(uri: Uri): Boolean {
     if (pendingAttachments.value.size >= MAX_ATTACHMENTS) {
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio.")
-      return@launch
+      return false
     }
-    val attachment = withContext(Dispatchers.IO) { load(uri) } ?: return@launch
+    val attachment = withContext(Dispatchers.IO) { load(uri) } ?: return false
+    if (pendingAttachments.value.size >= MAX_ATTACHMENTS) return false
     pendingAttachments.value = (pendingAttachments.value + attachment).take(MAX_ATTACHMENTS)
+    return true
   }
 
   fun removeAttachment(index: Int) {
     pendingAttachments.value = pendingAttachments.value.filterIndexed { i, _ -> i != index }
+  }
+
+  /**
+   * F12.pampai.6c (P-06) · Il ritaglio [cropped] prende il posto dell'allegato in [index], nello stesso posto del vassoio;
+   * gli altri restano. Un indice che non c'e' piu' (l'allegato e' stato tolto nel frattempo) non cambia niente.
+   */
+  fun replaceAttachment(index: Int, cropped: PendingAttachment) {
+    val now = pendingAttachments.value
+    if (index !in now.indices) return
+    pendingAttachments.value = now.mapIndexed { i, attachment -> if (i == index) cropped else attachment }
   }
 
   private suspend fun load(uri: Uri): PendingAttachment? {

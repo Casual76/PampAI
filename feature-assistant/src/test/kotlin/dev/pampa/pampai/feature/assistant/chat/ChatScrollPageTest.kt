@@ -36,6 +36,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -135,7 +136,7 @@ class ChatScrollPageTest {
     tick(60)
   }
 
-  private fun composerBounds() = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+  private fun composerBounds() = rule.fieldBounds()
 
   private fun dragList(dyPx: Float, steps: Int = 6, settleFrames: Int = 25) {
     val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
@@ -204,9 +205,9 @@ class ChatScrollPageTest {
     f.messages.value = before
     mountPage(f)
 
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda nuova in cima")
+    rule.openField().performTextInput("Domanda nuova in cima")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(10)
     assertTrue("log domanda in cima: $log", log.any { it == "domanda in cima turno=15" })
 
@@ -254,9 +255,9 @@ class ChatScrollPageTest {
     f.runtimeState.value = AssistantState.Working("Lavoro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
     log.clear()
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda 1")
+    rule.openField().performTextInput("Domanda in coda 1")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     assertTrue("in coda non chiama revealTurn: $log", log.none { it.startsWith("domanda in cima") })
@@ -274,9 +275,9 @@ class ChatScrollPageTest {
     // 4. Seconda domanda in coda: l'utente risale (seguito SPENTO), poi la coda parte -> NESSUNA chiamata a revealTurn!
     f.runtimeState.value = AssistantState.Working("Lavoro 2", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda 2")
+    rule.openField().performTextInput("Domanda in coda 2")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     dragList(dyPx = 300f)
@@ -324,9 +325,9 @@ class ChatScrollPageTest {
     log.clear()
     rule.onNodeWithTag(EDIT_QUESTION_TAG).performClick()
     tick(10)
-    rule.onNode(hasSetTextAction()).performTextInput(" corretta")
+    rule.openField().performTextInput(" corretta")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(20)
     assertTrue("Modifica e rinvia chiama revealTurn: $log", log.any { it == "domanda in cima turno=12" })
   }
@@ -344,9 +345,9 @@ class ChatScrollPageTest {
 
     f.runtimeState.value = AssistantState.Working("Lavoro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda dopo errore")
+    rule.openField().performTextInput("Domanda in coda dopo errore")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     log.clear()
@@ -370,9 +371,9 @@ class ChatScrollPageTest {
     f.messages.value = before
     mountPage(f)
 
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda che torna a riposo")
+    rule.openField().performTextInput("Domanda che torna a riposo")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(5)
     f.runtimeState.value = AssistantState.Working("Domanda che torna a riposo", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
@@ -418,9 +419,9 @@ class ChatScrollPageTest {
       append("Domanda molto lunga in cima. ")
       while (length < 460) append("Questa frase allunga la domanda oltre i quattrocento caratteri di soglia. ")
     }.trim()
-    rule.onNode(hasSetTextAction()).performTextInput(longQ)
+    rule.openField().performTextInput(longQ)
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(10)
 
     val qNew = ChatVmFixture.question(400, longQ).copy(parentId = before.last().id)
@@ -534,9 +535,9 @@ class ChatScrollPageTest {
     tick(30)
     val composer = composerBounds()
 
-    rule.onNode(hasSetTextAction()).performTextInput("Domanda a tastiera aperta")
+    rule.openField().performTextInput("Domanda a tastiera aperta")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(10)
 
     val qNew = ChatVmFixture.question(700, "Domanda a tastiera aperta").copy(parentId = before.last().id)
@@ -571,9 +572,9 @@ class ChatScrollPageTest {
     val composer = composerBounds()
 
     // Manda domanda 1 (parte subito -> revealTurn)
-    rule.onNode(hasSetTextAction()).performTextInput("Turno ancorato con coda")
+    rule.openField().performTextInput("Turno ancorato con coda")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(10)
 
     val qNew = ChatVmFixture.question(710, "Turno ancorato con coda").copy(parentId = before.last().id)
@@ -582,9 +583,9 @@ class ChatScrollPageTest {
     tick(30)
 
     // Mentre Aria lavora, mette una domanda in coda (item dopo il turno ancorato!).
-    rule.onNode(hasSetTextAction()).performTextInput("Seconda in coda visibile")
+    rule.openField().performTextInput("Seconda in coda visibile")
     tick(5)
-    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    rule.openField().performImeAction()
     tick(60)
 
     assertEquals(1, f.vm.state.value.queued.size)

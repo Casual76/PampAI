@@ -178,12 +178,16 @@ class ExperienceArchitectureTest {
       }
     } }
     rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(800)
+    // F12.pampai.6c · Il pannello del «+» (engine-media) scorre: allegati, «Cosa vuoi fare», conversazione.
     rule.onNodeWithText("Allegati").assertIsDisplayed()
     rule.onNodeWithText("Fotocamera").assertIsDisplayed()
-    rule.onNodeWithText("Conversazione").assertIsDisplayed()
-    rule.onNodeWithText("Strumenti").assertIsDisplayed()
+    rule.onNodeWithText("Conversazione").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithText("Strumenti").performScrollTo().assertIsDisplayed()
     rule.onNodeWithText("Pensa piu' a fondo").assertDoesNotExist()
-    rule.onNodeWithText("Nuova chat temporanea").performClick()
+    rule.onNodeWithText("Pensa di più").assertDoesNotExist()
+    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().performClick()
     rule.runOnIdle { assertEquals(1, temporaryStarts) }
   }
 

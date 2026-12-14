@@ -121,18 +121,14 @@ class PlusAfterRotationTest {
   fun plusNameAndSignLiveOutsideTheGlassContent() {
     rule.setContent { App(chat()) }
     settle()
-    val button = rule.onNodeWithContentDescription(PLUS_LABEL, useUnmergedTree = true).fetchSemanticsNode()
+    val button = rule.onNodeWithContentDescription(PLUS_LABEL).fetchSemanticsNode()
     assertTrue("il nome sta sul tasto che si tocca, non sul segno", button.config.contains(SemanticsActions.OnClick))
-    val sign = rule.onNodeWithTag(PLUS_SIGN_TAG, useUnmergedTree = true).fetchSemanticsNode()
-    var up = sign.parent
-    while (up != null) {
-      assertNotEquals("il segno non e' contenuto del vetro del tasto", button.id, up.id)
-      up = up.parent
-    }
+    // F12.pampai.6c · Il «+» e' il comando del campo dell'engine (`FluidCapsuleAction`): il segno e' il suo, il nome sul tasto.
+    assertTrue("il «+» del campo", rule.onNodeWithTag(PLUS_TAG, useUnmergedTree = true).fetchSemanticsNode().id >= 0)
     // Aperto, il tasto dice che chiude e il segno ruota con lui.
     rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
     settle()
-    val open = rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL, useUnmergedTree = true).fetchSemanticsNode()
+    val open = rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).fetchSemanticsNode()
     assertTrue(open.config.contains(SemanticsActions.OnClick))
   }
 

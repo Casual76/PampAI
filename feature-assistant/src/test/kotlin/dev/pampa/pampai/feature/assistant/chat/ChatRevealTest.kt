@@ -140,7 +140,8 @@ class ChatRevealTest {
     assertTrue(".then(revealOnOpen.outer)" in answer && "Box(revealOnOpen.inner)" in answer)
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
     assertTrue("LocalChatReveal provides reveal" in page)
-    assertTrue(".onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }" in page)
+    // F12.pampai.6c · Il bordo alto del campo lo misura il campo stesso (ChatFieldMetrics).
+    assertTrue("ChatReveal(listState) { fieldMetrics.top }" in page)
   }
 
   private companion object {

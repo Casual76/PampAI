@@ -23,6 +23,25 @@ internal object AttachmentFiles {
   }
 
   /**
+   * F12.pampai.6c (P-06) · La foto allegata da ritagliare, scritta in cache cosi' com'e' (i byte gia' pronti per il modello):
+   * l'editor la legge da qui e non la cambia. Null se non si riesce a scriverla.
+   */
+  fun cropSource(context: Context, bytes: ByteArray): File? = runCatching {
+    val dir = cropDir(context)
+    File(dir, "originale-${System.nanoTime()}.jpg").apply { writeBytes(bytes) }
+  }.getOrNull()
+
+  /** F12.pampai.6c (P-06) · Il file nuovo, in cache, dove l'editor salva il ritaglio: mai quello di partenza. */
+  fun newCropFile(context: Context): File = File(cropDir(context), "ritaglio-${System.nanoTime()}.jpg")
+
+  /** La cartella dei ritagli: quelli di piu' di un'ora fa sono gia' negli allegati o scartati. */
+  private fun cropDir(context: Context): File {
+    val dir = File(context.cacheDir, "ritagli").apply { mkdirs() }
+    dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
+    return dir
+  }
+
+  /**
    * Il nome con cui un allegato si mostra: `DISPLAY_NAME` del fornitore se e' un nome vero, altrimenti il ripiego di sempre
    * (giro 1 di correzioni, nota 8: l'ultimo pezzo dell'Uri senza percorso, o «allegato»).
    *

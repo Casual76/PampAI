@@ -21,4 +21,5 @@ internal fun QueuedQuestion.asRequest(): AssistantRequest = request ?: Assistant
   conversationId, text, AskMode.TEXT, attachments, Surface.APP,
   anchor = editOf?.let { Anchor.Edit(it.id) } ?: Anchor.Continue,
   plugin = selectedPlugin, deep = deep, temporary = temporary, modelPolicy = policy,
+  forceWebSearch = forceWebSearch,
 )

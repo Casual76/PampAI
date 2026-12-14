@@ -100,7 +100,7 @@ class ChatTopVeilImeTest {
     val reduction = fullInset.value - shortInset.value
     assertTrue("in orizzontale con IME il velo si accorcia ($fullInset -> $shortInset, -$reduction dp)", reduction >= 50f)
 
-    val composer = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val composer = rule.fieldBounds()
     val insetPx = with(rule.density) { shortInset.toPx() }
     assertTrue("il composer (${composer.top} px) resta sotto il velo accorciato ($insetPx px)", composer.top >= insetPx - 1f)
 

@@ -59,6 +59,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
@@ -142,6 +144,9 @@ fun ChatRoute(
   val plugin by viewModel.plugin.collectAsStateWithLifecycle()
   val deepNext by viewModel.deepNext.collectAsStateWithLifecycle()
   val thinkingAuto by viewModel.thinkingAuto.collectAsStateWithLifecycle()
+  // F12.pampai.6c (C7): la pillola «Cerca sul web» e il suggerimento della prima volta su «Cosa vuoi fare».
+  val webSearch by viewModel.webSearchNext.collectAsStateWithLifecycle()
+  val actionsHintSeen by viewModel.actionsHintSeen.collectAsStateWithLifecycle()
   val remote by viewModel.remoteStatus.collectAsStateWithLifecycle()
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val context = LocalContext.current
@@ -290,9 +295,9 @@ fun ChatRoute(
   dev.antigravity.fluidengine.ui.fluid.FluidBackHandler(enabled = state.returnsToBranch) { viewModel.backToBranch() }
 
   // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
-  // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
-  val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
-  val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
+  // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte). F12.pampai.6c: lo misura il campo stesso.
+  val fieldMetrics = remember { ChatFieldMetrics() }
+  val reveal = remember(listState) { ChatReveal(listState) { fieldMetrics.top } }
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
@@ -415,12 +420,8 @@ fun ChatRoute(
   val liveAnchor = remember { LiveAnchor() }
   val liveId = liveAnchor.resolve(state.messages, state.live)
 
-  // Il padding in fondo alla lista e' l'area che il composer copre davvero: la sua altezza misurata (cresce con le righe,
-  // le pillole, gli allegati). F12.pampai.6b1 (§ 1.4): barra di sistema e 28 dp li mette FluidScreen, la tastiera l'ultimo
-  // item della lista (letta nella misura, non in composizione). La qualita' del vetro sullo scorrimento la da' la schermata,
-  // anche all'overlay.
-  val density = LocalDensity.current
-  val composerHeight = remember { mutableIntStateOf(0) }
+  // F12.pampai.6c · Lo spazio in fondo alla lista lo lascia la schermata al suo campo (`FluidScreen(search = …)`): le righe,
+  // il vassoio, la tastiera e il pannello del «+» si leggono nella misura. Qui restano solo i 24 dp dei turni (DC-V1).
 
   // Solo la voce accende il fondale. Il testo scorre su una superficie neutra.
   val mood = if (state.live is AssistantState.Listening) FluidHaloMood.LISTENING else FluidHaloMood.HIDDEN
@@ -455,7 +456,15 @@ fun ChatRoute(
       onCancelVoice = viewModel::cancelVoice,
       onStopSpeaking = viewModel::stopSpeaking,
       onAttach = { viewModel.attach(it) },
+      // F12.pampai.6c (P-07): l'allegato con il suo esito, per la consegna animata.
+      attach = { viewModel.attachNow(it) },
       onRemoveAttachment = viewModel::removeAttachment,
+      // F12.pampai.6c (P-06): il ritaglio prende il posto della foto allegata.
+      onReplaceAttachment = viewModel::replaceAttachment,
+      // F12.pampai.6c (C7): la pillola «Cerca sul web» e il suggerimento della prima volta.
+      onWebSearch = viewModel::setWebSearchNext,
+      onActionsHintShown = viewModel::markActionsHintSeen,
+      onNotice = { viewModel.notices.tryEmit(it) },
       // La pillola sopra il composer: senza chiavi porta alle impostazioni; con Aria spenta la
       // riaccende subito se il consenso c'e', altrimenti apre il consenso.
       onOpenSettings = {
@@ -487,13 +496,31 @@ fun ChatRoute(
     if (host != null) scope.launch { host.show(FluidNotification(id = "chat-temporanea-${System.nanoTime()}", title = "Chat temporanea", message = text, durationMillis = 3_500L)) }
     else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
   }
-  val composerHeightDp = with(density) { composerHeight.intValue.toDp() }
-
   CompositionLocalProvider(
     LocalFluidCanvasBackdrop provides backdrops.canvas,
     LocalChatAuroraPresent provides aurora.present,
     LocalChatReveal provides reveal,
   ) {
+    // F12.pampai.6c · Il campo dell'engine nella schermata (`FluidScreen(search = …)`), col pannello del «+» al posto della
+    // tastiera attorno a tutta la pagina.
+    ChatField(
+      state = state,
+      composer = composer,
+      model = ComposerModel(
+        speaking = speaking,
+        preparingVoice = preparingVoice,
+        thinkingAuto = thinkingAuto,
+        plugins = plugins,
+        plugin = plugin,
+        deepNext = deepNext,
+        temporary = state.temporary,
+        webSearch = webSearch,
+        actionsHintSeen = actionsHintSeen,
+      ),
+      feeds = feeds,
+      actions = composerActions,
+      metrics = fieldMetrics,
+    ) { field ->
     Box(Modifier.fillMaxSize()) {
       // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta PRIMA di fondo e velatura
       //    nella catena, perche' `glassBackdropSource` registra solo i modifier dopo di se' e i figli. A riposo e'
@@ -522,9 +549,11 @@ fun ChatRoute(
         // `revealTurn` (anche `index > 0`) resta sotto la sfocatura progressiva della barra; i 2 dp
         // qui mantengono invariato lo stacco totale di 26 dp tra turni e domande in coda.
         itemSpacing = ChatListItemGap,
-        // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
-        // composer resta identico): barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
-        extraBottomPadding = composerHeightDp + ChatTurnTopClearance,
+        // I 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il campo resta identico: il
+        // campo, la tastiera e il pannello del «+» li conta la schermata (F12.pampai.6c).
+        extraBottomPadding = ChatTurnTopClearance,
+        // F12.pampai.6c · Il campo di Aria: `fluidAssistantField` dentro la schermata (P-70 per l'anello).
+        search = field,
         // R38 (P-77 a) · Con tastiera aperta e spazio stretto (telefono in orizzontale o split-screen) la coda del velo
         // superiore si accorcia alla riga dei tasti (9,2 dp) lasciando nitidi composer e pillole; in verticale resta intero.
         topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
@@ -558,52 +587,16 @@ fun ChatRoute(
         },
         overlay = { stack ->
           LocalTopOverlayInsetProbe.current?.let { it(FluidScreenDefaults.topOverlayInset()) }
-          // F12.pampai.6b3 (tappa 7, § 2.4, C2) · La pillola ↓ sopra il campo (stessi margini del composer + altezza misurata + 8 dp).
+          // F12.pampai.6c · Il velo della barra si legge qui, dentro la schermata: il campo non cresce sotto di lui.
+          fieldMetrics.readVeil()
+          // F12.pampai.6b3 (tappa 7, § 2.4, C2) · La pillola ↓ sopra il campo: 8 dp sopra il suo vetro (F12.pampai.6c: il campo
+          // lo disegna la schermata, e il suo bordo alto lo misura il campo, [ChatFieldMetrics]).
           ChatJumpButton(
             visible = scroll.positioned && !scroll.following.value && hasTurns,
             backdrop = stack,
             onClick = scroll::jumpToEndAndFollow,
-            modifier = Modifier
-              .align(Alignment.BottomCenter)
-              .navigationBarsPadding()
-              .imePadding()
-              .padding(bottom = bottomInset + composerHeightDp + 8.dp),
+            modifier = Modifier.align(Alignment.TopCenter).aboveField(fieldMetrics, gap = 8.dp),
           )
-          // Il Composer di oggi, fino alla .6c: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista
-          // quanto copre (la tastiera esclusa). Rifrange la pila che la schermata gli passa (canvas + corpo).
-          Box(
-            Modifier
-              .align(Alignment.BottomCenter)
-              .navigationBarsPadding()
-              .imePadding()
-              .padding(bottom = bottomInset)
-              // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
-              .onSizeChanged { composerHeight.intValue = it.height }
-              .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
-              // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
-              .fluidReadingWidth(ChatReadingWidth)
-              .ariaBottomClearance()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
-          ) {
-            Composer(
-              backdrop = stack,
-              state = state,
-              composer = composer,
-              model = ComposerModel(
-                speaking = speaking,
-                preparingVoice = preparingVoice,
-                thinkingAuto = thinkingAuto,
-                plugins = plugins,
-                plugin = plugin,
-                deepNext = deepNext,
-                temporary = state.temporary,
-              ),
-              feeds = feeds,
-              actions = composerActions,
-              // Sopra un fondale animato i vetri ricampionano a intervalli, non a ogni fotogramma.
-              resampleIntervalMillis = if (aurora.present) ChatGlassResampleMillis else 0L,
-            )
-          }
         },
       ) {
         remoteBanner(remote)?.let { banner ->
@@ -705,13 +698,10 @@ fun ChatRoute(
             }
           }
         }
-        // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
-        // sistema, che la schermata conta gia'). Cosi' la schermata non si ricompone a ogni passo dell'animazione dell'IME,
-        // e il seguito insegue il fondo che si allontana quando la tastiera sale.
-        item(key = KEYBOARD_ITEM_KEY) {
-          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
-        }
+        // F12.pampai.6c · Niente item della tastiera: con il campo nella schermata la tastiera la conta la lista stessa,
+        // nella misura (`FluidScreen`, F6B.13), e il seguito insegue il fondo che si allontana quando la tastiera sale.
       }
+    }
     }
   }
   // Sul nero, come la galleria del telefono (e com'era il visore di prima): `background` e' della 3.0.1.
@@ -794,8 +784,37 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   )
 }
 
-/** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
+/**
+ * La chiave dell'item della tastiera della lista di prima (fino alla .6b3). F12.pampai.6c: la tastiera la conta la schermata
+ * col suo campo; la chiave resta per le prove della lista.
+ */
 internal const val KEYBOARD_ITEM_KEY = "tastiera"
+
+/**
+ * F12.pampai.6c · Posa un elemento dell'overlay [gap] sopra il vetro del campo ([ChatFieldMetrics.top], in coordinate della
+ * radice), letto in misura: il campo che cresce, la tastiera o il pannello del «+» non ricompongono la pagina. Finche' il
+ * campo non e' misurato l'elemento non si vede.
+ */
+internal fun Modifier.aboveField(metrics: ChatFieldMetrics, gap: Dp): Modifier {
+  var parentTop = 0f
+  return this
+    .onGloballyPositioned { coordinates ->
+      // La radice dell'elemento posato: si toglie la sua posizione per tornare alle coordinate del genitore.
+      parentTop = coordinates.boundsInRoot().top - coordinates.positionInParent().y
+    }
+    .layout { measurable, constraints ->
+      val placeable = measurable.measure(constraints.copy(minHeight = 0))
+      // Alto quanto l'overlay (senza tocchi suoi): l'elemento posato sopra il campo resta dentro i suoi limiti.
+      val height = if (constraints.hasBoundedHeight) constraints.maxHeight else placeable.height
+      layout(placeable.width, height) {
+        val top = metrics.top
+        if (top.isFinite()) {
+          val y = (top - gap.toPx() - placeable.height - parentTop).toInt()
+          placeable.place(0, y)
+        }
+      }
+    }
+}
 
 /**
  * F12.pampai.6b2-bis (§ 6.8, D-6) · Il sottotitolo della barra: «Temporanea», «Continuata da «‹nome›»», o tutti e due

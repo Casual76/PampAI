@@ -252,6 +252,8 @@ class UiCorrectionsTest {
     } }
     rule.onNodeWithContentDescription("Invia").performClick()
     rule.runOnIdle { assertEquals("Bozza da conservare", composer.text); assertEquals(1, calls) }
+    // F12.pampai.6c · Il campo dell'engine non riprende lo stesso testo nella finestra del cambio di faccia (orologio vero).
+    Thread.sleep(FIELD_GATE_MS)
     rule.onNodeWithContentDescription("Invia").performClick()
     rule.runOnIdle { assertEquals("", composer.text); assertEquals(2, calls) }
   }
@@ -319,6 +321,7 @@ class UiCorrectionsTest {
     rule.onNodeWithText("Preparo la richiesta…").assertIsDisplayed()
     // Verifica 1 (chat, rilievo 7): uno Stop entro STOP_GUARD_MS dall'invio col tasto e' il secondo tocco di un doppio tocco.
     org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofMillis(STOP_GUARD_MS + 50))
+    Thread.sleep(FIELD_GATE_MS)
     rule.onNodeWithContentDescription(AriaChatStrings.stop).performClick()
     rule.runOnIdle {
       assertTrue(cancelled)
