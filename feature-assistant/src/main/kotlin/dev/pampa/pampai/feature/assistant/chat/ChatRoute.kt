@@ -1,25 +1,8 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import kotlinx.coroutines.launch
-import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
-import dev.antigravity.fluidengine.ui.fluid.FluidRadius
-import dev.antigravity.fluidengine.ui.fluid.fluidPressable
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.material3.Icon
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.unit.em
-import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
@@ -320,10 +303,6 @@ fun ChatRoute(
   val askable = remember(readyProviders, state.settings, state.catalogues) { askableProviders(readyProviders, state.settings, state.catalogues) }
   // § 1.2 · «Condividi» c'e' se la chat ha almeno una risposta finita.
   val canShare = remember(state.messages) { state.messages.any { it.role == MessageRole.ASSISTANT && it.status == MessageStatus.DONE && it.text.isNotBlank() } }
-  // § 7.1 · La risposta aperta nel foglio «Seleziona testo» (ripiego di P-43). Giro 1 di correzioni (nota 7 dell'interfaccia,
-  // D-2): l'id in un `rememberSaveable`, cosi' girando lo schermo il foglio resta aperto sulla stessa risposta.
-  var selectingId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
-  val selecting = remember(selectingId, state.messages) { selectingId?.let { id -> state.messages.firstOrNull { it.id == id } } }
   // § 4.2 · La risposta che si sta leggendo ad alta voce: il suo tasto diventa «Ferma».
   val reading by viewModel.reading.collectAsStateWithLifecycle()
   // § 2.3 · «Condividi» manda la chat intera come file: il selettore di Android si apre quando il file e' pronto.
@@ -400,7 +379,6 @@ fun ChatRoute(
       onOpenMemory = { currentOnOpenMemory() },
       regenerateWith = askable,
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
-      onSelectText = { message -> selectingId = message.id },
       canShare = canShare,
       sharing = sharing,
       reading = reading,
@@ -499,6 +477,9 @@ fun ChatRoute(
   // non dipinge il suo e non si rende opaca. La barra e il campo rifrangono la pila canvas + corpo.
   // Il titolo della conversazione si legge nella cronologia.
   val pageTitle = state.conversation?.title.orEmpty()
+  val fork = state.forkOrigin
+  val barTitle = pageTitle.ifBlank { if (state.temporary && fork == null) "Temporanea" else "" }
+  val barSubtitle = if (pageTitle.isBlank() && state.temporary && fork == null) null else chatSubtitle(state.temporary, fork)
   val explainTemporary: () -> Unit = {
     val text = TEMPORARY_EXPLANATION
     val host = notifications
@@ -530,13 +511,14 @@ fun ChatRoute(
       //    Finche' una conversazione appena aperta non e' in fondo la lista (e l'overlay, cioe' il composer) non si
       //    disegna: sono uno o due fotogrammi, e senza si vedeva la cima prima del salto.
       FluidScreen(
-        title = pageTitle,
+        title = barTitle,
+        subtitle = barSubtitle,
         listState = listState,
         horizontalPadding = 24.dp,
         // F12.pampai.6b3 (§ 6, O3, Q-2 A) · Sullo schermo grande una colonna di lettura comoda, non i 760 dp di serie.
         contentMaxWidth = ChatReadingWidth,
         // F12.pampai.6b3 (DC-V1) · I 24 dp sopra ogni turno stanno dentro `fluidChatTurn`, cosi' ogni turno ancorato da
-        // `revealTurn` (anche `index > 0` o con riga provenienza) resta sotto la sfocatura progressiva della barra; i 2 dp
+        // `revealTurn` (anche `index > 0`) resta sotto la sfocatura progressiva della barra; i 2 dp
         // qui mantengono invariato lo stacco totale di 26 dp tra turni e domande in coda.
         itemSpacing = ChatListItemGap,
         // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
@@ -548,16 +530,15 @@ fun ChatRoute(
         toolbar = {
           button("menu", FluidIcons.ArrowBackIosNew, "Conversazioni", onClick = onOpenMenu, placement = FluidToolbarPlacement.Navigation)
           // Il centro resta libero (aria-minimale): il titolo si mostra solo dove dice qualcosa in piu', una chat temporanea e,
-          // dalla .6b2-bis (D-2, D-6), un ramo.
-          // Giro 3 (D-3) · Niente sottotitolo qui: `FluidScreen` lo mostra solo mentre il titolo si aggancia, e nella chat non si
-          // aggancia mai, quindi «Temporanea» e «Continuata da» non si vedevano. Li dice la riga in cima alla conversazione
-          // (ChatOriginRow, ripiego). Con P-82 (R38) il sottotitolo torna qui, `subtitle = chatSubtitle(…)`, e la riga si toglie.
-          val fork = state.forkOrigin
-          title(if (state.temporary || fork != null) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None)
+          // dalla .6b2-bis (D-2, D-6), un ramo. Con R38 (P-82) «Temporanea» e «Continuata da» stanno direttamente nel
+          // sottotitolo in linea della barra, visibile anche senza titolo agganciato, al 200 % e in RTL.
+          title(
+            mode = if (state.temporary || fork != null) FluidToolbarTitleMode.Inline else FluidToolbarTitleMode.None,
+            inlineSubtitle = true,
+          )
           // C3: la chat temporanea si dice (il sottotitolo e l'occhio); il tocco sull'occhio spiega cosa vuol dire.
           if (state.temporary) button("temporanea", FluidIcons.VisibilityOff, "Chat temporanea, non resta", onClick = explainTemporary)
           // .6b2-bis (§ 6.8) · Il segno del ramo accanto al titolo: apre la chat di partenza; cancellata (D-5), resta spento.
-          // `title` dell'engine non ha un posto per un'icona accanto al testo (nota per l'engine): e' un tasto della barra.
           // Giro 3 (N-E) · Da li' Indietro torna alla copia.
           if (fork != null) button("ramo", Icons.AutoMirrored.Rounded.CallSplit, branchButtonLabel(fork), onClick = viewModel::openForkOrigin, enabled = !fork.deleted)
           state.modelSelection?.let { selection ->
@@ -623,20 +604,6 @@ fun ChatRoute(
         remoteBanner(remote)?.let { banner ->
           item(key = "remoto") {
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
-          }
-        }
-        // Giro 3 (D-3) · Ripiego di P-82: «Temporanea», «Continuata da ‹nome›» o tutti e due, in cima alla conversazione.
-        val origin = chatSubtitle(state.temporary, state.forkOrigin)
-        if (origin != null) {
-          item(key = "provenienza") {
-            val fork = state.forkOrigin
-            ChatOriginRow(
-              text = origin,
-              spoken = originSpoken(state.temporary, fork),
-              branch = fork != null,
-              onOpen = if (fork != null && !fork.deleted) viewModel::openForkOrigin else null,
-              modifier = Modifier.padding(top = 8.dp),
-            )
           }
         }
         if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
@@ -754,7 +721,6 @@ fun ChatRoute(
     }
   }
   FluidFailureDetailsSheet(report = details, onDismiss = { details = null }, strings = AriaAssistantStrings)
-  SelectTextSheet(message = selecting, onDismiss = { selectingId = null })
   ModelStyleGuideSheet(
     visible = styleGuide,
     state = state,
@@ -830,118 +796,8 @@ internal fun continuedFrom(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin):
 internal fun branchButtonLabel(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String =
   if (fork.deleted) "${continuedFrom(fork)}. $ORIGIN_DELETED" else "${continuedFrom(fork)}: apri la chat di partenza"
 
-/**
- * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza: «Continuata da «‹nome›»», «Temporanea», o «Temporanea,
- * continuata da «‹nome›»».
- *
- * F12.pampai.6b3 (§ 7, nota 5 della verifica 4) · **Senza il titolo**: la barra lo legge gia' (il titolo in linea), e con lui
- * qui TalkBack lo diceva due volte. Con la chat di partenza cancellata la frase lo dice, come il segno della barra
- * ([branchButtonLabel]).
- */
-internal fun originSpoken(temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String {
-  val words = listOfNotNull(
-    "temporanea".takeIf { temporary },
-    fork?.let { "continuata da «${it.shownTitle}»" },
-  ).joinToString(", ").replaceFirstChar { it.uppercaseChar() }
-  return if (fork?.deleted == true) "$words. $ORIGIN_DELETED" else words
-}
-
-/** La frase della chat di partenza cancellata, per TalkBack (la riga e il segno della barra). */
+/** La frase della chat di partenza cancellata, per TalkBack (il segno della barra). */
 internal const val ORIGIN_DELETED = "La chat di partenza è stata cancellata."
-
-/** Il nome del tocco sulla riga della provenienza, per TalkBack («Doppio tocco per aprire la chat di partenza»). */
-internal const val ORIGIN_OPEN_LABEL = "Apri la chat di partenza"
-
-/** Il tag della riga della provenienza in cima alla conversazione (giro 3, D-3). */
-internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
-
-/** Il tag del segno (il ramo o l'occhio) dentro il testo della riga della provenienza (N-2). */
-internal const val CHAT_ORIGIN_MARK_TAG = "chat-origin-mark"
-
-/** Il tag del testo della riga della provenienza. */
-internal const val CHAT_ORIGIN_TEXT_TAG = "chat-origin-text"
-
-private const val ORIGIN_MARK_ID = "segno"
-
-/**
- * Giro 3 (D-3) · **Ripiego di P-82.** «Temporanea», «Continuata da ‹nome›» o «Temporanea · Continuata da ‹nome›»: una riga
- * piccola e discreta in cima alla conversazione, sopra il primo messaggio. Il sottotitolo della barra di `FluidScreen` si vede
- * solo mentre il titolo si aggancia (`FluidScreen.kt:2552` e `:2591` dell'engine), e nella chat non si aggancia mai.
- * **Con P-82 (R38) il sottotitolo torna nella barra e questa riga si toglie.**
- *
- * La direzione minimale (`piano.md` § 3.4, `esplorazione/aria-minimale.md`): niente card ne' vetro, il testo sul fondo, al
- * centro, nel colore secondario, col segno del ramo (o l'occhio della temporanea) piccolo davanti, come nella barra.
- * Il tocco fa quello che fa il segno del ramo ([onOpen]: apre la chat di partenza, e Indietro torna qui); senza [onOpen]
- * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' un'intestazione che si legge [spoken].
- *
- * F12.pampai.6b3 (§ 7):
- * - **un nodo solo** per TalkBack (N-1 della `.6b2`): la frase, l'intestazione e, se si tocca, il ruolo pulsante con
- *   l'azione «Apri la chat di partenza». Il testo che si vede non si legge una seconda volta: la semantica dei figli e quella
- *   di `fluidPressable` (che non ha un'etichetta del tocco) le toglie `clearAndSetSemantics`, che sta **prima** del tocco
- *   nella catena e mette lei il tocco per TalkBack; il tag sta prima ancora, se no si perderebbe anche lui;
- * - **N-2**: il segno sta **dentro il testo** (`InlineTextContent` davanti alla prima parola), cosi' va a capo col testo
- *   invece di restare staccato su una riga sua. La sua misura segue il testo (in `em`), come una lettera.
- */
-@Composable
-internal fun ChatOriginRow(text: String, spoken: String, branch: Boolean, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
-  val colors = MaterialTheme.colorScheme
-  val shown = remember(text) {
-    androidx.compose.ui.text.buildAnnotatedString {
-      appendInlineContent(ORIGIN_MARK_ID, "·")
-      append(text)
-    }
-  }
-  val mark = remember(branch, colors.onSurfaceVariant) {
-    mapOf(
-      ORIGIN_MARK_ID to androidx.compose.foundation.text.InlineTextContent(
-        // Il segno di 14 dp al testo di serie (labelMedium, 12 sp) piu' i 6 dp che c'erano fra segno e testo.
-        androidx.compose.ui.text.Placeholder(
-          width = 1.7.em, height = 1.2.em,
-          placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
-        ),
-      ) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-          Icon(
-            if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
-            contentDescription = null,
-            tint = colors.onSurfaceVariant,
-            modifier = Modifier.fillMaxHeight().aspectRatio(1f).testTag(CHAT_ORIGIN_MARK_TAG),
-          )
-        }
-      },
-    )
-  }
-  Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-    Box(
-      Modifier
-        .clip(ContinuousCornerShape(FluidRadius.Card))
-        .testTag(CHAT_ORIGIN_ROW_TAG)
-        .clearAndSetSemantics {
-          contentDescription = spoken
-          heading()
-          if (onOpen != null) {
-            role = Role.Button
-            onClick(label = ORIGIN_OPEN_LABEL) { onOpen(); true }
-          }
-        }
-        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
-        .heightIn(min = 48.dp)
-        .padding(horizontal = 12.dp),
-      contentAlignment = Alignment.Center,
-    ) {
-      Text(
-        shown,
-        style = MaterialTheme.typography.labelMedium,
-        color = colors.onSurfaceVariant,
-        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-        maxLines = 2,
-        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        inlineContent = mark,
-        modifier = Modifier.testTag(CHAT_ORIGIN_TEXT_TAG),
-      )
-    }
-  }
-}
 
 /** La frase dell'occhio sbarrato della chat temporanea (C3). */
 internal const val TEMPORARY_EXPLANATION = "Questa chat non resta: sparisce quando ne apri un'altra."

@@ -44,50 +44,12 @@ object AriaMarkdown {
   fun shown(text: String, live: AssistantState?): String = shown(text, answering = live is AssistantState.Answering)
 
   /**
-   * Come l'altra, per chi sa gia' se il testo sta arrivando (`ResponseBody`). F12.pampai.6b2 (§ 3.3): il codice in linea e'
-   * protetto ([protectInlineCode]).
+   * Come l'altra, per chi sa gia' se il testo sta arrivando (`ResponseBody`, `AssistPlainAnswer`). Con R38 (P-60)
+   * `FluidMarkdownParser` preserva nativamente `[[…]]` nel codice in linea e nei recinti, quindi non serve piu' inserire
+   * alcun carattere di protezione (U+2060).
    */
   fun shown(text: String, answering: Boolean): String =
-    protectInlineCode(MathText.rewrite(if (answering) cutOpenChip(text) else text), openTail = answering)
-
-  /** Il carattere invisibile (U+2060, word joiner) che separa le due `[` di un `[[` nel codice in linea mostrato. */
-  const val WordJoiner: Char = '⁠'
-
-  /**
-   * F12.pampai.6b2 (§ 3.3, ripiego di P-60) · L'engine nasconde i marcatori `[[…]]` anche dentro gli spezzoni di codice in
-   * linea (`FluidMarkdownParser`, la regex `\[\[[^\]\n]*]]`): `` `np.array([[1, 2]])` `` si vedeva `np.array()`. Fra le due
-   * `[` si mette un [WordJoiner], invisibile, e la regex non lo prende piu'. **Solo nel testo mostrato**: il testo salvato,
-   * copiato, condiviso e letto non lo ha mai. I blocchi recintati non servono (l'engine non li pulisce).
-   */
-  fun protectInlineCode(text: String, openTail: Boolean = false): String {
-    if (!text.contains("[[")) return text
-    val segments = MarkdownCode.segments(text)
-    return segments.mapIndexed { index, segment ->
-      when {
-        segment.kind == MarkdownCode.Kind.INLINE_CODE -> segment.text.replace(DoubleBracket, "[$WordJoiner")
-        // Mentre arriva, lo spezzone in linea dell'ultima riga puo' non avere ancora il suo apice di chiusura: quello che
-        // segue l'apice aperto e' gia' codice, e un `]]` arrivato prima dell'apice farebbe sparire `[[1, 2]]` per un attimo.
-        openTail && index == segments.lastIndex && segment.kind == MarkdownCode.Kind.PROSE -> {
-          val lineStart = segment.text.lastIndexOf('\n') + 1
-          val tick = segment.text.indexOf('`', lineStart)
-          if (tick < 0) segment.text
-          else segment.text.substring(0, tick) + segment.text.substring(tick).replace(DoubleBracket, "[$WordJoiner")
-        }
-        else -> segment.text
-      }
-    }.joinToString("")
-  }
-
-  private val DoubleBracket = Regex("\\[(?=\\[)")
-
-  /**
-   * F12.pampai.6b2, giro 1 di correzioni (N-D del collaudo) · Il testo per TalkBack di una risposta il cui testo mostrato ha
-   * il [WordJoiner] (codice in linea con `[[`), o null se non ce l'ha: senza il carattere di protezione, senza il Markdown,
-   * coi `[[…]]` del codice interi e senza marcatori dei chip fuori dal codice ([AriaPlainText.of]). Il testo mostrato e
-   * copiato non cambia.
-   */
-  fun spoken(shown: String): String? =
-    if (WordJoiner !in shown) null else AriaPlainText.of(shown.replace(WordJoiner.toString(), ""))
+    MathText.rewrite(if (answering) cutOpenChip(text) else text)
 
   /**
    * Il testo che si ferma prima di un `[[` aperto negli ultimi [OpenChipWindow] caratteri: mentre arriva, il modello puo'

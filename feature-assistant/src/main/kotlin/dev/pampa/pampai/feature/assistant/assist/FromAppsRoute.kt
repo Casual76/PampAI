@@ -3,8 +3,6 @@ package dev.pampa.pampai.feature.assistant.assist
 import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,7 +24,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -62,6 +59,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.FluidSearchCloseReason
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.antigravity.fluidengine.search.FluidSearchHit
 import dev.antigravity.fluidengine.search.FluidSearchIndex
@@ -175,60 +173,30 @@ fun FromAppsRoute(
 }
 
 /**
- * F12.pampai.6a (giro 3) · La ricerca di «Dalle app»: lo stato di `engine-search`, il campo gia' pronto per
+ * F12.pampai.6a + R38 (P-56) · La ricerca di «Dalle app»: lo stato di `engine-search`, il campo gia' pronto per
  * `FluidScreen(search)` e quello che la pagina mostra. La usano [FromAppsRoute] e le prove, cosi' le prove passano dallo
  * stesso codice della pagina.
  *
- * **Quando la domanda si svuota.** Il campo della barra dell'engine si chiude con lo stesso `onActiveChange(false)` in
- * quattro casi (`FluidToolbarSearch.kt`, `ToolbarSearchField`; `FluidSearch.kt`, `fluidSearchSubmit`): il tasto X
- * «Chiudi la ricerca», il Back, l'Invio (dopo `onSearch`) e la tastiera che scende (solo quando l'IME e' gia' sparito).
- * Chiuso, il campo mostra solo il cerchio con la lente, non la parola. Allora:
- * - si svuota **solo** se il campo si chiude con la tastiera ancora su e senza un invio: e' la X premuta mentre si
- *   scrive, e la pagina torna intera;
- * - negli altri casi (Invio, tastiera che scende, Back a tastiera gia' giu') i risultati restano, e in cima alla lista il
- *   riepilogo dice «Risultati per «…»» con il tasto «Mostra tutto» ([FromAppsSearch.showAll]).
- *
- * La decisione si prende dentro `onActiveChange` della spec, nell'istante in cui l'engine chiude: li' la tastiera della X
- * e' ancora su (l'engine la nasconde dopo, quando `active` e' gia' falso). `onSearch` avvolto segna l'invio, che l'engine
- * chiama subito prima di chiudere.
- *
- * @param imeVisible vero se la tastiera e' su adesso; di serie l'IME vero della finestra (`WindowInsets.ime`). Le prove
- *   lo forzano: in Robolectric la tastiera non sale mai.
+ * **Quando la domanda si svuota.** Con R38 (P-56), `FluidSearchSpec.onClose` riceve il motivo esatto prima di
+ * `onActiveChange(false)`:
+ * - [FluidSearchCloseReason.Cancel] (tocco sulla ✕ «Chiudi la ricerca»): svuota la domanda e la pagina torna intera;
+ * - ogni altro motivo ([FluidSearchCloseReason.Submit], [FluidSearchCloseReason.KeyboardDismissed],
+ *   [FluidSearchCloseReason.Back], e futuri valori): i risultati restano, e in cima alla lista il riepilogo dice
+ *   «Risultati per «…»» con il tasto «Mostra tutto» ([FromAppsSearch.showAll]).
  */
 @Composable
-internal fun rememberFromAppsSearch(
-  index: FluidSearchIndex?,
-  imeVisible: () -> Boolean = rememberImeVisible(),
-): FromAppsSearch {
+internal fun rememberFromAppsSearch(index: FluidSearchIndex?): FromAppsSearch {
   val state = rememberFluidSearchState(index)
-  val keyboardUp by rememberUpdatedState(imeVisible)
-  val closing = remember(state) { FromAppsSearchClosing() }
   val base = if (index != null) state.spec(prompt = "Cerca nelle app") else null
   val spec = base?.copy(
-    onSearch = {
-      closing.submitted = true
-      base.onSearch?.invoke()
-    },
-    onActiveChange = { open ->
-      if (!open && state.active && !closing.submitted && keyboardUp()) state.query = ""
-      closing.submitted = false
-      base.onActiveChange?.invoke(open)
+    onClose = { reason ->
+      when (reason) {
+        FluidSearchCloseReason.Cancel -> state.query = ""
+        else -> Unit
+      }
     },
   )
   return FromAppsSearch(state, spec)
-}
-
-/** La tastiera adesso, letta quando serve (non durante la composizione): l'altezza dell'IME sopra zero. */
-@Composable
-private fun rememberImeVisible(): () -> Boolean {
-  val ime = WindowInsets.ime
-  val density = LocalDensity.current
-  return remember(ime, density) { { ime.getBottom(density) > 0 } }
-}
-
-/** Se l'ultima chiusura del campo arriva da un invio (Invio): un campo semplice, letto e scritto solo nei callback. */
-private class FromAppsSearchClosing {
-  var submitted = false
 }
 
 /**

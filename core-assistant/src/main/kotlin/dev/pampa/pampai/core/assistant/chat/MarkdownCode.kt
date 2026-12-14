@@ -2,9 +2,10 @@ package dev.pampa.pampai.core.assistant.chat
 
 /**
  * F12.pampai.6b2 (§ 3) · Dove sta il codice in un testo Markdown di Aria: i blocchi recintati (```` ``` ```` o `~~~`, anche
- * non chiusi fino alla fine) e gli spezzoni in linea (`` `…` ``). Lo usano la riparazione del testo salvato
- * ([AriaChips.repair]), il testo mostrato (il `[[` aperto in coda, il codice in linea protetto) e il testo semplice: i
- * marcatori dei chip `[[…]]` si toccano solo **fuori** dal codice, perche' `np.array([[1, 2]])` e' codice, non un chip.
+ * non chiusi fino alla fine) e gli spezzoni in linea (`` `…` ``). Lo usano la pulizia delle risposte interrotte
+ * ([AriaChips.withoutMarkers]), il taglio di un `[[` aperto in coda durante lo streaming (`AriaMarkdown.cutOpenChip`),
+ * la pulizia dei marcatori `[[segue:…]]` (`stripFollowUpMarkers`) e il testo semplice (`PlainText`): i marcatori dei chip
+ * `[[…]]` si toccano solo **fuori** dal codice, perche' `np.array([[1, 2]])` e' codice, non un chip.
  *
  * Le regole sono quelle del parser dell'engine (`FluidMarkdownParser`), che e' quello che disegna la bolla:
  * - un recinto e' una riga che comincia, con **qualunque** rientro, con tre o piu' apici inversi o tilde (con gli apici

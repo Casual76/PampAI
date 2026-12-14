@@ -71,8 +71,8 @@ class MarkdownCodeTest {
     assertWhole(text)
     assertEquals(listOf("~~~~python\nx = a[[0]]\n~~~\n```\ny = [[1]]\n~~~~\n"), fences(text))
     assertEquals(listOf("`z`"), code(text))
-    val repaired = AriaChips.repair(AriaChips.chipParserClean(text), text, emptyList())
-    assertTrue(repaired.text, "x = a[[0]]" in repaired.text && "y = [[1]]" in repaired.text)
+    val cleaned = AriaChips.withoutMarkers(text)
+    assertTrue(cleaned, "x = a[[0]]" in cleaned && "y = [[1]]" in cleaned)
   }
 
   /**
@@ -88,8 +88,8 @@ class MarkdownCodeTest {
     assertEquals(listOf("    ```\n    m[[1]]\n    ```\n"), fences(ticks))
     assertEquals(listOf("`z`"), code(ticks))
     assertEquals(listOf("      ~~~\n      m[[1]]\n      ~~~\n"), fences(tildes))
-    val repaired = AriaChips.repair(AriaChips.chipParserClean(tildes), tildes, emptyList())
-    assertTrue(repaired.text, "m[[1]]" in repaired.text)
+    val cleaned = AriaChips.withoutMarkers(tildes)
+    assertTrue(cleaned, "m[[1]]" in cleaned)
     assertEquals("«Leggi» salta il blocco rientrato", 1, PlainText.reading(ticks).codeBlocks)
     // Apici nell'informazione del recinto: per l'engine e' un recinto, e qui pure.
     assertEquals(1, fences("```js`x`\nm[[1]]\n```\n").size)
@@ -110,8 +110,8 @@ class MarkdownCodeTest {
     val text = "Vedi [la guida [[1]]](https://example.com/a[[2]]) e `c[[3]]`, poi [`d[[4]]`](https://example.com)."
     assertWhole(text)
     assertEquals(listOf("`c[[3]]`", "`d[[4]]`"), code(text))
-    val repaired = AriaChips.repair(AriaChips.chipParserClean(text), text, emptyList())
-    assertTrue(repaired.text, "`c[[3]]`" in repaired.text && "`d[[4]]`" in repaired.text)
-    assertTrue("fuori dal codice i marcatori se ne vanno, come nell'orchestratore", "[[1]]" !in repaired.text && "[[2]]" !in repaired.text)
+    val cleaned = AriaChips.withoutMarkers(text)
+    assertTrue(cleaned, "`c[[3]]`" in cleaned && "`d[[4]]`" in cleaned)
+    assertTrue("fuori dal codice i marcatori se ne vanno", "[[1]]" !in cleaned && "[[2]]" !in cleaned)
   }
 }

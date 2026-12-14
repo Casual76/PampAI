@@ -6,20 +6,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusRow
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
-import dev.antigravity.fluidengine.ui.fluid.FluidRevealingText
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.feature.assistant.chat.AriaArrival
+import dev.pampa.pampai.feature.assistant.chat.AriaAssistantStrings
+import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
+import dev.pampa.pampai.feature.assistant.chat.AriaMarkdown
+import dev.pampa.pampai.feature.assistant.chat.AriaMarkdownOptions
 import dev.pampa.pampai.feature.assistant.chat.AriaQuestion
 import dev.pampa.pampai.feature.assistant.chat.chatWash
 import dev.pampa.pampai.feature.assistant.chat.copy
@@ -351,10 +355,10 @@ internal fun AssistFileChatScreen(
       AssistFileChatTurn(chatId = state.chatId, turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
     }
 
-    // F12.pampai.6b1 (§ 8): il testo che arriva cresce come nella chat, senza card.
+    // F12.pampai.6b1 (§ 8) + R38 (P-43): il testo che arriva cresce come nella chat, senza card e senza link attivi.
     state.streaming?.takeIf { it.isNotBlank() }?.let { partial ->
       item(key = "streaming") {
-        AssistPlainAnswer(partial, arriving = true, modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
+        AssistPlainAnswer(partial, arriving = true, contentKey = "streaming", modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
       }
     }
 
@@ -428,7 +432,7 @@ private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLa
         tail = AriaQuestion.Tail,
       )
     }
-    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer)
+    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer, contentKey = "$chatId-${turn.seq}")
     if (turn.outcome != DONE) {
       Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
     }
@@ -436,19 +440,32 @@ private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLa
 }
 
 /**
- * La risposta di «Dalle app» in testo semplice, col testo che arriva della chat ([AriaArrival]). **Non**
- * `FluidAssistantBubble`: il suo Markdown apre i link col gestore di sistema e trasforma in link anche gli indirizzi nudi,
- * e qui vale la promessa 6. Con P-43 (i link spenti) si passa alla bolla col Markdown, nella .6b2.
+ * R38 (P-43) · La risposta di «Dalle app» con `FluidAssistantBubble` dell'engine: Markdown completo, testo selezionabile a
+ * risposta ferma e **link sempre spenti** (`links = false` su bolla e opzioni), per la promessa 6 (M-15): nessuno `LinkAnnotation`
+ * ne' su `[testo](url)` ne' sugli indirizzi nudi, e nessun caricamento remoto.
  */
 @Composable
-internal fun AssistPlainAnswer(text: String, arriving: Boolean = false, modifier: Modifier = Modifier) {
-  FluidRevealingText(
-    text = AnnotatedString(text),
-    style = MaterialTheme.typography.bodyLarge,
-    color = MaterialTheme.colorScheme.onSurface,
+internal fun AssistPlainAnswer(
+  text: String,
+  arriving: Boolean = false,
+  contentKey: Any? = null,
+  modifier: Modifier = Modifier,
+) {
+  val reduced = LocalFluidMotionPolicy.current.reducedMotion
+  val shown = remember(text, arriving) { AriaMarkdown.shown(text, answering = arriving) }
+  FluidAssistantBubble(
+    text = shown,
     modifier = modifier.fillMaxWidth(),
-    animateFirst = arriving,
+    streaming = arriving && !reduced,
+    settled = !arriving,
+    busy = arriving,
+    contentKey = contentKey,
     arrival = AriaArrival,
+    selectable = true,
+    links = false,
+    strings = AriaChatStrings,
+    assistantStrings = AriaAssistantStrings,
+    markdownOptions = AriaMarkdownOptions.copy(links = false),
   )
 }
 

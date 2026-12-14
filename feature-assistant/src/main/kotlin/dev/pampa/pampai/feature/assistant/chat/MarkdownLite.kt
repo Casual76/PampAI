@@ -18,16 +18,12 @@ object MarkdownLite {
 }
 
 /**
- * F12.pampai.6b2 (§ 2.2) · «Copia come testo semplice»: il testo di una risposta senza il Markdown, col **codice intero** e
- * gli elenchi coi puntini, dal parser dell'engine.
+ * F12.pampai.6b2 (§ 2.2) + R38 (P-60) · «Copia come testo semplice»: il testo di una risposta senza il Markdown, col
+ * **codice intero** e gli elenchi coi puntini, dal parser dell'engine.
  *
- * **Le opzioni di serie, non quelle dell'assistente:** con `FluidAssistantMarkdownOptions` (`hideChipMarkers = true`) il
- * parser toglie i `[[…]]` anche dal codice in linea, e `np.array([[1, 2]])` diventerebbe `np.array()`. Il testo salvato non
- * ha marcatori dei chip fuori dal codice (li toglie l'orchestratore, o `AriaChips.repair`), quindi le opzioni di serie non
- * lasciano niente in piu'.
- *
- * Giro 1 di correzioni (rilievo 3 della verifica della logica): una risposta fermata a meta' invece ha in Room il testo
- * grezzo del giro, coi marcatori: prima passa da [AriaChips.withoutMarkers], che li toglie solo fuori dal codice.
+ * Una risposta fermata a meta' ha in Room il testo grezzo del giro, coi marcatori: prima passa da [AriaChips.withoutMarkers],
+ * che li toglie solo fuori dal codice; sulle risposte finite `ChipParser` dell'engine li ha gia' tolti lasciando intatto
+ * il codice (`np.array([[1, 2]])`).
  */
 object AriaPlainText {
   fun of(text: String): String = FluidMarkdownParser.plainText(
@@ -36,10 +32,10 @@ object AriaPlainText {
 }
 
 /**
- * F12.pampai.6b2-bis (punto 0) · Il testo di **«Copia»** (il tasto, l'azione di TalkBack) e di «Copia tutto» del foglio
- * «Seleziona testo»: il testo come l'ha scritto Aria (§ 2.1).
- * - Su una risposta riuscita, `message.text` **identico**: la riparazione (`AriaChips.repair`) ha gia' tolto i marcatori dei
- *   chip fuori dal codice, e un `[[` rimasto nel testo e' del testo.
+ * F12.pampai.6b2-bis (punto 0) + R38 (P-60) · Il testo di **«Copia»** (il tasto, l'azione di TalkBack): il testo come l'ha
+ * scritto Aria (§ 2.1).
+ * - Su una risposta riuscita, `message.text` **identico**: `ChipParser` di R38 ha gia' tolto i marcatori dei chip fuori dal
+ *   codice, e un `[[` rimasto nel testo e' del testo.
  * - Su una risposta fermata, fallita o rimasta aperta, in Room c'e' il testo **grezzo** del giro, coi marcatori interi
  *   (`[[apri:Meteo]]`) o tagliati in coda (`[[segue:Fa`): via, solo fuori dal codice ([AriaChips.withoutMarkers]), come gia'
  *   il file di «Condividi» e «Copia come testo semplice». Il codice resta intero.

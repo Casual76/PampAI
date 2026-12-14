@@ -471,10 +471,9 @@ class AssistantEngine @Inject constructor(
         turnContexts.value = TurnContext(begun.conversationId, prepared)
       }
     }
-    // F12.pampai.6b2 (§ 3.2): il codice con `[[…]]` intero (ripiego di P-60) in Room, nel `Done`, nel titolo e nello scambio.
-    val repaired = repairAnswer(conversation, run.turnBase, asked)
-    // F12.pampai.6b3 (tappa 8, § 3.5, P-46): separa i suggerimenti di seguito e ripulisce sempre `segue` da chip e testo.
-    val result = applyFollowUps(run, history, tools, ask, repaired)
+    // F12.pampai.6b3 (tappa 8, § 3.5, P-46) + R38 (P-60): `ChipParser` dell'engine preserva gia' i `[[…]]` nel codice;
+    // qui separiamo i suggerimenti di seguito e ripuliamo sempre `segue` da chip e testo.
+    val result = applyFollowUps(run, history, tools, ask, asked)
     // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
     // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
     // ne' nel riassunto.
@@ -963,10 +962,10 @@ class AssistantEngine @Inject constructor(
   }
 
   /**
-   * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Separa e filtra i suggerimenti di seguito dopo [repairAnswer] e prima di
-   * [commitTurn], aggiornando lo scambio in memoria (`conversation.exchanges[base]`): su ogni superficie toglie `segue` da
-   * `result.chips` e `[[segue:…]]` fuori dal codice dal testo, e conserva i suggerimenti filtrati solo quando
-   * [FollowUpPolicy.afterTurn] lo consente. In funzione propria (fuori dalle fasi di `answerTurn`) per la guardia dex.
+   * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Separa e filtra i suggerimenti di seguito prima di [commitTurn], aggiornando
+   * lo scambio in memoria (`conversation.exchanges[base]`): su ogni superficie toglie `segue` da `result.chips` e
+   * `[[segue:…]]` fuori dal codice dal testo, e conserva i suggerimenti filtrati solo quando [FollowUpPolicy.afterTurn]
+   * lo consente. In funzione propria (fuori dalle fasi di `answerTurn`) per la guardia dex.
    */
   private fun applyFollowUps(
     run: AnswerRun,
@@ -995,26 +994,6 @@ class AssistantEngine @Inject constructor(
       )
     }
     return clean
-  }
-
-  /**
-   * F12.pampai.6b2 (§ 3.2) · **Ripiego di P-60.** `AskResult.answer` ha perso i `[[…]]` del codice (`ChipParser` li toglie
-   * anche li'); il testo com'e' stato scritto e' l'ultimo messaggio dello scambio appena aggiunto. [AriaChips.repair] rifa'
-   * il testo e i chip (con la rete di sicurezza: se il grezzo non torna con la risposta, resta la risposta); lo scambio in
-   * memoria si aggiorna, cosi' riassunto, storia lunga e titolo vedono lo stesso testo. La storia per il modello non cambia:
-   * con la storia lunga rimanda `Exchange.messages`, gia' grezzo.
-   */
-  private fun repairAnswer(
-    conversation: Conversation,
-    base: Int,
-    result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
-  ): dev.antigravity.fluidengine.ai.orchestrator.AskResult {
-    val exchange = conversation.exchanges.getOrNull(base) ?: return result
-    val raw = (exchange.messages.lastOrNull() as? Message.Assistant)?.text
-    val repaired = dev.pampa.pampai.core.assistant.chat.AriaChips.repair(cleaned = result.answer, raw = raw, chips = result.chips)
-    if (!repaired.repaired) return result
-    if (exchange.answer == result.answer) conversation.exchanges[base] = exchange.copy(answer = repaired.text, chips = repaired.chips)
-    return result.copy(answer = repaired.text, chips = repaired.chips)
   }
 
   /**
@@ -2056,7 +2035,7 @@ internal fun stripFollowUpMarkers(text: String): String {
 }
 
 /**
- * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Funzione dedicata eseguita subito dopo `repairAnswer` e prima di `commitTurn`, su
+ * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Funzione dedicata eseguita subito prima di `commitTurn`, su
  * ogni superficie (anche voce, overlay, allegati, bloccato, interruttore spento):
  * 1. toglie sempre eventuali `segue` da `result.chips` (senza mai promuoverli a suggerimenti);
  * 2. toglie sempre eventuali `[[segue:…]]` fuori dal codice dal testo della risposta;

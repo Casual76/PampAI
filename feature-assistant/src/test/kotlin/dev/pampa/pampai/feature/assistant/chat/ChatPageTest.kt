@@ -191,8 +191,8 @@ class ChatPageTest {
     show(f)
     rule.onNodeWithContentDescription("Conversazioni").assertExists()
     rule.onNodeWithContentDescription("Allega o scegli").assertIsDisplayed()
-    // F12.pampai.6b3 (§ 7) · La riga della provenienza e' un nodo solo per TalkBack: «Temporanea» e' la sua descrizione.
-    rule.onNodeWithContentDescription("Temporanea").assertExists()
+    // R38 (P-82) · «Temporanea» sta nel sottotitolo in linea della barra, unito al titolo in un nodo heading.
+    rule.onNodeWithText("Temporanea", substring = true, useUnmergedTree = true).assertExists()
     rule.onNodeWithContentDescription("Chat temporanea, non resta").performClick()
     rule.waitForIdle()
     assertEquals(TEMPORARY_EXPLANATION, ShadowToast.getTextOfLatestToast())

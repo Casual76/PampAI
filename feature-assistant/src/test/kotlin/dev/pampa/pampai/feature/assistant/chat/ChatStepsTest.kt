@@ -82,7 +82,8 @@ class ChatStepsTest {
     val steps = ChatSteps.fromRun(run) { label -> if (label == app.name) app.packageName else null }
     assertEquals(1, steps.size)
     assertEquals(app.packageName, steps.single().app)
-    assertEquals(AiStatusPhrases.tool(name = "voti_leggi", language = "it", hasApp = true, appName = "Registro di prova").line, steps.single().line)
+    val active = AiStatusPhrases.tool(name = "voti_leggi", language = "it", hasApp = true, appName = "Registro di prova").line
+    assertEquals(AiStatusPhrases.finished(active, language = "it"), steps.single().line)
     assertTrue(ChatSteps.fromRun(run.copy(outcome = LOCAL_OUTCOME)) { null }.isEmpty())
     // Correzioni dopo il collaudo (riga 6): senza strumenti non c'e' niente da raccontare.
     assertTrue("una risposta senza strumenti non ha passi", ChatSteps.fromRun(run.copy(tools = emptyList())) { null }.isEmpty())
@@ -128,24 +129,47 @@ class ChatStepsTest {
   }
 
   /**
-   * Correzioni dopo il collaudo (riga 7) · Un passo di una risposta finita non dice «sto lavorando»: niente puntini in coda,
-   * e un ragionamento senza riassunto ha il glifo come gli altri passi senza app.
+   * R38 (P-68) · Un passo di una risposta finita usa la forma al passato di `AiStatusPhrases.finished` in italiano:
+   * «Ho frullato le idee», «Ho letto il meteo», «Ho controllato i voti», senza puntini finali e col glifo.
    */
   @Test
   fun finishedStepsReadAsDone() {
-    // Giro 2: la strada vera, il passo di pensiero di una risposta salvata del modello che ragiona.
     val deep = run(tools = emptyList()).copy(tierReached = ModelTier.DEEP, deepModel = "modello-che-ragiona")
     val index = AiStatusPhrases.firstThinking(deep.messageId.hashCode())
     val thinking = AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(index, "it"), icon = AiStatusPhrases.IconThinking)
     assertTrue(thinking.line.endsWith("…"))
     val done = ChatSteps.fromRun(deep) { null }.single()
     assertEquals(ChatSteps.done(thinking), done)
+    assertEquals(AiStatusPhrases.finished(thinking.line, "it"), done.line)
     assertFalse("senza puntini: ${done.line}", done.line.endsWith("…") || done.line.endsWith("."))
-    assertFalse("disegnato con l'icona, come gli strumenti", done.thinking)
     assertEquals(AiStatusPhrases.IconThinking, done.icon)
-    val tool = ChatSteps.fromRun(run(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, "")))) { null }.single()
-    assertFalse(tool.line.endsWith("…"))
-    assertTrue("lo strumento ha il glifo", tool.icon != null)
+    val weather = ChatSteps.fromRun(run(tools = listOf(PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, "")))) { null }.single()
+    assertEquals(AiStatusPhrases.finished(AiStatusPhrases.tool("meteo_previsioni", "it").line, "it"), weather.line)
+    assertFalse(weather.line.endsWith("…"))
+    assertTrue("lo strumento ha il glifo", weather.icon != null)
+  }
+
+  /** R38 (P-68) + PA-08 · Le frasi al passato restano in italiano anche quando il telefono ha lingua inglese. */
+  @Test
+  fun finishedStepsItalianOnEnglishLocale() {
+    val before = Locale.getDefault()
+    Locale.setDefault(Locale.ENGLISH)
+    try {
+      val run = run(tools = listOf(
+        PampaiToolTrace("meteo_previsioni", "{}", 300, true, 40, ""),
+        PampaiToolTrace("voti_leggi", "{}", 100, true, 10, "", app = "Registro di prova"),
+      )).copy(tierReached = ModelTier.DEEP, deepModel = "modello-che-ragiona")
+      val steps = ChatSteps.fromRun(run) { label -> if (label == app.name) app.packageName else null }
+      assertEquals(3, steps.size)
+      val thought = steps[0].line
+      val weather = steps[1].line
+      val grades = steps[2].line
+      assertEquals(AiStatusPhrases.finished(AiStatusPhrases.thinking(AiStatusPhrases.firstThinking(run.messageId.hashCode()), "it"), "it"), thought)
+      assertTrue("meteo al passato italiano: «$weather»", weather.startsWith("Ho ") && !weather.endsWith("…"))
+      assertTrue("voti al passato italiano: «$grades»", grades.startsWith("Ho ") && !grades.endsWith("…"))
+    } finally {
+      Locale.setDefault(before)
+    }
   }
 
   private fun run(tools: List<PampaiToolTrace>) = Run(

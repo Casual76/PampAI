@@ -512,6 +512,11 @@ internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
  *   faceva circa 3,8:1, sotto i 4,5:1 che l'engine promette (e il grigio del tema scendeva a ~2,2:1);
  * - il ruolo e lo stato delle righe dell'engine: `Role.Tab`, non scelta.
  */
+/**
+ * Riga di un passaggio cercato nel cassetto. Valutata anche l'adozione di `FluidSidebarRow(AnnotatedString)` (R38 · P-57,
+ * `FluidSidebar.kt:475-495`), ma l'overload dell'engine limita il testo a 1 riga sotto il 130 % e usa `bodyLarge`, mentre
+ * qui gli snippet cercati richiedono 2 righe (3 a >= 130 %) in `bodyMedium` per restare leggibili e subordinati ai titoli.
+ */
 @Composable
 private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier = Modifier) {
   val shape = ContinuousCornerShape(FluidRadius.Control)

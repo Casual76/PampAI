@@ -24,9 +24,8 @@ class AriaMarkdownTest {
   fun noOpenChipInAnyFrame() {
     var before = ""
     for (end in 1..full.length) {
-      // F12.pampai.6b2 (§ 3.3): il `[[` del codice in linea (anche aperto) non conta: e' codice, e resta. Si guarda il testo
-      // mostrato senza il word joiner e senza il codice.
-      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true).replace(AriaMarkdown.WordJoiner.toString(), "")
+      // Con R38 (P-60) il `[[` del codice in linea (anche aperto) resta intero senza word joiner.
+      val shown = AriaMarkdown.shown(full.substring(0, end), answering = true)
       val prose = proseOnly(shown)
       val tail = prose.takeLast(AriaMarkdown.OpenChipWindow)
       val open = tail.lastIndexOf("[[")
@@ -39,12 +38,10 @@ class AriaMarkdownTest {
   @Test
   fun savedTextIsUnchanged() {
     val done = AssistantState.Done("Domanda", full, emptyList(), ProviderId.GROQ, AskMode.TEXT, null, emptyList(), 1L)
-    // F12.pampai.6b2 (§ 3.3): il testo mostrato e' quello salvato, piu' il word joiner fra le `[` del codice in linea.
-    val joiner = AriaMarkdown.WordJoiner.toString()
-    assertEquals(full, AriaMarkdown.shown(full, done).replace(joiner, ""))
-    assertEquals(full, AriaMarkdown.shown(full, answering = false).replace(joiner, ""))
-    assertTrue("[$joiner[1, 2]]" in AriaMarkdown.shown(full, null))
-    assertFalse("il testo salvato non ha mai il word joiner", joiner in full)
+    assertEquals(full, AriaMarkdown.shown(full, done))
+    assertEquals(full, AriaMarkdown.shown(full, answering = false))
+    assertEquals(full, AriaMarkdown.shown(full, null))
+    assertFalse("nessun word joiner U+2060", '\u2060' in AriaMarkdown.shown(full, null))
   }
 
   /** Il testo senza il codice (blocchi e spezzoni in linea, anche aperti in coda), per guardare solo i marcatori dei chip. */
@@ -53,20 +50,19 @@ class AriaMarkdownTest {
     .joinToString("") { segment -> segment.text.lines().joinToString("\n") { line -> line.substringBefore('`') } }
 
   /**
-   * F12.pampai.6b2 (§ 3.3, § 9.2.6–7) · Il codice in linea mostra `np.array([[1, 2]])` intero (fra le due `[` un U+2060,
-   * invisibile, cosi' la regex dei chip dell'engine non lo prende); i blocchi recintati non si toccano. Mentre arriva, un `[[`
-   * dentro un blocco aperto o uno spezzone aperto non si taglia; `[[segue:Fai` fuori dal codice si'.
+   * R38 (P-60) · Con `FluidMarkdownParser` e `AriaMarkdownOptions` il codice in linea e nei recinti mantiene `[[…]]`
+   * nativamente senza alcun carattere U+2060 (anche con `[[apri:Meteo]]` fuori dal codice che invece sparisce).
    */
   @Test
   fun inlineCodeKeepsDoubleBrackets() {
-    val joiner = AriaMarkdown.WordJoiner
-    val text = "Usa `np.array([[1, 2]])` e `grid[[0]]`.\n\n```python\nm[[1, 2]]\n```"
+    val text = "Usa `np.array([[1, 2]])` e `grid[[0]]`.\n\n```python\nm[[1, 2]]\n```\n\n[[apri:Meteo]]"
     val shown = AriaMarkdown.shown(text, answering = false)
-    assertTrue(shown, "`np.array([$joiner[1, 2]])`" in shown && "`grid[$joiner[0]]`" in shown)
-    assertTrue("il blocco resta com'e'", "m[[1, 2]]" in shown)
-    val markers = Regex("\\[\\[[^\\]\\n]*]]")
-    assertFalse("la regex dell'engine non trova niente nel codice in linea", markers.containsMatchIn(shown.substringBefore("```")))
-    assertEquals(text, shown.replace(joiner.toString(), ""))
+    assertEquals(text, shown)
+    assertFalse('\u2060' in shown)
+    val plain = dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser.plainText(shown, includeCode = true, options = AriaMarkdownOptions)
+    assertTrue("in linea intero: $plain", "np.array([[1, 2]])" in plain && "grid[[0]]" in plain)
+    assertTrue("blocco intero: $plain", "m[[1, 2]]" in plain)
+    assertFalse("chip fuori dal codice nascosto: $plain", "[[apri:" in plain)
   }
 
   /**
@@ -135,12 +131,13 @@ class AriaMarkdownTest {
   private fun engineSpaces(code: String): String =
     if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && code.isNotBlank()) code.substring(1, code.length - 1) else code
 
-  /** Giro 1, rilievo 1 · Nella bolla il codice dopo un apice isolato ha il suo U+2060: l'engine non gli toglie `[[0]]`. */
+  /** R38 (P-60) · Un apice isolato nel paragrafo precedente non danneggia `a[[0]]` nel codice in linea del paragrafo dopo. */
   @Test
   fun loneTickStillProtectsCode() {
-    val joiner = AriaMarkdown.WordJoiner
     val shown = AriaMarkdown.shown("Il tasto ` sta in alto.\n\nPoi scrivi `x = a[[0]]` e premi Invio.", answering = false)
-    assertTrue(shown, "`x = a[$joiner[0]]`" in shown)
+    val plain = dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser.plainText(shown, includeCode = true, options = AriaMarkdownOptions)
+    assertTrue(plain, "x = a[[0]]" in plain)
+    assertFalse('\u2060' in shown)
   }
 
   /**
@@ -152,7 +149,7 @@ class AriaMarkdownTest {
     val text = "## Titolo\n\nUsa **sempre** `np.array([[1, 2]])`:\n\n- uno\n- due\n\n```python\nx = np.array([[1, 2]])\n```"
     val plain = AriaPlainText.of(text)
     assertEquals("Titolo\nUsa sempre np.array([[1, 2]]):\n- uno\n- due\nx = np.array([[1, 2]])", plain)
-    assertFalse(AriaMarkdown.WordJoiner.toString() in plain)
+    assertFalse('\u2060' in plain)
   }
 
   /** Giro 1 di correzioni (rilievo 3) · «Copia come testo semplice» di una risposta fermata: nessun marcatore dei chip. */
@@ -182,12 +179,14 @@ class AriaMarkdownTest {
     val fence = "Ecco:\n\n```python\nx = np.array([["
     assertEquals(fence, AriaMarkdown.shown(fence, answering = true))
     val span = "Ecco `np.array([["
-    assertEquals(span, AriaMarkdown.shown(span, answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
+    assertEquals(span, AriaMarkdown.shown(span, answering = true))
     val closedBeforeTick = "Ecco `np.array([[1, 2]])"
-    assertTrue("un `]]` prima dell'apice di chiusura non fa sparire il codice",
-      "[${AriaMarkdown.WordJoiner}[1, 2]]" in AriaMarkdown.shown(closedBeforeTick, answering = true))
+    val shown = AriaMarkdown.shown(closedBeforeTick, answering = true)
+    assertEquals(closedBeforeTick, shown)
+    val rendered = dev.antigravity.fluidengine.ui.fluid.FluidMarkdownParser.plainText(shown, includeCode = true, options = AriaMarkdownOptions)
+    assertTrue("anche con l'apice aperto R38 non toglie [[1, 2]]: $rendered", "[[1, 2]]" in rendered)
     assertEquals("Fatto. ", AriaMarkdown.shown("Fatto. [[segue:Fai", answering = true))
-    assertEquals("Fatto `x`. ", AriaMarkdown.shown("Fatto `x`. [[segue:Fai", answering = true).replace(AriaMarkdown.WordJoiner.toString(), ""))
+    assertEquals("Fatto `x`. ", AriaMarkdown.shown("Fatto `x`. [[segue:Fai", answering = true))
   }
 
   @Test

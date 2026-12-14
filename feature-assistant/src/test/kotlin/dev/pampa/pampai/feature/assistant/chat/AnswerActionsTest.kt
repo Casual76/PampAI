@@ -3,6 +3,12 @@ package dev.pampa.pampai.feature.assistant.chat
 import android.content.ClipboardManager
 import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.SemanticsActions
@@ -15,11 +21,16 @@ import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.dp
+import java.io.File
+import kotlinx.coroutines.awaitCancellation
+import org.robolectric.annotation.GraphicsMode
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -55,12 +66,19 @@ class AnswerActionsTest {
 
   private val context: Context get() = ApplicationProvider.getApplicationContext()
 
-  private fun show(f: ChatVmFixture) {
+  private fun show(f: ChatVmFixture, toolbar: TextContextMenuProvider? = null) {
     rule.setContent {
-      PampaiTheme(EngineSettings()) {
-        SessionModalRoot(1L) {
-          ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = { chips += it }, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+      val content: @androidx.compose.runtime.Composable () -> Unit = {
+        PampaiTheme(EngineSettings()) {
+          SessionModalRoot(1L) {
+            ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = { chips += it }, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+          }
         }
+      }
+      if (toolbar != null) {
+        CompositionLocalProvider(LocalTextContextMenuToolbarProvider provides toolbar) { content() }
+      } else {
+        content()
       }
     }
     rule.waitForIdle()
@@ -156,33 +174,86 @@ class AnswerActionsTest {
     assertTrue(rows().isEmpty())
   }
 
-  /** § 9.1.4 · La pressione lunga su una risposta di prima apre il menu, senza aprire la riga; mai mentre Aria scrive. */
+  /**
+   * R38 (P-43) · La pressione lunga su una risposta finita attiva la selezione nativa (Copia una porzione, Seleziona tutto
+   * e `selectionActions`), senza aprire la riga azioni; il tocco singolo continua ad aprire/chiudere la riga; «⋯» apre
+   * `answerMenu` senza «Seleziona testo» e senza riferimenti residui a `SelectTextSheet`.
+   */
   @Test
-  fun longPressOpensTheMenu() {
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Config(shadows = [QuietMagnifier::class])
+  fun nativeSelectionCopiesAndOffersActions() {
+    var menu: TextContextMenuDataProvider? = null
+    val toolbar = object : TextContextMenuProvider {
+      override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+        menu = dataProvider
+        awaitCancellation()
+      }
+    }
+    val session = object : TextContextMenuSession { override fun close() {} }
     val f = ChatVmFixture(context)
-    f.messages.value = chat("Prima risposta.", "Seconda risposta.")
-    show(f)
-    rule.onNodeWithText("Prima risposta", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    f.messages.value = chat("Prima **risposta** di prova.", "Seconda risposta.")
+    show(f, toolbar = toolbar)
+    val node = rule.onNode(
+      hasText("risposta", substring = true) and hasText("Prima", substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+      useUnmergedTree = true,
+    ).fetchSemanticsNode()
+    val layouts = mutableListOf<TextLayoutResult>()
+    rule.runOnIdle { node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts) }
+    val layout = layouts.single()
+    val idx = layout.layoutInput.text.text.indexOf("risposta") + 2
+    val point = node.positionInRoot + layout.getBoundingBox(idx).center
+    rule.onRoot().performTouchInput { longClick(point) }
+    rule.waitUntil(3_000) { menu != null }
+    assertTrue("la selezione nativa non apre la riga azioni", rows().isEmpty())
+    val items = rule.runOnIdle { menu!!.data().components.filterIsInstance<TextContextMenuItem>() }
+    val labels = items.map { it.label }
+    assertTrue("manca Seleziona tutto: $labels", items.any { it.label.contains("tutto", true) || it.label.contains("all", true) })
+    assertTrue("manca $COPY_PLAIN_LABEL: $labels", COPY_PLAIN_LABEL in labels)
+    assertTrue("manca $READ_LABEL: $labels", READ_LABEL in labels)
+    assertTrue("manca $NEW_CHAT_LABEL: $labels", NEW_CHAT_LABEL in labels)
+    rule.runOnIdle { items.single { it.label.equals("Copia", true) || it.label.equals("Copy", true) }.onClick(session) }
+    rule.waitForIdle()
+    assertEquals("copiata la parola selezionata", "risposta", clipboard())
+    rule.runOnIdle { items.single { it.label == COPY_PLAIN_LABEL }.onClick(session) }
+    rule.waitForIdle()
+    assertEquals("Prima risposta di prova.", clipboard())
+    // Il tocco singolo apre la riga, e «⋯» mostra `answerMenu` senza «Seleziona testo».
+    tapAnswer("Seconda risposta")
+    assertEquals(1, rows().size)
+    rule.onNodeWithTag(MORE_TAG, useUnmergedTree = true).performClick()
     rule.waitForIdle()
     rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
     rule.onNodeWithText(READ_LABEL).assertExists()
-    // .6b2-bis (§ 9.1.4): «Nuova chat da qui».
     rule.onNodeWithText(NEW_CHAT_LABEL).assertExists()
-    rule.onNodeWithText(SELECT_TEXT_LABEL).assertExists()
-    assertTrue(rows().isEmpty())
+    rule.onNodeWithText("Seleziona testo").assertDoesNotExist()
+    val chatRoute = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
+    val actionsFile = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/AnswerActions.kt").readText()
+    assertFalse("SelectTextSheet" in chatRoute)
+    assertFalse("SelectTextSheet" in actionsFile)
   }
 
   @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Config(shadows = [QuietMagnifier::class])
   fun noMenuWhileAriaWrites() {
+    var menu: TextContextMenuDataProvider? = null
+    val toolbar = object : TextContextMenuProvider {
+      override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+        menu = dataProvider
+        awaitCancellation()
+      }
+    }
     val f = ChatVmFixture(context)
     f.messages.value = chat("Prima risposta.") + listOf(
       ChatVmFixture.question(102, "Domanda 1").copy(parentId = 101L),
       ChatVmFixture.answer(103, 102, "Sto scrivendo la risposta", status = MessageStatus.STREAMING),
     )
     f.runtimeState.value = AssistantState.Answering("Domanda 1", "Sto scrivendo la risposta", ProviderId.GROQ)
-    show(f)
+    show(f, toolbar = toolbar)
     rule.onNodeWithText("Sto scrivendo", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
     rule.waitForIdle()
+    assertTrue("nessuna selezione nativa mentre Aria scrive", menu == null)
     rule.onNodeWithText(COPY_PLAIN_LABEL).assertDoesNotExist()
     assertTrue(rows().isEmpty())
     // Giro 1 di correzioni (nota 6 dell'interfaccia): anche un tocco sulla risposta che arriva non apre la riga.
@@ -190,7 +261,7 @@ class AnswerActionsTest {
     assertTrue("nessuna riga sotto la risposta che arriva", rows().isEmpty())
   }
 
-  /** § 9.1.5 · TalkBack: le azioni su ogni risposta finita, anche senza la riga. */
+  /** § 9.1.5 · TalkBack: le azioni su ogni risposta finita, anche senza la riga (senza «Seleziona testo»). */
   @Test
   fun talkBackActionsWithoutTheRow() {
     val f = ChatVmFixture(context)
@@ -200,7 +271,10 @@ class AnswerActionsTest {
       .map { node -> node.config[SemanticsActions.CustomActions].map { it.label } }
       .filter { COPY_PLAIN_LABEL in it }
     assertEquals("su tutte e due le risposte", 2, labels.size)
-    labels.forEach { assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, NEW_CHAT_LABEL, SELECT_TEXT_LABEL))) }
+    labels.forEach {
+      assertTrue("$it", it.containsAll(listOf(COPY_LABEL, COPY_PLAIN_LABEL, READ_LABEL, REGENERATE_LABEL, SHARE_LABEL, NEW_CHAT_LABEL)))
+      assertFalse("Seleziona testo" in it)
+    }
   }
 
   /** § 9.1.6 · DC-4 e DC-3: nessun pollice e nessun «Pensa di più», nella pagina e nei menu aperti. */
@@ -332,8 +406,8 @@ class AnswerActionsTest {
   }
 
   /**
-   * Giro 1 di correzioni (rilievo 1 dell'interfaccia) · Sulla bolla un'ancora sola: il dito sulla risposta la gonfia al piu'
-   * del 2% dell'engine (con due ancore circa il 4%), e il menu di «Rigenera» per TalkBack ha la sua ancora, alta zero.
+   * R38 (P-43) · Con la selezione nativa nella bolla nessuna ancora `fluidContextMenuAnchor` sta sulla bolla (non si gonfia
+   * al contatto), e il menu di «Rigenera» per TalkBack mantiene la sua ancora dedicata alta zero.
    */
   @Test
   fun oneAnchorOnTheBubble() {
@@ -349,17 +423,15 @@ class AnswerActionsTest {
     bubble.performTouchInput { cancel() }
     rule.mainClock.autoAdvance = true
     rule.waitForIdle()
-    println("gonfiore della bolla: ${pressed / rest}")
-    assertTrue("il dito si vede: $rest -> $pressed", pressed > rest)
-    assertTrue("un gonfiore solo: ${pressed / rest}", pressed / rest <= 1.021f)
+    assertEquals("nessun gonfiore sulla bolla", rest, pressed, 0.5f)
     val anchor = rule.onNodeWithTag(REGENERATE_TALKBACK_ANCHOR_TAG, useUnmergedTree = true).fetchSemanticsNode()
     assertEquals(0f, anchor.boundsInRoot.height)
   }
 
   /**
    * Giro 1 di correzioni (nota 3 dell'interfaccia) · TalkBack: su una risposta fermata col suo testo l'azione si chiama
-   * «Riprova» (il menu che apre), e la bolla non ha un «tocca due volte» muto (solo la pressione lunga). Su una riuscita il
-   * doppio tocco apre e chiude la riga.
+   * «Riprova» (il menu che apre), e la bolla non ha un «tocca due volte» muto. Su una riuscita il doppio tocco apre e chiude
+   * la riga.
    */
   @Test
   fun talkBackRetryAndDoubleTap() {
@@ -373,7 +445,6 @@ class AnswerActionsTest {
     val labels = stopped.config[SemanticsActions.CustomActions].map { it.label }
     assertTrue("$labels", RETRY_LABEL in labels && REGENERATE_LABEL !in labels)
     assertFalse("nessun tocco muto", SemanticsActions.OnClick in stopped.config)
-    assertTrue("la pressione lunga c'e'", SemanticsActions.OnLongClick in stopped.config)
     // La fermata ha sempre la sua riga; la riuscita parte chiusa.
     val before = rows().size
     val done = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Risposta riuscita", substring = true))
@@ -453,9 +524,8 @@ class AnswerActionsTest {
   }
 
   /**
-   * Giro 1 di correzioni (N-D del collaudo) · TalkBack legge la risposta senza il WORD JOINER del codice in linea: la bolla ha
-   * una descrizione senza di lui, col codice intero; il testo mostrato lo tiene (e l'engine non toglie `[[1, 2]]`), e
-   * «Copia» da' il testo salvato.
+   * R38 (P-60) · Con il parser nativo della R38 `np.array([[1, 2]])` resta intero nella bolla senza alcun U+2060 ne'
+   * override di `contentDescription`; TalkBack legge il testo pulito e «Copia» da' il testo salvato.
    */
   @Test
   fun talkBackReadsNoWordJoiner() {
@@ -463,14 +533,11 @@ class AnswerActionsTest {
     val f = ChatVmFixture(context)
     f.messages.value = chat(text)
     show(f)
-    val joiner = AriaMarkdown.WordJoiner.toString()
-    val bubble = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and hasText("Usa", substring = true)).fetchSemanticsNode()
-    val spoken = bubble.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString()
-    assertTrue("descrizione: $spoken", "np.array([[1, 2]])" in spoken)
-    assertFalse("nessun word joiner per TalkBack", joiner in spoken)
+    val joiner = "\u2060"
     val shown = rule.onAllNodes(hasText("np.array", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
       .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
-    assertTrue("il testo mostrato e' protetto: $shown", shown.any { "[$joiner[1, 2]]" in it })
+    assertTrue("il codice in linea resta intero nativamente: $shown", shown.any { "np.array([[1, 2]])" in it })
+    assertFalse("nessun word joiner nel testo mostrato: $shown", shown.any { joiner in it })
     tapAnswer("Usa")
     rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).performClick()
     rule.waitForIdle()
@@ -495,30 +562,10 @@ class AnswerActionsTest {
     assertEquals("Usa sempre np.array([[1, 2]]):\n- uno\n- due", clipboard())
   }
 
-  /** § 9.6 · «Seleziona testo»: il foglio col testo salvato selezionabile (`[[1, 2]]` visibile, nessun U+2060); «Copia tutto». */
-  @Test
-  fun selectTextSheetShowsSavedText() {
-    val text = "Il codice `np.array([[1, 2]])` resta intero."
-    val f = ChatVmFixture(context)
-    f.messages.value = chat(text)
-    show(f)
-    rule.onNodeWithText("Il codice", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
-    rule.waitForIdle()
-    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
-    rule.waitForIdle()
-    val shown = rule.onNodeWithTag(SELECT_TEXT_TAG, useUnmergedTree = true).fetchSemanticsNode()
-    val all = rule.onAllNodes(hasText("[[1, 2]]", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
-    assertTrue("il codice in linea si vede intero nel foglio (${shown.id})", all.isNotEmpty())
-    assertFalse(all.any { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().any { AriaMarkdown.WordJoiner in it.text } })
-    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
-    rule.waitForIdle()
-    assertEquals(text, clipboard())
-  }
-
   /**
    * `.6b2-bis`, punto 0 · «Copia» su una risposta fermata a meta' (in Room il testo grezzo del giro): niente marcatori dei
    * chip fuori dal codice, ne' interi ne' tagliati in coda, come il file e «Copia come testo semplice»; il codice resta
-   * intero. Lo stesso per «Copia tutto» del foglio «Seleziona testo».
+   * intero.
    */
   @Test
   fun stoppedCopyHasNoChipMarkers() {
@@ -532,40 +579,11 @@ class AnswerActionsTest {
     rule.onNodeWithTag(COPY_TAG, useUnmergedTree = true).performClick()
     rule.waitForIdle()
     assertEquals("Ecco `x[[1]]` fatto. \n\nE poi", clipboard())
-    rule.onNodeWithText("Ecco", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
-    rule.waitForIdle()
-    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
-    rule.waitForIdle()
-    // Verifica 2 del giro 1, punto 1 · Il foglio non mostra i marcatori (e il codice resta intero).
-    val sheet = rule.onAllNodes(hasText("fatto.", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
-      .flatMap { it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { t -> t.text } }
-    assertTrue("il foglio c'e': $sheet", sheet.isNotEmpty())
-    assertFalse("nessun marcatore nel foglio: $sheet", sheet.any { "[[apri:" in it || "[[segue:" in it })
-    assertTrue("il codice intero nel foglio: $sheet", rule.onAllNodes(hasText("x[[1]]", substring = true), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty())
-    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
-    rule.waitForIdle()
-    assertEquals("Ecco `x[[1]]` fatto. \n\nE poi", clipboard())
-  }
-
-  /** Verifica 2 del giro 1, punto 1 · Su una risposta riuscita il foglio e «Copia tutto» non cambiano: il testo salvato. */
-  @Test
-  fun doneSheetKeepsTheSavedText() {
-    val text = "Su Wikipedia un collegamento si apre con [["
-    val f = ChatVmFixture(context)
-    f.messages.value = chat(text)
-    show(f)
-    rule.onNodeWithText("Su Wikipedia", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
-    rule.waitForIdle()
-    rule.onNodeWithText(SELECT_TEXT_LABEL).performClick()
-    rule.waitForIdle()
-    rule.onNodeWithTag(SELECT_COPY_ALL_TAG, useUnmergedTree = true).performClick()
-    rule.waitForIdle()
-    assertEquals(text, clipboard())
   }
 
   /**
-   * Verifica 2 del giro 1, punto 2 · L'anteprima della pressione lunga non si calcola a ogni pezzo di testo mentre Aria
-   * scrive: solo a risposta finita.
+   * Verifica 2 del giro 1, punto 2 · L'anteprima sollevata del menu TalkBack di «Rigenera» non si calcola a ogni pezzo di
+   * testo mentre Aria scrive: solo a risposta finita.
    */
   @Test
   fun previewWaitsForTheFinishedAnswer() {
@@ -590,9 +608,9 @@ class AnswerActionsTest {
     f.runtimeState.value = AssistantState.Idle
     rule.waitForIdle()
     assertTrue("l'anteprima a risposta finita: ${liftPreviewBuilds.get()}", liftPreviewBuilds.get() >= 1)
-    rule.onNodeWithText("Fine.", substring = true, useUnmergedTree = true).performTouchInput { longClick() }
+    rule.runOnIdle { talkBackAction(REGENERATE_LABEL).action() }
     rule.waitForIdle()
-    rule.onNodeWithText(COPY_PLAIN_LABEL).assertExists()
+    rule.onNodeWithText("Di nuovo").assertExists()
   }
 
   /** L'azione di TalkBack [label] della prima risposta che ce l'ha. */
@@ -672,4 +690,20 @@ class AnswerActionsTest {
     completionTokens = null, costUsd = null, waitedSeconds = 0, tools = emptyList(), outcome = LOCAL_OUTCOME, error = null,
     contextTokens = null, contextWindow = null,
   )
+}
+
+/** La lente di Android, finta: sotto Robolectric la vera cade quando si chiude (la sua superficie non c'e'). */
+@org.robolectric.annotation.Implements(android.widget.Magnifier::class)
+class QuietMagnifier {
+  @org.robolectric.annotation.Implementation
+  fun show(sourceCenterX: Float, sourceCenterY: Float) = Unit
+
+  @org.robolectric.annotation.Implementation
+  fun show(sourceCenterX: Float, sourceCenterY: Float, magnifierCenterX: Float, magnifierCenterY: Float) = Unit
+
+  @org.robolectric.annotation.Implementation
+  fun dismiss() = Unit
+
+  @org.robolectric.annotation.Implementation
+  fun update() = Unit
 }
