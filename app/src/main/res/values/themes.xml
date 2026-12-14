@@ -10,8 +10,8 @@
   </style>
 
   <!-- La finestra della sessione di sistema: trasparente sopra l'app corrente, senza animazioni
-       di finestra (lo scrim e l'orb entrano da soli). -->
-  <style name="Theme.PampAI.Session" parent="android:Theme.Material.NoActionBar">
+       di finestra (lo scrim e l'orb entrano da soli). Base comune fra API 29 e API 30+. -->
+  <style name="Theme.PampAI.SessionBase" parent="android:Theme.Material.NoActionBar">
     <item name="android:windowBackground">@android:color/transparent</item>
     <item name="android:windowIsTranslucent">true</item>
     <item name="android:windowIsFloating">false</item>
@@ -20,6 +20,11 @@
     <item name="android:navigationBarColor">@android:color/transparent</item>
     <item name="android:windowLightStatusBar">false</item>
     <item name="android:backgroundDimEnabled">false</item>
+  </style>
+
+  <!-- API 29: gli inset della tastiera arrivano solo con adjustResize; su API 30+ vedi values-v30/themes.xml. -->
+  <style name="Theme.PampAI.Session" parent="Theme.PampAI.SessionBase">
+    <item name="android:windowSoftInputMode">adjustResize</item>
   </style>
 
   <!-- Il trampolino: un'Activity che non si vede mai. -->

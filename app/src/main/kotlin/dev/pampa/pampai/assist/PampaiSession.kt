@@ -151,11 +151,11 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     window?.window?.let { w ->
       w.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
       WindowCompat.setDecorFitsSystemWindows(w, false)
-      // F12.pampai.8a (P-80, vincolo 1): la finestra resta a tutta altezza **sotto** la tastiera e non si ridimensiona;
-      // il pop-up sale da se' con `WindowInsets.ime`. Solo cosi' copre la zona dei tasti che la Fluid Keyboard lascia a
-      // PampAI in dettatura (K-14): il tocco che passa dalla tastiera arriva qui e non all'app dietro. Su Android 10 gli
-      // inset della tastiera arrivano solo ridimensionando: li' la finestra si ridimensiona, la zona non e' coperta e il
-      // pop-up usa il ripiego (parole sopra il campo, P4).
+      // F12.pampai.8a (P-80, vincolo 1): la finestra resta a tutta altezza **sotto** la tastiera e non si ridimensiona
+      // ne' si sposta (adjustNothing e' dichiarato in Theme.PampAI.Session su values-v30/themes.xml prima di
+      // ViewRootImpl.setView(), e ribadito qui); il pop-up sale da se' con `WindowInsets.ime`. Solo cosi' copre la
+      // zona dei tasti che la Fluid Keyboard lascia a PampAI in dettatura (K-14): il tocco che passa dalla tastiera
+      // arriva qui e non all'app dietro. Su Android 10 (values/themes.xml) usa adjustResize e va in ripiego P4.
       w.setSoftInputMode(sessionSoftInputMode(Build.VERSION.SDK_INT))
       w.statusBarColor = Color.TRANSPARENT
       w.navigationBarColor = Color.TRANSPARENT

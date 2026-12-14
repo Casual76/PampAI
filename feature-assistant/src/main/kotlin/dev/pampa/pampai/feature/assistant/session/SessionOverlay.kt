@@ -48,6 +48,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -256,7 +257,9 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
   var measured by remember { mutableStateOf(SessionWindowGeometry.Unknown) }
   val geometry = testWindow ?: measured
   val testIme = testWindow?.imeBottom
-  val imeVisible = if (testIme != null) testIme > 0 else WindowInsets.isImeVisible
+  val imeInsets = WindowInsets.ime
+  val imeHasHeight by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+  val imeVisible = if (testIme != null) testIme > 0 else (WindowInsets.isImeVisible || imeHasHeight)
   // N-2: in incognito, bloccato o chat temporanea la zona non e' mai di PampAI (§ 6.1): parole nel pop-up e fascio tastiera.
   val canvasAllowed = rawCanvas.available && !voiceLink.incognito && !locked && !temporary
   // L'inset animato si legge solo quando serve, cosi' l'apertura della tastiera non ricompone il pop-up a ogni passo.
