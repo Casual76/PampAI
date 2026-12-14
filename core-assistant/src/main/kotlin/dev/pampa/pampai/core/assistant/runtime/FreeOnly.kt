@@ -12,6 +12,7 @@ import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderAttempt
 import dev.antigravity.fluidengine.ai.provider.ProviderAttemptLifecycle
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -230,12 +231,35 @@ class FreeOnlyGuard internal constructor(
       return request.copy(lifecycle = gate)
     }
 
+    /**
+     * R38 (P-37 / P-85): se `freeOnly` si accende a runtime su un client OpenRouter gia' costruito con riserve a
+     * pagamento, `ProviderFactory.DispatchCheck` ferma la chiamata prima di `beforeAttempt` con
+     * `ProviderAdmissionDenied("selection_changed")`. Traduciamo in rifiuto «Solo modelli gratuiti» solo quel caso,
+     * lasciando intatti i dinieghi di `RuntimeBudgetCoordinator` (`FREE_ONLY`, ecc.) e gli altri cambi selezione.
+     */
+    private suspend fun handleAdmissionDenied(e: ProviderAdmissionDenied, request: ChatRequest): Nothing {
+      if (e.reason != "selection_changed") throw e
+      val cat = effectiveCatalogue()
+      val current = settings()
+      val reason = FreeOnly.blocksAttempt(
+        current,
+        inner.id,
+        request.model,
+        current.openRouterFallbacks,
+        request.webSearch,
+        cat,
+      ) ?: throw e
+      throw FreeOnly.refusal(reason, clock())
+    }
+
     override suspend fun complete(request: ChatRequest): ChatTurn {
       check(request)
       return try {
         inner.complete(withAttemptGuard(request))
       } catch (e: AttemptBlocked) {
         throw e.refusal
+      } catch (e: ProviderAdmissionDenied) {
+        handleAdmissionDenied(e, request)
       }
     }
 
@@ -245,6 +269,8 @@ class FreeOnlyGuard internal constructor(
         emitAll(inner.stream(withAttemptGuard(request)))
       } catch (e: AttemptBlocked) {
         throw e.refusal
+      } catch (e: ProviderAdmissionDenied) {
+        handleAdmissionDenied(e, request)
       }
     }
 
