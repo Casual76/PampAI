@@ -76,7 +76,16 @@ class ComposerPopoverTest {
                 Column(Modifier.fillMaxSize().glassBackdropSource(backdrop)
                   .background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(24.dp)) {
                   Spacer(Modifier.height(64.dp))
-                  AriaUserBubble("Domani vado a Bologna in treno.")
+                  dev.antigravity.fluidengine.aiui.chat.FluidUserBubble(
+                    text = "Domani vado a Bologna in treno.",
+                    strings = AriaQuestion.Strings,
+                    glass = AriaQuestion.Glass,
+                    markdown = true,
+                    collapse = AriaQuestion.Collapse,
+                    shape = AriaQuestion.Shape,
+                    colors = AriaQuestion.colors(),
+                    tail = AriaQuestion.Tail,
+                  )
                   Spacer(Modifier.height(24.dp))
                   Text("A che ora parti?", style = MaterialTheme.typography.bodyLarge)
                 }

@@ -10,11 +10,11 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import dev.antigravity.fluidengine.aiui.chat.FluidBubbleDefaults
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticTrace
 import dev.antigravity.fluidengine.ui.haptics.ProvideFluidHapticTrace
-import dev.pampa.pampai.feature.assistant.chat.AriaUserBubbleKey
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -59,7 +59,7 @@ class AssistChatAlignTest {
   @Test
   fun assistAnswerHasNoLinks() {
     show({ ui() })
-    assertEquals("la domanda e' la bolla della chat", 1, rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().size)
+    assertEquals("la domanda e' la bolla della chat", 1, rule.onAllNodes(androidx.compose.ui.test.hasTestTag(FluidBubbleDefaults.SurfaceTestTag)).fetchSemanticsNodes().size)
     val nodes = rule.onAllNodes(hasText("Ecco il riassunto", substring = true)).fetchSemanticsNodes()
     assertTrue(nodes.isNotEmpty())
     nodes.forEach { node ->
@@ -68,6 +68,26 @@ class AssistChatAlignTest {
       }
     }
     rule.onNodeWithText("Da App di prova").assertExists()
+  }
+
+  /** F12.pampai.6b3 (§ 9.6.1) · In «Dalle app» la domanda non interpreta Markdown ne' crea LinkAnnotation. */
+  @Test
+  fun assistQuestionHasNoMdOrLinks() {
+    val raw = "Leggi **grassetto**, *corsivo*, `codice`, [sito](https://esempio.invalid/a) e https://esempio.invalid/b"
+    val state = AssistFileChatUi(
+      chatId = "chat-md", app = "dev.pampa.prova", appLabel = "App di prova", fileName = "Chat md",
+      turns = listOf(AssistFileChatTurnUi(seq = 1, fromApp = true, question = raw, answer = "Fatto.", outcome = "done", atMillis = 1L)),
+      streaming = null, busy = false, queued = false, isText = true,
+    )
+    show({ state })
+    assertEquals(1, rule.onAllNodes(androidx.compose.ui.test.hasTestTag(FluidBubbleDefaults.SurfaceTestTag)).fetchSemanticsNodes().size)
+    val qNodes = rule.onAllNodes(hasText("**grassetto**", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+    assertTrue("il Markdown resta testo puro in Dalle app", qNodes.isNotEmpty())
+    qNodes.forEach { node ->
+      node.config[SemanticsProperties.Text].forEach { text ->
+        assertTrue("nessun LinkAnnotation nella domanda: ${text.getLinkAnnotations(0, text.length)}", text.getLinkAnnotations(0, text.length).isEmpty())
+      }
+    }
   }
 
   @Test

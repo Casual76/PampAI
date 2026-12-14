@@ -15,6 +15,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -288,7 +289,10 @@ class NewChatFromHereTest {
     rule.waitForIdle()
     rule.onNodeWithText("Continuata da «Gita finta al lago»", substring = true, useUnmergedTree = true).assertExists()
     val deleted = "Continuata da «Gita finta al lago». La chat di partenza è stata cancellata."
-    val button = rule.onNodeWithContentDescription(deleted)
+    // F12.pampai.6b3 (§ 7) · La riga della provenienza dice la stessa frase: qui si guarda il segno della barra.
+    val button = rule.onNode(
+      androidx.compose.ui.test.hasContentDescription(deleted) and !androidx.compose.ui.test.hasTestTag(CHAT_ORIGIN_ROW_TAG),
+    )
     assertTrue("il segno e' spento", SemanticsProperties.Disabled in button.fetchSemanticsNode().config)
     button.performClick()
     rule.waitForIdle()
@@ -313,9 +317,12 @@ class NewChatFromHereTest {
 
   /**
    * Giro 3 (D-3) · «Continuata da ‹nome›» si vede: una riga in cima alla conversazione, sopra il primo messaggio, sullo schermo
-   * (il sottotitolo della barra si vede solo a titolo agganciato, e nella chat non si aggancia mai). TalkBack la legge come il
-   * titolo della pagina, «‹titolo›, continuata da ‹nome›», ed e' un'intestazione. Il tocco apre la chat di partenza; cancellata,
-   * niente.
+   * (il sottotitolo della barra si vede solo a titolo agganciato, e nella chat non si aggancia mai). E' un'intestazione. Il
+   * tocco apre la chat di partenza; cancellata, niente.
+   *
+   * F12.pampai.6b3 (§ 7) · TalkBack la legge **senza il titolo** (lo dice gia' la barra): «Continuata da «‹nome›»». Nell'albero
+   * unito e' un nodo solo, con una descrizione sola, nessun testo ripetuto, il ruolo pulsante e il tocco «Apri la chat di
+   * partenza».
    */
   @Test
   fun originRowShowsAboveTheFirstMessage() {
@@ -324,11 +331,12 @@ class NewChatFromHereTest {
     val row = originRow()
     row.assertIsDisplayed()
     val node = row.fetchSemanticsNode()
-    assertEquals(listOf("Gita finta al lago, continuata da «Gita finta al lago»"), node.config.getOrNull(SemanticsProperties.ContentDescription))
+    assertEquals(listOf("Continuata da «Gita finta al lago»"), node.config.getOrNull(SemanticsProperties.ContentDescription))
     assertTrue("e' l'intestazione della pagina", SemanticsProperties.Heading in node.config)
+    assertOneNodeForTalkBack(ORIGIN_OPEN_LABEL)
     val first = rule.onNodeWithText("Dove andiamo?", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
     assertTrue("sopra il primo messaggio: ${node.boundsInRoot} / $first", node.boundsInRoot.bottom <= first.top)
-    rule.onNodeWithText("Continuata da «Gita finta al lago»", useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithTag(CHAT_ORIGIN_TEXT_TAG, useUnmergedTree = true).assertIsDisplayed()
     row.performClick()
     rule.waitForIdle()
     verify(exactly = 1) { f.runtime.selectConversation(1L) }
@@ -342,26 +350,104 @@ class NewChatFromHereTest {
     verify(exactly = 1) { f.runtime.selectConversation(1L) }
   }
 
+  /**
+   * F12.pampai.6b3 (§ 7, nota 5 della verifica 4) · La chat di partenza cancellata: la frase della riga lo dice, come il segno
+   * della barra, e la riga non ha piu' il tocco ne' il ruolo pulsante.
+   */
+  @Test
+  fun originRowSaysOriginWasDeleted() {
+    val (f, rows) = branchFixture()
+    rows.origin.value = null
+    rows.branch.value = rows.branch.value!!.copy(forkedFromId = null)
+    show(f)
+    val node = originRow().fetchSemanticsNode()
+    assertEquals(
+      listOf("Continuata da «Gita finta al lago». La chat di partenza è stata cancellata."),
+      node.config.getOrNull(SemanticsProperties.ContentDescription),
+    )
+    assertTrue("cancellata: niente tocco", SemanticsActions.OnClick !in node.config)
+    assertEquals(null, node.config.getOrNull(SemanticsProperties.Role))
+    assertOneNodeForTalkBack(null)
+    assertEquals(
+      "Temporanea, continuata da «Gita». La chat di partenza è stata cancellata.",
+      originSpoken(true, ForkOrigin(null, "Gita")),
+    )
+  }
+
+  /**
+   * Il nodo della riga nell'albero unito: una descrizione sola, nessun testo (quello che si vede non si legge una seconda
+   * volta), nessun figlio con la sua semantica; col tocco, il ruolo pulsante e l'etichetta [clickLabel].
+   */
+  private fun assertOneNodeForTalkBack(clickLabel: String?) {
+    val merged = rule.onNodeWithTag(CHAT_ORIGIN_ROW_TAG).fetchSemanticsNode()
+    assertEquals(1, merged.config.getOrNull(SemanticsProperties.ContentDescription)?.size)
+    assertEquals("nessun testo ripetuto", null, merged.config.getOrNull(SemanticsProperties.Text))
+    assertTrue("nessun figlio letto a parte", merged.children.isEmpty())
+    if (clickLabel != null) {
+      assertEquals(androidx.compose.ui.semantics.Role.Button, merged.config.getOrNull(SemanticsProperties.Role))
+      assertEquals(clickLabel, merged.config[SemanticsActions.OnClick].label)
+    }
+  }
+
+  /**
+   * F12.pampai.6b3 (§ 7, N-2 della `.6b2`) · Al 200 % su 320 dp «Temporanea · Continuata da …» va a capo: il segno sta dentro il
+   * testo, quindi il suo centro e' nella prima riga del testo (prima restava staccato, solo, accanto a due righe).
+   */
+  @Test
+  @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+  fun originMarkWrapsWithTheText() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        androidx.compose.runtime.CompositionLocalProvider(
+          androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f),
+        ) {
+          androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.width(320.dp)) {
+            ChatOriginRow(
+              text = chatSubtitle(true, ForkOrigin(1L, "Gita finta al lago con gli amici"))!!,
+              spoken = "",
+              branch = true,
+              onOpen = {},
+            )
+          }
+        }
+      }
+    }
+    rule.waitForIdle()
+    val mark = rule.onNodeWithTag(CHAT_ORIGIN_MARK_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val textNode = rule.onNodeWithTag(CHAT_ORIGIN_TEXT_TAG, useUnmergedTree = true).fetchSemanticsNode()
+    val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+    textNode.config[SemanticsActions.GetTextLayoutResult].action?.invoke(layouts)
+    val layout = layouts.single()
+    assertTrue("al 200 % su 320 dp va a capo: ${layout.lineCount} righe", layout.lineCount >= 2)
+    val top = textNode.boundsInRoot.top
+    val firstLine = (top + layout.getLineTop(0))..(top + layout.getLineBottom(0))
+    assertTrue("il centro del segno (${mark.center.y}) nella prima riga ($firstLine)", mark.center.y in firstLine)
+    assertTrue("il segno ha una misura: $mark", mark.width > 0f && mark.height > 0f)
+  }
+
   /** Giro 3 (D-3) · Una temporanea: «Temporanea», e «Temporanea · Continuata da ‹nome›» se e' anche un ramo. */
   @Test
   fun originRowSaysTemporary() {
     val f = ChatVmFixture(context, temporary = true)
     f.messages.value = chat("Prima risposta.")
     show(f)
-    rule.onNodeWithText("Temporanea", useUnmergedTree = true).assertIsDisplayed()
-    assertEquals(listOf("Conversazione di prova, temporanea"), originRow().fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
+    rule.onNodeWithText("Temporanea", substring = true, useUnmergedTree = true).assertIsDisplayed()
+    assertEquals(listOf("Temporanea"), originRow().fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription))
     assertTrue("la riga solo «Temporanea» non si tocca", SemanticsActions.OnClick !in originRow().fetchSemanticsNode().config)
+    assertOneNodeForTalkBack(null)
   }
 
   @Test
   fun originRowTemporaryBranch() {
     val (f, _) = branchFixture(temporary = true)
     show(f)
-    rule.onNodeWithText("Temporanea · Continuata da «Gita finta al lago»", useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithText("Temporanea · Continuata da «Gita finta al lago»", substring = true, useUnmergedTree = true).assertIsDisplayed()
     assertEquals(
-      listOf("Gita finta al lago, temporanea, continuata da «Gita finta al lago»"),
+      listOf("Temporanea, continuata da «Gita finta al lago»"),
       originRow().fetchSemanticsNode().config.getOrNull(SemanticsProperties.ContentDescription),
     )
+    assertOneNodeForTalkBack(ORIGIN_OPEN_LABEL)
   }
 
   /**

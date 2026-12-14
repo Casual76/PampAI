@@ -24,17 +24,25 @@ class AriaChipsTest {
 
   @Test
   fun codeKeepsItsDoubleBrackets() {
-    val (cleaned, _) = orchestrator(CODE_ANSWER)
-    // Il difetto, com'e' oggi: ChipParser rompe il codice.
-    assertTrue(cleaned, "np.array()" in cleaned && "grid\n" in cleaned)
+    val (cleaned, chips) = orchestrator(CODE_ANSWER)
+    // Con R38 (P-60) ChipParser lascia intero il codice: la riparazione e' un no-op trasparente.
+    listOf("np.array([[1, 2]])", "grid[[0]]", "m[[1, 2]]", "[[0] * 3 for _ in range(3)]").forEach {
+      assertTrue("$it gia' intero in R38", it in cleaned)
+    }
     val result = repaired(CODE_ANSWER)
     listOf("np.array([[1, 2]])", "grid[[0]]", "m[[1, 2]]", "[[0] * 3 for _ in range(3)]").forEach {
-      assertTrue("$it nel testo riparato", it in result.text)
+      assertTrue("$it nel testo finale", it in result.text)
     }
     assertEquals("in linea e nel blocco", 2, Regex(Regex.escape("np.array([[1, 2]])")).findAll(result.text).count())
     assertEquals(listOf(AnswerChip("apri", "Meteo")), result.chips)
     assertFalse("il marcatore del chip in fondo sparisce", "[[apri:" in result.text)
-    assertTrue(result.repaired)
+    assertFalse(result.repaired)
+    // Il ripiego della .6b2 ripara ancora un testo pulito come faceva R36.
+    val fallback = AriaChips.repair(AriaChips.chipParserClean(CODE_ANSWER), CODE_ANSWER, chips)
+    listOf("np.array([[1, 2]])", "grid[[0]]", "m[[1, 2]]", "[[0] * 3 for _ in range(3)]").forEach {
+      assertTrue("$it nel testo riparato dal ripiego", it in fallback.text)
+    }
+    assertTrue(fallback.repaired)
   }
 
   @Test
@@ -59,10 +67,14 @@ class AriaChipsTest {
   fun chipOnlyInsideCodeIsDropped() {
     val raw = "Ecco un esempio:\n\n```kotlin\nval chip = \"[[apri:Meteo]]\"\n```\n\nE `[[impostazioni]]` in linea."
     val (_, chips) = orchestrator(raw)
-    assertTrue("oggi diventano chip", chips.isNotEmpty())
+    assertTrue("con R38 (P-60) non nascono piu' chip nel codice: $chips", chips.isEmpty())
     val result = repaired(raw)
     assertTrue("nessun chip nato nel codice: ${result.chips}", result.chips.isEmpty())
     assertTrue("[[apri:Meteo]]" in result.text && "`[[impostazioni]]`" in result.text)
+    // Il ripiego della .6b2 scarta ancora un chip che compare solo dentro il codice.
+    val fallback = AriaChips.repair(AriaChips.chipParserClean(raw), raw, listOf(AnswerChip("apri", "Meteo")))
+    assertTrue("il ripiego scarta il chip nato nel codice: ${fallback.chips}", fallback.chips.isEmpty())
+    assertTrue(fallback.repaired)
   }
 
   @Test
@@ -85,8 +97,8 @@ class AriaChipsTest {
 
   @Test
   fun cleanMatchesTheEngineChipParser() {
-    listOf(CODE_ANSWER, "a  \n\n\n\nb [[x]] c\t\n", "  [[apri:Meteo]]  ", "niente da togliere").forEach { text ->
-      assertEquals(ChipParser.extract(text).first, AriaChips.chipParserClean(text))
+    listOf("a  \n\n\n\nb [[apri:Meteo]] c\t\n", "  [[apri:Meteo]]  ", "niente da togliere").forEach { text ->
+      assertEquals(ChipParser.extract(text, outsideCode = false).first, AriaChips.chipParserClean(text))
     }
   }
 

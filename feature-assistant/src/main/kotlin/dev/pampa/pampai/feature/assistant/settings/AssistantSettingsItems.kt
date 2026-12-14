@@ -196,6 +196,7 @@ internal fun LazyListScope.assistantSettingsItems(
             subtitle = "Esegui subito i comandi riconosciuti, anche senza internet.",
             checked = state.pampai.quickCommands, onCheckedChange = viewModel::setQuickCommands,
           )
+          FollowUpsToggle(checked = state.pampai.followUps, onCheckedChange = viewModel::setFollowUps)
         }
       }
       item(key = "aria-actions-note") {
@@ -267,4 +268,24 @@ private fun VoicePreferences(viewModel: AssistantSettingsViewModel, state: Assis
     }
     FluidListGroup(glass = true) { TypingHapticsRow(state.pampai.typingHaptics, viewModel::setTypingHaptics) }
   }
+}
+
+/** F12.pampai.6b3 (§ 3.7) · Il titolo e la riga dell'interruttore dei suggerimenti di seguito. */
+internal const val FOLLOW_UPS_TITLE = "Suggerimenti dopo la risposta"
+internal const val FOLLOW_UPS_DETAIL = "Quando c'è un passo utile, Aria propone due o tre domande per continuare."
+
+/**
+ * F12.pampai.6b3 (§ 3.7, DC-2) · «Suggerimenti dopo la risposta», nella pagina «Cosa può fare Aria» dopo «Comandi rapidi».
+ * Si vede solo se i suggerimenti ci sono davvero ([available], cioe' `FollowUpPolicy.AVAILABLE`): sulla R36 un interruttore
+ * che non fa niente non si mostra. Nella tappa 8 della `.6b3` (la R38, P-46) si vede.
+ */
+@Composable
+internal fun FollowUpsToggle(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  available: Boolean = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.AVAILABLE,
+) {
+  if (!available) return
+  FluidListDivider()
+  FluidToggleRow(title = FOLLOW_UPS_TITLE, subtitle = FOLLOW_UPS_DETAIL, checked = checked, onCheckedChange = onCheckedChange)
 }

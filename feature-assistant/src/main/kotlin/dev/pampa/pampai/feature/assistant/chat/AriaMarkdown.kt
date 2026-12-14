@@ -1,10 +1,11 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
-import dev.antigravity.fluidengine.aiui.markdown.FluidAssistantMarkdownOptions
+import dev.antigravity.fluidengine.aiui.markdown.fluidAssistantMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidTextArrival
 import dev.antigravity.fluidengine.ui.fluid.FluidTextExit
+import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.pampa.pampai.core.assistant.chat.MarkdownCode
 import dev.pampa.pampai.core.assistant.chat.MathText
 
@@ -28,8 +29,8 @@ val AriaArrival: FluidTextArrival = FluidTextArrival.Streaming.copy(lagMillis = 
 /** Il ritardo dell'arrivo della chat, in millisecondi (lo segue anche il tick per carattere, `ReplyTicker`). */
 const val AriaArrivalLagMillis: Int = 250
 
-/** Le opzioni del Markdown di Aria: quelle dell'assistente dell'engine (i marcatori `[[chip]]` chiusi spariscono). */
-val AriaMarkdownOptions: FluidMarkdownOptions = FluidAssistantMarkdownOptions
+/** Le opzioni del Markdown di Aria: quelle dell'assistente dell'engine con `segue` sempre nascosto (P-46). */
+val AriaMarkdownOptions: FluidMarkdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT)
 
 object AriaMarkdown {
 

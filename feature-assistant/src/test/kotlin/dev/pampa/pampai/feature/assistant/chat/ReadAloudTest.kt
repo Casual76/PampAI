@@ -100,6 +100,23 @@ class ReadAloudTest {
     assertEquals("inizio risposta=101 frasi=${reading.sentences.size} codice_saltato=1", log.single())
   }
 
+  /**
+   * F12.pampai.6b3 (§ 7, nota 6 della verifica 3 della `.6b2`) · Una risposta fermata con un `[[segue:Fa` tagliato in coda:
+   * alla voce va il testo di «Copia», senza «segue». Una riuscita passa com'e'.
+   */
+  @Test
+  fun stoppedAnswerReadsWithoutMarkers() {
+    val f = fixture()
+    val read = mutableListOf<String>()
+    every { f.runtime.readAloud(capture(read)) } answers { PlainText.reading(firstArg()) }
+    val stopped = ChatVmFixture.answer(105, 104, "Ecco la prima metà della risposta.\n\n[[segue:Fa", status = dev.pampa.pampai.core.assistant.db.MessageStatus.CANCELLED)
+    f.vm.readAloud(stopped)
+    assertEquals("Ecco la prima metà della risposta.", read.last())
+    assertTrue("niente «segue» nella voce", "segue" !in PlainText.reading(read.last()).text)
+    f.vm.readAloud(ChatVmFixture.answer(101, 100, code))
+    assertEquals("una riuscita com'e'", code, read.last())
+  }
+
   /** § 9.3.2–3 · Il tasto diventa «Ferma la lettura» solo su quella risposta; il tocco ferma; «Zitta» ferma; la fine lo rimette. */
   @Test
   fun stopButtonOnlyOnThatAnswer() {

@@ -4,18 +4,22 @@ import kotlinx.coroutines.launch
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Icon
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.unit.em
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
@@ -31,7 +35,6 @@ import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarPriority
 import dev.antigravity.fluidengine.ui.fluid.toolbar.FluidToolbarTitleMode
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
@@ -60,6 +63,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -84,6 +88,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.aiui.chat.fluidChatTurn
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScrollKeys
 import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
@@ -223,11 +228,78 @@ fun ChatRoute(
 
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
-  val scroll = rememberFluidChatScroll(scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null))
+  val scrollKey = scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null)
+  val scroll = rememberFluidChatScroll(scrollKey)
   val listState = scroll.list
-  // Correzioni dopo il collaudo sul Tab S9, giro 2 (riga 2): la regola del fondo dell'engine e, accanto, quella di PampAI per
-  // il residuo che lo scorrimento animato lascia sopra il fondo (ChatFollow.kt).
+  // F12.pampai.6b3 (tappa 7, § 2.5, P-45 + P-67): seguito dell'engine (`FluidFollowBottom`) e registro `debug` (`ChatFollow`).
   ChatFollow(scroll)
+  val turns = remember(state.messages) { chatTurns(state.messages) }
+  val lastTurnAnswerId = remember(turns) { turns.lastOrNull()?.answer?.id }
+  val hasTurns = turns.isNotEmpty() || state.live != null
+  val followLog by rememberUpdatedState(LocalChatFollowLog.current)
+  val currentTurns by rememberUpdatedState(turns)
+  val currentLive by rememberUpdatedState(state.live)
+  var lastRevealedKey by remember(scrollKey) { mutableStateOf<String?>(null) }
+  var revealStartLive by remember(scrollKey) { mutableStateOf<AssistantState?>(null) }
+  var revealSawBusy by remember(scrollKey) { mutableStateOf(false) }
+  val revealTurn: (String) -> Unit = { key ->
+    lastRevealedKey = key
+    revealStartLive = currentLive
+    revealSawBusy = false
+    logRevealTurn(followLog, turnLogNumber(currentTurns, key))
+    scroll.revealTurn(key)
+  }
+  val currentRevealTurn by rememberUpdatedState(revealTurn)
+  // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
+  LaunchedEffect(scrollKey, state.live, turns) {
+    val live = state.live
+    if (scroll.awaitingTurn.value && live?.isBusy == true) revealSawBusy = true
+    val key = lastRevealedKey
+    val present = key != null && (turns.any { it.key == key } || (turns.isEmpty() && live != null && live !is AssistantState.Idle && key == turnKey(null)))
+    if (scroll.awaitingTurn.value && !present &&
+      (((live is AssistantState.Failed || live is AssistantState.Cancelled) && live !== revealStartLive) ||
+        (live == null && revealSawBusy))
+    ) {
+      revealSawBusy = false
+      scroll.cancelReveal()
+    }
+  }
+  // F12.pampai.6b3 (§ 2.3) · Una domanda in coda che parte davvero porta in cima il suo turno SOLO se `following` e' vero
+  // quando la domanda compare in Room: chi sta rileggendo piu' in alto non viene spostato.
+  val queuedStarts by viewModel.queuedStarts.collectAsStateWithLifecycle()
+  var seenUserIds by remember(scrollKey) {
+    mutableStateOf(state.messages.filter { it.role == MessageRole.USER }.map { it.id }.toSet())
+  }
+  var handledQueuedStart by remember(scrollKey) { mutableLongStateOf(queuedStarts) }
+  var awaitingQueuedQuestion by remember(scrollKey) { mutableStateOf(false) }
+  var queuedStartLive by remember(scrollKey) { mutableStateOf<AssistantState?>(null) }
+  var queuedSawBusy by remember(scrollKey) { mutableStateOf(false) }
+  LaunchedEffect(scrollKey, queuedStarts, state.messages, state.live) {
+    if (queuedStarts != handledQueuedStart) {
+      handledQueuedStart = queuedStarts
+      awaitingQueuedQuestion = true
+      queuedStartLive = state.live
+      queuedSawBusy = false
+    }
+    if (awaitingQueuedQuestion && state.live?.isBusy == true) queuedSawBusy = true
+    val users = state.messages.filter { it.role == MessageRole.USER }
+    val fresh = users.lastOrNull { it.id !in seenUserIds }
+    seenUserIds = users.mapTo(HashSet()) { it.id }
+    if (awaitingQueuedQuestion) {
+      val live = state.live
+      if (fresh != null) {
+        awaitingQueuedQuestion = false
+        queuedSawBusy = false
+        if (scroll.following.value) currentRevealTurn(turnKey(fresh.parentId))
+      } else if (
+        ((live is AssistantState.Failed || live is AssistantState.Cancelled) && live !== queuedStartLive) ||
+        (live == null && queuedSawBusy)
+      ) {
+        awaitingQueuedQuestion = false
+        queuedSawBusy = false
+      }
+    }
+  }
 
   // Giro 3 (N-E, N-T1) · Sulla chat di partenza aperta dal segno del ramo, Indietro torna alla copia (ChatViewModel.backToBranch).
   // Un menu, un foglio o il cassetto aperti sopra registrano il loro Indietro dopo, e passano prima.
@@ -272,6 +344,18 @@ fun ChatRoute(
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
+  val currentComposer by rememberUpdatedState(composer)
+  // F12.pampai.6b3 (tappa 8, § 3.6) · I suggerimenti si vedono solo con interruttore acceso e campo vuoto (testo, allegati,
+  // microfono): la lambda viene letta via `derivedStateOf` SOLO dentro `AnswerChipRow` dell'ultima risposta, cosi' scrivere
+  // nel composer non ricompone la pagina ne' gli item precedenti della lista.
+  val followUpsEnabledState = viewModel.followUpsEnabled.collectAsStateWithLifecycle()
+  val attachmentsEmptyState = rememberUpdatedState(state.attachments.isEmpty())
+  val micOffState = rememberUpdatedState(
+    state.live !is AssistantState.Listening && state.live !is AssistantState.Transcribing && !preparingVoice,
+  )
+  val showFollowUps: () -> Boolean = remember(composer, followUpsEnabledState) {
+    { followUpsEnabledState.value && composer.text.isEmpty() && attachmentsEmptyState.value && micOffState.value }
+  }
   // Le impostazioni e i cataloghi per «Usa ‹servizio›» (C3): letti quando una risposta fallita li chiede, senza rifare le azioni.
   val currentSettings by rememberUpdatedState(state.settings)
   val currentCatalogues by rememberUpdatedState(state.catalogues)
@@ -293,10 +377,18 @@ fun ChatRoute(
     AnswerActions(
       onResolve = viewModel::resolve,
       onChip = { currentOnChip(it) },
-      // La versione nuova e' l'ultima del ramo mostrato (quelle dopo restano nel ramo di prima):
-      // si va in fondo a vederla nascere.
-      onRegenerate = { message -> viewModel.regenerate(message); scroll.revealLatest() },
-      onRegenerateWith = { message, provider -> viewModel.regenerate(message, ProviderOverride(provider, chatModel = null)); scroll.revealLatest() },
+      // F12.pampai.6b3 (§ 2.3, § 2.7 nota 16) · «Rigenera» porta la domanda del turno in cima con `revealTurn`
+      // mantenendo intatto il taglio netto (`slotCuts`) della risposta vecchia.
+      onRegenerate = { message ->
+        val key = regenerateTurnKey(viewModel.state.value.messages, message)
+        viewModel.regenerate(message)
+        if (!viewModel.state.value.blockedByConsent) currentRevealTurn(key)
+      },
+      onRegenerateWith = { message, provider ->
+        val key = regenerateTurnKey(viewModel.state.value.messages, message)
+        viewModel.regenerate(message, ProviderOverride(provider, chatModel = null))
+        if (!viewModel.state.value.blockedByConsent) currentRevealTurn(key)
+      },
       // .6b2-bis, punto 0 · Su una risposta fermata o fallita, senza i marcatori dei chip del testo grezzo ([AriaCopy]).
       onCopy = { message -> copy(context, AriaCopy.of(message)) },
       // F12.pampai.6b2 (D-1): la chat intera, qualunque sia la risposta da cui si tocca. Il testo di una risposta sola: Copia.
@@ -314,8 +406,12 @@ fun ChatRoute(
       reading = reading,
       onRead = viewModel::readAloud,
       onStopReading = viewModel::stopReading,
-      // § 5 · Le varianti fanno una versione nuova: si va in fondo a vederla nascere, come «Rigenera».
-      onRewrite = { message, rewrite -> viewModel.regenerate(message, rewrite = rewrite); scroll.revealLatest() },
+      // § 5 + § 2.3 · Le varianti fanno una versione nuova nello stesso turno: domanda in cima con `revealTurn`.
+      onRewrite = { message, rewrite ->
+        val key = regenerateTurnKey(viewModel.state.value.messages, message)
+        viewModel.regenerate(message, rewrite = rewrite)
+        if (!viewModel.state.value.blockedByConsent) currentRevealTurn(key)
+      },
       // .6b2-bis (§ 6.7) · La copia si apre al posto di questa, in fondo come ogni conversazione aperta.
       onNewChatFromHere = viewModel::newChatFromHere,
       copying = copying,
@@ -325,6 +421,15 @@ fun ChatRoute(
       alternativeFor = { failure, tried -> alternativeProvider(failure, readyProviders, tried, currentSettings, currentCatalogues) },
       onCancelAutoRetry = viewModel::cancelAutoRetry,
       runSteps = { run -> ChatSteps.fromRun(run, viewModel::appPackage) },
+      // F12.pampai.6b3 (tappa 8, § 3.6) · Con Aria al lavoro (anche per l'overlay) mette il suggerimento nel campo;
+      // altrimenti invia la domanda in modo testo portando in cima il turno nuovo con `revealTurn`.
+      onFollowUp = { suggestion ->
+        if (viewModel.state.value.anyBusy) currentComposer.fill(suggestion)
+        else scope.launch {
+          val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
+          viewModel.send(suggestion, onStarted = { currentRevealTurn(key) })
+        }
+      },
     )
   }
   // A quale risposta appartiene lo stato vivo (vedi [LiveAnchor]).
@@ -349,16 +454,20 @@ fun ChatRoute(
         val edit = composer.editing
         val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        val accepted = when {
-          edit == null -> viewModel.send(text, source)
-          target != null -> viewModel.editAndResend(target, text)
+        when {
+          edit == null -> {
+            val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
+            viewModel.send(text, source, onStarted = { currentRevealTurn(key) })
+          }
+          target != null -> {
+            val key = turnKey(target.parentId)
+            viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
+          }
           else -> {
             android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
             false
           }
         }
-        if (accepted) scroll.revealLatest()
-        accepted
       },
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
@@ -424,9 +533,15 @@ fun ChatRoute(
         title = pageTitle,
         listState = listState,
         horizontalPadding = 24.dp,
-        itemSpacing = 26.dp,
-        // Solo il composer: barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
-        extraBottomPadding = composerHeightDp,
+        // F12.pampai.6b3 (§ 6, O3, Q-2 A) · Sullo schermo grande una colonna di lettura comoda, non i 760 dp di serie.
+        contentMaxWidth = ChatReadingWidth,
+        // F12.pampai.6b3 (DC-V1) · I 24 dp sopra ogni turno stanno dentro `fluidChatTurn`, cosi' ogni turno ancorato da
+        // `revealTurn` (anche `index > 0` o con riga provenienza) resta sotto la sfocatura progressiva della barra; i 2 dp
+        // qui mantengono invariato lo stacco totale di 26 dp tra turni e domande in coda.
+        itemSpacing = ChatListItemGap,
+        // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
+        // composer resta identico): barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
+        extraBottomPadding = composerHeightDp + ChatTurnTopClearance,
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
           .testTag(CHAT_PAGE_TAG),
@@ -457,6 +572,17 @@ fun ChatRoute(
           }
         },
         overlay = { stack ->
+          // F12.pampai.6b3 (tappa 7, § 2.4, C2) · La pillola ↓ sopra il campo (stessi margini del composer + altezza misurata + 8 dp).
+          ChatJumpButton(
+            visible = scroll.positioned && !scroll.following.value && hasTurns,
+            backdrop = stack,
+            onClick = scroll::jumpToEndAndFollow,
+            modifier = Modifier
+              .align(Alignment.BottomCenter)
+              .navigationBarsPadding()
+              .imePadding()
+              .padding(bottom = bottomInset + composerHeightDp + 8.dp),
+          )
           // Il Composer di oggi, fino alla .6c: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista
           // quanto copre (la tastiera esclusa). Rifrange la pila che la schermata gli passa (canvas + corpo).
           Box(
@@ -468,7 +594,8 @@ fun ChatRoute(
               // La misura comprende il margine attorno alla capsula: e' quanto della lista copre davvero.
               .onSizeChanged { composerHeight.intValue = it.height }
               .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
-              .fluidReadingWidth()
+              // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
+              .fluidReadingWidth(ChatReadingWidth)
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp),
           ) {
@@ -505,7 +632,7 @@ fun ChatRoute(
             val fork = state.forkOrigin
             ChatOriginRow(
               text = origin,
-              spoken = originSpoken(pageTitle, state.temporary, fork),
+              spoken = originSpoken(state.temporary, fork),
               branch = fork != null,
               onOpen = if (fork != null && !fork.deleted) viewModel::openForkOrigin else null,
               modifier = Modifier.padding(top = 8.dp),
@@ -514,27 +641,23 @@ fun ChatRoute(
         }
         if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
           item(key = "saluto") {
-            EmptyGreeting(
-              onSuggestion = { suggestion ->
-                // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
-                // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
-                if (viewModel.state.value.anyBusy) composer.fill(suggestion) else scope.launch { if (viewModel.send(suggestion)) scroll.revealLatest() }
-              },
-            )
+            ChatEmptyPage(viewModel, state, onSuggestion = { suggestion ->
+              // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
+              // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
+              if (viewModel.state.value.anyBusy) composer.fill(suggestion)
+              else scope.launch { viewModel.send(suggestion, onStarted = { currentRevealTurn(turnKey(null)) }) }
+            })
           }
         }
-        state.messages.forEachIndexed { index, message ->
-          // Una chiave per posto, non per messaggio: le versioni di un messaggio si scambiano nello
-          // stesso item (con il crossfade di MessageSlot) e la lista non salta.
-          item(key = slotKey(message), contentType = message.role) {
-            // Con la riga della provenienza sopra (giro 3, D-3) l'aria in cima ce l'ha lei.
-            if (index == 0 && origin == null) Spacer(Modifier.height(24.dp))
-            // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1). Giro 1:
-            // il taglio dipende dal messaggio, non da `liveId`, quindi la prima freccia dopo «Rigenera» sfuma e la risposta di
-            // prima non si ricrea quando parte la domanda dopo.
-            MessageSlot(message, cut = slotCuts(message)) { shown ->
-              when (shown.role) {
-                MessageRole.USER -> UserBubble(
+        turns.forEach { turn ->
+          // F12.pampai.6b3 (tappa 7, § 2.2, P-45; DC-V1) · Un `fluidChatTurn` per turno (domanda + risposta), con chiave
+          // stabile legata al padre della domanda e `ChatTurnTopClearance` in testa cosi' la bolla ancorata e' sempre nitida.
+          fluidChatTurn(scroll, key = turn.key) {
+            LocalTurnComposeProbe.current?.invoke(turn.key)
+            Spacer(Modifier.height(ChatTurnTopClearance))
+            turn.question?.let { question ->
+              MessageSlot(question, cut = slotCuts(question)) { shown ->
+                UserBubble(
                   shown,
                   showEdit = shown.id == lastUserId && shown.version != null,
                   onEdit = { composer.startEditing(shown) },
@@ -549,35 +672,66 @@ fun ChatRoute(
                   versionsEnabled = !versionsLocked,
                   onVersion = viewModel::selectVersion,
                 )
-                MessageRole.ASSISTANT -> {
-                  val countdown by remember(shown.id) { derivedStateOf { autoRetryState.value?.takeIf { it.messageId == shown.id } } }
-                  AssistantMessage(
-                    message = shown,
-                    run = state.runs[shown.id],
-                    live = liveFor(shown, state.live, liveId),
-                    pending = state.pending,
-                    actions = answerActions,
-                    expandedAnswer = expandedAnswer,
-                    autoRetry = countdown,
-                    limited = limitedState.value[shown.parentId].orEmpty(),
-                    liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
-                    liveStory = shown.id == liveId && state.liveStory,
-                    failedAtMillis = state.liveFailedAtMillis.takeIf { shown.id == liveId },
-                    tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
-                      ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
-                    }) else null,
-                  )
-                }
+              }
+            }
+            if (turn.question != null && turn.answer != null) {
+              Spacer(Modifier.height(26.dp))
+            }
+            turn.answer?.let { answer ->
+              // La versione che nasce (la risposta di «Rigenera», ancora da scrivere) taglia; le frecce sfumano (§ 3.1).
+              MessageSlot(answer, cut = slotCuts(answer)) { shown ->
+                val countdown by remember(shown.id) { derivedStateOf { autoRetryState.value?.takeIf { it.messageId == shown.id } } }
+                val isLastAnswer = shown.id == lastTurnAnswerId
+                AssistantMessage(
+                  message = shown,
+                  run = state.runs[shown.id],
+                  live = liveFor(shown, state.live, liveId),
+                  pending = state.pending,
+                  actions = answerActions,
+                  expandedAnswer = expandedAnswer,
+                  autoRetry = countdown,
+                  limited = limitedState.value[shown.parentId].orEmpty(),
+                  liveSteps = if (shown.id == liveId) state.liveSteps else emptyList(),
+                  liveStory = shown.id == liveId && state.liveStory,
+                  failedAtMillis = state.liveFailedAtMillis.takeIf { shown.id == liveId },
+                  tip = if (shown.id == modelTipTarget(modelTip, modelTipAnchor, state.messages, state.live)) ({
+                    ModelTip(state, onShown = { viewModel.onModelTipShown(shown.id) }, onChoose = { viewModel.closeModelTip(); styleGuide = true }, onDismiss = viewModel::closeModelTip)
+                  }) else null,
+                  isLastAnswer = isLastAnswer,
+                  showFollowUps = if (isLastAnswer) showFollowUps else AlwaysFalse,
+                )
               }
             }
           }
         }
-        // Una conversazione nuova: la domanda in corso non e' ancora su disco.
+        // Una conversazione nuova: la domanda in corso non e' ancora su disco. Stessa chiave `"turn-0"` del primo
+        // turno salvato, cosi' quando Room scrive la conversazione l'item resta lo stesso e la lista non salta.
         if (state.messages.isEmpty() && state.live != null) {
-          item(key = "live") { LiveBubble(state.live!!, state.pending, viewModel::resolve, onChip = { currentOnChip(it) }, steps = state.liveSteps, story = state.liveStory, failedAtMillis = state.liveFailedAtMillis) }
+          fluidChatTurn(scroll, key = turnKey(null)) {
+            Spacer(Modifier.height(ChatTurnTopClearance))
+            LiveBubble(
+              state.live!!,
+              state.pending,
+              viewModel::resolve,
+              onChip = { currentOnChip(it) },
+              steps = state.liveSteps,
+              story = state.liveStory,
+              failedAtMillis = state.liveFailedAtMillis,
+              conversationId = state.conversation?.id,
+            )
+          }
         }
         state.queued.forEachIndexed { index, question ->
-          item(key = "coda-$index") { QueuedBubble(question, onCancel = { viewModel.unqueue(question) }) }
+          item(key = "coda-$index") {
+            Box(Modifier.padding(top = ChatTurnTopClearance)) {
+              QueuedBubble(
+                question,
+                onCancel = { viewModel.unqueue(question) },
+                conversationId = state.conversation?.id,
+                index = index,
+              )
+            }
+          }
         }
         // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
         // sistema, che la schermata conta gia'). Cosi' la schermata non si ricompone a ogni passo dell'animazione dell'IME,
@@ -613,6 +767,52 @@ fun ChatRoute(
 /** Il tag della pagina della chat (la FluidScreen). */
 internal const val CHAT_PAGE_TAG = "chat-page"
 
+/** Lambda costante per gli item non ultimi, cosi' non si ricompongono quando cambia la bozza del composer. */
+private val AlwaysFalse: () -> Boolean = { false }
+
+/** Solo per le prove (§ 9.8.6): conta le composizioni di ogni turno (`turn.key`) nella pagina vera `ChatRoute`. */
+internal val LocalTurnComposeProbe = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/**
+ * F12.pampai.6b3 (§ 6, O3, Q-2 A) · La colonna di lettura della chat sullo schermo grande: circa 70–75 caratteri per riga a
+ * `bodyLarge` (la colonna di serie di `FluidScreen`, 760 dp, ne faceva circa 100). La stessa per la risposta e per il campo.
+ * Sul telefono non cambia niente: la colonna e' piu' larga dello schermo.
+ */
+internal val ChatReadingWidth: Dp = 600.dp
+
+/** Aria sopra ogni `fluidChatTurn` (e sopra le bolle in coda) per superare la coda del velo superiore di `FluidScreen` (DC-V1). */
+internal val ChatTurnTopClearance: Dp = 24.dp
+
+/** Stacco fra gli item della `LazyColumn`: sommato a [ChatTurnTopClearance] mantiene i 26 dp tra turni consecutivi. */
+private val ChatListItemGap: Dp = 2.dp
+
+/**
+ * F12.pampai.6b3 (§ 4) · Quale chat apre «Riprendi l'ultima chat»: l'ultima per `updatedAtMillis` ([last]), se c'e', se non
+ * e' quella aperta ([open]) e se non si e' in una chat temporanea (aprirne un'altra la butterebbe senza che lo si sia scelto).
+ */
+internal fun resumeTarget(last: Long?, open: Long?, temporary: Boolean): Long? = last?.takeIf { !temporary && it != open }
+
+/**
+ * F12.pampai.6b3 (§ 4, C6) · L'item della pagina vuota: il saluto coi quattro suggerimenti. L'ultima chat e le app collegate
+ * si raccolgono solo qui, cioe' solo mentre la pagina e' vuota; nessun titolo ne' ricordo arriva fin qui.
+ */
+@Composable
+internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
+  viewModel: ChatViewModel,
+  state: ChatUiState,
+  onSuggestion: (String) -> Unit,
+) {
+  val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
+  val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
+  val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary)
+  EmptyGreeting(
+    domains = domains,
+    hasLastChat = resume != null,
+    onResumeLast = { resume?.let(viewModel::open) },
+    onSuggestion = onSuggestion,
+  )
+}
+
 /** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */
 internal const val KEYBOARD_ITEM_KEY = "tastiera"
 
@@ -628,21 +828,40 @@ internal fun continuedFrom(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin):
 
 /** Il nome per TalkBack del segno del ramo: apre la chat di partenza, o dice che e' stata cancellata (D-5). */
 internal fun branchButtonLabel(fork: dev.pampa.pampai.core.assistant.db.ForkOrigin): String =
-  if (fork.deleted) "${continuedFrom(fork)}. La chat di partenza è stata cancellata." else "${continuedFrom(fork)}: apri la chat di partenza"
+  if (fork.deleted) "${continuedFrom(fork)}. $ORIGIN_DELETED" else "${continuedFrom(fork)}: apri la chat di partenza"
 
 /**
- * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza, cioe' il titolo della pagina: «‹titolo›, continuata da ‹nome›»,
- * «‹titolo›, temporanea», o tutti e due. Senza titolo (una temporanea appena nata) solo il resto, con la maiuscola.
+ * Giro 3 (D-3) · Come TalkBack legge la riga della provenienza: «Continuata da «‹nome›»», «Temporanea», o «Temporanea,
+ * continuata da «‹nome›»».
+ *
+ * F12.pampai.6b3 (§ 7, nota 5 della verifica 4) · **Senza il titolo**: la barra lo legge gia' (il titolo in linea), e con lui
+ * qui TalkBack lo diceva due volte. Con la chat di partenza cancellata la frase lo dice, come il segno della barra
+ * ([branchButtonLabel]).
  */
-internal fun originSpoken(title: String, temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String =
-  listOfNotNull(
-    title.replace('\n', ' ').trim().takeIf { it.isNotEmpty() },
+internal fun originSpoken(temporary: Boolean, fork: dev.pampa.pampai.core.assistant.db.ForkOrigin?): String {
+  val words = listOfNotNull(
     "temporanea".takeIf { temporary },
     fork?.let { "continuata da «${it.shownTitle}»" },
   ).joinToString(", ").replaceFirstChar { it.uppercaseChar() }
+  return if (fork?.deleted == true) "$words. $ORIGIN_DELETED" else words
+}
+
+/** La frase della chat di partenza cancellata, per TalkBack (la riga e il segno della barra). */
+internal const val ORIGIN_DELETED = "La chat di partenza è stata cancellata."
+
+/** Il nome del tocco sulla riga della provenienza, per TalkBack («Doppio tocco per aprire la chat di partenza»). */
+internal const val ORIGIN_OPEN_LABEL = "Apri la chat di partenza"
 
 /** Il tag della riga della provenienza in cima alla conversazione (giro 3, D-3). */
 internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
+
+/** Il tag del segno (il ramo o l'occhio) dentro il testo della riga della provenienza (N-2). */
+internal const val CHAT_ORIGIN_MARK_TAG = "chat-origin-mark"
+
+/** Il tag del testo della riga della provenienza. */
+internal const val CHAT_ORIGIN_TEXT_TAG = "chat-origin-text"
+
+private const val ORIGIN_MARK_ID = "segno"
 
 /**
  * Giro 3 (D-3) · **Ripiego di P-82.** «Temporanea», «Continuata da ‹nome›» o «Temporanea · Continuata da ‹nome›»: una riga
@@ -653,40 +872,72 @@ internal const val CHAT_ORIGIN_ROW_TAG = "chat-origin-row"
  * La direzione minimale (`piano.md` § 3.4, `esplorazione/aria-minimale.md`): niente card ne' vetro, il testo sul fondo, al
  * centro, nel colore secondario, col segno del ramo (o l'occhio della temporanea) piccolo davanti, come nella barra.
  * Il tocco fa quello che fa il segno del ramo ([onOpen]: apre la chat di partenza, e Indietro torna qui); senza [onOpen]
- * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' il titolo della pagina: un'intestazione
- * che si legge [spoken].
+ * (solo temporanea, o chat di partenza cancellata, D-5) non si tocca. Per TalkBack e' un'intestazione che si legge [spoken].
+ *
+ * F12.pampai.6b3 (§ 7):
+ * - **un nodo solo** per TalkBack (N-1 della `.6b2`): la frase, l'intestazione e, se si tocca, il ruolo pulsante con
+ *   l'azione «Apri la chat di partenza». Il testo che si vede non si legge una seconda volta: la semantica dei figli e quella
+ *   di `fluidPressable` (che non ha un'etichetta del tocco) le toglie `clearAndSetSemantics`, che sta **prima** del tocco
+ *   nella catena e mette lei il tocco per TalkBack; il tag sta prima ancora, se no si perderebbe anche lui;
+ * - **N-2**: il segno sta **dentro il testo** (`InlineTextContent` davanti alla prima parola), cosi' va a capo col testo
+ *   invece di restare staccato su una riga sua. La sua misura segue il testo (in `em`), come una lettera.
  */
 @Composable
 internal fun ChatOriginRow(text: String, spoken: String, branch: Boolean, onOpen: (() -> Unit)?, modifier: Modifier = Modifier) {
   val colors = MaterialTheme.colorScheme
+  val shown = remember(text) {
+    androidx.compose.ui.text.buildAnnotatedString {
+      appendInlineContent(ORIGIN_MARK_ID, "·")
+      append(text)
+    }
+  }
+  val mark = remember(branch, colors.onSurfaceVariant) {
+    mapOf(
+      ORIGIN_MARK_ID to androidx.compose.foundation.text.InlineTextContent(
+        // Il segno di 14 dp al testo di serie (labelMedium, 12 sp) piu' i 6 dp che c'erano fra segno e testo.
+        androidx.compose.ui.text.Placeholder(
+          width = 1.7.em, height = 1.2.em,
+          placeholderVerticalAlign = androidx.compose.ui.text.PlaceholderVerticalAlign.TextCenter,
+        ),
+      ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+          Icon(
+            if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.fillMaxHeight().aspectRatio(1f).testTag(CHAT_ORIGIN_MARK_TAG),
+          )
+        }
+      },
+    )
+  }
   Box(modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-    Row(
+    Box(
       Modifier
         .clip(ContinuousCornerShape(FluidRadius.Card))
-        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
-        .semantics(mergeDescendants = true) {
+        .testTag(CHAT_ORIGIN_ROW_TAG)
+        .clearAndSetSemantics {
           contentDescription = spoken
           heading()
+          if (onOpen != null) {
+            role = Role.Button
+            onClick(label = ORIGIN_OPEN_LABEL) { onOpen(); true }
+          }
         }
-        .testTag(CHAT_ORIGIN_ROW_TAG)
+        .then(if (onOpen != null) Modifier.fluidPressable(onClick = onOpen, role = Role.Button, haptic = null) else Modifier)
         .heightIn(min = 48.dp)
         .padding(horizontal = 12.dp),
-      verticalAlignment = Alignment.CenterVertically,
-      horizontalArrangement = Arrangement.spacedBy(6.dp),
+      contentAlignment = Alignment.Center,
     ) {
-      Icon(
-        if (branch) Icons.AutoMirrored.Rounded.CallSplit else FluidIcons.VisibilityOff,
-        contentDescription = null,
-        tint = colors.onSurfaceVariant,
-        modifier = Modifier.size(14.dp),
-      )
       Text(
-        text,
+        shown,
         style = MaterialTheme.typography.labelMedium,
         color = colors.onSurfaceVariant,
         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
         maxLines = 2,
         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+        inlineContent = mark,
+        modifier = Modifier.testTag(CHAT_ORIGIN_TEXT_TAG),
       )
     }
   }

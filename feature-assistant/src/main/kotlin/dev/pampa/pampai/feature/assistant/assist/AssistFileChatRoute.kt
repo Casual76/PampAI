@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusRow
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
+import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.ui.fluid.FluidRevealingText
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
@@ -19,7 +20,7 @@ import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.feature.assistant.chat.AriaArrival
-import dev.pampa.pampai.feature.assistant.chat.AriaUserBubble
+import dev.pampa.pampai.feature.assistant.chat.AriaQuestion
 import dev.pampa.pampai.feature.assistant.chat.chatWash
 import dev.pampa.pampai.feature.assistant.chat.copy
 import androidx.compose.foundation.layout.Column
@@ -347,7 +348,7 @@ internal fun AssistFileChatScreen(
     }
 
     items(items = state.turns, key = { "turn-${it.seq}" }) { turn ->
-      AssistFileChatTurn(turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
+      AssistFileChatTurn(chatId = state.chatId, turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
     }
 
     // F12.pampai.6b1 (§ 8): il testo che arriva cresce come nella chat, senza card.
@@ -395,13 +396,13 @@ internal fun AssistFileChatScreen(
 }
 
 /**
- * Un turno, allineato alla chat (F12.pampai.6b1, § 8): sopra, piccolo, da dove viene la domanda («Da <app>» o «In
- * PampAI»); la domanda nella stessa bolla della chat ([AriaUserBubble], poi `FluidUserBubble` con P-63); la risposta a
- * tutta larghezza senza card, **in testo semplice** (promessa 6: niente link attivi); sotto, in rosso, l'esito se non e'
- * riuscito.
+ * Un turno, allineato alla chat (F12.pampai.6b1, § 8; F12.pampai.6b3, § 1.6): sopra, piccolo, da dove viene la domanda
+ * («Da <app>» o «In PampAI»); la domanda nella stessa bolla della chat ([FluidUserBubble] con [AriaQuestion], senza
+ * Markdown ne' link); la risposta a tutta larghezza senza card, **in testo semplice** (promessa 6: niente link attivi);
+ * sotto, in rosso, l'esito se non e' riuscito.
  */
 @Composable
-private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
+private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -412,7 +413,20 @@ private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, mod
     }
     // F12.pampai.19: un turno importato con la sola risposta (un `Assistant` senza domanda) non ha la bolla vuota sopra.
     if (turn.question.isNotBlank()) {
-      AriaUserBubble(text = turn.question, actions = listOf(FluidMessageAction("Copia") { copy(context, turn.question) }))
+      FluidUserBubble(
+        text = turn.question,
+        actions = listOf(FluidMessageAction("Copia") { copy(context, turn.question) }),
+        strings = AriaQuestion.Strings,
+        glass = AriaQuestion.Glass,
+        markdown = false,
+        collapse = AriaQuestion.Collapse,
+        shape = AriaQuestion.Shape,
+        colors = AriaQuestion.colors(),
+        messageKey = AriaQuestion.assistKey(chatId, turn.seq),
+        onLinkClick = null,
+        links = false,
+        tail = AriaQuestion.Tail,
+      )
     }
     if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer)
     if (turn.outcome != DONE) {

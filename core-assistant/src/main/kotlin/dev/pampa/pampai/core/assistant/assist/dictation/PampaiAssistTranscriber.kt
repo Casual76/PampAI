@@ -345,7 +345,7 @@ class PampaiAssistTranscriber internal constructor(
     internal fun providerLanguage(id: ProviderId, language: String?): String? {
       val clean = language?.trim()?.takeIf { it.isNotEmpty() } ?: return null
       return when (id) {
-        ProviderId.GROQ, ProviderId.OPENROUTER -> {
+        ProviderId.GROQ, ProviderId.OPENROUTER, ProviderId.MISTRAL -> {
           val primary = AiAssistDictation.primaryLanguage(clean).lowercase()
           when {
             primary == "fil" -> "tl"
@@ -361,6 +361,7 @@ class PampaiAssistTranscriber internal constructor(
       ProviderId.GROQ -> GROQ_FORMATS
       ProviderId.GEMINI -> GEMINI_FORMATS
       ProviderId.OPENROUTER -> OPENROUTER_FORMATS
+      ProviderId.MISTRAL -> OPENROUTER_FORMATS
     }
 
     fun supportsMime(id: ProviderId, mime: String): Boolean =
