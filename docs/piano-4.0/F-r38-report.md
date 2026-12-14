@@ -4,9 +4,9 @@
 > **Ramo / worktree:** `f12/r38-adozione` (`D:\t3-worktrees\pampai\f12-r38`) · **Build root:** `D:/pampai-build/f12-r38`
 > **Commit base aggancio R38 RC:** `c3098ae0` (unisce `main@7546636a` + `f12/6b3-domanda-scorrimento@20afa321` + aggancio locale `engine/` a R38 RC `2f13ea06`)
 > **Commit finale codice/test/verifiche:** `f236d27ee6db3ad786ebc6c349b982821e5a4191` (`f236d27e`)
-> **Sottomodulo `engine/`:** `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45` (`HEAD^{tree}` `504fbdb61e2add3c141e98788df1ff5f4fe095f9`, pulito, **solo locale — ZERO `git push`**)
+> **Sottomodulo `engine/`:** `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45` (`HEAD^{tree}` `504fbdb61e2add3c141e98788df1ff5f4fe095f9`, tag ufficiale `v4.0.0-r38` pubblicato su `origin/t3/liquid-glass-engine`)
 > **Schema Room:** fermo a **v15** (0 modifiche in `core-assistant/schemas/`, 0 migrazioni nuove)
-> **Stato:** **PRONTA E UNITA SU `main` LOCALE (ZERO `git push`)** · collaudo live sul Tab S9 pianificato al rientro del dispositivo (~13:00 CET, decisione di Alessio)
+> **Stato:** **COLLAUDATA DAL VIVO SU TAB S9 (PASS) E SPINTA SU `origin/main`**
 
 ---
 
@@ -129,5 +129,14 @@ Eseguita il `14/12/2026` alle `08:22 CET` (`pampai-r38-p73-live-3`, **PASS** in 
 - `engine/` fermo e pulito su `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45` (`HEAD^{tree}` `504fbdb6…`).
 - File intoccabili (`core-assistant/schemas/`, `engine.properties`, `settings.gradle`, `docs/piano-4.0/piano.md`, `docs/piano-4.0/STATO.md`, `app/src/main/AndroidManifest.xml`): **invariati su `c3098ae0..f236d27e`**.
 - `AskInput(strictToolExecution = true)` (PA-03), assenza pollici (DC-4) e assenza «Pensa di più» (DC-3): **verificati intatti**.
-- **ZERO `git push`** eseguiti su nessun remoto (PampAI o `engine/`).
-- **Collaudo live su dispositivo fisico (Tab S9 `R52X50DKRBW`):** pianificato al rientro del tablet (~13:00 CET) su `app-debug-f236d27e.apk` e `app-prova-f236d27e.apk` (verifica visiva live di P-82 sottotitolo toolbar, P-43 selezione testo nativa e «Dalle app», P-71 raggio `+` 32 dp, P-72 marchi in Impostazioni/Onboarding, P-77a velo in orizzontale con tastiera, P-55 cassetto, P-56 ricerca «Dalle app», e smoke `prova` R8).
+- **Collaudo live su Galaxy Tab S9 (`R52X50DKRBW`, Android 17.0, finestra esclusiva `15:44–16:01 CET`): PASS 100%.**
+  - Catture salvate in `D:\pampai-build\f12-r38\qa-tabs9\` (`15` PNG a `2560×1600`, ispezionate visivamente offline con **0 difetti bloccanti**):
+    - `02-onboarding-p72.png`: onboarding chiavi con marchi **P-72** (Groq, Gemini, OpenRouter — senza Mistral);
+    - `04-plus-popover-p71.png`: menu `+` con raggio **32 dp** (**P-71**) e segno `+`/`×` nitido (ripiego D-A intatto);
+    - `05-keyboard-composer-p77a.png`: composer + tastiera Fluid Keyboard con tinta viola di invio e velo accorciato (**P-77a**);
+    - `07-answer-actions-p43.png` e `08-more-menu-p43.png`: bolla domanda **P-83** con codina neutra e `[[1, 2]]` intatto (**P-60**), tocco singolo che apre la riga azioni e menu `⋯` con sole 3 voci (zero «Seleziona testo», **P-43**);
+    - `09-fork-subtitle-p82.png`: «Nuova chat da qui» con titolo + sottotitolo in linea `Continuata da «Spiega Kotlin [[1, 2]]»` e pulsante ramo in toolbar (**P-82**, zero `ChatOriginRow`);
+    - `10-drawer-p55.png`: cassetto **P-55** opaco con allineamento a 0 dp fra «Nuova chat», campo ricerca e lista;
+    - `12-settings-models-p72.png` e `13-settings-keys-p72.png`: marchi **P-72** in Modelli e Chiavi e privacy (con Mistral visibile solo in Impostazioni → Chiavi per la trascrizione audio);
+    - `14-prova-r8-chat.png` e `15-prova-r8-resumed.png`: upgrade in-place a `app-prova-f236d27e.apk` (**R8**) identico pixel per pixel, Room v15 e chat ramificata intatti.
+  - `logcat`: `146.938` righe, **`CRASH_HITS = 0`** (0 FATAL/ANR/crash). Ripristino pulito (`COPIONE=spento`, `uninstall --user 0 dev.pampa.pampai.debug`, `device_close(shutdown=false)`), `dev.pampa.pampai` release e impostazioni di sistema intatte.
