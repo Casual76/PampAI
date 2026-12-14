@@ -690,3 +690,8 @@ Copiati in `D:\pampai-build\f12-6b3\consegna\` e verificati con `apksigner verif
 - **APK firmati finali (commit `c88ea134`, verificati `apksigner verify --verbose`, v3 = `true`, 1 firmatario):**
   - `D:\pampai-build\f12-6b3\consegna\app-debug-c88ea134.apk` — **135.679.296 byte** — SHA-256 `dd79ad555fa4a8cb02278dfcf6c94086784043e47ffd255d4169f826809131e8`
   - `D:\pampai-build\f12-6b3\consegna\app-prova-c88ea134.apk` — **19.726.626 byte** — SHA-256 `8eba2557d8dd27232200c09032eab4dab2ea06a6dcc619209865e4fe4040d8c3`
+- **Mini-verifica dal vivo su Tab S9 (`R52X50DKRBW`, 14/12 06:36–06:40 CET, `app-debug-c88ea134.apk`):** **100% PASS** (`D:\pampai-build\f12-6b3\qa-tabs9-fix\C7-dopo-fix.png` e `C7-snap-dopo-fix.txt`):
+  - **`DC-V1` confermato:** sul turno 2 (`index = 1`) la domanda «Dimmi che meteo fa e cosa posso fare» si posa nitida ~24 dp sotto `Qwen 3.8 27B`, interamente fuori dalla sfocatura progressiva superiore, con codina P-83 nitida.
+  - **`DC-V2` confermato:** nell'albero accessibile Android reale i 3 suggerimenti espongono `[button] "Suggerimento: Fammi un esempio"`, `[button] "Suggerimento: E per domani?"`, `[button] "Suggerimento: Spiegalo più semplice"` — zero doppia lettura e zero `[unchecked]`.
+  - **Pulizia:** `COPIONE=spento`, `uninstall --user 0 dev.pampa.pampai.debug` (`Success`), `device_close(shutdown=false)`, `dev.pampa.pampai` release intatta, 0 impostazioni toccate.
+- **Stato finale `.6b3`:** **COMPLETATA IN LOCALE** su `f12/6b3-domanda-scorrimento` (niente push, Room v15 invariato); pronta per l'unione su `main` al momento dell'adozione ufficiale di Fluid Engine 4.0 R38.
