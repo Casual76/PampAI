@@ -271,11 +271,14 @@ class AggiornaPersonalitaToolTest {
       question = "Che voti ho?",
       epoch = 1L,
       selected = emptyList(),
-      profile = listOf(RetrievedProfile(mockk<ProfileItem>(relaxed = true), emptyList())),
+      profile = listOf(RetrievedProfile(mockk<ProfileItem>(relaxed = true), emptyList(), emptyList())),
       promptBlock = "",
       foundation = mockk<DurableFoundation>(relaxed = true),
       sources = mockk<ResearchSources>(relaxed = true),
-      clock = ResearchClock { now },
+      clock = object : ResearchClock {
+        override fun wall() = now
+        override fun tick() = now
+      },
       currentReads = { emptyList() },
     )
     assertTrue(privateTurn.privateTurn)

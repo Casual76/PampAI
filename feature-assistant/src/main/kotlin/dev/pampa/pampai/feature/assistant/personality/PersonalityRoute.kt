@@ -69,7 +69,7 @@ fun PersonalityRoute(onBack: () -> Unit, viewModel: PersonalityViewModel = hiltV
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
 
-  fun showNotice(text: String) {
+  suspend fun showNotice(text: String) {
     val host = notifications
     if (host != null) {
       host.show(

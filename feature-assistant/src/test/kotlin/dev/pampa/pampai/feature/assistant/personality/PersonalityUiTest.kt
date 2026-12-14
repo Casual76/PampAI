@@ -22,12 +22,12 @@ import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
-import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.foundation.EngineSettings
-import dev.antigravity.fluidengine.ui.fluid.FluidNavHost
+import dev.antigravity.fluidengine.ui.navigation.FluidNavHost
+import dev.antigravity.fluidengine.ui.navigation.composable
 import dev.antigravity.fluidengine.ui.fluid.share.FluidShareFiles
 import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
 import dev.pampa.pampai.core.assistant.personality.PersonalityApplyResult

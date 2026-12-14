@@ -253,9 +253,9 @@ class PersonalityEngineTest {
       // 1) Fallimento senza testo dopo aver scritto la card + riprova riuscita: `dropEmptyFailedSiblings` tiene la card.
       val first = f.repo.startTurn(cid, Anchor.Continue, "Cambia personalità", AskMode.TEXT, emptyList(), 2L)
       f.repo.appendMemoryNotices(first.assistantId, listOf(notice))
-      f.repo.failTurn(first.assistantId, dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK)
+      f.repo.fail(first.assistantId, dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK, null)
       val retry = f.repo.startTurn(cid, Anchor.Regenerate(first.assistantId), "Cambia personalità", AskMode.TEXT, emptyList(), 3L)
-      f.repo.finishTurn(retry.assistantId, "Fatto.", emptyList())
+      f.repo.complete(retry.assistantId, "Fatto.", emptyList())
       val dropped = f.repo.dropEmptyFailedSiblings(cid, retry.assistantId)
       assertFalse("il fratello con la card resta: $dropped", first.assistantId in dropped)
       assertEquals(listOf(notice), f.repo.message(first.assistantId)!!.memoryNotices)
