@@ -14,6 +14,7 @@ import dev.antigravity.fluidengine.imelink.fluidNoPersonalizedLearning
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -38,14 +39,13 @@ class AriaKeyboardLookTest {
     assertEquals(365, token.length)
     val full = FluidKeyboardLook.privateImeOptions(AriaKeyboardLook.look(darkTheme = false), voice = true)
     assertEquals(P80_LINE, full)
-    // La riga del documento: se qualcuno la cambia lì, la prova lo dice.
+    // La riga del documento: se qualcuno la cambia lì (o sposta il file), la prova fallisce subito (N-1).
     val doc = listOf(File("../docs/piano-4.0/richieste/P-80-modo-aria.md"), File("docs/piano-4.0/richieste/P-80-modo-aria.md"))
       .firstOrNull { it.exists() }
-    if (doc != null) {
-      val line = doc.readLines(Charsets.UTF_8).single { it.startsWith(FluidKeyboardLook.LookTokenPrefix) }
-      assertEquals(line, full)
-      assertEquals(line.substringBefore(','), token)
-    }
+    assertNotNull("P-80-modo-aria.md non trovato per il confronto byte-per-byte", doc)
+    val line = doc!!.readLines(Charsets.UTF_8).single { it.startsWith(FluidKeyboardLook.LookTokenPrefix) }
+    assertEquals(line, full)
+    assertEquals(line.substringBefore(','), token)
   }
 
   @Test fun darkTokenChangesOnlyTheMode() {

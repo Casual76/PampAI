@@ -11,7 +11,7 @@ class LiveDictationFormatterTest {
 
   @Test fun emptyDraftCapitalizesWithoutPunctuation() {
     assertEquals("Ciao come stai", LiveDictationFormatter.append("", "ciao come stai"))
-    assertEquals("Ciao come stai", LiveDictationFormatter.append("   ", "  ciao come stai  ").trim())
+    assertEquals("Ciao come stai", LiveDictationFormatter.append("   ", "  ciao come stai  "))
     assertEquals("È tardi", LiveDictationFormatter.append("", "è tardi"))
   }
 
@@ -24,7 +24,8 @@ class LiveDictationFormatterTest {
 
   @Test fun capitalAfterSentenceEndOrNewline() {
     assertEquals("Fatto. Adesso parto", LiveDictationFormatter.append("Fatto.", "adesso parto"))
-    assertEquals("Davvero? Sì", LiveDictationFormatter.append("Davvero?  ", "sì").replace("  ", " "))
+    assertEquals("Davvero? Sì", LiveDictationFormatter.append("Davvero? ", "sì"))
+    assertEquals("Davvero?  Sì", LiveDictationFormatter.append("Davvero?  ", "sì"))
     assertEquals("Evviva! Bene", LiveDictationFormatter.append("Evviva!", "bene"))
     assertEquals("Lista\nLatte", LiveDictationFormatter.append("Lista\n", "latte"))
   }

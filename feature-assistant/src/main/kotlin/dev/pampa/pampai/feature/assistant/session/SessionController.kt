@@ -68,7 +68,13 @@ class SessionController(
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
   val preparingVoice = voicePreparation.preparing
   val draft = MutableStateFlow("")
-  private var draftGeneration = 0L
+  @Volatile private var draftGeneration = 0L
+  /** C-2: serializza bozza, token ed esito della dettatura fra `Dispatchers.Default` (STT) e il filo principale. */
+  private val dictationLock = Any()
+  private var dictationToken = 0L
+  private var dictationIncognito = false
+  /** B-4: gancio sincrono dell'overlay per mandare `idle` alla tastiera prima di `host.pause()` / `unbindField`. */
+  internal var onHiding: (() -> Unit)? = null
 
   fun handoff(id: Long?): String {
     voicePreparation.cancel()
@@ -181,7 +187,7 @@ class SessionController(
    */
   val dictationOutcome: StateFlow<DictationOutcome> = outcomeFlow
 
-  private fun finishDictation(error: FluidVoiceError?) {
+  private fun finishDictationLocked(error: FluidVoiceError?) {
     outcomeFlow.value = DictationOutcome(outcomeFlow.value.serial + 1, error)
     dictationFlow.value = false
   }
@@ -207,25 +213,45 @@ class SessionController(
   var freshStamp by mutableLongStateOf(0L)
     private set
 
-  private var visible = false
+  @Volatile private var visible = false
   private var hiddenAt = 0L
 
   /** L'ultima apparizione e' sul telefono bloccato: le domande di adesso lo portano con se'. */
-  private var locked = false
+  @Volatile private var locked = false
   private var eventsJob: Job? = null
 
   init {
-    // F12.pampai.8a: il sistema puo' dire che lo schermo bloccato e' davanti dopo l'apparizione. Da li' il pop-up e'
-    // bloccato fino alla prossima apparizione: le domande lo portano con se', la UI spegne aspetto e suggerimenti.
+    // F12.pampai.8a (C-6): il sistema puo' dire che lo schermo bloccato e' davanti dopo l'apparizione. Da li' il pop-up
+    // si isola del tutto come in `onShow(locked = true)`: ferma turni/ascolti, azzera conversazione, bozza e allegati.
     // Qui, dopo tutti i campi: con un dispatcher immediato il primo giro gira dentro il costruttore.
     scope.launch {
       screen.state.collect { snapshot ->
-        if (snapshot.lockscreen && visible) {
-          locked = true
-          lockedFlow.value = true
-        }
+        if (snapshot.lockscreen && visible) isolateForLockscreen()
       }
     }
+  }
+
+  /** C-6: isolamento completo su `onLockscreenShown()` tardiva, uguale a `onShow(locked = true)`. */
+  private fun isolateForLockscreen() {
+    val alreadyLocked = locked
+    locked = true
+    lockedFlow.value = true
+    if (alreadyLocked) return
+    voicePreparation.cancel()
+    synchronized(dictationLock) {
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
+    if (runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION) runtime.cancel()
+    else runtime.cancelListening()
+    runtime.selectSessionConversation(null)
+    draft.value = ""
+    attachmentsFlow.value = emptyList()
+    notice.value = null
+    selecting.value = false
+    onHiding?.invoke()
   }
 
   /**
@@ -243,7 +269,11 @@ class SessionController(
     val now = System.currentTimeMillis()
     this.locked = locked
     lockedFlow.value = locked
-    dictationFlow.value = false
+    synchronized(dictationLock) {
+      dictationToken++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
     // Una risposta dell'overlay ancora in corso, chiesta a telefono sbloccato, non si mostra su
     // quello bloccato: si ferma.
     if (locked && runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION) runtime.cancel()
@@ -251,7 +281,7 @@ class SessionController(
     val recent = visible || (hiddenAt > 0L && now - hiddenAt < CONTINUE_WINDOW_MILLIS)
     val continues = !locked && recent
     if (!continues) runtime.selectSessionConversation(null)
-    draftGeneration++
+    synchronized(dictationLock) { draftGeneration++ }
     if (!continues) { draft.value = ""; attachmentsFlow.value = emptyList() }
     notice.value = null
     selecting.value = false
@@ -297,14 +327,20 @@ class SessionController(
     // R10: nascondere l'overlay chiude lo snapshot D4 della conversazione attiva.
     conversationId.value?.let { runCatching { onSessionClosed(it) } }
     voicePreparation.cancel()
-    draftGeneration++
+    synchronized(dictationLock) {
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
     modelSelection.imageChoiceNeeded.value = false
     hiddenAt = System.currentTimeMillis()
     visible = false
     eventsJob?.cancel()
     eventsJob = null
     runtime.cancelListening()
-    dictationFlow.value = false
+    // B-4: avvisa sincronamente la tastiera (`idle`) prima che `PampaiSession.onHide()` metta in pausa l'host e stacchi l'IME.
+    onHiding?.invoke()
     selecting.value = false
   }
 
@@ -379,6 +415,12 @@ class SessionController(
   /** Il tocco sulla barra mentre ascolta: si torna al testo senza dire niente. */
   fun voiceToText() {
     voicePreparation.cancel()
+    synchronized(dictationLock) {
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
     runtime.cancelListening()
     textMode.value = true
   }
@@ -386,8 +428,9 @@ class SessionController(
   /**
    * F12.pampai.8a · La dettatura nel campo, **un microfono solo** (P-80, `dev.pampa.voice=1`): la chiede il tasto
    * microfono della Fluid Keyboard (`listen`) o il microfono del campo a tastiera aperta. Il testo va nella bozza, non ad
-   * Aria. Se Aria sta gia' ascoltando, l'ascolto continua quello ([DictationStartResult.AlreadyListening]): nessun
-   * secondo microfono. Con un turno di Aria in corso non parte ([DictationStartResult.Busy]).
+   * Aria. Se Aria sta gia' ascoltando in modalita' dettatura continua quella ([DictationStartResult.AlreadyListening]);
+   * se stava ascoltando una domanda a voce la promuove a dettatura nel campo senza riaprire il microfono (C-1), oppure
+   * la riapre senza vocabolario se la tastiera chiede `incognito`. In trascrizione di una domanda torna `Busy` (B-2).
    *
    * @param incognito la tastiera dice incognito, o il campo chiede «non imparare»: niente vocabolario.
    */
@@ -400,32 +443,97 @@ class SessionController(
     // Lo stato di adesso, non quello di [state] (che arriva un giro dopo): un `listen` subito dopo il microfono del campo
     // deve trovare l'ascolto gia' aperto.
     val now = liveState()
-    if (now is AssistantState.Listening || now == AssistantState.Transcribing) return DictationStartResult.AlreadyListening
-    if (runtime.isBusy || preparingVoice.value) return DictationStartResult.Busy
-    val generation = draftGeneration
+    if (now == AssistantState.Transcribing) {
+      // B-2: il microfono e' gia' chiuso. Se e' la nostra dettatura la tastiera resta in `processing`, altrimenti `busy`.
+      return if (dictationFlow.value) DictationStartResult.AlreadyListening else DictationStartResult.Busy
+    }
+    if (now is AssistantState.Listening) {
+      val reuseDictation = synchronized(dictationLock) { dictationFlow.value && (dictationIncognito || !incognito) }
+      if (reuseDictation) return DictationStartResult.AlreadyListening
+      // C-1: Aria stava ascoltando una domanda a voce (`startVoice`) e la tastiera manda `listen`. Senza incognito
+      // promuoviamo lo stesso ascolto a dettatura nel campo (un solo microfono, zero parole perse, `Stop` → bozza + `done`).
+      // Con `incognito == true` l'ascolto vecchio aveva `hint` non nullo, quindi ricadiamo sotto su `startDictation(incognito = true)`.
+      if (!dictationFlow.value && !incognito) {
+        val (token, generation) = synchronized(dictationLock) {
+          val t = ++dictationToken
+          dictationIncognito = false
+          dictationFlow.value = true
+          t to draftGeneration
+        }
+        val promoted = runtime.promoteListeningToDictation(
+          surface = Surface.SESSION,
+          onResult = { text -> onDictationResult(token, generation, text) },
+          onNoSpeech = { onDictationError(token, generation, FluidVoiceError.NoSpeech) },
+          onFailure = { failure -> onDictationError(token, generation, mapVoiceError(failure.kind)) },
+          onCancelled = { onDictationCancelled(token) },
+        )
+        if (promoted) return DictationStartResult.AlreadyListening
+        synchronized(dictationLock) { if (token == dictationToken) dictationFlow.value = false }
+      }
+    } else if (runtime.isBusy || preparingVoice.value) {
+      return DictationStartResult.Busy
+    }
     notice.value = null
-    dictationFlow.value = true
+    val (token, generation) = synchronized(dictationLock) {
+      val t = ++dictationToken
+      dictationIncognito = incognito
+      dictationFlow.value = true
+      t to draftGeneration
+    }
     val started = runtime.startDictation(
       surface = Surface.SESSION,
       locked = locked,
       incognito = incognito,
-      onResult = { text ->
-        if (visible && generation == draftGeneration) {
-          draft.value = LiveDictationFormatter.append(draft.value, text)
-          textMode.value = true
-          finishDictation(null)
-        } else {
-          dictationFlow.value = false
-        }
-      },
-      onNoSpeech = { finishDictation(FluidVoiceError.NoSpeech) },
-      onFailure = { failure -> finishDictation(mapVoiceError(failure.kind)) },
+      onResult = { text -> onDictationResult(token, generation, text) },
+      onNoSpeech = { onDictationError(token, generation, FluidVoiceError.NoSpeech) },
+      onFailure = { failure -> onDictationError(token, generation, mapVoiceError(failure.kind)) },
+      onCancelled = { onDictationCancelled(token) },
     )
     if (!started) {
-      dictationFlow.value = false
+      synchronized(dictationLock) {
+        if (token == dictationToken) {
+          dictationFlow.value = false
+          dictationIncognito = false
+        }
+      }
       return DictationStartResult.Busy
     }
     return DictationStartResult.Started
+  }
+
+  private fun onDictationResult(token: Long, generation: Long, text: String) {
+    synchronized(dictationLock) {
+      if (visible && token == dictationToken && generation == draftGeneration) {
+        draft.value = LiveDictationFormatter.append(draft.value, text)
+        textMode.value = true
+        dictationIncognito = false
+        finishDictationLocked(null)
+      } else if (token == dictationToken) {
+        dictationFlow.value = false
+        dictationIncognito = false
+      }
+    }
+  }
+
+  private fun onDictationError(token: Long, generation: Long, error: FluidVoiceError) {
+    synchronized(dictationLock) {
+      if (visible && token == dictationToken && generation == draftGeneration) {
+        dictationIncognito = false
+        finishDictationLocked(error)
+      } else if (token == dictationToken) {
+        dictationFlow.value = false
+        dictationIncognito = false
+      }
+    }
+  }
+
+  private fun onDictationCancelled(token: Long) {
+    synchronized(dictationLock) {
+      if (token == dictationToken) {
+        dictationFlow.value = false
+        dictationIncognito = false
+      }
+    }
   }
 
   /**
@@ -437,12 +545,21 @@ class SessionController(
   fun commitLiveDictation(): Boolean {
     val liveText = partial.value
     if (liveText.isNullOrBlank()) return false
-    voicePreparation.cancel()
-    runtime.cancelListening()
-    draft.value = LiveDictationFormatter.append(draft.value, liveText)
-    textMode.value = true
-    dictationFlow.value = false
-    return true
+    // C-2: controlla lo stato vivo e avanza token/generazione sotto lucchetto cosi' un doppio tocco rapido o un `onResult`
+    // in volo da `Dispatchers.Default` non possono mai accodare il testo due volte.
+    return synchronized(dictationLock) {
+      val now = liveState()
+      if (now !is AssistantState.Listening && now != AssistantState.Transcribing) return false
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+      voicePreparation.cancel()
+      runtime.cancelListening()
+      draft.value = LiveDictationFormatter.append(draft.value, liveText)
+      textMode.value = true
+      true
+    }
   }
 
   /** Lo stato vivo della sessione **adesso** (quello di [state] arriva un giro di dispatcher dopo). */
@@ -451,8 +568,13 @@ class SessionController(
   /** `cancel` della tastiera (la ✕): si butta l'ascolto, la bozza resta com'era. */
   fun cancelDictation() {
     voicePreparation.cancel()
+    synchronized(dictationLock) {
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
     runtime.cancelListening()
-    dictationFlow.value = false
   }
 
   /** Il codice d'errore della tastiera per un fallimento dell'ascolto. */
@@ -464,7 +586,17 @@ class SessionController(
     -> FluidVoiceError.Unavailable
   }
 
-  fun cancel() { val preparing = preparingVoice.value; voicePreparation.cancel(); draftGeneration++; if (!preparing) runtime.cancel() }
+  fun cancel() {
+    val preparing = preparingVoice.value
+    voicePreparation.cancel()
+    synchronized(dictationLock) {
+      dictationToken++
+      draftGeneration++
+      dictationFlow.value = false
+      dictationIncognito = false
+    }
+    if (!preparing) runtime.cancel()
+  }
 
   fun stopSpeaking() = runtime.stopSpeaking()
 

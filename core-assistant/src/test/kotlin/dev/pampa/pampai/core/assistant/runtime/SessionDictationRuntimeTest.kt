@@ -177,4 +177,58 @@ class SessionDictationRuntimeTest {
     gate.complete(Unit)
     assertEquals("ciao", heard.awaitShort())
   }
+
+  @Test fun lockedDictationSendsNoHint() {
+    var seenHint: String? = "non-null"
+    coEvery { stt.listen(any(), any(), any(), any()) } answers {
+      seenHint = secondArg<String?>()
+      SttResult("ok", SttSource.SYSTEM, 0.5)
+    }
+    val heard = CompletableDeferred<String>()
+    runtime.startDictation(locked = true, onResult = { heard.complete(it) })
+    heard.awaitShort()
+    assertNull("sul telefono bloccato nessun vocabolario", seenHint)
+  }
+
+  @Test fun noSpeechAndFailureRunBeforeIdle() {
+    coEvery { stt.listen(any(), any(), any(), any()) } returns null
+    val noSpeechState = CompletableDeferred<AssistantState>()
+    runtime.startDictation(onResult = { error("niente testo") }, onNoSpeech = { noSpeechState.complete(runtime.state.value) })
+    assertTrue("C-2: onNoSpeech gira prima di Idle", noSpeechState.awaitShort() is AssistantState.Listening)
+    awaitState { it == AssistantState.Idle }
+
+    coEvery { stt.listen(any(), any(), any(), any()) } throws AssistantFailure(FailureKind.NETWORK, null)
+    val failureState = CompletableDeferred<AssistantState>()
+    runtime.startDictation(onResult = { error("niente testo") }, onFailure = { failureState.complete(runtime.state.value) })
+    assertTrue("C-2: onFailure gira prima di Idle", failureState.awaitShort() is AssistantState.Listening)
+    awaitState { it == AssistantState.Idle }
+  }
+
+  @Test fun promoteListeningRedirectsToDictation() {
+    val gate = CompletableDeferred<Unit>()
+    val listening = CompletableDeferred<Unit>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers {
+      listening.complete(Unit)
+      gate.await()
+      SttResult("testo promosso", SttSource.SYSTEM, 1.0)
+    }
+    runtime.startListening(null, Surface.SESSION)
+    listening.awaitShort()
+    val heard = CompletableDeferred<String>()
+    assertTrue(runtime.promoteListeningToDictation(Surface.SESSION, onResult = { heard.complete(it) }))
+    gate.complete(Unit)
+    assertEquals("testo promosso", heard.awaitShort())
+    awaitState { it == AssistantState.Idle }
+    assertNull("C-1: l'ascolto promosso non va mai al modello", runtime.takePendingRequest())
+  }
+
+  @Test fun cancelInvokesOnCancelledCallback() {
+    val listening = CompletableDeferred<Unit>()
+    val cancelled = CompletableDeferred<Unit>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { listening.complete(Unit); awaitCancellation() }
+    runtime.startDictation(onResult = {}, onCancelled = { cancelled.complete(Unit) })
+    listening.awaitShort()
+    runtime.cancel()
+    cancelled.awaitShort()
+  }
 }

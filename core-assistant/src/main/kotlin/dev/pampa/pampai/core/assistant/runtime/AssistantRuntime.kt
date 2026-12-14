@@ -31,6 +31,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -226,6 +227,15 @@ class AssistantRuntime @Inject constructor(
   private var beforeConfirmation: AssistantState? = null
   @Volatile private var voiceJob: Job? = null
   private var voiceToken = -1L
+  private var voiceRedirect: DictationRedirect? = null
+
+  private class DictationRedirect(
+    val token: Long,
+    val onResult: (String) -> Unit,
+    val onNoSpeech: () -> Unit,
+    val onFailure: (AssistantFailure) -> Unit,
+    val onCancelled: () -> Unit,
+  )
 
   init {
     scope.launch { runCatching { conversations.failStale() } }
@@ -500,58 +510,107 @@ class AssistantRuntime @Inject constructor(
     val selectedPolicy = modelPolicy ?: modelSelection.state.value.selected(conversationId)
     if (isBusy) cancel()
     speaker.stop()
-    val previous = voiceJob
-    val token = synchronized(lock) {
-      val token = ++generation
+    var previous: Job? = null
+    var token = 0L
+    val job = synchronized(lock) {
+      previous = voiceJob
+      token = ++generation
       voiceToken = token
+      voiceRedirect = null
       beforeConfirmation = null
       track(surface, conversationId)
       stateFlow.value = AssistantState.Listening(0L)
-      token
-    }
-    voiceJob = scope.launch {
-      // Un microfono solo: l'ascolto di prima si chiude del tutto (pulizie comprese) prima che
-      // questo cominci, cosi' non tocca il motore della voce mentre lavora per quello nuovo.
-      previous?.cancelAndJoin()
-      try {
-        val mirror = launch {
-          stt.state.collect { s ->
-            when (s) {
-              is SttState.Listening -> publish(token, AssistantState.Listening(s.elapsedMillis / 1000 * 1000))
-              is SttState.Transcribing -> publish(token, AssistantState.Transcribing)
-              else -> Unit
+      scope.launch(start = CoroutineStart.LAZY) {
+        // Un microfono solo: l'ascolto di prima si chiude del tutto (pulizie comprese) prima che
+        // questo cominci, cosi' non tocca il motore della voce mentre lavora per quello nuovo.
+        previous?.cancelAndJoin()
+        try {
+          val mirror = launch {
+            stt.state.collect { s ->
+              when (s) {
+                is SttState.Listening -> publish(token, AssistantState.Listening(s.elapsedMillis / 1000 * 1000))
+                is SttState.Transcribing -> publish(token, AssistantState.Transcribing)
+                else -> Unit
+              }
             }
           }
-        }
-        val result = try {
-          stt.listen(hint = Transcriber.hint(HINT, emptyList()))
-        } finally {
-          mirror.cancel()
-        }
-        when {
-          result != null -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
-          stt.state.value == SttState.InitialSilence -> if (publish(token, AssistantState.Idle)) {
-            stt.reset()
-            voiceEventsFlow.tryEmit(VoiceEvent.InitialSilence)
+          val result = try {
+            stt.listen(hint = Transcriber.hint(HINT, emptyList()))
+          } finally {
+            mirror.cancel()
           }
-          else -> if (publish(token, AssistantState.HeardNothing)) {
-            stt.reset()
-            voiceEventsFlow.tryEmit(VoiceEvent.HeardNothing)
+          // C-1: se nel frattempo la tastiera ha chiesto di continuare questo ascolto come dettatura nel campo,
+          // il risultato va alla bozza e mai come domanda al modello.
+          val redirect = synchronized(lock) { voiceRedirect?.takeIf { it.token == token } }
+          if (redirect != null) {
+            if (result != null && result.text.isNotBlank()) {
+              if (isCurrent(token)) {
+                redirect.onResult(result.text)
+                publish(token, AssistantState.Idle)
+              }
+            } else if (isCurrent(token)) {
+              stt.reset()
+              redirect.onNoSpeech()
+              publish(token, AssistantState.Idle)
+            }
+          } else {
+            when {
+              result != null -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
+              stt.state.value == SttState.InitialSilence -> if (publish(token, AssistantState.Idle)) {
+                stt.reset()
+                voiceEventsFlow.tryEmit(VoiceEvent.InitialSilence)
+              }
+              else -> if (publish(token, AssistantState.HeardNothing)) {
+                stt.reset()
+                voiceEventsFlow.tryEmit(VoiceEvent.HeardNothing)
+              }
+            }
+          }
+        } catch (e: CancellationException) {
+          // Chi l'ha fermato ha gia' scritto lo stato (cancel, cancelListening, un ascolto nuovo che
+          // aspetta questo): qui resta solo da rimettere a riposo il motore della voce.
+          stt.reset()
+          synchronized(lock) { voiceRedirect?.takeIf { it.token == token } }?.onCancelled?.invoke()
+          throw e
+        } catch (e: Throwable) {
+          // Un errore qualunque diventa il fallimento giusto (una chiave rifiutata in trascrizione e'
+          // `UNAUTHORIZED`, la rete e' `NETWORK`), invece di "sconosciuto": e' la tabella dell'engine,
+          // la stessa del failover. Un `AssistantFailure` che c'e' gia' resta com'e'.
+          val failure = AssistantFailure.of(e)
+          val redirect = synchronized(lock) { voiceRedirect?.takeIf { it.token == token } }
+          if (redirect != null) {
+            if (isCurrent(token)) {
+              stt.reset()
+              redirect.onFailure(failure)
+              publish(token, AssistantState.Idle)
+            }
+          } else {
+            publish(token, AssistantState.Failed(null, failure.kind, failure.error, failure.retryAfterSec, null))
           }
         }
-      } catch (e: CancellationException) {
-        // Chi l'ha fermato ha gia' scritto lo stato (cancel, cancelListening, un ascolto nuovo che
-        // aspetta questo): qui resta solo da rimettere a riposo il motore della voce.
-        stt.reset()
-        throw e
-      } catch (e: Throwable) {
-        // Un errore qualunque diventa il fallimento giusto (una chiave rifiutata in trascrizione e'
-        // `UNAUTHORIZED`, la rete e' `NETWORK`), invece di "sconosciuto": e' la tabella dell'engine,
-        // la stessa del failover. Un `AssistantFailure` che c'e' gia' resta com'e'.
-        val failure = AssistantFailure.of(e)
-        publish(token, AssistantState.Failed(null, failure.kind, failure.error, failure.retryAfterSec, null))
-      }
+      }.also { voiceJob = it }
     }
+    job.start()
+  }
+
+  /**
+   * F12.pampai.8a (C-1) · Promuove un ascolto [startListening] gia' aperto su [surface] a dettatura nel campo senza
+   * riaprire il microfono: quando la cattura finisce (o fallisce) l'esito va ai richiami di dettatura e **non** diventa
+   * una domanda al modello. Torna falso se non c'e' un ascolto attivo su quella superficie.
+   */
+  fun promoteListeningToDictation(
+    surface: Surface = Surface.SESSION,
+    onResult: (String) -> Unit,
+    onNoSpeech: () -> Unit = {},
+    onFailure: (AssistantFailure) -> Unit = {},
+    onCancelled: () -> Unit = {},
+  ): Boolean = synchronized(lock) {
+    val active = voiceJob
+    if (active == null || active.isCompleted || voiceToken != generation || stateFlow.value !is AssistantState.Listening || liveOwnerFlow.value.surface != surface) {
+      return false
+    }
+    voiceRedirect = DictationRedirect(voiceToken, onResult, onNoSpeech, onFailure, onCancelled)
+    true
   }
 
   /**
@@ -566,8 +625,8 @@ class AssistantRuntime @Inject constructor(
    * - [incognito] (la tastiera lo dice, o il campo chiede `IME_FLAG_NO_PERSONALIZED_LEARNING`) e [locked]: niente
    *   suggerimento del vocabolario alla trascrizione (`hint = null`). La dettatura non scrive mai in cronologia ne' in
    *   memoria.
-   * - Testo pronto: [onResult] e poi `Idle`. Niente parlato: `Idle` e [onNoSpeech]. Un errore: `Idle` e [onFailure].
-   *   I richiami partono solo se l'ascolto e' ancora quello di adesso (un «annulla» o un ascolto nuovo vincono).
+   * - Tutti i richiami ([onResult], [onNoSpeech], [onFailure]) girano **prima** di pubblicare `Idle`, protetti dal token:
+   *   nessuna nuova sessione puo' intrufolarsi nel mezzo (C-2). Su cancellazione esterna gira [onCancelled] (B-1).
    *
    * @return falso se Aria sta lavorando a una domanda: niente microfono aperto.
    */
@@ -578,57 +637,64 @@ class AssistantRuntime @Inject constructor(
     onResult: (String) -> Unit,
     onNoSpeech: () -> Unit = {},
     onFailure: (AssistantFailure) -> Unit = {},
+    onCancelled: () -> Unit = {},
   ): Boolean {
-    val previous = voiceJob
-    val token = synchronized(lock) {
+    var previous: Job? = null
+    var token = 0L
+    val job = synchronized(lock) {
       val shown = stateFlow.value
       if (shown.isBusy && !shown.isVoice()) return false
-      val token = ++generation
+      previous = voiceJob
+      token = ++generation
       voiceToken = token
+      voiceRedirect = null
       beforeConfirmation = null
       track(surface, if (surface == Surface.SESSION) sessionConversation.value else activeConversation.value)
       stateFlow.value = AssistantState.Listening(0L)
-      token
-    }
-    speaker.stop()
-    voiceJob = scope.launch {
-      previous?.cancelAndJoin()
-      try {
-        val mirror = launch {
-          stt.state.collect { s ->
-            when (s) {
-              is SttState.Listening -> publish(token, AssistantState.Listening(s.elapsedMillis / 1000 * 1000))
-              is SttState.Transcribing -> publish(token, AssistantState.Transcribing)
-              else -> Unit
+      scope.launch(start = CoroutineStart.LAZY) {
+        previous?.cancelAndJoin()
+        try {
+          val mirror = launch {
+            stt.state.collect { s ->
+              when (s) {
+                is SttState.Listening -> publish(token, AssistantState.Listening(s.elapsedMillis / 1000 * 1000))
+                is SttState.Transcribing -> publish(token, AssistantState.Transcribing)
+                else -> Unit
+              }
             }
           }
-        }
-        val result = try {
-          // In incognito (e a telefono bloccato) nessun suggerimento alla trascrizione: niente vocabolario.
-          stt.listen(hint = if (incognito || locked) null else Transcriber.hint(HINT, emptyList()))
-        } finally {
-          mirror.cancel()
-        }
-        if (result != null && result.text.isNotBlank()) {
-          if (isCurrent(token)) {
-            onResult(result.text)
+          val result = try {
+            // In incognito (e a telefono bloccato) nessun suggerimento alla trascrizione: niente vocabolario.
+            stt.listen(hint = if (incognito || locked) null else Transcriber.hint(HINT, emptyList()))
+          } finally {
+            mirror.cancel()
+          }
+          if (result != null && result.text.isNotBlank()) {
+            if (isCurrent(token)) {
+              onResult(result.text)
+              publish(token, AssistantState.Idle)
+            }
+          } else if (isCurrent(token)) {
+            stt.reset()
+            onNoSpeech()
             publish(token, AssistantState.Idle)
           }
-        } else if (publish(token, AssistantState.Idle)) {
+        } catch (e: CancellationException) {
           stt.reset()
-          onNoSpeech()
+          onCancelled()
+          throw e
+        } catch (e: Throwable) {
+          val failure = AssistantFailure.of(e)
+          if (isCurrent(token)) {
+            stt.reset()
+            onFailure(failure)
+            publish(token, AssistantState.Idle)
+          }
         }
-      } catch (e: CancellationException) {
-        stt.reset()
-        throw e
-      } catch (e: Throwable) {
-        val failure = AssistantFailure.of(e)
-        if (publish(token, AssistantState.Idle)) {
-          stt.reset()
-          onFailure(failure)
-        }
-      }
+      }.also { voiceJob = it }
     }
+    speaker.stop()
+    job.start()
     return true
   }
 
@@ -646,11 +712,12 @@ class AssistantRuntime @Inject constructor(
    * che, al primo ascolto fermato dopo, faceva sparire lo stato "fermata".
    */
   fun cancelListening() {
-    val job = voiceJob ?: return
-    synchronized(lock) {
-      if (voiceToken != generation || !job.isActive) return
+    val job = synchronized(lock) {
+      val current = voiceJob ?: return
+      if (voiceToken != generation || current.isCompleted) return
       generation++
       stateFlow.value = AssistantState.Idle
+      current
     }
     job.cancel()
     stt.stopNow()

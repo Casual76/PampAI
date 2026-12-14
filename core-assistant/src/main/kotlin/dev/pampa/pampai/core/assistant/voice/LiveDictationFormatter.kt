@@ -19,9 +19,11 @@ object LiveDictationFormatter {
   fun append(draft: String, raw: String): String {
     val text = raw.trim()
     if (text.isEmpty()) return draft
+    // Una bozza di soli spazi vale vuota: il testo dettato non entra preceduto da spazi morti.
+    if (draft.isBlank()) return capitalizeFirstLetter(text)
     val sentenceStart = startsSentence(draft)
     val shown = if (sentenceStart) capitalizeFirstLetter(text) else text
-    val separator = if (draft.isEmpty() || draft.last() == ' ' || draft.last() == '\n' || draft.last() == '\t') "" else " "
+    val separator = if (draft.last() == ' ' || draft.last() == '\n' || draft.last() == '\t') "" else " "
     return draft + separator + shown
   }
 

@@ -102,4 +102,12 @@ class SessionSuggestionsTest {
     val density = rule.density
     bubbles.forEach { node -> assertTrue(node.size.height >= with(density) { 48.dp.roundToPx() }) }
   }
+
+  @Test fun domainAliasesDeduplicateToOneBubble() {
+    val meteo = SessionRig.app("dev.pampa.meteo", "Meteo IT", "meteo")
+    val weatherEn = SessionRig.app("dev.pampa.weather", "Weather EN", "weather")
+    val out = SessionSuggestions.build(ScreenContextStore.Snapshot(), listOf(meteo, weatherEn), locked = false)
+    val weatherBubbles = out.filter { it.label == "Che tempo fa?" }
+    assertEquals("N-4: alias dello stesso dominio producono una sola bolla", 1, weatherBubbles.size)
+  }
 }

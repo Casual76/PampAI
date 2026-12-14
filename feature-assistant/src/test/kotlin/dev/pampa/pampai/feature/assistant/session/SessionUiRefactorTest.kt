@@ -132,7 +132,9 @@ class SessionUiRefactorTest {
       assertEquals("$live", expected, shownState())
       val shown = pearls()
       assertEquals("una sola Perla nella finestra ($live)", 1, shown.size)
-      assertEquals(AriaPearlSpec(FluidAriaMarkDefaults.Small, animated = true, announce = shown.single().announce), shown.single())
+      // N-1: `announce` verificato esplicitamente: senza riga di stato nella card la Perla annuncia, con riga di stato no.
+      val cardShowsStatus = live is AssistantState.Working || live is AssistantState.Answering
+      assertEquals(AriaPearlSpec(FluidAriaMarkDefaults.Small, animated = true, announce = !cardShowsStatus), shown.single())
     }
     assertEquals(FluidAriaState.entries.toSet(), cases.map { it.second }.toSet())
   }
@@ -210,5 +212,31 @@ class SessionUiRefactorTest {
       assertEquals(word, 0, rule.onAllNodes(hasText(word, substring = true, ignoreCase = true), useUnmergedTree = true).fetchSemanticsNodes().size)
       assertEquals(word, 0, rule.onAllNodes(hasContentDescription(word, substring = true, ignoreCase = true), useUnmergedTree = true).fetchSemanticsNodes().size)
     }
+  }
+
+  @Test fun sheetGlowLivesInsideTheSheet() {
+    mount()
+    rig.state.value = AssistantState.Listening(0L)
+    advance()
+    // B-3: a tastiera chiusa il fascio sta dentro il foglio (sopra lo sfondo al 92–100 %), mai dietro.
+    val insideSheet = rule.onAllNodes(hasTestTag(SessionOverlayTags.Glow) and hasAnyAncestor(hasTestTag(SessionOverlayTags.Sheet)), useUnmergedTree = true)
+      .fetchSemanticsNodes()
+    assertEquals(1, insideSheet.size)
+    assertEquals(GlowPlace.Sheet, insideSheet.single().config[SessionOverlayTags.GlowPlaceKey])
+  }
+
+  @Test fun openButtonHasSingleTalkBackLabel() {
+    mount()
+    val node = rule.onNodeWithTag(SessionOverlayTags.Open).fetchSemanticsNode()
+    assertEquals(listOf("Continua nell'app"), node.config[SemanticsProperties.ContentDescription])
+    // N-3: nessun testo «Apri» duplicato sul nodo semantico del pulsante.
+    assertTrue(SemanticsProperties.Text !in node.config)
+  }
+
+  @Test fun pearlMutesWhenCardShowsStatus() {
+    mount()
+    rig.state.value = AssistantState.Working("domanda", 1, 2, "thinking", 0, provider)
+    advance()
+    assertEquals(false, pearls().single().announce)
   }
 }

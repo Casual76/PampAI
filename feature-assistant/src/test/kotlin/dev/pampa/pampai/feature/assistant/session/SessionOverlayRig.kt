@@ -62,12 +62,16 @@ internal class SessionRig(
 
   /** Quante volte si e' aperto il microfono della dettatura, e con quale incognito l'ultima. */
   var dictations = 0
+  var promotions = 0
   var lastIncognito: Boolean? = null
   var stops = 0
   var cancels = 0
+  /** N-1: consente di simulare il reset asincrono di `partial` nel runtime vero su `cancelListening`. */
+  var clearPartialOnCancel = true
   private var onResult: ((String) -> Unit)? = null
   private var onNoSpeech: (() -> Unit)? = null
   private var onFailure: ((AssistantFailure) -> Unit)? = null
+  private var onCancelled: (() -> Unit)? = null
 
   val paid = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-a-pagamento")
   val free = ExactModel(ProviderId.OPENROUTER, "fornitore/modello-gratuito:free")
@@ -106,7 +110,7 @@ internal class SessionRig(
     every { runtime.isBusy } answers { state.value.isBusy }
     every { runtime.requestGeneration } returns 0L
     every { runtime.submitIfCurrent(any(), any(), any()) } returns true
-    every { runtime.startDictation(any(), any(), any(), any(), any(), any()) } answers {
+    every { runtime.startDictation(any(), any(), any(), any(), any(), any(), any()) } answers {
       val now = state.value
       if (now.isBusy && now !is AssistantState.Listening && now != AssistantState.Transcribing) {
         false
@@ -116,15 +120,36 @@ internal class SessionRig(
         onResult = arg(3)
         onNoSpeech = arg(4)
         onFailure = arg(5)
+        onCancelled = arg(6)
         state.value = AssistantState.Listening(0L)
         true
       }
     }
+    every { runtime.promoteListeningToDictation(any(), any(), any(), any(), any()) } answers {
+      if (state.value is AssistantState.Listening) {
+        promotions += 1
+        onResult = arg(1)
+        onNoSpeech = arg(2)
+        onFailure = arg(3)
+        onCancelled = arg(4)
+        true
+      } else {
+        false
+      }
+    }
+    every { runtime.cancel() } answers {
+      cancels += 1
+      val prev = state.value
+      if (prev.isBusy) state.value = AssistantState.Cancelled(null, null)
+      if (clearPartialOnCancel) partial.value = null
+      onCancelled?.invoke()
+    }
     every { runtime.cancelListening() } answers {
       cancels += 1
       if (state.value is AssistantState.Listening || state.value == AssistantState.Transcribing) state.value = AssistantState.Idle
-      partial.value = null
+      if (clearPartialOnCancel) partial.value = null
     }
+    every { runtime.selectSessionConversation(any()) } answers { conversation.value = firstArg() }
     every { runtime.stopListening() } answers { stops += 1 }
     every { conversations.observeMessages(any()) } returns flowOf(emptyList())
     every { conversations.observeRuns(any()) } returns flowOf(emptyList())

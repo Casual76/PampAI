@@ -29,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +93,8 @@ object SessionSuggestions {
     val ready = connected
       .filter { it.availability == RemoteAvailability.INSTALLED_OK }
       .sortedWith(compareBy({ it.label.lowercase() }, { it.packageName }))
-      .distinctBy { it.domain.lowercase() }
+      // N-4: deduplica per categoria semantica (es. "meteo" e "weather"), non solo sulla stringa grezza del dominio.
+      .distinctBy { kindOf(it.domain)?.name ?: it.domain.trim().lowercase() }
     val out = mutableListOf<SessionSuggestion>()
     val hasScreen = screen.screenshot != null || screen.windows.any { it.lines.isNotEmpty() }
     val foreground = screen.foregroundPackage
@@ -180,7 +182,10 @@ internal fun SessionSuggestionsRow(
     horizontalArrangement = Arrangement.spacedBy(8.dp),
     verticalAlignment = Alignment.CenterVertically,
   ) {
-    suggestions.forEach { suggestion -> SuggestionBubble(suggestion, onAsk) }
+    suggestions.forEach { suggestion ->
+      // C-5: ogni bolla tiene il proprio stato dell'icona legato all'id.
+      key(suggestion.id) { SuggestionBubble(suggestion, onAsk) }
+    }
   }
 }
 
@@ -215,6 +220,8 @@ private fun SuggestionBubble(suggestion: SessionSuggestion, onAsk: (String) -> U
 private fun SuggestionIcon(suggestion: SessionSuggestion) {
   val context = LocalContext.current
   val icon by produceState<ImageBitmap?>(initialValue = null, suggestion.packageName) {
+    // C-5: azzera sempre la bitmap precedente prima di uscire o ricaricare un nuovo pacchetto.
+    value = null
     val name = suggestion.packageName ?: return@produceState
     value = withContext(Dispatchers.IO) {
       runCatching { context.packageManager.getApplicationIcon(name).toBitmap(IconPx, IconPx).asImageBitmap() }.getOrNull()

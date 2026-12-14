@@ -27,6 +27,7 @@ import dev.antigravity.fluidengine.foundation.ThemeMode
 import dev.antigravity.fluidengine.imelink.FluidVoiceCanvas
 import dev.antigravity.fluidengine.imelink.FluidVoiceCommand
 import dev.antigravity.fluidengine.imelink.FluidVoiceLinkContract
+import dev.antigravity.fluidengine.imelink.fluidNoPersonalizedLearning
 import dev.pampa.pampai.feature.assistant.chat.LINKED_FIELD_TAG
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.verify
@@ -341,5 +342,130 @@ class SessionImeLinkTest {
     rule.onNodeWithTag(SessionSuggestionTags.bubble("app:dev.pampa.weather")).performClick()
     advance()
     verify(exactly = 1) { rig.runtime.submitIfCurrent(match { it.question == "Che tempo fa oggi?" }, any(), false) }
+  }
+
+  @Test fun barStopInTranscribingSendsIdle() {
+    mount()
+    val ic = openField()
+    ic.send(FluidVoiceCommand.Listen)
+    ic.send(FluidVoiceCommand.Stop)
+    rig.state.value = AssistantState.Transcribing
+    advance()
+    assertEquals(listOf("listening", "processing"), states())
+    // B-1: il tasto Stop nel campo durante la trascrizione deve azzerare `dictationActive` e mandare `idle`.
+    rule.onNodeWithTag("aria-final-action").performClick()
+    advance()
+    assertFalse(rig.controller.dictationActive.value)
+    assertEquals(listOf("listening", "processing", "idle"), states())
+  }
+
+  @Test fun listenInTranscribingRepliesAtOnce() {
+    mount()
+    val ic = openField()
+    // B-2 (caso 1): trascrizione di una domanda del pop-up (non dettatura) -> `error(busy)` subito.
+    rig.state.value = AssistantState.Transcribing
+    advance()
+    sent.clear()
+    ic.send(FluidVoiceCommand.Listen)
+    assertEquals(listOf("error"), states())
+    assertEquals("busy", sent.last { it.first == FluidVoiceLinkContract.State }.second!!.getString(FluidVoiceLinkContract.ExtraError))
+
+    // B-2 (caso 2): trascrizione di una dettatura nostra -> `processing` subito (nessun timeout 1 s).
+    rig.state.value = AssistantState.Idle
+    advance()
+    ic.send(FluidVoiceCommand.Listen)
+    rig.state.value = AssistantState.Transcribing
+    advance()
+    sent.clear()
+    ic.send(FluidVoiceCommand.Listen)
+    assertEquals(listOf("processing"), states())
+  }
+
+  @Test fun onHideDuringVoiceSendsIdleSync() {
+    mount()
+    val ic = openField()
+    ic.send(FluidVoiceCommand.Listen)
+    sent.clear()
+    // B-4: `idle` deve partire in modo sincrono dentro `onHide()` (prima di `host.pause()` / `advance()`).
+    rule.runOnIdle { rig.controller.onHide() }
+    assertEquals(listOf("idle"), states())
+    assertFalse(rig.controller.dictationActive.value)
+  }
+
+  @Test fun keyboardStopAfterPopupVoiceWritesDraft() {
+    mount()
+    val ic = openField()
+    // C-1: il pop-up stava gia' ascoltando in modalita' voce -> domanda; `Listen` la promuove a dettatura nel campo.
+    rig.state.value = AssistantState.Listening(0L)
+    advance()
+    ic.send(FluidVoiceCommand.Listen)
+    assertEquals("nessun secondo microfono", 0, rig.dictations)
+    assertEquals("ascolto promosso a dettatura", 1, rig.promotions)
+    ic.send(FluidVoiceCommand.Stop)
+    rig.state.value = AssistantState.Transcribing
+    advance()
+    rig.finishDictation("testo nel campo")
+    advance()
+    assertEquals("Testo nel campo", rig.controller.draft.value)
+    assertEquals("done", states().last())
+    verify(exactly = 0) { rig.runtime.submitIfCurrent(any(), any(), any()) }
+  }
+
+  @Test fun doubleTapLiveWordsCommitsOnlyOnce() {
+    mount()
+    rig.clearPartialOnCancel = false
+    val ic = openField()
+    ic.send(FluidVoiceCommand.Listen)
+    rig.partial.value = "ciao"
+    advance()
+    // C-2: due tocchi rapidi prima che `partial` venga azzerato in modo asincrono scrivono una sola volta.
+    assertTrue(rig.controller.commitLiveDictation())
+    assertFalse(rig.controller.commitLiveDictation())
+    assertEquals("Ciao", rig.controller.draft.value)
+  }
+
+  @Test fun lateLockscreenClearsSessionAndDraft() {
+    mount { rig ->
+      rig.conversation.value = 42L
+      rig.apps.value = listOf(SessionRig.app("dev.pampa.weather", "Fluid Weather", "meteo"))
+      rig.screen.beginShow(hasAssist = true, hasScreenshot = true, source = "assist", lockscreen = false)
+      rig.screen.setScreenshot(Bitmap.createBitmap(4, 4, Bitmap.Config.ARGB_8888))
+    }
+    rig.controller.draft.value = "bozza segreta"
+    assertTrue(rig.controller.attachScreen())
+    advance()
+    // C-6: `onLockscreenShown()` tardiva isola subito conversazione, bozza, allegati e suggerimenti.
+    rig.screen.setLockscreen(true)
+    advance()
+    assertTrue(rig.controller.lockedState.value)
+    assertEquals(null, rig.conversation.value)
+    assertEquals("", rig.controller.draft.value)
+    assertTrue(rig.controller.attachments.value.isEmpty())
+    assertTrue(tagged(SessionSuggestionTags.Row).isEmpty())
+  }
+
+  @Test fun temporaryChatSetsFlagAndDropsCanvas() {
+    mount(imeBottom = 900) { rig -> rig.controller.temporaryChat.value = true }
+    val ic = openField()
+    assertTrue(info.fluidNoPersonalizedLearning())
+    ic.send(FluidVoiceCommand.Listen)
+    ic.send(FluidVoiceCommand.Canvas, FluidVoiceLinkContract.canvasData(FluidVoiceCanvas.available(120, 60)))
+    rig.partial.value = "segreto"
+    advance()
+    // N-2: con `temporaryChat = true` la zona tastiera non e' mai di PampAI (ripiego sopra il campo, 0 fascio sotto).
+    assertEquals(1, tagged(SessionOverlayTags.WordsField).size)
+    assertTrue(tagged(SessionOverlayTags.WordsKeyboard).isEmpty())
+    assertTrue(tagged(SessionOverlayTags.Glow).isEmpty())
+  }
+
+  @Test fun fieldMicDictatesWhenKeyboardOpen() {
+    mount(imeBottom = 900)
+    openField()
+    // N-1: a tastiera aperta toccare il microfono del campo apre la dettatura nel campo, non `startListening`.
+    rule.onNodeWithTag("aria-final-action").performClick()
+    advance()
+    assertEquals(1, rig.dictations)
+    assertEquals(listOf("listening"), states())
+    verify(exactly = 0) { rig.runtime.startListening(any(), any(), any(), any(), any(), any(), any()) }
   }
 }

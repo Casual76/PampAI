@@ -63,7 +63,13 @@ internal class SessionVoiceBridge(private val controller: SessionController) : F
   private fun reply(link: FluidVoiceLink, result: DictationStartResult) {
     when (result) {
       DictationStartResult.Started -> if (link.state != FluidVoiceState.Listening) link.setState(FluidVoiceState.Listening)
-      DictationStartResult.AlreadyListening -> sync(controller.liveState(), controller.dictationActive.value)
+      // B-2: su `AlreadyListening` risponde sempre con lo stato vero (`listening` o `processing`), così la tastiera non
+      // scade mai dopo 1 s (in `Listening` gia' attivo il modulo rimanda lo stato se `setState` non cambia nulla).
+      DictationStartResult.AlreadyListening -> when (controller.liveState()) {
+        is AssistantState.Listening -> if (link.state != FluidVoiceState.Listening) link.setState(FluidVoiceState.Listening)
+        AssistantState.Transcribing -> link.setState(FluidVoiceState.Processing)
+        else -> link.setState(FluidVoiceState.Error, FluidVoiceError.Unavailable)
+      }
       DictationStartResult.MicDenied -> link.setState(FluidVoiceState.Error, FluidVoiceError.MicDenied)
       DictationStartResult.Busy -> link.setState(FluidVoiceState.Error, FluidVoiceError.Busy)
       DictationStartResult.Hidden -> link.setState(FluidVoiceState.Error, FluidVoiceError.Unavailable)
@@ -107,6 +113,17 @@ internal class SessionVoiceBridge(private val controller: SessionController) : F
   /** Il livello della voce verso la tastiera: il modulo lo manda solo in `listening` e al più 20 volte al secondo. */
   fun level(value: Float) {
     link?.sendLevel(value)
+  }
+
+  /**
+   * B-4 · Il pop-up si chiude (`onHide` / dispose) prima che l'IME si stacchi: se eravamo in `listening` o `processing`
+   * manda subito `idle` in modo sincrono, così la tastiera torna ai tasti senza restare bloccata.
+   */
+  fun onSessionClosing() {
+    val current = link ?: return
+    if (current.state == FluidVoiceState.Listening || current.state == FluidVoiceState.Processing) {
+      current.setState(FluidVoiceState.Idle)
+    }
   }
 }
 
