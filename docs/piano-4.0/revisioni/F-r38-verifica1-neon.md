@@ -1,10 +1,10 @@
 # Verifica indipendente 1 (Neon) · Adozione Fluid Engine 4.0 · R38 RC (`2f13ea06`) in PampAI
 
-> **Data:** 14/12/2026  
-> **Worktree:** `D:\t3-worktrees\pampai\f12-r38` (ramo `f12/r38-adozione`)  
-> **Delta esaminato:** `c3098ae0..d1f1e20a` (`HEAD` = `d1f1e20a4095a5e7142bf410a4428f05314d3ea7`)  
-> **Sottomodulo `engine/`:** `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45` (tree `504fbdb61e2add3c141e98788df1ff5f4fe095f9`)  
-> **Riferimenti:** `docs/piano-4.0/F-r38-brief.md`, `docs/piano-4.0/piano.md`, sorgenti reali R38 in `engine/`  
+> **Data:** 14/12/2026
+> **Worktree:** `D:\t3-worktrees\pampai\f12-r38` (ramo `f12/r38-adozione`)
+> **Delta esaminato:** `c3098ae0..d1f1e20a` (`HEAD` = `d1f1e20a4095a5e7142bf410a4428f05314d3ea7`)
+> **Sottomodulo `engine/`:** `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45` (tree `504fbdb61e2add3c141e98788df1ff5f4fe095f9`)
+> **Riferimenti:** `docs/piano-4.0/F-r38-brief.md`, `docs/piano-4.0/piano.md`, sorgenti reali R38 in `engine/`
 > **Modalità:** sola lettura su codice e test · **Gradle NV · dispositivo NV**
 
 ---
