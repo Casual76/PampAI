@@ -15,25 +15,27 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.isImeVisible
+import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,21 +50,26 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.takeOrElse
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -75,10 +82,9 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerAction
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerPill
-import dev.antigravity.fluidengine.aiui.chat.FluidComposerState
 import dev.antigravity.fluidengine.aiui.chat.FluidComposerVoiceLine
-import dev.antigravity.fluidengine.aiui.chat.fluidAssistantField
 import dev.antigravity.fluidengine.aiui.chat.fluidComposerAction
+import dev.antigravity.fluidengine.aiui.chat.rememberFluidListeningGlow
 import dev.antigravity.fluidengine.editor.FluidEditorSource
 import dev.antigravity.fluidengine.editor.FluidImageEditor
 import dev.antigravity.fluidengine.editor.FluidImageEditorState
@@ -93,19 +99,16 @@ import dev.antigravity.fluidengine.media.rememberFluidAttachmentPanelState
 import dev.antigravity.fluidengine.scan.FluidScanDocumentContract
 import dev.antigravity.fluidengine.scan.FluidScanOutput
 import dev.antigravity.fluidengine.scan.FluidScanRequest
-import dev.antigravity.fluidengine.ui.fluid.FluidCapsuleAction
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidPasteButton
 import dev.antigravity.fluidengine.ui.fluid.FluidPasteKind
 import dev.antigravity.fluidengine.ui.fluid.FluidPasted
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
-import dev.antigravity.fluidengine.ui.fluid.FluidSearchFieldDefaults
-import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
+import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.composer.FluidComposerAttachment
 import dev.antigravity.fluidengine.ui.fluid.composer.FluidComposerAttachmentStyle
-import dev.antigravity.fluidengine.ui.fluid.icons.Add
-import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidPasteOffer
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.chat.ComposerActionKind
@@ -113,6 +116,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import java.io.File
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
@@ -133,19 +137,10 @@ import kotlinx.coroutines.withTimeoutOrNull
  *
  * La bozza segue la pagina anche quando dalla cronologia si apre una terza schermata.
  * Di una modifica si salvano solo gli id, senza duplicare il messaggio o gli allegati.
- *
- * F12.pampai.6c · Il testo vive nell'[input] dell'engine (`FluidComposerState`), quello che legge e scrive il campo
- * `fluidAssistantField`: [text] e' lo stesso valore.
  */
 @Stable
 internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
-  /** Il testo del campo dell'engine. */
-  val input = FluidComposerState(text)
-
-  var text: String
-    get() = input.text
-    set(value) { input.text = value }
-
+  var text by mutableStateOf(text)
   /** R11: la provenienza della bozza (`app` o `share`), salvata insieme al testo nel Saver. */
   var source by mutableStateOf(source)
   data class Edit(val conversationId: Long, val messageId: Long) {
@@ -181,7 +176,7 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     if (source == SOURCE_SHARE) this.source = SOURCE_SHARE
   }
 
-  /** F12.pampai.6c · Un link incollato col tasto del campo: in coda alla bozza, sulla stessa riga. */
+  /** F12.pampai.6c · Un link incollato col tasto del vassoio: in coda alla bozza, sulla stessa riga. */
   fun appendLink(url: String) {
     text = if (text.isBlank()) url else text.trimEnd() + " " + url
   }
@@ -237,7 +232,7 @@ internal data class ComposerModel(
 
 /**
  * I flussi che il composer legge da se', ciascuno nel posto piu' piccolo possibile: il microfono
- * nel disegno dell'alone, le parole parziali nella riga della voce, gli esiti dell'ascolto in
+ * nel loop di frame dell'alone, le parole parziali nella riga della voce, gli esiti dell'ascolto in
  * un effetto legato al ciclo di vita. Nessuno ricompone la pagina.
  */
 @Stable
@@ -277,128 +272,97 @@ internal class ComposerActions(
   val onNotice: (String) -> Unit = {},
 )
 
-/**
- * F12.pampai.6c · Dove sta il campo, in coordinate della radice: la pagina ci posa sopra la pillola ↓ e la riga delle
- * azioni che si apre sotto. Letto in misura e in disegno, non ricompone la pagina.
- */
-@Stable
-internal class ChatFieldMetrics {
-  /** Il bordo alto del vetro del campo (circa), o +infinito finche' non e' misurato. */
-  var top by mutableFloatStateOf(Float.POSITIVE_INFINITY)
-    internal set
-
-  /** Il vetro del campo (circa: il vassoio, il «+» e l'anello), per i pannelli che nascono dal campo. */
-  var bounds by mutableStateOf<Rect?>(null)
-    internal set
-
-  /**
-   * Il fondo del velo della barra in alto (`FluidScreenDefaults.topOverlayInset`), letto **dentro** la schermata (nel suo
-   * `overlay`, con [readVeil]): fuori dalla schermata il velo non c'e'. Finche' non arriva, quello letto dal campo.
-   */
-  var veilBottom by mutableStateOf(androidx.compose.ui.unit.Dp.Unspecified)
-    internal set
-
-  /** Le righe che il campo chiede all'engine (`maxLines`): lo leggono le prove. */
-  var lines by mutableIntStateOf(COMPOSER_MAX_LINES)
-    internal set
-}
-
-/** F12.pampai.6c · Da chiamare nell'`overlay` della schermata del campo: il fondo del suo velo per le righe del campo. */
-@Composable
-internal fun ChatFieldMetrics.readVeil() {
-  val veil = FluidScreenDefaults.topOverlayInset()
-  androidx.compose.runtime.SideEffect { if (veilBottom != veil) veilBottom = veil }
-}
-
 /** Le sorgenti delle altre app per il «+» (MyCloud Gallery quando espone il contratto, stessa firma). */
 internal val DefaultMediaSources: suspend (Context) -> List<FluidMediaSource> = { context -> FluidMediaSources.discover(context) }
 
 /**
- * Il campo di Aria (F12.pampai.6c): il campo dell'engine `fluidAssistantField` dentro `FluidScreen(search = …)`, che a
- * riposo e' una riga e cresce sopra la tastiera; col «+» del pannello allegati di `engine-media` al posto della tastiera
- * ([FluidAttachmentPanelHost]); l'anello del contesto nello slot prima del tasto finale (P-70, `beforeTrailing`); il
- * modello resta nella barra in alto (§ 3.4).
- *
- * Il campo e' sempre usabile. Senza chiavi rispondono i comandi rapidi ("timer di 10 minuti"), che girano sul telefono; il
- * resto finisce nella risposta "nessuna chiave", con la pillola che porta alle impostazioni (G6). Mentre Aria lavora si
- * scrive e si manda lo stesso: la domanda va in coda e parte quando ha finito; il tasto a destra resta lo stop.
- *
- * Dentro il vassoio sopra il testo: «Aggiungi una chiave» o «Aria è spenta», «Modifico il messaggio», la pillola «Cerca sul
- * web» (C7), il plugin, il tasto incolla (`FluidPasteButton`, solo con un'immagine o un link negli appunti) e gli
- * allegati con l'anteprima: una foto si ritaglia toccandola (P-06), e mentre arriva mostra la consegna animata (P-07).
- *
- * [screen] e' la pagina: riceve la [FluidSearchSpec] del campo da passare a `FluidScreen(search = …)`.
- *
- * @param mediaSources le sorgenti delle altre app, cercate la prima volta che si apre il «+».
- * @param metrics dove scrivere il posto del campo.
+ * F12.pampai.6c («ibrido pulito») · Il «+» della chat: lo stato del pannello di `engine-media` che sta al posto della
+ * tastiera ([ChatPlusHost], attorno alla schermata) e cio' che il pannello e il [Composer] si passano: le foto che stanno
+ * arrivando (P-07, [deliveries]) e la strada per allegare con l'esito ([attach]). Il «+» del composer apre e chiude
+ * [panel]; [panelFocus] e' il primo posto del pannello per Tab.
  */
-@Composable
-internal fun ChatField(
-  state: ChatUiState,
-  composer: ComposerState,
-  model: ComposerModel = ComposerModel(),
-  feeds: ComposerFeeds = remember { ComposerFeeds() },
-  actions: ComposerActions = remember { ComposerActions() },
-  mediaSources: suspend (Context) -> List<FluidMediaSource> = DefaultMediaSources,
-  metrics: ChatFieldMetrics = remember { ChatFieldMetrics() },
-  panel: FluidAttachmentPanelState = rememberFluidAttachmentPanelState(),
-  screen: @Composable (FluidSearchSpec) -> Unit,
+@Stable
+internal class ChatPlus internal constructor(
+  val panel: FluidAttachmentPanelState,
+  private val context: Context,
+  private val scope: CoroutineScope,
+  private val attachNow: State<suspend (Uri) -> Boolean>,
 ) {
-  val context = LocalContext.current
-  val scope = rememberCoroutineScope()
-  val editing = composer.editing
-  val busy = state.anyBusy
-  val listening = state.live is AssistantState.Listening
-  val transcribing = state.live is AssistantState.Transcribing
-  // La riga della voce (e l'alone) ci sono anche mentre trascrive: per il tasto a destra e' ancora
-  // "ascolto", e un tocco ferma la trascrizione come prima (la risposta e' di `onStop`, non di `onStopVoice`).
-  val voiceActive = listening || transcribing
-  // L'apertura del campo (col fuoco e la tastiera) la tiene la chat: il silenzio iniziale della voce lo apre.
-  var active by rememberSaveable { mutableStateOf(false) }
-  // Il silenzio iniziale: la barra e' gia' tornata testo, qui si apre il campo. Solo con la chat davanti (STARTED): prima
-  // l'effetto restava in ascolto anche con l'app dietro, e un silenzio nella sessione apriva il campo dell'app nascosta.
-  val lifecycle = LocalLifecycleOwner.current.lifecycle
-  LaunchedEffect(lifecycle, feeds.voiceEvents) {
-    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      feeds.voiceEvents.collect { if (it is VoiceEvent.InitialSilence) active = true }
+  /** P-07: le foto che stanno arrivando (lettura, riduzione, consegna), con la miniatura che si scioglie. */
+  val deliveries = mutableStateListOf<FieldDelivery>()
+
+  /** Verifica 1 (chat, rilievo 5): Tab dal «+» aperto entra nel pannello invece di saltarlo fino alla fine. */
+  val panelFocus = FocusRequester()
+
+  /** Vero quando un [ChatPlusHost] mostra il pannello: senza host [panelFocus] non ha dove andare. */
+  internal var hosted by mutableStateOf(false)
+
+  /** Allega [uri]; una foto mostra la sua consegna nel vassoio finche' non arriva l'esito. */
+  fun attach(uri: Uri) {
+    val delivery = FieldDelivery(uri, image = isImage(context, uri))
+    if (delivery.image) deliveries += delivery
+    scope.launch {
+      val ok = runCatching { attachNow.value(uri) }.getOrDefault(false)
+      delivery.state.finish(ok)
+      if (!delivery.image) deliveries -= delivery
     }
   }
-  // R11: la bozza vuota e senza allegati torna «app», come col campo di prima (il campo dell'engine scrive il testo da se').
-  val attachmentsEmpty by rememberUpdatedState(state.attachments.isEmpty())
-  LaunchedEffect(composer) {
-    snapshotFlow { composer.text }.collect { if (it.isEmpty() && attachmentsEmpty) composer.source = ComposerState.SOURCE_APP }
-  }
+}
 
-  // Il pannello e il contesto sono della chat aperta: se cambia (una notifica, «Ultima»), si chiudono.
-  // F6b1, giro 2, punto 8: la chat nuova che riceve il suo id al primo invio e' la stessa chat.
+/** Il «+» della chat, col pannello chiuso di serie (resta alla rotazione). */
+@Composable
+internal fun rememberChatPlus(
+  actions: ComposerActions,
+  panel: FluidAttachmentPanelState = rememberFluidAttachmentPanelState(),
+): ChatPlus {
+  val context = LocalContext.current
+  val scope = rememberCoroutineScope()
+  val attach = rememberUpdatedState(actions.attach)
+  return remember(panel, context, scope) { ChatPlus(panel, context, scope, attach) }
+}
+
+/**
+ * F12.pampai.6c («ibrido pulito») · Il posto del pannello del «+» ([PlusPanel]): `FluidAttachmentPanelHost` attorno alla
+ * pagina della chat ([content], la `FluidScreen` col [Composer] nel suo `overlay`). Il pannello sta **al posto della
+ * tastiera e alla sua altezza**: l'host accorcia la pagina di quanto riserva e ne consuma gli inset in fondo, cosi' il
+ * composer (`navigationBarsPadding`, `imePadding`, [ariaBottomClearance]) si posa subito sopra il pannello senza contare
+ * due volte la barra di sistema o la tastiera.
+ *
+ * Qui stanno le fonti (fotocamera col permesso al tocco, Photo Picker, file, scanner, la sorgente di un'altra app cercata la
+ * prima volta che si apre) e la pagina del pannello. Il pannello e' della chat aperta: se cambia (una notifica, «Ultima»),
+ * si chiude; la chat nuova che riceve il suo id al primo invio e' la stessa chat (F6b1, giro 2, punto 8).
+ */
+@Composable
+internal fun ChatPlusHost(
+  plus: ChatPlus,
+  state: ChatUiState,
+  model: ComposerModel,
+  actions: ComposerActions,
+  modifier: Modifier = Modifier,
+  mediaSources: suspend (Context) -> List<FluidMediaSource> = DefaultMediaSources,
+  content: @Composable () -> Unit,
+) {
+  val context = LocalContext.current
+  val panel = plus.panel
+  androidx.compose.runtime.DisposableEffect(plus) {
+    plus.hosted = true
+    onDispose { plus.hosted = false }
+  }
   val chatSwitch = remember { ChatSwitch() }
   val chatKey = chatSwitch.keyFor(state.conversation?.id)
   val firstKey = remember { chatKey }
   LaunchedEffect(chatKey) { if (chatKey != firstKey) panel.close() }
-  var page by remember(composer, chatKey) { mutableStateOf(PlusPage.Main) }
+  var page by remember(chatKey) { mutableStateOf(PlusPage.Main) }
   LaunchedEffect(panel.isOpen) { if (!panel.isOpen) page = PlusPage.Main }
 
-  // P-07: le foto che stanno arrivando (lettura, riduzione, consegna), con la miniatura che si scioglie.
-  val deliveries = remember { mutableStateListOf<FieldDelivery>() }
-  val attachTracked: (Uri) -> Unit = remember(actions, context) {
-    { uri ->
-      val delivery = FieldDelivery(uri, image = isImage(context, uri))
-      if (delivery.image) deliveries += delivery
-      scope.launch {
-        val ok = runCatching { actions.attach(uri) }.getOrDefault(false)
-        delivery.state.finish(ok)
-        if (!delivery.image) deliveries -= delivery
-      }
-    }
-  }
-  val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris -> uris.forEach(attachTracked) }
-  val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach(attachTracked) }
+  val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris -> uris.forEach(plus::attach) }
+  val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach(plus::attach) }
   // La foto intera, non l'anteprima: il file lo riempie l'app della fotocamera e poi passa dalla via degli allegati, che la
   // rimpicciolisce. Con CAMERA dichiarato (lo scanner) Android chiede il permesso anche per ACTION_IMAGE_CAPTURE.
   var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
   val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
     val uri = cameraUri
-    if (saved && uri != null) attachTracked(uri)
+    if (saved && uri != null) plus.attach(uri)
     cameraUri = null
   }
   val openCamera: () -> Unit = {
@@ -407,14 +371,7 @@ internal fun ChatField(
   val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) openCamera() else actions.onNotice(CAMERA_DENIED)
   }
-  val scanner = rememberLauncherForActivityResult(FluidScanDocumentContract()) { result -> result?.pdf?.let(attachTracked) }
-  val micLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-    if (granted) actions.onVoice() else actions.onMicDenied()
-  }
-  // PA-04: il permesso del microfono lo chiede PampAI, col suo «no» ([ComposerActions.onMicDenied]).
-  val requestVoice: () -> Unit = {
-    if (Microphone.granted(context)) actions.onVoice() else micLauncher.launch(Manifest.permission.RECORD_AUDIO)
-  }
+  val scanner = rememberLauncherForActivityResult(FluidScanDocumentContract()) { result -> result?.pdf?.let(plus::attach) }
 
   // Le sorgenti delle altre app (Gallery): cercate la prima volta che si apre il «+», fuori dal filo principale.
   var remote by remember { mutableStateOf<List<FluidMediaSource>?>(null) }
@@ -422,198 +379,9 @@ internal fun ChatField(
     if (panel.isOpen && remote == null) remote = runCatching { mediaSources(context) }.getOrDefault(emptyList())
   }
 
-  // P-06: la foto allegata che si sta ritagliando (la sua posizione nel vassoio).
-  var cropping by remember { mutableStateOf<Int?>(null) }
-
-  // C7 · Il suggerimento della prima volta: una pillola discreta che presenta «Cosa vuoi fare» nel «+». Si segna come visto
-  // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
-  var hintVisible by rememberSaveable { mutableStateOf(false) }
-  LaunchedEffect(model.actionsHintSeen) {
-    if (!model.actionsHintSeen) {
-      hintVisible = true
-      actions.onActionsHintShown()
-    }
-  }
-
-  // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve `onSend`), e il campo si
-  // svuota solo se e' partita o in coda davvero.
-  var preparingSend by remember { mutableStateOf(false) }
-  var preparation by remember { mutableStateOf<Job?>(null) }
-  // F12.pampai.6b2 (D-H): dopo un invio partito il tasto resta Stop finche' la chat non vede Aria al lavoro, al piu'
-  // SENT_HOLD_MS. Uno Stop toccato intanto ferma la domanda appena partita, come lo Stop di sempre.
-  var sentHold by remember { mutableStateOf(false) }
-  var sentLive by remember { mutableStateOf<AssistantState?>(null) }
-  // Verifica 1 (chat, rilievo 7): un secondo tocco abituale sullo Stop comparso al posto di Invio non annulla la domanda.
-  val sentAt = remember { longArrayOf(Long.MIN_VALUE / 2) }
-  LaunchedEffect(sentHold, busy, state.live) {
-    if (!sentHold) return@LaunchedEffect
-    if (busy || state.live != sentLive) {
-      sentHold = false
-      return@LaunchedEffect
-    }
-    kotlinx.coroutines.delay(SENT_HOLD_MS)
-    sentHold = false
-  }
-  fun submit() {
-    val submittedText = composer.text
-    val query = submittedText.trim()
-    if (query.isEmpty() && state.attachments.isEmpty()) return
-    if (preparingSend || model.preparingVoice) return
-    preparingSend = true
-    sentAt[0] = android.os.SystemClock.uptimeMillis()
-    val liveAtSend = state.live
-    panel.close()
-    hintVisible = false
-    preparation = scope.launch {
-      try {
-        val accepted = actions.onSend(query)
-        if (accepted) { sentLive = liveAtSend; sentHold = true }
-        if (accepted && composer.text == submittedText) composer.sent()
-      } finally { preparingSend = false; preparation = null }
-    }
-  }
-  val stop: () -> Unit = {
-    if (android.os.SystemClock.uptimeMillis() - sentAt[0] >= STOP_GUARD_MS) {
-      if (preparingSend) preparation?.cancel() else actions.onStop()
-    }
-  }
-
-  // La strada per le impostazioni resta in vista quando serve (G6): senza chiavi e con Aria spenta.
-  val settingsPill = when {
-    !state.hasKeys -> "Aggiungi una chiave"
-    state.blockedByConsent -> "Aria è spenta: accendila"
-    else -> null
-  }
-  val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
-  val pasteImage = rememberFluidPasteOffer(FluidPasteKind.Image)
-  val pasteLink = rememberFluidPasteOffer(FluidPasteKind.Link)
-  val preparing = preparingSend || model.preparingVoice
-  val hasPills = hintVisible || preparing || editing != null || state.attachments.isNotEmpty() || deliveries.isNotEmpty() ||
-    chosenPlugin != null || settingsPill != null || model.webSearch || pasteImage.available || pasteLink.available
-  val hasInput = composer.text.isNotBlank() || state.attachments.isNotEmpty()
-
-  // Le righe del campo: tutte sotto il velo della barra (giro 3, punti 1 e 2), fra 1 e COMPOSER_MAX_LINES.
-  val density = LocalDensity.current
-  val ownVeil = FluidScreenDefaults.topOverlayInset()
-  val veilBottom = metrics.veilBottom.takeIf { it != androidx.compose.ui.unit.Dp.Unspecified } ?: ownVeil
-  val fieldLine = MaterialTheme.typography.bodyLarge.lineHeight
-  var pillsHeight by remember { mutableIntStateOf(0) }
-  var plusRect by remember { mutableStateOf<Rect?>(null) }
-  var trayRect by remember { mutableStateOf<Rect?>(null) }
-  var ringRect by remember { mutableStateOf<Rect?>(null) }
-  val fieldLines by remember(density, veilBottom, fieldLine) {
-    derivedStateOf {
-      with(density) {
-        fieldLinesBelowVeil(
-          composerBottom = plusRect?.bottom?.plus(FIELD_EDGE.toPx()),
-          veilBottom = veilBottom.toPx(),
-          pills = pillsHeight.toFloat(),
-          fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
-          line = if (fieldLine.isSp) fieldLine.toPx() else 0f,
-        )
-      }
-    }
-  }
-  androidx.compose.runtime.SideEffect { if (metrics.lines != fieldLines) metrics.lines = fieldLines }
-  val edge = with(density) { FIELD_EDGE.toPx() }
-  LaunchedEffect(metrics, edge) {
-    snapshotFlow { listOfNotNull(trayRect, plusRect, ringRect) }.collect { parts ->
-      if (parts.isEmpty()) return@collect
-      val box = parts.reduce { a, b -> Rect(minOf(a.left, b.left), minOf(a.top, b.top), maxOf(a.right, b.right), maxOf(a.bottom, b.bottom)) }
-      val glass = Rect(box.left - edge, box.top - edge, box.right + edge, box.bottom + edge)
-      metrics.bounds = glass
-      metrics.top = glass.top
-    }
-  }
-  val openWithRoom = rememberOpenWithRoom { metrics.bounds }
-
-  val reduced = LocalFluidMotionPolicy.current.reducedMotion
-  val spec = fluidAssistantField(
-    state = composer.input,
-    action = if (preparing || (sentHold && !busy && !hasInput)) FluidComposerAction.Stop
-      else fluidComposerAction(hasInput = hasInput, busy = busy, listening = voiceActive, speaking = model.speaking),
-    onSend = { submit() },
-    onStop = stop,
-    onVoice = requestVoice,
-    // Trascrivendo, il tasto "ferma" e' lo stop della domanda (come prima), non la fine dell'ascolto.
-    onStopListening = { if (transcribing) actions.onStop() else actions.onStopVoice() },
-    onMute = actions.onStopSpeaking,
-    prompt = when {
-      editing != null -> AriaChatStrings.composerEditing
-      // Si scrive anche mentre Aria risponde: la prossima domanda si prepara leggendo questa, e con Invio va in coda.
-      busy -> AriaChatStrings.composerBusyPlaceholder
-      else -> AriaChatStrings.composerPlaceholder
-    },
-    strings = AriaChatStrings,
-    leading = {
-      val angle by animateFloatAsState(
-        if (panel.isOpen) 45f else 0f, animationSpec = if (reduced) snap() else FluidMotion.snappy(), label = "Allegati",
-      )
-      // A pannello aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
-      val label = if (panel.isOpen) PLUS_CLOSE_LABEL else PLUS_LABEL
-      FluidCapsuleAction(
-        FluidIcons.Add, label,
-        onClick = { if (panel.isOpen) panel.close() else { hintVisible = false; panel.open() } },
-        modifier = Modifier.testTag(PLUS_TAG).onGloballyPositioned { plusRect = it.boundsInRoot() }
-          .graphicsLayer { rotationZ = angle },
-        size = FluidSearchFieldDefaults.ActionSize,
-      )
-    },
-    pills = if (!hasPills) null else ({
-      // Una fila sola dentro il vassoio dell'engine (che la fa scorrere): la sua misura dice quanto e' alto il vassoio.
-      androidx.compose.foundation.layout.Row(
-        Modifier.onSizeChanged { pillsHeight = it.height + with(density) { TRAY_GAP.roundToPx() } }
-          .onGloballyPositioned { trayRect = it.boundsInRoot() },
-        horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-      ) {
-      DisposableEffect(Unit) { onDispose { pillsHeight = 0; trayRect = null } }
-      if (hintVisible) FluidComposerPill(Icons.Rounded.Lightbulb, ACTIONS_HINT,
-        removeDescription = "Togli il suggerimento", onClick = { hintVisible = false }, modifier = Modifier.testTag(ACTIONS_HINT_TAG))
-      if (preparing) Text("Preparo la richiesta…", style = MaterialTheme.typography.labelMedium,
-        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-      settingsPill?.let { FluidComposerPill(Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
-      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
-      if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
-        removeDescription = "Togli «${ComposerActionKind.WebSearch.pillLabel}»", onClick = { actions.onWebSearch(false) },
-        modifier = Modifier.testTag(WEB_PILL_TAG))
-      chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
-      if (pasteImage.available) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
-        if (pasted is FluidPasted.Image) attachTracked(pasted.uri)
-      }, label = "Incolla l'immagine", modifier = Modifier.testTag(PASTE_IMAGE_TAG))
-      if (pasteLink.available) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
-        if (pasted is FluidPasted.Link) composer.appendLink(pasted.url)
-      }, label = "Incolla il link", modifier = Modifier.testTag(PASTE_LINK_TAG))
-      deliveries.forEach { delivery -> DeliveryTile(delivery) { deliveries -= delivery } }
-      state.attachments.forEachIndexed { index, attachment ->
-        AttachmentTile(attachment, onRemove = { actions.onRemoveAttachment(index) },
-          onOpen = if (attachment.kind == AttachmentKind.IMAGE) ({ cropping = index }) else null)
-      }
-      }
-    }),
-    voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { feeds.micLevel.value.level }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
-    voiceActive = voiceActive,
-    level = { feeds.micLevel.value.level },
-    // Il fondo resta neutro a riposo e mentre Aria scrive (aria-minimale): l'alone c'e' solo per la voce.
-    halo = voiceActive,
-    maxLines = fieldLines,
-    requestMicPermission = false,
-    active = active,
-    onActiveChange = { active = it },
-    beforeTrailing = contextForRing(state)?.let { context ->
-      {
-        // P-70: l'anello ha il suo bersaglio da 48 dp prima del tasto finale; non invia e la bozza resta.
-        Box(Modifier.onGloballyPositioned { ringRect = it.boundsInRoot() }) {
-          DisposableEffect(Unit) { onDispose { ringRect = null } }
-          ContextRing(context, composer = { metrics.bounds }, resetKey = chatKey, openWithRoom = openWithRoom)
-        }
-      }
-    },
-  )
-
   FluidAttachmentPanelHost(
     state = panel,
-    modifier = Modifier.fillMaxSize(),
+    modifier = modifier.fillMaxSize(),
     panel = {
       PlusPanel(
         page = page,
@@ -621,6 +389,7 @@ internal fun ChatField(
         isNew = state.isNew,
         attached = state.attachments.map { it.name },
         remote = remote.orEmpty(),
+        firstFocus = plus.panelFocus,
         onPage = { page = it },
         onCamera = {
           panel.close()
@@ -639,7 +408,7 @@ internal fun ChatField(
           panel.close()
           runCatching { scanner.launch(FluidScanRequest(output = FluidScanOutput.Pdf)) }
         },
-        onRemoteMedia = { picked -> attachTracked(picked.uri) },
+        onRemoteMedia = { picked -> plus.attach(picked.uri) },
         onAction = { kind ->
           when (kind) {
             ComposerActionKind.WebSearch -> actions.onWebSearch(true)
@@ -652,9 +421,264 @@ internal fun ChatField(
         onPlugin = { id -> panel.close(); actions.onPlugin(id) },
       )
     },
-  ) {
-    screen(spec)
+    content = content,
+  )
+}
+
+/**
+ * Il campo di Aria. Una sola riga a riposo, più le eventuali pillole per allegati, plugin,
+ * modifica in corso o configurazione. Il modello si sceglie dalla barra in alto.
+ *
+ * Il campo e' sempre usabile. Senza chiavi rispondono i comandi rapidi ("timer di 10 minuti"), che
+ * girano sul telefono; il resto finisce nella risposta "nessuna chiave", con la pillola che porta
+ * alle impostazioni. Mentre Aria lavora si scrive e si manda lo stesso: la domanda va in coda e
+ * parte quando ha finito (accanto all'invio resta lo stop).
+ *
+ * F12.pampai.6c («ibrido pulito») · Il «+» (il suo tasto di vetro, fuori dalla capsula) apre e chiude il pannello di
+ * `engine-media` al posto della tastiera ([plus], ospitato da [ChatPlusHost] attorno alla pagina). Nel vassoio sopra il
+ * campo: «Aggiungi una chiave» o «Aria è spenta» (G6), «Modifico il messaggio», la pillola «Cerca sul web» (C7), il
+ * suggerimento della prima volta, il plugin, il tasto incolla (`FluidPasteButton`, solo con un'immagine o un link negli
+ * appunti) e gli allegati con l'anteprima: una foto si ritaglia toccandola (P-06), e mentre arriva mostra la consegna
+ * animata (P-07). L'anello del contesto sta nella capsula subito prima di Invio o del microfono.
+ *
+ * @param resampleIntervalMillis ogni quanto, al massimo, la capsula rifa' la propria cattura; zero
+ *   e' "quando serve". Sopra un fondale animato lo alza chi anima il fondale.
+ * @param plus il «+» della chat; di serie uno suo, senza pannello da mostrare (le prove del solo composer).
+ */
+@Composable
+internal fun Composer(
+  backdrop: GlassBackdropState,
+  state: ChatUiState,
+  composer: ComposerState,
+  model: ComposerModel = ComposerModel(),
+  feeds: ComposerFeeds = remember { ComposerFeeds() },
+  actions: ComposerActions = remember { ComposerActions() },
+  resampleIntervalMillis: Long = 0L,
+  plus: ChatPlus = rememberChatPlus(actions),
+) {
+  val text = composer.text
+  val editing = composer.editing
+  val busy = state.anyBusy
+  val listening = state.live is AssistantState.Listening
+  val transcribing = state.live is AssistantState.Transcribing
+  // La riga della voce (e l'alone) ci sono anche mentre trascrive: per il tasto a destra e' ancora
+  // "ascolto", e un tocco ferma la trascrizione come prima (la risposta e' di `onStop`, non di `onStopVoice`).
+  val voiceActive = listening || transcribing
+  val glow = rememberFluidListeningGlow(listening = listening, transcribing = transcribing, level = { feeds.micLevel.value.level })
+  val focus = remember { FocusRequester() }
+  // Il silenzio iniziale: la barra e' gia' tornata testo, qui si mette il cursore nel campo. Solo
+  // con la chat davanti (STARTED): prima l'effetto restava in ascolto anche con l'app dietro, e un
+  // silenzio nella sessione del tasto di accensione dava il fuoco al campo dell'app nascosta.
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  LaunchedEffect(lifecycle, feeds.voiceEvents) {
+    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+      feeds.voiceEvents.collect { if (it is VoiceEvent.InitialSilence) runCatching { focus.requestFocus() } }
+    }
   }
+  // Il pannello del contesto e' della chat aperta: se cambia (una notifica, «Ultima»), si chiude (il pannello del «+» lo
+  // chiude il suo host). F6b1, giro 2, punto 8: la chat nuova che riceve il suo id al primo invio e' la stessa chat.
+  val chatSwitch = remember { ChatSwitch() }
+  val chatKey = chatSwitch.keyFor(state.conversation?.id)
+  val panel = plus.panel
+  var composerRect by remember { mutableStateOf<Rect?>(null) }
+  // F6b1, giro 2, punto 3 (D-B, catture 56 e 57): in orizzontale con la tastiera il campo cresceva sotto la barra in alto.
+  // Le righe si contano dal fondo del composer (che sta sopra la tastiera e non dipende dalle righe); il resto della bozza
+  // scorre dentro il campo. F6b1, giro 3, punti 1 e 2: il riferimento e' il fondo del velo della barra. Il composer sta
+  // nell'overlay, che si disegna sotto il velo, e sotto il velo il testo non si legge. Le pillole sopra il campo contano:
+  // se non c'e' posto, il campo perde righe e le pillole restano.
+  val density = LocalDensity.current
+  val veilBottom = FluidScreenDefaults.topOverlayInset()
+  val fieldLine = MaterialTheme.typography.bodyLarge.lineHeight
+  var pillsHeight by remember { mutableIntStateOf(0) }
+  val fieldLines by remember(density, veilBottom, fieldLine) {
+    derivedStateOf {
+      with(density) {
+        fieldLinesBelowVeil(
+          composerBottom = composerRect?.bottom,
+          veilBottom = veilBottom.toPx(),
+          pills = pillsHeight.toFloat(),
+          fieldPadding = FIELD_VERTICAL_PADDING.toPx(),
+          line = if (fieldLine.isSp) fieldLine.toPx() else 0f,
+        )
+      }
+    }
+  }
+  val openWithRoom = rememberOpenWithRoom { composerRect }
+  // Giro 3, punto 5 (verifica 3, rilievo 6) · Un pannello alla volta: l'anello che apre il contesto chiude il pannello del «+».
+  val openRing: (open: () -> Unit) -> Unit = remember(openWithRoom, panel) { { open -> panel.close(); openWithRoom(open) } }
+  val chosenPlugin = model.plugins.firstOrNull { it.id == model.plugin }
+
+  // C7 · Il suggerimento della prima volta: una pillola discreta che presenta «Cosa vuoi fare» nel «+». Si segna come visto
+  // appena compare, e resta finche' non si apre il «+», non lo si toglie o non parte una domanda.
+  var hintVisible by rememberSaveable { mutableStateOf(false) }
+  LaunchedEffect(model.actionsHintSeen) {
+    if (!model.actionsHintSeen) {
+      hintVisible = true
+      actions.onActionsHintShown()
+    }
+  }
+  LaunchedEffect(panel.isOpen) { if (panel.isOpen) hintVisible = false }
+
+  // P-06: la foto allegata che si sta ritagliando (la sua posizione nel vassoio).
+  var cropping by remember { mutableStateOf<Int?>(null) }
+
+  // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
+  // `onSend`), e il campo si svuota solo se e' partita o in coda davvero.
+  val sendScope = rememberCoroutineScope()
+  var preparingSend by remember { mutableStateOf(false) }
+  var preparation by remember { mutableStateOf<Job?>(null) }
+  // F12.pampai.6b2 (D-H del collaudo del giro 3): fra la fine della preparazione e il primo stato al lavoro che arriva alla chat
+  // passano alcuni fotogrammi, e il tasto tornava microfono per circa 300 ms (Stop, microfono, Stop). Dopo un invio partito il
+  // tasto resta Stop finche' la chat non vede Aria al lavoro o un altro stato vivo (un comando rapido gia' finito), al piu'
+  // SENT_HOLD_MS. Uno Stop toccato intanto ferma la domanda appena partita, come lo Stop di sempre.
+  var sentHold by remember { mutableStateOf(false) }
+  var sentLive by remember { mutableStateOf<AssistantState?>(null) }
+  LaunchedEffect(sentHold, busy, state.live) {
+    if (!sentHold) return@LaunchedEffect
+    if (busy || state.live != sentLive) {
+      sentHold = false
+      return@LaunchedEffect
+    }
+    kotlinx.coroutines.delay(SENT_HOLD_MS)
+    sentHold = false
+  }
+  fun submit() {
+    val submittedText = composer.text
+    val query = submittedText.trim()
+    if (query.isEmpty() && state.attachments.isEmpty()) return
+    if (preparingSend || model.preparingVoice) return
+    preparingSend = true
+    val liveAtSend = state.live
+    // La domanda parte: il pannello del «+» e il suggerimento hanno finito.
+    panel.close()
+    hintVisible = false
+    preparation = sendScope.launch {
+      try {
+        val accepted = actions.onSend(query)
+        if (accepted) { sentLive = liveAtSend; sentHold = true }
+        if (accepted && composer.text == submittedText) composer.sent()
+      } finally { preparingSend = false; preparation = null }
+    }
+  }
+
+  // La strada per le impostazioni resta in vista quando serve: senza chiavi (i comandi rapidi
+  // funzionano, il resto no) e con Aria spenta.
+  val settingsPill = when {
+    !state.hasKeys -> "Aggiungi una chiave"
+    state.blockedByConsent -> "Aria è spenta: accendila"
+    else -> null
+  }
+  // FluidPasteButton: si offre solo se negli appunti c'e' un'immagine o un link (senza leggerli prima del tocco).
+  val pasteImage = rememberFluidPasteOffer(FluidPasteKind.Image)
+  val pasteLink = rememberFluidPasteOffer(FluidPasteKind.Link)
+  val hasPills = editing != null || state.attachments.isNotEmpty() || plus.deliveries.isNotEmpty() || chosenPlugin != null ||
+    settingsPill != null || model.webSearch || hintVisible || pasteImage.available || pasteLink.available
+  val hasInput = text.isNotBlank() || state.attachments.isNotEmpty()
+
+  AssistantComposer(
+    modifier = Modifier.testTag("aria-composer").onGloballyPositioned { composerRect = it.boundsInRoot() },
+    inlineField = true,
+    value = text,
+    onValueChange = {
+      composer.text = it
+      if (it.isEmpty() && state.attachments.isEmpty()) composer.source = ComposerState.SOURCE_APP
+    },
+    backdrop = backdrop,
+    action = if (preparingSend || model.preparingVoice || (sentHold && !busy && !hasInput)) FluidComposerAction.Stop else fluidComposerAction(hasInput = hasInput, busy = busy, listening = voiceActive, speaking = model.speaking),
+    preparing = preparingSend || model.preparingVoice,
+    onSend = { submit() },
+    placeholder = when {
+      editing != null -> AriaChatStrings.composerEditing
+      // Si scrive anche mentre Aria risponde: la prossima domanda si prepara leggendo
+      // questa, e con Invio va in coda.
+      busy -> AriaChatStrings.composerBusyPlaceholder
+      else -> AriaChatStrings.composerPlaceholder
+    },
+    strings = AriaChatStrings,
+    onStop = { if (preparingSend) preparation?.cancel() else actions.onStop() },
+    onVoice = actions.onVoice,
+    onMicDenied = actions.onMicDenied,
+    // Trascrivendo, il tasto "ferma" e' lo stop della domanda (come prima), non la fine dell'ascolto.
+    onStopListening = { if (transcribing) actions.onStop() else actions.onStopVoice() },
+    onMute = actions.onStopSpeaking,
+    pills = if (!hasPills) null else ({
+      settingsPill?.let { FluidComposerPill(Icons.Rounded.Key, it, accent = true, removable = false, trailingLink = Icons.Rounded.ChevronRight, onClick = actions.onOpenSettings) }
+      if (editing != null) FluidComposerPill(Icons.Rounded.Edit, "Modifico il messaggio", accent = true, onClick = { composer.cancelEditing(state.messages) })
+      // C7 · «Cerca sul web»: accentata, la X la toglie; parte con la domanda (anche in coda) e poi si spegne.
+      if (model.webSearch) FluidComposerPill(Icons.Rounded.TravelExplore, ComposerActionKind.WebSearch.pillLabel, accent = true,
+        removeDescription = "Togli «${ComposerActionKind.WebSearch.pillLabel}»", onClick = { actions.onWebSearch(false) },
+        modifier = Modifier.testTag(WEB_PILL_TAG))
+      if (hintVisible) FluidComposerPill(Icons.Rounded.Lightbulb, ACTIONS_HINT,
+        removeDescription = "Togli il suggerimento", onClick = { hintVisible = false }, modifier = Modifier.testTag(ACTIONS_HINT_TAG))
+      chosenPlugin?.let { FluidComposerPill(Icons.Rounded.Extension, it.label, accent = true, onClick = { actions.onPlugin(null) }) }
+      if (pasteImage.available) FluidPasteButton(FluidPasteKind.Image, onPaste = { pasted ->
+        if (pasted is FluidPasted.Image) plus.attach(pasted.uri)
+      }, label = "Incolla l'immagine", modifier = Modifier.testTag(PASTE_IMAGE_TAG))
+      if (pasteLink.available) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
+        if (pasted is FluidPasted.Link) composer.appendLink(pasted.url)
+      }, label = "Incolla il link", modifier = Modifier.testTag(PASTE_LINK_TAG))
+      plus.deliveries.forEach { delivery -> DeliveryTile(delivery) { plus.deliveries -= delivery } }
+      state.attachments.forEachIndexed { index, attachment ->
+        AttachmentTile(attachment, onRemove = { actions.onRemoveAttachment(index) },
+          onOpen = if (attachment.kind == AttachmentKind.IMAGE) ({ cropping = index }) else null)
+      }
+    }),
+    leading = { controlBackdrop ->
+      val reduced = LocalFluidMotionPolicy.current.reducedMotion
+      val open = panel.isOpen
+      val angle = animateFloatAsState(
+        if (open) 45f else 0f, animationSpec = if (reduced) snap() else FluidMotion.snappy(),
+        label = "Allegati",
+      )
+      // A pannello aperto il «+» ruota e diventa la chiusura: anche TalkBack lo deve dire.
+      val plusLabel = if (open) PLUS_CLOSE_LABEL else PLUS_LABEL
+      // F6b1, giro 2, punto 4 (D-A, catture 49 e 50): ruotando con «Conversazioni» aperta e tornando, il «+» restava un disco
+      // senza segno e senza nome per TalkBack. Il contenuto di un tasto di vetro prende l'alfa dell'inchiostro del suo vetro
+      // (`contentAlpha`); se quell'alfa resta a zero (engine, report § 18.6.5) il contenuto sparisce. Il nome sta sul tasto
+      // che si tocca e il segno si disegna sopra il vetro, non nel suo contenuto.
+      // F6b1, giro 3, punto 4 (verifica 3, rilievo 4): nel modo in linea il «+» sta accanto alla capsula, non sopra, e
+      // `ChatInputRow` gli passa la pila della pagina, non il materiale della capsula: e' un vetro radice, con la sonda, che
+      // gira chiaro o scuro secondo cosa passa dietro.
+      // Il segno prende l'inchiostro che il vetro da' al suo contenuto: lo legge il contenuto vuoto del tasto e lo passa qui.
+      var glassInk by remember { mutableStateOf(Color.Unspecified) }
+      val signInk = glassInk.takeOrElse { LocalContentColor.current }
+      Box(contentAlignment = Alignment.Center) {
+        FluidGlassIconButton(
+          size = 48.dp, backdrop = controlBackdrop,
+          modifier = Modifier.testTag(PLUS_TAG)
+            // Verifica 1 (chat, rilievo 5): Tab dal «+» aperto entra nel pannello (che sta dopo tutta la pagina). Il fuoco va
+            // al primo posto del pannello come un ingresso (`FocusDirection.Enter`), non come «avanti» dentro un gruppo.
+            .onPreviewKeyEvent { event ->
+              val tab = event.type == KeyEventType.KeyDown && event.key == Key.Tab && !event.isShiftPressed
+              if (tab && panel.isOpen && plus.hosted) plus.panelFocus.requestFocus(androidx.compose.ui.focus.FocusDirection.Enter) else false
+            }
+            .semantics { contentDescription = plusLabel },
+          onClick = {
+            if (!panel.isOpen) hintVisible = false
+            panel.toggle()
+          },
+        ) {
+          val ink = LocalContentColor.current
+          SideEffect { if (glassInk != ink) glassInk = ink }
+        }
+        Icon(Icons.Rounded.Add, contentDescription = null,
+          Modifier.size(22.dp).testTag(PLUS_SIGN_TAG).semantics { plusSignInk = signInk }
+            .graphicsLayer { rotationZ = angle.value },
+          tint = signInk)
+      }
+    },
+    chips = {
+      contextForRing(state)?.let { context ->
+        ContextRing(context, composer = { composerRect }, resetKey = chatKey, openWithRoom = openRing)
+      }
+    },
+    voiceLine = { ChatVoiceLine(partial = feeds.partial, transcribing = transcribing, amplitude = { glow.clock.amplitude }, onTap = actions.onCancelVoice, modifier = Modifier.fillMaxWidth()) },
+    glow = glow,
+    focusRequester = focus,
+    maxLines = fieldLines,
+    resampleIntervalMillis = resampleIntervalMillis,
+    onPillsHeight = { pillsHeight = it },
+  )
 
   cropping?.let { index ->
     val attachment = state.attachments.getOrNull(index)
@@ -668,12 +692,6 @@ internal fun ChatField(
     }
   }
 }
-
-/** Il segno del campo: quanto sporge il vetro attorno ai suoi comandi, per la misura del posto del campo. */
-internal val FIELD_EDGE = 6.dp
-
-/** Lo spazio fra il vassoio e il testo, contato con le pillole per le righe del campo. */
-internal val TRAY_GAP = 8.dp
 
 /** C7 · La frase del suggerimento della prima volta, e il suo tag. */
 internal const val ACTIONS_HINT = "Novità: nel + trovi «Cosa vuoi fare»"
@@ -782,21 +800,20 @@ internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: Pend
   return PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", attachment.name, bytes)
 }
 
-/** R38 (P-71) · Il raggio del menu «+» del composer di prima (`aria-icone-vetro.md`); resta per i pannelli del campo. */
-internal val PLUS_POPOVER_RADIUS = 32.dp
-
 /** Le righe del campo al massimo, con spazio: come prima del giro 2. */
 internal const val COMPOSER_MAX_LINES = 4
 
 /** F12.pampai.6b2 (D-H) · Per quanto, al piu', dopo un invio partito il tasto resta Stop aspettando Aria al lavoro. */
 internal const val SENT_HOLD_MS = 1_000L
 
-/** I margini sopra e sotto il testo del campo. */
+/** I margini sopra e sotto il testo del campo (`FluidComposerField`: 12 dp per parte). */
 internal val FIELD_VERTICAL_PADDING = 24.dp
 
 /**
- * Giro 2, punto 3 · Sopra il campo, con la tastiera aperta, meno di questo spazio libero (dalla barra in alto al campo): un
- * pannello del campo (il contesto) chiude prima la tastiera e si apre quando e' scesa.
+ * Giro 2, punto 3 · Sopra il campo, con la tastiera aperta, meno di questo spazio libero (dalla barra in alto al composer):
+ * il pannello del contesto chiude prima la tastiera e si apre quando e' scesa. Sotto i 240 dp diventava una striscia da
+ * scorrere (cattura 57). In verticale su un telefono normale con la tastiera ce ne sono piu' di 400, e il pannello si apre
+ * subito come prima. (Il pannello del «+» prende il posto della tastiera: `FluidAttachmentPanelHost`.)
  */
 internal val PANEL_ROOM_WITH_KEYBOARD = 240.dp
 
@@ -805,10 +822,10 @@ internal const val KEYBOARD_HIDE_TIMEOUT_MS = 600L
 
 /**
  * Giro 2, punto 3, e giro 3, punti 1 e 2 · Quante righe del campo stanno, con le pillole sopra, tutte sotto il velo della
- * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il campo cresce verso
- * l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole, alte
- * [pills] (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre dentro il campo, le
- * pillole non si toccano. Senza misura, le righe di sempre.
+ * barra in alto ([veilBottom], `FluidScreenDefaults.topOverlayInset`), fra 1 e [COMPOSER_MAX_LINES]. Il composer cresce
+ * verso l'alto dal suo fondo ([composerBottom]): il campo alto [fieldPadding] piu' [line] per riga, e sopra le pillole,
+ * alte [pills] col loro margine (zero senza pillole). Senza posto si scende fino a una riga: il resto della bozza scorre
+ * dentro il campo, le pillole non si toccano. Senza misura, le righe di sempre.
  */
 internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pills: Float, fieldPadding: Float, line: Float): Int {
   if (composerBottom == null || line <= 0f) return COMPOSER_MAX_LINES
@@ -816,9 +833,12 @@ internal fun fieldLinesBelowVeil(composerBottom: Float?, veilBottom: Float, pill
 }
 
 /**
- * Giro 2, punto 3 · Apre un pannello del campo con lo spazio vero, come Messaggi su iPhone: con la tastiera aperta e meno
- * di [PANEL_ROOM_WITH_KEYBOARD] fra la barra in alto e il campo, prima chiude la tastiera e poi apre (al piu' dopo
- * [KEYBOARD_HIDE_TIMEOUT_MS]); altrimenti apre subito. Una sola apertura alla volta: l'ultimo tocco vince.
+ * Giro 2, punto 3 · Apre un pannello del composer con lo spazio vero, come Messaggi su iPhone: con la tastiera aperta e
+ * meno di [PANEL_ROOM_WITH_KEYBOARD] fra la barra in alto e il composer, prima chiude la tastiera e poi apre (al piu' dopo
+ * [KEYBOARD_HIDE_TIMEOUT_MS]); altrimenti apre subito.
+ *
+ * Giro 3, punto 5 (verifica 3, rilievo 6) · Una sola apertura alla volta: un tocco nuovo prende il posto dell'attesa di
+ * prima, e si apre solo il pannello toccato per ultimo.
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
@@ -852,7 +872,9 @@ internal fun rememberOpenWithRoom(composer: () -> Rect?): (open: () -> Unit) -> 
 
 /**
  * Il numero di cambi di chat visti dal composer. Cresce a ogni cambio, tranne uno: la chat nuova (nessun id) che riceve il
- * suo primo id al primo invio e' la stessa chat (giro 2, punto 8). Da un id a nessuno e' un cambio (giro 3, punto 3).
+ * suo primo id al primo invio, cioè da nessun id a un id, e' la stessa chat (giro 2, punto 8). Da un id a nessuno (da una
+ * conversazione a una chat nuova) e' un cambio, e chiude menu e pannelli (giro 3, punto 3; verifica 3, rilievo 3). Letto in
+ * composizione: per lo stesso id rende sempre lo stesso.
  */
 internal class ChatSwitch {
   private var started = false
@@ -871,11 +893,16 @@ internal class ChatSwitch {
 /** L'etichetta del «+» chiuso e quella dello stesso tasto a pannello aperto. */
 internal const val PLUS_LABEL = "Allega o scegli"
 internal const val PLUS_CLOSE_LABEL = "Chiudi il menu Allega o scegli"
-
-/** Il «+» del campo, per le prove. */
+/** Il segno del «+», disegnato sopra il vetro del tasto (giro 2, punto 4). */
+internal const val PLUS_SIGN_TAG = "aria-plus-sign"
+/** Il tasto di vetro del «+», per le prove. */
 internal const val PLUS_TAG = "aria-plus"
 
-/** La pillola «Cerca sul web» nel vassoio del campo (C7). */
+/** Il colore del segno del «+» (giro 3, punto 4): l'inchiostro che il vetro del tasto da' al suo contenuto. Lo leggono le prove. */
+internal val PlusSignInk = androidx.compose.ui.semantics.SemanticsPropertyKey<Color>("PlusSignInk")
+private var androidx.compose.ui.semantics.SemanticsPropertyReceiver.plusSignInk by PlusSignInk
+
+/** La pillola «Cerca sul web» nel vassoio del composer (C7). */
 internal const val WEB_PILL_TAG = "aria-web-pill"
 
 /** I tasti incolla del vassoio. */

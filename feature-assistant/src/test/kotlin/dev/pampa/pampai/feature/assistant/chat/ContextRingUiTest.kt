@@ -246,7 +246,7 @@ class ContextRingUiTest {
     rule.onNodeWithText("Contesto usato").assertIsDisplayed()
     rule.onNodeWithText("1%").assertIsDisplayed()
     val popup = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-    val composer = rule.fieldBounds()
+    val composer = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
     assertTrue("il pop-up non nasce dall'anello: $popup $ringBounds $composer", popup.bottom < composer.top && popup.right > ringBounds.center.x && popup.left < ringBounds.center.x)
     assertTrue("il pop-up esce dallo schermo: $popup $screen", popup.left >= screen.left && popup.right <= screen.right)
@@ -262,13 +262,13 @@ class ContextRingUiTest {
 
   @Test fun contextBetweenTextAndSend() {
     mount(chat(ContextEstimate(13_000, million, measured = true)))
-    val input = rule.openField()
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
     input.performTextInput("Domani")
     rule.waitForIdle()
     val text = input.fetchSemanticsNode().boundsInRoot
     val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
     val send = rule.onNodeWithContentDescription("Invia").fetchSemanticsNode().boundsInRoot
-    val field = rule.fieldBounds()
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     assertTrue("il testo e il contesto condividono la riga", text.center.y in meter.top..meter.bottom)
     assertTrue("ordine campo, anello e invio", text.right <= meter.left + 1 && meter.right <= send.left + 1)
     assertTrue("una riga a riposo", field.height <= with(rule.density) { 64.dp.toPx() })
@@ -276,37 +276,60 @@ class ContextRingUiTest {
     rule.onNodeWithText("Domani", useUnmergedTree = true).assertExists()
   }
 
-  /**
-   * F12.pampai.6c (P-70) · L'anello sta nello slot `beforeTrailing` del campo dell'engine: prima del tasto finale, col suo
-   * bersaglio. Il bersaglio del microfono resta fermo aprendo il campo, e Invio ne prende il posto al primo testo.
-   */
-  @Test fun ringBeforeTrailingAndSendTakesMicPlace() {
+  @Test fun reducedMotionJoinsWithoutSpring() {
+    mount(chat(ContextEstimate(13_000, million)), reduced = true)
+    fun edge() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    val start = edge()
+    rule.mainClock.autoAdvance = false
+    rule.onNode(androidx.compose.ui.test.hasSetTextAction()).performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val immediate = edge()
+    rule.mainClock.advanceTimeBy(600)
+    assertTrue("il campo si unisce anche senza effetti", immediate > start)
+    assertEquals("nessuna coda di animazione", immediate, edge(), 0.1f)
+  }
+
+  @Test fun focusJoinsFieldToVoiceButton() {
     mount(chat(ContextEstimate(13_000, million, measured = true)))
-    fun voice() = rule.onNodeWithContentDescription(FIELD_MIC_LABEL).fetchSemanticsNode().boundsInRoot
+    val field = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
+    fun ringRight() = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right
+    fun voice() = rule.onNodeWithContentDescription(AriaChatStrings.voiceStart).fetchSemanticsNode().boundsInRoot
+    fun shot(stage: String) {
+      rule.onNodeWithTag("aria-composer").captureRoboImage(File(out, "apertura-$stage.png").absolutePath)
+    }
+    shot("1-riposo")
+    val start = ringRight()
     val mic = voice()
-    val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
-    assertTrue("l'anello e' prima del microfono: $meter $mic", meter.right <= mic.left + 1f)
-    val field = rule.openField()
-    rule.waitForIdle()
+    rule.mainClock.autoAdvance = false
+    field.performClick()
+    rule.mainClock.advanceTimeBy(80)
+    val middle = ringRight()
+    shot("2-in-corso")
+    rule.mainClock.advanceTimeBy(600)
+    val end = ringRight()
+    shot("3-aperto")
+    println("Bordo destro anello in px: $start, $middle, $end")
+    assertTrue("il campo si estende per gradi: $start, $middle, $end", start < middle && middle < end)
+    assertTrue("l'anello rimane prima del microfono", end <= voice().left + 1f)
     assertTrue("il bersaglio del microfono resta stabile", kotlin.math.abs(mic.center.x - voice().center.x) <= 1f)
     field.performTextInput("Domani")
-    rule.waitForIdle()
     rule.mainClock.advanceTimeBy(500)
+    shot("4-invio")
     val send = rule.onNodeWithContentDescription(AriaChatStrings.send).fetchSemanticsNode().boundsInRoot
     assertTrue("Invio prende il posto del microfono", kotlin.math.abs(mic.center.x - send.center.x) <= 1f)
-    assertTrue("l'anello resta prima di Invio", rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot.right <= send.left + 1f)
   }
 
   @Test @Config(qualifiers = "w320dp-h730dp-xxhdpi")
   fun contextPrecedesQueuedSendOnNarrowPhone() {
     mount(chat(ContextEstimate(12_800, million)).copy(busyElsewhere = true))
-    val input = rule.openField()
+    val input = rule.onNode(androidx.compose.ui.test.hasSetTextAction(), useUnmergedTree = true)
     input.performTextInput("E poi?")
     rule.waitForIdle()
-    // F12.pampai.6c · Il campo dell'engine ha un tasto solo: con Aria al lavoro e' lo Stop, e la tastiera manda in coda.
     val stop = rule.onNodeWithContentDescription(AriaChatStrings.stop).fetchSemanticsNode().boundsInRoot
     val meter = rule.onNodeWithTag(ring).fetchSemanticsNode().boundsInRoot
-    assertTrue("l'anello è immediatamente prima dello stop", kotlin.math.abs(stop.left - meter.right) <= 1)
+    val queue = rule.onNodeWithContentDescription(AriaChatStrings.sendQueued).fetchSemanticsNode().boundsInRoot
+    assertTrue("lo stop rimane autonomo", stop.right <= meter.left + 1)
+    assertTrue("l'anello è immediatamente prima dell'invio", kotlin.math.abs(queue.left - meter.right) <= 1)
     val width = input.fetchSemanticsNode().boundsInRoot.width
     assertTrue("il testo mantiene spazio, larghezza $width px", width >= with(rule.density) { 64.dp.toPx() })
   }
@@ -357,7 +380,7 @@ class ContextRingUiTest {
     for (mode in listOf(ThemeMode.LIGHT, ThemeMode.DARK)) for ((name, context) in cases) {
       show(context, mode)
       rule.onNodeWithTag(ring).assertIsDisplayed()
-      rule.onRoot().captureRoboImage(File(out, "composer-anello-$name-${mode.name.lowercase()}.png").absolutePath)
+      rule.onNodeWithTag("aria-composer").captureRoboImage(File(out, "composer-anello-$name-${mode.name.lowercase()}.png").absolutePath)
     }
     assertEquals(8, out.listFiles { f -> f.name.startsWith("composer-anello-") }!!.size)
   }

@@ -30,10 +30,11 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * F12.pampai.6c · Il campo dell'engine nella chat: il «+» apre il pannello di `engine-media` con le fonti (foto, file,
- * scanner, la sorgente di un'altra app) e la fila «Cosa vuoi fare» (C7, senza «Pensa di più»); la pillola «Cerca sul web»
- * che si toglie con la X; il suggerimento della prima volta; l'anello nello slot P-70 che non invia; il tasto incolla che
- * compare solo con un link o un'immagine negli appunti. Dati inventati.
+ * F12.pampai.6c («ibrido pulito») · Le novita' del campo sul composer aria-minimale: il «+» apre il pannello di
+ * `engine-media` con le fonti (foto, file, scanner, la sorgente di un'altra app) e la fila «Cosa vuoi fare» (C7, senza
+ * «Pensa di più»); la pillola «Cerca sul web» che si toglie con la X; il suggerimento della prima volta; l'anello nella
+ * capsula prima di Invio che non invia; il tasto incolla che compare solo con un link o un'immagine negli appunti. Dati
+ * inventati.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
@@ -132,13 +133,15 @@ class FieldC6cTest {
     assertEquals(0, hints)
   }
 
-  @Test fun ringInBeforeTrailingNeverSends() {
+  @Test fun ringBeforeSendNeverSends() {
     draft.text = "Una bozza da tenere"
     show()
     val ring = rule.onNodeWithTag(ContextRingTag).fetchSemanticsNode().boundsInRoot
     val density = rule.activity.resources.displayMetrics.density
     assertEquals("bersaglio da 48 dp", 48f, ring.width / density, 1f)
-    val field = rule.openField().fetchSemanticsNode().boundsInRoot
+    val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val send = rule.onNodeWithContentDescription("Invia").fetchSemanticsNode().boundsInRoot
+    assertTrue("l'anello sta subito prima di Invio: $ring $send", ring.right <= send.left + 1f)
     rule.onNodeWithTag(ContextRingTag).assertExists()
     assertFalse("l'anello non copre il testo: $ring $field", ring.overlaps(field.shrink(2f)))
     rule.onNodeWithTag(ContextRingTag).performClick()
@@ -184,10 +187,10 @@ class FieldC6cTest {
 
   @Test fun fieldRestsOnOneLine() {
     show()
-    val field = rule.onNode(fieldAtRest()).fetchSemanticsNode().boundsInRoot
+    val field = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
     val density = rule.activity.resources.displayMetrics.density
     assertTrue("una riga a riposo: ${field.height / density} dp", field.height / density < 64f)
-    rule.onNode(hasSetTextAction(), useUnmergedTree = true).assertDoesNotExist()
+    rule.onNode(hasSetTextAction(), useUnmergedTree = true).assertExists()
     assertNotNull(rule.onNodeWithTag(PLUS_TAG, useUnmergedTree = true).fetchSemanticsNode())
   }
 }

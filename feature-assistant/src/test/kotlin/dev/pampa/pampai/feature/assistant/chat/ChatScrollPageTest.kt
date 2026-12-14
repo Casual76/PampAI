@@ -36,7 +36,6 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -50,6 +49,7 @@ import dev.antigravity.fluidengine.aiui.chat.FluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.fluidChatTurn
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.media.FluidAttachmentPanelTags
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -136,7 +136,7 @@ class ChatScrollPageTest {
     tick(60)
   }
 
-  private fun composerBounds() = rule.fieldBounds()
+  private fun composerBounds() = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
 
   private fun dragList(dyPx: Float, steps: Int = 6, settleFrames: Int = 25) {
     val root = rule.onRoot().fetchSemanticsNode().boundsInRoot
@@ -205,9 +205,9 @@ class ChatScrollPageTest {
     f.messages.value = before
     mountPage(f)
 
-    rule.openField().performTextInput("Domanda nuova in cima")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda nuova in cima")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(10)
     assertTrue("log domanda in cima: $log", log.any { it == "domanda in cima turno=15" })
 
@@ -255,9 +255,9 @@ class ChatScrollPageTest {
     f.runtimeState.value = AssistantState.Working("Lavoro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
     log.clear()
-    rule.openField().performTextInput("Domanda in coda 1")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda 1")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     assertTrue("in coda non chiama revealTurn: $log", log.none { it.startsWith("domanda in cima") })
@@ -275,9 +275,9 @@ class ChatScrollPageTest {
     // 4. Seconda domanda in coda: l'utente risale (seguito SPENTO), poi la coda parte -> NESSUNA chiamata a revealTurn!
     f.runtimeState.value = AssistantState.Working("Lavoro 2", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
-    rule.openField().performTextInput("Domanda in coda 2")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda 2")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     dragList(dyPx = 300f)
@@ -325,9 +325,9 @@ class ChatScrollPageTest {
     log.clear()
     rule.onNodeWithTag(EDIT_QUESTION_TAG).performClick()
     tick(10)
-    rule.openField().performTextInput(" corretta")
+    rule.onNode(hasSetTextAction()).performTextInput(" corretta")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(20)
     assertTrue("Modifica e rinvia chiama revealTurn: $log", log.any { it == "domanda in cima turno=12" })
   }
@@ -345,9 +345,9 @@ class ChatScrollPageTest {
 
     f.runtimeState.value = AssistantState.Working("Lavoro", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
-    rule.openField().performTextInput("Domanda in coda dopo errore")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda in coda dopo errore")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(15)
     assertEquals(1, f.vm.state.value.queued.size)
     log.clear()
@@ -371,9 +371,9 @@ class ChatScrollPageTest {
     f.messages.value = before
     mountPage(f)
 
-    rule.openField().performTextInput("Domanda che torna a riposo")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda che torna a riposo")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(5)
     f.runtimeState.value = AssistantState.Working("Domanda che torna a riposo", 1, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     tick(10)
@@ -419,9 +419,9 @@ class ChatScrollPageTest {
       append("Domanda molto lunga in cima. ")
       while (length < 460) append("Questa frase allunga la domanda oltre i quattrocento caratteri di soglia. ")
     }.trim()
-    rule.openField().performTextInput(longQ)
+    rule.onNode(hasSetTextAction()).performTextInput(longQ)
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(10)
 
     val qNew = ChatVmFixture.question(400, longQ).copy(parentId = before.last().id)
@@ -535,9 +535,9 @@ class ChatScrollPageTest {
     tick(30)
     val composer = composerBounds()
 
-    rule.openField().performTextInput("Domanda a tastiera aperta")
+    rule.onNode(hasSetTextAction()).performTextInput("Domanda a tastiera aperta")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(10)
 
     val qNew = ChatVmFixture.question(700, "Domanda a tastiera aperta").copy(parentId = before.last().id)
@@ -572,9 +572,9 @@ class ChatScrollPageTest {
     val composer = composerBounds()
 
     // Manda domanda 1 (parte subito -> revealTurn)
-    rule.openField().performTextInput("Turno ancorato con coda")
+    rule.onNode(hasSetTextAction()).performTextInput("Turno ancorato con coda")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(10)
 
     val qNew = ChatVmFixture.question(710, "Turno ancorato con coda").copy(parentId = before.last().id)
@@ -583,9 +583,9 @@ class ChatScrollPageTest {
     tick(30)
 
     // Mentre Aria lavora, mette una domanda in coda (item dopo il turno ancorato!).
-    rule.openField().performTextInput("Seconda in coda visibile")
+    rule.onNode(hasSetTextAction()).performTextInput("Seconda in coda visibile")
     tick(5)
-    rule.openField().performImeAction()
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
     tick(60)
 
     assertEquals(1, f.vm.state.value.queued.size)
@@ -727,4 +727,71 @@ class ChatScrollPageTest {
     val composer = composerBounds()
     assertTrue("riga azioni N-T3 (riduci movimento) subito sopra il campo: ${row.bottom} <= ${composer.top}", row.bottom <= composer.top + 2f)
   }
+
+  /**
+   * F12.pampai.6c («ibrido pulito») · Il «+» sulla pagina vera: `FluidAttachmentPanelHost` accorcia la pagina e ne consuma gli
+   * inset in fondo, e il composer aria-minimale (`navigationBarsPadding`, `imePadding`, `ariaBottomClearance`) si posa subito
+   * sopra il pannello, con i soli 8 dp del suo margine: niente barra di sistema o tastiera contate due volte. La pillola ↓
+   * resta subito sopra il composer, alla stessa distanza di prima. Chiuso il pannello, il composer torna al suo posto.
+   */
+  @Test
+  fun plusPanelUnderComposerAndJumpPill() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = history(12)
+    mountPage(f, reduced = true)
+    dragList(dyPx = 200f, steps = 4, settleFrames = 0)
+    tick(2)
+    val dp = rule.density.density
+    val pill = rule.onNodeWithTag(CHAT_JUMP_BUTTON_TAG)
+    pill.assertIsDisplayed()
+    val closed = composerBounds()
+    val pillGap = (closed.top - pill.fetchSemanticsNode().boundsInRoot.bottom) / dp
+    assertTrue("pillola subito sopra il composer: $pillGap dp", pillGap in 0f..24f)
+
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).assertIsDisplayed()
+    val panel = rule.onNodeWithTag(FluidAttachmentPanelTags.Panel, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val open = composerBounds()
+    assertEquals("il composer 8 dp sopra il pannello: ${open.bottom} / ${panel.top}", 8f, (panel.top - open.bottom) / dp, 1f)
+    // La capsula resta la stessa (il suggerimento della prima volta, se c'era, se ne va aprendo il «+»).
+    rule.onNodeWithTag(ACTIONS_HINT_TAG, useUnmergedTree = true).assertDoesNotExist()
+    val capsule = rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertEquals("la capsula in fondo al composer", open.bottom, capsule.bottom, 1f)
+    assertTrue("il pannello ha sollevato il composer", open.bottom < closed.bottom - 100f * dp)
+    pill.assertIsDisplayed()
+    val openGap = (open.top - pill.fetchSemanticsNode().boundsInRoot.bottom) / dp
+    assertEquals("la pillola resta subito sopra il composer", pillGap, openGap, 1f)
+
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).performClick()
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    assertEquals("chiuso, il composer torna giu'", closed.bottom, composerBounds().bottom, 1f)
+  }
+
+  /**
+   * F12.pampai.6c («ibrido pulito») · Con la tastiera aperta il «+» mette il pannello al suo posto e alla sua altezza: il
+   * composer non salta ne' aprendo il pannello ne' mentre la tastiera scende e lo scopre.
+   */
+  @Test
+  fun plusPanelTakesKeyboardPlaceNoJump() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = history(6)
+    mountPage(f)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(336) }
+    tick(30)
+    val typing = composerBounds()
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    tick(3)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertExists()
+    assertEquals("nessun salto aprendo il pannello", typing.bottom, composerBounds().bottom, 1f)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(0) }
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    assertEquals("nessun salto mentre la tastiera scende", typing.bottom, composerBounds().bottom, 1f)
+  }
+
 }

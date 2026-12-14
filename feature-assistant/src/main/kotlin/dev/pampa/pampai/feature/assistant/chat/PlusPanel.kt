@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.heading
@@ -60,7 +62,8 @@ internal const val WHAT_TO_DO_LABEL = "Cosa vuoi fare"
  * - la **conversazione** di sempre (.6b1, .6b2): Strumenti (i plugin, in una pagina sua), Nuova conversazione, Nuova chat
  *   temporanea.
  *
- * Il pannello scorre tutto insieme; le fonti stanno nel loro gruppo, alto quanto le righe.
+ * Il pannello scorre tutto insieme; le fonti stanno nel loro gruppo, alto quanto le righe. [firstFocus] e' il suo primo
+ * posto per Tab dal «+» aperto (verifica 1, rilievo 5).
  */
 @Composable
 internal fun PlusPanel(
@@ -70,6 +73,7 @@ internal fun PlusPanel(
   attached: List<String>,
   remote: List<FluidMediaSource>,
   onPage: (PlusPage) -> Unit,
+  firstFocus: FocusRequester? = null,
   onCamera: () -> Unit,
   onPhotos: () -> Unit,
   onFiles: () -> Unit,
@@ -84,7 +88,7 @@ internal fun PlusPanel(
   FluidBackHandler(enabled = page == PlusPage.Plugins) { onPage(PlusPage.Main) }
   if (page == PlusPage.Plugins) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(vertical = 10.dp)
-      .testTag(PLUS_PANEL_TAG)) {
+      .testTag(PLUS_PANEL_TAG).then(if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)) {
       MenuRow(Icons.AutoMirrored.Rounded.ArrowBack, "Indietro") { onPage(PlusPage.Main) }
       MenuDivider()
       MenuRow(leading = { OptionMark(AriaGlyph.Models) }, label = "Scelta automatica", detail = "Decide Aria in base alla domanda",
@@ -108,7 +112,7 @@ internal fun PlusPanel(
   // Le foto della striscia toccate in questa apertura: il loro numero, finche' il pannello e' aperto.
   val picked = remember { mutableStateListOf<String>() }
   Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)
-    .testTag(PLUS_PANEL_TAG)) {
+    .testTag(PLUS_PANEL_TAG).then(if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)) {
     Spacer(Modifier.height(6.dp))
     MenuSectionLabelHeading("Allegati")
     FluidAttachmentPanel(

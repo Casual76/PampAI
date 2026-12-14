@@ -35,10 +35,9 @@ class ComposerLandscapeKeyboardTest {
   private val draft = ComposerState("")
   private val keyboard = FakeKeyboard { rule.activity }
   private var bar: Dp = 0.dp
-  private val metrics = ChatFieldMetrics()
 
   private fun show(keyboardDp: Int) {
-    rule.setContent { ComposerTestHost(composerChat(1L), draft, keyboard = keyboard, barHeight = { bar = it }, metrics = metrics) }
+    rule.setContent { ComposerTestHost(composerChat(1L), draft, keyboard = keyboard, barHeight = { bar = it }) }
     rule.waitForIdle()
     rule.runOnUiThread { rule.activity.simulateKeyboard(keyboardDp) }
     rule.waitForIdle()
@@ -62,39 +61,34 @@ class ComposerLandscapeKeyboardTest {
     assertEquals("mai meno di una", 1, fieldLinesBelowVeil(142f * density, veil, pill, padding, line))
   }
 
-  /**
-   * Giro 2, punto 3 (D-B) · In orizzontale con la tastiera e una bozza lunga il campo chiede all'engine le sole righe che
-   * stanno sotto il velo della barra (qui una), letto dentro la schermata; la bozza resta tutta e scorre nel campo.
-   * F12.pampai.6c: il vetro lo disegna il campo dell'engine. In Robolectric il nodo del suo editor riporta, con la bozza di
-   * dieci righe, limiti sopra la finestra anche con `maxLines = 1` (la misura «naturale» del campo che cresce): la resa vera
-   * si guarda nel collaudo (report, § limiti).
-   */
-  @Test fun longDraftAsksOneLineBelowTheBar() {
+  @Test fun longDraftStaysUnderTheBar() {
     val long = (1..10).joinToString("\n") { "Riga $it della domanda lunga" }
     draft.text = long
     show(keyboardDp = 250)
-    rule.openField()
-    assertTrue("il velo letto dentro la schermata: ${metrics.veilBottom}", metrics.veilBottom.value >= bar.value)
-    assertEquals("una riga sola sotto il velo", 1, metrics.lines)
+    val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true).fetchSemanticsNode()
+    val top = dp(field.boundsInRoot.top)
+    assertTrue("il campo comincia a $top dp, sotto la barra che finisce a ${bar.value} dp", top >= bar.value - 0.5f)
     assertEquals("la bozza resta tutta", long, draft.text)
   }
 
-  private fun panelOpen() = rule.onAllNodesWithTag(PLUS_PANEL_TAG, useUnmergedTree = true).fetchSemanticsNodes().size
+  private fun panels() = rule.onAllNodesWithTag(PLUS_PANEL_TAG, useUnmergedTree = true).fetchSemanticsNodes().size
+  private fun popovers() = rule.onAllNodesWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNodes().size
 
   /**
-   * F12.pampai.6c · Il «+» apre il pannello di `engine-media` **al posto della tastiera** (`FluidAttachmentPanelHost`): la
-   * tastiera scende e il pannello prende subito il suo posto, senza salto e senza aspettare.
+   * F12.pampai.6c («ibrido pulito») · Il «+» con la tastiera aperta e poco spazio: il pannello di engine-media prende **il
+   * posto della tastiera** (`FluidAttachmentPanelHost`), che scende una volta; il pannello ha lo spazio vero (l'altezza della
+   * tastiera) e c'e' subito, senza aspettare.
    */
-  @Test fun plusPanelTakesTheKeyboardPlace() {
+  @Test fun plusWithKeyboardTakesTheKeyboardPlace() {
     show(keyboardDp = 250)
     rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
     rule.waitForIdle()
-    assertEquals("il pannello c'e' subito", 1, panelOpen())
+    assertEquals("il pannello c'e' subito", 1, panels())
     rule.mainClock.advanceTimeBy(1_000)
     rule.waitForIdle()
     assertEquals("la tastiera scende una volta", 1, keyboard.hides)
     val panel = dp(rule.onNodeWithTag(PLUS_PANEL_TAG, useUnmergedTree = true).fetchSemanticsNode().size.height.toFloat())
-    assertTrue("il pannello ha l'altezza della tastiera: $panel dp", panel >= 200f)
+    assertTrue("il pannello ha lo spazio vero: $panel dp", panel >= 200f)
   }
 
   @Test fun contextRingWithKeyboardAndLittleRoomLowersTheKeyboardFirst() {
@@ -107,16 +101,20 @@ class ComposerLandscapeKeyboardTest {
     rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode()
   }
 
+  /** In verticale, con spazio sopra il campo, il pannello del contesto si apre subito e la tastiera resta. */
   @Config(qualifiers = "w400dp-h860dp-xxhdpi")
-  @Test fun portraitRingOpensRightAway() {
+  @Test fun portraitWithKeyboardOpensRightAway() {
     show(keyboardDp = 300)
     rule.onNodeWithTag(ContextRingTag).performClick()
     rule.waitForIdle()
     assertEquals("con spazio la tastiera resta", 0, keyboard.hides)
-    rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode()
+    assertEquals(1, popovers())
   }
 
-  /** La tastiera che non scende non blocca niente: il pannello c'e', chiuso il «+» lo riapre. */
+  /**
+   * Giro 3, punto 5 (verifica 3, rilievo 6) · La tastiera non scende: il pannello del «+» c'e' lo stesso, nello spazio che
+   * c'e', e niente resta bloccato: chiuso, il «+» lo riapre.
+   */
   @Test fun keyboardThatStaysUpStillOpensThePanel() {
     keyboard.lowers = false
     show(keyboardDp = 250)
@@ -124,28 +122,52 @@ class ComposerLandscapeKeyboardTest {
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(KEYBOARD_HIDE_TIMEOUT_MS + 400)
     rule.waitForIdle()
-    assertEquals("dopo l'attesa il pannello c'e'", 1, panelOpen())
+    assertEquals("la tastiera e' stata chiesta giu' una volta", 1, keyboard.hides)
+    assertEquals("il pannello c'e'", 1, panels())
     rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).performClick()
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(1_000)
     rule.waitForIdle()
-    assertEquals("chiuso", 0, panelOpen())
+    assertEquals("chiuso", 0, panels())
     rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
     rule.waitForIdle()
     rule.mainClock.advanceTimeBy(1_000)
     rule.waitForIdle()
-    assertEquals("e si riapre", 1, panelOpen())
+    assertEquals("e si riapre", 1, panels())
   }
 
-  /** La tastiera fisica: niente IME da far scendere, il pannello sale dal fondo e la tastiera non si tocca. */
+  /**
+   * Giro 3, punto 5 · La tastiera fisica: il campo ha il fuoco ma l'IME non c'e' (`isImeVisible` falso). Anche in una
+   * finestra bassa il pannello si apre subito e la tastiera non si tocca.
+   */
   @Config(qualifiers = "w800dp-h260dp-land-xxhdpi")
   @Test fun hardwareKeyboardOpensRightAway() {
     show(keyboardDp = 0)
     rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
     rule.waitForIdle()
+    assertEquals("nessuna tastiera da far scendere", 0, keyboard.hides)
+    assertEquals(1, panels())
+  }
+
+  /**
+   * Giro 3, punto 5 · Due pannelli insieme: un tocco sul «+» e subito dopo uno sull'anello. Resta un pannello solo, quello
+   * toccato per ultimo (il contesto): l'anello chiude il pannello del «+».
+   */
+  @Test fun plusThenRingOpensOnlyTheLastPanel() {
+    keyboard.lowers = false
+    show(keyboardDp = 250)
+    rule.mainClock.autoAdvance = false
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.onNodeWithTag(ContextRingTag).performClick()
+    rule.runOnUiThread { rule.activity.simulateKeyboard(0) }
+    rule.mainClock.advanceTimeBy(KEYBOARD_HIDE_TIMEOUT_MS + 400)
+    rule.mainClock.autoAdvance = true
+    rule.waitForIdle()
     rule.mainClock.advanceTimeBy(1_000)
     rule.waitForIdle()
-    assertEquals("nessuna tastiera da far scendere", 0, keyboard.hides)
-    assertEquals(1, panelOpen())
+    assertEquals("il contesto", 1, popovers())
+    rule.onNodeWithText("Contesto usato").assertExists()
+    assertEquals("niente pannello del «+»", 0, panels())
+    rule.onNodeWithContentDescription(PLUS_LABEL).assertExists()
   }
 }
