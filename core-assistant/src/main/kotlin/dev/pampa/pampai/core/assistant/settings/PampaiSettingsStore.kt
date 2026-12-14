@@ -88,6 +88,11 @@ data class PampaiSettings(
    * per continuare. **Di serie acceso**: chiave assente = acceso. Non e' `suggestionsSeen` (gli esempi della prima chat).
    */
   val followUps: Boolean = true,
+  /**
+   * F12.pampai.6c (C7) · Il suggerimento della prima volta su «Cosa vuoi fare» nel «+» del campo e' gia' stato mostrato.
+   * Una volta sola: chiave assente = non ancora visto.
+   */
+  val composerActionsHintSeen: Boolean = false,
 )
 
 private val Context.pampaiStore: DataStore<Preferences> by preferencesDataStore(name = "pampai")
@@ -130,6 +135,9 @@ class PampaiSettingsStore(private val context: Context) {
   /** F12.pampai.6b3 (§ 3.7) · Acceso toglie la chiave (assente = acceso, il valore di serie); spento la scrive. */
   suspend fun setFollowUps(enabled: Boolean) = edit { if (enabled) it.remove(Keys.FollowUps) else it[Keys.FollowUps] = false }
 
+  /** F12.pampai.6c (C7) · Il suggerimento di «Cosa vuoi fare» e' stato mostrato: non torna piu'. */
+  suspend fun markComposerActionsHintSeen() = edit { it[Keys.ComposerActionsHintSeen] = true }
+
   /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»: la riga scrive [TypingHaptics.On] o [TypingHaptics.Off]. */
   suspend fun setTypingHaptics(choice: TypingHaptics) = edit {
     if (choice == TypingHaptics.Auto) it.remove(Keys.TypingHaptics) else it[Keys.TypingHaptics] = choice.name
@@ -168,6 +176,7 @@ class PampaiSettingsStore(private val context: Context) {
       spendCapDailyRequests = this[Keys.SpendCapDailyRequests]?.takeIf { it > 0 },
       typingHaptics = this[Keys.TypingHaptics]?.let { name -> runCatching { TypingHaptics.valueOf(name) }.getOrNull() } ?: defaults.typingHaptics,
       followUps = this[Keys.FollowUps] ?: defaults.followUps,
+      composerActionsHintSeen = this[Keys.ComposerActionsHintSeen] ?: defaults.composerActionsHintSeen,
     )
   }
 
@@ -187,5 +196,7 @@ class PampaiSettingsStore(private val context: Context) {
     val TypingHaptics = stringPreferencesKey("typing_haptics")
     /** F12.pampai.6b3 (§ 3.7) · I suggerimenti dopo la risposta: assente = acceso. */
     val FollowUps = booleanPreferencesKey("follow_up_suggestions")
+    /** F12.pampai.6c (C7) · Il suggerimento di «Cosa vuoi fare»: assente = non ancora visto. */
+    val ComposerActionsHintSeen = booleanPreferencesKey("composer_actions_hint_seen")
   }
 }

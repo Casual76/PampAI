@@ -83,6 +83,7 @@ import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.MountedCatalog
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -804,6 +805,8 @@ class AssistantEngine @Inject constructor(
       rewriteSource = rewriteSourceFor(run, begun),
       // F12.pampai.6b3 (tappa 8, § 3.3, § 3.5): lo stesso valore booleano della domanda in `AskInput.followUps`.
       followUps = followUpsEnabled,
+      // F12.pampai.6c (C7): la pillola «Cerca sul web», solo in coda.
+      forceWebSearch = request.forceWebSearch,
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
@@ -833,7 +836,9 @@ class AssistantEngine @Inject constructor(
     // F12.pampai.2a: con le altre app differite la ricerca dei tool (il precaricamento BM25) fa da router anche per casa,
     // senza la chiamata al router remoto; senza app collegate resta il router di casa.
     val skipRouter = requestRegistry.searchable
-    val groups = initialGroups(pre, preGroups, tools.pluginGroups, skipRouter, requestRegistry)
+    // F12.pampai.6c (C7): con la pillola «Cerca sul web» il gruppo del web entra nel primo giro come quello di un plugin.
+    val forcedGroups = tools.pluginGroups + forcedWebGroups(request.forceWebSearch, requestRegistry)
+    val groups = initialGroups(pre, preGroups, forcedGroups.distinct(), skipRouter, requestRegistry)
     val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(request.surface), usageSink = usageSink)
     val stagedReads = java.util.Collections.synchronizedList(mutableListOf<Triple<ToolCall, ToolExecution?, ToolOutput>>())
     // C3/R4: i ricordi con una fonte (prove, app, ricerca) nel prompt devono restare vivi e con grant abilitati in
@@ -1544,6 +1549,14 @@ class AssistantEngine @Inject constructor(
       else -> InitialGroups(fixed.takeIf { it.isNotEmpty() }, (preGroups + pluginGroups).filterTo(LinkedHashSet()) { it in registry.homeGroups })
     }
   }
+
+  /**
+   * F12.pampai.6c (C7) · Il gruppo del web (`cerca_web`, `leggi_pagina`) da montare subito quando la domanda porta la
+   * pillola «Cerca sul web»; vuoto senza pillola (la ricerca resta automatica, come prima) o se il registro della domanda
+   * non lo ha (un modello senza strumenti).
+   */
+  internal fun forcedWebGroups(force: Boolean, registry: ToolRegistry<PampaiToolContext>): List<AiToolGroup> =
+    if (force && PampaiGroup.WEB in registry.groups) listOf(PampaiGroup.WEB) else emptyList()
 
   /** F12.pampai.2a · La categoria del plugin, fra quelle di casa o delle altre app (differite). */
   private fun pluginCategoryOf(registry: ToolRegistry<PampaiToolContext>, id: String) =

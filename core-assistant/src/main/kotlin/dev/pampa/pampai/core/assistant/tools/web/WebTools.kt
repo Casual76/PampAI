@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.net.string
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
@@ -44,6 +45,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -124,7 +126,14 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
       } catch (e: AiError.Unauthorized) {
         throw e
       } catch (e: AiError) {
-        // Rete, limiti, server: anche qui il ripiego vale piu' di un errore secco.
+        // Rete, limiti, server: anche qui il ripiego vale piu' di un errore secco. Con «Solo modelli gratuiti» (PA-06) il
+        // plugin web di OpenRouter si paga: la guardia lo ferma prima dell'invio con un limite (`AiError.RateLimited`), e
+        // si ripiega qui, senza nessuna richiesta a pagamento.
+      } catch (e: ProviderAdmissionDenied) {
+        // F12.pampai.6c (C7, PA-06) · Un tentativo rifiutato prima del trasporto (la guardia del tetto, la selezione
+        // cambiata) e' una `CancellationException` solo di nome: la ricerca non si annulla e non manda niente a pagamento,
+        // ripiega sul motore pubblico. Una domanda fermata davvero passa lo stesso.
+        currentCoroutineContext().ensureActive()
       }
     }
     return duckDuckGo(query)
