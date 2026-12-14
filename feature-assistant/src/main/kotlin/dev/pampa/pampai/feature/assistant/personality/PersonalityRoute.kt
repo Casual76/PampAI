@@ -142,14 +142,10 @@ internal fun PersonalityScreen(
   val editable = state.loaded && !readOnly
   var draft by rememberSaveable { mutableStateOf(state.soulText) }
   var dirty by rememberSaveable { mutableStateOf(false) }
-  var syncedSoul by rememberSaveable { mutableStateOf(state.soulText) }
   LaunchedEffect(state.loaded, state.soulText) {
     if (!dirty || state.soulText == draft) {
       draft = state.soulText
-      syncedSoul = state.soulText
       dirty = false
-    } else if (state.soulText != syncedSoul) {
-      syncedSoul = state.soulText
     }
   }
   var confirmDefault by rememberSaveable { mutableStateOf(false) }

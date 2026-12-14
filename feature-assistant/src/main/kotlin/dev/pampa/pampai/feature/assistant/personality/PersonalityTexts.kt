@@ -111,8 +111,4 @@ internal object PersonalityTexts {
     notice.personalitySource?.takeIf { it.isNotBlank() }?.let { "Dopo aver letto $it" },
     notice.statusNote?.takeIf { it.isNotBlank() },
   )
-
-  /** Quello che TalkBack legge della card, in un nodo solo. */
-  fun cardSpoken(notice: PersistedMemoryNotice): String =
-    (listOf(if (notice.undone) CARD_TITLE_UNDONE else CARD_TITLE) + cardLines(notice)).joinToString(". ")
 }
