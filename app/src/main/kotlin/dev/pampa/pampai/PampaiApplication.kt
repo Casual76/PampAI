@@ -42,6 +42,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
   @Inject lateinit var remoteCatalogs: RemoteCatalogs
   @Inject lateinit var modelsMaintenance: ModelsMaintenance
 
+  /** F12.pampai.6c · Le impostazioni dell'engine (tema), lette solo quando si apre lo scanner di documenti. */
+  @Inject lateinit var engineSettings: dagger.Lazy<dev.antigravity.fluidengine.storage.EngineSettingsStore>
+
   /** Vive quanto il processo: niente di quello che parte qui ha qualcosa da cui essere cancellato. */
   private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -93,6 +96,8 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     // PA-08: prima di tutto il resto, cosi' anche le parole dell'engine dette senza Context sono in italiano.
     PampaiLanguage.install(this)
     super.onCreate()
+    // F12.pampai.6c: lo scanner di documenti del «+» (engine-scan) col tema di PampAI, anche riaperto da Android.
+    dev.pampa.pampai.feature.assistant.theme.installPampaiScanTheme { engineSettings.get().settings }
     // F12.pampai.6b2 (§ 10.1): il registro di «Leggi ad alta voce» nel logcat (tag AriaVoce), senza contenuto, solo in debug e prova.
     if (BuildConfig.TEST_VARIANT) {
       dev.pampa.pampai.core.assistant.voice.AriaVoiceLog.sink = { line ->
