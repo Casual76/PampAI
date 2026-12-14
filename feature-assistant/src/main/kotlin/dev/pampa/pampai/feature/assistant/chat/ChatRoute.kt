@@ -297,6 +297,9 @@ fun ChatRoute(
   // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
   // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte). F12.pampai.6c: lo misura il campo stesso.
   val fieldMetrics = remember { ChatFieldMetrics() }
+  // F12.pampai.6c (C10, il campo) · La domanda che passa dal campo alla bolla con un movimento solo.
+  val rise = remember { FieldRise() }
+  LaunchedEffect(scrollKey) { rise.disarm() }
   val reveal = remember(listState) { ChatReveal(listState) { fieldMetrics.top } }
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
@@ -434,6 +437,9 @@ fun ChatRoute(
         val edit = composer.editing
         val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
+        // C10 · La bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo.
+        val now = viewModel.state.value
+        rise.arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
         when {
           edit == null -> {
             val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
@@ -447,7 +453,7 @@ fun ChatRoute(
             android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
             false
           }
-        }
+        }.also { accepted -> if (!accepted) rise.disarm() }
       },
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
@@ -622,6 +628,8 @@ fun ChatRoute(
             Spacer(Modifier.height(ChatTurnTopClearance))
             turn.question?.let { question ->
               MessageSlot(question, cut = slotCuts(question)) { shown ->
+                val rising = remember(shown.id) { rise.claim(shown.id) }
+                Box(Modifier.fieldRise(rising)) {
                 UserBubble(
                   shown,
                   showEdit = shown.id == lastUserId && shown.version != null,
@@ -637,6 +645,7 @@ fun ChatRoute(
                   versionsEnabled = !versionsLocked,
                   onVersion = viewModel::selectVersion,
                 )
+                }
               }
             }
             if (turn.question != null && turn.answer != null) {
@@ -674,6 +683,8 @@ fun ChatRoute(
         if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
+            val rising = remember { rise.claimLive() }
+            Box(Modifier.fieldRise(rising)) {
             LiveBubble(
               state.live!!,
               state.pending,
@@ -684,11 +695,13 @@ fun ChatRoute(
               failedAtMillis = state.liveFailedAtMillis,
               conversationId = state.conversation?.id,
             )
+            }
           }
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") {
-            Box(Modifier.padding(top = ChatTurnTopClearance)) {
+            val rising = remember(question) { rise.claimQueued(index) }
+            Box(Modifier.padding(top = ChatTurnTopClearance).fieldRise(rising)) {
               QueuedBubble(
                 question,
                 onCancel = { viewModel.unqueue(question) },

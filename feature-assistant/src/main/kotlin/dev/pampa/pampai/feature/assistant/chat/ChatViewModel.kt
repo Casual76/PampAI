@@ -1144,6 +1144,8 @@ class ChatViewModel @Inject constructor(
       if (!submitPrepared(question)) return false
       onStarted()
     }
+    // F12.pampai.6c (C10) · La domanda e' partita o e' in coda: il colpo dell'invio.
+    emitHaptic(FluidHapticEvent.Confirm)
     // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
@@ -1822,6 +1824,8 @@ class ChatViewModel @Inject constructor(
       if (!submitPrepared(question)) return false
       onStarted()
     }
+    // F12.pampai.6c (C10) · Anche «Modifica e rinvia» parte dal campo: lo stesso colpo dell'invio.
+    emitHaptic(FluidHapticEvent.Confirm)
     if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")
     return true

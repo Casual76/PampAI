@@ -301,6 +301,17 @@ class ReplyHapticsTest {
 
   @Test fun lifecycleKeepsTickGap() = gapAcrossPause(focus = false)
 
+  /** F12.pampai.6c (C10) · La domanda che parte dal campo lascia `Confirm` nel registro dell'aptica, una volta. */
+  @Test fun confirmLandsInHapticTrace() {
+    val f = ChatVmFixture(rule.activity)
+    val trace = mount(vm = f.vm)
+    f.vm.onChatVisible()
+    assertTrue(runBlocking { f.vm.send("Domanda dal campo") })
+    ShadowLooper.idleMainLooper()
+    rule.mainClock.advanceTimeBy(32)
+    assertEquals("Confirm all'invio: ${trace.entries}", 1, trace.count(FluidHapticEvent.Confirm))
+  }
+
   @Test
   fun queuedQuestionKeepsBothEnds() {
     val f = ChatVmFixture(rule.activity)
