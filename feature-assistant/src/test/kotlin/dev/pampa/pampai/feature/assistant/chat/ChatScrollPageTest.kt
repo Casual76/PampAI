@@ -49,6 +49,7 @@ import dev.antigravity.fluidengine.aiui.chat.FluidChatScroll
 import dev.antigravity.fluidengine.aiui.chat.fluidChatTurn
 import dev.antigravity.fluidengine.aiui.chat.rememberFluidChatScroll
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.media.FluidAttachmentPanelTags
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -726,4 +727,71 @@ class ChatScrollPageTest {
     val composer = composerBounds()
     assertTrue("riga azioni N-T3 (riduci movimento) subito sopra il campo: ${row.bottom} <= ${composer.top}", row.bottom <= composer.top + 2f)
   }
+
+  /**
+   * F12.pampai.6c («ibrido pulito») · Il «+» sulla pagina vera: `FluidAttachmentPanelHost` accorcia la pagina e ne consuma gli
+   * inset in fondo, e il composer aria-minimale (`navigationBarsPadding`, `imePadding`, `ariaBottomClearance`) si posa subito
+   * sopra il pannello, con i soli 8 dp del suo margine: niente barra di sistema o tastiera contate due volte. La pillola ↓
+   * resta subito sopra il composer, alla stessa distanza di prima. Chiuso il pannello, il composer torna al suo posto.
+   */
+  @Test
+  fun plusPanelUnderComposerAndJumpPill() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = history(12)
+    mountPage(f, reduced = true)
+    dragList(dyPx = 200f, steps = 4, settleFrames = 0)
+    tick(2)
+    val dp = rule.density.density
+    val pill = rule.onNodeWithTag(CHAT_JUMP_BUTTON_TAG)
+    pill.assertIsDisplayed()
+    val closed = composerBounds()
+    val pillGap = (closed.top - pill.fetchSemanticsNode().boundsInRoot.bottom) / dp
+    assertTrue("pillola subito sopra il composer: $pillGap dp", pillGap in 0f..24f)
+
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).assertIsDisplayed()
+    val panel = rule.onNodeWithTag(FluidAttachmentPanelTags.Panel, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val open = composerBounds()
+    assertEquals("il composer 8 dp sopra il pannello: ${open.bottom} / ${panel.top}", 8f, (panel.top - open.bottom) / dp, 1f)
+    // La capsula resta la stessa (il suggerimento della prima volta, se c'era, se ne va aprendo il «+»).
+    rule.onNodeWithTag(ACTIONS_HINT_TAG, useUnmergedTree = true).assertDoesNotExist()
+    val capsule = rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertEquals("la capsula in fondo al composer", open.bottom, capsule.bottom, 1f)
+    assertTrue("il pannello ha sollevato il composer", open.bottom < closed.bottom - 100f * dp)
+    pill.assertIsDisplayed()
+    val openGap = (open.top - pill.fetchSemanticsNode().boundsInRoot.bottom) / dp
+    assertEquals("la pillola resta subito sopra il composer", pillGap, openGap, 1f)
+
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).performClick()
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    assertEquals("chiuso, il composer torna giu'", closed.bottom, composerBounds().bottom, 1f)
+  }
+
+  /**
+   * F12.pampai.6c («ibrido pulito») · Con la tastiera aperta il «+» mette il pannello al suo posto e alla sua altezza: il
+   * composer non salta ne' aprendo il pannello ne' mentre la tastiera scende e lo scopre.
+   */
+  @Test
+  fun plusPanelTakesKeyboardPlaceNoJump() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    f.aiSettings.value = f.aiSettings.value.copy(enabled = true)
+    f.messages.value = history(6)
+    mountPage(f)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(336) }
+    tick(30)
+    val typing = composerBounds()
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    tick(3)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertExists()
+    assertEquals("nessun salto aprendo il pannello", typing.bottom, composerBounds().bottom, 1f)
+    rule.runOnUiThread { rule.activity.simulateKeyboard(0) }
+    tick(30)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    assertEquals("nessun salto mentre la tastiera scende", typing.bottom, composerBounds().bottom, 1f)
+  }
+
 }

@@ -35,7 +35,9 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
+import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
@@ -47,6 +49,9 @@ import kotlin.math.roundToInt
 /**
  * F6b1, giro 2 · Il composer della chat sopra una pagina registrata, con l'host dei pannelli alla radice e il campo sopra la
  * tastiera (`imePadding`), come in ChatRoute. [barHeight] riceve l'altezza della barra in alto di `FluidScreen`.
+ *
+ * F12.pampai.6c («ibrido pulito») · Come in ChatRoute, il pannello del «+» ([ChatPlusHost]) avvolge la pagina e il composer:
+ * [model], [mediaSources] (le sorgenti delle altre app, nessuna di serie) e [reduced] («Riduci movimento») per le sue prove.
  */
 @Composable
 internal fun ComposerTestHost(
@@ -55,6 +60,9 @@ internal fun ComposerTestHost(
   actions: ComposerActions = remember { ComposerActions() },
   keyboard: SoftwareKeyboardController? = null,
   barHeight: (Dp) -> Unit = {},
+  model: ComposerModel = ComposerModel(),
+  mediaSources: suspend (android.content.Context) -> List<dev.antigravity.fluidengine.media.FluidMediaSource> = { emptyList() },
+  reduced: Boolean = false,
 ) {
   PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
     val host = rememberFluidGlassModalHostState()
@@ -63,16 +71,22 @@ internal fun ComposerTestHost(
     CompositionLocalProvider(
       LocalFluidGlassModalHostState provides host,
       LocalSoftwareKeyboardController provides (keyboard ?: LocalSoftwareKeyboardController.current),
+      LocalFluidMotionPolicy provides if (reduced) FluidMotionPolicy(durationScale = 0f) else LocalFluidMotionPolicy.current,
     ) {
+      val plus = rememberChatPlus(actions)
       Box(Modifier.fillMaxSize()) {
         Box(Modifier.fillMaxSize().fluidGlassModalObscured()) {
-          Column(Modifier.fillMaxSize().glassBackdropSource(backdrop)
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(24.dp)) {
-            Spacer(Modifier.height(64.dp))
-            Text("A che ora parti?", style = MaterialTheme.typography.bodyLarge)
-          }
-          Box(Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
-            Composer(backdrop, state, draft, actions = actions)
+          ChatPlusHost(plus, state, model, actions, mediaSources = mediaSources) {
+            Box(Modifier.fillMaxSize()) {
+              Column(Modifier.fillMaxSize().glassBackdropSource(backdrop)
+                .background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(24.dp)) {
+                Spacer(Modifier.height(64.dp))
+                Text("A che ora parti?", style = MaterialTheme.typography.bodyLarge)
+              }
+              Box(Modifier.align(Alignment.BottomCenter).imePadding().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                Composer(backdrop, state, draft, model = model, actions = actions, plus = plus)
+              }
+            }
           }
         }
         FluidGlassModalHost(host, backdrop)

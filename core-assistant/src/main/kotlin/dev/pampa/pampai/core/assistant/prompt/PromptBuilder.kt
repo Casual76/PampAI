@@ -60,6 +60,11 @@ data class PromptContext(
    * (l'interruttore, la superficie, il modo), quindi il prompt resta fermo; spento, il prompt e' quello di prima, byte per byte.
    */
   val followUps: Boolean = false,
+  /**
+   * F12.pampai.6c (C7) · La pillola «Cerca sul web» del campo: una riga in coda ([PromptBuilder.FORCE_WEB_SEARCH_LINE]),
+   * prima dei ricordi. Il prompt di sistema non cambia di un byte.
+   */
+  val forceWebSearch: Boolean = false,
 )
 
 /** Il prompt di una domanda: [system] fermo per la conversazione, [turnContext] in coda alla domanda. */
@@ -158,6 +163,8 @@ object PromptBuilder {
     p.pluginLabel?.let { appendLine("Plugin scelto dall'utente: ${oneLine(it)}. I suoi strumenti sono gia' aperti: parti da quelli, a meno che la domanda non sia chiaramente su altro.") }
     if (p.temporary) appendLine("Chat temporanea: non resta nella cronologia e non entra nella memoria. Non usare `ricorda`; se l'utente ti chiede di ricordare qualcosa, digli che da qui non puoi.")
     if (p.lockscreen) appendLine("Il telefono e' bloccato e chi ti parla potrebbe non essere il proprietario: hai solo gli strumenti che non toccano dati personali (sveglie e timer nuovi, torcia, volume dei media, batteria, calcoli, ricerche sul web anche per il meteo, controllo della musica). Per tutto il resto di' di sbloccare il telefono e riprovare, e non riferire niente di personale che ricordi dalla conversazione.")
+    // F12.pampai.6c (C7): la pillola «Cerca sul web» del campo, in coda e prima dei ricordi (l'ultimo blocco).
+    if (p.forceWebSearch) appendLine(FORCE_WEB_SEARCH_LINE)
     // F12.pampai.6b2 (§ 5.2, § 5.3): la variante di «Rigenera ▾» e la risposta da riscrivere, prima dei ricordi (l'ultimo blocco).
     p.rewrite?.let { rewrite ->
       appendLine(rewrite.line)
@@ -181,6 +188,9 @@ object PromptBuilder {
    * dice al modello, dopo, perche' quella risposta e' piu' corta.
    */
   fun strippedTurnContext(p: PromptContext): String = buildTurnContext(p.copy(memoryBlock = "", rewriteSource = null))
+
+  /** F12.pampai.6c (C7) · La riga della pillola «Cerca sul web», nel contesto in coda della domanda che la porta. */
+  const val FORCE_WEB_SEARCH_LINE = "Richiesta dell'utente: cerca sul web prima di rispondere (usa cerca_web per dati aggiornati e cita le fonti)."
 
   /** La riga per tutte le varianti: la riscrittura e' solo testo (la barriera vera e' il registro, § 5.5). */
   const val REWRITE_ACTIONS_LINE = "Riscrivi solo il testo: non rifare azioni sul telefono o nelle app."

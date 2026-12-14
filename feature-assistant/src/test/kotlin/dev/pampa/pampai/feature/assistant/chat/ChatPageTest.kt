@@ -331,7 +331,7 @@ class ChatPageTest {
     assertTrue("e dopo ogni turno", turns.all { indexOf(it.key) < keyboard })
     val page = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
     val list2 = page.substringAfter("FluidScreen(")
-    assertTrue("misurata", list2.contains("windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars))"))
+    assertTrue("misurata", list2.contains("windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom))"))
     val modifierOfScreen = list2.substringAfter("modifier = Modifier").substringBefore("toolbar =")
     assertFalse("mai imePadding sulla schermata", "imePadding" in modifierOfScreen)
     assertFalse("niente semantica sull'item della tastiera", list2.substringAfter("item(key = KEYBOARD_ITEM_KEY)").substringBefore("}").contains("semantics"))

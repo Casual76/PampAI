@@ -7,6 +7,14 @@
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
+  <!-- F12.pampai.6c · Lo scanner di documenti del «+» (engine-scan, FluidScanDocumentContract) usa la fotocamera vera:
+       il permesso si chiede solo al tocco. La fotocamera resta facoltativa, cosi' PampAI si installa anche dove non c'e'.
+       Con CAMERA dichiarato anche «Fotocamera» (ACTION_IMAGE_CAPTURE) chiede il permesso prima di aprirsi. Niente
+       READ_MEDIA_IMAGES: le foto passano dal Photo Picker e dalle sorgenti dell'engine. -->
+  <uses-permission android:name="android.permission.CAMERA" />
+  <uses-feature android:name="android.hardware.camera" android:required="false" />
+  <uses-feature android:name="android.hardware.camera.any" android:required="false" />
+
   <!-- PampAI e' il *cliente* del ponte fra le app: dal Fluid Engine 3.0.0 non chiede piu' nessun
        permesso, perche' e' l'ospite a controllare la firma di chi lo chiama. Questa riga serve solo
        a parlare con le app ancora sulla 2.x, il cui `<provider>` e' protetto da `AI_TOOLS`: e'

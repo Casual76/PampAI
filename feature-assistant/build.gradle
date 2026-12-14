@@ -64,6 +64,11 @@ dependencies {
   // F12.pampai.6a: la ricerca (`FluidSearchIndex`, FTS4) per la cronologia, `conversazioni_cerca` e «Dalle app». Solo qui:
   // engine-search porta Compose (engine-ui), che :core-assistant non deve vedere (li' c'e' solo `PampaiSearchEngine`).
   implementation project(":engine-search")
+  // F12.pampai.6c · Il campo: il pannello allegati del «+» (foto, sorgenti remote come Gallery, consegna animata, P-07),
+  // il solo ritaglio di una foto allegata (P-06) e lo scanner di documenti. Solo qui: :core-assistant resta senza Compose.
+  implementation project(":engine-media")
+  implementation project(":engine-editor")
+  implementation project(":engine-scan")
   implementation project(":engine-update")
   implementation project(":engine-config")
 

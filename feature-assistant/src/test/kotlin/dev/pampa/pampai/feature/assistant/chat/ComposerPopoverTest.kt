@@ -22,6 +22,7 @@ import dev.antigravity.fluidengine.ai.keys.KeyState
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.ThemeMode
+import dev.antigravity.fluidengine.media.FluidAttachmentPanelTags
 import dev.antigravity.fluidengine.ui.fluid.*
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -34,7 +35,15 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
-/** Il composer è sopra la pagina registrata, come in ChatRoute. Un velo che la ridisegna copre il campo. */
+/**
+ * Il composer è sopra la pagina registrata, come in ChatRoute. Un velo che la ridisegna copre il campo.
+ *
+ * F12.pampai.6c («ibrido pulito») · Restano le prove del vetro del composer (aria-icone-vetro: il disco di Invio da 34 dp
+ * nel bersaglio da 48, la tinta della barra quando c'e' qualcosa da inviare), del contesto e dei due tocchi su Invio; il «+»
+ * apre il pannello di `engine-media` al posto della tastiera ([ChatPlusHost], come in ChatRoute): la bozza resta, Strumenti
+ * ha la sua pagina con Indietro, il «+» aperto dice che chiude e Tab ci entra, il pannello e' della chat aperta. Il raggio
+ * di 32 dp, il menu sopra la barra alzata e fermo durante il volo erano del menu di vetro di prima, che il pannello sostituisce.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w400dp-h860dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -60,6 +69,8 @@ class ComposerPopoverTest {
   private fun show(dark: Boolean = false, scale: Float = 1f, reduced: Boolean = false, lift: Int = 0) {
     chat.value = chatState(1L, dark)
     raised.intValue = lift
+    val model = ComposerModel(plugins = listOf(PluginOption("viaggio", "Viaggio", "Spostamenti e percorsi")))
+    val actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it })
     rule.setContent {
       val state = requireNotNull(chat.value)
       val density = LocalDensity.current
@@ -73,7 +84,9 @@ class ComposerPopoverTest {
             LocalFluidGlassModalHostState provides host,
             LocalFluidMotionPolicy provides FluidMotionPolicy(if (reduced) 0f else 1f),
           ) {
+            val plus = rememberChatPlus(actions)
             Box(Modifier.fillMaxSize().testTag("pagina-e-menu")) {
+              ChatPlusHost(plus, state, model, actions, mediaSources = { emptyList() }) {
               Box(Modifier.fillMaxSize().testTag("pagina").fluidGlassModalObscured()) {
                 Column(Modifier.fillMaxSize().glassBackdropSource(backdrop)
                   .background(MaterialTheme.colorScheme.surfaceContainerLowest).padding(24.dp)) {
@@ -92,12 +105,9 @@ class ComposerPopoverTest {
                   Text("A che ora parti?", style = MaterialTheme.typography.bodyLarge)
                 }
                 Box(Modifier.align(Alignment.BottomCenter).padding(bottom = raised.intValue.dp).padding(horizontal = 12.dp, vertical = 20.dp)) {
-                  Composer(
-                    backdrop, state, draft,
-                    model = ComposerModel(plugins = listOf(PluginOption("viaggio", "Viaggio", "Spostamenti e percorsi"))),
-                    actions = ComposerActions(onSend = { send(it) }, onPlugin = { plugin = it }),
-                  )
+                  Composer(backdrop, state, draft, model = model, actions = actions, plus = plus)
                 }
+              }
               }
               FluidGlassModalHost(host, backdrop)
             }
@@ -147,83 +157,6 @@ class ComposerPopoverTest {
     assertEquals(0, sent)
   }
 
-  @Test fun plusLeavesDraftVisibleAndOutsideTapOnlyCloses() {
-    show()
-    val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true)
-    field.performClick()
-    capture("chiuso")
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
-    rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).assertWidthIsAtLeast(330.dp)
-    for (art in listOf("Camera", "Photos", "Files")) {
-      rule.onNodeWithTag("aria-art-$art", useUnmergedTree = true).assertIsDisplayed()
-    }
-    capture("allegati")
-    assertPageVisible()
-    field.assertIsFocused()
-    val composer = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
-    val last = rule.onNodeWithText("Nuova chat temporanea").fetchSemanticsNode().boundsInRoot
-    assertTrue("il menu è sopra la bozza", last.bottom < composer.top)
-    // Un tocco vero sopra Invio attraverserebbe un pannello passante.
-    rule.onNodeWithContentDescription("Invia").performTouchInput { click() }
-    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
-    assertPageVisible()
-  }
-
-  @Test fun pluginClosesOnSelectionAndBackReturns() {
-    show(dark = true)
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    capture("allegati-scuro")
-    rule.onNodeWithText("Strumenti").performClick()
-    rule.onNodeWithText("Viaggio").assertIsDisplayed()
-    capture("plugin")
-    back()
-    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
-    rule.onNodeWithText("Strumenti").performClick()
-    rule.onNodeWithText("Viaggio").performClick()
-    rule.onNodeWithText("Viaggio").assertDoesNotExist()
-    assertEquals("viaggio", plugin)
-    assertPageVisible()
-  }
-
-  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
-  fun raisedComposerKeepsMenuAboveField() {
-    draft.text = "Prima riga\nSeconda riga\nTerza riga\nQuarta riga"
-    show(lift = 24)
-    val bar = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    val panel = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-    capture("orizzontale")
-    assertTrue("pannello $panel, barra $bar", panel.bottom <= bar.top)
-    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
-    back()
-    rule.onNodeWithTag(ContextRingTag).performClick()
-    val info = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-    assertTrue("pannello $info, barra $bar", info.bottom <= bar.top)
-  }
-
-  @Test fun draftDoesNotMoveDuringMenuFlight() {
-    show()
-    fun bar() = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
-    val before = bar()
-    rule.mainClock.autoAdvance = false
-    fun frames(stage: String) {
-      repeat(24) { frame ->
-        rule.mainClock.advanceTimeByFrame()
-        assertPageVisible()
-        assertEquals("$stage, fotogramma $frame", before, bar())
-        if (frame == 4 || frame == 10) capture("$stage-$frame")
-      }
-    }
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    frames("apertura")
-    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
-    rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
-    frames("chiusura")
-    rule.mainClock.autoAdvance = true
-    rule.onNodeWithText("Fotocamera").assertDoesNotExist()
-  }
-
   @Test fun contextKeepsFocusAndBarVisible() {
     show(dark = true)
     val field = rule.onNode(hasSetTextAction(), useUnmergedTree = true)
@@ -238,56 +171,10 @@ class ComposerPopoverTest {
     assertPageVisible()
   }
 
-  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
-  fun reducedLargeMenusRemainScrollable() {
-    show(scale = 2f, reduced = true)
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
-    capture("testo-grande")
-    back()
-    rule.onNodeWithTag(ContextRingTag).performClick()
-    rule.onNodeWithText("25%", substring = true).performScrollTo().assertIsDisplayed()
-    capture("contesto-grande")
-    back()
-    assertPageVisible()
-  }
-
   /**
-   * Verifica 1 (chat, rilievo 2) · In orizzontale con la tastiera aperta e quattro righe di bozza la barra arriva in alto: sopra
-   * resta meno di due tasti. Il pannello non scende piu' sopra il «+» (cioe' sulla bozza): si accorcia sopra la barra e scorre.
-   * Robolectric non ha la tastiera: la barra si alza a mano finche' il suo bordo e' a 100 dp dall'alto.
+   * Verifica 1 (chat, rilievo 3) · Il pannello del contesto e quello del «+» sono della chat aperta: se cambia, si chiudono
+   * (F12.pampai.6c: il pannello del «+» lo chiude il suo host, `panel.close()`).
    */
-  @Test @Config(qualifiers = "w640dp-h340dp-land-xxhdpi")
-  fun keyboardRaisedDraftStaysVisibleUnderShortenedPanel() {
-    draft.text = "Prima riga\nSeconda riga\nTerza riga\nQuarta riga"
-    show(lift = 0)
-    fun bar() = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
-    val density = rule.density.density
-    // Giro 3, punto 1: il campo non sale piu' sotto il velo della barra in alto (`topOverlayInset`, 110,4 dp qui), quindi
-    // con il bordo a 100 dp dall'alto le quattro righe non ci sono piu': il campo ne tiene una, alta 48 dp, e il resto
-    // della bozza scorre dentro. Si porta il fondo della barra a 148 dp.
-    val bottom = bar().bottom / density
-    rule.runOnIdle { raised.intValue = (bottom - 148f).toInt() }
-    rule.waitForIdle()
-    val raisedBar = bar()
-    assertTrue("barra alzata: ${raisedBar.top / density} dp", raisedBar.top / density in 95f..105f)
-    for (open in listOf<() -> Unit>(
-      { rule.onNodeWithContentDescription("Allega o scegli").performClick() },
-      { rule.onNodeWithTag(ContextRingTag).performClick() },
-    )) {
-      open()
-      rule.waitForIdle()
-      val panel = rule.onNodeWithTag("aria-composer-popover", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
-      capture("tastiera-${panel.height.toInt()}")
-      assertTrue("pannello $panel, barra $raisedBar", panel.bottom <= raisedBar.top + 1f)
-      rule.onNodeWithText("Quarta riga", substring = true, useUnmergedTree = true).assertIsDisplayed()
-      back()
-    }
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
-  }
-
-  /** Verifica 1 (chat, rilievo 3) · Il pannello del contesto e il menu del «+» sono della chat aperta: se cambia, si chiudono. */
   @Test fun panelsCloseWhenTheChatChanges() {
     show()
     rule.onNodeWithTag(ContextRingTag).performClick()
@@ -300,13 +187,90 @@ class ComposerPopoverTest {
     rule.runOnIdle { chat.value = chatState(3L) }
     rule.waitForIdle()
     rule.onNodeWithText("Fotocamera").assertDoesNotExist()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    rule.onNodeWithContentDescription(PLUS_LABEL).assertIsDisplayed()
   }
 
   /**
-   * Verifica 1 (chat, rilievo 5) · A menu aperto il «+» dice che chiude il menu, e con la tastiera fisica Tab dal «+» entra nel
-   * menu (il contenuto vive nell'host alla radice e altrimenti arriverebbe per ultimo).
+   * F12.pampai.6c · Il «+» apre il pannello di engine-media al posto della tastiera: la pagina resta accessibile, il composer
+   * resta tutto in vista sopra il pannello con la sua bozza, e Invio col pannello aperto manda la domanda e lo chiude.
    */
-  @Test fun plusSaysItClosesAndTabEntersTheMenu() {
+  @Test fun plusKeepsDraftAndSendCloses() {
+    show()
+    val closed = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    capture("pannello")
+    assertPageVisible()
+    val open = rule.onNodeWithTag("aria-composer").fetchSemanticsNode().boundsInRoot
+    val panel = rule.onNodeWithTag(FluidAttachmentPanelTags.Panel, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("il composer sta sopra il pannello: $open $panel", open.bottom <= panel.top + 1f)
+    assertEquals("il composer non cambia misura", closed.height, open.height, 1f)
+    rule.onNodeWithContentDescription("Invia").performClick()
+    rule.waitForIdle()
+    assertEquals(1, sent)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+  }
+
+  /** F12.pampai.6c · Strumenti ha la sua pagina nel pannello, Indietro torna, la scelta chiude e la bozza resta. */
+  @Test fun pluginPageAndBackReturns() {
+    show(dark = true)
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Strumenti").performScrollTo().performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Viaggio").assertIsDisplayed()
+    capture("plugin")
+    back()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    rule.onNodeWithText("Strumenti").performScrollTo().performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Viaggio").performClick()
+    rule.waitForIdle()
+    assertEquals("viaggio", plugin)
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    assertPageVisible()
+  }
+
+  /** C1 · Premere Indietro di sistema sul pannello del «+» (pagina principale) chiude il pannello senza uscire dalla chat. */
+  @Test fun backClosesPlusPanelOnMainPage() {
+    show()
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(600)
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    back()
+    rule.mainClock.advanceTimeBy(600)
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    assertPageVisible()
+  }
+
+  /** Testo al 200 % e «Riduci movimento»: il pannello del «+» e quello del contesto scorrono fino in fondo. */
+  @Test fun reducedLargePanelsRemainScrollable() {
+    show(scale = 2f, reduced = true)
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Nuova chat temporanea").performScrollTo().assertIsDisplayed()
+    capture("testo-grande")
+    rule.onNodeWithContentDescription(PLUS_CLOSE_LABEL).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    rule.onNodeWithTag(ContextRingTag).performClick()
+    rule.onNodeWithText("25%", substring = true).performScrollTo().assertIsDisplayed()
+    capture("contesto-grande")
+    back()
+    assertPageVisible()
+  }
+
+  /**
+   * Verifica 1 (chat, rilievo 5) · A pannello aperto il «+» dice che chiude il menu, e con la tastiera fisica Tab dal «+» entra
+   * nel pannello (che sta dopo tutta la pagina e altrimenti arriverebbe per ultimo).
+   */
+  @Test fun plusSaysItClosesAndTabEntersPanel() {
     show()
     rule.onNode(hasSetTextAction(), useUnmergedTree = true).performClick()
     rule.onNodeWithContentDescription("Allega o scegli").performClick()
@@ -319,7 +283,7 @@ class ComposerPopoverTest {
     rule.runOnIdle { requireNotNull(inputModes).requestInputMode(androidx.compose.ui.input.InputMode.Keyboard) }
     plus.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
     plus.assertIsFocused()
-    // Il pannello parallelo ha una finestra sua: i tasti vanno alla radice della pagina, dove sta il fuoco.
+    // I tasti vanno alla radice della pagina, dove sta il fuoco.
     val page = rule.onAllNodes(isRoot()).onFirst()
     page.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.Tab) }
     rule.waitForIdle()
@@ -399,31 +363,5 @@ class ComposerPopoverTest {
     assertTrue("svuotata torna neutra: ${cleared.toList()}", distance(cleared, empty) < 2.0)
   }
 
-  /** R38 (P-71) · Il menu «+» passa `popoverRadius = 32.dp` al portale; il ring del contesto resta sul raggio di serie (null). */
-  @Test fun plusPopoverUses32dpRadius() {
-    show(reduced = true)
-    fun activeRadius(): androidx.compose.ui.unit.Dp? {
-      val host = requireNotNull(modalHost)
-      val entriesField = host.javaClass.getDeclaredField("entries").apply { isAccessible = true }
-      val entries = entriesField.get(host) as List<*>
-      val active = entries.lastOrNull { entry ->
-        if (entry == null) return@lastOrNull false
-        val getVisible = entry.javaClass.declaredMethods.first { it.name.startsWith("getVisible") && it.parameterCount == 0 }
-        getVisible.isAccessible = true
-        getVisible.invoke(entry) == true
-      } ?: error("nessun modale attivo")
-      val getRadius = active.javaClass.declaredMethods.first { it.name.startsWith("getPopoverRadius") && it.parameterCount == 0 }
-      getRadius.isAccessible = true
-      return getRadius.invoke(active) as? androidx.compose.ui.unit.Dp
-    }
-    rule.onNodeWithContentDescription("Allega o scegli").performClick()
-    rule.waitForIdle()
-    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
-    assertEquals(32.dp, activeRadius())
-    back()
-    rule.onNodeWithTag(ContextRingTag).performClick()
-    rule.waitForIdle()
-    rule.onNodeWithText("25%", substring = true).assertIsDisplayed()
-    assertNull("il ring del contesto usa il raggio di serie (22 dp)", activeRadius())
-  }
+
 }

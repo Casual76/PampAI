@@ -4,7 +4,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.exclude
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidTopVeilWithIme
@@ -34,6 +33,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.onConsumedWindowInsetsChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.union
@@ -142,6 +142,9 @@ fun ChatRoute(
   val plugin by viewModel.plugin.collectAsStateWithLifecycle()
   val deepNext by viewModel.deepNext.collectAsStateWithLifecycle()
   val thinkingAuto by viewModel.thinkingAuto.collectAsStateWithLifecycle()
+  // F12.pampai.6c (C7): la pillola «Cerca sul web» e il suggerimento della prima volta su «Cosa vuoi fare».
+  val webSearch by viewModel.webSearchNext.collectAsStateWithLifecycle()
+  val actionsHintSeen by viewModel.actionsHintSeen.collectAsStateWithLifecycle()
   val remote by viewModel.remoteStatus.collectAsStateWithLifecycle()
   val scope = androidx.compose.runtime.rememberCoroutineScope()
   val context = LocalContext.current
@@ -292,6 +295,9 @@ fun ChatRoute(
   // Giro 3 (N-T3) · Dove comincia il campo (in coordinate della radice): la riga delle azioni che si apre sotto di lui fa
   // scorrere la pagina fino a stare sopra (ChatReveal, letta dalle risposte).
   val composerTop = remember { androidx.compose.runtime.mutableFloatStateOf(Float.POSITIVE_INFINITY) }
+  // F12.pampai.6c (C10, il campo) · La domanda che passa dal campo alla bolla con un movimento solo.
+  val rise = remember { FieldRise() }
+  LaunchedEffect(scrollKey) { rise.disarm() }
   val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
@@ -433,20 +439,30 @@ fun ChatRoute(
         val edit = composer.editing
         val target = edit?.resolve(viewModel.state.value.messages)
         val source = composer.source.takeIf { composer.text.isNotBlank() }
-        when {
-          edit == null -> {
-            val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
-            viewModel.send(text, source, onStarted = { currentRevealTurn(key) })
+        // C10 · La bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo.
+        val now = viewModel.state.value
+        rise.arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
+        val accepted = try {
+          when {
+            edit == null -> {
+              val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
+              viewModel.send(text, source, onStarted = { currentRevealTurn(key) })
+            }
+            target != null -> {
+              val key = turnKey(target.parentId)
+              viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
+            }
+            else -> {
+              android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
+              false
+            }
           }
-          target != null -> {
-            val key = turnKey(target.parentId)
-            viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
-          }
-          else -> {
-            android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
-            false
-          }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          rise.disarm()
+          throw e
         }
+        if (!accepted) rise.disarm()
+        accepted
       },
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
@@ -455,7 +471,15 @@ fun ChatRoute(
       onCancelVoice = viewModel::cancelVoice,
       onStopSpeaking = viewModel::stopSpeaking,
       onAttach = { viewModel.attach(it) },
+      // F12.pampai.6c (P-07): l'allegato con il suo esito, per la consegna animata.
+      attach = { viewModel.attachNow(it) },
       onRemoveAttachment = viewModel::removeAttachment,
+      // F12.pampai.6c (P-06): il ritaglio prende il posto della foto allegata.
+      onReplaceAttachment = viewModel::replaceAttachment,
+      // F12.pampai.6c (C7): la pillola «Cerca sul web» e il suggerimento della prima volta.
+      onWebSearch = viewModel::setWebSearchNext,
+      onActionsHintShown = viewModel::markActionsHintSeen,
+      onNotice = { viewModel.notices.tryEmit(it) },
       // La pillola sopra il composer: senza chiavi porta alle impostazioni; con Aria spenta la
       // riaccende subito se il consenso c'e', altrimenti apre il consenso.
       onOpenSettings = {
@@ -472,6 +496,31 @@ fun ChatRoute(
       onNewChat = viewModel::newConversation,
     )
   }
+  // F12.pampai.6c («ibrido pulito») · Il «+» del composer apre il pannello di engine-media al posto della tastiera
+  // ([ChatPlusHost] attorno alla pagina).
+  val plus = rememberChatPlus(composerActions)
+  val composerModel = ComposerModel(
+    speaking = speaking,
+    preparingVoice = preparingVoice,
+    thinkingAuto = thinkingAuto,
+    plugins = plugins,
+    plugin = plugin,
+    deepNext = deepNext,
+    temporary = state.temporary,
+    webSearch = webSearch,
+    actionsHintSeen = actionsHintSeen,
+  )
+  // Col pannello aperto la pagina finisce sopra di lui, che ne consuma gli inset in fondo (la barra di sistema compresa):
+  // il composer e la pillola ↓ (`navigationBarsPadding`, `imePadding`) gia' lo sanno, il margine della lista no
+  // (`FluidScreenDefaults.bottomContentPadding` conta la barra di sistema com'e'). Quella parte si toglie qui; letta in un
+  // `derivedStateOf`, la molla del pannello ricompone la pagina solo nei pochi fotogrammi in cui copre la barra.
+  var consumedBelow by remember { mutableStateOf<WindowInsets?>(null) }
+  val navigationBars = WindowInsets.navigationBars
+  val panelOverNavigation by remember(navigationBars, density) {
+    derivedStateOf {
+      with(density) { minOf(consumedBelow?.getBottom(density) ?: 0, navigationBars.getBottom(density)).toDp() }
+    }
+  }
 
   // F12.pampai.6b1 (§ 1, G1) · La pagina e' una FluidScreen con la barra dichiarata dell'engine (i tasti di vetro come le
   // altre pagine): il fondale (fondo e luce della voce) resta di PampAI e passa alla schermata come canvas ereditato, che
@@ -487,14 +536,15 @@ fun ChatRoute(
     if (host != null) scope.launch { host.show(FluidNotification(id = "chat-temporanea-${System.nanoTime()}", title = "Chat temporanea", message = text, durationMillis = 3_500L)) }
     else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
   }
-  val composerHeightDp = with(density) { composerHeight.intValue.toDp() }
-
   CompositionLocalProvider(
     LocalFluidCanvasBackdrop provides backdrops.canvas,
     LocalChatAuroraPresent provides aurora.present,
     LocalChatReveal provides reveal,
   ) {
-    Box(Modifier.fillMaxSize()) {
+    val composerHeightDp = with(density) { composerHeight.intValue.toDp() }
+    // F12.pampai.6c («ibrido pulito») · Il pannello del «+» (engine-media) al posto della tastiera, attorno a tutta la pagina.
+    ChatPlusHost(plus = plus, state = state, model = composerModel, actions = composerActions) {
+    Box(Modifier.fillMaxSize().onConsumedWindowInsetsChanged { consumedBelow = it }) {
       // 1. Il fondale: registrato per primo, opaco, senza un pixel della lista. La sorgente sta PRIMA di fondo e velatura
       //    nella catena, perche' `glassBackdropSource` registra solo i modifier dopo di se' e i figli. A riposo e'
       //    congelato; con l'aurora si rifa' a ogni fotogramma, ed e' l'unica cosa che si rifa': il corpo lo registra la
@@ -524,7 +574,8 @@ fun ChatRoute(
         itemSpacing = ChatListItemGap,
         // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
         // composer resta identico): barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
-        extraBottomPadding = composerHeightDp + ChatTurnTopClearance,
+        // F12.pampai.6c: col pannello del «+» aperto la barra di sistema sta sotto il pannello, e non si conta.
+        extraBottomPadding = composerHeightDp + ChatTurnTopClearance - panelOverNavigation,
         // R38 (P-77 a) · Con tastiera aperta e spazio stretto (telefono in orizzontale o split-screen) la coda del velo
         // superiore si accorcia alla riga dei tasti (9,2 dp) lasciando nitidi composer e pillole; in verticale resta intero.
         topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
@@ -569,8 +620,9 @@ fun ChatRoute(
               .imePadding()
               .padding(bottom = bottomInset + composerHeightDp + 8.dp),
           )
-          // Il Composer di oggi, fino alla .6c: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista
-          // quanto copre (la tastiera esclusa). Rifrange la pila che la schermata gli passa (canvas + corpo).
+          // Il composer aria-minimale: ancorato in basso, con il SUO imePadding, e la misura che dice alla lista quanto copre
+          // (la tastiera esclusa). Rifrange la pila che la schermata gli passa (canvas + corpo). F12.pampai.6c: col pannello
+          // del «+» aperto l'host ha gia' consumato gli inset in fondo, e il composer si posa subito sopra il pannello.
           Box(
             Modifier
               .align(Alignment.BottomCenter)
@@ -589,19 +641,12 @@ fun ChatRoute(
               backdrop = stack,
               state = state,
               composer = composer,
-              model = ComposerModel(
-                speaking = speaking,
-                preparingVoice = preparingVoice,
-                thinkingAuto = thinkingAuto,
-                plugins = plugins,
-                plugin = plugin,
-                deepNext = deepNext,
-                temporary = state.temporary,
-              ),
+              model = composerModel,
               feeds = feeds,
               actions = composerActions,
               // Sopra un fondale animato i vetri ricampionano a intervalli, non a ogni fotogramma.
               resampleIntervalMillis = if (aurora.present) ChatGlassResampleMillis else 0L,
+              plus = plus,
             )
           }
         },
@@ -629,6 +674,8 @@ fun ChatRoute(
             Spacer(Modifier.height(ChatTurnTopClearance))
             turn.question?.let { question ->
               MessageSlot(question, cut = slotCuts(question)) { shown ->
+                val rising = remember(shown.id) { rise.claim(shown.id) }
+                Box(Modifier.fieldRise(rising)) {
                 UserBubble(
                   shown,
                   showEdit = shown.id == lastUserId && shown.version != null,
@@ -644,6 +691,7 @@ fun ChatRoute(
                   versionsEnabled = !versionsLocked,
                   onVersion = viewModel::selectVersion,
                 )
+                }
               }
             }
             if (turn.question != null && turn.answer != null) {
@@ -681,6 +729,8 @@ fun ChatRoute(
         if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
+            val rising = remember { rise.claimLive() }
+            Box(Modifier.fieldRise(rising)) {
             LiveBubble(
               state.live!!,
               state.pending,
@@ -691,11 +741,13 @@ fun ChatRoute(
               failedAtMillis = state.liveFailedAtMillis,
               conversationId = state.conversation?.id,
             )
+            }
           }
         }
         state.queued.forEachIndexed { index, question ->
           item(key = "coda-$index") {
-            Box(Modifier.padding(top = ChatTurnTopClearance)) {
+            val rising = remember(question) { rise.claimQueued(index) }
+            Box(Modifier.padding(top = ChatTurnTopClearance).fieldRise(rising)) {
               QueuedBubble(
                 question,
                 onCancel = { viewModel.unqueue(question) },
@@ -707,11 +759,13 @@ fun ChatRoute(
         }
         // La tastiera si legge nella misura, non in composizione: l'ultimo item e' alto quanto lei (meno la barra di
         // sistema, che la schermata conta gia'). Cosi' la schermata non si ricompone a ogni passo dell'animazione dell'IME,
-        // e il seguito insegue il fondo che si allontana quando la tastiera sale.
+        // e il seguito insegue il fondo che si allontana quando la tastiera sale. F12.pampai.6c: col pannello del «+» aperto
+        // l'host ha consumato la tastiera, e l'item resta a zero.
         item(key = KEYBOARD_ITEM_KEY) {
-          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
+          Spacer(Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)))
         }
       }
+    }
     }
   }
   // Sul nero, come la galleria del telefono (e com'era il visore di prima): `background` e' della 3.0.1.

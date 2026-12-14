@@ -98,6 +98,12 @@ data class AssistantRequest(
    * «Rigenera».
    */
   val rewrite: AnswerRewrite? = null,
+  /**
+   * F12.pampai.6c (C7) · La pillola «Cerca sul web» del campo: la ricerca resta automatica, la pillola la obbliga. Una riga
+   * nel contesto in coda ([dev.pampa.pampai.core.assistant.prompt.PromptBuilder.buildTurnContext], mai nel prompt di
+   * sistema) e il gruppo del web (`cerca_web`, `leggi_pagina`) gia' montato nel primo giro.
+   */
+  val forceWebSearch: Boolean = false,
 )
 
 /** Cosa e' successo a un ascolto che non ha prodotto una domanda: la barra decide cosa fare. */

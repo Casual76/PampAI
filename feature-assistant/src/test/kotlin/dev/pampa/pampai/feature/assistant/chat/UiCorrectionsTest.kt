@@ -188,11 +188,19 @@ class UiCorrectionsTest {
         SessionModalRoot(1L) {
           val density = LocalDensity.current
           CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
-            Composer(
-              backdrop = rememberChatBackdrops().canvas,
-              state = ChatUiState(conversation = ChatVmFixture.conversation(1)),
-              composer = rememberComposerState(),
-            )
+            // F12.pampai.6c («ibrido pulito») · Il «+» apre il pannello di engine-media: lo ospita ChatPlusHost, come in ChatRoute.
+            val state = ChatUiState(conversation = ChatVmFixture.conversation(1))
+            val actions = remember { ComposerActions() }
+            val plus = rememberChatPlus(actions)
+            ChatPlusHost(plus, state, ComposerModel(), actions, mediaSources = { emptyList() }) {
+              Composer(
+                backdrop = rememberChatBackdrops().canvas,
+                state = state,
+                composer = rememberComposerState(),
+                actions = actions,
+                plus = plus,
+              )
+            }
           }
         }
       }

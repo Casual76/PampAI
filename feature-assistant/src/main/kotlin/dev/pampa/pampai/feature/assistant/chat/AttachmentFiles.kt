@@ -13,13 +13,38 @@ internal object AttachmentFiles {
 
   private fun authority(context: Context) = "${context.packageName}.files"
 
-  /** Un file vuoto per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
-  fun newCameraUri(context: Context): Uri {
+  /** Un file vuoto e il suo Uri per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
+  data class CameraCapture(val file: File, val uri: Uri)
+
+  /** Prepara il file temporaneo e il relativo Uri per la fotocamera. */
+  fun newCameraCapture(context: Context): CameraCapture {
     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
     // Le foto di prima non servono piu': sono gia' state copiate negli allegati o scartate.
     dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
     val file = File(dir, "foto-${System.currentTimeMillis()}.jpg")
-    return FileProvider.getUriForFile(context, authority(context), file)
+    return CameraCapture(file, FileProvider.getUriForFile(context, authority(context), file))
+  }
+
+  /** Un file vuoto per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
+  fun newCameraUri(context: Context): Uri = newCameraCapture(context).uri
+
+  /**
+   * F12.pampai.6c (P-06) · La foto allegata da ritagliare, scritta in cache cosi' com'e' (i byte gia' pronti per il modello):
+   * l'editor la legge da qui e non la cambia. Null se non si riesce a scriverla.
+   */
+  fun cropSource(context: Context, bytes: ByteArray): File? = runCatching {
+    val dir = cropDir(context)
+    File(dir, "originale-${System.nanoTime()}.jpg").apply { writeBytes(bytes) }
+  }.getOrNull()
+
+  /** F12.pampai.6c (P-06) · Il file nuovo, in cache, dove l'editor salva il ritaglio: mai quello di partenza. */
+  fun newCropFile(context: Context): File = File(cropDir(context), "ritaglio-${System.nanoTime()}.jpg")
+
+  /** La cartella dei ritagli: quelli di piu' di un'ora fa sono gia' negli allegati o scartati. */
+  private fun cropDir(context: Context): File {
+    val dir = File(context.cacheDir, "ritagli").apply { mkdirs() }
+    dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
+    return dir
   }
 
   /**
