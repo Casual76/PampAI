@@ -33,7 +33,7 @@ class PreRouter(private val extraRules: List<Rule> = emptyList()) {
   }
 
   private val rules: List<Rule> = listOf(
-    Rule(PampaiGroup.ARIA, "\\b(ricord\\w*|dimentic\\w*|memoria|memorizz\\w*|cosa sai di me|conversazion[ei] (passat|precedent|vecchi)\\w*|avevi detto|mi avevi|cosa (sai|puoi) fare|aiuto|consum[oi]|token|quanto ho speso|app collegat\\w*)\\b"),
+    Rule(PampaiGroup.ARIA, "\\b(ricord\\w*|dimentic\\w*|memoria|memorizz\\w*|cosa sai di me|conversazion[ei] (passat|precedent|vecchi)\\w*|avevi detto|mi avevi|cosa (sai|puoi) fare|aiuto|consum[oi]|token|quanto ho speso|app collegat\\w*|personalit\\w*|tuo carattere|il tuo (?:tono|stile))\\b"),
     Rule(PampaiGroup.OROLOGIO, "\\b(svegli[ae]|timer|conto alla rovescia|svegliami|allarm[ei])\\b", action = true),
     Rule(PampaiGroup.PROMEMORIA, "\\b(ricordami|promemoria|avvisami|ricordati di dirmi)\\b", action = true),
     Rule(PampaiGroup.CALENDARIO, "\\b(calendario|appuntament[oi]|riunion[ei]|event[oi]|impegn[oi] (di|del|per)|che ho (oggi|domani)|sono libero|libera)\\b"),

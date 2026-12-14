@@ -10,6 +10,11 @@ import kotlinx.serialization.json.Json
  * Rappresentazione serializzabile di un [AiMemoryNotice] salvata in `messages.memoryNoticesJson`,
  * cosi' le card «Ho ricordato…» / «Vuoi che lo ricordi?» sopravvivono al riavvio dell'app con
  * Annulla / Ricorda / No e l'eventuale esito di scadenza o rifiuto ([statusNote]).
+ *
+ * F12.pampai.20a · La stessa colonna porta anche la card «Ho cambiato la mia personalità» ([KIND_PERSONALITY_UPDATED]):
+ * i campi `personality*` sono facoltativi, con valori di serie, cosi' lo schema Room resta alla v15 e le righe di prima si
+ * leggono come prima. La card partecipa da sola alla regola «al più una card» (`AnswerCard`) e tiene la chat fuori dalla
+ * pulizia delle chat solo-utility (`UtilityChats`).
  */
 @Serializable
 data class PersistedMemoryNotice(
@@ -27,7 +32,18 @@ data class PersistedMemoryNotice(
   val stale: Boolean = false,
   val declined: Boolean = false,
   val statusNote: String? = null,
+  /** F12.pampai.20a · La versione di `soul.md` creata dal cambio: «Annulla» la usa. */
+  val personalityVersionId: String? = null,
+  /** F12.pampai.20a · La parte cambiata (`carattere`, `con_te`, `imparato`). */
+  val personalitySection: String? = null,
+  /** F12.pampai.20a · Il perché del cambio, detto da Aria. */
+  val personalityReason: String? = null,
+  /** F12.pampai.20a · Da dove viene il cambio («una pagina web», «Fluid Weather»), se da una lettura. */
+  val personalitySource: String? = null,
 ) {
+  /** F12.pampai.20a · Vero per la card «Ho cambiato la mia personalità». */
+  val isPersonality: Boolean get() = kind == KIND_PERSONALITY_UPDATED
+
   fun toNotice(): AiMemoryNotice = AiMemoryNotice(
     id = id,
     kind = kind,
@@ -47,6 +63,9 @@ data class PersistedMemoryNotice(
   )
 
   companion object {
+    /** F12.pampai.20a · La card «Ho cambiato la mia personalità» (`aggiorna_personalita`). */
+    const val KIND_PERSONALITY_UPDATED = "personality_updated"
+
     fun from(notice: AiMemoryNotice, statusNote: String? = null): PersistedMemoryNotice = PersistedMemoryNotice(
       id = notice.id,
       kind = notice.kind,
