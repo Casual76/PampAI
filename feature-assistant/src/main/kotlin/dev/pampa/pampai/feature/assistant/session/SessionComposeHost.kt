@@ -45,8 +45,16 @@ class SessionComposeHost(context: Context) : FrameLayout(context), LifecycleOwne
     setViewTreeViewModelStoreOwner(this)
     setViewTreeSavedStateRegistryOwner(this)
     composeView.setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
+    // F12.pampai.8a (P-80, vincolo 2; K-14): mai `filterTouchesWhenObscured`, ne' qui ne' sulla vista di Compose. In
+    // dettatura le parole dal vivo stanno sotto la zona trasparente della Fluid Keyboard e il loro tocco arriva con
+    // `FLAG_WINDOW_IS_PARTIALLY_OBSCURED`: con il filtro Android lo butterebbe via e le parole non si toccherebbero.
+    filterTouchesWhenObscured = false
+    composeView.filterTouchesWhenObscured = false
     addView(composeView, LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
   }
+
+  /** La vista di Compose del contenitore, per le prove (P-80: niente filtro dei tocchi coperti). */
+  internal val content: ComposeView get() = composeView
 
   override val lifecycle: Lifecycle get() = registry
   override val viewModelStore: ViewModelStore get() = store

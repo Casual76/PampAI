@@ -7,7 +7,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.imelink.FluidVoiceError
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.bridge.ConnectedApp
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.Message
@@ -19,6 +22,7 @@ import dev.pampa.pampai.core.assistant.runtime.LiveOwner
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.voice.LiveDictationFormatter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -54,6 +58,11 @@ class SessionController(
    * (`AssistantEngine.closeConversation`), come fa la chat dell'app quando se ne apre un'altra.
    */
   private val onSessionClosed: (Long) -> Unit = {},
+  /**
+   * F12.pampai.8a · Le app Pampa collegate (`RemoteCatalogs.state`), per le bolle dei suggerimenti sopra il campo. Chi
+   * non le passa (le prove di prima) ha un elenco vuoto: il pop-up funziona uguale.
+   */
+  val connectedApps: StateFlow<List<ConnectedApp>> = MutableStateFlow(emptyList()),
 ) {
 
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
@@ -142,6 +151,41 @@ class SessionController(
     notice.value = null
   }
 
+  private val lockedFlow = MutableStateFlow(false)
+
+  /**
+   * F12.pampai.8a · Il pop-up e' sul telefono bloccato: deciso in [onShow] e acceso anche quando il sistema dice dopo
+   * che lo schermo bloccato e' davanti (`ScreenContextStore.setLockscreen`). La UI ci spegne l'aspetto della tastiera
+   * (il contratto) e le bolle dei suggerimenti: niente app collegate ne' schermo sul telefono bloccato.
+   */
+  val lockedState: StateFlow<Boolean> = lockedFlow
+
+  private val dictationFlow = MutableStateFlow(false)
+
+  /** Vero mentre l'ascolto in corso e' una dettatura nel campo ([startDictation]): il testo andra' nella bozza. */
+  val dictationActive: StateFlow<Boolean> = dictationFlow
+
+  /**
+   * Il pop-up e' una chat temporanea: il campo chiede `IME_FLAG_NO_PERSONALIZED_LEARNING`, che la tastiera tratta come
+   * incognito. Oggi il pop-up non ne apre; il segnale e' pronto per quando ci saranno.
+   */
+  val temporaryChat = MutableStateFlow(false)
+
+  private val outcomeFlow = MutableStateFlow(DictationOutcome(0L, null))
+
+  /**
+   * Com'e' finita l'ultima dettatura del campo, per la tastiera (`FluidVoiceLink`): `done` quando il testo e' nella
+   * bozza, `error` col suo codice ([DictationOutcome.error]). Uno stato col numero, non un flusso di eventi: si scrive
+   * **prima** che il runtime torni a `Idle`, cosi' chi sincronizza la tastiera lo trova sempre prima di mandare `idle`
+   * ([SessionVoiceBridge]).
+   */
+  val dictationOutcome: StateFlow<DictationOutcome> = outcomeFlow
+
+  private fun finishDictation(error: FluidVoiceError?) {
+    outcomeFlow.value = DictationOutcome(outcomeFlow.value.serial + 1, error)
+    dictationFlow.value = false
+  }
+
   /**
    * Quante volte si e' mostrata: la UI la usa per far ripartire l'entrata (orb → barra).
    *
@@ -170,6 +214,20 @@ class SessionController(
   private var locked = false
   private var eventsJob: Job? = null
 
+  init {
+    // F12.pampai.8a: il sistema puo' dire che lo schermo bloccato e' davanti dopo l'apparizione. Da li' il pop-up e'
+    // bloccato fino alla prossima apparizione: le domande lo portano con se', la UI spegne aspetto e suggerimenti.
+    // Qui, dopo tutti i campi: con un dispatcher immediato il primo giro gira dentro il costruttore.
+    scope.launch {
+      screen.state.collect { snapshot ->
+        if (snapshot.lockscreen && visible) {
+          locked = true
+          lockedFlow.value = true
+        }
+      }
+    }
+  }
+
   /**
    * La parte **sincrona** dell'apparizione: tutto cio' che il primo fotogramma deve gia' sapere.
    * Va chiamata prima che la composizione riprenda (vedi `PampaiSession.onShow`); cosa fare dopo —
@@ -184,6 +242,8 @@ class SessionController(
     voicePreparation.cancel()
     val now = System.currentTimeMillis()
     this.locked = locked
+    lockedFlow.value = locked
+    dictationFlow.value = false
     // Una risposta dell'overlay ancora in corso, chiesta a telefono sbloccato, non si mostra su
     // quello bloccato: si ferma.
     if (locked && runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION) runtime.cancel()
@@ -244,6 +304,7 @@ class SessionController(
     eventsJob?.cancel()
     eventsJob = null
     runtime.cancelListening()
+    dictationFlow.value = false
     selecting.value = false
   }
 
@@ -322,6 +383,87 @@ class SessionController(
     textMode.value = true
   }
 
+  /**
+   * F12.pampai.8a · La dettatura nel campo, **un microfono solo** (P-80, `dev.pampa.voice=1`): la chiede il tasto
+   * microfono della Fluid Keyboard (`listen`) o il microfono del campo a tastiera aperta. Il testo va nella bozza, non ad
+   * Aria. Se Aria sta gia' ascoltando, l'ascolto continua quello ([DictationStartResult.AlreadyListening]): nessun
+   * secondo microfono. Con un turno di Aria in corso non parte ([DictationStartResult.Busy]).
+   *
+   * @param incognito la tastiera dice incognito, o il campo chiede «non imparare»: niente vocabolario.
+   */
+  fun startDictation(incognito: Boolean = false): DictationStartResult {
+    if (!visible) return DictationStartResult.Hidden
+    if (!microphoneGranted()) {
+      notice.value = dev.pampa.pampai.feature.assistant.chat.Microphone.DENIED_SESSION
+      return DictationStartResult.MicDenied
+    }
+    // Lo stato di adesso, non quello di [state] (che arriva un giro dopo): un `listen` subito dopo il microfono del campo
+    // deve trovare l'ascolto gia' aperto.
+    val now = liveState()
+    if (now is AssistantState.Listening || now == AssistantState.Transcribing) return DictationStartResult.AlreadyListening
+    if (runtime.isBusy || preparingVoice.value) return DictationStartResult.Busy
+    val generation = draftGeneration
+    notice.value = null
+    dictationFlow.value = true
+    val started = runtime.startDictation(
+      surface = Surface.SESSION,
+      locked = locked,
+      incognito = incognito,
+      onResult = { text ->
+        if (visible && generation == draftGeneration) {
+          draft.value = LiveDictationFormatter.append(draft.value, text)
+          textMode.value = true
+          finishDictation(null)
+        } else {
+          dictationFlow.value = false
+        }
+      },
+      onNoSpeech = { finishDictation(FluidVoiceError.NoSpeech) },
+      onFailure = { failure -> finishDictation(mapVoiceError(failure.kind)) },
+    )
+    if (!started) {
+      dictationFlow.value = false
+      return DictationStartResult.Busy
+    }
+    return DictationStartResult.Started
+  }
+
+  /**
+   * P5 · Il tocco sulle parole dal vivo (`FluidLiveDictationText`): il testo che si vede entra nella bozza **cosi' com'e'**
+   * (spazio e maiuscola iniziale, niente punteggiatura di Aria), e ascolto e trascrizione si annullano subito, senza
+   * aspettare Whisper e senza mandare niente ad Aria. Vale in ascolto e in trascrizione, per la dettatura e per la voce
+   * di Aria. Torna vero se ha scritto: chi chiama manda `done` alla tastiera, anche direttamente da `listening`.
+   */
+  fun commitLiveDictation(): Boolean {
+    val liveText = partial.value
+    if (liveText.isNullOrBlank()) return false
+    voicePreparation.cancel()
+    runtime.cancelListening()
+    draft.value = LiveDictationFormatter.append(draft.value, liveText)
+    textMode.value = true
+    dictationFlow.value = false
+    return true
+  }
+
+  /** Lo stato vivo della sessione **adesso** (quello di [state] arriva un giro di dispatcher dopo). */
+  fun liveState(): AssistantState = owned(runtime.state.value, runtime.liveOwner.value, runtime.sessionConversationId.value)
+
+  /** `cancel` della tastiera (la ✕): si butta l'ascolto, la bozza resta com'era. */
+  fun cancelDictation() {
+    voicePreparation.cancel()
+    runtime.cancelListening()
+    dictationFlow.value = false
+  }
+
+  /** Il codice d'errore della tastiera per un fallimento dell'ascolto. */
+  fun mapVoiceError(kind: FailureKind): FluidVoiceError = when (kind) {
+    FailureKind.MICROPHONE -> if (microphoneGranted()) FluidVoiceError.Busy else FluidVoiceError.MicDenied
+    FailureKind.NETWORK, FailureKind.TIMEOUT -> FluidVoiceError.Network
+    FailureKind.NO_KEYS, FailureKind.UNAUTHORIZED, FailureKind.RATE_LIMITED, FailureKind.BLOCKED, FailureKind.PROVIDER,
+    FailureKind.TRANSCRIPTION, FailureKind.UNKNOWN, FailureKind.MODEL_UNAVAILABLE, FailureKind.CONTEXT_TOO_LONG,
+    -> FluidVoiceError.Unavailable
+  }
+
   fun cancel() { val preparing = preparingVoice.value; voicePreparation.cancel(); draftGeneration++; if (!preparing) runtime.cancel() }
 
   fun stopSpeaking() = runtime.stopSpeaking()
@@ -387,3 +529,27 @@ class SessionController(
     }
   }
 }
+
+/** F12.pampai.8a · Com'e' andata la richiesta di dettatura ([SessionController.startDictation]). */
+enum class DictationStartResult {
+  /** Il microfono si e' aperto per il campo. */
+  Started,
+
+  /** Aria stava gia' ascoltando: l'ascolto continua quello, nessun secondo microfono. */
+  AlreadyListening,
+
+  /** Manca il permesso del microfono: l'overlay non lo puo' chiedere. */
+  MicDenied,
+
+  /** Aria sta lavorando a una domanda: la dettatura non la sostituisce. */
+  Busy,
+
+  /** Il pop-up non e' a schermo. */
+  Hidden,
+}
+
+/**
+ * F12.pampai.8a · La fine di una dettatura del campo: [serial] cresce a ogni fine; [error] null vuol dire che il testo e'
+ * nella bozza (`done` per la tastiera), altrimenti il codice dell'errore.
+ */
+data class DictationOutcome(val serial: Long, val error: FluidVoiceError?)

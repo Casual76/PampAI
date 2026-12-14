@@ -40,8 +40,21 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.offset
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.input.ImeAction
 import dev.antigravity.fluidengine.aiui.chat.*
 import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
+import dev.antigravity.fluidengine.imelink.FluidImeLink
+import dev.antigravity.fluidengine.imelink.FluidImeLinkHost
 import dev.antigravity.fluidengine.ui.fluid.*
 
 /** Shared app/session layout using Fluid fields, glass and actions.
@@ -83,6 +96,17 @@ internal fun AssistantComposer(
    * chat la toglie dallo spazio sotto il velo della barra, prima di contare le righe del campo.
    */
   onPillsHeight: ((Int) -> Unit)? = null,
+  /**
+   * F12.pampai.8a · Il collegamento del campo con la Fluid Keyboard («modo Aria», P-80): il campo dichiara aspetto e
+   * dettatura in sincronia (`dev.pampa.voice=1`) e riceve i comandi della tastiera. Null (la chat) lascia il campo com'era.
+   */
+  imeLink: FluidImeLink? = null,
+  /**
+   * F12.pampai.8a · P-78 · Il fascio della dettatura sul campo ([dev.antigravity.fluidengine.aiui.voice.rememberFluidDictationGlowHalo]),
+   * disegnato **dentro** la capsula: la luce del campo non esce mai nella fascia della barra della tastiera. Col movimento
+   * ridotto il fascio sta fermo (lo fa l'alone stesso).
+   */
+  dictationHalo: FluidComposerHalo? = null,
 ) {
   val context = LocalContext.current
   // Il materiale della capsula, pubblicato per i tasti che ci stanno sopra: una lente appoggiata su
@@ -105,6 +129,12 @@ internal fun AssistantComposer(
   // Barra di sistema e chat hanno gli stessi comandi e permessi, con impaginazioni diverse.
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
+    else if (imeLink != null) FluidImeLinkHost(imeLink) {
+      LinkedComposerField(
+        value = value, onValueChange = onValueChange, placeholder = placeholder, onSend = onSend,
+        maxLines = maxLines, modifier = inputModifier, link = imeLink,
+      )
+    }
     else FluidComposerField(
       value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
       onSend = onSend, maxLines = maxLines, modifier = inputModifier,
@@ -150,8 +180,11 @@ internal fun AssistantComposer(
         if (amount > 0f) drawOutline(rim, accent, alpha = amount)
       }
     } else Modifier)
-  val listening = if (glow != null && !LocalFluidMotionPolicy.current.reducedMotion)
-    Modifier.fluidListeningGlow(glow, shape) else Modifier
+  val listening = when {
+    dictationHalo != null -> Modifier.dictationHaloInside(dictationHalo, shape)
+    glow != null && !LocalFluidMotionPolicy.current.reducedMotion -> Modifier.fluidListeningGlow(glow, shape)
+    else -> Modifier
+  }
 
   Column(modifier) {
     if (preparing || pills != null) {
@@ -333,6 +366,61 @@ private fun ChatInputRow(
         }
       }
     }
+  }
+}
+
+/**
+ * F12.pampai.8a · Il campo collegato alla tastiera: lo stesso di `FluidComposerField` (testo sul vetro, cursore del
+ * colore primario, Invio che manda, segnaposto, `fluidNotificationFocusedField`), con le opzioni della tastiera scritte
+ * dal modulo ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
+ */
+@Composable
+private fun LinkedComposerField(
+  value: String,
+  onValueChange: (String) -> Unit,
+  placeholder: String,
+  onSend: () -> Unit,
+  maxLines: Int,
+  modifier: Modifier,
+  link: FluidImeLink,
+) {
+  val scheme = MaterialTheme.colorScheme
+  BasicTextField(
+    value = value,
+    onValueChange = onValueChange,
+    maxLines = maxLines,
+    textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+    cursorBrush = SolidColor(scheme.primary),
+    keyboardOptions = link.keyboardOptions(KeyboardOptions(imeAction = ImeAction.Send)),
+    keyboardActions = KeyboardActions(onSend = { onSend() }),
+    modifier = modifier.testTag(LINKED_FIELD_TAG).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
+    decorationBox = { inner ->
+      Box {
+        if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)
+        inner()
+      }
+    },
+  )
+}
+
+/** Il segno del campo collegato alla tastiera, per le prove. */
+internal const val LINKED_FIELD_TAG = "aria-linked-field"
+
+/**
+ * Il fascio della dettatura **dentro** la sagoma della capsula: [halo] disegna sopra il vetro e il contenuto, ritagliato
+ * sul contorno, cosi' la luce non esce mai dal campo (P7: nella fascia della barra della tastiera restano solo i colori
+ * di `under`).
+ */
+private fun Modifier.dictationHaloInside(halo: FluidComposerHalo, shape: Shape): Modifier = drawWithCache {
+  val outline = shape.createOutline(size, layoutDirection, this)
+  val clip = Path().apply { addOutline(outline) }
+  val bounds = when (outline) {
+    is Outline.Rounded -> outline.roundRect
+    else -> RoundRect(outline.bounds, CornerRadius(size.height / 2f))
+  }
+  onDrawWithContent {
+    drawContent()
+    clipPath(clip) { with(halo) { drawOverGlass(bounds) } }
   }
 }
 

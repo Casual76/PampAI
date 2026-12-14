@@ -279,10 +279,12 @@ private fun ExchangeBody(
     // non sta qui: e' il tasto tondo della barra, uno solo.
     ToolResultCards(answer?.receipts.orEmpty())
     val chips = answer?.chips.orEmpty()
+    // F12.pampai.8a · Col movimento ridotto i chip compaiono e spariscono di colpo.
+    val reducedChips = LocalFluidMotionPolicy.current.reducedMotion
     AnimatedVisibility(
       visible = chips.isNotEmpty(),
-      enter = fadeIn(FluidMotion.fadeIn()),
-      exit = fadeOut(FluidMotion.fadeOut()),
+      enter = if (reducedChips) EnterTransition.None else fadeIn(FluidMotion.fadeIn()),
+      exit = if (reducedChips) ExitTransition.None else fadeOut(FluidMotion.fadeOut()),
     ) {
       Column {
         Spacer(Modifier.height(10.dp))

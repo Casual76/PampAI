@@ -24,6 +24,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -31,6 +32,7 @@ import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
+import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
@@ -62,11 +64,14 @@ internal fun SessionNotice(
   // Il testo dell'uscita: mentre la riga si chiude ha ancora bisogno di qualcosa da disegnare.
   var shown by remember { mutableStateOf<String?>(null) }
   LaunchedEffect(text) { if (text != null) shown = text }
+  // F12.pampai.8a · Le dissolvenze sui token dell'engine (FluidMotion), non i valori di serie di Compose; col movimento
+  // ridotto la riga compare e sparisce di colpo.
+  val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   AnimatedVisibility(
     visible = text != null,
-    enter = if (LocalFluidMotionPolicy.current.reducedMotion) EnterTransition.None else fadeIn() + expandVertically(),
-    exit = if (LocalFluidMotionPolicy.current.reducedMotion) ExitTransition.None else fadeOut() + shrinkVertically(),
-    modifier = modifier,
+    enter = if (reducedMotion) EnterTransition.None else fadeIn(FluidMotion.fadeIn()) + expandVertically(FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy)),
+    exit = if (reducedMotion) ExitTransition.None else fadeOut(FluidMotion.fadeOut()) + shrinkVertically(FluidMotion.intSize(FluidMotion.DampingChrome, FluidMotion.ResponseSnappy)),
+    modifier = modifier.testTag(SessionNoticeTag),
   ) {
     val message = shown.orEmpty()
     Row(
@@ -110,3 +115,6 @@ private fun AssistantState.noticeLine(): String? = when (this) {
 
 /** Le note che parlano delle impostazioni dell'assistente si portano dietro il tasto per aprirle. */
 private const val AssistSettingsHint = "impostazioni dell'assistente"
+
+/** Il segno della nota, per le prove. */
+internal const val SessionNoticeTag = "aria-session-notice"

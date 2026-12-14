@@ -52,13 +52,41 @@ internal fun AriaStatusMark(live: AssistantState?, modifier: Modifier = Modifier
   )
 }
 
+/**
+ * F12.pampai.8a · La Perla nell'intestazione del pop-up di Aria: **l'unica Perla animata della finestra**, piccola, con lo
+ * stato che viene dritto da quello dell'assistente ([live], `ariaState()`) e la voce dal microfono ([level], letta solo
+ * nel disegno). Annuncia lo stato a TalkBack solo quando nessuna card lo dice gia' ([announce]).
+ */
+@Composable
+internal fun AriaSessionMark(live: AssistantState, level: () -> Float, announce: Boolean, modifier: Modifier = Modifier) {
+  val state = live.ariaState()
+  Box(modifier.testTag(AriaPearlTags.Session).semantics { this[AriaPearlTags.State] = state }) {
+    AriaPearl(
+      state = state,
+      size = FluidAriaMarkDefaults.Small,
+      animated = true,
+      announce = announce,
+      tag = AriaPearlTags.SessionMark,
+      modifier = Modifier,
+      level = level,
+    )
+  }
+}
+
 /** I segni per le prove: dove sta la Perla e com'e' stata chiesta (misura, animata, annunciata). */
 internal object AriaPearlTags {
   const val Greeting = "aria-pearl-greeting"
   const val Status = "aria-pearl-status"
 
+  /** La Perla del pop-up (F12.pampai.8a) e il suo contenitore. */
+  const val Session = "aria-pearl-session"
+  const val SessionMark = "aria-pearl-session-mark"
+
   /** La Perla come l'ha chiesta PampAI (per contare quelle animate in una pagina). */
   val Spec = SemanticsPropertyKey<AriaPearlSpec>("PampaiAriaPearl")
+
+  /** Lo stato mostrato dalla Perla del pop-up. */
+  val State = SemanticsPropertyKey<FluidAriaState>("PampaiAriaPearlState")
 }
 
 internal data class AriaPearlSpec(val size: Dp, val animated: Boolean, val announce: Boolean)
@@ -71,9 +99,10 @@ private fun AriaPearl(
   announce: Boolean,
   tag: String,
   modifier: Modifier,
+  level: () -> Float = FluidAriaMarkDefaults.Silent,
 ) {
   // Il contenitore porta solo il segno per le prove: la semantica della Perla (lo stato a parole, o niente) e' sua.
   Box(modifier.testTag(tag).semantics { this[AriaPearlTags.Spec] = AriaPearlSpec(size, animated, announce) }) {
-    FluidAriaMark(state = state, size = size, animated = animated, announce = announce)
+    FluidAriaMark(state = state, size = size, level = level, animated = animated, announce = announce)
   }
 }
