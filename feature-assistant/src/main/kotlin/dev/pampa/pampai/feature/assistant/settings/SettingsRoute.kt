@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import dev.pampa.pampai.feature.assistant.theme.AriaBrand
 import dev.pampa.pampai.feature.assistant.theme.modelBrand
+import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
 import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
 import androidx.compose.runtime.Composable
@@ -104,6 +105,7 @@ fun SettingsRoute(
 ) {
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
+  val brands = rememberAriaAiBrands()
   val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
   val currentModel = hubChat?.let { modelSummary(state, it) }
   val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
@@ -116,7 +118,7 @@ fun SettingsRoute(
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
         ModelOverview(state, chat, onOpenSection)
       }
-      assistantSettingsItems(viewModel, state, onOpenConsent, page)
+      assistantSettingsItems(viewModel, state, onOpenConsent, page, brands = brands)
       if ((page == SettingsPage.MODELS && state.verified.isEmpty()) ||
         (page == SettingsPage.SERVICES && state.verified.size < 2)) {
         item { FluidListGroup(glass = true) {

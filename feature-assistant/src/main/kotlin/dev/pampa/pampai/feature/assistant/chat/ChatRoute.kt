@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
+import dev.antigravity.fluidengine.ui.fluid.FluidTopVeilWithIme
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
 import dev.antigravity.fluidengine.ui.fluid.icons.ArrowBackIosNew
@@ -524,6 +525,9 @@ fun ChatRoute(
         // Solo il composer (+ i 24 dp spostati da `itemSpacing` nei turni per DC-V1, cosi' lo stacco in fondo sopra il
         // composer resta identico): barra di sistema e 28 dp li mette la schermata, la tastiera l'ultimo item della lista.
         extraBottomPadding = composerHeightDp + ChatTurnTopClearance,
+        // R38 (P-77 a) · Con tastiera aperta e spazio stretto (telefono in orizzontale o split-screen) la coda del velo
+        // superiore si accorcia alla riga dei tasti (9,2 dp) lasciando nitidi composer e pillole; in verticale resta intero.
+        topVeilWithIme = FluidTopVeilWithIme.controlRowWhenTight(ChatTopVeilMinRoom),
         modifier = Modifier
           .drawWithContent { if (scroll.positioned) drawContent() }
           .testTag(CHAT_PAGE_TAG),
@@ -553,6 +557,7 @@ fun ChatRoute(
           }
         },
         overlay = { stack ->
+          LocalTopOverlayInsetProbe.current?.let { it(FluidScreenDefaults.topOverlayInset()) }
           // F12.pampai.6b3 (tappa 7, § 2.4, C2) · La pillola ↓ sopra il campo (stessi margini del composer + altezza misurata + 8 dp).
           ChatJumpButton(
             visible = scroll.positioned && !scroll.following.value && hasTurns,
@@ -738,6 +743,16 @@ private val AlwaysFalse: () -> Boolean = { false }
 
 /** Solo per le prove (§ 9.8.6): conta le composizioni di ogni turno (`turn.key`) nella pagina vera `ChatRoute`. */
 internal val LocalTurnComposeProbe = androidx.compose.runtime.staticCompositionLocalOf<((String) -> Unit)?> { null }
+
+/** Solo per le prove (R38 · P-77 a): osserva `FluidScreenDefaults.topOverlayInset()` reale dentro l'overlay di `ChatRoute`. */
+internal val LocalTopOverlayInsetProbe = androidx.compose.runtime.staticCompositionLocalOf<((Dp) -> Unit)?> { null }
+
+/**
+ * R38 (P-77 a) · Spazio minimo richiesto fra la fine del velo superiore intero e la tastiera per tenerlo intero: copre
+ * il composer (fino a 4 righe) + pillola «Modifico il messaggio» / allegati + margine. In verticale (~440 dp liberi) il
+ * velo resta intero; in orizzontale (~50–150 dp liberi) si accorcia alla riga dei tasti senza riallocazioni mentre si scrive.
+ */
+internal val ChatTopVeilMinRoom: Dp = 220.dp
 
 /**
  * F12.pampai.6b3 (§ 6, O3, Q-2 A) · La colonna di lettura della chat sullo schermo grande: circa 70–75 caratteri per riga a

@@ -431,6 +431,7 @@ internal fun Composer(
   ComposerPopover(
     item = plusPage,
     width = 356.dp,
+    popoverRadius = PLUS_POPOVER_RADIUS,
     title = if (plusPage == PlusPage.Plugins) "Strumenti" else "Allega o scegli",
     trigger = { plusRect },
     composer = { composerRect },
@@ -459,6 +460,9 @@ internal fun Composer(
     )
   }
 }
+
+/** R38 (P-71) · Il raggio del menu «+» del composer (`aria-icone-vetro.md`). */
+internal val PLUS_POPOVER_RADIUS = 32.dp
 
 /** Le righe del campo al massimo, con spazio: come prima del giro 2. */
 internal const val COMPOSER_MAX_LINES = 4

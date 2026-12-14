@@ -46,6 +46,7 @@ class ComposerPopoverTest {
   private val chat = androidx.compose.runtime.mutableStateOf<ChatUiState?>(null)
   private val raised = androidx.compose.runtime.mutableIntStateOf(0)
   private var inputModes: androidx.compose.ui.input.InputModeManager? = null
+  private var modalHost: FluidGlassModalHostState? = null
   private var send: suspend (String) -> Boolean = { sent++; true }
 
   private fun chatState(id: Long, dark: Boolean = false) = ChatUiState(
@@ -65,6 +66,7 @@ class ComposerPopoverTest {
       CompositionLocalProvider(LocalDensity provides Density(density.density, scale)) {
         PampaiTheme(EngineSettings(themeMode = if (dark) ThemeMode.DARK else ThemeMode.LIGHT, dynamicColorEnabled = false)) {
           val host = rememberFluidGlassModalHostState()
+          modalHost = host
           inputModes = androidx.compose.ui.platform.LocalInputModeManager.current
           val backdrop = rememberGlassBackdrop()
           CompositionLocalProvider(
@@ -395,5 +397,33 @@ class ComposerPopoverTest {
     assertTrue("il testo cambia la barra: ${empty.toList()} → ${text.toList()}", distance(empty, text) > 6.0)
     assertTrue("i soli allegati la tingono come il testo: ${attachments.toList()}", distance(attachments, text) < distance(attachments, empty))
     assertTrue("svuotata torna neutra: ${cleared.toList()}", distance(cleared, empty) < 2.0)
+  }
+
+  /** R38 (P-71) · Il menu «+» passa `popoverRadius = 32.dp` al portale; il ring del contesto resta sul raggio di serie (null). */
+  @Test fun plusPopoverUses32dpRadius() {
+    show(reduced = true)
+    fun activeRadius(): androidx.compose.ui.unit.Dp? {
+      val host = requireNotNull(modalHost)
+      val entriesField = host.javaClass.getDeclaredField("entries").apply { isAccessible = true }
+      val entries = entriesField.get(host) as List<*>
+      val active = entries.lastOrNull { entry ->
+        if (entry == null) return@lastOrNull false
+        val getVisible = entry.javaClass.declaredMethods.first { it.name.startsWith("getVisible") && it.parameterCount == 0 }
+        getVisible.isAccessible = true
+        getVisible.invoke(entry) == true
+      } ?: error("nessun modale attivo")
+      val getRadius = active.javaClass.declaredMethods.first { it.name.startsWith("getPopoverRadius") && it.parameterCount == 0 }
+      getRadius.isAccessible = true
+      return getRadius.invoke(active) as? androidx.compose.ui.unit.Dp
+    }
+    rule.onNodeWithContentDescription("Allega o scegli").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Fotocamera").assertIsDisplayed()
+    assertEquals(32.dp, activeRadius())
+    back()
+    rule.onNodeWithTag(ContextRingTag).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("25%", substring = true).assertIsDisplayed()
+    assertNull("il ring del contesto usa il raggio di serie (22 dp)", activeRadius())
   }
 }

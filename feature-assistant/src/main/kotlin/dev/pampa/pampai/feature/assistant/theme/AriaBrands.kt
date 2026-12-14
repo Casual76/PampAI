@@ -4,8 +4,10 @@ import androidx.annotation.DrawableRes
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -15,6 +17,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.aiui.settings.FluidAiBrands
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.feature.assistant.R
@@ -108,4 +111,35 @@ internal fun BrandMark(brand: AriaBrand, size: Dp = 34.dp) {
 internal fun ModelMark(id: ExactModel?, size: Dp = 34.dp) {
   val brand = id?.let { modelBrand(it.model) }
   if (brand != null) BrandMark(brand, size) else OptionMark(AriaGlyph.Models, size)
+}
+
+/**
+ * R38 (P-72) · Riempie la piastrella `FluidAiBrandTile` (32 dp a inizio riga, 24 dp in coda) senza doppia cornice ne' clip
+ * ridondante ne' fermate TalkBack aggiuntive (`FluidAiBrandTile` gestisce misura, raggio continuo e `clearAndSetSemantics`).
+ */
+@Composable
+internal fun BrandTileFill(brand: AriaBrand) {
+  val ink = when (brand) {
+    AriaBrand.Groq -> ColorFilter.tint(Color(0xFFE44823))
+    else -> null
+  }
+  val surface = if (brand == AriaBrand.OpenRouter) Color(0xFF202629) else Color.White
+  Box(
+    Modifier.fillMaxSize().background(surface).testTag("aria-brand-" + brand.name),
+    contentAlignment = Alignment.Center,
+  ) {
+    Image(painterResource(brand.image), contentDescription = null, modifier = Modifier.fillMaxSize(0.74f), colorFilter = ink)
+  }
+}
+
+/**
+ * R38 (P-72) · I marchi dei servizi e dei modelli per `fluidAiSettingsSection` e `FluidAiKeySetup`, creati una sola volta
+ * con `remember` (come richiesto dal KDoc di `FluidAiBrands`) per evitare ricomposizioni superflue delle righe.
+ */
+@Composable
+internal fun rememberAriaAiBrands(): FluidAiBrands = remember {
+  FluidAiBrands(
+    service = { provider -> { BrandTileFill(provider.brand) } },
+    model = { _, model -> modelBrand(model)?.let { brand -> { BrandTileFill(brand) } } },
+  )
 }
