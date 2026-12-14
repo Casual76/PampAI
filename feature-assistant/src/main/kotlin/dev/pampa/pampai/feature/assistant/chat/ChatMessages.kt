@@ -425,8 +425,9 @@ internal fun AssistantMessage(
     if (retry) retryMenu(message, answering, actions)
     else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
   }, preview = preview) else null
-  // In navigazione da tastiera fisica (Tab/Invio) `SelectionContainer` dentro `FluidMarkdown` prenderebbe il focus
-  // del contenitore `clickable` impedendo a Tab+Invio di aprire la riga azioni; al tocco/mouse resta sempre selezionabile.
+  // In navigazione da tastiera (`InputMode.Keyboard`, Tab/Invio) il `SelectionContainer` interno a `FluidMarkdown`
+  // assorbirebbe il fuoco del contenitore `clickable` impedendo a Tab+Invio di aprire la riga azioni; in modalita'
+  // tocco (predefinita, incluso `Ctrl+C` da tastiera fisica) la selezione nativa resta sempre attiva.
   val keyboardNav = LocalInputModeManager.current.inputMode == InputMode.Keyboard
   val selectionActions = if (settled && hasText && !keyboardNav) answerSelectionActions(message, actions) else emptyList()
   // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un
