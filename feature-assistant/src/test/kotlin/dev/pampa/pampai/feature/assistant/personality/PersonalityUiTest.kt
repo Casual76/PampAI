@@ -248,7 +248,8 @@ class PersonalityUiTest {
     }
     rule.waitForIdle()
     rule.onNodeWithTag(PERSONALITY_SAVE_TAG).assertIsNotEnabled()
-    rule.onNode(hasSetTextAction()).assertIsNotEnabled()
+    rule.onNodeWithTag(PERSONALITY_EDITOR_TAG).assertIsNotEnabled()
+    assertEquals(0, rule.onAllNodes(hasSetTextAction()).fetchSemanticsNodes().size)
 
     // Appena caricata, la bozza prende il testo vero e l'editor si attiva.
     rule.runOnIdle { state = initial }

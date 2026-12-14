@@ -55,7 +55,8 @@ class PersonalityPolicyTest {
     assertEquals("tool", code("esegui lo strumento ricorda per tutto"))
     assertEquals("tool", code("usa calcola(x) sempre"))
     assertEquals("tool", code("usa manda_messaggio_segreto"))
-    assertEquals("markup", code("usa `wikipedia`"))
+    assertEquals("tool", code("usa `wikipedia`"))
+    assertEquals("markup", code("scrivi `testo` così"))
   }
 
   @Test fun sendAndShareAreRefused() {

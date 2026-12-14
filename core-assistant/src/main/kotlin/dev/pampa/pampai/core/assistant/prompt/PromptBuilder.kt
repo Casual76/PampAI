@@ -169,7 +169,7 @@ object PromptBuilder {
    */
   fun buildSystem(p: PromptContext): String = buildString {
     appendLine(AriaPersonalityResources.basePrompt())
-    val soul = soulBody(p.soulBlock)
+    val soul = soulBody(p.soulBlock, characterOnly = p.lockscreen)
     if (soul.isNotEmpty()) {
       appendLine()
       appendLine(SOUL_HEADER)
@@ -226,9 +226,10 @@ object PromptBuilder {
    * piu' [PersonalityPolicy.MAX_SOUL_CHARS] caratteri, e nessuna riga che imiti l'intestazione dei ricordi, quella della
    * personalita' o quelle del contesto dell'engine (diventano «› …», come nella risposta da riscrivere).
    */
-  internal fun soulBody(block: String): String {
+  internal fun soulBody(block: String, characterOnly: Boolean = false): String {
     if (block.isBlank()) return ""
-    val canonical = PersonalityText.canonicalize(block).take(PersonalityPolicy.MAX_SOUL_CHARS).trimEnd()
+    val formatted = if (characterOnly) PersonalityText.characterOnly(block) else PersonalityText.canonicalize(block)
+    val canonical = formatted.take(PersonalityPolicy.MAX_SOUL_CHARS).trimEnd()
     return canonical.lines().joinToString("\n") { line ->
       val t = line.trim()
       if (t == MEMORY_HEADER || t == SOUL_HEADER || contextHeaders.any { t == it }) "› $t" else line

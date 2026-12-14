@@ -585,7 +585,8 @@ internal fun MemoryNoticeCards(
           onOpen = onOpen,
           onAnswer = { accept -> onAnswer(item.id, accept) },
         )
-        item.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+        // Le card della personalità mostrano già `statusNote` dentro la card (anche nel foglio e nel pop-up).
+        if (!item.isPersonality) item.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
           Text(
             text = note,
             style = MaterialTheme.typography.bodySmall,
