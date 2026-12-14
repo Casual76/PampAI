@@ -346,6 +346,11 @@ private data class GroupsJson(
   val context: ContextJson? = null,
   /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
   val dayLimitedBefore: List<String> = emptyList(),
+  /**
+   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]).
+   * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
+   */
+  @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
 )
 
 @Serializable
@@ -455,7 +460,13 @@ class ConversationsRepository internal constructor(
     }
   }
 
-  fun observeConversations(): Flow<List<Conversation>> = conversationDao.observeAll().map { list -> list.map { it.toModel() } }
+  /**
+   * La cronologia: senza le temporanee e senza le chat «solo comandi rapidi» ([UtilityChats]). La query legge anche
+   * messaggi e passaggi (una chat utility diventa sostanziale con un turno nuovo), quindi si ripete mentre una risposta
+   * scorre: chi raccoglie vede solo le liste che cambiano davvero.
+   */
+  fun observeConversations(): Flow<List<Conversation>> =
+    conversationDao.observeAll().map { list -> list.map { it.toModel() } }.distinctUntilChanged()
 
   fun observeConversation(id: Long): Flow<Conversation?> = conversationDao.observe(id).map { it?.toModel() }
 
@@ -494,7 +505,14 @@ class ConversationsRepository internal constructor(
   /** F12.pampai.6b1 (§ 5.2) · Quante risposte riuscite ha dato Aria (fuori dalle chat temporanee). */
   suspend fun answeredCount(): Int = messageDao.countAnswers(MessageRole.ASSISTANT.name, MessageStatus.DONE.name)
 
+  /** L'ultima conversazione della cronologia: mai una temporanea, mai una chat «solo comandi rapidi» ([UtilityChats]). */
   suspend fun latest(): Conversation? = conversationDao.latest()?.toModel()
+
+  /** Vero se la conversazione e' «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]): fuori dalla cronologia e dal titolo. */
+  suspend fun isUtilityOnly(conversationId: Long): Boolean = conversationDao.isUtilityOnly(conversationId)
+
+  /** Gli id delle chat «solo comandi rapidi», anche con un turno in corso: per chi deve dimenticarle dalla memoria. */
+  suspend fun utilityChatIds(): List<Long> = conversationDao.utilityIds()
 
   suspend fun createConversation(title: String, nowMillis: Long, source: String = "app", temporary: Boolean = false): Long =
     conversationDao.insert(ConversationEntity(title = title.take(80), createdAtMillis = nowMillis, updatedAtMillis = nowMillis, source = source, temporary = temporary))
@@ -664,8 +682,11 @@ class ConversationsRepository internal constructor(
       conversationDao.setActiveLeaf(turn.conversationId, back)
       true to paths
     }
-    // F12.pampai.6a: la versione buttata esce subito anche dall'indice di ricerca.
-    if (discarded && removed.isNotEmpty()) index { removeMessages(turn.conversationId, removed) }
+    // F12.pampai.6a + R-2: la versione buttata esce subito dall'indice; se la chat e' tornata «solo utility» esce tutta.
+    if (discarded && removed.isNotEmpty()) {
+      if (conversationDao.isUtilityOnly(turn.conversationId)) index { removeConversation(turn.conversationId) }
+      else index { removeMessages(turn.conversationId, removed) }
+    }
     deleteFiles(files)
     return discarded
   }
@@ -711,7 +732,11 @@ class ConversationsRepository internal constructor(
       messageDao.deleteByIds(ids)
       ids
     }
-    if (removed.isNotEmpty()) index { removeMessages(conversationId, removed) }
+    // R-2: se togliere i tentativi falliti vuoti riporta la chat a «solo utility», svuota tutti i suoi documenti dall'indice.
+    if (removed.isNotEmpty()) {
+      if (conversationDao.isUtilityOnly(conversationId)) index { removeConversation(conversationId) }
+      else index { removeMessages(conversationId, removed) }
+    }
     deleteFiles(paths)
     return removed
   }
@@ -797,11 +822,17 @@ class ConversationsRepository internal constructor(
     index { indexMessage(messageId) }
   }
 
-  suspend fun fail(messageId: Long, kind: FailureKind, partial: String?) =
+  suspend fun fail(messageId: Long, kind: FailureKind, partial: String?) {
     messageDao.fail(messageId, partial, MessageStatus.FAILED.name, kind.name)
+    // R-2: un turno fallito promuove una chat utility in cronologia; l'indice riallinea tutta la conversazione.
+    index { indexMessage(messageId) }
+  }
 
-  suspend fun cancel(messageId: Long, partial: String?) =
+  suspend fun cancel(messageId: Long, partial: String?) {
     messageDao.cancel(messageId, partial, MessageStatus.CANCELLED.name)
+    // R-2: un turno fermato promuove una chat utility in cronologia; l'indice riallinea tutta la conversazione.
+    index { indexMessage(messageId) }
+  }
 
   /** Al riavvio: una risposta rimasta aperta non e' piu' "in corso". */
   suspend fun failStale() = messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
@@ -820,7 +851,14 @@ class ConversationsRepository internal constructor(
     index { indexConversation(conversationId) }
   }
 
-  suspend fun setPinned(conversationId: Long, pinned: Boolean) = conversationDao.setPinned(conversationId, pinned)
+  /** Fissata, una chat «solo comandi rapidi» torna in cronologia ([UtilityChats]): l'indice si riallinea su tutta la chat. */
+  suspend fun setPinned(conversationId: Long, pinned: Boolean) {
+    conversationDao.setPinned(conversationId, pinned)
+    index { indexConversation(conversationId) }
+  }
+
+  /** Per l'engine: piu' scritture che la cronologia deve vedere insieme (una risposta locale e il suo passaggio). */
+  internal suspend fun <T> atomically(block: suspend () -> T): T = db.withTransaction { block() }
 
   suspend fun setPlugin(conversationId: Long, plugin: String?) = conversationDao.setPlugin(conversationId, plugin)
 
@@ -850,7 +888,7 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) })),
+          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(outcome, traces, log))),
         promptTokens = log.usage?.promptTokens,
         completionTokens = log.usage?.completionTokens,
         costUsd = log.usage?.costUsd,
@@ -866,9 +904,28 @@ class ConversationsRepository internal constructor(
       ),
     )
 
-  /** F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. */
+  /**
+   * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
+   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1).
+   */
+  private fun phoneUtilityTurn(outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
+    if (outcome != "ok") return false
+    if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
+    val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
+    return UtilityChats.isEphemeralTurn(names)
+  }
+
+  /**
+   * F12.pampai.6a: un passaggio privato rende privati nell'indice la risposta e la sua domanda. Un passaggio usa-e-getta
+   * (comando rapido, turno del modello solo con strumenti del telefono) puo' far uscire la chat dalla cronologia
+   * ([UtilityChats]): l'indice ricontrolla la risposta, e con lei tutta la conversazione.
+   */
   private suspend fun RunDao.insertIndexed(messageId: Long, outcome: String, entity: RunEntity): Long =
-    insert(entity).also { if (outcome in PRIVATE_OUTCOMES) index { indexMessage(messageId) } }
+    insert(entity).also {
+      val utility = outcome == dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME ||
+        entity.groupsJson?.let { raw -> decodeGroups(raw)?.phoneUtility } == true
+      if (outcome in PRIVATE_OUTCOMES || utility) index { indexMessage(messageId) }
+    }
 
   suspend fun addFailedRun(
     conversationId: Long,
@@ -1278,8 +1335,16 @@ class ConversationsRepository internal constructor(
 
   /** Una conversazione intera, con tutti i suoi rami: messaggi, passaggi, allegati e file. */
   suspend fun delete(conversationId: Long) {
+    delete(conversationId, guard = null)
+  }
+
+  /**
+   * [delete], ma solo se [guard] (riletto dentro la transazione) e' ancora vero: falso = non cancellata, nulla toccato.
+   */
+  private suspend fun delete(conversationId: Long, guard: (suspend () -> Boolean)?): Boolean {
     val files = attachmentDao.listByConversation(conversationId).map { it.path }
-    db.withTransaction {
+    val deleted = db.withTransaction {
+      if (guard != null && !guard()) return@withTransaction false
       db.dispatches().deleteConversation(conversationId)
       db.operations().deleteConversation(conversationId)
       db.exchangeRecords().deleteByConversation(conversationId)
@@ -1290,7 +1355,9 @@ class ConversationsRepository internal constructor(
       conversationDao.delete(conversationId)
       // F12.pampai.6b2-bis (§ 6.4, D-5): le chat nate da questa non puntano al vuoto; il loro «Continuata da» tiene il nome.
       conversationDao.clearForkedFrom(conversationId)
+      true
     }
+    if (!deleted) return false
     // F12.pampai.6a: fuori subito anche dall'indice di ricerca.
     index { removeConversation(conversationId) }
     withContext(Dispatchers.IO) {
@@ -1299,6 +1366,7 @@ class ConversationsRepository internal constructor(
       // F12.pampai.6b2 (§ 2.5): anche il file condiviso, subito (e quindi anche quello di una temporanea lasciata).
       runCatching { shareFiles.deleteFor(conversationId) }
     }
+    return true
   }
 
   /**
@@ -1318,6 +1386,25 @@ class ConversationsRepository internal constructor(
       try {
         delete(id)
         true
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        false
+      }
+    }
+
+  /**
+   * Butta le chat «solo comandi rapidi» lasciate ([UtilityChats]): come [deleteTemporary], ma tranne [keep] (le chat
+   * aperte adesso, nell'app e nell'overlay: chi ci sta dentro puo' continuare a scriverci) e mai una chat con un turno in
+   * corso ([UtilityChats.ABANDONED_UTILITY], ricontrollato nella transazione che cancella). Le chat normali, temporanee,
+   * fissate e i rami non si toccano mai.
+   *
+   * @return solo gli id davvero cancellati, da dimenticare anche dalla memoria del processo.
+   */
+  suspend fun deleteAbandonedUtilityChats(keep: Collection<Long> = emptyList()): List<Long> =
+    conversationDao.abandonedUtilityIds().filter { it !in keep }.filter { id ->
+      try {
+        delete(id, guard = { conversationDao.isAbandonedUtility(id) })
       } catch (e: kotlinx.coroutines.CancellationException) {
         throw e
       } catch (e: Exception) {
@@ -1404,8 +1491,11 @@ class ConversationsRepository internal constructor(
       }
       messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
       true
-    }
+    }.also { if (it) reindexAfterNotices(messageId) }
   }
+
+  /** Una card dei ricordi rende sostanziale una chat «solo comandi rapidi» ([UtilityChats]): l'indice la ricontrolla. */
+  private suspend fun reindexAfterNotices(messageId: Long) = index { indexMessage(messageId) }
 
   /**
    * R9: aggiunge le card memoria su [messageId] nella stessa transazione in cui verifica che la conversazione e il
@@ -1431,7 +1521,7 @@ class ConversationsRepository internal constructor(
       }
       messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
       true
-    }
+    }.also { if (it) reindexAfterNotices(messageId) }
   }
 
   /**
@@ -1457,7 +1547,7 @@ class ConversationsRepository internal constructor(
       }
       messageDao.setMemoryNotices(messageId, MemoryNoticeCodec.encode(json, existing))
       true
-    }
+    }.also { if (it) reindexAfterNotices(messageId) }
   }
 
   /** R11: vero se [messageId] e' la prima domanda utente (radice) della conversazione [conversationId]. */

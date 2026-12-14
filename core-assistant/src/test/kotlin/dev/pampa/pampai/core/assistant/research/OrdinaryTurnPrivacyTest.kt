@@ -264,6 +264,31 @@ class OrdinaryTurnPrivacyTest {
       assertEquals(before, f.transport.calls.size)
     }
   }
+  @Test fun deniedReadsSpeakItalianWithoutCodes() = runBlocking {
+    Fixture().use { f ->
+      val r = f.music(); f.sources.connect(r)
+      val fg = foreground(f)
+      val before = f.transport.calls.size
+      suspend fun denied(question: String?, name: String = r.tool): Pair<String?, String> {
+        val tool = mounted(f, r, name)
+        val output = if (question == null) tool.run(r.arguments, Unit)
+          else withContext(fg.captureTurn(question, null, true)) { tool.run(r.arguments, Unit) }
+        return output.result?.error?.code to output.text
+      }
+      // Fuori dal turno, una domanda generica, una domanda naturale su un'area non collegata, una lettura fuori scopo.
+      val cases = listOf(
+        denied(null) to "TURN_READ_CONTEXT_REQUIRED",
+        denied("Come posso migliorare i miei gusti musicali?") to "PERSONAL_SOURCE_INTENT_REQUIRED",
+        denied("ho verifiche domani?") to "TURN_HAS_NO_PRIVATE_SCOPE",
+        denied("leggi i miei ascolti", "history_track_counts") to "SOURCE_SCOPE_REQUIRED_OR_AMBIGUOUS",
+      )
+      for ((result, code) in cases) {
+        assertEquals(code, result.first)
+        NaturalSourceIntentTest.assertItalianWithoutCodes(result.second)
+      }
+      assertEquals(before, f.transport.calls.size)
+    }
+  }
   @Test fun actualMountedValidReadUsesProofChannelAndExactSavedPeriod() = runBlocking {
     Fixture().use { f ->
       val r = f.music(); f.sources.connect(r)

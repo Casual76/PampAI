@@ -58,7 +58,11 @@ internal object SourceBridgePolicy {
   )
 }
 
-internal fun sourceFailure(code: String, message: String = code): RemoteResult.Done = RemoteResult.Done(
+/**
+ * Una lettura o un lavoro fermati da una fonte collegata. [code] resta strutturato in `ToolError.code`; il testo per il
+ * modello (e quindi per la chat) e' una frase italiana ([SourceFailureText]), mai il codice.
+ */
+internal fun sourceFailure(code: String, message: String = SourceFailureText.of(code)): RemoteResult.Done = RemoteResult.Done(
   message, false, emptyList(), ToolResultDetails(ToolOutcome.ERROR, error = ToolError(code, message, false)),
 )
 

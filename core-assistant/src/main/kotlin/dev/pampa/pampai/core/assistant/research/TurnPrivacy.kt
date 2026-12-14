@@ -113,5 +113,6 @@ class TurnPrivacy internal constructor(
       denied(e.code)
     }
   }
+  /** Il codice resta in `ToolError.code`; il modello (e la chat) ricevono una frase italiana, mai il codice. */
   private fun denied(code: String) = dev.pampa.pampai.core.assistant.bridge.sourceFailure(code)
 }

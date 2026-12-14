@@ -239,7 +239,15 @@ class AssistantRuntime @Inject constructor(
     // ChatViewModel), ma un'app uccisa dal sistema mentre la chat era aperta non passa di li':
     // qui, prima che qualunque domanda possa partire, il disco torna pulito. Non serve avvisare
     // l'engine: la sua memoria per processo e' ancora vuota.
-    scope.launch { runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } } }
+    scope.launch {
+      runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
+      // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
+      // quelle gia' riaperte (app, overlay), ne' quelle con una richiesta in coda o in avvio (R-1).
+      runCatching {
+        conversations.deleteAbandonedUtilityChats(protectedConversationIds())
+          .forEach { modelSelection.forget(it) }
+      }
+    }
     voiceConfirmation.attach(lastModeFlow)
     // Un'azione che aspetta il si': lo stato lo dice — la card mostra Conferma/Annulla — e quando
     // la risposta arriva (o scade) si torna a com'era.
@@ -306,6 +314,20 @@ class AssistantRuntime @Inject constructor(
 
   /** Snapshot for a preparation which must never replace a newer request or listening session. */
   val requestGeneration: Long get() = synchronized(lock) { generation }
+
+  /**
+   * R-1: tutte le conversazioni che la pulizia delle chat «solo comandi rapidi» non deve toccare: aperte nell'app o
+   * nell'overlay, oppure con una richiesta gia' in coda ([pending]) o in avvio ([liveOwnerFlow] mentre [isBusy]) prima
+   * ancora che `startTurn` scriva la riga `PENDING` in Room.
+   */
+  internal fun protectedConversationIds(): Set<Long> = synchronized(lock) {
+    setOfNotNull(
+      activeConversation.value,
+      sessionConversation.value,
+      pending?.request?.conversationId,
+      liveOwnerFlow.value.conversationId.takeIf { stateFlow.value.isBusy },
+    )
+  }
 
   /** Recheck and dispatch atomically: a suspended preparation cannot cancel a newer owner. */
   fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean = synchronized(lock) {
