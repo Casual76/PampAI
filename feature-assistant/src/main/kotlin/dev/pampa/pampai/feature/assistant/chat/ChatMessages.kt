@@ -37,7 +37,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -414,7 +416,7 @@ internal fun AssistantMessage(
   val actionsOpen = expanded.value == message.id
   val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
   // R38 (P-43) · Su una risposta finita la pressione lunga sul testo attiva la selezione nativa dell'engine
-  // (`FluidAssistantBubble(selectable = true, selectionActions = …)`), senza `onLongClick` ne' ancora del menu sulla bolla
+  // (`selectable = true`, `selectionActions`), senza `onLongClick` ne' ancora del menu sulla bolla
   // che ruberebbero il gesto al `SelectionContainer`. Il tasto «⋯» apre `answerMenu`, il tocco singolo apre/chiude la riga
   // azioni, e TalkBack conserva tutte le azioni personalizzate (piu' l'ancora alta zero di «Rigenera»).
   // .6b2-bis (verifica 2 del giro 1, punto 2): l'anteprima sollevata si calcola solo a risposta finita.
@@ -423,7 +425,10 @@ internal fun AssistantMessage(
     if (retry) retryMenu(message, answering, actions)
     else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
   }, preview = preview) else null
-  val selectionActions = if (settled && hasText) answerSelectionActions(message, actions) else emptyList()
+  // In navigazione da tastiera fisica (Tab/Invio) `SelectionContainer` dentro `FluidMarkdown` prenderebbe il focus
+  // del contenitore `clickable` impedendo a Tab+Invio di aprire la riga azioni; al tocco/mouse resta sempre selezionabile.
+  val keyboardNav = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+  val selectionActions = if (settled && hasText && !keyboardNav) answerSelectionActions(message, actions) else emptyList()
   // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un
   // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso.
   val interaction = when {
@@ -452,7 +457,7 @@ internal fun AssistantMessage(
     },
     streaming = live is AssistantState.Answering && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     settled = settled,
-    selectable = true,
+    selectable = !keyboardNav,
     selectionActions = selectionActions,
     // Una per messaggio: una versione vecchia ritrovata con le frecce e' gia' letta, non si rivela.
     contentKey = message.id,

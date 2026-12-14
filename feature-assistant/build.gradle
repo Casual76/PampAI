@@ -43,6 +43,8 @@ android {
       //   gradlew :feature-assistant:testDebugUnitTest -Pscreenshots
       // I PNG finiscono in feature-assistant/build/screenshots.
       all {
+        maxHeapSize = "1536m"
+        forkEvery = 35
         systemProperty "robolectric.pixelCopyRenderMode", "hardware"
         systemProperty "roborazzi.test.record", "true"
         if (!project.hasProperty("screenshots")) {

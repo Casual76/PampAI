@@ -139,6 +139,7 @@ class OpenRouterSttSettingsTest {
   }
 
   private fun waitMain(condition: () -> Boolean) = compose.waitUntil(30_000) {
+    compose.waitForIdle()
     shadowOf(Looper.getMainLooper()).idle()
     condition()
   }
