@@ -1,8 +1,13 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import android.graphics.BitmapFactory
+import android.graphics.Color as AndroidColor
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -10,17 +15,22 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
@@ -28,8 +38,11 @@ import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusAppIcon
+import dev.antigravity.fluidengine.aiui.chat.FluidBubbleDefaults
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
+import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -61,7 +74,7 @@ class ChatBubblesTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-  private fun bubbleSpecs() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().map { it.config[AriaUserBubbleKey] }
+  private fun bubbleSurfaces() = rule.onAllNodesWithTag(FluidBubbleDefaults.SurfaceTestTag).fetchSemanticsNodes()
 
   private fun pearls() = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaPearlTags.Spec)).fetchSemanticsNodes().map { it.config[AriaPearlTags.Spec] }
 
@@ -70,45 +83,62 @@ class ChatBubblesTest {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         Column(Modifier.width(400.dp)) {
-          AriaUserBubble(
-            text = "Una domanda abbastanza lunga da andare a capo su piu' righe, per vedere quanto si allarga la bolla",
-            actions = listOf(FluidMessageAction("Copia") {}, FluidMessageAction("Modifica e rinvia") {}),
+          UserBubble(
+            message = ChatVmFixture.question(1, "Una domanda abbastanza lunga da andare a capo su piu' righe, per vedere quanto si allarga la bolla"),
+            onEdit = {},
+            showEdit = false,
           )
         }
       }
     }
-    val node = rule.onNode(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNode()
+    val node = rule.onNodeWithTag(FluidBubbleDefaults.SurfaceTestTag).fetchSemanticsNode()
     val labels = node.config[SemanticsActions.CustomActions].map { it.label }
     assertEquals(listOf("Copia", "Modifica e rinvia"), labels)
     val width = node.boundsInRoot.width / rule.density.density
     assertTrue("larga al piu' l'86%: $width dp", width <= 400 * 0.86f + 1)
-    // Il beccuccio in basso alla fine della riga, specchiato in RTL dalla forma.
+    // Il beccuccio in basso alla fine della riga, specchiato in RTL dalla forma dell'engine (`TailShape`).
     val d = Density(1f)
-    assertEquals(6f, AriaUserBubbleShape.bottomEnd.toPx(Size(100f, 100f), d))
-    assertEquals(22f, AriaUserBubbleShape.bottomStart.toPx(Size(100f, 100f), d))
-    assertEquals(22f, AriaUserBubbleShape.topEnd.toPx(Size(100f, 100f), d))
-    val ltr = AriaUserBubbleShape.createOutline(Size(100f, 60f), LayoutDirection.Ltr, d).bounds
-    val rtl = AriaUserBubbleShape.createOutline(Size(100f, 60f), LayoutDirection.Rtl, d).bounds
+    val shape = AriaQuestion.Shape as ContinuousCornerShape
+    assertEquals(6f, shape.bottomEnd.toPx(Size(100f, 100f), d))
+    assertEquals(22f, shape.bottomStart.toPx(Size(100f, 100f), d))
+    assertEquals(22f, shape.topEnd.toPx(Size(100f, 100f), d))
+    val ltr = shape.createOutline(Size(100f, 60f), LayoutDirection.Ltr, d).bounds
+    val rtl = shape.createOutline(Size(100f, 60f), LayoutDirection.Rtl, d).bounds
     assertEquals(ltr, rtl)
   }
 
   @Test
   fun neutralQuestionKeepsItsSurfaceAboveGlass() {
-    var color = androidx.compose.ui.graphics.Color.Unspecified
+    var expected = androidx.compose.ui.graphics.Color.Unspecified
     rule.setContent {
-      PampaiTheme(EngineSettings()) {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
         val canvas = rememberGlassBackdrop()
-        Column {
-          val palette = androidx.compose.material3.MaterialTheme.colorScheme
-          color = palette.onSurface.copy(alpha = 0.095f).compositeOver(palette.surfaceContainerLowest)
-          AriaUserBubble("Senza canvas")
+        expected = AriaQuestion.colors().container
+        Column(Modifier.width(400.dp).background(androidx.compose.material3.MaterialTheme.colorScheme.surfaceContainerLowest).padding(16.dp).testTag("glass-check")) {
+          UserBubble(ChatVmFixture.question(1, "Prima riga\n\nTerza riga senza canvas"), onEdit = {}, showEdit = false)
           CompositionLocalProvider(LocalFluidCanvasBackdrop provides canvas) {
-            AriaUserBubble("Col canvas")
+            UserBubble(ChatVmFixture.question(2, "Prima riga\n\nTerza riga col canvas"), onEdit = {}, showEdit = false)
           }
         }
       }
     }
-    assertEquals(listOf(color, color), bubbleSpecs())
+    rule.waitForIdle()
+    val wrap = rule.onNodeWithTag("glass-check").fetchSemanticsNode().boundsInRoot
+    val file = File(rule.activity.cacheDir, "neutral-glass-${System.nanoTime()}.png")
+    rule.onNodeWithTag("glass-check").captureRoboImage(file.absolutePath)
+    val bmp = requireNotNull(BitmapFactory.decodeFile(file.absolutePath))
+    file.delete()
+    val exp = expected.toArgb()
+    val surfaces = bubbleSurfaces()
+    assertEquals(2, surfaces.size)
+    surfaces.forEach { surface ->
+      val cx = (((surface.boundsInRoot.left + surface.boundsInRoot.right) / 2f) - wrap.left).toInt().coerceIn(0, bmp.width - 1)
+      val cy = (((surface.boundsInRoot.top + surface.boundsInRoot.bottom) / 2f) - wrap.top).toInt().coerceIn(0, bmp.height - 1)
+      val px = bmp.getPixel(cx, cy)
+      assertTrue("R attesa ${AndroidColor.red(exp)} vs ${AndroidColor.red(px)}", kotlin.math.abs(AndroidColor.red(px) - AndroidColor.red(exp)) <= 2)
+      assertTrue("G attesa ${AndroidColor.green(exp)} vs ${AndroidColor.green(px)}", kotlin.math.abs(AndroidColor.green(px) - AndroidColor.green(exp)) <= 2)
+      assertTrue("B attesa ${AndroidColor.blue(exp)} vs ${AndroidColor.blue(px)}", kotlin.math.abs(AndroidColor.blue(px) - AndroidColor.blue(exp)) <= 2)
+    }
   }
 
   @Test
@@ -122,13 +152,57 @@ class ChatBubblesTest {
       }
     }
     rule.onNodeWithTag(EDIT_QUESTION_TAG).assertExists()
-    assertEquals(1, rule.onAllNodes(androidx.compose.ui.test.hasTestTag(EDIT_QUESTION_TAG)).fetchSemanticsNodes().size)
+    assertEquals(1, rule.onAllNodes(hasTestTag(EDIT_QUESTION_TAG)).fetchSemanticsNodes().size)
     // Accanto alle frecce, sotto la bolla (lo slot `below`), non piu' fuori a sinistra.
     val pencil = rule.onNodeWithTag(EDIT_QUESTION_TAG).fetchSemanticsNode().boundsInRoot
     val arrows = rule.onNodeWithText("1/2").fetchSemanticsNode().boundsInRoot
-    val bubble = rule.onAllNodes(SemanticsMatcher.keyIsDefined(AriaUserBubbleKey)).fetchSemanticsNodes().last().boundsInRoot
+    val bubble = bubbleSurfaces().last().boundsInRoot
     assertTrue("sotto la bolla", pencil.top >= bubble.bottom - 1)
     assertTrue("alla destra delle frecce", pencil.left >= arrows.right - 1)
+  }
+
+  /**
+   * La superficie della domanda trovata dal tag dell'engine (`FluidBubbleDefaults.SurfaceTestTag`), verificando anche che
+   * porti le azioni personalizzate (F12.pampai.6b3, § 1.1).
+   */
+  private fun questionSurface(): androidx.compose.ui.geometry.Rect {
+    val node = bubbleSurfaces().last()
+    assertTrue("la superficie porta le azioni della domanda", node.config.getOrNull(SemanticsActions.CustomActions)?.any { it.label == "Modifica e rinvia" } == true)
+    return node.boundsInRoot
+  }
+
+  /**
+   * F12.pampai.6b3 (§ 1.5, nota 17 del Tab S9 della `.6b1`) · Il disegno della matita finisce al bordo della bolla (entro 2 dp:
+   * prima stava 15 dp dentro); il bersaglio resta di 48 dp; in RTL lo stesso, dall'altra parte.
+   */
+  @Test
+  fun pencilDrawingEndsAtBubbleEdge() {
+    var direction by mutableStateOf(LayoutDirection.Ltr)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(androidx.compose.ui.platform.LocalLayoutDirection provides direction) {
+          Column(Modifier.width(400.dp).padding(horizontal = 24.dp)) {
+            UserBubble(ChatVmFixture.question(3, "Ultima").copy(version = Version(1, 2, null, 4L)), onEdit = {}, showEdit = true)
+          }
+        }
+      }
+    }
+    val dp = rule.density.density
+    fun measure(): Triple<androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect, androidx.compose.ui.geometry.Rect> {
+      rule.waitForIdle()
+      val target = rule.onNodeWithTag(EDIT_QUESTION_TAG, useUnmergedTree = true).fetchSemanticsNode()
+      val icon = target.children.single { SemanticsProperties.ContentDescription in it.config }.boundsInRoot
+      return Triple(target.boundsInRoot, icon, questionSurface())
+    }
+    val (target, icon, bubble) = measure()
+    assertEquals("bersaglio di 48 dp", 48f, target.width / dp, 0.5f)
+    assertEquals("icona di 18 dp", 18f, icon.width / dp, 0.5f)
+    assertEquals("il disegno finisce al bordo della bolla: $icon / $bubble", 0f, (icon.right - bubble.right) / dp, 2f)
+    assertTrue("sotto la bolla", target.top >= bubble.bottom - 1)
+    direction = LayoutDirection.Rtl
+    val (targetRtl, iconRtl, bubbleRtl) = measure()
+    assertEquals(48f, targetRtl.width / dp, 0.5f)
+    assertEquals("in RTL dall'altra parte: $iconRtl / $bubbleRtl", 0f, (iconRtl.left - bubbleRtl.left) / dp, 2f)
   }
 
   /** Un cambio di stato fatto dalla prova, con l'orologio fermo: le notifiche dello snapshot e i fotogrammi a mano. */
@@ -408,12 +482,12 @@ class ChatBubblesTest {
     rule.mainClock.autoAdvance = false
     rule.setContent { PampaiTheme(EngineSettings()) { LiveBubble(live, null, { _, _ -> }, steps = listOf(writeStep())) } }
     rule.mainClock.advanceTimeBy(800)
-    assertEquals("la domanda della chat nuova e' la bolla di Aria", 1, bubbleSpecs().size)
+    assertEquals("la domanda della chat nuova e' la bolla di Aria", 1, bubbleSurfaces().size)
     rule.onNodeWithText("Che tempo fa domani?").assertExists()
     assertEquals(listOf(AriaPearlSpec(dev.antigravity.fluidengine.aiui.aria.FluidAriaMarkDefaults.Small, animated = true, announce = false)), pearls())
     assertTrue("nessun [[ aperto", rule.onAllNodes(androidx.compose.ui.test.hasText("[[", substring = true)).fetchSemanticsNodes().isEmpty())
     val route = File("src/main/kotlin/dev/pampa/pampai/feature/assistant/chat/ChatRoute.kt").readText()
-    assertTrue("la chiave dell'item resta \"live\"", "item(key = \"live\")" in route)
+    assertTrue("la chiave dell'item della chat nuova e' turn-0", "fluidChatTurn(scroll, key = turnKey(null))" in route)
   }
 
   @Test

@@ -287,8 +287,30 @@ class ChatViewModel @Inject constructor(
     .map { catalog -> (catalog.categories + catalog.deferredCategories).map { PluginOption(it.id, it.label, it.hint) } }
     .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+  /**
+   * F12.pampai.6b3 (§ 4) · L'ultima chat non temporanea **per `updatedAtMillis`**, per «Riprendi l'ultima chat» della pagina
+   * vuota. Non la prima della lista: `observeAll` mette prima le fissate. Lo stesso flusso di Room che c'e' gia', senza una
+   * query nuova, raccolto solo mentre la pagina vuota lo guarda.
+   */
+  val lastChatId: StateFlow<Long?> = conversations.observeConversations()
+    .map { list -> list.maxByOrNull { it.updatedAtMillis }?.id }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+  /** F12.pampai.6b3 (§ 4, N-1) · I domini delle app collegate montate, per il suggerimento delle app della pagina vuota. */
+  val connectedDomains: StateFlow<List<String>> = registryHolder.catalog
+    .map { catalog -> catalog.rawSets.map { it.catalog.domain } }
+    .distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), registryHolder.catalog.value.rawSets.map { it.catalog.domain })
+
   val thinkingAuto: StateFlow<Boolean> = pampaiSettings.settings
     .map { it.thinkingAuto }
+    .stateIn(viewModelScope, SharingStarted.Eagerly, true)
+
+  /** F12.pampai.6b3 (tappa 8, § 3.6–3.7, P-46) · Interruttore «Suggerimenti dopo la risposta», letto reattivamente dalla chat. */
+  val followUpsEnabled: StateFlow<Boolean> = pampaiSettings.settings
+    .map { it.followUps }
+    .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.Eagerly, true)
 
   fun setPlugin(id: String?) {
@@ -313,6 +335,9 @@ class ChatViewModel @Inject constructor(
 
   /** La coda delle domande scritte mentre Aria lavorava. Vedi [send]. */
   private val queue = MutableStateFlow<List<QueuedQuestion>>(emptyList())
+  private val _queuedStarts = MutableStateFlow(0L)
+  /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
+  val queuedStarts: StateFlow<Long> = _queuedStarts
   // Separate from composerEpoch: hiding/Stop invalidates work without clearing the visible draft.
   private var textPreparationGeneration = 0L
   private var chatVisible = false
@@ -325,7 +350,11 @@ class ChatViewModel @Inject constructor(
         val owns = { epoch == textPreparationGeneration && conversation == runtime.activeConversationId.value }
         owns
       },
-      submit = ::submitPrepared,
+      submit = { question ->
+        submitPrepared(question).also { started ->
+          if (started) _queuedStarts.value++
+        }
+      },
       failed = { question, error ->
         backToField(listOf(question))
         notices.tryEmit(error.message ?: "Invio non riuscito; bozza conservata.")
@@ -1050,7 +1079,7 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String, sourceOverride: String? = null): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
@@ -1081,7 +1110,12 @@ class ChatViewModel @Inject constructor(
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     val question = QueuedQuestion(text, attachments, capturedDeep, policy = policy, conversationId = capturedConversation, selectedPlugin = capturedPlugin, temporary = capturedTemporary, request = request)
-    if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    if (runtime.isBusy) {
+      queue.value = queue.value + question
+    } else {
+      if (!submitPrepared(question)) return false
+      onStarted()
+    }
     // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
@@ -1251,10 +1285,16 @@ class ChatViewModel @Inject constructor(
     }
   }
 
-  /** «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto. */
+  /**
+   * «Leggi»: la risposta con la voce delle impostazioni, senza i blocchi di codice. Una lettura in corso lascia il posto.
+   *
+   * F12.pampai.6b3 (§ 7, nota 6 della verifica 3 della `.6b2`) · Il testo di «Copia» ([AriaCopy]): su una risposta fermata,
+   * fallita o rimasta aperta Room ha il testo grezzo del giro, e un `[[segue:Fa` tagliato in coda si leggeva «segue Fa»; su
+   * una riuscita e' `message.text` com'e'.
+   */
   fun readAloud(message: Message) {
     stopReading("altra")
-    val read = runtime.readAloud(message.text)
+    val read = runtime.readAloud(AriaCopy.of(message))
     readingFlow.value = message.id
     readingStarted = false
     AriaVoiceLog.log("inizio risposta=${message.id} frasi=${read.sentences.size} codice_saltato=${read.codeBlocks}")
@@ -1725,7 +1765,7 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  suspend fun editAndResend(message: Message, newText: String): Boolean {
+  suspend fun editAndResend(message: Message, newText: String, onStarted: () -> Unit = {}): Boolean {
     retryClock.cancel()
     val epoch = textPreparationGeneration
     if (message.conversationId != runtime.activeConversationId.value) return false
@@ -1742,7 +1782,12 @@ class ChatViewModel @Inject constructor(
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     val question = QueuedQuestion(newText, editOf = message, policy = policy, conversationId = message.conversationId, request = request)
-    if (runtime.isBusy) queue.value = queue.value + question else if (!submitPrepared(question)) return false
+    if (runtime.isBusy) {
+      queue.value = queue.value + question
+    } else {
+      if (!submitPrepared(question)) return false
+      onStarted()
+    }
     silenceReading("domanda")
     return true
   }

@@ -23,6 +23,7 @@ import dev.antigravity.fluidengine.ai.provider.ModelCatalog
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.OpenRouterDataPolicy
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -62,6 +63,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -116,12 +118,13 @@ class FreeOnlyTest {
         flowOf(CHUNK)
       }
       // R36 (P-28): le trascrizioni (OpenRouter, Groq, Gemini) passano da `ProviderWireAttempt` e chiamano l'overload
-      // internal di `postJson` col corpo gia' in byte (url, intestazioni, byte, attesa, onResponse, continuazione).
-      val internalPost = AiHttp::class.java.declaredMethods.firstOrNull {
-        it.name.startsWith("postJson") && !it.name.startsWith("postJsonStream") &&
+      // internal di `postJson` col corpo gia' in byte (6 parametri: url, intestazioni, byte, attesa, onResponse, continuazione).
+      // R38 aggiunge un secondo overload internal a 7 parametri (con `onErrorBody`), usato da `OpenRouterProvider.transcribe`.
+      val bytePosts = AiHttp::class.java.declaredMethods.filter {
+        it.name.startsWith("postJson") && !it.name.startsWith("postJsonStream") && !it.name.endsWith("\$default") &&
           it.parameterTypes.getOrNull(2) == ByteArray::class.java
       }
-      if (internalPost != null) {
+      bytePosts.firstOrNull { it.parameterCount == 6 }?.let { internalPost ->
         every {
           internalPost.invoke(
             http,
@@ -130,6 +133,27 @@ class FreeOnlyTest {
             any<ByteArray>(),
             anyNullable<Int>(),
             any<(Int, Map<String, String>) -> Unit>(),
+            any<kotlin.coroutines.Continuation<AiResponse>>(),
+          )
+        } answers {
+          val url = arg<String>(0)
+          urls += url
+          bodies += Json.parseToJsonElement(arg<ByteArray>(2).toString(Charsets.UTF_8)).jsonObject
+          arg<(Int, Map<String, String>) -> Unit>(4).invoke(200, emptyMap())
+          val json = if (url.contains("/audio/transcriptions")) TRANSCRIPTION else COMPLETION
+          AiResponse(200, Json.parseToJsonElement(json), emptyMap(), RateLimitInfo.EMPTY)
+        }
+      }
+      bytePosts.firstOrNull { it.parameterCount == 7 }?.let { internalPost ->
+        every {
+          internalPost.invoke(
+            http,
+            any<String>(),
+            any<Map<String, String>>(),
+            any<ByteArray>(),
+            anyNullable<Int>(),
+            any<(Int, Map<String, String>) -> Unit>(),
+            any<(JsonElement?) -> Unit>(),
             any<kotlin.coroutines.Continuation<AiResponse>>(),
           )
         } answers {
@@ -281,23 +305,25 @@ class FreeOnlyTest {
   }
 
   @Test fun `l'aiuto per le immagini - a pagamento non parte con l'interruttore acceso`() = runBlocking {
-    val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, FREE), helper = ExactModel(ProviderId.OPENROUTER, PAID_VISION))
-    val photo = listOf(ContentPart.Image(ByteArray(64) { it.toByte() }, "image/png"))
-    // L'aiuto parte solo dentro una domanda (il conto dei consumi la apre con `foreground`, come `AssistantEngine.execute`).
-    World(freeOnly = true).use { w ->
-      val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
-      try {
-        w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
-        fail("l'aiuto a pagamento non deve descrivere l'immagine")
-      } catch (e: AiError.RateLimited) {
-        assertTrue(e.freeModelCap)
+    withTimeout(10_000) {
+      val policy = ModelPolicy(ExactModel(ProviderId.OPENROUTER, FREE), helper = ExactModel(ProviderId.OPENROUTER, PAID_VISION))
+      val photo = listOf(ContentPart.Image(ByteArray(64) { it.toByte() }, "image/png"))
+      // L'aiuto parte solo dentro una domanda (il conto dei consumi la apre con `foreground`, come `AssistantEngine.execute`).
+      World(freeOnly = true).use { w ->
+        val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
+        try {
+          w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
+          fail("l'aiuto a pagamento non deve descrivere l'immagine")
+        } catch (e: AiError.RateLimited) {
+          assertTrue(e.freeModelCap)
+        }
+        assertEquals("nessuna richiesta all'aiuto a pagamento: ${w.net.models()}", emptyList<String>(), paidSent(w.net, PAID_VISION))
       }
-      assertEquals("nessuna richiesta all'aiuto a pagamento: ${w.net.models()}", emptyList<String>(), paidSent(w.net, PAID_VISION))
-    }
-    World(freeOnly = false).use { w ->
-      val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
-      w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
-      assertTrue("con l'interruttore spento l'aiuto parte: ${w.net.models()}", paidSent(w.net, PAID_VISION).isNotEmpty())
+      World(freeOnly = false).use { w ->
+        val selection = ModelSelection(context, w.settings, w.factory, w.keys, w.catalogs, mockk(relaxed = true), w.budgets, mockk(relaxed = true))
+        w.budgets.foreground(policy) { selection.interpretImages(photo, policy) }
+        assertTrue("con l'interruttore spento l'aiuto parte: ${w.net.models()}", paidSent(w.net, PAID_VISION).isNotEmpty())
+      }
     }
   }
 
@@ -447,6 +473,61 @@ class FreeOnlyTest {
         streamErr is AiError.RateLimited && streamErr.freeModelCap)
 
       assertEquals("nessun POST HTTP con riserve a pagamento: ${w.net.models()}", emptyList<JsonObject>(), w.net.bodies.toList())
+    }
+  }
+
+  /** R38 verifica 1 (R-1) · Cambio openRouterDataPolicy con fallback dormiente in DataStore resta ProviderAdmissionDenied. */
+  @Test fun dataPolicyChangeWithDormantFallbackStaysDenied() = runBlocking {
+    World(freeOnly = true).use { w ->
+      w.settings.setOpenRouterFallbacks(listOf(PAID))
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val built = w.settings.current().copy(openRouterFallbacks = emptyList())
+      val ready = w.factory.build(ProviderId.OPENROUTER, built)!!
+      val wrapped = guard.wrap(ready, built = built)
+
+      w.settings.setOpenRouterDataPolicy(OpenRouterDataPolicy.DENY)
+
+      val completeErr = runCatching {
+        wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao"))))))
+      }.exceptionOrNull()
+      assertTrue("deve restare ProviderAdmissionDenied(selection_changed), avuto: $completeErr",
+        completeErr is ProviderAdmissionDenied && completeErr.reason == "selection_changed")
+
+      val streamErr = runCatching {
+        wrapped.provider.stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("ciao")))))).toList()
+      }.exceptionOrNull()
+      assertTrue("stream deve restare ProviderAdmissionDenied(selection_changed), avuto: $streamErr",
+        streamErr is ProviderAdmissionDenied && streamErr.reason == "selection_changed")
+
+      assertEquals("nessun POST HTTP dopo cambio politica dati", emptyList<JsonObject>(), w.net.bodies.toList())
+    }
+  }
+
+  /** R38 verifica 1 (R-1) · freeOnly acceso e fallback svuotati dopo build() usa i fallback montati in built. */
+  @Test fun clearedFallbackAfterBuildStillGivesFreeCap() = runBlocking {
+    World(freeOnly = false).use { w ->
+      w.settings.setOpenRouterFallbacks(listOf(PAID))
+      val guard = FreeOnlyGuard(w.settings, w.catalogs)
+      val built = w.settings.current()
+      val ready = w.factory.build(ProviderId.OPENROUTER, built)!!
+      val wrapped = guard.wrap(ready, built = built)
+
+      w.settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+      w.settings.setOpenRouterFallbacks(emptyList())
+
+      val completeErr = runCatching {
+        wrapped.provider.complete(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("titolo"))))))
+      }.exceptionOrNull()
+      assertTrue("complete deve dare freeModelCap sui fallback montati in built: $completeErr",
+        completeErr is AiError.RateLimited && completeErr.freeModelCap)
+
+      val streamErr = runCatching {
+        wrapped.provider.stream(ChatRequest(FREE, listOf(Message.User(listOf(ContentPart.Text("step 2")))))).toList()
+      }.exceptionOrNull()
+      assertTrue("stream deve dare freeModelCap sui fallback montati in built: $streamErr",
+        streamErr is AiError.RateLimited && streamErr.freeModelCap)
+
+      assertEquals("nessun POST HTTP con fallback montato a pagamento", emptyList<JsonObject>(), w.net.bodies.toList())
     }
   }
 

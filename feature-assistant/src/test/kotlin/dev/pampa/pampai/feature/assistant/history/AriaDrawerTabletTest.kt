@@ -216,21 +216,23 @@ class AriaDrawerTabletTest {
     assertEquals(3, drawerHitLines(2f))
   }
 
-  /** Giro 3: le fasce di 12 dp di «Nuova chat» fuori dal margine della testa rispondono al tocco come il resto della riga. */
+  /** R38 (P-55): senza bleed artificiale, le bande laterali di «Nuova chat» rispondono al tocco come il resto della riga. */
   @Test
   fun newChatEdgeBandsAnswerTaps() {
     var taps = 0
     val drawer = content(onNewChat = { taps++ })
     rule.runOnIdle { drawer().open() }
     rule.waitForIdle()
+    val density = rule.activity.resources.displayMetrics.density
     val field = rule.onNodeWithTag(DrawerTags.Search).fetchSemanticsNode().boundsInRoot
     val newChat = rule.onNodeWithTag(DrawerTags.NewChat).fetchSemanticsNode().boundsInRoot
-    // I tocchi cadono nelle fasce: a sinistra e a destra del filo della testa (quello del campo di ricerca).
-    val band = DrawerHeaderRowBleed.value * rule.activity.resources.displayMetrics.density
-    assertEquals(band, field.left - newChat.left, 1f)
-    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(band / 3f, centerY)) }
+    // R38 (P-55): la testa sta a 8 dp dal bordo, quindi campo di ricerca e «Nuova chat» sono sullo stesso filo.
+    assertEquals(0f, (field.left - newChat.left) / density, 0.5f)
+    assertEquals(0f, (field.right - newChat.right) / density, 0.5f)
+    val edge = 4f * density
+    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(edge, centerY)) }
     rule.waitForIdle()
-    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(width - band / 3f, centerY)) }
+    rule.onNodeWithTag(DrawerTags.NewChat).performTouchInput { click(Offset(width - edge, centerY)) }
     rule.waitForIdle()
     assertEquals(2, taps)
   }
@@ -317,7 +319,7 @@ class AriaDrawerTabletTest {
     assertEquals(listOf(1..9), drawerHitSnippet(hit.copy(snippetHighlights = listOf(0..8, 40..44))).highlights)
   }
 
-  /** Ritocchi .6a (collaudo Tab S9): «Nuova chat» sta sul filo delle altre righe (prima 12 dp piu' a destra). */
+  /** R38 (P-55): «Nuova chat», campo di ricerca e righe lista sono allineati a 0 dp senza bleed artificiale. */
   @Test
   fun newChatAlignsWithDrawerRows() {
     val drawer = content()
@@ -331,9 +333,10 @@ class AriaDrawerTabletTest {
       assertEquals("bordo sinistro di «Nuova chat» e di «$label»", row.left / density, newChat.left / density, 0.5f)
       assertEquals("bordo destro di «Nuova chat» e di «$label»", row.right / density, newChat.right / density, 0.5f)
     }
-    // Il campo di ricerca resta dov'era (sul filo delle icone), dentro la testa.
+    // R38 (P-55): anche il campo di ricerca nella testa e' sullo stesso filo da 8 dp di «Nuova chat» e delle righe.
     val field = rule.onNodeWithTag(DrawerTags.Search).fetchSemanticsNode().boundsInRoot
-    assertEquals(DrawerHeaderRowBleed.value, (field.left - newChat.left) / density, 0.5f)
+    assertEquals("bordo sinistro del campo ricerca", newChat.left / density, field.left / density, 0.5f)
+    assertEquals("bordo destro del campo ricerca", newChat.right / density, field.right / density, 0.5f)
   }
 
   /** B1: con un modale aperto dal cassetto, il contenitore del cassetto si oscura a TalkBack (`fluidGlassModalObscured`). */

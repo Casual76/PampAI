@@ -34,6 +34,7 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.antigravity.fluidengine.ai.orchestrator.AiOrchestratorConfig
 import dev.antigravity.fluidengine.ai.orchestrator.AskInput
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.Conversation
@@ -258,6 +259,9 @@ class AssistantEngine @Inject constructor(
 
   private val turnContexts = MutableStateFlow<TurnContext?>(null)
 
+  /** Solo per le prove: osserva l'[AskInput] preparato per l'orchestratore (`followUps`, `strictToolExecution`). */
+  internal var observeAskInput: ((AskInput<PampaiToolContext>) -> Unit)? = null
+
   /**
    * Il contesto della domanda in corso, per l'anello della chat: la stima di quello che parte, appena prima di
    * mandarlo, e a risposta salvata il conto finale (quello del servizio, se l'ha dato). Resta l'ultimo finche' non
@@ -394,6 +398,7 @@ class AssistantEngine @Inject constructor(
     val stagedReads: MutableList<Triple<ToolCall, ToolExecution?, ToolOutput>>,
     val turnContextText: String,
     val strippedTurnContextText: String,
+    val followUpsBefore: Boolean,
   )
 
   /**
@@ -466,8 +471,9 @@ class AssistantEngine @Inject constructor(
         turnContexts.value = TurnContext(begun.conversationId, prepared)
       }
     }
-    // F12.pampai.6b2 (§ 3.2): il codice con `[[…]]` intero (ripiego di P-60) in Room, nel `Done`, nel titolo e nello scambio.
-    val result = repairAnswer(conversation, run.turnBase, asked)
+    // F12.pampai.6b3 (tappa 8, § 3.5, P-46) + R38 (P-60): `ChipParser` dell'engine preserva gia' i `[[…]]` nel codice;
+    // qui separiamo i suggerimenti di seguito e ripuliamo sempre `segue` da chip e testo.
+    val result = applyFollowUps(run, history, tools, ask, asked)
     // PA-09 / D4 = B / C3: il blocco dei ricordi esce subito dallo scambio salvato, prima di Room e prima della cache in
     // memoria: non torna nei turni dopo (una revoca o un'esclusione spariscono da tutti i messaggi), non finisce su disco
     // ne' nel riassunto.
@@ -767,6 +773,7 @@ class AssistantEngine @Inject constructor(
           MemoryRoomSync.linked(m, item) && (!m.edited || m.text == MemoryRoomSync.researchText(item.field, item.value))
         })
     }
+    val followUpsEnabled = followUpsBefore(request.surface, request.mode)
     // F12.pampai.2a: il prompt di sistema resta fermo per tutta la conversazione; l'ora, lo schermo, gli allegati, le
     // categorie e gli strumenti aperti, il titolo, il plugin, la chat temporanea, il telefono bloccato e i ricordi vanno
     // nel contesto in coda alla domanda (`AskInput.turnContext`), i ricordi per ultimi.
@@ -795,6 +802,8 @@ class AssistantEngine @Inject constructor(
       // F12.pampai.6b2 (§ 5.2, § 5.3): la variante di «Rigenera ▾» e la risposta da riscrivere, in coda.
       rewrite = request.rewrite,
       rewriteSource = rewriteSourceFor(run, begun),
+      // F12.pampai.6b3 (tappa 8, § 3.3, § 3.5): lo stesso valore booleano della domanda in `AskInput.followUps`.
+      followUps = followUpsEnabled,
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
@@ -834,8 +843,12 @@ class AssistantEngine @Inject constructor(
       run.sourcedMemoryFenced = true
       if (!memory.verifySourcedLive(sourcedInPrompt)) throw dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated()
     }
-    val input = askInput(run, begun, history, tools, settings.copy(thinking = thinking), prompt, sourcedInPrompt, groups, deep, skipRouter, turnContextText, stagedReads, pinProvider = request.modelPolicy != null || request.override != null || !pampai.failoverEnabled)
-    return PreparedAsk(storedKnowledgeAllowed, memoryUsed, memorySnapshot, sourcedInPrompt, orchestrator, input, stagedReads, turnContextText, strippedTurnContextText)
+    val input = askInput(
+      run, begun, history, tools, settings.copy(thinking = thinking), prompt, sourcedInPrompt, groups, deep, skipRouter,
+      turnContextText, stagedReads, pinProvider = request.modelPolicy != null || request.override != null || !pampai.failoverEnabled,
+      followUps = if (followUpsEnabled) FollowUpPolicy.COUNT else 0,
+    )
+    return PreparedAsk(storedKnowledgeAllowed, memoryUsed, memorySnapshot, sourcedInPrompt, orchestrator, input, stagedReads, turnContextText, strippedTurnContextText, followUpsEnabled)
   }
 
   /** L'[AskInput] della domanda, con i ganci delle ricevute degli strumenti e delle immagini. */
@@ -853,6 +866,7 @@ class AssistantEngine @Inject constructor(
     turnContextText: String,
     stagedReads: MutableList<Triple<ToolCall, ToolExecution?, ToolOutput>>,
     pinProvider: Boolean,
+    followUps: Int,
   ): AskInput<PampaiToolContext> {
     val request = run.request
     val registry = run.registry
@@ -892,7 +906,8 @@ class AssistantEngine @Inject constructor(
       strictToolExecution = true,
       skipRouter = skipRouter,
       turnContext = turnContextText,
-    )
+      followUps = followUps,
+    ).also { observeAskInput?.invoke(it) }
   }
 
   /** Il salvataggio della risposta in Room, tutto nella transazione della privacy del turno. */
@@ -923,7 +938,7 @@ class AssistantEngine @Inject constructor(
       synchronized(stagedReads) { stagedReads.toList() }.forEach { (call, execution, output) -> execution?.let {
         conversations.acceptRead(conversationId, started.questionId.toString(), messageId, history.dispatchAttempt, call, it, output, finished)
       } }
-      conversations.complete(messageId, result.answer, result.chips)
+      conversations.complete(messageId, result.answer, result.chips, result.followUps)
       conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
         contextMeasured = context?.measured, contextModel = context?.model)
       conversations.touch(conversationId, finished, result.provider)
@@ -947,23 +962,38 @@ class AssistantEngine @Inject constructor(
   }
 
   /**
-   * F12.pampai.6b2 (§ 3.2) · **Ripiego di P-60.** `AskResult.answer` ha perso i `[[…]]` del codice (`ChipParser` li toglie
-   * anche li'); il testo com'e' stato scritto e' l'ultimo messaggio dello scambio appena aggiunto. [AriaChips.repair] rifa'
-   * il testo e i chip (con la rete di sicurezza: se il grezzo non torna con la risposta, resta la risposta); lo scambio in
-   * memoria si aggiorna, cosi' riassunto, storia lunga e titolo vedono lo stesso testo. La storia per il modello non cambia:
-   * con la storia lunga rimanda `Exchange.messages`, gia' grezzo.
+   * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Separa e filtra i suggerimenti di seguito prima di [commitTurn], aggiornando
+   * lo scambio in memoria (`conversation.exchanges[base]`): su ogni superficie toglie `segue` da `result.chips` e
+   * `[[segue:…]]` fuori dal codice dal testo, e conserva i suggerimenti filtrati solo quando [FollowUpPolicy.afterTurn]
+   * lo consente. In funzione propria (fuori dalle fasi di `answerTurn`) per la guardia dex.
    */
-  private fun repairAnswer(
-    conversation: Conversation,
-    base: Int,
+  private fun applyFollowUps(
+    run: AnswerRun,
+    history: TurnHistory,
+    tools: TurnTools,
+    ask: PreparedAsk,
     result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
   ): dev.antigravity.fluidengine.ai.orchestrator.AskResult {
-    val exchange = conversation.exchanges.getOrNull(base) ?: return result
-    val raw = (exchange.messages.lastOrNull() as? Message.Assistant)?.text
-    val repaired = dev.pampa.pampai.core.assistant.chat.AriaChips.repair(cleaned = result.answer, raw = raw, chips = result.chips)
-    if (!repaired.repaired) return result
-    if (exchange.answer == result.answer) conversation.exchanges[base] = exchange.copy(answer = repaired.text, chips = repaired.chips)
-    return result.copy(answer = repaired.text, chips = repaired.chips)
+    val facts = FollowUpPolicy.TurnFacts(
+      locked = run.locked || run.request.locked || screen.current?.lockscreen == true || deviceLocked(),
+      externalReads = readsExternal(tools.toolContext, result),
+      attachments = run.request.attachments.isNotEmpty() || history.parts.isNotEmpty(),
+      shareUnconfirmed = tools.isShareUnconfirmed,
+      fromExternalApp = run.request.fromExternalApp,
+      privateTurn = history.turnPrivacy.privateTurn,
+      done = true,
+    )
+    val appNames = run.catalog.rawSets.map { it.catalog.appLabel }
+    val clean = followUpsApart(result, ask.followUpsBefore, facts, run.question, appNames)
+    val exchange = history.conversation.exchanges.getOrNull(run.turnBase)
+    if (exchange != null && (clean.answer != result.answer || clean.chips != result.chips || clean.followUps != result.followUps)) {
+      history.conversation.exchanges[run.turnBase] = exchange.copy(
+        answer = if (exchange.answer == result.answer) clean.answer else exchange.answer,
+        chips = clean.chips,
+        followUps = clean.followUps,
+      )
+    }
+    return clean
   }
 
   /**
@@ -998,6 +1028,25 @@ class AssistantEngine @Inject constructor(
       Log.w(TAG, "tentativi falliti non tolti", e)
     }
   }
+
+  /**
+   * C11 · Il turno ha letto qualcosa scritto da altri (web, schermo, notifiche, un'altra app): la lista unica dei lettori
+   * esterni (MemoryProvenance), le app di mezzo e gli strumenti usati. F12.pampai.6b3 (§ 3.1): in una funzione sua, perche' la
+   * usano i ricordi del dopo-turno e (dalla tappa 8) i suggerimenti di seguito.
+   */
+  private fun readsExternal(toolContext: PampaiToolContext, result: dev.antigravity.fluidengine.ai.orchestrator.AskResult): Boolean =
+    toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
+      result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
+      result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+
+  /**
+   * F12.pampai.6b3 (§ 3.1, § 3.3) · I suggerimenti di seguito si chiedono in questa domanda (la riga del prompt di sistema,
+   * e dalla tappa 8 `AskInput.followUps`)? Solo coi fatti stabili per la conversazione: l'interruttore, la superficie, il modo.
+   * Sulla R36 sempre no (`FollowUpPolicy.AVAILABLE`), quindi il prompt resta quello di prima, e l'impostazione non si legge
+   * nemmeno (l'anello del contesto non leggeva le impostazioni di PampAI, e non comincia adesso).
+   */
+  private suspend fun followUpsBefore(surface: Surface, mode: AskMode): Boolean =
+    FollowUpPolicy.AVAILABLE && FollowUpPolicy.beforeTurn(pampaiSettings.current().followUps, surface, mode)
 
   /**
    * Dopo il salvataggio: gli avvisi della memoria, il conto del contesto, la cache in memoria, lo stato `Done`, il
@@ -1035,9 +1084,7 @@ class AssistantEngine @Inject constructor(
     context?.let { turnContexts.value = TurnContext(conversationId, it) }
     val isTemporary = stored?.temporary == true || request.temporary
     // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
-    val hasExternalReads = toolContext.traces.any { MemoryProvenance.readsExternal(it.name, it.app) } ||
-      result.toolsUsed.any { MemoryProvenance.readsExternal(it) } ||
-      result.log.tools.any { MemoryProvenance.readsExternal(it.name) }
+    val hasExternalReads = readsExternal(toolContext, result)
     val onlyProvided = dev.pampa.pampai.core.assistant.research.ResearchQuestionPlanner.onlyProvidedContent(question)
     // C7/R4: la provenienza verificata di questo turno, per la risposta di prima del dopo-turno che verra'.
     // Se il turno ha usato ricordi di fonte nel prompt generico (`sourcedInPrompt`), la risposta non va all'estrattore.
@@ -1060,7 +1107,7 @@ class AssistantEngine @Inject constructor(
     run.live.value = AssistantState.Done(
       question = question, answer = result.answer, chips = result.chips, provider = result.provider, mode = request.mode,
       usage = result.usage, toolsUsed = result.toolsUsed, durationMillis = result.log.durationMillis, tierReached = result.tierReached,
-      switches = result.log.switches,
+      switches = result.log.switches, followUps = result.followUps,
     )
     // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
     val canExtractAfterTurn = !isTemporary &&
@@ -1342,16 +1389,19 @@ class AssistantEngine @Inject constructor(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
-  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map(freeOnly::wrap)
+  ): List<ReadyProvider> = chosenProviders(request, settings, attachments).map { (ready, built) ->
+    freeOnly.wrap(ready, built = built)
+  }
 
   private suspend fun chosenProviders(
     request: AssistantRequest,
     settings: dev.antigravity.fluidengine.ai.keys.AiSettings,
     attachments: List<ContentPart>,
-  ): List<ReadyProvider> {
+  ): List<Pair<ReadyProvider, dev.antigravity.fluidengine.ai.keys.AiSettings>> {
     request.modelPolicy?.let { policy ->
-      val chosen = providers.build(policy.identity.provider, settings.copy(openRouterFallbacks = emptyList())) ?: throw AssistantFailure(FailureKind.NO_KEYS, null)
-      return listOf(chosen.pinTo(policy.identity))
+      val plain = settings.copy(openRouterFallbacks = emptyList())
+      val chosen = providers.build(policy.identity.provider, plain) ?: throw AssistantFailure(FailureKind.NO_KEYS, null)
+      return listOf(chosen.pinTo(policy.identity) to plain)
     }
     val override = request.override
     if (override != null) {
@@ -1359,10 +1409,10 @@ class AssistantEngine @Inject constructor(
       val chosen = providers.build(override.provider, settings)
       if (chosen != null) {
         val ready = chosen.copy(chatModel = override.chatModel ?: chosen.chatModel, deepModel = override.chatModel ?: chosen.chatModel, classifierModel = override.chatModel ?: chosen.chatModel)
-        return listOf(ready)
+        return listOf(ready to settings)
       }
     }
-    return preferReader(providers.ordered(ProviderFactory.Kind.CHAT), attachments)
+    return preferReader(providers.ordered(ProviderFactory.Kind.CHAT), attachments).map { it to settings }
   }
 
   /**
@@ -1612,6 +1662,7 @@ class AssistantEngine @Inject constructor(
     }.orEmpty()
     val requestRegistry = if (ready.catalogue?.chat(ready.chatModel)?.supportsTools == false) ToolRegistry<PampaiToolContext>(emptyList(), emptyList()) else registry
     val zone = ZoneId.systemDefault()
+    val followUpsEnabled = followUpsBefore(Surface.APP, AskMode.TEXT)
     val promptContext = PromptContext(
       nowLabel = nowLabel(zone),
       language = "it",
@@ -1629,6 +1680,8 @@ class AssistantEngine @Inject constructor(
       temporary = stored?.temporary == true,
       reachableApps = catalog.reachableApps,
       loadedTools = conversation.loadedTools.toList(),
+      // F12.pampai.6b3 (tappa 8, § 3.3, § 3.5): lo stesso valore della domanda vera, cosi' l'anello conta la stessa riga.
+      followUps = followUpsEnabled,
     )
     val pre = PreRouter(catalog.preRules).decide("", settings.actionsEnabled, attachments.isNotEmpty())
     val skipRouter = requestRegistry.searchable
@@ -1661,7 +1714,8 @@ class AssistantEngine @Inject constructor(
       strictToolExecution = true,
       skipRouter = skipRouter,
       turnContext = PromptBuilder.buildTurnContext(promptContext),
-    )
+      followUps = if (followUpsEnabled) FollowUpPolicy.COUNT else 0,
+    ).also { observeAskInput?.invoke(it) }
     val orchestrator = AiOrchestrator(requestRegistry, catalog.router, diagnostics, config = config(Surface.APP))
     // PDF e foto si pesano leggendone l'intestazione, e un ripiego di testo puo' leggere il file: fuori dal thread principale.
     val preview = withContext(Dispatchers.IO) { orchestrator.previewRequest(input) }
@@ -1957,4 +2011,52 @@ private fun AssistantEngine.screenNoteOf(snapshot: ScreenContextStore.Snapshot?,
       },
     )
   }
+}
+
+private val SEGUE_MARKER = Regex("""\[\[\s*segue\s*:[^\]]*]]""", RegexOption.IGNORE_CASE)
+private val SEGUE_TRAILING_SPACES = Regex("[ \\t]+\\n")
+private val SEGUE_EXTRA_NEWLINES = Regex("\\n{3,}")
+
+/**
+ * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Toglie sempre eventuali `[[segue:…]]` fuori dal codice da [text], lasciando intatti
+ * blocchi recintati e spezzoni in linea, e normalizza spazi finali / al piu' due a capo fuori dal codice (come `AriaChips`).
+ */
+internal fun stripFollowUpMarkers(text: String): String {
+  if (!text.contains("[[")) return text
+  var removed = false
+  val stripped = dev.pampa.pampai.core.assistant.chat.MarkdownCode.mapProse(text) { prose ->
+    if (!SEGUE_MARKER.containsMatchIn(prose)) prose
+    else {
+      removed = true
+      prose.replace(SEGUE_MARKER, "")
+        .replace(SEGUE_TRAILING_SPACES, "\n")
+        .replace(SEGUE_EXTRA_NEWLINES, "\n\n")
+    }
+  }
+  if (!removed) return text
+  return dev.pampa.pampai.core.assistant.chat.MarkdownCode.mapProse(stripped) { it.replace(SEGUE_EXTRA_NEWLINES, "\n\n") }.trim()
+}
+
+/**
+ * F12.pampai.6b3 (tappa 8, § 3.5, P-46) · Funzione dedicata eseguita subito prima di `commitTurn`, su
+ * ogni superficie (anche voce, overlay, allegati, bloccato, interruttore spento):
+ * 1. toglie sempre eventuali `segue` da `result.chips` (senza mai promuoverli a suggerimenti);
+ * 2. toglie sempre eventuali `[[segue:…]]` fuori dal codice dal testo della risposta;
+ * 3. calcola `kept` da `result.followUps` solo se [FollowUpPolicy.afterTurn] lo consente.
+ */
+internal fun followUpsApart(
+  result: dev.antigravity.fluidengine.ai.orchestrator.AskResult,
+  before: Boolean,
+  facts: FollowUpPolicy.TurnFacts,
+  question: String,
+  appNames: Collection<String>,
+): dev.antigravity.fluidengine.ai.orchestrator.AskResult {
+  val chips = result.chips.filterNot { it.id == FollowUpPolicy.FOLLOW_UP_ID }
+  val answer = stripFollowUpMarkers(result.answer)
+  val kept = if (FollowUpPolicy.afterTurn(before, facts)) {
+    FollowUpPolicy.clean(result.followUps, question, appNames)
+  } else {
+    emptyList()
+  }
+  return result.copy(answer = answer, chips = chips, followUps = kept)
 }

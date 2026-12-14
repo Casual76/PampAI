@@ -8,7 +8,6 @@ import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.pampa.pampai.core.assistant.chat.AriaChips
 import dev.pampa.pampai.core.assistant.runtime.AnswerRewrite
 import dev.pampa.pampai.core.assistant.voice.PlainText
 import io.mockk.every
@@ -50,14 +49,13 @@ class CopioneAzioniTest {
     assertEquals(ScriptedProvider.CODE_TEXT, raw)
     assertTrue("due righe vuote fra le funzioni", "    return [[0] * 3 for _ in range(3)]\n\n\ndef prima_riga" in raw)
     assertTrue("il chip in fondo, su una riga da solo", raw.endsWith("\n\n[[apri:Meteo]]"))
-    // Lo stesso giro della risposta vera: l'orchestratore toglie i chip, il ripiego di P-60 rimette il codice.
+    // Lo stesso giro della risposta vera: in R38 (P-60) `ChipParser.extract` preserva nativamente il codice.
     val (cleaned, chips) = ChipParser.extract(raw, { dev.pampa.pampai.core.assistant.prompt.AriaChips.accepts(it) })
-    val repaired = AriaChips.repair(cleaned, raw, chips)
     listOf("np.array([[1, 2]])", "grid[[0]]", "[[0] * 3 for _ in range(3)]").forEach {
-      assertTrue("$it nel testo salvato", it in repaired.text)
+      assertTrue("$it nel testo salvato", it in cleaned)
     }
-    assertEquals(listOf(AnswerChip("apri", "Meteo")), repaired.chips)
-    val reading = PlainText.reading(repaired.text)
+    assertEquals(listOf(AnswerChip("apri", "Meteo")), chips)
+    val reading = PlainText.reading(cleaned)
     assertEquals("«Leggi» salta il blocco", 1, reading.codeBlocks)
   }
 

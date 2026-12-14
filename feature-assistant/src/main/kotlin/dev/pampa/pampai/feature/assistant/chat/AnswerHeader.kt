@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -214,11 +213,8 @@ internal fun AnswerHeader(header: AnswerHeaderState) {
           }
         } else {
           // Il passo in corso con l'icona dell'app (o il glifo); al tocco si apre la sequenza.
-          // Correzioni dopo il collaudo (riga 1): la riga chiusa dell'engine rifa' il testo da vuoto a ogni passo nuovo
-          // (`key(text)` e l'arrivo sfocato da zero, `FluidAssistantStatusRow.kt`): per circa 250 ms si vedevano la Perla,
-          // l'icona e la freccia senza parole, e durante l'attesa per un limite succedeva **a ogni secondo del conto**.
-          // Qui il testo cambia di colpo, senza vuoto: la riga ha sempre le sue parole. Ripiego di PampAI, nota per
-          // l'engine nel report (§ 14): l'intestazione dovrebbe tenere la frase vecchia finche' la nuova non e' disegnata.
+          // Con R38 (P-66) `FluidAssistantReasoning(working = true)` sfuma la frase vecchia nella nuova senza svuotare
+          // mai la riga (anche durante il conto del limite) e rispetta `LocalFluidMotionPolicy` reale.
           WorkingSteps(shown.steps, modifier = Modifier.weight(1f), headerModifier = spoken.then(liveRegion))
         }
       }
@@ -261,20 +257,17 @@ internal class WaitSpeech {
 }
 
 /**
- * La riga chiusa dei passi mentre Aria lavora (`FluidAssistantReasoning`, `working = true`), col testo che cambia di colpo:
- * vedi il commento in [AnswerHeader] (correzioni dopo il collaudo, riga 1).
+ * La riga chiusa dei passi mentre Aria lavora (`FluidAssistantReasoning`, `working = true`). Con R38 (P-66) usa
+ * nativamente la dissolvenza incrociata dell'engine senza forzare `durationScale = 0f`, rispettando `LocalFluidMotionPolicy`.
  */
 @Composable
 internal fun WorkingSteps(steps: List<AiStatusStep>, modifier: Modifier = Modifier, headerModifier: Modifier = Modifier) {
-  val motion = LocalFluidMotionPolicy.current
-  CompositionLocalProvider(LocalFluidMotionPolicy provides motion.copy(durationScale = 0f)) {
-    FluidAssistantReasoning(
-      steps = steps,
-      working = true,
-      modifier = modifier,
-      headerModifier = headerModifier.testTag(STATUS_HEADER_TAG),
-    )
-  }
+  FluidAssistantReasoning(
+    steps = steps,
+    working = true,
+    modifier = modifier,
+    headerModifier = headerModifier.testTag(STATUS_HEADER_TAG),
+  )
 }
 
 /** Quanto lo stato aspetta il run dopo `Done`, prima di chiudersi da solo (come nella sessione). */

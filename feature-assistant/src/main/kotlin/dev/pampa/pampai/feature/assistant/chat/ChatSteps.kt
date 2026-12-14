@@ -94,17 +94,16 @@ internal object ChatSteps {
   }
 
   /**
-   * Correzioni dopo il collaudo (riga 7) · Un passo di una risposta **finita**: l'engine non ha una forma al passato delle
-   * frasi (`AiStatusPhrases` ne ha una sola, al presente; nota per l'engine nel report), quindi qui si tolgono i puntini
-   * finali («Frullo le idee…» → «Frullo le idee»), che dicevano «sto ancora lavorando», e un passo di ragionamento senza
-   * riassunto prende il glifo come gli altri passi senza app (nella sequenza aperta l'engine lo disegna senza icona).
+   * R38 (P-68) · Un passo di una risposta **finita**: usa [AiStatusPhrases.finished] con lingua esplicita
+   * ([PampaiLanguage.TAG], PA-08) cosi' i passi passano nativamente al passato italiano («Ho letto il meteo», «Ho frullato
+   * le idee», «Ho controllato i voti») anche su un telefono in inglese, e qualsiasi riga fuori catalogo perde eventuali
+   * puntini finali. In R38 `FluidAssistantReasoning` mostra gia' l'icona anche per un passo di pensiero senza riassunto.
    */
   fun done(step: AiStatusStep): AiStatusStep {
-    val line = step.line.trimEnd().removeSuffix("…").removeSuffix("...").trimEnd()
-    val plain = step.thinking && !step.hasThought
+    val line = AiStatusPhrases.finished(step.line, language = PampaiLanguage.TAG)
+      .trimEnd().removeSuffix("…").removeSuffix("...").trimEnd()
     return step.copy(
       line = line,
-      kind = if (plain) AiStatusPhrases.KindTool else step.kind,
       icon = step.icon ?: if (step.thinking) AiStatusPhrases.IconThinking else AiStatusPhrases.IconTool,
     )
   }

@@ -92,7 +92,7 @@ object FaultWire {
         http(400, body = buildJsonObject { put("error", groqToolError()) })
       }
     // OpenRouter passa l'errore del fornitore a valle (qui Groq) in `metadata.raw`.
-    ProviderId.OPENROUTER -> http(
+    ProviderId.OPENROUTER, ProviderId.MISTRAL -> http(
       400,
       body = buildJsonObject {
         putJsonObject("error") {
@@ -155,7 +155,7 @@ object FaultWire {
         }
       },
     )
-    ProviderId.OPENROUTER -> http(
+    ProviderId.OPENROUTER, ProviderId.MISTRAL -> http(
       404,
       body = buildJsonObject {
         putJsonObject("error") {
@@ -195,7 +195,7 @@ object FaultWire {
         }
       },
     )
-    ProviderId.OPENROUTER -> http(
+    ProviderId.OPENROUTER, ProviderId.MISTRAL -> http(
       400,
       body = buildJsonObject {
         putJsonObject("error") {
@@ -268,7 +268,7 @@ object FaultWire {
       },
     )
     // Il limite al minuto dei gratuiti, non il tetto giornaliero (che ha una frase sua nella UI).
-    ProviderId.OPENROUTER -> http(
+    ProviderId.OPENROUTER, ProviderId.MISTRAL -> http(
       429,
       headers = mapOf("retry-after" to "$RETRY_AFTER_SEC"),
       body = buildJsonObject {
@@ -306,7 +306,7 @@ object FaultWire {
         }
       },
     )
-    ProviderId.OPENROUTER -> http(
+    ProviderId.OPENROUTER, ProviderId.MISTRAL -> http(
       503,
       body = buildJsonObject {
         putJsonObject("error") {
@@ -341,7 +341,7 @@ object FaultWire {
         }.toString(),
       ),
     )
-    ProviderId.GROQ, ProviderId.OPENROUTER -> Scenario.Wire(
+    ProviderId.GROQ, ProviderId.OPENROUTER, ProviderId.MISTRAL -> Scenario.Wire(
       listOf(
         if (streaming) {
           buildJsonObject {

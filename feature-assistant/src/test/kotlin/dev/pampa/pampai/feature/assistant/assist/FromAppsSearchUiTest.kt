@@ -34,6 +34,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.search.FluidSearchIndex
 import dev.antigravity.fluidengine.search.FluidSearchSnippet
+import dev.antigravity.fluidengine.ui.fluid.FluidSearchCloseReason
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -301,13 +302,13 @@ class FromAppsSearchUiTest {
 
   /**
    * La pagina con la ricerca vera: [rememberFromAppsSearch], la stessa funzione di [FromAppsRoute], e il campo della
-   * barra dell'engine. [imeVisible] fa le veci della tastiera, che in Robolectric non sale mai.
+   * barra dell'engine con `FluidSearchSpec.onClose` nativo (R38 · P-56).
    */
-  private fun showLive(index: FluidSearchIndex, imeVisible: () -> Boolean): () -> FromAppsSearch {
+  private fun showLive(index: FluidSearchIndex): () -> FromAppsSearch {
     lateinit var search: FromAppsSearch
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        search = rememberFromAppsSearch(index, imeVisible)
+        search = rememberFromAppsSearch(index)
         FromAppsScreen(
           groups = groups, diagnostics = emptyList(), onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> },
           onDeleteEntry = {}, onDeleteApp = {}, onClearAll = {},
@@ -362,7 +363,7 @@ class FromAppsSearchUiTest {
   @Test
   fun liveIndexFindsEntryByTyping() {
     val live = liveIndex()
-    val search = showLive(live.index) { true }
+    val search = showLive(live.index)
     rule.onNodeWithTag("from-apps-delete-req-spesa").assertExists()
     rule.runOnIdle { search().state.query = "notaro" }
     rule.waitUntil(10_000) {
@@ -381,11 +382,11 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
-  /** Giro 3: la X «Chiudi la ricerca» premuta scrivendo (tastiera su) svuota la domanda: la pagina torna intera. */
+  /** R38 (P-56): la X «Chiudi la ricerca» manda `FluidSearchCloseReason.Cancel` e svuota la domanda, anche senza tastiera. */
   @Test
   fun closeKeyWhileTypingShowsWholePage() {
     val live = liveIndex()
-    val search = showLive(live.index) { true }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
     rule.onNodeWithContentDescription("Chiudi la ricerca").performClick()
     assertWholePage(search)
@@ -393,11 +394,11 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
-  /** Giro 3: l'Invio chiude il campo ma tiene i risultati; il riepilogo dice la parola e «Mostra tutto». */
+  /** R38 (P-56): l'Invio (`Submit`) chiude il campo ma tiene i risultati; il riepilogo dice la parola e «Mostra tutto». */
   @Test
   fun enterKeepsResultsWithShowAll() {
     val live = liveIndex()
-    val search = showLive(live.index) { true }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
     rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
@@ -405,14 +406,11 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
-  /**
-   * Giro 3: il campo che si chiude con la tastiera gia' giu' (la tastiera che scende; qui il Back vero, che passa dalla
-   * stessa chiusura dell'engine) tiene i risultati.
-   */
+  /** R38 (P-56): il Back vero (`FluidSearchCloseReason.Back`) chiude il campo e tiene i risultati. */
   @Test
   fun closeWithKeyboardDownKeepsResults() {
     val live = liveIndex()
-    val search = showLive(live.index) { false }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
     rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
     assertKeptResults(search, "notaro")
@@ -423,7 +421,7 @@ class FromAppsSearchUiTest {
   @Test
   fun showAllBringsBackWholePage() {
     val live = liveIndex()
-    val search = showLive(live.index) { true }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
     rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
@@ -433,14 +431,11 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
-  /**
-   * Giro 5: in sequenza, Invio → «Mostra tutto» → riscrivo → X con la tastiera su: la pagina torna intera. Vede che il
-   * segno dell'invio si azzera: senza, la X dopo il secondo giro terrebbe i risultati.
-   */
+  /** Giro 5 + R38 (P-56): Invio → «Mostra tutto» → riscrivo → X (`Cancel`): la pagina torna intera. */
   @Test
   fun enterShowAllThenCloseKeyClears() {
     val live = liveIndex()
-    val search = showLive(live.index) { true }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
     rule.onNode(hasSetTextAction()).performImeAction()
     rule.waitUntil(10_000) { search().state.recents.firstOrNull() == "notaro" }
@@ -454,13 +449,17 @@ class FromAppsSearchUiTest {
     live.close()
   }
 
-  /** Giro 3: la X con la tastiera gia' giu' (tastiera fisica) chiude il campo e tiene i risultati, come la tastiera che scende. */
+  /** R38 (P-56): `FluidSearchCloseReason.KeyboardDismissed` chiude il campo e tiene i risultati con «Mostra tutto». */
   @Test
-  fun closeKeyWithoutKeyboardKeepsResults() {
+  fun keyboardDismissedKeepsResults() {
     val live = liveIndex()
-    val search = showLive(live.index) { false }
+    val search = showLive(live.index)
     typeInField(search, "notaro")
-    rule.onNodeWithContentDescription("Chiudi la ricerca").performClick()
+    rule.runOnIdle {
+      val spec = search().spec!!
+      spec.onClose?.invoke(FluidSearchCloseReason.KeyboardDismissed)
+      spec.onActiveChange?.invoke(false)
+    }
     assertKeptResults(search, "notaro")
     live.close()
   }

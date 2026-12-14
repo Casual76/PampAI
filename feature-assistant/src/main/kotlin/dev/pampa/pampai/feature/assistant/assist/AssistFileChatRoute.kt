@@ -6,20 +6,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import dev.antigravity.fluidengine.ai.tools.AiStatusPhrases
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidAssistantStatusRow
 import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
-import dev.antigravity.fluidengine.ui.fluid.FluidRevealingText
+import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidCanvasBackdrop
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
 import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
 import dev.antigravity.fluidengine.ui.haptics.rememberFluidHaptics
 import dev.pampa.pampai.core.assistant.language.PampaiLanguage
 import dev.pampa.pampai.feature.assistant.chat.AriaArrival
-import dev.pampa.pampai.feature.assistant.chat.AriaUserBubble
+import dev.pampa.pampai.feature.assistant.chat.AriaAssistantStrings
+import dev.pampa.pampai.feature.assistant.chat.AriaChatStrings
+import dev.pampa.pampai.feature.assistant.chat.AriaMarkdown
+import dev.pampa.pampai.feature.assistant.chat.AriaMarkdownOptions
+import dev.pampa.pampai.feature.assistant.chat.AriaQuestion
 import dev.pampa.pampai.feature.assistant.chat.chatWash
 import dev.pampa.pampai.feature.assistant.chat.copy
 import androidx.compose.foundation.layout.Column
@@ -347,13 +352,13 @@ internal fun AssistFileChatScreen(
     }
 
     items(items = state.turns, key = { "turn-${it.seq}" }) { turn ->
-      AssistFileChatTurn(turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
+      AssistFileChatTurn(chatId = state.chatId, turn = turn, appLabel = state.appLabel, modifier = Modifier.testTag("assist-chat-turn-${turn.seq}"))
     }
 
-    // F12.pampai.6b1 (§ 8): il testo che arriva cresce come nella chat, senza card.
+    // F12.pampai.6b1 (§ 8) + R38 (P-43): il testo che arriva cresce come nella chat, senza card e senza link attivi.
     state.streaming?.takeIf { it.isNotBlank() }?.let { partial ->
       item(key = "streaming") {
-        AssistPlainAnswer(partial, arriving = true, modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
+        AssistPlainAnswer(partial, arriving = true, contentKey = "streaming", modifier = Modifier.testTag(ASSIST_CHAT_STREAMING_TAG))
       }
     }
 
@@ -395,13 +400,13 @@ internal fun AssistFileChatScreen(
 }
 
 /**
- * Un turno, allineato alla chat (F12.pampai.6b1, § 8): sopra, piccolo, da dove viene la domanda («Da <app>» o «In
- * PampAI»); la domanda nella stessa bolla della chat ([AriaUserBubble], poi `FluidUserBubble` con P-63); la risposta a
- * tutta larghezza senza card, **in testo semplice** (promessa 6: niente link attivi); sotto, in rosso, l'esito se non e'
- * riuscito.
+ * Un turno, allineato alla chat (F12.pampai.6b1, § 8; F12.pampai.6b3, § 1.6): sopra, piccolo, da dove viene la domanda
+ * («Da <app>» o «In PampAI»); la domanda nella stessa bolla della chat ([FluidUserBubble] con [AriaQuestion], senza
+ * Markdown ne' link); la risposta a tutta larghezza senza card, in Markdown senza link attivi (R38 P-43, promessa 6:
+ * niente link ne' risorse remote); sotto, in rosso, l'esito se non e' riuscito.
  */
 @Composable
-private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
+private fun AssistFileChatTurn(chatId: String, turn: AssistFileChatTurnUi, appLabel: String, modifier: Modifier = Modifier) {
   val context = LocalContext.current
   Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
@@ -412,9 +417,22 @@ private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, mod
     }
     // F12.pampai.19: un turno importato con la sola risposta (un `Assistant` senza domanda) non ha la bolla vuota sopra.
     if (turn.question.isNotBlank()) {
-      AriaUserBubble(text = turn.question, actions = listOf(FluidMessageAction("Copia") { copy(context, turn.question) }))
+      FluidUserBubble(
+        text = turn.question,
+        actions = listOf(FluidMessageAction("Copia") { copy(context, turn.question) }),
+        strings = AriaQuestion.Strings,
+        glass = AriaQuestion.Glass,
+        markdown = false,
+        collapse = AriaQuestion.Collapse,
+        shape = AriaQuestion.Shape,
+        colors = AriaQuestion.colors(),
+        messageKey = AriaQuestion.assistKey(chatId, turn.seq),
+        onLinkClick = null,
+        links = false,
+        tail = AriaQuestion.Tail,
+      )
     }
-    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer)
+    if (turn.answer.isNotBlank()) AssistPlainAnswer(turn.answer, contentKey = "$chatId-${turn.seq}")
     if (turn.outcome != DONE) {
       Text(fileChatOutcomeLabel(turn.outcome), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
     }
@@ -422,19 +440,32 @@ private fun AssistFileChatTurn(turn: AssistFileChatTurnUi, appLabel: String, mod
 }
 
 /**
- * La risposta di «Dalle app» in testo semplice, col testo che arriva della chat ([AriaArrival]). **Non**
- * `FluidAssistantBubble`: il suo Markdown apre i link col gestore di sistema e trasforma in link anche gli indirizzi nudi,
- * e qui vale la promessa 6. Con P-43 (i link spenti) si passa alla bolla col Markdown, nella .6b2.
+ * R38 (P-43) · La risposta di «Dalle app» con `FluidAssistantBubble` dell'engine: Markdown completo, testo selezionabile a
+ * risposta ferma e **link sempre spenti** (`links = false` su bolla e opzioni), per la promessa 6 (M-15): nessuno `LinkAnnotation`
+ * ne' su `[testo](url)` ne' sugli indirizzi nudi, e nessun caricamento remoto.
  */
 @Composable
-internal fun AssistPlainAnswer(text: String, arriving: Boolean = false, modifier: Modifier = Modifier) {
-  FluidRevealingText(
-    text = AnnotatedString(text),
-    style = MaterialTheme.typography.bodyLarge,
-    color = MaterialTheme.colorScheme.onSurface,
+internal fun AssistPlainAnswer(
+  text: String,
+  arriving: Boolean = false,
+  contentKey: Any? = null,
+  modifier: Modifier = Modifier,
+) {
+  val reduced = LocalFluidMotionPolicy.current.reducedMotion
+  val shown = remember(text, arriving) { AriaMarkdown.shown(text, answering = arriving) }
+  FluidAssistantBubble(
+    text = shown,
     modifier = modifier.fillMaxWidth(),
-    animateFirst = arriving,
+    streaming = arriving && !reduced,
+    settled = !arriving,
+    busy = arriving,
+    contentKey = contentKey,
     arrival = AriaArrival,
+    selectable = true,
+    links = false,
+    strings = AriaChatStrings,
+    assistantStrings = AriaAssistantStrings,
+    markdownOptions = AriaMarkdownOptions.copy(links = false),
   )
 }
 

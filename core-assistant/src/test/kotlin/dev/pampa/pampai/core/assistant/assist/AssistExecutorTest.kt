@@ -484,7 +484,7 @@ class AssistExecutorTest {
   @Test
   fun emptySinkUsesCleanFinalAnswer() = runBlocking {
     val kit = kit()
-    kit.model.stream = { listOf(FakeModel.text("Prima riga\n\n\nSeconda riga [[chip:apri]]"), FakeModel.finish()) }
+    kit.model.stream = { listOf(FakeModel.text("Prima riga\n\n\nSeconda riga [[apri:Meteo]]"), FakeModel.finish()) }
     val sink = RecordingSink()
     kit.executor.execute(assistCall(tools = AiAssistRequest.ToolsNone), sink)
     assertEquals("Prima riga\n\nSeconda riga", sink.text)

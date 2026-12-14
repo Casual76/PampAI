@@ -83,6 +83,11 @@ data class PampaiSettings(
   val spendCapDailyRequests: Int? = null,
   /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»; chiave assente = [TypingHaptics.Auto]. */
   val typingHaptics: TypingHaptics = TypingHaptics.Auto,
+  /**
+   * F12.pampai.6b3 (§ 3.7, DC-2) · «Suggerimenti dopo la risposta»: quando c'e' un passo utile, Aria propone due o tre domande
+   * per continuare. **Di serie acceso**: chiave assente = acceso. Non e' `suggestionsSeen` (gli esempi della prima chat).
+   */
+  val followUps: Boolean = true,
 )
 
 private val Context.pampaiStore: DataStore<Preferences> by preferencesDataStore(name = "pampai")
@@ -122,6 +127,9 @@ class PampaiSettingsStore(private val context: Context) {
   suspend fun setFailoverEnabled(enabled: Boolean) = edit { it[Keys.FailoverEnabled] = enabled }
   suspend fun setQuickCommands(enabled: Boolean) = edit { it[Keys.QuickCommands] = enabled }
 
+  /** F12.pampai.6b3 (§ 3.7) · Acceso toglie la chiave (assente = acceso, il valore di serie); spento la scrive. */
+  suspend fun setFollowUps(enabled: Boolean) = edit { if (enabled) it.remove(Keys.FollowUps) else it[Keys.FollowUps] = false }
+
   /** F12.pampai.6b1 (DC-1b) · «Vibrazione mentre scrive»: la riga scrive [TypingHaptics.On] o [TypingHaptics.Off]. */
   suspend fun setTypingHaptics(choice: TypingHaptics) = edit {
     if (choice == TypingHaptics.Auto) it.remove(Keys.TypingHaptics) else it[Keys.TypingHaptics] = choice.name
@@ -143,7 +151,7 @@ class PampaiSettingsStore(private val context: Context) {
     context.pampaiStore.edit(block)
   }
 
-  private fun Preferences.toSettings(): PampaiSettings {
+  internal fun Preferences.toSettings(): PampaiSettings {
     val defaults = PampaiSettings()
     return PampaiSettings(
       onboardingDone = this[Keys.OnboardingDone] ?: defaults.onboardingDone,
@@ -159,10 +167,11 @@ class PampaiSettingsStore(private val context: Context) {
       quickCommands = this[Keys.QuickCommands] ?: defaults.quickCommands,
       spendCapDailyRequests = this[Keys.SpendCapDailyRequests]?.takeIf { it > 0 },
       typingHaptics = this[Keys.TypingHaptics]?.let { name -> runCatching { TypingHaptics.valueOf(name) }.getOrNull() } ?: defaults.typingHaptics,
+      followUps = this[Keys.FollowUps] ?: defaults.followUps,
     )
   }
 
-  private object Keys {
+  internal object Keys {
     val OnboardingDone = booleanPreferencesKey("onboarding_done")
     val SttMode = stringPreferencesKey("stt_mode")
     val StartInText = booleanPreferencesKey("start_in_text")
@@ -176,5 +185,7 @@ class PampaiSettingsStore(private val context: Context) {
     val QuickCommands = booleanPreferencesKey("quick_commands")
     val SpendCapDailyRequests = intPreferencesKey("spend_cap_daily_requests")
     val TypingHaptics = stringPreferencesKey("typing_haptics")
+    /** F12.pampai.6b3 (§ 3.7) · I suggerimenti dopo la risposta: assente = acceso. */
+    val FollowUps = booleanPreferencesKey("follow_up_suggestions")
   }
 }

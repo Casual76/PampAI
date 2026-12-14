@@ -83,6 +83,8 @@ internal fun settingsLinks(
   hasReminders: Boolean,
   hasAssistApps: Boolean,
   currentBrand: AriaBrand? = null,
+  /** F12.pampai.6b3 (§ 3.7) · Le parole dei suggerimenti di seguito, solo quando l'interruttore si vede. */
+  followUpsAvailable: Boolean = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.AVAILABLE,
 ): Map<String, SettingLink> {
   val keys = state?.verified.orEmpty()
   val services = when {
@@ -122,7 +124,8 @@ internal fun settingsLinks(
       "memoria conferma cancella dimentica ricordo", "Ricordi")
     link("profilo", AriaGlyph.Profile, "Fonti, aggiornamenti ed esclusioni", "impara apprendimento profilo personale", "Il tuo profilo")
     if (hasReminders) link("promemoria", AriaGlyph.Reminder, "Avvisi programmati", "notifiche ricordamelo", "Promemoria")
-    link("azioni", AriaGlyph.Actions, "Comandi rapidi, permessi e conferme", "telefono azioni esegui offline")
+    link("azioni", AriaGlyph.Actions, "Comandi rapidi, permessi e conferme",
+      "telefono azioni esegui offline" + if (followUpsAvailable) " $FOLLOW_UPS_WORDS" else "")
     if (hasAssistApps) link("consensi", AriaGlyph.Apps, "Consensi e cronologia per ogni app",
       "accessi blocca revoca assistenza dalle app richieste", "App che usano PampAI")
     link("aspetto", AriaGlyph.Appearance, "Tema, colori e vetro", "scuro chiaro nero sfondo accento animazioni movimento interfaccia")
@@ -191,3 +194,6 @@ internal fun LazyListScope.settingsGroup(
     }
   }
 }
+
+/** F12.pampai.6b3 (§ 3.7) · Le parole che trovano «Suggerimenti dopo la risposta» nella ricerca delle impostazioni. */
+internal const val FOLLOW_UPS_WORDS = "suggerimenti seguito proposte domande"

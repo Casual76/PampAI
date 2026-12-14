@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
+import dev.antigravity.fluidengine.aiui.settings.FluidAiBrands
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsPart
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsActions
 import dev.antigravity.fluidengine.aiui.settings.FluidAiSettingsOptions
@@ -147,6 +148,7 @@ internal fun LazyListScope.assistantSettingsItems(
   state: AssistantSettingsUiState,
   onOpenConsent: () -> Unit,
   page: SettingsPage = SettingsPage.AI,
+  brands: FluidAiBrands = FluidAiBrands.None,
 ) {
   val parts = when (page) {
     SettingsPage.KEYS -> setOf(FluidAiSettingsPart.Keys, FluidAiSettingsPart.Privacy)
@@ -159,7 +161,7 @@ internal fun LazyListScope.assistantSettingsItems(
   if (parts.isNotEmpty()) fluidAiSettingsSection(
     state = state.toFluidAiState(), actions = viewModel.fluidAiActions(onOpenConsent),
     strings = AriaAiStrings, options = AriaAiOptions.copy(actions = false),
-    parts = parts, glass = true, keyPrefix = "aria",
+    parts = parts, glass = true, keyPrefix = "aria", brands = brands,
   )
   when (page) {
     SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
@@ -196,6 +198,7 @@ internal fun LazyListScope.assistantSettingsItems(
             subtitle = "Esegui subito i comandi riconosciuti, anche senza internet.",
             checked = state.pampai.quickCommands, onCheckedChange = viewModel::setQuickCommands,
           )
+          FollowUpsToggle(checked = state.pampai.followUps, onCheckedChange = viewModel::setFollowUps)
         }
       }
       item(key = "aria-actions-note") {
@@ -267,4 +270,24 @@ private fun VoicePreferences(viewModel: AssistantSettingsViewModel, state: Assis
     }
     FluidListGroup(glass = true) { TypingHapticsRow(state.pampai.typingHaptics, viewModel::setTypingHaptics) }
   }
+}
+
+/** F12.pampai.6b3 (§ 3.7) · Il titolo e la riga dell'interruttore dei suggerimenti di seguito. */
+internal const val FOLLOW_UPS_TITLE = "Suggerimenti dopo la risposta"
+internal const val FOLLOW_UPS_DETAIL = "Quando c'è un passo utile, Aria propone due o tre domande per continuare."
+
+/**
+ * F12.pampai.6b3 (§ 3.7, DC-2) · «Suggerimenti dopo la risposta», nella pagina «Cosa può fare Aria» dopo «Comandi rapidi».
+ * Si vede solo se i suggerimenti ci sono davvero ([available], cioe' `FollowUpPolicy.AVAILABLE`): sulla R36 un interruttore
+ * che non fa niente non si mostra. Nella tappa 8 della `.6b3` (la R38, P-46) si vede.
+ */
+@Composable
+internal fun FollowUpsToggle(
+  checked: Boolean,
+  onCheckedChange: (Boolean) -> Unit,
+  available: Boolean = dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.AVAILABLE,
+) {
+  if (!available) return
+  FluidListDivider()
+  FluidToggleRow(title = FOLLOW_UPS_TITLE, subtitle = FOLLOW_UPS_DETAIL, checked = checked, onCheckedChange = onCheckedChange)
 }

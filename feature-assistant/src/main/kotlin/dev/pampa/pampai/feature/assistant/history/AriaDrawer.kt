@@ -46,9 +46,7 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.offset
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.search.FluidSearchSnippet
@@ -329,15 +327,14 @@ internal fun DrawerWorkspace(
     width = DrawerWidth,
     paneTitle = "Conversazioni",
     header = {
-      // Ritocchi .6a (collaudo Tab S9): la testa di FluidDrawer ha 20 dp di margine, la lista 8: «Nuova chat» partiva 12 dp
-      // piu' a destra delle altre righe. Esce dal margine della testa quanto basta per stare sul filo delle righe.
+      // R38 (P-55): la testa di FluidDrawer usa lo stesso margine orizzontale della lista (8 dp), senza bleed artificiale.
       FluidSidebarRow(
         label = "Nuova chat",
         selected = false,
         onClick = onNewChat,
         icon = Icons.Rounded.Add,
         minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-        modifier = Modifier.bleedHorizontally(DrawerHeaderRowBleed).testTag(DrawerTags.NewChat),
+        modifier = Modifier.testTag(DrawerTags.NewChat),
       )
       FluidTextField(
         value = query,
@@ -368,23 +365,6 @@ internal fun DrawerWorkspace(
 
 /** La larghezza del cassetto: quella di prima (docs/aria-adaptive-layout.md), anche sul tablet. */
 internal val DrawerWidth = 360.dp
-
-/**
- * Di quanto una riga della testa esce dal margine: la testa di `FluidDrawer` ha 20 dp ai lati, la lista 8
- * (`engine-ui/.../FluidDrawer.kt`, `padding(horizontal = 20.dp)` contro `contentPadding = PaddingValues(horizontal = 8.dp)`).
- */
-internal val DrawerHeaderRowBleed = 12.dp
-
-/** Allarga la riga di [by] per lato e la sposta indietro di [by]: occupa la stessa fascia delle righe della lista. */
-private fun Modifier.bleedHorizontally(by: Dp): Modifier = layout { measurable, constraints ->
-  val px = by.roundToPx()
-  if (!constraints.hasBoundedWidth) {
-    val placeable = measurable.measure(constraints)
-    return@layout layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-  }
-  val placeable = measurable.measure(constraints.offset(horizontal = px * 2))
-  layout((placeable.width - px * 2).coerceAtLeast(0), placeable.height) { placeable.placeRelative(-px, 0) }
-}
 
 @Composable
 private fun NavRow(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
@@ -531,6 +511,11 @@ internal fun drawerHitSnippet(hit: SearchHit): FluidSearchSnippet {
  * - l'inchiostro `onSurface` **pieno**, lo stesso del testo principale di `FluidSidebarRow`: con l'alfa 0,85 sul vetro
  *   faceva circa 3,8:1, sotto i 4,5:1 che l'engine promette (e il grigio del tema scendeva a ~2,2:1);
  * - il ruolo e lo stato delle righe dell'engine: `Role.Tab`, non scelta.
+ */
+/**
+ * Riga di un passaggio cercato nel cassetto. Valutata anche l'adozione di `FluidSidebarRow(AnnotatedString)` (R38 · P-57,
+ * `FluidSidebar.kt:475-495`), ma l'overload dell'engine limita il testo a 1 riga sotto il 130 % e usa `bodyLarge`, mentre
+ * qui gli snippet cercati richiedono 2 righe (3 a >= 130 %) in `bodyMedium` per restare leggibili e subordinati ai titoli.
  */
 @Composable
 private fun DrawerHitRow(hit: SearchHit, onClick: () -> Unit, modifier: Modifier = Modifier) {

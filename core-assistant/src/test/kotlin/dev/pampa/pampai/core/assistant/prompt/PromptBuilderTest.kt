@@ -40,12 +40,14 @@ class PromptBuilderTest {
     title: String? = null,
     categories: List<String> = emptyList(),
     memory: String = "",
+    followUps: Boolean = false,
+    surface: Surface? = null,
   ) = PromptContext(
     nowLabel = now,
     language = "it",
     memoryBlock = memory,
     connectedApps = home,
-    surface = if (lockscreen) Surface.SESSION else Surface.APP,
+    surface = surface ?: if (lockscreen) Surface.SESSION else Surface.APP,
     mode = mode,
     actionsEnabled = true,
     loadedCategories = categories,
@@ -55,7 +57,60 @@ class PromptBuilderTest {
     conversationTitle = title,
     lockscreen = lockscreen,
     reachableApps = if (lockscreen) emptyList() else apps,
+    followUps = followUps,
   )
+
+  /** Il prompt di sistema della base (prima della `.6b3`), salvato com'era: `src/test/resources/prompt/sistema-base-*.txt`. */
+  private fun base(mode: AskMode): String =
+    checkNotNull(javaClass.getResource("/prompt/sistema-base-$mode.txt")) { "manca il prompt della base" }
+      .readText(Charsets.UTF_8).replace("\r\n", "\n")
+
+  /**
+   * F12.pampai.6b3 (§ 3.3, regola della `.2a`) · Con i suggerimenti spenti il prompt di sistema e' **identico, byte per byte**,
+   * a quello della base, nei due modi.
+   */
+  @Test fun `suggerimenti spenti, prompt della base`() {
+    for (mode in AskMode.entries) {
+      assertEquals("$mode", base(mode), PromptBuilder.buildSystem(context(mode = mode)))
+    }
+    assertFalse("di serie spenta", PromptContext("", "it", "", "", Surface.APP, AskMode.TEXT, true, emptyList(), 8, null, null, null).followUps)
+  }
+
+  /** § 3.3 · Accesi: la riga c'e' solo scrivendo nella chat di PampAI, subito dopo quella dei chip; a voce e sull'overlay no. */
+  @Test fun `la riga dei suggerimenti solo scrivendo`() {
+    val text = PromptBuilder.buildSystem(context(followUps = true))
+    val lines = text.lines()
+    val chips = lines.indexOfFirst { it.startsWith("- Fino a tre chip in fondo") }
+    assertEquals(PromptBuilder.FOLLOW_UPS_LINE, lines[chips + 1])
+    assertEquals("solo la riga in piu'", base(AskMode.TEXT), text.replace(PromptBuilder.FOLLOW_UPS_LINE + "\n", ""))
+    assertFalse("a voce", PromptBuilder.FOLLOW_UPS_LINE in PromptBuilder.buildSystem(context(followUps = true, mode = AskMode.VOICE)))
+    assertFalse("sull'overlay", PromptBuilder.FOLLOW_UPS_LINE in PromptBuilder.buildSystem(context(followUps = true, surface = Surface.SESSION)))
+    assertTrue("[[segue:" in PromptBuilder.FOLLOW_UPS_LINE && "al più 60 caratteri" in PromptBuilder.FOLLOW_UPS_LINE)
+  }
+
+  /** § 3.3 · Il tetto della `.2a` con la riga accesa, nei due modi: sotto i 1.300 gettoni; i numeri vanno nel report. */
+  @Test fun `con la riga sotto i 1300 gettoni`() {
+    for (mode in AskMode.entries) {
+      val without = HistoryCompactor.estimateTokens(PromptBuilder.buildSystem(context(mode = mode)))
+      val with = HistoryCompactor.estimateTokens(PromptBuilder.buildSystem(context(mode = mode, followUps = true)))
+      println("prompt di sistema ($mode): $without gettoni senza la riga dei suggerimenti, $with con la riga")
+      assertTrue("troppi gettoni: $with", with < 1_300)
+    }
+  }
+
+  /**
+   * § 3.1, § 3.3 · La riga dipende solo dai fatti stabili: con la riga accesa, il prompt di sistema non cambia per un
+   * allegato, il telefono bloccato (lo schermo), i ricordi, il titolo o le categorie aperte, che vanno in coda.
+   */
+  @Test fun `la riga accesa resta ferma nella chat`() {
+    val first = PromptBuilder.build(context(followUps = true))
+    val second = PromptBuilder.build(
+      context(followUps = true, title = "Gita finta", categories = listOf("dispositivo"), memory = "- abita a Lucca")
+        .copy(attachmentsNote = "l'utente ha allegato foto.png", screenNote = "il telefono e' bloccato"),
+    )
+    assertEquals(first.system, second.system)
+    assertTrue(PromptBuilder.FOLLOW_UPS_LINE in first.system)
+  }
 
   @Test fun `prompt di sistema sotto i 1300 gettoni`() {
     for (mode in AskMode.entries) {

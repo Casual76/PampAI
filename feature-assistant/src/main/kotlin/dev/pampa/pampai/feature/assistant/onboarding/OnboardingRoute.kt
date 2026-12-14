@@ -41,6 +41,7 @@ import dev.pampa.pampai.feature.assistant.assist.AssistantRoleCard
 import dev.pampa.pampai.feature.assistant.consent.consentItems
 import dev.pampa.pampai.feature.assistant.settings.AriaAiStrings
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
+import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
 
 private const val StepWelcome = 0
 private const val StepKeys = 1
@@ -60,6 +61,7 @@ fun OnboardingRoute(
   val state by viewModel.state.collectAsStateWithLifecycle()
   var step by rememberSaveable { mutableIntStateOf(StepWelcome) }
   val ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) }
+  val brands = rememberAriaAiBrands()
   BackHandler(enabled = step > StepWelcome) { step-- }
   fun finish() {
     viewModel.setOnboardingDone()
@@ -92,7 +94,9 @@ fun OnboardingRoute(
     StepKeys -> FluidScreen(title = "Le chiavi", subtitle = "Ne basta una. Groq è gratuito ed è il primo da provare.", onBack = { step = StepWelcome }, ambient = ambient, itemSpacing = 12.dp) {
       item {
         FluidListGroup(glass = true) {
-          ProviderId.entries.forEachIndexed { index, provider ->
+          // R38 (P-72) · Solo i servizi chat nell'onboarding (Groq, Gemini, OpenRouter): Mistral non fa chat e resta
+          // disponibile in Impostazioni → Chiavi per la dettatura.
+          ProviderId.defaultOrder.forEachIndexed { index, provider ->
             if (index > 0) FluidListDivider()
             FluidAiKeySetup(
               provider = provider,
@@ -101,6 +105,7 @@ fun OnboardingRoute(
               onRemove = { viewModel.removeKey(it) },
               initiallyExpanded = provider == ProviderId.GROQ && state.verified.isEmpty(),
               strings = AriaAiStrings,
+              brands = brands,
             )
           }
         }

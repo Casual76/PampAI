@@ -68,6 +68,12 @@ class LargeTextFixesTest {
     return out.first()
   }
 
+  /**
+   * F12.pampai.6b3 (§ 4) · I suggerimenti della pagina vuota senza app collegate e senza chat da riprendere (i valori di serie
+   * di `EmptyGreeting`): i due generali e «Che tempo fa oggi?».
+   */
+  private fun shownAt(hour: Int): List<String> = Greetings.emptyPage(Greetings.band(hour), emptyList(), hasLastChat = false).map { it.label }
+
   /** Vero se il nodo si vede tutto: i suoi confini visibili (tagliati dai genitori) sono alti quanto lui. */
   private fun SemanticsNode.whole(): Boolean = boundsInRoot.height >= size.height - 1f
 
@@ -152,7 +158,7 @@ class LargeTextFixesTest {
       assertTrue("la riga e' alta almeno quanto la lista: ${item.size.height} su $list", item.size.height >= list - 1f)
       assertTrue("«Aria» intero", rule.onNodeWithText("Aria", useUnmergedTree = true).fetchSemanticsNode().whole())
       assertFalse("titolo tagliato", layoutOf("Aria").didOverflowHeight)
-      Greetings.suggestions(Greetings.band(now)).forEach { text ->
+      shownAt(now).forEach { text ->
         val label = rule.onNodeWithText(text, useUnmergedTree = true)
         // Un solo movimento, con un margine sopra la frase. performScrollTo può
         // ripetere all'infinito lo stesso spostamento frazionario sul bordo del vetro.
@@ -164,13 +170,13 @@ class LargeTextFixesTest {
         assertFalse("«$text» schiacciato: ${layout.size}, testo alto ${layout.multiParagraph.height}", layout.didOverflowHeight)
         assertEquals(text.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
         assertTrue("«$text» intero", label.fetchSemanticsNode().whole())
-        if (text == Greetings.suggestions(Greetings.Band.MEZZOGIORNO).first()) {
+        if (text == Greetings.general(Greetings.Band.MEZZOGIORNO).first()) {
           System.getenv("SCREENSHOT_DIR")?.let { rule.onRoot().captureRoboImage(File(it, "saluto-grande.png").absolutePath) }
         }
         rule.onNodeWithText(text).performClick()
         rule.mainClock.advanceTimeBy(300)
       }
     }
-    assertEquals(hours.flatMap { Greetings.suggestions(Greetings.band(it)) }, sent)
+    assertEquals(hours.flatMap { shownAt(it) }, sent)
   }
 }

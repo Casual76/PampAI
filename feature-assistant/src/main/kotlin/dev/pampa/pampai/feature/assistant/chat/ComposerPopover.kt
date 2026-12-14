@@ -38,6 +38,8 @@ internal fun <T : Any> ComposerPopover(
   composer: () -> Rect?,
   onDismiss: () -> Unit,
   width: Dp = 304.dp,
+  /** R38 (P-71) · Raggio facoltativo del popover (`32.dp` per il menu «+»); null usa il raggio di serie dell'engine. */
+  popoverRadius: Dp? = null,
   content: @Composable (T) -> Unit,
 ) {
   val density = LocalDensity.current
@@ -82,6 +84,7 @@ internal fun <T : Any> ComposerPopover(
     compactAdaptation = FluidCompactAdaptation.Popover,
     mode = FluidPresentationMode.Parallel,
     outsideTouch = FluidOutsideTouch.Dismiss,
+    popoverRadius = popoverRadius,
   ) { shown ->
     val limit = placement()?.second
     val room = if (limit == null) androidx.compose.ui.unit.Dp.Unspecified

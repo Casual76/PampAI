@@ -208,7 +208,10 @@ class CopioneTest {
     assertTrue("segnata come verificata", keys.currentStates()[ProviderId.GROQ]?.verified == true)
 
     val status = CopioneReceiver.process(CopioneReceiver.Command.Status, state, EngineCopioneKeys(keys), settings)
-    assertEquals("copione strumento · chiavi: groq finta, gemini assente, openrouter assente · Aria spenta, consenso non dato", status.text)
+    assertEquals(
+      "copione strumento · chiavi: groq finta, gemini assente, openrouter assente, mistral assente · Aria spenta, consenso non dato",
+      status.text,
+    )
     assertFalse("mai il valore", status.text.contains(CopioneReceiver.FAKE_KEY))
 
     val off = CopioneReceiver.process(CopioneReceiver.Command.Off, state, EngineCopioneKeys(keys), settings)

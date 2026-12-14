@@ -169,6 +169,41 @@ class ConversationsTreeRepositoryTest {
     assertEquals(listOf("nota.txt"), repo.message(withNew.userId!!)!!.attachments.map { it.name })
   }
 
+  /**
+   * F12.pampai.6b3 (§ 3.4, § 9.3.4) · I suggerimenti di seguito stanno nella colonna dei chip (Room resta v15), come chip
+   * `segue`: letti, vanno in `followUps` e non fra i `chips`; `complete` li riscrive tutti nello stesso JSON; la storia per il
+   * modello non li mette fra i chip.
+   */
+  @Test fun followUpsApartFromActionChips() = runBlocking {
+    val c = repo.createConversation("seguiti", tick())
+    val turn = ask(c, "che tempo fa", answer = null)
+    val apri = dev.antigravity.fluidengine.ai.orchestrator.AnswerChip("apri", "Meteo")
+    // A mano, come lo scrivera' la R38: un `apri` e due `segue`.
+    db.messages().complete(
+      turn.assistantId, "Sole tutto il giorno.",
+      """[{"id":"apri","value":"Meteo"},{"id":"segue","value":"E domani?"},{"id":"segue","value":"Fammi un esempio"}]""",
+      MessageStatus.DONE.name,
+    )
+    val answer = shown(c).last()
+    assertEquals(listOf(apri), answer.chips)
+    assertEquals(listOf("E domani?", "Fammi un esempio"), answer.followUps.map { it.value })
+    val exchangeBefore = repo.exchanges(c, null, limit = 8).single()
+    assertEquals(listOf(apri), exchangeBefore.chips)
+    assertEquals(listOf("E domani?", "Fammi un esempio"), exchangeBefore.followUps.map { it.value })
+    val seguiti = listOf("Altro?", "E poi?").map { dev.antigravity.fluidengine.ai.orchestrator.AnswerChip("segue", it) }
+    repo.complete(turn.assistantId, "Sole tutto il giorno.", listOf(apri), seguiti)
+    val raw = checkNotNull(db.messages().get(turn.assistantId)?.chipsJson)
+    assertTrue(raw, "\"apri\"" in raw && "Altro?" in raw && "E poi?" in raw)
+    assertEquals(listOf(apri), shown(c).last().chips)
+    assertEquals(seguiti, shown(c).last().followUps)
+    val exchangeAfter = repo.exchanges(c, null, limit = 8).single()
+    assertEquals(listOf(apri), exchangeAfter.chips)
+    assertEquals(seguiti, exchangeAfter.followUps)
+    // Senza seguiti, la colonna e' quella di prima.
+    repo.complete(turn.assistantId, "Sole tutto il giorno.", listOf(apri))
+    assertEquals(emptyList<dev.antigravity.fluidengine.ai.orchestrator.AnswerChip>(), shown(c).last().followUps)
+  }
+
   @Test
   fun `la storia per il modello e' solo il cammino sopra la domanda`() = runBlocking {
     val c = repo.createConversation("prova", tick())

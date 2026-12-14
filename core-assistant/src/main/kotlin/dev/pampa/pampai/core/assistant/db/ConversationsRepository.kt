@@ -135,6 +135,12 @@ data class Message(
   val receipts: List<ToolReceipt> = emptyList(),
   /** Card «Ho ricordato…» / «Vuoi che lo ricordi?» legate a questa risposta, persistenti dopo riavvio. */
   val memoryNotices: List<PersistedMemoryNotice> = emptyList(),
+  /**
+   * F12.pampai.6b3 (§ 3.4) · I suggerimenti di seguito di questa risposta (`[[segue:…]]`), separati dai chip d'azione: chi
+   * legge [chips] (la bolla, la copia del ramo, l'esportazione) non vede mai un suggerimento. Stanno nella stessa colonna dei
+   * chip (`messages.chipsJson`), come chip con `id = "segue"`: niente schema nuovo.
+   */
+  val followUps: List<AnswerChip> = emptyList(),
 )
 
 /**
@@ -784,8 +790,9 @@ class ConversationsRepository internal constructor(
   suspend fun updatePartial(messageId: Long, text: String) =
     messageDao.updatePartial(messageId, text, MessageStatus.STREAMING.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
 
-  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>) {
-    messageDao.complete(messageId, text, json.encodeToString(chips.map { ChipJson(it.id, it.value) }), MessageStatus.DONE.name)
+  /** La risposta conclusa. F12.pampai.6b3 (§ 3.4) · I [followUps] vanno nello stesso JSON dei [chips], dopo di loro. */
+  suspend fun complete(messageId: Long, text: String, chips: List<AnswerChip>, followUps: List<AnswerChip> = emptyList()) {
+    messageDao.complete(messageId, text, json.encodeToString((chips + followUps).map { ChipJson(it.id, it.value) }), MessageStatus.DONE.name)
     // F12.pampai.6a: la risposta conclusa entra nell'indice (mai se la conversazione e' temporanea: lo decide l'indice).
     index { indexMessage(messageId) }
   }
@@ -1003,7 +1010,15 @@ class ConversationsRepository internal constructor(
         MessageRole.ASSISTANT.name -> {
           val question = pendingQuestion
           if (question != null && message.status == MessageStatus.DONE.name && message.text.isNotBlank() && message.id !in privateMessages) {
-            found += PathExchange(Exchange(question.text, message.text, decodeChips(message.chipsJson), providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis), question.id, message.id)
+            // F12.pampai.6b3 (tappa 8, § 3.4, P-46): chip d'azione e suggerimenti di seguito separati anche nello scambio R38.
+            val (actionOnly, followUps) = splitChips(message.chipsJson)
+            found += PathExchange(
+              Exchange(
+                question.text, message.text, actionOnly, providerByMessage[message.id] ?: fallbackProvider, message.createdAtMillis,
+                followUps = followUps,
+              ),
+              question.id, message.id,
+            )
           }
           pendingQuestion = null
         }
@@ -1480,21 +1495,33 @@ class ConversationsRepository internal constructor(
 
   private fun AttachmentEntity.toModel() = Attachment(id, messageId, AttachmentKind.entries.firstOrNull { it.name == kind } ?: AttachmentKind.DOCUMENT, mime, name, path, bytes)
 
-  private fun MessageEntity.toModel(attachments: List<Attachment>, version: Version?) = Message(
-    id = id,
-    conversationId = conversationId,
-    role = MessageRole.entries.firstOrNull { it.name == role } ?: MessageRole.ASSISTANT,
-    text = text,
-    chips = decodeChips(chipsJson),
-    status = MessageStatus.entries.firstOrNull { it.name == status } ?: MessageStatus.DONE,
-    failureKind = failureKind?.let { name -> FailureKind.entries.firstOrNull { it.name == name } },
-    createdAtMillis = createdAtMillis,
-    mode = AskMode.entries.firstOrNull { it.name == mode } ?: AskMode.TEXT,
-    attachments = attachments,
-    parentId = parentId,
-    version = version,
-    memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
-  )
+  private fun MessageEntity.toModel(attachments: List<Attachment>, version: Version?): Message {
+    val (actionOnly, followUps) = splitChips(chipsJson)
+    return Message(
+      id = id,
+      conversationId = conversationId,
+      role = MessageRole.entries.firstOrNull { it.name == role } ?: MessageRole.ASSISTANT,
+      text = text,
+      chips = actionOnly,
+      status = MessageStatus.entries.firstOrNull { it.name == status } ?: MessageStatus.DONE,
+      failureKind = failureKind?.let { name -> FailureKind.entries.firstOrNull { it.name == name } },
+      createdAtMillis = createdAtMillis,
+      mode = AskMode.entries.firstOrNull { it.name == mode } ?: AskMode.TEXT,
+      attachments = attachments,
+      parentId = parentId,
+      version = version,
+      memoryNotices = MemoryNoticeCodec.decode(json, memoryNoticesJson),
+      followUps = followUps,
+    )
+  }
+
+  /** F12.pampai.6b3 (§ 3.4) · Separa chip d'azione (first) e suggerimenti di seguito (second) dalla colonna `chipsJson`. */
+  private fun splitChips(raw: String?): Pair<List<AnswerChip>, List<AnswerChip>> {
+    val (followUps, actionOnly) = decodeChips(raw).partition {
+      it.id == dev.pampa.pampai.core.assistant.chat.FollowUpPolicy.FOLLOW_UP_ID
+    }
+    return actionOnly to followUps
+  }
 
   private fun RunEntity.toModel(): Run {
     val stored = groupsJson?.let { decodeGroups(it) }

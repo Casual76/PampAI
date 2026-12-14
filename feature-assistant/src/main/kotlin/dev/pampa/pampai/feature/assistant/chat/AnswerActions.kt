@@ -18,7 +18,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +41,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.tools.AiStatusStep
+import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
@@ -99,8 +99,6 @@ internal class AnswerActions(
   val runSteps: (Run) -> List<AiStatusStep> = { run -> ChatSteps.fromRun(run) { null } },
   /** F12.pampai.6b2 (§ 2.2) · «Copia come testo semplice». */
   val onCopyPlain: (Message) -> Unit = {},
-  /** F12.pampai.6b2 (§ 7.1) · «Seleziona testo»: il foglio col testo selezionabile (ripiego di P-43). */
-  val onSelectText: (Message) -> Unit = {},
   /** F12.pampai.6b2 (§ 1.2) · La chat ha almeno una risposta finita: «Condividi» c'e'. */
   val canShare: Boolean = true,
   /** F12.pampai.6b2 (§ 2.4) · Il file della chat si sta preparando: «Condividi» e' spento. */
@@ -117,6 +115,8 @@ internal class AnswerActions(
   val onNewChatFromHere: (Message) -> Unit = {},
   /** F12.pampai.6b2-bis (§ 6.7) · Una copia e' in corso (`ChatViewModel.copying`): la voce «Nuova chat da qui» e' spenta. */
   val copying: Boolean = false,
+  /** F12.pampai.6b3 (tappa 8, § 3.6, P-46) · Tocco su un suggerimento di seguito sotto l'ultima risposta. */
+  val onFollowUp: (String) -> Unit = {},
 )
 
 /**
@@ -221,7 +221,7 @@ internal fun RegenerateMenuButton(actions: () -> List<FluidContextAction>, enabl
   )
 }
 
-/** F12.pampai.6b2 (§ 1.3) · **⋯**: apre lo stesso menu della pressione lunga ([answerMenu]). */
+/** F12.pampai.6b2 (§ 1.3) · **⋯**: apre il menu delle azioni secondarie ([answerMenu]). */
 @Composable
 internal fun MoreActionsButton(actions: () -> List<FluidContextAction>) {
   val menu = rememberFluidContextMenu(actions = actions)
@@ -267,15 +267,24 @@ internal fun askableProviders(ready: List<ProviderId>, settings: AiSettings, cat
   ready.filter { !AiFreeOnly.applies(settings, it) || AiFreeOnly.limit(settings, catalogues[it]).chat != null }
 
 /**
- * F12.pampai.6b2 (§ 1.3) · Le voci di **⋯** e della pressione lunga: Copia come testo semplice, Leggi ad alta voce, Nuova chat
- * da qui (`.6b2-bis`), Seleziona testo (finche' non c'e' P-43).
+ * F12.pampai.6b2 (§ 1.3) + R38 (P-43) · Le voci di **⋯**: Copia come testo semplice, Leggi ad alta voce / Ferma la lettura,
+ * Nuova chat da qui (`.6b2-bis`). La selezione del testo ora e' nativa nella bolla (`FluidAssistantBubble(selectable = true)`).
  */
 internal fun answerMenu(message: Message, actions: AnswerActions): List<FluidContextAction> = buildList {
   add(FluidContextAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) })
   readAction(message, actions).let { (label, run) -> add(FluidContextAction(label, if (actions.reading == message.id) FluidIcons.Stop else FluidIcons.VolumeUp, onClick = run)) }
-  // `FluidIcons` non ha un'icona per il ramo (nota per l'engine): quella di Material, come per «Seleziona testo».
+  // `FluidIcons` non ha un'icona per il ramo (nota per l'engine): quella di Material.
   if (canBranch(message, actions)) add(FluidContextAction(NEW_CHAT_LABEL, Icons.AutoMirrored.Rounded.CallSplit, enabled = !actions.copying) { actions.onNewChatFromHere(message) })
-  add(FluidContextAction(SELECT_TEXT_LABEL, Icons.Rounded.SelectAll) { actions.onSelectText(message) })
+}
+
+/**
+ * R38 (P-43) · Le voci dell'app nel menu della selezione nativa (`FluidAssistantBubble.selectionActions`), aggiunte accanto
+ * a Copia e Seleziona tutto di Android su una risposta finita con testo.
+ */
+internal fun answerSelectionActions(message: Message, actions: AnswerActions): List<FluidMessageAction> = buildList {
+  add(FluidMessageAction(COPY_PLAIN_LABEL, FluidIcons.ContentCopy) { actions.onCopyPlain(message) })
+  readAction(message, actions).let { (label, run) -> add(FluidMessageAction(label, if (actions.reading == message.id) FluidIcons.Stop else FluidIcons.VolumeUp, onClick = run)) }
+  if (canBranch(message, actions) && !actions.copying) add(FluidMessageAction(NEW_CHAT_LABEL, Icons.AutoMirrored.Rounded.CallSplit) { actions.onNewChatFromHere(message) })
 }
 
 /**
@@ -315,7 +324,6 @@ internal fun answerAccessibilityActions(
   if (actions.canShare) add(CustomAccessibilityAction(SHARE_LABEL) { actions.onShare(message); true })
   // F12.pampai.6b2-bis (§ 1.4) · «Nuova chat da qui», alle stesse condizioni della voce del menu ([canBranch]).
   if (hasText && canBranch(message, actions) && !actions.copying) add(CustomAccessibilityAction(NEW_CHAT_LABEL) { actions.onNewChatFromHere(message); true })
-  if (hasText) add(CustomAccessibilityAction(SELECT_TEXT_LABEL) { actions.onSelectText(message); true })
 }
 
 /**
@@ -459,7 +467,6 @@ internal const val RETRY_LABEL = "Riprova"
 /** F12.pampai.6b2 (§ 1.2, D-1) · «Condividi» manda la chat intera: il nome per TalkBack lo dice. */
 internal const val SHARE_LABEL = "Condividi la chat come file"
 internal const val MORE_LABEL = "Altre azioni"
-internal const val SELECT_TEXT_LABEL = "Seleziona testo"
 /** F12.pampai.6b2-bis (§ 1.3, § 6) · La voce del menu e l'azione di TalkBack. */
 internal const val NEW_CHAT_LABEL = "Nuova chat da qui"
 internal const val READ_LABEL = "Leggi ad alta voce"

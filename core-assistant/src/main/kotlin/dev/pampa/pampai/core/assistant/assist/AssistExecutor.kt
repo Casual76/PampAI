@@ -1513,7 +1513,7 @@ class AssistExecutor internal constructor(
     ): List<ReadyProvider> {
       val plain = settings.copy(openRouterFallbacks = emptyList())
       val ready = factory.build(choice.provider, plain) ?: return emptyList()
-      return listOf(freeOnly.wrap(ready.pinTo(dev.pampa.pampai.core.assistant.runtime.ExactModel(choice.provider, choice.model))))
+      return listOf(freeOnly.wrap(ready.pinTo(dev.pampa.pampai.core.assistant.runtime.ExactModel(choice.provider, choice.model)), built = plain))
     }
 
     internal suspend fun providersFor(factory: ProviderFactory, keys: AiKeyStore, settings: AiSettings, freeOnly: FreeOnlyGuard): List<ReadyProvider> {
@@ -1521,7 +1521,7 @@ class AssistExecutor internal constructor(
       val plain = settings.copy(openRouterFallbacks = emptyList())
       return settings.chatOrder.filter { states[it]?.verified == true }
         .mapNotNull { factory.build(it, plain) }
-        .map(freeOnly::wrap)
+        .map { freeOnly.wrap(it, built = plain) }
     }
 
     internal const val ORPHAN_USER_PLACEHOLDER = "[Messaggio precedente dell'assistente]"

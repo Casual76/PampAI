@@ -231,7 +231,7 @@ object ContextMeter {
    */
   fun historyBudget(ready: ReadyProvider): Int = when (ready.provider.id) {
     ProviderId.GROQ -> 5_000
-    ProviderId.GEMINI, ProviderId.OPENROUTER -> 60_000
+    ProviderId.GEMINI, ProviderId.OPENROUTER, ProviderId.MISTRAL -> 60_000
   }
 
   /**
@@ -319,7 +319,7 @@ object AttachmentTokens {
     val (width, height) = ImageSize.of(bytes) ?: return UNKNOWN_IMAGE
     return when (provider) {
       ProviderId.GEMINI -> if (geminiGeneration(model) >= 3) 1_120 else geminiTiles(width, height) * 258
-      ProviderId.GROQ, ProviderId.OPENROUTER -> openAiStyle(width, height)
+      ProviderId.GROQ, ProviderId.OPENROUTER, ProviderId.MISTRAL -> openAiStyle(width, height)
     }
   }
 

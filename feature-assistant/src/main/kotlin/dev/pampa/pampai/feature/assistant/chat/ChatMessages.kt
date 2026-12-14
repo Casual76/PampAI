@@ -2,14 +2,7 @@ package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.height
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.onLongClick
-import dev.antigravity.fluidengine.aiui.chat.fluidOutcomeLines
-import dev.antigravity.fluidengine.ui.haptics.FluidHapticEvent
-import dev.antigravity.fluidengine.ui.haptics.LocalFluidHaptics
 import androidx.compose.animation.animateContentSize
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
@@ -25,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.offset
 import androidx.compose.material3.Text
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.material.icons.Icons
@@ -43,7 +37,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.semantics.Role
@@ -72,7 +74,9 @@ import dev.antigravity.fluidengine.aiui.chat.FluidMessageAction
 import dev.antigravity.fluidengine.aiui.chat.FluidPillAction
 import dev.antigravity.fluidengine.aiui.chat.FluidQueuedBubble
 import dev.antigravity.fluidengine.aiui.chat.FluidSmallAction
+import dev.antigravity.fluidengine.aiui.chat.FluidUserBubble
 import dev.antigravity.fluidengine.aiui.chat.fluidCopyToClipboard
+import dev.antigravity.fluidengine.aiui.markdown.fluidAssistantMarkdownOptions
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryNoticeCard
 import dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
@@ -88,6 +92,8 @@ import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
+import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.db.Attachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
@@ -116,10 +122,17 @@ import kotlin.random.Random
 @Composable
 internal fun LazyItemScope.EmptyGreeting(
   hour: Int = remember { LocalTime.now().hour },
+  /** F12.pampai.6b3 (§ 4) · I domini delle app collegate, per il terzo suggerimento. */
+  domains: List<String> = emptyList(),
+  /** F12.pampai.6b3 (§ 4) · C'e' una chat da riprendere: il quarto suggerimento, «Riprendi l'ultima chat». */
+  hasLastChat: Boolean = false,
+  onResumeLast: () -> Unit = {},
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
-  val suggestions = remember(hour) { Greetings.suggestions(Greetings.band(hour)) }
+  // F12.pampai.6b3 (§ 4, C6): due generali per l'ora, uno dalle app collegate e «Riprendi l'ultima chat», senza titoli ne'
+  // ricordi. L'ora si sceglie una volta per apertura, come la frase.
+  val suggestions = remember(hour, domains, hasLastChat) { Greetings.emptyPage(Greetings.band(hour), domains, hasLastChat) }
   Box(Modifier.fillMaxWidth().testTag(EMPTY_GREETING_TAG), contentAlignment = Alignment.Center) {
     Spacer(Modifier.fillParentMaxHeight())
     Column(Modifier.padding(bottom = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -138,15 +151,20 @@ internal fun LazyItemScope.EmptyGreeting(
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        // F6b1, giro 2, punto 10 (N-10, cattura 121): la capsula Compact e' alta 40 dp e al 200 % la riga di testo e' alta
-        // quanto lei, cosi' le lettere toccavano il bordo. L'altezza minima segue la riga: una riga piu' 10 dp sopra e sotto.
-        val line = MaterialTheme.typography.bodyMedium.lineHeight
-        val chipHeight = if (line.isSp) with(LocalDensity.current) { line.toDp() } + 20.dp else 40.dp
+        // F6b1, giro 2, punto 10 (N-10, cattura 121) + F6b3 D8 / DC-3: l'altezza minima della capsula segue il testo reale
+        // (una o piu' righe, a qualunque scala di testo da 100 % a 200 %), sempre con 10 dp di respiro sopra e sotto.
+        val labelStyle = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+        val textMeasurer = rememberTextMeasurer()
         suggestions.forEach { suggestion ->
           FluidGlassButton(
-            text = suggestion,
-            onClick = { onSuggestion(suggestion) },
-            modifier = Modifier.heightIn(min = chipHeight).testTag(SUGGESTION_TAG),
+            text = suggestion.label,
+            onClick = {
+              when (suggestion) {
+                is EmptySuggestion.Ask -> onSuggestion(suggestion.text)
+                EmptySuggestion.ResumeLast -> onResumeLast()
+              }
+            },
+            modifier = Modifier.suggestionCapsule(suggestion.label, labelStyle, textMeasurer).testTag(SUGGESTION_TAG),
             size = FluidGlassSize.Compact,
             grip = FluidPressGrip.YieldsToScroll,
           )
@@ -181,7 +199,7 @@ internal fun UserBubble(
   onVersion: (Long) -> Unit = {},
 ) {
   val context = androidx.compose.ui.platform.LocalContext.current
-  AriaUserBubble(
+  FluidUserBubble(
     text = message.text,
     actions = listOf(
       FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, message.text) },
@@ -215,16 +233,71 @@ internal fun UserBubble(
       }
     }),
     below = if (message.version == null && !showEdit) null else ({
-      androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+      // F12.pampai.6b3 (§ 1.5, nota 17 del Tab S9 della `.6b1`) · Il disegno dell'ultima icona (la matita, o la freccia ›)
+      // finisce al bordo della bolla: la riga va verso la fine di (48 − 18) / 2 dp, specchiata in RTL (`offset` segue il
+      // verso). Il bersaglio resta di 48 dp e sporge nel margine della pagina.
+      androidx.compose.foundation.layout.Row(
+        Modifier.offset(x = BELOW_OUTDENT),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+      ) {
         message.version?.let { version -> VersionSwitcher(version, enabled = versionsEnabled, onSelect = onVersion) }
         if (showEdit) FluidSmallAction(FluidIcons.Edit, "Modifica e rinvia", onEdit, modifier = Modifier.testTag(EDIT_QUESTION_TAG))
       }
     }),
+    strings = AriaQuestion.Strings,
+    glass = AriaQuestion.Glass,
+    markdown = true,
+    collapse = AriaQuestion.Collapse,
+    shape = AriaQuestion.Shape,
+    colors = AriaQuestion.colors(),
+    messageKey = AriaQuestion.messageKey(message.conversationId, message.id),
+    onLinkClick = null,
+    links = true,
+    tail = AriaQuestion.Tail,
   )
 }
 
+/**
+ * F12.pampai.6b3 (§ 6, D8, DC-3) · Il respiro della capsula di un suggerimento della pagina vuota. Su una riga resta quello
+ * della `.6b1` (N-10): la riga piu' 10 dp sopra e sotto. Su piu' righe — anche a testo 100 %–115 %, dove il pavimento 48 dp di
+ * `fluidTouchTarget` mascherava `minIntrinsicHeight` — misura l'altezza del paragrafo sul vincolo disponibile (e prende il
+ * massimo con `minIntrinsicHeight` quando supera i 48 dp, cosi' tiene conto anche della curva della capsula al 200 %) e
+ * aggiunge sempre [breath] (20 dp: 10 sopra e 10 sotto).
+ */
+private fun Modifier.suggestionCapsule(
+  text: String,
+  style: TextStyle,
+  measurer: TextMeasurer,
+  sidePadding: androidx.compose.ui.unit.Dp = 16.dp,
+  breath: androidx.compose.ui.unit.Dp = 20.dp,
+): Modifier =
+  layout { measurable, constraints ->
+    val maxTextWidth = if (constraints.hasBoundedWidth) {
+      (constraints.maxWidth - 2 * sidePadding.roundToPx()).coerceAtLeast(1)
+    } else {
+      Constraints.Infinity
+    }
+    val measured = measurer.measure(
+      text = text,
+      style = style,
+      constraints = Constraints(maxWidth = maxTextWidth),
+    )
+    val touchFloor = 48.dp.roundToPx()
+    val natural = if (constraints.hasBoundedWidth) measurable.minIntrinsicHeight(constraints.maxWidth) else 0
+    val contentHeight = maxOf(measured.size.height, if (natural > touchFloor) natural else 0)
+    val wanted = contentHeight + breath.roundToPx()
+    val placeable = measurable.measure(constraints.copy(minHeight = constraints.constrainHeight(maxOf(constraints.minHeight, wanted))))
+    layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+  }
+
 /** Il tag della matita «Modifica e rinvia» sotto l'ultima domanda. */
 internal const val EDIT_QUESTION_TAG = "chat-edit-question"
+
+/**
+ * F12.pampai.6b3 (§ 1.5) · Di quanto la riga sotto la domanda va verso la fine: il margine fra il bersaglio di 48 dp di
+ * `FluidSmallAction` e la sua icona di 18 dp, cosi' il disegno dell'ultima icona finisce al bordo della bolla.
+ */
+internal val BELOW_OUTDENT = ((48 - 18) / 2).dp
 
 /** Il tag del saluto della chat vuota (D4: la sua riga e' alta almeno quanto la lista). */
 internal const val EMPTY_GREETING_TAG = "chat-empty-greeting"
@@ -237,8 +310,27 @@ internal const val SUGGESTION_TAG = "chat-suggestion"
  * tenue, con sotto "In coda" e la X che la riporta nel campo. Parte da sola quando Aria finisce.
  */
 @Composable
-internal fun QueuedBubble(question: QueuedQuestion, onCancel: () -> Unit) {
-  FluidQueuedBubble(text = question.text, onCancel = onCancel, attachmentCount = question.attachments.size, strings = AriaChatStrings)
+internal fun QueuedBubble(
+  question: QueuedQuestion,
+  onCancel: () -> Unit,
+  conversationId: Long? = question.conversationId,
+  index: Int = 0,
+) {
+  FluidQueuedBubble(
+    text = question.text,
+    onCancel = onCancel,
+    attachmentCount = question.attachments.size,
+    strings = AriaQuestion.Strings,
+    markdown = true,
+    collapse = AriaQuestion.Collapse,
+    shape = AriaQuestion.Shape,
+    colors = AriaQuestion.colors(),
+    messageKey = AriaQuestion.queuedKey(conversationId, index),
+    glass = AriaQuestion.Glass,
+    onLinkClick = null,
+    links = true,
+    tail = AriaQuestion.Tail,
+  )
 }
 
 /**
@@ -281,6 +373,10 @@ internal fun AssistantMessage(
    */
   limited: Set<ProviderId> = emptySet(),
   expandedAnswer: MutableState<Long?>? = null,
+  /** F12.pampai.6b3 (tappa 8, § 3.6, P-46) · Vero solo per l'ultima risposta del cammino (i seguiti si vedono solo qui). */
+  isLastAnswer: Boolean = false,
+  /** F12.pampai.6b3 (tappa 8, § 3.6) · Stato «campo vuoto e interruttore acceso», letto via `derivedStateOf` solo nella fila. */
+  showFollowUps: () -> Boolean = { true },
 ) {
   val busy = live?.isBusy == true
   // Chi stava rispondendo: l'ultimo modello che ha parlato, o il servizio del passaggio. Serve a
@@ -319,47 +415,33 @@ internal fun AssistantMessage(
   val expanded = expandedAnswer ?: remember(message.id) { mutableStateOf<Long?>(null) }
   val actionsOpen = expanded.value == message.id
   val local = run?.outcome == LOCAL_OUTCOME || run?.outcome == STOPPED_OUTCOME
-  // § 1.3 · Il menu della pressione lunga (lo stesso di «⋯») su ogni risposta finita con del testo, anche le precedenti;
-  // e quello di «Rigenera ▾» (o di «Riprova»), che TalkBack apre dalla risposta anche con la riga chiusa (§ 1.4).
-  // Giro 1 di correzioni (N-A): l'anteprima sollevata e' sempre una card col suo margine ([liftPreview]), anche per una
-  // risposta corta: la bolla registrata tocca i bordi, e la prima lettera finiva tagliata dall'angolo della card.
-  val withMenu = settled && hasText
-  // .6b2-bis (verifica 2 del giro 1, punto 2): solo a risposta finita. Mentre Aria scrive ogni pezzo cambiava il testo, e
-  // l'anteprima (il Markdown di una risposta breve) si rifaceva a ogni pezzo per due menu che non c'erano ancora.
+  // R38 (P-43) · Su una risposta finita la pressione lunga sul testo attiva la selezione nativa dell'engine
+  // (`selectable = true`, `selectionActions`), senza `onLongClick` ne' ancora del menu sulla bolla
+  // che ruberebbero il gesto al `SelectionContainer`. Il tasto «⋯» apre `answerMenu`, il tocco singolo apre/chiude la riga
+  // azioni, e TalkBack conserva tutte le azioni personalizzate (piu' l'ancora alta zero di «Rigenera»).
+  // .6b2-bis (verifica 2 del giro 1, punto 2): l'anteprima sollevata si calcola solo a risposta finita.
   val preview = remember(text, settled) { if (settled) liftPreview(text) else null }
-  val moreMenu = if (withMenu) rememberFluidContextMenu(actions = { answerMenu(message, actions) }, preview = preview) else null
-  // Giro 1 di correzioni (rilievo 1 e nota 4 della verifica dell'interfaccia): il menu di «Rigenera» per TalkBack **non** si
-  // ancora alla bolla. Ogni ancora accende bagliore e gonfiore al contatto: con due la bolla si illuminava e si allargava due
-  // volte a ogni tocco e a ogni inizio di scorrimento. La sua ancora e' un nodo piccolo in fondo alla bolla
-  // ([RegenerateTalkBackAnchor]), con l'anteprima corta: non solleva piu' la risposta intera.
   val regenerateController = if (settled && !local) rememberFluidContextMenu(actions = {
     if (retry) retryMenu(message, answering, actions)
     else regenerateMenu(message, answering, actions, research = run?.outcome == RESEARCH_OUTCOME)
   }, preview = preview) else null
-  val haptics = LocalFluidHaptics.current
-  val openMore: (() -> Unit)? = moreMenu?.let { menu -> { if (menu.open()) haptics.play(FluidHapticEvent.Open) } }
+  // In navigazione da tastiera (`InputMode.Keyboard`, Tab/Invio) il `SelectionContainer` interno a `FluidMarkdown`
+  // assorbirebbe il fuoco del contenitore `clickable` impedendo a Tab+Invio di aprire la riga azioni; in modalita'
+  // tocco (predefinita, incluso `Ctrl+C` da tastiera fisica) la selezione nativa resta sempre attiva.
+  val keyboardNav = LocalInputModeManager.current.inputMode == InputMode.Keyboard
+  val selectionActions = if (settled && hasText && !keyboardNav) answerSelectionActions(message, actions) else emptyList()
   // Il tocco non comprime il testo. Anche la tastiera fisica e TalkBack possono aprire la riga. Un tocco su un link, su un
-  // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso. Un'ancora sola, quella
-  // di «⋯» (giro 1, rilievo 1).
+  // chip, sull'intestazione o su un tasto lo prende lui: qui arriva solo quello che nessuno ha preso.
   val interaction = when {
-    expandable -> Modifier
-      .then(if (moreMenu != null) Modifier.fluidContextMenuAnchor(moreMenu) else Modifier)
-      .combinedClickable(
-        interactionSource = null, indication = null,
-        // Una vibrazione per momento: il colpo della pressione lunga e' `Open`, come `Modifier.fluidContextMenu` dell'engine.
-        hapticFeedbackEnabled = false,
-        onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
-        onLongClickLabel = if (moreMenu != null) MORE_LABEL else null,
-        onLongClick = openMore,
-        onClick = { expanded.value = if (actionsOpen) null else message.id },
-      )
+    expandable -> Modifier.clickable(
+      interactionSource = null, indication = null,
+      onClickLabel = if (actionsOpen) "Nascondi azioni" else "Mostra azioni",
+      onClick = { expanded.value = if (actionsOpen) null else message.id },
+    )
     // Giro 1 di correzioni (nota 3): una risposta fallita o fermata col suo testo non ha la riga a richiesta (la sua c'e'
-    // sempre). Niente tocco, quindi TalkBack non annuncia un «tocca due volte» che non fa niente: solo la pressione lunga.
-    moreMenu != null -> Modifier
-      .fluidContextMenuAnchor(moreMenu)
-      .pointerInput(moreMenu) { detectTapGestures(onLongPress = { openMore?.invoke() }) }
-      // Il nodo unisce i figli come faceva il tocco: TalkBack legge la risposta e ne trova le azioni sullo stesso nodo.
-      .semantics(mergeDescendants = true) { onLongClick(label = MORE_LABEL) { openMore?.invoke(); true } }
+    // sempre). Niente tocco, quindi TalkBack non annuncia un «tocca due volte» che non fa niente; il nodo unisce comunque
+    // testo e azioni personalizzate per TalkBack.
+    settled && hasText -> Modifier.semantics(mergeDescendants = true) {}
     else -> Modifier
   }
   val talkBack = if (!settled) emptyList() else answerAccessibilityActions(
@@ -369,21 +451,15 @@ internal fun AssistantMessage(
       if (retry && askOthersMenu(message, answering, actions).isEmpty()) actions.onRegenerate(message) else regenerateController?.open()
     },
   )
-  // Giro 1 di correzioni (N-D): il WORD JOINER fra le due `[` del codice in linea (ripiego di P-60) e' solo per gli occhi.
-  // Quando c'e', TalkBack legge la risposta da una descrizione senza di lui (e coi `[[…]]` del codice interi), piu' le righe
-  // che la bolla mette sotto il testo.
-  val outcomeAfter = fluidOutcomeLines(outcome, hasText = hasText, busy = busy, settled = settled, strings = AriaChatStrings).after?.text
-  val spoken = remember(shown, outcomeAfter, switchLine) {
-    AriaMarkdown.spoken(shown)?.let { listOfNotNull(it, outcomeAfter, switchLine).joinToString("\n") }
-  }
   FluidAssistantBubble(
     text = shown,
     modifier = modifier.then(interaction).semantics {
       customActions = talkBack + versionAccessibilityActions(message.version, !actions.versionsLocked, actions.onVersion)
-      spoken?.let { contentDescription = it }
     },
     streaming = live is AssistantState.Answering && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     settled = settled,
+    selectable = !keyboardNav,
+    selectionActions = selectionActions,
     // Una per messaggio: una versione vecchia ritrovata con le frecce e' gia' letta, non si rivela.
     contentKey = message.id,
     arrival = AriaArrival,
@@ -392,24 +468,18 @@ internal fun AssistantMessage(
     onConfirm = actions.onResolve,
     outcome = outcome,
     busy = busy,
-    chips = message.chips,
-    chipLabel = AssistantTexts::chipLabel,
-    onChip = actions.onChip,
+    // F12.pampai.6b3 (§ 5) · I chip non stanno piu' nella bolla: la fila la disegna PampAI in fondo, dopo azioni e card.
+    chips = emptyList(),
     switchLine = switchLine,
     actions = {
       // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
       // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
+      // F12.pampai.6b3 (§ 5, piano § .6) · Sotto una risposta l'ordine e' sempre lo stesso: il testo (con la riga d'esito e
+      // quella del servizio, nella bolla) → le ricevute → le azioni (la riga d'errore, la riga a richiesta) → al piu' una
+      // card (un ricordo, o «N cambi · Vedi», o il consiglio del modello) → la fila dei chip. TalkBack legge nello stesso ordine.
       Column(Modifier.fillMaxWidth()) {
       regenerateController?.let { RegenerateTalkBackAnchor(it) }
       ToolResultCards(message.receipts)
-      MemoryNoticeCards(
-        messageId = message.id,
-        notices = message.memoryNotices,
-        onUndo = { noticeId -> actions.onUndoMemory(message.id, noticeId) },
-        onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
-        onOpen = actions.onOpenMemory,
-      )
-      tip?.invoke()
       if (failed) {
         FailureActionRow(
           failure = failure,
@@ -443,11 +513,33 @@ internal fun AssistantMessage(
          )
         }
       }
+      AnswerCard(
+        messageId = message.id,
+        notices = message.memoryNotices,
+        onUndo = { noticeId -> actions.onUndoMemory(message.id, noticeId) },
+        onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
+        onOpen = actions.onOpenMemory,
+        tip = tip,
+      )
+      val followUps = if (isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled) {
+        message.followUps
+      } else {
+        emptyList()
+      }
+      AnswerChipRow(
+        chips = message.chips,
+        chipLabel = AssistantTexts::chipLabel,
+        onChip = actions.onChip,
+        followUps = followUps,
+        showFollowUps = showFollowUps,
+        onFollowUp = actions.onFollowUp,
+      )
       }
     },
     animateSize = live != null && !dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy.current.reducedMotion,
     strings = AriaChatStrings,
     assistantStrings = AriaAssistantStrings,
+    markdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT),
   )
 }
 
@@ -634,6 +726,8 @@ internal fun LiveBubble(
   story: Boolean = true,
   /** Giro 2 · Quando la chat ha visto fallire la domanda (`ChatUiState.liveFailedAtMillis`). */
   failedAtMillis: Long? = null,
+  /** F12.pampai.6b3 (E-8) · Conversazione corrente per rendere univoca `messageKey` della domanda viva. */
+  conversationId: Long? = null,
 ) {
   // F12.pampai.6b1 (R-2, § 2.4): non piu' `FluidLiveBubble` (la domanda opaca a 18 dp per tutta la prima risposta, il testo
   // senza il taglio del `[[`, niente Perla ne' passi), ma gli stessi pezzi dei messaggi salvati. La chiave dell'item resta
@@ -647,11 +741,21 @@ internal fun LiveBubble(
   val failed = live is AssistantState.Failed
   val failure = (live as? AssistantState.Failed)?.let { ariaFailureOf(null, null, it, provider, failedAtMillis) }
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
-  Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
+  Column(verticalArrangement = Arrangement.spacedBy(26.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
-      AriaUserBubble(
+      FluidUserBubble(
         text = question,
         actions = listOf(FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, question) }),
+        strings = AriaQuestion.Strings,
+        glass = AriaQuestion.Glass,
+        markdown = true,
+        collapse = AriaQuestion.Collapse,
+        shape = AriaQuestion.Shape,
+        colors = AriaQuestion.colors(),
+        messageKey = AriaQuestion.liveKey(conversationId),
+        onLinkClick = null,
+        links = true,
+        tail = AriaQuestion.Tail,
       )
     }
     FluidAssistantBubble(
@@ -661,6 +765,7 @@ internal fun LiveBubble(
       streaming = answeringNow && !reduced,
       settled = !live.isBusy,
       busy = live.isBusy,
+      selectable = true,
       header = { AnswerHeader(rememberAnswerHeader(live, run = null, provider = provider, steps = steps, story = story)) },
       confirmation = pending.takeIf { live is AssistantState.AwaitingConfirmation },
       onConfirm = onResolve,
@@ -672,6 +777,7 @@ internal fun LiveBubble(
       animateSize = !reduced,
       strings = AriaChatStrings,
       assistantStrings = AriaAssistantStrings,
+      markdownOptions = fluidAssistantMarkdownOptions(followUps = FollowUpPolicy.COUNT),
     )
   }
 }

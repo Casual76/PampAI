@@ -2,13 +2,15 @@ package dev.pampa.pampai.core.assistant.chat
 
 /**
  * F12.pampai.6b2 (§ 3) · Dove sta il codice in un testo Markdown di Aria: i blocchi recintati (```` ``` ```` o `~~~`, anche
- * non chiusi fino alla fine) e gli spezzoni in linea (`` `…` ``). Lo usano la riparazione del testo salvato
- * ([AriaChips.repair]), il testo mostrato (il `[[` aperto in coda, il codice in linea protetto) e il testo semplice: i
- * marcatori dei chip `[[…]]` si toccano solo **fuori** dal codice, perche' `np.array([[1, 2]])` e' codice, non un chip.
+ * non chiusi fino alla fine) e gli spezzoni in linea (`` `…` ``). Lo usano la pulizia delle risposte interrotte
+ * ([AriaChips.withoutMarkers]), il taglio di un `[[` aperto in coda durante lo streaming (`AriaMarkdown.cutOpenChip`),
+ * la pulizia dei marcatori `[[segue:…]]` (`stripFollowUpMarkers`) e il testo semplice (`PlainText`): i marcatori dei chip
+ * `[[…]]` si toccano solo **fuori** dal codice, perche' `np.array([[1, 2]])` e' codice, non un chip.
  *
  * Le regole sono quelle del parser dell'engine (`FluidMarkdownParser`), che e' quello che disegna la bolla:
- * - un recinto e' una riga che comincia, con **qualunque** rientro, con tre o piu' apici inversi o tilde (anche con altri
- *   apici dopo), e si chiude con una riga dello stesso carattere, lunga almeno uguale, e nient'altro, con qualunque rientro;
+ * - un recinto e' una riga che comincia, con **qualunque** rientro, con tre o piu' apici inversi o tilde (con gli apici
+ *   inversi, senza altri apici sulla stessa riga come da R38; con la tilde puo' averne), e si chiude con una riga dello
+ *   stesso carattere, lunga almeno uguale, e nient'altro, con qualunque rientro;
  * - uno spezzone in linea comincia con una fila di N apici inversi e finisce alla prossima fila di esattamente N **dello
  *   stesso paragrafo** (senza, e' testo): come in CommonMark e nell'engine, che legge il testo in linea un blocco alla volta,
  *   uno spezzone non attraversa una riga vuota, un titolo, una voce d'elenco, una citazione o una riga orizzontale. Un
@@ -60,11 +62,13 @@ object MarkdownCode {
       val open = fence
       if (open == null) {
         val match = FenceOpen.find(bare)
-        if (match != null) {
+        val mark = match?.groupValues?.get(1)
+        val opens = mark != null && !(mark[0] == '`' && bare.indexOf('`', match.range.last + 1) >= 0)
+        if (opens) {
           flushProse()
           fence = StringBuilder(line)
           fenceStart = index
-          fenceMark = match.groupValues[1]
+          fenceMark = mark!!
         } else {
           if (prose.isEmpty()) proseStart = index
           prose.append(line)

@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.speech.AndroidPcmSource
 import dev.antigravity.fluidengine.ai.speech.SpeechCapture
@@ -343,6 +344,12 @@ class DualSttEngine @Inject constructor(
       val transcription = Transcriber { ordered }.transcribe(file, language, hint)
       usage.recordSpeech(transcription.provider, transcription.model, audioSeconds, System.currentTimeMillis() - started)
       transcription.text.takeIf { it.isNotBlank() }
+    } catch (e: ProviderAdmissionDenied) {
+      // R38 (P-37 / P-85): ProviderAdmissionDenied estende CancellationException per impedire failover cloud silenziosi
+      // (es. `key_billing` su chiave con fatturazione sconosciuta). Qui si ferma la trascrizione cloud senza POST e si
+      // restituisce null cosi' la dettatura breve ripiega pulitamente sul riconoscitore di sistema.
+      ordered.firstOrNull()?.let { usage.recordSpeech(it.provider.id, it.sttModel.orEmpty(), audioSeconds, System.currentTimeMillis() - started, e.reason) }
+      null
     } catch (e: CancellationException) {
       throw e
     } catch (e: AiError.Unauthorized) {

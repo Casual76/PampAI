@@ -1,11 +1,21 @@
 package dev.pampa.pampai.feature.assistant.assist
 
+import android.content.ClipboardManager
+import android.content.Context
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuItem
+import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
+import androidx.compose.foundation.text.contextmenu.provider.LocalTextContextMenuToolbarProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuDataProvider
+import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProvider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -14,16 +24,22 @@ import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
-import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.text.TextLayoutResult
+import dev.pampa.pampai.feature.assistant.chat.QuietMagnifier
+import kotlinx.coroutines.awaitCancellation
+import org.robolectric.annotation.GraphicsMode
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -231,6 +247,69 @@ class AssistFileChatUiTest {
     rule.onNodeWithText("Da Pampa Archive").assertExists()
     rule.onNodeWithText("In PampAI").assertExists()
     rule.onNodeWithText("Quarantadue euro finti.").assertExists()
+  }
+
+  /**
+   * R38 (P-43) + Promessa 6 (M-15) · In «Dalle app» la risposta usa `FluidAssistantBubble(links = false, selectable = true)`:
+   * zero `LinkAnnotation` su link Markdown e URL nudi, e il testo e' selezionabile nativamente con copia negli appunti.
+   */
+  @Test
+  @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  @Config(shadows = [QuietMagnifier::class])
+  fun answerHasNoLinksAndIsSelectable() {
+    var menu: TextContextMenuDataProvider? = null
+    val toolbar = object : TextContextMenuProvider {
+      override suspend fun showTextContextMenu(dataProvider: TextContextMenuDataProvider) {
+        menu = dataProvider
+        awaitCancellation()
+      }
+    }
+    val session = object : TextContextMenuSession { override fun close() {} }
+    val linkTurns = listOf(
+      AssistChatTurnEntity(
+        id = 1, chatId = "chatFintaArchive0001", seq = 1, createdAtMillis = 2_000L, origin = "pampai",
+        question = "Verifica link",
+        answer = "Parola **chiave** con [pagina finta](https://example.com/a) e https://example.org/b",
+        outcome = "done", untrusted = true, fence = null,
+      ),
+    )
+    rule.setContent {
+      val modalHost = rememberFluidGlassModalHostState()
+      val backdrop = rememberGlassBackdrop()
+      PampaiTheme(settings = EngineSettings()) {
+        CompositionLocalProvider(
+          LocalFluidGlassModalHostState provides modalHost,
+          LocalTextContextMenuToolbarProvider provides toolbar,
+        ) {
+          AssistFileChatScreen(
+            state = assistFileChatUi(chat(untrusted = true, removed = true), linkTurns, appLabel = "Pampa Archive"),
+            onBack = {}, onSend = {}, onToolsChange = {}, onDelete = {},
+          )
+          FluidGlassModalHost(state = modalHost, backdrop = backdrop)
+        }
+      }
+    }
+    rule.waitForIdle()
+    scrollTo("assist-chat-turn-1")
+    val node = rule.onNode(
+      hasText("Parola chiave", substring = true) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+      useUnmergedTree = true,
+    ).fetchSemanticsNode()
+    val annotated = node.config[SemanticsProperties.Text].single()
+    assertTrue("Promessa 6: zero LinkAnnotation su link Markdown e URL nudi", annotated.getLinkAnnotations(0, annotated.length).isEmpty())
+    assertTrue("il Markdown resta reso (grassetto)", annotated.spanStyles.isNotEmpty())
+    val layouts = mutableListOf<TextLayoutResult>()
+    rule.runOnIdle { node.config[SemanticsActions.GetTextLayoutResult].action!!.invoke(layouts) }
+    val layout = layouts.single()
+    val idx = layout.layoutInput.text.text.indexOf("chiave") + 2
+    val point = node.positionInRoot + layout.getBoundingBox(idx).center
+    rule.onRoot().performTouchInput { longClick(point) }
+    rule.waitUntil(3_000) { menu != null }
+    val items = rule.runOnIdle { menu!!.data().components.filterIsInstance<TextContextMenuItem>() }
+    rule.runOnIdle { items.single { it.label.equals("Copia", true) || it.label.equals("Copy", true) }.onClick(session) }
+    rule.waitForIdle()
+    val clipboard = ApplicationProvider.getApplicationContext<Context>().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    assertEquals("chiave", clipboard.primaryClip?.getItemAt(0)?.text?.toString())
   }
 
   @Test

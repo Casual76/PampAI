@@ -1,0 +1,278 @@
+package dev.pampa.pampai.feature.assistant.settings
+
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.datastore.preferences.core.PreferenceDataStoreFactory
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
+import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
+import dev.antigravity.fluidengine.ai.keys.SecretCipher
+import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
+import dev.antigravity.fluidengine.ai.provider.ModelInfo
+import dev.antigravity.fluidengine.ai.provider.ModelKind
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.foundation.EngineSettings
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
+import io.mockk.coVerify
+import io.mockk.every
+import io.mockk.mockk
+import java.io.File
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+/**
+ * R38 (P-73) · Cablaggio completo di PampAI per la trascrizione vocale su OpenRouter (offline, solo chiavi finte):
+ * - catalogo OpenRouter con modello STT gratuito (`fish-audio/transcribe-2-pro:free`) e a pagamento nel foglio
+ *   «Trascrizione della voce»;
+ * - stato vuoto chiaro con «Aggiorna il catalogo» che chiama `refreshCatalogue(ProviderId.OPENROUTER)`;
+ * - scelta servizio/modello salvata in `sttOrder` / `sttModels` che sopravvive alla ricreazione del ViewModel;
+ * - con «Solo modelli gratuiti» acceso restano selezionabili solo i modelli gratuiti e i servizi non idonei sono
+ *   disabilitati con il motivo chiaro.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "it-rIT-w412dp-h2400dp-port-xhdpi")
+class OpenRouterSttSettingsTest {
+  @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+  @get:Rule val tmp = TemporaryFolder()
+
+  private class FakeCipher : SecretCipher {
+    override fun encrypt(plain: String): String = "cifrata:$plain"
+    override fun decrypt(blob: String): String? = blob.removePrefix("cifrata:").takeIf { blob.startsWith("cifrata:") }
+  }
+
+  private val freeStt = ModelInfo(
+    id = "fish-audio/transcribe-2-pro:free",
+    displayName = "Fish Audio: Transcribe 2 Pro (free)",
+    kind = ModelKind.STT,
+    free = true,
+  )
+  private val paidStt = ModelInfo(
+    id = "openai/whisper-1",
+    displayName = "OpenAI: Whisper 1",
+    kind = ModelKind.STT,
+    free = false,
+    pricing = mapOf("audio" to 0.0001),
+  )
+  private val openRouterWithStt = ModelCatalogue(
+    chat = listOf(ModelInfo("nvidia/nemotron-3.5-lightning:free", "Nemotron 3.5", ModelKind.CHAT, supportsTools = true, free = true)),
+    stt = listOf(freeStt, paidStt),
+  )
+  private val openRouterChatOnly = ModelCatalogue(
+    chat = openRouterWithStt.chat,
+    stt = emptyList(),
+  )
+  private val groqCatalogue = ModelCatalogue(
+    chat = listOf(ModelInfo("openai/gpt-oss-120b", "GPT OSS 120B", ModelKind.CHAT, supportsTools = true, free = true)),
+    stt = listOf(ModelInfo("whisper-large-v3-turbo", "Whisper Large v3 Turbo", ModelKind.STT)),
+  )
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private lateinit var settings: AiSettingsStore
+  private lateinit var keys: AiKeyStore
+  private lateinit var catalogs: ModelCatalogStore
+  private val verifier = mockk<AiKeyVerifier>(relaxed = true)
+
+  @Before fun setUp() = runBlocking {
+    val dir = tmp.newFolder()
+    keys = AiKeyStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "keys.preferences_pb") }), FakeCipher())
+    settings = AiSettingsStore(PreferenceDataStoreFactory.create(scope = scope, produceFile = { File(dir, "ai.preferences_pb") }))
+    catalogs = ModelCatalogStore(File(dir, "models"))
+    every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
+    keys.set(ProviderId.OPENROUTER, "chiave-di-prova-openrouter")
+    keys.markVerified(ProviderId.OPENROUTER, 1L)
+    settings.setEnabled(true)
+    settings.setConsentAccepted(1L)
+    settings.setChatOrder(listOf(ProviderId.OPENROUTER))
+    settings.setSttOrder(listOf(ProviderId.OPENROUTER))
+  }
+
+  @After fun tearDown() = scope.cancel()
+
+  private fun viewModel(): AssistantSettingsViewModel {
+    val pampai = mockk<PampaiSettingsStore>(relaxed = true)
+    every { pampai.settings } returns MutableStateFlow(PampaiSettings())
+    val engine = mockk<EngineSettingsStore>(relaxed = true)
+    every { engine.settings } returns MutableStateFlow(EngineSettings())
+    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+  }
+
+  private fun waitMain(condition: () -> Boolean) = compose.waitUntil(30_000) {
+    compose.waitForIdle()
+    shadowOf(Looper.getMainLooper()).idle()
+    condition()
+  }
+
+  private fun mountModels(vm: AssistantSettingsViewModel) {
+    compose.setContent {
+      PampaiTheme(EngineSettings()) {
+        val host = rememberFluidGlassModalHostState()
+        val state by vm.state.collectAsState()
+        val brands = rememberAriaAiBrands()
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
+          Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+              assistantSettingsItems(vm, state, onOpenConsent = {}, page = SettingsPage.MODELS, brands = brands)
+            }
+            FluidGlassModalHost(state = host, backdrop = null)
+          }
+        }
+      }
+    }
+    waitMain { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues.isNotEmpty() }
+    compose.waitForIdle()
+  }
+
+  private fun openSttSheet() {
+    compose.onNodeWithText(AriaAiStrings.taskStt).performClick()
+    compose.waitForIdle()
+  }
+
+  @Test
+  fun openRouterSttModelsVisibleInSheet() {
+    runBlocking {
+      catalogs.save(ProviderId.OPENROUTER, openRouterWithStt)
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = false))
+    }
+    val vm = viewModel()
+    mountModels(vm)
+    openSttSheet()
+
+    compose.onNode(hasText("Transcribe 2 Pro") and hasText("Gratis entro i limiti della chiave")).assertExists()
+    compose.onNodeWithText("Whisper 1").assertExists()
+  }
+
+  @Test
+  fun emptySttShowsReasonAndRefreshes() {
+    runBlocking {
+      catalogs.save(ProviderId.OPENROUTER, openRouterChatOnly)
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = false))
+    }
+    val vm = viewModel()
+    mountModels(vm)
+    openSttSheet()
+
+    assertTrue(compose.onAllNodesWithText("Nessun modello di trascrizione disponibile").fetchSemanticsNodes().size >= 2)
+    compose.onNodeWithText("OpenRouter non ha ancora dato modelli per la dettatura", substring = true).assertExists()
+    compose.onNode(hasText("Aggiorna il catalogo") and hasText("OpenRouter")).performClick()
+    waitMain {
+      runCatching { coVerify(exactly = 1) { verifier.refreshIfStale(ProviderId.OPENROUTER, force = true) } }.isSuccess
+    }
+  }
+
+  @Test
+  fun sttChoicePersistsAcrossRecreation() {
+    runBlocking {
+      keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      keys.markVerified(ProviderId.GROQ, 1L)
+      keys.setBilling(ProviderId.GROQ, AiKeyBilling.Free, keys.fingerprint(ProviderId.GROQ)!!)
+      catalogs.save(ProviderId.GROQ, groqCatalogue)
+      catalogs.save(ProviderId.OPENROUTER, openRouterWithStt)
+      settings.setSttOrder(listOf(ProviderId.GROQ, ProviderId.OPENROUTER))
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = false))
+    }
+    var currentVm by mutableStateOf(viewModel())
+    compose.setContent {
+      PampaiTheme(EngineSettings()) {
+        val host = rememberFluidGlassModalHostState()
+        val vm = currentVm
+        val state by vm.state.collectAsState()
+        val brands = rememberAriaAiBrands()
+        CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
+          Box(Modifier.fillMaxSize()) {
+            LazyColumn(Modifier.fillMaxSize()) {
+              assistantSettingsItems(vm, state, onOpenConsent = {}, page = SettingsPage.MODELS, brands = brands)
+            }
+            FluidGlassModalHost(state = host, backdrop = null)
+          }
+        }
+      }
+    }
+    waitMain { currentVm.state.value.verified.size == 2 && currentVm.state.value.catalogues.size == 2 }
+    compose.waitForIdle()
+    openSttSheet()
+
+    // Sceglie OpenRouter come servizio della dettatura, poi il modello Fish Audio gratuito.
+    compose.onNode(hasText("OpenRouter") and hasText("Transcribe 2 Pro")).performClick()
+    waitMain { runBlocking { settings.current().sttOrder.firstOrNull() == ProviderId.OPENROUTER } }
+    compose.waitForIdle()
+    compose.onNode(hasText("Transcribe 2 Pro") and hasText("Gratis entro i limiti della chiave")).performClick()
+    waitMain { runBlocking { settings.current().sttModel(ProviderId.OPENROUTER) == freeStt.id } }
+
+    // Ricreazione del ViewModel sugli stessi store: ordine e modello restano salvati e visibili nella riga.
+    val recreated = viewModel()
+    compose.runOnIdle { currentVm = recreated }
+    waitMain {
+      val s = recreated.state.value.settings
+      s.sttOrder.firstOrNull() == ProviderId.OPENROUTER && s.sttModel(ProviderId.OPENROUTER) == freeStt.id
+    }
+    compose.waitForIdle()
+    assertEquals(ProviderId.OPENROUTER, recreated.state.value.settings.sttOrder.first())
+    assertEquals(freeStt.id, recreated.state.value.settings.sttModel(ProviderId.OPENROUTER))
+    compose.onNode(hasText(AriaAiStrings.taskStt) and hasText("Transcribe 2 Pro", substring = true)).assertExists()
+  }
+
+  @Test
+  fun freeOnlyKeepsFreeSttAndDisablesIneligible() {
+    runBlocking {
+      // Groq con fatturazione sconosciuta: con «Solo modelli gratuiti» non e' idoneo (riga spenta col motivo).
+      keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      keys.markVerified(ProviderId.GROQ, 1L)
+      catalogs.save(ProviderId.GROQ, groqCatalogue)
+      catalogs.save(ProviderId.OPENROUTER, openRouterWithStt)
+      settings.setSttOrder(listOf(ProviderId.OPENROUTER, ProviderId.GROQ))
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+    }
+    val vm = viewModel()
+    mountModels(vm)
+    openSttSheet()
+
+    compose.onNode(hasText("Transcribe 2 Pro") and hasText("Gratis entro i limiti della chiave")).assertExists()
+    compose.onNodeWithText("Whisper 1").assertDoesNotExist()
+    val blocked = compose.onNode(
+      hasText("Groq") and hasText("verifica la fatturazione della chiave", substring = true, ignoreCase = true),
+    ).fetchSemanticsNode()
+    assertTrue("servizio non idoneo disabilitato con freeOnly", SemanticsProperties.Disabled in blocked.config)
+  }
+}
