@@ -1,0 +1,136 @@
+package dev.pampa.pampai.feature.assistant.session
+
+import android.app.Application
+import android.text.InputType
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import androidx.compose.ui.graphics.Color
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.imelink.FluidImeLink
+import dev.antigravity.fluidengine.imelink.FluidKeyboardLook
+import dev.antigravity.fluidengine.imelink.FluidVoiceLink
+import dev.antigravity.fluidengine.imelink.FluidVoiceLinkContract
+import dev.antigravity.fluidengine.imelink.fluidNoPersonalizedLearning
+import java.io.File
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * F12.pampai.8a · «Modo Aria» (P-80, variante B «Quasi trasparente»): la riga che la tastiera si aspetta la scrive il
+ * modulo dell'engine, identica carattere per carattere a quella di riferimento; le parole della barra reggono ≥ 4,5:1
+ * sopra tutti i colori di `under` e sopra il foglio al 92 % (Samsung) su nero e su bianco, nei due temi.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AriaKeyboardLookTest {
+
+  private val context: Application = ApplicationProvider.getApplicationContext()
+
+  @Test fun lightTokenIsTheP80LineByteForByte() {
+    val token = AriaKeyboardLook.look(darkTheme = false).token()
+    assertEquals(P80_LOOK, token)
+    assertEquals(365, token.length)
+    val full = FluidKeyboardLook.privateImeOptions(AriaKeyboardLook.look(darkTheme = false), voice = true)
+    assertEquals(P80_LINE, full)
+    // La riga del documento: se qualcuno la cambia lì, la prova lo dice.
+    val doc = listOf(File("../docs/piano-4.0/richieste/P-80-modo-aria.md"), File("docs/piano-4.0/richieste/P-80-modo-aria.md"))
+      .firstOrNull { it.exists() }
+    if (doc != null) {
+      val line = doc.readLines(Charsets.UTF_8).single { it.startsWith(FluidKeyboardLook.LookTokenPrefix) }
+      assertEquals(line, full)
+      assertEquals(line.substringBefore(','), token)
+    }
+  }
+
+  @Test fun darkTokenChangesOnlyTheMode() {
+    val dark = AriaKeyboardLook.look(darkTheme = true).token()
+    assertEquals(P80_LOOK.replace(";mode:light;", ";mode:dark;"), dark)
+    assertEquals(FluidKeyboardLook.Mode.Dark, FluidKeyboardLook.read(dark).look!!.mode)
+    // Il lettore della tastiera rilegge esattamente quello che ha scritto il modulo.
+    assertEquals(AriaKeyboardLook.look(darkTheme = true), FluidKeyboardLook.read(dark).look)
+    assertTrue(FluidKeyboardLook.read(dark).ignoredKeys.isEmpty())
+  }
+
+  @Test fun inkReadsOnEveryUnderColor() {
+    for (under in AriaKeyboardLook.UnderLight) {
+      val ratio = AriaKeyboardLook.contrast(AriaKeyboardLook.InkLight, under)
+      assertTrue("chiaro su ${hex(under)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+    }
+    for (under in AriaKeyboardLook.UnderDark) {
+      val ratio = AriaKeyboardLook.contrast(AriaKeyboardLook.InkDark, under)
+      assertTrue("scuro su ${hex(under)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+    }
+    // I minimi dichiarati da P-80: 4,64:1 in chiaro e 4,79:1 in scuro.
+    assertEquals(4.64, AriaKeyboardLook.UnderLight.minOf { AriaKeyboardLook.contrast(AriaKeyboardLook.InkLight, it) }, 0.01)
+    assertEquals(4.79, AriaKeyboardLook.UnderDark.minOf { AriaKeyboardLook.contrast(AriaKeyboardLook.InkDark, it) }, 0.01)
+  }
+
+  @Test fun sheetAt92PercentReadsOverBlackAndWhite() {
+    for (dark in listOf(false, true)) {
+      val sheet = if (dark) AriaKeyboardLook.SheetDark else AriaKeyboardLook.SheetLight
+      val ink = if (dark) AriaKeyboardLook.InkDark else AriaKeyboardLook.InkLight
+      for (behind in listOf(0xFF000000, 0xFFFFFFFF)) {
+        val seen = AriaKeyboardLook.composite(sheet, AriaKeyboardLook.SheetBackingAlpha, behind)
+        val ratio = AriaKeyboardLook.contrast(ink, seen)
+        assertTrue("${if (dark) "scuro" else "chiaro"} sopra ${hex(behind)}: $ratio", ratio >= AriaKeyboardLook.MinContrast)
+      }
+    }
+  }
+
+  @Test fun sheetColorsComeFromUnderZero() {
+    assertEquals(Color(0xFFE4DFF4), AriaKeyboardLook.sheetColor(darkTheme = false))
+    assertEquals(Color(0xFF16141F), AriaKeyboardLook.sheetColor(darkTheme = true))
+    assertEquals(0.92f, AriaKeyboardLook.sheetBackingColor(darkTheme = false, opaque = false).alpha, 0.002f)
+    assertEquals(1f, AriaKeyboardLook.sheetBackingColor(darkTheme = true, opaque = true).alpha, 0f)
+    val light = AriaKeyboardLook.liveDictationColors(darkTheme = false)
+    val dark = AriaKeyboardLook.liveDictationColors(darkTheme = true)
+    assertEquals(Color(0xFF141925), light.ink)
+    assertEquals(Color(0xFF5B3FE8), light.accent)
+    assertEquals(Color(0xFFFFFFFF), dark.ink)
+    assertEquals(Color(0xFFC9BCFF), dark.accent)
+  }
+
+  @Test fun lockedHasNoLookButKeepsVoiceToken() {
+    assertNull(AriaKeyboardLook.lookFor(darkTheme = false, locked = true))
+    val link = FluidImeLink(context, AriaKeyboardLook.lookFor(darkTheme = false, locked = true), FluidVoiceLink(context, NoListener))
+    val info = textEditor()
+    link.onCreateInputConnection(info, null, View(context))
+    assertEquals(FluidVoiceLinkContract.Token, info.privateImeOptions)
+    assertFalse(info.privateImeOptions.contains(FluidKeyboardLook.LookTokenPrefix))
+  }
+
+  @Test fun temporaryChatAsksNoPersonalizedLearning() {
+    val link = FluidImeLink(context, AriaKeyboardLook.lookFor(darkTheme = false, locked = false), FluidVoiceLink(context, NoListener), noPersonalizedLearning = true)
+    val info = textEditor()
+    link.onCreateInputConnection(info, null, View(context))
+    assertTrue(info.fluidNoPersonalizedLearning())
+    assertTrue(info.imeOptions and EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING != 0)
+    assertEquals(P80_LINE, info.privateImeOptions)
+  }
+
+  private fun textEditor() = EditorInfo().apply { inputType = InputType.TYPE_CLASS_TEXT }
+
+  private fun hex(color: Long) = String.format("%08X", color)
+
+  private object NoListener : FluidVoiceLink.Listener {
+    override fun onListen() = Unit
+    override fun onStop() = Unit
+    override fun onCancel() = Unit
+  }
+
+  companion object {
+    /** La riga di riferimento di `P-80-modo-aria.md` (tema chiaro): 365 caratteri d'aspetto, poi la dettatura unica. */
+    const val P80_LOOK =
+      "dev.pampa.keyboard.look=1;id:aria;mode:light;bed:clear;under:FFE4DFF4/FF9774F2/FF5E7AF2/FF49C0B7;key:D9FFFFFF;" +
+        "fn:99B4BBD3;ink:FF141925;edge:29141925;radius:12;accent:FF6A4DF5;bar:clear;pearl:off;tools:off;top:0;seam:none;" +
+        "glow:aurora;glowBy:app;d.under:FF16141F/FF5F449A/FF3B4E9A/FF247F79;d.key:B82A2C38;d.fn:B81C1E27;d.ink:FFFFFFFF;" +
+        "d.edge:33FFFFFF;d.accent:FF7E66FF"
+    const val P80_LINE = "$P80_LOOK,dev.pampa.voice=1"
+  }
+}
