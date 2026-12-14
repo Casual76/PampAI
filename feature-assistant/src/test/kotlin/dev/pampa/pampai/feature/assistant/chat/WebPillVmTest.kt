@@ -112,4 +112,87 @@ class WebPillVmTest {
     assertFalse("una domanda vuota non parte e non vibra", runBlocking { f.vm.send("   ") })
     assertEquals(2, events.count { it == FluidHapticEvent.Confirm })
   }
+
+  /** C2 · Aprire un'altra chat o iniziare una nuova conversazione azzera la pillola «Cerca sul web». */
+  @Test fun openAndNewChatClearWebPill() {
+    val f = watched(ChatVmFixture(context))
+    f.vm.open(1L)
+    f.vm.setWebSearchNext(true)
+    assertTrue(f.vm.webSearchNext.value)
+    f.vm.open(2L)
+    assertFalse("aprire un'altra chat azzera la pillola", f.vm.webSearchNext.value)
+    f.vm.setWebSearchNext(true)
+    assertTrue(f.vm.webSearchNext.value)
+    f.vm.newConversation()
+    assertFalse("nuova chat azzera la pillola", f.vm.webSearchNext.value)
+  }
+
+  /** C7 · «Modifica e rinvia» trasmette la pillola «Cerca sul web», la spegne e vibra `Confirm`. */
+  @Test fun editAndResendUsesWebPillAndConfirms() {
+    val f = watched(ChatVmFixture(context))
+    val q1 = ChatVmFixture.question(10L, "Domanda prima", conversationId = 1L)
+    f.messages.value = listOf(q1)
+    f.vm.open(1L)
+    val events = mutableListOf<FluidHapticEvent>()
+    scope.launch { f.vm.hapticEvents.collect { events += it } }
+    f.vm.setWebSearchNext(true)
+    assertTrue(runBlocking { f.vm.editAndResend(q1, "Domanda corretta") })
+    assertTrue("editAndResend porta forceWebSearch", f.submitted.single().forceWebSearch)
+    assertFalse("e spegne la pillola", f.vm.webSearchNext.value)
+    assertEquals("Confirm anche su editAndResend", 1, events.count { it == FluidHapticEvent.Confirm })
+  }
+
+  /** C4 · Un allegato avviato prima di un cambio chat non si infila nella chat nuova se termina dopo `open`. */
+  @Test fun attachNowDropsResultAfterChatSwitch() {
+    val f = watched(ChatVmFixture(context))
+    f.vm.open(1L)
+    val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val slowFile = File(context.cacheDir, "lento-${System.nanoTime()}.txt").apply { writeText("allegato di chat 1") }
+    try {
+      // Simula cambio chat durante la sospensione IO tramite ContentProvider bloccato o avvio concorrente.
+      val uri = Uri.parse("content://pampai.prova.lento/doc")
+      SlowProvider.gate = gate
+      SlowProvider.file = slowFile
+      org.robolectric.Robolectric.setupContentProvider(SlowProvider::class.java, "pampai.prova.lento")
+      var attachedResult: Boolean? = null
+      val job = scope.launch { attachedResult = f.vm.attachNow(uri) }
+      // Aspetta che la lettura IO sia entrata nel provider prima di cambiare chat.
+      val deadline = System.currentTimeMillis() + 3_000
+      while (!SlowProvider.entered && System.currentTimeMillis() < deadline) Thread.sleep(10)
+      assertTrue("la lettura e' partita", SlowProvider.entered)
+      f.vm.open(2L)
+      gate.complete(Unit)
+      runBlocking { job.join() }
+      assertEquals("scartato dopo il cambio chat", false, attachedResult)
+      assertTrue("chat 2 resta senza allegati della chat 1", f.vm.state.value.attachments.isEmpty())
+    } finally {
+      SlowProvider.reset()
+      slowFile.delete()
+    }
+  }
+
+  class SlowProvider : android.content.ContentProvider() {
+    override fun onCreate() = true
+    override fun getType(uri: Uri) = "text/plain"
+    override fun query(
+      uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?,
+    ): android.database.Cursor = android.database.MatrixCursor(projection ?: arrayOf(android.provider.OpenableColumns.DISPLAY_NAME)).apply {
+      addRow(arrayOf("lento.txt"))
+    }
+    override fun openFile(uri: Uri, mode: String): android.os.ParcelFileDescriptor {
+      entered = true
+      runBlocking { gate?.await() }
+      return android.os.ParcelFileDescriptor.open(requireNotNull(file), android.os.ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+    override fun insert(uri: Uri, values: android.content.ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
+    override fun update(uri: Uri, values: android.content.ContentValues?, selection: String?, args: Array<out String>?) = 0
+
+    companion object {
+      @Volatile var entered = false
+      @Volatile var gate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+      @Volatile var file: File? = null
+      fun reset() { entered = false; gate = null; file = null }
+    }
+  }
 }

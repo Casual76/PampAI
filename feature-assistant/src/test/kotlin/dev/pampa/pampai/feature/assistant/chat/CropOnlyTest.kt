@@ -1,19 +1,35 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import dev.antigravity.fluidengine.editor.FluidEditorSource
 import dev.antigravity.fluidengine.editor.FluidImageEditorState
+import dev.antigravity.fluidengine.editor.FluidImageEditorStrings
+import dev.antigravity.fluidengine.editor.FluidImageEditorTags
 import dev.antigravity.fluidengine.editor.rememberFluidImageCropperState
+import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
-import java.io.ByteArrayOutputStream
+import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
+import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import java.io.File
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -24,8 +40,9 @@ import org.robolectric.annotation.GraphicsMode
 
 /**
  * F12.pampai.6c (P-06) · Il solo ritaglio di una foto allegata: lo stato di `rememberFluidImageCropperState` e' in modo
- * «solo ritaglio», e «Fine» salva in un file nuovo della cache: l'originale e i byte dell'allegato non si toccano, e quello
- * che torna e' un allegato pronto con lo stesso nome.
+ * «solo ritaglio», «Fine» salva il ritaglio senza metadati GPS e pulisce i file temporanei lasciando intatto l'originale,
+ * e dentro `SessionModalRoot` (come `PampaiRoot`) la conferma di «Annulla» dopo una modifica resta visibile e cliccabile
+ * sopra il dialogo del ritaglio (B1).
  */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -33,30 +50,97 @@ import org.robolectric.annotation.GraphicsMode
 class CropOnlyTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-  private fun jpeg(): ByteArray {
+  private fun jpegWithGps(): ByteArray {
+    val file = File(rule.activity.cacheDir, "gps-src-${System.nanoTime()}.jpg")
     val bitmap = Bitmap.createBitmap(120, 80, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF3366AA.toInt()) }
-    return ByteArrayOutputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out); out.toByteArray() }
+    file.outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.JPEG, 90, out) }
+    ExifInterface(file.absolutePath).apply {
+      setAttribute(ExifInterface.TAG_GPS_LATITUDE, "45/1,27/1,51/1")
+      setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, "N")
+      setAttribute(ExifInterface.TAG_GPS_LONGITUDE, "9/1,11/1,24/1")
+      setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, "E")
+      saveAttributes()
+    }
+    return file.readBytes().also { file.delete() }
   }
 
   @Test fun cropExportKeepsTheOriginal() {
-    val bytes = jpeg()
+    val bytes = jpegWithGps()
     val attachment = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "scontrino di prova", bytes)
     val context = rule.activity
     val source = requireNotNull(AttachmentFiles.cropSource(context, attachment.bytes))
-    val original = source.readBytes()
-    var cropper: FluidImageEditorState? = null
-    rule.setContent { cropper = rememberFluidImageCropperState(FluidEditorSource.uri(Uri.fromFile(source))) }
+    try {
+      val srcExif = ExifInterface(source.absolutePath)
+      assertTrue("sorgente con GPS vero", srcExif.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null)
+      val original = source.readBytes()
+      var cropper: FluidImageEditorState? = null
+      rule.setContent { cropper = rememberFluidImageCropperState(FluidEditorSource.uri(Uri.fromFile(source))) }
+      rule.waitForIdle()
+      val state = requireNotNull(cropper)
+      assertTrue("solo ritaglio", state.cropOnly)
+      rule.runOnIdle { state.rotateLeft() }
+      rule.waitForIdle()
+      assertTrue("modifica applicata", state.hasChanges)
+      val target = AttachmentFiles.newCropFile(context)
+      assertNotEquals("un file nuovo", source.absolutePath, target.absolutePath)
+      val cropped = runBlocking { exportCrop(state, attachment, target) }
+      assertFalse("C5: il file temporaneo di export e' ripulito", target.exists())
+      assertArrayEquals("l'originale non si tocca", original, source.readBytes())
+      assertArrayEquals("i byte dell'allegato neanche", bytes, attachment.bytes)
+      assertEquals(AttachmentKind.IMAGE, cropped.kind)
+      assertEquals("scontrino di prova", cropped.name)
+      assertTrue("il ritaglio ha byte validi", cropped.bytes.isNotEmpty())
+      assertFalse("i byte sono cambiati dopo la rotazione", original.contentEquals(cropped.bytes))
+      val decoded = requireNotNull(BitmapFactory.decodeByteArray(cropped.bytes, 0, cropped.bytes.size))
+      assertEquals("ruotata da 120x80 a 80x120", 80, decoded.width)
+      assertEquals("ruotata da 120x80 a 80x120", 120, decoded.height)
+      val checkFile = File(context.cacheDir, "gps-check-${System.nanoTime()}.jpg").apply { writeBytes(cropped.bytes) }
+      try {
+        val outExif = ExifInterface(checkFile.absolutePath)
+        assertNull("niente GPS lat nell'export", outExif.getAttribute(ExifInterface.TAG_GPS_LATITUDE))
+        assertNull("niente GPS lon nell'export", outExif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE))
+      } finally {
+        checkFile.delete()
+      }
+    } finally {
+      source.delete()
+    }
+  }
+
+  /** B1 · Dentro `SessionModalRoot`, modificare e toccare «Annulla» mostra la conferma sopra il dialogo e permette di uscire. */
+  @Test fun cropDialogCancelConfirmWorksInModalRoot() {
+    val attachment = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto-prova.jpg", jpegWithGps())
+    var open by mutableStateOf(true)
+    var croppedCount = 0
+    val strings = FluidImageEditorStrings()
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        SessionModalRoot(1L) {
+          if (open) {
+            CropDialog(
+              attachment = attachment,
+              onDismiss = { open = false },
+              onCropped = { croppedCount++; open = false },
+            )
+          }
+        }
+      }
+    }
+    rule.waitUntil(5_000) {
+      rule.onAllNodes(androidx.compose.ui.test.hasTestTag(FluidImageEditorTags.Rotate), useUnmergedTree = true)
+        .fetchSemanticsNodes().isNotEmpty()
+    }
+    rule.onNodeWithTag(FluidImageEditorTags.Rotate, useUnmergedTree = true).performClick()
     rule.waitForIdle()
-    val state = requireNotNull(cropper)
-    assertTrue("solo ritaglio", state.cropOnly)
-    val target = AttachmentFiles.newCropFile(context)
-    assertNotEquals("un file nuovo", source.absolutePath, target.absolutePath)
-    val cropped = runBlocking { exportCrop(state, attachment, target) }
-    assertTrue("il ritaglio e' salvato", target.exists() && target.length() > 0)
-    assertArrayEquals("l'originale non si tocca", original, source.readBytes())
-    assertArrayEquals("i byte dell'allegato neanche", bytes, attachment.bytes)
-    assertEquals(AttachmentKind.IMAGE, cropped.kind)
-    assertEquals("scontrino di prova", cropped.name)
-    assertArrayEquals(target.readBytes(), cropped.bytes)
+    rule.onNodeWithTag(FluidImageEditorTags.Cancel, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(500)
+    rule.waitForIdle()
+    rule.onNodeWithText(strings.discard, useUnmergedTree = true).assertIsDisplayed().performClick()
+    rule.waitForIdle()
+    assertFalse("la conferma di scarto chiude il CropDialog", open)
+    assertEquals("nessun ritaglio salvato sullo scarto", 0, croppedCount)
+    val leftover = File(rule.activity.cacheDir, "ritagli").listFiles().orEmpty()
+    assertTrue("C5: nessuna sorgente orfana in cache/ritagli: ${leftover.map { it.name }}", leftover.isEmpty())
   }
 }

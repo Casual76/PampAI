@@ -5,6 +5,7 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasSetTextAction
@@ -17,8 +18,14 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelTags
 import dev.antigravity.fluidengine.media.FluidFakeMediaSource
+import dev.antigravity.fluidengine.media.FluidMediaKind
+import dev.antigravity.fluidengine.media.FluidMediaRequest
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.chat.ComposerActionKind
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import java.io.File
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -192,5 +199,84 @@ class FieldC6cTest {
     assertTrue("una riga a riposo: ${field.height / density} dp", field.height / density < 64f)
     rule.onNode(hasSetTextAction(), useUnmergedTree = true).assertExists()
     assertNotNull(rule.onNodeWithTag(PLUS_TAG, useUnmergedTree = true).fetchSemanticsNode())
+  }
+
+  /**
+   * B2 · Dalla striscia di Gallery si possono scegliere tutte e 3 le foto (niente doppio conteggio di `maxAttachments`),
+   * la quarta si ferma, e deselezionare dalla striscia rimuove davvero l'allegato anche dal vassoio.
+   */
+  @Test fun galleryStripPicksThreeAndRemovesFromTray() {
+    val source = FluidFakeMediaSource.sample(count = 6)
+    val photos = runBlocking {
+      source.page(FluidMediaRequest(kinds = setOf(FluidMediaKind.Photo), limit = 6).query(), null, 10).items
+    }
+    assertTrue("almeno 4 foto di prova", photos.size >= 4)
+    val chatState = mutableStateOf(composerChat(1L))
+    val actions = ComposerActions(
+      attach = { uri ->
+        val item = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", uri.lastPathSegment ?: "foto.jpg", ByteArray(4) { 1 })
+        chatState.value = chatState.value.copy(attachments = chatState.value.attachments + item)
+        true
+      },
+      onRemoveAttachment = { index ->
+        chatState.value = chatState.value.copy(attachments = chatState.value.attachments.filterIndexed { i, _ -> i != index })
+      },
+    )
+    rule.setContent {
+      ComposerTestHost(chatState.value, draft, actions = actions, model = ComposerModel(), mediaSources = { listOf(source) })
+    }
+    rule.waitForIdle()
+    openPlus()
+    rule.waitUntil(3_000) {
+      rule.onAllNodes(androidx.compose.ui.test.hasTestTag(FluidAttachmentPanelTags.recent(photos[0].key)), useUnmergedTree = true)
+        .fetchSemanticsNodes().isNotEmpty()
+    }
+    fun tapPhoto(index: Int) {
+      rule.onNodeWithTag(FluidAttachmentPanelTags.recent(photos[index].key), useUnmergedTree = true).performScrollTo().performClick()
+      rule.waitForIdle()
+      rule.mainClock.advanceTimeBy(400)
+      rule.waitForIdle()
+    }
+    tapPhoto(0)
+    tapPhoto(1)
+    tapPhoto(2)
+    assertEquals("tutte e 3 le foto allegate nel vassoio", 3, chatState.value.attachments.size)
+    // Quarta foto bloccata dal tetto di 3.
+    tapPhoto(3)
+    assertEquals("la quarta resta bloccata", 3, chatState.value.attachments.size)
+    // Deselezionare la seconda foto nella striscia la toglie davvero anche dal vassoio.
+    tapPhoto(1)
+    assertEquals("deselezione sincronizzata col vassoio", 2, chatState.value.attachments.size)
+    // Ora la quarta foto torna selezionabile.
+    tapPhoto(3)
+    assertEquals("dopo la rimozione entra la quarta foto", 3, chatState.value.attachments.size)
+  }
+
+  /** C4 + C7 · Mentre un'immagine e' in volo compare `DELIVERY_TAG`, e la sua X annulla davvero la consegna. */
+  @Test fun deliveryTileShowsInFlightAndCancels() {
+    val file = File(rule.activity.cacheDir, "volo-prova.png").apply { writeBytes(ByteArray(64) { 9 }) }
+    val clipboard = rule.activity.getSystemService(ClipboardManager::class.java)
+    clipboard.setPrimaryClip(ClipData(ClipDescription("foto", arrayOf("image/png")), ClipData.Item(Uri.fromFile(file))))
+    val gate = CompletableDeferred<Boolean>()
+    var cancelled = false
+    val actions = ComposerActions(
+      attach = {
+        try {
+          gate.await()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          cancelled = true
+          throw e
+        }
+      },
+    )
+    rule.setContent { ComposerTestHost(composerChat(1L), draft, actions = actions, model = ComposerModel(), reduced = true) }
+    rule.waitForIdle()
+    rule.onNodeWithText("Incolla l'immagine", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag(DELIVERY_TAG, useUnmergedTree = true).assertExists()
+    rule.onNodeWithContentDescription("Annulla foto in arrivo", useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertTrue("la X annulla il job della consegna", cancelled)
+    rule.onNodeWithTag(DELIVERY_TAG, useUnmergedTree = true).assertDoesNotExist()
   }
 }

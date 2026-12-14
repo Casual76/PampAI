@@ -13,14 +13,20 @@ internal object AttachmentFiles {
 
   private fun authority(context: Context) = "${context.packageName}.files"
 
-  /** Un file vuoto per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
-  fun newCameraUri(context: Context): Uri {
+  /** Un file vuoto e il suo Uri per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
+  data class CameraCapture(val file: File, val uri: Uri)
+
+  /** Prepara il file temporaneo e il relativo Uri per la fotocamera. */
+  fun newCameraCapture(context: Context): CameraCapture {
     val dir = File(context.cacheDir, "camera").apply { mkdirs() }
     // Le foto di prima non servono piu': sono gia' state copiate negli allegati o scartate.
     dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 60 * 60 * 1000L }?.forEach { it.delete() }
     val file = File(dir, "foto-${System.currentTimeMillis()}.jpg")
-    return FileProvider.getUriForFile(context, authority(context), file)
+    return CameraCapture(file, FileProvider.getUriForFile(context, authority(context), file))
   }
+
+  /** Un file vuoto per la fotocamera, in cache: l'app che scatta ci scrive la foto intera. */
+  fun newCameraUri(context: Context): Uri = newCameraCapture(context).uri
 
   /**
    * F12.pampai.6c (P-06) · La foto allegata da ritagliare, scritta in cache cosi' com'e' (i byte gia' pronti per il modello):

@@ -29,6 +29,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -36,6 +38,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -88,6 +91,7 @@ import dev.antigravity.fluidengine.aiui.chat.rememberFluidListeningGlow
 import dev.antigravity.fluidengine.editor.FluidEditorSource
 import dev.antigravity.fluidengine.editor.FluidImageEditor
 import dev.antigravity.fluidengine.editor.FluidImageEditorState
+import dev.antigravity.fluidengine.editor.FluidImageEditorStrings
 import dev.antigravity.fluidengine.editor.rememberFluidImageCropperState
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelHost
 import dev.antigravity.fluidengine.media.FluidAttachmentPanelState
@@ -99,23 +103,34 @@ import dev.antigravity.fluidengine.media.rememberFluidAttachmentPanelState
 import dev.antigravity.fluidengine.scan.FluidScanDocumentContract
 import dev.antigravity.fluidengine.scan.FluidScanOutput
 import dev.antigravity.fluidengine.scan.FluidScanRequest
+import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
+import dev.antigravity.fluidengine.ui.fluid.FluidBackHandler
+import dev.antigravity.fluidengine.ui.fluid.FluidConfirmationDialog
 import dev.antigravity.fluidengine.ui.fluid.FluidGlassIconButton
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalHost
 import dev.antigravity.fluidengine.ui.fluid.FluidMotion
 import dev.antigravity.fluidengine.ui.fluid.FluidPasteButton
 import dev.antigravity.fluidengine.ui.fluid.FluidPasteKind
 import dev.antigravity.fluidengine.ui.fluid.FluidPasted
 import dev.antigravity.fluidengine.ui.fluid.FluidScreenDefaults
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
+import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.composer.FluidComposerAttachment
 import dev.antigravity.fluidengine.ui.fluid.composer.FluidComposerAttachmentStyle
+import dev.antigravity.fluidengine.ui.fluid.fluidGlassModalObscured
+import dev.antigravity.fluidengine.ui.fluid.fluidLanguage
+import dev.antigravity.fluidengine.ui.fluid.glassBackdropSource
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidPasteOffer
+import dev.antigravity.fluidengine.ui.fluid.rememberGlassBackdrop
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.chat.ComposerActionKind
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -288,8 +303,17 @@ internal class ChatPlus internal constructor(
   private val scope: CoroutineScope,
   private val attachNow: State<suspend (Uri) -> Boolean>,
 ) {
+  private class PendingRemoteLink(val key: String, var cancelled: Boolean = false)
+
   /** P-07: le foto che stanno arrivando (lettura, riduzione, consegna), con la miniatura che si scioglie. */
   val deliveries = mutableStateListOf<FieldDelivery>()
+
+  /** B2: le foto scelte dalla striscia di Gallery legate al loro allegato reale nel vassoio, in ordine di scelta. */
+  private val remoteLinks = mutableStateListOf<Pair<String, PendingAttachment>>()
+  private val remotePending = mutableStateListOf<String>()
+  private val pendingLink = mutableStateListOf<PendingRemoteLink>()
+  private val remoteJobs = mutableMapOf<String, Job>()
+  private var knownAttachments: List<PendingAttachment> = emptyList()
 
   /** Verifica 1 (chat, rilievo 5): Tab dal «+» aperto entra nel pannello invece di saltarlo fino alla fine. */
   val panelFocus = FocusRequester()
@@ -298,14 +322,118 @@ internal class ChatPlus internal constructor(
   internal var hosted by mutableStateOf(false)
 
   /** Allega [uri]; una foto mostra la sua consegna nel vassoio finche' non arriva l'esito. */
-  fun attach(uri: Uri) {
-    val delivery = FieldDelivery(uri, image = isImage(context, uri))
+  fun attach(uri: Uri, remoteKey: String? = null, onSettled: (() -> Unit)? = null) {
+    if (remoteKey != null && (remoteKey in remotePending || remoteLinks.any { it.first == remoteKey } ||
+        pendingLink.any { !it.cancelled && it.key == remoteKey })) return
+    val delivery = FieldDelivery(uri, image = isImage(context, uri), remoteKey = remoteKey)
+    if (remoteKey != null) remotePending += remoteKey
     if (delivery.image) deliveries += delivery
-    scope.launch {
-      val ok = runCatching { attachNow.value(uri) }.getOrDefault(false)
-      delivery.state.finish(ok)
-      if (!delivery.image) deliveries -= delivery
+    val job = scope.launch {
+      try {
+        val ok = attachNow.value(uri)
+        if (remoteKey != null) {
+          remotePending.removeAll { it == remoteKey }
+          if (ok) pendingLink += PendingRemoteLink(remoteKey)
+        }
+        delivery.state.finish(ok)
+        if (!delivery.image) deliveries -= delivery
+      } catch (e: CancellationException) {
+        if (remoteKey != null) remotePending.removeAll { it == remoteKey }
+        deliveries -= delivery
+        throw e
+      } catch (_: Exception) {
+        if (remoteKey != null) remotePending.removeAll { it == remoteKey }
+        delivery.state.finish(false)
+        if (!delivery.image) deliveries -= delivery
+      } finally {
+        if (remoteKey != null && remoteJobs[remoteKey] === delivery.job) remoteJobs.remove(remoteKey)
+        onSettled?.invoke()
+      }
     }
+    delivery.job = job
+    if (remoteKey != null) remoteJobs[remoteKey] = job
+  }
+
+  /** C4: annulla una consegna in volo toccando la sua X. */
+  fun cancelDelivery(delivery: FieldDelivery) {
+    delivery.job?.cancel()
+    deliveries -= delivery
+    delivery.remoteKey?.let { key ->
+      remoteJobs.remove(key)
+      remotePending.removeAll { it == key }
+    }
+  }
+
+  /** B2: allinea le spunte della striscia di Gallery agli allegati presenti davvero nel vassoio. */
+  fun syncAttachments(attachments: List<PendingAttachment>, onRemoveAttachment: (Int) -> Unit) {
+    remoteLinks.removeAll { (_, att) -> attachments.none { it === att } }
+    val added = attachments.filter { att ->
+      knownAttachments.none { it === att } && remoteLinks.none { it.second === att }
+    }
+    val toRemove = mutableListOf<Int>()
+    added.forEach { att ->
+      if (pendingLink.isNotEmpty()) {
+        val entry = pendingLink.removeAt(0)
+        if (entry.cancelled) {
+          val index = attachments.indexOfFirst { it === att }
+          if (index >= 0) toRemove += index
+        } else {
+          remoteLinks += entry.key to att
+        }
+      }
+    }
+    knownAttachments = attachments.toList()
+    toRemove.sortedDescending().forEach(onRemoveAttachment)
+  }
+
+  /** P-06 + B2: il ritaglio sostituisce l'allegato mantenendo la spunta della striscia sulla stessa foto. */
+  fun onAttachmentReplaced(old: PendingAttachment, replacement: PendingAttachment) {
+    val at = remoteLinks.indexOfFirst { it.second === old }
+    if (at >= 0) remoteLinks[at] = remoteLinks[at].first to replacement
+    knownAttachments = knownAttachments.map { if (it === old) replacement else it }
+  }
+
+  /** B2: le chiavi della striscia di Gallery ancora presenti nel vassoio o in arrivo. */
+  fun activeRemoteKeys(attachments: List<PendingAttachment>): List<String> = buildList {
+    remoteLinks.forEach { (key, att) -> if (attachments.any { it === att } && key !in this) add(key) }
+    remotePending.forEach { key -> if (key !in this) add(key) }
+    pendingLink.forEach { entry -> if (!entry.cancelled && entry.key !in this) add(entry.key) }
+  }
+
+  /**
+   * B2: quanti allegati puo' tenere al piu' la striscia di Gallery senza doppio conteggio: il tetto [MAX_STRIP] meno i soli
+   * allegati arrivati fuori dalla striscia (fotocamera, Photo Picker, file, scanner, incolla).
+   */
+  fun maxStripAttachments(attachments: List<PendingAttachment>): Int {
+    val linked = remoteLinks.count { (_, att) -> attachments.any { it === att } }
+    val external = (attachments.size - linked).coerceAtLeast(0)
+    return (MAX_STRIP - external).coerceAtLeast(0)
+  }
+
+  /** B2: togliere una foto dalla striscia annulla la consegna in volo o la toglie davvero dal vassoio. */
+  fun removeRemote(key: String, attachments: List<PendingAttachment>, onRemoveAttachment: (Int) -> Unit) {
+    remoteJobs.remove(key)?.cancel()
+    remotePending.removeAll { it == key }
+    deliveries.removeAll { it.remoteKey == key }
+    pendingLink.filter { it.key == key }.forEach { it.cancelled = true }
+    val linkIndex = remoteLinks.indexOfFirst { it.first == key }
+    if (linkIndex >= 0) {
+      val (_, linked) = remoteLinks.removeAt(linkIndex)
+      val at = attachments.indexOfFirst { it === linked }
+      if (at >= 0) onRemoveAttachment(at)
+    }
+  }
+
+  /** C4 + B2: cambio chat — ferma le consegne in volo e pulisce gli agganci della chat precedente. */
+  fun clear() {
+    deliveries.toList().forEach { it.job?.cancel() }
+    remoteJobs.values.toList().forEach { it.cancel() }
+    deliveries.clear()
+    remoteJobs.clear()
+    remotePending.clear()
+    pendingLink.clear()
+    remoteLinks.clear()
+    knownAttachments = emptyList()
   }
 }
 
@@ -344,39 +472,76 @@ internal fun ChatPlusHost(
 ) {
   val context = LocalContext.current
   val panel = plus.panel
-  androidx.compose.runtime.DisposableEffect(plus) {
+  DisposableEffect(plus) {
     plus.hosted = true
     onDispose { plus.hosted = false }
   }
   val chatSwitch = remember { ChatSwitch() }
   val chatKey = chatSwitch.keyFor(state.conversation?.id)
   val firstKey = remember { chatKey }
-  LaunchedEffect(chatKey) { if (chatKey != firstKey) panel.close() }
+  LaunchedEffect(chatKey) {
+    if (chatKey != firstKey) {
+      panel.close()
+      plus.clear()
+    }
+  }
+  LaunchedEffect(state.attachments) { plus.syncAttachments(state.attachments, actions.onRemoveAttachment) }
   var page by remember(chatKey) { mutableStateOf(PlusPage.Main) }
   LaunchedEffect(panel.isOpen) { if (!panel.isOpen) page = PlusPage.Main }
+  // C1: Indietro chiude il pannello del «+» sulla pagina principale; in PlusPage.Plugins il gestore piu' interno torna a Main.
+  FluidBackHandler(enabled = panel.isOpen) { panel.close() }
 
   val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris -> uris.forEach(plus::attach) }
   val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach(plus::attach) }
   // La foto intera, non l'anteprima: il file lo riempie l'app della fotocamera e poi passa dalla via degli allegati, che la
   // rimpicciolisce. Con CAMERA dichiarato (lo scanner) Android chiede il permesso anche per ACTION_IMAGE_CAPTURE.
   var cameraUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+  var cameraPath by rememberSaveable { mutableStateOf<String?>(null) }
   val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
     val uri = cameraUri
-    if (saved && uri != null) plus.attach(uri)
+    val path = cameraPath
     cameraUri = null
+    cameraPath = null
+    if (saved && uri != null) {
+      plus.attach(uri, onSettled = { path?.let { File(it).delete() } })
+    } else {
+      path?.let { File(it).delete() }
+    }
   }
   val openCamera: () -> Unit = {
-    runCatching { AttachmentFiles.newCameraUri(context).also { cameraUri = it } }.getOrNull()?.let { runCatching { cameraLauncher.launch(it) } }
+    val capture = runCatching { AttachmentFiles.newCameraCapture(context) }.getOrNull()
+    if (capture == null) {
+      actions.onNotice(CAMERA_UNAVAILABLE)
+    } else {
+      cameraUri = capture.uri
+      cameraPath = capture.file.absolutePath
+      val launched = runCatching { cameraLauncher.launch(capture.uri); true }.getOrDefault(false)
+      if (!launched) {
+        capture.file.delete()
+        cameraUri = null
+        cameraPath = null
+        actions.onNotice(CAMERA_UNAVAILABLE)
+      }
+    }
   }
   val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
     if (granted) openCamera() else actions.onNotice(CAMERA_DENIED)
   }
   val scanner = rememberLauncherForActivityResult(FluidScanDocumentContract()) { result -> result?.pdf?.let(plus::attach) }
 
-  // Le sorgenti delle altre app (Gallery): cercate la prima volta che si apre il «+», fuori dal filo principale.
+  // Le sorgenti delle altre app (Gallery): cercate la prima volta che si apre il «+», fuori dal filo principale (C3: mai
+  // fissare lista vuota su cancellazione se si richiude il «+» prima del termine).
   var remote by remember { mutableStateOf<List<FluidMediaSource>?>(null) }
   LaunchedEffect(panel.isOpen) {
-    if (panel.isOpen && remote == null) remote = runCatching { mediaSources(context) }.getOrDefault(emptyList())
+    if (panel.isOpen && remote == null) {
+      remote = try {
+        mediaSources(context)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        emptyList()
+      }
+    }
   }
 
   FluidAttachmentPanelHost(
@@ -387,7 +552,8 @@ internal fun ChatPlusHost(
         page = page,
         model = model,
         isNew = state.isNew,
-        attached = state.attachments.map { it.name },
+        attached = plus.activeRemoteKeys(state.attachments),
+        maxAttachments = plus.maxStripAttachments(state.attachments),
         remote = remote.orEmpty(),
         firstFocus = plus.panelFocus,
         onPage = { page = it },
@@ -408,10 +574,11 @@ internal fun ChatPlusHost(
           panel.close()
           runCatching { scanner.launch(FluidScanRequest(output = FluidScanOutput.Pdf)) }
         },
-        onRemoteMedia = { picked -> plus.attach(picked.uri) },
+        onRemoteMedia = { picked -> plus.attach(picked.uri, remoteKey = picked.item?.key) },
+        onRemoveRemote = { key -> plus.removeRemote(key, state.attachments, actions.onRemoveAttachment) },
         onAction = { kind ->
           when (kind) {
-            ComposerActionKind.WebSearch -> actions.onWebSearch(true)
+            ComposerActionKind.WebSearch -> actions.onWebSearch(!model.webSearch)
             else -> Unit
           }
           panel.close()
@@ -519,8 +686,8 @@ internal fun Composer(
   }
   LaunchedEffect(panel.isOpen) { if (panel.isOpen) hintVisible = false }
 
-  // P-06: la foto allegata che si sta ritagliando (la sua posizione nel vassoio).
-  var cropping by remember { mutableStateOf<Int?>(null) }
+  // P-06: la foto allegata che si sta ritagliando (la sua posizione nel vassoio, salvata alla rotazione).
+  var cropping by rememberSaveable { mutableStateOf<Int?>(null) }
 
   // Non si ignora piu' niente: con Aria al lavoro la domanda va in coda (lo decide chi riceve
   // `onSend`), e il campo si svuota solo se e' partita o in coda davvero.
@@ -617,7 +784,11 @@ internal fun Composer(
       if (pasteLink.available) FluidPasteButton(FluidPasteKind.Link, onPaste = { pasted ->
         if (pasted is FluidPasted.Link) composer.appendLink(pasted.url)
       }, label = "Incolla il link", modifier = Modifier.testTag(PASTE_LINK_TAG))
-      plus.deliveries.forEach { delivery -> DeliveryTile(delivery) { plus.deliveries -= delivery } }
+      plus.deliveries.forEach { delivery ->
+        key(delivery) {
+          DeliveryTile(delivery, onCancel = { plus.cancelDelivery(delivery) }) { plus.deliveries -= delivery }
+        }
+      }
       state.attachments.forEachIndexed { index, attachment ->
         AttachmentTile(attachment, onRemove = { actions.onRemoveAttachment(index) },
           onOpen = if (attachment.kind == AttachmentKind.IMAGE) ({ cropping = index }) else null)
@@ -685,9 +856,12 @@ internal fun Composer(
     if (attachment == null || attachment.kind != AttachmentKind.IMAGE) {
       cropping = null
     } else {
-      CropDialog(attachment, onDismiss = { cropping = null }) { cropped ->
+      CropDialog(attachment, onNotice = actions.onNotice, onDismiss = { cropping = null }) { cropped ->
         cropping = null
-        if (state.attachments.getOrNull(index) === attachment) actions.onReplaceAttachment(index, cropped)
+        if (state.attachments.getOrNull(index) === attachment) {
+          plus.onAttachmentReplaced(attachment, cropped)
+          actions.onReplaceAttachment(index, cropped)
+        }
       }
     }
   }
@@ -699,8 +873,9 @@ internal const val ACTIONS_HINT_TAG = "aria-actions-hint"
 
 /** Una foto che sta arrivando nel vassoio (P-07): un tentativo, col suo stato. */
 @Stable
-internal class FieldDelivery(val uri: Uri, val image: Boolean) {
+internal class FieldDelivery(val uri: Uri, val image: Boolean, val remoteKey: String? = null) {
   val state = FluidDeliveryThumbnailState()
+  internal var job: Job? = null
 }
 
 private fun isImage(context: Context, uri: Uri): Boolean =
@@ -709,7 +884,7 @@ private fun isImage(context: Context, uri: Uri): Boolean =
 
 /** P-07 · La foto che arriva: la sua miniatura e, sopra, la consegna dell'engine (ferma con «Riduci movimento»). */
 @Composable
-internal fun DeliveryTile(delivery: FieldDelivery, onFinished: () -> Unit) {
+internal fun DeliveryTile(delivery: FieldDelivery, onCancel: () -> Unit = {}, onFinished: () -> Unit) {
   val context = LocalContext.current
   var photo by remember(delivery) { mutableStateOf<ImageBitmap?>(null) }
   LaunchedEffect(delivery) {
@@ -722,7 +897,8 @@ internal fun DeliveryTile(delivery: FieldDelivery, onFinished: () -> Unit) {
     }
   }
   FluidComposerAttachment(
-    label = "Foto in arrivo", onRemove = {}, style = FluidComposerAttachmentStyle.Photo,
+    label = "Foto in arrivo", onRemove = onCancel, removeDescription = "Annulla foto in arrivo",
+    style = FluidComposerAttachmentStyle.Photo,
     modifier = Modifier.testTag(DELIVERY_TAG),
   ) {
     photo?.let { androidx.compose.foundation.Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
@@ -744,7 +920,7 @@ private fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, 
       label = attachment.name.take(40), onRemove = onRemove, style = FluidComposerAttachmentStyle.Photo,
       removeDescription = "Togli ${attachment.name.take(40)}",
       onOpen = onOpen, aspectRatio = ratio,
-      modifier = Modifier.testTag(ATTACHMENT_TAG).semantics { contentDescription = attachment.name.take(40) },
+      modifier = Modifier.testTag(ATTACHMENT_TAG),
     ) {
       bitmap?.let { androidx.compose.foundation.Image(it, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize()) }
     }
@@ -761,43 +937,115 @@ private fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, 
 
 /**
  * P-06 · Il solo ritaglio di una foto allegata: l'editor dell'engine con lo stato `rememberFluidImageCropperState`, a tutto
- * schermo. «Fine» salva il ritaglio in un file nuovo della cache ([exportCrop]): l'originale non si tocca, e l'allegato
- * nel vassoio diventa il ritaglio.
+ * schermo. «Fine» salva il ritaglio in un file nuovo della cache ([exportCrop]) e pulisce i file temporanei: l'originale
+ * non si tocca, e l'allegato nel vassoio diventa il ritaglio.
+ *
+ * B1: il `Dialog` e' una finestra separata sopra l'Activity, quindi ospita il proprio `FluidGlassModalHost` (fornendo
+ * `LocalFluidGlassModalHostState`) per non nascondere la conferma «Annullare le modifiche?» dietro il dialogo.
  */
 @Composable
-private fun CropDialog(attachment: PendingAttachment, onDismiss: () -> Unit, onCropped: (PendingAttachment) -> Unit) {
+internal fun CropDialog(
+  attachment: PendingAttachment,
+  onNotice: (String) -> Unit = {},
+  onDismiss: () -> Unit,
+  onCropped: (PendingAttachment) -> Unit,
+) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
-  val source = remember(attachment) { AttachmentFiles.cropSource(context, attachment.bytes) }
-  if (source == null) {
-    LaunchedEffect(Unit) { onDismiss() }
-    return
+  var source by remember(attachment) { mutableStateOf<File?>(null) }
+  LaunchedEffect(attachment) {
+    var created: File? = null
+    try {
+      created = withContext(Dispatchers.IO) { AttachmentFiles.cropSource(context, attachment.bytes) }
+      if (created != null) {
+        source = created
+      } else {
+        onNotice(CROP_OPEN_FAILED)
+        onDismiss()
+      }
+    } catch (e: CancellationException) {
+      created?.delete()
+      throw e
+    }
   }
-  Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-    val cropper = rememberFluidImageCropperState(FluidEditorSource.uri(Uri.fromFile(source)))
-    Box(Modifier.fillMaxSize().testTag(CROP_TAG)) {
-      FluidImageEditor(
-        state = cropper,
-        onCancel = onDismiss,
-        onDone = {
-          scope.launch {
-            val cropped = runCatching { exportCrop(cropper, attachment, AttachmentFiles.newCropFile(context)) }.getOrNull()
-            if (cropped != null) onCropped(cropped) else onDismiss()
-          }
-        },
-      )
+  DisposableEffect(source) {
+    val file = source
+    onDispose { file?.delete() }
+  }
+  val readySource = source ?: return
+  var cropperRef by remember(readySource) { mutableStateOf<FluidImageEditorState?>(null) }
+  var backConfirm by remember(readySource) { mutableStateOf(false) }
+  var exporting by remember(readySource) { mutableStateOf(false) }
+  val localModal = rememberFluidGlassModalHostState()
+  val strings = FluidImageEditorStrings.of(fluidLanguage())
+  Dialog(
+    onDismissRequest = {
+      if (exporting) return@Dialog
+      if (backConfirm) {
+        backConfirm = false
+        return@Dialog
+      }
+      if (localModal.isPresenting) return@Dialog
+      val current = cropperRef
+      when {
+        current != null && current.aspectPanel -> current.aspectPanel = false
+        current != null && current.hasChanges -> backConfirm = true
+        else -> onDismiss()
+      }
+    },
+    properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false, usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+  ) {
+    val localBackdrop = rememberGlassBackdrop()
+    val cropper = rememberFluidImageCropperState(FluidEditorSource.uri(Uri.fromFile(readySource)))
+    SideEffect { cropperRef = cropper }
+    CompositionLocalProvider(LocalFluidGlassModalHostState provides localModal) {
+      Box(Modifier.fillMaxSize().testTag(CROP_TAG)) {
+        Box(Modifier.fillMaxSize().fluidGlassModalObscured().glassBackdropSource(localBackdrop)) {
+          FluidImageEditor(
+            state = cropper,
+            strings = strings,
+            onCancel = { if (!exporting) onDismiss() },
+            onDone = {
+              if (exporting) return@FluidImageEditor
+              exporting = true
+              scope.launch {
+                val cropped = try {
+                  exportCrop(cropper, attachment, AttachmentFiles.newCropFile(context))
+                } catch (e: CancellationException) {
+                  throw e
+                } catch (_: Exception) {
+                  null
+                } finally {
+                  exporting = false
+                }
+                if (cropped != null) onCropped(cropped) else onNotice(CROP_EXPORT_FAILED)
+              }
+            },
+          )
+        }
+        FluidConfirmationDialog(
+          visible = backConfirm,
+          onDismissRequest = { backConfirm = false },
+          title = strings.discardTitle,
+          actions = listOf(FluidAlertAction(strings.discard, onDismiss, FluidAlertAction.Emphasis.Destructive)),
+          cancelLabel = strings.keepEditing,
+        )
+        FluidGlassModalHost(localModal, localBackdrop)
+      }
     }
   }
 }
 
 /**
  * P-06 · Il ritaglio di [attachment] fatto in [cropper], salvato in [target] (un file nuovo: l'originale e i suoi byte
- * restano come sono) e riletto come allegato pronto, con lo stesso nome.
+ * restano come sono), riletto come allegato pronto con lo stesso nome e ripulito subito dalla cache (C5).
  */
-internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: PendingAttachment, target: File): PendingAttachment {
+internal suspend fun exportCrop(cropper: FluidImageEditorState, attachment: PendingAttachment, target: File): PendingAttachment = try {
   cropper.export(target, keepLocation = false)
   val bytes = withContext(Dispatchers.IO) { target.readBytes() }
-  return PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", attachment.name, bytes)
+  PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", attachment.name, bytes)
+} finally {
+  target.delete()
 }
 
 /** Le righe del campo al massimo, con spazio: come prima del giro 2. */
@@ -916,8 +1164,11 @@ internal const val DELIVERY_TAG = "aria-delivery"
 /** L'editor del solo ritaglio (P-06). */
 internal const val CROP_TAG = "aria-crop"
 
-/** Il permesso della fotocamera negato. */
+/** Il permesso della fotocamera negato o fotocamera assente. */
 internal const val CAMERA_DENIED = "Per scattare una foto consenti la fotocamera nelle impostazioni di Android."
+internal const val CAMERA_UNAVAILABLE = "Nessuna fotocamera disponibile su questo dispositivo."
+internal const val CROP_OPEN_FAILED = "Impossibile aprire la foto da ritagliare."
+internal const val CROP_EXPORT_FAILED = "Impossibile salvare il ritaglio."
 
 /**
  * La riga della voce della chat: le parole parziali si raccolgono **qui**, non in cima alla pagina.

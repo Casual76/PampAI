@@ -18,8 +18,9 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -71,6 +72,7 @@ internal fun PlusPanel(
   model: ComposerModel,
   isNew: Boolean,
   attached: List<String>,
+  maxAttachments: Int,
   remote: List<FluidMediaSource>,
   onPage: (PlusPage) -> Unit,
   firstFocus: FocusRequester? = null,
@@ -79,6 +81,7 @@ internal fun PlusPanel(
   onFiles: () -> Unit,
   onScan: () -> Unit,
   onRemoteMedia: (FluidPickedMedia) -> Unit,
+  onRemoveRemote: (String) -> Unit,
   onAction: (ComposerActionKind) -> Unit,
   onNewChat: () -> Unit,
   onTemporary: () -> Unit,
@@ -101,16 +104,18 @@ internal fun PlusPanel(
     return
   }
   val gallery = remote.firstOrNull()
-  val sources = remember(remote) {
+  val currentOnCamera by rememberUpdatedState(onCamera)
+  val currentOnPhotos by rememberUpdatedState(onPhotos)
+  val currentOnFiles by rememberUpdatedState(onFiles)
+  val currentOnScan by rememberUpdatedState(onScan)
+  val sources = remember {
     listOf(
-      FluidAttachmentSource.camera(onCamera, label = "Fotocamera"),
-      FluidAttachmentSource.photos(onPhotos, label = "Foto"),
-      FluidAttachmentSource.files(onFiles, label = "File"),
-      FluidAttachmentSource.other(SCAN_SOURCE_ID, "Scansiona un documento", onScan, icon = Icons.Rounded.DocumentScanner),
+      FluidAttachmentSource.camera({ currentOnCamera() }, label = "Fotocamera"),
+      FluidAttachmentSource.photos({ currentOnPhotos() }, label = "Foto"),
+      FluidAttachmentSource.files({ currentOnFiles() }, label = "File"),
+      FluidAttachmentSource.other(SCAN_SOURCE_ID, "Scansiona un documento", { currentOnScan() }, icon = Icons.Rounded.DocumentScanner),
     )
   }
-  // Le foto della striscia toccate in questa apertura: il loro numero, finche' il pannello e' aperto.
-  val picked = remember { mutableStateListOf<String>() }
   Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 8.dp)
     .testTag(PLUS_PANEL_TAG).then(if (firstFocus != null) Modifier.focusRequester(firstFocus) else Modifier)) {
     Spacer(Modifier.height(6.dp))
@@ -118,17 +123,14 @@ internal fun PlusPanel(
     FluidAttachmentPanel(
       recents = gallery,
       sources = sources,
-      attached = picked,
-      onAttach = { media ->
-        media.item?.key?.let { if (it !in picked) picked += it }
-        onRemoteMedia(media)
-      },
-      onRemove = { key -> picked -= key },
+      attached = attached,
+      onAttach = onRemoteMedia,
+      onRemove = onRemoveRemote,
       // La riga di sistema la conta la colonna intera, sotto le azioni.
       modifier = Modifier.fillMaxWidth().height(attachmentsHeight(gallery != null, sources.size))
         .consumeWindowInsets(WindowInsets.navigationBars),
       request = FluidMediaRequest(kinds = setOf(FluidMediaKind.Photo), limit = MAX_STRIP),
-      maxAttachments = (MAX_STRIP - attached.size).coerceAtLeast(0),
+      maxAttachments = maxAttachments,
     )
     MenuSectionLabelHeading(WHAT_TO_DO_LABEL)
     Column(Modifier.fillMaxWidth().testTag(WHAT_TO_DO_TAG)) {
@@ -158,7 +160,7 @@ internal fun PlusPanel(
 internal const val SCAN_SOURCE_ID = "scanner"
 
 /** Quante foto al piu' dalla striscia, come dal selettore delle foto. */
-private const val MAX_STRIP = 3
+internal const val MAX_STRIP = 3
 
 @Composable
 private fun MenuSectionLabelHeading(title: String) {

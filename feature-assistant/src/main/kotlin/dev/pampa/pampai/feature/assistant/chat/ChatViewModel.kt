@@ -1578,6 +1578,8 @@ class ChatViewModel @Inject constructor(
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
+    deepNext.value = false
+    webSearchNext.value = false
   }
 
   internal val handoffDraft = MutableStateFlow<String?>(null)
@@ -1916,11 +1918,14 @@ class ChatViewModel @Inject constructor(
    * campo lo usa per chiudere la consegna animata della foto con il suo esito.
    */
   suspend fun attachNow(uri: Uri): Boolean {
+    val epoch = composerEpoch.value
+    val chatId = runtime.activeConversationId.value
     if (pendingAttachments.value.size >= MAX_ATTACHMENTS) {
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio.")
       return false
     }
     val attachment = withContext(Dispatchers.IO) { load(uri) } ?: return false
+    if (epoch != composerEpoch.value || (chatId != null && runtime.activeConversationId.value != chatId)) return false
     if (pendingAttachments.value.size >= MAX_ATTACHMENTS) return false
     pendingAttachments.value = (pendingAttachments.value + attachment).take(MAX_ATTACHMENTS)
     return true

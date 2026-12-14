@@ -21,7 +21,8 @@
 | `80897704` | 5 · C10 del campo | `Confirm` in `send`/`editAndResend`, `FieldRise` (la bolla che sale con `FluidMotion.standard()`), prove |
 | `a1276237` | report | la prima versione di questo report |
 | `e3e4ce10` | «ibrido pulito» | il composer aria-minimale con le novita' della .6c innestate, `ChatPlus`/`ChatPlusHost`, le prove della .6b ripristinate e quelle del pannello sulla pagina vera; via `ComposerShim.kt` |
-| (questo) | report | `docs/piano-4.0/F6c-report.md` aggiornato |
+| `116e2c70` | report | `docs/piano-4.0/F6c-report.md` aggiornato per «ibrido pulito» |
+| (questo) | correzioni giro 1 | chiusi B1 (`CropDialog` con `FluidGlassModalHost` locale), B2 (conteggio `maxAttachments` e deselezione sincronizzata di Gallery), C1–C7 (`FluidBackHandler` su `+`, reset `webSearchNext` su `openConversation`, `CancellationException` in `mediaSources`, `composerEpoch`/`key`/X annullabile su P-07, pulizia file cache/camera + guardia «Fine», `KEYBOARD_ITEM_KEY` con `windowInsetsPadding`, `FieldRise` su cancellazione preflight) + 6 nuove prove mirate |
 
 ## 2. I file
 
@@ -93,7 +94,7 @@ riprovato in `ForceWebSearchTest`).
   fondo (`consumeWindowInsets` di quanto riserva). Il composer e la pillola ↓ li rispettano gia' (`navigationBarsPadding`,
   `imePadding`, `ariaBottomClearance` scendono a zero): il composer si posa **8 dp sopra il pannello** (il suo margine,
   come sopra la tastiera) e la pillola ↓ resta alla stessa distanza dal composer. L'item della tastiera
-  (`windowInsetsBottomHeight(ime − barra)`) scende anch'esso a zero. L'unica cosa che contava due volte era il margine della
+  (`windowInsetsPadding(ime − barra, Bottom)`) rispetta gli inset consumati e scende anch'esso a zero. L'unica cosa che contava due volte era il margine della
   lista: `FluidScreenDefaults.bottomContentPadding` somma la barra di sistema senza guardare cosa e' consumato. La
   `ChatRoute` legge gli inset consumati (`onConsumedWindowInsetsChanged`) e toglie da `extraBottomPadding` la parte della
   barra coperta dal pannello (`panelOverNavigation`, in un `derivedStateOf`: la molla ricompone la pagina solo nei pochi
@@ -214,9 +215,9 @@ vetro separato; il composer di oggi li ha. Il passaggio si rifa' quando le quatt
    quota della tastiera si impara quando due letture uguali di `ime` si susseguono, ma `snapshotFlow` non ripete i valori
    uguali: il pannello sembra usare l'altezza di serie, o quella della tastiera aperta al momento del tocco. Da guardare nel
    collaudo; se si conferma, e' una richiesta all'engine.
-2. **La striscia di Gallery:** i numeri delle foto toccate valgono per l'apertura del pannello; toglierne una dalla striscia
-   non toglie l'allegato (si toglie dal vassoio). Senza una sorgente di altre app la striscia non c'e' (niente
-   `READ_MEDIA_IMAGES`).
+2. **La striscia di Gallery:** le foto toccate sono legate agli allegati nel vassoio (fino a 3 allegati complessivi senza
+   doppio conteggio): toglierne una dalla striscia la toglie anche dal vassoio e viceversa. Senza una sorgente di altre app
+   la striscia non c'e' (niente `READ_MEDIA_IMAGES`).
 3. **P-07:** la miniatura che arriva e l'allegato pronto stanno insieme per il tempo dell'uscita dell'effetto.
 4. **Il raggio di 32 dp (P-71)** era del menu di vetro del «+»: il pannello di `engine-media` ha la sua forma.
 5. **Tab:** dal «+» aperto si entra nel pannello; Maiusc+Tab segue l'ordine normale.

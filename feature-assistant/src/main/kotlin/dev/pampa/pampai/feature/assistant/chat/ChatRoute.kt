@@ -4,7 +4,6 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.foundation.layout.exclude
-import androidx.compose.foundation.layout.windowInsetsBottomHeight
 import androidx.compose.ui.platform.testTag
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.FluidTopVeilWithIme
@@ -443,20 +442,27 @@ fun ChatRoute(
         // C10 · La bolla di questa domanda (o quella in coda, con Aria al lavoro) salira' dal campo.
         val now = viewModel.state.value
         rise.arm(now.messages.filter { it.role == MessageRole.USER }.mapTo(HashSet()) { it.id }, if (now.anyBusy) now.queued.size else null)
-        when {
-          edit == null -> {
-            val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
-            viewModel.send(text, source, onStarted = { currentRevealTurn(key) })
+        val accepted = try {
+          when {
+            edit == null -> {
+              val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
+              viewModel.send(text, source, onStarted = { currentRevealTurn(key) })
+            }
+            target != null -> {
+              val key = turnKey(target.parentId)
+              viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
+            }
+            else -> {
+              android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
+              false
+            }
           }
-          target != null -> {
-            val key = turnKey(target.parentId)
-            viewModel.editAndResend(target, text, onStarted = { currentRevealTurn(key) })
-          }
-          else -> {
-            android.widget.Toast.makeText(context, "Messaggio non disponibile. La bozza è rimasta nel campo.", android.widget.Toast.LENGTH_SHORT).show()
-            false
-          }
-        }.also { accepted -> if (!accepted) rise.disarm() }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+          rise.disarm()
+          throw e
+        }
+        if (!accepted) rise.disarm()
+        accepted
       },
       onStop = viewModel::cancel,
       onVoice = { viewModel.startVoice(hasComposerText = composer.text.isNotBlank()) },
@@ -756,7 +762,7 @@ fun ChatRoute(
         // e il seguito insegue il fondo che si allontana quando la tastiera sale. F12.pampai.6c: col pannello del «+» aperto
         // l'host ha consumato la tastiera, e l'item resta a zero.
         item(key = KEYBOARD_ITEM_KEY) {
-          Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.ime.exclude(WindowInsets.navigationBars)))
+          Spacer(Modifier.windowInsetsPadding(WindowInsets.ime.exclude(WindowInsets.navigationBars).only(WindowInsetsSides.Bottom)))
         }
       }
     }

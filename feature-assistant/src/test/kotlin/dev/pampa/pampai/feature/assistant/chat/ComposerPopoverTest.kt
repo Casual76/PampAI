@@ -234,6 +234,21 @@ class ComposerPopoverTest {
     assertPageVisible()
   }
 
+  /** C1 · Premere Indietro di sistema sul pannello del «+» (pagina principale) chiude il pannello senza uscire dalla chat. */
+  @Test fun backClosesPlusPanelOnMainPage() {
+    show()
+    rule.onNodeWithContentDescription(PLUS_LABEL).performClick()
+    rule.waitForIdle()
+    rule.mainClock.advanceTimeBy(600)
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertIsDisplayed()
+    back()
+    rule.mainClock.advanceTimeBy(600)
+    rule.waitForIdle()
+    rule.onNodeWithTag(PLUS_PANEL_TAG).assertDoesNotExist()
+    assertPageVisible()
+  }
+
   /** Testo al 200 % e «Riduci movimento»: il pannello del «+» e quello del contesto scorrono fino in fondo. */
   @Test fun reducedLargePanelsRemainScrollable() {
     show(scale = 2f, reduced = true)
