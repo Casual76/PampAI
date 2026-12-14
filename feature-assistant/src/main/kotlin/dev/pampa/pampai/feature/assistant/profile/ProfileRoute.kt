@@ -33,7 +33,9 @@ internal fun ProfileRoute(page: ProfilePage, onBack: () -> Unit, onOpen: (Profil
 @Composable
 internal fun ProfileScreen(state: ProfileState, onBack: () -> Unit, onOpen: (ProfilePage) -> Unit,
   onMemory: () -> Unit, onDetail: (String) -> Unit, onRetry: () -> Unit = {}, onReminders: () -> Unit = {}) {
-  ProfileScaffold("Il tuo profilo", "Quello che hai detto, i fatti delle app e le deduzioni di Aria.", onBack) {
+  // F12.pampai.20a · «Il tuo profilo» non c'e' piu' (i suoi fatti sono gia' ricordi): la pagina resta per le fonti, gli
+  // aggiornamenti e le esclusioni della ricerca, sotto «App e dispositivo» nelle impostazioni.
+  ProfileScaffold(dev.pampa.pampai.feature.assistant.settings.SOURCES_TITLE, "Le fonti che Aria può leggere, gli aggiornamenti e cosa resta escluso.", onBack) {
     state.vaultProblem?.let { problem ->
       item(key = "vault-problem") {
         FluidInlineMessage(title = "Memoria in sola lettura", message = problem.message, tone = FluidTone.Warning, glass = true)

@@ -188,10 +188,13 @@ internal fun AnswerCard(
   onAnswer: (String, Boolean) -> Unit,
   onOpen: () -> Unit,
   tip: (@Composable () -> Unit)?,
+  /** F12.pampai.20a · «Annulla» e «Personalità» della card «Ho cambiato la mia personalità», che conta come le altre. */
+  onUndoPersonality: (String) -> Unit = {},
+  onOpenPersonality: () -> Unit = {},
 ) {
   when {
-    notices.size >= 2 -> MemoryChangesCard(messageId, notices, onUndo, onAnswer, onOpen)
-    notices.isNotEmpty() -> MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen)
+    notices.size >= 2 -> MemoryChangesCard(messageId, notices, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
+    notices.isNotEmpty() -> MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
     else -> tip?.invoke()
   }
 }
@@ -210,6 +213,8 @@ private fun MemoryChangesCard(
   onUndo: (String) -> Unit,
   onAnswer: (String, Boolean) -> Unit,
   onOpen: () -> Unit,
+  onUndoPersonality: (String) -> Unit,
+  onOpenPersonality: () -> Unit,
 ) {
   var open by rememberSaveable(messageId) { mutableStateOf(false) }
   val label = memoryChangesLabel(notices)
@@ -241,7 +246,10 @@ private fun MemoryChangesCard(
         .testTag(MEMORY_CHANGES_SHEET_TAG),
     ) {
       // DC-1: chiude il foglio prima di aprire «Ricordi», se no il foglio (sopra FluidNavHost) resta aperto sopra la nuova pagina.
-      MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen = { open = false; onOpen() })
+      MemoryNoticeCards(
+        messageId, notices, onUndo, onAnswer, onOpen = { open = false; onOpen() },
+        onUndoPersonality = onUndoPersonality, onOpenPersonality = { open = false; onOpenPersonality() },
+      )
     }
   }
 }

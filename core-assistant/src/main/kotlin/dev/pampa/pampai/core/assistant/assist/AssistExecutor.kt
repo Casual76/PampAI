@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist
 
+import dev.pampa.pampai.core.assistant.personality.AriaPersonalityResources
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLast
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatTurn
@@ -1187,7 +1188,7 @@ class AssistExecutor internal constructor(
     override fun toString(): String = "ConfirmedOperations(${titles.size})"
   }
 
-  private fun systemPrompt(
+  internal fun systemPrompt(
     call: AiAssistCall,
     turn: AiAssistPrompt,
     language: String,
@@ -1208,8 +1209,12 @@ class AssistExecutor internal constructor(
       call.chat?.origin == AiAssistChatTurn.OriginPampai -> RULES_HEAD_PAMPAI
       else -> RULES_HEAD
     }
+    // F12.pampai.20a: solo la base corta di Aria (`aria/base-app.md`, al piu' 80 gettoni) prima delle regole PA-21; mai
+    // `soul.md` qui, e mai negli strumenti di scrittura della tastiera (il ramo sopra). La frase «Sei Aria…» delle regole
+    // la dice gia' la base corta.
+    append(AriaPersonalityResources.externalAppBasePrompt()).append("\n\n")
     // F12.pampai.4d: con le scritture confermate dell'app che chiede la regola degli strumenti dice che partono solo col sì.
-    append(head).append(if (confirmedWrites) RULES_BODY_CONFIRMED else RULES_BODY)
+    append(head.removePrefix(RULES_IDENTITY)).append(if (confirmedWrites) RULES_BODY_CONFIRMED else RULES_BODY)
     // AI-52: Pampa Mail, niente contenuti remoti e nessun destinatario preso da una mail senza il sì.
     if (AssistToolTable.isMailCaller(call.caller.packageName)) append(' ').append(RULES_MAIL)
     call.chat?.let { chat ->
@@ -1392,6 +1397,9 @@ class AssistExecutor internal constructor(
      * dichiarati, nessuna finestra di spesa, un contesto mancante) sono un guasto: `failed`.
      */
     private val LIMIT_REASONS = setOf("CAP_EXCEEDED", "MONEY_CAP_EXCEEDED", "UNKNOWN_PRIOR_TOKENS", "UNKNOWN_PRIOR_MONEY", "COOLDOWN")
+
+    /** F12.pampai.20a · L'inizio comune delle regole: con la base corta davanti non si ripete. */
+    private const val RULES_IDENTITY = "Sei Aria, l'assistente di PampAI. "
 
     private const val RULES_HEAD =
       "Sei Aria, l'assistente di PampAI. Questa domanda arriva da un'altra app del telefono, non dalla chat di PampAI: "

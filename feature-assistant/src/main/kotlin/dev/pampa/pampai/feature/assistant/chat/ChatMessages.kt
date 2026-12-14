@@ -520,6 +520,8 @@ internal fun AssistantMessage(
         onAnswer = { noticeId, accept -> actions.onAnswerMemory(message.id, noticeId, accept) },
         onOpen = actions.onOpenMemory,
         tip = tip,
+        onUndoPersonality = { noticeId -> actions.onUndoPersonality(message.id, noticeId) },
+        onOpenPersonality = actions.onOpenPersonality,
       )
       val followUps = if (isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled) {
         message.followUps
@@ -562,6 +564,8 @@ internal fun MemoryNoticeCards(
   onUndo: (String) -> Unit,
   onAnswer: (String, Boolean) -> Unit,
   onOpen: () -> Unit,
+  onUndoPersonality: (String) -> Unit = {},
+  onOpenPersonality: () -> Unit = {},
 ) {
   if (notices.isEmpty()) return
   val strings = FluidMemoryStrings.of(fluidLanguage())
@@ -571,14 +575,18 @@ internal fun MemoryNoticeCards(
   ) {
     notices.forEach { item ->
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FluidMemoryNoticeCard(
+        // F12.pampai.20a · La card «Ho cambiato la mia personalità» sta nella stessa colonna dei ricordi (Room v15).
+        if (item.isPersonality) {
+          PersonalityNoticeCard(item, onUndo = { onUndoPersonality(item.id) }, onOpen = onOpenPersonality)
+        } else FluidMemoryNoticeCard(
           notice = item.toNotice(),
           onUndo = { onUndo(item.id) },
           strings = strings,
           onOpen = onOpen,
           onAnswer = { accept -> onAnswer(item.id, accept) },
         )
-        item.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
+        // Le card della personalità mostrano già `statusNote` dentro la card (anche nel foglio e nel pop-up).
+        if (!item.isPersonality) item.statusNote?.takeIf { it.isNotBlank() }?.let { note ->
           Text(
             text = note,
             style = MaterialTheme.typography.bodySmall,

@@ -97,7 +97,7 @@ class NavigationInputTest {
         composable(Routes.SettingsWithSection,
           arguments = listOf(navArgument("section") { type = NavType.StringType; nullable = true; defaultValue = null })) { entry ->
           SettingsPageContent(SettingsPage.fromSection(entry.arguments?.getString("section")),
-            onBack = { nav.backFromSettings() }, onOpenSection = nav::openSettingsSection, onOpenMemory = {}, onOpenUsage = {})
+            onBack = { nav.backFromSettings() }, onOpenSection = nav::openSettingsSection, onOpenPersonality = {}, onOpenUsage = {})
         }
       }
     } }

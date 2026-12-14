@@ -42,6 +42,9 @@ import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
+import dev.pampa.pampai.core.assistant.personality.PersonalityUndoResult
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
 import dev.pampa.pampai.feature.assistant.memory.MemoryFeedback
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
@@ -206,6 +209,9 @@ private data class ComposerInputs(
   val queued: List<QueuedQuestion>,
 )
 
+/** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
+internal const val PERSONALITY_UNDO_GONE = "Questo cambio non c'è più nella cronologia: puoi tornare a una versione dalla pagina."
+
 /**
  * La chat con Aria: la conversazione attiva (quella del runtime), i suoi messaggi e la telemetria,
  * lo stato vivo mentre risponde, gli allegati in attesa, l'anello del contesto. Con la
@@ -228,6 +234,8 @@ class ChatViewModel @Inject constructor(
   private val registryHolder: RegistryHolder,
   remote: RemoteSwitches,
   private val savedStateHandle: SavedStateHandle,
+  /** F12.pampai.20a · La cassaforte della personalita', per «Annulla» sulla card «Ho cambiato la mia personalità». */
+  private val personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
 ) : ViewModel() {
 
   internal constructor(
@@ -243,10 +251,11 @@ class ChatViewModel @Inject constructor(
     pampaiSettings: PampaiSettingsStore,
     registryHolder: RegistryHolder,
     remote: RemoteSwitches,
+    personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
   ) : this(
     context, conversations, memory, runtime, engine, reader,
     settingsStore, keyStore, catalogs, pampaiSettings, registryHolder, remote,
-    SavedStateHandle(),
+    SavedStateHandle(), personality,
   )
 
   /** Il file di controllo remoto: kill switch e aggiornamenti, per il banner in cima alla chat. */
@@ -444,6 +453,8 @@ class ChatViewModel @Inject constructor(
     private val durable = memories != null && memory.currentVaultProblem() == null
 
     fun sync(persisted: PersistedMemoryNotice): PersistedMemoryNotice {
+      // N6: le card della personalità vivono nella cassaforte dedicata, non nel book della memoria.
+      if (persisted.isPersonality) return persisted
       byId[persisted.id]?.let { return PersistedMemoryNotice.from(it, persisted.statusNote) }
       if (!durable) return persisted
       val notice = persisted.toNotice()
@@ -1492,6 +1503,28 @@ class ChatViewModel @Inject constructor(
         conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = MemoryFeedback.UNDO_EXPIRED) }
       }
       notices.tryEmit(MemoryFeedback.UNDO_EXPIRED)
+    }
+  }
+
+  /**
+   * F12.pampai.20a · «Annulla» sulla card «Ho cambiato la mia personalità»: torna alla versione di prima di `soul.md` e
+   * aggiorna la card salvata in `messages.memoryNoticesJson` (Room v15). Se il cambio e' gia' stato annullato o superato,
+   * la card lo dice e perde il tasto.
+   */
+  fun undoPersonalityNotice(messageId: Long, noticeId: String) = viewModelScope.launch {
+    val notice = runCatching { conversations.message(messageId) }.getOrNull()?.memoryNotices?.firstOrNull { it.id == noticeId }
+    val versionId = notice?.personalityVersionId ?: return@launch
+    when (val result = personality.undoChange(versionId, wallClock())) {
+      is PersonalityUndoResult.Undone, PersonalityUndoResult.AlreadyUndone -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(undone = true, statusNote = null) }
+      }
+      is PersonalityUndoResult.Stale -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = result.message) }
+      }
+      PersonalityUndoResult.NotFound -> runCatching {
+        conversations.updateMemoryNotice(messageId, noticeId) { it.copy(stale = true, statusNote = PERSONALITY_UNDO_GONE) }
+      }
+      is PersonalityUndoResult.Refused -> notices.tryEmit(result.message)
     }
   }
 

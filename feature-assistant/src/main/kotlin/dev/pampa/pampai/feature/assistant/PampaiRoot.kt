@@ -75,6 +75,7 @@ import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import dev.pampa.pampai.feature.assistant.memory.MemoryRoute
 import dev.pampa.pampai.feature.assistant.memory.RemindersRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfileRoute
+import dev.pampa.pampai.feature.assistant.personality.PersonalityRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
@@ -96,7 +97,10 @@ internal object Routes {
   const val Settings = "settings"
   const val Memory = "memory"
   const val Reminders = "reminders"
+  /** Le fonti, gli aggiornamenti e le esclusioni della ricerca («Fonti e apprendimento», era «Il tuo profilo»). */
   const val Profile = "profile"
+  /** F12.pampai.20a · «La personalità di Aria», sotto «Aria e tu». */
+  const val Personality = "personality"
   const val FromApps = "from-apps"
   const val AssistApps = "assist-apps"
 
@@ -277,7 +281,7 @@ fun PampaiRoot(
                 onNewChat = { finish(chat::newConversation) },
                 onSettings = { navController.navigate(Routes.Settings) },
                 onUsage = { navController.navigate(Routes.Usage) },
-                onMemory = { navController.navigate(Routes.Profile) },
+                onPersonality = { navController.navigate(Routes.Personality) },
                 onMemoryPage = { navController.navigate(Routes.Memory) },
                 onReminders = { navController.navigate(Routes.Reminders) },
                 onFromApps = { assistEntryApp = null; navController.navigate(Routes.FromApps) },
@@ -287,6 +291,7 @@ fun PampaiRoot(
             composable(Routes.Consent) { ConsentRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Usage) { UsageRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Memory) { MemoryRoute(onBack = { navController.popBackStack() }) }
+            composable(Routes.Personality) { PersonalityRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Reminders) { RemindersRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.FromApps) {
               FromAppsRoute(
@@ -329,7 +334,8 @@ fun PampaiRoot(
                 },
                 onOpenConsent = { navController.navigate(Routes.Consent) },
                 onOpenUsage = { navController.navigate(Routes.Usage) },
-                onOpenMemory = { navController.navigate(Routes.Profile) },
+                onOpenPersonality = { navController.navigate(Routes.Personality) },
+                onOpenSources = { navController.navigate(Routes.Profile) },
                 onOpenMemoryPage = { navController.navigate(Routes.Memory) },
                 onOpenReminders = { navController.navigate(Routes.Reminders) },
                 onOpenAssistApps = { navController.navigate(Routes.AssistApps) },
@@ -352,7 +358,7 @@ fun PampaiRoot(
           onNewChat = { homeDrawer?.newChat?.invoke() },
           onOpenSettings = { navController.navigate(Routes.Settings) },
           onOpenUsage = { navController.navigate(Routes.Usage) },
-          onOpenMemory = { navController.navigate(Routes.Profile) },
+          onOpenPersonality = { navController.navigate(Routes.Personality) },
           onOpenMemoryPage = { navController.navigate(Routes.Memory) },
           onOpenReminders = { navController.navigate(Routes.Reminders) },
           onOpenFromApps = {
@@ -503,6 +509,7 @@ private fun Home(
       AriaChips.SETTINGS -> when (chip.value) {
         "assistente" -> AssistantRole.openSettings(context)
         "consumi" -> navController.navigate(Routes.Usage)
+        "personalita" -> navController.navigate(Routes.Personality)
         else -> navController.openSettingsSection(chip.value)
       }
       AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?") } }
@@ -525,6 +532,7 @@ private fun Home(
     onOpenSettings = { navController.openSettingsSection("chiavi") },
     onOpenConsent = { navController.navigate(Routes.Consent) },
     onOpenMemory = { navController.navigate(Routes.Memory) },
+    onOpenPersonality = { navController.navigate(Routes.Personality) },
     onOpenKeys = { navController.openSettingsSection("chiavi") },
     onOpenModels = { navController.openSettingsSection("modelli") },
     // Sul telefono «Conversazioni» e' una pagina: la chat ci va dietro come dietro al cassetto, e il riprovo aspetta.
@@ -564,8 +572,17 @@ private fun ConsentRoute(onBack: () -> Unit, viewModel: AssistantSettingsViewMod
   }
 }
 
-/** Un collegamento esterno passa dall'indice. Dentro le impostazioni ogni livello conserva il proprio ritorno. */
+/**
+ * Un collegamento esterno passa dall'indice. Dentro le impostazioni ogni livello conserva il proprio ritorno.
+ * C5: le pagine dedicate raggiungibili da chip o pop-up («personalita», «consumi», «ricordi», «fonti») aprono la loro rotta.
+ */
 internal fun NavHostController.openSettingsSection(section: String?) {
+  when (section) {
+    "personalita" -> { navigate(Routes.Personality); return }
+    "consumi" -> { navigate(Routes.Usage); return }
+    "ricordi" -> { navigate(Routes.Memory); return }
+    "fonti" -> { navigate(Routes.Profile); return }
+  }
   val target = SettingsPage.fromSection(section)
   if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
   val current = currentBackStackEntry?.arguments?.getString("section")

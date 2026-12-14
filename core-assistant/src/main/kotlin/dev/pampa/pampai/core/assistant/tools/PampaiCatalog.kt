@@ -9,7 +9,7 @@ import dev.antigravity.fluidengine.ai.tools.AiToolGroup
  * costruite a runtime dal loro catalogo (`RemoteCategory`), non da qui.
  */
 enum class PampaiCategory(override val id: String, override val label: String, override val hint: String) : AiToolCategory {
-  ARIA("aria", "Aria", "la memoria di Aria (cose da ricordare), le conversazioni passate, le impostazioni di PampAI, cosa sa fare"),
+  ARIA("aria", "Aria", "la memoria di Aria (cose da ricordare), la sua personalita', le conversazioni passate, le impostazioni di PampAI, cosa sa fare"),
   DISPOSITIVO("dispositivo", "Dispositivo", "il telefono: sveglie, timer, promemoria, calendario, contatti e chiamate, messaggi, email, notifiche, torcia, volume, luminosita', non disturbare, aprire app e link, batteria, posizione"),
   WEB("web", "Web", "il web e la conoscenza: ricerca, lettura di pagine, Wikipedia, definizioni; calcoli, conversioni di unita', valute, fusi orari, date"),
   SCHERMO("schermo", "Schermo", "cosa c'e' sullo schermo del telefono adesso: il testo e lo screenshot dell'app in primo piano"),
@@ -27,7 +27,7 @@ enum class PampaiGroup(
   override val category: PampaiCategory,
   override val loadsWithCategory: Boolean = false,
 ) : AiToolGroup {
-  ARIA("aria", "aria", "ricorda e dimentica fatti, cerca nelle conversazioni passate, impostazioni di PampAI, consumi, app collegate, aiuto", PampaiCategory.ARIA, loadsWithCategory = true),
+  ARIA("aria", "aria", "ricorda e dimentica fatti, la personalita' di Aria, cerca nelle conversazioni passate, impostazioni di PampAI, consumi, app collegate, aiuto", PampaiCategory.ARIA, loadsWithCategory = true),
 
   OROLOGIO("orologio", "clock", "sveglie e timer dell'app Orologio", PampaiCategory.DISPOSITIVO),
   PROMEMORIA("promemoria", "reminders", "promemoria di PampAI con notifica a un'ora, anche ricorrenti", PampaiCategory.DISPOSITIVO),

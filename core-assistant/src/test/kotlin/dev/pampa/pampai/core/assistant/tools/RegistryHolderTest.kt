@@ -54,8 +54,10 @@ class RegistryHolderTest {
   fun localCatalogHasAllCategoriesAndNoRemoteRules() {
     val holder = RegistryHolder()
     val mounted = holder.catalog.value
-    // 72 tool locali: aria 8, calcolo 4, web 5, schermo 4, dispositivo 36, musica 15.
-    assertEquals(72, mounted.registry.tools.size)
+    // 73 tool locali: aria 9 (F12.pampai.20a: con `aggiorna_personalita`), calcolo 4, web 5, schermo 4, dispositivo 36,
+    // musica 15.
+    assertEquals(73, mounted.registry.tools.size)
+    assertNotNull(mounted.registry.find("aggiorna_personalita"))
     assertEquals(PampaiCategory.entries.map { it.id }.toSet(), mounted.categories.map { it.id }.toSet())
     assertTrue(mounted.preRules.isEmpty())
     assertTrue(mounted.connectedPackages.isEmpty())

@@ -77,7 +77,7 @@ class LargeTextRoundTwoTest {
     val state = AssistantSettingsUiState(settings = AiSettings(enabled = true), keys = mapOf(ProviderId.GROQ to KeyState(true, 1L)))
     show(2f) {
       SessionModalRoot(1L) {
-        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = {}, onOpenMemory = {}, onOpenUsage = {}, state = state) {}
+        SettingsPageContent(SettingsPage.HUB, onBack = {}, onOpenSection = {}, onOpenPersonality = {}, onOpenUsage = {}, state = state) {}
       }
     }
     val placeholder = rule.onAllNodes(androidx.compose.ui.test.hasText("Cerca"), useUnmergedTree = true).fetchSemanticsNodes()

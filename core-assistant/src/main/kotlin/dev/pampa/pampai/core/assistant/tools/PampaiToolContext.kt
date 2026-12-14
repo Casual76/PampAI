@@ -19,6 +19,8 @@ import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -95,9 +97,28 @@ class PampaiToolContext(
    * nella chat e nella sessione di sistema: niente cambia.
    */
   val confirmOverride: (suspend (tool: String, title: String, detail: String?) -> ConfirmationOutcome)? = null,
+  /**
+   * F12.pampai.20a · La cassaforte della personalita' di Aria (`aggiorna_personalita`). Null dove non serve: le domande delle
+   * altre app (PA-21), i comandi rapidi, le prove che non la toccano. Senza, lo strumento rifiuta.
+   */
+  val personality: dev.pampa.pampai.core.assistant.personality.PersonalityStore? = null,
+  /** F12.pampai.20a · Il messaggio della risposta in corso: la card «Ho cambiato la mia personalità» va li', subito. */
+  val messageId: Long? = null,
+  /** F12.pampai.20a · Vero in un turno di «Rigenera ▾» (una riscrittura): niente scritture, come per le azioni. */
+  val rewrite: Boolean = false,
+  /**
+   * F12.pampai.20a (N1) · Se uno scambio precedente ancora nella finestra di storia (`longHistory = true`) ha letto mail o
+   * messaggi di altri, porta qui la sua etichetta («una mail», «le notifiche»…) per mantenere attivo DC-18 anche al turno dopo.
+   */
+  val priorOthersSource: String? = null,
 ) {
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
   private val memoryNoticeList = java.util.Collections.synchronizedList(mutableListOf<AiMemoryNotice>())
+  private val personalityNoticeList =
+    java.util.Collections.synchronizedList(mutableListOf<dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice>())
+  private val personalityChanges = java.util.concurrent.atomic.AtomicInteger(0)
+  private val personalityAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+  private val personalityMutex = Mutex()
 
   /** Le chiamate agli strumenti di questa domanda, nell'ordine in cui sono finite. */
   val traces: List<PampaiToolTrace> get() = synchronized(traceList) { traceList.toList() }
@@ -112,6 +133,27 @@ class PampaiToolContext(
   fun addMemoryNotice(notice: AiMemoryNotice) {
     memoryNoticeList += notice
   }
+
+  /** F12.pampai.20a · Le card «Ho cambiato la mia personalità» di questo turno (gia' scritte sul messaggio, se c'e'). */
+  val personalityNotices: List<dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice>
+    get() = synchronized(personalityNoticeList) { personalityNoticeList.toList() }
+
+  fun addPersonalityNotice(notice: dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice) {
+    personalityNoticeList += notice
+  }
+
+  /** F12.pampai.20a · Quanti cambi di personalita' sono stati applicati in questa risposta (al piu' uno). */
+  val personalityChangesInTurn: Int get() = personalityChanges.get()
+
+  fun markPersonalityChange() {
+    personalityChanges.incrementAndGet()
+  }
+
+  /** F12.pampai.20a · Un tentativo di cambio in piu' in questa risposta; torna quanti ce ne sono stati con questo. */
+  fun countPersonalityAttempt(): Int = personalityAttempts.incrementAndGet()
+
+  /** F12.pampai.20a (B3) · Serializza controllo e scrittura di `aggiorna_personalita` su chiamate parallele nello stesso giro. */
+  suspend fun <T> withPersonalityLock(block: suspend () -> T): T = personalityMutex.withLock { block() }
 
   val today: LocalDate get() = LocalDate.now(zone)
 

@@ -93,7 +93,10 @@ fun SettingsRoute(
   onOpenConsent: () -> Unit,
   onBack: (() -> Unit)? = null,
   onOpenUsage: () -> Unit = {},
-  onOpenMemory: () -> Unit = {},
+  /** F12.pampai.20a · «La personalità di Aria». */
+  onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20a · «Fonti e apprendimento» (le pagine che erano «Il tuo profilo»). */
+  onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
   onOpenAssistApps: (() -> Unit)? = null,
@@ -111,8 +114,9 @@ fun SettingsRoute(
   val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
     it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
   }
-  SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenMemory, onOpenUsage,
-    onOpenMemoryPage = onOpenMemoryPage, onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
+  SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenUsage = onOpenUsage,
+    onOpenPersonality = onOpenPersonality, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
+    onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
     currentModel = currentModel, currentBrand = currentBrand, state = state,
     content = {
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
@@ -143,7 +147,9 @@ fun SettingsRoute(
 @Composable
 internal fun SettingsPageContent(
   page: SettingsPage, bottomInset: Dp = 0.dp, onBack: (() -> Unit)?,
-  onOpenSection: (String) -> Unit, onOpenMemory: () -> Unit, onOpenUsage: () -> Unit,
+  onOpenSection: (String) -> Unit, onOpenUsage: () -> Unit,
+  onOpenPersonality: () -> Unit = {},
+  onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
   onOpenAssistApps: (() -> Unit)? = null,
@@ -162,7 +168,8 @@ internal fun SettingsPageContent(
     keyboard?.hide()
     when (key) {
       "consumi" -> onOpenUsage()
-      "profilo" -> onOpenMemory()
+      "personalita" -> onOpenPersonality()
+      "fonti" -> onOpenSources()
       "ricordi" -> onOpenMemoryPage?.invoke()
       "promemoria" -> onOpenReminders?.invoke()
       "consensi" -> onOpenAssistApps?.invoke()

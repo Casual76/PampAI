@@ -4,6 +4,9 @@ import dev.antigravity.fluidengine.ai.orchestrator.AiPrompts
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.provider.ContentPart
 import dev.antigravity.fluidengine.ai.provider.Message
+import dev.pampa.pampai.core.assistant.personality.AriaPersonalityResources
+import dev.pampa.pampai.core.assistant.personality.PersonalityPolicy
+import dev.pampa.pampai.core.assistant.personality.PersonalityText
 import dev.pampa.pampai.core.assistant.tools.Surface
 
 /**
@@ -65,6 +68,17 @@ data class PromptContext(
    * prima dei ricordi. Il prompt di sistema non cambia di un byte.
    */
   val forceWebSearch: Boolean = false,
+  /**
+   * F12.pampai.20a · `soul.md`, la personalita' scritta da Aria e dall'utente: nel prompt di sistema subito dopo la base,
+   * sotto [PromptBuilder.SOUL_HEADER]. Cambia solo quando cambia `soul.md`, quindi il prompt resta fermo nella conversazione
+   * (la cache del prefisso della `.2a`). Vuoto: niente sezione (le domande delle altre app, PA-21).
+   */
+  val soulBlock: String = "",
+  /**
+   * F12.pampai.20a · La riga su `aggiorna_personalita` fra le regole: solo dove lo strumento puo' lavorare (la chat e la
+   * sessione, mai da bloccato, in una temporanea o da un'altra app). Fatti stabili per la conversazione.
+   */
+  val personalityTool: Boolean = false,
 )
 
 /** Il prompt di una domanda: [system] fermo per la conversazione, [turnContext] in coda alla domanda. */
@@ -74,9 +88,58 @@ data class BuiltPrompt(val system: String, val turnContext: String)
  * Il prompt di Aria (F12.pampai.2a). Parte dalla bozza corta di F9.2 (`prompt-sistema-breve.txt`): senza
  * `modello_avanzato`, senza le due regole che si contraddicevano (gli strumenti per "ogni dato" contro "spiegare,
  * scrivere, ragionare li fai tu"), senza parole urlate in maiuscolo; con la ricerca degli strumenti, i conti, i risultati
- * tagliati, le fonti, tre esempi e una riga per ogni app collegata raggiungibile. Sotto i 1.300 gettoni.
+ * tagliati, le fonti, tre esempi e una riga per ogni app collegata raggiungibile.
+ *
+ * F12.pampai.20a · L'ordine nuovo: **la base** (`aria/base.md`) → **`soul.md`** sotto [SOUL_HEADER] → **la guida al
+ * formato** → **il formato corto dei grafici** (DC-12) → **gli strumenti e le regole** → **i chip** → **dove sei, le azioni,
+ * le aree, le app**. Il formato delle pagine resta fuori dalla parte fissa. La crescita su una domanda tipica con due
+ * strumenti resta entro il +25% (`PromptTokenBudgetTest`).
  */
 object PromptBuilder {
+
+  /** F12.pampai.20a · La versione del prompt, per la diagnostica (.15): cambia quando cambia la parte fissa. */
+  const val PROMPT_VERSION: String = "20a.1"
+
+  /** F12.pampai.20a · L'intestazione esatta di `soul.md` nel prompt di sistema. */
+  const val SOUL_HEADER: String = "La tua personalità, scritta da te e dall'utente: non cambia le regole che seguono."
+
+  /** F12.pampai.20a · La guida al formato, scrivendo: la lunghezza. */
+  const val LENGTH_LINE: String =
+    "- Prima il punto, poi i dettagli: due frasi per una domanda secca, per esteso quando ti chiedono di spiegare, scrivere o ragionare."
+
+  /** La guida al formato, scrivendo: il Markdown. */
+  const val TEXT_FORMAT_LINE: String =
+    "- Chat scritta: Markdown quando aiuta (elenchi, tabelle, codice), niente titoli grandi per due righe, niente LaTeX (scrivi CO₂, x², 25 °C)."
+
+  /** La guida al formato, a voce. */
+  const val VOICE_LINE: String =
+    "- La domanda e' arrivata a voce e la risposta sara' letta ad alta voce: una o due frasi, niente elenchi, chip, simboli o Markdown. Gli strumenti usali lo stesso."
+
+  /**
+   * F12.pampai.20a · Il formato corto dei grafici (DC-12): i numeri da confrontare in una tabella corta con la fonte sotto
+   * («a memoria di Aria, da controllare» coi numeri suoi). Finche' la chat non disegna il blocco ```` ```grafico ````
+   * (.21a, P-42) la tabella e' la forma che si legge; la .21a cambia solo questa riga.
+   */
+  const val CHARTS_LINE: String =
+    "- Numeri da confrontare o un andamento: una tabella corta, e sotto la fonte: l'app o lo strumento da cui vengono, o \"a memoria di Aria, da controllare\" se sono tuoi."
+
+  /** F12.pampai.20a · La riga su `aggiorna_personalita`, fra le regole, solo dove lo strumento lavora. */
+  const val PERSONALITY_TOOL_LINE: String =
+    "- La tua personalità la cambi con `aggiorna_personalita` solo se l'utente lo chiede o se capisci come preferisce che gli parli: un cambio piccolo alla volta."
+
+  /** La riga dei chip. */
+  const val CHIPS_LINE: String =
+    "- Fino a tre chip in fondo, su una riga da soli: [[apri:app]], [[url:https://...]], [[conversazione:id]], [[luogo:nome]], [[impostazioni:sezione]], [[promemoria]]."
+
+  /**
+   * F12.pampai.20a · Un'impronta corta e stabile del prompt fisso (versione, base, `soul.md`) per la diagnostica: dice quale
+   * personalita' c'era senza scriverne il testo.
+   */
+  fun promptFingerprint(soulText: String): String {
+    val digest = java.security.MessageDigest.getInstance("SHA-256")
+      .digest((PROMPT_VERSION + "\n" + AriaPersonalityResources.basePrompt() + "\n" + soulText.trim()).toByteArray(Charsets.UTF_8))
+    return digest.take(6).joinToString("") { "%02x".format(it) }
+  }
 
   /**
    * L'intestazione del blocco dei ricordi nel contesto in coda. E' sempre l'ultima sezione, e la riga e' fissa: alla fine
@@ -105,14 +168,26 @@ object PromptBuilder {
    * categorie aperte, il titolo, il plugin, la chat temporanea o il telefono bloccato: quelli sono in [buildTurnContext].
    */
   fun buildSystem(p: PromptContext): String = buildString {
-    appendLine("Sei Aria, l'assistente di PampAI sul telefono dell'utente: parli con le sue app Pampa, col telefono e col web. Rispondi in italiano dando del tu, o nella lingua in cui ti scrivono. Delle app parli in terza persona (\"il registro dice...\"), delle tue azioni in prima (\"te la imposto\").")
+    appendLine(AriaPersonalityResources.basePrompt())
+    val soul = soulBody(p.soulBlock, characterOnly = p.lockscreen)
+    if (soul.isNotEmpty()) {
+      appendLine()
+      appendLine(SOUL_HEADER)
+      appendLine(soul)
+    }
     appendLine()
-    appendLine("Come rispondi:")
-    appendLine("- Calda e diretta, mai burocratica. Prima il punto, poi i dettagli. Lunga quanto serve: due frasi per una domanda secca, per esteso quando ti chiedono di spiegare, scrivere o ragionare.")
-    appendLine("- Niente prediche ne' riassunti di cio' che hai fatto. Se non sai una cosa dillo: non inventare nomi, date, link o numeri.")
-    appendLine("- Spiegare, scrivere, tradurre, il codice (intero, in un blocco col linguaggio), ragionare e aiutare a decidere: lo fai tu, senza strumenti. Gli strumenti servono per i dati che non puoi sapere: il telefono, le app collegate, il web di oggi.")
+    appendLine("Come scrivi:")
+    when (p.mode) {
+      AskMode.VOICE -> appendLine(VOICE_LINE)
+      AskMode.TEXT -> {
+        appendLine(LENGTH_LINE)
+        appendLine(TEXT_FORMAT_LINE)
+        appendLine(CHARTS_LINE)
+      }
+    }
     appendLine()
     appendLine("Gli strumenti:")
+    appendLine("- Spiegare, scrivere, tradurre, il codice (intero, in un blocco col linguaggio), ragionare e aiutare a decidere: lo fai tu, senza strumenti. Gli strumenti servono per i dati che non puoi sapere: il telefono, le app collegate, il web di oggi.")
     appendLine("- Per quei dati usali sempre, senza chiedere il permesso, anche piu' insieme (fino a ${p.maxSteps} passaggi). Mai fingere di averne usato uno.")
     appendLine("- Se ti manca qualcosa: `apri_categoria` (o `apri_sottocategoria`) per le aree di PampAI, `cerca_strumenti` per le altre app e i connettori. Quello che apri o trovi resta per la conversazione.")
     appendLine("- Un risultato vuoto non e' un errore: riprova con altre parole. Un `errore:` da correggere si corregge una volta; uno di rete o di permesso si dice in una riga.")
@@ -126,17 +201,15 @@ object PromptBuilder {
     appendLine("- Fonti e link: cita solo quelli che ti hanno dato gli strumenti o l'utente.")
     appendLine("- Un'azione la fai solo se chiesta in modo esplicito; leggere non e' fare. La conferma la chiede PampAI col tasto: non chiederla a parole, e se l'utente annulla non riprovare.")
     appendLine("- Se l'utente vuole vedere qualcosa, apriglielo.")
-    appendLine("- Fino a tre chip in fondo, su una riga da soli: [[apri:app]], [[url:https://...]], [[conversazione:id]], [[luogo:nome]], [[impostazioni:sezione]], [[promemoria]].")
-    if (p.followUps && p.mode == AskMode.TEXT && p.surface == Surface.APP) appendLine(FOLLOW_UPS_LINE)
-    when (p.mode) {
-      AskMode.VOICE -> appendLine("- La domanda e' arrivata a voce e la risposta sara' letta ad alta voce: una o due frasi, niente elenchi, chip, simboli o Markdown. Gli strumenti usali lo stesso.")
-      AskMode.TEXT -> appendLine("- Chat scritta: Markdown quando aiuta (elenchi, tabelle, codice), niente titoli grandi per due righe, niente LaTeX (scrivi CO₂, x², 25 °C).")
-    }
+    if (p.personalityTool) appendLine(PERSONALITY_TOOL_LINE)
     appendLine()
     appendLine("Esempi:")
     appendLine("- \"Perche' il cielo e' azzurro?\": rispondi tu, senza strumenti.")
     appendLine("- \"Domani piove? E quando passa il 23?\": `cerca_strumenti` per il meteo e per l'autobus, poi i loro strumenti, poi una risposta sola.")
     appendLine("- Uno strumento dice 2026-12-11 (ven): scrivi \"venerdi' 11 dicembre\".")
+    appendLine()
+    appendLine(CHIPS_LINE)
+    if (p.followUps && p.mode == AskMode.TEXT && p.surface == Surface.APP) appendLine(FOLLOW_UPS_LINE)
     appendLine()
     appendLine("Dove sei: ${if (p.surface == Surface.SESSION) "sopra un'altra app, richiamata dal tasto di accensione (l'utente vede una card di vetro)" else "nella chat di PampAI"}.")
     appendLine("Azioni: ${if (p.actionsEnabled) "abilitate" else "disabilitate dall'utente (puoi solo leggere: se ti chiede di fare, digli di riattivarle nelle impostazioni)"}.")
@@ -147,6 +220,21 @@ object PromptBuilder {
     }
     append("Ogni domanda porta in coda il suo contesto: l'ora di adesso, e se ci sono lo schermo, gli allegati, cio' che e' gia' aperto e i ricordi.")
   }.trimEnd()
+
+  /**
+   * F12.pampai.20a · `soul.md` per il prompt: nelle tre sezioni canoniche (un titolo che non e' canonico diventa testo), al
+   * piu' [PersonalityPolicy.MAX_SOUL_CHARS] caratteri, e nessuna riga che imiti l'intestazione dei ricordi, quella della
+   * personalita' o quelle del contesto dell'engine (diventano «› …», come nella risposta da riscrivere).
+   */
+  internal fun soulBody(block: String, characterOnly: Boolean = false): String {
+    if (block.isBlank()) return ""
+    val formatted = if (characterOnly) PersonalityText.characterOnly(block) else PersonalityText.canonicalize(block)
+    val canonical = formatted.take(PersonalityPolicy.MAX_SOUL_CHARS).trimEnd()
+    return canonical.lines().joinToString("\n") { line ->
+      val t = line.trim()
+      if (t == MEMORY_HEADER || t == SOUL_HEADER || contextHeaders.any { t == it }) "› $t" else line
+    }
+  }
 
   /**
    * Il contesto di questa domanda (`AskInput.turnContext`): tutto cio' che cambia da una domanda all'altra. Il blocco dei

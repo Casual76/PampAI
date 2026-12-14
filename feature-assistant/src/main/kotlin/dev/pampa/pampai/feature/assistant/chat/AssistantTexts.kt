@@ -123,7 +123,7 @@ object AssistantTexts {
     AriaChips.URL -> chip.value?.removePrefix("https://")?.removePrefix("http://")?.take(40) ?: "Apri il link"
     AriaChips.CONVERSATION -> "Apri la conversazione"
     AriaChips.PLACE -> chip.value ?: "Luogo"
-    AriaChips.SETTINGS -> "Impostazioni" + (chip.value?.let { " · $it" } ?: "")
+    AriaChips.SETTINGS -> "Impostazioni" + (chip.value?.let { " · " + if (it == "personalita") "Personalità" else it } ?: "")
     AriaChips.REMINDER -> "Promemoria"
     else -> chip.value ?: chip.id
   }

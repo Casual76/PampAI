@@ -664,8 +664,12 @@ class ConversationsRepository internal constructor(
       val answer = all.firstOrNull { it.id == turn.assistantId } ?: return@withTransaction true to emptyList<String>()
       if (answer.text.isNotBlank() || answer.status == MessageStatus.DONE.name) return@withTransaction false to emptyList<String>()
       val ids = MessageTree.subtree(all, turn.userId ?: turn.assistantId).toList()
-      // Reservation is evidence even before any text was emitted. Silent cleanup must retain it.
-      if (ids.any { id -> db.operations().forMessage(id).any { it.isWrite } }) {
+      // Reservation or persisted memory/personality cards (B2) are evidence even before any text was emitted.
+      val byId = all.associateBy { it.id }
+      val hasEvidence = ids.any { id ->
+        db.operations().forMessage(id).any { it.isWrite } || byId[id]?.hasPersistedNotices() == true
+      }
+      if (hasEvidence) {
         messageDao.cancel(turn.assistantId, null, MessageStatus.CANCELLED.name)
         return@withTransaction false to emptyList<String>()
       }
@@ -718,7 +722,7 @@ class ConversationsRepository internal constructor(
       val empty = setOf(MessageStatus.FAILED.name, MessageStatus.CANCELLED.name)
       val dropped = all.filter {
         it.id != answerId && it.parentId == question && it.role == MessageRole.ASSISTANT.name &&
-          it.status in empty && it.text.isBlank() && it.id !in parents
+          it.status in empty && it.text.isBlank() && it.id !in parents && !it.hasPersistedNotices()
       }.filter { message -> db.operations().forMessage(message.id).none { it.isWrite } }
       val ids = dropped.map { it.id }
       if (ids.isEmpty()) return@withTransaction emptyList()
@@ -739,6 +743,12 @@ class ConversationsRepository internal constructor(
     }
     deleteFiles(paths)
     return removed
+  }
+
+  /** F12.pampai.20a (B2) · Card persistite (ricordo o personalità) su un messaggio: prova da conservare, come `isWrite`. */
+  private fun MessageEntity.hasPersistedNotices(): Boolean {
+    val raw = memoryNoticesJson?.trim() ?: return false
+    return raw.isNotEmpty() && raw != "[]"
   }
 
   /**
