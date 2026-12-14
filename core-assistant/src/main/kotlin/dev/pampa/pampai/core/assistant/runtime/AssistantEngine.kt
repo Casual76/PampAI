@@ -1137,8 +1137,12 @@ class AssistantEngine @Inject constructor(
       val preferred = ordered.firstOrNull { it.provider.id == result.provider } ?: ordered.firstOrNull()
       launchAfterTurn(conversationId, messageId, memoryTurn, preferred, history.zone)
     }
-    // Temporary conversations do not need a title in persistent history.
-    if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary) {
+    // Temporary conversations do not need a title in persistent history. Nemmeno una chat «solo comandi rapidi»
+    // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
+    // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
+    // e' ancora falso).
+    if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary &&
+      !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
       val forTitle = ordered.sortedBy { it.provider.id != result.provider }
@@ -1354,9 +1358,13 @@ class AssistantEngine @Inject constructor(
   ): ExecutionResult {
     val conversationId = turn.conversationId
     val finished = System.currentTimeMillis()
-    conversations.complete(turn.assistantId, answer, emptyList())
-    conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces)
-    conversations.touch(conversationId, finished, null)
+    // Insieme: la risposta senza il suo passaggio (`local`) sembrerebbe un turno sostanziale, e una chat «solo comandi
+    // rapidi» (UtilityChats) lampeggerebbe in cronologia fra le due scritture.
+    conversations.atomically {
+      conversations.complete(turn.assistantId, answer, emptyList())
+      conversations.addFailedRun(conversationId, turn.assistantId, startedAt, finished, outcome, null, traces)
+      conversations.touch(conversationId, finished, null)
+    }
     // Lo scambio entra anche nella memoria della conversazione: "e allungalo di 5 minuti" deve
     // sapere di quale timer si parla. Solo se quella in memoria e' la storia di questo ramo:
     // altrimenti la prossima domanda la ricostruisce dal disco, dove lo scambio c'e' gia'.
@@ -1990,6 +1998,19 @@ class AssistantEngine @Inject constructor(
    */
   suspend fun dropTemporary(keep: Long? = null) {
     runCatching { conversations.deleteTemporary(keep) }.getOrDefault(emptyList()).forEach { forget(it) }
+    dropAbandonedUtility(keep)
+  }
+
+  /**
+   * Le chat «solo comandi rapidi» lasciate ([dev.pampa.pampai.core.assistant.db.UtilityChats]) se ne vanno con le
+   * temporanee: da disco e dalla memoria del processo. Mai quelle aperte adesso (la chat dell'app e quella dell'overlay,
+   * lette qui e non da chi chiama: chi ci sta dentro puo' continuare a scriverci), mai [keep], mai una con un turno in
+   * corso, mai una chat normale.
+   */
+  suspend fun dropAbandonedUtility(keep: Long? = null) {
+    val open = setOfNotNull(keep, runCatching { runtime.activeConversationId.value }.getOrNull(),
+      runCatching { runtime.sessionConversationId.value }.getOrNull())
+    runCatching { conversations.deleteAbandonedUtilityChats(open) }.getOrDefault(emptyList()).forEach { forget(it) }
   }
 }
 

@@ -191,10 +191,13 @@ data class ReminderEntity(
 /**
  * La cronologia esclude sempre le temporanee (`observeAll`, `latest`, `observeCount`): una chat
  * temporanea esiste solo finche' e' aperta, e chi la sta guardando la chiede per id.
+ *
+ * Esclude anche le chat «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]): un timer, la torcia, l'ora. Anche quelle si
+ * chiedono per id finche' sono aperte; un turno sostanziale le riporta in cronologia da sole.
  */
 @Dao
 interface ConversationDao {
-  @Query("SELECT * FROM conversations WHERE `temporary` = 0 ORDER BY pinned DESC, updatedAtMillis DESC")
+  @Query("SELECT * FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.pinned DESC, c.updatedAtMillis DESC")
   fun observeAll(): Flow<List<ConversationEntity>>
 
   @Query("SELECT * FROM conversations WHERE id = :id")
@@ -203,15 +206,31 @@ interface ConversationDao {
   @Query("SELECT * FROM conversations WHERE id = :id")
   suspend fun get(id: Long): ConversationEntity?
 
-  @Query("SELECT * FROM conversations WHERE `temporary` = 0 ORDER BY updatedAtMillis DESC LIMIT 1")
+  @Query("SELECT * FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.updatedAtMillis DESC LIMIT 1")
   suspend fun latest(): ConversationEntity?
 
-  @Query("SELECT COUNT(*) FROM conversations WHERE `temporary` = 0")
+  @Query("SELECT COUNT(*) FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY}")
   fun observeCount(): Flow<Int>
 
-  /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): mai le temporanee. */
-  @Query("SELECT id FROM conversations WHERE `temporary` = 0 ORDER BY id ASC")
+  /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): mai le temporanee, mai le utility. */
+  @Query("SELECT c.id FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.id ASC")
   suspend fun searchableIds(): List<Long>
+
+  /** Vero se la conversazione [id] e' «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]); falso se non c'e'. */
+  @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND ${UtilityChats.UTILITY_ONLY})")
+  suspend fun isUtilityOnly(id: Long): Boolean
+
+  /** Gli id delle chat «solo comandi rapidi», anche quelle con un turno in corso. */
+  @Query("SELECT c.id FROM conversations c WHERE ${UtilityChats.UTILITY_ONLY} ORDER BY c.id ASC")
+  suspend fun utilityIds(): List<Long>
+
+  /** Le chat «solo comandi rapidi» senza turni in corso ([UtilityChats.ABANDONED_UTILITY]): quelle che si possono buttare. */
+  @Query("SELECT c.id FROM conversations c WHERE ${UtilityChats.ABANDONED_UTILITY} ORDER BY c.id ASC")
+  suspend fun abandonedUtilityIds(): List<Long>
+
+  /** [abandonedUtilityIds] per una sola: si ricontrolla dentro la transazione che la cancella. */
+  @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND ${UtilityChats.ABANDONED_UTILITY})")
+  suspend fun isAbandonedUtility(id: Long): Boolean
 
   /** Gli id delle temporanee da buttare: i loro messaggi, allegati e passaggi li toglie il repository. */
   @Query("SELECT id FROM conversations WHERE `temporary` = 1")
@@ -282,12 +301,13 @@ interface MessageDao {
 
   /**
    * F12.pampai.6a · Quanti messaggi la ricerca (`engine-search`, `PampaiSearchIndex`) deve avere nell'indice: quelli
-   * conclusi e non vuoti delle conversazioni che non sono temporanee. La ricerca nel testo non passa piu' di qui (niente
-   * `LIKE`): l'indice e' una copia derivata da Room, e questo numero dice all'avvio se e' rimasto indietro.
+   * conclusi e non vuoti delle conversazioni che non sono temporanee ne' «solo comandi rapidi» ([UtilityChats]). La
+   * ricerca nel testo non passa piu' di qui (niente `LIKE`): l'indice e' una copia derivata da Room, e questo numero dice
+   * all'avvio se e' rimasto indietro.
    */
   @Query(
     "SELECT COUNT(*) FROM messages m INNER JOIN conversations c ON c.id = m.conversationId " +
-      "WHERE c.`temporary` = 0 AND m.status = :done AND length(m.text) > 0",
+      "WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} AND m.status = :done AND length(m.text) > 0",
   )
   suspend fun countSearchable(done: String): Int
 

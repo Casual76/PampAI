@@ -233,7 +233,15 @@ class AssistantRuntime @Inject constructor(
     // ChatViewModel), ma un'app uccisa dal sistema mentre la chat era aperta non passa di li':
     // qui, prima che qualunque domanda possa partire, il disco torna pulito. Non serve avvisare
     // l'engine: la sua memoria per processo e' ancora vuota.
-    scope.launch { runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } } }
+    scope.launch {
+      runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
+      // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
+      // quelle gia' riaperte (app, overlay), mai una con un turno in corso.
+      runCatching {
+        conversations.deleteAbandonedUtilityChats(setOfNotNull(activeConversation.value, sessionConversation.value))
+          .forEach { modelSelection.forget(it) }
+      }
+    }
     voiceConfirmation.attach(lastModeFlow)
     // Un'azione che aspetta il si': lo stato lo dice — la card mostra Conferma/Annulla — e quando
     // la risposta arriva (o scade) si torna a com'era.

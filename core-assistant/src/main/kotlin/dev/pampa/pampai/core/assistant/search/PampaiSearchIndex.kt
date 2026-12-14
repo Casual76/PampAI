@@ -344,10 +344,14 @@ class PampaiSearchIndex(
 
   // ── le conversazioni ───────────────────────────────────────────────────────────────────────────────────────
 
-  /** I documenti di una conversazione, o null se non va nell'indice (tolta, o temporanea). */
+  /**
+   * I documenti di una conversazione, o null se non va nell'indice (tolta, temporanea, o «solo comandi rapidi»: vedi
+   * [dev.pampa.pampai.core.assistant.db.UtilityChats]).
+   */
   private suspend fun conversationDocs(conversationId: Long): List<PampaiSearchDocument>? {
     val conversation = db().conversations().get(conversationId) ?: return null
     if (conversation.temporary) return null
+    if (db().conversations().isUtilityOnly(conversationId)) return null
     val messages = db().messages().listByConversation(conversationId)
     val private = privateMessageIds(conversationId, messages.associateBy { it.id })
     val titlePrivate = hasPrivateDefaultTitle(conversation, messages, private)
@@ -375,12 +379,20 @@ class PampaiSearchIndex(
       return
     }
     val conversation = db().conversations().get(message.conversationId)
-    if (conversation == null || conversation.temporary) {
+    if (conversation == null || conversation.temporary || db().conversations().isUtilityOnly(conversation.id)) {
       backend.delete(backend.ids(PampaiSearchKinds.Chat, conversationFilter(message.conversationId)))
       return
     }
-    val private = privateMessageIds(conversation.id, null)
     val parent = message.parentId?.let { db().messages().get(it) }
+    // Una chat «solo comandi rapidi» appena diventata sostanziale (UtilityChats): i suoi turni di prima non sono
+    // nell'indice. Entrano tutti adesso, primo turno compreso.
+    val indexed = backend.ids(PampaiSearchKinds.Chat, conversationFilter(conversation.id)).toHashSet()
+    val touchedIds = setOfNotNull(message.id, parent?.id)
+    if (db().messages().listByConversation(conversation.id).any { it.id !in touchedIds && searchable(it) && chatDocId(conversation.id, it.id) !in indexed }) {
+      reindexConversation(conversation.id)
+      return
+    }
+    val private = privateMessageIds(conversation.id, null)
     // Se il primo turno e' appena diventato privato senza un titolo esplicito, rinfresca tutta la conversazione
     // cosi' il titolo derivato dalla prima domanda privata non resta sui turni pubblici successivi.
     if (!conversation.autoTitled && message.id in private && (parent == null || parent.parentId == null)) {
@@ -440,6 +452,7 @@ class PampaiSearchIndex(
     val attrs = if (includePrivate) emptyMap() else mapOf(PampaiSearchAttributes.Private to setOf(false.toString()))
     // La verita' e' Room: ogni risultato si ricontrolla (tolto, temporaneo, non concluso, diventato privato).
     val conversations = HashMap<Long, ConversationEntity?>()
+    val utility = HashMap<Long, Boolean>()
     val privates = HashMap<Long, Set<Long>>()
     val privateTitles = HashMap<Long, Boolean>()
     // B2: una conversazione con un match nel corpo non emette mai un secondo passaggio irrilevante solo-titolo;
@@ -468,6 +481,8 @@ class PampaiSearchIndex(
         val messageId = match.attribute(PampaiSearchAttributes.MessageId)?.toLongOrNull() ?: continue
         val conversation = conversations.getOrPut(conversationId) { db().conversations().get(conversationId) } ?: continue
         if (conversation.temporary) continue
+        // Una chat «solo comandi rapidi» non si trova mai, anche se l'indice e' rimasto indietro.
+        if (utility.getOrPut(conversationId) { db().conversations().isUtilityOnly(conversationId) }) continue
         val message = db().messages().get(messageId) ?: continue
         if (message.conversationId != conversationId || !searchable(message)) continue
         var titleHidden = false

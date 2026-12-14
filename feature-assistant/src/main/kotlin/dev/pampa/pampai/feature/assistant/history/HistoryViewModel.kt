@@ -123,6 +123,9 @@ class HistoryViewModel @Inject constructor(
     if (runtime.isBusy) runtime.cancel()
     runtime.selectConversation(null)
     items.value.forEach { engine.forget(it.id) }
+    // La lista non contiene nemmeno le chat «solo comandi rapidi» (UtilityChats), anche quella forse aperta nell'overlay:
+    // `deleteAll` cancella anche loro, e l'engine le dimentica.
+    runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { engine.forget(it) }
     // La lista non contiene le temporanee, ma `deleteAll` le cancella comunque: cosi' l'engine non
     // resta con la loro storia in memoria su un id che SQLite puo' riassegnare.
     engine.dropTemporary()

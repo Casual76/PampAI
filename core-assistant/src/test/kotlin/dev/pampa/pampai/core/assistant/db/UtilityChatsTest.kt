@@ -1,0 +1,273 @@
+package dev.pampa.pampai.core.assistant.db
+
+import android.content.Context
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.orchestrator.AiRequestLog
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
+import dev.pampa.pampai.core.assistant.runtime.LOCAL_OUTCOME
+import dev.pampa.pampai.core.assistant.search.PampaiSearchAttributes
+import dev.pampa.pampai.core.assistant.search.PampaiSearchBackends
+import dev.pampa.pampai.core.assistant.search.PampaiSearchCorpus
+import dev.pampa.pampai.core.assistant.search.PampaiSearchIndex
+import dev.pampa.pampai.core.assistant.search.PampaiSearchKinds
+import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
+import java.io.File
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/**
+ * Le chat «solo comandi rapidi» ([UtilityChats]) sul repository vero, con Room in memoria e la ricerca vera: fuori dalla
+ * cronologia, dall'ultima chat, dalla ricerca e dal conteggio; dentro di nuovo, con tutta la storia, appena un turno e'
+ * sostanziale; cancellate solo quando sono state lasciate. Lo schema resta quello della v15.
+ */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class UtilityChatsTest {
+
+  private val context: Context = ApplicationProvider.getApplicationContext()
+  private lateinit var db: PampaiDatabase
+  private lateinit var backends: PampaiSearchBackends
+  private lateinit var search: PampaiSearchIndex
+  private lateinit var repo: ConversationsRepository
+  private var clock = 10_000L
+
+  private fun tick(): Long = (clock + 1_000).also { clock = it }
+
+  @Before
+  fun setUp() {
+    db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+    backends = PampaiSearchBackends.inMemory()
+    search = PampaiSearchIndex({ db }, backends)
+    repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
+      Json { ignoreUnknownKeys = true; encodeDefaults = true }, db, { search })
+  }
+
+  @After
+  fun tearDown() {
+    db.close()
+    File(context.filesDir, "attachments").deleteRecursively()
+  }
+
+  // ── i turni, come li salva l'engine ──────────────────────────────────────────────────────────────────────────────
+
+  private fun log(question: String) = AiRequestLog(clock, question, AskMode.TEXT, ProviderId.GROQ, "chat-finto", emptyList(), emptyList(),
+    false, emptyList(), 1, null, 1, "ok", null, null, 0)
+
+  private fun trace(name: String) = PampaiToolTrace(name, "{}", 5, ok = true, chars = 10, preview = "fatto")
+
+  /** Un comando rapido (`QuickCommands`): risposta locale e passaggio `local`, come `answerLocally`. */
+  private suspend fun quick(cid: Long, question: String, answer: String = "Fatto: $question."): Turn {
+    val turn = repo.startTurn(cid, Anchor.Continue, question, AskMode.TEXT, emptyList(), tick())
+    repo.atomically {
+      repo.complete(turn.assistantId, answer, emptyList())
+      repo.addFailedRun(cid, turn.assistantId, clock, clock, LOCAL_OUTCOME, null)
+      repo.touch(cid, clock, null)
+    }
+    return turn
+  }
+
+  /** Un turno del modello riuscito che ha chiamato [tools] (anche nessuno), come `commitTurn`. */
+  private suspend fun model(cid: Long, question: String, tools: List<String>, answer: String = "Risposta a $question.",
+    attachments: List<PendingAttachment> = emptyList()): Turn {
+    val turn = repo.startTurn(cid, Anchor.Continue, question, AskMode.TEXT, attachments, tick())
+    repo.atomically {
+      repo.complete(turn.assistantId, answer, emptyList())
+      repo.addRun(cid, turn.assistantId, log(question), clock, "ok", null, tools.map { trace(it) }, null, null)
+      repo.touch(cid, clock, ProviderId.GROQ)
+    }
+    return turn
+  }
+
+  private suspend fun chat(title: String): Long = repo.createConversation(title, tick())
+
+  private suspend fun listed(): List<Long> = repo.observeConversations().first().map { it.id }
+
+  private suspend fun indexedMessages(cid: Long): Set<Long> {
+    search.flush()
+    return backends.open(PampaiSearchCorpus.Conversations)
+      .ids(PampaiSearchKinds.Chat, mapOf(PampaiSearchAttributes.ConversationId to setOf(cid.toString())))
+      .map { it.substringAfterLast(':').toLong() }.toSet()
+  }
+
+  private suspend fun found(query: String): Set<Long> = repo.search(query).map { it.conversationId }.toSet()
+
+  // ── le prove ─────────────────────────────────────────────────────────────────────────────────────────────────────
+
+  @Test fun quickTimerChatHiddenEverywhere() = runBlocking {
+    val normal = chat("Fotosintesi")
+    model(normal, "spiegami la fotosintesi", emptyList())
+    val timer = chat("timer di 5 minuti")
+    quick(timer, "timer di 5 minuti per la pasta")
+
+    assertTrue(repo.isUtilityOnly(timer))
+    assertEquals(listOf(normal), listed())
+    // L'ultima chat e «Riprendi l'ultima chat» non la riaprono, anche se e' la piu' recente.
+    assertEquals(normal, repo.latest()?.id)
+    assertEquals(1, repo.observeTotals().first().conversations)
+    assertTrue(indexedMessages(timer).isEmpty())
+    assertTrue(found("pasta").isEmpty())
+    // Per id resta normalissima: chi ci sta dentro la vede, senza badge temporanea.
+    assertFalse(repo.conversation(timer)!!.temporary)
+    assertEquals(2, repo.observeMessages(timer).first().size)
+  }
+
+  @Test fun modelEphemeralToolChatIsHidden() = runBlocking {
+    val torch = chat("puoi accendere la torcia?")
+    model(torch, "puoi accendere un attimo la torcia?", listOf("torcia"))
+    val timer = chat("mettimi un timer")
+    model(timer, "mettimi un timer per la pasta di 8 minuti per favore", listOf("apri_categoria", "timer_crea"))
+    val volume = chat("alza il volume")
+    model(volume, "alza un po' il volume dei media", listOf("volume", "musica_volume"))
+
+    assertTrue(listed().isEmpty())
+    assertNull(repo.latest())
+    listOf(torch, timer, volume).forEach { assertTrue("$it", repo.isUtilityOnly(it)); assertTrue(indexedMessages(it).isEmpty()) }
+    assertTrue(found("torcia").isEmpty())
+    assertTrue(found("pasta").isEmpty())
+  }
+
+  @Test fun substantiveToolsKeepChatVisible() = runBlocking {
+    val reminder = chat("ricordami la spesa")
+    model(reminder, "ricordami di fare la spesa alle 18", listOf("promemoria_crea"))
+    val weather = chat("meteo")
+    model(weather, "che tempo fa domani a Firenze?", listOf("meteo_adesso"))
+    val plain = chat("ciao")
+    model(plain, "chi ha scritto i Promessi sposi?", emptyList())
+    val mixed = chat("timer e web")
+    model(mixed, "metti un timer e cerca la ricetta della carbonara", listOf("timer_crea", "cerca_web"))
+    val calc = chat("percentuale")
+    model(calc, "un treno va a 80 km/h: in quanto fa 200 km?", listOf("calcola"))
+
+    assertEquals(setOf(reminder, weather, plain, mixed, calc), listed().toSet())
+    listOf(reminder, weather, plain, mixed, calc).forEach { assertFalse("$it", repo.isUtilityOnly(it)) }
+    assertEquals(setOf(mixed), found("carbonara"))
+    assertEquals(setOf(plain), found("Promessi"))
+  }
+
+  @Test fun promotedChatReturnsWithFirstTurn() = runBlocking {
+    val cid = chat("timer di 10 minuti")
+    val first = quick(cid, "timer di 10 minuti")
+    assertTrue(listed().isEmpty())
+    // Un secondo comando rapido nella stessa chat: ancora fuori.
+    quick(cid, "accendi la torcia")
+    assertTrue(repo.isUtilityOnly(cid))
+    // Mentre una domanda vera e' in corso la chat non lampeggia in cronologia, e non si puo' buttare.
+    val open = repo.startTurn(cid, Anchor.Continue, "e intanto: come si cucina il risotto?", AskMode.TEXT, emptyList(), tick())
+    assertTrue(listed().isEmpty())
+    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
+    repo.complete(open.assistantId, "Il risotto si tosta prima...", emptyList())
+    repo.addRun(cid, open.assistantId, log("risotto"), tick(), "ok", null, emptyList(), null, null)
+    repo.touch(cid, clock, ProviderId.GROQ)
+
+    assertFalse(repo.isUtilityOnly(cid))
+    assertEquals(listOf(cid), listed())
+    assertEquals(cid, repo.latest()?.id)
+    // Tutta la storia, primo turno compreso, sullo schermo e nella ricerca.
+    val messages = repo.observeMessages(cid).first()
+    assertEquals(6, messages.size)
+    assertEquals("timer di 10 minuti", messages.first().text)
+    assertTrue(first.userId!! in indexedMessages(cid))
+    assertEquals(messages.map { it.id }.toSet(), indexedMessages(cid))
+    assertEquals(setOf(cid), found("timer"))
+    assertEquals(setOf(cid), found("risotto"))
+  }
+
+  @Test fun pinnedUtilityChatIsVisible() = runBlocking {
+    val cid = chat("sveglia alle 7")
+    quick(cid, "svegliami alle 7")
+    assertTrue(listed().isEmpty())
+    repo.setPinned(cid, true)
+    assertEquals(listOf(cid), listed())
+    assertTrue(indexedMessages(cid).isNotEmpty())
+    assertEquals(setOf(cid), found("svegliami"))
+    // Tolta dalle fissate torna «solo comandi rapidi».
+    repo.setPinned(cid, false)
+    assertTrue(listed().isEmpty())
+    assertTrue(indexedMessages(cid).isEmpty())
+  }
+
+  @Test fun attachmentOrMemoryCardMakesItVisible() = runBlocking {
+    val attached = chat("foto e torcia")
+    val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto.jpg", byteArrayOf(1, 2, 3))
+    model(attached, "accendi la torcia, ti mando la foto", listOf("torcia"), attachments = listOf(photo))
+    val remembered = chat("sveglia per l'esame")
+    val turn = model(remembered, "mettimi la sveglia alle 7 che domani ho l'esame di guida", listOf("sveglia_crea"))
+    assertEquals(listOf(attached), listed())
+    val notice = PersistedMemoryNotice(id = "n1", kind = "SAVED", memoryId = "m1", text = "Domani ha l'esame di guida", atMillis = clock)
+    assertTrue(repo.appendMemoryNotices(turn.assistantId, listOf(notice)))
+    assertEquals(setOf(attached, remembered), listed().toSet())
+    assertTrue(turn.userId!! in indexedMessages(remembered))
+  }
+
+  @Test fun failedTurnKeepsChatVisible() = runBlocking {
+    val cid = chat("timer")
+    val turn = repo.startTurn(cid, Anchor.Continue, "metti un timer di 5 minuti", AskMode.TEXT, emptyList(), tick())
+    repo.fail(turn.assistantId, FailureKind.NETWORK, null)
+    assertEquals(listOf(cid), listed())
+    // Una chat appena nata, col primo turno ancora in corso: visibile finche' non si sa cos'e'.
+    val fresh = chat("in corso")
+    repo.startTurn(fresh, Anchor.Continue, "accendi la torcia", AskMode.TEXT, emptyList(), tick())
+    assertTrue(fresh in listed())
+    assertFalse(repo.isUtilityOnly(fresh))
+  }
+
+  @Test fun cleanupDropsOnlyAbandonedUtility() = runBlocking {
+    val abandoned = chat("timer vecchio")
+    quick(abandoned, "timer di 3 minuti")
+    val active = chat("torcia aperta")
+    quick(active, "accendi la torcia")
+    val overlay = chat("volume dall'overlay")
+    model(overlay, "alza il volume", listOf("volume"))
+    val streaming = chat("timer e poi")
+    quick(streaming, "timer di 1 minuto")
+    val second = repo.startTurn(streaming, Anchor.Continue, "e che ore sono a Tokyo?", AskMode.TEXT, emptyList(), tick())
+    repo.updatePartial(second.assistantId, "A Tokyo sono")
+    val normal = chat("normale")
+    model(normal, "riassumi la rivoluzione francese", emptyList())
+    val pinned = chat("fissata")
+    quick(pinned, "che ore sono")
+    repo.setPinned(pinned, true)
+    val temporary = repo.createConversation("temporanea", tick(), temporary = true)
+    quick(temporary, "timer di 2 minuti")
+
+    val deleted = repo.deleteAbandonedUtilityChats(keep = listOf(active, overlay))
+
+    assertEquals(listOf(abandoned), deleted)
+    assertNull(repo.conversation(abandoned))
+    assertTrue(db.messages().listByConversation(abandoned).isEmpty())
+    assertTrue(db.runs().listByConversation(abandoned).isEmpty())
+    listOf(active, overlay, streaming, normal, pinned, temporary).forEach { assertTrue("$it", repo.conversation(it) != null) }
+    // Lasciata anche quella aperta (e finita la risposta in corso), la pulizia successiva le prende.
+    repo.complete(second.assistantId, "A Tokyo sono le 3.", emptyList())
+    repo.addFailedRun(streaming, second.assistantId, clock, tick(), LOCAL_OUTCOME, null)
+    assertEquals(listOf(active, streaming), repo.deleteAbandonedUtilityChats(keep = listOf(overlay)))
+    assertEquals(listOf(normal, pinned).toSet(), listed().toSet())
+  }
+
+  @Test fun runMarkerOnlyForEphemeralToolTurns() {
+    assertTrue(UtilityChats.isEphemeralTurn(listOf("timer_crea")))
+    assertTrue(UtilityChats.isEphemeralTurn(listOf("apri_categoria", "torcia", "volume")))
+    assertFalse(UtilityChats.isEphemeralTurn(emptyList()))
+    assertFalse(UtilityChats.isEphemeralTurn(listOf("apri_categoria")))
+    listOf("promemoria_crea", "eventi_calendario", "cerca_web", "ricorda", "meteo_adesso", "cv_voti_media", "musica_riproduci",
+      "musica_recenti", "notifiche_recenti", "contatto_cerca", "calcola", "posizione", "conversazioni_cerca").forEach {
+      assertFalse(it, UtilityChats.isEphemeralTurn(listOf("timer_crea", it)))
+    }
+  }
+}
