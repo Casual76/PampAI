@@ -34,7 +34,11 @@ if (engineDir.exists()) {
    'engine-ai',
    'engine-ai-bridge',
    'engine-ai-ui',
+   'engine-media',
    'engine-search',
+   'engine-editor',
+   'engine-scan-core',
+   'engine-scan',
    'engine-ai-memory'
   ].each { name ->
     include ":$name"
