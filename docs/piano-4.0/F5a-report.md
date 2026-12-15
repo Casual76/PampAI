@@ -3,7 +3,7 @@
 Ramo `f12/5a-trascrizione` (da `main@5c15c529`), engine `2f13ea06` (non toccato, `git -C engine status` vuoto).
 
 > Le sezioni 1–9 documentano la prima consegna. Per il comportamento attuale, lo schema aggiornato,
-> gli esiti e i limiti residui vale la sezione **Correzioni giro 1** in fondo.
+> gli esiti e i limiti residui valgono **Correzioni giro 1** e **Ritocchi giro 2** in fondo.
 
 ## 1. Commit
 
@@ -336,3 +336,101 @@ Tutti i lotti sono passati da `gradle-slots` nella cartella di build `/home/buil
 
 **Chiusi** O B-1…B-3 e C-1…C-8, A B-1…B-9 e C-1…C-9. Nessun bloccante o «da correggere» aperto.
 Le verifiche su hardware, il coordinamento con Notes e le decisioni di prodotto ancora da prendere sono elencati sopra.
+
+## Ritocchi giro 2
+
+Base `93f7dde9` sul ramo `f12/5a-trascrizione`. Engine R38 invariato a
+`2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`. O indica Opus e S Sonnet. Questa sezione aggiorna i comportamenti
+descritti nei giri precedenti.
+
+| Sigla | Correzione | Prova di regressione | Commit |
+|---|---|---|---|
+| O C-1, S N-10 | Solo il grafo nato prima dei dati può essere sostituito. Rimane sempre non pronto anche per chi ne conserva il riferimento. Dopo l'avvio l'ospite è definitivo anche se la fabbrica fallisce. La prova tiene aperta una domanda, ripete lo stesso `sendId`, controlla una sola esecuzione e annulla la domanda. La ricevuta della dettatura resta aperta. | `failedFactoryKeepsSessionAndDictation`, `hostUpgradesAfterDataStartup`, `startupCleanupDoesNotFreezeTheGraph` | `30b0685` |
+| O N-7, S N-2 | Se le parti mancano, il no resta valido. Il prossimo aggancio dell'engine ritira le righe con revisione superata. | `revokeWithoutPartsStillSavesDenial`, `settingsRetirePartialAndKeepLateCharge` | `30b0685` |
+| S C-3, O N-6 | Firma e tabella prima degli extra. Solo `transcribe` aspetta l'avvio dei dati. Il foglio mostra l'attesa. Dopo quattro secondi o in caso di errore spiega che nessun permesso è cambiato. «Chiudi» restituisce `RESULT_OK` con `NotAsked` senza scrivere. Indietro conserva il significato di annullamento. | `pageDoesNotWaitForData`, `failedStartupExplainsMissingConsent`, `slowStartupShowsWaitThenTimesOut`, `notesNewNeed` | `30b0685` |
+| O C-2 | Nome stabile per lavoro con suffisso `-pronto`. Un seguito al massimo, anche quando il lavoratore stesso deve accodarlo. Il giro che trova l'invio occupato lascia la rilettura al proprietario. Restano indipendenti i timer veri e i risvegli immediati e di rete. | `threeRoundsKeepOneReadyWake`, `busySenderNeedsNoFiveSecondLoop`, `wakeBypassesDelayedAndOfflineWork` | `02e74b6` |
+| S C-1, O N-4 | Solo un lavoro eseguibile chiede il primo piano. Le scelte ferme passano da pulizia, riconciliazione e programmazione. Con il prezzo o la fatturazione ancora da confermare R38 può preparare l'audio fino al rilascio, senza inviarlo. Spazio e disponibilità del servizio si ricontrollano senza avviso. | `pausedJobsSkipForeground`, `workerRunsHostUntilDone`, `periodicSweepRetiresLastResult` | `02e74b6` |
+| S N-4 e N-5 | Un errore di accodamento dopo il salvataggio non trasforma in rifiuto un lavoro già accettato. Il periodico recupera le omissioni. Anche gli errori Android di pubblicazione sono isolati. Se il lavoratore di rete ritrova lo stesso lavoro offline chiede la ripetizione con attesa crescente. | `schedulerFailureKeepsAcceptedJob`, `networkWorkerRetriesIfStillOffline`, `workerRetriesFailedReread` | `02e74b6` |
+| S C-2 | Totale, accensione, avvio del telefono e due orologi monotoni nello stesso salvataggio. Ripresa prudente fra processi descritta sotto. | `screenReserveSurvivesProcessDeath`, `screenGapIsBoundedAndSkipsReboot`, `screenTimeCountsOnlyWhileOn`, `p14OneNoticeAfterHourOfScreen` | `02e74b6` |
+| S C-4, O N-3 | Il riscontro di pubblicazione resta fino alla fine della decisione anche se l'avviso non è più attivo. Vale anche dopo il riavvio del telefono. Una pubblicazione impedita dal permesso rimane recuperabile. | `dismissedChoiceStaysDismissed`, `noticeRecoversAndEndsWithPause` | `02e74b6` |
+| O N-1 e N-2, S N-6 | Stato e tempi dei pezzi nel corpo piccolo, testi semplici e parole su pagine distinte. Documentata la durata delle liste differite sotto il monitor. | `statusSkipsWordPagesAfterRestart`, `progressHeaderKeepsTimesWithoutText`, `oldAndNewPiecesCanCoexist`, `sixHoursPartialFromDiskThenCancel` | `2a383d2` |
+| O N-5, S N-7 (parte) | Ricampionamento in `ShortArray`, dimensione calcolata in `Long`. I cinque secondi di stallo decorrono dal primo giro del decoder, dopo il posizionamento. | `largePcmBufferKeepsSampleCount`, `slowSeekIsNotACodecStall`, `aacEndImmediateDeferredOrAbsent` | `fdde6e3` |
+
+### Scelte e limiti
+
+- **Schermo.** A processo vivo contano gli intervalli fra gli eventi di schermo. Dopo un arresto non abbiamo lo storico
+  esatto. Se l'ultima osservazione e la nuova sono entrambe interattive e il contatore di avvio è lo stesso e disponibile,
+  accreditiamo il minore fra tempo monotono trascorso, tempo di attività senza sonno profondo e 15 minuti (un periodo).
+  A ogni ripartenza si sposta il riferimento. Dopo un riavvio del telefono resta solo il totale salvato. Lo schermo spento
+  con CPU attiva fra due osservazioni può anticipare l'avviso, i lunghi intervalli senza osservazioni possono ritardarlo.
+  È solo il promemoria di una pausa che Notes non ha ancora consultato. Il calcolo non conferma prezzi,
+  non modifica consensi e non fa ripartire invii. La prova riparte da 15 minuti già contati e ricrea tre volte contatore,
+  adattatori e ospite fino alla singola pubblicazione all'ora.
+- **Room.** Versione 16 e hash `9c29d339af990b7858b60f145c1d2819` invariati. Nessuna modifica alle entità, a
+  `16.json` o alla migrazione 15 → 16. Le pagine negative di ogni pezzo contengono il testo semplice, quelle da zero
+  in poi segmenti e parole. R38 in `AiAssistTranscribeHost.kt:360,562–563` itera sugli oggetti dei pezzi e richiede
+  il testo per un pezzo riuscito (`AiAssistTranscribeResult.kt:29–37`). Alla prima lettura per avanzamento si caricano
+  i testi semplici. La cache conserva fino a 2.097.152 caratteri, meno 128 per pezzo e si svuota per quel lavoro al rilascio.
+  Stati e tempi sono nel corpo anche per pezzi saltati o irrisolti. La prova di stato rende illeggibili prima le pagine
+  delle parole, poi quelle dei testi. Il parziale e il risultato completo continuano a richiedere i contenuti. Le vecchie
+  pagine miste del giro 1 restano leggibili e richiedono ancora la decodifica completa a cache fredda.
+- **Codec.** Il limite di 110 secondi include l'apertura. Aumentarlo per pezzi lunghi esporrebbe al termine di 120 secondi
+  dell'intero `prepare` di R38 (`AiAssistTranscribeHost.kt:1149`), interpretato come `uri_lost`. Il limite protegge
+  anche lo `split` sincrono sotto il monitor. Con 144.000 campioni il vecchio calcolo della capacità traboccava e passava
+  −41.476 ad `ArrayList`. Restano da misurare su hardware i tempi, la qualità del ricampionamento, il ritardo AAC, VBR,
+  l'avanzamento sul file lungo e la divisione dopo 413. Il controllo esatto della seconda metà resta per evitare di
+  dichiarare coperti campioni mancanti senza una misura su file reali.
+
+### Altre note dei verbali
+
+- S N-1, O C-1. Il percorso sincrono può ancora attendere la prima costruzione su IO, per esempio da `openChat`.
+  Con errore della fabbrica dopo l'avvio, la trascrizione riprova al prossimo processo. Il lavoratore chiede `retry`.
+  Una registrazione tardiva delle parti in R38 eviterebbe la necessità del grafo provvisorio (`AiAssistHost.kt:283–297`).
+- O N-8. In R38 `AiModelStyle.kt:407` applica chat, modello profondo, classificatore, ragionamento e stile. Non scrive
+  il modello di trascrizione. La scelta diretta resta protetta da `changingSttClearsApprovalOnEverySwitch`.
+- S N-3, O N-10. Restano richiesti all'engine un esito transitorio con costo zero dimostrato e ripresa del solo pezzo
+  (`AiAssistTranscribeHost.kt:1576–1585`), e il servizio esplicito nella pausa di fatturazione
+  (`AiAssistTranscribeHost.kt:297–298,519`). S N-9. Un pezzo mancante o corrotto a URI rilasciato resta fermo prima
+  della rete, potenzialmente fino alla scadenza a sette giorni.
+- O N-9. Notes deve dichiarare il permesso di firma per ogni variante, gestire `SecurityException` all'apertura di
+  `confirmUri` e verificare l'ordine d'installazione con PampAI. O N-11. Prima dei tetti della .5b va deciso come
+  chiudere una spesa senza importo né stima, che altrimenti bloccherebbe i lavori a pagamento con tetto.
+- O N-12, S N-8. La prima v16 sperimentale di `c64ec633` aveva un altro hash. Prima delle prove verificare che la
+  variante di prova con quella versione non sia installata. O N-13, S N-11. Verificati limiti delle pagine e rilettura,
+  senza simulare una finestra nativa da 2 MiB.
+- Nessun dispositivo, emulatore o servizio cloud usato. Restano le prove sul Tab S9, Doze, riavvio reale, `onTimeout`,
+  interoperabilità Binder e coppia di APK con firma Pampa. Nessuna risorsa di prova da restituire.
+
+### Verifiche del giro 2
+
+Tutti i lotti sono passati da `gradle-slots` su `/home/builder/pampai-build/f5a` con
+`--no-daemon --no-watch-fs --max-workers=2 --continue`. Le prime esecuzioni sono mirate.
+
+| Lotto | Esito |
+|---|---|
+| `f5a-g2-rosso` | Prima delle modifiche, 8 fallimenti su 86 in core e 3 su 23 in app. Riprodotti il secondo ospite con dettatura interrotta, il nome instabile, il primo piano durante la pausa, la riserva mancante, l'avviso ripetuto, la lettura delle parole nello stato, la revoca senza parti e l'eccezione di accodamento. Nell'app sono fallite le tre prove nuove del consenso. |
+| `f5a-g2-mirato` | App 23/23, core 89/90. Tutte le prove rosse del lotto precedente sono passate. Nuovo fallimento in `largePcmBufferKeepsSampleCount` per capacità negativa del ricampionatore. |
+| `f5a-g2-limiti` | Core 43/47 prima degli ultimi ritocchi. Oltre al ricampionatore, `slowSeekIsNotACodecStall` ha riprodotto il falso stallo, `busySenderNeedsNoFiveSecondLoop` ha contato quattro richieste di primo piano al posto di una, `statusSkipsWordPagesAfterRestart` ha rilevato la rilettura del testo semplice allo stesso avanzamento. |
+| `f5a-g2-core` | 112/112 in core, comprese le prove di migrazione e copia preventiva e la rilettura di un lavoro misto vecchio e nuovo. |
+| `f5a-g2-finale` | Prima corsa completa su `fdde6e3`, tre cartelle XML svuotate e tutti e sei i task con `--rerun`. Dopo 31 min 25 s di coda, Gradle ha concluso in 17 min 29 s. Core 1.400/1.400, app 156/156, feature 765/766. Unico errore in `CropOnlyTest.cropDialogCancelConfirmWorksInModalRoot`, scaduti i 10 s di attesa della rotazione abilitata a riga 135. Lint senza errori, assemble e dex verdi. |
+| `f5a-g2-finale2` | **PASS** sullo stesso `fdde6e3`, senza modifiche al ritaglio o alle prove. Nuovo svuotamento verificato delle tre cartelle XML. Tutti e sei i task con `--rerun` e `--continue`. Dopo 24 min 38 s di coda, Gradle ha concluso in 8 min 39 s. Posto 3 rilasciato. |
+
+### Esito finale del giro 2
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+|---|---:|---:|---:|---:|---:|
+| `core-assistant` | 169 | 1.400 | 0 | 0 | 0 |
+| `feature-assistant` | 108 | 766 | 0 | 0 | 0 |
+| `app` | 21 | 156 | 0 | 0 | 0 |
+| **Totale** | **298** | **2.322** | **0** | **0** | **0** |
+
+- 18 prove nuove, nome più lungo di 37 caratteri. Alcune verifiche aggiuntive, fra cui il recupero del lavoratore
+  di rete e la compatibilità delle pagine miste, non hanno avuto un'esecuzione rossa separata.
+  `AssistGateActivityTest` 23/23, `CropOnlyTest` 2/2, `Migration15To16Test` 2/2,
+  `StrictToolExecutionTest` 5/5 e `PromptTokenBudgetTest` 2/2.
+- `:app:lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `:app:assembleDebug` superato.
+  `:app:verificaMetodiDexDebug` superato, massimo 28.949 su 60.000 e massimo di PampAI 11.453 su 20.000.
+- `git diff --check origin/main..HEAD` vuoto, con `origin/main` aggiornato a `745920b`. Il codice provato è quello
+  del ramo della .5a. Nessuna integrazione di main in questo giro.
+
+Chiusi O C-1 e C-2 e S C-1…C-4. Nessun «da correggere» rimasto aperto.
