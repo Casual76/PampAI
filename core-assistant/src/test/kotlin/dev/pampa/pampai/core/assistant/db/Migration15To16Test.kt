@@ -104,7 +104,7 @@ class Migration15To16Test {
 
   @Test
   fun schemasKeptAndV16Exported() {
-    assertEquals(16, PAMPAI_DB_VERSION)
+    assertTrue(PAMPAI_DB_VERSION >= 16)
     val dir = File("schemas/dev.pampa.pampai.core.assistant.db.PampaiDatabase")
     assertTrue("manca la cartella degli schemi: ${dir.absolutePath}", dir.isDirectory)
     val v16 = File(dir, "16.json").also { assertTrue("manca 16.json esportato", it.isFile) }.readText()
@@ -202,7 +202,7 @@ class Migration15To16BackupTest {
     try {
       opened.openHelper.readableDatabase.query("PRAGMA user_version").use { c ->
         assertTrue(c.moveToFirst())
-        assertEquals(16, c.getInt(0))
+        assertEquals(PAMPAI_DB_VERSION, c.getInt(0))
       }
       opened.openHelper.readableDatabase.query("SELECT title FROM conversations WHERE id = 31").use { c ->
         assertTrue(c.moveToFirst())

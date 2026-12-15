@@ -521,7 +521,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 16
+const val PAMPAI_DB_VERSION = 17
 
 @Database(
   autoMigrations = [
@@ -552,6 +552,8 @@ const val PAMPAI_DB_VERSION = 16
     // `assist_model_approvals`, `assist_transcribe_jobs`, `assist_transcribe_spend`, `assist_transcribe_caps`, solo aggiunte.
     // Verificata da Migration15To16Test.
     androidx.room.AutoMigration(from = 15, to = 16),
+    // F12.5b. Metadati del registro, senza leggere il corpo delle trascrizioni.
+    androidx.room.AutoMigration(from = 16, to = 17),
   ],
   entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class, AssistResultEntity::class, AiKeyStateEntity::class, AssistModelApprovalEntity::class, TranscribeJobEntity::class, TranscribePieceEntity::class, TranscribeSpendEntity::class, TranscribeCapEntity::class],
   version = PAMPAI_DB_VERSION,

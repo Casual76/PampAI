@@ -301,7 +301,7 @@ class PampaiTranscribeJobs(
   /**
    * La spesa della trascrizione per l'app ([key] null) o per una sua cartella: i pezzi pagati (costo attestato o
    * stimato) e quelli incerti; le prenotazioni aperte no (le conta l'engine nel resto del lavoro). Il tetto e' quello di
-   * `assist_transcribe_caps` (le pagine per sceglierlo arrivano con F12.pampai.5b).
+   * `assist_transcribe_caps`.
    */
   fun budget(packageName: String, key: String?): AiAssistBudgetStatus {
     val d = database()
@@ -341,6 +341,9 @@ class PampaiTranscribeJobs(
     attemptId = a.attemptId,
     packageName = job.packageName,
     folderKey = job.request?.budget?.key,
+    folderLabel = job.request?.budget?.label?.takeIf { job.request?.budget?.key != null && it.isNotBlank() },
+    jobCreatedAtMillis = job.createdAt,
+    jobDurationMillis = job.durationMillis,
     jobId = job.jobId,
     service = a.service.service,
     model = a.service.model,
@@ -378,6 +381,8 @@ class PampaiTranscribeJobs(
     body = TranscribeJobCodec.encode(job.copy(
       chunks = job.chunks.map { it.copy(text = it.text?.let { "" }) }, segments = emptyList()), billing),
     segmentCount = job.segments.size,
+    folderLabel = job.request?.budget?.label?.takeIf { job.request?.budget?.key != null && it.isNotBlank() },
+    durationMillis = job.durationMillis,
   )
 
   internal companion object {
