@@ -29,6 +29,8 @@ class TranscribeAudioSource(val fd: FileDescriptor, val length: Long, val close:
  * codec finto. Non vede mai il testo, non scrive log.
  */
 interface TranscribeAudioCodec {
+  fun compatible(source: TranscribeAudioSource, mime: String): Boolean
+
   /** La durata dell'audio, in millisecondi (dall'intestazione: costa poco). */
   fun durationMillis(source: TranscribeAudioSource): Long
 
@@ -44,6 +46,7 @@ interface TranscribeAudioCodec {
     windowEndMillis: Long,
     cut: (silences: List<Long>) -> Long,
     out: File,
+    last: Boolean = false,
   ): Long
 }
 
@@ -81,8 +84,8 @@ class PampaiTranscribeTemps(
       if (source.length != audio.bytes) throw AiAssistException(AiAssistError("audio_changed"))
       val fingerprint = fingerprint(source)
       if (audio.fingerprint != null && audio.fingerprint != fingerprint) throw AiAssistException(AiAssistError("audio_changed"))
-      // Senza durata nell'intestazione vale quella detta dall'app (Allegato B § 4).
-      val duration = codec.durationMillis(source).takeIf { it > 0 } ?: request.durationMillis ?: 0L
+      if (!codec.compatible(source, request.mime)) throw AiAssistException(AiAssistError("audio_unreadable"))
+      var duration = codec.durationMillis(source)
       if (duration <= 0) throw AiAssistException(AiAssistError("audio_unreadable"))
       if (duration > AiAssistTranscribe.MaxDurationMillis) throw AiAssistException(AiAssistError("audio_too_long"))
       val dir = dir(job).apply { mkdirs() }
@@ -96,15 +99,22 @@ class PampaiTranscribeTemps(
         val target = File(dir, name)
         val temp = File(dir, "$name.tmp")
         temp.delete()
+        var selected = 0L
         val end = codec.encode(
           source = source,
           startMillis = start,
           windowStartMillis = nextTarget(start, duration) - WINDOW,
           windowEndMillis = minOf(duration, nextTarget(start, duration) + WINDOW),
-          cut = { silences -> nextCut(start, duration, silences) },
+          cut = { silences -> nextCut(start, duration, silences).also { selected = it } },
+          last = duration - start <= PIECE,
           out = temp,
         )
-        check(end in (start + 1)..duration) { "taglio fuori dall'audio" }
+        if (end <= start || temp.length() == 0L || selected == 0L ||
+          (end != selected && (selected != duration || kotlin.math.abs(end - selected) > END_TOLERANCE))) {
+          throw AiAssistException(AiAssistError("audio_unreadable"))
+        }
+        if (selected == duration) duration = end
+        if (duration > AiAssistTranscribe.MaxDurationMillis) throw AiAssistException(AiAssistError("audio_too_long"))
         sync(temp)
         if (!temp.renameTo(target)) throw IOException("rinomina non riuscita")
         parts += AiAssistTranscribePart(start, end, target.length(), name, sha256(target))
@@ -119,7 +129,7 @@ class PampaiTranscribeTemps(
   override fun split(job: AiAssistTranscribeJob, part: AiAssistTranscribePart): List<AiAssistTranscribePart> {
     if (part.split) return emptyList()
     val file = File(dir(job), part.fileKey)
-    if (!file.isFile) return emptyList()
+    if (!valid(file, part)) return emptyList()
     val middle = part.startMillis + (part.endMillis - part.startMillis) / 2
     return runCatching {
       kotlinx.coroutines.runBlocking(io) {
@@ -170,6 +180,12 @@ class PampaiTranscribeTemps(
 
   internal companion object {
     const val PIECE = 600_000L
+    const val END_TOLERANCE = 2_000L
+
+    fun valid(file: File, part: AiAssistTranscribePart): Boolean = runCatching {
+      file.isFile && file.length() == part.bytes && sha256(file) == part.sha256
+    }.getOrDefault(false)
+
     const val WINDOW = 30_000L
 
     /** La cartella di un lavoro: un'impronta, mai il nome dell'app o l'id in chiaro. */

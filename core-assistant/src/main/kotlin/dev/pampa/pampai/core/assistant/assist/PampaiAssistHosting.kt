@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import android.content.Context
+import android.util.Log
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
@@ -11,30 +13,20 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostPart
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
-import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
-import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostPart
-import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
-import dev.antigravity.fluidengine.ai.provider.ProviderFactory
-import android.util.Log
-import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
-import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
-import dev.pampa.pampai.core.assistant.db.PampaiDatabase
-import dev.pampa.pampai.core.assistant.startup.DataStartupState
-import dev.pampa.pampai.core.assistant.startup.usable
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber
@@ -43,12 +35,17 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
 import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
-import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 /**
  * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI, **uno per processo** (il processo principale): l'`AiAssistHost`
@@ -84,7 +81,7 @@ class PampaiAssistHosting internal constructor(
   private val importer: (() -> AiAssistChatImporter)? = null,
   /**
    * F12.pampai.5a: la trascrizione lunga (`assist_transcribe` v1, P-36a), costruita con l'ospite **solo a dati usabili**
-   * (null: niente trascrizione per questo processo, per esempio dati non pronti o provider dei risultati assente).
+   * (se non sono pronti, si riprova al prossimo accesso).
    */
   private val transcriptionFactory: (() -> TranscribeParts?)? = null,
 ) {
@@ -135,46 +132,36 @@ class PampaiAssistHosting internal constructor(
     else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
   )
 
-  /** F12.pampai.5a: i pezzi della trascrizione lunga montati con l'ospite (null: niente trascrizione). */
-  @Volatile private var transcribeParts: TranscribeParts? = null
+  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?)
+  @Volatile private var graph: Graph? = null
 
-  private val hostLazy = lazy {
-    val builtFiles = files?.invoke()
-    val builtTexts = texts?.invoke()
-    val builtDictation = dictation?.invoke()
-    fun make(parts: TranscribeParts?) = build(
-      context,
-      LazyExecutor(executor, history),
-      history,
-      readiness::state,
-      devBuild = variant.testBuild,
-      files = builtFiles,
-      texts = builtTexts,
-      dictation = builtDictation,
-      results = parts?.registry,
-      parts = listOfNotNull(parts?.host),
-    )
-    val parts = transcriptionFactory?.invoke()
-    val built = if (parts == null) make(null) else try {
-      // La nascita della trascrizione legge Room (DAO bloccanti): mai sul filo principale.
-      (if (onMainThread()) runBlocking(Dispatchers.IO) { make(parts) } else make(parts)).also { transcribeParts = parts }
-    } catch (e: Exception) {
-      // La nascita della trascrizione legge Room: se non riesce, l'ospite di prima senza `assist_transcribe`.
-      Log.w(TAG, "ospite senza trascrizione lunga: ${e.javaClass.simpleName}")
-      make(null)
+  // Il passo di pulizia fa parte di DataStartup. Fino a Ready l'ospite può servire il
+  // protocollo di prima, senza aspettare sé stesso. Il grafo completo si pubblica in blocco.
+  private fun current(): Graph {
+    val ready = transcriptionFactory != null && dataUsable()
+    graph?.let { if (!ready || it.parts != null) return it }
+    return synchronized(this) {
+      val old = graph
+      if (old != null && (!ready || old.parts != null)) return@synchronized old
+      fun make(parts: TranscribeParts?) = Graph(build(
+        context, LazyExecutor(executor, history), history, readiness::state,
+        devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
+        dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(parts?.host),
+      ), parts)
+      fun complete() = transcriptionFactory?.invoke()?.let(::make)
+      val built = if (!ready) null else try {
+        if (onMainThread()) runBlocking(Dispatchers.IO) { complete() } else complete()
+      } catch (e: Exception) {
+        Log.w(TAG, "avvio trascrizione da riprovare: ${e.javaClass.simpleName}")
+        null
+      }
+      (built ?: old ?: make(null)).also { graph = it }
     }
-    built
   }
 
-  val host: AiAssistHost by hostLazy
-
-  /** F12.pampai.5a: la trascrizione lunga dell'ospite (lo costruisce), o null. */
-  val transcription: AiAssistTranscriptionHost?
-    get() = host.let { transcribeParts?.host }
-
-  /** F12.pampai.5a: i pezzi della trascrizione lunga (per il foglio e il provider dei risultati), o null. */
-  val transcriptionParts: TranscribeParts?
-    get() = host.let { transcribeParts }
+  val host: AiAssistHost get() = current().host
+  val transcription: AiAssistTranscriptionHost? get() = current().parts?.host
+  val transcriptionParts: TranscribeParts? get() = current().parts
 
   /** F12.pampai.5a: i lavori di trascrizione, per il ritmo del lavoratore (vuoto senza trascrizione). */
   fun transcriptionJobs(): List<AiAssistTranscribeJob> = transcriptionParts?.jobs?.all().orEmpty()
@@ -191,15 +178,14 @@ class PampaiAssistHosting internal constructor(
   val chatImporter: AiAssistChatImporter? by importerLazy
 
   /** L9: l'ospite c'e' gia' (la sua pulizia di quando nasce e' gia' passata). */
-  val hostBuilt: Boolean get() = hostLazy.isInitialized()
+  val hostBuilt: Boolean get() = graph != null
 
   /**
    * Sol #3: ripulisce eventuali residui di ammissione sul filo Binder prima di una nuova chiamata del provider,
    * senza mai forzare la costruzione dell'ospite o aprire il database (PA-22).
    */
   fun clearThreadAdmission() {
-    if (!hostLazy.isInitialized()) return
-    val h = hostLazy.value
+    val h = graph?.host ?: return
     (h.files?.chats as? AssistChatStore)?.clearThreadAdmission()
     (h.texts?.chats as? AssistChatStore)?.clearThreadAdmission()
   }
@@ -233,9 +219,7 @@ class PampaiAssistHosting internal constructor(
     /** Il nome dei consensi: quello di serie dell'engine, cosi' le impostazioni di .4a2 li ritrovano. */
     const val CONSENTS = "fluid-ai-assist-consents"
     private const val TAG = "PampaiAssist"
-    private const val TRANSCRIPTION_WAIT_MILLIS = 4_000L
 
-    /** Il nome di un'app dalla tabella delle app; fuori dalla tabella una parola generica, mai il pacchetto. */
     /** F12.pampai.5a: la nascita dei pezzi della trascrizione lunga, chiamata con l'ospite. */
     private fun transcriptionFactoryOf(
       context: Context,
@@ -246,12 +230,7 @@ class PampaiAssistHosting internal constructor(
       settingsStore: dagger.Lazy<AiSettingsStore>,
       keyStore: dagger.Lazy<AiKeyStore>,
     ): () -> TranscribeParts? = factory@{
-      // L'ospite nasce sul filo di Binder alla prima chiamata: si aspetta poco l'avvio dei dati, poi niente trascrizione.
-      // Mai un'attesa sul filo principale (le pagine costruiscono l'ospite su Dispatchers.IO).
-      val usable = dataStartup.usable || !onMainThread() && runBlocking {
-        withTimeoutOrNull(TRANSCRIPTION_WAIT_MILLIS) { dataStartup.state.first { it.usable || it is DataStartupState.Failed } }?.usable == true
-      }
-      if (!usable) return@factory null
+      if (!dataStartup.usable) return@factory null
       kotlin.runCatching {
         TranscribeWiring.create(
           context,

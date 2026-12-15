@@ -5,6 +5,14 @@ import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptOutcome
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatchCertainty
+import dev.antigravity.fluidengine.ai.provider.ProviderExecutionContext
+import dev.antigravity.fluidengine.ai.provider.ProviderSettlement
+import dev.antigravity.fluidengine.ai.provider.Usage
+import kotlinx.coroutines.currentCoroutineContext
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -194,13 +202,87 @@ class TranscribeDurableTest {
     assertTrue(kit.scheduled.all { it >= 0 })
   }
 
-  @Test fun pieceRefusedByServiceErrorIsNotRetriedBlind() {
-    kit.groq.handler = { _, _ -> throw AiError.Server(500, "errore del servizio finto") }
+  @Test fun serverErrorKeepsPaidPiece() {
+    kit.observed(kit.mistral, 600)
+    kit.services = listOf(kit.mistral)
+    kit.mistral.handler = { n, o ->
+      if (n == 2) throw AiError.Server(503, "occupato")
+      FakeStt.words("primo pezzo", o.language, 0.006)
+    }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = ""","timestamps":"segment"""")
+    kit.drive()
+    kit.restart()
+    kit.drive()
+    assertEquals("uncertain_spend", kit.status(id).str("reason"))
+    assertEquals("primo pezzo", kit.result(kit.status(id, true)).chunks.single().text)
+    assertEquals(12_000L, kit.jobs.budget(NOTES, null).spentMicros)
+    assertEquals(listOf("p0.m4a", "p1.m4a"), kit.mistral.files)
+  }
+
+  @Test fun paidQuotaKeepsCostAndNeverRetries() {
+    val stt = kit.openRouter
+    kit.observed(stt, 600)
+    kit.services = listOf(stt)
+    stt.handler = { _, _ -> throw AiError.RateLimited(70.0, RateLimitInfo.EMPTY, message = "quota") }
+    stt.settlement = { attempt ->
+      currentCoroutineContext()[ProviderExecutionContext]!!.lifecycle.afterAttempt(
+        ProviderSettlement(attempt, ProviderAttemptOutcome.FAILED, ProviderDispatchCertainty.RESPONSE_RECEIVED,
+          Usage(0, 0, 0, costUsd = 0.000007), RateLimitInfo.EMPTY, 200, 70.0, "RateLimited", false, 429))
+    }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = ""","timestamps":"segment","onWordsQuota":"wait"""")
+    kit.drive()
+    kit.restart()
+    assertEquals(T0 + 70_000, kit.jobs.get(NOTES, id)!!.control.quotas.values.single().eligibleAt)
+    kit.now.addAndGet(71_000)
+    kit.drive()
+    assertEquals(1, stt.calls.size)
+    assertEquals(7L, kit.status(id).long("spentMicros"))
+    assertEquals(7L, kit.jobs.budget(NOTES, null).spentMicros)
+  }
+
+  @Test fun billedKeysUseActualThenEstimatedCost() {
+    kit.codec.durationMillis = 600_000L
+    for (stt in listOf(kit.groq, kit.gemini)) {
+      kit.services = listOf(stt)
+      for (billing in listOf(AiKeyBilling.Billing, AiKeyBilling.BillingAssumed)) {
+        stt.billing = billing
+        stt.handler = { _, o -> FakeStt.words("prova", o.language, if (billing == AiKeyBilling.Billing) 0.006 else null) }
+        val id = AiAssistDictation.newOpId()
+        kit.transcribe(id, budget = """"key":"cartella-prova"""")
+        kit.drive()
+        val job = kit.jobs.get(NOTES, id)!!
+        assertEquals("price_confirm", job.reason)
+        kit.tx.confirmPrice(NOTES, id, true, job.control.decisionId)
+        kit.drive()
+        kit.assertDone(id)
+        assertEquals(6_000L, kit.status(id).long("spentMicros"))
+        val row = kit.db.transcribeSpend().forApp(NOTES).single { it.jobId == id }
+        assertEquals(if (billing == AiKeyBilling.Billing) 6_000L else null, row.chargedMicros)
+        assertEquals(600L, TranscribeWiring.observedPrice(kit.db, stt.id.id, stt.model))
+      }
+    }
+    assertEquals(24_000L, kit.jobs.budget(NOTES, "cartella-prova").spentMicros)
+  }
+
+  @Test fun languageRefusalKept() {
+    kit.groq.handler = { _, _ -> throw AiError.BadRequest(400, "language_unsupported") }
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id)
-    kit.drive(6)
-    val status = kit.status(id)
-    assertTrue(status.str("state") != "done")
+    kit.drive()
+    assertEquals("language_unsupported", kit.status(id).str("reason"))
+  }
+
+  @Test fun corruptPieceNeverReachesProvider() {
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.step()
+    val file = File(jobDir(id), "p0.m4a")
+    file.writeBytes(ByteArray(file.length().toInt()) { 9 })
+    kit.lost = true
+    kit.step()
+    assertEquals(0, kit.groq.calls.size)
     assertEquals(0L, kit.jobs.budget(NOTES, null).spentMicros)
   }
 }

@@ -7,6 +7,8 @@ import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingWorkPolicy
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
@@ -24,6 +26,8 @@ import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.usable
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * F12.pampai.5a · Il lavoro durevole della trascrizione lunga: WorkManager lo tiene vivo oltre l'arresto di PampAI e il
@@ -33,8 +37,8 @@ import kotlinx.coroutines.CancellationException
  *
  * - Servizio in primo piano `dataSync` (gia' dichiarato), notifica silenziosa senza titolo, cartella o numeri. Se Android
  *   lo rifiuta (`ForegroundServiceStartNotAllowedException`, P-36 § 4) il giro continua senza.
- * - Restano lavori: un seguito in coda ([FOLLOW_UP], APPEND_OR_REPLACE) col ritardo giusto ([nextDelay]): subito se si
- *   puo' andare avanti, con la rete se manca, all'ora del riesame, o fra mezz'ora per la riserva del tempo di schermo.
+ * - Risvegli immediati, timer e rete sono indipendenti. Il giro periodico riconcilia anche gli avvisi,
+ *   i lavori rimasti senza risveglio e le ricevute concluse, senza vincoli di rete.
  * - Il limite di Android sui servizi in primo piano (`onTimeout`) ferma il giro come una cancellazione: WorkManager lo
  *   rimette in coda e la riga in Room fa riprendere dal pezzo giusto.
  *
@@ -53,31 +57,43 @@ class TranscribeWorker internal constructor(
     val host: () -> AiAssistTranscriptionHost?,
     val jobs: () -> List<AiAssistTranscribeJob>,
     val label: (String) -> String,
+    val reconcile: () -> Long = { 0L },
   )
 
-  override suspend fun doWork(): Result {
-    val deps = dependencies?.invoke() ?: fromHilt()
-    if (!deps.startup()) return Result.retry()
-    val host = deps.host() ?: return Result.success()
-    val pkg = inputData.getString(KEY_PACKAGE)
-    runCatching { setForeground(foregroundInfo(deps.label(pkg ?: applicationContext.packageName))) }
-      .onFailure { Log.i(TAG, "trascrizione senza primo piano: ${it.javaClass.simpleName}") }
-    val more = try {
-      host.runWorker()
+  override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+    try {
+      val deps = dependencies?.invoke() ?: fromHilt()
+      if (!deps.startup()) return@withContext Result.retry()
+      val host = deps.host() ?: return@withContext Result.retry()
+      host.sweep()
+      val live = deps.jobs().filterNot { it.finished }
+      if (live.isNotEmpty()) {
+        val pkg = live.firstOrNull { it.reason == null }?.packageName ?: live.first().packageName
+        try {
+          setForeground(foregroundInfo(deps.label(pkg)))
+        } catch (e: CancellationException) {
+          throw e
+        } catch (e: Exception) {
+          Log.i(TAG, "trascrizione senza primo piano: ${e.javaClass.simpleName}")
+        }
+        host.runWorker()
+      }
+      val rows = deps.jobs()
+      val screen = deps.reconcile()
+      plan(rows, System.currentTimeMillis(), screen).forEach {
+        schedule(applicationContext, it.job.packageName, it.job.jobId, it.delay, it.network)
+      }
+      Result.success()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
-      Log.w(TAG, "giro di trascrizione non riuscito: ${e.javaClass.simpleName}")
-      return Result.retry()
+      Log.w(TAG, "giro di trascrizione da riprovare: ${e.javaClass.simpleName}")
+      Result.retry()
     }
-    if (more) {
-      val jobs = runCatching { deps.jobs() }.getOrDefault(emptyList())
-      nextDelay(jobs, System.currentTimeMillis())?.let { (delay, network) -> followUp(applicationContext, delay, network) }
-    }
-    return Result.success()
   }
 
-  override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(applicationContext.packageName)
+  override suspend fun getForegroundInfo(): ForegroundInfo = foregroundInfo(
+    (dependencies?.invoke() ?: fromHilt()).label(inputData.getString(KEY_PACKAGE).orEmpty()))
 
   private fun foregroundInfo(label: String): ForegroundInfo =
     ForegroundInfo(TranscribeNotifications.FOREGROUND_ID, TranscribeNotifications.foreground(applicationContext, label), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
@@ -90,56 +106,62 @@ class TranscribeWorker internal constructor(
       host = { hosting.transcription },
       jobs = { hosting.transcriptionJobs() },
       label = { hosting.appLabel(it) },
+      reconcile = { checkNotNull(hosting.transcriptionParts).reconcile() },
     )
   }
 
   companion object {
     const val TAG = "PampaiTrascrizione"
-    const val FOLLOW_UP = "trascrizione-seguito"
     private const val KEY_PACKAGE = "app"
     private const val RUNNABLE_DELAY = 5_000L
-    private const val CHOICE_DELAY = 30L * 60_000
-    private const val IDLE_DELAY = 6L * 3_600_000
+    private const val PERIODIC = "trascrizione-pulizia"
 
-    /** Il lavoro unico di un lavoro di trascrizione (KEEP): il nome e' un'impronta, mai l'id in chiaro. */
-    fun enqueue(context: Context, packageName: String, jobId: String, delayMillis: Long) {
+    /** Va installato prima del primo lavoro. Copre anche la caduta fra commit Room e enqueue. */
+    fun start(context: Context, hosting: PampaiAssistHosting) {
       runCatching {
-        val request = OneTimeWorkRequestBuilder<TranscribeWorker>()
-          .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
-          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-          .setInputData(workDataOf(KEY_PACKAGE to packageName))
-          .addTag(TAG)
-          .build()
-        WorkManager.getInstance(context).enqueueUniqueWork("trascrizione-" + PampaiTranscribeTemps.key(packageName, jobId), ExistingWorkPolicy.KEEP, request)
-      }.onFailure { Log.w(TAG, "lavoro di trascrizione non in coda: ${it.javaClass.simpleName}") }
+        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
+          PeriodicWorkRequestBuilder<TranscribeWorker>(15, TimeUnit.MINUTES)
+            .setInitialDelay(15, TimeUnit.MINUTES).addTag(TAG).build()).result.get()
+      }.onFailure { Log.w(TAG, "pulizia da riprogrammare: ${it.javaClass.simpleName}") }
+      runCatching { hosting.transcriptionParts?.reconcile() }
+        .onFailure { Log.w(TAG, "avvio da riprovare: ${it.javaClass.simpleName}") }
     }
 
-    /** Il seguito dopo un giro: accodato dietro a quello che c'e' (APPEND_OR_REPLACE), con la rete se serve. */
-    fun followUp(context: Context, delayMillis: Long, network: Boolean) {
-      runCatching {
-        val builder = OneTimeWorkRequestBuilder<TranscribeWorker>()
-          .setInitialDelay(delayMillis, TimeUnit.MILLISECONDS)
-          .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-          .addTag(TAG)
-        if (network) builder.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-        WorkManager.getInstance(context).enqueueUniqueWork(FOLLOW_UP, ExistingWorkPolicy.APPEND_OR_REPLACE, builder.build())
-      }.onFailure { Log.w(TAG, "seguito della trascrizione non in coda: ${it.javaClass.simpleName}") }
+    fun enqueue(context: Context, packageName: String, jobId: String, delayMillis: Long) =
+      schedule(context, packageName, jobId, delayMillis, false)
+
+    /** KEEP per lavoro e scadenza, mai una dipendenza dal timer precedente né la sostituzione di un invio. */
+    internal fun schedule(context: Context, pkg: String, jobId: String, delay: Long, network: Boolean) {
+      val whenDue = when {
+        network -> "rete"
+        delay <= 0 -> "subito"
+        else -> ((System.currentTimeMillis() + delay) / 1000).toString()
+      }
+      val name = "trascrizione-" + PampaiTranscribeTemps.key(pkg, jobId) + "-" + whenDue
+      val builder = OneTimeWorkRequestBuilder<TranscribeWorker>()
+        .setInitialDelay(delay, TimeUnit.MILLISECONDS)
+        .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+        .setInputData(workDataOf(KEY_PACKAGE to pkg))
+        .addTag(TAG).addTag(whenDue)
+      if (network) builder.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+      WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, builder.build()).result.get()
     }
 
-    /**
-     * Quando ripassare, e se serve la rete: null se non c'e' niente da aspettare (solo lavori finiti). Le pause con una
-     * scelta ripassano fra mezz'ora per la riserva del tempo di schermo (P-36 § 7); quelle senza un orario fra sei ore.
-     */
-    internal fun nextDelay(jobs: List<AiAssistTranscribeJob>, now: Long): Pair<Long, Boolean>? {
-      val live = jobs.filter { !it.finished }
-      if (live.isEmpty()) return null
-      if (live.any { it.reason == null && it.eligibleAt == null }) return RUNNABLE_DELAY to false
-      if (live.any { it.reason == "waiting_network" }) return 0L to true
-      val timed = live.flatMap { j -> listOfNotNull(j.eligibleAt, j.control.checkAt) + j.control.quotas.values.map { it.checkAt } }
-        .filter { it > now }.minOrNull()
-      val choice = live.any { it.reason in CHOICES && !it.notified && !it.read }
-      val candidates = listOfNotNull(timed?.let { it - now }, CHOICE_DELAY.takeIf { choice }, IDLE_DELAY)
-      return candidates.min().coerceAtLeast(RUNNABLE_DELAY) to false
+    internal class Wake(val job: AiAssistTranscribeJob, val delay: Long, val network: Boolean = false)
+
+    internal fun plan(jobs: List<AiAssistTranscribeJob>, now: Long, screen: Long): List<Wake> {
+      val live = jobs.filterNot { it.finished }
+      val ready = live.firstOrNull { it.reason == null || !it.audioReleased && it.reason in setOf("price_confirm", "key_billing") }
+      val network = live.firstOrNull { it.reason == "waiting_network" }
+      val timer = live.mapNotNull { job ->
+        val check = job.control.checkAt ?: job.eligibleAt.takeIf { job.reason == "waiting_quota" }
+        val left = job.pauseScreenMillis?.takeIf { job.reason in CHOICES && !job.read && !job.notified }
+          ?.let { 3_600_000 - (screen - it).coerceAtLeast(0) }
+        val delay = listOfNotNull(check?.minus(now), left, job.expiresAt - now).min()
+        Wake(job, delay.coerceAtLeast(RUNNABLE_DELAY))
+      }.minByOrNull { it.delay }
+      return listOfNotNull(ready?.let { Wake(it, RUNNABLE_DELAY) }, network?.let { Wake(it, 0, true) },
+        timer?.takeIf { it.delay <= 3_600_000 })
     }
 
     private val CHOICES = setOf("price_confirm", "key_billing", "words_quota", "uncertain_spend")

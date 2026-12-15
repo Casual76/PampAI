@@ -26,7 +26,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * F12.pampai.5a · Il lavoro durevole della trascrizione: il ritmo dei giri ([TranscribeWorker.nextDelay]), il lavoro
+ * F12.pampai.5a · Il lavoro durevole della trascrizione: il ritmo dei giri ([TranscribeWorker.plan]), il lavoro
  * unico con `KEEP`, un giro vero sull'ospite, l'avvio dei dati prima di tutto, la notifica del servizio in primo piano
  * senza titolo, cartella ne' numeri (P-36 § 15, prova 11), il tempo di schermo acceso.
  */
@@ -47,25 +47,61 @@ class TranscribeWorkerTest {
         TranscribeWorker(appContext, workerParameters) { deps }
     }).build()
 
-  @Test fun nextDelayFollowsJobState() {
-    assertNull(TranscribeWorker.nextDelay(listOf(job(state = "done", finishedAt = T0)), T0))
-    assertEquals(5_000L to false, TranscribeWorker.nextDelay(listOf(job(state = "transcribing")), T0))
-    assertEquals(0L to true, TranscribeWorker.nextDelay(listOf(job("waiting_network")), T0))
-    assertEquals(60_000L to false, TranscribeWorker.nextDelay(listOf(job("waiting_quota", eligibleAt = T0 + 60_000)), T0))
-    assertEquals(30 * 60_000L to false, TranscribeWorker.nextDelay(listOf(job("price_confirm")), T0))
-    assertEquals(6 * 3_600_000L to false, TranscribeWorker.nextDelay(listOf(job("uri_lost")), T0))
+  @Test fun offlineDoesNotDelayLocalWork() {
+    val pause = job("price_confirm").copy(audioReleased = true, pauseScreenMillis = 0)
+    val rows = listOf(job("waiting_network"), pause, job(state = "queued"))
+    val plan = TranscribeWorker.plan(rows, T0, 3_540_000)
+    assertEquals(listOf(5_000L, 0L, 60_000L), plan.map { it.delay })
+    assertEquals(listOf(false, true, false), plan.map { it.network })
+    assertTrue(TranscribeWorker.plan(listOf(pause.copy(read = true)), T0, 3_540_000).isEmpty())
   }
 
-  @Test fun enqueueIsUniquePerJobWithKeep() {
+  @Test fun wakeBypassesDelayedAndOfflineWork() {
     WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
-    TranscribeWorker.enqueue(app, NOTES, "lavoro-uno", 60_000)
+    TranscribeWorker.enqueue(app, NOTES, "lavoro-uno", 6 * 3_600_000)
+    TranscribeWorker.schedule(app, NOTES, "lavoro-uno", 0, true)
+    TranscribeWorker.enqueue(app, NOTES, "lavoro-due", 5_000)
     TranscribeWorker.enqueue(app, NOTES, "lavoro-uno", 0)
-    TranscribeWorker.enqueue(app, NOTES, "lavoro-due", 60_000)
-    val manager = WorkManager.getInstance(app)
-    val one = manager.getWorkInfosForUniqueWork("trascrizione-" + PampaiTranscribeTemps.key(NOTES, "lavoro-uno")).get()
-    assertEquals(1, one.size)
-    assertEquals(1, manager.getWorkInfosForUniqueWork("trascrizione-" + PampaiTranscribeTemps.key(NOTES, "lavoro-due")).get().size)
-    assertEquals(2, manager.getWorkInfosByTag(TranscribeWorker.TAG).get().size)
+    val infos = WorkManager.getInstance(app).getWorkInfosByTag(TranscribeWorker.TAG).get()
+    assertEquals(4, infos.size)
+    val soon = infos.single { it.initialDelayMillis == 5_000L }
+    assertEquals(androidx.work.WorkInfo.State.ENQUEUED, soon.state)
+    assertEquals(androidx.work.NetworkType.NOT_REQUIRED, soon.constraints.requiredNetworkType)
+    assertTrue(infos.any { "subito" in it.tags })
+  }
+
+  @Test fun workerRetriesFailedReread() {
+    val kit = TranscribeKit(app)
+    try {
+      kit.lost = true
+      kit.transcribe()
+      var reads = 0
+      val worker = worker(TranscribeWorker.Dependencies({ true }, { kit.tx },
+        { if (++reads == 2) error("lettura") else kit.jobs.all() }, { "Pampa Notes" }))
+      assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
+      assertEquals(2, reads)
+    } finally { kit.close() }
+  }
+
+  @Test fun periodicSweepRetiresLastResult() {
+    val kit = TranscribeKit(app)
+    try {
+      val id = AiAssistDictation.newOpId()
+      kit.transcribe(id)
+      kit.drive()
+      kit.result(kit.status(id))
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { kit.jobs.all() }, { "Pampa Notes" })
+      kit.now.addAndGet(7 * 86_400_000L)
+      assertEquals(ListenableWorker.Result.success(), runBlocking { worker(deps).doWork() })
+      val row = kit.jobs.get(NOTES, id)!!
+      assertTrue(row.released)
+      assertNull(row.request)
+      assertTrue(row.segments.isEmpty() && kit.index.all().isEmpty())
+      assertTrue(kit.db.transcribeJobs().pieces(NOTES, id, row.createdAt).isEmpty())
+      kit.now.addAndGet(23 * 86_400_000L)
+      assertEquals(ListenableWorker.Result.success(), runBlocking { worker(deps).doWork() })
+      assertNull(kit.jobs.get(NOTES, id))
+    } finally { kit.close() }
   }
 
   @Test fun workerRunsHostUntilDone() {
@@ -80,6 +116,26 @@ class TranscribeWorkerTest {
     } finally {
       kit.close()
     }
+  }
+
+  @Test fun hostUpgradesAfterDataStartup() {
+    val kit = TranscribeKit(app)
+    try {
+      var ready = false
+      val hosting = dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting(
+        app, dagger.Lazy { error("esecutore") }, io.mockk.mockk(relaxed = true), io.mockk.mockk(relaxed = true),
+        dev.pampa.pampai.core.assistant.variant.PampaiVariant.Release, dagger.Lazy { error("memoria") }, { ready },
+        texts = { kit.host.texts!! }, transcriptionFactory = { if (ready) kit.parts else null })
+      assertNull(hosting.transcription)
+      ready = true
+      assertTrue(hosting.host.parts.contains(kit.tx))
+      assertTrue(hosting.transcriptionParts === kit.parts)
+    } finally { kit.close() }
+  }
+
+  @Test fun absentHostMustRetry() {
+    val worker = worker(TranscribeWorker.Dependencies({ true }, { null }, { listOf(job()) }, { "Pampa Notes" }))
+    assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
   }
 
   @Test fun workerWaitsForDataStartup() {
@@ -113,8 +169,8 @@ class TranscribeWorkerTest {
     now += 10 * 60_000
     assertEquals(10 * 60_000L, screen.millis())
     now += 3_600_000
-    assertEquals(25 * 60_000L, screen.millis())
+    assertEquals(70 * 60_000L, screen.millis())
     val again = PampaiScreenTime(app.getSharedPreferences("prova-schermo-acceso", Context.MODE_PRIVATE), { on }, { now })
-    assertEquals(25 * 60_000L, again.millis())
+    assertEquals(70 * 60_000L, again.millis())
   }
 }

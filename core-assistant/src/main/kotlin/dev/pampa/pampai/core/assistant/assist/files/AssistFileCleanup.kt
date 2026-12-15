@@ -71,7 +71,8 @@ class AssistFileCleanup internal constructor(
   suspend fun run(startup: Boolean): Report = withContext(Dispatchers.IO) {
     val retried = runCatching { storage.retryPendingDeletes() }.onFailure { note("cancellazioni da riprovare non riprovate", it) }.isSuccess
     val fresh = !hostBuilt()
-    runCatching {
+    // Il costruttore dell’ospite esegue già sweepFiles(startup = true) alla prima apertura.
+    if (!startup || !fresh) runCatching {
       val h = host()
       if (!fresh) h.sweepFiles(startup)
     }.onFailure { note("pulizia delle copie scadute non riuscita", it) }

@@ -31,6 +31,7 @@ class TranscribeParts(
   val jobs: PampaiTranscribeJobs,
   val keyStates: PampaiKeyStates,
   val db: () -> PampaiDatabase,
+  val reconcile: () -> Long = { 0L },
   /** Il fornitore la cui chiave non ha ancora detto se ha la fatturazione (G3), o null. */
   val askBilling: suspend () -> ProviderId? = { null },
   /** La risposta del foglio G3 per la chiave di adesso: nell'engine (sotto [KeyStoreWriteLock]) e nello stato delle chiavi. */
@@ -71,6 +72,7 @@ object TranscribeWiring {
       settings = { settings().current() },
       keyState = { id -> keyStates.observe(id, keys().fingerprint(id), keys().billing(id)) },
       budgets = jobs::budget,
+      attest = jobs::attest,
       approvals = { pkg, service, model -> db().modelApprovals().approved(pkg, service, model) },
       observedMicrosPerMinute = { service, model -> observedPrice(db(), service, model) },
       pieceFile = temps::file,
@@ -79,13 +81,13 @@ object TranscribeWiring {
     )
     val events = PampaiTranscribeEvents(
       context = app,
-      screen = PampaiScreenTime(app),
+      screen = PampaiScreenTime.forApp(app),
       labelOf = labelOf,
-      reasonOf = { pkg, id -> jobs.get(pkg, id)?.reason },
+      jobs = jobs,
     )
     val host = AiAssistTranscriptionHost(jobs, transcriber, temps, events)
     return TranscribeParts(
-      host, registry, jobs, keyStates, db,
+      host, registry, jobs, keyStates, db, reconcile = events::reconcile,
       askBilling = {
         transcriber.services().firstOrNull { it.billing == AiKeyBilling.Unknown }?.let { ProviderId.fromId(it.service) }
           ?.takeIf { AiKeyBilling.applies(it) }
@@ -104,13 +106,10 @@ object TranscribeWiring {
    * (l'`usage.costUsd` del servizio), mai un prezzo scritto nel codice. Null se non ce ne sono.
    */
   internal fun observedPrice(db: PampaiDatabase, service: String, model: String): Long? {
-    val rows = db.transcribeSpend().all()
-      .filter { it.service == service && it.model == model && it.outcome == PampaiTranscribeJobs.CHARGED && (it.chargedMicros ?: 0) > 0 && it.durationMillis > 0 }
-      .takeLast(5)
-    if (rows.isEmpty()) return null
-    val charged = rows.sumOf { it.chargedMicros!! }
-    val millis = rows.sumOf { it.durationMillis }
-    return ceil(charged * 60_000.0 / millis).toLong().takeIf { it > 0 }
+    return db.transcribeSpend().observations(service, model).maxOfOrNull { row ->
+      val duration = if (service == ProviderId.GROQ.id) maxOf(row.durationMillis, 10_000) else row.durationMillis
+      ceil(row.chargedMicros!! * 60_000.0 / duration).toLong()
+    }?.takeIf { it in 1..Long.MAX_VALUE / 86_400_000L }
   }
 
   private fun online(context: Context): Boolean = runCatching {

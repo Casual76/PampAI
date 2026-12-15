@@ -38,19 +38,20 @@ class TranscribeChoicesTest {
   @After fun close() = kit.close()
 
   private fun notices(): Int = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications
-    .count { it.channelId == TranscribeNotifications.CHANNEL_ID }
+    .count { it.channelId == TranscribeNotifications.CHOICE_CHANNEL }
 
   private fun allowNotices() = shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
-  /** Un'ora di schermo acceso, a campioni di un quarto d'ora, con una spazzata dell'ospite a ogni campione. */
+  private fun advance(minutes: Int) {
+    kit.elapsed.addAndGet(minutes * 60_000L)
+    kit.now.addAndGet(minutes * 60_000L)
+    kit.tx.sweep()
+  }
+
   private fun anHourOfScreen() {
     kit.screenOn = true
-    repeat(6) {
-      kit.tx.sweep()
-      kit.elapsed.addAndGet(15 * 60_000L)
-      kit.now.addAndGet(15 * 60_000L)
-    }
-    kit.tx.sweep()
+    kit.screen.millis()
+    advance(60)
   }
 
   /** Mistral da' i tempi per frase: chi lo usa chiede le frasi, altrimenti l'engine offre la scelta delle parole. */
@@ -287,9 +288,21 @@ class TranscribeChoicesTest {
     val unread = AiAssistDictation.newOpId()
     kit.transcribe(unread, extra = SEGMENTS, choices = "app")
     assertEquals(0, notices())
-    anHourOfScreen()
+    kit.screenOn = true
+    kit.screen.millis()
+    advance(30)
+    kit.screenOn = false
+    kit.screen.millis()
+    advance(90)
+    kit.screenOn = true
+    kit.screen.millis()
+    advance(29)
+    assertEquals(0, kit.publications)
+    advance(1)
     assertEquals(1, notices())
-    anHourOfScreen()
+    advance(1)
+    kit.events.reconcile()
+    assertEquals(1, kit.publications)
     assertEquals(1, notices())
     // ui.choices = pampai: la notifica subito, una sola.
     val pampai = AiAssistDictation.newOpId()
@@ -334,13 +347,18 @@ class TranscribeChoicesTest {
     kit.online = false
     kit.now.addAndGet(2 * 86_400_000L)
     kit.tx.sweep()
-    assertNotEquals("expired", kit.status(id).str("state"))
-    kit.now.addAndGet(6 * 86_400_000L)
+    val living = kit.jobs.get(NOTES, id)!!
+    assertFalse(living.finished)
+    assertEquals(T0 + 13 * 86_400_000L, living.expiresAt)
+    kit.now.set(living.expiresAt)
     kit.tx.sweep()
     val expired = kit.status(id, partial = true)
     assertEquals("failed", expired.str("state"))
     assertEquals("expired", expired.str("reason"))
-    assertFalse(kit.result(expired).complete)
+    val result = kit.result(expired)
+    assertFalse(result.complete)
+    assertEquals(listOf("done", "done", "missing"), result.chunks.map { it.status })
+    assertTrue(result.chunks.first().text!!.contains("parola1"))
   }
 
   @Test fun p18EstimateAndBudgetMatchReceipt() {

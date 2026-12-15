@@ -7,6 +7,9 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import java.io.File
+import java.io.FileInputStream
+import java.io.IOException
+import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.sqrt
 import kotlinx.coroutines.currentCoroutineContext
@@ -21,6 +24,12 @@ import kotlinx.coroutines.ensureActive
  * scritto qui. Le prove sulla JVM usano un codec finto; questo si prova sul telefono.
  */
 class AndroidTranscribeCodec : TranscribeAudioCodec {
+
+  override fun compatible(source: TranscribeAudioSource, mime: String): Boolean {
+    val header = ByteBuffer.allocate(32)
+    FileInputStream(source.fd).channel.read(header, 0)
+    return matchesContainer(header.array(), mime)
+  }
 
   override fun durationMillis(source: TranscribeAudioSource): Long {
     val extractor = MediaExtractor()
@@ -43,17 +52,23 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
     windowEndMillis: Long,
     cut: (silences: List<Long>) -> Long,
     out: File,
+    last: Boolean,
   ): Long {
     val extractor = MediaExtractor()
     var decoder: MediaCodec? = null
-    val writer = AacWriter(out)
+    val context = currentCoroutineContext()
+    val guard = CodecDeadline({ context.ensureActive() })
+    var pending: AacWriter? = null
     try {
+      val writer = AacWriter(out, guard)
+      pending = writer
       extractor.setDataSource(source.fd, 0, source.length)
       val track = audioTrack(extractor) ?: error("nessuna traccia audio")
       extractor.selectTrack(track)
       val format = extractor.getTrackFormat(track)
       extractor.seekTo(startMillis * 1_000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-      decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!).apply {
+      decoder = MediaCodec.createDecoderByType(format.getString(MediaFormat.KEY_MIME)!!)
+      decoder.apply {
         configure(format, null, null, 0)
         start()
       }
@@ -68,10 +83,11 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
       fun positionMillis(samples: Long) = startMillis + samples * 1_000 / RATE
 
       decode@ while (!ended) {
-        currentCoroutineContext().ensureActive()
+        guard.checkTime()
         if (!inputDone) {
           val index = decoder.dequeueInputBuffer(TIMEOUT_US)
           if (index >= 0) {
+            guard.progress()
             val buffer = decoder.getInputBuffer(index)!!
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) {
@@ -90,6 +106,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
           continue
         }
         if (outIndex < 0) continue
+        guard.progress()
         val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
         if (info.size > 0 && info.presentationTimeUs + 1 >= 0) {
           if (!resampler.configured) {
@@ -108,7 +125,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
             } else {
               if (windowStart < 0) windowStart = at
               window.add(sample)
-              if (at >= windowEndMillis) {
+              if (at >= windowEndMillis + (if (last) PampaiTranscribeTemps.END_TOLERANCE + 1 else 0)) {
                 ended = true
                 break
               }
@@ -120,14 +137,17 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
       }
       // La finestra: si sceglie il taglio sui silenzi trovati e si scrive fino li'.
       val silences = silences(window, windowStart.coerceAtLeast(startMillis))
-      val end = cut(silences)
+      val desired = cut(silences)
+      val measured = positionMillis(written + window.size)
+      val end = if (last) measured else minOf(desired, measured)
+      check(end > startMillis) { "audio senza campioni" }
       val keep = ((end - startMillis) * RATE / 1_000 - written).coerceIn(0, window.size.toLong()).toInt()
       for (i in 0 until keep) writer.write(window[i])
       written += keep
       writer.finish()
-      return positionMillis(written).coerceAtMost(end).coerceAtLeast(startMillis + 1)
+      return positionMillis(written).coerceAtMost(end)
     } catch (e: Exception) {
-      writer.abort()
+      pending?.abort()
       throw e
     } finally {
       runCatching { decoder?.stop() }
@@ -222,17 +242,28 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
   }
 
   /** L'encoder AAC-LC mono 16 kHz 48 kbps e il muxer M4A, a blocchi di 1024 campioni. */
-  private class AacWriter(private val out: File) {
-    private val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC).apply {
+  private class AacWriter(private val out: File, private val guard: CodecDeadline) {
+    private val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)
+    private val muxer: MediaMuxer
+    init {
+      try {
+        muxer = configureWriter()
+      } catch (e: Exception) {
+        encoder.release()
+        throw e
+      }
+    }
+
+    private fun configureWriter(): MediaMuxer {
       val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, RATE, 1).apply {
         setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
         setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
         setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, BLOCK * 2 * 4)
       }
-      configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-      start()
+      encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+      encoder.start()
+      return MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     }
-    private val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
     private var track = -1
     private var started = false
     private val block = ShortArray(BLOCK)
@@ -247,8 +278,9 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
 
     fun finish() {
       flush(true)
-      drain(true)
-      if (started) muxer.stop()
+      guard.finish(::drainOne)
+      check(started && samples > 0)
+      muxer.stop()
       release()
     }
 
@@ -265,6 +297,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
 
     private fun flush(last: Boolean) {
       while (true) {
+        guard.checkTime()
         val index = encoder.dequeueInputBuffer(TIMEOUT_US)
         if (index >= 0) {
           val buffer = encoder.getInputBuffer(index)!!.order(ByteOrder.nativeOrder())
@@ -272,39 +305,92 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
           for (i in 0 until filled) buffer.putShort(block[i])
           val pts = samples * 1_000_000 / RATE
           encoder.queueInputBuffer(index, 0, filled * 2, pts, if (last) MediaCodec.BUFFER_FLAG_END_OF_STREAM else 0)
+          guard.progress()
           samples += filled
           filled = 0
           break
         }
-        drain(false)
+        drainReady()
       }
-      drain(false)
+      if (!last) drainReady()
     }
 
-    private fun drain(untilEnd: Boolean) {
+    private fun drainReady() {
       while (true) {
-        val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
-        when {
-          index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
-            track = muxer.addTrack(encoder.outputFormat)
-            muxer.start()
-            started = true
-          }
-          index == MediaCodec.INFO_TRY_AGAIN_LATER -> if (!untilEnd) return
-          index >= 0 -> {
-            val buffer = encoder.getOutputBuffer(index)!!
-            val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-            if (info.size > 0 && !config && started) muxer.writeSampleData(track, buffer, info)
-            val end = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-            encoder.releaseOutputBuffer(index, false)
-            if (end) return
-          }
+        guard.checkTime()
+        when (drainOne()) {
+          Output.WAIT -> return
+          Output.DATA -> guard.progress()
+          Output.END -> error("fine AAC prima dell’ultimo campione")
         }
+      }
+    }
+
+    private fun drainOne(): Output {
+      val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
+      if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+        track = muxer.addTrack(encoder.outputFormat)
+        muxer.start()
+        started = true
+        return Output.DATA
+      }
+      if (index < 0) return Output.WAIT
+      try {
+        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+          check(started)
+          muxer.writeSampleData(track, encoder.getOutputBuffer(index)!!, info)
+        }
+        return if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) Output.END else Output.DATA
+      } finally {
+        encoder.releaseOutputBuffer(index, false)
       }
     }
   }
 
-  private companion object {
+  internal enum class Output { WAIT, DATA, END }
+
+  /** Limite anche nello split sincrono. Un solo lettore consuma l'EOS. */
+  internal class CodecDeadline(
+    private val active: () -> Unit,
+    private val now: () -> Long = { System.nanoTime() / 1_000_000L },
+  ) {
+    private val start = now()
+    private var last = start
+    private var done = false
+    fun progress() { last = now() }
+    fun checkTime() {
+      active()
+      val t = now()
+      if (t - last >= 5_000 || t - start >= 110_000) throw IOException("tempo del codec esaurito")
+    }
+
+    fun finish(read: () -> Output) {
+      val deadline = now() + 5_000
+      while (!done) {
+        checkTime()
+        if (now() >= deadline) throw IOException("fine AAC assente")
+        done = read() == Output.END
+      }
+    }
+  }
+
+  internal companion object {
+    fun matchesContainer(header: ByteArray, mime: String): Boolean {
+      val h = header.toString(Charsets.ISO_8859_1)
+      val sync = header.size >= 2 && header[0] == (-1).toByte()
+      return when (mime) {
+        "audio/mp4", "audio/3gpp" -> h.startsWith("ftyp", 4)
+        "audio/aac" -> sync && (header[1].toInt() and 0xf6) == 0xf0 || h.startsWith("ID3")
+        "audio/mpeg" -> h.startsWith("ID3") || sync && (header[1].toInt() and 0xe0) == 0xe0 && (header[1].toInt() and 6) != 0
+        "audio/ogg" -> h.startsWith("OggS")
+        "audio/flac" -> h.startsWith("fLaC")
+        "audio/wav" -> h.startsWith("RIFF") && h.startsWith("WAVE", 8)
+        "audio/amr-wb" -> h.startsWith("#!AMR-WB")
+        "audio/webm" -> h.startsWith("\u001a\u0045\u00df\u00a3")
+        else -> false
+      }
+    }
+
     const val RATE = 16_000
     const val BIT_RATE = 48_000
     const val BLOCK = 1_024

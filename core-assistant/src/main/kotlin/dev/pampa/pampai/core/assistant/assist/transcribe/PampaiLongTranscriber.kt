@@ -2,6 +2,8 @@ package dev.pampa.pampai.core.assistant.assist.transcribe
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBudgetStatus
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCloudFailure
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLongTranscriber
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistNotDispatched
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPiece
@@ -20,7 +22,9 @@ import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderAttemptLifecycle
 import dev.antigravity.fluidengine.ai.provider.ProviderExecutionContext
 import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure
+import dev.antigravity.fluidengine.ai.provider.ProviderAttempt
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptKind
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatchCertainty
 import dev.antigravity.fluidengine.ai.provider.ProviderSettlement
 import dev.antigravity.fluidengine.ai.provider.ProviderTransportStart
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
@@ -30,7 +34,7 @@ import dev.antigravity.fluidengine.ai.provider.TranscriptionModels
 import dev.antigravity.fluidengine.ai.provider.TranscriptionTiming
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -65,6 +69,7 @@ class PampaiLongTranscriber(
   private val online: () -> Boolean = { true },
   private val io: CoroutineDispatcher = Dispatchers.IO,
   private val clock: () -> Long = System::currentTimeMillis,
+  private val attest: (String, Long, Boolean) -> Unit = { _, _, _ -> },
   private val capsTimeoutMillis: Long = 5_000L,
 ) : AiAssistLongTranscriber {
 
@@ -95,13 +100,11 @@ class PampaiLongTranscriber(
     val id = ready.provider.id
     val model = ready.sttModel?.takeIf { it.isNotBlank() } ?: return null
     val catalogue = ready.catalogue
-    if (TranscriptionModels.cost(id, ready.billing, model, catalogue) == AiKeyCost.Unavailable) return null
     val info = catalogue?.stt?.firstOrNull { it.id == model }
     val state = keyState(id)
-    val price = observedMicrosPerMinute(id.id, model)
-    // Il costo del modello. Per Gemini e Groq la chiave conta a parte (billing): la regola la applica l'engine.
-    val modelCost = if (AiKeyBilling.applies(id)) TranscriptionModels.cost(id, AiKeyBilling.Free, model, catalogue)
-    else TranscriptionModels.cost(id, ready.billing, model, catalogue)
+    if (AiKeyBilling.applies(id) && state.billing != ready.billing) return null
+    val modelCost = TranscriptionModels.cost(id, state.billing, model, catalogue)
+    val price = if (modelCost == AiKeyCost.Paid) observedMicrosPerMinute(id.id, model) else null
     val cost = when (modelCost) {
       AiKeyCost.Free -> FREE
       AiKeyCost.Unavailable -> return null
@@ -118,6 +121,7 @@ class PampaiLongTranscriber(
       maxBytes = if (id == ProviderId.GEMINI) GEMINI_MAX_BYTES else DEFAULT_MAX_BYTES,
       billing = if (AiKeyBilling.applies(id)) state.billing else AiKeyBilling.Unknown,
       keyRevision = state.revision,
+      minimumBillableMillis = if (id == ProviderId.GROQ) 10_000 else 0,
     )
   }
 
@@ -132,7 +136,7 @@ class PampaiLongTranscriber(
       null
     } ?: throw AiAssistNotDispatched()
     val file = pieceFile(attempt)
-    if (!file.isFile) throw AiAssistNotDispatched()
+    if (!withContext(io) { PampaiTranscribeTemps.valid(file, attempt.part) }) throw AiAssistNotDispatched()
     val request = attempt.request
     val requested = request.language.takeUnless { it == AUTO }
     val wanted = TranscriptionTiming.valueOf(request.timestamps.uppercase())
@@ -144,55 +148,61 @@ class PampaiLongTranscriber(
       timestamps = minOf(wanted, offered),
       longJob = true,
     )
-    val dispatched = AtomicBoolean(false)
-    val capture = SettlementCapture()
-    val start = ProviderTransportStart { if (dispatched.compareAndSet(false, true)) onDispatch() }
-    val transcript: Transcript = try {
-      withContext(io + ProviderExecutionContext(attempt.attemptId, PURPOSE, capture) + start) {
-        ready.provider.transcribe(file, MIME, options)
-      }
-    } catch (e: ProviderAdmissionDenied) {
-      // Diniego locale (`key_billing`, `selection_changed`, `timing_unavailable`, `not_ready`): nessun byte e' partito.
-      if (dispatched.get()) throw AiAssistCloudFailure.uncertain(0)
-      throw AiAssistNotDispatched()
-    } catch (e: ProviderObserverFailure) {
-      if (dispatched.get()) throw AiAssistCloudFailure.uncertain(0)
-      throw AiAssistNotDispatched()
-    } catch (e: CancellationException) {
-      throw e
-    } catch (e: AiError) {
-      throw failure(e, attempt, dispatched.get(), capture.settlement)
-    } catch (e: Throwable) {
-      if (dispatched.get()) throw AiAssistCloudFailure.uncertain(0)
-      throw AiAssistNotDispatched()
+    val capture = SettlementCapture(attempt, id)
+    val start = ProviderTransportStart { physical ->
+      capture.requireAttempt(physical)
+      check(!capture.started)
+      onDispatch()
+      capture.started = true
     }
-    // Una risposta c'e': se il trasporto non ha segnato la partenza (un fornitore senza HttpStart), la si segna adesso.
-    if (dispatched.compareAndSet(false, true)) onDispatch()
-    return piece(transcript, attempt, requested, capture.settlement)
+    // withContext può scartare il valore al ritorno per cancellazione. Conservare il riscontro
+    // dentro al blocco, prima di cambiare dispatcher, così il ponte chiude comunque il conto.
+    val returned = AtomicReference<AiAssistPiece?>()
+    try {
+      withContext(io + ProviderExecutionContext(attempt.attemptId, PURPOSE, capture) + start) {
+        val transcript = ready.provider.transcribe(file, MIME, options)
+        if (!capture.started) {
+          if (capture.settlement != null) throw AiAssistNotDispatched()
+          onDispatch() // Solo il copione locale non installa HttpStart.
+          capture.started = true
+        }
+        returned.set(piece(transcript, attempt, requested, capture.settlement))
+      }
+    } catch (e: Exception) {
+      if (returned.get() == null) {
+        val error = failure(e, attempt, capture)
+        if (error is AiAssistCloudFailure) error.chargedMicros?.let { attest(attempt.attemptId, it, false) }
+        throw error
+      }
+    }
+    return checkNotNull(returned.get()).also { piece ->
+      piece.chargedMicros?.let { attest(attempt.attemptId, it, true) }
+    }
   }
 
-  private fun failure(e: AiError, attempt: AiAssistTranscribeAttempt, dispatched: Boolean, settlement: ProviderSettlement?): Exception {
-    val charged = settlement?.usage?.costUsd?.let(::micros)
-    val free = attempt.service.cost == FREE
-    return when (e) {
-      is AiError.RateLimited -> {
-        if (e.httpCode == null && !dispatched) return AiAssistNotDispatched()
-        val eligible = e.retryAfterSec?.takeIf { it.isFinite() && it >= 0 }?.let { clock() + (it * 1_000).toLong() }
-        AiAssistCloudFailure.refused(429, eligible)
-      }
-      is AiError.Unauthorized -> if (!dispatched) AiAssistNotDispatched() else AiAssistCloudFailure.refused(e.httpCode ?: 401)
-      is AiError.BadRequest -> if (!dispatched) AiAssistNotDispatched() else AiAssistCloudFailure.refused(if (e.code == 413) 413 else 400)
-      // Un 5xx e' una risposta definitiva senza trascrizione: i servizi di P-37 non la fatturano.
-      is AiError.Server -> if (!dispatched) AiAssistNotDispatched() else if (charged != null && charged > 0) AiAssistCloudFailure.billed(e.code, charged) else AiAssistCloudFailure.refused(e.code)
-      // Un 2xx illeggibile: con un modello gratuito costa zero, altrimenti il costo e' quello attestato o ignoto.
-      is AiError.Parse -> when {
-        !dispatched -> AiAssistNotDispatched()
-        free -> AiAssistCloudFailure.response(200, null, 0, null)
-        else -> AiAssistCloudFailure.response(200, null, charged, null)
-      }
-      // Rete caduta o tempo scaduto dopo la partenza: esito economico ignoto (mai ripetuto da solo).
-      is AiError.Network, is AiError.Timeout -> if (!dispatched) AiAssistNotDispatched() else AiAssistCloudFailure.uncertain(settlement?.httpStatus ?: 0)
+  private fun failure(e: Exception, attempt: AiAssistTranscribeAttempt, capture: SettlementCapture): Exception {
+    val proof = capture.settlement
+    if (proof?.certainty == ProviderDispatchCertainty.NOT_DISPATCHED ||
+      proof == null && !capture.started) return AiAssistNotDispatched()
+    val http = proof?.httpStatus ?: (e as? AiError)?.httpCode ?: if (e is AiError.Parse) 200 else 0
+    val application = proof?.applicationStatus
+    val code = application ?: http
+    val seconds = proof?.retryAfterSec ?: (e as? AiError.RateLimited)?.retryAfterSec
+    val eligible = seconds?.takeIf { it.isFinite() && it >= 0 }?.let {
+      val now = clock()
+      now + ceil(it * 1_000).toLong().coerceAtMost(Long.MAX_VALUE - now)
     }
+    val billed = proof?.usage?.costUsd?.let(::micros)
+    val language = e is AiError.BadRequest && e.message == "language_unsupported" && code in setOf(400, 422)
+    val refused = (proof == null || proof.certainty == ProviderDispatchCertainty.RESPONSE_RECEIVED) &&
+      (language || http in setOf(400, 401, 403, 413, 429))
+    val charged = billed ?: when {
+      refused -> 0L
+      (code in 200..299 || code == 429) && attempt.service.isFree() -> 0L
+      else -> null // Anche 408, 5xx o un 429 applicativo senza prova di gratuità.
+    }
+    if (language && charged == 0L) return AiAssistException(AiAssistError(AiAssistError.LanguageUnsupported))
+    return AiAssistCloudFailure.response(http, application, charged, eligible)
   }
 
   private fun piece(t: Transcript, attempt: AiAssistTranscribeAttempt, requested: String?, settlement: ProviderSettlement?): AiAssistPiece {
@@ -218,12 +228,10 @@ class PampaiLongTranscriber(
       detected != null -> detected to SOURCE_SERVICE
       else -> null to SOURCE_UNKNOWN
     }
-    val charged = when {
-      attempt.service.cost == FREE -> 0L
-      else -> (t.usage?.costUsd ?: settlement?.usage?.costUsd)?.let(::micros)
-    }
+    val charged = listOfNotNull(t.usage?.costUsd, settlement?.usage?.costUsd)
+      .mapNotNull(::micros).maxOrNull() ?: 0L.takeIf { attempt.service.isFree() }
     return AiAssistPiece(
-      text = t.text.trim(),
+      text = t.text,
       segments = segments,
       language = language,
       chargedMicros = charged,
@@ -235,9 +243,27 @@ class PampaiLongTranscriber(
   private fun notReady() = AiAssistTranscribeCapabilities(emptyList(), CURRENCY, ready = false, reason = "not_ready")
 
   /** Il saldo del tentativo fisico, per il costo attestato e il codice HTTP. */
-  private class SettlementCapture : ProviderAttemptLifecycle {
+  private class SettlementCapture(
+    private val request: AiAssistTranscribeAttempt,
+    private val provider: ProviderId,
+  ) : ProviderAttemptLifecycle {
+    private val physical = AtomicReference<ProviderAttempt?>()
+    @Volatile var started = false
     @Volatile var settlement: ProviderSettlement? = null
+      private set
+
+    override suspend fun beforeAttempt(attempt: ProviderAttempt) {
+      if (attempt.executionId != request.attemptId || attempt.kind != ProviderAttemptKind.TRANSCRIPTION ||
+        attempt.dispatch.provider != provider || attempt.dispatch.model != request.service.model ||
+        !physical.compareAndSet(null, attempt)) throw ProviderAdmissionDenied("selection_changed")
+    }
+
+    fun requireAttempt(attempt: ProviderAttempt) {
+      if (physical.get() != attempt) throw ProviderAdmissionDenied("selection_changed")
+    }
+
     override suspend fun afterAttempt(settlement: ProviderSettlement) {
+      requireAttempt(settlement.attempt)
       this.settlement = settlement
     }
   }
@@ -265,4 +291,9 @@ class PampaiLongTranscriber(
       ProviderId.OPENROUTER, ProviderId.MISTRAL -> TranscriptionTiming.SEGMENT
     }
   }
+}
+
+internal fun AiAssistTranscribeService.isFree(): Boolean {
+  val id = ProviderId.fromId(service) ?: return false
+  return cost == "free" && (!AiKeyBilling.applies(id) || billing == AiKeyBilling.Free)
 }

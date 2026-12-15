@@ -25,6 +25,10 @@ import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ProviderAttempt
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptKind
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatch
+import dev.antigravity.fluidengine.ai.provider.ProviderExecutionContext
+import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ProviderTransportStart
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
@@ -79,6 +83,9 @@ class TranscribeGate : AiAssistHostProvider() {
 /** Un codec finto: un pezzo pesa un byte ogni 10 ms; i silenzi sono quelli dati, in millisecondi assoluti. */
 class FakeTranscribeCodec(@Volatile var durationMillis: Long, @Volatile var silences: List<Long> = emptyList()) : TranscribeAudioCodec {
   @Volatile var encodes = 0
+  var compatible = true
+  var actualEnd: Long? = null
+  override fun compatible(source: TranscribeAudioSource, mime: String) = compatible
   override fun durationMillis(source: TranscribeAudioSource): Long = durationMillis
 
   override suspend fun encode(
@@ -88,11 +95,12 @@ class FakeTranscribeCodec(@Volatile var durationMillis: Long, @Volatile var sile
     windowEndMillis: Long,
     cut: (silences: List<Long>) -> Long,
     out: File,
+    last: Boolean,
   ): Long {
     encodes++
     val end = cut(silences.filter { it in windowStartMillis..windowEndMillis })
     out.writeBytes(ByteArray(((end - startMillis) / 10).toInt().coerceAtLeast(1)) { 7 })
-    return end
+    return actualEnd?.coerceAtMost(end) ?: end
   }
 }
 
@@ -101,13 +109,22 @@ class FakeStt(val id: ProviderId, val model: String, var billing: AiKeyBilling =
   val calls = CopyOnWriteArrayList<TranscribeOptions>()
   @Volatile var handler: suspend (n: Int, options: TranscribeOptions) -> Transcript = { n, o -> words("parola$n prova$n", o.language) }
 
+  var settlement: suspend (ProviderAttempt) -> Unit = {}
+  val files = CopyOnWriteArrayList<String>()
   val provider: ChatProvider = mockk<ChatProvider>(relaxed = true).also { p ->
     every { p.id } returns id
     coEvery { p.transcribe(any(), any(), any()) } coAnswers {
       val options = thirdArg<TranscribeOptions>()
+      val execution = currentCoroutineContext()[ProviderExecutionContext]!!
+      val file = firstArg<File>()
+      val physical = ProviderAttempt(UUID.randomUUID().toString(), execution.executionId, execution.purpose,
+        ProviderDispatch(id, model, ReasoningLevel.NONE, null), false, 0, null, 0, file.length(), false, null,
+        false, false, kind = ProviderAttemptKind.TRANSCRIPTION)
+      execution.lifecycle.beforeAttempt(physical)
+      currentCoroutineContext()[ProviderTransportStart]!!.onDispatch(physical)
       calls += options
-      currentCoroutineContext()[ProviderTransportStart]?.onDispatch?.invoke(mockk<ProviderAttempt>(relaxed = true))
-      handler(calls.size, options)
+      files += file.name
+      try { handler(calls.size, options) } finally { settlement(physical) }
     }
   }
 
@@ -170,6 +187,7 @@ class TranscribeKit(private val context: Context) {
     settings = { settings },
     keyState = { id -> keyStates.observe(id, keyPrints[id] ?: "impronta-di-prova-${id.id}", services.firstOrNull { it.id == id }?.billing ?: AiKeyBilling.Unknown) },
     budgets = jobs::budget,
+    attest = jobs::attest,
     approvals = { pkg, service, model -> db.modelApprovals().approved(pkg, service, model) },
     observedMicrosPerMinute = { service, model -> TranscribeWiring.observedPrice(db, service, model) },
     pieceFile = temps::file,
@@ -178,11 +196,13 @@ class TranscribeKit(private val context: Context) {
     clock = { now.get() },
   )
   val screen = PampaiScreenTime(context.getSharedPreferences("prova-schermo-${UUID.randomUUID()}", Context.MODE_PRIVATE), { screenOn }, { elapsed.get() })
+  var publications = 0
   val events = PampaiTranscribeEvents(
     context = context,
     screen = screen,
     labelOf = { "Pampa Notes" },
-    reasonOf = { pkg, id -> jobs.get(pkg, id)?.reason },
+    jobs = jobs,
+    posted = { publications++ },
     schedule = { _, _, delay -> scheduled += delay },
     clock = { now.get() },
   )
@@ -318,7 +338,7 @@ class TranscribeKit(private val context: Context) {
         attemptId = "osservato-${UUID.randomUUID()}", packageName = "dev.pampa.altra", folderKey = null, jobId = "lavoro-vecchio",
         service = stt.id.id, model = stt.model, keyRevision = 1, pieceIndex = 0, durationMillis = 60_000,
         reservedMicros = microsPerMinute, chargedMicros = microsPerMinute, currency = "USD", outcome = PampaiTranscribeJobs.CHARGED,
-        createdAtMillis = T0 - 86_400_000, settledAtMillis = T0 - 86_400_000,
+        createdAtMillis = T0 - 86_400_000, settledAtMillis = T0 - 86_400_000, tariffSample = true,
       ),
     )
   }

@@ -5,6 +5,9 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import java.io.FileNotFoundException
+import dev.pampa.pampai.core.assistant.startup.usable
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 /**
  * F12.pampai.5a · Il provider dei risultati (P-31a): da qui le app leggono la trascrizione finita (il JSON coi tempi delle
@@ -14,7 +17,10 @@ import java.io.FileNotFoundException
 class PampaiResultProvider : AiAssistResultProvider() {
   override fun registry(): AiAssistResultRegistry {
     val app = context?.applicationContext ?: throw FileNotFoundException(AiAssistError.ResultGone)
-    return EntryPointAccessors.fromApplication(app, TranscribeWorkerEntryPoint::class.java).hosting().transcriptionParts?.registry
+    val deps = EntryPointAccessors.fromApplication(app, TranscribeWorkerEntryPoint::class.java)
+    return runBlocking(Dispatchers.IO) {
+      if (deps.dataStartup().ensureStarted().usable) deps.hosting().transcriptionParts?.registry else null
+    }
       ?: throw FileNotFoundException(AiAssistError.ResultGone)
   }
 }

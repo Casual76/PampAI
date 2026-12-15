@@ -6,7 +6,10 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeAudio
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeRequest
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionReceipt
+import dev.pampa.pampai.core.assistant.assist.transcribe.AndroidTranscribeCodec.CodecDeadline
+import dev.pampa.pampai.core.assistant.assist.transcribe.AndroidTranscribeCodec.Output
 import java.io.File
+import java.io.IOException
 import java.io.FileInputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
@@ -51,6 +54,43 @@ class TranscribeTempsTest {
     audio = AiAssistTranscribeAudio("content://$NOTES.ai.attach/j/${AiAssistDictation.newOpId()}", audio.length(), fingerprint),
     receipt = AiAssistTranscriptionReceipt("USD"),
   )
+
+  @Test fun aacEndImmediateDeferredOrAbsent() {
+    for (waits in listOf(0, 3)) {
+      var reads = 0
+      val guard = CodecDeadline({}, { reads * 10L })
+      guard.finish { if (reads++ < waits) Output.WAIT else Output.END }
+      guard.finish { error("seconda fine") }
+      assertEquals(waits + 1, reads)
+    }
+    var now = 0L
+    val timeout = CodecDeadline({}, { now })
+    assertThrows(IOException::class.java) { timeout.finish { now += 100; Output.WAIT } }
+    assertEquals(5_000L, now)
+    val cancel = CodecDeadline({ throw kotlinx.coroutines.CancellationException() })
+    assertThrows(kotlinx.coroutines.CancellationException::class.java) { cancel.finish { Output.END } }
+  }
+
+  @Test fun noSyntheticTailOrDeclaredDuration() {
+    codec.durationMillis = 60_000
+    codec.actualEnd = 59_800
+    val prepared = runBlocking { temps().prepare(job()) }
+    assertEquals(59_800L, prepared.durationMillis)
+    assertEquals(1, prepared.parts.size)
+    codec.actualEnd = 0
+    assertThrows(AiAssistException::class.java) { runBlocking { temps().prepare(job()) } }
+    codec.durationMillis = -1
+    val j = job()
+    assertThrows(AiAssistException::class.java) {
+      runBlocking { temps().prepare(j.copy(request = j.request!!.copy(durationMillis = 60_000))) }
+    }
+    assertFalse(AndroidTranscribeCodec.matchesContainer("OggS".toByteArray(), "audio/mp4"))
+    assertTrue(AndroidTranscribeCodec.matchesContainer("....ftyp".toByteArray(), "audio/mp4"))
+    codec.compatible = false
+    codec.durationMillis = 60_000
+    codec.actualEnd = null
+    assertThrows(AiAssistException::class.java) { runBlocking { temps().prepare(job()) } }
+  }
 
   @Test fun cutsLandInSilencesWithinWindow() {
     codec.silences = listOf(10_000L, 580_000L, 1_210_000L)
