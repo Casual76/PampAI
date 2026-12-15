@@ -90,3 +90,9 @@ Fonti:
 
 ## Le richieste all'engine
 P-103, P-104 e P-105 sono numeri liberi: si mandano col testo intero quando il piano vero è pronto.
+
+## Avviso sulla dimensione dell'APK di prova per l'orologio (15/12, 22:1x)
+`engine-wear` si porta dietro tutte le `material-icons-extended`, tramite `engine-ui` come `api`. Senza R8 e col DEX non
+compresso (il default con `minSdk 33`), ClasseViva aveva un `wear-debug.apk` da 102 MB, sopra il tetto di 100 MiB dello Store
+di prova. Nella build di prova per l'orologio: **comprimere il DEX** (`packaging { dex { useLegacyPackaging = true } }`) **o
+attivare R8**. La correzione vera nell'engine è **CV-13**, nella R40.
