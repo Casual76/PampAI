@@ -12,6 +12,7 @@ import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationPresenter
 import dev.pampa.pampai.core.assistant.assist.AssistPendingConfirmation
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
@@ -38,6 +39,11 @@ class AssistTestApp : Application(), AssistHostSource {
   override fun assistConfirmations(): AssistConfirmationBroker = confirmations
 
   override fun assistHost(): AiAssistHost = host
+
+  /** F12.pampai.5a: i fogli della trascrizione lunga di prova (null: PampAI senza trascrizione). */
+  @Volatile var transcribe: TranscribeChoices? = null
+
+  override fun transcribeChoices(): TranscribeChoices? = transcribe
 
   override suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String {
     memoryCalls += Triple(method, json, caller)

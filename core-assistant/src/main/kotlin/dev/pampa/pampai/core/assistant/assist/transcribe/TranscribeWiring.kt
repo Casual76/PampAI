@@ -7,7 +7,11 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResults
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import dev.antigravity.fluidengine.ai.bridge.assist.open
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
+import kotlinx.coroutines.sync.withLock
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
@@ -27,6 +31,10 @@ class TranscribeParts(
   val jobs: PampaiTranscribeJobs,
   val keyStates: PampaiKeyStates,
   val db: () -> PampaiDatabase,
+  /** Il fornitore la cui chiave non ha ancora detto se ha la fatturazione (G3), o null. */
+  val askBilling: suspend () -> ProviderId? = { null },
+  /** La risposta del foglio G3 per la chiave di adesso: nell'engine (sotto [KeyStoreWriteLock]) e nello stato delle chiavi. */
+  val setBilling: suspend (ProviderId, AiKeyBilling) -> Boolean = { _, _ -> false },
 ) {
   /** «Non chiedere più» per [packageName] e il modello [model] di [service] (G2). */
   fun approve(packageName: String, service: String, model: String, now: Long = System.currentTimeMillis()) {
@@ -76,7 +84,19 @@ object TranscribeWiring {
       reasonOf = { pkg, id -> jobs.get(pkg, id)?.reason },
     )
     val host = AiAssistTranscriptionHost(jobs, transcriber, temps, events)
-    return TranscribeParts(host, registry, jobs, keyStates, db)
+    return TranscribeParts(
+      host, registry, jobs, keyStates, db,
+      askBilling = {
+        transcriber.services().firstOrNull { it.billing == AiKeyBilling.Unknown }?.let { ProviderId.fromId(it.service) }
+          ?.takeIf { AiKeyBilling.applies(it) }
+      },
+      setBilling = { id, billing ->
+        KeyStoreWriteLock.mutex.withLock {
+          val fingerprint = keys().fingerprint(id) ?: return@withLock false
+          keys().setBilling(id, billing, fingerprint).also { saved -> if (saved) keyStates.recordBilling(id, fingerprint, billing) }
+        }
+      },
+    )
   }
 
   /**

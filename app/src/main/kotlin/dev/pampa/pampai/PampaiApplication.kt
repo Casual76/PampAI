@@ -81,6 +81,19 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun assistConfirmations(): dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker = assistConfirmationsLazy.value
 
+  /**
+   * F12.pampai.5a · I fogli delle scelte della trascrizione lunga: costruirli non apre niente; i pezzi della trascrizione
+   * (e con loro l'ospite e Room) li prende il foglio fuori dal filo principale.
+   */
+  private val transcribeChoicesLazy = lazy {
+    dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices(
+      parts = { assistHosting.transcriptionParts },
+      labelOf = { assistHosting.appLabel(it) },
+    )
+  }
+
+  override fun transcribeChoices(): dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices = transcribeChoicesLazy.value
+
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {
     super.attachBaseContext(PampaiLanguage.wrap(base))
