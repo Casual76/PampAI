@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.di
 
 import android.content.Context
+import android.database.Cursor
 import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteCantOpenDatabaseException
 import android.database.sqlite.SQLiteDatabase
@@ -1107,8 +1108,7 @@ internal data class DatabaseFacts(val version: Int, val rows: Map<String, Long>)
 
 /**
  * `user_version` e le righe di ogni tabella, in sola lettura (SQLite legge anche il WAL, se c'e').
- * Null se SQLite non lo apre. Una tabella che non si conta vale -1, da tutte e due le parti: per questo
- * le righe sono solo una prova in piu', mai l'unico controllo.
+ * Null se SQLite non lo apre o se manca anche un solo conteggio.
  */
 internal fun readFacts(file: File): DatabaseFacts? = runCatching { openReadOnly(file).use { readFacts(it) } }.getOrNull()
 
@@ -1117,9 +1117,13 @@ private fun readFacts(db: SQLiteDatabase): DatabaseFacts {
     buildList { while (cursor.moveToNext()) add(cursor.getString(0)) }
   }
   val rows = tables.sorted().associateWith { table ->
-    runCatching {
-      db.rawQuery("SELECT COUNT(*) FROM `${table.replace("`", "``")}`", null).use { cursor -> if (cursor.moveToFirst()) cursor.getLong(0) else -1L }
-    }.getOrDefault(-1L)
+    // Due letture fallite sulla stessa tabella non devono mai risultare uguali.
+    db.rawQuery("SELECT COUNT(*) FROM `${table.replace("`", "``")}`", null).use { cursor ->
+      if (!cursor.moveToFirst() || cursor.getType(0) != Cursor.FIELD_TYPE_INTEGER) throw IOException("COUNT(*) senza risposta valida")
+      val count = cursor.getLong(0)
+      if (count < 0) throw IOException("COUNT(*) negativo")
+      count
+    }
   }
   return DatabaseFacts(db.version, rows)
 }
