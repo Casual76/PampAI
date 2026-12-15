@@ -73,6 +73,9 @@ dependencies {
   implementation project(":engine-config")
   // F12.pampai.8a · Il pop-up di Aria: contratto «Tastiera su misura» v1.1 (K-13 / K-14 / P-80). Solo qui: :core-assistant resta senza Compose.
   implementation project(":engine-ime-link")
+  // F12.pampai.7a · La cartolina della mappa sotto una risposta (FluidMapPostcard, MapLibre + OpenFreeMap). Solo qui:
+  // :core-assistant resta senza Compose e senza mappa (li' c'e' solo il `PlacePin` puro).
+  implementation project(":engine-map")
 
   implementation platform(libs.compose.bom)
   implementation libs.bundles.compose

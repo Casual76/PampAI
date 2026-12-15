@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.settings
 
+import dev.antigravity.fluidengine.map.FluidMapLicenses
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -248,9 +249,10 @@ internal val SettingsPage.showsCurrentModel: Boolean get() = this == SettingsPag
 
 /**
  * Verifica 1 (impostazioni, rilievo 1) · Le licenze della pagina Informazioni: quelle dell'engine più Lobe Icons, i loghi di
- * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`).
+ * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`). F12.pampai.7a · Con la cartolina della
+ * mappa anche quelle di `engine-map` (MapLibre Native, OpenStreetMap ODbL, OpenFreeMap, OpenMapTiles).
  */
-internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidLicense(
+internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidMapLicenses + FluidLicense(
   name = "Lobe Icons",
   author = "LobeHub — Copyright 2023",
   licence = "MIT License",

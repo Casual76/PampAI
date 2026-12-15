@@ -450,7 +450,10 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                       onDismiss = { messageId, noticeId -> controller.dismissSettingNotice(messageId, noticeId) },
                       onOpenHistory = { actions.chip(AnswerChip(AriaChips.SETTINGS, "cambi")) },
                     )
-                  })
+                  },
+                  // F12.pampai.7a · L'icona vera nei passi, solo dalle app del ponte verificate; da bloccato niente app/luogo.
+                  appPackage = remember(connected) { { label: String -> connected.firstOrNull { it.label == label }?.packageName } },
+                  locked = locked)
               }
             }
             SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp))

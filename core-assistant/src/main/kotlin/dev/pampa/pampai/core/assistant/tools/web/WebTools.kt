@@ -19,6 +19,7 @@ import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.Text
@@ -56,7 +57,7 @@ import kotlinx.serialization.json.JsonObject
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
 
-private const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) PampAI/1.2 (assistente; +https://github.com/Casual76/PampAI)"
+internal const val USER_AGENT = "Mozilla/5.0 (Linux; Android 14) PampAI/1.2 (assistente; +https://github.com/Casual76/PampAI)"
 
 /** Oltre questo una pagina non e' un articolo: si tronca il download, non la memoria del telefono. */
 private const val MAX_BODY_BYTES = 3 * 1024 * 1024
@@ -112,6 +113,10 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
         )
         val text = turn.message.text?.trim().orEmpty()
         if (text.isNotBlank()) {
+          // F12.pampai.7a (B7, P-41) · Le fonti vere della ricerca del provider (Groq browser_search, Gemini grounding,
+          // OpenRouter web) sotto la risposta: validate, senza doppioni, con il tetto. Il testo per il modello non cambia.
+          val provider = runCatching { ready.provider.id.id }.getOrDefault("web")
+          ctx.sources.addWeb(AnswerSources.fromCitations(turn.citations, provider))
           return ToolText.output(5_000) {
             line("ricerca", query)
             line("risposta", text)
@@ -136,10 +141,10 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
         currentCoroutineContext().ensureActive()
       }
     }
-    return duckDuckGo(query)
+    return duckDuckGo(query, ctx)
   }
 
-  private suspend fun duckDuckGo(query: String): ToolOutput {
+  private suspend fun duckDuckGo(query: String, ctx: PampaiToolContext): ToolOutput {
     val doc = catchingNetwork {
       fetch("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
     }.getOrElse { return ToolOutput.error("ricerca non riuscita: ${it.message ?: "rete"}") }
@@ -151,6 +156,7 @@ class CercaWebTool internal constructor(private val fetch: suspend (String) -> D
       Triple(link.text(), href, element.selectFirst(".result__snippet")?.text().orEmpty())
     }
     if (results.isEmpty()) return ToolOutput.error("nessun risultato per \"$query\"; prova con parole diverse")
+    ctx.sources.addWeb(AnswerSources.fromSearchResults(results))
     return ToolText.output(4_000) {
       line("ricerca", query)
       line("nota", "risultati dal motore, non letti: per il contenuto usa leggi_pagina sull'URL")
@@ -178,6 +184,9 @@ class LeggiPaginaTool internal constructor(private val fetch: suspend (String) -
     if (text.isBlank()) return ToolOutput.error("la pagina non ha testo leggibile (forse e' tutta JavaScript)")
     val pages = text.chunked(PAGE_CHARS)
     val chunk = pages.getOrNull(page - 1) ?: return ToolOutput.error("la pagina $page non esiste: ce ne sono ${pages.size}")
+    // F12.pampai.7a · La pagina letta davvero (dopo gli eventuali rinvii) e' una fonte della risposta.
+    val readAt = doc.location().takeIf { it.isNotBlank() } ?: url
+    ctx.sources.addWeb(listOfNotNull(AnswerSources.web(readAt, doc.title(), null, AnswerSources.PROVIDER_PAGE)))
     return ToolText.output(PAGE_CHARS + 600) {
       line("titolo", doc.title().ifBlank { url })
       line("url", url)
@@ -206,11 +215,15 @@ class WikipediaTool : AiTool<PampaiToolContext> {
     val title = search.at(1).at(0).string() ?: return ToolOutput.error("nessuna voce per \"$query\" su $lang.wikipedia; prova con un altro nome o un'altra lingua")
     val summary = catchingNetwork { ctx.http.getJson("https://$lang.wikipedia.org/api/rest_v1/page/summary/" + URLEncoder.encode(title.replace(' ', '_'), "UTF-8"), headers).body }
       .getOrElse { return ToolOutput.error("voce trovata ($title) ma il riassunto non arriva: ${it.message ?: "rete"}") }
+    val pageUrl = summary["content_urls"]["mobile"]["page"].string() ?: "https://$lang.wikipedia.org/wiki/$encoded"
+    val voice = summary["title"].string() ?: title
+    // F12.pampai.7a · La voce letta e' una fonte della risposta (titolo e descrizione come estratto).
+    ctx.sources.addWeb(listOfNotNull(AnswerSources.web(pageUrl, voice, summary["description"].string(), AnswerSources.PROVIDER_WIKIPEDIA)))
     return ToolText.output(3_500) {
-      line("voce", summary["title"].string() ?: title)
+      line("voce", voice)
       summary["description"].string()?.let { line("descrizione", it) }
       line("riassunto", summary["extract"].string() ?: "—")
-      line("url", summary["content_urls"]["mobile"]["page"].string() ?: "https://$lang.wikipedia.org/wiki/$encoded")
+      line("url", pageUrl)
     }
   }
 
@@ -372,7 +385,7 @@ internal object SafeFetch {
    * - su HTTP si collega all'IP letterale con l'intestazione `Host` dell'host originale;
    * - su HTTPS mantiene l'URL originale (SNI e verifica del certificato) e vincola il socket con [PinnedSslSocketFactory].
    */
-  private fun openPinnedConnection(parsed: URL, pinned: InetAddress?): HttpURLConnection {
+  internal fun openPinnedConnection(parsed: URL, pinned: InetAddress?): HttpURLConnection {
     if (pinned == null) return parsed.openConnection() as HttpURLConnection
     val isHttps = parsed.protocol.equals("https", ignoreCase = true)
     if (isHttps) {

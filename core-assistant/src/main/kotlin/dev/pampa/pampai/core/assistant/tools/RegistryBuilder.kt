@@ -186,8 +186,14 @@ internal fun isDebugBuild(packageName: String): Boolean = packageName.endsWith("
 @Singleton
 class RegistryHolder @Inject constructor(
   private val variant: PampaiVariant,
+  /** F12.pampai.7a · Il luogo fisso delle sole build di prova (`app/src/diProva`): in `release` l'insieme e' vuoto. */
+  private val provaPlaces: Set<@JvmSuppressWildcards dev.pampa.pampai.core.assistant.debug.ProvaPlaceSource> = emptySet(),
 ) {
   constructor() : this(PampaiVariant.Release)
+
+  /** Il luogo di prova, guardato solo in una build di prova (PA-24): altrove `posizione` usa sempre il GPS vero. */
+  private fun provaPlace(): dev.pampa.pampai.core.assistant.debug.ProvaPlace? =
+    if (variant.testBuild) provaPlaces.firstNotNullOfOrNull { runCatching { it.place() }.getOrNull() } else null
 
   private val current = MutableStateFlow(build(emptyList()))
   val catalog: StateFlow<MountedCatalog> = current
@@ -202,11 +208,11 @@ class RegistryHolder @Inject constructor(
     assistCallers: List<RemoteToolSet<PampaiToolContext>> = emptyList(),
   ): MountedCatalog {
     val local: List<AiTool<PampaiToolContext>> = ariaTools() + calcTools() + webTools() + screenTools() +
-      clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools() + musicTools(variant)
+      clockTools() + reminderTools() + calendarTools() + contactTools() + notificationTools() + systemTools() + openTools() + infoTools(::provaPlace) + musicTools(variant)
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
     val sets = mountable(local, offered) { message -> runCatching { Log.w(TAG, message) } }
     val guarded = local.map { guardLegacySourceRead(it) }
-    val tools = guarded.map { TracedTool(it) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel) } }
+    val tools = guarded.map { TracedTool(it) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel, appPackage = set.catalog.packageName) } }
     // Solo i gruppi che hanno davvero dei tool (e i loro padri): una sottocategoria vuota nel
     // menu' del modello e' una porta su una stanza vuota.
     val declared = declaredGroups(tools, sets)

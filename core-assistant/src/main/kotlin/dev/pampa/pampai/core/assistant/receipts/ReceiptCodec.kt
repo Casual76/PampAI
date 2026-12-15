@@ -15,6 +15,8 @@ internal object ReceiptCodec {
     r.freshness?.let { f -> put("freshness", buildJsonObject { f.observedAtMillis?.let { put("observedAtMillis", it) }; f.syncedAtMillis?.let { put("syncedAtMillis", it) }; f.stale?.let { put("stale", it) } }) }
     r.pagination?.let { p -> put("pagination", buildJsonObject { p.nextCursor?.let { put("nextCursor", it) }; p.hasMore?.let { put("hasMore", it) }; p.total?.let { put("total", it) } }) }
     r.error?.let { e -> put("error", buildJsonObject { put("code", e.code); put("message", e.message); put("retryable", e.retryable) }) }
+    // F12.pampai.7a · La scheda tipizzata (ToolCard) resta nella ricevuta: riaprendo la chat si rivede e si riapre.
+    r.card?.let { c -> put("card", buildJsonObject { put("domain", c.domain); put("view", c.view); put("version", c.version); put("fields", c.fields); c.open?.let { put("open", it) } }) }
   }
   fun decode(j: JsonObject?): ToolResultDetails? {
     j ?: return null
@@ -26,7 +28,16 @@ internal object ReceiptCodec {
       (j["coverage"] as? JsonObject)?.let { ToolCoverage(it.b("complete"), it.s("from"), it.s("to")) },
       (j["freshness"] as? JsonObject)?.let { ToolFreshness(it.l("observedAtMillis"), it.l("syncedAtMillis"), it.b("stale")) },
       (j["pagination"] as? JsonObject)?.let { ToolPagination(it.s("nextCursor"), it.b("hasMore"), it.l("total")) },
-      (j["error"] as? JsonObject)?.let { ToolError(it.s("code") ?: "unknown", it.s("message") ?: "", it.b("retryable") ?: false) })
+      (j["error"] as? JsonObject)?.let { ToolError(it.s("code") ?: "unknown", it.s("message") ?: "", it.b("retryable") ?: false) },
+      card = (j["card"] as? JsonObject)?.let(::decodeCard))
+  }
+  /** Una scheda salvata male (campi mancanti, versione non intera) si scarta: la ricevuta resta leggibile senza. */
+  private fun decodeCard(c: JsonObject): ToolCard? {
+    val domain = c.s("domain") ?: return null
+    val view = c.s("view") ?: return null
+    val version = (c["version"] as? JsonPrimitive)?.intOrNull ?: return null
+    val fields = c["fields"] as? JsonObject ?: return null
+    return ToolCard(domain, view, version, fields, c.s("open"))
   }
   private fun JsonObject.s(k: String) = (get(k) as? JsonPrimitive)?.contentOrNull
   private fun JsonObject.b(k: String) = (get(k) as? JsonPrimitive)?.booleanOrNull

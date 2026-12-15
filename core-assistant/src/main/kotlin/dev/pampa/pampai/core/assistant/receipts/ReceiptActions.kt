@@ -10,6 +10,14 @@ import dev.antigravity.fluidengine.ai.tools.*
 import dev.pampa.pampai.core.assistant.db.*
 import dev.pampa.pampai.core.assistant.music.FluidifyClient
 import dev.pampa.pampai.core.assistant.bridge.SignedPlaylistReader
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
+import dev.pampa.pampai.core.assistant.sources.AppSourceRef
+import dev.pampa.pampai.core.assistant.sources.PlacePin
+import dev.pampa.pampai.core.assistant.sources.SafeSourceUri
+import dev.pampa.pampai.core.assistant.sources.WebSource
+import dev.pampa.pampai.core.assistant.sources.WebSourceResolver
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.tools.toolApp
 import kotlinx.serialization.json.*
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -17,7 +25,11 @@ import javax.inject.Singleton
 @Singleton
 class ReceiptActions @Inject constructor(@ApplicationContext private val context: Context,
   private val db: PampaiDatabase, private val fluidify: FluidifyClient,
-  private val signedPlaylists: SignedPlaylistReader) {
+  private val signedPlaylists: SignedPlaylistReader,
+  /** F12.pampai.7a · Il catalogo del ponte verificato per firma: il solo che dice a quale app appartiene uno strumento. */
+  private val registry: RegistryHolder,
+  /** F12.pampai.7a · La risoluzione al tocco dei rinvii del grounding di Gemini (SSRF-guarded). */
+  private val resolver: WebSourceResolver) {
   /** Read-only reconciliation. Missing ID or expected snapshot cannot prove an interrupted write. */
   suspend fun reconcile(row: OperationEntity): ToolOutput? {
     val receipt = row.toReceipt()
@@ -82,7 +94,82 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
       // Existing provider exposes playback, no supported playlist detail deep link. Open the app.
       return context.packageManager.getLaunchIntentForPackage(FluidifyClient.PACKAGE)?.let { launch(it) } ?: "Fluidify non installata"
     }
+    // F12.pampai.7a · Lo strumento di un'app collegata: il pacchetto lo dice solo il catalogo verificato di adesso, mai la
+    // ricevuta; l'indirizzo (ToolCard.open, poi ToolEntityRef.uri, poi ToolSourceRef.uri) passa da SafeSourceUri.
+    registry.catalog.value.toolApp(row.toolName)?.packageName?.let { verified ->
+      return openVerified(verified, addressCandidates(current.result))
+    }
     return "Apertura non disponibile per questa fonte"
+  }
+
+  /**
+   * F12.pampai.7a · Apre una fonte d'app sotto la risposta. Le fonti di sistema per regola fissa (l'evento del calendario
+   * per id numerico, i timer dell'Orologio, Fluidify); un'app del ponte col pacchetto salvato dal catalogo verificato e
+   * l'indirizzo ricontrollato qui, con ripiego sull'apertura dell'app. Mai un'eccezione verso la UI.
+   */
+  fun openSource(source: AppSourceRef): String = when (source.system) {
+    AnswerSources.SYSTEM_CALENDAR -> AnswerSources.calendarEventId(source.uri)
+      ?.let { launch(Intent(Intent.ACTION_VIEW, Uri.parse(AnswerSources.CALENDAR_EVENTS_PREFIX + it))) }
+      ?: "Evento non disponibile"
+    AnswerSources.SYSTEM_CLOCK -> launch(Intent(AlarmClock.ACTION_SHOW_TIMERS))
+    AnswerSources.SYSTEM_FLUIDIFY ->
+      context.packageManager.getLaunchIntentForPackage(FluidifyClient.PACKAGE)?.let { launch(it) } ?: "Fluidify non installata"
+    null -> source.appPackage?.takeIf(SafeSourceUri::isPackageName)
+      ?.let { verified -> openVerified(verified, listOfNotNull(source.uri)) }
+      ?: "Apertura non disponibile per questa fonte"
+    else -> "Apertura non disponibile per questa fonte"
+  }
+
+  /**
+   * F12.pampai.7a · Il tocco sulla cartolina della mappa: l'indirizzo verificato dell'app del luogo, se c'e', altrimenti un
+   * `geo:` costruito da coordinate valide; senza un'app di mappe, un messaggio chiaro.
+   */
+  fun openPlace(place: PlacePin): String {
+    if (!SafeSourceUri.validCoordinates(place.lat, place.lon)) return "Luogo non valido"
+    val verified = place.appPackage?.takeIf(SafeSourceUri::isPackageName)
+    if (verified != null) {
+      SafeSourceUri.deepLinkIntent(place.openUri, verified)?.let { start(it, "Luogo aperto") }?.let { return it }
+    }
+    val geo = SafeSourceUri.geoIntent(place.lat, place.lon) ?: return "Luogo non valido"
+    return start(geo, "Mappa aperta") ?: "Nessuna app di mappe installata"
+  }
+
+  /**
+   * F12.pampai.7a (B7) · Apre una pagina del web nel browser. Un rinvio del grounding di Gemini si risolve prima
+   * ([WebSourceResolver], cancellabile: chiuso il foglio, non si apre niente); se non si risolve, si apre il rinvio stesso.
+   */
+  suspend fun openWeb(source: WebSource): String {
+    val target = resolver.resolve(source.url) ?: return "Indirizzo non valido"
+    val intent = SafeSourceUri.webIntent(target) ?: return "Indirizzo non valido"
+    return start(intent, "Pagina aperta") ?: "Nessun browser disponibile per aprire la pagina"
+  }
+
+  /**
+   * L'indirizzo F8.12 per il pacchetto [verified] (`setPackage`, `CATEGORY_BROWSABLE`, nuova attivita'); se nessuna attivita'
+   * lo regge, l'app stessa (`getLaunchIntentForPackage`); altrimenti un messaggio, mai un crash.
+   */
+  private fun openVerified(verified: String, candidates: List<String>): String {
+    candidates.firstNotNullOfOrNull { SafeSourceUri.deepLinkIntent(it, verified) }
+      ?.let { start(it, "App sorgente aperta") }
+      ?.let { return it }
+    val launcher = runCatching { context.packageManager.getLaunchIntentForPackage(verified) }.getOrNull()
+      ?: return "App non disponibile su questo telefono"
+    return start(launcher, "App sorgente aperta") ?: "Nessuna app disponibile per aprire il risultato"
+  }
+
+  private fun addressCandidates(result: ToolResultDetails): List<String> = buildList {
+    result.card?.validated()?.open?.let(::add)
+    result.entities.forEach { entity -> entity.uri?.let(::add) }
+    result.sources.forEach { source -> source.uri?.let(::add) }
+  }
+
+  /** [intent] avviato (con nuova attivita'): [done] se parte, `null` se nessuna attivita' lo regge o non e' permesso. */
+  private fun start(intent: Intent, done: String): String? = try {
+    context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); done
+  } catch (e: android.content.ActivityNotFoundException) {
+    null
+  } catch (e: SecurityException) {
+    null
   }
   private fun launch(intent: Intent): String = runCatching {
     context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); "App sorgente aperta"

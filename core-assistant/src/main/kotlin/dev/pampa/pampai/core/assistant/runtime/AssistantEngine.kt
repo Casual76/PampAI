@@ -1056,7 +1056,7 @@ class AssistantEngine @Inject constructor(
       } }
       conversations.complete(messageId, result.answer, result.chips, result.followUps)
       conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
-        contextMeasured = context?.measured, contextModel = context?.model)
+        contextMeasured = context?.measured, contextModel = context?.model, sources = tools.toolContext.answerSources)
       conversations.touch(conversationId, finished, result.provider)
       // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
       if (!locked) {

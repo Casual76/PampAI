@@ -135,6 +135,24 @@ class PampaiToolContext(
   /** Le chiamate agli strumenti di questa domanda, nell'ordine in cui sono finite. */
   val traces: List<PampaiToolTrace> get() = synchronized(traceList) { traceList.toList() }
 
+  /**
+   * F12.pampai.7a (B7, P-41) · Le fonti di questa risposta (pagine web, app, luogo), raccolte dagli strumenti mentre girano:
+   * thread-safe, deduplicate, con i tetti. Si leggono isolate con [answerSources].
+   */
+  val sources: dev.pampa.pampai.core.assistant.sources.AnswerSourceCollector =
+    dev.pampa.pampai.core.assistant.sources.AnswerSourceCollector()
+
+  /**
+   * F12.pampai.7a · Le fonti che questa risposta puo' salvare e mostrare: niente per le domande delle altre app (PA-21,
+   * AI-52: [fromExternalApp] o [Surface.ASSIST]); a telefono bloccato ([locked]) solo le pagine web, mai app o luogo.
+   */
+  val answerSources: dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
+    get() = dev.pampa.pampai.core.assistant.sources.AnswerSources.isolate(
+      sources.snapshot(),
+      external = fromExternalApp || surface == Surface.ASSIST,
+      locked = locked,
+    )
+
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */
   val memoryNotices: List<AiMemoryNotice> get() = synchronized(memoryNoticeList) { memoryNoticeList.toList() }
 

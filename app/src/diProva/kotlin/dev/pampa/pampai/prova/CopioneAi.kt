@@ -15,6 +15,8 @@ import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.debug.ProvaPlace
+import dev.pampa.pampai.core.assistant.debug.ProvaPlaceSource
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -95,6 +97,23 @@ class CopioneAi internal constructor(
     state.copione?.let { ScriptedProvider(provider, it, savedCatalogue = { catalogue(provider.id) }, nextCall = state::nextCall) } ?: provider
 }
 
+/**
+ * F12.pampai.7a · Il luogo fisso delle prove per `posizione` (al posto del GPS, senza permesso), solo coi copioni `luogo` e
+ * `fonti`: la cartolina della mappa sotto la risposta si collauda sul telefono vero con MapLibre, senza rete per il modello.
+ */
+@Singleton
+class CopionePlaceSource @Inject constructor(private val ai: CopioneAi) : ProvaPlaceSource {
+  override fun place(): ProvaPlace? = when (ai.state.copione) {
+    Copione.LUOGO, Copione.FONTI -> PLACE
+    else -> null
+  }
+
+  companion object {
+    /** Un luogo pubblico, non una persona: Piazza della Signoria a Firenze. */
+    val PLACE = ProvaPlace(43.7696, 11.2558, "Piazza della Signoria, Firenze", "Piazza della Signoria, 50122 Firenze FI, Italia")
+  }
+}
+
 /** Solo nelle build di prova (`app/src/diProva`): il servizio finto fra i `ProviderDecorator` di `AssistantModule`. */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -102,6 +121,11 @@ interface CopioneModule {
   @Binds
   @IntoSet
   fun decorator(ai: CopioneAi): ProviderDecorator
+
+  /** F12.pampai.7a · Il luogo fisso dei copioni `luogo` e `fonti` (`RegistryHolder` lo guarda solo in una build di prova). */
+  @Binds
+  @IntoSet
+  fun place(source: CopionePlaceSource): ProvaPlaceSource
 }
 
 /** Il ricevitore non e' iniettato da Hilt: prende da qui il copione, le chiavi e le impostazioni. */
