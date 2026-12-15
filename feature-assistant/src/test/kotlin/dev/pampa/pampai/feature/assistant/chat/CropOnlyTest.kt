@@ -9,6 +9,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -126,15 +130,19 @@ class CropOnlyTest {
         }
       }
     }
-    rule.waitUntil(5_000) {
-      rule.onAllNodes(androidx.compose.ui.test.hasTestTag(FluidImageEditorTags.Rotate), useUnmergedTree = true)
-        .fetchSemanticsNodes().isNotEmpty()
+    // Il comando esiste già durante la decodifica su IO, ma finché isReady è falso il tocco non ruota.
+    val ready = hasTestTag(FluidImageEditorTags.Rotate) and isEnabled()
+    rule.waitUntil(10_000) {
+      rule.onAllNodes(ready, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
     }
-    rule.onNodeWithTag(FluidImageEditorTags.Rotate, useUnmergedTree = true).performClick()
+    rule.onNodeWithTag(FluidImageEditorTags.Rotate, useUnmergedTree = true).assertIsEnabled().performClick()
     rule.waitForIdle()
+    rule.onNodeWithTag(FluidImageEditorTags.Reset, useUnmergedTree = true).assertIsEnabled()
     rule.onNodeWithTag(FluidImageEditorTags.Cancel, useUnmergedTree = true).performClick()
     rule.waitForIdle()
-    rule.mainClock.advanceTimeBy(500)
+    rule.waitUntil(10_000) {
+      rule.onAllNodes(hasText(strings.discard), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+    }
     rule.waitForIdle()
     rule.onNodeWithText(strings.discard, useUnmergedTree = true).assertIsDisplayed().performClick()
     rule.waitForIdle()
