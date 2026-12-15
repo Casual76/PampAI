@@ -64,6 +64,18 @@ class TranscribeDurableTest {
     assertEquals(AiAssistConsentState.Denied, kit.host.consents.appConsent(NOTES))
   }
 
+  @Test fun schedulerFailureKeepsAcceptedJob() {
+    kit.schedulerAvailable = false
+    val id = AiAssistDictation.newOpId()
+    assertEquals("preparing", kit.transcribe(id).str("state"))
+    assertTrue(kit.scheduled.isEmpty())
+    kit.schedulerAvailable = true
+    kit.restart()
+    kit.drive()
+    kit.assertDone(id)
+    assertEquals(3, kit.groq.calls.size)
+  }
+
   @Test fun longAudioBecomesThreeContiguousPieces() {
     kit.codec.silences = listOf(590_000L, 1_195_000L)
     val id = AiAssistDictation.newOpId()

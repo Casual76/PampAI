@@ -165,7 +165,7 @@ object TranscribeWiring {
     }?.takeIf { it in 1..Long.MAX_VALUE / 86_400_000L }
   }
 
-  private fun online(context: Context): Boolean = runCatching {
+  internal fun online(context: Context): Boolean = runCatching {
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
     val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching false
     caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)

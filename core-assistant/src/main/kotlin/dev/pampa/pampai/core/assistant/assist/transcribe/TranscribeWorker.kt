@@ -12,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.ForegroundInfo
 import androidx.work.NetworkType
 import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
@@ -25,6 +26,7 @@ import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.usable
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -67,8 +69,20 @@ class TranscribeWorker internal constructor(
       val host = deps.host() ?: return@withContext Result.retry()
       host.sweep()
       val live = deps.jobs().filterNot { it.finished }
-      if (live.isNotEmpty()) {
-        val pkg = live.firstOrNull { it.reason == null }?.packageName ?: live.first().packageName
+      val now = System.currentTimeMillis()
+      // Mentre un invio è in corso resta libera solo la preparazione.
+      val sending = running.get() > 0 && live.any { it.attempt != null }
+      val available = if (sending) live.filterNot { it.audioReleased } else live
+      val runnable = available.firstOrNull { job ->
+        when (job.reason) {
+          null -> true
+          "waiting_network" -> TranscribeWiring.online(applicationContext)
+          "waiting_quota" -> (job.control.checkAt ?: job.eligibleAt ?: 0) <= now
+          else -> preparing(job)
+        }
+      }
+      if (runnable != null) {
+        val pkg = runnable.packageName
         try {
           setForeground(foregroundInfo(deps.label(pkg)))
         } catch (e: CancellationException) {
@@ -76,14 +90,30 @@ class TranscribeWorker internal constructor(
         } catch (e: Exception) {
           Log.i(TAG, "trascrizione senza primo piano: ${e.javaClass.simpleName}")
         }
-        host.runWorker()
+      }
+      // Le pause tecniche possono rientrare senza un tocco (spazio, modelli o corsia
+      // nuovamente disponibili). Lasciamo al ponte il riesame senza mostrare un avviso.
+      if (runnable != null || available.any { it.reason in RETRYABLE }) {
+        running.incrementAndGet()
+        try {
+          host.runWorker()
+        } finally {
+          running.decrementAndGet()
+        }
       }
       val rows = deps.jobs()
       val screen = deps.reconcile()
+      var retryNetwork = false
       plan(rows, System.currentTimeMillis(), screen).forEach {
-        schedule(applicationContext, it.job.packageName, it.job.jobId, it.delay, it.network)
+        // Chi sta ancora preparando o inviando rileggerà Room a fine giro.
+        if (it.ready && running.get() > 0) return@forEach
+        if (it.network && NETWORK in tags && inputData.getString(KEY_WORK) == PampaiTranscribeTemps.key(it.job.packageName, it.job.jobId)) {
+          retryNetwork = true
+        } else {
+          schedule(applicationContext, it.job.packageName, it.job.jobId, it.delay, it.network, it.ready)
+        }
       }
-      Result.success()
+      if (retryNetwork) Result.retry() else Result.success()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -113,7 +143,12 @@ class TranscribeWorker internal constructor(
   companion object {
     const val TAG = "PampaiTrascrizione"
     private const val KEY_PACKAGE = "app"
+    private const val KEY_WORK = "lavoro"
     private const val RUNNABLE_DELAY = 5_000L
+    private val running = AtomicInteger()
+    private const val NETWORK = "rete"
+    private const val READY = "pronto"
+    private val RETRYABLE = setOf("busy", "not_ready", "no_space")
     private const val PERIODIC = "trascrizione-pulizia"
 
     /** Va installato prima del primo lavoro. Copre anche la caduta fra commit Room e enqueue. */
@@ -135,36 +170,46 @@ class TranscribeWorker internal constructor(
       schedule(context, packageName, jobId, delayMillis, false)
 
     /** KEEP per lavoro e scadenza, mai una dipendenza dal timer precedente né la sostituzione di un invio. */
-    internal fun schedule(context: Context, pkg: String, jobId: String, delay: Long, network: Boolean) {
+    @Synchronized
+    internal fun schedule(context: Context, pkg: String, jobId: String, delay: Long, network: Boolean, ready: Boolean = false) {
       val whenDue = when {
-        network -> "rete"
+        network -> NETWORK
+        ready -> READY
         delay <= 0 -> "subito"
         else -> ((System.currentTimeMillis() + delay) / 1000).toString()
       }
-      val name = "trascrizione-" + PampaiTranscribeTemps.key(pkg, jobId) + "-" + whenDue
+      val key = PampaiTranscribeTemps.key(pkg, jobId)
+      val name = "trascrizione-$key-$whenDue"
       val builder = OneTimeWorkRequestBuilder<TranscribeWorker>()
         .setInitialDelay(delay, TimeUnit.MILLISECONDS)
         .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
-        .setInputData(workDataOf(KEY_PACKAGE to pkg))
+        .setInputData(workDataOf(KEY_PACKAGE to pkg, KEY_WORK to key))
         .addTag(TAG).addTag(whenDue)
       if (network) builder.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
       val manager = WorkManager.getInstance(context)
-      // Un worker già partito può avere appena finito la sua ultima lettura di Room.
-      // KEEP in quel caso mangerebbe il risveglio: usare un seguito breve indipendente.
-      if (whenDue == "subito" && manager.getWorkInfosForUniqueWork(name).get().any {
-          !it.state.isFinished && (it.state == androidx.work.WorkInfo.State.RUNNING || it.runAttemptCount > 0)
-        }) {
-        schedule(context, pkg, jobId, RUNNABLE_DELAY, false)
-      } else {
-        manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, builder.build()).result.get()
+      // Il giro in corso potrebbe già aver finito l'ultima lettura. Un solo seguito
+      // breve anche se più chiamanti chiedono il risveglio nella stessa finestra.
+      val pending = if (whenDue == "subito" || ready)
+        manager.getWorkInfosForUniqueWork(name).get().filterNot { it.state.isFinished } else emptyList()
+      if (whenDue == "subito" && pending.any { it.state == WorkInfo.State.RUNNING || it.runAttemptCount > 0 }) {
+        schedule(context, pkg, jobId, RUNNABLE_DELAY, network = false, ready = true)
+        return
       }
+      val policy = if (ready && pending.any { it.state == WorkInfo.State.RUNNING }) {
+        if (pending.any { it.state != WorkInfo.State.RUNNING }) return
+        ExistingWorkPolicy.APPEND_OR_REPLACE
+      } else ExistingWorkPolicy.KEEP
+      manager.enqueueUniqueWork(name, policy, builder.build()).result.get()
     }
 
-    internal class Wake(val job: AiAssistTranscribeJob, val delay: Long, val network: Boolean = false)
+    internal class Wake(val job: AiAssistTranscribeJob, val delay: Long, val network: Boolean = false, val ready: Boolean = false)
+
+    private fun preparing(job: AiAssistTranscribeJob) =
+      !job.audioReleased && job.reason in setOf("price_confirm", "key_billing")
 
     internal fun plan(jobs: List<AiAssistTranscribeJob>, now: Long, screen: Long): List<Wake> {
       val live = jobs.filterNot { it.finished }
-      val ready = live.firstOrNull { it.reason == null || !it.audioReleased && it.reason in setOf("price_confirm", "key_billing") }
+      val ready = live.firstOrNull { it.reason == null || preparing(it) }
       val network = live.firstOrNull { it.reason == "waiting_network" }
       val timer = live.mapNotNull { job ->
         val check = job.control.checkAt?.takeIf { it > now } ?: job.eligibleAt.takeIf { job.reason == "waiting_quota" }
@@ -173,7 +218,7 @@ class TranscribeWorker internal constructor(
         val delay = listOfNotNull(check?.minus(now), left, job.expiresAt - now).min()
         Wake(job, delay.coerceAtLeast(RUNNABLE_DELAY))
       }.minByOrNull { it.delay }
-      return listOfNotNull(ready?.let { Wake(it, RUNNABLE_DELAY) }, network?.let { Wake(it, 0, true) },
+      return listOfNotNull(ready?.let { Wake(it, RUNNABLE_DELAY, ready = true) }, network?.let { Wake(it, 0, true) },
         timer?.takeIf { it.delay <= 3_600_000 })
     }
 

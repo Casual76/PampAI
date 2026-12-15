@@ -330,11 +330,42 @@ class TranscribeChoicesTest {
     assertEquals(kit.events.confirmUri(NOTES, id), open.dataString)
     kit.events.reconcile()
     assertEquals(1, kit.publications)
-    app.getSystemService(NotificationManager::class.java)!!.cancelAll()
-    kit.events.reconcile()
-    assertEquals(1, notices())
     kit.cancel(id)
     assertEquals(0, notices())
+  }
+
+  @Test fun dismissedChoiceStaysDismissed() {
+    allowNotices()
+    paidUnknown()
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS)
+    assertEquals(1, kit.publications)
+    app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+    kit.restart()
+    repeat(2) { kit.events.reconcile() }
+    assertEquals(1, kit.publications)
+    assertEquals(0, notices())
+    kit.cancel(id)
+    kit.transcribe(extra = SEGMENTS)
+    assertEquals(2, kit.publications)
+  }
+
+  @Test fun screenReserveSurvivesProcessDeath() {
+    allowNotices()
+    paidUnknown()
+    kit.screenOn = true
+    kit.transcribe(extra = SEGMENTS, choices = "app")
+    advance(15)
+    repeat(3) {
+      kit.elapsed.addAndGet(15 * 60_000L)
+      kit.now.addAndGet(15 * 60_000L)
+      assertEquals(0, kit.publications)
+      kit.restart()
+      kit.tx.sweep()
+    }
+    assertEquals(1, kit.publications)
+    kit.restart()
+    assertEquals(1, kit.publications)
   }
 
   @Test fun p14OneNoticeAfterHourOfScreen() {

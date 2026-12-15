@@ -12,8 +12,11 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -67,7 +70,12 @@ class PampaiTranscribeEvents(
   }
 
   override fun enqueue(packageName: String, jobId: String, atMillis: Long) {
-    schedule(packageName, jobId, (atMillis - clock()).coerceAtLeast(0))
+    // L'accettazione è già in Room. Il periodico recupera un risveglio mancato.
+    try {
+      schedule(packageName, jobId, (atMillis - clock()).coerceAtLeast(0))
+    } catch (e: Exception) {
+      Log.w(TranscribeWorker.TAG, "risveglio da recuperare: ${e.javaClass.simpleName}")
+    }
   }
 
   override fun bell(packageName: String, jobId: String, state: String) =
@@ -90,11 +98,15 @@ class PampaiTranscribeEvents(
     val address = ChoiceAddress.of(row) ?: return@synchronized
     if (!row.notified) return@synchronized
     val key = PampaiTranscribeTemps.key(packageName, jobId)
-    retireOld(row)
-    if (prefs.getString(key, null) == address.tag) return@synchronized
-    if (TranscribeNotifications.choice(context, address, labelOf(packageName), row.reason!!)) {
-      posted()
-      check(prefs.edit().putString(key, address.tag).commit())
+    try {
+      retireOld(row)
+      if (prefs.getString(key, null) == address.tag) return@synchronized
+      if (TranscribeNotifications.choice(context, address, labelOf(packageName), row.reason!!)) {
+        posted()
+        check(prefs.edit().putString(key, address.tag).commit())
+      }
+    } catch (e: Exception) {
+      Log.w(TranscribeWorker.TAG, "avviso da riconciliare: ${e.javaClass.simpleName}")
     }
   }
 
@@ -102,12 +114,13 @@ class PampaiTranscribeEvents(
   fun reconcile(): Long = synchronized(jobs) {
     val rows = jobs.all()
     val waiting = rows.filter { it.notified && ChoiceAddress.of(it) != null }
-    // Un riavvio può aver tolto gli avvisi di Android lasciando intatte le preferenze.
+    // Il riscontro vale per tutta la decisione, anche dopo uno scarto o un riavvio.
+    // activeNotifications serve solo a ritirare eventuali avvisi orfani.
     val manager = context.getSystemService(NotificationManager::class.java)
     val active = manager?.activeNotifications?.mapNotNull { it.tag }?.toSet().orEmpty()
     val tags = waiting.mapNotNull { ChoiceAddress.of(it)?.tag }.toSet()
     prefs.all.forEach { (key, tag) ->
-      if (tag is String && (tag !in tags || tag !in active)) {
+      if (tag is String && tag !in tags) {
         TranscribeNotifications.cancelChoice(context, tag)
         prefs.edit().remove(key).commit()
       }
@@ -120,36 +133,65 @@ class PampaiTranscribeEvents(
   override fun screenMillis(): Long = screen.millis()
 }
 
-/** Somma gli intervalli fra eventi di schermo, su orologio monotono. Dopo un arresto
- * si riparte dal totale confermato, senza attribuire al telefono il tempo non osservato. */
+/** Fra due processi stimiamo solo un intervallo breve con entrambi gli estremi
+ * interattivi, nello stesso avvio del telefono. L'uptime esclude il sonno profondo. */
 class PampaiScreenTime(
   private val prefs: android.content.SharedPreferences,
   private val interactive: () -> Boolean,
   private val elapsed: () -> Long = SystemClock::elapsedRealtime,
+  private val uptime: () -> Long = elapsed,
+  private val boot: Int = 0,
 ) {
   private var last = elapsed()
   private var on = interactive()
   private var total = prefs.getLong(TOTAL, 0)
 
+  init {
+    if (on && prefs.getBoolean(ON, false) && boot >= 0 && prefs.getInt(BOOT, -1) == boot) {
+      val gap = last - prefs.getLong(LAST, last)
+      val up = uptime()
+      val awake = up - prefs.getLong(UPTIME, up)
+      total += minOf(gap, awake, MAX_GAP).coerceAtLeast(0)
+    }
+    save()
+  }
+
+  private fun save() {
+    val edit = prefs.edit().putLong(TOTAL, total).putLong(LAST, last).putLong(UPTIME, uptime())
+      .putBoolean(ON, on).putInt(BOOT, boot)
+    // Il worker conferma il campione prima di restituire il processo al sistema.
+    // Sul filo del ricevitore lasciamo ad Android la scrittura asincrona.
+    if (Looper.myLooper() == Looper.getMainLooper()) edit.apply()
+    else if (!edit.commit()) Log.w(TranscribeWorker.TAG, "tempo di schermo non salvato")
+  }
+
   @Synchronized
   internal fun transition(active: Boolean): Long {
     val now = elapsed()
     if (on && now > last) total += now - last
+    val changed = active != on || on && now != last
     last = now
     on = active
-    if (prefs.getLong(TOTAL, 0) != total) prefs.edit().putLong(TOTAL, total).apply()
+    if (changed) save()
     return total
   }
 
-  fun millis(): Long = transition(interactive())
+  @Synchronized fun millis(): Long = transition(interactive())
 
   internal companion object {
+    private const val LAST = "elapsed"
+    private const val UPTIME = "uptime"
+    private const val BOOT = "boot"
+    private const val ON = "on"
+    private const val MAX_GAP = 15 * 60_000L
     const val TOTAL = "total"
     private var instance: PampaiScreenTime? = null
 
     @Synchronized fun forApp(context: Context): PampaiScreenTime = instance ?: PampaiScreenTime(
       context.getSharedPreferences("pampai-transcribe-screen", Context.MODE_PRIVATE),
       { context.getSystemService(PowerManager::class.java)?.isInteractive == true },
+      uptime = SystemClock::uptimeMillis,
+      boot = runCatching { Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1) }.getOrDefault(-1),
     ).also { counter ->
       val receiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {

@@ -38,7 +38,10 @@ import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -95,6 +98,73 @@ class TranscribeWorkerTest {
     assertEquals(androidx.work.WorkInfo.State.ENQUEUED, soon.state)
     assertEquals(androidx.work.NetworkType.NOT_REQUIRED, soon.constraints.requiredNetworkType)
     assertTrue(infos.any { "subito" in it.tags })
+  }
+
+  @Test fun threeRoundsKeepOneReadyWake() {
+    WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+    val kit = TranscribeKit(app)
+    try {
+      val rows = listOf(job(state = "transcribing").copy(audioReleased = true, expiresAt = Long.MAX_VALUE))
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { rows }, { "Pampa Notes" })
+      repeat(3) {
+        assertEquals(ListenableWorker.Result.success(), runBlocking { worker(deps).doWork() })
+      }
+      val manager = WorkManager.getInstance(app)
+      val name = "trascrizione-" + PampaiTranscribeTemps.key(NOTES, rows.single().jobId) + "-pronto"
+      val pending = manager.getWorkInfosForUniqueWork(name).get().single()
+      assertEquals(5_000L, pending.initialDelayMillis)
+      assertEquals(pending.id, manager.getWorkInfosByTag(TranscribeWorker.TAG).get().single().id)
+    } finally { kit.close() }
+  }
+
+  @Test fun busySenderNeedsNoFiveSecondLoop() = runBlocking {
+    WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+    val kit = TranscribeKit(app)
+    val sending = CompletableDeferred<Unit>()
+    val resume = CompletableDeferred<Unit>()
+    try {
+      kit.now.set(System.currentTimeMillis())
+      kit.groq.handler = { _, options ->
+        sending.complete(Unit)
+        resume.await()
+        FakeStt.words("prova", options.language)
+      }
+      val id = AiAssistDictation.newOpId()
+      kit.transcribe(id)
+      var labels = 0
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { kit.jobs.all() }, { labels++; "Pampa Notes" })
+      val first = async { worker(deps).doWork() }
+      try {
+        withTimeout(10_000) { sending.await() }
+        repeat(3) { assertEquals(ListenableWorker.Result.success(), worker(deps).doWork()) }
+        assertTrue(WorkManager.getInstance(app).getWorkInfosByTag(TranscribeWorker.TAG).get().isEmpty())
+        assertEquals(1, labels)
+      } finally {
+        resume.complete(Unit)
+        first.await()
+      }
+      kit.assertDone(id)
+    } finally { kit.close() }
+  }
+
+  @Test fun pausedJobsSkipForeground() {
+    val kit = TranscribeKit(app)
+    try {
+      kit.now.set(System.currentTimeMillis())
+      kit.services = listOf(kit.mistral)
+      kit.transcribe(extra = ""","timestamps":"segment"""")
+      kit.drive()
+      val paused = kit.jobs.all().single()
+      assertEquals("price_confirm", paused.reason)
+      assertTrue(paused.audioReleased)
+      var labels = 0
+      var reconciled = false
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { kit.jobs.all() },
+        { labels++; "Pampa Notes" }, { reconciled = true; 0L })
+      assertEquals(ListenableWorker.Result.success(), runBlocking { worker(deps).doWork() })
+      assertTrue(reconciled)
+      assertEquals(0, labels)
+    } finally { kit.close() }
   }
 
   @Test fun workerRetriesFailedReread() {
@@ -253,6 +323,41 @@ class TranscribeWorkerTest {
     assertTrue(notice.flags and Notification.FLAG_ONGOING_EVENT != 0)
   }
 
+  @Test fun networkWorkerRetriesIfStillOffline() {
+    WorkManagerTestInitHelper.initializeTestWorkManager(app, Configuration.Builder().setExecutor(SynchronousExecutor()).build())
+    val kit = TranscribeKit(app)
+    try {
+      val rows = listOf(job("waiting_network").copy(audioReleased = true, expiresAt = Long.MAX_VALUE))
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { rows }, { "Pampa Notes" })
+      val worker = TestListenableWorkerBuilder<TranscribeWorker>(app)
+        .setTags(listOf("rete"))
+        .setInputData(androidx.work.workDataOf("app" to NOTES, "lavoro" to PampaiTranscribeTemps.key(NOTES, rows.single().jobId)))
+        .setWorkerFactory(object : WorkerFactory() {
+          override fun createWorker(appContext: Context, workerClassName: String, workerParameters: WorkerParameters) =
+            TranscribeWorker(appContext, workerParameters) { deps }
+        }).build()
+      assertEquals(ListenableWorker.Result.retry(), runBlocking { worker.doWork() })
+    } finally { kit.close() }
+  }
+
+  @Test fun screenGapIsBoundedAndSkipsReboot() {
+    val prefs = app.getSharedPreferences("intervalli", Context.MODE_PRIVATE)
+    var elapsed = 0L
+    var awake = 0L
+    fun restart(boot: Int) = PampaiScreenTime(prefs, { true }, { elapsed }, { awake }, boot).millis()
+    assertEquals(0L, restart(1))
+    elapsed += 3_600_000
+    awake += 60_000
+    assertEquals(60_000L, restart(1))
+    elapsed += 3_600_000
+    awake += 3_600_000
+    assertEquals(16 * 60_000L, restart(1))
+    elapsed += 60_000
+    awake += 60_000
+    assertEquals(16 * 60_000L, restart(2))
+    assertEquals(16 * 60_000L, restart(2))
+  }
+
   @Test fun screenTimeCountsOnlyWhileOn() {
     var on = false
     var now = 0L
@@ -267,6 +372,7 @@ class TranscribeWorkerTest {
     now += 3_600_000
     assertEquals(70 * 60_000L, screen.millis())
     now += 86_400_000 // nessun osservatore vivo durante la notte
+    on = false
     val again = PampaiScreenTime(app.getSharedPreferences("prova-schermo-acceso", Context.MODE_PRIVATE), { on }, { now })
     assertEquals(70 * 60_000L, again.millis())
   }

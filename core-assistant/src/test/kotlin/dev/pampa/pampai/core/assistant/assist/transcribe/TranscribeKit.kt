@@ -176,6 +176,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
   @Volatile var lost = false
   @Volatile var space = Long.MAX_VALUE
   val keyPrints = mutableMapOf<ProviderId, String>()
+  var schedulerAvailable = true
   val scheduled = CopyOnWriteArrayList<Long>()
   val opens = AtomicLong()
   private val audio = mutableMapOf<String, File>()
@@ -210,7 +211,8 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     io = Dispatchers.IO,
     clock = { now.get() },
   )
-  val screen = PampaiScreenTime(context.getSharedPreferences("prova-schermo-${UUID.randomUUID()}", Context.MODE_PRIVATE), { screenOn }, { elapsed.get() })
+  private val screenPrefs = context.getSharedPreferences("prova-schermo-${UUID.randomUUID()}", Context.MODE_PRIVATE)
+  lateinit var screen: PampaiScreenTime
   var publications = 0
   lateinit var events: PampaiTranscribeEvents
   private fun notifications() = PampaiTranscribeEvents(
@@ -219,7 +221,10 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     labelOf = { "Pampa Notes" },
     jobs = jobs,
     posted = { publications++ },
-    schedule = { _, _, delay -> scheduled += delay },
+    schedule = { _, _, delay ->
+      check(schedulerAvailable)
+      scheduled += delay
+    },
     clock = { now.get() },
   )
 
@@ -241,6 +246,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     }
     jobs = PampaiTranscribeJobs({ db }, clock = { now.get() })
     transcriber = cloud()
+    screen = PampaiScreenTime(screenPrefs, { screenOn }, { elapsed.get() })
     events = notifications()
     val directory = File(root, "results-${UUID.randomUUID()}")
     // I file durevoli restano, ma la chiave delle mappe statiche dell'engine cambia.
