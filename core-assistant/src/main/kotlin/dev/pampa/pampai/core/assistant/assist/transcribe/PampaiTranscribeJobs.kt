@@ -8,6 +8,11 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.TranscribeJobEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
+import dev.pampa.pampai.core.assistant.db.TranscribePieceEntity
+import dev.pampa.pampai.core.assistant.db.TranscribeJobDao
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTimedSegment
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk
+import java.io.ByteArrayOutputStream
 
 /**
  * F12.pampai.5a · I lavori di trascrizione sopra Room (`AiAssistAtomicTranscribeJobs`, P-36a) e il **registro delle spese**
@@ -33,29 +38,116 @@ class PampaiTranscribeJobs(
     return db()
   }
 
-  override fun all(): List<AiAssistTranscribeJob> = database().transcribeJobs().all().map { TranscribeJobCodec.decode(it.body) }
+  // Il ponte consegna a put la differenza di ricevuta, identica per una stima e un addebito.
+  // C'è un solo invio alla volta. Senza la prova di quel preciso tentativo non si impara una tariffa.
+  private data class Evidence(val attempt: String, val cost: Long, val success: Boolean)
+  @Volatile private var evidence: Evidence? = null
+  internal fun attest(id: String, cost: Long, success: Boolean) { evidence = Evidence(id, cost, success) }
 
-  override fun get(packageName: String, jobId: String): AiAssistTranscribeJob? =
-    database().transcribeJobs().get(packageName, jobId)?.let { TranscribeJobCodec.decode(it.body) }
+  /** Stato subito, pagine immutabili solo quando serve il testo. Anche sweep e budget usano all(). */
+  private class DeferredList<T>(override val size: Int, load: () -> List<T>) : AbstractList<T>() {
+    private val values by lazy(load)
+    override fun get(index: Int) = values[index]
+  }
+
+  private fun read(dao: TranscribeJobDao, row: TranscribeJobEntity): AiAssistTranscribeJob {
+    val header = TranscribeJobCodec.decode(row.body)
+    if (row.chunksDone == 0 && row.segmentCount == 0) return header
+    val content by lazy {
+      val chunks = mutableListOf<AiAssistTranscriptionChunk>()
+      val segments = mutableListOf<AiAssistTimedSegment>()
+      val pages = dao.pieces(row.packageName, row.jobId, row.createdAt)
+      for ((piece, blocks) in pages.groupBy { it.piece }) {
+        if (piece >= row.chunksDone && row.chunksDone != 0) break
+        val bytes = ByteArrayOutputStream()
+        blocks.forEachIndexed { index, block ->
+          check(block.page == index)
+          bytes.write(block.payload)
+        }
+        TranscribeJobCodec.decodePiece(bytes.toByteArray(), chunks, segments)
+      }
+      check(chunks.size == row.chunksDone && segments.size == row.segmentCount)
+      chunks to segments
+    }
+    return header.copy(chunks = DeferredList(row.chunksDone) { content.first },
+      segments = DeferredList(row.segmentCount) { content.second })
+  }
+
+  override fun all(): List<AiAssistTranscribeJob> {
+    val dao = database().transcribeJobs()
+    return dao.all().map { read(dao, it) }
+  }
+
+  override fun get(packageName: String, jobId: String): AiAssistTranscribeJob? {
+    val dao = database().transcribeJobs()
+    return dao.get(packageName, jobId)?.let { read(dao, it) }
+  }
+
+  /** I pezzi già liquidati non cambiano. Un rilascio, invece, li toglie tutti nello stesso commit. */
+  private fun append(dao: TranscribeJobDao, old: TranscribeJobEntity?, job: AiAssistTranscribeJob) {
+    if (job.released) {
+      dao.clearPieces(job.packageName, job.jobId)
+      return
+    }
+    val start = old?.chunksDone ?: 0
+    val firstSegment = old?.segmentCount ?: 0
+    check(job.chunks.size >= start && job.segments.size >= firstSegment)
+    if (start == job.chunks.size && firstSegment == job.segments.size) return
+    val segments = job.segments.subList(firstSegment, job.segments.size).groupBy { it.chunk }
+    for (piece in ((start until job.chunks.size).toSet() + segments.keys).sorted()) {
+      val bytes = TranscribeJobCodec.encodePiece(job.chunks.getOrNull(piece), segments[piece].orEmpty())
+      dao.append((bytes.indices step PAGE_BYTES).map { offset ->
+        TranscribePieceEntity(job.packageName, job.jobId, job.createdAt, piece, offset / PAGE_BYTES,
+          bytes.copyOfRange(offset, minOf(bytes.size, offset + PAGE_BYTES)))
+      })
+    }
+  }
+
+  /** Chiamato dopo il commit anche per i cambiamenti decisi da Notes. */
+  internal var changed: (AiAssistTranscribeJob) -> Unit = {}
 
   override fun put(job: AiAssistTranscribeJob, settlement: String?) {
     val d = database()
+    val dao = d.transcribeJobs()
     d.runInTransaction {
-      val previous = d.transcribeJobs().get(job.packageName, job.jobId)?.let { TranscribeJobCodec.decode(it.body) }
+      val old = dao.get(job.packageName, job.jobId)
+      val previous = old?.let { read(dao, it) }
+      check(previous == null || previous.createdAt == job.createdAt &&
+        (!previous.released || job.released) && (!previous.finished || job.finished))
       val before = previous?.attempt
-      val now = clock()
-      if (before != null && before.attemptId != job.attempt?.attemptId) {
-        settle(d, before, previous, job, settlement, now)
-      }
-      job.attempt?.let { a ->
-        val row = d.transcribeSpend().get(a.attemptId)
-        when {
-          row == null -> d.transcribeSpend().upsert(spendRow(job, a, if (a.dispatched) DISPATCHED else RESERVED, now))
-          a.dispatched && row.outcome == RESERVED -> d.transcribeSpend().upsert(row.copy(outcome = DISPATCHED))
+      val a = job.attempt
+      when {
+        a != null -> {
+          check(before != null && a.attemptId == before.attemptId && a.index == before.index &&
+            a.service == before.service && (!before.dispatched || a.dispatched))
+          val row = checkNotNull(d.transcribeSpend().get(a.attemptId))
+          check(row.outcome == RESERVED || row.outcome == DISPATCHED)
+          if (a.dispatched && !before.dispatched) {
+            check(clock() < previous.expiresAt && !previous.finished)
+            d.transcribeSpend().upsert(row.copy(outcome = DISPATCHED))
+          }
+        }
+        before != null -> {
+          check(settlement != null)
+          settle(d, before, previous, job, settlement, clock())
+        }
+        settlement != null -> {
+          // Una conferma persa dopo il commit non riapre il conto.
+          check(previous == job)
+          return@runInTransaction
         }
       }
-      d.transcribeJobs().upsert(entity(job, now))
+      append(dao, old, job)
+      if (job.reason == "consent_revoked") d.modelApprovals().deleteFor(job.packageName)
+      val now = clock()
+      val extending = old != null && !job.finished && job.expiresAt > old.expiresAt
+      dao.upsert(entity(job, now))
+      if (extending && old != null && clock() >= old.expiresAt) {
+        // Il pezzo e il saldo restano. Al riavvio il ponte produrrà il parziale scaduto.
+        dao.upsert(entity(job.copy(expiresAt = old.expiresAt), now))
+      }
     }
+    runCatching { changed(job) }
   }
 
   override fun remove(packageName: String, jobId: String) {
@@ -68,6 +160,7 @@ class PampaiTranscribeJobs(
           d.transcribeSpend().upsert(row.copy(outcome = if (row.outcome == RESERVED) NOT_DISPATCHED else UNCERTAIN, chargedMicros = if (row.outcome == RESERVED) 0 else null, settledAtMillis = clock()))
         }
       }
+      d.transcribeJobs().clearPieces(packageName, jobId)
       d.transcribeJobs().delete(packageName, jobId)
     }
   }
@@ -77,25 +170,45 @@ class PampaiTranscribeJobs(
     val d = database()
     var outcome: AiAssistAdmission = AiAssistAdmission.Committed
     d.runInTransaction {
-      val paid = a.reservedMicros > 0 || a.service.cost != FREE
-      if (paid && d.transcribeJobs().all().any { it.packageName == job.packageName && it.reason == UNCERTAIN_SPEND && it.jobId != job.jobId }) {
+      val previous = d.transcribeJobs().get(job.packageName, job.jobId)
+      val existing = d.transcribeSpend().get(a.attemptId)
+      if (a.dispatched || a.packageName != job.packageName || a.jobId != job.jobId ||
+        job.finished || job.released || clock() >= (previous?.expiresAt ?: job.expiresAt) ||
+        previous != null && (previous.createdAt != job.createdAt || previous.finishedAt != null ||
+          previous.released || previous.expiresAt != job.expiresAt || previous.chunksDone != job.chunks.size)) {
+        outcome = AiAssistAdmission.Refused("not_ready")
+        return@runInTransaction
+      }
+      if (existing != null || previous?.attemptId != null) {
+        if (existing?.outcome != RESERVED || previous?.attemptId != a.attemptId ||
+          previous.body != entity(job, clock()).body) outcome = AiAssistAdmission.Refused("busy")
+        return@runInTransaction
+      }
+      val paid = !a.service.isFree()
+      if (paid && d.transcribeJobs().unresolved(job.packageName, job.jobId)) {
         outcome = AiAssistAdmission.Refused("charge_unresolved")
         return@runInTransaction
       }
-      if (a.reservedMicros > 0) {
-        val rows = d.transcribeSpend().forApp(job.packageName).filter { it.attemptId != a.attemptId }
+      if (paid || a.reservedMicros > 0) {
+        val rows = d.transcribeSpend().forApp(job.packageName)
         val folder = job.request?.budget?.key
         val appCap = d.transcribeCaps().get(job.packageName, "")?.capMicros
         val folderCap = folder?.let { d.transcribeCaps().get(job.packageName, it)?.capMicros }
         val appUsed = rows.sumOf(::committed)
         val folderUsed = rows.filter { it.folderKey == folder }.sumOf(::committed)
-        if ((appCap != null && appUsed + a.reservedMicros > appCap) || (folderCap != null && folderUsed + a.reservedMicros > folderCap)) {
+        val cap = job.request?.budget?.maxMicros
+        fun exceeds(limit: Long?, used: Long) = limit != null && (a.reservedMicros == 0L || a.reservedMicros > limit - used)
+        if (exceeds(appCap, appUsed) || exceeds(folderCap, folderUsed) || exceeds(cap, job.receipt.spentMicros)) {
           outcome = AiAssistAdmission.Refused("budget")
           return@runInTransaction
         }
       }
       val now = clock()
-      d.transcribeSpend().upsert(spendRow(job, a, if (a.dispatched) DISPATCHED else RESERVED, now))
+      if (now >= job.expiresAt) {
+        outcome = AiAssistAdmission.Refused("not_ready")
+        return@runInTransaction
+      }
+      d.transcribeSpend().upsert(spendRow(job, a, RESERVED, now))
       d.transcribeJobs().upsert(entity(job, now))
     }
     return outcome
@@ -126,7 +239,13 @@ class PampaiTranscribeJobs(
     val added = (job.receipt.spentMicros - previous.receipt.spentMicros).coerceAtLeast(0)
     val closed = when (settlement) {
       SETTLED_NOT_DISPATCHED -> row.copy(outcome = NOT_DISPATCHED, chargedMicros = 0)
-      SETTLED_RESPONSE -> row.copy(outcome = CHARGED, chargedMicros = added)
+      SETTLED_RESPONSE -> {
+        val proof = evidence?.takeIf { it.attempt == before.attemptId && it.cost == added }
+        // Un importo diverso dalla riserva non può essere la stima del ponte.
+        val known = proof != null || added != row.reservedMicros || before.service.isFree()
+        row.copy(outcome = CHARGED, chargedMicros = added.takeIf { known },
+          tariffSample = proof?.success ?: (added > 0 && added != row.reservedMicros && !job.finished))
+      }
       SETTLED_MAYBE -> row.copy(outcome = UNCERTAIN, chargedMicros = null)
       // Un tentativo chiuso senza saldo: mai partito vale zero, partito resta incerto.
       else -> if (row.outcome == RESERVED && !before.dispatched) row.copy(outcome = NOT_DISPATCHED, chargedMicros = 0)
@@ -173,10 +292,12 @@ class PampaiTranscribeJobs(
     resultId = job.resultId,
     released = job.released,
     updatedAtMillis = now,
-    body = TranscribeJobCodec.encode(job),
+    body = TranscribeJobCodec.encode(job.copy(chunks = emptyList(), segments = emptyList())),
+    segmentCount = job.segments.size,
   )
 
   internal companion object {
+    private const val PAGE_BYTES = 128 * 1024
     const val CURRENCY = "USD"
     const val FREE = "free"
     const val UNCERTAIN_SPEND = "uncertain_spend"

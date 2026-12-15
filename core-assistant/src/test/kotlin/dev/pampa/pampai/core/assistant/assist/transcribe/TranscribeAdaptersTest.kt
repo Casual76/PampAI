@@ -164,4 +164,45 @@ class TranscribeAdaptersTest {
     assertNotEquals(first.revision, states.observe(ProviderId.GEMINI, "impronta-di-prova-uno", AiKeyBilling.Free).revision + 100)
     assertFalse(db.aiKeyStates().all().any { it.keyPrint.contains("impronta") })
   }
+
+  @Test fun oldDeadlineWinsAtCommit() {
+    val base = job().copy(expiresAt = T0 + 1)
+    jobs.put(base)
+    val a = attempt(base, paid, 600)
+    jobs.reserve(base.copy(attempt = a))
+    jobs.put(base.copy(attempt = a.copy(dispatched = true)))
+    now++
+    jobs.put(base.copy(expiresAt = now + 60_000, receipt = base.receipt.copy(spentMicros = 600)), "RESPONSE_RECEIVED")
+    assertEquals(now, jobs.get(NOTES, base.jobId)!!.expiresAt)
+    assertEquals(600L, jobs.budget(NOTES, null).spentMicros)
+    assertTrue(jobs.reserve(base.copy(attempt = attempt(base, paid, 100))) is AiAssistAdmission.Refused)
+  }
+
+  @Test fun cannotReopenSettledAttempt() {
+    val j = job()
+    val reserved = j.copy(attempt = attempt(j, paid, 100))
+    jobs.put(j)
+    assertEquals(AiAssistAdmission.Committed, jobs.reserve(reserved))
+    assertEquals(AiAssistAdmission.Committed, jobs.reserve(reserved))
+    jobs.put(j, "NOT_DISPATCHED")
+    assertTrue(jobs.reserve(reserved) is AiAssistAdmission.Refused)
+    assertEquals("not_dispatched", db.transcribeSpend().all().single().outcome)
+  }
+
+  @Test fun sixHoursFitCursorWindow() {
+    val j = job().copy(segments = List(36) { chunk ->
+      val start = chunk * 600_000L
+      AiAssistTimedSegment(start, start + 600_000, " parola".repeat(1500), List(1500) {
+        AiAssistTimedWord(" parola", start + it * 400, start + it * 400 + 375)
+      }, chunk = chunk)
+    })
+    jobs.put(j)
+    val other = job()
+    jobs.put(other)
+    assertTrue(db.transcribeJobs().get(NOTES, j.jobId)!!.body.toByteArray().size < 2 * 1024 * 1024)
+    assertEquals(j.segments, jobs.get(NOTES, j.jobId)!!.segments)
+    assertEquals(2, jobs.all().size)
+    jobs.remove(NOTES, j.jobId)
+    assertEquals(other, jobs.all().single())
+  }
 }

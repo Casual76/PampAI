@@ -94,12 +94,22 @@ data class AssistModelApprovalEntity(
   val service: String,
   val model: String,
   val approvedAtMillis: Long,
+  @ColumnInfo(defaultValue = "0") val consentRevision: Long = 0,
 )
 
 @Dao
 interface AssistModelApprovalDao {
   @Query("SELECT COUNT(*) > 0 FROM assist_model_approvals WHERE packageName = :packageName AND service = :service AND model = :model")
   fun approved(packageName: String, service: String, model: String): Boolean
+
+  @Query("SELECT * FROM assist_model_approvals WHERE packageName = :pkg AND service = :service AND model = :model")
+  fun get(pkg: String, service: String, model: String): AssistModelApprovalEntity?
+
+  @Query("DELETE FROM assist_model_approvals WHERE service = :service AND model != :selected")
+  fun clearOtherModels(service: String, selected: String)
+
+  @Query("DELETE FROM assist_model_approvals WHERE service = :service")
+  fun clearService(service: String)
 
   @Query("SELECT * FROM assist_model_approvals ORDER BY approvedAtMillis ASC")
   fun all(): List<AssistModelApprovalEntity>
@@ -113,8 +123,7 @@ interface AssistModelApprovalDao {
 
 /**
  * Un lavoro di trascrizione (`AiAssistAtomicTranscribeJobs`): le colonne che servono a cercare e a contare (stato, pezzi
- * fatti, spesa attestata, scadenza, tentativo aperto, risultato parziale) e la riga completa dell'engine in [body] (JSON di
- * `TranscribeJobCodec`, con il testo dei pezzi gia' fatti: resta nel database privato di PampAI, mai nei log).
+ * fatti, spesa attestata, scadenza, tentativo aperto, risultato parziale) e i metadati dell'engine in [body]. Il testo e le parole stanno in blocchi separati.
  */
 @Entity(
   tableName = "assist_transcribe_jobs",
@@ -143,10 +152,22 @@ data class TranscribeJobEntity(
   @ColumnInfo(defaultValue = "0") val released: Boolean = false,
   val updatedAtMillis: Long,
   val body: String,
+  @ColumnInfo(defaultValue = "0") val segmentCount: Int = 0,
 ) {
   override fun toString(): String =
     "TranscribeJobEntity(state=$state, reason=$reason, chunksDone=$chunksDone/$chunksTotal, released=$released)"
 }
+
+/** Blocco di un pezzo, limitato a 128 KiB anche se un solo segmento contiene migliaia di parole. */
+@Entity(tableName = "assist_transcribe_pieces", primaryKeys = ["packageName", "jobId", "createdAt", "piece", "page"])
+class TranscribePieceEntity(
+  val packageName: String,
+  val jobId: String,
+  val createdAt: Long,
+  val piece: Int,
+  val page: Int,
+  val payload: ByteArray,
+)
 
 @Dao
 interface TranscribeJobDao {
@@ -155,6 +176,18 @@ interface TranscribeJobDao {
 
   @Query("SELECT * FROM assist_transcribe_jobs ORDER BY createdAt ASC, jobId ASC")
   fun all(): List<TranscribeJobEntity>
+
+  @androidx.room.Insert
+  fun append(pages: List<TranscribePieceEntity>)
+
+  @Query("SELECT * FROM assist_transcribe_pieces WHERE packageName = :pkg AND jobId = :id AND createdAt = :created ORDER BY piece, page")
+  fun pieces(pkg: String, id: String, created: Long): List<TranscribePieceEntity>
+
+  @Query("DELETE FROM assist_transcribe_pieces WHERE packageName = :pkg AND jobId = :id")
+  fun clearPieces(pkg: String, id: String)
+
+  @Query("SELECT EXISTS(SELECT 1 FROM assist_transcribe_jobs WHERE packageName = :pkg AND reason = 'uncertain_spend' AND jobId != :id)")
+  fun unresolved(pkg: String, id: String): Boolean
 
   @Upsert
   fun upsert(entity: TranscribeJobEntity)
@@ -172,7 +205,7 @@ interface TranscribeJobDao {
 @Entity(
   tableName = "assist_transcribe_spend",
   primaryKeys = ["attemptId"],
-  indices = [Index("packageName", "folderKey"), Index("packageName", "jobId")],
+  indices = [Index("packageName", "folderKey"), Index("packageName", "jobId"), Index("service", "model", "settledAtMillis")],
 )
 data class TranscribeSpendEntity(
   val attemptId: String,
@@ -190,6 +223,7 @@ data class TranscribeSpendEntity(
   val outcome: String,
   val createdAtMillis: Long,
   @ColumnInfo(defaultValue = "NULL") val settledAtMillis: Long? = null,
+  @ColumnInfo(defaultValue = "0") val tariffSample: Boolean = false,
 )
 
 @Dao
@@ -202,6 +236,11 @@ interface TranscribeSpendDao {
 
   @Query("SELECT * FROM assist_transcribe_spend WHERE packageName = :packageName ORDER BY createdAtMillis ASC")
   fun forApp(packageName: String): List<TranscribeSpendEntity>
+
+  @Query("""SELECT * FROM assist_transcribe_spend WHERE service = :service AND model = :model
+    AND outcome = 'charged' AND chargedMicros > 0 AND durationMillis > 0 AND tariffSample
+    ORDER BY settledAtMillis DESC, attemptId DESC LIMIT 5""")
+  fun observations(service: String, model: String): List<TranscribeSpendEntity>
 
   @Upsert
   fun upsert(entity: TranscribeSpendEntity)

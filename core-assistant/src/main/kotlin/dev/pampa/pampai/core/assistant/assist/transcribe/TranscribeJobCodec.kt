@@ -36,7 +36,7 @@ import kotlinx.serialization.json.put
 /**
  * F12.pampai.5a · La riga completa di un lavoro di trascrizione (`AiAssistTranscribeJob`) in JSON, per la colonna `body` di
  * `assist_transcribe_jobs`. I tipi dell'engine non sono `@Serializable`: il codec li scrive campo per campo, e la prova
- * `TranscribeJobCodecTest` controlla che una riga piena torni uguale (`==` delle data class).
+ * `TranscribeAdaptersTest` controlla che una riga piena torni uguale (`==` delle data class).
  *
  * Il JSON contiene il testo dei pezzi fatti, l'indirizzo dell'audio e il vocabolario: sta solo nel database privato di
  * PampAI e non si stampa mai. Nessuna credenziale: `keyRevision` e' un numero, mai la chiave.
@@ -173,6 +173,18 @@ internal object TranscribeJobCodec {
   private fun part(o: JsonObject) = AiAssistTranscribePart(
     o.long("startMillis")!!, o.long("endMillis")!!, o.long("bytes")!!, o.str("fileKey") ?: "", o.str("sha256") ?: "", o.bool("split"),
   )
+
+  fun encodePiece(c: AiAssistTranscriptionChunk?, segments: List<AiAssistTimedSegment>): ByteArray =
+    buildJsonObject {
+      c?.let { put("chunk", chunk(it)) }
+      put("segments", JsonArray(segments.map(::segment)))
+    }.toString().toByteArray()
+
+  fun decodePiece(bytes: ByteArray, chunks: MutableList<AiAssistTranscriptionChunk>, segments: MutableList<AiAssistTimedSegment>) {
+    val o = json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonObject
+    o.obj("chunk")?.let { chunks += chunk(it) }
+    o.arr("segments").forEach { segments += segment(it.jsonObject) }
+  }
 
   private fun chunk(c: AiAssistTranscriptionChunk) = buildJsonObject {
     put("index", c.index); put("startMillis", c.startMillis); put("endMillis", c.endMillis); put("status", c.status)

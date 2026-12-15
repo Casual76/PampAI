@@ -21,9 +21,9 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * F12.pampai.5a · Migrazione Room `15 -> 16` da `15.json` reale (`AutoMigration(from = 15, to = 16)`): le sei tabelle della
+ * F12.pampai.5a · Migrazione Room `15 -> 16` da `15.json` reale (`AutoMigration(from = 15, to = 16)`): le sette tabelle della
  * trascrizione lunga (`assist_results`, `ai_key_states`, `assist_model_approvals`, `assist_transcribe_jobs`,
- * `assist_transcribe_spend`, `assist_transcribe_caps`) nascono vuote, tutte le righe di prima restano uguali, lo schema
+ * `assist_transcribe_pieces`, `assist_transcribe_spend`, `assist_transcribe_caps`) nascono vuote, tutte le righe di prima restano uguali, lo schema
  * combacia con `16.json`, Room v16 ci scrive e rilegge; `7.json..15.json` restano identici. La copia `pampai.db.v15-backup`
  * prima della migrazione, per la via di `DataStartup` (`DatabaseModule.provideDatabase`), sta in [Migration15To16BackupTest].
  *
@@ -43,11 +43,11 @@ class Migration15To16Test {
   val helper = MigrationTestHelper(InstrumentationRegistry.getInstrumentation(), file, AndroidSQLiteDriver(), PampaiDatabase::class)
 
   private val newTables = listOf(
-    "ai_key_states", "assist_model_approvals", "assist_results", "assist_transcribe_caps", "assist_transcribe_jobs", "assist_transcribe_spend",
+    "ai_key_states", "assist_model_approvals", "assist_results", "assist_transcribe_caps", "assist_transcribe_jobs", "assist_transcribe_pieces", "assist_transcribe_spend",
   )
 
   /** Le tabelle con righe inventate: si confrontano riga per riga. */
-  private val filled = listOf("conversations", "messages", "usage_events", "memories", "dictation_receipts", "assist_history")
+  private val filled = listOf("conversations", "messages", "attachments", "usage_events", "memories", "dictation_receipts", "assist_history")
 
   @Test
   fun migratesV15ToV16KeepingRows() {
@@ -89,6 +89,8 @@ class Migration15To16Test {
         TranscribeJobEntity("dev.pampa.notes.finta", "lavoro-finto", 1_000, "queued", expiresAt = 9_000, updatedAtMillis = 1_000, body = "{}"),
       )
       assertEquals("queued", roomDb.transcribeJobs().get("dev.pampa.notes.finta", "lavoro-finto")?.state)
+      roomDb.transcribeJobs().append(listOf(TranscribePieceEntity("dev.pampa.notes.finta", "lavoro-finto", 1_000, 0, 0, byteArrayOf(42))))
+      assertEquals(42.toByte(), roomDb.transcribeJobs().pieces("dev.pampa.notes.finta", "lavoro-finto", 1_000).single().payload.single())
       roomDb.transcribeSpend().upsert(
         TranscribeSpendEntity("tentativo-finto", "dev.pampa.notes.finta", "cartella-finta", "lavoro-finto", "groq", "modello-finto", outcome = "reserved", createdAtMillis = 1_000),
       )
@@ -139,6 +141,8 @@ class Migration15To16Test {
     )
     db.execSQL("INSERT INTO messages (id, conversationId, role, text, chipsJson, status, failureKind, createdAtMillis, mode, parentId, selectedAtMillis, memoryNoticesJson) VALUES (161, 16, 'USER', 'Riassumi la lezione finta', NULL, 'DONE', NULL, 1000, 'TEXT', NULL, 1000, NULL)")
     db.execSQL("INSERT INTO messages (id, conversationId, role, text, chipsJson, status, failureKind, createdAtMillis, mode, parentId, selectedAtMillis, memoryNoticesJson) VALUES (162, 16, 'ASSISTANT', 'Riassunto finto.', NULL, 'DONE', NULL, 1100, 'TEXT', 161, 1100, NULL)")
+    db.execSQL("INSERT INTO messages (id, conversationId, role, text, status, createdAtMillis, mode, parentId, selectedAtMillis) VALUES (163, 16, 'ASSISTANT', 'chiave-di-prova-groq', 'DONE', 1200, 'TEXT', 161, 1200)")
+    db.execSQL("INSERT INTO attachments VALUES (1, 161, 'FILE', 'text/plain', 'appunti-finti.txt', 'finto/appunti.txt', 42)")
     db.execSQL(
       "INSERT INTO usage_events (id, atMillis, provider, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, conversationId, error, rateLimited, remainingRequests, remainingTokens, callerApp) " +
         "VALUES (4, 2000, 'groq', 'modello-voce-finto', 'STT', NULL, NULL, 0.0002, 42.0, 900, NULL, NULL, 0, NULL, NULL, 'dev.pampa.notes.finta')",
