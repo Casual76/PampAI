@@ -9,7 +9,7 @@
 - **File protetti:** `docs/piano-4.0/piano.md`, `engine.properties`, `settings.gradle` e `app/src/main/AndroidManifest.xml`
   sono invariati; **zero permessi nuovi**.
 - **`:core-assistant` resta Compose-free.** Zero import Compose / `engine-ui` / `engine-ai-ui` in `core-assistant/src/main/kotlin`.
-- **Nomi dei `@Test` nuovi:** tutti sotto i 50 caratteri (il più lungo ne ha 35).
+- **Nomi dei `@Test` nuovi:** tutti sotto i 50 caratteri (75 nuovi test, il più lungo ne ha 40: `openRouterPaidServiceRefusedWhenFreeOnly`).
 
 ## 1. Commit
 
@@ -216,7 +216,7 @@ La riga di `.20b` costa 23 gettoni. La riga lunga proposta dal brief portava a +
 - `git -C engine status --short`: vuoto; engine a `2f13ea06…`.
 - Nessuna differenza da `origin/main` in `engine/`, `engine.properties`, `settings.gradle`, `docs/piano-4.0/piano.md`,
   `app/src/main/AndroidManifest.xml` e negli schemi Room.
-- Nomi dei `@Test` nuovi: massimo 35 caratteri (`plainAnnullaWithoutChangesAsksModel`).
+- Nomi dei `@Test` nuovi: massimo 40 caratteri (`openRouterPaidServiceRefusedWhenFreeOnly`, 75 nuovi test totali dopo la chiusura Giro 1 `aa0c1f12`, 2.268/2.268 verdi su Cloud VM `--rerun`).
 - `:core-assistant` resta Compose-free (nessun import nuovo di `androidx.compose.*` o `dev.antigravity.fluidengine.ui.*`).
 
 ### 3.5 Non verificato
