@@ -244,7 +244,7 @@ class ScriptedProvider(
   private fun twoRounds(request: ChatRequest, tool: String, args: JsonObject, done: String): Step = when {
     request.messages.lastOrNull() is Message.ToolResult -> Step.Text(done)
     request.tools.any { it.name == tool } -> Step.Tool(tool, args)
-    else -> Step.Text("Copione «${copione.wire}»: lo strumento «$tool» non e' fra quelli offerti.")
+    else -> Step.Text("Copione «${copione.wire}»: lo strumento «$tool» non è fra quelli offerti.")
   }
 
   /** Il passo del copione per questa richiesta. L'errore si lancia qui, prima di qualunque risposta. */
@@ -256,7 +256,7 @@ class ScriptedProvider(
     Copione.SEGUITI_LETTURA -> when {
       request.messages.lastOrNull() is Message.ToolResult -> Step.Text(FOLLOW_UPS_TEXT)
       request.tools.any { it.name == EXTERNAL_READ_TOOL } -> Step.Tool(EXTERNAL_READ_TOOL)
-      else -> Step.Text("Copione «seguiti_lettura»: lo strumento «$EXTERNAL_READ_TOOL» non e' fra quelli offerti.")
+      else -> Step.Text("Copione «seguiti_lettura»: lo strumento «$EXTERNAL_READ_TOOL» non è fra quelli offerti.")
     }
     Copione.CODICE -> Step.Text(CODE_TEXT)
     Copione.VARIANTI -> Step.Text(variantText(request, nextCall()))
@@ -275,7 +275,7 @@ class ScriptedProvider(
       (request.messages.lastOrNull() as? Message.ToolResult)?.name == LUOGO_TOOL -> Step.Text(LUOGO_DONE_TEXT)
       request.tools.any { it.name == LUOGO_TOOL } -> Step.Tool(LUOGO_TOOL)
       else -> openFor(request, PampaiGroup.INFO)
-        ?: Step.Text("Copione «luogo»: lo strumento «$LUOGO_TOOL» non e' fra quelli offerti.")
+        ?: Step.Text("Copione «luogo»: lo strumento «$LUOGO_TOOL» non è fra quelli offerti.")
     }
     Copione.STRUMENTO -> {
       val result = request.messages.lastOrNull() as? Message.ToolResult
@@ -440,7 +440,7 @@ class ScriptedProvider(
     /** F12.pampai.7a · Il copione `imposta`: lo strumento, i suoi argomenti fissi e la frase del secondo giro. */
     const val IMPOSTA_TOOL = "imposta"
     val IMPOSTA_ARGS: JsonObject = JsonObject(mapOf("chiave" to JsonPrimitive("suggerimenti"), "valore" to JsonPrimitive("spento")))
-    const val IMPOSTA_DONE_TEXT = "Fatto: ho spento i suggerimenti. Se vuoi, puoi annullare dalla card qui sotto."
+    const val IMPOSTA_DONE_TEXT = "Fatto: ho spento i suggerimenti. Se vuoi, puoi annullare dalla scheda qui sotto."
 
     /** F12.pampai.7a · Il copione `fonti`: lo strumento, la domanda fissa, il testo della ricerca e quello del secondo giro. */
     const val FONTI_TOOL = "cerca_web"

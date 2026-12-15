@@ -82,6 +82,7 @@ class CopioneFontiTest {
     val second = provider.complete(ask(listOf("imposta"), first.message, Message.ToolResult(call.id, "imposta", "Fatto.")))
     assertEquals(FinishReason.STOP, second.finishReason)
     assertEquals(ScriptedProvider.IMPOSTA_DONE_TEXT, second.message.text)
+    assertTrue("dalla scheda qui sotto" in second.message.text.orEmpty())
     val parts = provider.stream(ask(listOf("imposta"))).toList().filterIsInstance<ChatDelta.ToolCallPart>()
     assertEquals("""{"chiave":"suggerimenti","valore":"spento"}""", parts.single().argumentsFragment)
   }
@@ -89,7 +90,7 @@ class CopioneFontiTest {
   @Test
   fun impostaWithoutToolSaysSo() = runBlocking {
     val text = scripted(Copione.IMPOSTA).complete(ask(listOf("aiuto"))).message.text.orEmpty()
-    assertTrue(text, "imposta" in text && "non e' fra quelli offerti" in text)
+    assertTrue(text, "imposta" in text && "non è fra quelli offerti" in text)
   }
 
   @Test

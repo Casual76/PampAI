@@ -6,6 +6,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -20,6 +21,7 @@ import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -84,6 +86,10 @@ class SettingNoticeCardTest {
     show(listOf(followUps))
     rule.onNodeWithText("Ho spento i suggerimenti", useUnmergedTree = true).assertIsDisplayed()
     rule.onNodeWithText("Acceso → Spento", useUnmergedTree = true).assertIsDisplayed()
+    val card = rule.onNodeWithTag(SETTING_CARD_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val title = rule.onNodeWithText(followUps.text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val undo = rule.onNodeWithTag(SETTING_CARD_UNDO_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertEquals("Margini verticali della scheda", title.top - card.top, card.bottom - undo.bottom, 1f)
     rule.onNodeWithTag(SETTING_CARD_SOURCE_TAG, useUnmergedTree = true).assertDoesNotExist()
     rule.onNodeWithTag(SETTING_CARD_CLOSE_TAG, useUnmergedTree = true).assertDoesNotExist()
     rule.onNodeWithTag(SETTING_CARD_UNDO_TAG, useUnmergedTree = true).performClick()
@@ -97,9 +103,22 @@ class SettingNoticeCardTest {
   @Test fun undoneCardSaysSoAndCloses() {
     show(listOf(followUps.copy(undone = true)))
     rule.onNodeWithText(SettingCardTexts.UNDONE, useUnmergedTree = true).assertIsDisplayed()
+    val restored = "Valore ripristinato: Acceso"
+    val title = rule.onNodeWithText(followUps.text, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val value = rule.onNodeWithText(restored, useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    assertTrue(title.bottom <= value.top)
+    rule.onNodeWithText("Acceso → Spento", useUnmergedTree = true).assertDoesNotExist()
+    val spoken = rule.onNodeWithTag(SETTING_CARD_TAG).fetchSemanticsNode().config[SemanticsProperties.Text]
+    assertEquals(listOf(followUps.text, SettingCardTexts.UNDONE, restored), spoken.map { it.text })
     rule.onNodeWithTag(SETTING_CARD_UNDO_TAG, useUnmergedTree = true).assertDoesNotExist()
     rule.onNodeWithTag(SETTING_CARD_CLOSE_TAG, useUnmergedTree = true).performClick()
     rule.runOnIdle { assertEquals(listOf(11L to "setting-c1"), dismissed) }
+  }
+
+  @Test fun undoWithoutOldValueHidesNewValue() {
+    show(listOf(followUps.copy(undone = true, settingBefore = null)))
+    rule.onNodeWithText(SettingCardTexts.UNDONE, useUnmergedTree = true).assertIsDisplayed()
+    rule.onNodeWithText("Spento", useUnmergedTree = true).assertDoesNotExist()
   }
 
   @Test fun stickyCardShowsSourceUndoClose() {

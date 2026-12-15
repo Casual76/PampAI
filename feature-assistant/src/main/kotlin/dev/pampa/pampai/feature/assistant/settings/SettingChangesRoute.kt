@@ -12,25 +12,28 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.antigravity.fluidengine.ui.fluid.FluidAmbient
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
+import dev.antigravity.fluidengine.ui.fluid.FluidColumnsDefaults
 import dev.antigravity.fluidengine.ui.fluid.FluidHeroTone
+import dev.antigravity.fluidengine.ui.fluid.FluidMetrics
 import dev.antigravity.fluidengine.ui.fluid.FluidNotification
 import dev.antigravity.fluidengine.ui.fluid.FluidNotificationTone
 import dev.antigravity.fluidengine.ui.fluid.FluidPressGrip
 import dev.antigravity.fluidengine.ui.fluid.FluidScreen
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState
+import dev.antigravity.fluidengine.ui.fluid.rememberFluidScreenMetrics
 import dev.antigravity.fluidengine.ui.theme.FluidInlineMessage
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.settings.SettingChangeRecord
 import dev.pampa.pampai.core.assistant.settings.SettingChangesSnapshot
+import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -83,12 +86,15 @@ internal fun SettingChangesScreen(
   zone: ZoneId = ZoneId.systemDefault(),
 ) {
   val problem = state.readOnlyProblem
+  val metrics = rememberFluidScreenMetrics()
   FluidScreen(
     title = SettingChangesTexts.TITLE,
     subtitle = SettingChangesTexts.SUBTITLE,
     onBack = onBack,
     ambient = FluidAmbient(tone = FluidHeroTone.Primary),
-    itemSpacing = 12.dp,
+    itemSpacing = FluidMetrics.GroupSpacing,
+    contentMaxWidth = PampaiReadingWidth,
+    metrics = metrics,
   ) {
     when {
       problem != null -> item(key = "unreadable") {
@@ -112,34 +118,44 @@ internal fun SettingChangesScreen(
         )
       }
       else -> state.changes.forEach { record ->
-        item(key = "change-${record.id}") { SettingChangeRow(record, zone) { onUndo(record.id) } }
+        item(key = "change-${record.id}") {
+          val inline = metrics.contentWidth >= FluidColumnsDefaults.MinColumn * metrics.fontScale.coerceAtLeast(1f)
+          SettingChangeRow(record, zone, inline) { onUndo(record.id) }
+        }
       }
     }
   }
 }
 
 @Composable
-private fun SettingChangeRow(record: SettingChangeRecord, zone: ZoneId, onUndo: () -> Unit) {
+private fun SettingChangeRow(record: SettingChangeRecord, zone: ZoneId, inline: Boolean, onUndo: () -> Unit) {
+  val undo: (@Composable () -> Unit)? = if (!record.canUndo) null else ({
+    FluidButton(
+      text = SettingChangesTexts.UNDO,
+      onClick = onUndo,
+      style = FluidButtonStyle.Tinted,
+      size = FluidButtonSize.Medium,
+      grip = FluidPressGrip.YieldsToScroll,
+      modifier = Modifier
+        .testTag(settingChangeUndoTag(record.id))
+        .semantics { contentDescription = "Annulla cambio: ${record.title}" },
+    )
+  })
   FluidListGroup(glass = true, modifier = Modifier.testTag(settingChangeTag(record.id))) {
     FluidListRow(
       title = record.title,
       subtitle = settingChangeLines(record).joinToString("\n"),
       eyebrow = settingChangeDate(record.atMillis, zone),
       meta = settingChangeStatus(record),
+      badge = if (inline) undo else null,
       disclosure = false,
     )
-    if (record.canUndo) {
-      Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.End) {
-        FluidButton(
-          text = SettingChangesTexts.UNDO,
-          onClick = onUndo,
-          style = FluidButtonStyle.Tinted,
-          size = FluidButtonSize.Medium,
-          grip = FluidPressGrip.YieldsToScroll,
-          modifier = Modifier
-            .testTag(settingChangeUndoTag(record.id))
-            .semantics { contentDescription = "Annulla cambio: ${record.title}" },
-        )
+    if (!inline && undo != null) {
+      Row(
+        Modifier.fillMaxWidth().padding(end = FluidMetrics.ScreenEdgeMargin, bottom = FluidMetrics.GroupSpacing),
+        horizontalArrangement = Arrangement.End,
+      ) {
+        undo()
       }
     }
   }

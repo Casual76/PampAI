@@ -5,12 +5,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.foundation.FluidLanguage
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidLanguage
 import dev.antigravity.fluidengine.ui.theme.AccentPreset
 import dev.antigravity.fluidengine.ui.theme.FluidTheme
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicyProvider
+
+/** Colonna centrata per le risposte e la cronologia dei cambi (circa 70–75 caratteri a bodyLarge). */
+internal val PampaiReadingWidth = 600.dp
 
 /**
  * Il colore di PampAI: ametista che vira al magenta. Distinto da tutte le app Pampa (blu Fluid,

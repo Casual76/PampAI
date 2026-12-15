@@ -5,8 +5,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -27,10 +25,14 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ui.fluid.FluidButton
+import dev.antigravity.fluidengine.ui.fluid.FluidButtonStyle
 import dev.antigravity.fluidengine.ui.fluid.FluidChip
-import dev.antigravity.fluidengine.ui.fluid.FluidGlassSheet
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPortal
+import dev.antigravity.fluidengine.ui.fluid.FluidGlassModalPresentation
 import dev.antigravity.fluidengine.ui.fluid.FluidIcon
 import dev.antigravity.fluidengine.ui.fluid.FluidMetrics
+import dev.antigravity.fluidengine.ui.fluid.FluidSheetScaffold
 import dev.antigravity.fluidengine.ui.fluid.icons.Apps
 import dev.antigravity.fluidengine.ui.fluid.icons.CalendarMonth
 import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
@@ -50,6 +52,7 @@ import kotlinx.coroutines.launch
 /** F12.pampai.7a · Le parole della riga e del foglio delle fonti. */
 internal object AnswerSourceTexts {
   const val SHEET_TITLE = "Fonti"
+  const val CLOSE = "Chiudi"
   const val APPS = "App"
   const val WEB = "Pagine web"
   const val GOOGLE = "Fonti trovate tramite Ricerca Google"
@@ -98,8 +101,8 @@ internal fun AnswerSourcesRow(sources: AnswerSourceSet, coveredTools: Set<String
   val scope = rememberCoroutineScope()
   var open by rememberSaveable { mutableStateOf(false) }
   var notice by remember(sources) { mutableStateOf<String?>(null) }
-  Column(modifier.fillMaxWidth().padding(vertical = 4.dp).testTag(ANSWER_SOURCES_TAG)) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+  Column(modifier.fillMaxWidth().padding(vertical = FluidMetrics.GroupSpacing).testTag(ANSWER_SOURCES_TAG)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(FluidMetrics.GlassSpacing), verticalArrangement = Arrangement.spacedBy(FluidMetrics.GlassSpacing)) {
       pills.take(AnswerSourceTexts.MAX_APP_PILLS).forEach { app ->
         key(app.appPackage, app.system, app.uri) {
           FluidChip(
@@ -153,19 +156,28 @@ internal fun AnswerSourcesSheet(sources: AnswerSourceSet, visible: Boolean, onDi
     onDismiss()
   }
   DisposableEffect(Unit) { onDispose { job?.cancel() } }
-  FluidGlassSheet(visible = visible, onDismissRequest = close, paneTitle = AnswerSourceTexts.SHEET_TITLE) {
-    Column(
-      Modifier
-        .weight(1f)
-        .fillMaxWidth()
-        .verticalScroll(rememberScrollState())
-        .padding(horizontal = FluidMetrics.ScreenEdgeMargin)
-        .padding(bottom = 12.dp)
-        .testTag(ANSWER_SOURCES_SHEET_TAG),
-      verticalArrangement = Arrangement.spacedBy(8.dp),
+  val mixed = sources.apps.isNotEmpty() && sources.web.isNotEmpty()
+  val title = when {
+    mixed -> AnswerSourceTexts.SHEET_TITLE
+    sources.web.isNotEmpty() -> AnswerSourceTexts.WEB
+    else -> AnswerSourceTexts.APPS
+  }
+  // Il portale misura il contenuto fino al limite Fluid. Scorre solo l'elenco, con titolo e Chiudi fermi.
+  FluidGlassModalPortal(
+    visible = visible,
+    onDismissRequest = close,
+    presentation = FluidGlassModalPresentation.Sheet,
+    paneTitle = title,
+  ) {
+    FluidSheetScaffold(
+      title = title,
+      modifier = Modifier.testTag(ANSWER_SOURCES_SHEET_TAG),
+      actions = {
+        FluidButton(AnswerSourceTexts.CLOSE, onClick = close, style = FluidButtonStyle.Tinted, fillWidth = true)
+      },
     ) {
       if (sources.apps.isNotEmpty()) {
-        SourcesHeading(AnswerSourceTexts.APPS)
+        if (mixed) SourcesHeading(AnswerSourceTexts.APPS)
         FluidListGroup(glass = true) {
           sources.apps.forEachIndexed { index, app ->
             if (index > 0) FluidListDivider()
@@ -181,7 +193,7 @@ internal fun AnswerSourcesSheet(sources: AnswerSourceSet, visible: Boolean, onDi
         }
       }
       if (sources.web.isNotEmpty()) {
-        SourcesHeading(AnswerSourceTexts.WEB)
+        if (mixed) SourcesHeading(AnswerSourceTexts.WEB)
         FluidListGroup(glass = true) {
           sources.web.forEachIndexed { index, source ->
             if (index > 0) FluidListDivider()
@@ -232,10 +244,11 @@ internal suspend fun openSafely(block: suspend () -> String): String = try {
 /** Una pagina web nel foglio: il titolo, il dominio pulito (mai il rinvio di Google), lo stato leggero mentre si apre. */
 @Composable
 private fun WebSourceRow(source: WebSource, busy: Boolean, onOpen: () -> Unit) {
-  val subtitle = when {
-    busy -> AnswerSourceTexts.OPENING
-    source.isGroundingRedirect -> listOf(source.domain, AnswerSourceTexts.GOOGLE_ROW).distinct().joinToString(" · ")
-    else -> listOfNotNull(source.domain, source.snippet).joinToString(" · ")
+  val subtitle = if (busy) AnswerSourceTexts.OPENING else {
+    val detail = if (source.isGroundingRedirect) AnswerSourceTexts.GOOGLE_ROW else source.snippet
+    listOfNotNull(source.domain, detail)
+      .filterNot { it.isBlank() || it.equals(source.title, ignoreCase = true) }
+      .distinct().joinToString(" · ")
   }
   key(source.url) {
     FluidListRow(
@@ -254,9 +267,9 @@ private fun WebSourceRow(source: WebSource, busy: Boolean, onOpen: () -> Unit) {
 private fun SourcesHeading(text: String) {
   Text(
     text,
-    style = MaterialTheme.typography.labelLarge,
-    color = MaterialTheme.colorScheme.onSurfaceVariant,
-    modifier = Modifier.padding(top = 4.dp, start = 4.dp).semantics { heading() },
+    style = MaterialTheme.typography.titleMedium,
+    color = MaterialTheme.colorScheme.onSurface,
+    modifier = Modifier.semantics { heading() },
   )
 }
 

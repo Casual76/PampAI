@@ -8,9 +8,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -18,12 +20,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.map.FluidSketchMapEngine
 import dev.antigravity.fluidengine.map.LocalFluidMapEngine
+import dev.antigravity.fluidengine.ui.fluid.FluidMetrics
 import dev.antigravity.fluidengine.ui.fluid.FluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.pampa.pampai.core.assistant.db.Message
@@ -151,7 +155,9 @@ class AnswerSourcesUiTest {
     rule.waitForIdle()
     rule.onNodeWithTag(ANSWER_SOURCES_SHEET_TAG, useUnmergedTree = true).assertExists()
     assertEquals("due app e due pagine", 4, count(ANSWER_SOURCE_ROW_TAG))
-    rule.onNodeWithText("ansa.it · ${AnswerSourceTexts.GOOGLE_ROW}", useUnmergedTree = true).assertExists()
+    rule.onNodeWithText(AnswerSourceTexts.GOOGLE_ROW, useUnmergedTree = true).assertExists()
+    assertEquals(1, reading().count { "ansa.it" in it })
+    rule.onNodeWithText("wikipedia.org · La voce di prova.", useUnmergedTree = true).assertExists()
     rule.onNodeWithTag(ANSWER_SOURCES_GOOGLE_TAG, useUnmergedTree = true).assertExists()
     rule.onNodeWithText(AnswerSourceTexts.GOOGLE, useUnmergedTree = true).assertExists()
     val read = reading()
@@ -161,6 +167,52 @@ class AnswerSourcesUiTest {
     rule.waitUntil(5_000) { opener.webs.isNotEmpty() }
     assertEquals(listOf(AnswerSourcesFixture.wiki), opener.webs.toList())
     rule.onNodeWithText("Pagina aperta", useUnmergedTree = true).assertExists()
+  }
+
+  @Test
+  @Config(qualifiers = "w800dp-h1280dp-xhdpi")
+  fun threeWebSourcesFitShortSheet() {
+    val plain = AnswerSourcesFixture.wiki.copy(url = "https://esempio.test", title = "Esempio.test", domain = "esempio.test", snippet = null)
+    val sources = AnswerSourceSet(web = AnswerSourcesFixture.all.web + plain)
+    host { AnswerSourcesRow(sources, emptySet()) }
+    rule.onNodeWithText("Fonti · 3", useUnmergedTree = true).performClick()
+    val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    val sheet = rule.onNodeWithTag(ANSWER_SOURCES_SHEET_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("Con tre fonti il foglio resta nella metà bassa: $sheet", sheet.top > screen.center.y)
+    val title = rule.onNodeWithText("Pagine web", useUnmergedTree = true).assertIsDisplayed()
+    assertTrue(title.fetchSemanticsNode().config.contains(SemanticsProperties.Heading))
+    assertEquals(3, count(ANSWER_SOURCE_ROW_TAG))
+    assertEquals(1, reading().count { it.contains("esempio.test", ignoreCase = true) })
+    rule.onNodeWithText("Chiudi", useUnmergedTree = true).assertIsDisplayed().performClick()
+    rule.waitForIdle()
+    rule.onNodeWithTag(ANSWER_SOURCES_SHEET_TAG, useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  @Test
+  fun longSourceListScrollsAboveClose() {
+    val pages = (1..12).map { AnswerSourcesFixture.wiki.copy(url = "https://esempio.test/$it", title = "Pagina $it") }
+    host { AnswerSourcesRow(AnswerSourceSet(web = pages), emptySet()) }
+    rule.onNodeWithTag(ANSWER_SOURCES_PILL_TAG, useUnmergedTree = true).performClick()
+    val close = rule.onNodeWithText("Chiudi", useUnmergedTree = true).assertIsDisplayed()
+    val bottom = close.fetchSemanticsNode().boundsInRoot
+    rule.onNodeWithText("Pagina 12", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+    assertEquals(bottom, close.fetchSemanticsNode().boundsInRoot)
+  }
+
+  @Test
+  fun sourcesLeaveRoomBeforeTip() {
+    val run = AnswerSourcesFixture.run(11, AnswerSourceSet(web = AnswerSourcesFixture.all.web))
+    host {
+      AssistantMessage(
+        answer().copy(receipts = emptyList()), run, null, null, AnswerActions(), expandedAnswer = mutableStateOf<Long?>(null),
+        tip = { ModelTipCard(false, {}, {}, AriaModelStrings, glass = true, modifier = Modifier.testTag(MODEL_TIP_TAG)) },
+      )
+    }
+    val text = rule.onNodeWithText("Risposta di prova su Firenze", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val pill = rule.onNodeWithTag(ANSWER_SOURCES_PILL_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val gap = with(rule.density) { FluidMetrics.GroupSpacing.roundToPx() }
+    assertTrue(pill.top - text.bottom >= gap)
+    assertTrue(top(MODEL_TIP_TAG) - pill.bottom >= gap)
   }
 
   @Test

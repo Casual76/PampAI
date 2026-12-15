@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
@@ -30,6 +31,7 @@ import dev.pampa.pampai.feature.assistant.session.SessionSettingActions
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -126,6 +128,30 @@ class SettingChangesRouteTest {
     rule.onNodeWithTag(settingChangeUndoTag("d")).assertDoesNotExist()
     rule.onNodeWithTag(settingChangeUndoTag("b")).performScrollTo().performClick()
     rule.runOnIdle { assertEquals(listOf("b"), undone) }
+  }
+
+  @Test
+  @Config(qualifiers = "w800dp-h1280dp-xhdpi")
+  fun tabletCentersChangesWithInlineUndo() {
+    val change = record("a", "Suggerimenti dopo la risposta", "Acceso", "Spento", 1_765_800_000_000L)
+    page(SettingChangesSnapshot(listOf(change), null, loaded = true))
+    val screen = rule.onRoot().fetchSemanticsNode().boundsInRoot
+    val row = rule.onNodeWithTag(settingChangeTag("a")).fetchSemanticsNode().boundsInRoot
+    val title = rule.onNodeWithText(change.title, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val undo = rule.onNodeWithTag(settingChangeUndoTag("a")).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    assertEquals(600f, row.width / rule.density.density, 1f)
+    assertEquals(screen.center.x, row.center.x, 1f)
+    assertTrue("Annulla a lato del titolo", undo.left >= title.right && undo.top < title.bottom && undo.bottom > title.top)
+  }
+
+  @Test
+  @Config(qualifiers = "w320dp-h800dp-xhdpi")
+  fun narrowChangeKeepsUndoBelow() {
+    val change = record("a", "Suggerimenti dopo la risposta", "Acceso", "Spento", 1_765_800_000_000L)
+    page(SettingChangesSnapshot(listOf(change), null, loaded = true))
+    val value = rule.onNodeWithText("Acceso → Spento", substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    val undo = rule.onNodeWithTag(settingChangeUndoTag("a")).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+    assertTrue(undo.top >= value.bottom)
   }
 
   @Test fun emptyPageSaysNoChanges() {
