@@ -60,6 +60,10 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun assistHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost = assistHosting.host
 
+  override fun consentPolicy() = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy(devBuild = BuildConfig.TEST_VARIANT)
+
+  override suspend fun basicConsentHost() = kotlinx.coroutines.withContext(Dispatchers.IO) { assistHosting.host }
+
   override suspend fun consentHost() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
     if (dataStartup.ensureStarted().usable) assistHosting.host else null
   }

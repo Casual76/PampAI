@@ -31,7 +31,14 @@ import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DatabaseStartupStep
 import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictationReceipt
+import dev.pampa.pampai.core.assistant.assist.AssistExecutor
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
@@ -181,6 +188,45 @@ class TranscribeWorkerTest {
       assertTrue(hosting.host.parts.contains(kit.tx))
       assertTrue(hosting.transcriptionParts === kit.parts)
     } finally { kit.close() }
+  }
+
+  @Test fun failedFactoryKeepsSessionAndDictation() {
+    val kit = TranscribeKit(app)
+    val executor = mockk<AssistExecutor>()
+    val started = java.util.concurrent.CountDownLatch(1)
+    coEvery { executor.execute(any(), any()) } coAnswers {
+      started.countDown()
+      awaitCancellation()
+    }
+    val dictation = AiAssistDictationHost(mockk(), mockk(), mockk(relaxed = true))
+    var attempts = 0
+    val hosting = PampaiAssistHosting(app, dagger.Lazy { executor }, mockk(relaxed = true),
+      AssistReadiness(MutableStateFlow(DataStartupState.Ready), MutableStateFlow(true)),
+      PampaiVariant.Release, dagger.Lazy { error("memoria") }, { true },
+      texts = { kit.host.texts!! }, dictation = { dictation },
+      transcriptionFactory = { if (++attempts == 1) null else kit.parts })
+    val first = hosting.host
+    try {
+      TranscribeGate.current = first
+      val send = AiAssistDictation.newOpId()
+      val ask = """{"protocol":5,"history":"none","sendId":"$send","task":{"kind":"answer","input":"Domanda di prova"},"tools":"none","lang":"it","timeoutMillis":20000}"""
+      val reply = kit.call("assist_ask", ask)
+      val id = checkNotNull(reply.str("requestId")) { reply.error().orEmpty() }
+      assertTrue(started.await(5, java.util.concurrent.TimeUnit.SECONDS))
+      val receipt = AiAssistDictationReceipt("dettatura", System.currentTimeMillis(), true, false)
+      dictation.receipts.put(receipt)
+      TranscribeGate.current = hosting.host
+      assertEquals(receipt, dictation.receipts.get(receipt.key))
+      assertEquals(id, kit.call("assist_ask", ask).str("requestId"))
+      assertEquals("true", kit.call("assist_cancel", """{"requestId":"$id"}""").str("cancelled"))
+      assertTrue(hosting.host === first)
+      assertNull(hosting.transcription)
+      assertEquals(1, attempts)
+      coVerify(exactly = 1) { executor.execute(any(), any()) }
+    } finally {
+      first.cancelAll()
+      kit.close()
+    }
   }
 
   @Test fun absentHostMustRetry() {

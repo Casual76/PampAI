@@ -97,6 +97,40 @@ class AssistGateActivityTest {
     assertEquals(expected, answerOf(request())?.state("transcribe"))
   }
 
+  private fun requestTranscription() = launch(
+    Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf("transcribe")), notes)
+
+  @Test fun pageDoesNotWaitForData() {
+    app.awaitConsent = { null }
+    val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), table)
+    assertFalse(activity.isFinishing)
+    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.page)
+  }
+
+  @Test fun failedStartupExplainsMissingConsent() {
+    app.awaitConsent = { null }
+    val activity = requestTranscription()
+    assertFalse(activity.isFinishing)
+    assertTrue(shadowOf(dialog()).message.toString().contains("Riprova"))
+    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    idle()
+    assertTrue(activity.isFinishing)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
+  }
+
+  @Test fun slowStartupShowsWaitThenTimesOut() {
+    app.awaitConsent = { kotlinx.coroutines.awaitCancellation() }
+    val activity = requestTranscription()
+    assertFalse(activity.isFinishing)
+    assertTrue(shadowOf(dialog()).message.toString().contains("avviando"))
+    shadowOf(Looper.getMainLooper()).idleFor(5, java.util.concurrent.TimeUnit.SECONDS)
+    assertTrue(shadowOf(dialog()).message.toString().contains("Riprova"))
+    assertFalse(activity.isFinishing)
+    assertEquals(AiAssistConsentState.NotAsked, app.host.consents.needConsent(notes, "transcribe"))
+  }
+
   @Test fun notesFirstConsent() = consentForNotes(false, true)
   @Test fun notesNewNeed() = consentForNotes(true, true)
   @Test fun notesRemembersDenial() = consentForNotes(true, false)

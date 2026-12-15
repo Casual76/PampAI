@@ -86,7 +86,9 @@ class AssistRevocationCoordinator internal constructor(
 
   private fun parts(pkg: String): TranscribeParts? {
     if (transcription == null || !host().policy.allows(pkg, AiAssistPolicy.ScopeTranscribe)) return null
-    return checkNotNull(transcription.invoke())
+    // Senza parti non ci sono invii nel processo. Alla prossima attach R38 ritira
+    // le righe con revisione precedente al no, già persistito nei consensi.
+    return transcription.invoke()
   }
 
   suspend fun warning(pkg: String): String? = withContext(Dispatchers.IO) {

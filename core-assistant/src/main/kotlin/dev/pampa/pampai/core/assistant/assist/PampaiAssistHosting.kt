@@ -132,30 +132,30 @@ class PampaiAssistHosting internal constructor(
     else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
   )
 
-  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?)
+  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?, val provisional: Boolean)
   @Volatile private var graph: Graph? = null
 
-  // Il passo di pulizia fa parte di DataStartup. Fino a Ready l'ospite può servire il
-  // protocollo di prima, senza aspettare sé stesso. Il grafo completo si pubblica in blocco.
+  // Solo il grafo nato prima dei dati è sostituibile. Anche chi ne conserva un riferimento
+  // durante il cambio lo vede sempre non pronto e non può avviarci sessioni o dettature.
   private fun current(): Graph {
-    val ready = transcriptionFactory != null && dataUsable()
-    graph?.let { if (!ready || it.parts != null) return it }
+    graph?.let { if (!it.provisional || !dataUsable()) return it }
     return synchronized(this) {
-      val old = graph
-      if (old != null && (!ready || old.parts != null)) return@synchronized old
+      val provisional = transcriptionFactory != null && !dataUsable()
+      graph?.let { if (!it.provisional || provisional) return@synchronized it }
       fun make(parts: TranscribeParts?) = Graph(build(
-        context, LazyExecutor(executor, history), history, readiness::state,
+        context, LazyExecutor(executor, history), history,
+        ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
         devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
         dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(parts?.host),
-      ), parts)
+      ), parts, provisional)
       fun complete() = transcriptionFactory?.invoke()?.let(::make)
-      val built = if (!ready) null else try {
+      val built = if (provisional || transcriptionFactory == null) null else try {
         if (onMainThread()) runBlocking(Dispatchers.IO) { complete() } else complete()
       } catch (e: Exception) {
-        Log.w(TAG, "avvio trascrizione da riprovare: ${e.javaClass.simpleName}")
+        Log.w(TAG, "trascrizione sospesa fino al prossimo avvio: ${e.javaClass.simpleName}")
         null
       }
-      (built ?: old ?: make(null)).also { graph = it }
+      (built ?: make(null)).also { graph = it }
     }
   }
 

@@ -38,6 +38,8 @@ class AssistTestApp : Application(), AssistHostSource {
 
   override fun assistConfirmations(): AssistConfirmationBroker = confirmations
 
+  var awaitConsent: suspend () -> AiAssistHost? = { assistHost() }
+  override suspend fun consentHost() = awaitConsent()
   var gateHost: AiAssistHost? = null
   override fun assistHost(): AiAssistHost = gateHost ?: host
 

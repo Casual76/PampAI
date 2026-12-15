@@ -19,6 +19,9 @@ interface AssistHostSource {
   /** L'ospite del processo, uno solo ([PampaiAssistHosting.host]). */
   fun assistHost(): AiAssistHost
 
+  /** Prima degli extra, senza aspettare l'archivio. */
+  fun consentPolicy() = assistHost().policy
+  suspend fun basicConsentHost(): AiAssistHost = assistHost()
   suspend fun consentHost(): AiAssistHost? = assistHost()
 
   /** Una proposta di ricordo da un'altra app (`AiMemoryProtocol`), alla cassetta dei ricordi di F12.pampai.3. */

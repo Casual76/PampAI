@@ -57,6 +57,13 @@ class TranscribeDurableTest {
 
   private fun jobDir(id: String) = File(File(kit.root, "transcribe"), PampaiTranscribeTemps.key(NOTES, id))
 
+  @Test fun revokeWithoutPartsStillSavesDenial() {
+    val revoke = AssistRevocationCoordinator({ kit.host }, mockk(relaxed = true), mockk(relaxed = true), {},
+      transcription = { null })
+    runBlocking { revoke.changeAppConsent(NOTES, AiAssistConsentState.Denied) }
+    assertEquals(AiAssistConsentState.Denied, kit.host.consents.appConsent(NOTES))
+  }
+
   @Test fun longAudioBecomesThreeContiguousPieces() {
     kit.codec.silences = listOf(590_000L, 1_195_000L)
     val id = AiAssistDictation.newOpId()

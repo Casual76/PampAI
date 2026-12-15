@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.MainActivity
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
@@ -13,7 +14,9 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -42,10 +45,7 @@ class AssistGateActivity : Activity() {
     super.onCreate(savedInstanceState)
     val source = applicationContext as? AssistHostSource ?: return close(RESULT_CANCELED)
     when {
-      AiAssistConsent.isRequest(intent) -> scope.launch {
-        val host = runCatching { source.consentHost() }.getOrNull()
-        if (host == null) close(RESULT_CANCELED) else consent(host)
-      }
+      AiAssistConsent.isRequest(intent) -> requestConsent(source)
       AiAssistChatLink.isRequest(intent) -> openChat(source.assistHost())
       else -> close(RESULT_CANCELED)
     }
@@ -59,13 +59,54 @@ class AssistGateActivity : Activity() {
     super.onDestroy()
   }
 
-  private fun consent(host: AiAssistHost) {
+  private fun requestConsent(source: AssistHostSource) {
     // C10: chi chiama prima di tutto, dal sistema; gli extra solo dopo, e solo se si leggono (un `Parcelable` sconosciuto
     // al processo di PampAI li rende illeggibili: la richiesta e' rifiutata, il processo resta in piedi).
-    val caller = AiAssistConsent.callerOf(this, host.policy) ?: return close(RESULT_CANCELED)
+    val policy = source.consentPolicy()
+    val caller = AiAssistConsent.callerOf(this, policy) ?: return close(RESULT_CANCELED)
+    if (policy.entryFor(caller) == null) return close(RESULT_CANCELED)
     val read = runCatching { AiAssistConsent.needsOf(intent) }
     forgetExtras()
-    val needs = read.getOrElse { return close(RESULT_CANCELED) }.filterTo(mutableSetOf()) {
+    val requested = read.getOrElse { return close(RESULT_CANCELED) }
+    val transcribe = AiAssistError.NeedsTranscribe in requested
+    // L'avvio e la costruzione del grafo possono proseguire su IO dopo il limite del foglio.
+    val loading = scope.async {
+      runCatching { if (transcribe) source.consentHost() else source.basicConsentHost() }.getOrNull()
+    }
+    scope.launch {
+      if (!loading.isCompleted) {
+        dialog = AlertDialog.Builder(this@AssistGateActivity)
+          .setMessage("PampAI si sta avviando…")
+          .setOnCancelListener { close(RESULT_CANCELED) }
+          .show()
+      }
+      val host = withTimeoutOrNull(4_000L) { loading.await() }
+      loading.cancel()
+      dialog?.dismiss()
+      if (isFinishing || isDestroyed) return@launch
+      if (host == null || transcribe && host.parts.none { it is AiAssistTranscriptionHost }) {
+        unavailable()
+      } else {
+        consent(host, caller, requested)
+      }
+    }
+  }
+
+  private fun unavailable() {
+    // Nessun sì o no inventato. Il client distingue «non chiesto» da Indietro.
+    val none = AiAssistConsentState.NotAsked
+    dialog = AlertDialog.Builder(this)
+      .setMessage("PampAI non è ancora pronta. Nessun permesso è stato cambiato. Riprova tra poco.")
+      .setPositiveButton("Chiudi") { _, _ ->
+        setResult(RESULT_OK, AiAssistConsent.resultIntent(AiAssistConsent.Step.Decided(none, none)))
+        finish()
+      }
+      .setOnCancelListener { close(RESULT_CANCELED) }
+      .show()
+  }
+
+  private fun consent(host: AiAssistHost, caller: String, requested: Set<String>) {
+    val needs = requested.filterTo(mutableSetOf()) {
       when (it) {
         AiAssistError.NeedsPage -> true
         AiAssistError.NeedsFile -> host.files != null
