@@ -183,6 +183,11 @@ interface TranscribeJobDao {
   @Query("SELECT * FROM assist_transcribe_pieces WHERE packageName = :pkg AND jobId = :id AND createdAt = :created ORDER BY piece, page")
   fun pieces(pkg: String, id: String, created: Long): List<TranscribePieceEntity>
 
+  /** Le pagine negative contengono solo il testo dei pezzi, le altre i segmenti con le parole. */
+  @Query("""SELECT * FROM assist_transcribe_pieces WHERE packageName = :pkg AND jobId = :id
+    AND createdAt = :created AND (page < 0) = :texts ORDER BY piece, page""")
+  fun pages(pkg: String, id: String, created: Long, texts: Boolean): List<TranscribePieceEntity>
+
   @Query("DELETE FROM assist_transcribe_pieces WHERE packageName = :pkg AND jobId = :id")
   fun clearPieces(pkg: String, id: String)
 

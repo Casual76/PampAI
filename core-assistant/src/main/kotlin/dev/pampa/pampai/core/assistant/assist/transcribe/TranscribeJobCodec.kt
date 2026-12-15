@@ -36,8 +36,8 @@ import kotlinx.serialization.json.put
 
 /**
  * Le conversioni di stato e contenuto sono provate in `TranscribeAdaptersTest`.
- * Room salva lo stato del lavoro in `body` con gli elenchi di testo vuoti. Per ogni
- * pezzo completato, [encodePiece] scrive testo, segmenti e parole in pagine separate.
+ * Room salva in `body` anche stato e tempi dei pezzi, senza testo. Il testo semplice
+ * e i segmenti con le parole hanno pagine indipendenti.
  *
  * Il JSON contiene il testo dei pezzi fatti, l'indirizzo dell'audio e il vocabolario: sta solo nel database privato di
  * PampAI e non si stampa mai. Nessuna credenziale: `keyRevision` e' un numero, mai la chiave.
@@ -188,6 +188,11 @@ internal object TranscribeJobCodec {
   private fun part(o: JsonObject) = AiAssistTranscribePart(
     o.long("startMillis")!!, o.long("endMillis")!!, o.long("bytes")!!, o.str("fileKey") ?: "", o.str("sha256") ?: "", o.bool("split"),
   )
+
+  fun encodeText(text: String?): ByteArray = JsonPrimitive(text).toString().toByteArray()
+
+  fun decodeText(bytes: ByteArray): String? =
+    json.parseToJsonElement(bytes.decodeToString(throwOnInvalidSequence = true)).jsonPrimitive.contentOrNull
 
   fun encodePiece(c: AiAssistTranscriptionChunk?, segments: List<AiAssistTimedSegment>): ByteArray =
     buildJsonObject {

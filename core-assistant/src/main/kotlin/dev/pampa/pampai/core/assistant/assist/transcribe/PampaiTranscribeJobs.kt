@@ -45,7 +45,17 @@ class PampaiTranscribeJobs(
   @Volatile private var evidence: Evidence? = null
   internal fun attest(id: String, cost: Long, success: Boolean) { evidence = Evidence(id, cost, success) }
 
-  /** Stato subito, pagine immutabili solo quando serve il testo. Anche sweep e budget usano all(). */
+  // R38 utilizza gli stessi oggetti per conteggio e risultato. I pezzi liquidati
+  // sono immutabili. Conserviamo al massimo due milioni di caratteri di testo
+  // semplice fra letture di stato, mai segmenti o parole, e solo fino al rilascio.
+  private class Snapshot(val createdAt: Long, val chunks: List<AiAssistTranscriptionChunk>)
+  private val recent = object : android.util.LruCache<Pair<String, String>, Snapshot>(2 * 1024 * 1024) {
+    override fun sizeOf(key: Pair<String, String>, value: Snapshot) =
+      value.chunks.sumOf { 128 + (it.text?.length ?: 0) }
+  }
+
+  /** Usare le liste sotto il monitor dei lavori. Le pagine sono immutabili fino al
+   * rilascio, che le cancella anche per chi ha conservato una vecchia riga. */
   private class DeferredList<T>(override val size: Int, load: () -> List<T>) : AbstractList<T>() {
     private val values by lazy(load)
     override fun get(index: Int) = values[index]
@@ -54,24 +64,42 @@ class PampaiTranscribeJobs(
   private fun read(dao: TranscribeJobDao, row: TranscribeJobEntity): AiAssistTranscribeJob {
     val header = TranscribeJobCodec.decode(row.body)
     if (row.chunksDone == 0 && row.segmentCount == 0) return header
-    val content by lazy {
-      val chunks = mutableListOf<AiAssistTranscriptionChunk>()
-      val segments = mutableListOf<AiAssistTimedSegment>()
-      val pages = dao.pieces(row.packageName, row.jobId, row.createdAt)
-      for ((piece, blocks) in pages.groupBy { it.piece }) {
-        if (piece >= row.chunksDone && row.chunksDone != 0) break
-        val bytes = ByteArrayOutputStream()
-        blocks.forEachIndexed { index, block ->
-          check(block.page == index)
-          bytes.write(block.payload)
+    fun pages(texts: Boolean): Map<Int, ByteArray> =
+      dao.pages(row.packageName, row.jobId, row.createdAt, texts)
+        .filter { row.chunksDone == 0 || it.piece < row.chunksDone }
+        .groupBy { it.piece }.mapValues { (_, blocks) ->
+          val bytes = ByteArrayOutputStream()
+          blocks.forEachIndexed { index, block ->
+            check(block.page == if (texts) index - blocks.size else index)
+            bytes.write(block.payload)
+          }
+          bytes.toByteArray()
         }
-        TranscribeJobCodec.decodePiece(bytes.toByteArray(), chunks, segments)
-      }
-      check(chunks.size == row.chunksDone && segments.size == row.segmentCount)
-      chunks to segments
+
+    val content by lazy {
+      // Le pagine del giro 1 portavano anche il pezzo. Restano leggibili anche
+      // se il lavoro è ripreso con il formato nuovo a metà trascrizione.
+      val legacy = mutableListOf<AiAssistTranscriptionChunk>()
+      val segments = mutableListOf<AiAssistTimedSegment>()
+      pages(false).values.forEach { TranscribeJobCodec.decodePiece(it, legacy, segments) }
+      check(segments.size == row.segmentCount)
+      legacy to segments
     }
-    return header.copy(chunks = DeferredList(row.chunksDone) { content.first },
-      segments = DeferredList(row.segmentCount) { content.second })
+    // R38 conta gli stati iterando sui pezzi e richiede il testo anche per un
+    // pezzo «done». Non serve interpretare i segmenti né le singole parole.
+    return header.copy(chunks = DeferredList(row.chunksDone) {
+      val cached = recent.get(header.key)
+      if (cached != null && cached.createdAt == row.createdAt && cached.chunks.size == row.chunksDone) {
+        cached.chunks
+      } else {
+        val texts = pages(true)
+        List(row.chunksDone) { index ->
+          val bytes = texts[index]
+          if (bytes == null) content.first[index]
+          else header.chunks[index].copy(text = TranscribeJobCodec.decodeText(bytes))
+        }.also { recent.put(header.key, Snapshot(row.createdAt, it)) }
+      }
+    }, segments = DeferredList(row.segmentCount) { content.second })
   }
 
   override fun all(): List<AiAssistTranscribeJob> {
@@ -87,6 +115,7 @@ class PampaiTranscribeJobs(
   /** I pezzi già liquidati non cambiano. Un rilascio, invece, li toglie tutti nello stesso commit. */
   private fun append(dao: TranscribeJobDao, old: TranscribeJobEntity?, job: AiAssistTranscribeJob) {
     if (job.released) {
+      recent.remove(job.key)
       dao.clearPieces(job.packageName, job.jobId)
       return
     }
@@ -95,12 +124,18 @@ class PampaiTranscribeJobs(
     check(job.chunks.size >= start && job.segments.size >= firstSegment)
     if (start == job.chunks.size && firstSegment == job.segments.size) return
     val segments = job.segments.subList(firstSegment, job.segments.size).groupBy { it.chunk }
-    for (piece in ((start until job.chunks.size).toSet() + segments.keys).sorted()) {
-      val bytes = TranscribeJobCodec.encodePiece(job.chunks.getOrNull(piece), segments[piece].orEmpty())
+    fun write(piece: Int, bytes: ByteArray, texts: Boolean) {
+      val first = if (texts) -((bytes.size - 1) / PAGE_BYTES + 1) else 0
       dao.append((bytes.indices step PAGE_BYTES).map { offset ->
-        TranscribePieceEntity(job.packageName, job.jobId, job.createdAt, piece, offset / PAGE_BYTES,
+        TranscribePieceEntity(job.packageName, job.jobId, job.createdAt, piece, first + offset / PAGE_BYTES,
           bytes.copyOfRange(offset, minOf(bytes.size, offset + PAGE_BYTES)))
       })
+    }
+    for (piece in start until job.chunks.size) {
+      write(piece, TranscribeJobCodec.encodeText(job.chunks[piece].text), texts = true)
+    }
+    for ((piece, values) in segments) {
+      write(piece, TranscribeJobCodec.encodePiece(null, values), texts = false)
     }
   }
 
@@ -195,6 +230,7 @@ class PampaiTranscribeJobs(
           d.transcribeSpend().upsert(row.copy(outcome = if (row.outcome == RESERVED) NOT_DISPATCHED else UNCERTAIN, chargedMicros = if (row.outcome == RESERVED) 0 else null, settledAtMillis = clock()))
         }
       }
+      recent.remove(packageName to jobId)
       d.transcribeJobs().clearPieces(packageName, jobId)
       d.transcribeJobs().delete(packageName, jobId)
     }
@@ -339,7 +375,8 @@ class PampaiTranscribeJobs(
     resultId = job.resultId,
     released = job.released,
     updatedAtMillis = now,
-    body = TranscribeJobCodec.encode(job.copy(chunks = emptyList(), segments = emptyList()), billing),
+    body = TranscribeJobCodec.encode(job.copy(
+      chunks = job.chunks.map { it.copy(text = it.text?.let { "" }) }, segments = emptyList()), billing),
     segmentCount = job.segments.size,
   )
 

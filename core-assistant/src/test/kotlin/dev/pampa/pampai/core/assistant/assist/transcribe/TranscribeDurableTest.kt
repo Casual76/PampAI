@@ -57,6 +57,25 @@ class TranscribeDurableTest {
 
   private fun jobDir(id: String) = File(File(kit.root, "transcribe"), PampaiTranscribeTemps.key(NOTES, id))
 
+  @Test fun statusSkipsWordPagesAfterRestart() {
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive(2)
+    kit.restart()
+    // Le pagine dei segmenti sono illeggibili. Solo un parziale deve accorgersene.
+    kit.db.openHelper.writableDatabase.execSQL("UPDATE assist_transcribe_pieces SET payload = X'FF' WHERE page >= 0")
+    val status = kit.status(id)
+    assertEquals(1L, status.long("chunksDone"))
+    assertEquals(600_000L, status.long("coveredMillis"))
+    // La seconda lettura allo stesso avanzamento riusa anche i testi semplici.
+    kit.db.openHelper.writableDatabase.execSQL("UPDATE assist_transcribe_pieces SET payload = X'FF' WHERE page < 0")
+    assertEquals(1L, kit.status(id).long("chunksDone"))
+    val row = kit.jobs.all().single()
+    assertEquals(1, row.chunks.count { it.status == "done" })
+    assertEquals(600_000L, row.chunks.last().endMillis)
+    assertTrue(runCatching { row.segments.first() }.isFailure)
+  }
+
   @Test fun revokeWithoutPartsStillSavesDenial() {
     val revoke = AssistRevocationCoordinator({ kit.host }, mockk(relaxed = true), mockk(relaxed = true), {},
       transcription = { null })

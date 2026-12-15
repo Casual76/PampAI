@@ -203,6 +203,37 @@ class TranscribeAdaptersTest {
     assertEquals("not_dispatched", db.transcribeSpend().all().single().outcome)
   }
 
+  @Test fun progressHeaderKeepsTimesWithoutText() {
+    val chunk = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk(
+      0, 0, 600_000L, "done", "groq", "finto", "word", "testo inventato".repeat(25_000))
+    val j = job().copy(chunks = listOf(chunk, chunk.copy(index = 1, startMillis = 600_000, endMillis = 900_000,
+      status = "skipped", text = null)))
+    jobs.put(j)
+    val body = db.transcribeJobs().get(NOTES, j.jobId)!!.body
+    assertFalse(body.contains("inventato"))
+    val small = TranscribeJobCodec.decode(body)
+    assertEquals(1, small.chunks.count { it.status == "done" })
+    assertEquals(900_000L, small.chunks.last().endMillis)
+    assertEquals(j.chunks, jobs.get(NOTES, j.jobId)!!.chunks)
+  }
+
+  @Test fun oldAndNewPiecesCanCoexist() {
+    val j = job()
+    val old = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk(
+      0, 0, 600_000L, "done", "groq", "finto", "word", "prima")
+    val segment = AiAssistTimedSegment(0, 1_000, "prima", listOf(AiAssistTimedWord("prima", 0, 400)), chunk = 0)
+    val dao = db.transcribeJobs()
+    dao.upsert(dao.get(NOTES, j.jobId)!!.copy(chunksDone = 1, segmentCount = 1))
+    dao.append(listOf(dev.pampa.pampai.core.assistant.db.TranscribePieceEntity(
+      NOTES, j.jobId, T0, 0, 0, TranscribeJobCodec.encodePiece(old, listOf(segment)))))
+    val resumed = jobs.get(NOTES, j.jobId)!!
+    val chunks = resumed.chunks + old.copy(index = 1, startMillis = 600_000L, endMillis = 900_000L, text = "dopo")
+    jobs.put(resumed.copy(chunks = chunks))
+    val reopened = PampaiTranscribeJobs({ db }).get(NOTES, j.jobId)!!
+    assertEquals(listOf("prima", "dopo"), reopened.chunks.map { it.text })
+    assertEquals(listOf(segment), reopened.segments)
+  }
+
   @Test fun sixHoursFitCursorWindow() {
     val chunks = List(36) {
       dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk(it, it * 600_000L, (it + 1) * 600_000L,
