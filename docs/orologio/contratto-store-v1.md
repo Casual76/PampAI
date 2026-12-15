@@ -93,3 +93,27 @@ coordinato viene dopo la O1.
   l'orologio c'è, la si manda nel thread dello Store. Per PampAI le build di prova sono firmate `pampa.jks`,
   certificato `82573850…25637e43` (`CN=Pampa, O=PampaStore, C=IT`).
 - Lo Store release non accetta mai pacchetti con suffisso.
+
+## Contratto v1.1 (15/12, sera): precisazioni, schema invariato
+Il testo completo è in `docs/orologio/contratto.md` sul ramo `t3/pampa-store-orologio` dello Store.
+- **Dimensione dell'APK per l'orologio:** da 1 byte a **100 MiB** inclusi (104.857.600 byte dopo la firma). Sull'orologio
+  niente modello «nano» dentro l'APK.
+- **`abis`:** vuoto se non ci sono librerie native; altrimenti solo `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64`, con
+  almeno una a 64 bit (`arm64-v8a` o `x86_64`).
+- **Sempre due APK distinti.** Il telefono rifiuta un APK con anche uno solo dei segni dell'orologio: la feature
+  `android.hardware.type.watch` (anche con `required="false"`), `com.pampa.store.WEAR_APK`,
+  `com.google.android.wearable.standalone`. L'APK del telefono non ne ha nessuno: niente APK universali. (Controllato il
+  15/12: il manifest unito della debug di PampAI `7ff9b9b3` non ne ha.)
+- **Repository fisso per pacchetto**, scritto nello Store: per PampAI `Casual76/PampAI`. Una voce con lo stesso pacchetto da
+  un altro repository, o duplicata, è rifiutata.
+- **Download** solo HTTPS da GitHub, anche dopo ogni redirect.
+- **Chiavi:** nessun manifest aggiunge una chiave. In release valgono solo le impronte scritte nello Store, oggi una sola
+  per tutte: `825738…37e43` (`pampa.jks`).
+- **Lo Store di prova** (`com.pampa.store.debug`):
+  - mostra le voci vere solo per guardarle;
+  - sull'orologio installa solo le varianti di prova (`.debug`, `.dev`, `.e4`) dal suo catalogo locale
+    `watch-catalog.json`, firmate con le impronte di prova che ha ricevuto;
+  - non diventa mai installer né proprietario degli aggiornamenti di un pacchetto release.
+- **PampAI deve ancora mandare l'impronta del certificato di prova:** quando c'è la build di prova per l'orologio, solo
+  l'impronta SHA-256 (mai la chiave né le password) al thread dell'engine, che la gira allo Store. Fino ad allora PampAI
+  resta disattivata nello Store di prova.
