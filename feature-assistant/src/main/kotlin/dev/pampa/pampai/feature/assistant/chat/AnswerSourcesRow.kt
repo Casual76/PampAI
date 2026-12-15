@@ -172,7 +172,7 @@ internal fun AnswerSourcesSheet(sources: AnswerSourceSet, visible: Boolean, onDi
             val rowTitle = app.title ?: app.appLabel
             FluidListRow(
               title = rowTitle,
-              subtitle = app.appLabel.takeIf { it != rowTitle },
+              subtitle = app.appLabel.takeIf { it != rowTitle }.orEmpty(),
               leading = { AnswerSourceIcon(app.appPackage, appSourceGlyph(app)) },
               onClick = { scope.launch { notice = openSafely { opener.app(app) } } },
               modifier = Modifier.testTag(ANSWER_SOURCE_ROW_TAG),

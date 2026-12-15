@@ -177,7 +177,7 @@ class ForceWebSearchTest {
 
   @Test fun groqWebSearchWorksWithModelPolicy() = runBlocking {
     val h = HistoryHarness(context, database("groq-web-policy.db"), scope, providerId = ProviderId.GROQ, chatModel = "llama-3.3-70b-versatile")
-    every { h.remote.isEnabled(dev.pampa.pampai.core.assistant.remote.PampaiFlags.WebSearch) } returns true
+    coEvery { h.remote.isEnabled(dev.pampa.pampai.core.assistant.remote.PampaiFlags.WebSearch) } returns true
     val citations = listOf(
       dev.antigravity.fluidengine.ai.provider.Citation("https://www.wikipedia.org/wiki/Firenze", "Firenze - Wikipedia"),
       dev.antigravity.fluidengine.ai.provider.Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/prova", "ansa.it"),

@@ -270,6 +270,7 @@ class RuntimeBudgetIntegrationTest {
       }
       val searchProvider = object : OpenAiCompatProvider(AiHttp("fixture"), server.base, "fixture") {
         override val id = ProviderId.GROQ
+        override fun JsonObjectBuilder.providerFields(request: ChatRequest, stream: Boolean, dropped: Set<String>) = Unit
         override fun effectiveRequest(request: ChatRequest): ChatRequest =
           if (request.webSearch) request.copy(model = GroqProvider.SEARCH_MODEL) else request
         override suspend fun listModels() = ModelCatalogue(emptyList(), emptyList())
