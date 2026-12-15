@@ -54,6 +54,8 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
 import dev.pampa.pampai.feature.assistant.chat.PersonalityNoticeCard
+import dev.pampa.pampai.feature.assistant.chat.SettingNoticeCards
+import dev.pampa.pampai.feature.assistant.chat.visibleSettingNotices
 import dev.pampa.pampai.feature.assistant.chat.ResponseBody
 import dev.pampa.pampai.feature.assistant.chat.ResponseMemo
 import dev.pampa.pampai.feature.assistant.chat.RunSteps
@@ -166,6 +168,8 @@ internal fun SessionCard(
   onExpand: () -> Unit,
   onUndoPersonality: (Long, String) -> Unit = { _, _ -> },
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · Le card «Ho cambiato un'impostazione» nel pop-up sbloccato: Annulla, Chiudi, Cronologia. */
+  settingActions: SessionSettingActions = SessionSettingActions(),
 ) {
   val keys = remember { ExchangeKeys() }
   val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
@@ -175,7 +179,7 @@ internal fun SessionCard(
       overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
-      key(keyed.key) { ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality) }
+      key(keyed.key) { ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions) }
     }
   }
 }
@@ -230,6 +234,7 @@ private fun ExchangeBody(
   onChip: (AnswerChip) -> Unit,
   onUndoPersonality: (Long, String) -> Unit,
   onOpenPersonality: () -> Unit,
+  settingActions: SessionSettingActions,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -299,6 +304,16 @@ private fun ExchangeBody(
           )
         }
       }
+    }
+    // F12.pampai.20b · Come in chat: una card per cambio di impostazione (al piu' 3), con Annulla e la fonte se c'e'.
+    if (answer != null && visibleSettingNotices(answer.memoryNotices).isNotEmpty()) {
+      Spacer(Modifier.height(10.dp))
+      SettingNoticeCards(
+        notices = answer.memoryNotices,
+        onUndo = { noticeId -> settingActions.onUndo(answer.id, noticeId) },
+        onOpenHistory = settingActions.onOpenHistory,
+        onDismiss = { noticeId -> settingActions.onDismiss(answer.id, noticeId) },
+      )
     }
     val chips = answer?.chips.orEmpty()
     // F12.pampai.8a · Col movimento ridotto i chip compaiono e spariscono di colpo.
@@ -393,3 +408,11 @@ private const val FollowSlackPx = 24
 
 /** Quanto la riga di stato aspetta la traccia dopo `Done`, prima di chiudersi da sola. */
 private const val RunHoldMillis = 400L
+
+/** F12.pampai.20b · I tasti delle card dei cambi di impostazione nel pop-up: (messaggio, card) per Annulla e Chiudi. */
+@androidx.compose.runtime.Immutable
+internal class SessionSettingActions(
+  val onUndo: (Long, String) -> Unit = { _, _ -> },
+  val onDismiss: (Long, String) -> Unit = { _, _ -> },
+  val onOpenHistory: () -> Unit = {},
+)

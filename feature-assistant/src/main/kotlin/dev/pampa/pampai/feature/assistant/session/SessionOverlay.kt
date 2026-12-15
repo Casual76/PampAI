@@ -443,7 +443,14 @@ fun PampaiSessionOverlay(controller: SessionController, actions: SessionActions,
                   backdrop = backdrop, onResolve = controller::resolve, onChip = actions.chip,
                   onExpand = { actions.expand(controller.conversationId.value) },
                   onUndoPersonality = { messageId, noticeId -> controller.undoPersonalityNotice(messageId, noticeId) },
-                  onOpenPersonality = { actions.chip(AnswerChip(AriaChips.SETTINGS, "personalita")) })
+                  onOpenPersonality = { actions.chip(AnswerChip(AriaChips.SETTINGS, "personalita")) },
+                  settingActions = remember(controller, actions) {
+                    SessionSettingActions(
+                      onUndo = { messageId, noticeId -> controller.undoSettingNotice(messageId, noticeId) },
+                      onDismiss = { messageId, noticeId -> controller.dismissSettingNotice(messageId, noticeId) },
+                      onOpenHistory = { actions.chip(AnswerChip(AriaChips.SETTINGS, "cambi")) },
+                    )
+                  })
               }
             }
             SessionNotice(notice, live, controller::dismissNotice, actions.openAssistSettings, Modifier.padding(horizontal = 12.dp))

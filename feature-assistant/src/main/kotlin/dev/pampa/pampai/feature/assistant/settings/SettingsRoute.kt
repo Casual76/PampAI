@@ -95,6 +95,8 @@ fun SettingsRoute(
   onOpenUsage: () -> Unit = {},
   /** F12.pampai.20a · «La personalità di Aria». */
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cosa ho cambiato». */
+  onOpenSettingChanges: () -> Unit = {},
   /** F12.pampai.20a · «Fonti e apprendimento» (le pagine che erano «Il tuo profilo»). */
   onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
@@ -115,7 +117,7 @@ fun SettingsRoute(
     it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
   }
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenUsage = onOpenUsage,
-    onOpenPersonality = onOpenPersonality, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
+    onOpenPersonality = onOpenPersonality, onOpenSettingChanges = onOpenSettingChanges, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
     onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
     currentModel = currentModel, currentBrand = currentBrand, state = state,
     content = {
@@ -149,6 +151,8 @@ internal fun SettingsPageContent(
   page: SettingsPage, bottomInset: Dp = 0.dp, onBack: (() -> Unit)?,
   onOpenSection: (String) -> Unit, onOpenUsage: () -> Unit,
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cosa ho cambiato» sotto «Aria e tu». */
+  onOpenSettingChanges: () -> Unit = {},
   onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
@@ -169,6 +173,7 @@ internal fun SettingsPageContent(
     when (key) {
       "consumi" -> onOpenUsage()
       "personalita" -> onOpenPersonality()
+      "cambi" -> onOpenSettingChanges()
       "fonti" -> onOpenSources()
       "ricordi" -> onOpenMemoryPage?.invoke()
       "promemoria" -> onOpenReminders?.invoke()

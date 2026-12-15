@@ -76,6 +76,7 @@ import dev.pampa.pampai.feature.assistant.memory.MemoryRoute
 import dev.pampa.pampai.feature.assistant.memory.RemindersRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfileRoute
 import dev.pampa.pampai.feature.assistant.personality.PersonalityRoute
+import dev.pampa.pampai.feature.assistant.settings.SettingChangesRoute
 import dev.pampa.pampai.feature.assistant.profile.ProfilePage
 import dev.pampa.pampai.feature.assistant.onboarding.OnboardingRoute
 import dev.pampa.pampai.feature.assistant.settings.AssistantSettingsViewModel
@@ -101,6 +102,8 @@ internal object Routes {
   const val Profile = "profile"
   /** F12.pampai.20a · «La personalità di Aria», sotto «Aria e tu». */
   const val Personality = "personality"
+  /** F12.pampai.20b · «Cosa ho cambiato», sotto «Aria e tu». */
+  const val SettingChanges = "setting-changes"
   const val FromApps = "from-apps"
   const val AssistApps = "assist-apps"
 
@@ -198,6 +201,9 @@ fun PampaiRoot(
   val chatStack = rootGlass.drawer
   val rootBackdrop = rootGlass.modals
 
+  // F12.pampai.20b · `imposta` ha aperto una pagina dalla chat dell'app (le chiavi, i permessi, «Cosa ho cambiato»).
+  SettingsPageRequestsEffect(navController)
+
   // Ogni richiesta da fuori si consuma una volta sola. La home esce dalla composizione quando
   // un'altra rotta le sta sopra, e rientrando rilancerebbe l'ultima richiesta come fosse nuova.
   var consumedStamp by rememberSaveable { mutableStateOf(0L) }
@@ -292,6 +298,7 @@ fun PampaiRoot(
             composable(Routes.Usage) { UsageRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Memory) { MemoryRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Personality) { PersonalityRoute(onBack = { navController.popBackStack() }) }
+            composable(Routes.SettingChanges) { SettingChangesRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.Reminders) { RemindersRoute(onBack = { navController.popBackStack() }) }
             composable(Routes.FromApps) {
               FromAppsRoute(
@@ -335,6 +342,7 @@ fun PampaiRoot(
                 onOpenConsent = { navController.navigate(Routes.Consent) },
                 onOpenUsage = { navController.navigate(Routes.Usage) },
                 onOpenPersonality = { navController.navigate(Routes.Personality) },
+                onOpenSettingChanges = { navController.navigate(Routes.SettingChanges) },
                 onOpenSources = { navController.navigate(Routes.Profile) },
                 onOpenMemoryPage = { navController.navigate(Routes.Memory) },
                 onOpenReminders = { navController.navigate(Routes.Reminders) },
@@ -533,6 +541,7 @@ private fun Home(
     onOpenConsent = { navController.navigate(Routes.Consent) },
     onOpenMemory = { navController.navigate(Routes.Memory) },
     onOpenPersonality = { navController.navigate(Routes.Personality) },
+    onOpenSettingChanges = { navController.navigate(Routes.SettingChanges) },
     onOpenKeys = { navController.openSettingsSection("chiavi") },
     onOpenModels = { navController.openSettingsSection("modelli") },
     // Sul telefono «Conversazioni» e' una pagina: la chat ci va dietro come dietro al cassetto, e il riprovo aspetta.
@@ -582,6 +591,9 @@ internal fun NavHostController.openSettingsSection(section: String?) {
     "consumi" -> { navigate(Routes.Usage); return }
     "ricordi" -> { navigate(Routes.Memory); return }
     "fonti" -> { navigate(Routes.Profile); return }
+    // F12.pampai.20b · «Cosa ho cambiato» (chip `[[impostazioni:cambi]]`, «Cronologia» sulla card) e le app collegate.
+    "cambi" -> { navigate(Routes.SettingChanges); return }
+    "consensi" -> { navigate(Routes.AssistApps); return }
   }
   val target = SettingsPage.fromSection(section)
   if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
@@ -597,6 +609,21 @@ internal fun NavHostController.openSettingsSection(section: String?) {
 }
 
 internal fun NavHostController.backFromSettings() { popBackStack() }
+
+/**
+ * F12.pampai.20b · Le pagine aperte da `imposta` mentre si usa l'app ([Surface.APP][dev.pampa.pampai.core.assistant.tools.Surface.APP]):
+ * «assistente» apre le impostazioni di sistema dell'assistente, il resto passa da [openSettingsSection] come un chip.
+ */
+@Composable
+private fun SettingsPageRequestsEffect(navController: NavHostController) {
+  val context = LocalContext.current
+  LaunchedEffect(navController) {
+    dev.pampa.pampai.core.assistant.settings.SettingsPageRequests.requests.collect { request ->
+      if (request.surface != dev.pampa.pampai.core.assistant.tools.Surface.APP) return@collect
+      if (request.page == "assistente") AssistantRole.openSettings(context) else navController.openSettingsSection(request.page)
+    }
+  }
+}
 
 /** Route only after an explicit, valid, one-shot draft claim. Stale/recreated entries do nothing. */
 internal fun importEntryHandoff(request: EntryRequest, importDraft: (String, Long?) -> Boolean, openSection: (String?) -> Unit): Boolean {

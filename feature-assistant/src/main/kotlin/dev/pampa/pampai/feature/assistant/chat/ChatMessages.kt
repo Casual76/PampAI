@@ -522,6 +522,9 @@ internal fun AssistantMessage(
         tip = tip,
         onUndoPersonality = { noticeId -> actions.onUndoPersonality(message.id, noticeId) },
         onOpenPersonality = actions.onOpenPersonality,
+        onUndoSetting = { noticeId -> actions.onUndoSetting(message.id, noticeId) },
+        onDismissSetting = { noticeId -> actions.onDismissSetting(message.id, noticeId) },
+        onOpenSettingChanges = actions.onOpenSettingChanges,
       )
       val followUps = if (isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled) {
         message.followUps
@@ -567,13 +570,15 @@ internal fun MemoryNoticeCards(
   onUndoPersonality: (String) -> Unit = {},
   onOpenPersonality: () -> Unit = {},
 ) {
-  if (notices.isEmpty()) return
+  // F12.pampai.20b · Le card dei cambi di impostazione hanno la loro colonna ([SettingNoticeCards]), mai qui.
+  val shown = notices.filterNot { it.isSettingChange }
+  if (shown.isEmpty()) return
   val strings = FluidMemoryStrings.of(fluidLanguage())
   Column(
     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    notices.forEach { item ->
+    shown.forEach { item ->
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // F12.pampai.20a · La card «Ho cambiato la mia personalità» sta nella stessa colonna dei ricordi (Room v15).
         if (item.isPersonality) {

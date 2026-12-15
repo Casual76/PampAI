@@ -34,6 +34,7 @@ import dev.pampa.pampai.feature.assistant.session.SessionActions
 import dev.pampa.pampai.feature.assistant.session.SessionComposeHost
 import dev.pampa.pampai.feature.assistant.session.SessionController
 import dev.pampa.pampai.core.assistant.remote.PampaiFlags
+import dev.pampa.pampai.core.assistant.settings.SettingsPageRequests
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import kotlinx.coroutines.CoroutineScope
@@ -103,6 +104,12 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     setUiEnabled(true)
     scope.launch { entry.pampaiSettings().settings.collect { startInText = it.startInText } }
     scope.launch { prepare() }
+    // F12.pampai.20b · `imposta` ha aperto una pagina dal pop-up (le chiavi, i permessi): la apre l'app, come un chip.
+    scope.launch {
+      SettingsPageRequests.requests.collect { request ->
+        if (request.surface == Surface.SESSION) onChip(AnswerChip(AriaChips.SETTINGS, request.page))
+      }
+    }
   }
 
   /**
@@ -124,7 +131,9 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       // F12.pampai.8a: le app collegate per le bolle dei suggerimenti (mai sul telefono bloccato: lo decide la UI).
       connectedApps = entry.remoteCatalogs().state,
       // F12.pampai.20a (B1): «Annulla» sulla card «Ho cambiato la mia personalità» nel pop-up.
-      personality = entry.personality().get()).also { controllerState.value = it }
+      personality = entry.personality().get(),
+      // F12.pampai.20b: «Annulla» e «Chiudi» sulle card «Ho cambiato un'impostazione» nel pop-up.
+      settingChanges = entry.settingChanges().get()).also { controllerState.value = it }
     val pending = pendingShow ?: return
     pendingShow = null
     if (showing != 0L) startShow(ready, pending.voice, pending.locked)

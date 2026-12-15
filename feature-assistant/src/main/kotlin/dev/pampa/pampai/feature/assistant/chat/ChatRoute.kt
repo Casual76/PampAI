@@ -125,6 +125,8 @@ fun ChatRoute(
   onOpenMemory: () -> Unit = {},
   /** F12.pampai.20a · «Personalità» sulla card «Ho cambiato la mia personalità». */
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cronologia» sulla card «Ho cambiato un'impostazione»: apre «Cosa ho cambiato». */
+  onOpenSettingChanges: () -> Unit = {},
   /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
   onOpenKeys: () -> Unit = onOpenSettings,
   /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
@@ -332,6 +334,7 @@ fun ChatRoute(
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   val currentOnOpenPersonality by rememberUpdatedState(onOpenPersonality)
+  val currentOnOpenSettingChanges by rememberUpdatedState(onOpenSettingChanges)
   val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
   val currentComposer by rememberUpdatedState(composer)
   // F12.pampai.6b3 (tappa 8, § 3.6) · I suggerimenti si vedono solo con interruttore acceso e campo vuoto (testo, allegati,
@@ -389,6 +392,9 @@ fun ChatRoute(
       onOpenMemory = { currentOnOpenMemory() },
       onUndoPersonality = viewModel::undoPersonalityNotice,
       onOpenPersonality = { currentOnOpenPersonality() },
+      onUndoSetting = viewModel::undoSettingNotice,
+      onDismissSetting = viewModel::dismissSettingNotice,
+      onOpenSettingChanges = { currentOnOpenSettingChanges() },
       regenerateWith = askable,
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
       canShare = canShare,
