@@ -172,7 +172,7 @@ class PampaiLongTranscriber(
           onDispatch() // Solo il copione locale non installa HttpStart.
           capture.started = true
         }
-        returned.set(piece(transcript, attempt, requested, capture.settlement))
+        returned.set(piece(transcript, attempt, requested, capture.settlement, options.timestamps))
       }
     } catch (e: Exception) {
       if (returned.get() == null) {
@@ -212,7 +212,13 @@ class PampaiLongTranscriber(
     return AiAssistCloudFailure.response(http, application, charged, eligible)
   }
 
-  private fun piece(t: Transcript, attempt: AiAssistTranscribeAttempt, requested: String?, settlement: ProviderSettlement?): AiAssistPiece {
+  private fun piece(
+    t: Transcript,
+    attempt: AiAssistTranscribeAttempt,
+    requested: String?,
+    settlement: ProviderSettlement?,
+    agreed: TranscriptionTiming,
+  ): AiAssistPiece {
     val length = attempt.part.endMillis - attempt.part.startMillis
     fun clamp(v: Long) = v.coerceIn(0, length)
     val segments = t.segments.map { s ->
@@ -243,7 +249,9 @@ class PampaiLongTranscriber(
       language = language,
       chargedMicros = charged,
       languageSource = source,
-      timing = t.timing.name.lowercase(),
+      // Il servizio può restituire dettagli aggiuntivi, ma non garantire una precisione
+      // superiore a quella offerta e accettata per questo pezzo.
+      timing = minOf(t.timing, agreed).name.lowercase(),
     )
   }
 
