@@ -279,9 +279,8 @@ class PampaiTranscribeJobs(
         val cap = job.request?.budget?.maxMicros
         fun exceeds(limit: Long?, used: Long) = limit != null && (a.reservedMicros == 0L || a.reservedMicros > limit - used)
         // Se una spesa passata non ha neppure una tariffa per stimarla, il residuo non è dimostrabile.
-        fun unpriced(row: TranscribeSpendEntity) = row.outcome == CHARGED && row.chargedMicros == null && row.reservedMicros == 0L
         if (exceeds(appCap, appUsed) || exceeds(folderCap, folderUsed) || exceeds(cap, job.receipt.spentMicros) ||
-          appCap != null && rows.any(::unpriced) || folderCap != null && folderRows.any(::unpriced)) {
+          appCap != null && rows.any { it.unpriced() } || folderCap != null && folderRows.any { it.unpriced() }) {
           outcome = AiAssistAdmission.Refused("budget")
           return@runInTransaction
         }

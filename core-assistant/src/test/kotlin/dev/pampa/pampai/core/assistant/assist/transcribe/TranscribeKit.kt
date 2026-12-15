@@ -255,7 +255,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     resultDir = directory
     registry = AiAssistResultRegistry("${context.packageName}.ai.result", directory, index, uidOf = { NOTES_UID }, clock = { now.get() })
     tx = AiAssistTranscriptionHost(jobs, transcriber, temps, events, clock = { now.get() })
-    parts = TranscribeParts(tx, registry, jobs, keyStates, { db }, cloud = transcriber, clock = now::get,
+    parts = TranscribeParts(tx, registry, jobs, keyStates, { db }, cloud = transcriber, clock = now::get, enqueue = events::enqueue,
       setBilling = save@{ target, billing ->
         val id = target.provider
         if (!keyStates.matches(target, keyPrints[id] ?: "impronta-di-prova-${id.id}")) return@save false
