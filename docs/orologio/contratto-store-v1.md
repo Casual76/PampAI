@@ -83,3 +83,13 @@ scrive il publisher leggendo l'APK firmato**: non si compila a mano.
 
 Lo Store sta facendo contratto, catalogo, protocollo e il pezzo minimo per la sua prova O1 sul Galaxy Watch 7. Il passaggio
 coordinato viene dopo la O1.
+
+## Precisazione sulle build di prova (15/12, sera)
+- Lo Store di prova (`com.pampa.store.debug`) riconosce i suffissi `.debug`, `.dev` ed `.e4` e riconduce
+  `<pacchetto><suffisso>` alla voce `<pacchetto>`.
+- Nel link va `BuildConfig.APPLICATION_ID`: le build release aprono `com.pampa.store`, tutte quelle di prova
+  `com.pampa.store.debug`.
+- Lo Store chiederà l'impronta SHA-256 del certificato delle build di prova (telefono e orologio): quando l'app per
+  l'orologio c'è, la si manda nel thread dello Store. Per PampAI le build di prova sono firmate `pampa.jks`,
+  certificato `82573850…25637e43` (`CN=Pampa, O=PampaStore, C=IT`).
+- Lo Store release non accetta mai pacchetti con suffisso.
