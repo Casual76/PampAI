@@ -54,10 +54,19 @@ class LockscreenPolicyTest {
       // Il personale.
       "notifiche_recenti", "notifica_chiudi", "media_sistema", "contatto_cerca", "chiama", "messaggio_prepara",
       "eventi_calendario", "evento_crea", "promemoria_elenco", "promemoria_crea", "ricorda", "dimentica", "memoria_elenco",
-      "conversazioni_cerca", "posizione", "app_collegate", "aiuto", "impostazioni_pampai", "consumo",
+      "conversazioni_cerca", "posizione", "app_collegate", "aiuto", "consumo",
+      // F12.pampai.20b · Le impostazioni da bloccato si leggono e basta: `imposta` e `aggiorna_personalita` restano fuori.
+      "imposta", "aggiorna_personalita",
       "apri_app", "apri_url", "app_installate", "schermo_leggi", "schermo_guarda", "dispositivo_info",
       "musica_cerca", "musica_playlist", "musica_recenti",
     ).forEach { assertNull(it, locked.find(it)) }
+  }
+
+  @Test fun settingsReadableButNotChangeable() {
+    assertNotNull(locked.find("impostazioni_pampai"))
+    assertNull(locked.find("imposta"))
+    assertTrue("impostazioni_pampai" in LockscreenPolicy.allowedTools)
+    assertFalse("imposta" in LockscreenPolicy.allowedTools)
   }
 
   @Test
@@ -95,7 +104,8 @@ class LockscreenPolicyTest {
   fun `nel menu' da bloccato non restano gruppi vuoti`() {
     locked.groups.forEach { assertTrue(it.id, locked.toolCount(setOf(it)) > 0) }
     val categories = locked.categories.map { it.id }.toSet()
-    assertFalse(PampaiCategory.ARIA.id in categories)
+    // F12.pampai.20b · Di «Aria» da bloccato resta solo la lettura delle impostazioni (mai memoria, personalita', `imposta`).
+    assertEquals(listOf("impostazioni_pampai"), locked.tools.filter { it.group == PampaiGroup.ARIA }.map { it.name })
     assertFalse(PampaiCategory.SCHERMO.id in categories)
     assertFalse(locked.groups.any { it == PampaiGroup.NOTIFICHE || it == PampaiGroup.CONTATTI || it == PampaiGroup.APRI })
   }

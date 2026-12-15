@@ -12,6 +12,7 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 
 /**
@@ -39,4 +40,6 @@ interface SessionEntryPoint {
   fun remoteCatalogs(): RemoteCatalogs
   /** F12.pampai.20a (B1) · La cassaforte della personalità per «Annulla» dalla card nel pop-up. Pigra come le conversazioni. */
   fun personality(): dagger.Lazy<PersonalityStore>
+  /** F12.pampai.20b · I cambi di impostazione fatti da Aria, per «Annulla» e «Chiudi» dalla card nel pop-up. Pigri: aprono Room. */
+  fun settingChanges(): dagger.Lazy<SettingChangeExecutor>
 }

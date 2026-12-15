@@ -191,11 +191,27 @@ internal fun AnswerCard(
   /** F12.pampai.20a · «Annulla» e «Personalità» della card «Ho cambiato la mia personalità», che conta come le altre. */
   onUndoPersonality: (String) -> Unit = {},
   onOpenPersonality: () -> Unit = {},
+  /**
+   * F12.pampai.20b · Le card «Ho cambiato un'impostazione»: una per cambio (al piu' 3), mai dentro il raggruppamento dei
+   * ricordi; «Annulla», «Chiudi» e «Cronologia» (apre «Cosa ho cambiato»).
+   */
+  onUndoSetting: (String) -> Unit = {},
+  onDismissSetting: (String) -> Unit = {},
+  onOpenSettingChanges: () -> Unit = {},
 ) {
-  when {
-    notices.size >= 2 -> MemoryChangesCard(messageId, notices, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
-    notices.isNotEmpty() -> MemoryNoticeCards(messageId, notices, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
-    else -> tip?.invoke()
+  val settings = visibleSettingNotices(notices)
+  val others = notices.filterNot { it.isSettingChange }
+  if (settings.isEmpty() && others.isEmpty()) {
+    // Una card del cambio chiusa con «Chiudi» non riporta il consiglio del modello: c'era gia' qualcosa da dire.
+    if (notices.isEmpty()) tip?.invoke()
+    return
+  }
+  Column {
+    if (settings.isNotEmpty()) SettingNoticeCards(settings, onUndoSetting, onOpenSettingChanges, onDismissSetting)
+    when {
+      others.size >= 2 -> MemoryChangesCard(messageId, others, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
+      others.isNotEmpty() -> MemoryNoticeCards(messageId, others, onUndo, onAnswer, onOpen, onUndoPersonality, onOpenPersonality)
+    }
   }
 }
 

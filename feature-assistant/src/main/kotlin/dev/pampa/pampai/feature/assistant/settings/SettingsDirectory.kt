@@ -124,6 +124,8 @@ internal fun settingsLinks(
     // sono gia' ricordi; le fonti, gli aggiornamenti e le esclusioni restano in «Fonti e apprendimento».
     link("personalita", AriaGlyph.Personality, "Il carattere di Aria, come ti parla e la cronologia",
       PERSONALITY_WORDS, PERSONALITY_TITLE)
+    // F12.pampai.20b · «Cosa ho cambiato»: le impostazioni cambiate da Aria dalla chat o a voce, con Annulla.
+    link("cambi", AriaGlyph.History, SETTING_CHANGES_SUBTITLE, SETTING_CHANGES_WORDS, SETTING_CHANGES_TITLE)
     if (hasMemories) link("ricordi", AriaGlyph.Memories, "Rivedi o cancella ciò che Aria ricorda",
       "memoria conferma cancella dimentica ricordo", "Ricordi")
     if (hasReminders) link("promemoria", AriaGlyph.Reminder, "Avvisi programmati", "notifiche ricordamelo", "Promemoria")
@@ -156,7 +158,7 @@ internal fun LazyListScope.settingsDirectory(
 ) {
   if (searchStems(query).isEmpty()) {
     settingsGroup("Aria", links, open, "modelli", "chiavi", "voce", "ai", "consumi")
-    settingsGroup(ARIA_AND_YOU, links, open, "personalita", "ricordi", "promemoria")
+    settingsGroup(ARIA_AND_YOU, links, open, "personalita", "cambi", "ricordi", "promemoria")
     settingsGroup("App e dispositivo", links, open, "azioni", "fonti", "consensi")
     settingsGroup("PampAI", links, open, "aspetto", "informazioni")
     return
@@ -206,6 +208,11 @@ internal const val ARIA_AND_YOU = "Aria e tu"
 /** F12.pampai.20a · La voce della personalita' e le parole che la trovano. */
 internal const val PERSONALITY_TITLE = "La personalità di Aria"
 internal const val PERSONALITY_WORDS = "personalità carattere tono stile soul aria base cronologia versioni"
+
+/** F12.pampai.20b · La voce «Cosa ho cambiato» sotto «Aria e tu» e le parole che la trovano. */
+internal const val SETTING_CHANGES_TITLE = "Cosa ho cambiato"
+internal const val SETTING_CHANGES_SUBTITLE = "Tutte le impostazioni cambiate da Aria, con Annulla"
+internal const val SETTING_CHANGES_WORDS = "cambi cambiato impostazioni aria annulla cronologia modifiche"
 
 /** F12.pampai.20a · Le fonti, gli aggiornamenti e le esclusioni della ricerca (la pagina che era «Il tuo profilo»). */
 internal const val SOURCES_TITLE = "Fonti e apprendimento"

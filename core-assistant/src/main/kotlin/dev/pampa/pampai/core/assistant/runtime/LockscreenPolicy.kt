@@ -41,6 +41,8 @@ internal object LockscreenPolicy {
     // La musica: il controllo della riproduzione. Non la coda (cosa sta per ascoltare) ne' i
     // preferiti (`musica_salva` scrive nella sua libreria), ne' la libreria.
     "musica_riproduci", "musica_controllo", "musica_adesso", "musica_shuffle_ripeti", "musica_radio", "musica_volume",
+    // F12.pampai.20b · Le impostazioni di PampAI si leggono (senza dati personali ne' app collegate); `imposta` resta fuori.
+    "impostazioni_pampai",
   )
 
   /** Vero se lo strumento si puo' usare da bloccato: per nome, e solo se e' di Aria (non di un'app collegata). */

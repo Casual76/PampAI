@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.tools.ConfirmationText
 import dev.antigravity.fluidengine.ai.tools.DelegatingAiTool
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import java.text.Normalizer
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -200,7 +201,13 @@ data class PampaiToolTrace(
  * strumento ammesso in una domanda non fidata) e **delega davvero** `run` (a due e a tre argomenti, con la stessa
  * identita' dell'operazione) e `describe` allo strumento avvolto (F8.123c/d).
  */
-class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: String? = null) : DelegatingAiTool<PampaiToolContext>(inner) {
+class TracedTool(
+  private val inner: AiTool<PampaiToolContext>,
+  private val app: String? = null,
+  /** F12.pampai.7a · Il pacchetto dell'app collegata, solo dal catalogo del ponte verificato per firma (fonti apribili). */
+  private val appPackage: String? = null,
+  private val provaReceipt: ProvaReadReceipt? = null,
+) : DelegatingAiTool<PampaiToolContext>(inner) {
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = inner.describe(args, ctx)
 
@@ -214,7 +221,10 @@ class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: 
   private suspend fun traced(args: JsonObject, ctx: PampaiToolContext, invoke: suspend () -> ToolOutput): ToolOutput {
     val started = System.currentTimeMillis()
     val output = try {
-      invoke()
+      val read = invoke()
+      if (provaReceipt != null && ctx.variant.testBuild && read.result == null && !read.text.startsWith("errore", ignoreCase = true)) {
+        provaReceipt.details()?.let { read.copy(result = it) } ?: read
+      } else read
     } catch (e: CancellationException) {
       ctx.trace(PampaiToolTrace(inner.name, compact(args), System.currentTimeMillis() - started, ok = false, chars = 0, preview = "fermato prima di finire", app = app, outcome = ToolOutcome.UNCERTAIN))
       throw e
@@ -235,13 +245,27 @@ class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: 
         outcome = output.result?.outcome ?: if (output.text.startsWith("errore", ignoreCase = true)) ToolOutcome.ERROR else null,
       ),
     )
+    // F12.pampai.7a · Le app e il luogo del risultato tipizzato: l'isolamento (altre app, telefono bloccato) lo applica
+    // chi salva la risposta. Mai un errore della raccolta al posto del risultato dello strumento.
+    output.result?.let { result ->
+      runCatching { ctx.sources.addToolResult(inner.name, appPackage, app, result) }
+    }
     return output
   }
 
-  private fun compact(args: JsonObject): String = args.toString().take(ARGS_CHARS)
+  /**
+   * F12.pampai.20b · Gli argomenti nella traccia (che finisce su disco coi passi): mai un segreto. Se il modello ha messo una
+   * chiave o una password negli argomenti (`imposta` con `chiave = "chiavi"`), la traccia dice solo che c'era un dato sensibile.
+   */
+  private fun compact(args: JsonObject): String {
+    val text = args.toString()
+    return if (dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy.looksSecret(text)) REDACTED_ARGS else text.take(ARGS_CHARS)
+  }
 
   companion object {
     const val ARGS_CHARS = 160
     const val PREVIEW_CHARS = 240
+    /** F12.pampai.20b · Gli argomenti di una chiamata con un dato sensibile, nella traccia. */
+    const val REDACTED_ARGS = "{\"argomenti\":\"tolti: contenevano un dato sensibile\"}"
   }
 }

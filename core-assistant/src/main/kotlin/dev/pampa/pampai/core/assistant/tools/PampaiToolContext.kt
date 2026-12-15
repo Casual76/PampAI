@@ -111,6 +111,11 @@ class PampaiToolContext(
    * messaggi di altri, porta qui la sua etichetta («una mail», «le notifiche»…) per mantenere attivo DC-18 anche al turno dopo.
    */
   val priorOthersSource: String? = null,
+  /**
+   * F12.pampai.20b · Chi applica e annulla i cambi di `imposta` (e legge i valori per `impostazioni_pampai`). Null dove non
+   * serve: le domande delle altre app (PA-21), i comandi rapidi, le prove che non lo toccano. Senza, `imposta` rifiuta.
+   */
+  val settingChanges: dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor? = null,
 ) {
   private val traceList = java.util.Collections.synchronizedList(mutableListOf<PampaiToolTrace>())
   private val memoryNoticeList = java.util.Collections.synchronizedList(mutableListOf<AiMemoryNotice>())
@@ -119,9 +124,34 @@ class PampaiToolContext(
   private val personalityChanges = java.util.concurrent.atomic.AtomicInteger(0)
   private val personalityAttempts = java.util.concurrent.atomic.AtomicInteger(0)
   private val personalityMutex = Mutex()
+  private val settingNoticeList =
+    java.util.Collections.synchronizedList(mutableListOf<dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice>())
+  private val settingChanges20b = java.util.concurrent.atomic.AtomicInteger(0)
+  private val settingAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+  private val settingsMutex = Mutex()
+  private val afterTurnList = java.util.Collections.synchronizedList(mutableListOf<suspend () -> Unit>())
+  private val deletesCurrent = java.util.concurrent.atomic.AtomicBoolean(false)
 
   /** Le chiamate agli strumenti di questa domanda, nell'ordine in cui sono finite. */
   val traces: List<PampaiToolTrace> get() = synchronized(traceList) { traceList.toList() }
+
+  /**
+   * F12.pampai.7a (B7, P-41) · Le fonti di questa risposta (pagine web, app, luogo), raccolte dagli strumenti mentre girano:
+   * thread-safe, deduplicate, con i tetti. Si leggono isolate con [answerSources].
+   */
+  val sources: dev.pampa.pampai.core.assistant.sources.AnswerSourceCollector =
+    dev.pampa.pampai.core.assistant.sources.AnswerSourceCollector()
+
+  /**
+   * F12.pampai.7a · Le fonti che questa risposta puo' salvare e mostrare: niente per le domande delle altre app (PA-21,
+   * AI-52: [fromExternalApp] o [Surface.ASSIST]); a telefono bloccato ([locked]) solo le pagine web, mai app o luogo.
+   */
+  val answerSources: dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
+    get() = dev.pampa.pampai.core.assistant.sources.AnswerSources.isolate(
+      sources.snapshot(),
+      external = fromExternalApp || surface == Surface.ASSIST,
+      locked = locked || untrustedInput,
+    )
 
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */
   val memoryNotices: List<AiMemoryNotice> get() = synchronized(memoryNoticeList) { memoryNoticeList.toList() }
@@ -154,6 +184,45 @@ class PampaiToolContext(
 
   /** F12.pampai.20a (B3) · Serializza controllo e scrittura di `aggiorna_personalita` su chiamate parallele nello stesso giro. */
   suspend fun <T> withPersonalityLock(block: suspend () -> T): T = personalityMutex.withLock { block() }
+
+  /** F12.pampai.20b · Le card «Ho cambiato un'impostazione» di questo turno (gia' scritte sul messaggio, se c'e'). */
+  val settingNotices: List<dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice>
+    get() = synchronized(settingNoticeList) { settingNoticeList.toList() }
+
+  fun addSettingNotice(notice: dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice) {
+    settingNoticeList += notice
+  }
+
+  /** F12.pampai.20b · Quanti cambi di impostazione sono partiti in questa risposta (al piu' tre). */
+  val settingChangesInTurn: Int get() = settingChanges20b.get()
+
+  fun markSettingChange() {
+    settingChanges20b.incrementAndGet()
+  }
+
+  /** F12.pampai.20b · Un tentativo di `imposta` in piu' in questa risposta; torna quanti ce ne sono stati con questo. */
+  fun countSettingAttempt(): Int = settingAttempts.incrementAndGet()
+
+  /** F12.pampai.20b · Serializza controllo e scrittura di `imposta` su chiamate parallele nello stesso giro. */
+  suspend fun <T> withSettingsLock(block: suspend () -> T): T = settingsMutex.withLock { block() }
+
+  /**
+   * F12.pampai.20b · Un passo da fare a risposta chiusa (cancellare la chat in corso o tutta la cronologia): l'engine li
+   * prende con [drainAfterTurn] nel suo `finally`, quando la risposta e' gia' salvata.
+   */
+  fun runAfterTurn(step: suspend () -> Unit) {
+    afterTurnList += step
+  }
+
+  /** F12.pampai.20b · I passi di [runAfterTurn], una volta sola. */
+  fun drainAfterTurn(): List<suspend () -> Unit> = synchronized(afterTurnList) { afterTurnList.toList().also { afterTurnList.clear() } }
+
+  /** F12.pampai.20b (C-2) · Vero se questo turno cancella la chat corrente a risposta chiusa: evita autoTitle e dopo-turno. */
+  val deletesCurrentConversation: Boolean get() = deletesCurrent.get()
+
+  fun markDeletesCurrentConversation() {
+    deletesCurrent.set(true)
+  }
 
   val today: LocalDate get() = LocalDate.now(zone)
 

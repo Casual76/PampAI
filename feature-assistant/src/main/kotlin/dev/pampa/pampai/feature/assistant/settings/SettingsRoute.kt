@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.settings
 
+import dev.antigravity.fluidengine.map.FluidMapLicenses
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -95,6 +96,8 @@ fun SettingsRoute(
   onOpenUsage: () -> Unit = {},
   /** F12.pampai.20a · «La personalità di Aria». */
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cosa ho cambiato». */
+  onOpenSettingChanges: () -> Unit = {},
   /** F12.pampai.20a · «Fonti e apprendimento» (le pagine che erano «Il tuo profilo»). */
   onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
@@ -115,7 +118,7 @@ fun SettingsRoute(
     it.selection.selected(it.conversation?.id)?.identity?.model?.let(::modelBrand)
   }
   SettingsPageContent(page, bottomInset, onBack, onOpenSection, onOpenUsage = onOpenUsage,
-    onOpenPersonality = onOpenPersonality, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
+    onOpenPersonality = onOpenPersonality, onOpenSettingChanges = onOpenSettingChanges, onOpenSources = onOpenSources, onOpenMemoryPage = onOpenMemoryPage,
     onOpenReminders = onOpenReminders, onOpenAssistApps = onOpenAssistApps,
     currentModel = currentModel, currentBrand = currentBrand, state = state,
     content = {
@@ -149,6 +152,8 @@ internal fun SettingsPageContent(
   page: SettingsPage, bottomInset: Dp = 0.dp, onBack: (() -> Unit)?,
   onOpenSection: (String) -> Unit, onOpenUsage: () -> Unit,
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cosa ho cambiato» sotto «Aria e tu». */
+  onOpenSettingChanges: () -> Unit = {},
   onOpenSources: () -> Unit = {},
   onOpenMemoryPage: (() -> Unit)? = null,
   onOpenReminders: (() -> Unit)? = null,
@@ -169,6 +174,7 @@ internal fun SettingsPageContent(
     when (key) {
       "consumi" -> onOpenUsage()
       "personalita" -> onOpenPersonality()
+      "cambi" -> onOpenSettingChanges()
       "fonti" -> onOpenSources()
       "ricordi" -> onOpenMemoryPage?.invoke()
       "promemoria" -> onOpenReminders?.invoke()
@@ -243,9 +249,10 @@ internal val SettingsPage.showsCurrentModel: Boolean get() = this == SettingsPag
 
 /**
  * Verifica 1 (impostazioni, rilievo 1) · Le licenze della pagina Informazioni: quelle dell'engine più Lobe Icons, i loghi di
- * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`).
+ * modelli e servizi (il testo intero MIT è in `assets/licenses/lobe-icons.txt`). F12.pampai.7a · Con la cartolina della
+ * mappa anche quelle di `engine-map` (MapLibre Native, OpenStreetMap ODbL, OpenFreeMap, OpenMapTiles).
  */
-internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidLicense(
+internal val PampaiLicenses: List<FluidLicense> = FluidEngineLicenses + FluidMapLicenses + FluidLicense(
   name = "Lobe Icons",
   author = "LobeHub — Copyright 2023",
   licence = "MIT License",

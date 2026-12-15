@@ -58,6 +58,7 @@ import dev.pampa.pampai.core.assistant.runtime.LiveTrack
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.appPackage
 import dev.pampa.pampai.core.assistant.tools.toolApp
@@ -454,7 +455,7 @@ class ChatViewModel @Inject constructor(
 
     fun sync(persisted: PersistedMemoryNotice): PersistedMemoryNotice {
       // N6: le card della personalità vivono nella cassaforte dedicata, non nel book della memoria.
-      if (persisted.isPersonality) return persisted
+      if (persisted.isPersonality || persisted.isSettingChange) return persisted
       byId[persisted.id]?.let { return PersistedMemoryNotice.from(it, persisted.statusNote) }
       if (!durable) return persisted
       val notice = persisted.toNotice()
@@ -1526,6 +1527,22 @@ class ChatViewModel @Inject constructor(
       }
       is PersonalityUndoResult.Refused -> notices.tryEmit(result.message)
     }
+  }
+
+  /**
+   * F12.pampai.20b · «Annulla» sulla card «Ho cambiato un'impostazione»: rimette il valore di prima se nel frattempo nessuno
+   * l'ha cambiato (se no la card dice «Nel frattempo…»). La card si aggiorna in Room dall'esecutore dei cambi.
+   */
+  fun undoSettingNotice(messageId: Long, noticeId: String) = viewModelScope.launch {
+    when (val result = engine.settingChanges.undoFromCard(messageId, noticeId)) {
+      is SettingUndoResult.Failed -> notices.tryEmit(result.message)
+      else -> Unit
+    }
+  }
+
+  /** F12.pampai.20b · «Chiudi» sulla card persistente di un cambio: la card se ne va, il cambio resta. */
+  fun dismissSettingNotice(messageId: Long, noticeId: String) = viewModelScope.launch {
+    engine.settingChanges.dismissCard(messageId, noticeId)
   }
 
   /** Risponde Ricorda / No a una card domanda in chat, gestendo R29/R32 (`OutcomeNotFound` / `OutcomeRefused`) e persistendo in Room. */

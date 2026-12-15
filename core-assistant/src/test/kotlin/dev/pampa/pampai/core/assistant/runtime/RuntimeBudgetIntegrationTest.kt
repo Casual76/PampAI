@@ -260,4 +260,29 @@ class RuntimeBudgetIntegrationTest {
       assertEquals(0, db.durable().foregroundCount())
     }
   }
+
+  @Test fun groqSearchModelAllowedOnlyForWebSearch() = runBlocking {
+    memory().useDatabase { db -> TinyHttpServer().use { server ->
+      val calls = AtomicInteger(); server.handle("/chat/completions") { _, r -> calls.incrementAndGet(); r.reply(200, ok) }
+      val c = coordinator(db)
+      val groq = object : GroqProvider(AiHttp("fixture"), "fixture") {
+        override val id = ProviderId.GROQ
+      }
+      val searchProvider = object : OpenAiCompatProvider(AiHttp("fixture"), server.base, "fixture") {
+        override val id = ProviderId.GROQ
+        override fun JsonObjectBuilder.providerFields(request: ChatRequest, stream: Boolean, dropped: Set<String>) = Unit
+        override fun effectiveRequest(request: ChatRequest): ChatRequest =
+          if (request.webSearch) request.copy(model = GroqProvider.SEARCH_MODEL) else request
+        override suspend fun listModels() = ModelCatalogue(emptyList(), emptyList())
+        override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = error("unused")
+      }
+      assertEquals(ProviderId.GROQ, groq.id)
+      // Con webSearch=true su Groq il modello di ricerca ospitato (P-41) e' ammesso anche con policy su altro modello.
+      c.foreground(policy) { searchProvider.complete(request().copy(webSearch = true)) }
+      assertEquals(1, calls.get())
+      // Senza webSearch=true il modello di ricerca resta rifiutato fuori dalla policy.
+      denied("MODEL_NOT_ALLOWED") { c.foreground(policy) { searchProvider.complete(request().copy(model = GroqProvider.SEARCH_MODEL, webSearch = false)) } }
+      assertEquals(1, calls.get())
+    } }
+  }
 }

@@ -8,16 +8,25 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoMap
 import dagger.multibindings.IntoSet
+import dagger.multibindings.StringKey
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
+import dev.pampa.pampai.core.assistant.debug.ProvaPlace
+import dev.pampa.pampai.core.assistant.debug.ProvaPlaceSource
+import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Il copione acceso, nelle preferenze dell'app: resta dopo un riavvio del processo (l'emulatore puo' chiudere l'app fra il
@@ -95,6 +104,30 @@ class CopioneAi internal constructor(
     state.copione?.let { ScriptedProvider(provider, it, savedCatalogue = { catalogue(provider.id) }, nextCall = state::nextCall) } ?: provider
 }
 
+/**
+ * F12.pampai.7a · Il luogo fisso delle prove per `posizione` (al posto del GPS, senza permesso), solo coi copioni `luogo` e
+ * `fonti`: la cartolina della mappa sotto la risposta si collauda sul telefono vero con MapLibre, senza rete per il modello.
+ */
+@Singleton
+class CopionePlaceSource @Inject constructor(private val ai: CopioneAi) : ProvaPlaceSource {
+  override fun place(): ProvaPlace? = when (ai.state.copione) {
+    Copione.LUOGO, Copione.FONTI -> PLACE
+    else -> null
+  }
+
+  companion object {
+    /** Un luogo pubblico, non una persona: Piazza della Signoria a Firenze. */
+    val PLACE = ProvaPlace(43.7696, 11.2558, "Piazza della Signoria, Firenze", "Piazza della Signoria, 50122 Firenze FI, Italia")
+  }
+}
+
+/** La UI nasconde le letture di solo testo. Il titolo accompagna la lettura reale, anche a elenco vuoto. */
+class CopioneAppsReceipt @Inject constructor(private val ai: CopioneAi) : ProvaReadReceipt {
+  override fun details(): ToolResultDetails? = if (ai.state.copione == Copione.STRUMENTO) {
+    ToolResultDetails(ToolOutcome.COMPLETED, data = buildJsonObject { put("title", "App collegate") })
+  } else null
+}
+
 /** Solo nelle build di prova (`app/src/diProva`): il servizio finto fra i `ProviderDecorator` di `AssistantModule`. */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -102,6 +135,16 @@ interface CopioneModule {
   @Binds
   @IntoSet
   fun decorator(ai: CopioneAi): ProviderDecorator
+
+  /** F12.pampai.7a · Il luogo fisso dei copioni `luogo` e `fonti` (`RegistryHolder` lo guarda solo in una build di prova). */
+  @Binds
+  @IntoSet
+  fun place(source: CopionePlaceSource): ProvaPlaceSource
+
+  @Binds
+  @IntoMap
+  @StringKey(ScriptedProvider.EXTERNAL_READ_TOOL)
+  fun appsReceipt(source: CopioneAppsReceipt): ProvaReadReceipt
 }
 
 /** Il ricevitore non e' iniettato da Hilt: prende da qui il copione, le chiavi e le impostazioni. */

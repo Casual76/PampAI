@@ -303,7 +303,9 @@ class RuntimeBudgetCoordinator private constructor(
       val served = currentCoroutineContext()[RouterServedModels]
       fun allowed(model: String): Boolean = when (identity) {
         null -> model == wire.model
-        else -> model == identity.model || served?.allows(identity, wire.provider, model) == true
+        else -> model == identity.model ||
+          (attempt.webSearch && wire.provider == ProviderId.GROQ && identity.provider == ProviderId.GROQ && model == GroqProvider.SEARCH_MODEL) ||
+          served?.allows(identity, wire.provider, model) == true
       }
       if (attempt.modelCandidates.isEmpty() || attempt.modelCandidates.any { !allowed(it) } ||
         (identity != null && (wire.provider != identity.provider || !allowed(wire.model)))) {

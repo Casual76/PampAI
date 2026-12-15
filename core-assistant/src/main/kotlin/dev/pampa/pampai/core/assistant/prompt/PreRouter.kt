@@ -34,6 +34,9 @@ class PreRouter(private val extraRules: List<Rule> = emptyList()) {
 
   private val rules: List<Rule> = listOf(
     Rule(PampaiGroup.ARIA, "\\b(ricord\\w*|dimentic\\w*|memoria|memorizz\\w*|cosa sai di me|conversazion[ei] (passat|precedent|vecchi)\\w*|avevi detto|mi avevi|cosa (sai|puoi) fare|aiuto|consum[oi]|token|quanto ho speso|app collegat\\w*|personalit\\w*|tuo carattere|il tuo (?:tono|stile))\\b"),
+    // F12.pampai.20b · Le impostazioni di PampAI (`impostazioni_pampai`, `imposta`): parole mirate, che non rubano le domande del
+    // telefono (SISTEMA: «metti la vibrazione»), delle notifiche o del web, ne' «apri le impostazioni del…» (APRI).
+    Rule(PampaiGroup.ARIA, "\\b(suggeriment\\w*|vibrazione mentre scriv\\w*|aptica|leggi le risposte|lettura ad alta voce|riserva automatica|solo (?:modelli )?gratuiti|tetto (?:di spesa|giornaliero)|azioni fidate|politica dei dati|ricorda da sol[oa]|comandi rapidi|tema (?:scuro|chiaro|nero|amoled|di sistema|sistema)|chiavi api|usa (?:gemini|groq|openrouter)|cambia (?:servizio|modello|voce|tema)|cosa (?:hai|ho) cambiato|(?:accendi|spegni|riattiva) le azioni|ordine dei servizi|rispondimi (?:piu|in modo|sempre)|dammi del (?:tu|lei))\\b"),
     Rule(PampaiGroup.OROLOGIO, "\\b(svegli[ae]|timer|conto alla rovescia|svegliami|allarm[ei])\\b", action = true),
     Rule(PampaiGroup.PROMEMORIA, "\\b(ricordami|promemoria|avvisami|ricordati di dirmi)\\b", action = true),
     Rule(PampaiGroup.CALENDARIO, "\\b(calendario|appuntament[oi]|riunion[ei]|event[oi]|impegn[oi] (di|del|per)|che ho (oggi|domani)|sono libero|libera)\\b"),

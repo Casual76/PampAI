@@ -175,5 +175,65 @@ class ForceWebSearchTest {
     assertEquals(ComposerActionKind.WebSearch, ComposerActionKind.of("cerca-web"))
   }
 
+  @Test fun groqWebSearchWorksWithModelPolicy() = runBlocking {
+    val h = HistoryHarness(context, database("groq-web-policy.db"), scope, providerId = ProviderId.GROQ, chatModel = "llama-3.3-70b-versatile")
+    coEvery { h.remote.isEnabled(dev.pampa.pampai.core.assistant.remote.PampaiFlags.WebSearch) } returns true
+    val citations = listOf(
+      dev.antigravity.fluidengine.ai.provider.Citation("https://www.wikipedia.org/wiki/Firenze", "Firenze - Wikipedia"),
+      dev.antigravity.fluidengine.ai.provider.Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/prova", "ansa.it"),
+      dev.antigravity.fluidengine.ai.provider.Citation("https://openfreemap.org/", "OpenFreeMap"),
+    )
+    h.webSearchHandler = { req ->
+      // Simula GroqProvider.effectiveRequest (P-41): il trasporto usa GroqProvider.SEARCH_MODEL.
+      req.beforeDispatch(
+        dev.antigravity.fluidengine.ai.provider.ProviderDispatch(
+          provider = ProviderId.GROQ,
+          model = dev.antigravity.fluidengine.ai.provider.GroqProvider.SEARCH_MODEL,
+          resolved = dev.antigravity.fluidengine.ai.provider.ReasoningLevel.NONE,
+          effective = "none",
+          support = "exact",
+        ),
+      )
+      dev.antigravity.fluidengine.ai.provider.ChatTurn(
+        message = Message.Assistant("Firenze e' il capoluogo della Toscana."),
+        finishReason = dev.antigravity.fluidengine.ai.provider.FinishReason.STOP,
+        usage = dev.antigravity.fluidengine.ai.provider.Usage(10, 10, 20),
+        rateLimit = dev.antigravity.fluidengine.ai.net.RateLimitInfo.EMPTY,
+        citations = citations,
+      )
+    }
+    var round = 0
+    h.streamHandler = {
+      round++
+      if (round == 1) {
+        listOf(
+          dev.antigravity.fluidengine.ai.provider.ChatDelta.ToolCallPart(0, "call-web", "cerca_web", """{"domanda":"Firenze"}"""),
+          dev.antigravity.fluidengine.ai.provider.ChatDelta.Finish(
+            dev.antigravity.fluidengine.ai.provider.FinishReason.TOOL_CALLS,
+            dev.antigravity.fluidengine.ai.provider.Usage(10, 10, 20),
+            dev.antigravity.fluidengine.ai.net.RateLimitInfo.EMPTY,
+          ),
+        )
+      } else {
+        listOf(
+          dev.antigravity.fluidengine.ai.provider.ChatDelta.Text("Ecco le informazioni su Firenze."),
+          dev.antigravity.fluidengine.ai.provider.ChatDelta.Finish(
+            dev.antigravity.fluidengine.ai.provider.FinishReason.STOP,
+            dev.antigravity.fluidengine.ai.provider.Usage(10, 10, 20),
+            dev.antigravity.fluidengine.ai.net.RateLimitInfo.EMPTY,
+          ),
+        )
+      }
+    }
+    val cid = h.newChat("groq-web")
+    val policy = ModelPolicy(ExactModel(ProviderId.GROQ, "llama-3.3-70b-versatile"))
+    val res = h.ask(cid, "Cerca Firenze sul web") { it.copy(forceWebSearch = true, modelPolicy = policy) }
+    assertEquals("Ecco le informazioni su Firenze.", res.answer)
+    assertTrue("cerca_web ha chiamato il provider con webSearch=true", h.completeRequests.any { it.webSearch })
+    val answerId = h.conversations.activeLeaf(cid)!!
+    val saved = h.conversations.runFor(cid, answerId)!!
+    assertEquals(listOf("wikipedia.org", "ansa.it", "openfreemap.org"), saved.sources.web.map { it.domain })
+  }
+
   private val ToolOutput.isError: Boolean get() = result?.outcome == ToolOutcome.ERROR
 }
