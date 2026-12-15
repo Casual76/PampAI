@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.assist
 
 import android.content.Context
+import android.util.Log
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCall
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
@@ -11,13 +13,20 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistory
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostPart
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistSink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTextChats
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
+import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
 import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistTranscriber
@@ -26,12 +35,17 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
 import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.memory.MemoryInboxHandle
 import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
-import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 
 /**
  * F12.pampai.4a1 · L'ospite dell'assistenza di PampAI, **uno per processo** (il processo principale): l'`AiAssistHost`
@@ -65,6 +79,11 @@ class PampaiAssistHosting internal constructor(
   private val dictation: (() -> AiAssistDictationHost)? = null,
   /** F12.pampai.19: l'archivio delle conversazioni importate (`assist_import`), costruito alla prima chiamata; null: niente import. */
   private val importer: (() -> AiAssistChatImporter)? = null,
+  /**
+   * F12.pampai.5a: la trascrizione lunga (`assist_transcribe` v1, P-36a), costruita con l'ospite **solo a dati usabili**
+   * (se non sono pronti, si riprova al prossimo accesso).
+   */
+  private val transcriptionFactory: (() -> TranscribeParts?)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -82,6 +101,11 @@ class PampaiAssistHosting internal constructor(
     audioTemps: dagger.Lazy<PampaiAssistAudioTemps>,
     dictationReceipts: dagger.Lazy<PampaiAssistDictationReceipts>,
     importer: dagger.Lazy<PampaiAssistChatImporter>,
+    // F12.pampai.5a: null (le prove di prima) vuol dire niente trascrizione lunga.
+    database: dagger.Lazy<PampaiDatabase>? = null,
+    providerFactory: dagger.Lazy<ProviderFactory>? = null,
+    settingsStore: dagger.Lazy<AiSettingsStore>? = null,
+    keyStore: dagger.Lazy<AiKeyStore>? = null,
   ) : this(
     context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
     files = {
@@ -104,22 +128,46 @@ class PampaiAssistHosting internal constructor(
       )
     },
     importer = { importer.get() },
+    transcriptionFactory = if (database == null || providerFactory == null || settingsStore == null || keyStore == null) null
+    else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
   )
 
-  private val hostLazy = lazy {
-    build(
-      context,
-      LazyExecutor(executor, history),
-      history,
-      readiness::state,
-      devBuild = variant.testBuild,
-      files = files?.invoke(),
-      texts = texts?.invoke(),
-      dictation = dictation?.invoke(),
-    )
+  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?, val provisional: Boolean)
+  @Volatile private var graph: Graph? = null
+
+  // Solo il grafo nato prima dei dati è sostituibile. Anche chi ne conserva un riferimento
+  // durante il cambio lo vede sempre non pronto e non può avviarci sessioni o dettature.
+  private fun current(): Graph {
+    graph?.let { if (!it.provisional || !dataUsable()) return it }
+    return synchronized(this) {
+      val provisional = transcriptionFactory != null && !dataUsable()
+      graph?.let { if (!it.provisional || provisional) return@synchronized it }
+      fun make(parts: TranscribeParts?) = Graph(build(
+        context, LazyExecutor(executor, history), history,
+        ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
+        devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
+        dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(parts?.host),
+      ), parts, provisional)
+      fun complete() = transcriptionFactory?.invoke()?.let(::make)
+      val built = if (provisional || transcriptionFactory == null) null else try {
+        if (onMainThread()) runBlocking(Dispatchers.IO) { complete() } else complete()
+      } catch (e: Exception) {
+        Log.w(TAG, "trascrizione sospesa fino al prossimo avvio: ${e.javaClass.simpleName}")
+        null
+      }
+      (built ?: make(null)).also { graph = it }
+    }
   }
 
-  val host: AiAssistHost by hostLazy
+  val host: AiAssistHost get() = current().host
+  val transcription: AiAssistTranscriptionHost? get() = current().parts?.host
+  val transcriptionParts: TranscribeParts? get() = current().parts
+
+  /** F12.pampai.5a: i lavori di trascrizione, per il ritmo del lavoratore (vuoto senza trascrizione). */
+  fun transcriptionJobs(): List<AiAssistTranscribeJob> = transcriptionParts?.jobs?.all().orEmpty()
+
+  /** F12.pampai.5a: il nome di un'app dalla tabella delle app (per le notifiche: solo il nome). */
+  fun appLabel(packageName: String): String = labelOf(variant.testBuild, packageName)
 
   private val importerLazy = lazy { importer?.invoke() }
 
@@ -130,15 +178,14 @@ class PampaiAssistHosting internal constructor(
   val chatImporter: AiAssistChatImporter? by importerLazy
 
   /** L9: l'ospite c'e' gia' (la sua pulizia di quando nasce e' gia' passata). */
-  val hostBuilt: Boolean get() = hostLazy.isInitialized()
+  val hostBuilt: Boolean get() = graph != null
 
   /**
    * Sol #3: ripulisce eventuali residui di ammissione sul filo Binder prima di una nuova chiamata del provider,
    * senza mai forzare la costruzione dell'ospite o aprire il database (PA-22).
    */
   fun clearThreadAdmission() {
-    if (!hostLazy.isInitialized()) return
-    val h = hostLazy.value
+    val h = graph?.host ?: return
     (h.files?.chats as? AssistChatStore)?.clearThreadAdmission()
     (h.texts?.chats as? AssistChatStore)?.clearThreadAdmission()
   }
@@ -171,6 +218,36 @@ class PampaiAssistHosting internal constructor(
   companion object {
     /** Il nome dei consensi: quello di serie dell'engine, cosi' le impostazioni di .4a2 li ritrovano. */
     const val CONSENTS = "fluid-ai-assist-consents"
+    private const val TAG = "PampaiAssist"
+
+    /** F12.pampai.5a: la nascita dei pezzi della trascrizione lunga, chiamata con l'ospite. */
+    private fun transcriptionFactoryOf(
+      context: Context,
+      variant: PampaiVariant,
+      dataStartup: DataStartup,
+      database: dagger.Lazy<PampaiDatabase>,
+      providerFactory: dagger.Lazy<ProviderFactory>,
+      settingsStore: dagger.Lazy<AiSettingsStore>,
+      keyStore: dagger.Lazy<AiKeyStore>,
+    ): () -> TranscribeParts? = factory@{
+      if (!dataStartup.usable) return@factory null
+      kotlin.runCatching {
+        TranscribeWiring.create(
+          context,
+          db = { database.get() },
+          providers = { providerFactory.get() },
+          settings = { settingsStore.get() },
+          keys = { keyStore.get() },
+          usable = { dataStartup.usable },
+          labelOf = { labelOf(variant.testBuild, it) },
+        )
+      }.onFailure { Log.w(TAG, "trascrizione lunga non disponibile: ${it.javaClass.simpleName}") }.getOrNull()
+    }
+
+    private fun onMainThread(): Boolean = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+
+    fun labelOf(devBuild: Boolean, packageName: String): String =
+      AiAssistPolicy(devBuild = devBuild).entryFor(packageName)?.name ?: "un'app Pampa"
 
     fun build(
       context: Context,
@@ -182,6 +259,8 @@ class PampaiAssistHosting internal constructor(
       wallClock: () -> Long = System::currentTimeMillis,
       texts: AiAssistTextChats? = null,
       dictation: AiAssistDictationHost? = null,
+      results: AiAssistResultRegistry? = null,
+      parts: List<AiAssistHostPart> = emptyList(),
     ): AiAssistHost {
       val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
         object : AiAssistExecutor {
@@ -230,6 +309,8 @@ class PampaiAssistHosting internal constructor(
         files = trackedFiles,
         texts = texts,
         dictation = dictation,
+        results = results,
+        parts = parts,
       )
     }
   }

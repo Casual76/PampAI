@@ -190,6 +190,27 @@
     <receiver
         android:name=".assist.AssistConfirmActionReceiver"
         android:exported="false" />
+
+    <!-- F12.pampai.5a · Il foglio delle scelte della trascrizione lunga (prezzo, fatturazione della chiave, quota delle
+         parole, pezzo forse pagato): lo aprono la notifica di PampAI e il confirmUri che Notes riceve dall'ospite.
+         Indirizzo opaco legato a pacchetto, lavoro e decisione. -->
+    <activity
+        android:name=".assist.TranscribeChoiceActivity"
+        android:permission="${applicationId}.permission.TRANSCRIPTION"
+        android:exported="true"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:taskAffinity=""
+        android:theme="@style/Theme.PampAI.Transparent">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data
+            android:scheme="pampai"
+            android:host="transcribe"
+            android:pathPrefix="/confirm/" />
+      </intent-filter>
+    </activity>
   </application>
 
 </manifest>

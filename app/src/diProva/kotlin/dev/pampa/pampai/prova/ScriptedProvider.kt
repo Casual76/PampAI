@@ -17,6 +17,9 @@ import dev.antigravity.fluidengine.ai.provider.ModelKind
 import dev.antigravity.fluidengine.ai.provider.ToolCall
 import dev.antigravity.fluidengine.ai.provider.TranscribeOptions
 import dev.antigravity.fluidengine.ai.provider.Transcript
+import dev.antigravity.fluidengine.ai.provider.TranscriptSegment
+import dev.antigravity.fluidengine.ai.provider.TranscriptWord
+import dev.antigravity.fluidengine.ai.provider.TranscriptionTiming
 import dev.antigravity.fluidengine.ai.provider.Usage
 import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
@@ -145,7 +148,8 @@ enum class Copione(val wire: String) {
  *   copione `errore` arriva sulla domanda vera, non sul router.
  * - `listModels` (la verifica di una chiave, il rinfresco del catalogo) risponde col catalogo salvato di quel servizio
  *   ([savedCatalogue]), o con uno piccolo coi modelli di serie: il rinfresco riscrive lo stesso catalogo, non lo sporca.
- * - `transcribe` (la voce) segue anch'esso il copione: restituisce [TRANSCRIPT] su `testo`/`strumento`, e 503 su `errore`,
+ * - `transcribe` (la voce) segue anch'esso il copione: restituisce [TRANSCRIPT] su `testo`/`strumento`, e 503 su `errore`;
+ *   F12.pampai.5a: un pezzo della trascrizione lunga (`longJob`) riceve tre frasi con le parole e i tempi ([piece]),
  *   cosi' col copione acceso la dettatura non tocca mai la rete reale.
  */
 class ScriptedProvider(
@@ -213,7 +217,42 @@ class ScriptedProvider(
 
   override suspend fun transcribe(audio: File, mime: String, options: TranscribeOptions): Transcript = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: trascrizione finta non disponibile (503)")
-    else -> Transcript(text = TRANSCRIPT, language = options.language)
+    else -> if (options.longJob) piece(audio, options) else Transcript(text = TRANSCRIPT, language = options.language)
+  }
+
+  /**
+   * F12.pampai.5a · Un pezzo della trascrizione lunga a copione (`longJob`): tre frasi inventate dentro la durata del pezzo
+   * (stimata dal peso: AAC a 48 kbps), con le parole e i tempi se il lavoro li chiede, solo le frasi coi tempi se chiede
+   * le frasi. Tempi relativi al pezzo, come li da' un servizio vero; li rende assoluti l'engine. Niente rete, niente chiavi.
+   */
+  internal fun piece(audio: File, options: TranscribeOptions): Transcript {
+    val duration = (audio.length() * 8 / 48).coerceAtLeast(3_000L)
+    val index = Regex("^p(\\d+)").find(audio.name)?.groupValues?.get(1) ?: "0"
+    val sentences = listOf("Pezzo $index di prova", "dal copione di PampAI", "con le parole e i tempi")
+    val step = duration / sentences.size
+    val segments = when (options.timestamps) {
+      TranscriptionTiming.NONE -> emptyList()
+      else -> sentences.mapIndexed { i, sentence ->
+        val start = i * step
+        val words = sentence.split(" ")
+        val slot = step / words.size
+        TranscriptSegment(
+          text = sentence,
+          startMillis = start,
+          endMillis = start + step,
+          words = if (options.timestamps != TranscriptionTiming.WORD) emptyList() else words.mapIndexed { j, word ->
+            TranscriptWord(if (i == 0 && j == 0) word else " $word", start + j * slot, start + (j + 1) * slot - 1)
+          },
+        )
+      }
+    }
+    return Transcript(
+      text = sentences.joinToString(" "),
+      language = options.language,
+      segments = segments,
+      durationMillis = duration,
+      detectedLanguage = if (options.language == null) "it" else null,
+    )
   }
 
   private sealed interface Step {

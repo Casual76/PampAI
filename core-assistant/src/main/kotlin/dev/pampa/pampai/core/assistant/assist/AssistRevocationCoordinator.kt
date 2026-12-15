@@ -2,6 +2,9 @@ package dev.pampa.pampai.core.assistant.assist
 
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.research.ResearchSources
 import javax.inject.Inject
@@ -55,6 +58,7 @@ class AssistRevocationCoordinator internal constructor(
   private val onEndClearChats: (String) -> Unit = {},
   @Suppress("UNUSED_PARAMETER") clock: () -> Long = System::currentTimeMillis,
   io: CoroutineDispatcher = Dispatchers.IO,
+  private val transcription: (() -> TranscribeParts?)? = null,
 ) {
   @Inject constructor(
     hosting: PampaiAssistHosting,
@@ -64,6 +68,7 @@ class AssistRevocationCoordinator internal constructor(
     chats: dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository,
   ) : this(
     host = { hosting.host },
+    transcription = { hosting.transcriptionParts },
     historyStore = historyStore,
     memoryRepository = memoryRepository,
     // K8: una sola cancellazione dei ricordi del grant, dentro ResearchSources.revoke sotto mutex.
@@ -78,6 +83,42 @@ class AssistRevocationCoordinator internal constructor(
   )
 
   private val scope = CoroutineScope(SupervisorJob() + io)
+
+  private fun parts(pkg: String): TranscribeParts? {
+    if (transcription == null || !host().policy.allows(pkg, AiAssistPolicy.ScopeTranscribe)) return null
+    // Senza parti non ci sono invii nel processo. Alla prossima attach R38 ritira
+    // le righe con revisione precedente al no, già persistito nei consensi.
+    return transcription.invoke()
+  }
+
+  suspend fun warning(pkg: String): String? = withContext(Dispatchers.IO) {
+    val p = parts(pkg) ?: return@withContext null
+    val jobs = p.jobs.all().filter { it.packageName == pkg && !it.finished }
+    if (jobs.isEmpty()) return@withContext null
+    val total = jobs.sumOf { it.receipt.spentMicros }
+    val amount = TranscribeChoices.amount(total, jobs.first().receipt.currency)
+    val cost = if (jobs.any { it.receipt.cost == "unknown" }) "Spesa non nota." else "Già spesi $amount."
+    val count = if (jobs.size == 1) "1 trascrizione in corso" else "${jobs.size} trascrizioni in corso"
+    "La revoca annulla $count. $cost"
+  }
+
+  private fun retire(pkg: String) {
+    val p = parts(pkg) ?: return
+    synchronized(p.jobs) {
+      p.db().modelApprovals().deleteFor(pkg)
+      p.host.sweep()
+      p.reconcile()
+      check(p.jobs.all().none { it.packageName == pkg && !it.released })
+    }
+  }
+
+  suspend fun changeAppConsent(pkg: String, state: AiAssistConsentState) = runDurable {
+    try {
+      host().setAppConsent(pkg, state)
+    } finally {
+      if (state != AiAssistConsentState.Allowed) retire(pkg)
+    }
+  }
 
   /**
    * «Dimentica l'app»: revoca consensi, ferma domande in corso, svuota cronologia/chat/file/ricordi dell'app e
@@ -113,6 +154,11 @@ class AssistRevocationCoordinator internal constructor(
         }
       } finally {
         historyStore.endForget(packageName, allowed)
+      }
+      try {
+        retire(packageName)
+      } catch (t: Throwable) {
+        errors += "transcribe" to t
       }
       try {
         historyStore.deleteApp(packageName)

@@ -60,6 +60,14 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun assistHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost = assistHosting.host
 
+  override fun consentPolicy() = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy(devBuild = BuildConfig.TEST_VARIANT)
+
+  override suspend fun basicConsentHost() = kotlinx.coroutines.withContext(Dispatchers.IO) { assistHosting.host }
+
+  override suspend fun consentHost() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (dataStartup.ensureStarted().usable) assistHosting.host else null
+  }
+
   override suspend fun assistMemory(method: String, json: String, caller: dev.antigravity.fluidengine.ai.memory.AiMemoryCaller): String =
     assistHosting.memory(method, json, caller)
 
@@ -80,6 +88,19 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
   }
 
   override fun assistConfirmations(): dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker = assistConfirmationsLazy.value
+
+  /**
+   * F12.pampai.5a · I fogli delle scelte della trascrizione lunga: costruirli non apre niente; i pezzi della trascrizione
+   * (e con loro l'ospite e Room) li prende il foglio fuori dal filo principale.
+   */
+  private val transcribeChoicesLazy = lazy {
+    dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices(
+      parts = { if (dataStartup.ensureStarted().usable) assistHosting.transcriptionParts else null },
+      labelOf = { assistHosting.appLabel(it) },
+    )
+  }
+
+  override fun transcribeChoices(): dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices = transcribeChoicesLazy.value
 
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {
@@ -111,6 +132,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     applicationScope.launch {
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
+      launch(kotlinx.coroutines.Dispatchers.IO) {
+        dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWorker.start(this@PampaiApplication, assistHosting)
+      }
       researchScheduler.get().start(applicationScope)
       // F12.pampai.4b: la pulizia delle copie dei file delle chat, una volta al giorno anche a app chiusa.
       runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }

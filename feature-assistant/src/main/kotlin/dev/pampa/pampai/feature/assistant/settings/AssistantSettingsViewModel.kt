@@ -75,6 +75,7 @@ class AssistantSettingsViewModel @Inject constructor(
   registryHolder: RegistryHolder,
   private val remoteCatalogs: RemoteCatalogs,
   private val engineStore: EngineSettingsStore,
+  private val modelApprovals: dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeModelApprovals? = null,
 ) : ViewModel() {
 
   private val core = combine(settingsStore.settings, keyStore.states, catalogs.catalogues, verifier.keyInfo) { settings, keys, catalogues, info ->
@@ -199,7 +200,14 @@ class AssistantSettingsViewModel @Inject constructor(
   fun setModel(provider: ProviderId, tier: ModelTier, model: String?) = viewModelScope.launch {
     styleLock.withLock { settingsStore.setModel(provider, tier, model) }
   }
-  fun setSttModel(provider: ProviderId, model: String?) = viewModelScope.launch { settingsStore.setSttModel(provider, model) }
+  fun setSttModel(provider: ProviderId, model: String?) = viewModelScope.launch {
+    KeyStoreWriteLock.mutex.withLock {
+      if (settingsStore.current().sttModels[provider] != model) {
+        modelApprovals?.clearService(provider)
+        settingsStore.setSttModel(provider, model)
+      }
+    }
+  }
   fun setOpenRouterFallbacks(models: List<String>) = viewModelScope.launch { settingsStore.setOpenRouterFallbacks(models) }
   fun setOpenRouterDataPolicy(policy: OpenRouterDataPolicy) = viewModelScope.launch { settingsStore.setOpenRouterDataPolicy(policy) }
 

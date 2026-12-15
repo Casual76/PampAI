@@ -16,6 +16,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -47,9 +49,9 @@ import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 
-private enum class AppActionKind { CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
+private enum class AppActionKind { BLOCK, REVOKE, CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 
-private data class PendingAppAction(val app: AssistAppItem, val kind: AppActionKind)
+private data class PendingAppAction(val app: AssistAppItem, val kind: AppActionKind, val warning: String? = null)
 
 /**
  * Pagina «App che usano PampAI» (F12.pampai.4a2 § B, K6/K7/K9/K11), costruita con i componenti Fluid Engine 4.0.
@@ -84,6 +86,7 @@ fun AssistAppsRoute(
     initialExpanded = initialExpanded,
     actionError = actionError,
     onDismissError = viewModel::clearActionError,
+    warning = viewModel::revocationWarning,
   )
 }
 
@@ -102,11 +105,22 @@ internal fun AssistAppsScreen(
   initialExpanded: String? = null,
   actionError: String? = null,
   onDismissError: () -> Unit = {},
+  warning: suspend (String) -> String? = { null },
 ) {
   var expandedPackage by rememberSaveable(initialExpanded) {
     mutableStateOf(initialExpanded ?: apps.singleOrNull()?.packageName)
   }
   var pendingAction by remember { mutableStateOf<PendingAppAction?>(null) }
+
+  val scope = rememberCoroutineScope()
+  fun beforeRevoke(app: AssistAppItem, kind: AppActionKind) {
+    scope.launch {
+      val detail = warning(app.packageName)
+      if (detail != null || kind == AppActionKind.FORGET_APP) pendingAction = PendingAppAction(app, kind, detail)
+      else if (kind == AppActionKind.BLOCK) onSetBlocked(app.packageName, true)
+      else onSetAppConsent(app.packageName, AiAssistConsentState.NotAsked)
+    }
+  }
 
   FluidScreen(
     title = "App che usano PampAI",
@@ -177,7 +191,7 @@ internal fun AssistAppsScreen(
               },
               checked = app.appConsent == AiAssistConsentState.Allowed,
               onCheckedChange = { allow ->
-                onSetAppConsent(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.NotAsked)
+                if (allow) onSetAppConsent(app.packageName, AiAssistConsentState.Allowed) else beforeRevoke(app, AppActionKind.REVOKE)
               },
               modifier = Modifier.testTag("assist-app-ask-${app.packageName}"),
             )
@@ -191,7 +205,7 @@ internal fun AssistAppsScreen(
                 "Impedisce subito all'app di usare Aria e ferma eventuali domande in corso."
               },
               checked = app.appConsent == AiAssistConsentState.Denied,
-              onCheckedChange = { blocked -> onSetBlocked(app.packageName, blocked) },
+              onCheckedChange = { blocked -> if (blocked) beforeRevoke(app, AppActionKind.BLOCK) else onSetBlocked(app.packageName, false) },
               tone = FluidTone.Danger,
               modifier = Modifier.testTag("assist-app-block-${app.packageName}"),
             )
@@ -270,7 +284,7 @@ internal fun AssistAppsScreen(
               )
               FluidButton(
                 text = "Dimentica l'app",
-                onClick = { pendingAction = PendingAppAction(app, AppActionKind.FORGET_APP) },
+                onClick = { beforeRevoke(app, AppActionKind.FORGET_APP) },
                 style = FluidButtonStyle.Destructive,
                 size = FluidButtonSize.Small,
               )
@@ -283,6 +297,19 @@ internal fun AssistAppsScreen(
 
   pendingAction?.let { pending ->
     when (pending.kind) {
+      AppActionKind.BLOCK, AppActionKind.REVOKE -> FluidAlert(
+        onDismissRequest = { pendingAction = null },
+        title = "Togliere il permesso a ${pending.app.label}?",
+        message = pending.warning,
+        actions = listOf(
+          FluidAlertAction("Annulla", { pendingAction = null }),
+          FluidAlertAction("Togli permesso", {
+            if (pending.kind == AppActionKind.BLOCK) onSetBlocked(pending.app.packageName, true)
+            else onSetAppConsent(pending.app.packageName, AiAssistConsentState.NotAsked)
+            pendingAction = null
+          }, FluidAlertAction.Emphasis.Destructive),
+        ),
+      )
       AppActionKind.CLEAR_HISTORY -> FluidAlert(
         onDismissRequest = { pendingAction = null },
         title = "Togliere la cronologia di ${pending.app.label}?",
@@ -313,7 +340,7 @@ internal fun AssistAppsScreen(
       AppActionKind.FORGET_APP -> FluidAlert(
         onDismissRequest = { pendingAction = null },
         title = "Dimenticare ${pending.app.label}?",
-        message = "Revoca tutti i consensi, ferma eventuali domande in corso, cancella le voci in «Dalle app», le chat dei file " +
+        message = pending.warning?.plus("\n\n").orEmpty() + "Revoca tutti i consensi, ferma eventuali domande in corso, cancella le voci in «Dalle app», le chat dei file " +
           "con le loro copie e i ricordi proposti da quest'app. Le tue chat normali in PampAI non vengono toccate.",
         actions = listOf(
           FluidAlertAction("Annulla", { pendingAction = null }),

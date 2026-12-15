@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 
 /**
  * F12.pampai.4a1 · Da dove [PampaiAssistHost] e [AssistGateActivity] prendono l'ospite dell'assistenza: l'applicazione.
@@ -17,6 +18,11 @@ import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 interface AssistHostSource {
   /** L'ospite del processo, uno solo ([PampaiAssistHosting.host]). */
   fun assistHost(): AiAssistHost
+
+  /** Prima degli extra, senza aspettare l'archivio. */
+  fun consentPolicy() = assistHost().policy
+  suspend fun basicConsentHost(): AiAssistHost = assistHost()
+  suspend fun consentHost(): AiAssistHost? = assistHost()
 
   /** Una proposta di ricordo da un'altra app (`AiMemoryProtocol`), alla cassetta dei ricordi di F12.pampai.3. */
   suspend fun assistMemory(method: String, json: String, caller: AiMemoryCaller): String
@@ -36,6 +42,12 @@ interface AssistHostSource {
    * conferma si puo' mostrare, e la finestra o il tasto della notifica non fanno niente.
    */
   fun assistConfirmations(): AssistConfirmationBroker? = null
+
+  /**
+   * F12.pampai.5a · I fogli delle scelte della trascrizione lunga ([TranscribeChoiceActivity]); null: PampAI non ha la
+   * trascrizione e il foglio si chiude senza mostrare niente.
+   */
+  fun transcribeChoices(): TranscribeChoices? = null
 }
 
 /** L'ospite dal grafo di Hilt, per il provider (che Hilt non inietta) e per l'Activity di passaggio. */

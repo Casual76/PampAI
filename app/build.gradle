@@ -178,6 +178,8 @@ dependencies {
   implementation libs.compose.ui.tooling.preview
 
   testImplementation libs.junit4
+  testImplementation platform(libs.compose.bom)
+  testImplementation "androidx.compose.ui:ui-test-junit4"
   // Il caricatore delle chiavi di prova su un Android finto: il file, lo store vero dell'engine,
   // i registri. Stesse versioni di core-assistant.
   testImplementation "org.robolectric:robolectric:4.17"

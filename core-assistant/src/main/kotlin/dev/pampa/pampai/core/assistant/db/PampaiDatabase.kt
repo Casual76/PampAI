@@ -518,7 +518,7 @@ interface ReminderDao {
  * (in `DatabaseModule`) devono arrivare esattamente fin qui, e un test lo verifica: alzare la
  * versione senza scrivere la migrazione vuol dire buttare le conversazioni dell'utente.
  */
-const val PAMPAI_DB_VERSION = 15
+const val PAMPAI_DB_VERSION = 16
 
 @Database(
   autoMigrations = [
@@ -545,8 +545,12 @@ const val PAMPAI_DB_VERSION = 15
     // F12.pampai.6b2-bis: le colonne `conversations.forkedFromId` e `conversations.forkedFromTitle` («Nuova chat da qui»,
     // D-2), nullabili, solo aggiunte. Verificata da Migration14To15Test.
     androidx.room.AutoMigration(from = 14, to = 15),
+    // F12.pampai.5a: la trascrizione lunga per Pampa Notes (P-36a) — `assist_results`, `ai_key_states`,
+    // `assist_model_approvals`, `assist_transcribe_jobs`, `assist_transcribe_spend`, `assist_transcribe_caps`, solo aggiunte.
+    // Verificata da Migration15To16Test.
+    androidx.room.AutoMigration(from = 15, to = 16),
   ],
-  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class],
+  entities = [SourceGrant::class, LearningState::class, AreaConfiguration::class, AreaModel::class, ResearchJob::class, JobGrant::class, ResearchStep::class, ResearchEvidence::class, ProfileItem::class, ProfileDependency::class, ProfileExclusion::class, BudgetCap::class, BudgetAttempt::class, ProviderCooldown::class, ForegroundActivity::class, DispatchAuditEntity::class, OperationEntity::class, ConversationEntity::class, MessageEntity::class, AttachmentEntity::class, RunEntity::class, UsageEventEntity::class, MemoryEntity::class, ReminderEntity::class, AssistHistoryEntity::class, AssistChatEntity::class, AssistChatTurnEntity::class, AssistPendingFileDeleteEntity::class, DictationReceiptEntity::class, AssistImportedThreadEntity::class, ExchangeRecordEntity::class, BranchSummaryEntity::class, AssistResultEntity::class, AiKeyStateEntity::class, AssistModelApprovalEntity::class, TranscribeJobEntity::class, TranscribePieceEntity::class, TranscribeSpendEntity::class, TranscribeCapEntity::class],
   version = PAMPAI_DB_VERSION,
   exportSchema = true,
 )
@@ -567,4 +571,11 @@ abstract class PampaiDatabase : RoomDatabase() {
   abstract fun assistImportedThreads(): AssistImportedThreadDao
   abstract fun exchangeRecords(): ExchangeRecordDao
   abstract fun branchSummaries(): BranchSummaryDao
+  /** F12.pampai.5a: la trascrizione lunga (DAO bloccanti, mai dal filo principale). */
+  abstract fun assistResults(): AssistResultDao
+  abstract fun aiKeyStates(): AiKeyStateDao
+  abstract fun modelApprovals(): AssistModelApprovalDao
+  abstract fun transcribeJobs(): TranscribeJobDao
+  abstract fun transcribeSpend(): TranscribeSpendDao
+  abstract fun transcribeCaps(): TranscribeCapDao
 }

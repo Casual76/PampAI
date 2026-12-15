@@ -80,12 +80,14 @@ class ThinkingChoiceWiringTest {
 
   @After fun tearDown() = scope.cancel()
 
+  private val approvals = mockk<dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeModelApprovals>(relaxed = true)
+
   private fun viewModel(): AssistantSettingsViewModel {
     val verifier = mockk<AiKeyVerifier>(relaxed = true)
     every { verifier.keyInfo } returns MutableStateFlow(emptyMap())
     val engine = mockk<EngineSettingsStore>(relaxed = true)
     every { engine.settings } returns MutableStateFlow(EngineSettings())
-    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine, approvals)
   }
 
   private fun pumpUntil(condition: () -> Boolean) {
@@ -96,6 +98,17 @@ class ThinkingChoiceWiringTest {
       if (System.nanoTime() > deadline) throw AssertionError("timeout")
       Thread.sleep(5)
     }
+  }
+
+  @Test fun changingSttClearsApprovalOnEverySwitch() {
+    val vm = viewModel()
+    val provider = ProviderId.GROQ
+    for (model in listOf("whisper-large-v3", "whisper-large-v3-turbo", "whisper-large-v3")) {
+      val saved = vm.setSttModel(provider, model)
+      pumpUntil { saved.isCompleted }
+      assertEquals(model, runBlocking { settings.current() }.sttModels[provider])
+    }
+    coVerify(exactly = 3) { approvals.clearService(provider) }
   }
 
   @Test fun fixedLevelIsAnExplicitChoice() {

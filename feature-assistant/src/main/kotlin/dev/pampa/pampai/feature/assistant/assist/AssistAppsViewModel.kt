@@ -152,21 +152,21 @@ class AssistAppsViewModel internal constructor(
     .flowOn(Dispatchers.IO)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  suspend fun revocationWarning(pkg: String): String? = try {
+    revocations.warning(pkg)
+  } catch (_: Exception) {
+    "Non è possibile leggere la spesa. La revoca annulla anche le trascrizioni in corso."
+  }
+
   fun setAppConsent(packageName: String, consent: AiAssistConsentState) {
-    runSyncAction("Non sono riuscito ad aggiornare il permesso dell'app") {
-      host.setAppConsent(packageName, consent)
+    runAsyncAction("Non sono riuscito ad aggiornare il permesso dell'app") {
+      revocations.changeAppConsent(packageName, consent)
     }
   }
 
   fun setBlocked(packageName: String, blocked: Boolean) {
-    runSyncAction("Non sono riuscito ad aggiornare il blocco dell'app") {
-      if (blocked) {
-        host.setBlocked(packageName, true)
-      } else {
-        // K7: spegnere "Blocca app" riporta sempre a NotAsked, mai ad Allowed (evita consenso silenzioso in sottofondo).
-        host.setAppConsent(packageName, AiAssistConsentState.NotAsked)
-      }
-    }
+    // K7: sbloccare riporta a «Da chiedere», mai ad Allowed.
+    setAppConsent(packageName, if (blocked) AiAssistConsentState.Denied else AiAssistConsentState.NotAsked)
   }
 
   fun setPageConsent(packageName: String, consent: AiAssistConsentState) {
