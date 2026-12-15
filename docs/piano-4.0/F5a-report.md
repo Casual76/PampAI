@@ -2,6 +2,9 @@
 
 Ramo `f12/5a-trascrizione` (da `main@5c15c529`), engine `2f13ea06` (non toccato, `git -C engine status` vuoto).
 
+> Le sezioni 1–9 documentano la prima consegna. Per il comportamento attuale, lo schema aggiornato,
+> gli esiti e i limiti residui vale la sezione **Correzioni giro 1** in fondo.
+
 ## 1. Commit
 
 | Commit | Contenuto |
@@ -245,3 +248,91 @@ dei risultati (non esportato, `grantUriPermissions`), il tipo `dataSync` sul `Sy
   due build contemporanee si sporcano le uscite di Hilt a vicenda (§ 4).
 
 Risorse: nessun emulatore o dispositivo usato.
+
+## Correzioni giro 1
+
+Base `c640bea4` sul ramo `f12/5a-trascrizione`. Engine R38 fermo a
+`2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`. Le sigle O e A distinguono i verbali Opus e Astra.
+
+### Rilievi e prove
+
+| Sigla | Correzione | Prova di regressione | Commit |
+|---|---|---|---|
+| O B-1, A B-8 | Stato piccolo in Room, testo e tempi in pagine da 128 KiB per generazione e pezzo. Scrittura con il saldo, caricamento su richiesta e ritiro con il lavoro. | `sixHoursFitCursorWindow`, `sixHoursPartialFromDiskThenCancel`, `migratesV15ToV16KeepingRows` | `50a96e6`, `cfa6237`, `3022f73` |
+| O B-2, A B-2 | Il foglio reale verifica il chiamante, legge `needsOf` prima di scartare gli extra, filtra le capacità disponibili e passa i bisogni al foglio unico. Attende la scrittura su IO e restituisce anche il no ricordato. | `notesFirstConsent`, `notesNewNeed`, `notesRemembersDenial`, `fileConsentNeedsFileHost` | `149d8cf` |
+| O B-3, A B-3 | Un solo tentativo fisico correlato a `executionId`. La prova di mancato invio prevale sul marcatore. HTTP, stato applicativo, termine e costo viaggiano insieme. Un 429 o 413 fatturato non riapre il pezzo. Un 408 o 5xx senza prova dopo l'invio passa alla regola di spesa incerta, con i pezzi precedenti leggibili. | `paidQuotaKeepsCostAndNeverRetries`, `billed413CannotSplitPaidAudio`, `serverErrorKeepsPaidPiece`, `provenNoSendBeatsMarkerEvenOnCancel` | `4e15b09`, `cfa6237`, `3022f73` |
+| O C-1, A B-4 | Classificazione di P-37 con la fatturazione effettiva. Costo comunicato prioritario, altrimenti riserva prudente se la tariffa è nota. Minimo Groq di dieci secondi. Nessun prezzo inventato per un modello mai prezzato. | `billedKeysUseActualThenEstimatedCost`, `billedParseIsNotFree`, `unknownAmountCannotSeedPriceOrCap` | `4e15b09`, `cfa6237`, `3022f73` |
+| O C-2, A B-1 | La pulizia iniziale non aspetta la conclusione del proprio avvio. Application avvia il grafo su IO a dati utilizzabili. Un primo accesso anticipato o un errore temporaneo non cristallizza l'assenza. Worker e provider riusano lo stesso registro. | `startupCleanupDoesNotFreezeTheGraph`, `hostUpgradesAfterDataStartup`, `absentHostMustRetry`, `rebootRegrantsSameResultWithoutSending` | `4e15b09`, `149d8cf`, `cfa6237`, `b200c2b` |
+| O C-3, A B-7 | Un solo drenaggio finale AAC, EOS memorizzato, cancellazione e limiti monotoni di cinque secondi senza progresso o per la fine, 110 secondi in tutto per codifica. Nessun avanzamento sintetico di un millisecondo. | `aacEndImmediateDeferredOrAbsent`, `noSyntheticTailOrDeclaredDuration` | `4e15b09`, `cfa6237` |
+| O C-4, A B-5 | La pausa fissa fornitore, modello, revisione e impronta derivata prima del foglio. Al tocco si confrontano lavoro, decisione e chiave ancora non dichiarata sotto il lucchetto delle scritture. Un sì valido risveglia anche le altre domande sulla stessa chiave. | `billingLockedToAskedKeyAndDecision`, `billingTargetSurvivesReorderAndRestart`, `billingSheetNoLetsJobRun` | `cfa6237` |
+| O C-5 | Chiusura e riapertura di Room su disco, nuovi adattatori, nuovo ospite e directory dei riscontri distinta. Nessuna riscrittura del consenso al riavvio. Righe ferme prima e dopo il marcatore e checkpoint reali fra due tagli e due invii. | `onlyRoomBeforeAndAfterDispatch`, `processKilledBetweenPiecesNoRepay`, `processKilledDuringPreparationResumes` | `cfa6237`, `3022f73` |
+| O C-6, A B-6 | La casella conferma solo la proposta mostrata. Il sì permanente nasce nella transazione di ripresa accettata dall'engine. Revoca, Dimentica e cambio di modello lo invalidano. | `lateTapCannotApproveNewQuote`, `approvalAndWakeRollBackTogether`, `modelChangeAndRevocationForgetYes`, `changingSttClearsApprovalOnEverySwitch` | `cfa6237`, `3022f73` |
+| O C-7, A C-5 | `FluidAlert` e `FluidCheckbox` distinguono preventivo noto e ignoto. Durata disponibile, spesa precedente, stima residua e valuta restano nel foglio. Il primo uso insegna il prezzo solo se il servizio lo comunica. | `knownQuoteShowsMoneyAndDuration`, `priceSheetRememberAppliesToModel`, `priceSheetShowsChoicesAndAnswers` | `cfa6237` |
+| O C-8, A B-9 | Seguiti senza dipendenze da timer lunghi o rete. Nome separato per risveglio, scadenza e rete, pacchetto del lavoro, attesa dell'Operation e retry sugli errori. Riconciliazione periodica indipendente. | `wakeBypassesDelayedAndOfflineWork`, `offlineDoesNotDelayLocalWork`, `workerRetriesFailedReread`, `workerRunsHostUntilDone` | `4e15b09`, `cfa6237` |
+| A C-1 | Intervalli monotoni delimitati dagli eventi di accensione e spegnimento, totale persistente, timer sul residuo. Verifica delle pubblicazioni effettive a 59, 60 e 61 minuti di schermo. | `screenTimeCountsOnlyWhileOn`, `p14OneNoticeAfterHourOfScreen`, `p6PriceRefusedZeroSpendNoNotice` | `4e15b09`, `cfa6237` |
+| A C-2 | Avviso persistente per decisione, riscontro di pubblicazione separato dal flag del ponte e recupero dopo il permesso. Indietro conserva la pausa. Anche URI, tetto e addebito di un altro lavoro hanno un testo utile. Ritiro dopo il commit anche con risposta da Notes. | `noticeRecoversAndEndsWithPause`, `backClosesWithoutAnswering`, `approvalAndWakeRollBackTogether` | `4e15b09`, `cfa6237`, `b200c2b` |
+| A C-3 | Il lavoro periodico senza vincolo di rete visita anche i lavori finiti. A sette giorni spariscono contenuto e riferimenti, a trenta la ricevuta. I saldi restano nel registro. | `periodicSweepRetiresLastResult`, `p17ExpiryCountsFromLastProgress` | `4e15b09`, `149d8cf`, `cfa6237` |
+| A C-4 | Nella transazione valgono generazione, stato, tentativo corrente e termine precedente. Ripetizione ammessa solo per la stessa prenotazione aperta. Un pezzo saldato oltre il termine resta senza proroga. | `oldDeadlineWinsAtCommit`, `cannotReopenSettledAttempt`, `wrongGenerationCannotReserve` | `50a96e6`, `cfa6237` |
+| A C-6 | Le impostazioni mostrano numero e spesa prima della revoca. Il coordinatore su IO ritira anche i parziali, controlla il rilascio, cancella il sì e lascia al ponte il saldo tardivo. Room senza deroga al filo principale. | `warnBeforeStoppingTranscription`, `settingsRetirePartialAndKeepLateCharge`, `unblockAppReturnsToNotAskedBlocksBackground` | `3022f73` |
+| A C-7 | PampAI produce un URI opaco per app, lavoro e decisione. L'Activity richiede il permesso di firma, verifica lo scope e rifiuta indirizzi vecchi o ambigui. Il PendingIntent è esplicito e immutabile. | `confirmUriParsedStrictly`, `confirmAddressOpensTheSheet`, `foreignAddressShowsNothing` | `4e15b09`, `cfa6237` |
+| A C-8 | Controllo di contenitore, durata e campioni. La coda finale misurata può correggere l'intestazione entro due secondi. Prima di inviare o dividere un pezzo si controllano peso e SHA-256. | `noSyntheticTailOrDeclaredDuration`, `corruptPieceNeverReachesProvider`, `missingPieceAfterReleaseStopsBeforeCloud` | `4e15b09`, `3022f73` |
+| A C-9 | `language_unsupported` rimane distinto. Addebito nullo, zero e stima hanno significati distinti nel registro. Il massimo delle ultime cinque tariffe attestate su successi alimenta la stima. | `languageRefusalKept`, `observedPriceFromChargedPiecesOnly`, `billedKeysUseActualThenEstimatedCost`, `billed413CannotSplitPaidAudio` | `4e15b09`, `cfa6237`, `3022f73` |
+
+### Room e indicazioni per Notes
+
+Lo schema resta **v16** con `AutoMigration(15, 16)`. Hash esportato `9c29d339af990b7858b60f145c1d2819`.
+Il confronto dei JSON conserva tutte le 32 entità della v15, con 39 in totale. Restano le sei aggiunte del § 2.3 con le variazioni seguenti.
+
+- `assist_transcribe_pieces` aggiunge la chiave composta da pacchetto, lavoro, creazione, indice del pezzo e pagina. Ogni blocco contiene al più 131.072 byte. Le pagine non entrano nella lettura dei soli stati.
+- `assist_transcribe_jobs` contiene il contatore dei segmenti. Il corpo conserva i metadati e, durante la domanda di fatturazione, il riferimento alla chiave. Per l'impronta si usa solo il derivato già previsto per lo stato delle chiavi.
+- `assist_transcribe_spend` distingue le osservazioni valide con `tariffSample` e le cerca per servizio, modello e data. Se `chargedMicros` è nullo su un successo, la stima è in `reservedMicros`. In assenza di tariffa il prezzo rimane ignoto. La spesa stimata non diventa un'osservazione.
+- `assist_model_approvals` memorizza anche la revisione del consenso. L'indice dei risultati, lo stato delle chiavi e i tetti mantengono lo schema del § 2.3.
+- La migrazione verifica anche rami fratelli, allegato e una stringa palesemente fittizia. La copia preventiva rimane alla v15.
+
+Notes deve usare il `confirmUri` restituito dal ponte, senza costruirlo dal solo ID. La forma è
+`pampai://transcribe/confirm/<pacchetto>/<lavoro>/<decisione>`. Il permesso di firma
+`<applicationId di PampAI>.permission.TRANSCRIPTION`, già previsto per il campanello, protegge anche l'Activity.
+Nessun nuovo `uses-permission` in PampAI. Verificare insieme a Notes la dichiarazione della variante, la firma e l'ordine di installazione.
+
+### Note dei revisori e limiti
+
+- O N-1, N-4, N-6, N-7, N-8 e N-10…N-12, A N-1 e N-2. Allineati il filtro dei gratuiti nel deposito, la query limitata per le osservazioni, i canali distinti (MIN in primo piano e DEFAULT silenzioso per le scelte), i collegamenti, Fluid, i commenti, la coda vera di P-36.5 e le righe della migrazione. La prova della scadenza verifica un lavoro ancora vivo al giorno 8, il nuovo termine e il contenuto mancante alla scadenza esatta.
+- O N-2 e N-3. Restano da misurare sul Tab il ricampionamento, il ritardo iniziale AAC, i file VBR e i tempi della divisione dopo 413. Il ponte R38 chiama `split` sotto il monitor in `AiAssistTranscribeHost.kt:1283–1294`. La codifica ha un termine e può ancora ritardare una lettura di stato durante il taglio.
+- O N-5 e A N-4. La scelta sul periodo del tetto dell'app e sul contatore AI-06 rimane di prodotto per la .5b. La spesa resta separata da `usage_events`. P-40, impostazioni specifiche e nano restano fuori da questa fase.
+- O N-9 e A N-3. Mancano la coppia di APK firmata, Binder tra processi, riavvio Android, tempo massimo reale del primo piano e prove cloud. Nessun dispositivo, emulatore o servizio a pagamento usato. Le prove di arresto isolano i riscontri dell'engine in una directory nuova e riaprono il database nello stesso processo JVM.
+- Il tempo interattivo riparte dal totale osservato. Senza osservatore vivo Android non fornisce qui lo storico degli intervalli e il contatore non accredita il tempo ignoto. Doze può ritardare l'esecuzione di WorkManager. Se manca un pezzo dopo il rilascio dell'URI, non si riapre il file di Notes senza permesso. Il ponte riceve un diniego locale prima della rete. Per un file senza durata verificabile il preparatore risponde `audio_unreadable`.
+- R38 non esporta il servizio in `key_billing` (`AiAssistTranscribeHost.kt:297–298,519`). PampAI conserva con la pausa la selezione ricavata dall'offerta del ponte. Conviene esporla direttamente nell'engine. Il metodo `confirmUri` è già ridefinibile. La riserva di un'ora è prevista da P-36 § 4. Entrambi i chiarimenti sostituiscono le osservazioni del § 7.
+- Per gli errori con addebito positivo dimostrato R38 contabilizza e chiude il lavoro (`AiAssistTranscribeHost.kt:1576–1585`). Non ripete il pezzo. La pausa di P-36 § 5 si applica al 5xx con esito economico incerto. Con sole alternative a parole resta da chiarire il comportamento di `continue_without_words` descritto al § 7. Con un servizio a segmenti la prova è `p7ContinueUsesOfferedSegments` (`b200c2b`, `e3cf737`).
+
+### Verifiche del giro 1
+
+Tutti i lotti sono passati da `gradle-slots` nella cartella di build `/home/builder/pampai-build/f5a` con
+`--no-daemon --no-watch-fs --max-workers=2`. I conteggi dei lotti mirati sono parziali.
+
+| Lotto | Esito e intervento |
+|---|---|
+| `f5a-g1-rosso` | Prima delle correzioni, 12 fallimenti su 75 in core e 3 su 25 in app. Riprodotti tra gli altri quota fatturata, 5xx, chiavi fatturate, scadenza, dimensione della riga, caricamento tardivo e consenso. Le ulteriori prove, fra cui il drenaggio AAC estratto dal codec, sono state aggiunte durante l'implementazione e non tutte hanno un'esecuzione rossa separata. |
+| `f5a-g1-dati` | Ticket scaduto al riavvio del server durante la coda. Nessuna seconda build simultanea. |
+| `f5a-g1-dati2` | 57/58 verdi. `migratesV15ToV16KeepingRows` ha confrontato il nuovo database con l'asset v16 copiato prima dell'esportazione KSP. Verificati i due hash differenti. Nel lotto successivo la copia aggiornata ha superato la migrazione. |
+| `f5a-g1-integrazione` | 87/87 verdi in core. Errore di compilazione in feature per l'accesso diretto a Room, che la feature non ha nel classpath. Spostata l'operazione in `TranscribeModelApprovals` in core. L'app dipendente non è stata provata in questo lotto. |
+| `f5a-g1-integrazione2` | Core 95/95, feature 7/7, app 24/25. `backClosesWithoutAnswering` usava `Dialog.cancel()` sul dialogo Compose. La prova ora invia Indietro al dispatcher del dialogo. |
+| `f5a-g1-fogli` | App 5/5, feature 6/6, core 17/18. La nuova prova del passaggio a Mistral ha trovato `word` nonostante il contratto a segmenti. Il finto restituisce parole aggiuntive. PampAI ora limita la precisione dichiarata al minimo fra tempi effettivi e tempi concordati (`e3cf737`). |
+| `f5a-g1-finale` | Prima esecuzione completa a XML svuotati, dopo 64 min 6 s di coda. Core 1.385/1.385, app 153/153, feature 765/766, lint senza errori, assemble e dex verdi. Unico errore in `CropOnlyTest.cropDialogCancelConfirmWorksInModalRoot`, alla conferma «Annulla modifiche», come nella prima consegna. L'editor mostra il comando prima di abilitarlo (`FluidImageEditor.kt:336`). In `f75dca5` ho corretto la sincronizzazione della prova fuori dalla .5a. La prova attende il comando abilitato e la comparsa del foglio, verifica anche il ripristino abilitato dopo la rotazione e conserva tutte le asserzioni di scarto. Il codice del ritaglio è invariato. |
+| `f5a-g1-finale2` | **PASS** sul codice `f75dca5`. Nuovo svuotamento verificato delle tre cartelle XML. Tutti i sei task con `--rerun` e `--continue`. Dopo 26 min 23 s di coda, Gradle ha concluso in 10 min 13 s. Slot rilasciato. |
+
+### Esito finale
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+|---|---:|---:|---:|---:|---:|
+| `core-assistant` | 169 | 1.385 | 0 | 0 | 0 |
+| `feature-assistant` | 108 | 766 | 0 | 0 | 0 |
+| `app` | 21 | 153 | 0 | 0 | 0 |
+| **Totale** | **298** | **2.304** | **0** | **0** | **0** |
+
+- `PromptTokenBudgetTest` 2/2, `StrictToolExecutionTest` 5/5, `CropOnlyTest` 2/2 e `AssistGateActivityTest` 20/20.
+- `:app:lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `:app:assembleDebug` superato. APK di debug, senza prova di interoperabilità fra APK con firma Pampa.
+- `:app:verificaMetodiDexDebug` superato. Massimo complessivo 28.949 unità su 60.000. Massimo di PampAI 11.453 su 20.000 in `PampaiDatabase_Impl…onValidateSchema`.
+- `git diff --check origin/main..HEAD` vuoto. Sottomodulo invariato. Nessuna risorsa di prova da restituire.
+
+**Chiusi** O B-1…B-3 e C-1…C-8, A B-1…B-9 e C-1…C-9. Nessun bloccante o «da correggere» aperto.
+Le verifiche su hardware, il coordinamento con Notes e le decisioni di prodotto ancora da prendere sono elencati sopra.
