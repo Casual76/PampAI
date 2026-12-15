@@ -133,7 +133,7 @@ object SafeSourceUri {
 
     val decodedParts = listOfNotNull(uri.authority, uri.path, uri.query, uri.fragment)
     if (decodedParts.any { CONTROL_CHARS.containsMatchIn(it) }) return null
-    return uri
+    return uri.normalizeScheme()
   }
 
   private fun hasValidPort(encodedAuthority: String, parsedPort: Int): Boolean {
@@ -152,5 +152,8 @@ object SafeSourceUri {
     return port in 1..65_535 && parsedPort == port
   }
 
-  private fun format(value: Double): String = String.format(Locale.ROOT, "%.6f", value)
+  private fun format(value: Double): String {
+    val clean = if (value == 0.0) 0.0 else value
+    return String.format(Locale.ROOT, "%.6f", clean)
+  }
 }

@@ -22,7 +22,9 @@ internal fun AnswerEvidence(
 ) {
   val shown = remember(sources, locked) { AnswerSources.isolate(sources, external = false, locked = locked) }
   shown.place?.let { AnswerMapPostcard(it, height = if (compact) AnswerMapCompactHeight else AnswerMapHeight) }
-  ToolResultCards(receipts, shown.apps)
-  val covered = remember(receipts, shown) { receipts.filter { receiptVisible(it, shown.apps) }.mapTo(HashSet()) { it.toolName } }
+  if (!locked) ToolResultCards(receipts, shown.apps)
+  val covered = remember(receipts, shown, locked) {
+    if (locked) emptySet() else receipts.filter { receiptVisible(it, shown.apps) }.mapTo(HashSet()) { it.toolName }
+  }
   AnswerSourcesRow(shown, covered)
 }

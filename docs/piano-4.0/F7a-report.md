@@ -245,8 +245,20 @@ La descrizione di `posizione` e quella degli altri strumenti sono invariate.
 - `engine.properties`, `settings.gradle`.
 
 ### Prove nuove
-- core: `AnswerSourcesTest` (14), `SafeSourceUriTest` (6), `WebSourceResolverTest` (8), `ReceiptActionsOpenTest` (13),
-  `AnswerSourcesPersistenceTest` (4), `PosizioneToolTest` (4);
-- feature: `AnswerSourcesUiTest` (7), `AnswerMapPostcardTest` (4), `SessionCardStepsTest` (4), fixture
+- core: `AnswerSourcesTest` (16), `SafeSourceUriTest` (7), `WebSourceResolverTest` (11), `ReceiptActionsOpenTest` (15),
+  `AnswerSourcesPersistenceTest` (4), `PosizioneToolTest` (4), `ForceWebSearchTest` (+1), `RuntimeBudgetIntegrationTest` (+1);
+- feature: `AnswerSourcesUiTest` (9), `AnswerMapPostcardTest` (4), `SessionCardStepsTest` (4), fixture
   `AnswerSourcesFixture.kt`;
 - app: `CopioneFontiTest` (7, in `testDebug`), `EngineModulesAlignmentTest` (3).
+
+## 6. Chiusura verifica Giro 1 (`F7a-verifica1-neon.md`)
+- **B-1 (`AnswerSources.kt`, `WebSourceResolver.kt`):** `isGroundingRedirect` ora richiede `host == vertexaisearch.cloud.google.com` (nessun `||` sul solo percorso, predicato `isRedirect` iniettabile per i test locali); `titleDomain` accetta solo domini ben formati (`DOMAIN_LIKE`) ripiegando su «Ricerca Google» per i titoli liberi.
+- **B-2 (`ReceiptActions.kt`):** `openSource` e `openPlace` ricontrollano sempre `appPackage in registry.catalog.value.connectedPackages` contro il catalogo vivo verificato per firma.
+- **B-3 (`AssistantEngine.kt`, `DispatchAudit.kt`, `RuntimeBudgetCoordinator.kt`):** riabilitato `webSearchViaProvider` su Groq con `modelPolicy != null` ammettendo `GroqProvider.SEARCH_MODEL` **solo** quando `webSearch == true` sullo stesso `ProviderId.GROQ` (sbloccati Groq `P-41` in chat/pop-up e copione `fonti` offline).
+- **C-1 (`AnswerEvidence.kt`):** con `locked = true` soppresse anche `ToolResultCards` (nessuna ricevuta di app o locale su blocco schermo).
+- **C-2 (`WebSourceResolver.kt`, `WebTools.kt`):** risoluzione interamente su `Dispatchers.IO`, tempo residuo passato a `connectTimeout`/`readTimeout`/`PinnedSslSocketFactory` con chiusura del socket TCP pendente su cancellazione, rilevamento cicli `visited`, tetto `MAX_LENGTH` su `Location` e arresto su downgrade HTTPS→HTTP previa verifica SSRF.
+- **C-3 (`ReceiptActions.kt`):** `openVerified` tenta tutti i candidati URI in ordine prima di ripiegare sul lanciatore.
+- **C-4 (`SafeSourceUri.kt`, `AnswerSources.kt`):** `uri.normalizeScheme()` sui link validati e normalizzazione di `-0.0` in `geoUri` e `round5`.
+- **C-5 (`AnswerSourcesRow.kt`):** eliminato sottotitolo duplicato quando `app.title == null`, azzerato `notice` alla chiusura del foglio e mostrata la pillola «Fonti · N» anche quando una sola app ha più indirizzi distinti.
+- **N-2 (`app/build.gradle`):** aggiunto `lint { disable 'LogNotTimber' }` per azzerare i 28 warning transitivi di MapLibre/Timber.
+- **N-3 (`PampaiToolContext.kt`):** `answerSources` applica l'isolamento `locked = locked || untrustedInput` anche sulle condivisioni non confermate.

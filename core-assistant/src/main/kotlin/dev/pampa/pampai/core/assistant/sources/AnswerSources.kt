@@ -106,7 +106,6 @@ object AnswerSources {
   const val CALENDAR_EVENTS_PREFIX: String = "content://com.android.calendar/events/"
 
   private const val GROUNDING_HOST = "vertexaisearch.cloud.google.com"
-  private const val GROUNDING_PATH = "/grounding-api-redirect/"
   private const val GOOGLE_SEARCH = "Ricerca Google"
   private val CONTROL = Regex("[\\p{Cc}\\p{Cf}]")
   private val SPACES = Regex("\\s+")
@@ -119,11 +118,10 @@ object AnswerSources {
     return if (flat.length <= max) flat else flat.take(max - 1).trimEnd() + "…"
   }
 
-  /** Vero per un rinvio del grounding di Gemini (`vertexaisearch.cloud.google.com` o `/grounding-api-redirect/…`). */
+  /** Vero per un rinvio del grounding di Gemini (`vertexaisearch.cloud.google.com`). */
   fun isGroundingRedirect(url: String?): Boolean {
     val uri = SafeSourceUri.web(url) ?: return false
-    val host = uri.host?.lowercase(Locale.ROOT).orEmpty()
-    return host == GROUNDING_HOST || uri.path.orEmpty().startsWith(GROUNDING_PATH)
+    return uri.host?.lowercase(Locale.ROOT) == GROUNDING_HOST
   }
 
   /** Una fonte web valida (`http`/`https`, senza credenziali o caratteri di controllo, <= 2.048 car.), o `null`. */
@@ -282,7 +280,7 @@ object AnswerSources {
   private fun titleDomain(title: String?): String? {
     val candidate = title?.lowercase(Locale.ROOT)?.trim()?.removePrefix("www.") ?: return null
     if (candidate.contains(GROUNDING_HOST)) return null
-    return if (DOMAIN_LIKE.matches(candidate)) candidate else clean(title, MAX_LABEL)
+    return candidate.takeIf { DOMAIN_LIKE.matches(it) }
   }
 
   private fun coordinatesOf(obj: JsonObject?): Pair<Double, Double>? {
@@ -306,7 +304,10 @@ object AnswerSources {
     return lat to lon
   }
 
-  private fun round5(value: Double): Double = (value * 100_000.0).roundToLong() / 100_000.0
+  private fun round5(value: Double): Double {
+    val rounded = (value * 100_000.0).roundToLong() / 100_000.0
+    return if (rounded == 0.0) 0.0 else rounded
+  }
 }
 
 /**

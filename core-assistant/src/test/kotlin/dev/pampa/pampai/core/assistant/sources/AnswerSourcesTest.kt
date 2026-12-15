@@ -52,7 +52,7 @@ class AnswerSourcesTest {
       listOf(
         Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/prova-f7a", "ansa.it"),
         Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/altra", "www.Wikipedia.org"),
-        Citation("https://esempio.invalid/grounding-api-redirect/terza", "vertexaisearch.cloud.google.com"),
+        Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/terza", "vertexaisearch.cloud.google.com"),
       ),
       AnswerSources.PROVIDER_GEMINI,
     )
@@ -61,6 +61,27 @@ class AnswerSourcesTest {
     assertTrue("mai il dominio del rinvio", gemini.none { "vertexaisearch" in it.domain || "vertexaisearch" in it.title })
     assertTrue(AnswerSourceSet(web = gemini).googleGrounded)
     assertFalse(AnswerSourceSet(web = AnswerSources.fromCitations(listOf(Citation("https://a.invalid/")), "groq")).googleGrounded)
+  }
+
+  @Test
+  fun thirdPartyRedirectPathIsNotGrounding() {
+    val spoof = AnswerSources.web("https://esempio.invalid/grounding-api-redirect/x", "poste.it", null, "duckduckgo")!!
+    assertFalse(spoof.isGroundingRedirect)
+    assertEquals("esempio.invalid", spoof.domain)
+    assertFalse(AnswerSourceSet(web = listOf(spoof)).googleGrounded)
+  }
+
+  @Test
+  fun nonDomainGeminiTitleFallsBackToGoogle() {
+    val src = AnswerSources.web(
+      "https://vertexaisearch.cloud.google.com/grounding-api-redirect/art",
+      "Firenze - Wikipedia (voce libera)",
+      null,
+      AnswerSources.PROVIDER_GEMINI,
+    )!!
+    assertTrue(src.isGroundingRedirect)
+    assertEquals("Ricerca Google", src.domain)
+    assertEquals("Firenze - Wikipedia (voce libera)", src.title)
   }
 
   @Test

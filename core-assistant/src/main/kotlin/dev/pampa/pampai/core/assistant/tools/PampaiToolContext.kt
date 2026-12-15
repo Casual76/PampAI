@@ -150,7 +150,7 @@ class PampaiToolContext(
     get() = dev.pampa.pampai.core.assistant.sources.AnswerSources.isolate(
       sources.snapshot(),
       external = fromExternalApp || surface == Surface.ASSIST,
-      locked = locked,
+      locked = locked || untrustedInput,
     )
 
   /** Gli avvisi della memoria prodotti dagli strumenti in questo turno (`ricorda`). */

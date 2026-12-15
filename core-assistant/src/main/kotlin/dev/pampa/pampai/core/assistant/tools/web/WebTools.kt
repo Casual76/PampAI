@@ -385,12 +385,22 @@ internal object SafeFetch {
    * - su HTTP si collega all'IP letterale con l'intestazione `Host` dell'host originale;
    * - su HTTPS mantiene l'URL originale (SNI e verifica del certificato) e vincola il socket con [PinnedSslSocketFactory].
    */
-  internal fun openPinnedConnection(parsed: URL, pinned: InetAddress?): HttpURLConnection {
+  internal fun openPinnedConnection(
+    parsed: URL,
+    pinned: InetAddress?,
+    connectTimeoutMillis: Int = TIMEOUT_MILLIS,
+    onPendingSocket: ((Socket?) -> Unit)? = null,
+  ): HttpURLConnection {
     if (pinned == null) return parsed.openConnection() as HttpURLConnection
     val isHttps = parsed.protocol.equals("https", ignoreCase = true)
     if (isHttps) {
       val conn = parsed.openConnection() as HttpsURLConnection
-      conn.sslSocketFactory = PinnedSslSocketFactory(parsed.host, pinned)
+      conn.sslSocketFactory = PinnedSslSocketFactory(
+        expectedHost = parsed.host,
+        pinned = pinned,
+        connectTimeoutMillis = connectTimeoutMillis.coerceAtLeast(1),
+        onPendingSocket = onPendingSocket,
+      )
       return conn
     }
     val ipLiteral = pinned.hostAddress.orEmpty().substringBefore('%').let { if (pinned is Inet6Address) "[$it]" else it }
@@ -408,6 +418,8 @@ internal object SafeFetch {
   private class PinnedSslSocketFactory(
     private val expectedHost: String,
     private val pinned: InetAddress,
+    private val connectTimeoutMillis: Int = TIMEOUT_MILLIS,
+    private val onPendingSocket: ((Socket?) -> Unit)? = null,
     private val delegate: SSLSocketFactory = getDefault() as SSLSocketFactory,
   ) : SSLSocketFactory() {
     override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
@@ -428,13 +440,16 @@ internal object SafeFetch {
 
     private fun createPinned(port: Int, localAddr: InetAddress? = null, localPort: Int = 0): Socket {
       val raw = Socket()
+      onPendingSocket?.invoke(raw)
       try {
         if (localAddr != null) raw.bind(InetSocketAddress(localAddr, localPort))
-        raw.connect(InetSocketAddress(pinned, port), TIMEOUT_MILLIS)
+        raw.connect(InetSocketAddress(pinned, port), connectTimeoutMillis)
         return delegate.createSocket(raw, expectedHost, port, true)
       } catch (t: Throwable) {
         runCatching { raw.close() }
         throw t
+      } finally {
+        onPendingSocket?.invoke(null)
       }
     }
   }

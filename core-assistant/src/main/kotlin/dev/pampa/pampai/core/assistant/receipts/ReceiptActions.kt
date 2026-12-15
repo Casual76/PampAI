@@ -114,7 +114,8 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
     AnswerSources.SYSTEM_CLOCK -> launch(Intent(AlarmClock.ACTION_SHOW_TIMERS))
     AnswerSources.SYSTEM_FLUIDIFY ->
       context.packageManager.getLaunchIntentForPackage(FluidifyClient.PACKAGE)?.let { launch(it) } ?: "Fluidify non installata"
-    null -> source.appPackage?.takeIf(SafeSourceUri::isPackageName)
+    null -> source.appPackage
+      ?.takeIf { SafeSourceUri.isPackageName(it) && it in registry.catalog.value.connectedPackages }
       ?.let { verified -> openVerified(verified, listOfNotNull(source.uri)) }
       ?: "Apertura non disponibile per questa fonte"
     else -> "Apertura non disponibile per questa fonte"
@@ -126,7 +127,8 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
    */
   fun openPlace(place: PlacePin): String {
     if (!SafeSourceUri.validCoordinates(place.lat, place.lon)) return "Luogo non valido"
-    val verified = place.appPackage?.takeIf(SafeSourceUri::isPackageName)
+    val verified = place.appPackage
+      ?.takeIf { SafeSourceUri.isPackageName(it) && it in registry.catalog.value.connectedPackages }
     if (verified != null) {
       SafeSourceUri.deepLinkIntent(place.openUri, verified)?.let { start(it, "Luogo aperto") }?.let { return it }
     }
@@ -149,9 +151,9 @@ class ReceiptActions @Inject constructor(@ApplicationContext private val context
    * lo regge, l'app stessa (`getLaunchIntentForPackage`); altrimenti un messaggio, mai un crash.
    */
   private fun openVerified(verified: String, candidates: List<String>): String {
-    candidates.firstNotNullOfOrNull { SafeSourceUri.deepLinkIntent(it, verified) }
-      ?.let { start(it, "App sorgente aperta") }
-      ?.let { return it }
+    for (candidate in candidates) {
+      SafeSourceUri.deepLinkIntent(candidate, verified)?.let { start(it, "App sorgente aperta") }?.let { return it }
+    }
     val launcher = runCatching { context.packageManager.getLaunchIntentForPackage(verified) }.getOrNull()
       ?: return "App non disponibile su questo telefono"
     return start(launcher, "App sorgente aperta") ?: "Nessuna app disponibile per aprire il risultato"

@@ -802,9 +802,10 @@ class AssistantEngine @Inject constructor(
       permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
       connectedPackages = { catalog.connectedPackages },
       temporary = stored?.temporary == true || request.temporary,
-      // F12.pampai.20b: il kill switch remoto vince sempre; poi la preferenza «Ricerca sul web del servizio».
-      webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && pampaiSettings.current().webSearchViaProvider &&
-        (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
+      // F12.pampai.20b + F12.pampai.7a (P-41): il kill switch remoto vince sempre, poi la preferenza «Ricerca sul web del
+      // servizio». Su Groq `browser_search` usa `GroqProvider.SEARCH_MODEL` (ammesso da DispatchAudit e RuntimeBudgetCoordinator
+      // solo per `webSearch = true` sullo stesso provider).
+      webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && pampaiSettings.current().webSearchViaProvider,
       variant = variant,
       userQuestion = run.question,
       locked = run.locked,

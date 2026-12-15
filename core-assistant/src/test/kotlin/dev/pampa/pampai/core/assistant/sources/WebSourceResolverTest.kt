@@ -43,8 +43,13 @@ class WebSourceResolverTest {
     InetAddress.getLoopbackAddress()
   }
 
-  private fun resolver(guard: suspend (String) -> InetAddress? = localOnly, timeout: Long = 5_000L) =
-    WebSourceResolver(guard, timeout, WebSourceResolver.MAX_HOPS)
+  private val localRedirect: (String) -> Boolean = { URI(it).path.orEmpty().startsWith("/grounding-api-redirect/") }
+
+  private fun resolver(
+    guard: suspend (String) -> InetAddress? = localOnly,
+    timeout: Long = 5_000L,
+    isRedirect: (String) -> Boolean = localRedirect,
+  ) = WebSourceResolver(guard, timeout, WebSourceResolver.MAX_HOPS, isRedirect)
 
   private fun redirect(path: String, to: String) = server.handle(path) { request, response ->
     methods += "${request.method} $path"
@@ -95,8 +100,36 @@ class WebSourceResolverTest {
     server.handle("/grounding-api-redirect/d") { _, response -> calls.incrementAndGet(); response.begin(302, mapOf("Location" to "/x"), 0) }
     val start = "${server.base}/grounding-api-redirect/d"
     // La guardia vera (SafeFetch.resolveAndCheck): 127.0.0.1 e' il telefono stesso, non si tocca.
-    assertEquals(start, WebSourceResolver().resolve(start))
+    val withRealGuard = WebSourceResolver({ SafeFetch.resolveAndCheck(it) }, WebSourceResolver.TIMEOUT_MILLIS, WebSourceResolver.MAX_HOPS, localRedirect)
+    assertEquals(start, withRealGuard.resolve(start))
     assertEquals("nessuna connessione verso il telefono", 0, calls.get())
+  }
+
+  @Test
+  fun thirdPartyRedirectPathNeverProbes() = runBlocking {
+    val calls = AtomicInteger()
+    server.handle("/grounding-api-redirect/spoof") { _, response -> calls.incrementAndGet(); response.begin(302, mapOf("Location" to "/x"), 0) }
+    val start = "${server.base}/grounding-api-redirect/spoof"
+    // Il costruttore di produzione segue solo `vertexaisearch.cloud.google.com`: mai probing HTTP su host terzi.
+    assertEquals(start, WebSourceResolver().resolve(start))
+    assertEquals(0, calls.get())
+  }
+
+  @Test
+  fun redirectCycleStopsEarly() = runBlocking {
+    redirect("/grounding-api-redirect/loop", "/b")
+    redirect("/b", "/grounding-api-redirect/loop")
+    val start = "${server.base}/grounding-api-redirect/loop"
+    assertEquals(start, resolver().resolve(start))
+    assertEquals("esce al primo ritorno senza consumare 6 hop", 2, methods.size)
+  }
+
+  @Test
+  fun oversizedLocationHeaderIsRefused() = runBlocking {
+    redirect("/grounding-api-redirect/big", "${server.base}/" + "a".repeat(SafeSourceUri.MAX_LENGTH + 10))
+    val start = "${server.base}/grounding-api-redirect/big"
+    assertEquals(start, resolver().resolve(start))
+    assertEquals(1, methods.size)
   }
 
   @Test

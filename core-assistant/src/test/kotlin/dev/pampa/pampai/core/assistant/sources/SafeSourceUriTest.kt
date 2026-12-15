@@ -116,4 +116,11 @@ class SafeSourceUriTest {
     assertEquals(Intent.ACTION_VIEW, intent.action)
     assertTrue(intent.dataString!!.startsWith("geo:43.769600,11.255800"))
   }
+
+  @Test
+  fun schemesNormalizeAndMinusZeroIsClean() {
+    assertEquals("fluidweather://open/daily", SafeSourceUri.deepLink("FluidWeather://open/daily", pkg).toString())
+    assertEquals("https://esempio.invalid/a", SafeSourceUri.web("HTTPS://esempio.invalid/a").toString())
+    assertEquals("geo:0.000000,11.255800?q=0.000000,11.255800", SafeSourceUri.geoUri(-0.0, 11.2558))
+  }
 }

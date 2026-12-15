@@ -69,9 +69,12 @@ internal object AnswerSourceTexts {
 internal fun answerAppPills(sources: AnswerSourceSet, coveredTools: Set<String>): List<AppSourceRef> =
   sources.apps.filter { it.toolName !in coveredTools }.distinctBy { it.appPackage ?: it.system }
 
-/** Vero se sotto la risposta serve la pillola «Fonti · N»: ci sono pagine web, o piu' app di quante pillole stanno. */
-internal fun answerSourcesPill(sources: AnswerSourceSet, coveredTools: Set<String>): Boolean =
-  sources.web.isNotEmpty() || answerAppPills(sources, coveredTools).size > AnswerSourceTexts.MAX_APP_PILLS
+/** Vero se sotto la risposta serve la pillola «Fonti · N»: ci sono pagine web, piu' app di quante pillole stanno o piu' link per una stessa app. */
+internal fun answerSourcesPill(sources: AnswerSourceSet, coveredTools: Set<String>): Boolean {
+  val visibleApps = sources.apps.filter { it.toolName !in coveredTools }
+  val pills = answerAppPills(sources, coveredTools)
+  return sources.web.isNotEmpty() || pills.size > AnswerSourceTexts.MAX_APP_PILLS || visibleApps.size > pills.size
+}
 
 /** Il glifo Fluid di una fonte d'app, quando l'icona vera non c'e'. */
 internal fun appSourceGlyph(source: AppSourceRef): ImageVector = when (source.system) {
@@ -146,6 +149,7 @@ internal fun AnswerSourcesSheet(sources: AnswerSourceSet, visible: Boolean, onDi
     job?.cancel()
     job = null
     resolving = null
+    notice = null
     onDismiss()
   }
   DisposableEffect(Unit) { onDispose { job?.cancel() } }
@@ -165,9 +169,10 @@ internal fun AnswerSourcesSheet(sources: AnswerSourceSet, visible: Boolean, onDi
         FluidListGroup(glass = true) {
           sources.apps.forEachIndexed { index, app ->
             if (index > 0) FluidListDivider()
+            val rowTitle = app.title ?: app.appLabel
             FluidListRow(
-              title = app.title ?: app.appLabel,
-              subtitle = app.appLabel,
+              title = rowTitle,
+              subtitle = app.appLabel.takeIf { it != rowTitle },
               leading = { AnswerSourceIcon(app.appPackage, appSourceGlyph(app)) },
               onClick = { scope.launch { notice = openSafely { opener.app(app) } } },
               modifier = Modifier.testTag(ANSWER_SOURCE_ROW_TAG),

@@ -203,6 +203,43 @@ class AnswerSourcesUiTest {
   }
 
   @Test
+  fun lockedHidesReceiptsToo() {
+    val appRead = ToolReceipt(
+      "op-meteo", "meteo_oggi", "",
+      ToolResultDetails(ToolOutcome.COMPLETED, data = Json.parseToJsonElement("""{"title":"Meteo Firenze"}""").jsonObject), 0,
+    )
+    host { AnswerEvidence(listOf(receipt, appRead), AnswerSourcesFixture.all, locked = true) }
+    rule.onNodeWithTag(ANSWER_MAP_TAG, useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText("Playlist finta", useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithText("Meteo Firenze", useUnmergedTree = true).assertDoesNotExist()
+    assertEquals(0, count(ANSWER_SOURCE_APP_TAG))
+    rule.onNodeWithText(AnswerSourceTexts.pill(2), useUnmergedTree = true).assertExists()
+  }
+
+  @Test
+  fun sheetDedupsAppLabelAndClearsNotice() {
+    val first = dev.pampa.pampai.core.assistant.sources.AppSourceRef(
+      "dev.pampa.fluidweather", "Meteo di prova", title = null, uri = "fluidweather://oggi", toolName = "meteo_oggi",
+    )
+    val second = first.copy(title = "Domani", uri = "fluidweather://domani")
+    val twoUris = AnswerSourceSet(apps = listOf(first, second))
+    host { AnswerSourcesRow(twoUris, emptySet()) }
+    rule.onNodeWithText(AnswerSourceTexts.pill(2), useUnmergedTree = true).assertExists().performClick()
+    rule.waitForIdle()
+    // `first` ha title=null: mostra «Meteo di prova» una volta sola (1 pillola + 1 titolo riga 1 + 1 sottotitolo riga 2 = 3, mai 4).
+    assertEquals(3, rule.onAllNodes(hasText("Meteo di prova"), useUnmergedTree = true).fetchSemanticsNodes().size)
+    rule.onNodeWithText("Domani", useUnmergedTree = true).performClick()
+    rule.waitUntil(5_000) { opener.apps.isNotEmpty() }
+    rule.onNodeWithText("App aperta", useUnmergedTree = true).assertExists()
+    // Chiudendo e riaprendo il foglio il messaggio dell'apertura precedente sparisce.
+    rule.runOnUiThread { rule.activity.onBackPressedDispatcher.onBackPressed() }
+    rule.waitForIdle()
+    rule.onNodeWithTag(ANSWER_SOURCES_PILL_TAG, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("App aperta", useUnmergedTree = true).assertDoesNotExist()
+  }
+
+  @Test
   fun noSourcesNoRow() {
     showAnswer(AnswerSourcesFixture.run(11, AnswerSourceSet.EMPTY))
     rule.onNodeWithTag(ANSWER_SOURCES_TAG, useUnmergedTree = true).assertDoesNotExist()
