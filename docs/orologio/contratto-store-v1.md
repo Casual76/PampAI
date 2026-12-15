@@ -62,3 +62,24 @@ scrive il publisher leggendo l'APK firmato**: non si compila a mano.
 - Le build per l'orologio rispettano subito il punto 2.
 - Fino alla release di passaggio non si pubblica nessuna build per l'orologio.
 - Le build di prova si installano dal PC, nella prova finale.
+
+## Le risposte dello Store (15/12, sera)
+1. **La pagina per scaricare lo Store** (il ripiego su `ActivityNotFoundException`): `https://github.com/Casual76/Pampa-store/releases/latest`,
+   aperta con `ACTION_VIEW` **senza** `setPackage`. Porta all'ultima stabile; le beta restano fuori.
+2. **Le varianti di prova:** nel link va `BuildConfig.APPLICATION_ID`. Il pacchetto dello Store dipende dal tipo di build:
+   `com.pampa.store` in release e `com.pampa.store.debug` in debug, per esempio
+   `pampastore://watch/dev.pampa.pampai.debug` con `setPackage("com.pampa.store.debug")`. Lo Store di prova riconduce
+   `<pacchetto>.debug` alla voce `<pacchetto>` e lavora solo con le varianti `.debug` e con dati di prova locali.
+3. **`versionCode`:** lo stesso numero del telefono va bene, e anche «+50». Lo Store confronta i numeri per l'orologio solo
+   con altri numeri per l'orologio: ogni nuova build per l'orologio deve avere un numero più alto della precedente.
+   L'APK per l'orologio lo riconosce da `uses-feature android.hardware.type.watch` e da `com.pampa.store.WEAR_APK`.
+
+**Le decisioni di Alessio sullo Store per l'orologio:**
+- sul polso lo Store fa **gestione e catalogo**: le app si sfogliano e si installano anche dall'orologio;
+- **senza telefono**, dopo 7 giorni l'orologio aggiorna da solo le app installate, se l'opzione è attiva e l'orologio è
+  in carica su un Wi-Fi senza costi;
+- un invio interrotto riparte da zero; gli APK completi e verificati restano;
+- le app già installate passano allo Store al primo aggiornamento, con una conferma sul polso e i dati intatti.
+
+Lo Store sta facendo contratto, catalogo, protocollo e il pezzo minimo per la sua prova O1 sul Galaxy Watch 7. Il passaggio
+coordinato viene dopo la O1.
