@@ -102,13 +102,17 @@ class PampaiTranscribeEvents(
   fun reconcile(): Long = synchronized(jobs) {
     val rows = jobs.all()
     val waiting = rows.filter { it.notified && ChoiceAddress.of(it) != null }
+    // Un riavvio può aver tolto gli avvisi di Android lasciando intatte le preferenze.
+    val manager = context.getSystemService(NotificationManager::class.java)
+    val active = manager?.activeNotifications?.mapNotNull { it.tag }?.toSet().orEmpty()
     val tags = waiting.mapNotNull { ChoiceAddress.of(it)?.tag }.toSet()
     prefs.all.forEach { (key, tag) ->
-      if (tag is String && tag !in tags) {
+      if (tag is String && (tag !in tags || tag !in active)) {
         TranscribeNotifications.cancelChoice(context, tag)
         prefs.edit().remove(key).commit()
       }
     }
+    active.filter { it.startsWith("trascrizione:") && it !in tags }.forEach { TranscribeNotifications.cancelChoice(context, it) }
     waiting.forEach { notifyChoice(it.packageName, it.jobId) }
     screenMillis()
   }

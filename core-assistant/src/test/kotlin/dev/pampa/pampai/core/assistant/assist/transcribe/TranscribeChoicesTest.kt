@@ -64,16 +64,23 @@ class TranscribeChoicesTest {
   @Test fun p5PriceConfirmAtAcceptPerModel() {
     paidUnknown()
     val first = AiAssistDictation.newOpId()
+    val front = AiAssistDictation.newOpId()
+    kit.transcribe(front, extra = SEGMENTS)
+    kit.now.incrementAndGet()
     val accepted = kit.transcribe(first, extra = SEGMENTS)
+    assertTrue(accepted.long("position")!! > 1)
     assertEquals("price_confirm", accepted.str("reason"))
     assertEquals("pampai", accepted.str("answerIn"))
     assertNotNull(accepted.long("position"))
     kit.drive()
     assertEquals(0, kit.mistral.calls.size)
     assertEquals(0L, kit.jobs.budget(NOTES, null).spentMicros)
-    val decision = kit.status(first).str("decisionId")
-    kit.parts.approve(NOTES, kit.mistral.id.id, kit.mistral.model)
-    kit.tx.confirmPrice(NOTES, first, true, decision)
+    kit.cancel(front)
+    val choices = TranscribeChoices({ kit.parts }, { "Pampa Notes" })
+    kotlinx.coroutines.runBlocking {
+      val shown = choices.sheet(ChoiceAddress.of(kit.jobs.get(NOTES, first)!!)!!)!!
+      assertTrue(choices.answer(shown, "remember"))
+    }
     kit.drive()
     kit.assertDone(first)
     assertTrue(kit.mistral.calls.isNotEmpty())
@@ -167,6 +174,12 @@ class TranscribeChoicesTest {
     kit.drive()
     kit.assertDone(free)
     assertEquals(1, kit.mistral.calls.size)
+    kit.mistral.handler = { _, o -> FakeStt.words("prova", o.language, 0.006) }
+    paidUnknown()
+    kit.tx.choose(NOTES, id, "skip", paused.str("decisionId"))
+    kit.drive()
+    kit.assertDone(other)
+    kit.assertDone(id)
   }
 
   @Test fun p9UncertainContinueEndsUnresolved() {
@@ -182,6 +195,8 @@ class TranscribeChoicesTest {
     val result = kit.result(done)
     assertEquals("unresolved", result.chunks.first().status)
     assertEquals(0L, result.chunks.first().startMillis)
+    assertEquals(600_000L, result.chunks.first().endMillis)
+    assertEquals(listOf("p0.m4a", "p1.m4a", "p2.m4a"), kit.mistral.files)
     assertEquals(1L, done.long("uncertainChunks"))
   }
 
@@ -279,6 +294,29 @@ class TranscribeChoicesTest {
     assertEquals("price_confirm", kit.transcribe(paid).str("reason"))
     kit.drive(3)
     assertEquals(0, kit.groq.calls.size)
+  }
+
+  @Test fun noticeRecoversAndEndsWithPause() {
+    paidUnknown()
+    shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS)
+    assertEquals(0, notices())
+    allowNotices()
+    kit.events.reconcile()
+    val manager = shadowOf(app.getSystemService(NotificationManager::class.java))
+    val n = manager.allNotifications.single()
+    assertEquals(0, n.flags and android.app.Notification.FLAG_AUTO_CANCEL)
+    val open = shadowOf(n.contentIntent).savedIntent
+    assertNotNull(open.component)
+    assertEquals(kit.events.confirmUri(NOTES, id), open.dataString)
+    kit.events.reconcile()
+    assertEquals(1, kit.publications)
+    app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+    kit.events.reconcile()
+    assertEquals(1, notices())
+    kit.cancel(id)
+    assertEquals(0, notices())
   }
 
   @Test fun p14OneNoticeAfterHourOfScreen() {

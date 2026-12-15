@@ -84,10 +84,12 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
 
       decode@ while (!ended) {
         guard.checkTime()
+        var fed = false
         if (!inputDone) {
           val index = decoder.dequeueInputBuffer(TIMEOUT_US)
           if (index >= 0) {
             guard.progress()
+            fed = true
             val buffer = decoder.getInputBuffer(index)!!
             val size = extractor.readSampleData(buffer, 0)
             if (size < 0) {
@@ -99,7 +101,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
             }
           }
         }
-        val outIndex = decoder.dequeueOutputBuffer(info, TIMEOUT_US)
+        val outIndex = decoder.dequeueOutputBuffer(info, if (fed) 0L else TIMEOUT_US)
         if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
           val f = decoder.outputFormat
           resampler.configure(f.getInteger(MediaFormat.KEY_SAMPLE_RATE), f.getInteger(MediaFormat.KEY_CHANNEL_COUNT), pcmFloat(f))
@@ -278,7 +280,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
 
     fun finish() {
       flush(true)
-      guard.finish(::drainOne)
+      guard.finish { drainOne(TIMEOUT_US) }
       check(started && samples > 0)
       muxer.stop()
       release()
@@ -318,7 +320,8 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
     private fun drainReady() {
       while (true) {
         guard.checkTime()
-        when (drainOne()) {
+        // Nessuna attesa per blocco mentre il codec accetta input (quasi 10.000 blocchi per pezzo).
+        when (drainOne(0L)) {
           Output.WAIT -> return
           Output.DATA -> guard.progress()
           Output.END -> error("fine AAC prima dell’ultimo campione")
@@ -326,8 +329,8 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
       }
     }
 
-    private fun drainOne(): Output {
-      val index = encoder.dequeueOutputBuffer(info, TIMEOUT_US)
+    private fun drainOne(waitUs: Long): Output {
+      val index = encoder.dequeueOutputBuffer(info, waitUs)
       if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
         track = muxer.addTrack(encoder.outputFormat)
         muxer.start()

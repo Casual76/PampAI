@@ -151,11 +151,19 @@ class FakeStt(val id: ProviderId, val model: String, var billing: AiKeyBilling =
  * spese, indice dei risultati, stato delle chiavi, preparatore con un codec finto, trascrittore lungo con servizi finti,
  * eventi con le notifiche vere. [restart] rifà l'ospite sulle stesse tabelle (il processo fermato).
  */
-class TranscribeKit(private val context: Context) {
+class TranscribeKit(private val context: Context, private val disk: Boolean = false, private val strict: Boolean = false) {
   val now = AtomicLong(T0)
   val elapsed = AtomicLong(1_000)
   val root: File = Files.createTempDirectory("trascrizione").toFile()
-  val db: PampaiDatabase = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).allowMainThreadQueries().build()
+  private val name = "trascrizione-${UUID.randomUUID()}.db"
+  private fun openDatabase(): PampaiDatabase {
+    val builder = if (disk) Room.databaseBuilder(context, PampaiDatabase::class.java, name)
+      else Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java)
+    if (!strict) builder.allowMainThreadQueries()
+    return builder.build()
+  }
+  var db = openDatabase()
+    private set
   val codec = FakeTranscribeCodec(25 * 60_000L)
   val groq = FakeStt(ProviderId.GROQ, AiDefaults.GROQ_STT, AiKeyBilling.Free)
   val gemini = FakeStt(ProviderId.GEMINI, AiDefaults.GEMINI_STT, AiKeyBilling.Free)
@@ -173,22 +181,29 @@ class TranscribeKit(private val context: Context) {
   private val audio = mutableMapOf<String, File>()
   private val hosts = mutableListOf<AiAssistHost>()
 
-  val jobs = PampaiTranscribeJobs({ db }, clock = { now.get() })
+  lateinit var jobs: PampaiTranscribeJobs
   val index = PampaiResultIndex({ db })
   val keyStates = PampaiKeyStates({ db }, clock = { now.get() })
+  var checkpoint = false
+  private var tick = 0L
   val temps = PampaiTranscribeTemps(
     root = File(root, "transcribe"),
     codec = codec,
     open = { job -> open(job) },
     space = { space },
+    monotonic = { if (checkpoint) tick += 60_001L; tick },
   )
-  val transcriber = PampaiLongTranscriber(
+  lateinit var transcriber: PampaiLongTranscriber
+  private fun cloud() = PampaiLongTranscriber(
     providers = { services.map { it.ready } },
     settings = { settings },
     keyState = { id -> keyStates.observe(id, keyPrints[id] ?: "impronta-di-prova-${id.id}", services.firstOrNull { it.id == id }?.billing ?: AiKeyBilling.Unknown) },
     budgets = jobs::budget,
     attest = jobs::attest,
-    approvals = { pkg, service, model -> db.modelApprovals().approved(pkg, service, model) },
+    approvals = { pkg, service, model ->
+      db.modelApprovals().clearOtherModels(service, model)
+      db.modelApprovals().approved(pkg, service, model)
+    },
     observedMicrosPerMinute = { service, model -> TranscribeWiring.observedPrice(db, service, model) },
     pieceFile = temps::file,
     online = { online },
@@ -197,7 +212,8 @@ class TranscribeKit(private val context: Context) {
   )
   val screen = PampaiScreenTime(context.getSharedPreferences("prova-schermo-${UUID.randomUUID()}", Context.MODE_PRIVATE), { screenOn }, { elapsed.get() })
   var publications = 0
-  val events = PampaiTranscribeEvents(
+  lateinit var events: PampaiTranscribeEvents
+  private fun notifications() = PampaiTranscribeEvents(
     context = context,
     screen = screen,
     labelOf = { "Pampa Notes" },
@@ -215,12 +231,26 @@ class TranscribeKit(private val context: Context) {
 
   init { restart() }
 
-  /** Il processo di PampAI rifatto: un ospite nuovo sopra le stesse tabelle e le stesse cartelle. */
+  /** Nessuna mappa del grafo precedente: R38 indicizza i riscontri statici per directory. */
   fun restart() {
-    // Il processo fermato: l'ospite di prima non annulla niente, sparisce e basta.
-    registry = AiAssistResultRegistry("${context.packageName}.ai.result", File(root, "results"), index, uidOf = { NOTES_UID }, clock = { now.get() })
+    val first = hosts.isEmpty()
+    if (!first && disk) {
+      db.close()
+      db = openDatabase()
+    }
+    jobs = PampaiTranscribeJobs({ db }, clock = { now.get() })
+    transcriber = cloud()
+    events = notifications()
+    val directory = File(root, "results-${UUID.randomUUID()}")
+    registry = AiAssistResultRegistry("${context.packageName}.ai.result", directory, index, uidOf = { NOTES_UID }, clock = { now.get() })
     tx = AiAssistTranscriptionHost(jobs, transcriber, temps, events, clock = { now.get() })
-    parts = TranscribeParts(tx, registry, jobs, keyStates, { db })
+    parts = TranscribeParts(tx, registry, jobs, keyStates, { db }, cloud = transcriber, clock = now::get,
+      setBilling = save@{ target, billing ->
+        val id = target.provider
+        if (!keyStates.matches(target, keyPrints[id] ?: "impronta-di-prova-${id.id}")) return@save false
+        services.first { it.id == id }.billing = billing
+        true
+      })
     host = PampaiAssistHosting.build(
       context = context,
       executor = NoExecutor,
@@ -233,8 +263,10 @@ class TranscribeKit(private val context: Context) {
       parts = listOf(tx),
     )
     hosts += host
-    host.setAppConsent(NOTES, AiAssistConsentState.Allowed)
-    host.setNeedConsent(NOTES, "transcribe", AiAssistConsentState.Allowed)
+    if (first) {
+      host.setAppConsent(NOTES, AiAssistConsentState.Allowed)
+      host.setNeedConsent(NOTES, "transcribe", AiAssistConsentState.Allowed)
+    }
     TranscribeGate.current = host
     val info = ProviderInfo().apply {
       authority = "${context.packageName}.ai.assist.tr-${UUID.randomUUID()}"
@@ -246,9 +278,10 @@ class TranscribeKit(private val context: Context) {
   }
 
   fun close() {
-    hosts.forEach { it.cancelAll() }
+    host.cancelAll()
     TranscribeGate.current = null
     db.close()
+    if (disk) context.deleteDatabase(name)
     root.deleteRecursively()
   }
 

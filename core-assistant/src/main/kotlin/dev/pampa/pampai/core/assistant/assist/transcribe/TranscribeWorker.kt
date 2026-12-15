@@ -117,14 +117,18 @@ class TranscribeWorker internal constructor(
     private const val PERIODIC = "trascrizione-pulizia"
 
     /** Va installato prima del primo lavoro. Copre anche la caduta fra commit Room e enqueue. */
-    fun start(context: Context, hosting: PampaiAssistHosting) {
-      runCatching {
-        WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
-          PeriodicWorkRequestBuilder<TranscribeWorker>(15, TimeUnit.MINUTES)
-            .setInitialDelay(15, TimeUnit.MINUTES).addTag(TAG).build()).result.get()
-      }.onFailure { Log.w(TAG, "pulizia da riprogrammare: ${it.javaClass.simpleName}") }
-      runCatching { hosting.transcriptionParts?.reconcile() }
-        .onFailure { Log.w(TAG, "avvio da riprovare: ${it.javaClass.simpleName}") }
+    suspend fun start(context: Context, hosting: PampaiAssistHosting) {
+      var installed: Boolean
+      do {
+        installed = runCatching {
+          WorkManager.getInstance(context).enqueueUniquePeriodicWork(PERIODIC, ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<TranscribeWorker>(15, TimeUnit.MINUTES)
+              .setInitialDelay(15, TimeUnit.MINUTES).addTag(TAG).build()).result.get()
+        }.onFailure { Log.w(TAG, "pulizia da riprogrammare: ${it.javaClass.simpleName}") }.isSuccess
+        runCatching { hosting.transcriptionParts?.reconcile() }
+          .onFailure { Log.w(TAG, "avvio da riprovare: ${it.javaClass.simpleName}") }
+        if (!installed) kotlinx.coroutines.delay(60_000)
+      } while (!installed)
     }
 
     fun enqueue(context: Context, packageName: String, jobId: String, delayMillis: Long) =
@@ -144,7 +148,16 @@ class TranscribeWorker internal constructor(
         .setInputData(workDataOf(KEY_PACKAGE to pkg))
         .addTag(TAG).addTag(whenDue)
       if (network) builder.setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
-      WorkManager.getInstance(context).enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, builder.build()).result.get()
+      val manager = WorkManager.getInstance(context)
+      // Un worker già partito può avere appena finito la sua ultima lettura di Room.
+      // KEEP in quel caso mangerebbe il risveglio: usare un seguito breve indipendente.
+      if (whenDue == "subito" && manager.getWorkInfosForUniqueWork(name).get().any {
+          !it.state.isFinished && (it.state == androidx.work.WorkInfo.State.RUNNING || it.runAttemptCount > 0)
+        }) {
+        schedule(context, pkg, jobId, RUNNABLE_DELAY, false)
+      } else {
+        manager.enqueueUniqueWork(name, ExistingWorkPolicy.KEEP, builder.build()).result.get()
+      }
     }
 
     internal class Wake(val job: AiAssistTranscribeJob, val delay: Long, val network: Boolean = false)
@@ -154,7 +167,7 @@ class TranscribeWorker internal constructor(
       val ready = live.firstOrNull { it.reason == null || !it.audioReleased && it.reason in setOf("price_confirm", "key_billing") }
       val network = live.firstOrNull { it.reason == "waiting_network" }
       val timer = live.mapNotNull { job ->
-        val check = job.control.checkAt ?: job.eligibleAt.takeIf { job.reason == "waiting_quota" }
+        val check = job.control.checkAt?.takeIf { it > now } ?: job.eligibleAt.takeIf { job.reason == "waiting_quota" }
         val left = job.pauseScreenMillis?.takeIf { job.reason in CHOICES && !job.read && !job.notified }
           ?.let { 3_600_000 - (screen - it).coerceAtLeast(0) }
         val delay = listOfNotNull(check?.minus(now), left, job.expiresAt - now).min()

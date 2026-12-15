@@ -4,17 +4,18 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribe
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeService
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResults
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import dev.antigravity.fluidengine.ai.bridge.assist.open
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.provider.ProviderId
-import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
-import kotlinx.coroutines.sync.withLock
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
-import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import java.io.File
 import kotlin.math.ceil
@@ -32,15 +33,55 @@ class TranscribeParts(
   val keyStates: PampaiKeyStates,
   val db: () -> PampaiDatabase,
   val reconcile: () -> Long = { 0L },
-  /** Il fornitore la cui chiave non ha ancora detto se ha la fatturazione (G3), o null. */
-  val askBilling: suspend () -> ProviderId? = { null },
-  /** La risposta del foglio G3 per la chiave di adesso: nell'engine (sotto [KeyStoreWriteLock]) e nello stato delle chiavi. */
-  val setBilling: suspend (ProviderId, AiKeyBilling) -> Boolean = { _, _ -> false },
+  val cloud: PampaiLongTranscriber,
+  val clock: () -> Long = System::currentTimeMillis,
+  val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
 ) {
-  /** «Non chiedere più» per [packageName] e il modello [model] di [service] (G2). */
-  fun approve(packageName: String, service: String, model: String, now: Long = System.currentTimeMillis()) {
-    db().modelApprovals().upsert(AssistModelApprovalEntity(packageName, service, model, now))
+  init {
+    jobs.billingTarget = { j -> selectTarget(j, cloud.offeredTo(j.packageName)) }
   }
+
+  /** R38 non esporta la chiave di key_billing. Solo le chiavi Ask possono aver generato la
+   * domanda. Filtrare prima le rotte in attesa, poi ordinare per precisione come options(). */
+  private fun selectTarget(job: AiAssistTranscribeJob, offered: List<AiAssistTranscribeService>): BillingTarget? {
+    val r = job.request ?: return null
+    val now = clock()
+    // All'accettazione approval() precede il controllo delle quote. A preparazione
+    // terminata viene invece dopo selectAvailable() e la verifica della rotta.
+    val blocked = if (!job.audioReleased) emptySet() else jobs.all().flatMap { it.control.quotas.filterValues { q -> q.checkAt > now }.keys }.toSet()
+    val wanted = AiAssistTranscribe.Timings.indexOf(r.timestamps)
+    val candidates = offered.filter { service ->
+      val id = ProviderId.fromId(service.service) ?: return@filter false
+      val route = "${service.service.length}:${service.service}${service.model}"
+      val wait = job.control.waitRoute?.substringBeforeLast('@')
+      AiKeyBilling.applies(id) && service.billing == AiKeyBilling.Unknown &&
+        (r.language != "auto" || service.auto) && "$route@${service.keyRevision}" !in blocked &&
+        (wait == null || job.control.fallbackRoute != null || route == wait)
+    }.sortedByDescending { AiAssistTranscribe.Timings.indexOf(it.timing) >= wanted }
+    val words = candidates.filter { it.timing == "word" }
+    val preserve = r.timestamps == "word" && r.onWordsQuota != "continue_without_words" && words.isNotEmpty()
+    val eligible = if (preserve && job.control.fallbackRoute == null) words else candidates
+    val preferred = eligible.find { "${it.service}/${it.model}" == job.preferred }
+    if (job.control.fallbackRoute != null && preferred == null) return null
+    val service = preferred ?: eligible.firstOrNull() ?: return null
+    val provider = ProviderId.fromId(service.service) ?: return null
+    val key = db().aiKeyStates().get(provider.id) ?: return null
+    if (key.keyRevision != service.keyRevision || key.billing != AiKeyBilling.Unknown.id) return null
+    return BillingTarget(provider, service.model, key.keyRevision, key.keyPrint)
+  }
+
+  fun target(job: AiAssistTranscribeJob): BillingTarget? {
+    val saved = jobs.savedTarget(job) ?: return null
+    val current = cloud.capabilities(job.packageName).services.singleOrNull { it.service == saved.provider.id }
+      ?: return null
+    val key = db().aiKeyStates().get(saved.provider.id) ?: return null
+    return saved.takeIf { current.model == saved.model && current.keyRevision == saved.revision &&
+      current.billing == AiKeyBilling.Unknown && key.keyPrint == saved.print && key.billing == AiKeyBilling.Unknown.id }
+  }
+}
+
+data class BillingTarget(val provider: ProviderId, val model: String, val revision: Long, val print: String) {
+  override fun toString() = "BillingTarget(provider=$provider)"
 }
 
 object TranscribeWiring {
@@ -67,13 +108,20 @@ object TranscribeWiring {
         TranscribeAudioSource(fd.fileDescriptor, fd.statSize) { fd.close() }
       },
     )
+    val prefs = app.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
+    // R38 incrementa questa revisione nello stesso commit del no o di Dimentica.
+    fun revision(pkg: String) = prefs.getLong("transcription-revision:$pkg", 0)
     val transcriber = PampaiLongTranscriber(
       providers = { providers().ordered(ProviderFactory.Kind.STT) },
       settings = { settings().current() },
       keyState = { id -> keyStates.observe(id, keys().fingerprint(id), keys().billing(id)) },
       budgets = jobs::budget,
       attest = jobs::attest,
-      approvals = { pkg, service, model -> db().modelApprovals().approved(pkg, service, model) },
+      approvals = { pkg, service, model ->
+        val dao = db().modelApprovals()
+        dao.clearOtherModels(service, model)
+        dao.get(pkg, service, model)?.consentRevision == revision(pkg)
+      },
       observedMicrosPerMinute = { service, model -> observedPrice(db(), service, model) },
       pieceFile = temps::file,
       dataUsable = usable,
@@ -87,15 +135,20 @@ object TranscribeWiring {
     )
     val host = AiAssistTranscriptionHost(jobs, transcriber, temps, events)
     return TranscribeParts(
-      host, registry, jobs, keyStates, db, reconcile = events::reconcile,
-      askBilling = {
-        transcriber.services().firstOrNull { it.billing == AiKeyBilling.Unknown }?.let { ProviderId.fromId(it.service) }
-          ?.takeIf { AiKeyBilling.applies(it) }
+      host, registry, jobs, keyStates, db,
+      reconcile = {
+        val dao = db().modelApprovals()
+        dao.all().filter { it.consentRevision != revision(it.packageName) }.forEach { dao.deleteFor(it.packageName) }
+        events.reconcile()
       },
-      setBilling = { id, billing ->
-        KeyStoreWriteLock.mutex.withLock {
-          val fingerprint = keys().fingerprint(id) ?: return@withLock false
-          keys().setBilling(id, billing, fingerprint).also { saved -> if (saved) keyStates.recordBilling(id, fingerprint, billing) }
+      cloud = transcriber,
+      setBilling = save@{ target, billing ->
+        // TranscribeChoices detiene KeyStoreWriteLock dal ricontrollo del foglio fino al salvataggio.
+        val id = target.provider
+        val fingerprint = keys().fingerprint(id) ?: return@save false
+        if (keys().billing(id) != AiKeyBilling.Unknown || !keyStates.matches(target, fingerprint)) return@save false
+        keys().setBilling(id, billing, fingerprint).also { saved ->
+          if (saved) keyStates.recordBilling(id, fingerprint, billing)
         }
       },
     )

@@ -1,116 +1,153 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
-import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTexts
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
+import java.math.BigDecimal
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/**
- * F12.pampai.5a · I fogli delle scelte della trascrizione lunga (P-36 § 4–7), la parte senza schermo: dal `jobId` di
- * `pampai://transcribe/confirm/<jobId>` (la notifica di PampAI o il `confirmUri` che Notes apre) al foglio da mostrare, e
- * dalla risposta alla chiamata giusta dell'ospite.
- *
- * - **Prezzo sconosciuto (C3)**: «Trascrivi», «Non chiedere più» (il sì per quel modello, G2, poi trascrive), «Annulla»
- *   (`price_refused`, zero spesa).
- * - **Fatturazione della chiave (G3, H5)**: «Sì», «No», «Non lo so» (la chiave conta a pagamento).
- * - **Quota delle parole (C4)**: «Aspetta», «Continua senza i tempi», «Usa un altro servizio» se l'engine ne offre uno.
- * - **Pezzo forse pagato (§ 5)**: «Riprova» (potresti pagare due volte), «Salta il pezzo».
- *
- * Testi in italiano; dell'app solo il nome; nessun titolo della registrazione, nessuna cartella, nessun importo. Le
- * chiamate a Room e all'ospite vanno su [io], mai sul filo principale. Una pausa che non c'e' piu' (decisa altrove,
- * finita, annullata) non da' nessun foglio; una risposta vecchia la scarta l'engine col `decisionId`.
- */
+/** Un foglio è una fotografia della sola decisione mostrata. Non contiene testo o titolo dell'audio. */
 open class TranscribeChoices(
-  private val parts: () -> TranscribeParts?,
+  private val parts: suspend () -> TranscribeParts?,
   private val labelOf: (String) -> String,
   private val io: CoroutineDispatcher = Dispatchers.IO,
 ) {
   data class Option(val id: String, val label: String)
-
+  data class Quote(val service: String, val model: String, val revision: Long, val amount: Long?, val currency: String)
   data class Sheet(
     val packageName: String,
     val jobId: String,
     val reason: String,
-    val decisionId: String?,
+    val decisionId: String,
     val title: String,
     val message: String,
     val options: List<Option>,
-    val billingProvider: ProviderId? = null,
+    val createdAt: Long = 0,
+    val quote: Quote? = null,
+    val key: BillingTarget? = null,
+    val rememberWarning: String? = null,
   ) {
     override fun toString() = "Sheet(reason=$reason, options=${options.map { it.id }})"
   }
 
-  /** Il foglio per il lavoro [jobId] in pausa con una scelta di PampAI, o null. */
-  open suspend fun sheet(jobId: String): Sheet? = withContext(io) {
+  private fun AiAssistTranscribeJob.quote() = control.quote?.let {
+    Quote(it.service, it.model, it.keyRevision, it.estimatedMicros, it.currency)
+  }
+
+  open suspend fun sheet(address: ChoiceAddress): Sheet? = withContext(io) {
     val p = parts() ?: return@withContext null
-    val job = runCatching { p.jobs.all() }.getOrDefault(emptyList())
-      .firstOrNull { it.jobId == jobId && !it.finished && it.state == "paused" && it.reason in REASONS } ?: return@withContext null
-    val app = labelOf(job.packageName)
-    val reason = job.reason!!
-    when (reason) {
-      PRICE -> Sheet(
-        job.packageName, job.jobId, reason, job.control.decisionId,
-        title = "$app: prezzo sconosciuto",
-        message = listOfNotNull(
-          job.control.quote?.let { "Il prezzo di ${it.model} su ${serviceName(it.service)} è sconosciuto." },
-          AiAssistTexts.transcription(PRICE, LANGUAGE),
-        ).joinToString("\n\n"),
-        options = listOf(Option(CONFIRM, "Trascrivi"), Option(REMEMBER, "Non chiedere più"), Option(CANCEL, "Annulla")),
-      )
-      BILLING -> {
-        val provider = runCatching { p.askBilling() }.getOrNull()
-        Sheet(
-          job.packageName, job.jobId, reason, job.control.decisionId,
-          title = "$app: fatturazione della chiave",
-          message = listOfNotNull(
-            provider?.let { "La chiave di ${serviceName(it.id)} ha la fatturazione attiva?" },
-            AiAssistTexts.transcription(BILLING, LANGUAGE),
-          ).joinToString("\n\n"),
-          options = listOf(Option(AiKeyBilling.Billing.id, "Sì"), Option(AiKeyBilling.Free.id, "No"), Option(AiKeyBilling.BillingAssumed.id, "Non lo so")),
-          billingProvider = provider,
-        )
+    synchronized(p.jobs) {
+      val j = p.jobs.get(address.owner, address.job) ?: return@synchronized null
+      if (ChoiceAddress.of(j) != address || p.clock() >= j.expiresAt) return@synchronized null
+      val app = labelOf(j.packageName)
+      val reason = checkNotNull(j.reason)
+      fun build(title: String, message: String, options: List<Option>, key: BillingTarget? = null, warning: String? = null) =
+        Sheet(j.packageName, j.jobId, reason, address.decision, "$app · $title", message, options,
+          j.createdAt, j.quote(), key, warning)
+      when (reason) {
+        PRICE -> {
+          val quote = j.quote() ?: return@synchronized null
+          val unknown = quote.amount == null
+          val message = buildList {
+            add("${serviceName(quote.service)} · ${quote.model}")
+            add(j.durationMillis?.let { "L’audio dura ${(it + 59_999) / 60_000} min." }
+              ?: "Durata dell’audio in corso di verifica.")
+            if (j.receipt.spent) {
+              add(if (j.receipt.cost == "unknown") "La spesa precedente non è nota."
+                else "Già spesi ${amount(j.receipt.spentMicros, j.receipt.currency)}.")
+            }
+            if (quote.amount == null) {
+              add("Il prezzo di questo modello non è noto.")
+              add("Dopo il primo uso PampAI conoscerà il prezzo e non chiederà più, se il servizio comunica il costo.")
+            } else add("Per la parte restante la stima è di ${amount(quote.amount, quote.currency)}.")
+          }.joinToString("\n\n")
+          build(if (unknown) "Prezzo sconosciuto" else "Conferma la spesa", message,
+            listOf(Option(CONFIRM, "Trascrivi"), Option(CANCEL, "Annulla")),
+            warning = if (unknown) "Da adesso $app potrà usare questo modello senza chiedere e la spesa non avrà un limite. Puoi rivederlo o toglierlo in PampAI." else null)
+        }
+        BILLING -> {
+          val target = p.target(j)
+          if (target == null) {
+            // Una dichiarazione già resa o una selezione mutata richiede una nuova valutazione.
+            p.host.billingChanged(j.packageName, j.jobId)
+            return@synchronized null
+          }
+          build("Fatturazione della chiave",
+            "La chiave di ${serviceName(target.provider.id)} ha la fatturazione attiva?\n\nSe scegli «Non lo so», PampAI la considera a pagamento.",
+            listOf(Option(AiKeyBilling.Billing.id, "Sì"), Option(AiKeyBilling.Free.id, "No"),
+              Option(AiKeyBilling.BillingAssumed.id, "Non lo so")), key = target)
+        }
+        WORDS -> build("Tempi delle parole", AiAssistTexts.transcription(reason, "it"), listOfNotNull(
+          Option("wait", "Aspetta"), Option("continue_without_words", "Continua senza i tempi"),
+          Option("other_service", "Usa un altro servizio").takeIf { j.fallback != null }))
+        UNCERTAIN -> build("Possibile addebito", AiAssistTexts.transcription(reason, "it"),
+          listOf(Option("retry", "Riprova"), Option("skip", "Salta il pezzo")))
+        else -> {
+          val guidance = when (reason) {
+            "budget" -> "Il limite di spesa è stato raggiunto. Controlla il budget prima di riprendere."
+            "charge_unresolved" -> "Decidi prima cosa fare del possibile addebito nell’altra trascrizione."
+            "uri_lost" -> "Apri $app e concedi di nuovo l’accesso alla registrazione."
+            else -> return@synchronized null
+          }
+          build("Trascrizione in pausa", guidance, listOf(Option(CLOSE, "Chiudi")))
+        }
       }
-      WORDS -> Sheet(
-        job.packageName, job.jobId, reason, job.control.decisionId,
-        title = "$app: tempi delle parole",
-        message = AiAssistTexts.transcription(WORDS, LANGUAGE),
-        options = listOfNotNull(
-          Option(WAIT, "Aspetta"),
-          Option(WITHOUT_WORDS, "Continua senza i tempi"),
-          Option(OTHER_SERVICE, "Usa un altro servizio").takeIf { job.fallback != null },
-        ),
-      )
-      else -> Sheet(
-        job.packageName, job.jobId, reason, job.control.decisionId,
-        title = "$app: possibile addebito",
-        message = AiAssistTexts.transcription(UNCERTAIN, LANGUAGE),
-        options = listOf(Option(RETRY, "Riprova"), Option(SKIP, "Salta il pezzo")),
-      )
     }
   }
 
-  /** La risposta [option] al foglio [sheet]; false se PampAI non ha la trascrizione o la scelta non e' del foglio. */
   open suspend fun answer(sheet: Sheet, option: String): Boolean = withContext(io) {
     val p = parts() ?: return@withContext false
-    if (sheet.options.none { it.id == option }) return@withContext false
-    val job: AiAssistTranscribeJob? = runCatching { p.jobs.get(sheet.packageName, sheet.jobId) }.getOrNull()
+    val remember = option == REMEMBER && sheet.rememberWarning != null
+    if (!remember && sheet.options.none { it.id == option }) return@withContext false
+    val address = ChoiceAddress(sheet.packageName, sheet.jobId, sheet.decisionId)
     runCatching {
-      when (sheet.reason) {
-        PRICE -> {
-          if (option == REMEMBER) job?.control?.quote?.let { p.approve(sheet.packageName, it.service, it.model) }
-          p.host.confirmPrice(sheet.packageName, sheet.jobId, option != CANCEL, sheet.decisionId)
+      KeyStoreWriteLock.mutex.withLock {
+        synchronized(p.jobs) {
+          fun read() = p.jobs.get(address.owner, address.job)
+          val j = read() ?: return@synchronized false
+          if (ChoiceAddress.of(j) != address || j.createdAt != sheet.createdAt || j.reason != sheet.reason ||
+            p.clock() >= j.expiresAt) return@synchronized false
+          when (sheet.reason) {
+            PRICE -> {
+              val q = sheet.quote ?: return@synchronized false
+              if (j.quote() != q || j.confirmModels.isEmpty()) return@synchronized false
+              val yes = option != CANCEL
+              val confirm = { p.host.confirmPrice(j.packageName, j.jobId, yes, sheet.decisionId) }
+              if (remember) {
+                if (q.amount != null || p.cloud.capabilities(j.packageName).services.none {
+                    it.service == q.service && it.model == q.model && it.keyRevision == q.revision && it.cost == "unknown"
+                  }) return@synchronized false
+                p.jobs.rememberOnConfirmation(j) { confirm() }
+              } else confirm()
+              val saved = read() ?: return@synchronized false
+              if (yes) !saved.finished && saved.reason == null && saved.approvedModels.containsAll(j.confirmModels)
+              else saved.reason == "price_refused"
+            }
+            BILLING -> {
+              val key = sheet.key ?: return@synchronized false
+              val waiting = p.jobs.all().filter { it.reason == BILLING && !it.finished && p.jobs.savedTarget(it) == key }
+              if (p.target(j) != key) {
+                waiting.forEach { p.host.billingChanged(it.packageName, it.jobId) }
+                return@synchronized false
+              }
+              if (!runBlocking { p.setBilling(key, AiKeyBilling.of(option)) }) return@synchronized false
+              waiting.forEach { p.host.billingChanged(it.packageName, it.jobId) }
+              read()?.reason != BILLING
+            }
+            else -> if (option == CLOSE) true else {
+              p.host.choose(j.packageName, j.jobId, option, sheet.decisionId)
+              read()?.let { it.control.decisionId != sheet.decisionId } == true
+            }
+          }
         }
-        BILLING -> {
-          sheet.billingProvider?.let { p.setBilling(it, AiKeyBilling.of(option)) }
-          p.host.billingChanged(sheet.packageName, sheet.jobId)
-        }
-        else -> p.host.choose(sheet.packageName, sheet.jobId, option, sheet.decisionId)
       }
-    }.isSuccess
+    }.getOrDefault(false)
   }
 
   companion object {
@@ -121,18 +158,9 @@ open class TranscribeChoices(
     const val CONFIRM = "confirm"
     const val REMEMBER = "remember"
     const val CANCEL = "cancel"
-    const val WAIT = "wait"
-    const val WITHOUT_WORDS = "continue_without_words"
-    const val OTHER_SERVICE = "other_service"
-    const val RETRY = "retry"
-    const val SKIP = "skip"
-    private const val LANGUAGE = "it"
-    private val REASONS = setOf(PRICE, BILLING, WORDS, UNCERTAIN)
-
-    /** Il `jobId` da `pampai://transcribe/confirm/<jobId>`, o null. */
-    fun jobIdOf(scheme: String?, host: String?, segments: List<String>): String? =
-      segments.takeIf { scheme == "pampai" && host == "transcribe" && it.size == 2 && it[0] == "confirm" }?.get(1)
-        ?.takeIf { AiAssistDictation.validOpId(it) }
+    const val CLOSE = "close"
+    fun amount(micros: Long, currency: String) =
+      BigDecimal.valueOf(micros, 6).stripTrailingZeros().toPlainString().replace('.', ',') + " " + currency
 
     fun serviceName(id: String): String = when (id) {
       ProviderId.GROQ.id -> "Groq"

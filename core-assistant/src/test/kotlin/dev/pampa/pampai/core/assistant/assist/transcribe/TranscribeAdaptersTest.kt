@@ -22,7 +22,6 @@ import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -51,7 +50,9 @@ class TranscribeAdaptersTest {
   private fun job(id: String = AiAssistDictation.newOpId(), folder: String? = null): AiAssistTranscribeJob {
     val request = AiAssistTranscribeRequest(id, "audio/mp4", budget = AiAssistTranscribeBudget(key = folder))
     val audio = AiAssistTranscribeAudio("content://$NOTES.ai.attach/j/${AiAssistDictation.newOpId()}", 4_096, "a".repeat(64))
-    return AiAssistTranscribeJob(NOTES, id, T0, request = request, audio = audio, receipt = AiAssistTranscriptionReceipt("USD"))
+    return AiAssistTranscribeJob(NOTES, id, T0, request = request, audio = audio, receipt = AiAssistTranscriptionReceipt("USD"),
+      state = "queued", audioReleased = true, parts = listOf(AiAssistTranscribePart(0, 600_000, 100, "p0.m4a")))
+      .also { jobs.put(it) }
   }
 
   private fun attempt(j: AiAssistTranscribeJob, service: AiAssistTranscribeService, micros: Long, index: Int = 0) =
@@ -81,7 +82,7 @@ class TranscribeAdaptersTest {
     db.transcribeCaps().upsert(TranscribeCapEntity(NOTES, "", 5_000, "USD", T0))
     val j = job()
     assertTrue(jobs.reserve(j.copy(attempt = attempt(j, paid, 6_000))) is AiAssistAdmission.Refused)
-    assertNull(jobs.get(NOTES, j.jobId))
+    assertEquals(j, jobs.get(NOTES, j.jobId))
     assertTrue(db.transcribeSpend().all().isEmpty())
     assertEquals(AiAssistAdmission.Committed, jobs.reserve(j.copy(attempt = attempt(j, paid, 4_000))))
     assertEquals(1, db.transcribeSpend().all().size)
@@ -116,13 +117,13 @@ class TranscribeAdaptersTest {
     val charged = j.copy(attempt = null, receipt = j.receipt.copy(spentMicros = 5_500))
     jobs.put(charged, PampaiTranscribeJobs.SETTLED_RESPONSE)
     assertEquals(5_500L, db.transcribeSpend().get(first.attemptId)!!.chargedMicros)
-    val second = attempt(j, paid, 6_000, index = 1)
+    val second = attempt(j, paid, 6_000)
     jobs.reserve(charged.copy(attempt = second))
     jobs.put(charged.copy(attempt = second.copy(dispatched = true)), null)
     jobs.put(charged.copy(attempt = null), PampaiTranscribeJobs.SETTLED_MAYBE)
     assertEquals(PampaiTranscribeJobs.UNCERTAIN, db.transcribeSpend().get(second.attemptId)!!.outcome)
     assertEquals(11_500L, jobs.budget(NOTES, null).spentMicros)
-    val third = attempt(j, paid, 6_000, index = 2)
+    val third = attempt(j, paid, 6_000)
     jobs.reserve(charged.copy(attempt = third))
     jobs.put(charged.copy(attempt = null), PampaiTranscribeJobs.SETTLED_NOT_DISPATCHED)
     assertEquals(0L, db.transcribeSpend().get(third.attemptId)!!.chargedMicros)
@@ -150,6 +151,7 @@ class TranscribeAdaptersTest {
     val a = attempt(j, paid, 6_000)
     jobs.reserve(j.copy(attempt = a))
     jobs.put(j.copy(attempt = a.copy(dispatched = true)), null)
+    jobs.attest(a.attemptId, 3_000, true)
     jobs.put(j.copy(attempt = null, receipt = j.receipt.copy(spentMicros = 3_000)), PampaiTranscribeJobs.SETTLED_RESPONSE)
     assertEquals(300L, TranscribeWiring.observedPrice(db, "mistral", "modello-di-prova"))
   }
@@ -161,7 +163,9 @@ class TranscribeAdaptersTest {
     val second = states.observe(ProviderId.GROQ, "impronta-di-prova-due", AiKeyBilling.Unknown)
     assertEquals(first.revision + 1, second.revision)
     assertEquals(AiKeyBilling.Unknown, second.billing)
-    assertNotEquals(first.revision, states.observe(ProviderId.GEMINI, "impronta-di-prova-uno", AiKeyBilling.Free).revision + 100)
+    val gemini = states.observe(ProviderId.GEMINI, "impronta-di-prova-uno", AiKeyBilling.Free)
+    assertEquals(1L, gemini.revision)
+    assertEquals(second.revision, db.aiKeyStates().get(ProviderId.GROQ.id)!!.keyRevision)
     assertFalse(db.aiKeyStates().all().any { it.keyPrint.contains("impronta") })
   }
 
@@ -178,6 +182,16 @@ class TranscribeAdaptersTest {
     assertTrue(jobs.reserve(base.copy(attempt = attempt(base, paid, 100))) is AiAssistAdmission.Refused)
   }
 
+  @Test fun wrongGenerationCannotReserve() {
+    val source = job()
+    val a = attempt(source, paid, 600)
+    assertTrue(jobs.reserve(source.copy(createdAt = T0 + 1, attempt = a)) is AiAssistAdmission.Refused)
+    assertTrue(jobs.reserve(source.copy(attempt = a.copy(index = 1))) is AiAssistAdmission.Refused)
+    jobs.remove(NOTES, source.jobId)
+    assertTrue(jobs.reserve(source.copy(attempt = a)) is AiAssistAdmission.Refused)
+    assertTrue(db.transcribeSpend().all().isEmpty())
+  }
+
   @Test fun cannotReopenSettledAttempt() {
     val j = job()
     val reserved = j.copy(attempt = attempt(j, paid, 100))
@@ -190,7 +204,11 @@ class TranscribeAdaptersTest {
   }
 
   @Test fun sixHoursFitCursorWindow() {
-    val j = job().copy(segments = List(36) { chunk ->
+    val chunks = List(36) {
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk(it, it * 600_000L, (it + 1) * 600_000L,
+        "done", "groq", "finto", "word", " parola".repeat(1500))
+    }
+    val j = job().copy(chunks = chunks, segments = List(36) { chunk ->
       val start = chunk * 600_000L
       AiAssistTimedSegment(start, start + 600_000, " parola".repeat(1500), List(1500) {
         AiAssistTimedWord(" parola", start + it * 400, start + it * 400 + 375)
@@ -201,6 +219,8 @@ class TranscribeAdaptersTest {
     jobs.put(other)
     assertTrue(db.transcribeJobs().get(NOTES, j.jobId)!!.body.toByteArray().size < 2 * 1024 * 1024)
     assertEquals(j.segments, jobs.get(NOTES, j.jobId)!!.segments)
+    assertEquals(chunks, jobs.get(NOTES, j.jobId)!!.chunks)
+    assertTrue(db.transcribeJobs().pieces(NOTES, j.jobId, T0).all { it.payload.size <= 128 * 1024 })
     assertEquals(2, jobs.all().size)
     jobs.remove(NOTES, j.jobId)
     assertEquals(other, jobs.all().single())

@@ -31,28 +31,38 @@ class TranscribeChoicesSheetTest {
   private val app: Application = ApplicationProvider.getApplicationContext()
   private val kit = TranscribeKit(app)
   private val segments = ""","timestamps":"segment""""
-  private var billingAsked: ProviderId? = ProviderId.GROQ
   private val choices = TranscribeChoices(
-    parts = {
-      TranscribeParts(kit.tx, kit.registry, kit.jobs, kit.keyStates, { kit.db },
-        askBilling = { billingAsked },
-        setBilling = { id, billing -> kit.services.first { it.id == id }.billing = billing; true })
-    },
+    parts = { kit.parts },
     labelOf = { "Pampa Notes" },
     io = Dispatchers.Unconfined,
   )
 
   @After fun close() = kit.close()
 
-  private fun sheet(id: String) = runBlocking { choices.sheet(id) }
+  private fun sheet(id: String) = runBlocking { kit.jobs.get(NOTES, id)?.let(ChoiceAddress::of)?.let { choices.sheet(it) } }
   private fun answer(sheet: TranscribeChoices.Sheet, option: String) = runBlocking { choices.answer(sheet, option) }
+
+  @Test fun lateTapCannotApproveNewQuote() {
+    kit.services = listOf(kit.mistral)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = segments)
+    val old = sheet(id)!!
+    assertTrue(answer(old, "confirm"))
+    kit.services = listOf(kit.openRouter)
+    kit.drive()
+    assertNotEquals(old.decisionId, sheet(id)!!.decisionId)
+    assertFalse(answer(old, "remember"))
+    assertFalse(kit.db.modelApprovals().approved(NOTES, kit.openRouter.id.id, kit.openRouter.model))
+  }
 
   @Test fun priceSheetRememberAppliesToModel() {
     kit.services = listOf(kit.mistral)
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id, extra = segments)
     val sheet = sheet(id)!!
-    assertEquals(listOf("confirm", "remember", "cancel"), sheet.options.map { it.id })
+    assertEquals(listOf("confirm", "cancel"), sheet.options.map { it.id })
+    assertTrue(sheet.rememberWarning!!.contains("limite"))
+    assertTrue(sheet.message.contains("Dopo il primo uso"))
     assertTrue(sheet.title.startsWith("Pampa Notes"))
     assertTrue(sheet.message.contains(kit.mistral.model))
     assertTrue(answer(sheet, "remember"))
@@ -127,10 +137,95 @@ class TranscribeChoicesSheetTest {
   }
 
   @Test fun confirmUriParsedStrictly() {
+    kit.services = listOf(kit.mistral)
     val id = AiAssistDictation.newOpId()
-    assertEquals(id, TranscribeChoices.jobIdOf("pampai", "transcribe", listOf("confirm", id)))
-    assertNull(TranscribeChoices.jobIdOf("https", "transcribe", listOf("confirm", id)))
-    assertNull(TranscribeChoices.jobIdOf("pampai", "transcribe", listOf("confirm")))
-    assertNull(TranscribeChoices.jobIdOf("pampai", "transcribe", listOf("confirm", "../x")))
+    val uri = kit.transcribe(id, extra = segments).str("confirmUri")!!
+    val address = ChoiceAddress.parse(android.net.Uri.parse(uri))!!
+    assertEquals(NOTES, address.owner)
+    assertEquals(id, address.job)
+    assertEquals(sheet(id)!!.decisionId, address.decision)
+    assertNull(ChoiceAddress.parse(android.net.Uri.parse("pampai://transcribe/confirm/$id")))
+    assertNull(runBlocking { choices.sheet(address.copy(owner = "$NOTES.debug")) })
+    assertNull(runBlocking { choices.sheet(address.copy(decision = AiAssistDictation.newOpId())) })
+  }
+
+  @Test fun billingTargetSurvivesReorderAndRestart() {
+    kit.groq.billing = AiKeyBilling.Unknown
+    kit.gemini.billing = AiKeyBilling.Unknown
+    kit.services = listOf(kit.gemini, kit.groq)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.services = listOf(kit.groq, kit.gemini)
+    kit.restart()
+    kit.drive()
+    val shown = sheet(id)!!
+    assertEquals(ProviderId.GEMINI, shown.key!!.provider)
+    assertTrue(answer(shown, "free"))
+    assertEquals(AiKeyBilling.Unknown, kit.groq.billing)
+    assertEquals(AiKeyBilling.Free, kit.gemini.billing)
+  }
+
+  @Test fun billingLockedToAskedKeyAndDecision() {
+    kit.groq.billing = AiKeyBilling.Unknown
+    kit.services = listOf(kit.mistral, kit.groq)
+    val ids = List(2) { AiAssistDictation.newOpId().also { id -> kit.transcribe(id) } }
+    val old = sheet(ids.first())!!
+    assertEquals(ProviderId.GROQ, old.key!!.provider)
+    kit.keyPrints[ProviderId.GROQ] = "altra-impronta-finta"
+    assertFalse(answer(old, "free"))
+    assertEquals(AiKeyBilling.Unknown, kit.groq.billing)
+    kit.drive()
+    val current = sheet(ids.first())!!
+    val late = sheet(ids.last())!!
+    assertTrue(answer(current, "billing_assumed"))
+    assertFalse(answer(late, "free"))
+    assertEquals(AiKeyBilling.BillingAssumed, kit.groq.billing)
+    ids.forEach { assertNotEquals("key_billing", kit.jobs.get(NOTES, it)!!.reason) }
+  }
+
+  @Test fun knownQuoteShowsMoneyAndDuration() {
+    kit.groq.billing = AiKeyBilling.Billing
+    kit.observed(kit.groq, 600)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive()
+    val job = kit.jobs.get(NOTES, id)!!
+    kit.jobs.put(job.copy(receipt = job.receipt.copy(spent = true, spentMicros = 7)))
+    val shown = sheet(id)!!
+    assertTrue(shown.message.contains("25 min"))
+    assertTrue(shown.message.contains("0,015 USD"))
+    assertTrue(shown.message.contains("0,000007 USD"))
+    assertFalse(shown.title.contains("sconosciuto"))
+    assertNull(shown.rememberWarning)
+    assertFalse(answer(shown, "remember"))
+  }
+
+  @Test fun approvalAndWakeRollBackTogether() {
+    kit.services = listOf(kit.mistral)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = segments)
+    val shown = sheet(id)!!
+    kit.db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER stop_approval BEFORE INSERT ON assist_model_approvals BEGIN SELECT RAISE(ABORT, 'prova'); END")
+    assertFalse(answer(shown, "remember"))
+    assertEquals(shown.decisionId, sheet(id)!!.decisionId)
+    assertTrue(kit.db.modelApprovals().all().isEmpty())
+  }
+
+  @Test fun modelChangeAndRevocationForgetYes() {
+    kit.services = listOf(kit.mistral)
+    val first = AiAssistDictation.newOpId()
+    kit.transcribe(first, extra = segments)
+    assertTrue(answer(sheet(first)!!, "remember"))
+    kit.services = listOf(FakeStt(ProviderId.MISTRAL, "altro-modello-finto"))
+    val second = AiAssistDictation.newOpId()
+    kit.transcribe(second, extra = segments)
+    assertTrue(sheet(second)!!.message.contains("altro-modello-finto"))
+    kit.services = listOf(kit.mistral)
+    val third = AiAssistDictation.newOpId()
+    kit.transcribe(third, extra = segments)
+    assertTrue(answer(sheet(third)!!, "remember"))
+    kit.host.setNeedConsent(NOTES, "transcribe", dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState.Denied)
+    assertTrue(kit.db.modelApprovals().all().isEmpty())
   }
 }

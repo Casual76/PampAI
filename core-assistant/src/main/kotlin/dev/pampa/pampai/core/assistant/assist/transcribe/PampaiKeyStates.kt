@@ -51,6 +51,12 @@ class PampaiKeyStates(
     observe(provider, fingerprint, billing)
   }
 
+  internal fun matches(target: BillingTarget, fingerprint: String): Boolean {
+    val row = db().aiKeyStates().get(target.provider.id) ?: return false
+    return row.billing == AiKeyBilling.Unknown.id && row.keyRevision == target.revision &&
+      row.keyPrint == target.print && target.print == print(target.provider, fingerprint)
+  }
+
   private fun print(provider: ProviderId, fingerprint: String): String =
     MessageDigest.getInstance("SHA-256").digest("pampai.keystate|${provider.id}|$fingerprint".toByteArray(Charsets.UTF_8))
       .joinToString("") { "%02x".format(it) }.take(32)

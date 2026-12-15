@@ -15,7 +15,27 @@ import androidx.work.testing.WorkManagerTestInitHelper
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionReceipt
+import androidx.room.Room
+import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
+import dev.pampa.pampai.core.assistant.assist.AssistReadiness
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistAudioTemps
+import dev.pampa.pampai.core.assistant.assist.dictation.PampaiAssistDictationReceipts
+import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanup
+import dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupStartupStep
+import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
+import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DatabaseStartupStep
+import dev.pampa.pampai.core.assistant.startup.usable
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -118,6 +138,36 @@ class TranscribeWorkerTest {
     }
   }
 
+  @Test fun startupCleanupDoesNotFreezeTheGraph() = runBlocking {
+    val db = Room.inMemoryDatabaseBuilder(app, PampaiDatabase::class.java).build()
+    try {
+      lateinit var hosting: PampaiAssistHosting
+      val chats = AssistChatStore({ db })
+      val storage = PampaiAssistFileStorage(app, chats)
+      val audio = PampaiAssistAudioTemps(app)
+      val receipts = PampaiAssistDictationReceipts({ db })
+      val cleanup = AssistFileCleanupStartupStep(
+        { AssistFileCleanup(hosting, chats, storage, audio, receipts) }, { chats }, { receipts })
+      val startup = DataStartup(setOf(DatabaseStartupStep { db }, cleanup), mockk(relaxed = true), Dispatchers.IO)
+      hosting = PampaiAssistHosting(
+        app, dagger.Lazy { error("esecutore") }, AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {}),
+        AssistReadiness(startup.state, MutableStateFlow(true)), PampaiVariant.Release,
+        dagger.Lazy { error("memoria") }, startup, dagger.Lazy { chats }, dagger.Lazy { storage },
+        dagger.Lazy { PdfBoxAssistPdfPages(app) }, dagger.Lazy { mockk(relaxed = true) },
+        dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { audio }, dagger.Lazy { receipts },
+        dagger.Lazy { error("importazione") }, dagger.Lazy { db }, dagger.Lazy { mockk(relaxed = true) },
+        dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { mockk(relaxed = true) })
+      assertTrue(startup.ensureStarted().usable)
+      assertFalse(hosting.hostBuilt)
+      val worker = worker(TranscribeWorker.Dependencies({ startup.ensureStarted().usable }, { hosting.transcription },
+        hosting::transcriptionJobs, hosting::appLabel))
+      assertEquals(ListenableWorker.Result.success(), worker.doWork())
+      val graph = withContext(Dispatchers.IO) { checkNotNull(hosting.transcriptionParts) }
+      assertTrue(hosting.host.parts.contains(graph.host))
+      assertTrue(hosting.host.results === graph.registry)
+    } finally { db.close() }
+  }
+
   @Test fun hostUpgradesAfterDataStartup() {
     val kit = TranscribeKit(app)
     try {
@@ -170,6 +220,7 @@ class TranscribeWorkerTest {
     assertEquals(10 * 60_000L, screen.millis())
     now += 3_600_000
     assertEquals(70 * 60_000L, screen.millis())
+    now += 86_400_000 // nessun osservatore vivo durante la notte
     val again = PampaiScreenTime(app.getSharedPreferences("prova-schermo-acceso", Context.MODE_PRIVATE), { on }, { now })
     assertEquals(70 * 60_000L, again.millis())
   }

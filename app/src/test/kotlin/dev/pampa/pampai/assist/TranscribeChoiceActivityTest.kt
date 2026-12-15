@@ -1,6 +1,6 @@
 package dev.pampa.pampai.assist
 
-import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
 import android.net.Uri
 import android.os.Looper
@@ -17,23 +17,30 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowAlertDialog
+import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import dev.pampa.pampai.core.assistant.assist.transcribe.ChoiceAddress
+import org.junit.Rule
+import org.robolectric.shadows.ShadowDialog
 
 /**
  * F12.pampai.5a · Il foglio delle scelte della trascrizione lunga ([TranscribeChoiceActivity]): si apre da
- * `pampai://transcribe/confirm/<jobId>`, mostra i testi e le scelte di [TranscribeChoices], ogni tasto e' una risposta,
+ * `pampai://transcribe/confirm/<app>/<jobId>/<decisione>`, mostra i testi e le scelte di [TranscribeChoices], ogni tasto e' una risposta,
  * Indietro chiude senza rispondere, un lavoro che non chiede niente non mostra niente.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], application = AssistTestApp::class)
 class TranscribeChoiceActivityTest {
+  @get:Rule val rule = createEmptyComposeRule()
   private val app: AssistTestApp get() = ApplicationProvider.getApplicationContext()
   private val jobId = "AbCdEfGhIjKlMnOpQrStUv"
 
+  private val address = ChoiceAddress("dev.pampa.pampanotes", jobId, "decisione-di-prova")
   private class FakeChoices(private val sheet: Sheet?) : TranscribeChoices({ null }, { "Pampa Notes" }) {
     val answers = CopyOnWriteArrayList<String>()
     val asked = CopyOnWriteArrayList<String>()
-    override suspend fun sheet(jobId: String): Sheet? = sheet.also { asked += jobId }
+    override suspend fun sheet(address: ChoiceAddress): Sheet? = sheet.also { asked += address.job }
     override suspend fun answer(sheet: Sheet, option: String): Boolean {
       answers += option
       return true
@@ -46,38 +53,30 @@ class TranscribeChoiceActivityTest {
     message = "Il prezzo di modello-di-prova su Mistral è sconosciuto.",
     options = listOf(
       TranscribeChoices.Option("confirm", "Trascrivi"),
-      TranscribeChoices.Option("remember", "Non chiedere più"),
       TranscribeChoices.Option("cancel", "Annulla"),
     ),
+    rememberWarning = "La spesa non avrà un limite.",
   )
 
   @After fun clear() { app.transcribe = null }
 
   private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-  private fun open(uri: String = "pampai://transcribe/confirm/$jobId") =
+  private fun open(uri: String = address.uri) =
     Robolectric.buildActivity(TranscribeChoiceActivity::class.java, Intent(Intent.ACTION_VIEW, Uri.parse(uri))).setup()
-
-  private fun waitAnswer(choices: FakeChoices) {
-    val deadline = System.currentTimeMillis() + 5_000
-    while (choices.answers.isEmpty() && System.currentTimeMillis() < deadline) Thread.sleep(10)
-  }
 
   @Test fun priceSheetShowsChoicesAndAnswers() {
     val choices = FakeChoices(price)
     app.transcribe = choices
     val controller = open()
     idle()
-    val dialog = ShadowAlertDialog.getLatestAlertDialog()
+    rule.onNodeWithText("Non chiedere più").performClick()
+    assertTrue(choices.answers.isEmpty())
     assertEquals(listOf(jobId), choices.asked)
-    assertEquals("Pampa Notes: prezzo sconosciuto", shadowOf(dialog).title.toString())
-    assertEquals("Trascrivi", dialog.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
-    assertEquals("Non chiedere più", dialog.getButton(AlertDialog.BUTTON_NEUTRAL).text.toString())
-    assertEquals("Annulla", dialog.getButton(AlertDialog.BUTTON_NEGATIVE).text.toString())
-    assertTrue(dialog.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
-    dialog.getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
+    assertTrue(ShadowDialog.getLatestDialog().window!!.decorView.filterTouchesWhenObscured)
+    rule.onNodeWithText("Trascrivi").performClick()
+    rule.waitForIdle()
     idle()
-    waitAnswer(choices)
     assertEquals(listOf("remember"), choices.answers)
     assertTrue(controller.get().isFinishing)
   }
@@ -87,7 +86,8 @@ class TranscribeChoiceActivityTest {
     app.transcribe = choices
     val controller = open()
     idle()
-    ShadowAlertDialog.getLatestAlertDialog().cancel()
+    rule.waitForIdle()
+    ShadowDialog.getLatestDialog().cancel()
     idle()
     assertTrue(controller.get().isFinishing)
     assertTrue(choices.answers.isEmpty())
@@ -97,7 +97,7 @@ class TranscribeChoiceActivityTest {
     app.transcribe = FakeChoices(null)
     val controller = open()
     idle()
-    assertNull(ShadowAlertDialog.getLatestAlertDialog())
+    assertNull(ShadowDialog.getLatestDialog())
     assertTrue(controller.get().isFinishing)
   }
 
@@ -111,7 +111,9 @@ class TranscribeChoiceActivityTest {
   }
 
   @Test fun confirmAddressOpensTheSheet() {
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse("pampai://transcribe/confirm/$jobId")).setPackage(app.packageName)
+    val component = ComponentName(app, TranscribeChoiceActivity::class.java)
+    assertEquals("${app.packageName}.permission.TRANSCRIPTION", app.packageManager.getActivityInfo(component, 0).permission)
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(address.uri)).setPackage(app.packageName)
     val found = app.packageManager.queryIntentActivities(intent, 0)
     assertEquals(listOf(TranscribeChoiceActivity::class.java.name), found.map { it.activityInfo.name })
   }

@@ -16,6 +16,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeUi
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionReceipt
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -34,9 +35,9 @@ import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
 /**
- * F12.pampai.5a · La riga completa di un lavoro di trascrizione (`AiAssistTranscribeJob`) in JSON, per la colonna `body` di
- * `assist_transcribe_jobs`. I tipi dell'engine non sono `@Serializable`: il codec li scrive campo per campo, e la prova
- * `TranscribeAdaptersTest` controlla che una riga piena torni uguale (`==` delle data class).
+ * Le conversioni di stato e contenuto sono provate in `TranscribeAdaptersTest`.
+ * Room salva lo stato del lavoro in `body` con gli elenchi di testo vuoti. Per ogni
+ * pezzo completato, [encodePiece] scrive testo, segmenti e parole in pagine separate.
  *
  * Il JSON contiene il testo dei pezzi fatti, l'indirizzo dell'audio e il vocabolario: sta solo nel database privato di
  * PampAI e non si stampa mai. Nessuna credenziale: `keyRevision` e' un numero, mai la chiave.
@@ -45,7 +46,21 @@ internal object TranscribeJobCodec {
   private const val VERSION = 1
   private val json = Json { ignoreUnknownKeys = true }
 
-  fun encode(job: AiAssistTranscribeJob): String = buildJsonObject {
+  fun billing(body: String): BillingTarget? {
+    val o = json.parseToJsonElement(body).jsonObject.obj("billingTarget") ?: return null
+    val provider = ProviderId.fromId(o.str("provider")!!) ?: return null
+    return BillingTarget(provider, o.str("model")!!, o.long("revision")!!, o.str("print")!!)
+  }
+
+  fun encode(job: AiAssistTranscribeJob, billing: BillingTarget? = null): String = buildJsonObject {
+    billing?.let {
+      put("billingTarget", buildJsonObject {
+        put("provider", it.provider.id)
+        put("model", it.model)
+        put("revision", it.revision)
+        put("print", it.print)
+      })
+    }
     put("v", VERSION)
     put("packageName", job.packageName)
     put("jobId", job.jobId)

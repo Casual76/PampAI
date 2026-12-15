@@ -10,6 +10,7 @@ import dev.pampa.pampai.core.assistant.db.TranscribeJobEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
 import dev.pampa.pampai.core.assistant.db.TranscribePieceEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeJobDao
+import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTimedSegment
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk
 import java.io.ByteArrayOutputStream
@@ -103,6 +104,33 @@ class PampaiTranscribeJobs(
     }
   }
 
+  // Solo durante confirmPrice sotto lo stesso monitor usato dal ponte. Si scrive il sì
+  // nella transazione di wake, esclusivamente se la decisione è stata accettata.
+  private var remembering: AiAssistTranscribeJob? = null
+  internal fun rememberOnConfirmation(shown: AiAssistTranscribeJob, confirm: () -> Unit) = synchronized(this) {
+    check(remembering == null)
+    remembering = shown
+    try { confirm() } finally { remembering = null }
+  }
+
+  private fun saveApproval(d: PampaiDatabase, previous: AiAssistTranscribeJob?, next: AiAssistTranscribeJob) {
+    val shown = remembering ?: return
+    val quote = shown.control.quote ?: return
+    if (previous == null || previous.key != shown.key || previous.createdAt != shown.createdAt ||
+      previous.control.decisionId != shown.control.decisionId || previous.reason != "price_confirm" ||
+      previous.confirmModels != shown.confirmModels || next.finished || next.reason != null ||
+      next.control.decisionId != null || shown.confirmModels.isEmpty() || !next.approvedModels.containsAll(shown.confirmModels)) return
+    val now = clock()
+    check(now < previous.expiresAt && quote.estimatedMicros == null)
+    d.modelApprovals().upsert(AssistModelApprovalEntity(shown.packageName, quote.service, quote.model, now,
+      shown.control.consentRevision))
+  }
+
+  internal var billingTarget: (AiAssistTranscribeJob) -> BillingTarget? = { null }
+
+  internal fun savedTarget(j: AiAssistTranscribeJob) =
+    database().transcribeJobs().get(j.packageName, j.jobId)?.let { TranscribeJobCodec.billing(it.body) }
+
   /** Chiamato dopo il commit anche per i cambiamenti decisi da Notes. */
   internal var changed: (AiAssistTranscribeJob) -> Unit = {}
 
@@ -138,13 +166,20 @@ class PampaiTranscribeJobs(
         }
       }
       append(dao, old, job)
+      saveApproval(d, previous, job)
       if (job.reason == "consent_revoked") d.modelApprovals().deleteFor(job.packageName)
       val now = clock()
       val extending = old != null && !job.finished && job.expiresAt > old.expiresAt
-      dao.upsert(entity(job, now))
-      if (extending && old != null && clock() >= old.expiresAt) {
+      val target = when {
+        job.reason != "key_billing" -> null
+        previous != null && previous.reason == job.reason && previous.control.decisionId == job.control.decisionId ->
+          TranscribeJobCodec.billing(checkNotNull(old).body)
+        else -> billingTarget(job)
+      }
+      dao.upsert(entity(job, now, target))
+      if (extending && clock() >= old.expiresAt) {
         // Il pezzo e il saldo restano. Al riavvio il ponte produrrà il parziale scaduto.
-        dao.upsert(entity(job.copy(expiresAt = old.expiresAt), now))
+        dao.upsert(entity(job.copy(expiresAt = old.expiresAt), now, target))
       }
     }
     runCatching { changed(job) }
@@ -172,16 +207,24 @@ class PampaiTranscribeJobs(
     d.runInTransaction {
       val previous = d.transcribeJobs().get(job.packageName, job.jobId)
       val existing = d.transcribeSpend().get(a.attemptId)
-      if (a.dispatched || a.packageName != job.packageName || a.jobId != job.jobId ||
-        job.finished || job.released || clock() >= (previous?.expiresAt ?: job.expiresAt) ||
-        previous != null && (previous.createdAt != job.createdAt || previous.finishedAt != null ||
-          previous.released || previous.expiresAt != job.expiresAt || previous.chunksDone != job.chunks.size)) {
+      if (previous == null || a.dispatched || a.packageName != job.packageName || a.jobId != job.jobId ||
+        job.finished || job.released || clock() >= previous.expiresAt ||
+        previous.createdAt != job.createdAt || previous.finishedAt != null || previous.released ||
+        previous.expiresAt != job.expiresAt || previous.chunksDone != job.chunks.size ||
+        previous.spentMicros != job.receipt.spentMicros || a.index != previous.chunksDone ||
+        previous.reason in setOf("price_confirm", "key_billing", "words_quota", "uncertain_spend") || previous.reason == "uri_lost") {
         outcome = AiAssistAdmission.Refused("not_ready")
         return@runInTransaction
       }
-      if (existing != null || previous?.attemptId != null) {
-        if (existing?.outcome != RESERVED || previous?.attemptId != a.attemptId ||
+      if (existing != null || previous.attemptId != null) {
+        if (existing?.outcome != RESERVED || previous.attemptId != a.attemptId ||
           previous.body != entity(job, clock()).body) outcome = AiAssistAdmission.Refused("busy")
+        return@runInTransaction
+      }
+      val source = TranscribeJobCodec.decode(previous.body)
+      if (!source.audioReleased || source.parts.getOrNull(a.index) != a.part ||
+        job.parts != source.parts || source.control.consentRevision != job.control.consentRevision) {
+        outcome = AiAssistAdmission.Refused("not_ready")
         return@runInTransaction
       }
       val paid = !a.service.isFree()
@@ -195,10 +238,14 @@ class PampaiTranscribeJobs(
         val appCap = d.transcribeCaps().get(job.packageName, "")?.capMicros
         val folderCap = folder?.let { d.transcribeCaps().get(job.packageName, it)?.capMicros }
         val appUsed = rows.sumOf(::committed)
-        val folderUsed = rows.filter { it.folderKey == folder }.sumOf(::committed)
+        val folderRows = rows.filter { it.folderKey == folder }
+        val folderUsed = folderRows.sumOf(::committed)
         val cap = job.request?.budget?.maxMicros
         fun exceeds(limit: Long?, used: Long) = limit != null && (a.reservedMicros == 0L || a.reservedMicros > limit - used)
-        if (exceeds(appCap, appUsed) || exceeds(folderCap, folderUsed) || exceeds(cap, job.receipt.spentMicros)) {
+        // Se una spesa passata non ha neppure una tariffa per stimarla, il residuo non è dimostrabile.
+        fun unpriced(row: TranscribeSpendEntity) = row.outcome == CHARGED && row.chargedMicros == null && row.reservedMicros == 0L
+        if (exceeds(appCap, appUsed) || exceeds(folderCap, folderUsed) || exceeds(cap, job.receipt.spentMicros) ||
+          appCap != null && rows.any(::unpriced) || folderCap != null && folderRows.any(::unpriced)) {
           outcome = AiAssistAdmission.Refused("budget")
           return@runInTransaction
         }
@@ -210,6 +257,7 @@ class PampaiTranscribeJobs(
       }
       d.transcribeSpend().upsert(spendRow(job, a, RESERVED, now))
       d.transcribeJobs().upsert(entity(job, now))
+      check(clock() < previous.expiresAt) { "termine superato durante la prenotazione" }
     }
     return outcome
   }
@@ -241,10 +289,9 @@ class PampaiTranscribeJobs(
       SETTLED_NOT_DISPATCHED -> row.copy(outcome = NOT_DISPATCHED, chargedMicros = 0)
       SETTLED_RESPONSE -> {
         val proof = evidence?.takeIf { it.attempt == before.attemptId && it.cost == added }
-        // Un importo diverso dalla riserva non può essere la stima del ponte.
         val known = proof != null || added != row.reservedMicros || before.service.isFree()
         row.copy(outcome = CHARGED, chargedMicros = added.takeIf { known },
-          tariffSample = proof?.success ?: (added > 0 && added != row.reservedMicros && !job.finished))
+          tariffSample = proof?.success == true)
       }
       SETTLED_MAYBE -> row.copy(outcome = UNCERTAIN, chargedMicros = null)
       // Un tentativo chiuso senza saldo: mai partito vale zero, partito resta incerto.
@@ -271,7 +318,7 @@ class PampaiTranscribeJobs(
     createdAtMillis = now,
   )
 
-  private fun entity(job: AiAssistTranscribeJob, now: Long) = TranscribeJobEntity(
+  private fun entity(job: AiAssistTranscribeJob, now: Long, billing: BillingTarget? = null) = TranscribeJobEntity(
     packageName = job.packageName,
     jobId = job.jobId,
     createdAt = job.createdAt,
@@ -292,15 +339,13 @@ class PampaiTranscribeJobs(
     resultId = job.resultId,
     released = job.released,
     updatedAtMillis = now,
-    body = TranscribeJobCodec.encode(job.copy(chunks = emptyList(), segments = emptyList())),
+    body = TranscribeJobCodec.encode(job.copy(chunks = emptyList(), segments = emptyList()), billing),
     segmentCount = job.segments.size,
   )
 
   internal companion object {
     private const val PAGE_BYTES = 128 * 1024
     const val CURRENCY = "USD"
-    const val FREE = "free"
-    const val UNCERTAIN_SPEND = "uncertain_spend"
     const val RESERVED = "reserved"
     const val DISPATCHED = "dispatched"
     const val CHARGED = "charged"

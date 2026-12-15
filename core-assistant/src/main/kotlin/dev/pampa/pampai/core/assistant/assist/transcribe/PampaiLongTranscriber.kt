@@ -73,7 +73,13 @@ class PampaiLongTranscriber(
   private val capsTimeoutMillis: Long = 5_000L,
 ) : AiAssistLongTranscriber {
 
+  // Il ponte seleziona e mette in pausa sullo stesso filo, sotto il monitor dei lavori.
+  // Non rileggere il catalogo nel mezzo: potrebbe essere già cambiato.
+  private val offered = ThreadLocal<Pair<String, List<AiAssistTranscribeService>>>()
+  internal fun offeredTo(pkg: String) = offered.get()?.takeIf { it.first == pkg }?.second.orEmpty()
+
   override fun capabilities(packageName: String): AiAssistTranscribeCapabilities {
+    offered.remove()
     if (!dataUsable()) return notReady()
     return runCatching {
       runBlocking(io) {
@@ -83,7 +89,7 @@ class PampaiLongTranscriber(
           AiAssistTranscribeCapabilities(services(), CURRENCY, freeOnly = current.modelStyle.freeOnly, ready = true)
         }
       }
-    }.getOrNull() ?: notReady()
+    }.getOrNull()?.also { offered.set(packageName to it.services) } ?: notReady()
   }
 
   override fun budget(packageName: String, key: String?, kind: String): AiAssistBudgetStatus = budgets(packageName, key)
@@ -172,6 +178,7 @@ class PampaiLongTranscriber(
       if (returned.get() == null) {
         val error = failure(e, attempt, capture)
         if (error is AiAssistCloudFailure) error.chargedMicros?.let { attest(attempt.attemptId, it, false) }
+        if (error is AiAssistException && error.error.code == AiAssistError.LanguageUnsupported) attest(attempt.attemptId, 0, false)
         throw error
       }
     }
