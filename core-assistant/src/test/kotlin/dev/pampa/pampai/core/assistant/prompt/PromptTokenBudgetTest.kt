@@ -50,6 +50,8 @@ class PromptTokenBudgetTest {
     reachableApps = apps,
     soulBlock = AriaPersonalityResources.defaultSoul(),
     personalityTool = true,
+    // F12.pampai.20b · Con la riga di `impostazioni_pampai` e `imposta`: il conto resta entro il +25%.
+    settingsTool = true,
   )
 
   private fun before(): String = checkNotNull(javaClass.getResource("/prompt/sistema-base-TEXT.txt")).readText(Charsets.UTF_8).replace("\r\n", "\n")

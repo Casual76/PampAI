@@ -238,10 +238,19 @@ class TracedTool(private val inner: AiTool<PampaiToolContext>, private val app: 
     return output
   }
 
-  private fun compact(args: JsonObject): String = args.toString().take(ARGS_CHARS)
+  /**
+   * F12.pampai.20b · Gli argomenti nella traccia (che finisce su disco coi passi): mai un segreto. Se il modello ha messo una
+   * chiave o una password negli argomenti (`imposta` con `chiave = "chiavi"`), la traccia dice solo che c'era un dato sensibile.
+   */
+  private fun compact(args: JsonObject): String {
+    val text = args.toString()
+    return if (dev.antigravity.fluidengine.ai.memory.AiMemoryPolicy.looksSecret(text)) REDACTED_ARGS else text.take(ARGS_CHARS)
+  }
 
   companion object {
     const val ARGS_CHARS = 160
     const val PREVIEW_CHARS = 240
+    /** F12.pampai.20b · Gli argomenti di una chiamata con un dato sensibile, nella traccia. */
+    const val REDACTED_ARGS = "{\"argomenti\":\"tolti: contenevano un dato sensibile\"}"
   }
 }

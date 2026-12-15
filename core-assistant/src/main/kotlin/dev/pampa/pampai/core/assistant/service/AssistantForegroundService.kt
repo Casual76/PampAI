@@ -100,6 +100,7 @@ class AssistantForegroundService : Service() {
       } finally {
         updater.cancel()
       }
+      // F12.pampai.20b: `showResult` rispetta «Notifiche delle risposte» (spente, niente notifica della risposta).
       if (result != null && !runtime.appInForeground) notifications.showResult(result)
       if (mine == generation) {
         stopForeground(STOP_FOREGROUND_REMOVE)

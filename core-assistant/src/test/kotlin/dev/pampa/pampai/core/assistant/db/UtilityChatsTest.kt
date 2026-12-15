@@ -188,6 +188,35 @@ class UtilityChatsTest {
     assertEquals(setOf(cid), found("risotto"))
   }
 
+  /** F12.pampai.20b · Una chat con una card «Ho cambiato un'impostazione» resta in cronologia, anche dopo l'«annulla» locale. */
+  @Test fun settingChangeCardKeepsChatListed() = runBlocking {
+    val cid = chat("spegni i suggerimenti")
+    val turn = model(cid, "spegni i suggerimenti dopo la risposta", listOf("imposta"))
+    val card = PersistedMemoryNotice(
+      id = "setting-c1", kind = PersistedMemoryNotice.KIND_SETTING_CHANGED, text = "Ho spento i suggerimenti", atMillis = clock,
+      settingChangeId = "c1", settingKey = "suggerimenti", settingBefore = "Acceso", settingAfter = "Spento",
+    )
+    assertTrue(repo.appendMemoryNotices(turn.assistantId, listOf(card)))
+    // L'«annulla» detto subito dopo e' una risposta locale: la chat non diventa «solo comandi rapidi».
+    quick(cid, "annulla", "Fatto, ho annullato il cambio.")
+    assertFalse(repo.isUtilityOnly(cid))
+    assertEquals(listOf(cid), listed())
+    assertEquals(setOf(cid), found("suggerimenti"))
+    val saved = repo.message(turn.assistantId)!!.memoryNotices.single()
+    assertTrue(saved.isSettingChange)
+    assertEquals("c1", saved.settingChangeId)
+  }
+
+  @Test fun settingCardOnTorchTurnIsVisible() = runBlocking {
+    val cid = chat("torcia e tema")
+    val turn = model(cid, "accendi la torcia", listOf("torcia"))
+    assertTrue(listed().isEmpty())
+    val card = PersistedMemoryNotice(id = "setting-c2", kind = PersistedMemoryNotice.KIND_SETTING_CHANGED, text = "Ho messo il tema scuro",
+      atMillis = clock, settingChangeId = "c2")
+    assertTrue(repo.appendMemoryNotices(turn.assistantId, listOf(card)))
+    assertEquals(listOf(cid), listed())
+  }
+
   @Test fun pinnedUtilityChatIsVisible() = runBlocking {
     val cid = chat("sveglia alle 7")
     quick(cid, "svegliami alle 7")

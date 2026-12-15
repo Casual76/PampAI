@@ -15,6 +15,9 @@ import kotlinx.serialization.json.Json
  * i campi `personality*` sono facoltativi, con valori di serie, cosi' lo schema Room resta alla v15 e le righe di prima si
  * leggono come prima. La card partecipa da sola alla regola «al più una card» (`AnswerCard`) e tiene la chat fuori dalla
  * pulizia delle chat solo-utility (`UtilityChats`).
+ *
+ * F12.pampai.20b · E anche la card «Ho cambiato un'impostazione» ([KIND_SETTING_CHANGED]), una per cambio (al più 3 per
+ * messaggio), mai raggruppata con le card dei ricordi: i campi `setting*` sono facoltativi, Room resta alla v15.
  */
 @Serializable
 data class PersistedMemoryNotice(
@@ -40,9 +43,28 @@ data class PersistedMemoryNotice(
   val personalityReason: String? = null,
   /** F12.pampai.20a · Da dove viene il cambio («una pagina web», «Fluid Weather»), se da una lettura. */
   val personalitySource: String? = null,
+  /** F12.pampai.20b · L'id del cambio in `SettingChangesStore`: «Annulla» lo usa. */
+  val settingChangeId: String? = null,
+  /** F12.pampai.20b · La chiave del catalogo (`tema`, `suggerimenti`…). */
+  val settingKey: String? = null,
+  /** F12.pampai.20b · Il valore di prima, leggibile («Sistema»). */
+  val settingBefore: String? = null,
+  /** F12.pampai.20b · Il valore di dopo, leggibile («Scuro»). */
+  val settingAfter: String? = null,
+  /** F12.pampai.20b · Da dove viene il cambio («una pagina web», «Fluid Weather»), se dopo una lettura. */
+  val settingSource: String? = null,
+  /** F12.pampai.20b · Dopo una lettura: la card resta finché l'utente non tocca «Chiudi». */
+  val settingSticky: Boolean = false,
+  /** F12.pampai.20b · L'utente ha chiuso la card («Chiudi»). */
+  val settingDismissed: Boolean = false,
+  /** F12.pampai.20b · Falso per le aperture di pagina e le cancellazioni: niente «Annulla». */
+  val settingReversible: Boolean = true,
 ) {
   /** F12.pampai.20a · Vero per la card «Ho cambiato la mia personalità». */
   val isPersonality: Boolean get() = kind == KIND_PERSONALITY_UPDATED
+
+  /** F12.pampai.20b · Vero per la card «Ho cambiato un'impostazione». */
+  val isSettingChange: Boolean get() = kind == KIND_SETTING_CHANGED
 
   fun toNotice(): AiMemoryNotice = AiMemoryNotice(
     id = id,
@@ -65,6 +87,9 @@ data class PersistedMemoryNotice(
   companion object {
     /** F12.pampai.20a · La card «Ho cambiato la mia personalità» (`aggiorna_personalita`). */
     const val KIND_PERSONALITY_UPDATED = "personality_updated"
+
+    /** F12.pampai.20b · La card «Ho cambiato un'impostazione» (`imposta`). */
+    const val KIND_SETTING_CHANGED = "setting_changed"
 
     fun from(notice: AiMemoryNotice, statusNote: String? = null): PersistedMemoryNotice = PersistedMemoryNotice(
       id = notice.id,

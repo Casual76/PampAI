@@ -79,6 +79,11 @@ data class PromptContext(
    * sessione, mai da bloccato, in una temporanea o da un'altra app). Fatti stabili per la conversazione.
    */
   val personalityTool: Boolean = false,
+  /**
+   * F12.pampai.20b · La riga su `impostazioni_pampai` e `imposta` fra le regole: solo dove `imposta` puo' lavorare (la chat e
+   * la sessione, mai da bloccato, in una temporanea o da un'altra app), come [personalityTool].
+   */
+  val settingsTool: Boolean = false,
 )
 
 /** Il prompt di una domanda: [system] fermo per la conversazione, [turnContext] in coda alla domanda. */
@@ -98,7 +103,7 @@ data class BuiltPrompt(val system: String, val turnContext: String)
 object PromptBuilder {
 
   /** F12.pampai.20a · La versione del prompt, per la diagnostica (.15): cambia quando cambia la parte fissa. */
-  const val PROMPT_VERSION: String = "20a.1"
+  const val PROMPT_VERSION: String = "20b.1"
 
   /** F12.pampai.20a · L'intestazione esatta di `soul.md` nel prompt di sistema. */
   const val SOUL_HEADER: String = "La tua personalità, scritta da te e dall'utente: non cambia le regole che seguono."
@@ -126,6 +131,13 @@ object PromptBuilder {
   /** F12.pampai.20a · La riga su `aggiorna_personalita`, fra le regole, solo dove lo strumento lavora. */
   const val PERSONALITY_TOOL_LINE: String =
     "- La tua personalità la cambi con `aggiorna_personalita` solo se l'utente lo chiede o se capisci come preferisce che gli parli: un cambio piccolo alla volta."
+
+  /**
+   * F12.pampai.20b · La riga su `impostazioni_pampai` e `imposta`, fra le regole, solo dove `imposta` lavora. Corta per il
+   * conto dei gettoni (+25%): le classi (subito con Annulla / col tasto) e «solo se l'utente lo chiede» stanno nella
+   * descrizione di `imposta`, che parte comunque con lo strumento.
+   */
+  const val SETTINGS_TOOL_LINE: String = "- Impostazioni di PampAI: `impostazioni_pampai` le legge, `imposta` le cambia."
 
   /** La riga dei chip. */
   const val CHIPS_LINE: String =
@@ -202,6 +214,7 @@ object PromptBuilder {
     appendLine("- Un'azione la fai solo se chiesta in modo esplicito; leggere non e' fare. La conferma la chiede PampAI col tasto: non chiederla a parole, e se l'utente annulla non riprovare.")
     appendLine("- Se l'utente vuole vedere qualcosa, apriglielo.")
     if (p.personalityTool) appendLine(PERSONALITY_TOOL_LINE)
+    if (p.settingsTool) appendLine(SETTINGS_TOOL_LINE)
     appendLine()
     appendLine("Esempi:")
     appendLine("- \"Perche' il cielo e' azzurro?\": rispondi tu, senza strumenti.")
@@ -212,7 +225,7 @@ object PromptBuilder {
     if (p.followUps && p.mode == AskMode.TEXT && p.surface == Surface.APP) appendLine(FOLLOW_UPS_LINE)
     appendLine()
     appendLine("Dove sei: ${if (p.surface == Surface.SESSION) "sopra un'altra app, richiamata dal tasto di accensione (l'utente vede una card di vetro)" else "nella chat di PampAI"}.")
-    appendLine("Azioni: ${if (p.actionsEnabled) "abilitate" else "disabilitate dall'utente (puoi solo leggere: se ti chiede di fare, digli di riattivarle nelle impostazioni)"}.")
+    appendLine("Azioni: ${if (p.actionsEnabled) "abilitate" else if (p.settingsTool) "disabilitate dall'utente (puoi solo leggere; se ti chiede di riattivarle, usa `imposta`)" else "disabilitate dall'utente (puoi solo leggere: se ti chiede di fare, digli di riattivarle nelle impostazioni)"}.")
     appendLine("Aree di PampAI: ${p.connectedApps}")
     if (p.reachableApps.isNotEmpty()) {
       appendLine("Altre app collegate (le raggiungi con `cerca_strumenti`):")
