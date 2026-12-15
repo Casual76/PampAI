@@ -262,3 +262,46 @@ La descrizione di `posizione` e quella degli altri strumenti sono invariate.
 - **C-5 (`AnswerSourcesRow.kt`):** eliminato sottotitolo duplicato quando `app.title == null`, azzerato `notice` alla chiusura del foglio e mostrata la pillola «Fonti · N» anche quando una sola app ha più indirizzi distinti.
 - **N-2 (`app/build.gradle`):** aggiunto `lint { disable 'LogNotTimber' }` per azzerare i 28 warning transitivi di MapLibre/Timber.
 - **N-3 (`PampaiToolContext.kt`):** `answerSources` applica l'isolamento `locked = locked || untrustedInput` anche sulle condivisioni non confermate.
+
+## 7. Correzioni dopo il collaudo su Galaxy Tab S9 (.20b e .7a)
+
+Il commit `02104c0a` segue `40db93d2` su `f12/7a-ricevute-fonti`. Le prove Compose con Robolectric simulano anche
+il tablet da 800 × 1280 dp a densità doppia (1600 × 2560 px). Non ho usato dispositivi o emulatori. La resa ottica
+del vetro e il contrasto sul pannello fisico restano da verificare sul Tab S9.
+
+| Intervento | Implementazione | Prova |
+|---|---|---|
+| Altezza e titolo del foglio | In `AnswerSourcesRow.kt` il portale Fluid in modalità `Sheet` misura il contenuto fino al limite dell'engine di 640 dp. `FluidSheetScaffold` tiene fissi titolo e «Chiudi». Le sole pagine web hanno il titolo «Pagine web». Con app e pagine il titolo è «Fonti» e ogni gruppo ha la sua intestazione. Il dominio uguale al titolo sparisce dal sottotitolo, conservando l'attribuzione. | `AnswerSourcesUiTest` verifica tre fonti nella metà inferiore del tablet, titolo semantico, dominio unico anche con maiuscole diverse, scorrimento fino alla dodicesima fonte, chiusura e annullamento della risoluzione. |
+| Scheda dell'impostazione | `SettingNoticeCard.kt` usa il vetro e il bordo di `FluidCard` come «Un consiglio», con lo stesso ripiego opaco quando è presente l'aurora. Icone e distanze sono Fluid. | `SettingNoticeCardTest.normalCardUndoesAndOpensHistory` misura i due margini verticali e prova i comandi. `SettingChangesRouteTest.sessionCardShowsUndoAndClose` prova il pop-up. |
+| Stato dopo Annulla | `SettingNoticeCard.kt` mostra il titolo in `titleMedium`, seguito da «Cambio annullato» e «Valore ripristinato: Acceso». Se il valore precedente manca, omette la riga. | `SettingNoticeCardTest` controlla posizione, testo, nodo unito per TalkBack e assenza del valore superato anche con dati incompleti. |
+| Cosa ho cambiato | `SettingChangesRoute.kt` limita titolo e lista con `FluidScreen.contentMaxWidth`. I 760 dp predefiniti delle impostazioni lasciavano solo 20 dp per lato su 800 dp. Ho usato la misura di lettura di PampAI da 600 dp, condivisa in `PampaiTheme.kt`. Il tasto occupa lo spazio laterale di `FluidListRow` quando la colonna raggiunge `FluidColumnsDefaults.MinColumn` alla scala del testo. | `SettingChangesRouteTest` misura la centratura e la posizione di «Annulla» sul tablet, il ripiego sotto il testo a 320 dp e il clic. |
+| Distanze sotto la risposta | `AnswerSourcesRow.kt` applica `FluidMetrics.GroupSpacing` sopra e sotto le fonti. | `AnswerSourcesUiTest.sourcesLeaveRoomBeforeTip` misura lo spazio fra testo, pillola e consiglio a comandi chiusi. |
+| Italiano nei copioni | `ScriptedProvider.kt` usa «scheda» e «non è» nei messaggi di prova. | `CopioneFontiTest` controlla sia la conferma sia lo strumento assente. |
+| Colonna e chip del modello | `ChatRoute.kt` applica i margini prima del limite di lettura del campo. `AssistantControls.kt` usa `onSurface` per testo e freccia del comando compatto. | `ReadingWidthTest` verifica allineamento sul tablet e margini del telefono. `ModelControlTalkBackTest` controlla nome e azione, senza misurare il contrasto. |
+
+Il cerchio del contesto e la sfocatura superiore restano invariati. La seconda viene da
+`engine/engine-ui/src/main/kotlin/dev/antigravity/fluidengine/ui/fluid/FluidScreen.kt:2954`, che disegna il bordo
+superiore con `FluidScrollEdgeStrip` (`FluidScrollEdge.kt:245` nella stessa directory).
+
+### Verifica delle correzioni
+
+- Con `gradle-slots` e radice `/home/builder/pampai-build/f7a-copioni`, la corsa mirata `f7a-tab-ui` ha superato
+  31 prove di interfaccia e 10 dei copioni. I sei nuovi nomi di prova sono sotto i 50 caratteri.
+- Engine fermo a `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`, Room v15, manifest e `PromptTokenBudgetTest` invariati.
+- La prima corsa completa, `f7a-tab-verifica`, ha perso il runner con codice 143. Gradle ha terminato i processi
+  producendo gli XML verdi, l'APK e i report. La coda l'ha segnata come abbandonata, senza riga finale.
+- Dopo la chiusura dei processi ho spostato gli XML precedenti fuori dalle cartelle di test e ripetuto i sei task
+  nello stesso worktree con `--rerun` per ciascuno, `--continue --no-build-cache --no-daemon --no-watch-fs --max-workers=2`.
+  La coda ha confermato `FINE f7a-tab-finale: PASS`, uscita 0 in 433 s, posto 3 rilasciato.
+- I 2.364 test sono passati tutti, senza errori, fallimenti o esclusioni.
+
+| Modulo | Classi | Test |
+|---|---:|---:|
+| `:core-assistant` | 171 | 1.409 |
+| `:feature-assistant` | 113 | 800 |
+| `:app` | 21 | 155 |
+
+`:app:lintDebug` è riuscito con 0 errori, 42 avvisi e 1 suggerimento. Nessuna segnalazione nei file modificati.
+`:app:assembleDebug` e `:app:verificaMetodiDexDebug` sono riusciti. Il metodo più grande di PampAI misura 11.280
+unità su 20.000 e il massimo assoluto è 28.949 su 60.000.
+L'APK debug ha SHA-256 `07219a5cbbc4de5bd8d77a64a9f5c5597b7e0ee126de07750481ce094890f03f`.
