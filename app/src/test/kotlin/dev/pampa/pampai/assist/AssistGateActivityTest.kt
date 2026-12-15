@@ -131,6 +131,28 @@ class AssistGateActivityTest {
     assertEquals(AiAssistConsentState.NotAsked, app.host.consents.needConsent(notes, "transcribe"))
   }
 
+  @Test @Config(qualifiers = "it-rIT")
+  fun notesCorrectAndTranscribeTogether() {
+    val registry = AiAssistResultRegistry("${context.packageName}.ai.result", context.cacheDir.resolve("results"), uidOf = { 71 })
+    val tx = AiAssistTranscriptionHost(InMemoryAiAssistTranscribeJobs(), mockk(relaxed = true),
+      mockk(relaxed = true), mockk(relaxed = true), clock = System::currentTimeMillis)
+    val correct = dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost({ _, _, _ -> error("nessun invio") })
+    val store = SharedPreferencesAiAssistConsentStore(context, "consenso-notes")
+    app.gateHost = AiAssistHost(app.executor, store, texts = app.host.texts, results = registry, parts = listOf(tx, correct))
+    val activity = launch(Intent(AiAssistConsent.ACTION)
+      .putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf("transcribe", "correct")), notes)
+    val message = shadowOf(dialog()).message.toString()
+    for (word in listOf("Pampa Notes", "Vocabolario", "titolo", "appunti", "registrazioni")) {
+      assertTrue(word, message.contains(word))
+    }
+    dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    for (need in listOf("transcribe", "correct")) {
+      assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state(need))
+      assertEquals(AiAssistConsentState.Allowed, store.needConsent(notes, need))
+    }
+  }
+
   @Test fun notesFirstConsent() = consentForNotes(false, true)
   @Test fun notesNewNeed() = consentForNotes(true, true)
   @Test fun notesRemembersDenial() = consentForNotes(true, false)

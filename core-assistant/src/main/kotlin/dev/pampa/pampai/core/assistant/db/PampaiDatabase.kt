@@ -445,6 +445,9 @@ interface UsageEventDao {
   @Query("SELECT COUNT(*) FROM usage_events WHERE atMillis >= :fromMillis AND provider = :provider AND error IS NULL")
   suspend fun countSince(fromMillis: Long, provider: String): Int
 
+  @Query("SELECT COALESCE(SUM(costUsd), 0.0) FROM usage_events WHERE callerApp = :pkg AND kind = 'CORRECT'")
+  fun correctionCost(pkg: String): Double
+
   @Query("DELETE FROM usage_events")
   suspend fun deleteAll()
 

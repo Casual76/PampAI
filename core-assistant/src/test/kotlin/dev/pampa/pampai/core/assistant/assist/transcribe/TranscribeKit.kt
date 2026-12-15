@@ -180,6 +180,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
   val scheduled = CopyOnWriteArrayList<Long>()
   val opens = AtomicLong()
   private val audio = mutableMapOf<String, File>()
+  var correction: dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost? = null
   private val hosts = mutableListOf<AiAssistHost>()
 
   lateinit var jobs: PampaiTranscribeJobs
@@ -270,7 +271,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
       wallClock = { now.get() },
       texts = AiAssistTextChats(AssistChatStore({ db })),
       results = registry,
-      parts = listOf(tx),
+      parts = listOfNotNull(tx, correction),
     )
     hosts += host
     if (first) {
