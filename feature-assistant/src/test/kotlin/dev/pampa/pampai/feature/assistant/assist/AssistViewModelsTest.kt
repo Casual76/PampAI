@@ -218,10 +218,16 @@ class AssistViewModelsTest {
       store.put("apps-k7", vm)
 
       vm.setBlocked(mailPkg, true)
+      withTimeout(3_000) {
+        while (host.consents.appConsent(mailPkg) != AiAssistConsentState.Denied) kotlinx.coroutines.delay(5)
+      }
       assertEquals(AiAssistConsentState.Denied, host.consents.appConsent(mailPkg))
 
       // Spegnere "Blocca app" deve riportare a NotAsked, MAI ad Allowed.
       vm.setBlocked(mailPkg, false)
+      withTimeout(3_000) {
+        while (host.consents.appConsent(mailPkg) != AiAssistConsentState.NotAsked) kotlinx.coroutines.delay(5)
+      }
       assertEquals(AiAssistConsentState.NotAsked, host.consents.appConsent(mailPkg))
 
       // Una domanda Background dopo lo sblocco deve restare rifiutata (consent_required).

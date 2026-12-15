@@ -56,6 +56,28 @@ class AssistUiTest {
 
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
+  @Test fun warnBeforeStoppingTranscription() {
+    val pkg = "dev.pampa.pampanotes"
+    var blocked = false
+    val detail = "La revoca annulla 1 trascrizione in corso. Già spesi 0,006 USD."
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        AssistAppsScreen(
+          apps = listOf(AssistAppItem(pkg, "Pampa Notes", appConsent = AiAssistConsentState.Allowed)),
+          onBack = {}, onSetAppConsent = { _, _ -> }, onSetBlocked = { _, value -> blocked = value },
+          onSetPageConsent = { _, _ -> }, onSetFileConsent = { _, _ -> }, onSetMemoryProposalAllowed = { _, _ -> },
+          onClearHistory = {}, onForgetMemories = {}, onForgetApp = {}, warning = { detail },
+        )
+      }
+    }
+    rule.onNodeWithTag("assist-app-block-$pkg").performClick()
+    rule.onNodeWithText(detail).assertExists()
+    assertFalse(blocked)
+    rule.onNodeWithText("Togli permesso").performClick()
+    rule.waitForIdle()
+    assertTrue(blocked)
+  }
+
   @Test
   fun fromAppsGroups200EntriesAcross3Apps() {
     val apps = listOf(

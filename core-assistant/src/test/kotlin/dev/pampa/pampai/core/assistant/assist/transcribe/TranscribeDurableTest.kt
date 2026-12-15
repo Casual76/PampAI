@@ -3,8 +3,19 @@ package dev.pampa.pampai.core.assistant.assist.transcribe
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeAttempt
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistAdmission
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.net.AiError
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
+import io.mockk.mockk
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.provider.ProviderAttemptOutcome
@@ -40,7 +51,7 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class TranscribeDurableTest {
   private val app: Application = ApplicationProvider.getApplicationContext()
-  private val kit = TranscribeKit(app)
+  private val kit = TranscribeKit(app, disk = true)
 
   @After fun close() = kit.close()
 
@@ -99,24 +110,61 @@ class TranscribeDurableTest {
   }
 
   @Test fun processKilledBetweenPiecesNoRepay() {
+    kit.services = listOf(kit.mistral)
+    kit.observed(kit.mistral, 600)
+    kit.mistral.handler = { n, o -> FakeStt.words("pezzo$n", o.language, 0.006) }
     val id = AiAssistDictation.newOpId()
-    kit.transcribe(id)
+    kit.transcribe(id, extra = ""","timestamps":"segment"""")
     kit.step()
     kit.step()
     assertEquals(1L, kit.status(id).long("chunksDone"))
     kit.restart()
     kit.drive()
     kit.assertDone(id)
-    assertEquals(3, kit.groq.calls.size)
+    assertEquals(listOf("p0.m4a", "p1.m4a", "p2.m4a"), kit.mistral.files)
+    assertEquals(18_000L, kit.jobs.budget(NOTES, null).spentMicros)
   }
 
   @Test fun processKilledDuringPreparationResumes() {
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id)
+    kit.checkpoint = true
+    kit.step()
+    assertEquals(1, kit.jobs.get(NOTES, id)!!.parts.size)
     kit.restart()
     kit.drive()
     kit.assertDone(id)
     assertEquals(3, kit.codec.encodes)
+  }
+
+  @Test fun onlyRoomBeforeAndAfterDispatch() {
+    kit.observed(kit.mistral, 600)
+    kit.services = listOf(kit.mistral)
+    for (sent in listOf(false, true)) {
+      val id = AiAssistDictation.newOpId()
+      kit.transcribe(id, extra = ""","timestamps":"segment"""")
+      kit.step()
+      val j = kit.jobs.get(NOTES, id)!!
+      val service = kit.transcriber.capabilities(NOTES).services.single()
+      val a = AiAssistTranscribeAttempt(AiAssistDictation.newOpId(), NOTES, id, 0, j.parts.first(), service, 6000, j.request!!)
+      val pending = j.copy(state = "transcribing", attempt = a, receipt = j.receipt.copy(reservedMicros = 6000))
+      assertEquals(AiAssistAdmission.Committed, kit.jobs.reserve(pending))
+      if (sent) kit.jobs.put(pending.copy(attempt = a.copy(dispatched = true)))
+      val old = kit.db
+      val calls = kit.mistral.calls.size
+      kit.restart()
+      assertFalse(old.isOpen)
+      kit.drive()
+      if (sent) {
+        assertEquals("uncertain_spend", kit.jobs.get(NOTES, id)!!.reason)
+        assertEquals("uncertain", kit.db.transcribeSpend().get(a.attemptId)!!.outcome)
+        assertEquals(calls, kit.mistral.calls.size)
+      } else {
+        kit.assertDone(id)
+        assertEquals("not_dispatched", kit.db.transcribeSpend().get(a.attemptId)!!.outcome)
+        assertEquals(3, kit.mistral.calls.size)
+      }
+    }
   }
 
   @Test fun killedAfterDispatchIsUncertainNoResend() {
@@ -158,6 +206,52 @@ class TranscribeDurableTest {
     assertEquals(1, kit.groq.calls.size)
   }
 
+  @Test fun settingsRetirePartialAndKeepLateCharge() = runBlocking {
+    val strict = withContext(Dispatchers.IO) { TranscribeKit(app, disk = true, strict = true) }
+    try {
+      val revoke = AssistRevocationCoordinator({ strict.host }, mockk(relaxed = true), mockk(relaxed = true), {},
+        transcription = { strict.parts })
+      val id = AiAssistDictation.newOpId()
+      val sent = CompletableDeferred<Unit>()
+      val reply = CompletableDeferred<Unit>()
+      val ref = withContext(Dispatchers.IO) {
+        strict.services = listOf(strict.mistral)
+        strict.observed(strict.mistral, 600)
+        strict.mistral.handler = { n, o ->
+          if (n == 2) withContext(NonCancellable) {
+            sent.complete(Unit)
+            reply.await()
+          }
+          FakeStt.words("testo di prova", o.language, 0.006)
+        }
+        strict.transcribe(id, extra = ""","timestamps":"segment"""")
+        strict.tx.step()
+        strict.tx.step()
+        strict.status(id, true)["result"]!!.jsonObject.str("id")!!
+      }
+      val step = async(Dispatchers.IO) { runCatching { strict.tx.step() } }
+      withTimeout(10_000) { sent.await() }
+      try {
+        assertTrue(revoke.warning(NOTES)!!.contains("0,006 USD"))
+        revoke.changeAppConsent(NOTES, AiAssistConsentState.Denied)
+        withContext(Dispatchers.IO) {
+          assertTrue(runCatching { strict.registry.open(ref, NOTES_UID) }.isFailure)
+          assertTrue(strict.jobs.get(NOTES, id)!!.released)
+          assertTrue(strict.index.all().isEmpty())
+          assertFalse(File(strict.root, "transcribe/${PampaiTranscribeTemps.key(NOTES, id)}").exists())
+        }
+      } finally { reply.complete(Unit) }
+      step.await()
+      withContext(Dispatchers.IO) {
+        assertEquals(12_000L, strict.jobs.budget(NOTES, null).spentMicros)
+        assertEquals("consent_revoked", strict.jobs.get(NOTES, id)!!.reason)
+        strict.db.modelApprovals().upsert(AssistModelApprovalEntity(NOTES, "groq", "finto", T0))
+      }
+      revoke.forgetApp(NOTES)
+      withContext(Dispatchers.IO) { assertTrue(strict.db.modelApprovals().all().isEmpty()) }
+    } finally { withContext(Dispatchers.IO) { strict.close() } }
+  }
+
   @Test fun consentRevokedCancelsAndCleans() {
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id)
@@ -168,6 +262,39 @@ class TranscribeDurableTest {
     kit.drive()
     assertEquals(0, kit.groq.calls.size)
     assertFalse(jobDir(id).exists() && jobDir(id).list()!!.isNotEmpty())
+  }
+
+  @Test fun sixHoursPartialFromDiskThenCancel() {
+    val id = AiAssistDictation.newOpId()
+    val duration = 37 * 600_000L
+    kit.transcribe(id, durationMillis = duration)
+    val j = kit.jobs.get(NOTES, id)!!
+    val chunks = List(36) {
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionChunk(it, it * 600_000L, (it + 1) * 600_000L,
+        "done", "groq", "finto", "word", " parola".repeat(1500))
+    }
+    val segments = chunks.map { c ->
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTimedSegment(c.startMillis, c.endMillis, c.text!!,
+        List(1500) { i ->
+          val start = c.startMillis + i * 400L
+          dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTimedWord(" parola", start, start + 375)
+        }, chunk = c.index)
+    }
+    val parts = List(37) {
+      dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribePart(it * 600_000L, (it + 1) * 600_000L, 100)
+    }
+    kit.jobs.put(j.copy(chunks = chunks, segments = segments, parts = parts, audioReleased = true, state = "transcribing"))
+    kit.restart()
+    val other = AiAssistDictation.newOpId()
+    kit.transcribe(other)
+    val partial = kit.result(kit.status(id, true))
+    assertFalse(partial.complete)
+    assertEquals(54_000, partial.segments.sumOf { it.words.size })
+    assertEquals(segments.last().words.last(), partial.segments.last().words.last())
+    kit.cancel(id)
+    assertTrue(kit.db.transcribeJobs().pieces(NOTES, id, j.createdAt).isEmpty())
+    kit.drive()
+    kit.assertDone(other)
   }
 
   @Test fun wordTimingsInNotesResultFormat() {
@@ -220,6 +347,25 @@ class TranscribeDurableTest {
     assertEquals(listOf("p0.m4a", "p1.m4a"), kit.mistral.files)
   }
 
+  @Test fun billed413CannotSplitPaidAudio() {
+    val stt = kit.openRouter
+    kit.observed(stt, 600)
+    kit.services = listOf(stt)
+    stt.handler = { _, _ -> throw AiError.BadRequest(413, "troppo grande") }
+    stt.settlement = { attempt ->
+      currentCoroutineContext()[ProviderExecutionContext]!!.lifecycle.afterAttempt(
+        ProviderSettlement(attempt, ProviderAttemptOutcome.FAILED, ProviderDispatchCertainty.RESPONSE_RECEIVED,
+          Usage(0, 0, 0, costUsd = 0.000007), RateLimitInfo.EMPTY, 413, null, "BadRequest", false))
+    }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = ""","timestamps":"segment"""")
+    kit.drive()
+    assertEquals(1, stt.calls.size)
+    assertEquals(3, kit.codec.encodes)
+    assertEquals(7L, kit.jobs.budget(NOTES, null).spentMicros)
+    assertEquals(600L, TranscribeWiring.observedPrice(kit.db, stt.id.id, stt.model))
+  }
+
   @Test fun paidQuotaKeepsCostAndNeverRetries() {
     val stt = kit.openRouter
     kit.observed(stt, 600)
@@ -266,12 +412,72 @@ class TranscribeDurableTest {
     assertEquals(24_000L, kit.jobs.budget(NOTES, "cartella-prova").spentMicros)
   }
 
+  @Test fun provenNoSendBeatsMarkerEvenOnCancel() {
+    val stt = kit.groq
+    stt.handler = { _, _ -> throw kotlinx.coroutines.CancellationException("prova") }
+    stt.settlement = { attempt ->
+      currentCoroutineContext()[ProviderExecutionContext]!!.lifecycle.afterAttempt(
+        ProviderSettlement(attempt, ProviderAttemptOutcome.NOT_DISPATCHED, ProviderDispatchCertainty.NOT_DISPATCHED,
+          null, RateLimitInfo.EMPTY, null, null, null, false))
+    }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.step()
+    kit.step()
+    assertEquals("not_dispatched", kit.db.transcribeSpend().forApp(NOTES).single().outcome)
+    assertEquals("not_ready", kit.jobs.get(NOTES, id)!!.reason)
+  }
+
+  @Test fun billedParseIsNotFree() {
+    val stt = kit.gemini
+    stt.billing = AiKeyBilling.BillingAssumed
+    kit.services = listOf(stt)
+    stt.handler = { _, _ -> throw AiError.Parse("risposta illeggibile") }
+    val id = AiAssistDictation.newOpId()
+    val decision = kit.transcribe(id).str("decisionId")
+    kit.tx.confirmPrice(NOTES, id, true, decision)
+    kit.drive()
+    assertEquals("uncertain_spend", kit.jobs.get(NOTES, id)!!.reason)
+    assertEquals("uncertain", kit.db.transcribeSpend().forApp(NOTES).single().outcome)
+    assertEquals(1, stt.calls.size)
+  }
+
+  @Test fun unknownAmountCannotSeedPriceOrCap() {
+    val stt = kit.groq
+    stt.billing = AiKeyBilling.Billing
+    kit.codec.durationMillis = 600_000L
+    val id = AiAssistDictation.newOpId()
+    kit.tx.confirmPrice(NOTES, id, true, kit.transcribe(id).str("decisionId"))
+    kit.drive()
+    val receipt = kit.jobs.get(NOTES, id)!!.receipt
+    assertEquals("unknown", receipt.cost)
+    assertEquals(null, kit.db.transcribeSpend().forApp(NOTES).single().chargedMicros)
+    assertEquals(null, TranscribeWiring.observedPrice(kit.db, stt.id.id, stt.model))
+    kit.restart()
+    val capped = kit.transcribe(budget = """"maxMicros":8000,"currency":"USD"""")
+    assertEquals("price_unknown_with_cap", capped.error() ?: capped.str("reason"))
+    assertEquals(1, stt.calls.size)
+  }
+
   @Test fun languageRefusalKept() {
     kit.groq.handler = { _, _ -> throw AiError.BadRequest(400, "language_unsupported") }
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id)
     kit.drive()
     assertEquals("language_unsupported", kit.status(id).str("reason"))
+  }
+
+  @Test fun missingPieceAfterReleaseStopsBeforeCloud() {
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.step()
+    assertTrue(kit.jobs.get(NOTES, id)!!.audioReleased)
+    kit.lost = true
+    assertTrue(File(jobDir(id), "p0.m4a").delete())
+    kit.restart()
+    kit.step()
+    assertEquals("not_ready", kit.jobs.get(NOTES, id)!!.reason)
+    assertEquals(0, kit.groq.calls.size)
   }
 
   @Test fun corruptPieceNeverReachesProvider() {
