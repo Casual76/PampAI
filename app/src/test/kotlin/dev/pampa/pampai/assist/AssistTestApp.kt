@@ -38,7 +38,8 @@ class AssistTestApp : Application(), AssistHostSource {
 
   override fun assistConfirmations(): AssistConfirmationBroker = confirmations
 
-  override fun assistHost(): AiAssistHost = host
+  var gateHost: AiAssistHost? = null
+  override fun assistHost(): AiAssistHost = gateHost ?: host
 
   /** F12.pampai.5a: i fogli della trascrizione lunga di prova (null: PampAI senza trascrizione). */
   @Volatile var transcribe: TranscribeChoices? = null

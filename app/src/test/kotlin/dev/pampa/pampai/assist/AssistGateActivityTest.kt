@@ -16,6 +16,12 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatRecord
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentAnswer
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistTranscribeJobs
+import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
+import io.mockk.mockk
 import dev.pampa.pampai.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -47,6 +53,7 @@ class AssistGateActivityTest {
 
   private val app: AssistTestApp get() = ApplicationProvider.getApplicationContext()
   private val context: Context get() = app
+  private val notes = "dev.pampa.pampanotes"
   private val table = "dev.pampa.fluidweather"
 
   /** PampAI e le app della tabella con la stessa firma finta (dati di prova, non un certificato vero). */
@@ -54,7 +61,7 @@ class AssistGateActivityTest {
     val signer = arrayOf(Signature("0a1b2c3d4e5f"))
     val pm = shadowOf(context.packageManager)
     pm.getInternalMutablePackageInfo(context.packageName).signatures = signer
-    listOf(table, CV, MAIL).forEach { pkg ->
+    listOf(table, CV, MAIL, notes).forEach { pkg ->
       pm.installPackage(PackageInfo().apply {
         packageName = pkg
         signatures = signer
@@ -70,6 +77,29 @@ class AssistGateActivityTest {
   }
 
   private fun launch(intent: Intent, caller: String?): Activity = controller(intent, caller).create().get()
+
+  private fun consentForNotes(known: Boolean, approve: Boolean) {
+    val registry = AiAssistResultRegistry("${context.packageName}.ai.result", context.cacheDir.resolve("results"), uidOf = { 71 })
+    val tx = AiAssistTranscriptionHost(InMemoryAiAssistTranscribeJobs(), mockk(relaxed = true),
+      mockk(relaxed = true), mockk(relaxed = true), clock = System::currentTimeMillis)
+    val store = SharedPreferencesAiAssistConsentStore(context, "consenso-notes")
+    val host = AiAssistHost(app.executor, store, texts = app.host.texts, results = registry, parts = listOf(tx))
+    app.gateHost = host
+    if (known) host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    fun request() = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf("transcribe")), notes)
+    val activity = request()
+    assertFalse(activity.isFinishing)
+    dialog().getButton(if (approve) AlertDialog.BUTTON_POSITIVE else AlertDialog.BUTTON_NEGATIVE).performClick()
+    waitForSave(activity)
+    val expected = if (approve) AiAssistConsentState.Allowed else AiAssistConsentState.Denied
+    assertEquals(expected, answerOf(activity)?.state("transcribe"))
+    assertEquals(expected, SharedPreferencesAiAssistConsentStore(context, "consenso-notes").needConsent(notes, "transcribe"))
+    assertEquals(expected, answerOf(request())?.state("transcribe"))
+  }
+
+  @Test fun notesFirstConsent() = consentForNotes(false, true)
+  @Test fun notesNewNeed() = consentForNotes(true, true)
+  @Test fun notesRemembersDenial() = consentForNotes(true, false)
 
   @Test
   fun consentWithoutCallerIsCancelled() {
@@ -160,6 +190,15 @@ class AssistGateActivityTest {
     override fun hasExtra(name: String?): Boolean = boom()
   }
 
+  private fun waitForSave(activity: Activity) {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    while (!activity.isFinishing && System.nanoTime() < deadline) {
+      idle()
+      Thread.sleep(5)
+    }
+    assertTrue(activity.isFinishing)
+  }
+
   private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
   private fun dialog(): AlertDialog = ShadowAlertDialog.getLatestAlertDialog() as AlertDialog
@@ -201,7 +240,7 @@ class AssistGateActivityTest {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
     assertFalse(activity.isFinishing)
     dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    idle()
+    waitForSave(activity)
     assertTrue(activity.isFinishing)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentAnswer(AiAssistConsentState.Allowed, AiAssistConsentState.Allowed), answerOf(activity))
@@ -213,7 +252,7 @@ class AssistGateActivityTest {
   fun consentWithoutPageClickSaves() {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
     dialog().getButton(AlertDialog.BUTTON_NEUTRAL).performClick()
-    idle()
+    waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentAnswer(AiAssistConsentState.Allowed, AiAssistConsentState.Denied), answerOf(activity))
     assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(table))
@@ -224,7 +263,7 @@ class AssistGateActivityTest {
   fun consentDenyClickSaves() {
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), caller = table)
     dialog().getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
-    idle()
+    waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
     assertEquals(AiAssistConsentState.Denied, app.host.consents.appConsent(table))
@@ -256,7 +295,7 @@ class AssistGateActivityTest {
     val again = dialog()
     assertTrue("il foglio torna", again !== shown && again.isShowing)
     again.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    idle()
+    waitForSave(second.get())
     assertEquals(Activity.RESULT_OK, shadowOf(second.get()).resultCode)
     assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(table))
   }
@@ -266,7 +305,7 @@ class AssistGateActivityTest {
     // ClasseViva ha l'ambito dei file, ma questo PampAI (protocollo 3) non ha l'ospite dei file: niente domanda sui file.
     val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_FILE, true), caller = CV)
     dialog().getButton(AlertDialog.BUTTON_POSITIVE).performClick()
-    idle()
+    waitForSave(activity)
     assertEquals(Activity.RESULT_OK, shadowOf(activity).resultCode)
     assertEquals(AiAssistConsentState.Allowed, app.host.consents.appConsent(CV))
     assertEquals("nessun si' per i file senza l'ospite dei file", AiAssistConsentState.NotAsked, app.host.consents.fileConsent(CV))

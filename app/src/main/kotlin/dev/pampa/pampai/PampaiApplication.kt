@@ -60,6 +60,10 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun assistHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost = assistHosting.host
 
+  override suspend fun consentHost() = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    if (dataStartup.ensureStarted().usable) assistHosting.host else null
+  }
+
   override suspend fun assistMemory(method: String, json: String, caller: dev.antigravity.fluidengine.ai.memory.AiMemoryCaller): String =
     assistHosting.memory(method, json, caller)
 
@@ -87,7 +91,7 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
    */
   private val transcribeChoicesLazy = lazy {
     dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices(
-      parts = { assistHosting.transcriptionParts },
+      parts = { if (dataStartup.ensureStarted().usable) assistHosting.transcriptionParts else null },
       labelOf = { assistHosting.appLabel(it) },
     )
   }
@@ -124,6 +128,9 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
     applicationScope.launch {
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
+      launch(kotlinx.coroutines.Dispatchers.IO) {
+        dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWorker.start(this@PampaiApplication, assistHosting)
+      }
       researchScheduler.get().start(applicationScope)
       // F12.pampai.4b: la pulizia delle copie dei file delle chat, una volta al giorno anche a app chiusa.
       runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }

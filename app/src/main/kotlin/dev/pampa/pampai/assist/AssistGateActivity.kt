@@ -8,6 +8,14 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.MainActivity
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * F12.pampai.4a1 · L'Activity di passaggio dell'assistenza, per le due azioni dell'engine:
@@ -27,20 +35,24 @@ import dev.pampa.pampai.MainActivity
  */
 class AssistGateActivity : Activity() {
 
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var dialog: AlertDialog? = null
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val host = (applicationContext as? AssistHostSource)?.assistHost()
+    val source = applicationContext as? AssistHostSource ?: return close(RESULT_CANCELED)
     when {
-      host == null -> close(RESULT_CANCELED)
-      AiAssistConsent.isRequest(intent) -> consent(host)
-      AiAssistChatLink.isRequest(intent) -> openChat(host)
+      AiAssistConsent.isRequest(intent) -> scope.launch {
+        val host = runCatching { source.consentHost() }.getOrNull()
+        if (host == null) close(RESULT_CANCELED) else consent(host)
+      }
+      AiAssistChatLink.isRequest(intent) -> openChat(source.assistHost())
       else -> close(RESULT_CANCELED)
     }
   }
 
   override fun onDestroy() {
+    scope.cancel()
     dialog?.setOnCancelListener(null)
     dialog?.dismiss()
     dialog = null
@@ -51,13 +63,18 @@ class AssistGateActivity : Activity() {
     // C10: chi chiama prima di tutto, dal sistema; gli extra solo dopo, e solo se si leggono (un `Parcelable` sconosciuto
     // al processo di PampAI li rende illeggibili: la richiesta e' rifiutata, il processo resta in piedi).
     val caller = AiAssistConsent.callerOf(this, host.policy) ?: return close(RESULT_CANCELED)
-    val read = runCatching { AiAssistConsent.wantsPage(intent) to AiAssistConsent.wantsFile(intent) }
+    val read = runCatching { AiAssistConsent.needsOf(intent) }
     forgetExtras()
-    val (wantsPage, rawWantsFile) = read.getOrElse { return close(RESULT_CANCELED) }
-    // Senza l'ospite dei file (protocollo 3) non si chiede il si' per i file.
-    val wantsFile = host.files != null && rawWantsFile
+    val needs = read.getOrElse { return close(RESULT_CANCELED) }.filterTo(mutableSetOf()) {
+      when (it) {
+        AiAssistError.NeedsPage -> true
+        AiAssistError.NeedsFile -> host.files != null
+        AiAssistError.NeedsTranscribe -> host.parts.any { part -> part is AiAssistTranscriptionHost }
+        else -> false
+      }
+    }
     val flow = AiAssistConsent(host)
-    when (val step = flow.begin(caller, wantsPage, wantsFile)) {
+    when (val step = runCatching { flow.begin(caller, needs) }.getOrElse { return close(RESULT_CANCELED) }) {
       AiAssistConsent.Step.Refused -> close(RESULT_CANCELED)
       is AiAssistConsent.Step.Decided -> {
         setResult(RESULT_OK, AiAssistConsent.resultIntent(step))
@@ -78,13 +95,23 @@ class AssistGateActivity : Activity() {
     choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(flow, step, c) } }
     if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(flow, step, c) } }
     if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(flow, step, c) } }
-    dialog = builder.show()
+    dialog = builder.show().also { shown ->
+      for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+        shown.getButton(id)?.filterTouchesWhenObscured = true
+      }
+    }
   }
 
   private fun decide(flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice) {
-    val decided = flow.answer(step, choice)
-    setResult(RESULT_OK, AiAssistConsent.resultIntent(decided))
-    finish()
+    scope.launch {
+      val decided = try {
+        withContext(Dispatchers.IO) { flow.answer(step, choice) }
+      } catch (_: Exception) {
+        return@launch close(RESULT_CANCELED)
+      }
+      setResult(RESULT_OK, AiAssistConsent.resultIntent(decided))
+      finish()
+    }
   }
 
   private fun openChat(host: AiAssistHost) {
