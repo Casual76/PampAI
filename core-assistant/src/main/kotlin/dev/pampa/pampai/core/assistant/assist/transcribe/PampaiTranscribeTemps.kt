@@ -77,6 +77,8 @@ class PampaiTranscribeTemps(
     val started = monotonic()
     val source = open(job)
     try {
+      // Peso o impronta diversi da quelli dichiarati all'accettazione: un altro file (Allegato B § 10), nessuna spesa.
+      if (source.length != audio.bytes) throw AiAssistException(AiAssistError("audio_changed"))
       val fingerprint = fingerprint(source)
       if (audio.fingerprint != null && audio.fingerprint != fingerprint) throw AiAssistException(AiAssistError("audio_changed"))
       // Senza durata nell'intestazione vale quella detta dall'app (Allegato B § 4).

@@ -80,13 +80,13 @@ class TranscribeDurableTest {
     kit.transcribe(id, uriAndFile = audio)
     kit.drive(2)
     kit.lost = false
-    audio.second.writeBytes(ByteArray(audio.second.length().toInt()) { 9 })
-    val fingerprint = PampaiTranscribeTemps.fingerprint(java.io.RandomAccessFile(audio.second, "r").channel)
-    assertEquals(64, fingerprint.length)
+    audio.second.writeBytes(ByteArray(audio.second.length().toInt() + 10) { 9 })
     kit.resume(id, ""","uri":"${audio.first}"""")
     kit.drive()
     val status = kit.status(id)
-    assertTrue(status.str("state") == "done" || status.str("reason") == "audio_changed")
+    assertEquals("failed", status.str("state"))
+    assertEquals("audio_changed", status.str("reason"))
+    assertEquals(0, kit.groq.calls.size)
     assertEquals(0L, kit.jobs.budget(NOTES, null).spentMicros)
   }
 
