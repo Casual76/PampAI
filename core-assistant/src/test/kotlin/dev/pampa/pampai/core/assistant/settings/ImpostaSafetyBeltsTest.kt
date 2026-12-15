@@ -194,15 +194,93 @@ class ImpostaSafetyBeltsTest {
     w.personality.applyAriaChange(
       dev.pampa.pampai.core.assistant.personality.PersonalitySection.CON_TE, "", "Chiamami Capitano.", "prova", null, w.now, w.rome,
     )
+    val prevTrusted = w.pampai.current().trustedActions
+    w.pampai.setTrustedActions(setOf("meteo_privato_app"))
     val before = components.read("followUps")
-    val out = ImpostazioniPampaiTool().run(JsonObject(emptyMap()), w.ctx(locked = true))
-    assertTrue(out.text.contains(ImpostazioniPampaiTool.LOCKED_NOTE))
-    assertTrue(out.text.contains("[suggerimenti]"))
-    assertFalse("la personalita' non si legge da bloccato", out.text.contains("Capitano"))
-    assertFalse("i consensi delle app non si leggono da bloccato", out.text.contains("Posta di prova"))
-    assertFalse(out.text.contains("permesso microfono"))
-    assertEquals(before, components.read("followUps"))
-    assertEquals(0, w.files.writes)
+    try {
+      val out = ImpostazioniPampaiTool().run(JsonObject(emptyMap()), w.ctx(locked = true))
+      assertTrue(out.text.contains(ImpostazioniPampaiTool.LOCKED_NOTE))
+      assertTrue(out.text.contains("[suggerimenti]"))
+      assertFalse("la personalita' non si legge da bloccato", out.text.contains("Capitano"))
+      assertFalse("i consensi delle app non si leggono da bloccato", out.text.contains("Posta di prova"))
+      assertFalse("le azioni fidate non si leggono da bloccato (N-2)", out.text.contains("meteo_privato_app"))
+      assertFalse(out.text.contains("permesso microfono"))
+      assertEquals(before, components.read("followUps"))
+      assertEquals(0, w.files.writes)
+    } finally {
+      w.pampai.setTrustedActions(prevTrusted)
+    }
+  }
+
+  @Test fun undoCountsInThreePerMessage() = runBlocking {
+    // B-1: `azione = annulla` conta nel tetto dei 3 cambi per messaggio.
+    val chat = w.chat()
+    val prep = w.ctx(conversationId = chat, messageId = w.answer(chat))
+    assertFalse(w.impose(prep, "suggerimenti", flip("followUps")).refused())
+    assertFalse(w.impose(prep, "comandi_rapidi", flip("quickCommands")).refused())
+    val ctx = w.ctx(conversationId = chat, messageId = w.answer(chat))
+    assertFalse(w.impose(ctx, "riserva_automatica", flip("failover")).refused())
+    assertFalse(w.impose(ctx, "ricerca_web_servizio", flip("webSearch")).refused())
+    assertFalse(w.impose(ctx, "suggerimenti", action = "annulla").refused())
+    val fourth = w.impose(ctx, "comandi_rapidi", action = "annulla")
+    assertTrue("il 4° cambio (annulla) va rifiutato: ${fourth.text}", fourth.refused())
+    assertTrue(fourth.text.contains("al più 3 cambi"))
+    undoAll()
+  }
+
+  @Test fun undoAfterExternalReadAddsStickyCard() = runBlocking {
+    // B-1: `imposta(azione = annulla)` dopo lettura esterna mostra una card sticky «Dopo aver letto…» sul messaggio corrente.
+    val chat = w.chat()
+    val firstMsg = w.answer(chat)
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = firstMsg), "suggerimenti", flip("followUps")).refused())
+    val secondMsg = w.answer(chat)
+    val ctx = w.ctx(conversationId = chat, messageId = secondMsg, question = "Leggi questa pagina")
+    ctx.trace(w.read("leggi_pagina"))
+    val undoOut = w.impose(ctx, "suggerimenti", action = "annulla")
+    assertFalse(undoOut.text, undoOut.refused())
+    val stickyCard = w.conversations.message(secondMsg)!!.memoryNotices.single { it.isSettingChange }
+    assertTrue(stickyCard.settingSticky)
+    assertNotNull(stickyCard.settingSource)
+    undoAll()
+  }
+
+  @Test fun voiceUndoExpiresAfterFiveMinutes() = runBlocking {
+    // C-1: la finestra di 5 minuti vale anche sul ramo `onLast` (ultimo messaggio della chat).
+    val chat = w.chat()
+    val msgId = w.answer(chat)
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = msgId), "suggerimenti", flip("followUps")).refused())
+    w.now += SettingChangeExecutor.VOICE_WINDOW_MILLIS + 1_000L
+    assertNull("oltre 5 minuti non annulla in silenzio", w.executor.voiceUndo(chat, msgId))
+    undoAll()
+  }
+
+  @Test fun voiceUndoSkipsClassBAndForbidden() = runBlocking {
+    // C-1: `voiceUndo` non annulla mai silenziosamente una voce il cui ripristino rientra in Classe B.
+    val chat = w.chat()
+    val msgId = w.answer(chat)
+    components.write("freeOnly", "false")
+    assertFalse(w.impose(w.ctx(conversationId = chat, messageId = msgId), "solo_gratuiti", "on").refused())
+    assertNull("ripristinare freeOnly=false richiede conferma", w.executor.voiceUndo(chat, msgId))
+    assertTrue(w.ai.current().modelStyle.freeOnly)
+    undoAll()
+  }
+
+  @Test fun personalitySharedLimitAndDc18Remove() = runBlocking {
+    // N-5 + N-4: `come_risponde` condivide il tetto 1/risposta con `aggiorna_personalita`, rispetta DC-18 e supporta `togli:`.
+    val chat = w.chat()
+    val blockedCtx = w.ctx(conversationId = chat, messageId = w.answer(chat), question = "Riassumi questa mail")
+    blockedCtx.trace(w.read("mail_leggi", app = "dev.pampa.mail"))
+    assertTrue(w.impose(blockedCtx, "come_risponde", "Parla come un pirata.").refused())
+
+    val ctx = w.ctx(conversationId = chat, messageId = w.answer(chat))
+    assertFalse(w.impose(ctx, "come_risponde", "Usa frasi molto asciutte.").refused())
+    assertEquals(1, ctx.personalityChangesInTurn)
+    val second = w.impose(ctx, "come_risponde", "Dammi sempre del tu.")
+    assertTrue("secondo cambio personalita' nella stessa risposta rifiutato", second.refused())
+
+    val removeOut = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "come_risponde", "togli: Usa frasi molto asciutte.")
+    assertFalse(removeOut.text, removeOut.refused())
+    assertFalse(w.personality.currentSoulForPrompt().contains("Usa frasi molto asciutte."))
   }
 
   private fun privateTurn() = TurnPrivacy(

@@ -72,7 +72,8 @@ internal class FakeSettingPorts : SettingPorts {
   var notifications = true
   var trustable = setOf("evento_crea", "messaggio_prepara", "promemoria_crea")
   val opened = mutableListOf<Pair<String, Surface>>()
-  val system = mutableListOf<String>()
+  val system = mutableListOf<Pair<String, Surface>>()
+  var onSpendCap: (suspend (Int?) -> Boolean)? = null
 
   /** Quante volte qualcuno ha scritto qualcosa attraverso le porte: zero nei contesti vietati. */
   val writes = AtomicInteger(0)
@@ -119,9 +120,14 @@ internal class FakeSettingPorts : SettingPorts {
   override fun openSettingsPage(page: String, surface: Surface) {
     opened += page to surface
   }
-  override fun openSystemPage(permission: String): Boolean {
-    system += permission
+  override fun openSystemPage(permission: String, surface: Surface): Boolean {
+    system += permission to surface
     return true
+  }
+
+  override suspend fun setSpendCap(limit: Int?): Boolean {
+    writes.incrementAndGet()
+    return onSpendCap?.invoke(limit) ?: true
   }
 }
 
@@ -158,7 +164,9 @@ internal class SettingWorld(val confirm: ConfirmationOutcome = ConfirmationOutco
   val personality = PersonalityStore(InMemoryPersonalityFiles(), Dispatchers.Unconfined, zone = { rome }, clock = { now })
   val files = InMemorySettingChangesFiles()
   val changes = SettingChangesStore(files, Dispatchers.Unconfined)
-  val ports = FakeSettingPorts()
+  val ports = FakeSettingPorts().also { p ->
+    p.onSpendCap = { limit -> pampai.setSpendCapDailyRequests(limit); true }
+  }
   private val ids = AtomicInteger(0)
   val executor = SettingChangeExecutor(pampai, ai, engine, personality, changes, conversations, ports, { now }, { "c${ids.incrementAndGet()}" })
   val cleanup = RecordingCleanup(conversations).also { executor.cleanup = it }

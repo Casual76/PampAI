@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.settings
 
+import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
@@ -8,6 +10,7 @@ import dev.pampa.pampai.core.assistant.personality.PersonalityApplyResult
 import dev.pampa.pampai.core.assistant.personality.PersonalitySection
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityUndoResult
+import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.core.assistant.settings.SettingChangePlanner.Companion.chatLabel
 import dev.pampa.pampai.core.assistant.settings.SettingChangePlanner.Companion.choiceLabel
 import dev.pampa.pampai.core.assistant.settings.SettingChangePlanner.Companion.consentLabel
@@ -167,7 +170,7 @@ class SettingChangeExecutor(
   private suspend fun runOp(op: SettingOp, request: SettingRequest, defer: (suspend () -> Unit) -> Unit): Boolean = try {
     when (op) {
       is SettingOp.OpenPage -> ports.openSettingsPage(op.page, request.surface).let { true }
-      is SettingOp.OpenSystem -> ports.openSystemPage(op.permission)
+      is SettingOp.OpenSystem -> ports.openSystemPage(op.permission, request.surface)
       is SettingOp.DeleteChat -> if (op.current) {
         defer { cleanup.deleteConversation(op.conversationId) }
         true
@@ -275,29 +278,107 @@ class SettingChangeExecutor(
     runCatching { conversations.updateMemoryNotice(messageId, noticeId) { it.copy(settingDismissed = true) } }
   }
 
+  /** `imposta` con `azione = annulla`: trova il candidato annullabile di questa chat senza applicarlo ancora (B-1). */
+  suspend fun peekLatestUndo(conversationId: Long, key: String?): SettingChangeRecord? {
+    val wanted = key?.takeIf { it != PampaiSettingCatalog.LAST }
+    return changes.all().firstOrNull { it.conversationId == conversationId && it.canUndo && (wanted == null || it.key == wanted) }
+  }
+
+  /**
+   * B-1 / C-1 · Se annullare [record] produce un effetto di Classe B (spegne «Solo modelli gratuiti», tocca il tetto di
+   * spesa, rimette un modello OpenRouter a pagamento o cambia un consenso di un'app), restituisce il testo della conferma
+   * col tocco obbligatoria; altrimenti null (ripristino sicuro).
+   */
+  suspend fun undoConfirmation(record: SettingChangeRecord): SettingConfirm? {
+    val before = SettingValues.decode(record.beforePayload)
+    if (before["freeOnly"] == "false") {
+      return SettingConfirm(
+        "Annullare e spegnere «Solo modelli gratuiti»?",
+        "OpenRouter potrà usare di nuovo modelli a pagamento.",
+      )
+    }
+    if ("spendCap" in before) {
+      return SettingConfirm(
+        "Annullare il cambio sul tetto di spesa?",
+        "Torno a: ${record.beforeLabel}.",
+      )
+    }
+    val openRouterPaid = before.entries.any { (id, value) ->
+      when {
+        id == SettingComponents.CHAT_MODEL + ProviderId.OPENROUTER.name ->
+          value.isNotEmpty() && !AiFreeOnly.isFree(value, ports.catalogue(ProviderId.OPENROUTER))
+        id.startsWith(SettingComponents.CHAT) -> {
+          val model = ExactModel.parse(value.substringBefore('\t').takeIf { it.isNotEmpty() })
+          model != null && model.provider == ProviderId.OPENROUTER && !AiFreeOnly.isFree(model.model, ports.catalogue(ProviderId.OPENROUTER))
+        }
+        else -> false
+      }
+    }
+    if (openRouterPaid) {
+      return SettingConfirm(
+        "Annullare e rimettere un modello a pagamento?",
+        "Torno a: ${record.beforeLabel}.",
+      )
+    }
+    if (before.keys.any { it.startsWith(SettingComponents.CONSENT) }) {
+      return SettingConfirm(
+        "Annullare il cambio di consenso?",
+        "Torno a: ${record.beforeLabel}.",
+      )
+    }
+    return null
+  }
+
+  /**
+   * B-1 · Se `imposta(azione = "annulla")` avviene dopo una lettura esterna, mette sul messaggio corrente una card sticky
+   * «Dopo aver letto ‹fonte›» cosi' il ripristino non passa mai inosservato su un messaggio vecchio.
+   */
+  suspend fun appendExternalUndoNotice(record: SettingChangeRecord, messageId: Long?, sourceLabel: String): PersistedMemoryNotice {
+    val notice = PersistedMemoryNotice(
+      id = "setting-undo-${record.id}-${clock()}",
+      kind = PersistedMemoryNotice.KIND_SETTING_CHANGED,
+      text = "Ho annullato: ${record.summary}",
+      sourceConversationId = record.conversationId,
+      atMillis = clock(),
+      settingChangeId = record.id,
+      settingKey = record.key,
+      settingBefore = record.afterLabel,
+      settingAfter = record.beforeLabel,
+      settingSource = sourceLabel,
+      settingSticky = true,
+      settingReversible = false,
+    )
+    messageId?.let { id -> runCatching { conversations.appendMemoryNotices(id, listOf(notice)) } }
+    return notice
+  }
+
   /** `imposta` con `azione = annulla`: l'ultimo cambio annullabile di questa chat ([key] null o [PampaiSettingCatalog.LAST]). */
   suspend fun undoLatest(conversationId: Long, key: String?): SettingUndoResult {
-    val wanted = key?.takeIf { it != PampaiSettingCatalog.LAST }
-    val candidate = changes.all().firstOrNull { it.conversationId == conversationId && it.canUndo && (wanted == null || it.key == wanted) }
+    val candidate = peekLatestUndo(conversationId, key)
       ?: return changes.problem()?.let { SettingUndoResult.Failed(it) } ?: SettingUndoResult.NotFound
     return undo(candidate.id)
   }
 
   /**
    * L'«annulla» detto subito dopo (a voce o scritto): i cambi annullabili dell'ultima risposta di Aria ([lastAssistantMessageId])
-   * o, se non ce ne sono, l'ultimo gruppo di cambi di questa chat negli ultimi 5 minuti. Null se non c'e' niente da annullare:
-   * la domanda prosegue come sempre.
+   * o, se non ce ne sono, l'ultimo gruppo di cambi di questa chat negli ultimi 5 minuti (C-1: finestra sempre rispettata, e
+   * nessuna voce il cui ripristino rientra nella Classe B viene annullata senza tocco). Null se non c'e' niente di sicuro da
+   * annullare: la domanda prosegue come sempre.
    */
   suspend fun voiceUndo(conversationId: Long, lastAssistantMessageId: Long?): VoiceUndoOutcome? {
     if (changes.problem() != null) return null
     val now = clock()
-    val open = changes.all().filter { it.conversationId == conversationId && it.canUndo }
-    val onLast = lastAssistantMessageId?.let { id -> open.filter { it.messageId == id } }.orEmpty()
-    val batch = onLast.ifEmpty {
-      val recent = open.filter { now - it.atMillis in 0..VOICE_WINDOW_MILLIS }
-      val newest = recent.firstOrNull() ?: return null
+    val recent = changes.all().filter {
+      it.conversationId == conversationId && it.canUndo && (now - it.atMillis) in 0..VOICE_WINDOW_MILLIS
+    }
+    if (recent.isEmpty()) return null
+    val onLast = lastAssistantMessageId?.let { id -> recent.filter { it.messageId == id } }.orEmpty()
+    val rawBatch = onLast.ifEmpty {
+      val newest = recent.first()
       recent.filter { it.messageId == newest.messageId }
     }
+    val batch = rawBatch.filter { undoConfirmation(it) == null }
+    if (batch.isEmpty()) return null
     var done = 0
     var problem: String? = null
     for (record in batch) {
@@ -340,7 +421,7 @@ class SettingChangeExecutor(
       "ragionamento" -> thinkingLabel(components.read("thinking"))
       "oggi" -> todayLabel(pampaiStore.current().todaySections)
       "tema" -> themeLabel(components.read("theme"))
-      "azioni_fidate" -> trustedLabel(pampaiStore.current().trustedActions)
+      "azioni_fidate" -> if (locked) null else trustedLabel(pampaiStore.current().trustedActions)
       "solo_gratuiti" -> onOffLabel(aiStore.current().modelStyle.freeOnly)
       "tetto_spesa" -> pampaiStore.current().spendCapDailyRequests?.let { "$it richieste al giorno" } ?: "Nessun tetto"
       "chiavi" -> if (locked) null else ports.verifiedProviders().joinToString(", ") { it.label }.ifEmpty { "nessuna verificata" }

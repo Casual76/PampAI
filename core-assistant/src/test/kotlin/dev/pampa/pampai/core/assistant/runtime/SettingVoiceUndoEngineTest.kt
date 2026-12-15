@@ -172,4 +172,38 @@ class SettingVoiceUndoEngineTest {
       assertFalse(f.system(1).contains(PromptBuilder.SETTINGS_TOOL_LINE))
     }
   }
+
+  @Test fun cleanupClearsSessionConversationId() = runBlocking {
+    // C-2: EngineConversationCleanup azzera sia activeConversationId sia sessionConversationId.
+    Fixture(null).use { f ->
+      val chat = f.repo.createConversation("nel pop-up", 1)
+      val runtime = mockk<AssistantRuntime>(relaxed = true)
+      every { runtime.activeConversationId } returns MutableStateFlow(chat)
+      every { runtime.sessionConversationId } returns MutableStateFlow(chat)
+      every { runtime.attach(any(), any()) } returns true
+      every { runtime.scope } returns CoroutineScope(Job().apply { cancel() })
+      coEvery { runtime.preflight(any()) } returns Unit
+      val holder = mockk<RegistryHolder>()
+      val registry = ToolRegistry<PampaiToolContext>(listOf(ImpostazioniPampaiTool(), ImpostaTool()), listOf(PampaiGroup.ARIA))
+      every { holder.catalog } returns MutableStateFlow(MountedCatalog(registry, ariaRouter(registry), summaryOf(registry), emptyList(), emptySet()))
+      val factory = mockk<ProviderFactory>()
+      coEvery { factory.ordered(any()) } returns listOf(ReadyProvider(f.provider, "m", "m", null))
+      val quiet = QuietResearch(context, f.db)
+      AssistantEngine(context, runtime, holder, factory, mockk(relaxed = true), mockk(relaxed = true), f.repo, MemoryRepository(f.db.memories()),
+        mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        ScreenContextStore(), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+        mockk(relaxed = true), mockk(relaxed = true), OperationLedger(f.db), mockk(relaxed = true), quiet.budgets, quiet.foreground,
+        personality = PersonalityStore(InMemoryPersonalityFiles()), settingChanges = f.executor)
+
+      f.executor.cleanup.deleteConversation(chat)
+      io.mockk.verify { runtime.selectConversation(null) }
+      io.mockk.verify { runtime.selectSessionConversation(null) }
+      assertEquals(null, f.repo.conversation(chat))
+
+      val other = f.repo.createConversation("altra", 2)
+      f.executor.cleanup.deleteAll()
+      io.mockk.verify(atLeast = 2) { runtime.selectSessionConversation(null) }
+      assertEquals(null, f.repo.conversation(other))
+    }
+  }
 }

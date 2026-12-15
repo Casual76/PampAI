@@ -104,10 +104,19 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     setUiEnabled(true)
     scope.launch { entry.pampaiSettings().settings.collect { startInText = it.startInText } }
     scope.launch { prepare() }
-    // F12.pampai.20b · `imposta` ha aperto una pagina dal pop-up (le chiavi, i permessi): la apre l'app, come un chip.
+    // F12.pampai.20b · `imposta` ha aperto una pagina dal pop-up (le chiavi, i permessi): la apre l'app o Android, e chiude il pop-up.
     scope.launch {
       SettingsPageRequests.requests.collect { request ->
-        if (request.surface == Surface.SESSION) onChip(AnswerChip(AriaChips.SETTINGS, request.page))
+        if (request.surface != Surface.SESSION) return@collect
+        if (request.page.startsWith(SettingsPageRequests.SYSTEM_PREFIX)) {
+          val permission = request.page.removePrefix(SettingsPageRequests.SYSTEM_PREFIX)
+          dev.pampa.pampai.core.assistant.settings.SystemSettingsPages.intent(context, permission)?.let { intent ->
+            runCatching { context.startActivity(intent) }
+          }
+          hide()
+        } else {
+          onChip(AnswerChip(AriaChips.SETTINGS, request.page))
+        }
       }
     }
   }

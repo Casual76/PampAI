@@ -169,4 +169,74 @@ class SettingCatalogAndImpostaTest {
     val schemaKeys = tool!!.spec.parameters.toString()
     keys.forEach { assertTrue("$it nello schema di imposta", schemaKeys.contains("\"$it\"")) }
   }
+
+  @Test fun plannerTrustedTodaySpendCapEdgeCases() = runBlocking {
+    val chat = w.chat()
+    val beforeTrusted = w.pampai.current().trustedActions
+    val beforeToday = w.pampai.current().todaySections
+    val beforeCap = w.pampai.current().spendCapDailyRequests
+    try {
+      // C-4.1: azioni_fidate sostituzione con azione=imposta, togli, nessuna e ripristina.
+      w.pampai.setTrustedActions(setOf("evento_crea", "promemoria_crea"))
+      val replace = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "azioni_fidate", "messaggio_prepara")
+      assertFalse(replace.text, replace.refused())
+      assertTrue(replace.text, replace.text.contains("Ho impostato «messaggio_prepara»"))
+      assertEquals(setOf("messaggio_prepara"), w.pampai.current().trustedActions)
+      val add = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "azioni_fidate", "evento_crea", action = "aggiungi")
+      assertFalse(add.text, add.refused())
+      val rem = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "azioni_fidate", "evento_crea", action = "togli")
+      assertFalse(rem.text, rem.refused())
+      assertTrue(rem.text, rem.text.contains("Ho tolto «evento_crea»"))
+      val reset = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "azioni_fidate", action = "ripristina")
+      assertFalse(reset.text, reset.refused())
+      assertTrue(w.pampai.current().trustedActions.isEmpty())
+
+      // C-4.2: oggi con azione=togli e valore=tutto svuota invece di attivare tutte le sezioni.
+      w.pampai.setTodaySections(DEFAULT_TODAY_SECTIONS)
+      val clearToday = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "oggi", "tutto", action = "togli")
+      assertFalse(clearToday.text, clearToday.refused())
+      assertTrue(w.pampai.current().todaySections.isEmpty())
+
+      // C-4.3: tetto_spesa rifiuta negativi, decimali e piu' numeri.
+      for (bad in listOf("-50", "10,5", "10.5", "da 20 a 30", "0")) {
+        val out = w.impose(w.ctx(conversationId = chat, messageId = w.answer(chat)), "tetto_spesa", bad)
+        assertTrue("$bad deve essere rifiutato: ${out.text}", out.refused())
+      }
+      assertEquals(beforeCap, w.pampai.current().spendCapDailyRequests)
+    } finally {
+      w.pampai.setTrustedActions(beforeTrusted)
+      w.pampai.setTodaySections(beforeToday)
+      w.pampai.setSpendCapDailyRequests(beforeCap)
+    }
+  }
+
+  @Test fun defaultNoOpThinkingAndChatModel() = runBlocking {
+    // N-3: chiedere il valore gia' effettivo di default non crea una falsa modifica.
+    val prevAuto = w.pampai.current().thinkingAuto
+    val prevChoice = w.pampai.current().thinkingChoice
+    try {
+      w.pampai.restoreThinking(auto = true, choice = null)
+      val think = w.impose(w.ctx(conversationId = w.chat()), "ragionamento", "auto")
+      assertTrue(think.text, think.text.contains("già così"))
+      w.ports.catalogues[ProviderId.GROQ] = dev.antigravity.fluidengine.ai.provider.ModelCatalogue(
+        chat = listOf(dev.antigravity.fluidengine.ai.provider.ModelInfo("qwen/qwen3.8-27b", "Qwen", dev.antigravity.fluidengine.ai.provider.ModelKind.CHAT, free = true)),
+        stt = emptyList(),
+      )
+      w.ai.setChatModel(ProviderId.GROQ, null)
+      val model = w.impose(w.ctx(conversationId = w.chat()), "modello", "qwen/qwen3.8-27b", scope = "predefinito")
+      assertTrue(model.text, model.text.contains("già così"))
+      assertEquals(0, w.files.writes)
+    } finally {
+      w.pampai.restoreThinking(prevAuto, prevChoice)
+    }
+  }
+
+  @Test fun openRouterPaidServiceRefusedWhenFreeOnly() = runBlocking {
+    components.write("freeOnly", "true")
+    w.ai.setChatModel(ProviderId.OPENROUTER, "anthropic/costoso-1")
+    val out = w.impose(w.ctx(conversationId = w.chat()), "servizio", "openrouter")
+    assertTrue(out.text, out.refused())
+    assertTrue(out.text, out.text.contains("Solo modelli gratuiti"))
+    assertEquals(0, w.files.writes)
+  }
 }

@@ -196,6 +196,10 @@ class SettingChangePlanner(
     val base = if (chatScope) {
       chatChoicePlan(entry, request, identity, "Ho messo il modello ${match.name} per questa chat")
     } else {
+      // N-3: se il modello di serie effettivo (anche di default non scritto esplicitamente) coincide gia', e' un no-op.
+      if (settings.chatModel(match.provider) == match.id && (!needsTap || !freeOnly)) {
+        return SettingPlanResult.Unchanged("«${entry.title}» è già così: ${match.id}.")
+      }
       SettingPlan(
         entry, summary = "Ho messo ${match.name} come modello di serie di ${match.provider.label}", scope = SCOPE_DEFAULT,
         beforeLabel = settings.chatModel(match.provider) ?: "—", afterLabel = match.id,
@@ -263,22 +267,29 @@ class SettingChangePlanner(
       "alto" -> "false|${ThinkingChoice.EXPLICIT.name}|HIGH"
       else -> return Refused("per il ragionamento dimmi auto, basso, medio o alto.")
     }
+    // N-3: con scelta iniziale implicita (`true||LEVEL`) «auto» e' gia' il modo effettivo: niente falsa modifica.
+    val before = thinkingLabel(current)
+    val after = thinkingLabel(next)
+    if (before == after && current.startsWith("true|") && next.startsWith("true|")) {
+      return SettingPlanResult.Unchanged("«${entry.title}» è già così: $after.")
+    }
     return Ready(
       SettingPlan(
-        entry, summary = "Ho messo il ragionamento su ${thinkingLabel(next).lowercase()}", beforeLabel = thinkingLabel(current),
-        afterLabel = thinkingLabel(next), changes = mapOf("thinking" to next),
+        entry, summary = "Ho messo il ragionamento su ${after.lowercase()}", beforeLabel = before,
+        afterLabel = after, changes = mapOf("thinking" to next),
       ),
     )
   }
 
   private suspend fun planToday(entry: SettingEntry, request: SettingRequest): SettingPlanResult {
     val current = pampai.current().todaySections
-    val words = norm(request.value).split(',', ' ', ';').filter { it.isNotBlank() && it != "e" }
+    val words = norm(request.value).split(',', ' ', ';').filter { it.isNotBlank() && it != "e" }.distinct()
     val named = words.filter { it in TODAY_SECTIONS }.toSet()
     val next = when {
       request.action == "ripristina" || words == listOf("predefinito") -> DEFAULT_TODAY_SECTIONS
       words == listOf("nessuno") || words == listOf("niente") -> emptySet()
-      words == listOf("tutto") -> TODAY_SECTIONS.toSet()
+      request.action == "togli" && (words == listOf("tutto") || words == listOf("tutte")) -> emptySet()
+      words == listOf("tutto") || words == listOf("tutte") -> TODAY_SECTIONS.toSet()
       named.isEmpty() || named.size != words.size -> return Refused("per «Oggi» le sezioni sono: meteo, trasporti, calendario, scuola.")
       request.action == "aggiungi" -> current + named
       request.action == "togli" -> current - named
@@ -317,6 +328,7 @@ class SettingChangePlanner(
     val tool = request.value?.trim().orEmpty()
     val clear = norm(tool) in setOf("nessuna", "nessuno", "tutte", "niente")
     val next: Set<String> = when {
+      request.action == "ripristina" -> emptySet()
       clear && request.action in setOf("togli", "imposta") -> emptySet()
       tool.isEmpty() || clear -> return Refused("dimmi il nome dello strumento da aggiungere o togliere.")
       !PampaiConfirmationGate.canTrust(tool) -> return Refused("«$tool» chiede sempre conferma: non si può mettere fra le azioni fidate.")
@@ -327,8 +339,9 @@ class SettingChangePlanner(
     }
     val summary = when {
       next.isEmpty() -> "Ho svuotato le azioni fidate"
-      next.size > current.size -> "Ho aggiunto «$tool» alle azioni fidate"
-      else -> "Ho tolto «$tool» dalle azioni fidate"
+      request.action == "togli" -> "Ho tolto «$tool» dalle azioni fidate"
+      request.action == "imposta" && current.isNotEmpty() -> "Ho impostato «$tool» come azione fidata"
+      else -> "Ho aggiunto «$tool» alle azioni fidate"
     }
     return Ready(
       SettingPlan(
@@ -353,8 +366,8 @@ class SettingChangePlanner(
     val v = norm(request.value)
     val cap = when {
       v in setOf("nessuno", "off", "togli", "niente", "spento") -> null
-      else -> v.filter { it.isDigit() }.toIntOrNull()?.takeIf { it in 1..100_000 && v.any(Char::isDigit) }
-        ?: return Refused("per il tetto dimmi un numero da 1 a 100000, oppure nessuno.")
+      else -> SPEND_CAP_REGEX.matchEntire(v)?.groupValues?.get(1)?.toIntOrNull()?.takeIf { it in 1..100_000 }
+        ?: return Refused("per il tetto dimmi un numero intero da 1 a 100000, oppure nessuno.")
     }
     val before = pampai.current().spendCapDailyRequests
     val label = cap?.let { "$it richieste al giorno" } ?: "Nessun tetto"
@@ -383,14 +396,14 @@ class SettingChangePlanner(
         val title = if (current) "Cancellare questa chat?" else "Cancellare la chat «${chat.title}»?"
         Ready(
           SettingPlan(
-            entry, summary = if (current) "Cancello questa chat" else "Ho cancellato la chat «${chat.title}»", beforeLabel = chat.title,
+            entry, summary = if (current) "Ho cancellato questa chat" else "Ho cancellato la chat «${chat.title}»", beforeLabel = chat.title,
             afterLabel = "Cancellata", confirm = SettingConfirm(title, irreversible), op = SettingOp.DeleteChat(id, current),
           ),
         )
       }
       "cancella_cronologia" -> Ready(
         SettingPlan(
-          entry, summary = "Cancello tutta la cronologia delle chat", beforeLabel = "Tutte le chat", afterLabel = "Cancellate",
+          entry, summary = "Ho cancellato tutta la cronologia delle chat", beforeLabel = "Tutte le chat", afterLabel = "Cancellate",
           confirm = SettingConfirm("Cancellare tutta la cronologia delle chat?", irreversible), op = SettingOp.DeleteAllChats,
         ),
       )
@@ -493,6 +506,9 @@ class SettingChangePlanner(
     const val SECRET = "sembra una password, una chiave o un dato sensibile: non lo uso e non lo salvo."
     const val SECRET_KEY =
       "non salvo mai una chiave scritta in chat (e non la ripeto): l'utente la aggiunge da sé in [[impostazioni:chiavi]]."
+
+    /** C-4: solo un intero positivo (con eventuale unita' semplice), mai segni negativi, decimali o piu' numeri. */
+    private val SPEND_CAP_REGEX = Regex("^(\\d+)(?:\\s+(?:richiest[ae]|al\\s+giorno|giornalier[aei]?))*$")
 
     /** Le voci on/off: la chiave del catalogo → il componente. */
     val BOOLEANS: Map<String, String> = mapOf(

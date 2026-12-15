@@ -130,6 +130,7 @@ class PampaiToolContext(
   private val settingAttempts = java.util.concurrent.atomic.AtomicInteger(0)
   private val settingsMutex = Mutex()
   private val afterTurnList = java.util.Collections.synchronizedList(mutableListOf<suspend () -> Unit>())
+  private val deletesCurrent = java.util.concurrent.atomic.AtomicBoolean(false)
 
   /** Le chiamate agli strumenti di questa domanda, nell'ordine in cui sono finite. */
   val traces: List<PampaiToolTrace> get() = synchronized(traceList) { traceList.toList() }
@@ -197,6 +198,13 @@ class PampaiToolContext(
 
   /** F12.pampai.20b · I passi di [runAfterTurn], una volta sola. */
   fun drainAfterTurn(): List<suspend () -> Unit> = synchronized(afterTurnList) { afterTurnList.toList().also { afterTurnList.clear() } }
+
+  /** F12.pampai.20b (C-2) · Vero se questo turno cancella la chat corrente a risposta chiusa: evita autoTitle e dopo-turno. */
+  val deletesCurrentConversation: Boolean get() = deletesCurrent.get()
+
+  fun markDeletesCurrentConversation() {
+    deletesCurrent.set(true)
+  }
 
   val today: LocalDate get() = LocalDate.now(zone)
 

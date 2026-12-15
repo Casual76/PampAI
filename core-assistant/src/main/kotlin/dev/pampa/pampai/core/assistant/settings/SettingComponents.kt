@@ -101,6 +101,7 @@ class SettingComponents(
         value.takeIf { it.isNotEmpty() }?.let(AiAssistConsentState::valueOf) ?: AiAssistConsentState.NotAsked,
       )
       id == "memoryAutoSave" -> return ports.setMemoryAutoSave(value.toBooleanStrict())
+      id == "spendCap" -> return ports.setSpendCap(value.toIntOrNull())
       id == "haptics" || id == "theme" -> writeEngine(id, value)
       id == "speakReplies" || id == "chatOrder" || id == "actions" || id == "orDataPolicy" || id == "freeOnly" -> writeAi(id, value)
       else -> writePampai(id, value)
@@ -122,7 +123,6 @@ class SettingComponents(
       "webSearch" -> pampai.setWebSearchViaProvider(value.toBooleanStrict())
       "replyNotifications" -> pampai.setReplyNotifications(value.toBooleanStrict())
       "trusted" -> pampai.setTrustedActions(value.split(',').filter { it.isNotBlank() }.toSet())
-      "spendCap" -> pampai.setSpendCapDailyRequests(value.toIntOrNull())
       "thinking" -> writeThinking(value)
       else -> error("componente sconosciuto")
     }

@@ -483,7 +483,9 @@ class AssistantEngine @Inject constructor(
    */
   private suspend fun voiceUndo(run: AnswerRun, turn: Turn): String? {
     val request = run.request
-    if (run.locked || request.fromExternalApp || request.temporary || run.anchor is Anchor.Regenerate) return null
+    if (run.locked || request.fromExternalApp || request.surface == Surface.ASSIST || request.temporary ||
+      request.rewrite != null || run.anchor is Anchor.Regenerate
+    ) return null
     if (request.attachments.isNotEmpty() || !SettingUndoPhrases.matches(run.question)) return null
     if (conversations.conversation(turn.conversationId)?.temporary == true) return null
     return settingChanges.voiceUndo(turn.conversationId, turn.historyLeafId)?.reply
@@ -493,12 +495,14 @@ class AssistantEngine @Inject constructor(
   private inner class EngineConversationCleanup : ConversationCleanup {
     override suspend fun deleteConversation(id: Long) {
       if (runtime.activeConversationId.value == id) runtime.selectConversation(null)
+      if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
       forget(id)
       conversations.delete(id)
     }
 
     override suspend fun deleteAll() {
       runtime.selectConversation(null)
+      runtime.selectSessionConversation(null)
       runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
       runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
       dropTemporary()
@@ -1223,6 +1227,7 @@ class AssistantEngine @Inject constructor(
     )
     // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
     val canExtractAfterTurn = !isTemporary &&
+      !toolContext.deletesCurrentConversation &&
       !locked &&
       !turnPrivacy.privateTurn &&
       !isShareUnconfirmed &&
@@ -1253,7 +1258,7 @@ class AssistantEngine @Inject constructor(
     // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
     // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
     // e' ancora falso).
-    if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary &&
+    if (!turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
       !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.

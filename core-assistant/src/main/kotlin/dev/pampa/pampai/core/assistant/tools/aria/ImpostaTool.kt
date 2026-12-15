@@ -10,11 +10,13 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.antigravity.fluidengine.ai.tools.ToolText
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
+import dev.pampa.pampai.core.assistant.personality.PersonalityPolicy
 import dev.pampa.pampai.core.assistant.personality.PersonalityProvenance
 import dev.pampa.pampai.core.assistant.research.TurnPrivacy
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingCatalog
 import dev.pampa.pampai.core.assistant.settings.SettingApplyResult
 import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingOp
 import dev.pampa.pampai.core.assistant.settings.SettingPlan
 import dev.pampa.pampai.core.assistant.settings.SettingPlanResult
 import dev.pampa.pampai.core.assistant.settings.SettingRequest
@@ -94,21 +96,43 @@ class ImpostaTool : AiTool<PampaiToolContext> {
       conversationId = ctx.conversationId, messageId = ctx.messageId, sourceLabel = source, surface = ctx.surface, zone = ctx.zone,
     )
 
-    // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi.
+    // 2-3. Un lucchetto per turno: chiamate parallele nello stesso giro non superano mai i tre cambi (incluso `annulla`, B-1).
     return ctx.withSettingsLock {
       if (ctx.countSettingAttempt() > MAX_ATTEMPTS_PER_MESSAGE) return@withSettingsLock refused(TOO_MANY_ATTEMPTS)
-      if (action == "annulla") return@withSettingsLock undo(executor, ctx, key)
-      if (key == PampaiSettingCatalog.LAST) return@withSettingsLock refused("«ultimo» vale solo con azione annulla.")
       if (ctx.settingChangesInTurn >= MAX_CHANGES_PER_MESSAGE) return@withSettingsLock refused(THREE_PER_MESSAGE)
-      when (val planned = executor.plan(request)) {
-        is SettingPlanResult.Refused -> refused(planned.message)
-        is SettingPlanResult.Unchanged -> ToolText.output { line("già così", planned.message) }
-        is SettingPlanResult.Ready -> confirmAndApply(executor, ctx, planned.plan, request)
+      if (action == "annulla") return@withSettingsLock undo(executor, ctx, key, source, reading, explicit)
+      if (key == PampaiSettingCatalog.LAST) return@withSettingsLock refused("«ultimo» vale solo con azione annulla.")
+      if (key == "come_risponde") {
+        // N-5: `come_risponde` condivide il tetto «1 cambio di personalita' per risposta» e il lucchetto di `.20a`.
+        return@withSettingsLock ctx.withPersonalityLock {
+          if (ctx.personalityChangesInTurn >= PersonalityPolicy.MAX_CHANGES_PER_ANSWER) {
+            return@withPersonalityLock refused(AggiornaPersonalitaTool.ONE_PER_ANSWER)
+          }
+          planAndApply(executor, ctx, request, countPersonality = true)
+        }
       }
+      planAndApply(executor, ctx, request, countPersonality = false)
     }
   }
 
-  private suspend fun confirmAndApply(executor: SettingChangeExecutor, ctx: PampaiToolContext, plan: SettingPlan, request: SettingRequest): ToolOutput {
+  private suspend fun planAndApply(
+    executor: SettingChangeExecutor,
+    ctx: PampaiToolContext,
+    request: SettingRequest,
+    countPersonality: Boolean,
+  ): ToolOutput = when (val planned = executor.plan(request)) {
+    is SettingPlanResult.Refused -> refused(planned.message)
+    is SettingPlanResult.Unchanged -> ToolText.output { line("già così", planned.message) }
+    is SettingPlanResult.Ready -> confirmAndApply(executor, ctx, planned.plan, request, countPersonality)
+  }
+
+  private suspend fun confirmAndApply(
+    executor: SettingChangeExecutor,
+    ctx: PampaiToolContext,
+    plan: SettingPlan,
+    request: SettingRequest,
+    countPersonality: Boolean = false,
+  ): ToolOutput {
     plan.confirm?.let { confirm ->
       val detail = confirm.detail + (request.sourceLabel?.let { "\nDopo aver letto $it." } ?: "")
       ctx.confirmSafety(NAME, confirm.title, detail)?.let { return it }
@@ -125,6 +149,10 @@ class ImpostaTool : AiTool<PampaiToolContext> {
       }
       is SettingApplyResult.Applied -> {
         ctx.markSettingChange()
+        if (countPersonality) ctx.markPersonalityChange()
+        if (plan.op is SettingOp.DeleteAllChats || (plan.op is SettingOp.DeleteChat && plan.op.current)) {
+          ctx.markDeletesCurrentConversation()
+        }
         ctx.addSettingNotice(result.notice)
         ToolText.output {
           line("fatto", result.record.summary)
@@ -138,11 +166,35 @@ class ImpostaTool : AiTool<PampaiToolContext> {
     }
   }
 
-  private suspend fun undo(executor: SettingChangeExecutor, ctx: PampaiToolContext, key: String): ToolOutput =
-    when (val result = executor.undoLatest(ctx.conversationId, key)) {
-      is SettingUndoResult.Undone -> ToolText.output {
-        line("fatto", "ho annullato: ${result.record.summary}")
-        line("ora", result.record.beforeLabel)
+  private suspend fun undo(
+    executor: SettingChangeExecutor,
+    ctx: PampaiToolContext,
+    key: String,
+    sourceLabel: String?,
+    reading: PersonalityProvenance.Reading,
+    explicit: Boolean,
+  ): ToolOutput {
+    val candidate = executor.peekLatestUndo(ctx.conversationId, key)
+      ?: return executor.changes.problem()?.let { refused(it) } ?: refused("in questa chat non c'è un cambio da annullare.")
+    if (candidate.key == "come_risponde" && reading.kind == PersonalityProvenance.Kind.OTHERS_MESSAGES && !explicit) {
+      return refused(OTHERS_MESSAGES)
+    }
+    // B-1: ripristinare una voce di Classe B (freeOnly=false, tetto_spesa, modello a pagamento, consenso_app) chiede sempre un tocco.
+    executor.undoConfirmation(candidate)?.let { confirm ->
+      val detail = confirm.detail + (sourceLabel?.let { "\nDopo aver letto $it." } ?: "")
+      ctx.confirmSafety(NAME, confirm.title, detail)?.let { return it }
+    }
+    return when (val result = executor.undo(candidate.id)) {
+      is SettingUndoResult.Undone -> {
+        ctx.markSettingChange()
+        if (sourceLabel != null) {
+          val notice = executor.appendExternalUndoNotice(result.record, ctx.messageId, sourceLabel)
+          ctx.addSettingNotice(notice)
+        }
+        ToolText.output {
+          line("fatto", "ho annullato: ${result.record.summary}")
+          line("ora", result.record.beforeLabel)
+        }
       }
       SettingUndoResult.AlreadyUndone -> ToolText.output { line("già fatto", "il cambio era già annullato") }
       SettingUndoResult.NotReversible -> refused("questo cambio non si può annullare.")
@@ -150,6 +202,7 @@ class ImpostaTool : AiTool<PampaiToolContext> {
       SettingUndoResult.NotFound -> refused("in questa chat non c'è un cambio da annullare.")
       is SettingUndoResult.Failed -> refused(result.message)
     }
+  }
 
   private fun contextRefusal(ctx: PampaiToolContext): String? = when {
     ctx.fromExternalApp || ctx.surface == Surface.ASSIST -> EXTERNAL_APP

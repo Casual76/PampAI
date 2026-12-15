@@ -8,8 +8,7 @@
   sezione cifrata di `FluidVault`.
 - **File protetti:** `docs/piano-4.0/piano.md`, `engine.properties`, `settings.gradle` e `app/src/main/AndroidManifest.xml`
   sono invariati; **zero permessi nuovi**.
-- **`:core-assistant` resta Compose-free.** Gli unici import Compose del modulo sono i due già presenti su `main`
-  (`search/PampaiSearch.kt`, `chat/ChatShareFiles.kt`), che non ho toccato.
+- **`:core-assistant` resta Compose-free.** Zero import Compose / `engine-ui` / `engine-ai-ui` in `core-assistant/src/main/kotlin`.
 - **Nomi dei `@Test` nuovi:** tutti sotto i 50 caratteri (il più lungo ne ha 35).
 
 ## 1. Commit

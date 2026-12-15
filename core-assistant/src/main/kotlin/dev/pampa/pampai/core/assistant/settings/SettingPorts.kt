@@ -27,6 +27,7 @@ import dev.pampa.pampai.core.assistant.runtime.savedModelChoices
 import dev.pampa.pampai.core.assistant.runtime.writeChatChoice
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -86,7 +87,10 @@ interface SettingPorts {
   fun openSettingsPage(page: String, surface: Surface) = Unit
 
   /** Apre la pagina di Android per [permission] (una voce di [SystemSettingsPages]); falso se non c'e'. */
-  fun openSystemPage(permission: String): Boolean = false
+  fun openSystemPage(permission: String, surface: Surface = Surface.APP): Boolean = false
+
+  /** Imposta o rimuove il tetto giornaliero di richieste allineando DataStore e BudgetLedger (AI-06, B-2). */
+  suspend fun setSpendCap(limit: Int?): Boolean = false
 
   /** Le porte spente: dove `imposta` non c'e' (e il ripiego dell'engine nelle prove). */
   object None : SettingPorts
@@ -100,6 +104,9 @@ data class SettingsPageRequest(val page: String, val surface: Surface)
  * ([Surface.SESSION]) le raccolgono e aprono la pagina. Senza nessuno in ascolto si perdono: resta il chip nella risposta.
  */
 object SettingsPageRequests {
+  /** Prefisso sul bus per aprire una pagina di sistema Android chiudendo il pop-up (`Surface.SESSION`, C-3). */
+  const val SYSTEM_PREFIX = "system:"
+
   private val flow = MutableSharedFlow<SettingsPageRequest>(extraBufferCapacity = 8)
 
   val requests: SharedFlow<SettingsPageRequest> = flow.asSharedFlow()
@@ -152,6 +159,7 @@ class AppSettingPorts @Inject constructor(
   private val revocations: dagger.Lazy<AssistRevocationCoordinator>,
   private val history: dagger.Lazy<AssistHistoryStore>,
   private val registry: dagger.Lazy<RegistryHolder>,
+  private val spendCap: dagger.Lazy<SpendCapCoordinator>,
 ) : SettingPorts {
 
   override suspend fun verifiedProviders(): Set<ProviderId> =
@@ -167,7 +175,11 @@ class AppSettingPorts @Inject constructor(
 
   override suspend fun setChatChoice(conversationId: Long, raw: String) = writeChatChoice(context, conversationId, raw)
 
-  override suspend fun memoryAutoSave(): Boolean? = runCatching { memory.get().observeAutoSave().first() }.getOrNull()
+  override suspend fun memoryAutoSave(): Boolean? = runCatching {
+    val repo = memory.get()
+    repo.ensureOpen()
+    repo.observeAutoSave().first()
+  }.getOrNull()
 
   override suspend fun setMemoryAutoSave(on: Boolean): Boolean = runCatching { memory.get().setAutoSave(on) }.getOrDefault(false)
 
@@ -200,10 +212,17 @@ class AppSettingPorts @Inject constructor(
     SettingsPageRequests.emit(SettingsPageRequest(page, surface))
   }
 
-  override fun openSystemPage(permission: String): Boolean {
+  override fun openSystemPage(permission: String, surface: Surface): Boolean {
     val intent = SystemSettingsPages.intent(context, permission) ?: return false
+    if (surface == Surface.SESSION && SettingsPageRequests.emit(SettingsPageRequest(SettingsPageRequests.SYSTEM_PREFIX + permission, surface))) {
+      return true
+    }
     return runCatching { context.startActivity(intent) }.isSuccess
   }
+
+  override suspend fun setSpendCap(limit: Int?): Boolean = runCatching {
+    spendCap.get().setDailyRequestCap(limit)
+  }.isSuccess
 }
 
 /** F12.pampai.20b · Le porte vere per Hilt. */
