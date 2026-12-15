@@ -188,7 +188,7 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
   }
 
   /** Mono 16 kHz da qualunque PCM del decoder (16 bit o float), coi campioni prima dell'inizio del pezzo scartati. */
-  private class Resampler {
+  internal class Resampler {
     var configured = false
     private var rate = RATE
     private var channels = 1
@@ -213,19 +213,20 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
         for (c in 0 until channels) sum += if (float) buffer.float * 32767f else buffer.short.toFloat()
         mono[f] = sum / channels
       }
-      val out = ArrayList<Short>(frames * RATE / rate + 2)
+      val out = ShortArray(((frames - skip).toLong() * RATE / rate + 2).toInt())
+      var count = 0
       val step = rate.toDouble() / RATE
       for (f in skip until frames) {
         val sample = mono[f]
         while (position <= 1.0) {
           val v = last + (sample - last) * position.toFloat()
-          out += v.coerceIn(-32768f, 32767f).toInt().toShort()
+          out[count++] = v.coerceIn(-32768f, 32767f).toInt().toShort()
           position += step
         }
         position -= 1.0
         last = sample
       }
-      return out.toShortArray()
+      return out.copyOf(count)
     }
   }
 
@@ -358,12 +359,15 @@ class AndroidTranscribeCodec : TranscribeAudioCodec {
     private val now: () -> Long = { System.nanoTime() / 1_000_000L },
   ) {
     private val start = now()
-    private var last = start
+    // La finestra di stallo decorre dal primo giro del decoder, dopo il seek.
+    // Il limite complessivo include anche l'apertura (R38 ferma prepare a 120 s).
+    private var last = Long.MIN_VALUE
     private var done = false
     fun progress() { last = now() }
     fun checkTime() {
       active()
       val t = now()
+      if (last == Long.MIN_VALUE) last = t
       if (t - last >= 5_000 || t - start >= 110_000) throw IOException("tempo del codec esaurito")
     }
 

@@ -71,6 +71,30 @@ class TranscribeTempsTest {
     assertThrows(kotlinx.coroutines.CancellationException::class.java) { cancel.finish { Output.END } }
   }
 
+  @Test fun slowSeekIsNotACodecStall() {
+    var now = 0L
+    val guard = CodecDeadline({}, { now })
+    now = 6_000 // apertura e seek, prima della prima richiesta al decoder
+    guard.checkTime()
+    now += 5_000
+    assertThrows(IOException::class.java) { guard.checkTime() }
+    now = 110_000
+    guard.progress()
+    assertThrows(IOException::class.java) { guard.checkTime() }
+  }
+
+  @Test fun largePcmBufferKeepsSampleCount() {
+    val sampler = AndroidTranscribeCodec.Resampler()
+    sampler.configure(48_000, 1, false)
+    val frames = 144_000
+    val pcm = ByteBuffer.allocate(frames * 2)
+    repeat(frames) { pcm.putShort(1234) }
+    pcm.rewind()
+    val samples = sampler.process(pcm, 0, 0)
+    assertEquals(48_001, samples.size)
+    assertEquals(1234, samples.last().toInt())
+  }
+
   @Test fun noSyntheticTailOrDeclaredDuration() {
     codec.durationMillis = 60_000
     codec.actualEnd = 59_800
