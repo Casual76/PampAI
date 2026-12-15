@@ -223,6 +223,7 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     clock = { now.get() },
   )
 
+  private var resultDir: File? = null
   lateinit var registry: AiAssistResultRegistry
   lateinit var tx: AiAssistTranscriptionHost
   lateinit var host: AiAssistHost
@@ -242,6 +243,9 @@ class TranscribeKit(private val context: Context, private val disk: Boolean = fa
     transcriber = cloud()
     events = notifications()
     val directory = File(root, "results-${UUID.randomUUID()}")
+    // I file durevoli restano, ma la chiave delle mappe statiche dell'engine cambia.
+    resultDir?.takeIf { it.exists() }?.let { check(it.renameTo(directory)) }
+    resultDir = directory
     registry = AiAssistResultRegistry("${context.packageName}.ai.result", directory, index, uidOf = { NOTES_UID }, clock = { now.get() })
     tx = AiAssistTranscriptionHost(jobs, transcriber, temps, events, clock = { now.get() })
     parts = TranscribeParts(tx, registry, jobs, keyStates, { db }, cloud = transcriber, clock = now::get,

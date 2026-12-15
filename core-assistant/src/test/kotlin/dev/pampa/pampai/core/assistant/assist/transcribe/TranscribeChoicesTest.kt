@@ -148,6 +148,24 @@ class TranscribeChoicesTest {
     kit.assertDone(id)
   }
 
+  @Test fun p7ContinueUsesOfferedSegments() {
+    kit.observed(kit.mistral, 600)
+    kit.services = listOf(kit.groq, kit.mistral)
+    kit.groq.handler = { _, _ -> throw AiError.RateLimited(30.0, RateLimitInfo.EMPTY, message = "quota") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive()
+    val waiting = kit.jobs.get(NOTES, id)!!
+    assertEquals("words_quota", waiting.reason)
+    kit.tx.choose(NOTES, id, "continue_without_words", waiting.control.decisionId)
+    kit.drive()
+    kit.assertDone(id)
+    assertEquals(1, kit.groq.calls.size)
+    assertEquals(3, kit.mistral.calls.size)
+    assertTrue(kit.mistral.calls.all { it.timestamps.name == "SEGMENT" })
+    assertEquals("segment", kit.result(kit.status(id)).timing)
+  }
+
   @Test fun p8UncertainStopHaltsPaidJobsOfApp() {
     kit.observed(kit.mistral, 600)
     paidUnknown()

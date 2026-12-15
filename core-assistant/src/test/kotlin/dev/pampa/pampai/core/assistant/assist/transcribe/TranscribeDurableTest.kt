@@ -264,6 +264,23 @@ class TranscribeDurableTest {
     assertFalse(jobDir(id).exists() && jobDir(id).list()!!.isNotEmpty())
   }
 
+  @Test fun rebootRegrantsSameResultWithoutSending() {
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive()
+    val first = kit.status(id)
+    val token = first["result"]!!.jsonObject.str("id")!!
+    val text = kit.result(first).text
+    kit.now.addAndGet(11 * 60_000L)
+    kit.restart()
+    assertTrue(runCatching { kit.registry.open(token, NOTES_UID) }.isFailure)
+    val again = kit.status(id)
+    assertEquals(token, again["result"]!!.jsonObject.str("id"))
+    assertEquals(text, kit.result(again).text)
+    assertTrue(runCatching { kit.registry.open(token, NOTES_UID + 1) }.isFailure)
+    assertEquals(3, kit.groq.calls.size)
+  }
+
   @Test fun sixHoursPartialFromDiskThenCancel() {
     val id = AiAssistDictation.newOpId()
     val duration = 37 * 600_000L
