@@ -104,7 +104,9 @@ internal class HistoryHarness(
   @Volatile var pampai = PampaiSettings(quickCommands = false)
   @Volatile var ai = AiSettings(enabled = true, modelStyle = AiModelStyleChoice(freeOnly = true))
   @Volatile var turnPrivacy: (String) -> TurnPrivacy = { q -> publicTurn(q) }
+  @Volatile var webSearchHandler: (suspend (ChatRequest) -> ChatTurn)? = null
 
+  val remote: RemoteSwitches = mockk(relaxed = true)
   val mockFoundation: DurableFoundation = mockk(relaxed = true)
   val engine: AssistantEngine
 
@@ -123,7 +125,6 @@ internal class HistoryHarness(
     every { runtime.scope } returns scope
     val settingsStore = mockk<AiSettingsStore>()
     coEvery { settingsStore.current() } answers { ai }
-    val remote = mockk<RemoteSwitches>(relaxed = true)
     coEvery { remote.stopMessage() } returns null
 
     val provider = mockk<ChatProvider>()
@@ -131,6 +132,7 @@ internal class HistoryHarness(
     coEvery { provider.complete(any()) } coAnswers {
       val req = firstArg<ChatRequest>()
       completeRequests += req
+      if (req.webSearch) webSearchHandler?.let { return@coAnswers it(req) }
       val reply = when {
         req.jsonSchema == AiMemoryExtractor.Schema -> """{"fatti":[]}"""
         req.jsonSchema != null -> { routerCalls.incrementAndGet(); """{"gruppi":[]}""" }

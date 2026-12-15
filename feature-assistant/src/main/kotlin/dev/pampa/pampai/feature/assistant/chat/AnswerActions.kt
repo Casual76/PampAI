@@ -90,6 +90,12 @@ internal class AnswerActions(
   val onUndoPersonality: (Long, String) -> Unit = { _, _ -> },
   /** F12.pampai.20a · «Personalità» sulla card: apre «La personalità di Aria». */
   val onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Annulla» sulla card «Ho cambiato un'impostazione» (messaggio, card). */
+  val onUndoSetting: (Long, String) -> Unit = { _, _ -> },
+  /** F12.pampai.20b · «Chiudi» sulla card persistente di un cambio (messaggio, card). */
+  val onDismissSetting: (Long, String) -> Unit = { _, _ -> },
+  /** F12.pampai.20b · «Cronologia» sulla card: apre «Cosa ho cambiato». */
+  val onOpenSettingChanges: () -> Unit = {},
   val regenerateWith: List<ProviderId> = emptyList(),
   val locked: Boolean = false,
   val versionsLocked: Boolean = locked,

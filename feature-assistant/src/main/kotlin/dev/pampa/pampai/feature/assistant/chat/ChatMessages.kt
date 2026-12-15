@@ -1,5 +1,6 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.height
@@ -475,11 +476,12 @@ internal fun AssistantMessage(
       // Lo slot dell'engine e' una riga: le card, i tasti dell'errore e la riga delle azioni stanno uno sotto l'altro
       // (F12.pampai.6b1: in una riga il primo pezzo a tutta larghezza lasciava zero spazio agli altri).
       // F12.pampai.6b3 (§ 5, piano § .6) · Sotto una risposta l'ordine e' sempre lo stesso: il testo (con la riga d'esito e
-      // quella del servizio, nella bolla) → le ricevute → le azioni (la riga d'errore, la riga a richiesta) → al piu' una
+      // quella del servizio, nella bolla) → (F12.pampai.7a) la cartolina della mappa → le ricevute e le fonti → le azioni (la riga d'errore, la riga a richiesta) → al piu' una
       // card (un ricordo, o «N cambi · Vedi», o il consiglio del modello) → la fila dei chip. TalkBack legge nello stesso ordine.
       Column(Modifier.fillMaxWidth()) {
       regenerateController?.let { RegenerateTalkBackAnchor(it) }
-      ToolResultCards(message.receipts)
+      // F12.pampai.7a · La cartolina della mappa → le ricevute → le fonti (app e «Fonti · N»), poi le azioni.
+      AnswerEvidence(message.receipts, run?.sources ?: AnswerSourceSet.EMPTY)
       if (failed) {
         FailureActionRow(
           failure = failure,
@@ -522,6 +524,9 @@ internal fun AssistantMessage(
         tip = tip,
         onUndoPersonality = { noticeId -> actions.onUndoPersonality(message.id, noticeId) },
         onOpenPersonality = actions.onOpenPersonality,
+        onUndoSetting = { noticeId -> actions.onUndoSetting(message.id, noticeId) },
+        onDismissSetting = { noticeId -> actions.onDismissSetting(message.id, noticeId) },
+        onOpenSettingChanges = actions.onOpenSettingChanges,
       )
       val followUps = if (isLastAnswer && settled && message.status == MessageStatus.DONE && !failed && !cancelled) {
         message.followUps
@@ -567,13 +572,15 @@ internal fun MemoryNoticeCards(
   onUndoPersonality: (String) -> Unit = {},
   onOpenPersonality: () -> Unit = {},
 ) {
-  if (notices.isEmpty()) return
+  // F12.pampai.20b · Le card dei cambi di impostazione hanno la loro colonna ([SettingNoticeCards]), mai qui.
+  val shown = notices.filterNot { it.isSettingChange }
+  if (shown.isEmpty()) return
   val strings = FluidMemoryStrings.of(fluidLanguage())
   Column(
     modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
     verticalArrangement = Arrangement.spacedBy(8.dp),
   ) {
-    notices.forEach { item ->
+    shown.forEach { item ->
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         // F12.pampai.20a · La card «Ho cambiato la mia personalità» sta nella stessa colonna dei ricordi (Room v15).
         if (item.isPersonality) {

@@ -84,6 +84,13 @@ import dev.pampa.pampai.core.assistant.remote.PampaiFlags
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
+import dev.pampa.pampai.core.assistant.settings.ConversationCleanup
+import dev.pampa.pampai.core.assistant.settings.InMemorySettingChangesFiles
+import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingChangesStore
+import dev.pampa.pampai.core.assistant.settings.SettingPorts
+import dev.pampa.pampai.core.assistant.settings.SettingUndoPhrases
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
@@ -111,6 +118,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flow
@@ -208,7 +216,21 @@ class AssistantEngine @Inject constructor(
    * `aggiorna_personalita`. Nelle prove di serie una in memoria col testo di partenza.
    */
   val personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
+  /**
+   * F12.pampai.20b · Chi applica e annulla i cambi di `imposta` (e l'«annulla» detto subito dopo). Nelle prove di serie uno
+   * sugli store dell'engine con la cronologia in memoria e le porte spente.
+   */
+  val settingChanges: SettingChangeExecutor = SettingChangeExecutor(
+    pampaiSettings, settingsStore, EngineSettingsStore(context), personality, SettingChangesStore(InMemorySettingChangesFiles()),
+    conversations, SettingPorts.None, System::currentTimeMillis, { java.util.UUID.randomUUID().toString() },
+  ),
 ) {
+
+  init {
+    // F12.pampai.20b · Cancellare chat da `imposta` pulisce anche la memoria del processo e la chat aperta, come la pagina
+    // «Conversazioni».
+    settingChanges.cleanup = EngineConversationCleanup()
+  }
 
   /**
    * F12.pampai.20a · La versione del prompt e l'impronta di `soul.md` dell'ultima domanda (`20a.1·3f9c0a1b2c3d`), per la
@@ -440,6 +462,51 @@ class AssistantEngine @Inject constructor(
       onAnswerError(run, e)
     } finally {
       if (run.turnBase >= 0) run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
+      runAfterTurn(run)
+    }
+  }
+
+  /**
+   * F12.pampai.20b · I passi lasciati da `imposta` per dopo la risposta (cancellare la chat in corso o tutta la cronologia),
+   * a risposta gia' salvata e pubblicata: sempre fino in fondo, anche se la domanda e' stata fermata.
+   */
+  private suspend fun runAfterTurn(run: AnswerRun) {
+    val steps = run.traced?.drainAfterTurn().orEmpty()
+    if (steps.isEmpty()) return
+    withContext(NonCancellable) { steps.forEach { step -> runCatching { step() } } }
+  }
+
+  /**
+   * F12.pampai.20b · «annulla» subito dopo un cambio di impostazione (a voce o scritto): l'«Annulla» vero, qui, senza modello.
+   * Null se la domanda non e' un annulla puro, se il contesto non lo permette o se non c'e' niente da annullare: allora la
+   * domanda prosegue come sempre.
+   */
+  private suspend fun voiceUndo(run: AnswerRun, turn: Turn): String? {
+    val request = run.request
+    if (run.locked || request.fromExternalApp || request.surface == Surface.ASSIST || request.temporary ||
+      request.rewrite != null || run.anchor is Anchor.Regenerate
+    ) return null
+    if (request.attachments.isNotEmpty() || !SettingUndoPhrases.matches(run.question)) return null
+    if (conversations.conversation(turn.conversationId)?.temporary == true) return null
+    return settingChanges.voiceUndo(turn.conversationId, turn.historyLeafId)?.reply
+  }
+
+  /** F12.pampai.20b · Le cancellazioni di `imposta`, come la pagina «Conversazioni»: la chat aperta, la memoria del processo, Room. */
+  private inner class EngineConversationCleanup : ConversationCleanup {
+    override suspend fun deleteConversation(id: Long) {
+      if (runtime.activeConversationId.value == id) runtime.selectConversation(null)
+      if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
+      forget(id)
+      conversations.delete(id)
+    }
+
+    override suspend fun deleteAll() {
+      runtime.selectConversation(null)
+      runtime.selectSessionConversation(null)
+      runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
+      runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
+      dropTemporary()
+      conversations.deleteAll()
     }
   }
 
@@ -455,6 +522,11 @@ class AssistantEngine @Inject constructor(
     remote.stopMessage()?.let { message ->
       saver.cancelAndJoin()
       return answerLocally(request, started, run.live, run.now, message, toolsUsed = emptyList(), traces = emptyList(), outcome = STOPPED_OUTCOME)
+    }
+    // F12.pampai.20b · «annulla» dopo un cambio di impostazione: prima dei comandi rapidi e del modello.
+    voiceUndo(run, started)?.let { reply ->
+      saver.cancelAndJoin()
+      return answerLocally(request, started, run.live, run.now, reply, toolsUsed = emptyList(), traces = emptyList())
     }
     val settings = settingsStore.current()
     // Il comando rapido prima di tutto, anche prima dei servizi: "timer di 10 minuti" non ha
@@ -730,7 +802,10 @@ class AssistantEngine @Inject constructor(
       permissions = permissions, reminders = reminders, fluidify = fluidify, usage = usage, aiSettings = settingsStore,
       connectedPackages = { catalog.connectedPackages },
       temporary = stored?.temporary == true || request.temporary,
-      webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && (request.modelPolicy == null || first.provider.id != ProviderId.GROQ),
+      // F12.pampai.20b + F12.pampai.7a (P-41): il kill switch remoto vince sempre, poi la preferenza «Ricerca sul web del
+      // servizio». Su Groq `browser_search` usa `GroqProvider.SEARCH_MODEL` (ammesso da DispatchAudit e RuntimeBudgetCoordinator
+      // solo per `webSearch = true` sullo stesso provider).
+      webSearchViaProvider = remote.isEnabled(PampaiFlags.WebSearch) && pampaiSettings.current().webSearchViaProvider,
       variant = variant,
       userQuestion = run.question,
       locked = run.locked,
@@ -743,6 +818,7 @@ class AssistantEngine @Inject constructor(
       messageId = begun.messageId,
       rewrite = request.rewrite != null,
       priorOthersSource = priorOthersSource,
+      settingChanges = settingChanges.takeUnless { request.fromExternalApp },
     )
     run.traced = toolContext
 
@@ -842,6 +918,7 @@ class AssistantEngine @Inject constructor(
       // F12.pampai.20a: la personalita' e la riga del suo strumento (mai da bloccato, in una temporanea o da un'altra app).
       soulBlock = soul,
       personalityTool = !external && !locked && !temporaryChat,
+      settingsTool = !external && !locked && !temporaryChat,
     )
     val prompt = PromptBuilder.buildSystem(promptContext)
     val turnContextText = PromptBuilder.buildTurnContext(promptContext)
@@ -980,7 +1057,7 @@ class AssistantEngine @Inject constructor(
       } }
       conversations.complete(messageId, result.answer, result.chips, result.followUps)
       conversations.addRun(conversationId, messageId, result.log, finished, if (turnPrivacy.privateTurn) "private" else "ok", null, tools.toolContext.traces, context?.tokens, context?.window, run.imageInterpretations.toList(),
-        contextMeasured = context?.measured, contextModel = context?.model)
+        contextMeasured = context?.measured, contextModel = context?.model, sources = tools.toolContext.answerSources)
       conversations.touch(conversationId, finished, result.provider)
       // B2: da bloccato non sovrascrivere gruppi, strumenti caricati o riassunti della conversazione sbloccata.
       if (!locked) {
@@ -1151,6 +1228,7 @@ class AssistantEngine @Inject constructor(
     )
     // Dopo-turno memoria: solo fuori da tutte le guardie tassative, asincrono su IO, mai bloccante, mai in diagnostica.
     val canExtractAfterTurn = !isTemporary &&
+      !toolContext.deletesCurrentConversation &&
       !locked &&
       !turnPrivacy.privateTurn &&
       !isShareUnconfirmed &&
@@ -1181,7 +1259,7 @@ class AssistantEngine @Inject constructor(
     // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
     // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
     // e' ancora falso).
-    if (!turnPrivacy.privateTurn && stored != null && !stored.autoTitled && !stored.temporary &&
+    if (!turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
       !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
@@ -1741,6 +1819,7 @@ class AssistantEngine @Inject constructor(
       // F12.pampai.20a: la stessa personalita' e la stessa riga dello strumento della domanda vera, per la stessa stima.
       soulBlock = personality.currentSoulForPrompt(),
       personalityTool = stored?.temporary != true,
+      settingsTool = stored?.temporary != true,
     )
     val pre = PreRouter(catalog.preRules).decide("", settings.actionsEnabled, attachments.isNotEmpty())
     val skipRouter = requestRegistry.searchable

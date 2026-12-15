@@ -152,6 +152,11 @@ android {
       includeAndroidResources = true
     }
   }
+
+  lint {
+    // F12.pampai.7a (N-2) · MapLibre porta transitivamente Timber e il suo lint jar: PampAI usa android.util.Log.
+    disable 'LogNotTimber'
+  }
 }
 
 dependencies {

@@ -101,6 +101,7 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
+import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.io.File
 
 /**
@@ -125,6 +126,8 @@ fun ChatRoute(
   onOpenMemory: () -> Unit = {},
   /** F12.pampai.20a · «Personalità» sulla card «Ho cambiato la mia personalità». */
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · «Cronologia» sulla card «Ho cambiato un'impostazione»: apre «Cosa ho cambiato». */
+  onOpenSettingChanges: () -> Unit = {},
   /** F12.pampai.6b1 (C3) · «Apri le chiavi» sotto un limite del giorno o una chiave rifiutata. */
   onOpenKeys: () -> Unit = onOpenSettings,
   /** F12.pampai.6b1 (§ 5.2) · La sezione dei modelli nelle impostazioni («Scegli a mano» della scelta guidata). */
@@ -332,6 +335,7 @@ fun ChatRoute(
   val currentOnOpenConsent by rememberUpdatedState(onOpenConsent)
   val currentOnOpenMemory by rememberUpdatedState(onOpenMemory)
   val currentOnOpenPersonality by rememberUpdatedState(onOpenPersonality)
+  val currentOnOpenSettingChanges by rememberUpdatedState(onOpenSettingChanges)
   val currentOnOpenKeys by rememberUpdatedState(onOpenKeys)
   val currentComposer by rememberUpdatedState(composer)
   // F12.pampai.6b3 (tappa 8, § 3.6) · I suggerimenti si vedono solo con interruttore acceso e campo vuoto (testo, allegati,
@@ -389,6 +393,9 @@ fun ChatRoute(
       onOpenMemory = { currentOnOpenMemory() },
       onUndoPersonality = viewModel::undoPersonalityNotice,
       onOpenPersonality = { currentOnOpenPersonality() },
+      onUndoSetting = viewModel::undoSettingNotice,
+      onDismissSetting = viewModel::dismissSettingNotice,
+      onOpenSettingChanges = { currentOnOpenSettingChanges() },
       regenerateWith = askable,
       onCopyPlain = { message -> copy(context, AriaPlainText.of(message.text)) },
       canShare = canShare,
@@ -572,7 +579,7 @@ fun ChatRoute(
         listState = listState,
         horizontalPadding = 24.dp,
         // F12.pampai.6b3 (§ 6, O3, Q-2 A) · Sullo schermo grande una colonna di lettura comoda, non i 760 dp di serie.
-        contentMaxWidth = ChatReadingWidth,
+        contentMaxWidth = PampaiReadingWidth,
         // F12.pampai.6b3 (DC-V1) · I 24 dp sopra ogni turno stanno dentro `fluidChatTurn`, cosi' ogni turno ancorato da
         // `revealTurn` (anche `index > 0`) resta sotto la sfocatura progressiva della barra; i 2 dp
         // qui mantengono invariato lo stacco totale di 26 dp tra turni e domande in coda.
@@ -638,9 +645,9 @@ fun ChatRoute(
               .onSizeChanged { composerHeight.intValue = it.height }
               .onGloballyPositioned { composerTop.floatValue = it.boundsInRoot().top }
               // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
-              .fluidReadingWidth(ChatReadingWidth)
               .ariaBottomClearance()
-              .padding(horizontal = 12.dp, vertical = 8.dp),
+              .padding(horizontal = 12.dp, vertical = 8.dp)
+              .fluidReadingWidth(PampaiReadingWidth),
           ) {
             Composer(
               backdrop = stack,
@@ -812,13 +819,6 @@ internal val LocalTopOverlayInsetProbe = androidx.compose.runtime.staticComposit
  * velo resta intero; in orizzontale (~50–150 dp liberi) si accorcia alla riga dei tasti senza riallocazioni mentre si scrive.
  */
 internal val ChatTopVeilMinRoom: Dp = 220.dp
-
-/**
- * F12.pampai.6b3 (§ 6, O3, Q-2 A) · La colonna di lettura della chat sullo schermo grande: circa 70–75 caratteri per riga a
- * `bodyLarge` (la colonna di serie di `FluidScreen`, 760 dp, ne faceva circa 100). La stessa per la risposta e per il campo.
- * Sul telefono non cambia niente: la colonna e' piu' larga dello schermo.
- */
-internal val ChatReadingWidth: Dp = 600.dp
 
 /** Aria sopra ogni `fluidChatTurn` (e sopra le bolle in coda) per superare la coda del velo superiore di `FluidScreen` (DC-V1). */
 internal val ChatTurnTopClearance: Dp = 24.dp

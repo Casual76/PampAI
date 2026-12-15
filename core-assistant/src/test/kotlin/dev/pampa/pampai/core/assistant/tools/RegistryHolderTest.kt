@@ -54,10 +54,11 @@ class RegistryHolderTest {
   fun localCatalogHasAllCategoriesAndNoRemoteRules() {
     val holder = RegistryHolder()
     val mounted = holder.catalog.value
-    // 73 tool locali: aria 9 (F12.pampai.20a: con `aggiorna_personalita`), calcolo 4, web 5, schermo 4, dispositivo 36,
-    // musica 15.
-    assertEquals(73, mounted.registry.tools.size)
+    // 74 tool locali: aria 10 (F12.pampai.20a: con `aggiorna_personalita`; F12.pampai.20b: con `imposta`), calcolo 4,
+    // web 5, schermo 4, dispositivo 36, musica 15.
+    assertEquals(74, mounted.registry.tools.size)
     assertNotNull(mounted.registry.find("aggiorna_personalita"))
+    assertNotNull(mounted.registry.find("imposta"))
     assertEquals(PampaiCategory.entries.map { it.id }.toSet(), mounted.categories.map { it.id }.toSet())
     assertTrue(mounted.preRules.isEmpty())
     assertTrue(mounted.connectedPackages.isEmpty())
@@ -174,7 +175,10 @@ class RegistryHolderTest {
     assertTrue(schema.contains("\"orologio\""))
     assertFalse(schema.contains("\"notifiche\""))
     assertFalse(schema.contains("\"cv_voti\""))
-    assertFalse(schema.contains("\"aria\""))
+    // F12.pampai.20b · Da bloccato il gruppo `aria` c'e' solo per leggere le impostazioni: niente `imposta`.
+    assertTrue(schema.contains("\"aria\""))
+    assertNotNull(locked.registry.find("impostazioni_pampai"))
+    assertNull(locked.registry.find("imposta"))
     // Ed e' lo stesso oggetto a ogni domanda, finche' il catalogo non cambia.
     assertTrue(holder.catalog.value.lockscreen === locked)
   }

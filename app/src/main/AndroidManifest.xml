@@ -22,6 +22,10 @@
        tutte le app Pampa sono sulla 3.0. -->
   <uses-permission android:name="dev.antigravity.fluidengine.permission.AI_TOOLS" />
 
+  <!-- F12.pampai.7a · La cartolina della mappa (engine-map) porta MapLibre, che nel suo manifest dichiara anche lo stato
+       del Wi-Fi: alla cartolina non serve, e PampAI non aggiunge permessi. Posizione e stato della rete c'erano gia'. -->
+  <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" tools:node="remove" />
+
   <!-- Per trovare un riconoscitore vocale di un altro pacchetto a cui inoltrare la dettatura. -->
   <queries>
     <intent>

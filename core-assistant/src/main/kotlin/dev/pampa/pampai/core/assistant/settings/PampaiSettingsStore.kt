@@ -93,7 +93,28 @@ data class PampaiSettings(
    * Una volta sola: chiave assente = non ancora visto.
    */
   val composerActionsHintSeen: Boolean = false,
+  /**
+   * F12.pampai.20b · Cosa mostra «Oggi» (per la `.7b`): gia' salvato, leggibile e annullabile dalla chat. Chiave assente =
+   * [DEFAULT_TODAY_SECTIONS] (meteo e trasporti).
+   */
+  val todaySections: Set<String> = DEFAULT_TODAY_SECTIONS,
+  /**
+   * F12.pampai.20b · «Ricerca sul web del servizio»: la ricerca passa dal servizio che risponde (se il flag remoto
+   * `web_search` e' acceso). Spenta, si va dritti al motore pubblico. Chiave assente = accesa.
+   */
+  val webSearchViaProvider: Boolean = true,
+  /**
+   * F12.pampai.20b · Le notifiche delle risposte di Aria arrivate con l'app in secondo piano
+   * (`AssistantNotifications.showResult`). Chiave assente = accese.
+   */
+  val replyNotifications: Boolean = true,
 )
+
+/** F12.pampai.20b · Le sezioni di «Oggi» di serie. */
+val DEFAULT_TODAY_SECTIONS: Set<String> = setOf("meteo", "trasporti")
+
+/** F12.pampai.20b · Le sezioni che «Oggi» sa mostrare, nell'ordine in cui le mostra. */
+val TODAY_SECTIONS: List<String> = listOf("meteo", "trasporti", "calendario", "scuola")
 
 private val Context.pampaiStore: DataStore<Preferences> by preferencesDataStore(name = "pampai")
 
@@ -155,6 +176,33 @@ class PampaiSettingsStore(private val context: Context) {
     it[Keys.TrustedActions] = if (trusted) now + tool else now - tool
   }
 
+  /** F12.pampai.20b · Le azioni fidate tutte insieme (l'«Annulla» di `imposta` le rimette com'erano). */
+  suspend fun setTrustedActions(tools: Set<String>) = edit { it[Keys.TrustedActions] = tools }
+
+  /**
+   * F12.pampai.20b · Rimette com'era la scelta del ragionamento di PampAI ([PampaiSettings.thinkingAuto] e
+   * [PampaiSettings.thinkingChoice], anche «mai scelto»): l'«Annulla» di `imposta`.
+   */
+  suspend fun restoreThinking(auto: Boolean, choice: ThinkingChoice?) = edit {
+    it[Keys.ThinkingAuto] = auto
+    if (choice == null) it.remove(Keys.ThinkingChoice) else it[Keys.ThinkingChoice] = choice.name
+  }
+
+  /** F12.pampai.20b · Cosa mostra «Oggi»: null o le sezioni di serie tolgono la chiave (assente = di serie). */
+  suspend fun setTodaySections(sections: Set<String>?) = edit {
+    if (sections == null || sections == DEFAULT_TODAY_SECTIONS) it.remove(Keys.TodaySections) else it[Keys.TodaySections] = sections
+  }
+
+  /** F12.pampai.20b · «Ricerca sul web del servizio»: accesa toglie la chiave (assente = accesa). */
+  suspend fun setWebSearchViaProvider(enabled: Boolean) = edit {
+    if (enabled) it.remove(Keys.WebSearchViaProvider) else it[Keys.WebSearchViaProvider] = false
+  }
+
+  /** F12.pampai.20b · Le notifiche delle risposte: accese tolgono la chiave (assente = accese). */
+  suspend fun setReplyNotifications(enabled: Boolean) = edit {
+    if (enabled) it.remove(Keys.ReplyNotifications) else it[Keys.ReplyNotifications] = false
+  }
+
   private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
     context.pampaiStore.edit(block)
   }
@@ -177,6 +225,9 @@ class PampaiSettingsStore(private val context: Context) {
       typingHaptics = this[Keys.TypingHaptics]?.let { name -> runCatching { TypingHaptics.valueOf(name) }.getOrNull() } ?: defaults.typingHaptics,
       followUps = this[Keys.FollowUps] ?: defaults.followUps,
       composerActionsHintSeen = this[Keys.ComposerActionsHintSeen] ?: defaults.composerActionsHintSeen,
+      todaySections = this[Keys.TodaySections]?.filterTo(LinkedHashSet()) { it in TODAY_SECTIONS } ?: defaults.todaySections,
+      webSearchViaProvider = this[Keys.WebSearchViaProvider] ?: defaults.webSearchViaProvider,
+      replyNotifications = this[Keys.ReplyNotifications] ?: defaults.replyNotifications,
     )
   }
 
@@ -198,5 +249,11 @@ class PampaiSettingsStore(private val context: Context) {
     val FollowUps = booleanPreferencesKey("follow_up_suggestions")
     /** F12.pampai.6c (C7) · Il suggerimento di «Cosa vuoi fare»: assente = non ancora visto. */
     val ComposerActionsHintSeen = booleanPreferencesKey("composer_actions_hint_seen")
+    /** F12.pampai.20b · Cosa mostra «Oggi»: assente = meteo e trasporti. */
+    val TodaySections = stringSetPreferencesKey("today_sections")
+    /** F12.pampai.20b · La ricerca sul web del servizio: assente = accesa. */
+    val WebSearchViaProvider = booleanPreferencesKey("web_search_via_provider")
+    /** F12.pampai.20b · Le notifiche delle risposte: assente = accese. */
+    val ReplyNotifications = booleanPreferencesKey("reply_notifications")
   }
 }

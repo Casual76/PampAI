@@ -30,7 +30,11 @@ import javax.inject.Singleton
  * conversazione. Stesso canale, importanza bassa: e' lavoro chiesto dall'utente, non un allarme.
  */
 @Singleton
-class AssistantNotifications @Inject constructor(@ApplicationContext private val context: Context) {
+class AssistantNotifications @Inject constructor(
+  @ApplicationContext private val context: Context,
+  /** F12.pampai.20b · «Notifiche delle risposte» ([dev.pampa.pampai.core.assistant.settings.PampaiSettings.replyNotifications]). */
+  private val settings: dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore,
+) {
 
   private val manager: NotificationManager? get() = context.getSystemService(NotificationManager::class.java)
 
@@ -83,8 +87,13 @@ class AssistantNotifications @Inject constructor(@ApplicationContext private val
 
   fun updateProgress(question: String, status: String) = post(PROGRESS_ID, progress(question, status))
 
-  fun showResult(result: ExecutionResult) {
+  /**
+   * La notifica della risposta, con l'app in secondo piano. F12.pampai.20b: spenta «Notifiche delle risposte» (dalle
+   * impostazioni o da `imposta`), non compare; la notifica di avanzamento del service resta.
+   */
+  suspend fun showResult(result: ExecutionResult) {
     if (result.cancelled) return
+    if (runCatching { settings.current().replyNotifications }.getOrDefault(true).not()) return
     ensureChannel()
     // C3: la stessa frase della chat, dalla stessa tabella (AriaFailures), col servizio e l'attesa del risultato.
     val text = result.answer?.let { firstLines(it) } ?: resultFailureText(result)

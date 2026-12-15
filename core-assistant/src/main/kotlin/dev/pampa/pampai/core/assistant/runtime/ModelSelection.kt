@@ -27,6 +27,29 @@ internal suspend fun savedModelChoices(context: Context): List<ExactModel> =
 private val SAVED_CHOICE = Regex("""(last|chat\.\d+)(\.helper)?""")
 
 /**
+ * F12.pampai.20b · La scelta salvata della chat [id] (`chat.‹id›`, `.effort`, `.helper`) in una riga sola, `""` se non c'e':
+ * `imposta` la legge prima e dopo un cambio, e l'«Annulla» la rimette esatta con [writeChatChoice].
+ */
+internal suspend fun readChatChoice(context: Context, id: Long): String {
+  val prefs = context.modelSelections.data.first()
+  val model = prefs[stringPreferencesKey("chat.$id")] ?: return ""
+  return listOf(model, prefs[stringPreferencesKey("chat.$id.effort")].orEmpty(), prefs[stringPreferencesKey("chat.$id.helper")].orEmpty())
+    .joinToString("\t")
+}
+
+/** F12.pampai.20b · Scrive (o toglie, con `""`) la scelta della chat [id] nella forma di [readChatChoice]. Mai `last`. */
+internal suspend fun writeChatChoice(context: Context, id: Long, raw: String) {
+  context.modelSelections.edit { prefs ->
+    val parts = raw.split('\t')
+    listOf("", ".effort", ".helper").forEachIndexed { index, suffix ->
+      val key = stringPreferencesKey("chat.$id$suffix")
+      val value = parts.getOrNull(index).orEmpty().takeIf { raw.isNotEmpty() }
+      if (value.isNullOrEmpty()) prefs.remove(key) else prefs[key] = value
+    }
+  }
+}
+
+/**
  * F12.pampai.6b2, giro 2 · Il modello di una chat ([from]) passa a un'altra ([to]): `chat.‹from›`, `.effort` e `.helper`, se ci
  * sono, vanno su `chat.‹to›` con lo stesso suffisso. Nessun tipo di chiave nuovo. Senza `chat.‹from›` non scrive niente.
  * @return se ha scritto.

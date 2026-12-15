@@ -24,6 +24,11 @@ import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.memory.MemoryNoticeCodec
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.memory.SharedMessageProvenance
+import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
+import dev.pampa.pampai.core.assistant.sources.AppSourceRef
+import dev.pampa.pampai.core.assistant.sources.PlacePin
+import dev.pampa.pampai.core.assistant.sources.WebSource
 import dev.pampa.pampai.core.assistant.tools.PampaiToolTrace
 import java.io.File
 import java.util.UUID
@@ -224,6 +229,11 @@ data class Run(
    * corse, e «Usa ‹servizio›» tornava a proporre un servizio che per oggi non risponde. Vuoto di solito.
    */
   val dayLimitedBefore: List<ProviderId> = emptyList(),
+  /**
+   * F12.pampai.7a (B7, P-41) · Le fonti sotto la risposta (pagine web, app apribili, il luogo della cartolina), gia'
+   * ricontrollate alla lettura. Vuote per le righe salvate prima, per le domande delle altre app e (app e luogo) da bloccato.
+   */
+  val sources: AnswerSourceSet = AnswerSourceSet.EMPTY,
 ) {
   val totalTokens: Int? get() = if (promptTokens == null && completionTokens == null) null else (promptTokens ?: 0) + (completionTokens ?: 0)
   val durationMillis: Long? get() = finishedAtMillis?.let { it - startedAtMillis }
@@ -351,6 +361,14 @@ private data class GroupsJson(
    * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
    */
   @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
+  /**
+   * F12.pampai.7a (B7, P-41) · Le fonti della risposta: pagine web ([WebSource]), app apribili ([AppSourceRef]) e al piu' un
+   * luogo ([PlacePin]). Facoltative (le righe vecchie non le hanno) e lette voce per voce: una voce rovinata si perde da
+   * sola, mai la riga. Nessuna colonna nuova: Room resta alla v15.
+   */
+  val webSources: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+  val appSources: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+  val place: kotlinx.serialization.json.JsonElement? = null,
 )
 
 @Serializable
@@ -884,7 +902,7 @@ class ConversationsRepository internal constructor(
     conversationDao.setLoadedTools(conversationId, json.encodeToString(toolNames))
 
   suspend fun addRun(conversationId: Long, messageId: Long, log: AiRequestLog, finishedAtMillis: Long, outcome: String, error: String?, traces: List<PampaiToolTrace>, contextTokens: Int?, contextWindow: Int?, imageInterpretations: List<RunImageInterpretation> = emptyList(),
-    contextMeasured: Boolean? = null, contextModel: String? = null): Long =
+    contextMeasured: Boolean? = null, contextModel: String? = null, sources: AnswerSourceSet = AnswerSourceSet.EMPTY): Long =
     runDao.insertIndexed(messageId, outcome,
       RunEntity(
         conversationId = conversationId,
@@ -898,7 +916,10 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(outcome, traces, log))),
+          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(outcome, traces, log),
+          webSources = sources.web.map { json.encodeToJsonElement(WebSource.serializer(), it) },
+          appSources = sources.apps.map { json.encodeToJsonElement(AppSourceRef.serializer(), it) },
+          place = sources.place?.let { json.encodeToJsonElement(PlacePin.serializer(), it) })),
         promptTokens = log.usage?.promptTokens,
         completionTokens = log.usage?.completionTokens,
         costUsd = log.usage?.costUsd,
@@ -1649,7 +1670,17 @@ class ConversationsRepository internal constructor(
       outcome = outcome, error = error, contextTokens = contextTokens, contextWindow = contextWindow,
       contextMeasured = stored?.context?.measured, contextModel = stored?.context?.model,
       dayLimitedBefore = stored?.dayLimitedBefore?.mapNotNull { ProviderId.fromId(it) }.orEmpty(),
+      sources = stored?.let(::decodeSources) ?: AnswerSourceSet.EMPTY,
     )
+  }
+
+  /** F12.pampai.7a · Le fonti salvate, voce per voce e ricontrollate con le regole di quando sono entrate. */
+  private fun decodeSources(stored: GroupsJson): AnswerSourceSet {
+    if (stored.webSources.isEmpty() && stored.appSources.isEmpty() && stored.place == null) return AnswerSourceSet.EMPTY
+    val web = stored.webSources.mapNotNull { runCatching { json.decodeFromJsonElement(WebSource.serializer(), it) }.getOrNull() }
+    val apps = stored.appSources.mapNotNull { runCatching { json.decodeFromJsonElement(AppSourceRef.serializer(), it) }.getOrNull() }
+    val place = stored.place?.let { runCatching { json.decodeFromJsonElement(PlacePin.serializer(), it) }.getOrNull() }
+    return runCatching { AnswerSources.revalidate(web, apps, place) }.getOrDefault(AnswerSourceSet.EMPTY)
   }
 
   private fun ProviderSwitch.toJson() = SwitchJson(from.id, to.id, reason.name)

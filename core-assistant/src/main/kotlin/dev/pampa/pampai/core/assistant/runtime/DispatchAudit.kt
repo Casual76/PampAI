@@ -51,7 +51,9 @@ internal fun ReadyProvider.audited(attempt: String, conversation: Long, message:
   val local = RouterServedModels()
   suspend fun served(): RouterServedModels = currentCoroutineContext()[RouterServedModels] ?: local
   fun attach(request: ChatRequest) = request.copy(beforeDispatch = { wire ->
-    check(policy == null || served().allows(policy.identity, wire.provider, wire.model)) { "Il provider ha tentato di cambiare il modello scelto" }
+    val groqSearch = request.webSearch && wire.provider == ProviderId.GROQ &&
+      policy?.identity?.provider == ProviderId.GROQ && wire.model == GroqProvider.SEARCH_MODEL
+    check(policy == null || groqSearch || served().allows(policy.identity, wire.provider, wire.model)) { "Il provider ha tentato di cambiare il modello scelto" }
     persist(DispatchAuditEntity(attemptId = attempt, conversationId = conversation, messageId = message,
       atMillis = System.currentTimeMillis(), provider = wire.provider.name, model = wire.model,
       requested = policy?.effort?.name ?: "AUTO", resolved = wire.resolved.name,

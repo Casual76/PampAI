@@ -18,6 +18,8 @@ import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.personality.PersonalityStore
 import dev.pampa.pampai.core.assistant.personality.PersonalityUndoResult
+import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.LiveOwner
@@ -67,6 +69,8 @@ class SessionController(
   val connectedApps: StateFlow<List<ConnectedApp>> = MutableStateFlow(emptyList()),
   /** F12.pampai.20a (B1) · La cassaforte della personalità, per «Annulla» dalla card nel pop-up. Null nelle prove che non la toccano. */
   private val personality: PersonalityStore? = null,
+  /** F12.pampai.20b · I cambi di impostazione fatti da Aria, per «Annulla» e «Chiudi» dalla card nel pop-up. Null nelle prove. */
+  private val settingChanges: SettingChangeExecutor? = null,
 ) {
 
   private val voicePreparation = dev.pampa.pampai.feature.assistant.chat.VoicePreparation(scope)
@@ -628,6 +632,18 @@ class SessionController(
       }
       is PersonalityUndoResult.Refused -> this@SessionController.notice.value = result.message
     }
+  }
+
+  /** F12.pampai.20b · «Annulla» sulla card «Ho cambiato un'impostazione» nel pop-up, come in chat. */
+  fun undoSettingNotice(messageId: Long, noticeId: String) = scope.launch {
+    val executor = settingChanges ?: return@launch
+    val result = executor.undoFromCard(messageId, noticeId)
+    if (result is SettingUndoResult.Failed) this@SessionController.notice.value = result.message
+  }
+
+  /** F12.pampai.20b · «Chiudi» sulla card persistente di un cambio nel pop-up. */
+  fun dismissSettingNotice(messageId: Long, noticeId: String) = scope.launch {
+    settingChanges?.dismissCard(messageId, noticeId)
   }
 
   fun removeAttachment(index: Int) {

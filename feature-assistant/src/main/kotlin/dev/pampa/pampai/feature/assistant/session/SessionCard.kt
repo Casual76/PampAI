@@ -1,6 +1,10 @@
 package dev.pampa.pampai.feature.assistant.session
 
-import dev.pampa.pampai.feature.assistant.chat.ToolResultCards
+import androidx.compose.ui.platform.testTag
+import dev.pampa.pampai.feature.assistant.chat.AnswerEvidence
+import dev.pampa.pampai.feature.assistant.chat.ChatSteps
+import dev.antigravity.fluidengine.aiui.chat.FluidAssistantReasoning
+import dev.pampa.pampai.core.assistant.sources.AnswerSourceSet
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
@@ -54,9 +58,10 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.feature.assistant.chat.AssistantTexts
 import dev.pampa.pampai.feature.assistant.chat.PersonalityNoticeCard
+import dev.pampa.pampai.feature.assistant.chat.SettingNoticeCards
+import dev.pampa.pampai.feature.assistant.chat.visibleSettingNotices
 import dev.pampa.pampai.feature.assistant.chat.ResponseBody
 import dev.pampa.pampai.feature.assistant.chat.ResponseMemo
-import dev.pampa.pampai.feature.assistant.chat.RunSteps
 import dev.pampa.pampai.feature.assistant.chat.responseText
 import kotlinx.coroutines.delay
 
@@ -166,6 +171,15 @@ internal fun SessionCard(
   onExpand: () -> Unit,
   onUndoPersonality: (Long, String) -> Unit = { _, _ -> },
   onOpenPersonality: () -> Unit = {},
+  /** F12.pampai.20b · Le card «Ho cambiato un'impostazione» nel pop-up sbloccato: Annulla, Chiudi, Cronologia. */
+  settingActions: SessionSettingActions = SessionSettingActions(),
+  /**
+   * F12.pampai.7a · Il pacchetto di un'app collegata dal suo nome (`PampaiToolTrace.app`), per l'icona vera nei passi: solo
+   * dalle app del ponte verificate (`SessionController.connectedApps`).
+   */
+  appPackage: (String) -> String? = { null },
+  /** F12.pampai.7a · Telefono bloccato: sotto la risposta niente cartolina ne' app, solo le pagine web. */
+  locked: Boolean = false,
 ) {
   val keys = remember { ExchangeKeys() }
   val keyed = Exchange(keys.of(exchange), exchange.question, exchange.assistant, exchange.run)
@@ -175,7 +189,9 @@ internal fun SessionCard(
       overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
     // The parent reserves the header and composer first; only the answer scrolls.
     Box(Modifier.weight(1f, fill = false)) {
-      key(keyed.key) { ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality) }
+      key(keyed.key) {
+        ExchangeBody(keyed, live, pending, onResolve, onChip, onUndoPersonality, onOpenPersonality, settingActions, appPackage, locked)
+      }
     }
   }
 }
@@ -230,6 +246,9 @@ private fun ExchangeBody(
   onChip: (AnswerChip) -> Unit,
   onUndoPersonality: (Long, String) -> Unit,
   onOpenPersonality: () -> Unit,
+  settingActions: SessionSettingActions,
+  appPackage: (String) -> String?,
+  locked: Boolean,
 ) {
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -270,7 +289,7 @@ private fun ExchangeBody(
       .padding(horizontal = 16.dp)
       .padding(bottom = 22.dp),
   ) {
-    ExchangeHeader(header)
+    ExchangeHeader(header, appPackage)
     if (pending != null && live is AssistantState.AwaitingConfirmation) FluidConfirmationRow(pending, onConfirm = { onResolve(pending.id, it) }, strings = AriaAssistantStrings, modifier = Modifier.padding(top = 8.dp))
     when {
       // `live = false`: la crescita la anima gia' la colonna qui sopra; una seconda molla dentro la
@@ -285,7 +304,8 @@ private fun ExchangeBody(
     }
     // I chip arrivano con il messaggio finale: sfumano dentro invece di comparire di colpo. "Zitta"
     // non sta qui: e' il tasto tondo della barra, uno solo.
-    ToolResultCards(answer?.receipts.orEmpty())
+    // F12.pampai.7a · Come in chat, in forma compatta: la cartolina (piu' bassa) → le ricevute → le fonti.
+    AnswerEvidence(answer?.receipts.orEmpty(), exchange.run?.sources ?: AnswerSourceSet.EMPTY, compact = true, locked = locked)
     // F12.pampai.20a (B1, DC-9/10): nel pop-up sbloccato `aggiorna_personalita` mostra subito la card con Annulla e fonte.
     val personalityNotices = answer?.memoryNotices.orEmpty().filter { it.isPersonality }
     if (answer != null && personalityNotices.isNotEmpty()) {
@@ -299,6 +319,16 @@ private fun ExchangeBody(
           )
         }
       }
+    }
+    // F12.pampai.20b · Come in chat: una card per cambio di impostazione (al piu' 3), con Annulla e la fonte se c'e'.
+    if (answer != null && visibleSettingNotices(answer.memoryNotices).isNotEmpty()) {
+      Spacer(Modifier.height(10.dp))
+      SettingNoticeCards(
+        notices = answer.memoryNotices,
+        onUndo = { noticeId -> settingActions.onUndo(answer.id, noticeId) },
+        onOpenHistory = settingActions.onOpenHistory,
+        onDismiss = { noticeId -> settingActions.onDismiss(answer.id, noticeId) },
+      )
     }
     val chips = answer?.chips.orEmpty()
     // F12.pampai.8a · Col movimento ridotto i chip compaiono e spariscono di colpo.
@@ -323,7 +353,7 @@ private fun ExchangeBody(
  * animata: il testo sotto scivola di quanto il chip e' piu' alto della riga, non ci salta.
  */
 @Composable
-private fun ExchangeHeader(header: Header) {
+private fun ExchangeHeader(header: Header, appPackage: (String) -> String?) {
   val reducedMotion = LocalFluidMotionPolicy.current.reducedMotion
   val scheme = MaterialTheme.colorScheme
   val typography = MaterialTheme.typography
@@ -348,11 +378,27 @@ private fun ExchangeHeader(header: Header) {
         fontWeight = FontWeight.Medium,
         modifier = Modifier.padding(bottom = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
       )
-      is Header.Steps -> RunSteps(shown.run)
+      // F12.pampai.7a · La stessa riga pulita della chat (icona dell'app, niente router/modelli/ms/argomenti): `RunSteps`
+      // resta solo per il foglio «Dettagli».
+      is Header.Steps -> SessionSteps(shown.run, appPackage)
       Header.None -> Unit
     }
   }
 }
+
+/** F12.pampai.7a · I passi di una risposta finita nel pop-up: `FluidAssistantReasoning` coi passi di [ChatSteps.fromRun]. */
+@Composable
+private fun SessionSteps(run: Run, appPackage: (String) -> String?) {
+  val steps = remember(run, appPackage) { ChatSteps.fromRun(run, appPackage) }
+  FluidAssistantReasoning(
+    steps = steps,
+    working = false,
+    workMillis = run.durationMillis,
+    modifier = Modifier.padding(bottom = 6.dp).testTag(SESSION_STEPS_TAG),
+  )
+}
+
+internal const val SESSION_STEPS_TAG = "session-steps"
 
 /**
  * Il corpo che segue la risposta mentre si forma: ogni [FollowIntervalMillis] torna in fondo, ma
@@ -393,3 +439,11 @@ private const val FollowSlackPx = 24
 
 /** Quanto la riga di stato aspetta la traccia dopo `Done`, prima di chiudersi da sola. */
 private const val RunHoldMillis = 400L
+
+/** F12.pampai.20b · I tasti delle card dei cambi di impostazione nel pop-up: (messaggio, card) per Annulla e Chiudi. */
+@androidx.compose.runtime.Immutable
+internal class SessionSettingActions(
+  val onUndo: (Long, String) -> Unit = { _, _ -> },
+  val onDismiss: (Long, String) -> Unit = { _, _ -> },
+  val onOpenHistory: () -> Unit = {},
+)

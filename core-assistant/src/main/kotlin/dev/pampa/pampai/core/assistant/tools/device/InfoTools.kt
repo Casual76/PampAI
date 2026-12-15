@@ -18,7 +18,13 @@ import dev.antigravity.fluidengine.ai.tools.AiTool
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.antigravity.fluidengine.ai.tools.ToolEntityRef
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.pampa.pampai.core.assistant.debug.ProvaPlace
+import dev.pampa.pampai.core.assistant.sources.AnswerSources
+import dev.pampa.pampai.core.assistant.sources.SafeSourceUri
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
 import java.util.Locale
@@ -27,6 +33,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import kotlin.coroutines.resume
 
 private fun Long.gb(): String = String.format(Locale.ITALIAN, "%.1f GB", this / 1_073_741_824.0)
@@ -94,13 +102,21 @@ class MemoriaDispositivoTool : AiTool<PampaiToolContext> {
   }
 }
 
-class PosizioneTool : AiTool<PampaiToolContext> {
+/**
+ * La posizione del telefono. F12.pampai.7a · Oltre al testo per il modello (invariato) torna il risultato tipizzato
+ * (coordinate, indirizzo, precisione e l'entita' `android.location`/`place` con un `geo:` costruito qui), da cui nasce la
+ * cartolina della mappa sotto la risposta. Le coordinate non vanno mai nei log (R7-C2).
+ *
+ * [provaPlace] e' il gancio delle sole build di prova (`ProvaPlaceSource`): lo si guarda solo con `variant.testBuild`.
+ */
+class PosizioneTool(private val provaPlace: () -> ProvaPlace? = { null }) : AiTool<PampaiToolContext> {
   override val name = "posizione"
   override val group: AiToolGroup = PampaiGroup.INFO
   override val description = "Dove si trova il telefono adesso: coordinate e, se possibile, indirizzo o citta'. Per \"dove sono?\", \"in che via sono?\". Le app meteo e bus hanno gia' la posizione: usa questo solo per la domanda diretta."
   override val parameters = Schema.obj(emptyMap())
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
+    if (ctx.variant.testBuild) provaPlace()?.let { place -> return provaOutput(place) }
     Device.permission(ctx, "leggere la posizione", Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)?.let { return it }
     val manager = ctx.app.getSystemService(LocationManager::class.java) ?: return ToolOutput.error("posizione non disponibile")
     if (!manager.isLocationEnabled) return ToolOutput.error("la posizione e' spenta nelle impostazioni del telefono: l'utente puo' accenderla (apri_impostazioni posizione)")
@@ -112,14 +128,46 @@ class PosizioneTool : AiTool<PampaiToolContext> {
       }.getOrNull()
     }
     val ageMinutes = (System.currentTimeMillis() - location.time) / 60_000
-    return ToolText.output {
+    val street = address?.let { a ->
+      listOfNotNull(a.thoroughfare?.let { t -> t + (a.subThoroughfare?.let { " $it" } ?: "") }, a.locality, a.postalCode, a.countryName).joinToString(", ")
+    }
+    val text = ToolText.output {
       line("coordinate", String.format(Locale.US, "%.5f, %.5f", location.latitude, location.longitude))
-      address?.let { a ->
-        line("indirizzo", listOfNotNull(a.thoroughfare?.let { t -> t + (a.subThoroughfare?.let { " $it" } ?: "") }, a.locality, a.postalCode, a.countryName).joinToString(", "))
-      }
+      street?.let { line("indirizzo", it) }
       line("precisione", "${location.accuracy.toInt()} m" + if (ageMinutes > 2) " (di $ageMinutes minuti fa)" else "")
       line("mappa", "https://maps.google.com/?q=${location.latitude},${location.longitude}")
     }
+    return text.copy(result = details(location.latitude, location.longitude, "La tua posizione", street, location.accuracy.toInt()))
+  }
+
+  /** Lo stesso testo e lo stesso risultato di una posizione vera, dal luogo fisso delle prove (niente GPS, niente permesso). */
+  private fun provaOutput(place: ProvaPlace): ToolOutput {
+    val text = ToolText.output {
+      line("coordinate", String.format(Locale.US, "%.5f, %.5f", place.lat, place.lon))
+      place.address?.let { line("indirizzo", it) }
+      line("precisione", "$PROVA_ACCURACY_METERS m")
+      line("mappa", "https://maps.google.com/?q=${place.lat},${place.lon}")
+    }
+    return text.copy(result = details(place.lat, place.lon, place.title, place.address, PROVA_ACCURACY_METERS))
+  }
+
+  /**
+   * Il risultato tipizzato: `data` con coordinate, titolo, indirizzo e precisione; l'entita' `android.location`/`place` con
+   * il `geo:` di [SafeSourceUri]. Coordinate non valide (sentinella `0,0`, fuori scala): niente risultato, il testo basta.
+   */
+  internal fun details(lat: Double, lon: Double, title: String, address: String?, accuracyMeters: Int): ToolResultDetails? {
+    val geo = SafeSourceUri.geoUri(lat, lon) ?: return null
+    return ToolResultDetails(
+      outcome = ToolOutcome.COMPLETED,
+      data = buildJsonObject {
+        put("lat", lat)
+        put("lon", lon)
+        put("title", title)
+        address?.takeIf { it.isNotBlank() }?.let { put("address", it) }
+        put("accuracyMeters", accuracyMeters)
+      },
+      entities = listOf(ToolEntityRef(AnswerSources.LOCATION_SOURCE, "place", "$lat,$lon", uri = geo)),
+    )
   }
 
   private suspend fun current(context: Context, manager: LocationManager): Location? {
@@ -143,4 +191,7 @@ class PosizioneTool : AiTool<PampaiToolContext> {
   }
 }
 
-fun infoTools(): List<AiTool<PampaiToolContext>> = listOf(BatteriaTool(), DispositivoInfoTool(), MemoriaDispositivoTool(), PosizioneTool())
+private const val PROVA_ACCURACY_METERS = 10
+
+fun infoTools(provaPlace: () -> ProvaPlace? = { null }): List<AiTool<PampaiToolContext>> =
+  listOf(BatteriaTool(), DispositivoInfoTool(), MemoriaDispositivoTool(), PosizioneTool(provaPlace))

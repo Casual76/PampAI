@@ -1,8 +1,6 @@
 package dev.pampa.pampai.feature.assistant.chat
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -21,6 +19,8 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ui.fluid.*
+import dev.antigravity.fluidengine.ui.fluid.icons.FluidIcons
+import dev.antigravity.fluidengine.ui.fluid.icons.KeyboardArrowDown
 import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.feature.assistant.theme.ModelMark
 
@@ -66,10 +66,11 @@ private fun ModelControlRow(label: String, modifier: Modifier, backdrop: GlassBa
     // F12.pampai.6b1 (D2 del collaudo sull'emulatore): al 200 % il nome andava a capo a meta' parola («Qwe» / «n 3....»).
     // Due righe solo se si va a capo fra parole intere; se una parola non ci sta, una riga sola con l'ellissi.
     var oneLine by remember(label, LocalDensity.current.fontScale) { mutableStateOf(false) }
-    Text(label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val ink = if (compact) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant
+    Text(label, style = MaterialTheme.typography.labelMedium, color = ink,
       maxLines = if (oneLine || compact) 1 else 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
       onTextLayout = { layout -> if (!oneLine && breaksInsideWord(label, layout)) oneLine = true })
-    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(if (compact) 16.dp else 20.dp))
+    FluidIcon(FluidIcons.KeyboardArrowDown, contentDescription = null, tint = ink, size = if (compact) 16.dp else 20.dp)
   }
 }
 

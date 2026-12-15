@@ -343,7 +343,7 @@ class PromptBuilderTest {
 
   @Test fun fingerprintIsShortAndStable() {
     val soul = AriaPersonalityResources.defaultSoul()
-    assertEquals("20a.1", PromptBuilder.PROMPT_VERSION)
+    assertEquals("20b.1", PromptBuilder.PROMPT_VERSION)
     val fp = PromptBuilder.promptFingerprint(soul)
     assertEquals(12, fp.length)
     assertEquals(fp, PromptBuilder.promptFingerprint(soul + "\n"))

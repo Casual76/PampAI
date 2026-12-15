@@ -8,52 +8,88 @@ import dev.antigravity.fluidengine.ai.tools.Args.str
 import dev.antigravity.fluidengine.ai.tools.Schema
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.antigravity.fluidengine.ai.tools.ToolText
+import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.permissions.SpecialAccess
+import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
+import dev.pampa.pampai.core.assistant.personality.PersonalityStore
+import dev.pampa.pampai.core.assistant.settings.InMemorySettingChangesFiles
+import dev.pampa.pampai.core.assistant.settings.PampaiSettingCatalog
+import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
+import dev.pampa.pampai.core.assistant.settings.SettingChangesStore
+import dev.pampa.pampai.core.assistant.settings.SettingClass
+import dev.pampa.pampai.core.assistant.settings.SettingEntry
+import dev.pampa.pampai.core.assistant.settings.SettingPorts
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.Surface
 import java.time.ZonedDateTime
 import java.util.Locale
 import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObject
 
-/** Come e' impostata PampAI adesso, in parole: per "che modello usi?", "le azioni sono attive?". */
+/**
+ * Come e' impostata PampAI adesso, in parole: per "che modello usi?", "le azioni sono attive?".
+ *
+ * F12.pampai.20b · Legge **dal catalogo unico** ([PampaiSettingCatalog]): per ogni voce il nome, la chiave di `imposta`, il
+ * valore di adesso, i valori ammessi e la classe del cambio. Si legge anche col telefono bloccato (`LockscreenPolicy`): allora,
+ * come per le altre app (PA-21), niente dati personali ne' nomi di app collegate, e dice che da bloccato non si cambia niente.
+ */
 class ImpostazioniPampaiTool : AiTool<PampaiToolContext> {
-  override val name = "impostazioni_pampai"
+  override val name = NAME
   override val group: AiToolGroup = PampaiGroup.ARIA
-  override val description = "Legge le impostazioni di PampAI: servizi e modelli in uso, azioni, lettura ad alta voce, riconoscimento vocale, azioni fidate, permessi. Solo lettura: per cambiarle l'utente apre le impostazioni [[impostazioni:aria]]."
-  override val parameters = Schema.obj(mapOf("sezione" to Schema.str("una sezione sola (facoltativo)", enum = listOf("servizi", "voce", "azioni", "permessi"))))
+  override val description = "Legge le impostazioni di PampAI dal catalogo: per ognuna il nome, la chiave per `imposta`, il valore di adesso e i valori ammessi. " +
+    "Per \"che modello usi?\", \"le azioni sono attive?\" e prima di cambiare qualcosa con `imposta`."
+  override val parameters = Schema.obj(mapOf("sezione" to Schema.str("una sezione sola (facoltativo)", enum = PampaiSettingCatalog.SECTIONS)))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
-    val ai = ctx.aiSettings.settings.first()
-    val pampai = ctx.settings.current()
-    val section = args.str("sezione")
-    return ToolText.output(3_000) {
-      if (section == null || section == "servizi") {
-        line("assistente", if (ai.enabled) "accesa" else "spenta")
-        line("ordine servizi", ai.chatOrder.joinToString(" → ") { it.label })
-        ai.chatOrder.forEach { p ->
-          line("modelli ${p.label}", "router ${ai.classifierModel(p) ?: "—"} · chat ${ai.chatModel(p) ?: "—"} · profondo ${ai.deepModel(p) ?: ai.chatModel(p) ?: "—"}")
-        }
-        line("ragionamento", ai.thinking.name.lowercase())
-      }
-      if (section == null || section == "voce") {
-        line("riconoscimento", when (pampai.sttMode.name) { "DUAL" -> "doppio (sistema + Whisper)"; "WHISPER" -> "solo Whisper"; else -> "solo sistema" })
-        line("trascrizione", ai.sttOrder.joinToString(" → ") { "${it.label} ${ai.sttModel(it)}" })
-        line("parti in testo", if (pampai.startInText) "si'" else "no")
-        line("lettura ad alta voce", if (ai.speakReplies) "si'" else "no")
-        line("voce", when (pampai.ttsEngine.name) { "GEMINI" -> "Gemini"; "GROQ_EN" -> "Groq (inglese)"; else -> "sistema" })
-      }
-      if (section == null || section == "azioni") {
-        line("azioni", if (ai.actionsEnabled) "abilitate" else "disabilitate")
-        line("azioni fidate (senza conferma)", pampai.trustedActions.sorted().joinToString(", ").ifEmpty { "nessuna" })
-      }
-      if (section == null || section == "permessi") {
-        SpecialAccess.entries.forEach { line(it.label, if (it.granted(ctx.app)) "attivo" else "non attivo") }
-        val runtime = mapOf("calendario" to arrayOf(android.Manifest.permission.READ_CALENDAR), "contatti" to arrayOf(android.Manifest.permission.READ_CONTACTS), "telefonate" to arrayOf(android.Manifest.permission.CALL_PHONE), "posizione" to arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION), "microfono" to arrayOf(android.Manifest.permission.RECORD_AUDIO))
-        runtime.forEach { (label, perms) -> line("permesso $label", if (ctx.permissions.has(*perms)) "concesso" else "non concesso") }
-      }
-      line("nota", "per cambiare qualcosa: [[impostazioni:aria]]")
+    val restricted = ctx.locked || ctx.fromExternalApp || ctx.surface == Surface.ASSIST
+    val section = args.str("sezione")?.takeIf { it in PampaiSettingCatalog.SECTIONS }
+    val reader = ctx.settingChanges ?: readerFor(ctx)
+    val sections = section?.let(::listOf) ?: PampaiSettingCatalog.SECTIONS
+    val values = sections.associateWith { s ->
+      PampaiSettingCatalog.inSection(s).map { e -> e to runCatching { reader.currentLabel(e, ctx.conversationId, restricted) }.getOrNull() }
     }
+    return ToolText.output(if (section == null) 7_500 else 3_000) {
+      if (restricted) line("nota", if (ctx.locked) LOCKED_NOTE else EXTERNAL_NOTE)
+      values.forEach { (s, entries) ->
+        line("— $s")
+        entries.forEach { (e, current) -> line("${e.title} [${e.key}]", describe(e, current)) }
+        if (s == "permessi" && !restricted) permissionLines(ctx)
+      }
+      if (!restricted) line("cambiare", "con `imposta` (chiave e valore qui sopra); la pagina: [[impostazioni:aria]]")
+    }
+  }
+
+  private fun describe(entry: SettingEntry, current: String?): String {
+    val kind = when (entry.settingClass) {
+      SettingClass.IMMEDIATE -> "subito con Annulla"
+      SettingClass.CONFIRM_TAP -> "con un tocco"
+      SettingClass.CONDITIONAL -> "subito o con un tocco"
+    }
+    return listOfNotNull(current?.let { "adesso: $it" }, "valori: ${entry.allowedValues}", kind, "si dice: ${entry.aliases.take(2).joinToString(", ")}")
+      .joinToString(" · ")
+  }
+
+  private fun ToolText.Builder.permissionLines(ctx: PampaiToolContext) {
+    SpecialAccess.entries.forEach { line(it.label, if (it.granted(ctx.app)) "attivo" else "non attivo") }
+    val runtime = mapOf(
+      "calendario" to arrayOf(android.Manifest.permission.READ_CALENDAR), "contatti" to arrayOf(android.Manifest.permission.READ_CONTACTS),
+      "telefonate" to arrayOf(android.Manifest.permission.CALL_PHONE), "posizione" to arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION),
+      "microfono" to arrayOf(android.Manifest.permission.RECORD_AUDIO),
+    )
+    runtime.forEach { (label, perms) -> line("permesso $label", if (ctx.permissions.has(*perms)) "concesso" else "non concesso") }
+  }
+
+  /** Senza l'esecutore (le domande delle altre app): uno solo per leggere, sugli stessi store, che non scrive mai. */
+  private fun readerFor(ctx: PampaiToolContext): SettingChangeExecutor = SettingChangeExecutor(
+    ctx.settings, ctx.aiSettings, EngineSettingsStore(ctx.app), PersonalityStore(InMemoryPersonalityFiles()),
+    SettingChangesStore(InMemorySettingChangesFiles()), ctx.conversations, SettingPorts.None, ctx.now, { "" },
+  )
+
+  companion object {
+    const val NAME = "impostazioni_pampai"
+    const val LOCKED_NOTE = "telefono bloccato: leggo solo le impostazioni, senza dati personali; per cambiarle va sbloccato il telefono."
+    const val EXTERNAL_NOTE = "domanda da un'altra app: leggo solo le impostazioni, senza dati personali, e da qui non si cambiano."
   }
 }
 
@@ -130,7 +166,7 @@ class AppCollegateTool : AiTool<PampaiToolContext> {
   }
 }
 
-fun ariaExtraTools(): List<AiTool<PampaiToolContext>> = listOf(ImpostazioniPampaiTool(), ConsumoTool(), AppCollegateTool())
+fun ariaExtraTools(): List<AiTool<PampaiToolContext>> = listOf(ImpostazioniPampaiTool(), ImpostaTool(), ConsumoTool(), AppCollegateTool())
 
 @Suppress("unused")
 private val keepTierImport = ModelTier.CHAT

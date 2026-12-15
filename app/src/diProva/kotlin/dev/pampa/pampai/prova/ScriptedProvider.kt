@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiErrorMapper
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
+import dev.antigravity.fluidengine.ai.provider.Citation
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
@@ -20,10 +21,14 @@ import dev.antigravity.fluidengine.ai.provider.TranscriptSegment
 import dev.antigravity.fluidengine.ai.provider.TranscriptWord
 import dev.antigravity.fluidengine.ai.provider.TranscriptionTiming
 import dev.antigravity.fluidengine.ai.provider.Usage
+import dev.antigravity.fluidengine.ai.tools.ToolArgumentValidator
+import dev.antigravity.fluidengine.ai.tools.ToolRegistry
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 
 /** I copioni del servizio finto (PA-18). [wire] e' la parola del broadcast. */
 enum class Copione(val wire: String) {
@@ -107,7 +112,26 @@ enum class Copione(val wire: String) {
    * F12.pampai.6b3 (§ 10.1) · Il testo di `lungo` a pezzi di 12 caratteri **ogni 60 ms** (circa 20 s): il tempo per i gesti
    * sul Tab e sull'emulatore (la risalita, la pillola, la rotazione).
    */
-  LENTO("lento");
+  LENTO("lento"),
+
+  /**
+   * F12.pampai.7a (collaudo combinato con la .20b) · Al primo giro chiama `imposta` con
+   * `{"chiave":"suggerimenti","valore":"spento"}` (se e' fra gli strumenti offerti), al secondo conferma con una frase breve:
+   * la card «Ho cambiato un'impostazione», Annulla e «Cosa ho cambiato» senza rete ne' chiavi.
+   */
+  IMPOSTA("imposta"),
+
+  /**
+   * F12.pampai.7a (B7, P-41) · Al primo giro chiama `cerca_web` con `{"domanda":"Firenze"}`; la ricerca del provider
+   * (`webSearch = true`) torna tre fonti fisse ([ScriptedProvider.FONTI_CITATIONS], una e' un rinvio del grounding di Gemini
+   * col titolo «ansa.it»); al secondo giro un testo breve. Sotto la risposta «Fonti · 3» e il foglio, senza rete.
+   */
+  FONTI("fonti"),
+
+  /**
+   * F12.pampai.7a · Apre il gruppo info se serve e chiama `posizione`, che legge [CopionePlaceSource.PLACE] al posto del GPS.
+   */
+  LUOGO("luogo");
 
   companion object {
     fun of(wire: String?): Copione? = entries.firstOrNull { it.wire == wire?.trim()?.lowercase() }
@@ -141,17 +165,25 @@ class ScriptedProvider(
   private val savedCatalogue: suspend () -> ModelCatalogue?,
 ) : ChatProvider by real {
 
+  // Le richieste di servizio non consumano passi del copione, nemmeno nei copioni di errore o di limite.
+  private fun serviceReply(request: ChatRequest): String? {
+    if (request.jsonSchema != null) return "{}"
+    val system = request.messages.firstOrNull() as? Message.System ?: return null
+    if (request.tools.isNotEmpty() || request.webSearch || !system.text.startsWith("Scrivi un titolo di 3-6 parole")) return null
+    return copione.wire.replace('_', ' ').replaceFirstChar { it.uppercase() }
+  }
+
   override suspend fun complete(request: ChatRequest): ChatTurn {
-    if (request.jsonSchema != null) return turn(request, Message.Assistant("{}"), FinishReason.STOP)
+    serviceReply(request)?.let { return turn(request, Message.Assistant(it), FinishReason.STOP) }
     return when (val step = step(request)) {
-      is Step.Text -> turn(request, Message.Assistant(step.text), FinishReason.STOP)
-      is Step.Tool -> turn(request, Message.Assistant(null, listOf(ToolCall(CALL_ID, step.name, JsonObject(emptyMap())))), FinishReason.TOOL_CALLS)
+      is Step.Text -> turn(request, Message.Assistant(step.text), FinishReason.STOP, step.citations)
+      is Step.Tool -> turn(request, Message.Assistant(null, listOf(ToolCall(step.id, step.name, step.args))), FinishReason.TOOL_CALLS)
     }
   }
 
   override fun stream(request: ChatRequest): Flow<ChatDelta> = flow {
-    if (request.jsonSchema != null) {
-      emit(ChatDelta.Text("{}"))
+    serviceReply(request)?.let {
+      emit(ChatDelta.Text(it))
       emit(finish(request, FinishReason.STOP))
       return@flow
     }
@@ -169,10 +201,10 @@ class ScriptedProvider(
         } else {
           step.text.chunked(24).forEach { emit(ChatDelta.Text(it)) }
         }
-        emit(finish(request, FinishReason.STOP))
+        emit(finish(request, FinishReason.STOP, step.citations))
       }
       is Step.Tool -> {
-        emit(ChatDelta.ToolCallPart(0, CALL_ID, step.name, "{}"))
+        emit(ChatDelta.ToolCallPart(0, step.id, step.name, step.args.toString()))
         emit(finish(request, FinishReason.TOOL_CALLS))
       }
     }
@@ -224,8 +256,34 @@ class ScriptedProvider(
   }
 
   private sealed interface Step {
-    data class Text(val text: String) : Step
-    data class Tool(val name: String) : Step
+    /** Un testo; con [citations] le fonti della ricerca del provider (solo per `webSearch = true`). */
+    data class Text(val text: String, val citations: List<Citation> = emptyList()) : Step
+    data class Tool(val name: String, val args: JsonObject = JsonObject(emptyMap()), val id: String = CALL_ID) : Step
+  }
+
+  // Il pre-router puo' avere aperto un'altra area. Segui solo i passaggi ammessi dal catalogo
+  // di questo giro, una volta ciascuno, anche se il gruppo richiesto rimane indisponibile.
+  private fun openFor(request: ChatRequest, group: PampaiGroup): Step.Tool? {
+    val last = (request.messages.lastOrNull() as? Message.ToolResult)?.name
+    if (last == ToolRegistry.OPEN_GROUP) return null
+    fun open(name: String, key: String, value: String): Step.Tool? {
+      val spec = request.tools.firstOrNull { it.name == name } ?: return null
+      val args = JsonObject(mapOf(key to JsonPrimitive(value)))
+      if (ToolArgumentValidator.error(args, spec.parameters) != null) return null
+      return Step.Tool(name, args, "copione-$name")
+    }
+    return open(ToolRegistry.OPEN_GROUP, "sottocategoria", group.id)
+      ?: if (last == ToolRegistry.OPEN_CATEGORY) null else open(ToolRegistry.OPEN_CATEGORY, "categoria", group.category.id)
+  }
+
+  /**
+   * F12.pampai.7a · I copioni a due giri con uno strumento ([tool] coi suoi [args]): se l'ultimo messaggio e' il risultato
+   * dello strumento, il testo [done]; se lo strumento e' offerto, la chiamata; altrimenti una frase che lo dice.
+   */
+  private fun twoRounds(request: ChatRequest, tool: String, args: JsonObject, done: String): Step = when {
+    request.messages.lastOrNull() is Message.ToolResult -> Step.Text(done)
+    request.tools.any { it.name == tool } -> Step.Tool(tool, args)
+    else -> Step.Text("Copione «${copione.wire}»: lo strumento «$tool» non è fra quelli offerti.")
   }
 
   /** Il passo del copione per questa richiesta. L'errore si lancia qui, prima di qualunque risposta. */
@@ -237,7 +295,7 @@ class ScriptedProvider(
     Copione.SEGUITI_LETTURA -> when {
       request.messages.lastOrNull() is Message.ToolResult -> Step.Text(FOLLOW_UPS_TEXT)
       request.tools.any { it.name == EXTERNAL_READ_TOOL } -> Step.Tool(EXTERNAL_READ_TOOL)
-      else -> Step.Text("Copione «seguiti_lettura»: lo strumento «$EXTERNAL_READ_TOOL» non e' fra quelli offerti.")
+      else -> Step.Text("Copione «seguiti_lettura»: lo strumento «$EXTERNAL_READ_TOOL» non è fra quelli offerti.")
     }
     Copione.CODICE -> Step.Text(CODE_TEXT)
     Copione.VARIANTI -> Step.Text(variantText(request, nextCall()))
@@ -248,13 +306,26 @@ class ScriptedProvider(
     Copione.CHIAVE -> throw AiErrorMapper.map(401, emptyMap(), KEY_BODY)
     Copione.RETE -> throw AiError.Network("copione: niente rete")
     Copione.SENZA_CHIAVE -> throw dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure(dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NO_KEYS, null)
+    Copione.IMPOSTA -> twoRounds(request, IMPOSTA_TOOL, IMPOSTA_ARGS, IMPOSTA_DONE_TEXT)
+    // La ricerca del provider (`cerca_web` col provider in uso) e' una chiamata a parte con `webSearch = true`, senza strumenti.
+    Copione.FONTI -> if (request.webSearch) Step.Text(FONTI_SEARCH_TEXT, FONTI_CITATIONS)
+      else twoRounds(request, FONTI_TOOL, FONTI_ARGS, FONTI_DONE_TEXT)
+    Copione.LUOGO -> when {
+      (request.messages.lastOrNull() as? Message.ToolResult)?.name == LUOGO_TOOL -> Step.Text(LUOGO_DONE_TEXT)
+      request.tools.any { it.name == LUOGO_TOOL } -> Step.Tool(LUOGO_TOOL)
+      else -> openFor(request, PampaiGroup.INFO)
+        ?: Step.Text("Copione «luogo»: lo strumento «$LUOGO_TOOL» non è fra quelli offerti.")
+    }
     Copione.STRUMENTO -> {
       val result = request.messages.lastOrNull() as? Message.ToolResult
-      if (result != null) {
+      if (result != null && result.name in READ_TOOLS) {
         Step.Text("Copione «strumento»: ho chiamato «${result.name}» e ho letto: ${result.content.take(160)}")
       } else {
         val offered = request.tools.map { it.name }.toSet()
-        READ_TOOLS.firstOrNull { it in offered }?.let { Step.Tool(it) }
+        // Il precaricamento puo' aver trovato solo aiuto. Prima cerca la lettura con ricevuta.
+        if (EXTERNAL_READ_TOOL in offered) Step.Tool(EXTERNAL_READ_TOOL)
+        else openFor(request, PampaiGroup.ARIA)
+          ?: READ_TOOLS.firstOrNull { it in offered }?.let { Step.Tool(it) }
           ?: Step.Text("Copione «strumento»: nessuno strumento di lettura del copione fra quelli offerti (${READ_TOOLS.joinToString()}).")
       }
     }
@@ -280,18 +351,21 @@ class ScriptedProvider(
   private fun limit(retryAfterSec: Int, body: String): AiError =
     AiErrorMapper.map(429, mapOf("retry-after" to listOf(retryAfterSec.toString())), body)
 
-  private fun turn(request: ChatRequest, message: Message.Assistant, reason: FinishReason) =
-    ChatTurn(message, reason, USAGE, RateLimitInfo.EMPTY, servedModel = request.model)
+  private fun turn(request: ChatRequest, message: Message.Assistant, reason: FinishReason, citations: List<Citation> = emptyList()) =
+    ChatTurn(message, reason, USAGE, RateLimitInfo.EMPTY, citations = citations, servedModel = request.model)
 
-  private fun finish(request: ChatRequest, reason: FinishReason) =
-    ChatDelta.Finish(reason, USAGE, RateLimitInfo.EMPTY, servedModel = request.model)
+  private fun finish(request: ChatRequest, reason: FinishReason, citations: List<Citation> = emptyList()) =
+    ChatDelta.Finish(reason, USAGE, RateLimitInfo.EMPTY, citations = citations, servedModel = request.model)
 
   companion object {
     const val TEXT = "Risposta di prova dal copione: il servizio finto funziona, niente rete e niente chiavi."
     const val TRANSCRIPT = "Trascrizione di prova dal copione."
 
-    /** Strumenti di sola lettura, senza argomenti, del gruppo ARIA (quello di serie del router). In ordine di preferenza. */
-    val READ_TOOLS = listOf("aiuto", "memoria_elenco", "app_collegate")
+    /** Lettore locale del catalogo, disponibile anche quando non ci sono app collegate. */
+    const val EXTERNAL_READ_TOOL = "app_collegate"
+
+    /** Letture senza argomenti del gruppo ARIA, in ordine di preferenza. */
+    val READ_TOOLS = listOf(EXTERNAL_READ_TOOL, "aiuto", "memoria_elenco")
 
     const val CALL_ID = "copione-1"
 
@@ -301,9 +375,6 @@ class ScriptedProvider(
 
     /** F12.pampai.6b3 · Il passo del copione `lento`: 12 caratteri ogni 60 ms. */
     const val SLOW_PIECE_MILLIS = 60L
-
-    /** F12.pampai.6b3 · Il lettore esterno del copione `seguiti_lettura` (`MemoryProvenance`): le app collegate. */
-    const val EXTERNAL_READ_TOOL = "app_collegate"
 
     /**
      * F12.pampai.6b3 (§ 10.1) · Il testo del copione `seguiti`: un paragrafo, un blocco di codice con un `[[segue:…]]` dentro,
@@ -404,6 +475,28 @@ class ScriptedProvider(
     /** F12.pampai.6b2 · Il testo del copione `link`, **solo per l'emulatore**: un link Markdown e un indirizzo nudo, finti. */
     const val LINK_TEXT = "Copione «link», solo per l'emulatore: un link scritto in Markdown, [la pagina di prova](https://example.com/pampai/prova), " +
       "e un indirizzo nudo, https://example.org/aria. Toccarli apre il browser."
+
+    /** F12.pampai.7a · Il copione `imposta`: lo strumento, i suoi argomenti fissi e la frase del secondo giro. */
+    const val IMPOSTA_TOOL = "imposta"
+    val IMPOSTA_ARGS: JsonObject = JsonObject(mapOf("chiave" to JsonPrimitive("suggerimenti"), "valore" to JsonPrimitive("spento")))
+    const val IMPOSTA_DONE_TEXT = "Fatto: ho spento i suggerimenti. Se vuoi, puoi annullare dalla scheda qui sotto."
+
+    /** F12.pampai.7a · Il copione `fonti`: lo strumento, la domanda fissa, il testo della ricerca e quello del secondo giro. */
+    const val FONTI_TOOL = "cerca_web"
+    val FONTI_ARGS: JsonObject = JsonObject(mapOf("domanda" to JsonPrimitive("Firenze")))
+    const val FONTI_SEARCH_TEXT = "Firenze e' il capoluogo della Toscana (testo di prova della ricerca del copione)."
+    const val FONTI_DONE_TEXT = "Ecco cosa ho trovato su Firenze: le fonti sono qui sotto (risposta di prova del copione)."
+
+    /** F12.pampai.7a · Le tre fonti fisse della ricerca del copione `fonti`: una pagina, un rinvio di Gemini, un sito. */
+    val FONTI_CITATIONS: List<Citation> = listOf(
+      Citation("https://www.wikipedia.org/wiki/Firenze", "Firenze - Wikipedia", "La voce di prova su Firenze."),
+      Citation("https://vertexaisearch.cloud.google.com/grounding-api-redirect/prova-f7a", "ansa.it"),
+      Citation("https://openfreemap.org/", "OpenFreeMap"),
+    )
+
+    /** F12.pampai.7a · Il copione `luogo`: lo strumento e la frase del secondo giro. */
+    const val LUOGO_TOOL = "posizione"
+    const val LUOGO_DONE_TEXT = "Sei in Piazza della Signoria, a Firenze (posizione di prova del copione)."
 
     private val USAGE = Usage(promptTokens = 12, completionTokens = 18, totalTokens = 30)
   }

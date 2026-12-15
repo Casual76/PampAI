@@ -56,4 +56,30 @@ class PreRouterTest {
     assertTrue(router.decide("che cos'e'?", actionsEnabled = true, hasAttachments = true).deep)
     assertTrue(router.decide("confronta tutti i provider meteo e dimmi quale conviene", actionsEnabled = true).deep)
   }
+
+  /** F12.pampai.20b · Le richieste di cambiare un'impostazione portano agli strumenti di Aria (`impostazioni_pampai`, `imposta`). */
+  @Test fun settingsRequestsReachAria() {
+    for (question in listOf(
+      "spegni i suggerimenti", "metti il tema scuro", "riattiva le azioni", "usa gemini per questa chat",
+      "cosa hai cambiato?", "togli la lettura ad alta voce", "accendi solo modelli gratuiti", "dammi del tu",
+    )) {
+      assertTrue(question, PampaiGroup.ARIA in router.decide(question, actionsEnabled = false).groups)
+    }
+  }
+
+  @Test fun settingsRuleKeepsOldRoutes() {
+    assertEquals(setOf(PampaiGroup.OROLOGIO), router.decide("metti una sveglia alle 7", actionsEnabled = true).groups)
+    assertEquals(setOf(PampaiGroup.CALCOLO), router.decide("quanto fa il 15% di 340?", actionsEnabled = true).groups)
+    assertTrue(router.decide("ciao, come stai?", actionsEnabled = true).groups.isEmpty())
+    assertFalse(PampaiGroup.ARIA in router.decide("che tempo fa domani a Firenze?", actionsEnabled = true).groups)
+    for ((question, group) in listOf(
+      "metti la vibrazione" to PampaiGroup.SISTEMA,
+      "leggi le notifiche" to PampaiGroup.NOTIFICHE,
+      "apri le impostazioni del wifi" to PampaiGroup.APRI,
+    )) {
+      val groups = router.decide(question, actionsEnabled = true).groups
+      assertTrue(question, group in groups)
+      assertFalse(question, PampaiGroup.ARIA in groups)
+    }
+  }
 }
