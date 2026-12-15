@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ai.tools.AiToolCategory
 import dev.antigravity.fluidengine.ai.tools.AiToolGroup
 import dev.antigravity.fluidengine.ai.tools.ToolRegistry
 import dev.antigravity.fluidengine.ai.tools.resolvedCategory
+import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import dev.pampa.pampai.core.assistant.prompt.PreRouter
 import dev.pampa.pampai.core.assistant.runtime.LockscreenPolicy
 import dev.pampa.pampai.core.assistant.tools.aria.ariaTools
@@ -188,6 +189,7 @@ class RegistryHolder @Inject constructor(
   private val variant: PampaiVariant,
   /** F12.pampai.7a · Il luogo fisso delle sole build di prova (`app/src/diProva`): in `release` l'insieme e' vuoto. */
   private val provaPlaces: Set<@JvmSuppressWildcards dev.pampa.pampai.core.assistant.debug.ProvaPlaceSource> = emptySet(),
+  private val provaReceipts: Map<String, @JvmSuppressWildcards ProvaReadReceipt> = emptyMap(),
 ) {
   constructor() : this(PampaiVariant.Release)
 
@@ -212,7 +214,9 @@ class RegistryHolder @Inject constructor(
     // Due build della stessa app non devono far sparire tutte le app collegate: ne resta una.
     val sets = mountable(local, offered) { message -> runCatching { Log.w(TAG, message) } }
     val guarded = local.map { guardLegacySourceRead(it) }
-    val tools = guarded.map { TracedTool(it) } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel, appPackage = set.catalog.packageName) } }
+    val tools = guarded.map {
+      TracedTool(it, provaReceipt = if (variant.testBuild && !it.isAction) provaReceipts[it.name] else null)
+    } + sets.flatMap { set -> set.tools.map { TracedTool(it, app = set.catalog.appLabel, appPackage = set.catalog.packageName) } }
     // Solo i gruppi che hanno davvero dei tool (e i loro padri): una sottocategoria vuota nel
     // menu' del modello e' una porta su una stanza vuota.
     val declared = declaredGroups(tools, sets)

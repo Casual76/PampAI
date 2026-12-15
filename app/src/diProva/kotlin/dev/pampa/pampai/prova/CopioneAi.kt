@@ -8,18 +8,25 @@ import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoMap
 import dagger.multibindings.IntoSet
+import dagger.multibindings.StringKey
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolResultDetails
 import dev.pampa.pampai.core.assistant.debug.ProvaPlace
 import dev.pampa.pampai.core.assistant.debug.ProvaPlaceSource
+import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import dev.pampa.pampai.core.assistant.debug.ProviderDecorator
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /**
  * Il copione acceso, nelle preferenze dell'app: resta dopo un riavvio del processo (l'emulatore puo' chiudere l'app fra il
@@ -114,6 +121,13 @@ class CopionePlaceSource @Inject constructor(private val ai: CopioneAi) : ProvaP
   }
 }
 
+/** La UI nasconde le letture di solo testo. Il titolo accompagna la lettura reale, anche a elenco vuoto. */
+class CopioneAppsReceipt @Inject constructor(private val ai: CopioneAi) : ProvaReadReceipt {
+  override fun details(): ToolResultDetails? = if (ai.state.copione == Copione.STRUMENTO) {
+    ToolResultDetails(ToolOutcome.COMPLETED, data = buildJsonObject { put("title", "App collegate") })
+  } else null
+}
+
 /** Solo nelle build di prova (`app/src/diProva`): il servizio finto fra i `ProviderDecorator` di `AssistantModule`. */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -126,6 +140,11 @@ interface CopioneModule {
   @Binds
   @IntoSet
   fun place(source: CopionePlaceSource): ProvaPlaceSource
+
+  @Binds
+  @IntoMap
+  @StringKey(ScriptedProvider.EXTERNAL_READ_TOOL)
+  fun appsReceipt(source: CopioneAppsReceipt): ProvaReadReceipt
 }
 
 /** Il ricevitore non e' iniettato da Hilt: prende da qui il copione, le chiavi e le impostazioni. */

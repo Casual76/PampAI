@@ -7,6 +7,7 @@ import dev.antigravity.fluidengine.ai.tools.ConfirmationText
 import dev.antigravity.fluidengine.ai.tools.DelegatingAiTool
 import dev.antigravity.fluidengine.ai.tools.ToolExecution
 import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.debug.ProvaReadReceipt
 import java.text.Normalizer
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -205,6 +206,7 @@ class TracedTool(
   private val app: String? = null,
   /** F12.pampai.7a · Il pacchetto dell'app collegata, solo dal catalogo del ponte verificato per firma (fonti apribili). */
   private val appPackage: String? = null,
+  private val provaReceipt: ProvaReadReceipt? = null,
 ) : DelegatingAiTool<PampaiToolContext>(inner) {
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? = inner.describe(args, ctx)
@@ -219,7 +221,10 @@ class TracedTool(
   private suspend fun traced(args: JsonObject, ctx: PampaiToolContext, invoke: suspend () -> ToolOutput): ToolOutput {
     val started = System.currentTimeMillis()
     val output = try {
-      invoke()
+      val read = invoke()
+      if (provaReceipt != null && ctx.variant.testBuild && read.result == null && !read.text.startsWith("errore", ignoreCase = true)) {
+        provaReceipt.details()?.let { read.copy(result = it) } ?: read
+      } else read
     } catch (e: CancellationException) {
       ctx.trace(PampaiToolTrace(inner.name, compact(args), System.currentTimeMillis() - started, ok = false, chars = 0, preview = "fermato prima di finire", app = app, outcome = ToolOutcome.UNCERTAIN))
       throw e

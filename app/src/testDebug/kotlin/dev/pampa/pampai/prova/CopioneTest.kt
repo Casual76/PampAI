@@ -157,6 +157,21 @@ class CopioneTest {
     }
   }
 
+  @Test fun titleSkipsScriptAndCounter() = runBlocking {
+    val request = ask().copy(messages = listOf(
+      Message.System("Scrivi un titolo di 3-6 parole, in italiano, senza punteggiatura finale e senza virgolette, per questa conversazione. Rispondi solo con il titolo."),
+      Message.User("Domanda: Prova\nRisposta: Testo"),
+    ), maxOutputTokens = 24)
+    for (script in Copione.entries) {
+      state.copione = script
+      val provider = CopioneAi(state) { null }.decorate(real)
+      val title = provider.complete(request).message.text
+      assertEquals(script.wire.replace('_', ' ').replaceFirstChar { it.uppercase() }, title)
+      assertEquals(title, streamed(provider, request).filterIsInstance<ChatDelta.Text>().joinToString("") { it.text })
+      assertEquals(0, state.calls)
+    }
+  }
+
   @Test fun `il router riceve sempre un JSON vuoto, anche col copione errore`() = runBlocking {
     for (copione in Copione.entries) {
       val turn = scripted(copione).complete(ask().copy(jsonSchema = JsonObject(emptyMap())))

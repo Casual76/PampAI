@@ -4,16 +4,33 @@ import android.app.Application
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiDefaults
+import dev.antigravity.fluidengine.ai.keys.AiSettings
+import dev.antigravity.fluidengine.ai.orchestrator.AiDiagnosticsLog
+import dev.antigravity.fluidengine.ai.orchestrator.AiOrchestrator
+import dev.antigravity.fluidengine.ai.orchestrator.AskInput
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.Conversation
 import dev.antigravity.fluidengine.ai.provider.ChatDelta
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.FinishReason
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.ToolSpec
+import dev.antigravity.fluidengine.ai.tools.ToolOutcome
+import dev.antigravity.fluidengine.ai.tools.ToolOutput
+import dev.pampa.pampai.core.assistant.sources.AnswerSourceCollector
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.tools.PampaiToolContext
+import dev.pampa.pampai.core.assistant.tools.RegistryHolder
+import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
@@ -111,6 +128,85 @@ class CopioneFontiTest {
     assertEquals("posizione", call.name)
     val second = provider.complete(ask(listOf("posizione"), first.message, Message.ToolResult(call.id, "posizione", "coordinate: …")))
     assertEquals(ScriptedProvider.LUOGO_DONE_TEXT, second.message.text)
+  }
+
+  @Test
+  fun luogoFromAriaWithoutPermission() = runBlocking {
+    val sources = AnswerSourceCollector()
+    val answer = runScript(Copione.LUOGO, PampaiGroup.ARIA, sources)
+    assertEquals(ScriptedProvider.LUOGO_DONE_TEXT, answer)
+    val pin = requireNotNull(sources.snapshot().place)
+    assertEquals(43.7696, pin.lat, 0.0)
+    assertEquals(11.2558, pin.lon, 0.0)
+    assertEquals("Piazza della Signoria, Firenze", pin.title)
+  }
+
+  @Test
+  fun strumentoWithoutAppsHasReceipt() = runBlocking {
+    val reads = mutableMapOf<String, ToolOutput>()
+    val answer = runScript(Copione.STRUMENTO, PampaiGroup.WEB, reads = reads)
+    assertTrue(answer, "ho chiamato «app_collegate»" in answer)
+    val result = requireNotNull(reads["app_collegate"]?.result)
+    assertEquals(ToolOutcome.COMPLETED, result.outcome)
+    assertEquals("App collegate", result.data?.get("title")?.jsonPrimitive?.content)
+  }
+
+  @Test
+  fun receiptOnlyForStrumentoInTestBuild() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val state = CopioneState(context.getSharedPreferences("copione-ricevuta", Context.MODE_PRIVATE))
+    val receipts = mapOf("app_collegate" to CopioneAppsReceipt(CopioneAi(state) { null }))
+    val build = PampaiVariant(testBuild = true)
+    val ctx = mockk<PampaiToolContext>(relaxed = true) {
+      every { variant } returns build
+      every { app } returns context
+      every { connectedPackages } returns { emptySet() }
+    }
+    fun apps(variant: PampaiVariant) = RegistryHolder(variant, provaReceipts = receipts)
+      .catalog.value.registry.tools.single { it.name == "app_collegate" }
+    val tool = apps(build)
+    val args = JsonObject(emptyMap())
+    state.copione = Copione.STRUMENTO
+    val read = tool.run(args, ctx)
+    assertEquals(ToolOutcome.COMPLETED, read.result?.outcome)
+    assertNull(apps(PampaiVariant.Release).run(args, ctx).result)
+    state.copione = null
+    val normal = tool.run(args, ctx)
+    assertNull(normal.result)
+    assertEquals(normal.text, read.text)
+  }
+
+  // Il pre-router puo' scegliere un'altra area e saltare il router del provider.
+  private suspend fun runScript(
+    script: Copione,
+    initial: PampaiGroup,
+    collector: AnswerSourceCollector = AnswerSourceCollector(),
+    reads: MutableMap<String, ToolOutput> = mutableMapOf(),
+  ): String {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val state = CopioneState(context.getSharedPreferences("copione-catalogo", Context.MODE_PRIVATE))
+    state.copione = script
+    val ai = CopioneAi(state) { null }
+    val build = PampaiVariant(testBuild = true)
+    val catalog = RegistryHolder(build, setOf(CopionePlaceSource(ai)), mapOf("app_collegate" to CopioneAppsReceipt(ai))).catalog.value
+    val ctx = mockk<PampaiToolContext>(relaxed = true) {
+      every { variant } returns build
+      every { app } returns context
+      every { connectedPackages } returns { catalog.connectedPackages }
+      every { sources } returns collector
+    }
+    val model = AiDefaults.GROQ_CHAT
+    val ready = ReadyProvider(ai.decorate(real), model, null, model, model, null)
+    val input = AskInput(
+      question = "Prova del copione", mode = AskMode.TEXT, language = "it", settings = AiSettings(enabled = true),
+      providers = listOf(ready), toolContext = ctx, systemPrompt = "Prova", conversation = Conversation(1L, 0L),
+      actionsEnabled = true, preselectedGroups = setOf(initial), strictToolExecution = true,
+      onToolOutput = { call, _, output -> reads[call.name] = output },
+    )
+    val engine = AiOrchestrator(catalog.registry, catalog.router, AiDiagnosticsLog())
+    val answer = engine.ask(input, MutableStateFlow(AssistantState.Idle)).answer
+    verify(exactly = 0) { ctx.permissions }
+    return answer
   }
 
   @Test
