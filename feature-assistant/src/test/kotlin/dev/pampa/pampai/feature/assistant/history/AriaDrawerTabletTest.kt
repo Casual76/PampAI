@@ -108,6 +108,24 @@ class AriaDrawerTabletTest {
     assertTrue(started)
   }
 
+  /** Le chat che aspettano hanno un titolo loro, sopra le fissate. Senza, la sezione non c'è. */
+  @Test fun waitingChatsHaveTheirSection() {
+    val pending = mutableStateOf(listOf(dev.pampa.pampai.core.assistant.runtime.NewChat(-9, "Domanda in fila", failed = false)))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        androidx.compose.foundation.lazy.LazyColumn {
+          drawerHistory(conversations, null, "", HistorySearch(), DrawerRowActions({}, {}, {}, {}), pending = pending.value)
+        }
+      }
+    }
+    fun top(text: String) = rule.onNodeWithText(text, ignoreCase = true).fetchSemanticsNode().boundsInRoot.top
+    assertTrue(top("In attesa") < top("Domanda in fila"))
+    assertTrue(top("Domanda in fila") < top("Fissate"))
+    pending.value = emptyList()
+    rule.waitForIdle()
+    rule.onNodeWithText("In attesa", ignoreCase = true).assertDoesNotExist()
+  }
+
   @Test fun drawerIsReservedForWideTablets() {
     assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(410, 410))
     assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(916, 410))

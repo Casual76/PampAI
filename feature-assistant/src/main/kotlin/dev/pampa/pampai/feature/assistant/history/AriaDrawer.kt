@@ -406,6 +406,7 @@ internal fun LazyListScope.drawerHistory(
 ) {
   val asked = query.trim()
   val drafts = pending.filter { asked.length < DrawerSearchMinChars || it.title.contains(asked, ignoreCase = true) }
+  if (drafts.isNotEmpty()) item(key = "new-h") { FluidSidebarSection(title = "In attesa") }
   drafts.forEach { draft ->
     item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open) }
   }
