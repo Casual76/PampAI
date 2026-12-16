@@ -5,6 +5,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringResource
+import dev.pampa.pampai.feature.assistant.R
 import androidx.compose.ui.unit.dp
 import dev.antigravity.fluidengine.ai.keys.ThinkingLevel
 import dev.antigravity.fluidengine.aiui.settings.FluidAiBrands
@@ -56,7 +59,6 @@ internal val AriaAiStrings = FluidAiSettingsStrings(
   keysTitle = "Servizi IA",
   keysDetail = "Basta un servizio. Apri la guida per ottenere la chiave, incollala e tocca «Verifica».",
   keyHowTo = "Guida",
-  keyPlaceholderKeep = "Nuova chiave",
   keySavedUnverified = "Chiave salvata, da verificare",
   orderTitle = "Priorità",
   orderDetail = "Sposta in alto il servizio che preferisci. La scelta fatta nella singola chat resta valida.",
@@ -92,6 +94,13 @@ internal val AriaAiStrings = FluidAiSettingsStrings(
   recentTitle = "Ultime richieste",
   recentDetail = "Questo elenco si svuota alla chiusura dell’app. Per lo storico apri «Consumi».",
 )
+
+@Composable
+internal fun ariaKeyStrings(): FluidAiSettingsStrings {
+  val paste = stringResource(R.string.key_paste)
+  val replace = stringResource(R.string.key_replace)
+  return remember(paste, replace) { AriaAiStrings.copy(keyPlaceholderNew = paste, keyPlaceholderKeep = replace) }
+}
 
 /** Cosa l'engine mostra della sezione Aria: tutto, tranne le righe che PampAI tiene nel suo gruppo «Voce». */
 private val AriaAiOptions = FluidAiSettingsOptions(
@@ -149,6 +158,8 @@ internal fun LazyListScope.assistantSettingsItems(
   onOpenConsent: () -> Unit,
   page: SettingsPage = SettingsPage.AI,
   brands: FluidAiBrands = FluidAiBrands.None,
+  strings: FluidAiSettingsStrings = AriaAiStrings,
+  onOpenSection: (String) -> Unit = {},
 ) {
   val parts = when (page) {
     SettingsPage.KEYS -> setOf(FluidAiSettingsPart.Keys, FluidAiSettingsPart.Privacy)
@@ -160,11 +171,11 @@ internal fun LazyListScope.assistantSettingsItems(
   }
   if (parts.isNotEmpty()) fluidAiSettingsSection(
     state = state.toFluidAiState(), actions = viewModel.fluidAiActions(onOpenConsent),
-    strings = AriaAiStrings, options = AriaAiOptions.copy(actions = false),
+    strings = strings, options = AriaAiOptions.copy(actions = false),
     parts = parts, glass = true, keyPrefix = "aria", brands = brands,
   )
   when (page) {
-    SettingsPage.TRANSCRIPTION -> transcriptionItems(state, viewModel, brands)
+    SettingsPage.TRANSCRIPTION -> transcriptionItems(state, viewModel, brands, onOpenSection)
     SettingsPage.KEYS -> billingItems(state, viewModel)
     SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
       FluidListGroup(glass = true) {

@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Consumi e registro delle trascrizioni -->
+    <string name="usage_dollars">%1$s $</string>
+    <string name="usage_under_cent">&lt; %1$s</string>
+    <string name="usage_list_price">A listino %1$s</string>
+    <string name="usage_list_estimate">Con le stime a listino il totale sarebbe %1$s. Il costo effettivo dipende dalla chiave.</string>
+    <plurals name="usage_request_label">
+        <item quantity="one">Richiesta</item>
+        <item quantity="other">Richieste</item>
+    </plurals>
+    <plurals name="usage_requests">
+        <item quantity="one">%1$d richiesta</item>
+        <item quantity="other">%1$d richieste</item>
+    </plurals>
+    <plurals name="usage_remaining">
+        <item quantity="one">resta %1$d richiesta</item>
+        <item quantity="other">restano %1$d richieste</item>
+    </plurals>
+    <plurals name="usage_errors">
+        <item quantity="one">%1$d errore</item>
+        <item quantity="other">%1$d errori</item>
+    </plurals>
+    <plurals name="usage_refused">
+        <item quantity="one">%1$d richiesta rifiutata per il limite del servizio.</item>
+        <item quantity="other">%1$d richieste rifiutate per il limite del servizio.</item>
+    </plurals>
+    <string name="usage_refused_advice">%1$s Aria passa al servizio successivo. Puoi distanziare le domande o aggiungere una chiave.</string>
+    <string name="usage_tokens">%1$s token</string>
+    <string name="usage_gemini_today">%1$s oggi. Il piano gratuito ne concede circa %2$d al giorno.</string>
+    <string name="usage_cap_progress">Tentativi oggi · %1$d su %2$d (%3$d%%)</string>
+    <string name="usage_cap_blocked">Tentativi oggi · %1$d su %2$d (100%% · bloccato)</string>
+    <string name="usage_cap_warning">%1$s. Al 100%% PampAI fermerà chat e domande dalle app prima di inviare richieste in rete.</string>
+    <string name="usage_cap_stop">%1$s. Chat e domande dalle app sono ferme fino a domani o finché non alzi o togli il tetto.</string>
+
+    <string name="ledger_title">Trascrizione lunga</string>
+    <string name="ledger_summary">%1$s · Fuori dal tetto giornaliero delle richieste</string>
+    <string name="ledger_link">Spese e tetti per app e cartella</string>
+    <string name="ledger_subtitle">La spesa si somma di giorno in giorno. Tra i limiti dell’app, della cartella e della singola trascrizione vale il più basso.</string>
+    <string name="ledger_empty">Nessuna trascrizione finora</string>
+    <string name="ledger_empty_detail">Qui vedrai le spese quando un’app trascrive una registrazione.</string>
+    <string name="ledger_empty_app">Quando %1$s trascrive una registrazione, qui vedi la data e la spesa.</string>
+    <string name="ledger_amount_hint">Importo in dollari</string>
+    <string name="ledger_unknown">Spesa non nota</string>
+    <string name="ledger_known">Parte nota %1$s</string>
+    <string name="ledger_estimate">Stima %1$s</string>
+    <string name="ledger_total">Spesa totale %1$s</string>
+    <string name="ledger_cap">Tetto per %1$s</string>
+    <string name="ledger_no_cap">Nessun tetto</string>
+    <string name="ledger_no_folder">Senza cartella</string>
+    <string name="ledger_spent">Spesa %1$s</string>
+    <string name="ledger_uncertain">di cui %1$s da verificare</string>
+    <string name="ledger_reserved">Somma prenotata %1$s</string>
+
+    <!-- Trascrizione e chiavi -->
+    <string name="stt_order">Ordine dei servizi</string>
+    <string name="stt_order_detail">La dettatura e le trascrizioni lunghe usano lo stesso ordine e gli stessi modelli.</string>
+    <string name="stt_models">Modelli di trascrizione</string>
+    <string name="stt_free_only">Sono attivi solo i modelli gratuiti.</string>
+    <string name="stt_timing_hint">Per avere i tempi di ogni parola scegli un modello che li offre.</string>
+    <string name="stt_defaults">Qui puoi attivare o disattivare «Solo modelli gratuiti».</string>
+    <string name="stt_word">Tempi per parola</string>
+    <string name="stt_segment">Tempi per segmento</string>
+    <string name="stt_no_timing">Senza tempi</string>
+    <string name="stt_model">Modello di %1$s</string>
+    <string name="stt_verify">Verifica la chiave in «Chiavi e privacy».</string>
+    <string name="stt_no_catalogue">Catalogo non disponibile</string>
+    <string name="stt_no_models">Nessun modello di trascrizione disponibile</string>
+    <string name="stt_indicate_billing">Indica la fatturazione in «Chiavi e privacy».</string>
+    <string name="stt_no_free">Nessun modello gratuito. Disattiva «Solo modelli gratuiti» in «Modelli predefiniti».</string>
+    <string name="stt_choose">Scegli un modello</string>
+    <string name="stt_billing_missing">Fatturazione da indicare</string>
+    <string name="stt_free">Gratuito</string>
+    <string name="stt_paid">A pagamento</string>
+    <string name="stt_price_unknown">Prezzo al minuto sconosciuto</string>
+    <string name="stt_unavailable">Non disponibile</string>
+    <string name="stt_refresh">Aggiorna il catalogo di %1$s</string>
+    <string name="stt_search">Cerca modelli di trascrizione</string>
+    <string name="key_paste">Incolla la chiave…</string>
+    <string name="key_replace">Incolla la nuova chiave…</string>
+    <string name="billing_title">Fatturazione delle chiavi</string>
+    <string name="billing_detail">Con «Sì» o «Non lo so» le trascrizioni lunghe potrebbero costare. Se attivi «Solo modelli gratuiti», PampAI esclude queste chiavi.</string>
+    <string name="billing_service">Fatturazione di %1$s</string>
+    <string name="billing_missing">Da indicare</string>
+    <string name="billing_yes">Sì</string>
+    <string name="billing_no">No</string>
+    <string name="billing_unsure">Non lo so</string>
+    <string name="billing_cancel">Annulla</string>
+    <string name="billing_failed">La chiave è cambiata o la scelta non è stata salvata. Riprova.</string>
+    <string name="billing_question">Questa chiave di %1$s ha la fatturazione attiva?</string>
+    <string name="billing_explanation">Con «Sì» o «Non lo so» PampAI considera la chiave a pagamento.\nCon «No» usi la quota gratuita del servizio.</string>
+
+    <!-- App che usano PampAI -->
+    <string name="assist_approval_detail">Senza un tetto la spesa non ha limite. Questo mese · %1$s. Disattiva per chiedere di nuovo al prossimo lavoro con prezzo sconosciuto.</string>
+    <string name="assist_app_ask">Conferma al primo uso</string>
+    <string name="assist_app_allowed">Consentita</string>
+    <string name="assist_app_denied">Bloccata</string>
+    <string name="assist_app_absent">non installata</string>
+    <string name="assist_app_blocked">Le domande di questa app vengono rifiutate. Se la sblocchi, PampAI ti chiederà conferma alla prossima domanda.</string>
+    <string name="assist_app_no_memory">memoria non disponibile</string>
+    <string name="assist_app_memory_blocked">ricordi bloccati</string>
+    <plurals name="assist_app_entries">
+        <item quantity="one">%1$d voce</item>
+        <item quantity="other">%1$d voci</item>
+    </plurals>
+</resources>

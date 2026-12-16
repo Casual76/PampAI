@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.assist.transcribe.*
 import dev.pampa.pampai.feature.assistant.assist.AssistAppItem
@@ -21,6 +22,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "it-rIT-w412dp-h900dp-port-xhdpi")
@@ -92,9 +94,68 @@ class TranscriptionPagesTest {
           transcriptionTotal = TranscriptionSpend(123_000))
       }
     }
-    rule.onNodeWithText("0,123 USD", substring = true).assertExists()
+    rule.onNodeWithText("Spesa totale 0,12 $", substring = true).assertExists()
     rule.onNodeWithText("Trascrizione lunga").assertHasClickAction().assertIsDisplayed().performClick()
     rule.runOnIdle { assertTrue(opened) }
+  }
+
+  @Test fun emptyLedgerNamesTheApp() {
+    val account = TranscriptionAccount("app.prova", "Pampa Notes", TranscriptionSpend(), 1L, emptyList())
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        TranscriptionLedgerScreen(listOf(account), {}, { _, _, _ -> })
+      }
+    }
+    rule.onNodeWithText("Quando Pampa Notes trascrive una registrazione", substring = true).assertExists()
+    rule.onNodeWithText("Spesa 0 $").assertExists()
+    rule.onNodeWithText("0,000001 $").assertExists()
+  }
+
+  @Test @Config(qualifiers = "it-rIT-w412dp-h2400dp-port-xhdpi")
+  fun usageCountsAndNames() {
+    val model = ModelUsage("qwen/qwen3.8-27b", "CHAT", 1, 30, 0.000002, 0.0, 1)
+    val service = ProviderUsage(ProviderId.GROQ, 1, 30, model.costUsd, false, 0, 1, 1, null, listOf(model))
+    val app = AppUsage(null, "PampAI", 1, 30, model.costUsd)
+    val summary = UsageSummary(requests = 1, providers = listOf(service), apps = listOf(app, app.copy(label = "Prova", requests = 2)))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        UsageScreen(summary, true, UsagePeriod.DAY, {}, {}, {}, {})
+      }
+    }
+    rule.onNodeWithText("Richiesta").assertExists()
+    rule.onNodeWithText("1 richiesta · 30 token").assertExists()
+    rule.onNodeWithText("2 richieste · 30 token").assertExists()
+    rule.onNodeWithText("1 richiesta · 30 token · A listino < 0,01 $ · resta 1 richiesta").assertExists()
+    rule.onNodeWithText("Qwen 3.8 27B").assertExists()
+    rule.onNodeWithText("chat · 1 richiesta · 30 token · 1 errore").assertExists()
+    rule.onNodeWithText("1 richieste", substring = true).assertDoesNotExist()
+  }
+
+  @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+  fun appLabelsAlignWithAndWithoutIcon() {
+    val app = AssistAppItem("app.prova", "App assente")
+    val installed = AssistAppItem("app.altra", "App presente", androidx.compose.ui.graphics.ImageBitmap(32, 32), true)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        AssistAppsScreen(listOf(installed, app), {}, { _, _ -> }, { _, _ -> }, { _, _ -> }, { _, _ -> },
+          { _, _ -> }, {}, {}, {})
+      }
+    }
+    rule.onAllNodesWithText("Conferma al primo uso").assertCountEquals(2)
+    fun left(label: String) = rule.onNodeWithText(label, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.left
+    assertEquals(left(app.label), left(installed.label), 0.1f)
+  }
+
+  @Test fun amountsKeepSmallAndUnknownCosts() {
+    val res = rule.activity.resources
+    assertEquals("Spesa non nota", res.cost(Double.NaN))
+    assertEquals("0 $", res.cost(0.0))
+    assertEquals("< 0,01 $", res.cost(0.0000001))
+    assertEquals("0,01 $", res.cost(0.01))
+    assertEquals("1,20 $", res.cost(1.195))
+    assertEquals("Stima 1,20 $", res.spendSummary(TranscriptionSpend(1_195_000, estimated = true)))
+    assertEquals("Spesa non nota · Parte nota 0,02 $ · di cui < 0,01 $ da verificare · Somma prenotata 0,10 $",
+      res.spendSummary(TranscriptionSpend(20_000, reserved = 100_000, uncertain = 1, unknown = true)))
   }
 
   @Test fun capsExactToOneMicro() {
