@@ -152,7 +152,6 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
-  val starting: Boolean = false,
   /** F12.pampai.6b1 (P-05, § 4.1) · I passi della domanda in corso qui, per `FluidAssistantReasoning`. */
   val liveSteps: List<dev.antigravity.fluidengine.ai.tools.AiStatusStep> = emptyList(),
   /**
@@ -214,7 +213,6 @@ private data class ComposerInputs(
   val temporary: Boolean,
   val busy: Boolean,
   val queued: List<QueuedQuestion>,
-  val starting: Boolean,
 )
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
@@ -389,8 +387,7 @@ class ChatViewModel @Inject constructor(
       selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
   }
 
-  private val queue = runtime.liveTrack.map { it.starting to it.queued }.distinctUntilChanged()
-    .map { (starting, waiting) -> (starting != null) to (listOfNotNull(starting) + waiting).map(::queued) }
+  private val queue = runtime.liveTrack.map { it.queued }.distinctUntilChanged().map { it.map(::queued) }
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
@@ -593,7 +590,7 @@ class ChatViewModel @Inject constructor(
       temporaryNext,
       runtime.state.map { it.isBusy }.distinctUntilChanged(),
       queue,
-    ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q.second, q.first) },
+    ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
   ) { (conversation, messages, runs), answer, pending, chat, inputs ->
     val selected = runtime.activeConversationId.value
     val (live, steps, story) = answer.takeIf { it.conversationId == selected && (conversation == null || conversation.id == selected) } ?: LiveAnswer()
@@ -615,7 +612,6 @@ class ChatViewModel @Inject constructor(
       temporary = conversation?.temporary ?: inputs.temporary,
       busyElsewhere = (inputs.busy && live == AssistantState.Idle) || inputs.queued.isNotEmpty(),
       queued = inputs.queued.filter { it.conversationId == selected },
-      starting = inputs.starting && selected == null,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }

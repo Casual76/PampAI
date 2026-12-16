@@ -669,7 +669,11 @@ internal fun UnreadDot() {
 private fun NewChatRow(chat: dev.pampa.pampai.core.assistant.runtime.NewChat, active: Long?, open: (Long) -> Unit) {
   FluidSidebarRow(
     label = chat.title,
-    detail = if (chat.failed) "Non inviata" else "In coda",
+    detail = when {
+      chat.failed -> "Non inviata"
+      chat.running -> null
+      else -> "In coda"
+    },
     selected = chat.key == active,
     onClick = { open(chat.key) },
     minHeight = FluidSidebarDefaults.ComfortableRowHeight,

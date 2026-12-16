@@ -10,7 +10,7 @@ import kotlinx.coroutines.Job
 class QueuedRequest(val request: AssistantRequest, val token: Long)
 
 /** Solo in memoria. L'id in preparazione serve a evitare due righe alla prima emissione di Room. */
-data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null)
+data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null, val running: Boolean = false)
 
 internal val AssistantRequest.isNewHistoryChat: Boolean
   get() = conversationId == null && surface == Surface.APP && !temporary && !locked
@@ -47,7 +47,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
   fun newChats(): List<NewChat> = (unsent.values.asSequence() + running.values + waiting)
     .filter { it.newChat && !it.stopped && !it.discarded }
     .distinctBy { it.key }.sortedByDescending { it.token }
-    .map { NewChat(it.key, it.preview, it.key in unsent, it.creatingId) }.toList()
+    .map { NewChat(it.key, it.preview, it.key in unsent, it.creatingId, it.token in running) }.toList()
 
   /** Anche un tocco già in consegna quando arriva l'id deve raggiungere la stessa chat. */
   fun resolve(key: Long): Long? {

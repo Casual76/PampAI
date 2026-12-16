@@ -741,7 +741,7 @@ fun ChatRoute(
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco. Stessa chiave `"turn-0"` del primo
         // turno salvato, cosi' quando Room scrive la conversazione l'item resta lo stesso e la lista non salta.
-        if (state.messages.isEmpty() && state.live != null && !state.starting) {
+        if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
             val rising = remember { rise.claimLive() }

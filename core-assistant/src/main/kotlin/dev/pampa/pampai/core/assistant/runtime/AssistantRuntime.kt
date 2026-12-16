@@ -551,6 +551,8 @@ class AssistantRuntime @Inject constructor(
 
   fun unqueue(token: Long): Boolean = synchronized(lock) {
     if (liveTrackFlow.value.starting?.token == token) {
+      // Una X già in consegna non deve restituire la domanda che Room sta salvando.
+      if (turns.visible(appKey)?.creatingId != null) return false
       cancelConversation(appKey, clearQueue = false)
       true
     } else turns.remove(appKey, token).also { refresh() }
