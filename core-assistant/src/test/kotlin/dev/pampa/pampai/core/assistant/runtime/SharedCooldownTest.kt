@@ -5,6 +5,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -12,6 +13,7 @@ import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.serialization.json.JsonObjectBuilder
 import org.junit.Assert.*
@@ -38,7 +40,9 @@ class SharedCooldownTest {
 
   @Test fun secondRoundUsesBackupService() = exercise(failover = true)
 
-  private fun exercise(failover: Boolean) = runBlocking {
+  @Test fun secondRoundWaitsThenRetries() = exercise(failover = false, remaining = 1)
+
+  private fun exercise(failover: Boolean, remaining: Int = 75) = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -47,6 +51,7 @@ class SharedCooldownTest {
     val requests = AtomicInteger()
     val otherCalls = AtomicInteger()
     val backup = AtomicInteger()
+    val clock = AtomicLong(System.currentTimeMillis())
     try {
       TinyHttpServer().use { primary -> TinyHttpServer().use { other ->
         primary.handle("/chat/completions") { request, response ->
@@ -55,13 +60,20 @@ class SharedCooldownTest {
             response.reply(200, """{"choices":[{"message":{"role":"assistant","content":"{\"gruppi\":[]}"},"finish_reason":"stop"}]}""")
             return@handle
           }
-          if (requests.incrementAndGet() == 1) {
+          val round = requests.incrementAndGet()
+          if (round == 1) {
             firstRound.complete(Unit)
             check(resume.await(20, TimeUnit.SECONDS))
             response.begin(200, mapOf("Content-Type" to "text/event-stream"))
             response.write("data: "+"""{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"batteria","arguments":"{}"}}]},"finish_reason":null}]}"""+
               "\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
-          } else response.reply(429, "{}", mapOf("Retry-After" to "120"))
+          } else if (round == 2) {
+            response.reply(429, "{}", mapOf("Retry-After" to "120"))
+          } else {
+            response.begin(200, mapOf("Content-Type" to "text/event-stream"))
+            response.write("data: {\"choices\":[{\"delta\":{\"content\":\"Riprova riuscita.\"},\"finish_reason\":null}]}\n\n" +
+              "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+          }
         }
         other.handle("/chat/completions") { _, response ->
           backup.incrementAndGet()
@@ -69,7 +81,7 @@ class SharedCooldownTest {
           response.write("data: {\"choices\":[{\"delta\":{\"content\":\"Risposta di riserva.\"},\"finish_reason\":null}]}\n\n" +
             "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
         }
-        val h = HistoryHarness(context, db, scope, transports = listOf(
+        val h = HistoryHarness(context, db, scope, budgetClock = clock::get, transports = listOf(
           ready(primary, ProviderId.GROQ), ready(other, ProviderId.OPENROUTER)))
         h.pampai = h.pampai.copy(failoverEnabled = failover)
         val a = h.newChat()
@@ -85,7 +97,15 @@ class SharedCooldownTest {
         val limited = try {
           first.await().also { assertFalse(second.isCompleted) }
         } finally {
+          // Il registro ha salvato 120 secondi. Il giro successivo deve vedere solo il residuo.
+          clock.addAndGet((120 - remaining) * 1_000L)
           resume.countDown()
+        }
+        if (remaining == 1) {
+          withTimeout(5_000) {
+            while (!second.isCompleted && h.published.none { it is AssistantState.WaitingRateLimit }) delay(5)
+          }
+          clock.addAndGet(1_000)
         }
         val result = second.await()
         h.settle()
@@ -94,14 +114,18 @@ class SharedCooldownTest {
         if (failover) {
           assertEquals("Risposta di riserva.", result.answer)
           assertEquals(1, backup.get())
+        } else if (remaining == 1) {
+          assertTrue(h.published.contains(AssistantState.WaitingRateLimit("quanta batteria mi resta?", ProviderId.GROQ, 1)))
+          assertEquals("Riprova riuscita.", result.answer)
+          assertEquals(0, backup.get())
         } else {
           assertEquals(FailureKind.RATE_LIMITED, result.failure)
-          assertTrue(result.retryAfterSec in 100..120)
+          assertEquals(remaining, result.retryAfterSec)
           assertEquals(0, backup.get())
         }
-        assertEquals(2, requests.get())
+        assertEquals(if (remaining == 1) 3 else 2, requests.get())
         assertEquals(2, attempts.filter { it.purpose == "chat" }.map { it.executionId }.distinct().size)
-        assertEquals(2 + backup.get() + otherCalls.get(), attempts.size)
+        assertEquals(requests.get() + backup.get() + otherCalls.get(), attempts.size)
       } }
     } finally {
       resume.countDown()

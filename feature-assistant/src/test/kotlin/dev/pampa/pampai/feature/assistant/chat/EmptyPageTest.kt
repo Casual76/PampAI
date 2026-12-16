@@ -161,13 +161,31 @@ class EmptyPageTest {
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
       kotlinx.serialization.json.Json, db)
     val runtime = AssistantRuntime(
-      context, mockk(relaxed = true), mockk(relaxed = true) {
+      context = context,
+      settingsStore = mockk(relaxed = true) {
+        every { settings } returns MutableStateFlow(dev.antigravity.fluidengine.ai.keys.AiSettings())
+      },
+      modelSelection = mockk(relaxed = true) {
         every { state } returns MutableStateFlow(ModelPickerState())
         every { loaded } returns MutableStateFlow(true)
         every { activeAttempt } returns MutableStateFlow(null)
         every { imageChoiceNeeded } returns MutableStateFlow(false)
-      }, mockk(relaxed = true), mockk(relaxed = true), repo, mockk(relaxed = true),
-      mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+      },
+      keyStore = mockk(relaxed = true),
+      gate = mockk(relaxed = true),
+      conversations = repo,
+      stt = mockk(relaxed = true) {
+        every { state } returns MutableStateFlow(dev.pampa.pampai.core.assistant.voice.SttState.Idle)
+        every { micLevel } returns MutableStateFlow(dev.antigravity.fluidengine.ai.orchestrator.MicLevel())
+      },
+      speaker = mockk(relaxed = true) {
+        every { speaking } returns MutableStateFlow(false)
+        every { signs } returns MutableStateFlow(0L)
+      },
+      usage = mockk(relaxed = true),
+      budgets = mockk(relaxed = true),
+      notifications = mockk(relaxed = true),
+      voiceConfirmation = mockk(relaxed = true),
     )
     try {
       val text = "Domanda in attesa"

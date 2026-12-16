@@ -80,6 +80,7 @@ internal class HistoryHarness(
   chatModel: String = "chat-finto",
   attachmentReader: AttachmentReader = mockk(relaxed = true),
   transports: List<ReadyProvider>? = null,
+  budgetClock: () -> Long = System::currentTimeMillis,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
@@ -154,7 +155,7 @@ internal class HistoryHarness(
     coEvery { factory.build(any(), any()) } returns (transports?.first() ?: ready)
 
     val freeOnly = FreeOnlyGuard(settingsStore)
-    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly)
+    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly, budgetClock)
     coEvery { mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers { firstArg<suspend () -> Any?>().invoke() }
     coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers { arg<suspend () -> Any?>(5).invoke() }
     val research = mockk<ResearchForeground>()
