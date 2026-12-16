@@ -71,7 +71,7 @@ internal class ChatVmFixture(
    */
   fun showConversation(id: Long?) {
     active.value = id
-    track.value = track.value.copy(app = id)
+    track.value = track.value.copy(app = id, pageKey = id)
   }
   val messages = MutableStateFlow<List<Message>>(emptyList())
   val runs = MutableStateFlow<List<Run>>(emptyList())

@@ -187,7 +187,7 @@ fun ChatRoute(
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
   // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
-  LaunchedEffect(draft) {
+  LaunchedEffect(draft, composer) {
     val incoming = draft ?: return@LaunchedEffect
     composer.fill(incoming, viewModel.currentDraftSource())
     viewModel.draft.value = null
@@ -741,7 +741,7 @@ fun ChatRoute(
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco. Stessa chiave `"turn-0"` del primo
         // turno salvato, cosi' quando Room scrive la conversazione l'item resta lo stesso e la lista non salta.
-        if (state.messages.isEmpty() && state.live != null) {
+        if (state.messages.isEmpty() && state.live != null && !state.starting) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
             val rising = remember { rise.claimLive() }
@@ -856,23 +856,24 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
   val locked = rememberLocked()
   val history by viewModel.recent.collectAsStateWithLifecycle()
-  val recent = if (state.conversation == null && !state.temporary && !locked) history else emptyList()
+  val showRecent = state.conversation == null && !state.temporary && !locked &&
+    (history.saved.isNotEmpty() || history.pending.isNotEmpty())
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
   EmptyGreeting(
     domains = domains,
     hasLastChat = resume != null,
-    hasRecent = recent.isNotEmpty(),
+    hasRecent = showRecent,
     onResumeLast = { resume?.let(viewModel::open) },
     onSuggestion = onSuggestion,
   )
-  if (recent.isNotEmpty()) {
+  if (showRecent) {
     val unread by viewModel.unread.collectAsStateWithLifecycle()
-    dev.pampa.pampai.feature.assistant.history.RecentChats(recent, unread, viewModel::open, onAll)
+    dev.pampa.pampai.feature.assistant.history.RecentChats(history, unread, viewModel::open, onAll)
   }
 }
 
 @Composable
-private fun rememberLocked(): Boolean {
+internal fun rememberLocked(): Boolean {
   val context = LocalContext.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val keyguard = remember(context) { context.getSystemService(android.app.KeyguardManager::class.java) }
@@ -887,7 +888,7 @@ private fun rememberLocked(): Boolean {
 }
 
 internal fun replyNotice(
-  chats: List<dev.pampa.pampai.core.assistant.db.Conversation>,
+  chats: List<dev.pampa.pampai.feature.assistant.history.ReplyTitle>,
   open: (Long) -> Unit,
   all: () -> Unit,
   failed: Set<Long> = emptySet(),

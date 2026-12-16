@@ -35,12 +35,18 @@ import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.feature.assistant.history.AriaHistoryContent
 import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
+import dev.pampa.pampai.feature.assistant.history.ReplyTitle
 import io.mockk.coEvery
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import dev.pampa.pampai.core.assistant.runtime.NewChat
+import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.feature.assistant.history.chatRows
 import io.mockk.mockk
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -101,14 +107,16 @@ class EmptyPageTest {
     rule.waitForIdle()
   }
 
+  private val titles get() = saved.value.map { ReplyTitle(it.id, it.title) }
+
   @Test fun replyNoticeAndTap() {
     var opened: Long? = null
     var history = false
-    val one = replyNotice(saved.value.take(1), { opened = it }, { history = true })
+    val one = replyNotice(titles.take(1), { opened = it }, { history = true })
     assertEquals("Aria ha risposto in «Titolo di prova segreto»", one.message)
     one.inlineActions.single().onClick()
     assertEquals(5L, opened)
-    val many = replyNotice(saved.value, { opened = it }, { history = true })
+    val many = replyNotice(titles, { opened = it }, { history = true })
     assertEquals("Aria ha risposto in 2 chat", many.message)
     many.inlineActions.single().onClick()
     assertTrue(history)
@@ -116,14 +124,14 @@ class EmptyPageTest {
 
   @Test fun failedAndMixedNotices() {
     var opened: Long? = null
-    val one = replyNotice(saved.value.take(1), { opened = it }, {}, setOf(5L))
+    val one = replyNotice(titles.take(1), { opened = it }, {}, setOf(5L))
     assertEquals("Aria non è riuscita a rispondere in «Titolo di prova segreto»", one.message)
     one.inlineActions.single().onClick()
     assertEquals(5L, opened)
     assertEquals("Aria non è riuscita a rispondere in 2 chat",
-      replyNotice(saved.value, {}, {}, setOf(5L, 7L)).message)
+      replyNotice(titles, {}, {}, setOf(5L, 7L)).message)
     assertEquals("Aria ha risposto in una chat e non è riuscita a rispondere in un’altra",
-      replyNotice(saved.value, {}, {}, setOf(5L)).message)
+      replyNotice(titles, {}, {}, setOf(5L)).message)
   }
 
   @Test fun missingTitlesLoggedWithoutContent() {
@@ -162,7 +170,9 @@ class EmptyPageTest {
 
   @Test fun fourthReopensFromDrawer() = queuedDraft(stop = true, reopen = true)
 
-  private fun queuedDraft(stop: Boolean, reopen: Boolean = false) = runBlocking {
+  @Test fun leavingTemporaryDropsQueuedDraft() = queuedDraft(stop = false, temporary = true)
+
+  private fun queuedDraft(stop: Boolean, reopen: Boolean = false, temporary: Boolean = false) = runBlocking {
     val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
       kotlinx.serialization.json.Json, db)
@@ -202,8 +212,18 @@ class EmptyPageTest {
       runtime.selectConversation(null)
       val fixture = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo)
       val vm = fixture.vm
+      if (temporary) vm.newTemporaryConversation()
       assertTrue(vm.send(text))
       val queued = runtime.liveTrack.value.queued.single()
+      if (temporary) {
+        assertTrue(queued.request.temporary)
+        assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+        vm.open(100)
+        runtime.cancelConversation(101)
+        assertEquals(2, runtime.runningCount.value)
+        assertNull(repo.latest())
+        return@runBlocking
+      }
       if (reopen) {
         vm.open(100)
         assertTrue(runtime.liveTrack.value.queued.isEmpty())
@@ -238,11 +258,77 @@ class EmptyPageTest {
     }
   }
 
+  @Test fun failedRowRestoresTextAndAttachment() {
+    val f = fixture()
+    val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
+    val request = AssistantRequest(null, "Foto di prova", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT,
+      listOf(photo), source = "share", forceWebSearch = true)
+    val chat = NewChat(-123, request.question, failed = true)
+    f.track.value = f.track.value.copy(newChats = listOf(chat))
+    every { f.runtime.resolveChat(chat.key) } returns chat.key
+    every { f.runtime.selectConversation(chat.key) } answers {
+      f.track.value = f.track.value.copy(pageKey = chat.key)
+    }
+    every { f.runtime.recoverUnsent(chat.key) } answers {
+      f.track.value = f.track.value.copy(newChats = emptyList())
+      QueuedRequest(request, 77)
+    }
+    every { f.runtime.replies.unread } returns MutableStateFlow(setOf(chat.key))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    val failed = runBlocking { history.answeredChats(listOf(chat.key)) }
+    assertEquals(listOf(ReplyTitle(chat.key, chat.title)), failed)
+    show(f)
+    rule.onNodeWithText("Non inviata").assertExists()
+    rule.onNodeWithText(chat.title).performClick()
+    rule.waitForIdle()
+    assertEquals(request.question, f.vm.draft.value)
+    assertEquals(photo, f.vm.state.value.attachments.single())
+    assertEquals("share", f.vm.currentDraftSource())
+    assertTrue(f.vm.webSearchNext.value)
+    rule.onNodeWithText("Non inviata").assertDoesNotExist()
+  }
+
+  @Test fun oneRowThroughoutFirstSave() = runBlocking {
+    val f = fixture()
+    val row = NewChat(-123, "In attesa", failed = false)
+    val history = f.conversations.chatRows(f.runtime)
+    f.track.value = f.track.value.copy(newChats = listOf(row))
+    assertEquals(listOf(row), history.first().pending)
+    f.track.value = f.track.value.copy(newChats = listOf(row.copy(creatingId = 99L)))
+    assertEquals(1, history.first().pending.size)
+    saved.value += ChatVmFixture.conversation(99)
+    val rows = history.first()
+    assertTrue(rows.pending.isEmpty())
+    assertEquals(1, rows.saved.count { it.id == 99L })
+    f.track.value = f.track.value.copy(newChats = emptyList())
+    assertEquals(rows, history.first())
+  }
+
+  @Test fun lockedDrawerHidesDrafts() {
+    val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)!!
+    val f = fixture()
+    f.track.value = f.track.value.copy(newChats = listOf(NewChat(-55, "Bozza privata", failed = false)))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    org.robolectric.Shadows.shadowOf(keyguard).setIsKeyguardLocked(true)
+    try {
+      rule.setContent {
+        PampaiTheme(EngineSettings()) {
+          AriaHistoryContent(history, {}, {}, {}, {}, {}, null, null, null, onBack = {})
+        }
+      }
+      rule.onNodeWithText("Bozza privata").assertDoesNotExist()
+      rule.onNodeWithText("Titolo di prova segreto").assertDoesNotExist()
+    } finally { org.robolectric.Shadows.shadowOf(keyguard).setIsKeyguardLocked(false) }
+  }
+
   @Test fun lockedEntryHidesTitles() {
     val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)!!
     org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(true)
     try {
-      show(fixture())
+      val f = fixture()
+      f.track.value = f.track.value.copy(newChats = listOf(NewChat(-55, "Bozza privata", failed = true)))
+      show(f)
+      rule.onNodeWithText("Bozza privata").assertDoesNotExist()
       rule.onNodeWithText("Tutte le chat").assertDoesNotExist()
       rule.onNodeWithText("Titolo di prova segreto").assertDoesNotExist()
     } finally { org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(false) }

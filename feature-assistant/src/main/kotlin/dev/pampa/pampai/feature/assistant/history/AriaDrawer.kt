@@ -147,7 +147,9 @@ internal fun AriaHistoryContent(
   backdrop: GlassBackdropState? = null,
   onBack: (() -> Unit)? = null,
 ) {
-  val items: List<Conversation> = if (viewModel != null) viewModel.items.collectAsStateWithLifecycle().value else emptyList()
+  val locked = dev.pampa.pampai.feature.assistant.chat.rememberLocked()
+  val rows = if (viewModel != null && !locked) viewModel.rows.collectAsStateWithLifecycle().value else ChatRows()
+  val items = rows.saved
   val unread = if (viewModel != null) viewModel.unread.collectAsStateWithLifecycle().value else emptySet()
   val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
@@ -174,8 +176,8 @@ internal fun AriaHistoryContent(
   val phone = drawer == null
   val cards = phone && LocalConfiguration.current.screenWidthDp >= 350 && LocalDensity.current.fontScale <= 1.25f
   val content: LazyListScope.() -> Unit = {
-    if (rowActions != null) {
-      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone)
+    if (rowActions != null && !locked) {
+      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone, pending = rows.pending)
     }
   }
   if (drawer != null) {
@@ -209,7 +211,7 @@ internal fun AriaHistoryContent(
     )
   }
 
-  if (viewModel == null) return
+  if (viewModel == null || locked) return
 
   renaming?.let { conversation ->
     FluidPromptAlert(
@@ -397,12 +399,17 @@ internal fun LazyListScope.drawerHistory(
   actions: DrawerRowActions,
   cards: Boolean = false,
   showDeleteAll: Boolean = true,
+  pending: List<dev.pampa.pampai.core.assistant.runtime.NewChat> = emptyList(),
 ) {
   val asked = query.trim()
+  val drafts = pending.filter { asked.length < DrawerSearchMinChars || it.title.contains(asked, ignoreCase = true) }
+  drafts.forEach { draft ->
+    item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open) }
+  }
   if (asked.length >= DrawerSearchMinChars) {
     val current = results.query == asked
     val hits = if (current) results.hits else emptyList()
-    if (current && hits.isEmpty()) {
+    if (current && hits.isEmpty() && drafts.isEmpty()) {
       item(key = "hits-none") { DrawerNote("Niente per \"$asked\"") }
     }
     // Un gruppo per conversazione, nell'ordine del primo passaggio trovato.
@@ -482,7 +489,7 @@ internal fun LazyListScope.drawerHistory(
       }
     }
   }
-  if (items.isEmpty()) {
+  if (items.isEmpty() && drafts.isEmpty()) {
     item(key = "empty") { DrawerNote("Le conversazioni che farai restano qui.") }
   } else if (showDeleteAll) {
     item(key = "delete-all") {
@@ -659,11 +666,24 @@ internal fun UnreadDot() {
 }
 
 @Composable
-internal fun RecentChats(items: List<Conversation>, unread: Set<Long>, open: (Long) -> Unit, all: () -> Unit) {
+private fun NewChatRow(chat: dev.pampa.pampai.core.assistant.runtime.NewChat, active: Long?, open: (Long) -> Unit) {
+  FluidSidebarRow(
+    label = chat.title,
+    detail = if (chat.failed) "Non inviata" else "In coda",
+    selected = chat.key == active,
+    onClick = { open(chat.key) },
+    minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+    modifier = Modifier.testTag(DrawerTags.conversation(chat.key)),
+  )
+}
+
+@Composable
+internal fun RecentChats(rows: ChatRows, unread: Set<Long>, open: (Long) -> Unit, all: () -> Unit) {
   val date = remember { DateFormat.getDateInstance(DateFormat.SHORT, java.util.Locale.ITALIAN) }
   Column(Modifier.fillMaxWidth()) {
     FluidSidebarSection(title = "Chat recenti")
-    items.forEach { chat ->
+    rows.pending.forEach { chat -> NewChatRow(chat, null, open) }
+    rows.saved.forEach { chat ->
       FluidSidebarRow(
         label = chat.title,
         selected = false,

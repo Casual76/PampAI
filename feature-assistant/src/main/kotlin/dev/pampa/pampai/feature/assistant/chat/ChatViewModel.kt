@@ -40,6 +40,8 @@ import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.MessageRole
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
+import dev.pampa.pampai.feature.assistant.history.ChatRows
+import dev.pampa.pampai.feature.assistant.history.chatRows
 import dev.pampa.pampai.core.assistant.db.Run
 import dev.pampa.pampai.core.assistant.memory.PersistedMemoryNotice
 import dev.pampa.pampai.core.assistant.personality.InMemoryPersonalityFiles
@@ -150,6 +152,7 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
+  val starting: Boolean = false,
   /** F12.pampai.6b1 (P-05, § 4.1) · I passi della domanda in corso qui, per `FluidAssistantReasoning`. */
   val liveSteps: List<dev.antigravity.fluidengine.ai.tools.AiStatusStep> = emptyList(),
   /**
@@ -211,6 +214,7 @@ private data class ComposerInputs(
   val temporary: Boolean,
   val busy: Boolean,
   val queued: List<QueuedQuestion>,
+  val starting: Boolean,
 )
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
@@ -318,15 +322,14 @@ class ChatViewModel @Inject constructor(
    * vuota. Non la prima della lista: `observeAll` mette prima le fissate. Lo stesso flusso di Room che c'e' gia', senza una
    * query nuova, raccolto solo mentre la pagina vuota lo guarda.
    */
-  private val history = conversations.observeConversations()
-    .survivingDatabaseErrors(emptyList(), "chat recenti")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-  val recent = history.map(::recentChats)
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+  private val history = conversations.chatRows(runtime)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatRows())
+  internal val recent = history.map { it.copy(saved = recentChats(it.saved)) }
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatRows())
   val unread get() = runtime.replies.unread
 
   val lastChatId: StateFlow<Long?> = history
-    .map { list -> list.maxByOrNull { it.updatedAtMillis }?.id }
+    .map { list -> list.saved.maxByOrNull { it.updatedAtMillis }?.id }
     .distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
@@ -386,7 +389,8 @@ class ChatViewModel @Inject constructor(
       selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
   }
 
-  private val queue = runtime.liveTrack.map { it.queued }.distinctUntilChanged().map { it.map(::queued) }
+  private val queue = runtime.liveTrack.map { it.starting to it.queued }.distinctUntilChanged()
+    .map { (starting, waiting) -> (starting != null) to (listOfNotNull(starting) + waiting).map(::queued) }
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
@@ -589,7 +593,7 @@ class ChatViewModel @Inject constructor(
       temporaryNext,
       runtime.state.map { it.isBusy }.distinctUntilChanged(),
       queue,
-    ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
+    ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q.second, q.first) },
   ) { (conversation, messages, runs), answer, pending, chat, inputs ->
     val selected = runtime.activeConversationId.value
     val (live, steps, story) = answer.takeIf { it.conversationId == selected && (conversation == null || conversation.id == selected) } ?: LiveAnswer()
@@ -611,6 +615,7 @@ class ChatViewModel @Inject constructor(
       temporary = conversation?.temporary ?: inputs.temporary,
       busyElsewhere = (inputs.busy && live == AssistantState.Idle) || inputs.queued.isNotEmpty(),
       queued = inputs.queued.filter { it.conversationId == selected },
+      starting = inputs.starting && selected == null,
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
@@ -1098,13 +1103,12 @@ class ChatViewModel @Inject constructor(
           }
         }
     }
-    // La coda: quando Aria smette di lavorare parte la prossima domanda. Solo cosi', e non subito
-    // dopo il `Done` di chi e' in coda: lo stato del runtime e' uno solo, e una domanda mandata
-    // mentre ne corre un'altra la fermerebbe (era il vecchio "invio ignorato", o peggio la risposta
-    // dell'overlay interrotta da un tocco nell'app).
+    // Il servizio fa avanzare la coda. La pagina visibile recupera la sua domanda non inviata
+    // e segue lo scorrimento solo alla partenza del proprio turno.
     viewModelScope.launch {
       var last = runtime.liveTrack.value.queuedStart
       runtime.liveTrack.collect { track ->
+        if (chatVisible && runtime.appInForeground) recoverUnsent(track)
         val started = track.queuedStart
         if (started != null && started != last) {
           last = started
@@ -1213,7 +1217,17 @@ class ChatViewModel @Inject constructor(
     chatVisible = true
     retryClock.resume()
     runtime.chatVisible = true
-    runtime.activeConversationId.value?.let { runtime.replies.open(it) }
+    val track = runtime.liveTrack.value
+    track.pageKey?.let { runtime.replies.open(it) }
+    recoverUnsent(track)
+  }
+
+  private fun recoverUnsent(track: LiveTrack) {
+    val key = track.pageKey ?: return
+    if (track.newChats.none { it.key == key && it.failed }) return
+    val draft = runtime.recoverUnsent(key) ?: return
+    plugin.value = draft.request.plugin
+    backToField(listOf(queued(draft)))
   }
 
   /** Toglie una domanda dalla coda e la rimette nel campo, per correggerla o per non mandarla. */
@@ -1655,7 +1669,10 @@ class ChatViewModel @Inject constructor(
     temporaryNext.value = true
   }
 
-  fun open(conversationId: Long) = openConversation(conversationId, keep = null)
+  fun open(conversationId: Long) {
+    val target = if (conversationId < 0) runtime.resolveChat(conversationId) ?: return else conversationId
+    openConversation(target, keep = null)
+  }
 
   /**
    * [open], e F12.pampai.6b2-bis (§ 6.6): con [keep] la copia temporanea appena nata con «Nuova chat da qui», che lasciare la
@@ -1664,7 +1681,8 @@ class ChatViewModel @Inject constructor(
   private fun openConversation(conversationId: Long, keep: Long?) {
     // Giro 3 (N-E) · Ogni apertura toglie il ritorno alla copia; [openForkOrigin] lo rimette dopo.
     branchReturn.value = null
-    if (conversationId != runtime.activeConversationId.value) {
+    val switching = conversationId != runtime.liveTrack.value.pageKey
+    if (switching) {
       retryClock.cancel()
       silenceReading("altra")
       cancelShare()
@@ -1675,7 +1693,7 @@ class ChatViewModel @Inject constructor(
     // lavoro in corso invece continua, come per "Nuova chat": aprire nell'app quella dell'overlay
     // (il gesto "espandi", una notifica) la lascia finire, e aprirne un'altra non la interrompe.
     val previousId = runtime.activeConversationId.value
-    if (conversationId != previousId) {
+    if (switching) {
       clearComposer()
       leaveCurrent()
       previousId?.let(engine::closeConversation)
@@ -1683,6 +1701,11 @@ class ChatViewModel @Inject constructor(
       dropTemporary(keep)
     }
     runtime.selectConversation(conversationId)
+    if (conversationId < 0) {
+      if (switching) plugin.value = null
+      recoverUnsent(runtime.liveTrack.value)
+      return
+    }
     plugin.value = null
     val epoch = composerEpoch.value
     viewModelScope.launch {
