@@ -12,7 +12,11 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ToolSpec
 import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.toList
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonObject
 import org.junit.Assert.assertEquals
@@ -117,5 +121,27 @@ class CopioneSeguitiTest {
     assertTrue("ogni pezzo 60 ms", pauses.all { it == 60L })
     val total = pauses.sum()
     assertTrue("circa 20 s: $total ms", total in 18_000L..23_000L)
+  }
+
+  /** Tre chat col ritardo reale del provider, misurato sullo stesso orologio virtuale. */
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  @Test fun verySlowChatsOverlap() = runTest {
+    val script = requireNotNull(Copione.of("lentissimo"))
+    assertEquals("LENTISSIMO", script.name)
+    val pieces = ScriptedProvider.LONG_TEXT.chunked(12)
+    val streams = (1..3).map { chat ->
+      async {
+        val provider = ScriptedProvider(real, script) { null }
+        val request = ask().copy(messages = listOf(Message.User("Prova $chat")))
+        var count = 0
+        provider.stream(request).onEach {
+          assertEquals(count * 400L, testScheduler.currentTime)
+          if (it is ChatDelta.Text) count++
+        }.toList()
+      }
+    }.awaitAll()
+    streams.forEach { assertEquals(pieces, it.filterIsInstance<ChatDelta.Text>().map { part -> part.text }) }
+    assertEquals(pieces.size * 400L, testScheduler.currentTime)
+    assertTrue(testScheduler.currentTime in 110_000L..150_000L)
   }
 }
