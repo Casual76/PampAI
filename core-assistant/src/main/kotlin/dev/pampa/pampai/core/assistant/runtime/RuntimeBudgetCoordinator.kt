@@ -296,7 +296,9 @@ class RuntimeBudgetCoordinator private constructor(
       withContext(child + RouterServedModels()) { block() }
     } catch (limit: AiError.RateLimited) {
       // Storia e controllo immagini possono precedere l'orchestratore. Anche lì serve la categoria del limite.
-      if (!adapter.chat) throw limit
+      // Solo il limite condiviso del registro. La guardia dei gratuiti usa lo stesso tipo di
+      // errore con freeModelCap e chi la chiama deve continuare a riconoscerla.
+      if (!adapter.chat || limit.freeModelCap || limit.httpCode != null) throw limit
       throw dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure.of(limit, provider = identity.provider)
     }
   }
