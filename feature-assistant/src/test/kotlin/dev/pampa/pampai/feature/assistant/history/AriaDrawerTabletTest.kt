@@ -126,6 +126,35 @@ class AriaDrawerTabletTest {
     rule.onNodeWithText("In attesa", ignoreCase = true).assertDoesNotExist()
   }
 
+  /** Col cassetto aperto l'avviso di una risposta non copre «Impostazioni». */
+  @Config(qualifiers = "w800dp-h1280dp-xhdpi")
+  @Test fun replyNoticeLeavesSettingsFree() {
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val host = dev.antigravity.fluidengine.ui.fluid.rememberFluidNotificationHostState()
+        CompositionLocalProvider(dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState provides host) {
+          Box(Modifier.fillMaxSize()) {
+            DrawerWorkspace(query = "", onQuery = {}, onNewChat = {}, onSettings = {}, onPersonality = {}) {}
+            dev.antigravity.fluidengine.ui.fluid.FluidNotificationHost(host)
+          }
+        }
+        androidx.compose.runtime.LaunchedEffect(host) {
+          host.show(dev.pampa.pampai.feature.assistant.chat.replyNotice(
+            listOf(dev.pampa.pampai.feature.assistant.history.ReplyTitle(1, "Vacanze in Puglia")), {}, {}))
+        }
+      }
+    }
+    repeat(80) {
+      rule.mainClock.advanceTimeByFrame()
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+    val card = rule.onNodeWithText("Apri").fetchSemanticsNode().boundsInRoot
+    val settings = rule.onNodeWithText("Impostazioni").fetchSemanticsNode().boundsInRoot
+    assertTrue("sono una sopra l'altra: $card $settings", card.left < settings.right)
+    assertTrue("avviso $card, riga $settings", card.height > 0f && card.bottom <= settings.top)
+  }
+
   @Test fun drawerIsReservedForWideTablets() {
     assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(410, 410))
     assertFalse(dev.pampa.pampai.feature.assistant.historyUsesDrawer(916, 410))

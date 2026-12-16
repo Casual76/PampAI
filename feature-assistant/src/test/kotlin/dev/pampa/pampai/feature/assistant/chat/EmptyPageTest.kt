@@ -150,6 +150,12 @@ class EmptyPageTest {
     }
   }
 
+  @Test fun returningToChatClearsItsNotification() {
+    val f = fixture(conversationId = 5L)
+    f.vm.onChatVisible()
+    verify(exactly = 1) { f.runtime.chatOpened(5L) }
+  }
+
   @Test fun failedAndMixedNotices() {
     var opened: Long? = null
     val one = replyNotice(titles.take(1), { opened = it }, {}, setOf(5L))
