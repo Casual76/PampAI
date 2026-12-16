@@ -253,7 +253,8 @@ class MainActivity : ComponentActivity() {
     internal fun entryOf(intent: Intent?): EntryRequest? {
       intent ?: return null
       return runCatching {
-        val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
+        val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L)
+          .takeIf { it > 0 || it < -2L } // Le chiavi provvisorie sono validate dal runtime di questo processo.
         val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
         val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
         val last = intent.getBooleanExtra(EXTRA_LAST, false)

@@ -201,10 +201,11 @@ class AssistantRuntime @Inject constructor(
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
-  private val turns = TurnQueue()
+  // Una notifica rimasta dopo la morte del processo non deve selezionare la prossima bozza.
+  private var newKey = -kotlin.random.Random.nextLong(3L, Long.MAX_VALUE / 2)
+  private val turns = TurnQueue { --newKey }
   private var sequence = 0L
-  private var newKey = -2L
-  private var appKey = -1L
+  private var appKey = --newKey
   private var sessionKey = -2L
   private var appEpoch = 0L
   private var sessionEpoch = 0L
@@ -247,7 +248,8 @@ class AssistantRuntime @Inject constructor(
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
-      turn?.takeIf { it.waited }?.token, turn?.token)
+      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(),
+      turn?.takeIf { it.newChat && !it.stopped && it.state.isBusy }?.queued)
     stateFlow.value = current
     popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
     sessionFlow.value = sessionLive
@@ -435,6 +437,8 @@ class AssistantRuntime @Inject constructor(
         // Un servizio già in esecuzione può aver raccolto la domanda prima del rifiuto di Android.
         if (turn.taken) return true
         if (!turns.remove(turn.key, turn.token) && turns.active(turn.token) != null) {
+          // submit restituisce false: il campo possiede ancora la domanda.
+          turn.discarded = turn.newChat
           turn.state = AssistantState.Failed(text, FailureKind.UNKNOWN, null, null, null)
           turns.finish(turn)
         }
@@ -481,25 +485,48 @@ class AssistantRuntime @Inject constructor(
       turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
       turns.finish(turn)
       refresh()
+      if (turn.newChat) scope.launch {
+        deliverResult(turn.queued, ExecutionResult(-1, turn.request.question, null, FailureKind.UNKNOWN, false))
+      }
     }
   }
 
+  fun resolveChat(key: Long): Long? = synchronized(lock) { turns.resolve(key) }
+
   fun selectConversation(id: Long?) {
     synchronized(lock) {
-      if (id == null || id != appKey) {
+      val target = if (id == null) --newKey else turns.resolve(id) ?: return
+      if (target != appKey) {
         if (appKey < 0) turns.reset(appKey)
-        appKey = id ?: --newKey
+        appKey = target
         appEpoch++
       }
-      if (id != null) replies.open(id)
+      replies.open(target)
       refresh()
     }
+  }
+
+  fun recoverUnsent(key: Long): QueuedRequest? = synchronized(lock) {
+    if (appKey != key) return null
+    val draft = turns.recover(key) ?: return null
+    replies.open(key)
+    refresh()
+    draft
   }
 
   fun selectSessionConversation(id: Long?) {
     synchronized(lock) {
       sessionKey = id ?: --newKey
       sessionEpoch++
+      refresh()
+    }
+  }
+
+  /** La riga delle conversazioni da sola non entra in cronologia. Serve anche il primo messaggio. */
+  internal fun preparingConversation(id: Long, token: Long) {
+    synchronized(lock) {
+      val turn = turns.active(token)?.takeIf { it.newChat } ?: return
+      turn.creatingId = id
       refresh()
     }
   }
@@ -516,14 +543,17 @@ class AssistantRuntime @Inject constructor(
 
   /** Le domande ancora in attesa tornano nel campo alla pressione di Ferma. */
   fun takeWaiting(): List<QueuedRequest> = synchronized(lock) {
-    turns.pending(appKey).also { list ->
+    (listOfNotNull(liveTrackFlow.value.starting) + turns.pending(appKey)).also {
       turns.clearWaiting(appKey)
       refresh()
     }
   }
 
   fun unqueue(token: Long): Boolean = synchronized(lock) {
-    turns.remove(appKey, token).also { refresh() }
+    if (liveTrackFlow.value.starting?.token == token) {
+      cancelConversation(appKey, clearQueue = false)
+      true
+    } else turns.remove(appKey, token).also { refresh() }
   }
 
   fun cancel() = stop(Surface.APP)
@@ -553,12 +583,19 @@ class AssistantRuntime @Inject constructor(
       (listOfNotNull(voiceJob) + turns.keys.mapNotNull { turns.visible(it)?.job }).also { cancelAll() }
     }
     jobs.forEach { it.join() }
+    synchronized(lock) {
+      turns.newChats().filter { it.failed }.forEach { replies.open(it.key) }
+      turns.clearUnsent()
+      refresh()
+    }
   }
 
-  fun cancelConversation(id: Long) {
+  fun cancelConversation(id: Long) = cancelConversation(id, clearQueue = true)
+
+  private fun cancelConversation(id: Long, clearQueue: Boolean) {
     val job = synchronized(lock) {
       val turn = turns.visible(id)
-      val job = turns.stop(id)
+      val job = turns.stop(id, clearQueue)
       if (turn != null && turn.token == spokenToken) {
         spokenState.value = turn.state
         spokenConfirmation.value = null
@@ -597,12 +634,24 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
+  /** Il motore usa -1 se non ha salvato il turno. Per gli avvisi serve la chiave della sua pagina. */
+  internal suspend fun deliverResult(turn: QueuedRequest, result: ExecutionResult) {
+    if (result.cancelled) return
+    val addressed = if (result.conversationId <= 0 && result.failure != null &&
+      turn.request.surface == Surface.APP && !turn.request.temporary && !turn.request.locked) {
+      val key = synchronized(lock) { turns.failedKey(turn.token) } ?: return
+      result.copy(conversationId = key)
+    } else result
+    if (notifyResult(turn.request, addressed)) notifications.showResult(addressed)
+  }
+
   internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult): Boolean {
     val id = result.conversationId
     if (result.cancelled) return false
-    if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || id <= 0 || request.temporary) return !appInForeground
-    if (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id)) return !appInForeground
+    if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || request.temporary) return !appInForeground
+    if (id > 0 && (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id))) return !appInForeground
     return synchronized(lock) {
+      if (id <= 0 && turns.failed(id)?.request !== request) return false
       replies.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
         try {
           notifications.showResult(result)
@@ -911,6 +960,9 @@ data class LiveTrack(
   val queued: List<QueuedRequest> = emptyList(),
   val queuedStart: Long? = null,
   val token: Long? = null,
+  val pageKey: Long? = app,
+  val newChats: List<NewChat> = emptyList(),
+  val starting: QueuedRequest? = null,
 )
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */

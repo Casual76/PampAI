@@ -82,7 +82,7 @@ class AssistantForegroundService : Service() {
         try {
           kotlinx.coroutines.withContext(Dispatchers.Default) {
             val result = runtime.withTurn(queued) { lazyEngine.get().execute(queued.request, queued.token) }
-            if (!result.cancelled && runtime.notifyResult(queued.request, result)) notifications.showResult(result)
+            runtime.deliverResult(queued, result)
           }
         } finally {
           runtime.releaseUnattached(queued.token)

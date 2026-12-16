@@ -81,6 +81,7 @@ internal class HistoryHarness(
   attachmentReader: AttachmentReader = mockk(relaxed = true),
   transports: List<ReadyProvider>? = null,
   budgetClock: () -> Long = System::currentTimeMillis,
+  liveRuntime: AssistantRuntime? = null,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
@@ -118,14 +119,15 @@ internal class HistoryHarness(
     coEvery { appSettings.current() } answers { pampai }
     every { appSettings.settings } answers { MutableStateFlow(pampai) }
     val gate = PampaiConfirmationGate(AiConfirmationGate(), appSettings)
-    val runtime = mockk<AssistantRuntime>(relaxed = true)
-    val selection = mockk<ModelSelection>(relaxed = true)
-    every { selection.state } returns MutableStateFlow(ModelPickerState())
-    every { runtime.modelSelection } returns selection
-    every { runtime.attach(any(), any()) } returns true
-    every { runtime.publish(any(), any()) } answers { published += secondArg<AssistantState>(); true }
-    coEvery { runtime.preflight(any()) } returns Unit
-    every { runtime.scope } returns scope
+    val runtime = liveRuntime ?: mockk<AssistantRuntime>(relaxed = true).also { rt ->
+      val selection = mockk<ModelSelection>(relaxed = true)
+      every { selection.state } returns MutableStateFlow(ModelPickerState())
+      every { rt.modelSelection } returns selection
+      every { rt.attach(any(), any()) } returns true
+      every { rt.publish(any(), any()) } answers { published += secondArg<AssistantState>(); true }
+      coEvery { rt.preflight(any()) } returns Unit
+      every { rt.scope } returns scope
+    }
     val settingsStore = mockk<AiSettingsStore>()
     coEvery { settingsStore.current() } answers { ai }
     coEvery { remote.stopMessage() } returns null

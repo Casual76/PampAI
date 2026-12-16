@@ -9,11 +9,18 @@ import kotlinx.coroutines.Job
 /** Una domanda ammessa, anche prima che il servizio la raccolga. */
 class QueuedRequest(val request: AssistantRequest, val token: Long)
 
+/** Solo in memoria. L'id in preparazione serve a evitare due righe alla prima emissione di Room. */
+data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null)
+
 /** Tutte le operazioni avvengono sotto il lock del runtime. Chiavi negative per chat ancora senza id Room. */
-internal class TurnQueue {
+internal class TurnQueue(private val newKey: () -> Long) {
   class Turn(var key: Long, var queued: QueuedRequest) {
+    var originalKey = key
+    var creatingId: Long? = null
     val request get() = queued.request
     val token get() = queued.token
+    val newChat get() = key < 0 && request.surface == Surface.APP && !request.temporary && !request.locked
+    val preview = request.question.take(80).replace('\n', ' ').trim()
     // L'ascolto non occupa posti. Dopo la trascrizione la domanda dell'app è un turno della sua chat.
     val reserved = request.surface == Surface.SESSION
     var taken = false
@@ -31,6 +38,32 @@ internal class TurnQueue {
   private val waiting = mutableListOf<Turn>()
   private val running = linkedMapOf<Long, Turn>()
   private val finished = linkedMapOf<Long, Turn>()
+  // Le bozze da restituire non sono risposte recenti: non espellerle al tredicesimo turno.
+  private val unsent = linkedMapOf<Long, Turn>()
+
+  fun newChats(): List<NewChat> = (unsent.values.asSequence() + running.values + waiting)
+    .filter { it.newChat && !it.stopped && !it.discarded }
+    .distinctBy { it.key }.sortedByDescending { it.token }
+    .map { NewChat(it.key, it.preview, it.key in unsent, it.creatingId) }.toList()
+
+  /** Anche un tocco già in consegna quando arriva l'id deve raggiungere la stessa chat. */
+  fun resolve(key: Long): Long? {
+    if (key >= 0 || key in unsent || waiting.any { it.newChat && it.key == key }) return key
+    return (running.values.asSequence() + finished.values)
+      .firstOrNull { it.originalKey == key && (it.newChat || it.key > 0) && !it.stopped && !it.discarded }?.key
+  }
+
+  fun failedKey(token: Long) = unsent.values.firstOrNull { it.token == token }?.key
+  fun failed(key: Long) = unsent[key]?.queued
+
+  fun recover(key: Long): QueuedRequest? {
+    val turn = unsent.remove(key) ?: return null
+    val draft = turn.queued
+    rememberResult(turn)
+    return draft
+  }
+
+  fun clearUnsent() = unsent.clear()
 
   val count get() = running.size
   private val full get() = running.values.count { !it.reserved } >= 3
@@ -62,7 +95,7 @@ internal class TurnQueue {
     ?.also { it.taken = true }?.queued
 
   fun active(token: Long): Turn? = running[token]?.takeUnless { it.stopped }
-  fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key } ?: finished[key]
+  fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key } ?: unsent[key] ?: finished[key]
   fun pending(key: Long) = waiting.filter { it.key == key }.map { it.queued }
   fun clearWaiting(key: Long) { waiting.removeAll { it.key == key } }
   fun remove(key: Long, token: Long): Boolean =
@@ -88,13 +121,25 @@ internal class TurnQueue {
     running.remove(turn.token)
     turn.job = null
     turn.confirmation = null
-    // La cronologia resta in Room. Non trattenere allegati o risposte di chat senza limite.
-    if (!turn.state.isBusy && !turn.discarded) {
-      turn.queued = QueuedRequest(turn.request.copy(attachments = emptyList()), turn.token)
-      finished[turn.key] = turn
-      if (finished.size > 12) finished.remove(finished.keys.first())
+    if (turn.newChat && !turn.discarded && turn.state is AssistantState.Failed) {
+      turn.creatingId = null
+      unsent[turn.key] = turn
+      // La prima non è partita. Le domande successive restano insieme, senza sovrascrivere la bozza.
+      val following = waiting.filter { it.key == turn.key }
+      if (following.isNotEmpty()) {
+        val next = newKey()
+        following.forEach { it.key = next; it.originalKey = next }
+      }
+    } else if (!turn.state.isBusy && !turn.discarded) {
+      rememberResult(turn)
     }
     promote()
+  }
+
+  private fun rememberResult(turn: Turn) {
+    turn.queued = QueuedRequest(turn.request.copy(attachments = emptyList()), turn.token)
+    finished[turn.key] = turn
+    if (finished.size > 12) finished.remove(finished.keys.first())
   }
 
   fun reset(key: Long) { finished.remove(key) }
@@ -104,8 +149,8 @@ internal class TurnQueue {
     running.values.firstOrNull { it.key == key }?.discarded = true
   }
 
-  fun stop(key: Long): Job? {
-    waiting.removeAll { it.key == key }
+  fun stop(key: Long, clearQueue: Boolean = true): Job? {
+    if (clearQueue) clearWaiting(key)
     reset(key)
     val turn = running.values.firstOrNull { it.key == key } ?: return null
     turn.stopped = true

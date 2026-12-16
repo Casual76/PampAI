@@ -618,14 +618,16 @@ class AssistantEngine @Inject constructor(
         },
         temporary = request.temporary,
       )
-    run.savedConversationId = conversationId
+    if (request.conversationId == null) runtime.preparingConversation(conversationId, token)
+    else run.savedConversationId = conversationId
     turnContexts.update { it - conversationId }
     // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
     val sessionGeneration = generationOf(conversationId)
     run.sessionGeneration = sessionGeneration
     request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
-    runtime.setActiveConversation(conversationId, request.surface, token)
     val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now)
+    run.savedConversationId = conversationId
+    runtime.setActiveConversation(conversationId, request.surface, token)
     // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
     // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
     val editedShared = anchor is Anchor.Edit && (

@@ -22,6 +22,9 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.voice.DualSttEngine
 import dev.pampa.pampai.core.assistant.voice.SttResult
 import dev.pampa.pampai.core.assistant.voice.SttSource
@@ -70,6 +73,7 @@ class ParallelRuntimeTest {
   private val speaker = mockk<dev.pampa.pampai.core.assistant.voice.AriaSpeaker>(relaxed = true) {
     every { speaking } returns MutableStateFlow(false)
   }
+  private val budgets = mockk<RuntimeBudgetCoordinator>(relaxed = true)
   private val runtime = AssistantRuntime(
     context = context,
     settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings(speakReplies = true)) },
@@ -80,7 +84,7 @@ class ParallelRuntimeTest {
     stt = stt,
     speaker = speaker,
     usage = mockk(relaxed = true),
-    budgets = mockk(relaxed = true),
+    budgets = budgets,
     notifications = notifications,
     voiceConfirmation = dev.pampa.pampai.core.assistant.voice.VoiceConfirmation(stt, speaker),
   )
@@ -218,6 +222,125 @@ class ParallelRuntimeTest {
     runtime.detach(job)
     assertNull(runtime.activeConversationId.value)
     assertEquals("poi", next(11).first.request.question)
+  }
+
+  private fun fourth(request: AssistantRequest): Pair<Long, Job> {
+    val jobs = (1L..3L).map { send(it); next(it).second }
+    runtime.selectConversation(null)
+    runtime.submit(request)
+    val key = runtime.liveTrack.value.newChats.single().key
+    runtime.selectConversation(2)
+    assertTrue(runtime.liveTrack.value.queued.isEmpty())
+    return key to jobs.first()
+  }
+
+  @Test fun twoNewChatsThenStopAll() {
+    val request = AssistantRequest(null, "uguali", AskMode.TEXT)
+    val (first, job) = fourth(request)
+    runtime.selectConversation(null)
+    runtime.submit(request)
+    val second = runtime.liveTrack.value.newChats.single { it.key != first }.key
+    val token = runtime.liveTrack.value.queued.single().token
+    runtime.selectConversation(first)
+    assertTrue(runtime.liveTrack.value.queued.single().token != token)
+    runtime.selectConversation(second)
+    assertEquals(token, runtime.liveTrack.value.queued.single().token)
+    runtime.cancelAll()
+    runtime.detach(job)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertNull(runtime.takePendingRequest())
+    assertNull(runtime.resolveChat(first))
+    assertNull(runtime.resolveChat(second))
+  }
+
+  @Test fun removeDuringPreflightRestoresQuestion() {
+    val (key, first) = fourth(AssistantRequest(null, "quarta", AskMode.TEXT))
+    runtime.detach(first)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    runtime.attach(turn.token, job)
+    runtime.selectConversation(key)
+    assertEquals(turn, runtime.liveTrack.value.starting)
+    assertTrue(runtime.unqueue(turn.token))
+    assertTrue(job.isCancelled)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertFalse(runtime.publish(turn.token, done))
+    runtime.detach(job)
+  }
+
+  @Test fun promotedDraftBindsWithoutStealingFocus() = runBlocking {
+    val (key, job) = fourth(AssistantRequest(null, "quarta", AskMode.TEXT))
+    runtime.detach(job)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val active = Job()
+    runtime.attach(turn.token, active)
+    assertEquals(key, runtime.liveTrack.value.newChats.single().key)
+    runtime.preparingConversation(99, turn.token)
+    assertEquals(99L, runtime.liveTrack.value.newChats.single().creatingId)
+    runtime.setActiveConversation(99, Surface.APP, turn.token)
+    assertEquals(2L, runtime.activeConversationId.value)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    runtime.publish(turn.token, done)
+    runtime.detach(active)
+    runtime.appInForeground = true
+    coEvery { repository.conversation(99) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(99) } returns false
+    runtime.deliverResult(turn, ExecutionResult(99, "quarta", "risposta", null, false))
+    assertEquals(setOf(99L), runtime.replies.unread.value)
+    runtime.selectConversation(key)
+    assertEquals(99L, runtime.activeConversationId.value)
+    assertTrue(runtime.replies.unread.value.isEmpty())
+  }
+
+  @Test fun openedDraftFollowsItsFirstMessage() {
+    val (key, job) = fourth(AssistantRequest(null, "quarta", AskMode.TEXT))
+    runtime.selectConversation(key)
+    runtime.detach(job)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    runtime.setActiveConversation(44, Surface.APP, turn.token)
+    assertEquals(44L, runtime.activeConversationId.value)
+    assertEquals(turn.token, runtime.liveTrack.value.token)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+  }
+
+  @Test fun failedDraftHasNoticeAndFile() = failDraft(true)
+  @Test fun failedDraftPostsAddressedResult() = failDraft(false)
+
+  private fun failDraft(foreground: Boolean) = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val h = HistoryHarness(context, db, runtime.scope, liveRuntime = runtime)
+      coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } coAnswers { thirdArg<suspend () -> Unit>()() }
+      val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
+      val request = AssistantRequest(null, "foto", AskMode.TEXT, listOf(photo), source = "share")
+      every { selection.accepts(any(), true) } returns true
+      runtime.preflight(request)
+      val (key, job) = fourth(request)
+      runtime.appInForeground = foreground
+      runtime.chatVisible = true
+      every { selection.accepts(any(), true) } returns false
+      runtime.detach(job)
+      val turn = checkNotNull(runtime.takePendingRequest())
+      val result = runtime.withTurn(turn) { h.engine.execute(turn.request, turn.token) }
+      assertTrue(result.failure != null && result.conversationId < 0)
+      assertTrue(db.conversations().abandonedDraftIds().isEmpty())
+      assertNull(h.conversations.latest())
+      runtime.deliverResult(turn, result)
+      assertEquals(NewChat(key, "foto", failed = true), runtime.liveTrack.value.newChats.single())
+      if (foreground) {
+        assertEquals(ReplyBatch(listOf(key), setOf(key)), withTimeout(3_000) { runtime.replies.notices.first() })
+        coVerify(exactly = 0) { notifications.showResult(any()) }
+      } else coVerify(exactly = 1) { notifications.showResult(result.copy(conversationId = key)) }
+      assertNull(runtime.recoverUnsent(key))
+      runtime.selectConversation(key)
+      val draft = checkNotNull(runtime.recoverUnsent(key))
+      assertEquals("foto", draft.request.question)
+      assertEquals(photo, draft.request.attachments.single())
+      assertEquals("share", draft.request.source)
+      assertNull(runtime.recoverUnsent(key))
+      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+      assertTrue(runtime.replies.unread.value.isEmpty())
+    } finally { db.close() }
   }
 
   @Test fun sessionGenerationIgnoresChatSubmissions() {
