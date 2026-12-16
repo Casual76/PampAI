@@ -23,6 +23,9 @@ import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.voice.DualSttEngine
+import dev.pampa.pampai.core.assistant.voice.SttResult
+import dev.pampa.pampai.core.assistant.voice.SttSource
+import io.mockk.verify
 import dev.pampa.pampai.core.assistant.voice.SttState
 import io.mockk.coEvery
 import io.mockk.every
@@ -39,6 +42,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.fail
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -68,7 +72,7 @@ class ParallelRuntimeTest {
   }
   private val runtime = AssistantRuntime(
     context = context,
-    settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings()) },
+    settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings(speakReplies = true)) },
     modelSelection = selection,
     keyStore = mockk(relaxed = true),
     gate = confirmations,
@@ -277,13 +281,16 @@ class ParallelRuntimeTest {
     assertTrue(runtime.replies.unread.value.isEmpty())
   }
 
-  @Test fun leavingDuringBatchPostsSystemResult() = runBlocking {
+  @Test fun leavingDuringBatchPostsSystemResult() {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
     runtime.appInForeground = true
     val result = ExecutionResult(9, "test", "risposta", null, false)
-    assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result))
-    runtime.appInForeground = false
+    // Impedisci il prelievo del lotto finché l'app non è uscita, anche se il thread si ferma.
+    synchronized(runtime.replies) {
+      runBlocking { assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result)) }
+      runtime.appInForeground = false
+    }
     coVerify(timeout = 3_000, exactly = 1) { notifications.showResult(result) }
   }
 
@@ -295,6 +302,95 @@ class ParallelRuntimeTest {
     assertTrue(runtime.submitIfCurrent(popup, runtime.sessionGeneration, replaceBusy = false))
     next(2)
     assertTrue(app.second.isActive)
+  }
+
+  private val done = AssistantState.Done("prova", "Finito.", emptyList(),
+    dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, AskMode.VOICE, null, emptyList(), 100)
+
+  @Test fun writtenQuestionStopsOwnReading() = checkReading(Surface.APP)
+  @Test fun popupTextStopsOwnReading() = checkReading(Surface.SESSION)
+
+  private fun checkReading(surface: Surface) {
+    runtime.submit(AssistantRequest(null, "prova", AskMode.VOICE, surface = surface))
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    runtime.attach(turn.token, job)
+    runtime.setActiveConversation(11, surface, turn.token)
+    runtime.publish(turn.token, done)
+    runtime.detach(job)
+    verify(timeout = 5_000) { speaker.speakNewSentences("Finito.", true, any()) }
+    io.mockk.clearMocks(speaker, answers = false)
+    send(12)
+    verify(exactly = 0) { speaker.stop() }
+    send(11, surface = surface)
+    verify(exactly = 1) { speaker.stop() }
+  }
+
+  @Test fun emptyDictationRestoresVoice() = runBlocking {
+    send(1, mode = AskMode.VOICE)
+    val turn = next(1)
+    coEvery { stt.listen(any(), any(), any(), any()) } returns null
+    assertTrue(runtime.startDictation(onResult = { fail() }))
+    withTimeout(5_000) { runtime.sessionState.first { it == AssistantState.Idle } }
+    runtime.publish(turn.first.token, done)
+    verify(timeout = 5_000) { speaker.speakNewSentences("Finito.", true, any()) }
+  }
+
+  @Test fun lateSpeechDoesNotBlockPopup() = runBlocking {
+    val heard = CompletableDeferred<SttResult>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { heard.await() }
+    runtime.startListening(7)
+    assertTrue(runtime.sessionBusy)
+    runtime.selectConversation(null)
+    heard.complete(SttResult("prova", SttSource.SYSTEM, 1.0))
+    withTimeout(3_000) { while (runtime.sessionBusy) delay(5) }
+    assertNull(runtime.takePendingRequest())
+    send(8, surface = Surface.SESSION)
+    next(8)
+    Unit
+  }
+
+  @Test fun deleteStopsOnlyItsMicrophone() = checkDelete(all = false)
+  @Test fun deleteAllStopsMicrophone() = checkDelete(all = true)
+
+  private fun checkDelete(all: Boolean) = runBlocking {
+    val open = CompletableDeferred<Unit>()
+    val closed = CompletableDeferred<Unit>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers {
+      open.complete(Unit)
+      try { awaitCancellation() } finally { closed.complete(Unit) }
+    }
+    runtime.startListening(7)
+    withTimeout(3_000) { open.await() }
+    runtime.cancelBeforeDelete(8)
+    assertTrue(runtime.sessionBusy)
+    if (all) runtime.cancelAllBeforeDelete() else runtime.cancelBeforeDelete(7)
+    assertFalse(runtime.sessionBusy)
+    assertEquals(AssistantState.Idle, runtime.state.value)
+    withTimeout(3_000) { closed.await() }
+    verify { stt.stopNow() }
+  }
+
+  @Test fun spokenYesConfirmsOnlyLatestTurn() = runBlocking {
+    val heard = CompletableDeferred<SttResult>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { heard.await() }
+    send(1, mode = AskMode.VOICE)
+    val app = next(1)
+    send(2, surface = Surface.SESSION, mode = AskMode.VOICE)
+    val popup = next(2)
+    withTimeout(5_000) {
+      val first = async { runtime.withTurn(app.first) { confirmations.ask("chiama", "app", null) } }
+      val second = async { runtime.withTurn(popup.first) { confirmations.ask("chiama", "pop-up", null) } }
+      val one = runtime.pendingConfirmation.filterNotNull().first()
+      val two = runtime.sessionConfirmation.filterNotNull().first()
+      assertTrue(one.id != two.id)
+      heard.complete(SttResult("sì", SttSource.SYSTEM, 1.0))
+      assertEquals("CONFIRMED", second.await().name)
+      assertFalse(first.isCompleted)
+      assertEquals(one, runtime.pendingConfirmation.value)
+      runtime.resolveConfirmation(one.id, false)
+      assertEquals("REJECTED", first.await().name)
+    }
   }
 
   @Test fun concurrentVoiceConfirmationsStayPrivate() = runBlocking {

@@ -5,16 +5,21 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.durable.BudgetCap
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
+import dev.pampa.pampai.core.assistant.durable.USER_DAILY_CAP_ID
 import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.json.JsonObjectBuilder
 import org.junit.Assert.*
 import org.junit.Test
@@ -41,6 +46,115 @@ class SharedCooldownTest {
   @Test fun secondRoundUsesBackupService() = exercise(failover = true)
 
   @Test fun secondRoundWaitsThenRetries() = exercise(failover = false, remaining = 1)
+
+  @Test fun imageHelperInheritsChatLimitOnly() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val clock = AtomicLong(System.currentTimeMillis())
+    val calls = AtomicInteger()
+    try {
+      TinyHttpServer().use { server ->
+        server.handle("/chat/completions") { _, response ->
+          calls.incrementAndGet()
+          response.reply(429, "{}", mapOf("Retry-After" to "120"))
+        }
+        val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db, clock::get)
+        val helper = ExactModel(ProviderId.GROQ, "prova:free")
+        val client = ready(server, helper.provider).audited("prova", 2, -1, ModelPolicy(helper)) {}.provider
+        val request = ChatRequest(helper.model, listOf(Message.User("prova")), maxOutputTokens = 40)
+        val first = runCatching { budgets.foreground(null) { client.complete(request) } }.exceptionOrNull()
+        assertTrue(first is dev.antigravity.fluidengine.ai.net.AiError.RateLimited)
+        clock.addAndGet(45_000)
+        suspend fun attempt(purpose: String) = runCatching {
+          budgets.foreground(null, purpose) { budgets.helper(helper) { client.complete(request) } }
+        }.exceptionOrNull()!!
+        assertTrue(attempt("preflight") is ProviderAdmissionDenied)
+        val failure = attempt("chat") as AssistantFailure
+        assertEquals(FailureKind.RATE_LIMITED, failure.kind)
+        assertEquals(75, failure.retryAfterSec)
+        assertEquals(ProviderId.GROQ, failure.provider)
+        assertEquals(1, calls.get())
+        assertEquals(1, db.durable().attempts(0, Long.MAX_VALUE).size)
+      }
+    } finally { db.close() }
+  }
+
+  @Test fun threeResumeOnceWithinDailyCap() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val clock = AtomicLong(System.currentTimeMillis())
+    val ledger = BudgetLedger(db)
+    val calls = AtomicInteger()
+    try {
+      TinyHttpServer().use { server ->
+        server.handle("/chat/completions") { _, response ->
+          calls.incrementAndGet()
+          response.begin(200, mapOf("Content-Type" to "text/event-stream"))
+          response.write("data: {\"choices\":[{\"delta\":{\"content\":\"Riuscita.\"},\"finish_reason\":null}]}\n\n" +
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+        }
+        val h = HistoryHarness(context, db, scope, budgetClock = clock::get,
+          transports = listOf(ready(server, ProviderId.GROQ)))
+        ledger.configure(BudgetCap(USER_DAILY_CAP_ID, false, 0, Long.MAX_VALUE, 3, Long.MAX_VALUE, null))
+        ledger.cooldown("GROQ/configured-account", clock.get() + 1_000, "429")
+        val chats = List(3) { h.newChat() }
+        val jobs = chats.map { id -> async(Dispatchers.IO) {
+          h.engine.execute(AssistantRequest(id, "domanda $id", AskMode.TEXT), id)
+        } }
+        withTimeout(10_000) {
+          while (h.published.filterIsInstance<AssistantState.WaitingRateLimit>().map { it.question }.toSet().size < 3 &&
+            jobs.none { it.isCompleted }) delay(5)
+        }
+        assertEquals(0, calls.get())
+        clock.addAndGet(1_000)
+        val replies = jobs.awaitAll()
+        h.settle()
+        assertEquals(chats.toSet(), replies.map { it.conversationId }.toSet())
+        assertEquals(chats.map { "domanda $it" }.toSet(),
+          h.published.filterIsInstance<AssistantState.WaitingRateLimit>().map { it.question }.toSet())
+        assertEquals(List(3) { "Riuscita." }, replies.map { it.answer })
+        assertNull(h.ask(h.newChat(), "oltre il tetto").answer)
+        h.settle()
+        assertEquals(3, calls.get())
+        val rows = db.durable().attempts(0, Long.MAX_VALUE)
+        assertEquals(3, rows.map { it.executionId }.distinct().size)
+        assertEquals(3L, rows.sumOf { it.chargedRequests })
+      }
+    } finally {
+      scope.cancel()
+      db.close()
+    }
+  }
+
+  @Test fun titleSkipsServiceCoolingDown() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val ledger = BudgetLedger(db)
+    try {
+      TinyHttpServer().use { primary -> TinyHttpServer().use { other ->
+        primary.handle("/chat/completions") { request, response ->
+          if (String(request.body).contains("\"stream\":true")) {
+            runBlocking { ledger.cooldown("GROQ/configured-account", System.currentTimeMillis() + 120_000, "429") }
+            response.begin(200, mapOf("Content-Type" to "text/event-stream"))
+            response.write("data: {\"choices\":[{\"delta\":{\"content\":\"Riuscita.\"},\"finish_reason\":null}]}\n\n" +
+              "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+          } else response.reply(200, """{"choices":[{"message":{"role":"assistant","content":"{\"gruppi\":[]}"},"finish_reason":"stop"}]}""")
+        }
+        other.handle("/chat/completions") { _, response ->
+          response.reply(200, """{"choices":[{"message":{"role":"assistant","content":"Titolo di riserva"},"finish_reason":"stop"}]}""")
+        }
+        val h = HistoryHarness(context, db, scope, transports = listOf(
+          ready(primary, ProviderId.GROQ), ready(other, ProviderId.OPENROUTER)))
+        val result = h.ask(null, "Come funzionano le maree?")
+        h.settle()
+        assertEquals("Riuscita.", result.answer)
+        assertEquals("Titolo di riserva", h.conversations.conversation(result.conversationId)?.title)
+        assertEquals("OPENROUTER", db.durable().attempts(0, Long.MAX_VALUE).single { it.purpose == "title" }.provider)
+      } }
+    } finally { scope.cancel(); db.close() }
+  }
 
   private fun exercise(failover: Boolean, remaining: Int = 75) = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
@@ -117,6 +231,12 @@ class SharedCooldownTest {
         } else if (remaining == 1) {
           assertTrue(h.published.contains(AssistantState.WaitingRateLimit("quanta batteria mi resta?", ProviderId.GROQ, 1)))
           assertEquals("Riprova riuscita.", result.answer)
+          val usage = withTimeout(5_000) {
+            db.usageEvents().observeSince(0).first { rows ->
+              rows.any { it.rateLimited } && rows.count { it.kind == "CHAT" && it.error == null } >= 2
+            }
+          }
+          assertEquals(1, usage.count { it.rateLimited })
           assertEquals(0, backup.get())
         } else {
           assertEquals(FailureKind.RATE_LIMITED, result.failure)

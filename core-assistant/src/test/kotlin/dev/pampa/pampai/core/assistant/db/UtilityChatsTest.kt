@@ -273,11 +273,23 @@ class UtilityChatsTest {
   @Test fun startupDropsOnlyAbandonedDrafts() = runBlocking {
     val empty = chat("domanda abbandonata")
     val pinned = chat("fissata").also { repo.setPinned(it, true) }
+    val temporary = repo.createConversation("temporanea", tick(), temporary = true)
+    val origin = chat("origine")
+    val answer = model(origin, "prova", emptyList()).assistantId
+    val copy = (repo.copyBranch(origin, answer, tick()) as CopyResult.Copied).conversationId
+    val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto.jpg", byteArrayOf(1, 2, 3))
+    val files = chat("solo allegato")
+    val question = repo.startTurn(files, Anchor.Continue, "", AskMode.TEXT, listOf(photo), tick()).questionId
     val active = chat("turno iniziato")
     repo.startTurn(active, Anchor.Continue, "domanda", AskMode.TEXT, emptyList(), tick())
     repo.failStale()
     assertNull(repo.conversation(empty))
     assertNotNull(repo.conversation(pinned))
+    assertTrue(repo.conversation(temporary)!!.temporary)
+    assertEquals(origin, repo.conversation(copy)!!.forkedFromId)
+    assertEquals(2, db.messages().listByConversation(copy).size)
+    assertNotNull(repo.conversation(files))
+    assertEquals("foto.jpg", db.attachments().listByMessage(question).single().name)
     assertEquals(active, repo.latest()?.id)
   }
 
