@@ -1,12 +1,12 @@
 package dev.pampa.pampai.core.assistant.voice
 
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
-import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -18,36 +18,33 @@ import kotlinx.coroutines.launch
  */
 @Singleton
 class VoiceConfirmation @Inject constructor(
-  private val gate: PampaiConfirmationGate,
   private val stt: DualSttEngine,
   private val speaker: AriaSpeaker,
 ) {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private var job: Job? = null
 
-  /** Il cancello di processo è riservato ai turni vocali. I turni di testo hanno cancelli privati. */
-  fun attach() {
+  /** Solo l'ultima domanda a voce conserva il microfono. Le altre hanno ancora i loro tasti. */
+  fun attach(current: StateFlow<PendingConfirmation?>, resolve: (Long, Boolean) -> Unit) {
     scope.launch {
-      gate.current.collect { pending ->
-        job?.cancel()
-        job = null
-        if (pending != null) job = scope.launch { ask(pending) }
+      current.collectLatest { pending ->
+        if (pending != null) ask(pending, current, resolve)
       }
     }
   }
 
-  private suspend fun ask(pending: PendingConfirmation) {
+  private suspend fun ask(pending: PendingConfirmation, current: StateFlow<PendingConfirmation?>, resolve: (Long, Boolean) -> Unit) {
     speaker.speakNow("${pending.title.trimEnd('?', '.')}. Confermo?")
     // Il telefono legge la frase: si aspetta che finisca prima di aprire il microfono, o si ascolta se stesso.
     delay(600)
     while (speaker.speaking.value) delay(100)
     repeat(2) { attempt ->
-      if (gate.current.value?.id != pending.id) return
+      if (current.value?.id != pending.id) return
       val heard = runCatching { stt.listen(initialSilenceMillis = 5_000, maxDurationMillis = 6_000) }.getOrNull()?.text ?: return
+      if (current.value?.id != pending.id) return
       when (YesNo.parse(heard)) {
-        true -> { gate.resolve(pending.id, true); return }
-        false -> { gate.resolve(pending.id, false); return }
+        true -> { resolve(pending.id, true); return }
+        false -> { resolve(pending.id, false); return }
         null -> if (attempt == 0) {
           speaker.speakNow("Sì o no?")
           delay(600)

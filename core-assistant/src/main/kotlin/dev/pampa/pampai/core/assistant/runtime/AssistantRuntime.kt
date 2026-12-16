@@ -214,6 +214,8 @@ class AssistantRuntime @Inject constructor(
   val sessionAttempt: StateFlow<ModelPolicy?> = popupModel
   val sessionState: StateFlow<AssistantState> = sessionFlow
   private val spokenState = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  private val spokenConfirmation = MutableStateFlow<PendingConfirmation?>(null)
+  private var spokenToken = -1L
   private val activeCount = MutableStateFlow(0)
   val runningCount: StateFlow<Int> = activeCount
   val replies = ReplyInbox(scope) { appInForeground }
@@ -249,6 +251,10 @@ class AssistantRuntime @Inject constructor(
   }
 
   private fun listen(surface: Surface, id: Long?): Long {
+    // Un nuovo ascolto prende il microfono. I turni precedenti continuano con i tasti della loro chat.
+    spokenToken = -1L
+    spokenConfirmation.value = null
+    spokenState.value = AssistantState.Listening(0L)
     bump(surface)
     if (id != null) {
       if (surface == Surface.SESSION) sessionKey = id else appKey = id
@@ -299,7 +305,7 @@ class AssistantRuntime @Inject constructor(
           .forEach { modelSelection.forget(it) }
       }
     }
-    voiceConfirmation.attach()
+    voiceConfirmation.attach(spokenConfirmation, ::resolveConfirmation)
     // La lettura ad alta voce: frase per frase mentre la risposta scorre, per le domande a voce.
     scope.launch {
       var reading = false
@@ -378,7 +384,12 @@ class AssistantRuntime @Inject constructor(
       val made = TurnQueue.Turn(target, item)
       turns.offer(made)
       if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle
-      if (request.mode == AskMode.VOICE) liveOwnerFlow.value = LiveOwner(surface, request.conversationId)
+      if (request.mode == AskMode.VOICE) {
+        spokenToken = item.token
+        spokenConfirmation.value = null
+        spokenState.value = made.state
+        liveOwnerFlow.value = LiveOwner(surface, request.conversationId)
+      }
       refresh()
       made
     }
@@ -410,7 +421,7 @@ class AssistantRuntime @Inject constructor(
     } else {
       val turn = turns.active(token) ?: return false
       turn.state = state
-      if (turn.request.mode == AskMode.VOICE) spokenState.value = state
+      if (token == spokenToken) spokenState.value = state
     }
     refresh()
     true
@@ -512,7 +523,10 @@ class AssistantRuntime @Inject constructor(
     val job = synchronized(lock) {
       val turn = turns.visible(id)
       val job = turns.stop(id)
-      if (turn?.request?.mode == AskMode.VOICE) spokenState.value = turn.state
+      if (turn != null && turn.token == spokenToken) {
+        spokenState.value = turn.state
+        spokenConfirmation.value = null
+      }
       refresh()
       job
     }
@@ -568,9 +582,9 @@ class AssistantRuntime @Inject constructor(
   private var confirmationId = 0L
   private val answers = mutableMapOf<Long, (Boolean) -> Unit>()
 
-  /** Gli id dei cancelli Fluid sono locali. La UI riceve un id di processo che non può confermare un altro turno. */
+  /** Gli id dei cancelli Fluid sono locali. UI e voce usano lo stesso id univoco di processo. */
   internal suspend fun <T> withTurn(turn: QueuedRequest, block: suspend () -> T): T {
-    val local = gate.forTurn(turn.request.mode == AskMode.VOICE)
+    val local = gate.forTurn()
     return kotlinx.coroutines.withContext(local) {
       val observer = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
         var shown: Long? = null
@@ -585,11 +599,15 @@ class AssistantRuntime @Inject constructor(
                 answers[id] = { yes -> local.gate.resolve(it.id, yes) }
                 it.copy(id = id)
               }
+              if (turn.token == spokenToken) spokenConfirmation.value = owner.confirmation
               refresh()
             }
           }
         } finally {
-          synchronized(lock) { shown?.let(answers::remove) }
+          synchronized(lock) {
+            shown?.let(answers::remove)
+            if (turn.token == spokenToken) spokenConfirmation.value = null
+          }
         }
       }
       try { block() } finally { observer.cancel() }
@@ -627,7 +645,7 @@ class AssistantRuntime @Inject constructor(
     var previous: Job? = null
     var token = 0L
     val job = synchronized(lock) {
-      if (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice())) return
+      if (surface == Surface.SESSION && (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice()))) return
       previous = voiceJob
       token = listen(surface, conversationId)
       scope.launch(start = CoroutineStart.LAZY) {
@@ -753,7 +771,7 @@ class AssistantRuntime @Inject constructor(
     var previous: Job? = null
     var token = 0L
     val job = synchronized(lock) {
-      if (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice())) return false
+      if (surface == Surface.SESSION && (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice()))) return false
       previous = voiceJob
       token = listen(surface, key(surface).takeIf { it > 0 })
       scope.launch(start = CoroutineStart.LAZY) {

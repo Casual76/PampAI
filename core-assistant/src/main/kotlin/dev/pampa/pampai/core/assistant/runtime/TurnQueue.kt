@@ -1,6 +1,5 @@
 package dev.pampa.pampai.core.assistant.runtime
 
-import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -15,7 +14,8 @@ internal class TurnQueue {
   class Turn(var key: Long, var queued: QueuedRequest) {
     val request get() = queued.request
     val token get() = queued.token
-    val reserved = request.surface == Surface.SESSION || request.mode == AskMode.VOICE
+    // L'ascolto non occupa posti. Dopo la trascrizione la domanda dell'app è un turno della sua chat.
+    val reserved = request.surface == Surface.SESSION
     var taken = false
     var job: Job? = null
     var stopped = false
@@ -33,7 +33,7 @@ internal class TurnQueue {
   private val finished = linkedMapOf<Long, Turn>()
 
   val count get() = running.size
-  val full get() = running.values.count { !it.reserved } >= 3
+  private val full get() = running.values.count { !it.reserved } >= 3
   val reservedBusy get() = running.values.any { it.reserved && !it.stopped }
   val keys get() = (running.values + waiting).mapTo(mutableSetOf()) { it.key }
 

@@ -461,15 +461,17 @@ class ParallelRuntimeTest {
     assertEquals("chat 2", (runtime.state.value as AssistantState.Working).question)
   }
 
-  @Test fun popupAndVoiceHaveAnExtraSlot() {
-    (1L..3L).forEach { send(it); next(it) }
-    send(4)
+  @Test fun transcribedQuestionUsesAChatSlot() {
+    send(1)
+    val app = next(1)
+    (2L..3L).forEach { send(it); next(it) }
     send(5, surface = Surface.SESSION)
     val popup = next(5)
     send(6, mode = AskMode.VOICE)
     assertNull(runtime.takePendingRequest())
-    runtime.detach(popup.second)
+    runtime.detach(app.second)
     next(6)
+    assertTrue(popup.second.isActive)
     assertNull(runtime.takePendingRequest())
   }
 

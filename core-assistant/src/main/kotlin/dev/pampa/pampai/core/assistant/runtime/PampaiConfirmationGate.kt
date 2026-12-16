@@ -11,7 +11,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 
-/** Un cancello per turno di testo. Quello condiviso con VoiceConfirmation resta riservato alla voce. */
+/** Anche i turni vocali possono sovrapporsi. Ciascuno mostra solo le proprie conferme. */
 internal class TurnGate(val gate: AiConfirmationGate) : AbstractCoroutineContextElement(Key) {
   companion object Key : CoroutineContext.Key<TurnGate>
 }
@@ -38,11 +38,9 @@ class PampaiConfirmationGate @Inject constructor(
     return (currentCoroutineContext()[TurnGate]?.gate ?: gate).ask(title, detail)
   }
 
-  internal fun forTurn(voice: Boolean) = TurnGate(if (voice) gate else AiConfirmationGate(gate.timeoutMillis))
+  internal fun forTurn() = TurnGate(AiConfirmationGate(gate.timeoutMillis))
 
   fun resolve(id: Long, confirmed: Boolean) = gate.resolve(id, confirmed)
-
-  fun cancel() = gate.cancel()
 
   companion object {
     /** I tool che non si possono mai mettere fra le azioni fidate. */
