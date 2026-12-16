@@ -3,7 +3,10 @@ package dev.pampa.pampai.feature.assistant.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.pampa.pampai.core.assistant.assist.transcribe.BillingSelection
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiModelStyles
@@ -76,6 +79,7 @@ class AssistantSettingsViewModel @Inject constructor(
   private val remoteCatalogs: RemoteCatalogs,
   private val engineStore: EngineSettingsStore,
   private val modelApprovals: dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeModelApprovals? = null,
+  private val billing: TranscriptionBilling? = null,
 ) : ViewModel() {
 
   private val core = combine(settingsStore.settings, keyStore.states, catalogs.catalogues, verifier.keyInfo) { settings, keys, catalogues, info ->
@@ -125,6 +129,7 @@ class AssistantSettingsViewModel @Inject constructor(
       if (!key.isNullOrBlank()) keyStore.set(provider, key)
       before
     }
+    if (!key.isNullOrBlank() && AiKeyBilling.applies(provider)) billing?.current(provider)
     val wasVerified = statesBefore[provider]?.verified == true
     val verifiedBefore = statesBefore.filterValues { it.verified }.keys
     val result = verifier.verify(provider)
@@ -193,6 +198,10 @@ class AssistantSettingsViewModel @Inject constructor(
   fun removeKey(provider: ProviderId) = viewModelScope.launch {
     KeyStoreWriteLock.mutex.withLock { keyStore.set(provider, null) }
   }
+
+  suspend fun billingFor(id: ProviderId) = billing?.current(id)
+
+  suspend fun setBilling(shown: BillingSelection, answer: AiKeyBilling) = billing?.set(shown, answer) == true
 
   fun setChatOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setChatOrder(order) }
   fun setSttOrder(order: List<ProviderId>) = viewModelScope.launch { settingsStore.setSttOrder(order) }

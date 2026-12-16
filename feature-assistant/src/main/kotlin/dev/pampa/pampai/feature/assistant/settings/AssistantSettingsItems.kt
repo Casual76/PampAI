@@ -164,6 +164,8 @@ internal fun LazyListScope.assistantSettingsItems(
     parts = parts, glass = true, keyPrefix = "aria", brands = brands,
   )
   when (page) {
+    SettingsPage.TRANSCRIPTION -> transcriptionItems(state, viewModel, brands)
+    SettingsPage.KEYS -> billingItems(state, viewModel)
     SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
       FluidListGroup(glass = true) {
         FluidListRow("Nessuna richiesta recente", "Qui vedrai le richieste di questa sessione. Per lo storico apri «Consumi».")
