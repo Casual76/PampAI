@@ -603,11 +603,10 @@ class AssistantRuntime @Inject constructor(
    */
   fun startListening(conversationId: Long?, surface: Surface = Surface.APP, attachments: List<PendingAttachment> = emptyList(), temporary: Boolean = false, locked: Boolean = false, modelPolicy: ModelPolicy? = null, source: String = "app") {
     val selectedPolicy = modelPolicy ?: modelSelection.state.value.selected(conversationId)
-    if (synchronized(lock) { sessionBusy && !voiceState.isVoice() }) return
-    speaker.stop()
     var previous: Job? = null
     var token = 0L
     val job = synchronized(lock) {
+      if (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice())) return
       previous = voiceJob
       token = listen(surface, conversationId)
       scope.launch(start = CoroutineStart.LAZY) {
@@ -680,6 +679,7 @@ class AssistantRuntime @Inject constructor(
         }
       }.also { voiceJob = it }
     }
+    speaker.stop()
     job.start()
   }
 

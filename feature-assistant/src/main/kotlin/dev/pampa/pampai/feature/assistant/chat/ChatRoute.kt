@@ -876,9 +876,10 @@ private fun rememberLocked(): Boolean {
   val context = LocalContext.current
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   val keyguard = remember(context) { context.getSystemService(android.app.KeyguardManager::class.java) }
-  var locked by remember(context) { mutableStateOf(keyguard?.isDeviceLocked == true) }
+  fun lockedNow() = keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true
+  var locked by remember(context) { mutableStateOf(lockedNow()) }
   androidx.compose.runtime.DisposableEffect(lifecycle, keyguard) {
-    val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> locked = keyguard?.isDeviceLocked == true }
+    val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> locked = lockedNow() }
     lifecycle.addObserver(observer)
     onDispose { lifecycle.removeObserver(observer) }
   }

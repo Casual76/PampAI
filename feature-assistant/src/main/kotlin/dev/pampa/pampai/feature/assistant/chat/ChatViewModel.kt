@@ -632,7 +632,7 @@ class ChatViewModel @Inject constructor(
   val speaking = runtime.speaking
 
   /** I fatti della domanda in corso (attese dell'engine, conferme, strumenti), per il riprovo da solo. */
-  private val facts = LiveQuestionFacts()
+  private val turnFacts = linkedMapOf<Long?, LiveQuestionFacts>()
 
   /** Quanto dura un secondo del conto del riprovo: le prove lo accorciano. */
   internal var autoRetryPause: suspend (Long) -> Unit = { delay(it) }
@@ -664,7 +664,7 @@ class ChatViewModel @Inject constructor(
    * servizi gia' al limite per la domanda ([limitedFor]: la stessa frase della bolla), poi il riprovo da solo
    * ([considerAutoRetry]). Una coroutine sola, cosi' l'ordine resta quello di prima: la frase dell'errore, poi il conto.
    */
-  private fun onLiveFailed(failed: AssistantState.Failed) {
+  private fun onLiveFailed(failed: AssistantState.Failed, facts: LiveQuestionFacts) {
     val conversationId = runtime.activeConversationId.value
     val waits = facts.engineWaits
     val asked = facts.confirmationAsked
@@ -970,11 +970,13 @@ class ChatViewModel @Inject constructor(
     viewModelScope.launch {
       val finished = runtime.state.filter { it is AssistantState.Done || it is AssistantState.Failed || it is AssistantState.Cancelled }
         .map { System.nanoTime() }.onStart { emit(0L) }
+      var measuredFor: Long? = null
       val chosen = runtime.activeConversationId.flatMapLatest { id -> runtime.modelSelection.state.map { it.selected(id) }.distinctUntilChanged() }
       combine(runtime.activeConversationId, pendingAttachments, chosen, finished) { id, pending, _, _ -> id to pending }
         .collectLatest { (id, pending) ->
-          // Un conto superato da uno nuovo si ferma senza scrivere niente: l'anello non passa per il vuoto.
-          contextEstimate.value = null
+          // Durante il calcolo non lasciare a schermo il valore di un’altra chat.
+          if (measuredFor != id) contextEstimate.value = null
+          measuredFor = id
           val reading = try { engine.contextFor(id, pending) } catch (e: kotlin.coroutines.cancellation.CancellationException) { throw e } catch (e: Exception) { null }
           contextEstimate.value = reading
         }
@@ -989,7 +991,7 @@ class ChatViewModel @Inject constructor(
       var restartTick: kotlinx.coroutines.Job? = null
       var restartTicked = false
       tracked
-        .distinctUntilChangedBy { (state, track) -> state to track.app }
+        .distinctUntilChangedBy { (state, track) -> Triple(state, track.app, track.token) }
         .collect { (current, track) ->
           // Giro 1 (Opus 8): il primo stato di una conversazione appena aperta (da qualunque strada: cassetto, notifica,
           // overlay, con o senza `reset()`) arriva al tracker in silenzio, come il primo stato quando il ViewModel nasce:
@@ -1045,9 +1047,11 @@ class ChatViewModel @Inject constructor(
           first = false
           previousTrack = track
           if (current.isBusy && before?.isBusy != true) pendingYes.clear()
+          val facts = turnFacts.getOrPut(track.token) { LiveQuestionFacts() }
+          if (turnFacts.size > 12) turnFacts.remove(turnFacts.keys.first())
           facts.onState(current)
           if (current.isBusy) retryClock.cancel()
-          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current)
+          if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current, facts)
           previous = current
         }
     }
@@ -1179,7 +1183,14 @@ class ChatViewModel @Inject constructor(
   private suspend fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
     val generation = runtime.requestGeneration
     val created = if (request.conversationId == null && runtime.chatSlotsFull && !runtime.isBusy) {
-      conversations.createConversation(request.question.ifBlank { "Guarda l'allegato." }, wallClock(), request.source, request.temporary)
+      try {
+        conversations.createConversation(request.question.ifBlank { "Guarda l'allegato." }, wallClock(), request.source, request.temporary)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        notices.tryEmit("Non riesco ad aprire la chat. La bozza è rimasta nel campo.")
+        return false
+      }
     } else null
     val prepared = if (created == null) request else request.copy(conversationId = created)
     val accepted = epoch == textPreparationGeneration &&
