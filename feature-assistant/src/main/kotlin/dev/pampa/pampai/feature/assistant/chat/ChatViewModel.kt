@@ -1170,7 +1170,7 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
     if (!submitPrepared(request, epoch, onStarted)) return false
     emitHaptic(FluidHapticEvent.Confirm)
-    // § 4.2 · Una domanda nuova ferma «Leggi» (la voce la ferma il runtime a ogni richiesta che parte).
+    // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     deepNext.value = false

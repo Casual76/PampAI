@@ -220,6 +220,7 @@ class AssistantRuntime @Inject constructor(
   // La disdetta della conferma vocale è asincrona. Attendere anche il rilascio del microfono.
   private val microphone = Mutex()
   private var spokenToken = -1L
+  private var spokenKey = 0L
   private val activeCount = MutableStateFlow(0)
   val runningCount: StateFlow<Int> = activeCount
   val replies = ReplyInbox(scope) { appInForeground }
@@ -255,8 +256,8 @@ class AssistantRuntime @Inject constructor(
   }
 
   private fun listen(surface: Surface, id: Long?): Long {
-    // Un nuovo ascolto prende il microfono. I turni precedenti continuano con i tasti della loro chat.
-    spokenToken = -1L
+    // Sospendi l'ultimo turno ancora al lavoro. Una lettura già conclusa non deve ripartire.
+    if (turns.active(spokenToken)?.state?.isBusy != true) spokenToken = -1L
     spokenConfirmation.value = null
     spokenState.value = AssistantState.Listening(0L)
     bump(surface)
@@ -271,6 +272,14 @@ class AssistantRuntime @Inject constructor(
     liveOwnerFlow.value = LiveOwner(surface, id)
     refresh()
     return voiceToken
+  }
+
+  private fun endListening(state: AssistantState = AssistantState.Idle) {
+    voiceState = state
+    voiceToken = -1L
+    val previous = turns.visible(spokenKey)?.takeIf { it.token == spokenToken && !it.stopped }
+    spokenState.value = previous?.state ?: AssistantState.Idle
+    spokenConfirmation.value = previous?.confirmation
   }
 
   @Volatile private var voiceJob: Job? = null
@@ -318,27 +327,30 @@ class AssistantRuntime @Inject constructor(
     scope.launch {
       var reading = false
       combine(spokenState, settingsStore.settings) { s, cfg -> s to cfg.speakReplies }.collect { (current, speakReplies) ->
-        val wanted = speakReplies
-        when (current) {
-          is AssistantState.Answering -> if (wanted) {
-            if (!reading) {
-              speaker.restart()
-              reading = true
+        synchronized(lock) {
+          // Un evento già in consegna non deve riavviare una lettura appena interrotta.
+          if (current !== spokenState.value) return@collect
+          when (current) {
+            is AssistantState.Answering -> if (speakReplies) {
+              if (!reading) {
+                speaker.restart()
+                reading = true
+              }
+              speaker.speakNewSentences(current.partial, final = false)
             }
-            speaker.speakNewSentences(current.partial, final = false)
-          }
-          is AssistantState.Done -> {
-            if (wanted) {
-              if (!reading) speaker.restart()
-              speaker.speakNewSentences(current.answer, final = true)
+            is AssistantState.Done -> {
+              if (speakReplies) {
+                if (!reading) speaker.restart()
+                speaker.speakNewSentences(current.answer, final = true)
+              }
+              reading = false
             }
-            reading = false
+            is AssistantState.Failed, is AssistantState.Cancelled, is AssistantState.Listening, AssistantState.Idle -> {
+              if (reading) speaker.stop()
+              reading = false
+            }
+            else -> Unit
           }
-          is AssistantState.Failed, is AssistantState.Cancelled, is AssistantState.Listening -> {
-            if (reading) speaker.stop()
-            reading = false
-          }
-          else -> Unit
         }
       }
     }
@@ -378,8 +390,13 @@ class AssistantRuntime @Inject constructor(
     val text = request.question.trim()
     if (text.isEmpty() && request.attachments.isEmpty()) return false
     val turn = synchronized(lock) {
-      if (expected != null && (expected != voiceToken || key(request.surface) != voiceKey)) return false
       if (expected != null) {
+        if (expected != voiceToken) return false
+        if (key(request.surface) != voiceKey) {
+          endListening()
+          refresh()
+          return false
+        }
         voiceState = AssistantState.Idle
         voiceToken = -1L
       }
@@ -394,14 +411,21 @@ class AssistantRuntime @Inject constructor(
       if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle
       if (request.mode == AskMode.VOICE) {
         spokenToken = item.token
+        spokenKey = target
         spokenConfirmation.value = null
         spokenState.value = made.state
         liveOwnerFlow.value = LiveOwner(surface, request.conversationId)
+        speaker.stop()
+      } else if (target == spokenKey) {
+        spokenToken = -1L
+        spokenKey = 0L
+        spokenConfirmation.value = null
+        spokenState.value = AssistantState.Idle
+        speaker.stop()
       }
       refresh()
       made
     }
-    if (request.mode == AskMode.VOICE) speaker.stop()
     try {
       ContextCompat.startForegroundService(context, Intent(context, AssistantForegroundService::class.java))
       return true
@@ -425,11 +449,11 @@ class AssistantRuntime @Inject constructor(
 
   internal fun publish(token: Long, state: AssistantState): Boolean = synchronized(lock) {
     if (token == voiceToken && token >= 0) {
-      voiceState = state
+      if (state.isVoice()) voiceState = state else endListening(state)
     } else {
       val turn = turns.active(token) ?: return false
       turn.state = state
-      if (token == spokenToken) spokenState.value = state
+      if (token == spokenToken && !voiceState.isVoice()) spokenState.value = state
     }
     refresh()
     true
@@ -483,6 +507,7 @@ class AssistantRuntime @Inject constructor(
   internal fun setActiveConversation(id: Long?, surface: Surface, token: Long) {
     synchronized(lock) {
       val old = turns.bind(token, id ?: return) ?: return
+      if (spokenKey == old) spokenKey = id
       if (surface == Surface.SESSION && sessionKey == old) sessionKey = id
       if (surface == Surface.APP && appKey == old) appKey = id
       refresh()
@@ -517,13 +542,16 @@ class AssistantRuntime @Inject constructor(
   }
 
   suspend fun cancelBeforeDelete(id: Long) {
+    cancelMicrophone(conversationId = id)?.join()
     val job = synchronized(lock) { turns.visible(id)?.job.also { cancelConversation(id) } }
     job?.join()
     forgetConversation(id)
   }
 
   suspend fun cancelAllBeforeDelete() {
-    val jobs = synchronized(lock) { turns.keys.mapNotNull { turns.visible(it)?.job }.also { cancelAll() } }
+    val jobs = synchronized(lock) {
+      (listOfNotNull(voiceJob) + turns.keys.mapNotNull { turns.visible(it)?.job }).also { cancelAll() }
+    }
     jobs.forEach { it.join() }
   }
 
@@ -607,7 +635,7 @@ class AssistantRuntime @Inject constructor(
                 answers[id] = { yes -> local.gate.resolve(it.id, yes) }
                 it.copy(id = id)
               }
-              if (turn.token == spokenToken) spokenConfirmation.value = owner.confirmation
+              if (turn.token == spokenToken && !voiceState.isVoice()) spokenConfirmation.value = owner.confirmation
               refresh()
             }
           }
@@ -691,7 +719,7 @@ class AssistantRuntime @Inject constructor(
             }
           } else {
             when {
-              result != null -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
+              result != null && result.text.isNotBlank() -> enqueue(AssistantRequest(conversationId, result.text, AskMode.VOICE, attachments, surface, temporary = temporary, locked = locked, modelPolicy = selectedPolicy, source = source), expected = token)
               stt.state.value == SttState.InitialSilence -> if (publish(token, AssistantState.Idle)) {
                 stt.reset()
                 voiceEventsFlow.tryEmit(VoiceEvent.InitialSilence)
@@ -843,18 +871,23 @@ class AssistantRuntime @Inject constructor(
    * che, al primo ascolto fermato dopo, faceva sparire lo stato "fermata".
    */
   fun cancelListening(surface: Surface? = null) {
+    cancelMicrophone(surface)
+  }
+
+  private fun cancelMicrophone(surface: Surface? = null, conversationId: Long? = null): Job? {
     val job = synchronized(lock) {
-      val current = voiceJob ?: return
-      if (surface != null && surface != voiceSurface) return
-      if (voiceToken < 0 || current.isCompleted) return
-      voiceToken = -1L
-      voiceState = AssistantState.Idle
+      val current = voiceJob ?: return null
+      if (surface != null && surface != voiceSurface) return null
+      if (conversationId != null && conversationId != voiceKey) return null
+      if (voiceToken < 0 || current.isCompleted) return null
+      endListening()
       bump(voiceSurface)
       refresh()
       current
     }
     job.cancel()
     stt.stopNow()
+    return job
   }
 
   private companion object {
