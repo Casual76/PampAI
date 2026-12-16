@@ -24,6 +24,8 @@ internal class TurnQueue(private val newKey: () -> Long) {
     val request get() = queued.request
     val token get() = queued.token
     val newChat get() = key < 0 && request.isNewHistoryChat
+    /** Vero da quando comincia la scrittura in Room: da lì «Ferma» e la X lasciano la domanda nella sua chat. */
+    var saving = false
     /** La domanda è in Room, o l'ha ancora il campo. Se no, un errore la mette fra le «Non inviate». */
     var kept = false
     /** «Rigenera» non ha un testo da restituire: la domanda è già in Room. */
@@ -113,7 +115,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
     waiting.removeAll { it.key == key && it.token == token }.also { if (it) promote() }
 
   fun bind(token: Long, id: Long): Long? {
-    val turn = active(token) ?: return null
+    val turn = running[token]?.takeIf { !it.stopped || it.saving } ?: return null
     val old = turn.key
     turn.key = id
     for (next in waiting.filter { it.key == old }) {
@@ -167,7 +169,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
     reset(key)
     val turn = running.values.firstOrNull { it.key == key } ?: return null
     turn.stopped = true
-    if (turn.newChat) turn.discarded = true
+    if (turn.newChat && !turn.saving) turn.discarded = true
     turn.confirmation = null
     turn.state = AssistantState.Cancelled(turn.request.question, (turn.state as? AssistantState.Answering)?.partial)
     val job = turn.job

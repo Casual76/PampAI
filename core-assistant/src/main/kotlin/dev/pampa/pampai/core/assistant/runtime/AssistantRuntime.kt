@@ -249,7 +249,7 @@ class AssistantRuntime @Inject constructor(
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
       turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(),
-      turn?.takeIf { it.newChat && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null)
+      turn?.takeIf { it.returnable && !it.saving && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null)
     stateFlow.value = current
     popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
     sessionFlow.value = sessionLive
@@ -543,11 +543,15 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  /** La riga delle conversazioni da sola non entra in cronologia. Serve anche il primo messaggio. */
+  /**
+   * Comincia la scrittura della domanda in Room: da qui resta nella sua chat. Se «Ferma» o la X l'hanno già restituita al
+   * campo, non si scrive. La riga delle conversazioni da sola non entra in cronologia, serve anche il primo messaggio.
+   */
   internal fun preparingConversation(id: Long, token: Long) {
     synchronized(lock) {
-      val turn = turns.active(token)?.takeIf { it.newChat } ?: return
-      turn.creatingId = id
+      val turn = turns.active(token) ?: throw CancellationException("fermato dall'utente")
+      turn.saving = true
+      if (turn.newChat) turn.creatingId = id
       refresh()
     }
   }
@@ -562,19 +566,24 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  /** Le domande ancora in attesa tornano nel campo alla pressione di Ferma. */
+  /** Le domande non ancora in Room tornano nel campo alla pressione di Ferma. */
   fun takeWaiting(): List<QueuedRequest> = synchronized(lock) {
-    (listOfNotNull(liveTrackFlow.value.starting) + turns.pending(appKey)).also {
+    val starting = liveTrackFlow.value.starting
+    (listOfNotNull(starting) + turns.pending(appKey)).also {
       turns.clearWaiting(appKey)
-      refresh()
+      if (starting != null) takeBack(starting.token) else refresh()
     }
+  }
+
+  /** Dentro lo stesso lucchetto che la restituisce al campo, così la scrittura in Room non può più cominciare. */
+  private fun takeBack(token: Long) {
+    turns.active(token)?.discarded = true
+    cancelConversation(appKey, clearQueue = false)
   }
 
   fun unqueue(token: Long): Boolean = synchronized(lock) {
     if (liveTrackFlow.value.starting?.token == token) {
-      // Una X già in consegna non deve restituire la domanda che Room sta salvando.
-      if (turns.visible(appKey)?.creatingId != null) return false
-      cancelConversation(appKey, clearQueue = false)
+      takeBack(token)
       true
     } else turns.remove(appKey, token).also { refresh() }
   }

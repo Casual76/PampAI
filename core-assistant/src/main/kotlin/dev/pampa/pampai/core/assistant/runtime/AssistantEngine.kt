@@ -623,8 +623,7 @@ class AssistantEngine @Inject constructor(
         },
         temporary = request.temporary,
       )
-    if (request.isNewHistoryChat) runtime.preparingConversation(conversationId, token)
-    else run.savedConversationId = conversationId
+    if (!request.isNewHistoryChat) run.savedConversationId = conversationId
     turnContexts.update { it - conversationId }
     // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
     val sessionGeneration = generationOf(conversationId)
@@ -632,12 +631,19 @@ class AssistantEngine @Inject constructor(
     request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
     // Solo la nuova pagina in cronologia segue la chiave provvisoria fino al primo messaggio.
     if (!request.isNewHistoryChat) runtime.setActiveConversation(conversationId, request.surface, token)
-    val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now)
-    runtime.questionSaved(token)
+    runtime.preparingConversation(conversationId, token)
+    // La scrittura va fino in fondo anche dopo «Ferma»: la domanda non è più del campo, e la risposta aperta va chiusa.
+    val started = withContext(NonCancellable) {
+      conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now).also {
+        run.turn = it
+        runtime.questionSaved(token)
+      }
+    }
     if (request.isNewHistoryChat) {
       run.savedConversationId = conversationId
       runtime.setActiveConversation(conversationId, request.surface, token)
     }
+    currentCoroutineContext().ensureActive()
     // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
     // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
     val editedShared = anchor is Anchor.Edit && (
@@ -648,7 +654,6 @@ class AssistantEngine @Inject constructor(
       withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
     }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
-    run.turn = started
     // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
     if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli

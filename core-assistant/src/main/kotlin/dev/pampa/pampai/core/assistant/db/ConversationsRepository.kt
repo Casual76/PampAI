@@ -632,11 +632,14 @@ class ConversationsRepository internal constructor(
         )
         conversationDao.setActiveLeaf(conversationId, assistantId)
         Turn(userId, assistantId, questionId, shownLeaf, conversationId, historyLeafId)
-      }.also { turn -> turn.userId?.let { id -> index { indexMessage(id) } } }
+      }
     } catch (e: Throwable) {
       // Le righe non ci sono (la transazione e' tornata indietro): nemmeno i file devono restare.
       withContext(NonCancellable + Dispatchers.IO) { staged.forEach { runCatching { File(it.path).delete() } } }
       throw e
+    }.also { turn ->
+      // Fuori dal `catch`: qui le righe ci sono, e i loro file restano.
+      turn.userId?.let { id -> index { indexMessage(id) } }
     }
   }
 
