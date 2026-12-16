@@ -1762,7 +1762,9 @@ class AssistantEngine @Inject constructor(
           ),
         ).message.text?.trim()?.trim('"', '«', '»', '.')?.takeIf { it.isNotBlank() && it.length <= 80 }
       }.onFailure {
-        if (it is CancellationException) throw it
+        if (it is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied && it.reason == "COOLDOWN") {
+          currentCoroutineContext().ensureActive()
+        } else if (it is CancellationException) throw it
         Log.w(TAG, "Richiesta del titolo automatico non riuscita")
       }.getOrNull()
       if (title != null) {

@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.usage
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
@@ -52,7 +53,12 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   /** Gli eventi piu' vecchi del periodo piu' lungo che la pagina Consumi mostra non servono a nessuno. */
   suspend fun prune(nowMillis: Long) = dao.prune(nowMillis - RETENTION_MILLIS)
 
+  // Il diniego locale non ha raggiunto il servizio. Il tetto dei gratuiti conserva la sua voce.
+  private fun localCooldown(error: Throwable?) =
+    error is AiError.RateLimited && error.httpCode == null && !error.freeModelCap
+
   override fun onTurn(event: AiUsageEvent) {
+    if (event.usage == null && localCooldown(event.error)) return
     scope.launch {
       dao.insert(
         UsageEventEntity(
@@ -98,14 +104,16 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
    * cached descriptions never reach this method. Persist even if the caller was cancelled. */
   suspend fun recordVision(provider: ProviderId, model: String, turn: ChatTurn?, durationMillis: Long,
     conversationId: Long?, error: Throwable?) = withContext(NonCancellable + Dispatchers.IO) {
+    val cause = (error as? AssistantFailure)?.error ?: error
+    if (turn == null && localCooldown(cause)) return@withContext
     dao.insert(UsageEventEntity(
       atMillis = System.currentTimeMillis(), provider = provider.id, model = model, kind = "VISION_HELPER",
       promptTokens = turn?.usage?.promptTokens, completionTokens = turn?.usage?.completionTokens,
       costUsd = turn?.usage?.costUsd ?: CostTable.estimate(provider, model, turn?.usage),
       durationMillis = durationMillis, conversationId = conversationId,
       // Do not store arbitrary exception messages, which may contain request details.
-      error = error?.let { if (it is AiError) describe(it) else it.javaClass.simpleName },
-      rateLimited = error is AiError.RateLimited, remainingRequests = turn?.rateLimit?.remainingRequests,
+      error = cause?.let { if (it is AiError) describe(it) else it.javaClass.simpleName },
+      rateLimited = cause is AiError.RateLimited, remainingRequests = turn?.rateLimit?.remainingRequests,
       remainingTokens = turn?.rateLimit?.remainingTokens,
     ))
   }

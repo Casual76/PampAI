@@ -291,13 +291,22 @@ class RuntimeBudgetCoordinator private constructor(
       if (identity.provider.name != j.helperProvider || identity.model != j.helperModel) throw ProviderAdmissionDenied("HELPER_NOT_ALLOWED")
     }
     // B3: l'helper usa un RouterServedModels isolato, cosi' un modello servito dall'helper non autorizza il padre e viceversa.
-    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped) + RouterServedModels()) { block() }
+    val child = context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped, adapter.chat)
+    return try {
+      withContext(child + RouterServedModels()) { block() }
+    } catch (limit: AiError.RateLimited) {
+      // Storia e controllo immagini possono precedere l'orchestratore. Anche lì serve la categoria del limite.
+      if (!adapter.chat) throw limit
+      throw dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure.of(limit, provider = identity.provider)
+    }
   }
 
-  private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean) =
-    ProviderExecutionContext(id, purpose, Adapter(id, purpose, identity, lease, uncapped))
+  private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean,
+    chat: Boolean = lease == null && purpose == "chat") =
+    ProviderExecutionContext(id, purpose, Adapter(id, purpose, identity, lease, uncapped, chat))
 
-  private inner class Adapter(val id: String, val purpose: String, val identity: ExactModel?, val lease: JobLease?, val uncapped: Boolean) : ProviderAttemptLifecycle {
+  private inner class Adapter(val id: String, val purpose: String, val identity: ExactModel?, val lease: JobLease?,
+    val uncapped: Boolean, val chat: Boolean) : ProviderAttemptLifecycle {
     override suspend fun beforeAttempt(attempt: ProviderAttempt) {
       val wire = attempt.dispatch
       // F12.pampai.2a: dietro un router scelto dall'utente, anche il modello che il router ha servito al primo giro di
@@ -338,7 +347,7 @@ class RuntimeBudgetCoordinator private constructor(
           val denied = ProviderAdmissionDenied(result.reason)
           // Il trasporto avvolge gli errori degli osservatori. Attraversiamo quel confine col
           // diniego e restituiamo il limite all'orchestratore solo nel client della chat.
-          if (lease == null && purpose == "chat" && result.reason == "COOLDOWN" && result.retryAfterMillis != null) {
+          if (chat && result.reason == "COOLDOWN" && result.retryAfterMillis != null) {
             denied.initCause(AiError.RateLimited(result.retryAfterMillis / 1000.0, RateLimitInfo.EMPTY,
               message = "Il servizio ha raggiunto il limite.", httpCode = null, providerMessage = null))
           }
