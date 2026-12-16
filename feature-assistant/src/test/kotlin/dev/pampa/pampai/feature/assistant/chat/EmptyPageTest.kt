@@ -88,6 +88,15 @@ class EmptyPageTest {
     rule.waitForIdle()
   }
 
+  @Test fun recentOpensPinnedChat() {
+    val f = fixture()
+    show(f)
+    rule.onNodeWithText("Tutte le chat").assertExists()
+    rule.onNodeWithText("Titolo di prova segreto").performClick()
+    rule.waitForIdle()
+    verify { f.runtime.selectConversation(5L) }
+  }
+
   private fun suggestions(): List<String> = rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true).fetchSemanticsNodes()
     .map { node -> textOf(node)?.config?.getOrNull(SemanticsProperties.Text)?.joinToString("") { it.text }.orEmpty() }
 

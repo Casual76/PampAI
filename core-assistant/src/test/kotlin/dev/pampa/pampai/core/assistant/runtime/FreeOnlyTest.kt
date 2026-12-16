@@ -248,6 +248,20 @@ class FreeOnlyTest {
     }
   }
 
+  @Test fun paidBlockedInThreeParallelChats() = runBlocking {
+    World(freeOnly = true).use { w ->
+      val engine = w.engine()
+      val paid = ModelPolicy(ExactModel(ProviderId.OPENROUTER, PAID))
+      List(3) { i ->
+        async(Dispatchers.IO) {
+          val id = w.repo.createConversation("chat di prova $i", 1)
+          engine.execute(AssistantRequest(id, "prova $i", AskMode.TEXT, modelPolicy = paid), id)
+        }
+      }.forEach { assertNotNull(it.await().failure) }
+      assertTrue(paidSent(w.net, PAID).isEmpty())
+    }
+  }
+
   private fun paidSent(net: Net, model: String) = net.models().filter { it == model }
 
   @Test fun `il modello scelto per la conversazione - a pagamento non parte con l'interruttore acceso`() = runBlocking {
