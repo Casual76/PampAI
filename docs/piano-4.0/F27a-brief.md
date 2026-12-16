@@ -496,3 +496,32 @@ tardivo con `spent=true` e la perdita di una copia durante la scrittura finale. 
 Se mancano permesso, integrità della selezione, isolamento o prova di invio unico, non attivare il percorso.
 Fuori ricerca, generazione, nano e pubblicazione. La .27b aggiungerà il foglio unico web e immagini, `touched`,
 `AiAssistImagesHost` e `startImageEditFor`, una modifica per domanda, con le stesse regole e `sourceKey` già pronta.
+
+## 13. Appunti per la R39 (R39-Z, `24f1422f`, 16/12 sera)
+
+P-108, P-109, P-110, P-111 e P-113 sono consegnate sulla R39-W, da unire nella R39. Manca la revisione di un altro modello: **i nomi
+qui sotto possono ancora cambiare**, vale il rapporto dell'engine al momento dell'adozione. I difetti erano veri, riprodotti
+dall'engine sulla R38.
+
+**Prima di cominciare l'orchestratore decide la base.** Se la R39 è già su `main`, si parte da lì e **non si scrivono**
+`ControlliR38.kt`, `RecuperoR38.kt`, `IngressoFotoR38.kt` e `LetturaR38.kt`. Restano le prove del § 8 sul comportamento pubblico.
+`ProfiliFotoR38.kt` resta fino alla R40 (P-112).
+
+```kotlin
+override suspend fun prepare(call: AiAssistImageEditCall) =
+  controlloLocale(call.opId, call.service, call.model, call.cost)   // un errore, oppure null
+override fun confirmUri(packageName: String, opId: String) =
+  AiAssistImageEdit.newConfirmUri()
+```
+
+- **P-108:** i controlli locali (tetto, solo gratuiti, modello cambiato) vanno in `prepare`. Se restano in `edit`, un nostro
+  rifiuto continua a risultare come possibile spesa. `edit` usa la scelta già controllata per quel lavoro. Il veto di
+  `beforeAttempt` resta l'ultima parola. Ricevuta non scritta → il chiamante riceve `failed` con motivo `not_sent`.
+- **P-113:** un'attività per `ACTION_VIEW` su `pampai://image-edit/confirm/`, col gettone nel percorso. Prima
+  `AiAssistConsent.callerOf(this, host.policy)`, poi `edits.claimConfirmation(pkg, uri)`: nullo → si chiude il foglio. Se no si
+  mostra la domanda di quel lavoro, e `confirm` si risolve **solo** con la risposta dell'utente. Il gettone vale una volta e
+  muore con la domanda.
+- **Le app** chiamano `client.openImageEditConfirmation(activity, progress)` dal filo principale. `false` vuol dire che resta la
+  notifica.
+- **Da provare sul tablet:** la nostra attività con le notifiche spente, il ritorno alla galleria, un provider fermo. Per la
+  tastiera è incerto, perché è un servizio e non ha un'`Activity` davanti: lo guarda l'engine con loro, e intanto vale la notifica.
