@@ -645,14 +645,14 @@ class AssistantRuntime @Inject constructor(
     if (notifyResult(turn.request, addressed)) notifications.showResult(addressed)
   }
 
-  internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult): Boolean {
+  internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult, inbox: ReplyInbox = replies): Boolean {
     val id = result.conversationId
     if (result.cancelled) return false
     if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || request.temporary) return !appInForeground
     if (id > 0 && (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id))) return !appInForeground
     return synchronized(lock) {
       if (id <= 0 && turns.failed(id)?.request !== request) return false
-      replies.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
+      inbox.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
         try {
           notifications.showResult(result)
         } catch (e: CancellationException) {

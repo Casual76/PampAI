@@ -404,17 +404,19 @@ class ParallelRuntimeTest {
     assertTrue(runtime.replies.unread.value.isEmpty())
   }
 
-  @Test fun leavingDuringBatchPostsSystemResult() {
+  @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+  @Test fun leavingDuringBatchPostsSystemResult() = runTest {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
     runtime.appInForeground = true
     val result = ExecutionResult(9, "test", "risposta", null, false)
-    // Impedisci il prelievo del lotto finché l'app non è uscita, anche se il thread si ferma.
-    synchronized(runtime.replies) {
-      runBlocking { assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result)) }
-      runtime.appInForeground = false
-    }
-    coVerify(timeout = 3_000, exactly = 1) { notifications.showResult(result) }
+    val inbox = ReplyInbox(this) { runtime.appInForeground }
+    assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result, inbox))
+    testScheduler.advanceTimeBy(399)
+    coVerify(exactly = 0) { notifications.showResult(any()) }
+    runtime.appInForeground = false
+    testScheduler.advanceUntilIdle()
+    coVerify(exactly = 1) { notifications.showResult(result) }
   }
 
   @Test fun appVoiceReplyLeavesPopupFree() {
@@ -487,7 +489,9 @@ class ParallelRuntimeTest {
     withTimeout(3_000) { open.await() }
     runtime.cancelBeforeDelete(8)
     assertTrue(runtime.sessionBusy)
-    if (all) runtime.cancelAllBeforeDelete() else runtime.cancelBeforeDelete(7)
+    withTimeout(3_000) {
+      if (all) runtime.cancelAllBeforeDelete() else runtime.cancelBeforeDelete(7)
+    }
     assertFalse(runtime.sessionBusy)
     assertEquals(AssistantState.Idle, runtime.state.value)
     withTimeout(3_000) { closed.await() }

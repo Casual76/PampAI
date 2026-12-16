@@ -231,10 +231,13 @@ class EmptyPageTest {
         val history = HistoryViewModel(repo, runtime, fixture.engine)
         rule.setContent {
           PampaiTheme(EngineSettings()) {
-            if (stop) {
+            val state by vm.state.collectAsState()
+            val waiting = state.queued.singleOrNull()
+            if (waiting != null) {
+              QueuedBubble(waiting, onCancel = { vm.unqueue(waiting) })
+            } else if (stop) {
               AriaHistoryContent(history, vm::open, vm::newConversation, {}, {}, {}, null, null, null, onBack = {})
             } else {
-              val state by vm.state.collectAsState()
               LazyColumn { item { ChatEmptyPage(vm, state, onSuggestion = {}) } }
             }
           }
@@ -242,9 +245,12 @@ class EmptyPageTest {
         rule.waitUntil(5_000) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1 }
         rule.onNodeWithText("In coda").assertExists()
         rule.onNodeWithText(text).performClick()
+        rule.waitForIdle()
         assertEquals(queued.token, runtime.liveTrack.value.queued.single().token)
-      }
-      if (stop) vm.cancel() else vm.unqueue(QueuedQuestion(text, token = queued.token))
+        assertTrue(vm.state.value.anyBusy)
+        assertEquals(text, vm.state.value.queued.single().text)
+        if (stop) vm.cancel() else rule.onNodeWithContentDescription("Togli dalla coda").performClick()
+      } else if (stop) vm.cancel() else vm.unqueue(QueuedQuestion(text, token = queued.token))
       assertTrue(runtime.liveTrack.value.queued.isEmpty())
       assertEquals(text, vm.draft.value)
       assertNull(queued.request.conversationId)

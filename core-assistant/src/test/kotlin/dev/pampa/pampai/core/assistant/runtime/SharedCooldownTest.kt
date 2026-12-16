@@ -69,7 +69,9 @@ class SharedCooldownTest {
           budgets.foreground(null, purpose) { budgets.helper(helper) { client.complete(request) } }
         }.exceptionOrNull()!!
         assertTrue(attempt("preflight") is ProviderAdmissionDenied)
-        val failure = attempt("chat") as AssistantFailure
+        val error = attempt("chat")
+        assertTrue(error is AssistantFailure)
+        val failure = AssistantFailure.of(error)
         assertEquals(FailureKind.RATE_LIMITED, failure.kind)
         assertEquals(75, failure.retryAfterSec)
         assertEquals(ProviderId.GROQ, failure.provider)

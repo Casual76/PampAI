@@ -101,8 +101,8 @@ class AssistantNotifications @Inject constructor(
       .setSmallIcon(R.drawable.ic_stat_aria)
       .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si è fermata")
       .setContentText(text)
-      .setStyle(NotificationCompat.BigTextStyle().bigText(text).apply {
-        if (result.conversationId > 0) setSummaryText(result.question.take(80))
+      .setStyle(NotificationCompat.BigTextStyle().bigText(text).also { style ->
+        if (result.conversationId > 0) style.setSummaryText(result.question.take(80))
       })
       .setAutoCancel(true)
       .setContentIntent(openConversation(result.conversationId))
