@@ -409,3 +409,47 @@ a `4f29df3a` ha aggiornato unicamente `STATO.md`. Rispetto al codice verificato 
   superati. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
 - Il nome di prova più lungo aggiunto in questo giro misura 38 caratteri. `git diff --check origin/main..HEAD`
   senza rilievi. Nessuna modifica richiesta all'engine.
+
+## Correzioni giro 3
+
+Base `fa2d81da`, stesso codice di `1e78916a`. Prove in `3a15cd7`, `4409127` e `104640f`. Prima delle
+correzioni sono caduti gli undici casi in tabella. Il controllo `savedChatRisesOnSave` era già verde
+una volta fatto avanzare il looper insieme all'orologio Compose. Dopo le correzioni, 80/80 nel lotto mirato.
+
+| Punto | Causa e correzione | Prove rosse sulla base | Commit |
+| --- | --- | --- | --- |
+| R3-1, F3-1, R3-5 | Il campo contava fra le attese anche il turno già al lavoro senza id. Ora sale una volta la bolla viva con lo stato di Aria. La quarta passa alla bolla viva alla promozione. Nelle liste resta una riga apribile senza dicitura fino al salvataggio. | `firstSendAfterLaunch`, `newChatRisesOnce`, `fourthGoesLiveBeforeSave`, `runningChatInDrawer`, `runningChatInRecent` | `11cc133` |
+| N3-1 | Una X già in consegna poteva riportare nel campo la domanda appena scritta. Dall'id in preparazione in poi il tocco tardivo viene ignorato. | `lateCrossCannotReturnSavedQuestion` | `11cc133` |
+| F3-2 | Se il controllo fallisce senza id, la chat salvata riceve notifica e pallino tramite l'id della richiesta. | `savedPreflightFailureNotifies` | `d25d3aa` |
+| N3-4 | La cancellazione di Aria lasciava le bozze in memoria. Ora usa la stessa pulizia di righe e pallini del cassetto. | `ariaClearsUnsentAndUnread` | `d10c915` |
+| R3-2, N3-5 | La dettatura ripristinava la lettura sospesa anche dopo aver ricevuto testo. Il successo scollega la voce precedente, anche passando dall'ascolto alla tastiera. Dopo un ascolto vuoto la lettura può ripartire dall'inizio. | `dictationStopsPreviousVoice`, `redirectedDictationStopsVoice` | `62d546f` |
+| Copione | `lentissimo` usa `LONG_TEXT` in pezzi da 12 caratteri ogni 400 ms, solo in debug e prova. Tre flussi simultanei sullo stesso orologio virtuale completano 331 pezzi ciascuno in 132,4 s totali. | `verySlowChatsOverlap` | `dd77a94` |
+
+Robolectric usa `ChatRoute`, ViewModel, runtime e Room in memoria. Il servizio resta fermo dopo l'invio.
+La prova pilota scritture e passaggio dell'id, controlla il movimento con `FieldRiseRemaining` e tiene
+aperta la stessa sottoscrizione in `oneRowThroughoutFirstSave`. Nessun collaudo fisico sul tablet.
+
+- N3-1, «Ferma» conserva la piccola finestra fra restituzione e salvataggio. Chiuderla richiede coordinare arresto e scrittura in Room.
+- N3-2, «Ferma tutto» continua a scartare le domande mai partite, come prima.
+- N3-3/R3-3, aprire una «Non inviata» la trasferisce nel campo. Come le altre bozze si perde cambiando chat.
+- N3-6/R3-4, se la prima fallisce prima di creare la chat, le successive proseguono insieme a parte per preservare la prima.
+- N2-4, con tre permessi in fila il terzo può scadere prima di apparire. Il limite comune degli strumenti resta invariato.
+
+### Verifica del giro 3
+
+Lotto `pampai-6d-g3-finale` su `dd77a947`, 16 dicembre 2026. Stesso comando del giro 2, sei task con
+`--rerun`, due worker e radice `/home/builder/pampai-build/f6d`. XML azzerati prima del lotto, verificati
+data e numero di `testcase` di ogni file. Dopo 551 s di coda il lotto è partito sul posto 2.
+Il terminale ha chiuso il runner prima di Gradle. Per questo `gradle-slots` riporta «abbandonato».
+Il registro del demone `daemon-1076072.out.log` riporta `BUILD SUCCESSFUL in 17m 36s`.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.622 | 0 | 0 | 0 |
+| feature-assistant | 114 | 846 | 0 | 0 | 0 |
+| app | 23 | 176 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.644** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e `verificaMetodiDexDebug`
+superati. Massimi di 11.529/20.000 unità per PampAI e 28.949/60.000 nell'APK. Verificata la presenza
+di `lentissimo` nel DEX debug. In `src/main` 32 righe aggiunte e 17 tolte, in `src/diProva` 5 e 1.
