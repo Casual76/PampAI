@@ -611,7 +611,8 @@ class ChatViewModel @Inject constructor(
       // Prima della prima domanda la conversazione non c'e' ancora: vale la scelta del menu "+".
       temporary = conversation?.temporary ?: inputs.temporary,
       busyElsewhere = (inputs.busy && live == AssistantState.Idle) || inputs.queued.isNotEmpty(),
-      queued = inputs.queued.filter { it.conversationId == selected },
+      // Coda e stato vivo arrivano da due flussi: la domanda appena promossa non è più in coda.
+      queued = inputs.queued.filter { it.conversationId == selected && !(live.isBusy && it.token == runtime.liveTrack.value.token) },
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
