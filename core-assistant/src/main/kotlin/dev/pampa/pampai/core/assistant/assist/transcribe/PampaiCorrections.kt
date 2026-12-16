@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistException
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPrompt
 import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
@@ -60,6 +61,9 @@ class PampaiCorrections internal constructor(
   ) : this(database::get, { AssistExecutor.providersFor(factory.get(), keys, store.current(), guard.get()) },
     store::current, coordinator::get)
 
+  // Solo per le correzioni, per la durata del processo. Nessun testo del rifiuto o della richiesta.
+  private val withoutSchema = android.util.LruCache<Pair<ProviderId, String>, Boolean>(128)
+
   // Il protocollo della correzione non trasporta una cartella. Solo le spese dell'app
   // nel periodo conservato dal tracker, senza riutilizzare i tetti in denaro dell'audio.
   fun part() = AiAssistCorrectHost(this, AiAssistCorrectionBudget { pkg, key ->
@@ -80,10 +84,22 @@ class PampaiCorrections internal constructor(
       model = model,
       messages = listOf(Message.System(requireNotNull(prompt.system)), Message.User(prompt.user)),
       reasoning = ReasoningLevel.NONE,
-      jsonSchema = SCHEMA,
+      jsonSchema = SCHEMA.takeUnless { withoutSchema.get(id to model) == true },
       readTimeoutMillis = 60_000,
       // Anche un adattatore che prova a togliere un parametro dopo un 400 può inviare una sola volta.
-      beforeDispatch = { if (!attempted.compareAndSet(false, true)) throw ProviderAdmissionDenied("CORRECT_ALREADY_SENT") },
+      beforeDispatch = { dispatch ->
+        if (!attempted.compareAndSet(false, true)) {
+          // Il client ha identificato il parametro da omettere. La modifica vale dalla prossima
+          // correzione, senza un secondo invio né un altro consumo per questa richiesta.
+          val previous = dispatched
+          if (previous?.httpStatus == 400 && previous.certainty == ProviderDispatchCertainty.RESPONSE_RECEIVED &&
+            previous.attempt.structuredOutput && dispatch.provider == id && dispatch.model == model &&
+            "response_format" in dispatch.adaptation.orEmpty().split(',')) {
+            withoutSchema.put(id to model, true)
+          }
+          throw ProviderAdmissionDenied("CORRECT_ALREADY_SENT")
+        }
+      },
       // beforeDispatch precede la prenotazione AI-06 e la verifica finale delle chiavi.
       // Solo il saldo del trasporto distingue una chiamata da un rifiuto locale.
       lifecycle = object : ProviderAttemptLifecycle {
@@ -102,6 +118,7 @@ class PampaiCorrections internal constructor(
       }
       val cost = when {
         (answer.usage?.costUsd ?: 0.0) > 0 -> "paid"
+        AiKeyBilling.applies(id) && ready.billing in setOf(AiKeyBilling.Billing, AiKeyBilling.BillingAssumed) -> "unknown"
         id != ProviderId.OPENROUTER || AiFreeOnly.isFree(model, ready.catalogue) -> "free"
         answer.usage?.costUsd == null -> "unknown"
         else -> "paid"

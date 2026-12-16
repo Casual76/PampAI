@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import android.os.Binder
 import android.os.Bundle
 import android.os.Parcel
@@ -37,6 +38,7 @@ class NotesCorrectionTest {
   private val kit = TranscribeKit(ApplicationProvider.getApplicationContext())
   private val calls = CopyOnWriteArrayList<ChatRequest>()
   private var provider = ProviderId.OPENROUTER
+  private var billing = AiKeyBilling.Unknown
   private var model = "prova/chat"
   private var reply = """{"replacements":[]}"""
   private var gate: CompletableDeferred<Unit>? = null
@@ -52,7 +54,7 @@ class NotesCorrectionTest {
       ChatTurn(Message.Assistant(reply), FinishReason.STOP, Usage(12, 4, 16, costUsd = 0.000123), RateLimitInfo())
     }
     val coordinator = RuntimeBudgetCoordinator(BudgetLedger(kit.db), kit.db)
-    kit.correction = PampaiCorrections({ kit.db }, { listOf(ReadyProvider(transport ?: chat, model, null, null)) },
+    kit.correction = PampaiCorrections({ kit.db }, { listOf(ReadyProvider(transport ?: chat, model, null, null, billing = billing)) },
       { kit.settings }, { coordinator }).part()
     kit.restart()
     kit.host.setNeedConsent(NOTES, "correct", AiAssistConsentState.Allowed)
@@ -146,6 +148,29 @@ class NotesCorrectionTest {
     assertTrue(runBlocking { kit.db.usageEvents().observeSince(0).first().isEmpty() })
   }
 
+  @Test fun billedKeysNeverPromiseFreeCorrection() {
+    coEvery { chat.complete(any()) } returns ChatTurn(
+      Message.Assistant(reply), FinishReason.STOP, Usage(1200, 40, 1240), RateLimitInfo())
+    for (id in listOf(ProviderId.GEMINI, ProviderId.GROQ)) {
+      provider = id
+      for (state in listOf(AiKeyBilling.Billing, AiKeyBilling.BillingAssumed, AiKeyBilling.Free)) {
+        billing = state
+        val expected = if (state == AiKeyBilling.Free) "free" else "unknown"
+        assertEquals(expected, send().response()["receipt"]!!.jsonObject.str("cost"))
+      }
+    }
+  }
+
+  @Test fun trackerResetClearsOnlyCorrectionTotal() = runBlocking {
+    assertEquals("done", send().response().str("type"))
+    assertEquals(123L, budget().long("spentMicros"))
+    kit.db.transcribeSpend().upsert(dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity(
+      "tentativo", NOTES, null, "lavoro", "mistral", "prova", chargedMicros = 456, outcome = "charged", createdAtMillis = T0))
+    kit.db.usageEvents().deleteAll()
+    assertEquals(0L, budget().long("spentMicros"))
+    assertEquals(456L, kit.budget().long("spentMicros"))
+  }
+
   @Test fun freeCostNotConfusedWithListPrice() {
     provider = ProviderId.GEMINI
     model = "gemini-3.6-flash"
@@ -193,6 +218,16 @@ class NotesCorrectionTest {
       }
       assertNotNull(send().response().error())
       assertEquals(3, bodies.size)
+      server.handle("/chat/completions") { req, res ->
+        bodies += Json.parseToJsonElement(String(req.body)).jsonObject
+        res.reply(200, """{"choices":[{"message":{"role":"assistant","content":"{\"replacements\":[]}"},"finish_reason":"stop"}]}""")
+      }
+      assertEquals("done", send().response().str("type"))
+      assertEquals(4, bodies.size)
+      assertNull(bodies.last()["response_format"])
+      model = "prova/altro"
+      assertEquals("done", send().response().str("type"))
+      assertNotNull(bodies.last()["response_format"])
     }
   }
 
