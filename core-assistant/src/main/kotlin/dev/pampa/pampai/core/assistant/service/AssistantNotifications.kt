@@ -20,6 +20,7 @@ import dev.pampa.pampai.core.assistant.R
 import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.core.assistant.runtime.ExecutionResult
 import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.voice.PlainText
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -96,7 +97,7 @@ class AssistantNotifications @Inject constructor(
     if (runCatching { settings.current().replyNotifications }.getOrDefault(true).not()) return
     ensureChannel()
     // C3: la stessa frase della chat, dalla stessa tabella (AriaFailures), col servizio e l'attesa del risultato.
-    val text = result.answer?.let { firstLines(it) } ?: resultFailureText(result)
+    val text = result.answer?.let { firstLines(PlainText.of(it)) } ?: resultFailureText(result)
     val notification = NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_aria)
       .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si è fermata")
@@ -108,7 +109,7 @@ class AssistantNotifications @Inject constructor(
       .setContentIntent(openConversation(result.conversationId))
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .build()
-    post(RESULT_ID, notification, tag = "chat-${result.conversationId}")
+    post(RESULT_ID, notification, tag = resultTag(result.conversationId))
   }
 
   /**
@@ -130,6 +131,13 @@ class AssistantNotifications @Inject constructor(
       .build()
     post(RESULT_ID, notification)
   }
+
+  /** La chat è aperta: la sua notifica non serve più. */
+  fun cancelResult(conversationId: Long) {
+    runCatching { NotificationManagerCompat.from(context).cancel(resultTag(conversationId), RESULT_ID) }
+  }
+
+  private fun resultTag(conversationId: Long) = "chat-$conversationId"
 
   fun cancelProgress() {
     runCatching { NotificationManagerCompat.from(context).cancel(PROGRESS_ID) }

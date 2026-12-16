@@ -524,9 +524,15 @@ class AssistantRuntime @Inject constructor(
         appKey = target
         appEpoch++
       }
-      replies.open(target)
+      chatOpened(target)
       refresh()
     }
+  }
+
+  /** La chat è davanti: niente pallino, e la sua notifica sparisce dalla tendina. */
+  fun chatOpened(key: Long) {
+    replies.open(key)
+    notifications.cancelResult(key)
   }
 
   fun recoverUnsent(key: Long): QueuedRequest? = synchronized(lock) {

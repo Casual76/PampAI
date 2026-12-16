@@ -136,6 +136,28 @@ class ParallelRuntimeTest {
     assertEquals("Rispondo in 3 chat", info.getCharSequence(android.app.Notification.EXTRA_TEXT))
   }
 
+  /** La notifica si legge senza i segni del Markdown, e sparisce solo quella della chat che si apre. */
+  @Test fun resultIsPlainAndGoesWithItsChat() = runBlocking {
+    shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    val shown = AssistantNotifications(context, mockk { coEvery { current() } returns dev.pampa.pampai.core.assistant.settings.PampaiSettings() })
+    val result = ExecutionResult(7, "Domanda", "## Una risposta\n\n- primo **punto**\n- `due`", null, false)
+    shown.showResult(result)
+    shown.showResult(result.copy(conversationId = 8))
+    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+    assertEquals(setOf("chat-7", "chat-8"), manager.activeNotifications.map { it.tag }.toSet())
+    val extras = manager.activeNotifications.first().notification.extras
+    assertEquals("Una risposta\nprimo punto\ndue", extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+    assertEquals("Domanda", extras.getCharSequence(android.app.Notification.EXTRA_SUMMARY_TEXT).toString())
+    shown.cancelResult(7)
+    assertEquals(listOf("chat-8"), manager.activeNotifications.map { it.tag })
+  }
+
+  @Test fun openedChatClearsItsNotification() {
+    runtime.selectConversation(7)
+    io.mockk.verify(exactly = 1) { notifications.cancelResult(7) }
+    io.mockk.verify(exactly = 0) { notifications.cancelResult(8) }
+  }
+
   @Test fun twoPermissionsWaitForOwnResult() = runBlocking {
     val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
     permissions.handlerAttached = true

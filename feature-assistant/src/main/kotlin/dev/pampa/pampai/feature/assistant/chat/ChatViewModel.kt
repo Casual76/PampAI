@@ -1224,7 +1224,7 @@ class ChatViewModel @Inject constructor(
     retryClock.resume()
     runtime.chatVisible = true
     val track = runtime.liveTrack.value
-    track.pageKey?.let { runtime.replies.open(it) }
+    track.pageKey?.let { runtime.chatOpened(it) }
     recoverUnsent(track)
   }
 
