@@ -154,4 +154,7 @@ interface CopioneEntryPoint {
   fun copione(): CopioneAi
   fun keyStore(): AiKeyStore
   fun settings(): AiSettingsStore
+
+  /** Solo per il copione `controllo`. */
+  fun copioneRuntime(): dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 }
