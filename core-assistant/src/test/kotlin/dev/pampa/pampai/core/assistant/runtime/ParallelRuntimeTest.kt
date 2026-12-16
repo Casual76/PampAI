@@ -266,6 +266,7 @@ class ParallelRuntimeTest {
     assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     assertFalse(runtime.publish(turn.token, done))
     runtime.detach(job)
+    assertEquals(AssistantState.Idle, runtime.state.value)
   }
 
   @Test fun promotedDraftBindsWithoutStealingFocus() = runBlocking {

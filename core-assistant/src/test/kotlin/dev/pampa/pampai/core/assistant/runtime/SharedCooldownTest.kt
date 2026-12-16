@@ -68,13 +68,19 @@ class SharedCooldownTest {
         suspend fun attempt(purpose: String) = runCatching {
           budgets.foreground(null, purpose) { budgets.helper(helper) { client.complete(request) } }
         }.exceptionOrNull()!!
-        assertTrue(attempt("preflight") is ProviderAdmissionDenied)
+        val preflight = attempt("preflight")
+        assertTrue(preflight is ProviderAdmissionDenied)
         val error = attempt("chat")
         assertTrue(error is AssistantFailure)
         val failure = AssistantFailure.of(error)
         assertEquals(FailureKind.RATE_LIMITED, failure.kind)
         assertEquals(75, failure.retryAfterSec)
         assertEquals(ProviderId.GROQ, failure.provider)
+        val usage = dev.pampa.pampai.core.assistant.usage.UsageRepository(db.usageEvents())
+        listOf(first, preflight, failure).forEach {
+          usage.recordVision(helper.provider, helper.model, null, 10, 2, it)
+        }
+        assertTrue(db.usageEvents().observeSince(0).first().single().rateLimited)
         assertEquals(1, calls.get())
         assertEquals(1, db.durable().attempts(0, Long.MAX_VALUE).size)
       }
