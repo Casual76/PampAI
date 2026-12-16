@@ -63,6 +63,9 @@ class ParallelRuntimeTest {
     dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate(), mockk(relaxed = true))
   private val repository = mockk<dev.pampa.pampai.core.assistant.db.ConversationsRepository>(relaxed = true)
   private val notifications = mockk<dev.pampa.pampai.core.assistant.service.AssistantNotifications>(relaxed = true)
+  private val speaker = mockk<dev.pampa.pampai.core.assistant.voice.AriaSpeaker>(relaxed = true) {
+    every { speaking } returns MutableStateFlow(false)
+  }
   private val runtime = AssistantRuntime(
     context = context,
     settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings()) },
@@ -71,11 +74,11 @@ class ParallelRuntimeTest {
     gate = confirmations,
     conversations = repository,
     stt = stt,
-    speaker = mockk(relaxed = true) { every { speaking } returns MutableStateFlow(false) },
+    speaker = speaker,
     usage = mockk(relaxed = true),
     budgets = mockk(relaxed = true),
     notifications = notifications,
-    voiceConfirmation = mockk(relaxed = true),
+    voiceConfirmation = dev.pampa.pampai.core.assistant.voice.VoiceConfirmation(stt, speaker),
   )
 
   @After fun tearDown() {
@@ -310,6 +313,44 @@ class ParallelRuntimeTest {
     assertFalse(first.isCompleted)
     runtime.resolveConfirmation(one.id, true)
     assertEquals("CONFIRMED", first.await().name)
+  }
+
+  @Test fun popupWaitsForMicCleanupOnly() = runBlocking {
+    val listening = CompletableDeferred<Unit>()
+    val closing = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<Unit>()
+    val reopened = CompletableDeferred<Boolean>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers {
+      if (listening.complete(Unit)) {
+        try {
+          awaitCancellation()
+        } finally {
+          closing.complete(Unit)
+          withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+        }
+      } else {
+        reopened.complete(release.isCompleted)
+        awaitCancellation()
+      }
+    }
+    send(1, mode = AskMode.VOICE)
+    val turn = next(1)
+    val answer = async { runtime.withTurn(turn.first) { confirmations.ask("chiama", "app", null) } }
+    try {
+      withTimeout(5_000) { listening.await() }
+      assertTrue(runtime.startDictation(onResult = {}))
+      withTimeout(5_000) { closing.await() }
+      assertNull(kotlinx.coroutines.withTimeoutOrNull(200) { reopened.await() })
+      release.complete(Unit)
+      assertTrue(withTimeout(5_000) { reopened.await() })
+      val app = checkNotNull(runtime.pendingConfirmation.value)
+      runtime.resolveConfirmation(app.id, false)
+      assertEquals("REJECTED", answer.await().name)
+    } finally {
+      release.complete(Unit)
+      answer.cancel()
+      runtime.cancelListening()
+    }
   }
 
   @Test fun threeThenFourthInOrder() {

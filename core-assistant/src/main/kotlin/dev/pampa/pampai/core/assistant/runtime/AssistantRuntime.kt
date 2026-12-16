@@ -46,6 +46,8 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Con quale servizio e modello rispondere, quando l'utente lo sceglie per una singola domanda
@@ -215,6 +217,8 @@ class AssistantRuntime @Inject constructor(
   val sessionState: StateFlow<AssistantState> = sessionFlow
   private val spokenState = MutableStateFlow<AssistantState>(AssistantState.Idle)
   private val spokenConfirmation = MutableStateFlow<PendingConfirmation?>(null)
+  // La disdetta della conferma vocale è asincrona. Attendere anche il rilascio del microfono.
+  private val microphone = Mutex()
   private var spokenToken = -1L
   private val activeCount = MutableStateFlow(0)
   val runningCount: StateFlow<Int> = activeCount
@@ -305,7 +309,11 @@ class AssistantRuntime @Inject constructor(
           .forEach { modelSelection.forget(it) }
       }
     }
-    voiceConfirmation.attach(spokenConfirmation, ::resolveConfirmation)
+    voiceConfirmation.attach(scope, spokenConfirmation, microphone) { id, yes ->
+      synchronized(lock) {
+        if (spokenConfirmation.value?.id == id) resolveConfirmation(id, yes)
+      }
+    }
     // La lettura ad alta voce: frase per frase mentre la risposta scorre, per le domande a voce.
     scope.launch {
       var reading = false
@@ -663,7 +671,7 @@ class AssistantRuntime @Inject constructor(
             }
           }
           val result = try {
-            stt.listen(hint = Transcriber.hint(HINT, emptyList()))
+            microphone.withLock { stt.listen(hint = Transcriber.hint(HINT, emptyList())) }
           } finally {
             mirror.cancel()
           }
@@ -788,7 +796,7 @@ class AssistantRuntime @Inject constructor(
           }
           val result = try {
             // In incognito (e a telefono bloccato) nessun suggerimento alla trascrizione: niente vocabolario.
-            stt.listen(hint = if (incognito || locked) null else Transcriber.hint(HINT, emptyList()))
+            microphone.withLock { stt.listen(hint = if (incognito || locked) null else Transcriber.hint(HINT, emptyList())) }
           } finally {
             mirror.cancel()
           }
