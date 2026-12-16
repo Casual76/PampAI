@@ -128,6 +128,7 @@ internal fun LazyItemScope.EmptyGreeting(
   /** F12.pampai.6b3 (§ 4) · C'e' una chat da riprendere: il quarto suggerimento, «Riprendi l'ultima chat». */
   hasLastChat: Boolean = false,
   onResumeLast: () -> Unit = {},
+  hasRecent: Boolean = false,
   onSuggestion: (String) -> Unit = {},
 ) {
   val greeting = remember(hour) { Greetings.greeting(hour = hour, pick = Random.nextLong()) }
@@ -135,8 +136,8 @@ internal fun LazyItemScope.EmptyGreeting(
   // ricordi. L'ora si sceglie una volta per apertura, come la frase.
   val suggestions = remember(hour, domains, hasLastChat) { Greetings.emptyPage(Greetings.band(hour), domains, hasLastChat) }
   Box(Modifier.fillMaxWidth().testTag(EMPTY_GREETING_TAG), contentAlignment = Alignment.Center) {
-    Spacer(Modifier.fillParentMaxHeight())
-    Column(Modifier.padding(bottom = 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    if (!hasRecent) Spacer(Modifier.fillParentMaxHeight())
+    Column(Modifier.padding(top = if (hasRecent) 16.dp else 0.dp, bottom = if (hasRecent) 12.dp else 96.dp), horizontalAlignment = Alignment.CenterHorizontally) {
       FluidEmptyGreeting(
         title = "Aria",
         greeting = greeting,

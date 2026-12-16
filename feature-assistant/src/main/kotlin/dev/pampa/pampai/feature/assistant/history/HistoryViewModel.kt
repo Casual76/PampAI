@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -51,9 +52,15 @@ class HistoryViewModel @Inject constructor(
     .survivingDatabaseErrors(emptyList(), "cronologia")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+  val unread get() = runtime.replies.unread
+  val replyNotices get() = runtime.replies.notices
+  suspend fun answeredChats(ids: List<Long>): List<Conversation> {
+    val chats = conversations.observeConversations().first().associateBy { it.id }
+    return ids.filter { it in unread.value }.mapNotNull { chats[it] }
+  }
   val activeConversationId: StateFlow<Long?> = runtime.activeConversationId
 
-  val busy: StateFlow<Boolean> = runtime.state.map { it.isBusy }.distinctUntilChanged()
+  val busy: StateFlow<Boolean> = runtime.runningCount.map { it > 0 }.distinctUntilChanged()
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
   private val queryFlow = MutableStateFlow("")
@@ -113,14 +120,16 @@ class HistoryViewModel @Inject constructor(
 
   fun delete(id: Long) = viewModelScope.launch {
     // Si ferma solo il lavoro su questa conversazione: una risposta dell'overlay su un'altra resta.
-    if (runtime.isBusy && runtime.liveTrack.value.owner.conversationId == id) runtime.cancel()
+    runtime.cancelConversation(id)
+    if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
     if (runtime.activeConversationId.value == id) runtime.selectConversation(null)
     engine.forget(id)
     conversations.delete(id)
   }
 
   fun deleteAll() = viewModelScope.launch {
-    if (runtime.isBusy) runtime.cancel()
+    runtime.cancelAll()
+    runtime.selectSessionConversation(null)
     runtime.selectConversation(null)
     items.value.forEach { engine.forget(it.id) }
     // La lista non contiene nemmeno le chat «solo comandi rapidi» (UtilityChats), anche quella forse aperta nell'overlay:

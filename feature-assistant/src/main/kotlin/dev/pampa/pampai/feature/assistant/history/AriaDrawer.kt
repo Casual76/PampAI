@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -147,6 +148,7 @@ internal fun AriaHistoryContent(
   onBack: (() -> Unit)? = null,
 ) {
   val items: List<Conversation> = if (viewModel != null) viewModel.items.collectAsStateWithLifecycle().value else emptyList()
+  val unread = if (viewModel != null) viewModel.unread.collectAsStateWithLifecycle().value else emptySet()
   val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
   val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
@@ -157,6 +159,7 @@ internal fun AriaHistoryContent(
   val closing: (() -> Unit) -> () -> Unit = { action -> { drawer?.close(); action() } }
   val rowActions = if (viewModel != null) {
     DrawerRowActions(
+      unread = unread,
       open = { id -> drawer?.close(); onOpen(id) },
       rename = { renaming = it },
       delete = { deleting = it },
@@ -259,6 +262,7 @@ internal class DrawerRowActions(
   val pin: (Conversation) -> Unit,
   val openHit: (SearchHit) -> Unit = {},
   val deleteAll: () -> Unit = {},
+  val unread: Set<Long> = emptySet(),
 )
 
 /** I segni del cassetto per le prove. */
@@ -413,7 +417,10 @@ internal fun LazyListScope.drawerHistory(
           onClick = { actions.open(conversationId) },
           detail = if (found.size > 1) found.size.toString() else null,
           // .6b2-bis (§ 6.8) · Il segno del ramo anche nei risultati, da `SearchHit`.
-          trailing = first.forkedFromTitle?.let { title -> { BranchMark(conversationId, title) } },
+          trailing = {
+            if (conversationId in actions.unread) UnreadDot()
+            first.forkedFromTitle?.let { BranchMark(conversationId, it) }
+          },
           // Giro 3: 48 dp come le altre righe toccabili del cassetto.
           minHeight = FluidSidebarDefaults.ComfortableRowHeight,
           modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
@@ -582,6 +589,7 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
       .semantics { customActions = conversationAccessibility(conversation, actions) },
     trailing = {
       // .6b2-bis (§ 6.8) · Il segno del ramo prima di «…».
+      if (conversation.id in actions.unread) UnreadDot()
       conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
       Box(
         Modifier.size(40.dp).fluidContextMenuAnchor(buttonMenu)
@@ -633,6 +641,7 @@ private fun ConversationTile(
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (conversation.id in actions.unread) UnreadDot()
       Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
         color = colors.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
       // .6b2-bis (§ 6.8) · Il segno del ramo accanto alla data, non sopra il titolo. Giro 3 (N-I): senza alzare la riga della
@@ -641,5 +650,32 @@ private fun ConversationTile(
     }
     Text(conversation.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
       maxLines = 5, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+@Composable
+internal fun UnreadDot() {
+  Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
+    .semantics { contentDescription = "Nuova risposta" })
+}
+
+@Composable
+internal fun RecentChats(items: List<Conversation>, unread: Set<Long>, open: (Long) -> Unit, all: () -> Unit) {
+  val date = remember { DateFormat.getDateInstance(DateFormat.SHORT, java.util.Locale.ITALIAN) }
+  Column(Modifier.fillMaxWidth()) {
+    FluidSidebarSection(title = "Chat recenti")
+    items.forEach { chat ->
+      FluidSidebarRow(
+        label = chat.title,
+        selected = false,
+        onClick = { open(chat.id) },
+        icon = if (chat.pinned) Icons.Rounded.PushPin else null,
+        detail = date.format(Date(chat.updatedAtMillis)),
+        trailing = if (chat.id in unread) ({ UnreadDot() }) else null,
+        minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+      )
+    }
+    FluidSidebarRow(label = "Tutte le chat", selected = false, onClick = all,
+      minHeight = FluidSidebarDefaults.ComfortableRowHeight)
   }
 }

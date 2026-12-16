@@ -88,6 +88,37 @@ class EmptyPageTest {
     rule.waitForIdle()
   }
 
+  @Test fun replyNoticeAndTap() {
+    var opened: Long? = null
+    var history = false
+    val one = replyNotice(saved.value.take(1), { opened = it }, { history = true })
+    assertEquals("Aria ha risposto in «Titolo di prova segreto»", one.message)
+    one.inlineActions.single().onClick()
+    assertEquals(5L, opened)
+    val many = replyNotice(saved.value, { opened = it }, { history = true })
+    assertEquals("Aria ha risposto in 2 chat", many.message)
+    many.inlineActions.single().onClick()
+    assertTrue(history)
+  }
+
+  @Test fun recentFiveAndLockscreen() {
+    val list = (1L..8L).map { id ->
+      ChatVmFixture.conversation(id, temporary = id == 8L).copy(updatedAtMillis = id, pinned = id == 1L)
+    }
+    assertTrue(recentChats(list, locked = true).isEmpty())
+    assertEquals(listOf(1L, 7L, 6L, 5L, 4L), recentChats(list, locked = false).map { it.id })
+  }
+
+  @Test fun lockedEntryHidesTitles() {
+    val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)!!
+    org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(true)
+    try {
+      show(fixture())
+      rule.onNodeWithText("Tutte le chat").assertDoesNotExist()
+      rule.onNodeWithText("Titolo di prova segreto").assertDoesNotExist()
+    } finally { org.robolectric.Shadows.shadowOf(keyguard).setIsDeviceLocked(false) }
+  }
+
   @Test fun recentOpensPinnedChat() {
     val f = fixture()
     show(f)
@@ -151,18 +182,17 @@ class EmptyPageTest {
   }
 
   /**
-   * § 9.2.3 (DC-4) · Niente ricordi ne' titoli: con un ricordo reale «si chiama Luca» nella memoria e una chat intitolata
-   * «Titolo di prova segreto», l'albero della pagina vuota non li contiene; «Riprendi l'ultima chat» non dice quale.
+   * La .6d mostra i titoli nelle recenti. I ricordi restano esclusi dal saluto e dalla lista.
    */
   @Test
-  fun noMemoriesNorTitlesOnEmptyPage() {
+  fun noMemoriesInGreetingOrRecentChats() {
     val f = fixture()
     val luca = AiMemory(id = "m-luca", text = "L'utente si chiama Luca", source = AiMemorySource.chat(5L), createdAtMillis = 10L)
     every { f.memory.observeMemories() } returns MutableStateFlow(listOf(luca))
     coEvery { f.memory.listAiMemories() } returns listOf(luca)
     coEvery { f.memory.list() } returns listOf(Memory(1L, luca.text, 10L, 5L, pinned = false))
     show(f)
-    listOf("Luca", "Titolo di prova segreto", "Gita finta in montagna").forEach { secret ->
+    listOf("Luca").forEach { secret ->
       assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(hasText(secret, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
     }
   }
