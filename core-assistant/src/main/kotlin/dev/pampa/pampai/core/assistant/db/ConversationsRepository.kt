@@ -863,7 +863,14 @@ class ConversationsRepository internal constructor(
   }
 
   /** Al riavvio: una risposta rimasta aperta non e' piu' "in corso". */
-  suspend fun failStale() = messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
+  suspend fun failStale(): List<Long> {
+    messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
+    // Anche le domande accodate prima della .6d potevano lasciare solo il titolo. Ricontrolla
+    // l'assenza di messaggi dentro la transazione che cancella e restituisci gli id da dimenticare.
+    return conversationDao.abandonedDraftIds().filter { id ->
+      delete(id, guard = { conversationDao.isAbandonedDraft(id) })
+    }
+  }
 
   suspend fun touch(conversationId: Long, nowMillis: Long, provider: ProviderId?) = conversationDao.touch(conversationId, nowMillis, provider?.id)
 

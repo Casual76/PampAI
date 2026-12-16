@@ -289,7 +289,8 @@ class AssistantRuntime @Inject constructor(
     // qui, prima che qualunque domanda possa partire, il disco torna pulito. Non serve avvisare
     // l'engine: la sua memoria per processo e' ancora vuota.
     startupCleanup = scope.launch {
-      runCatching { conversations.failStale() }
+      runCatching { conversations.failStale().forEach { modelSelection.forget(it) } }
+        .onFailure { Log.w(TAG, "Pulizia delle chat interrotte non riuscita") }
       runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
       // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
       // quelle gia' riaperte (app, overlay), ne' quelle con una richiesta in coda o in avvio (R-1).
@@ -343,7 +344,6 @@ class AssistantRuntime @Inject constructor(
 
   val requestGeneration: Long get() = synchronized(lock) { appEpoch }
   val sessionGeneration: Long get() = synchronized(lock) { sessionEpoch }
-  val chatSlotsFull: Boolean get() = synchronized(lock) { turns.full }
   val sessionBusy: Boolean get() = synchronized(lock) {
     turns.reservedBusy || sessionFlow.value.isBusy || voiceState.isBusy
   }

@@ -1181,26 +1181,10 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  /** Una chat nuova che aspetta un posto deve essere già raggiungibile nel cassetto. */
-  private suspend fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
+  /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
+  private fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
     val generation = runtime.requestGeneration
-    val created = if (request.conversationId == null && runtime.chatSlotsFull && !runtime.isBusy) {
-      try {
-        conversations.createConversation(request.question.ifBlank { "Guarda l'allegato." }, wallClock(), request.source, request.temporary)
-      } catch (e: kotlinx.coroutines.CancellationException) {
-        throw e
-      } catch (_: Exception) {
-        notices.tryEmit("Non riesco ad aprire la chat. La bozza è rimasta nel campo.")
-        return false
-      }
-    } else null
-    val prepared = if (created == null) request else request.copy(conversationId = created)
-    val accepted = epoch == textPreparationGeneration &&
-      runtime.submitIfCurrent(prepared, generation, replaceBusy = false)
-    if (!accepted) {
-      if (created != null) conversations.delete(created)
-      return false
-    }
+    if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
     if (runtime.liveTrack.value.queued.isEmpty()) onStarted()
     return true
   }

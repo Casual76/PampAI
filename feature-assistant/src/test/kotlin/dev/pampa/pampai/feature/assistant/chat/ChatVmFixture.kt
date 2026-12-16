@@ -54,6 +54,8 @@ internal class ChatVmFixture(
   verifiedForLayout: Boolean = false,
   /** F12.pampai.6b2-bis · Altri servizi con la chiave verificata: «Chiedi a…», il menu di «Riprova». */
   verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
+  queueRuntime: AssistantRuntime? = null,
+  queueRepository: ConversationsRepository? = null,
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -173,9 +175,9 @@ internal class ChatVmFixture(
 
   val vm = ChatViewModel(
     context = context,
-    conversations = conversations,
+    conversations = queueRepository ?: conversations,
     memory = memory,
-    runtime = runtime,
+    runtime = queueRuntime ?: runtime,
     engine = engine,
     reader = reader,
     settingsStore = aiSettingsStore,

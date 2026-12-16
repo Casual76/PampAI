@@ -34,7 +34,15 @@ import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
-import io.mockk.coVerify
+import dev.pampa.pampai.core.assistant.db.ConversationsRepository
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
+import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.ModelPickerState
+import io.mockk.mockk
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import io.mockk.every
 import io.mockk.verify
 import java.io.File
@@ -149,25 +157,41 @@ class EmptyPageTest {
 
   @Test fun stoppingFourthLeavesNoChat() = queuedDraft(stop = true)
 
-  private fun queuedDraft(stop: Boolean) {
-    val f = fixture()
-    every { f.runtime.chatSlotsFull } returns true
-    every { f.runtime.submitIfCurrent(any(), any(), any()) } answers {
-      val queued = dev.pampa.pampai.core.assistant.runtime.QueuedRequest(firstArg(), 4L)
-      f.track.value = f.track.value.copy(queued = listOf(queued))
-      true
+  private fun queuedDraft(stop: Boolean) = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
+      kotlinx.serialization.json.Json, db)
+    val runtime = AssistantRuntime(
+      context, mockk(relaxed = true), mockk(relaxed = true) {
+        every { state } returns MutableStateFlow(ModelPickerState())
+        every { loaded } returns MutableStateFlow(true)
+        every { activeAttempt } returns MutableStateFlow(null)
+        every { imageChoiceNeeded } returns MutableStateFlow(false)
+      }, mockk(relaxed = true), mockk(relaxed = true), repo, mockk(relaxed = true),
+      mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true),
+    )
+    try {
+      val text = "Domanda in attesa"
+      val request = AssistantRequest(null, text, dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT)
+      runtime.preflight(request)
+      repeat(3) { runtime.submit(request.copy(conversationId = 100L + it)) }
+      assertEquals(3, runtime.runningCount.value)
+      runtime.selectConversation(null)
+      val vm = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo).vm
+      assertTrue(vm.send(text))
+      val queued = runtime.liveTrack.value.queued.single()
+      if (stop) vm.cancel() else vm.unqueue(QueuedQuestion(text, token = queued.token))
+      assertTrue(runtime.liveTrack.value.queued.isEmpty())
+      assertEquals(text, vm.draft.value)
+      assertNull(queued.request.conversationId)
+      assertTrue(repo.observeConversations().first().isEmpty())
+      assertNull(repo.latest())
+      assertTrue(repo.search("attesa").isEmpty())
+      assertTrue(db.conversations().abandonedDraftIds().isEmpty())
+    } finally {
+      runtime.scope.cancel()
+      db.close()
     }
-    every { f.runtime.takeWaiting() } answers {
-      f.track.value.queued.also { f.track.value = f.track.value.copy(queued = emptyList()) }
-    }
-    val text = "Domanda in attesa"
-    assertTrue(kotlinx.coroutines.runBlocking { f.vm.send(text) })
-    val queued = f.track.value.queued.single()
-    if (stop) f.vm.cancel() else f.vm.unqueue(QueuedQuestion(text, token = queued.token))
-    assertTrue(f.track.value.queued.isEmpty())
-    assertEquals(text, f.vm.draft.value)
-    coVerify(exactly = 0) { f.conversations.createConversation(any(), any(), any(), any()) }
-    assertNull(queued.request.conversationId)
   }
 
   @Test fun lockedEntryHidesTitles() {
