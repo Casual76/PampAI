@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -96,6 +97,11 @@ internal fun parseDailyCapInput(raw: String): DailyCapInputResult {
  */
 @Composable
 fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) {
+  var ledger by rememberSaveable { mutableStateOf(false) }
+  if (ledger) {
+    TranscriptionLedgerRoute(onBack = { ledger = false })
+    return
+  }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner, viewModel) {
     val observer = LifecycleEventObserver { _, event ->
@@ -119,6 +125,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     onBack = onBack,
     actionError = actionError,
     onDismissError = viewModel::clearActionError,
+    onOpenTranscription = { ledger = true },
   )
 }
 
@@ -133,6 +140,7 @@ internal fun UsageScreen(
   onBack: () -> Unit,
   actionError: String? = null,
   onDismissError: () -> Unit = {},
+  onOpenTranscription: () -> Unit = {},
 ) {
   var confirmClear by remember { mutableStateOf(false) }
   var editCapDialog by remember { mutableStateOf(false) }
@@ -161,6 +169,13 @@ internal fun UsageScreen(
           glass = true,
           modifier = Modifier.testTag(USAGE_ERROR_TAG),
         )
+      }
+    }
+
+    item(key = "long-transcription") {
+      FluidListGroup(glass = true) {
+        FluidListRow("Trascrizione lunga", "Spese e tetti per app e cartella. Fuori dal tetto giornaliero delle richieste.",
+          onClick = onOpenTranscription)
       }
     }
 
@@ -366,7 +381,7 @@ internal fun UsageScreen(
     FluidAlert(
       onDismissRequest = { confirmClear = false },
       title = "Azzerare i consumi?",
-      message = "Cancella lo storico delle richieste registrate da PampAI. Non tocca niente sui servizi.",
+      message = "Cancella lo storico delle richieste, comprese le correzioni. Le spese della trascrizione lunga e i dati sui servizi restano invariati.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClear = false }),
         FluidAlertAction("Azzera", { onClear(); confirmClear = false }, FluidAlertAction.Emphasis.Destructive),
@@ -418,6 +433,7 @@ private fun usageKindLabel(kind: String): String = when (kind.uppercase()) {
   "CHAT" -> "chat"
   "DEEP" -> "approfondito"
   "STT" -> "voce"
+  "CORRECT" -> "correzione delle trascrizioni"
   "TTS" -> "sintesi vocale"
   "SEARCH" -> "ricerca"
   else -> kind.lowercase()

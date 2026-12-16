@@ -48,6 +48,9 @@ import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.core.assistant.assist.transcribe.ModelApproval
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
+import dev.pampa.pampai.feature.assistant.usage.summary
 
 private enum class AppActionKind { BLOCK, REVOKE, CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 
@@ -87,6 +90,8 @@ fun AssistAppsRoute(
     actionError = actionError,
     onDismissError = viewModel::clearActionError,
     warning = viewModel::revocationWarning,
+    onRevokeApproval = viewModel::revokeApproval,
+    onCorrection = viewModel::setCorrection,
   )
 }
 
@@ -105,6 +110,8 @@ internal fun AssistAppsScreen(
   initialExpanded: String? = null,
   actionError: String? = null,
   onDismissError: () -> Unit = {},
+  onRevokeApproval: (ModelApproval) -> Unit = {},
+  onCorrection: (String, AiAssistConsentState) -> Unit = { _, _ -> },
   warning: suspend (String) -> String? = { null },
 ) {
   var expandedPackage by rememberSaveable(initialExpanded) {
@@ -209,6 +216,30 @@ internal fun AssistAppsScreen(
               tone = FluidTone.Danger,
               modifier = Modifier.testTag("assist-app-block-${app.packageName}"),
             )
+
+            app.correction?.let { current ->
+              FluidListDivider()
+              FluidToggleRow(
+                title = "Correzione delle trascrizioni",
+                subtitle = "${consentLabel(current)}. ${app.label} può mandare ad Aria il testo da correggere, " +
+                  "con il titolo, gli appunti e il Vocabolario. La correzione si attiva in ${app.label}.",
+                checked = current == AiAssistConsentState.Allowed,
+                onCheckedChange = { allow ->
+                  onCorrection(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)
+                },
+              )
+              ConsentChoiceChips(current) { onCorrection(app.packageName, it) }
+            }
+            app.approvals.forEach { approval ->
+              FluidListDivider()
+              FluidToggleRow(
+                title = "Prezzo sconosciuto senza chiedere · ${TranscribeChoices.serviceName(approval.service)} · ${approval.model}",
+                subtitle = "Senza un tetto la spesa non ha limite. Questo mese · ${approval.monthly.summary()}. " +
+                  "Disattiva per chiedere di nuovo al prossimo lavoro con prezzo sconosciuto.",
+                checked = true,
+                onCheckedChange = { if (!it) onRevokeApproval(approval) },
+              )
+            }
 
             if (app.supportsPage) {
               FluidListDivider()
