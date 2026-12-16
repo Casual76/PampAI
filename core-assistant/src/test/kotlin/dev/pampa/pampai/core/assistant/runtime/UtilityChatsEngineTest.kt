@@ -160,8 +160,11 @@ class UtilityChatsEngineTest {
       voiceConfirmation = mockk(relaxed = true),
     )
     try {
-      // Lascia chiudere la pulizia d'avvio di `init` sul DB vuoto prima di creare le chat di prova (N2-1).
-      kotlinx.coroutines.delay(50)
+      // Come l'invio dell'app, attendi la pulizia di avvio prima di scrivere nel database.
+      // Il motore di HistoryHarness usa un runtime separato e non attraversa questo preflight.
+      kotlinx.coroutines.withTimeout(10_000) {
+        runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT))
+      }
       val inFlight = h.conversations.createConversation("timer 5 min", 1_000L)
       val abandoned = h.conversations.createConversation("che ore sono", 1_000L)
       assertNotNull(h.ask(inFlight, "che ore sono?").answer)
