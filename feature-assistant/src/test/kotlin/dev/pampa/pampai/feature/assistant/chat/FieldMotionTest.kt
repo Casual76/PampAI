@@ -53,6 +53,10 @@ class FieldMotionTest {
     rise.arm(emptySet())
     assertTrue(rise.claimLive())
     assertFalse(rise.claim(1L))
+    // Una chat nuova che aspetta un posto: sale la bolla in coda, e alla partenza quella viva non risale.
+    rise.arm(emptySet())
+    assertTrue(rise.claimQueued(0))
+    assertFalse(rise.claimLive())
   }
 
   @Test fun riseUsesStandardSpringOrSnap() {

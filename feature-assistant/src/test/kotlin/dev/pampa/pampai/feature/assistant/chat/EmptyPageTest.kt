@@ -58,6 +58,7 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.feature.assistant.history.chatRows
 import io.mockk.mockk
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.produceIn
 import kotlinx.coroutines.withTimeout
@@ -336,8 +337,15 @@ class EmptyPageTest {
     if (full) {
       rule.onNodeWithText("In coda", substring = true).assertExists()
       rule.onNodeWithContentDescription("Togli dalla coda").assertExists()
+      rule.onNode(SemanticsMatcher.keyIsDefined(FieldRiseRemaining), useUnmergedTree = true).assertExists()
+      val seen = mutableListOf<ChatUiState>()
+      val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        .launch { vm.state.collect { seen += it } }
       runtime.cancelConversation(100)
       tick(10)
+      watching.cancel()
+      assertTrue(seen.any { it.live?.isBusy == true })
+      assertTrue("in coda e viva insieme", seen.none { it.queued.isNotEmpty() && it.live?.isBusy == true })
     }
     val token = checkNotNull(runtime.liveTrack.value.token)
     if (recent || drawer) {
@@ -354,7 +362,9 @@ class EmptyPageTest {
       assertNull(repo.latest())
       rule.onNodeWithText(text).assertExists()
       rule.onNode(hasTestTag(STATUS_HEADER_TAG) or hasTestTag(STATUS_TEXT_TAG), useUnmergedTree = true).assertExists()
-      rule.onNode(rise, useUnmergedTree = true).assertExists()
+      // La quarta è già salita all'invio, con la bolla «In coda». Alla partenza non risale.
+      if (full) rule.onNode(rise, useUnmergedTree = true).assertDoesNotExist()
+      else rule.onNode(rise, useUnmergedTree = true).assertExists()
     }
     val id = savedId ?: repo.createConversation(text, 3)
     if (!existing) runtime.preparingConversation(id, token)
@@ -367,6 +377,122 @@ class EmptyPageTest {
     if (existing) rule.onNode(rise, useUnmergedTree = true).assertExists()
     else rule.onNode(rise, useUnmergedTree = true).assertDoesNotExist()
     assertEquals(1, repo.observeConversations().first().size)
+  }
+
+  @Test fun savedFailureReturnsToField() = savedFailure(away = false)
+  @Test fun savedFailureWaitsInItsChat() = savedFailure(away = true)
+
+  /** La pagina vera di una chat con messaggi, con l'orologio fermo come in [sendOnPage]. */
+  private suspend fun savedPage(
+    runtime: AssistantRuntime, repo: ConversationsRepository, id: Long?, block: suspend (ChatViewModel, (Int) -> Unit) -> Unit,
+  ) {
+    runtime.selectConversation(id)
+    val fixture = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true)
+    fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
+    val vm = fixture.vm
+    runtime.appInForeground = true
+    rule.mainClock.autoAdvance = false
+    val tick: (Int) -> Unit = { frames ->
+      repeat(frames) {
+        androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        rule.mainClock.advanceTimeByFrame()
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+      }
+    }
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) { ChatRoute(0.dp, rememberChatBackdrops(), {}, {}, {}, viewModel = vm) }
+      }
+    }
+    if (id != null) rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+    tick(30)
+    block(vm, tick)
+  }
+
+  private suspend fun savedChat(repo: ConversationsRepository): Long {
+    val id = repo.createConversation("Già aperta", 1)
+    val previous = repo.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, emptyList(), 2)
+    repo.complete(previous.assistantId, "Fatto", emptyList())
+    return id
+  }
+
+  private fun fieldText(): String =
+    rule.onNode(hasSetTextAction()).fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+  /** Il controllo iniziale fallisce: lo stato e la chiusura del posto arrivano come dal motore, senza righe in Room. */
+  @Suppress("INVISIBLE_REFERENCE")
+  private suspend fun failPreflight(runtime: AssistantRuntime) {
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = kotlinx.coroutines.Job()
+    assertTrue(runtime.attach(turn.token, job))
+    val kind = dev.antigravity.fluidengine.ai.orchestrator.FailureKind.NETWORK
+    runtime.publish(turn.token, dev.antigravity.fluidengine.ai.orchestrator.AssistantState.Failed(turn.request.question, kind, null, null, null))
+    runtime.detach(job)
+    runtime.deliverResult(turn, dev.pampa.pampai.core.assistant.runtime.ExecutionResult(-1, turn.request.question, null, kind, false))
+  }
+
+  private fun savedFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      assertTrue(vm.send("Prima richiesta"))
+      assertTrue(vm.send("Seconda richiesta"))
+      tick(10)
+      if (away) {
+        vm.newConversation()
+        tick(10)
+      } else {
+        rule.onNode(hasSetTextAction()).performTextInput("Bozza")
+        tick(5)
+      }
+      repeat(2) { failPreflight(runtime) }
+      tick(20)
+      if (away) {
+        assertEquals("", fieldText())
+        assertEquals(setOf(id), runtime.replies.unread.value)
+        val rows = repo.chatRows(runtime).first()
+        assertEquals(listOf(id), rows.saved.map { it.id })
+        assertTrue(rows.pending.isEmpty())
+        vm.open(id)
+        rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+        tick(20)
+      }
+      val expected = listOfNotNull("Bozza".takeUnless { away }, "Prima richiesta", "Seconda richiesta")
+      assertEquals(expected.joinToString("\n\n"), fieldText())
+      val notice = org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
+      assertTrue(notice, "tornata nel campo" in notice && "Niente rete" in notice)
+      assertEquals(listOf("Prima", "Fatto"), vm.state.value.messages.map { it.text })
+    }
+  }
+
+  @Test fun stopBeforeSaveFillsField() = stopOnPage(saving = false)
+  @Test fun stopWhileSavingLeavesFieldEmpty() = stopOnPage(saving = true)
+
+  @Suppress("INVISIBLE_REFERENCE")
+  private fun stopOnPage(saving: Boolean) = withRuntime { runtime, repo, _ ->
+    savedPage(runtime, repo, null) { vm, tick ->
+      val text = "Prima richiesta"
+      assertTrue(vm.send(text))
+      tick(10)
+      val token = checkNotNull(runtime.takePendingRequest()).token
+      val job = kotlinx.coroutines.Job()
+      assertTrue(runtime.attach(token, job))
+      if (saving) {
+        val id = repo.createConversation(text, 3)
+        runtime.preparingConversation(id, token)
+        val turn = repo.startTurn(id, Anchor.Continue, text, AskMode.TEXT, emptyList(), 4)
+        vm.cancel()
+        runtime.setActiveConversation(id, Surface.APP, token)
+        repo.cancel(turn.assistantId, null)
+      } else vm.cancel()
+      runtime.detach(job)
+      tick(20)
+      assertTrue(job.isCancelled)
+      if (saving) {
+        rule.waitUntil(5_000) { tick(1); vm.state.value.messages.any { it.text == text } }
+        assertEquals("", fieldText())
+      } else assertEquals(text, fieldText())
+      assertEquals(if (saving) 1 else 0, repo.observeConversations().first().size)
+    }
   }
 
   @Test fun failedRowRestoresTextAndAttachment() {

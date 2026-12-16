@@ -23,8 +23,11 @@ import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
+import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.db.AttachmentKind
+import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
 import dev.pampa.pampai.core.assistant.voice.DualSttEngine
 import dev.pampa.pampai.core.assistant.voice.SttResult
 import dev.pampa.pampai.core.assistant.voice.SttSource
@@ -420,6 +423,200 @@ class ParallelRuntimeTest {
     runtime.deliverResult(turn, failed)
     assertEquals(setOf(9L), runtime.replies.unread.value)
     coVerify(exactly = 1) { notifications.showResult(failed.copy(conversationId = 9)) }
+  }
+
+  /** Il motore vero, con Room in memoria, sopra il runtime di queste prove. */
+  private fun withEngine(search: PampaiSearchEngine? = null, block: suspend kotlinx.coroutines.CoroutineScope.(HistoryHarness) -> Unit) = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val h = HistoryHarness(context, db, runtime.scope, liveRuntime = runtime, search = search)
+      coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } coAnswers { thirdArg<suspend () -> Unit>()() }
+      every { selection.accepts(any(), any()) } returns true
+      coEvery { repository.replayContext(any(), any(), any()) } coAnswers {
+        h.conversations.replayContext(firstArg(), secondArg(), thirdArg())
+      }
+      coEvery { repository.conversation(any()) } coAnswers { h.conversations.conversation(firstArg()) }
+      coEvery { repository.isUtilityOnly(any()) } returns false
+      block(h)
+    } finally { db.close() }
+  }
+
+  private suspend fun HistoryHarness.savedChat(): Long {
+    val id = conversations.createConversation("Vecchia", 1)
+    val turn = conversations.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, emptyList(), 2)
+    conversations.complete(turn.assistantId, "Fatto", emptyList())
+    return id
+  }
+
+  /** Come il servizio: prende la domanda, la esegue col motore vero e consegna il risultato. */
+  private suspend fun HistoryHarness.serve(): ExecutionResult {
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val result = runtime.withTurn(turn) { engine.execute(turn.request, turn.token) }
+    runtime.deliverResult(turn, result)
+    return result
+  }
+
+  private suspend fun HistoryHarness.texts(id: Long) = conversations.observeMessages(id).first().map { it.text }
+
+  private val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
+
+  @Test fun savedFailuresWaitInTheirChat() = savedFailures(true)
+  @Test fun savedFailuresPostNotification() = savedFailures(false)
+  @Test fun commandChatFailureIsAnnounced() = savedFailures(true, utility = true)
+
+  private fun savedFailures(foreground: Boolean, utility: Boolean = false) = withEngine { h ->
+    val id = h.savedChat()
+    coEvery { repository.isUtilityOnly(id) } returns utility
+    runtime.selectConversation(id)
+    val first = AssistantRequest(id, "prima", AskMode.TEXT, listOf(photo), deep = true, source = "share")
+    runtime.submit(first)
+    runtime.submit(AssistantRequest(id, "seconda", AskMode.TEXT, listOf(photo)))
+    runtime.selectConversation(null)
+    runtime.appInForeground = foreground
+    runtime.chatVisible = true
+    every { selection.accepts(any(), true) } returns false
+    val results = List(2) { h.serve() }
+    assertTrue(results.all { it.conversationId == -1L && it.failure != null })
+    assertEquals(setOf(id), runtime.replies.unread.value)
+    if (foreground) assertEquals(ReplyBatch(listOf(id), setOf(id)), withTimeout(3_000) { runtime.replies.notices.first() })
+    else coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == id && it.question == "prima" }) }
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertTrue(id in runtime.protectedConversationIds())
+    assertNull(runtime.recoverUnsent(id))
+    runtime.selectConversation(id)
+    val back = List(2) { checkNotNull(runtime.recoverUnsent(id)).request }
+    assertEquals(listOf("prima", "seconda"), back.map { it.question })
+    assertEquals(first.attachments, back.first().attachments)
+    assertTrue(back.first().deep)
+    assertEquals("share", back.first().source)
+    assertNull(runtime.recoverUnsent(id))
+    assertEquals(AssistantState.Idle, runtime.state.value)
+    assertEquals(listOf("Prima", "Fatto"), h.texts(id))
+  }
+
+  @Test fun failedWriteKeepsQuestion() = diskFailure("messages")
+  @Test fun failedBudgetKeepsQuestion() = diskFailure("aria_foreground")
+
+  private fun diskFailure(table: String) = withEngine { h ->
+    val id = h.savedChat()
+    h.db.openHelper.writableDatabase.execSQL(
+      "CREATE TEMP TRIGGER guasto BEFORE INSERT ON $table BEGIN SELECT RAISE(ABORT, 'disco di prova'); END")
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "domanda", AskMode.TEXT))
+    assertTrue(h.serve().failure != null)
+    assertEquals("domanda", runtime.recoverUnsent(id)?.request?.question)
+    assertEquals(listOf("Prima", "Fatto"), h.texts(id))
+  }
+
+  @Test fun deletedChatDropsItsUnsent() = withEngine { h ->
+    val id = h.savedChat()
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "foto", AskMode.TEXT, listOf(photo)))
+    every { selection.accepts(any(), true) } returns false
+    h.serve()
+    runtime.cancelBeforeDelete(id)
+    assertNull(runtime.recoverUnsent(id))
+  }
+
+  @Test fun regenerateNeverReturnsToField() = withEngine { h ->
+    val id = h.savedChat()
+    val answer = h.conversations.observeMessages(id).first().last()
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "Prima", AskMode.TEXT, anchor = Anchor.Regenerate(answer.id)))
+    every { selection.accepts(any(), any()) } returns false
+    assertTrue(h.serve().failure != null)
+    assertNull(runtime.recoverUnsent(id))
+  }
+
+  @Test fun deletedChatGetsNoNotice() = runBlocking {
+    coEvery { repository.conversation(9) } returns null
+    runtime.appInForeground = false
+    send(9)
+    val (turn, job) = next(9)
+    runtime.detach(job)
+    runtime.deliverResult(turn, ExecutionResult(-1, "chat 9", null, FailureKind.NETWORK, false))
+    runtime.deliverResult(turn, ExecutionResult(9, "chat 9", "risposta", null, false))
+    assertTrue(runtime.replies.unread.value.isEmpty())
+    coVerify(exactly = 0) { notifications.showResult(any()) }
+  }
+
+  @Test fun stopBeforeSaveInNewChat() = stopBeforeSave(false)
+  @Test fun stopBeforeSaveInSavedChat() = stopBeforeSave(true)
+
+  private fun stopBeforeSave(saved: Boolean) = withEngine { h ->
+    val id = if (saved) h.savedChat() else null
+    val checking = CompletableDeferred<Unit>()
+    coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } coAnswers { checking.complete(Unit); awaitCancellation() }
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "domanda", AskMode.TEXT, listOf(photo)))
+    runtime.submit(AssistantRequest(id, "dopo", AskMode.TEXT))
+    val run = async { h.serve() }
+    withTimeout(5_000) { checking.await() }
+    val back = runtime.takeWaiting().map { it.request }
+    runtime.cancel()
+    assertTrue(withTimeout(5_000) { run.await() }.cancelled)
+    assertEquals(listOf("domanda", "dopo"), back.map { it.question })
+    assertEquals(photo, back.first().attachments.single())
+    assertEquals(AssistantState.Idle, runtime.state.value)
+    if (id == null) assertNull(h.conversations.latest())
+    else assertEquals(listOf("Prima", "Fatto"), h.texts(id))
+  }
+
+  @Test fun stopWhileSavingInNewChat() = stopWhileSaving(false)
+  @Test fun stopWhileSavingInSavedChat() = stopWhileSaving(true)
+
+  /** «Ferma» durante l'indicizzazione: la domanda è già in Room, quindi resta lì con i suoi file e la risposta si chiude. */
+  private fun stopWhileSaving(saved: Boolean) {
+    val search = mockk<PampaiSearchEngine>(relaxed = true)
+    withEngine(search) { h ->
+      val old = if (saved) h.savedChat() else null
+      val indexing = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      coEvery { search.indexMessage(any()) } coAnswers { indexing.complete(Unit); release.await() }
+      runtime.selectConversation(old)
+      runtime.submit(AssistantRequest(old, "domanda", AskMode.TEXT, listOf(photo)))
+      runtime.submit(AssistantRequest(old, "dopo", AskMode.TEXT))
+      val run = async { h.serve() }
+      withTimeout(5_000) { indexing.await() }
+      val back = runtime.takeWaiting().map { it.request.question }
+      runtime.cancel()
+      release.complete(Unit)
+      assertTrue(withTimeout(5_000) { run.await() }.cancelled)
+      assertEquals(listOf("dopo"), back)
+      val id = checkNotNull(old ?: h.conversations.latest()?.id)
+      assertEquals(id, runtime.activeConversationId.value)
+      val messages = h.conversations.observeMessages(id).first()
+      val asked = messages.single { it.text == "domanda" }
+      assertTrue(java.io.File(asked.attachments.single().path).exists())
+      assertEquals(MessageStatus.CANCELLED, messages.last().status)
+      assertNull(runtime.recoverUnsent(id))
+    }
+  }
+
+  /** La pagina torna nel campo solo con quello che non è in Room, anche se «Ferma» arriva un attimo prima della scrittura. */
+  @Test fun stopBeforeWriteNeverSavesToo() {
+    runtime.submit(AssistantRequest(null, "domanda", AskMode.TEXT))
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    runtime.attach(turn.token, job)
+    assertEquals("domanda", runtime.takeWaiting().single().request.question)
+    assertTrue(job.isCancelled)
+    assertTrue(runCatching { runtime.preparingConversation(44, turn.token) }
+      .exceptionOrNull() is kotlinx.coroutines.CancellationException)
+  }
+
+  @Test fun lateDictationLeavesNewOneOpen() = runBlocking {
+    val second = CompletableDeferred<Unit>()
+    var listens = 0
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers {
+      if (listens++ > 0) { second.complete(Unit); awaitCancellation() }
+      SttResult("bozza", SttSource.SYSTEM, 1.0)
+    }
+    // La seconda dettatura parte mentre la prima consegna il testo: la chiusura della prima non la tocca.
+    assertTrue(runtime.startDictation(onResult = { assertTrue(runtime.startDictation(onResult = { fail() })) }))
+    withTimeout(5_000) { second.await() }
+    assertTrue(runtime.sessionState.value is AssistantState.Listening)
+    runtime.cancelListening()
   }
 
   @Test fun ariaClearsUnsentAndUnread() = runBlocking {

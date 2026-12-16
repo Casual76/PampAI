@@ -82,11 +82,13 @@ internal class HistoryHarness(
   transports: List<ReadyProvider>? = null,
   budgetClock: () -> Long = System::currentTimeMillis,
   liveRuntime: AssistantRuntime? = null,
+  search: dev.pampa.pampai.core.assistant.search.PampaiSearchEngine? = null,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
   val memory = MemoryRepository(vault, db.memories(), db.durable())
-  val conversations = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
+  val conversations = if (search == null) ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
+    else ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db, { search })
 
   /** Ogni giro di chat, com'e' partito. */
   val streamRequests = CopyOnWriteArrayList<ChatRequest>()
