@@ -315,7 +315,7 @@ class EmptyPageTest {
     val f = fixture()
     f.track.value = f.track.value.copy(newChats = listOf(NewChat(-55, "Bozza privata", failed = false)))
     val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
-    org.robolectric.Shadows.shadowOf(keyguard).setIsKeyguardLocked(true)
+    org.robolectric.Shadows.shadowOf(keyguard).setKeyguardLocked(true)
     try {
       rule.setContent {
         PampaiTheme(EngineSettings()) {
@@ -324,7 +324,7 @@ class EmptyPageTest {
       }
       rule.onNodeWithText("Bozza privata").assertDoesNotExist()
       rule.onNodeWithText("Titolo di prova segreto").assertDoesNotExist()
-    } finally { org.robolectric.Shadows.shadowOf(keyguard).setIsKeyguardLocked(false) }
+    } finally { org.robolectric.Shadows.shadowOf(keyguard).setKeyguardLocked(false) }
   }
 
   @Test fun lockedEntryHidesTitles() {
