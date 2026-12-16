@@ -14,6 +14,11 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -30,6 +35,10 @@ import dev.antigravity.fluidengine.ai.memory.AiMemorySource
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.Greetings
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.db.Anchor
+import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
@@ -50,6 +59,8 @@ import dev.pampa.pampai.feature.assistant.history.chatRows
 import io.mockk.mockk
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.produceIn
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import io.mockk.every
 import io.mockk.verify
@@ -172,7 +183,7 @@ class EmptyPageTest {
 
   @Test fun leavingTemporaryDropsQueuedDraft() = queuedDraft(stop = false, temporary = true)
 
-  private fun queuedDraft(stop: Boolean, reopen: Boolean = false, temporary: Boolean = false) = runBlocking {
+  private fun withRuntime(block: suspend (AssistantRuntime, ConversationsRepository, PampaiDatabase) -> Unit) = runBlocking {
     val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
       kotlinx.serialization.json.Json, db)
@@ -204,6 +215,15 @@ class EmptyPageTest {
       voiceConfirmation = mockk(relaxed = true),
     )
     try {
+      block(runtime, repo, db)
+    } finally {
+      runtime.scope.cancel()
+      db.close()
+    }
+  }
+
+  private fun queuedDraft(stop: Boolean, reopen: Boolean = false, temporary: Boolean = false) =
+    withRuntime { runtime, repo, db ->
       val text = "Domanda in attesa"
       val request = AssistantRequest(null, text, dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT)
       runtime.preflight(request)
@@ -222,7 +242,7 @@ class EmptyPageTest {
         runtime.cancelConversation(101)
         assertEquals(2, runtime.runningCount.value)
         assertNull(repo.latest())
-        return@runBlocking
+        return@withRuntime
       }
       if (reopen) {
         vm.open(100)
@@ -234,7 +254,9 @@ class EmptyPageTest {
             val state by vm.state.collectAsState()
             val waiting = state.queued.singleOrNull()
             if (waiting != null) {
-              QueuedBubble(waiting, onCancel = { vm.unqueue(waiting) })
+              SessionModalRoot(1L) {
+                ChatRoute(0.dp, rememberChatBackdrops(), {}, {}, {}, viewModel = vm)
+              }
             } else if (stop) {
               AriaHistoryContent(history, vm::open, vm::newConversation, {}, {}, {}, null, null, null, onBack = {})
             } else {
@@ -258,10 +280,93 @@ class EmptyPageTest {
       assertNull(repo.latest())
       assertTrue(repo.search("attesa").isEmpty())
       assertTrue(db.conversations().abandonedDraftIds().isEmpty())
-    } finally {
-      runtime.scope.cancel()
-      db.close()
     }
+
+  @Test fun firstSendAfterLaunch() = sendOnPage()
+  @Test fun newChatRisesOnce() = sendOnPage(newPage = true)
+  @Test fun fourthGoesLiveBeforeSave() = sendOnPage(full = true)
+  @Test fun savedChatRisesOnSave() = sendOnPage(existing = true)
+  @Test fun runningChatInRecent() = sendOnPage(recent = true)
+  @Test fun runningChatInDrawer() = sendOnPage(drawer = true)
+
+  // Il servizio resta fermo dopo submit. Riproduciamo solo le due scritture e il passaggio dell'id al runtime.
+  @Suppress("INVISIBLE_REFERENCE")
+  private fun sendOnPage(
+    newPage: Boolean = false, full: Boolean = false, existing: Boolean = false,
+    recent: Boolean = false, drawer: Boolean = false,
+  ) = withRuntime { runtime, repo, _ ->
+    val text = "Prima richiesta"
+    val request = AssistantRequest(null, text, AskMode.TEXT)
+    runtime.preflight(request)
+    val savedId = if (existing) repo.createConversation("Già aperta", 1).also { id ->
+      val previous = repo.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, emptyList(), 2)
+      repo.complete(previous.assistantId, "Fatto", emptyList())
+      runtime.selectConversation(id)
+    } else null
+    if (full) repeat(3) { runtime.submit(request.copy(conversationId = 100L + it)) }
+    val fixture = ChatVmFixture(context, conversationId = savedId, queueRuntime = runtime, queueRepository = repo,
+      verifiedForLayout = true)
+    fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
+    val vm = fixture.vm
+    if (newPage || full) vm.newConversation()
+    runtime.appInForeground = true
+    val showDrawer = androidx.compose.runtime.mutableStateOf(false)
+    val history = HistoryViewModel(repo, runtime, fixture.engine)
+    // Come in ChatScrollPageTest, avanziamo anche il looper mentre la Perla è animata.
+    rule.mainClock.autoAdvance = false
+    fun tick(frames: Int) = repeat(frames) {
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      rule.mainClock.advanceTimeByFrame()
+      org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(16))
+    }
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          if (showDrawer.value) AriaHistoryContent(history, vm::open, vm::newConversation, {}, {}, {}, null, null, null, onBack = {})
+          else ChatRoute(0.dp, rememberChatBackdrops(), {}, { showDrawer.value = true }, {}, viewModel = vm)
+        }
+      }
+    }
+    if (existing) rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+    tick(30)
+    rule.onNode(hasSetTextAction()).performTextInput(text)
+    tick(5)
+    rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+    tick(10)
+    if (full) {
+      rule.onNodeWithText("In coda", substring = true).assertExists()
+      rule.onNodeWithContentDescription("Togli dalla coda").assertExists()
+      runtime.cancelConversation(100)
+      tick(10)
+    }
+    val token = checkNotNull(runtime.liveTrack.value.token)
+    if (recent || drawer) {
+      if (drawer) showDrawer.value = true else vm.newConversation()
+      tick(10)
+      rule.waitUntil(5_000) { tick(1); rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1 }
+      rule.onNodeWithText("In coda", substring = true).assertDoesNotExist()
+      return@withRuntime
+    }
+    val rise = SemanticsMatcher.keyIsDefined(FieldRiseRemaining)
+    rule.onNodeWithText("In coda", substring = true).assertDoesNotExist()
+    rule.onNodeWithContentDescription("Togli dalla coda").assertDoesNotExist()
+    if (!existing) {
+      assertNull(repo.latest())
+      rule.onNodeWithText(text).assertExists()
+      rule.onNode(hasTestTag(STATUS_HEADER_TAG) or hasTestTag(STATUS_TEXT_TAG), useUnmergedTree = true).assertExists()
+      rule.onNode(rise, useUnmergedTree = true).assertExists()
+    }
+    val id = savedId ?: repo.createConversation(text, 3)
+    if (!existing) runtime.preparingConversation(id, token)
+    repo.startTurn(id, Anchor.Continue, text, AskMode.TEXT, emptyList(), 4)
+    if (!existing) runtime.setActiveConversation(id, Surface.APP, token)
+    rule.waitUntil(5_000) { tick(1); vm.state.value.messages.any { it.text == text } }
+    tick(12)
+    rule.onNodeWithText(text).assertExists()
+    rule.onNodeWithText("In coda", substring = true).assertDoesNotExist()
+    if (existing) rule.onNode(rise, useUnmergedTree = true).assertExists()
+    else rule.onNode(rise, useUnmergedTree = true).assertDoesNotExist()
+    assertEquals(1, repo.observeConversations().first().size)
   }
 
   @Test fun failedRowRestoresTextAndAttachment() {
@@ -297,17 +402,21 @@ class EmptyPageTest {
   @Test fun oneRowThroughoutFirstSave() = runBlocking {
     val f = fixture()
     val row = NewChat(-123, "In attesa", failed = false)
-    val history = f.conversations.chatRows(f.runtime)
     f.track.value = f.track.value.copy(newChats = listOf(row))
-    assertEquals(listOf(row), history.first().pending)
-    f.track.value = f.track.value.copy(newChats = listOf(row.copy(creatingId = 99L)))
-    assertEquals(1, history.first().pending.size)
-    saved.value += ChatVmFixture.conversation(99)
-    val rows = history.first()
-    assertTrue(rows.pending.isEmpty())
-    assertEquals(1, rows.saved.count { it.id == 99L })
-    f.track.value = f.track.value.copy(newChats = emptyList())
-    assertEquals(rows, history.first())
+    val history = f.conversations.chatRows(f.runtime).produceIn(this)
+    try {
+      withTimeout(5_000) {
+        assertEquals(listOf(row), history.receive().pending)
+        f.track.value = f.track.value.copy(newChats = listOf(row.copy(creatingId = 99L)))
+        assertEquals(1, history.receive().pending.size)
+        saved.value += ChatVmFixture.conversation(99)
+        val rows = history.receive()
+        assertTrue(rows.pending.isEmpty())
+        assertEquals(1, rows.saved.count { it.id == 99L })
+        f.track.value = f.track.value.copy(newChats = emptyList())
+        assertEquals(rows, history.receive())
+      }
+    } finally { history.cancel() }
   }
 
   @Test fun lockedDrawerHidesDrafts() {
