@@ -683,8 +683,11 @@ class AssistantRuntime @Inject constructor(
   internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult, inbox: ReplyInbox = replies): Boolean {
     val id = result.conversationId
     if (result.cancelled) return false
+    val chat = if (id > 0) conversations.conversation(id) else null
+    // Cancellata mentre la domanda era al lavoro: l'avviso aprirebbe una chat che non c'è.
+    if (id > 0 && chat == null) return false
     if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || request.temporary) return !appInForeground
-    if (id > 0 && (conversations.conversation(id)?.temporary != false ||
+    if (chat != null && (chat.temporary ||
         // Una chat di soli comandi non è nel cassetto: senza avviso la sua domanda non inviata non si ritroverebbe.
         (conversations.isUtilityOnly(id) && synchronized(lock) { turns.failed(id) } == null))) return !appInForeground
     return synchronized(lock) {
