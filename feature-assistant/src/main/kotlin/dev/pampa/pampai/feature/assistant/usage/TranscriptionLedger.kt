@@ -8,6 +8,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.stringResource
+import dev.pampa.pampai.feature.assistant.R
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -82,21 +85,6 @@ internal fun parseTranscriptionCap(raw: String): Long? {
 }
 
 private fun decimal(micros: Long) = BigDecimal.valueOf(micros, 6).stripTrailingZeros().toPlainString().replace('.', ',')
-private fun money(micros: Long) = "${decimal(micros)} USD"
-
-internal fun TranscriptionSpend.summary(): String = buildList {
-  if (unknown) add("Spesa non nota")
-  if (!unknown || spent > 0) {
-    val label = when {
-      unknown -> "Parte nota"
-      estimated -> "Stima"
-      else -> "Spesa"
-    }
-    add("$label ${money(spent)}")
-  }
-  if (uncertain > 0) add("di cui ${money(uncertain)} incerti")
-  if (reserved > 0) add("${money(reserved)} prenotati")
-}.joinToString(" · ")
 
 private fun duration(millis: Long): String {
   val seconds = (millis + 999) / 1000
@@ -112,9 +100,11 @@ private data class CapEditor(val pkg: String, val key: String?, val label: Strin
 @Composable
 private fun AccountRows(editor: CapEditor, spend: TranscriptionSpend, edit: () -> Unit) {
   FluidListGroup(glass = true) {
-    FluidListRow(editor.label, spend.summary())
+    FluidListRow(editor.label, LocalResources.current.spendSummary(spend))
     FluidListDivider()
-    FluidListRow("Tetto per ${editor.label}", editor.current?.let(::money) ?: "Nessun tetto", onClick = edit)
+    // Un tetto è un valore scelto dalla persona. Mostralo con la stessa precisione del campo di modifica.
+    val cap = editor.current?.let { stringResource(R.string.usage_dollars, decimal(it)) }
+    FluidListRow(stringResource(R.string.ledger_cap, editor.label), cap ?: stringResource(R.string.ledger_no_cap), onClick = edit)
     if (spend.unknown && editor.current != null) {
       FluidListDivider()
       FluidListRow("Spesa da verificare",
@@ -134,8 +124,8 @@ internal fun TranscriptionLedgerScreen(
   var edit by remember { mutableStateOf<CapEditor?>(null) }
   val date = remember { DateTimeFormatter.ofPattern("d MMM yyyy · HH:mm", Locale.ITALIAN).withZone(ZoneId.systemDefault()) }
   FluidScreen(
-    title = "Trascrizione lunga",
-    subtitle = "I tetti valgono per la spesa complessiva, senza azzeramento giornaliero. Si applica il limite più basso tra app, cartella e lavoro.",
+    title = stringResource(R.string.ledger_title),
+    subtitle = stringResource(R.string.ledger_subtitle),
     onBack = onBack, itemSpacing = 12.dp, ambient = remember { FluidAmbient(tone = FluidHeroTone.Primary) },
   ) {
     if (error != null) item {
@@ -144,7 +134,7 @@ internal fun TranscriptionLedgerScreen(
     if (accounts.isNullOrEmpty() && error == null) item {
       FluidListGroup(glass = true) {
         if (accounts == null) FluidListRow("Lettura del registro…", "Recupero le spese e i tetti delle app.")
-        else FluidListRow("Nessuna trascrizione", "Le spese compariranno qui dopo il primo lavoro.")
+        else FluidListRow(stringResource(R.string.ledger_empty), stringResource(R.string.ledger_empty_detail))
       }
     }
     accounts.orEmpty().forEach { app ->
@@ -153,7 +143,9 @@ internal fun TranscriptionLedgerScreen(
         AccountRows(target, app.spend) { edit = target }
       }
       if (app.folders.isEmpty()) item {
-        FluidSectionHeader("Nessuna trascrizione", detail = "Le cartelle compaiono quando l’app le comunica con un lavoro.")
+        FluidListGroup(glass = true) {
+          FluidListRow(stringResource(R.string.ledger_empty), stringResource(R.string.ledger_empty_app, app.label))
+        }
       }
       val pending = app.folders.flatMap { it.jobs }.firstOrNull { it.reason == "uncertain_spend" }
       app.folders.forEach { folder ->
@@ -161,7 +153,7 @@ internal fun TranscriptionLedgerScreen(
           val target = CapEditor(app.pkg, folder.key, folder.label, folder.cap)
           AccountRows(target, folder.spend) { edit = target }
         } else item {
-          FluidSectionHeader("Senza cartella", detail = folder.spend.summary())
+          FluidSectionHeader(stringResource(R.string.ledger_no_folder), detail = LocalResources.current.spendSummary(folder.spend))
         }
         items(folder.jobs.size) { index ->
           val job = folder.jobs[index]
@@ -189,7 +181,7 @@ internal fun TranscriptionLedgerScreen(
             else -> null
           }
           FluidListGroup(glass = true) {
-            FluidListRow(listOfNotNull(whenStarted, job.duration?.let(::duration)).joinToString(" · "), job.spend.summary())
+            FluidListRow(listOfNotNull(whenStarted, job.duration?.let(::duration)).joinToString(" · "), LocalResources.current.spendSummary(job.spend))
             if (detail != null) {
               FluidListDivider()
               if (choice == null) FluidListRow("In pausa", detail)
@@ -202,10 +194,10 @@ internal fun TranscriptionLedgerScreen(
   }
   edit?.let { target ->
     FluidPromptAlert(
-      title = "Tetto per ${target.label}",
+      title = stringResource(R.string.ledger_cap, target.label),
       message = "Indica l’importo complessivo in dollari. Scrivi 0 per togliere il tetto.",
       initialValue = target.current?.let(::decimal).orEmpty(),
-      placeholder = "Importo in USD",
+      placeholder = stringResource(R.string.ledger_amount_hint),
       keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal, imeAction = ImeAction.Done),
       validate = { raw ->
         if (parseTranscriptionCap(raw) == null) FluidPromptValidation.Invalid("Scrivi un importo con al massimo sei decimali.")
