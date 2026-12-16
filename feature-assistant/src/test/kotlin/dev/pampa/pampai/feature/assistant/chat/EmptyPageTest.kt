@@ -33,6 +33,8 @@ import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import dev.pampa.pampai.feature.assistant.history.AriaHistoryContent
+import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import io.mockk.coEvery
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -156,7 +158,11 @@ class EmptyPageTest {
 
   @Test fun stoppingFourthLeavesNoChat() = queuedDraft(stop = true)
 
-  private fun queuedDraft(stop: Boolean) = runBlocking {
+  @Test fun fourthReopensFromRecent() = queuedDraft(stop = false, reopen = true)
+
+  @Test fun fourthReopensFromDrawer() = queuedDraft(stop = true, reopen = true)
+
+  private fun queuedDraft(stop: Boolean, reopen: Boolean = false) = runBlocking {
     val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
     val repo = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(),
       kotlinx.serialization.json.Json, db)
@@ -194,9 +200,30 @@ class EmptyPageTest {
       repeat(3) { runtime.submit(request.copy(conversationId = 100L + it)) }
       assertEquals(3, runtime.runningCount.value)
       runtime.selectConversation(null)
-      val vm = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo).vm
+      val fixture = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo)
+      val vm = fixture.vm
       assertTrue(vm.send(text))
       val queued = runtime.liveTrack.value.queued.single()
+      if (reopen) {
+        vm.open(100)
+        assertTrue(runtime.liveTrack.value.queued.isEmpty())
+        vm.newConversation()
+        val history = HistoryViewModel(repo, runtime, fixture.engine)
+        rule.setContent {
+          PampaiTheme(EngineSettings()) {
+            if (stop) {
+              AriaHistoryContent(history, vm::open, vm::newConversation, {}, {}, {}, null, null, null, onBack = {})
+            } else {
+              val state by vm.state.collectAsState()
+              LazyColumn { item { ChatEmptyPage(vm, state, onSuggestion = {}) } }
+            }
+          }
+        }
+        rule.waitUntil(5_000) { rule.onAllNodes(hasText(text)).fetchSemanticsNodes().size == 1 }
+        rule.onNodeWithText("In coda").assertExists()
+        rule.onNodeWithText(text).performClick()
+        assertEquals(queued.token, runtime.liveTrack.value.queued.single().token)
+      }
       if (stop) vm.cancel() else vm.unqueue(QueuedQuestion(text, token = queued.token))
       assertTrue(runtime.liveTrack.value.queued.isEmpty())
       assertEquals(text, vm.draft.value)

@@ -48,6 +48,15 @@ class MainEntryTest {
     assertNull(MainActivity.entryOf(intent))
   }
 
+  @Test fun unsentNotificationOpensDraftOnce() {
+    val intent = Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, -345L)
+    assertEquals(-345L, MainActivity.entryOf(intent)?.conversationId)
+    assertNull(MainActivity.entryOf(intent))
+    assertNull(MainActivity.entryOf(Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, -1L)))
+  }
+
   @Test fun restoredTaskKeepsChatOnlyInSameProcess() {
     val state = androidx.lifecycle.SavedStateHandle()
     val first = EntryHolderViewModel(state)
