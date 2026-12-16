@@ -9,6 +9,10 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.pampa.pampai.core.assistant.assist.transcribe.ModelApproval
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
@@ -44,6 +48,8 @@ data class AssistAppItem(
   val memoryProposalAllowed: Boolean = true,
   val memoryAvailable: Boolean = true,
   val historyCount: Int = 0,
+  val approvals: List<ModelApproval> = emptyList(),
+  val correction: AiAssistConsentState? = null,
 )
 
 /**
@@ -62,6 +68,7 @@ class AssistAppsViewModel internal constructor(
   private val memoryRepository: MemoryRepository,
   private val revocations: AssistRevocationCoordinator,
   private val variant: PampaiVariant,
+  private val transcription: TranscriptionSettings? = null,
 ) : ViewModel() {
 
   @Inject constructor(
@@ -71,7 +78,8 @@ class AssistAppsViewModel internal constructor(
     memoryRepository: MemoryRepository,
     revocations: AssistRevocationCoordinator,
     variant: PampaiVariant,
-  ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant)
+    transcription: TranscriptionSettings,
+  ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant, transcription)
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val consentPrefs: SharedPreferences =
@@ -109,7 +117,9 @@ class AssistAppsViewModel internal constructor(
     historyStore.observeAppCounts().survivingDatabaseErrors(emptyList(), "assist-apps-history"),
     memoryRepository.observeBlockedApps().survivingDatabaseErrors(emptySet(), "assist-apps-memory"),
     memoryRepository.observeVaultProblem().survivingDatabaseErrors(null, "assist-apps-vault"),
-  ) { _, counts, blockedMemoryApps, vaultProblem ->
+    transcription?.approvalChanges()?.survivingDatabaseErrors(emptyList(), "assist-models")
+      ?: kotlinx.coroutines.flow.flowOf(emptyList()),
+  ) { _, counts, blockedMemoryApps, vaultProblem, approvals ->
     val memoryAvailable = vaultProblem == null
     val policy = host.policy
     val historyByApp = counts.associateBy { it.app }
@@ -124,6 +134,7 @@ class AssistAppsViewModel internal constructor(
     packages.addAll(host.consents.known())
     packages.addAll(historyByApp.keys)
     packages.addAll(blockedMemoryApps)
+    packages.addAll(approvals.map { it.pkg })
 
     packages.map { pkg ->
       val fallbackName = historyByApp[pkg]?.appName
@@ -142,6 +153,9 @@ class AssistAppsViewModel internal constructor(
         memoryProposalAllowed = memoryAvailable && pkg !in blockedMemoryApps,
         memoryAvailable = memoryAvailable,
         historyCount = historyByApp[pkg]?.count ?: 0,
+        approvals = approvals.filter { it.pkg == pkg },
+        correction = if (policy.allows(pkg, AiAssistPolicy.ScopeCorrect) && host.parts.any { it is AiAssistCorrectHost })
+          host.consents.needConsent(pkg, AiAssistError.NeedsCorrect) else null,
       )
     }.sortedWith(
       compareByDescending<AssistAppItem> { it.appConsent == AiAssistConsentState.Allowed || it.historyCount > 0 }
@@ -178,6 +192,20 @@ class AssistAppsViewModel internal constructor(
   fun setFileConsent(packageName: String, consent: AiAssistConsentState) {
     runSyncAction("Non sono riuscito ad aggiornare il permesso per i file") {
       host.setFileConsent(packageName, consent)
+    }
+  }
+
+  fun revokeApproval(approval: ModelApproval) {
+    runAsyncAction("Non sono riuscito a revocare la scelta del prezzo") {
+      requireNotNull(transcription).revoke(approval)
+    }
+  }
+
+  fun setCorrection(pkg: String, consent: AiAssistConsentState) {
+    runAsyncAction("Non sono riuscito ad aggiornare il permesso per la correzione") {
+      kotlinx.coroutines.withContext(Dispatchers.IO) {
+        host.setNeedConsent(pkg, AiAssistError.NeedsCorrect, consent)
+      }
     }
   }
 

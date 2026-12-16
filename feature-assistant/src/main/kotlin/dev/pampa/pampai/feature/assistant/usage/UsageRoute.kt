@@ -16,6 +16,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.Alignment
@@ -52,6 +53,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidMiniChart
 import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSpend
 import dev.pampa.pampai.core.assistant.usage.CostTable
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import dev.pampa.pampai.feature.assistant.assist.USAGE_ERROR_TAG
@@ -96,6 +98,11 @@ internal fun parseDailyCapInput(raw: String): DailyCapInputResult {
  */
 @Composable
 fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) {
+  var ledger by rememberSaveable { mutableStateOf(false) }
+  if (ledger) {
+    TranscriptionLedgerRoute(onBack = { ledger = false })
+    return
+  }
   val lifecycleOwner = LocalLifecycleOwner.current
   DisposableEffect(lifecycleOwner, viewModel) {
     val observer = LifecycleEventObserver { _, event ->
@@ -105,6 +112,7 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
   }
   val loaded by viewModel.summary.collectAsStateWithLifecycle()
+  val total by viewModel.transcriptionTotal.collectAsStateWithLifecycle()
   val summary = loaded ?: UsageSummary()
   val ready = loaded != null
   val period by viewModel.period.collectAsStateWithLifecycle()
@@ -119,6 +127,8 @@ fun UsageRoute(onBack: () -> Unit, viewModel: UsageViewModel = hiltViewModel()) 
     onBack = onBack,
     actionError = actionError,
     onDismissError = viewModel::clearActionError,
+    onOpenTranscription = { ledger = true },
+    transcriptionTotal = total,
   )
 }
 
@@ -133,6 +143,8 @@ internal fun UsageScreen(
   onBack: () -> Unit,
   actionError: String? = null,
   onDismissError: () -> Unit = {},
+  onOpenTranscription: () -> Unit = {},
+  transcriptionTotal: TranscriptionSpend? = null,
 ) {
   var confirmClear by remember { mutableStateOf(false) }
   var editCapDialog by remember { mutableStateOf(false) }
@@ -161,6 +173,14 @@ internal fun UsageScreen(
           glass = true,
           modifier = Modifier.testTag(USAGE_ERROR_TAG),
         )
+      }
+    }
+
+    item(key = "long-transcription") {
+      FluidListGroup(glass = true) {
+        val amount = transcriptionTotal?.let { "Totale complessivo · ${it.summary()}. " }.orEmpty()
+        FluidListRow("Trascrizione lunga", "${amount}Spese e tetti per app e cartella. Fuori dal tetto giornaliero delle richieste.",
+          onClick = onOpenTranscription)
       }
     }
 
@@ -208,7 +228,7 @@ internal fun UsageScreen(
         if (ready && summary.costUsd > summary.paidUsd) {
           Spacer(Modifier.height(6.dp))
           Text(
-            "A listino sarebbero ${cost(summary.costUsd)}: Groq e Gemini, per come li usi, non fanno pagare.",
+            "Con le stime a listino il totale sarebbe ${cost(summary.costUsd)}. Il costo effettivo dipende dalla chiave.",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -321,7 +341,11 @@ internal fun UsageScreen(
             detail = listOfNotNull(
               "${provider.requests} richieste",
               "${tokens(provider.tokens)} token",
-              if (provider.billed) cost(provider.costUsd) else "gratis (a listino ${cost(provider.costUsd)})",
+              when {
+                provider.billed -> cost(provider.costUsd)
+                provider.models.any { it.kind == "CORRECT" } -> "Vedi importi per modello"
+                else -> "A listino ${cost(provider.costUsd)}"
+              },
               provider.rateLimited.takeIf { it > 0 }?.let { "$it × 429" },
               provider.remainingRequests?.let { "restano $it richieste" + (provider.remainingTokens?.let { t -> ", ${tokens(t)} token" } ?: "") },
             ).joinToString(" · "),
@@ -342,7 +366,11 @@ internal fun UsageScreen(
                 model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
                 model.errors.takeIf { it > 0 }?.let { "$it errori" },
               ).joinToString(" · "),
-              meta = if (provider.billed) cost(model.costUsd) else "a listino ${cost(model.costUsd)}",
+              meta = when {
+                model.kind == "CORRECT" && model.costUsd == 0.0 -> "Nessun addebito comunicato"
+                provider.billed || model.kind == "CORRECT" -> cost(model.costUsd)
+                else -> "a listino ${cost(model.costUsd)}"
+              },
             )
             if (index < provider.models.lastIndex) FluidListDivider()
           }
@@ -352,7 +380,8 @@ internal fun UsageScreen(
     item(key = "footer-card") {
       FluidCard {
         Text(
-          "\"Speso\" è quello che OpenRouter riporta davvero. Groq e Gemini, con le chiavi gratuite, non fanno pagare: il loro valore a listino (${CostTable.UPDATED}) è scritto a parte, per sapere cosa varrebbe.",
+          "«Speso» include OpenRouter e gli importi comunicati per le correzioni. Le stime a listino (${CostTable.UPDATED}) " +
+            "sono indicative. Per le correzioni, le app vedono solo il totale comunicato dai servizi e ancora nel tracker (90 giorni).",
           style = MaterialTheme.typography.bodySmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -366,7 +395,7 @@ internal fun UsageScreen(
     FluidAlert(
       onDismissRequest = { confirmClear = false },
       title = "Azzerare i consumi?",
-      message = "Cancella lo storico delle richieste registrate da PampAI. Non tocca niente sui servizi.",
+      message = "Cancella lo storico delle richieste e azzera il totale delle correzioni visibile alle app. Le spese della trascrizione lunga e i dati sui servizi restano invariati.",
       actions = listOf(
         FluidAlertAction("Annulla", { confirmClear = false }),
         FluidAlertAction("Azzera", { onClear(); confirmClear = false }, FluidAlertAction.Emphasis.Destructive),
@@ -418,6 +447,7 @@ private fun usageKindLabel(kind: String): String = when (kind.uppercase()) {
   "CHAT" -> "chat"
   "DEEP" -> "approfondito"
   "STT" -> "voce"
+  "CORRECT" -> "correzione delle trascrizioni"
   "TTS" -> "sintesi vocale"
   "SEARCH" -> "ricerca"
   else -> kind.lowercase()

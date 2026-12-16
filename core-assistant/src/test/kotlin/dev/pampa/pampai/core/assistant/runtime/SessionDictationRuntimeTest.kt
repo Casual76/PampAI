@@ -154,6 +154,7 @@ class SessionDictationRuntimeTest {
     val silent = CompletableDeferred<Unit>()
     runtime.startDictation(onResult = { error("niente testo") }, onNoSpeech = { silent.complete(Unit) })
     silent.awaitShort()
+    // Il callback precede la pubblicazione, come verifica noSpeechAndFailureRunBeforeIdle.
     awaitState { it == AssistantState.Idle }
   }
 

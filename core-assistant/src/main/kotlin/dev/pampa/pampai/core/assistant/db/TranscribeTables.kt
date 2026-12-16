@@ -117,6 +117,10 @@ interface AssistModelApprovalDao {
   @Upsert
   fun upsert(entity: AssistModelApprovalEntity)
 
+  @Query("""DELETE FROM assist_model_approvals WHERE packageName = :pkg AND service = :service
+    AND model = :model AND approvedAtMillis = :since""")
+  fun revoke(pkg: String, service: String, model: String, since: Long)
+
   @Query("DELETE FROM assist_model_approvals WHERE packageName = :packageName")
   fun deleteFor(packageName: String)
 }
@@ -153,6 +157,8 @@ data class TranscribeJobEntity(
   val updatedAtMillis: Long,
   val body: String,
   @ColumnInfo(defaultValue = "0") val segmentCount: Int = 0,
+  @ColumnInfo(defaultValue = "NULL") val folderLabel: String? = null,
+  @ColumnInfo(defaultValue = "NULL") val durationMillis: Long? = null,
 ) {
   override fun toString(): String =
     "TranscribeJobEntity(state=$state, reason=$reason, chunksDone=$chunksDone/$chunksTotal, released=$released)"
@@ -169,8 +175,21 @@ class TranscribePieceEntity(
   val payload: ByteArray,
 )
 
+/** Solo i metadati che il registro può leggere, anche per un lavoro ancora senza tentativi. */
+class TranscriptionHeader(
+  val packageName: String, val jobId: String, val createdAt: Long, val folderKey: String?,
+  val folderLabel: String?, val durationMillis: Long?, val reason: String?,
+)
+
 @Dao
 interface TranscribeJobDao {
+  @Query("""SELECT packageName, jobId, createdAt, folderKey, folderLabel, durationMillis, reason
+    FROM assist_transcribe_jobs WHERE released = 0 ORDER BY createdAt""")
+  fun headers(): List<TranscriptionHeader>
+
+  @Query("UPDATE assist_transcribe_jobs SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
+  fun clearLabels(pkg: String)
+
   @Query("SELECT * FROM assist_transcribe_jobs WHERE packageName = :packageName AND jobId = :jobId")
   fun get(packageName: String, jobId: String): TranscribeJobEntity?
 
@@ -229,10 +248,38 @@ data class TranscribeSpendEntity(
   val createdAtMillis: Long,
   @ColumnInfo(defaultValue = "NULL") val settledAtMillis: Long? = null,
   @ColumnInfo(defaultValue = "0") val tariffSample: Boolean = false,
+  @ColumnInfo(defaultValue = "NULL") val jobCreatedAtMillis: Long? = null,
+  @ColumnInfo(defaultValue = "NULL") val jobDurationMillis: Long? = null,
+) {
+  override fun toString() = "TranscribeSpendEntity(outcome=$outcome)"
+}
+
+class TranscribeTotals(
+  val spent: Long, val reserved: Long, val uncertain: Long, val estimated: Boolean, val unknown: Boolean,
 )
 
 @Dao
 interface TranscribeSpendDao {
+  /** Stesse regole del registro, senza caricare i tentativi nella pagina Consumi. */
+  @Query("""SELECT
+    COALESCE(SUM(CASE outcome WHEN 'charged' THEN COALESCE(chargedMicros, reservedMicros)
+      WHEN 'uncertain' THEN reservedMicros ELSE 0 END), 0) AS spent,
+    COALESCE(SUM(CASE WHEN outcome IN ('reserved','dispatched') THEN reservedMicros ELSE 0 END), 0) AS reserved,
+    COALESCE(SUM(CASE WHEN outcome = 'uncertain' THEN reservedMicros ELSE 0 END), 0) AS uncertain,
+    COUNT(CASE WHEN outcome = 'charged' AND chargedMicros IS NULL AND reservedMicros > 0 THEN 1 END) > 0 AS estimated,
+    COUNT(CASE WHEN outcome IN ('charged','uncertain') AND chargedMicros IS NULL AND reservedMicros = 0 THEN 1 END) > 0 AS unknown
+    FROM assist_transcribe_spend""")
+  fun totals(): kotlinx.coroutines.flow.Flow<TranscribeTotals>
+
+  @Query("""SELECT * FROM assist_transcribe_spend WHERE packageName = :pkg AND jobId = :job
+    AND jobCreatedAtMillis = :created AND pieceIndex = :piece AND outcome = 'uncertain'
+    ORDER BY rowid DESC LIMIT 1""")
+  fun lastUncertain(pkg: String, job: String, created: Long, piece: Int): TranscribeSpendEntity?
+
+  @Query("""SELECT * FROM assist_transcribe_spend WHERE packageName = :pkg AND service = :service AND model = :model
+    AND COALESCE(settledAtMillis, createdAtMillis) >= :start AND COALESCE(settledAtMillis, createdAtMillis) < :end""")
+  fun monthly(pkg: String, service: String, model: String, start: Long, end: Long): List<TranscribeSpendEntity>
+
   @Query("SELECT * FROM assist_transcribe_spend WHERE attemptId = :attemptId")
   fun get(attemptId: String): TranscribeSpendEntity?
 
@@ -255,8 +302,7 @@ interface TranscribeSpendDao {
 }
 
 /**
- * I tetti di spesa della trascrizione: per app ([folderKey] vuoto) o per cartella (`budget.key`). Le pagine per sceglierli
- * arrivano con F12.pampai.5b; fino ad allora la tabella e' vuota (nessun tetto) salvo nelle prove.
+ * Tetti cumulativi per app ([folderKey] vuoto) o per cartella. Solo il nome fornito dall'app si mostra nel registro.
  */
 @Entity(tableName = "assist_transcribe_caps", primaryKeys = ["packageName", "folderKey"])
 data class TranscribeCapEntity(
@@ -265,10 +311,15 @@ data class TranscribeCapEntity(
   val capMicros: Long,
   @ColumnInfo(defaultValue = "USD") val currency: String = "USD",
   val updatedAtMillis: Long,
-)
+) {
+  override fun toString() = "TranscribeCapEntity(capMicros=$capMicros)"
+}
 
 @Dao
 interface TranscribeCapDao {
+  @Query("SELECT * FROM assist_transcribe_caps")
+  fun all(): List<TranscribeCapEntity>
+
   @Query("SELECT * FROM assist_transcribe_caps WHERE packageName = :packageName AND folderKey = :folderKey")
   fun get(packageName: String, folderKey: String): TranscribeCapEntity?
 

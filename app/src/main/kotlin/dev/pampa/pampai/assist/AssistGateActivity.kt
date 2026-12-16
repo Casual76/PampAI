@@ -6,6 +6,7 @@ import android.content.Intent
 import android.os.Bundle
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.MainActivity
@@ -69,9 +70,10 @@ class AssistGateActivity : Activity() {
     forgetExtras()
     val requested = read.getOrElse { return close(RESULT_CANCELED) }
     val transcribe = AiAssistError.NeedsTranscribe in requested
+    val correct = AiAssistError.NeedsCorrect in requested && policy.allows(caller, AiAssistError.NeedsCorrect)
     // L'avvio e la costruzione del grafo possono proseguire su IO dopo il limite del foglio.
     val loading = scope.async {
-      runCatching { if (transcribe) source.consentHost() else source.basicConsentHost() }.getOrNull()
+      runCatching { if (transcribe || correct) source.consentHost() else source.basicConsentHost() }.getOrNull()
     }
     scope.launch {
       if (!loading.isCompleted) {
@@ -84,7 +86,8 @@ class AssistGateActivity : Activity() {
       loading.cancel()
       dialog?.dismiss()
       if (isFinishing || isDestroyed) return@launch
-      if (host == null || transcribe && host.parts.none { it is AiAssistTranscriptionHost }) {
+      if (host == null || transcribe && host.parts.none { it is AiAssistTranscriptionHost } ||
+        correct && host.parts.none { it is AiAssistCorrectHost }) {
         unavailable()
       } else {
         consent(host, caller, requested)
@@ -110,6 +113,7 @@ class AssistGateActivity : Activity() {
       when (it) {
         AiAssistError.NeedsPage -> true
         AiAssistError.NeedsFile -> host.files != null
+        AiAssistError.NeedsCorrect -> host.parts.any { part -> part is AiAssistCorrectHost }
         AiAssistError.NeedsTranscribe -> host.parts.any { part -> part is AiAssistTranscriptionHost }
         else -> false
       }

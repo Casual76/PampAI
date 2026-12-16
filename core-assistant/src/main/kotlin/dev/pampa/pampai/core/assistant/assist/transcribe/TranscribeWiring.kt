@@ -36,6 +36,7 @@ class TranscribeParts(
   val cloud: PampaiLongTranscriber,
   val clock: () -> Long = System::currentTimeMillis,
   val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
+  private val enqueue: (String, String, Long) -> Unit = { _, _, _ -> },
 ) {
   init {
     jobs.billingTarget = { j -> selectTarget(j, cloud.offeredTo(j.packageName)) }
@@ -70,6 +71,21 @@ class TranscribeParts(
     return BillingTarget(provider, service.model, key.keyRevision, key.keyPrint)
   }
 
+  /**
+   * R38 rivaluta le pause budget in nextAttempt. Basta un giro del worker per tutti i lavori.
+   * Conserviamo la pausa finché il ponte non supera anche gli altri tetti, così non si ripete l'avviso.
+   */
+  internal fun recheckBudget(pkg: String, folder: String?) = synchronized(jobs) {
+    for (row in jobs.all()) {
+      if (row.packageName != pkg || row.finished || row.released || row.state != "paused" ||
+        row.reason != "budget" || row.attempt != null || row.expiresAt <= clock()) continue
+      val request = row.request ?: continue
+      if (folder != null && request.budget.key != folder) continue
+      enqueue(pkg, row.jobId, clock())
+      break
+    }
+  }
+
   fun target(job: AiAssistTranscribeJob): BillingTarget? {
     val saved = jobs.savedTarget(job) ?: return null
     val current = cloud.capabilities(job.packageName).services.singleOrNull { it.service == saved.provider.id }
@@ -85,6 +101,13 @@ data class BillingTarget(val provider: ProviderId, val model: String, val revisi
 }
 
 object TranscribeWiring {
+
+  // R38 incrementa la revisione nello stesso commit del no o di «Dimentica».
+  // Si può leggerla anche se la trascrizione non è disponibile.
+  internal fun consentRevision(context: Context): (String) -> Long {
+    val prefs = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
+    return { pkg -> prefs.getLong("transcription-revision:$pkg", 0) }
+  }
 
   fun create(
     context: Context,
@@ -108,9 +131,7 @@ object TranscribeWiring {
         TranscribeAudioSource(fd.fileDescriptor, fd.statSize) { fd.close() }
       },
     )
-    val prefs = app.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
-    // R38 incrementa questa revisione nello stesso commit del no o di Dimentica.
-    fun revision(pkg: String) = prefs.getLong("transcription-revision:$pkg", 0)
+    val revision = consentRevision(app)
     val transcriber = PampaiLongTranscriber(
       providers = { providers().ordered(ProviderFactory.Kind.STT) },
       settings = { settings().current() },
@@ -142,6 +163,7 @@ object TranscribeWiring {
         events.reconcile()
       },
       cloud = transcriber,
+      enqueue = events::enqueue,
       setBilling = save@{ target, billing ->
         // TranscribeChoices detiene KeyStoreWriteLock dal ricontrollo del foglio fino al salvataggio.
         val id = target.provider

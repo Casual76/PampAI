@@ -147,6 +147,30 @@ class TranscribeWorkerTest {
     } finally { kit.close() }
   }
 
+  @Test fun appCapWakesWorkerWithoutClearingPause() = runBlocking {
+    val kit = TranscribeKit(app)
+    try {
+      kit.now.set(System.currentTimeMillis())
+      kit.services = listOf(kit.mistral)
+      kit.observed(kit.mistral, 600)
+      val settings = TranscriptionSettings({ kit.db }, { kit.parts }, { "Pampa Notes" })
+      settings.setCap(NOTES, null, 30_000)
+      val id = AiAssistDictation.newOpId()
+      kit.transcribe(id, extra = ""","timestamps":"segment"""")
+      settings.setCap(NOTES, null, 10)
+      kit.drive()
+      assertEquals("budget", kit.jobs.get(NOTES, id)?.reason)
+      assertTrue(kit.mistral.calls.isEmpty())
+      kit.scheduled.clear()
+      settings.setCap(NOTES, null, 20_000)
+      assertEquals(listOf(0L), kit.scheduled)
+      assertEquals("budget", kit.jobs.get(NOTES, id)?.reason)
+      val deps = TranscribeWorker.Dependencies({ true }, { kit.tx }, { kit.jobs.all() }, { "Pampa Notes" })
+      assertEquals(ListenableWorker.Result.success(), worker(deps).doWork())
+      kit.assertDone(id)
+    } finally { kit.close() }
+  }
+
   @Test fun pausedJobsSkipForeground() {
     val kit = TranscribeKit(app)
     try {

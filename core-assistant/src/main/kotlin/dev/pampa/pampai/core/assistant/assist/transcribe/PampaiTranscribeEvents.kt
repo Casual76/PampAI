@@ -30,6 +30,9 @@ import dev.pampa.pampai.core.assistant.R
 data class ChoiceAddress(val owner: String, val job: String, val decision: String) {
   val uri get() = "pampai://transcribe/confirm/$owner/$job/$decision"
   val tag get() = "trascrizione:" + PampaiTranscribeTemps.key(owner, "$job|$decision")
+  fun intent(context: Context): Intent = Intent(Intent.ACTION_VIEW, Uri.parse(uri))
+    .setClassName(context, "dev.pampa.pampai.assist.TranscribeChoiceActivity")
+
   override fun toString() = "ChoiceAddress()"
 
   companion object {
@@ -101,7 +104,8 @@ class PampaiTranscribeEvents(
     try {
       retireOld(row)
       if (prefs.getString(key, null) == address.tag) return@synchronized
-      if (TranscribeNotifications.choice(context, address, labelOf(packageName), row.reason!!)) {
+      val freePiece = row.reason == TranscribeChoices.UNCERTAIN && jobs.uncertainPieceIsFree(row)
+      if (TranscribeNotifications.choice(context, address, labelOf(packageName), row.reason!!, freePiece)) {
         posted()
         check(prefs.edit().putString(key, address.tag).commit())
       }
@@ -235,15 +239,16 @@ object TranscribeNotifications {
   }
 
   @SuppressLint("MissingPermission")
-  fun choice(context: Context, address: ChoiceAddress, appLabel: String, reason: String): Boolean {
+  fun choice(context: Context, address: ChoiceAddress, appLabel: String, reason: String, freePiece: Boolean): Boolean {
     ensureChannel(context, true)
     val manager = context.getSystemService(NotificationManager::class.java) ?: return false
     if (!canPost(context) || manager.getNotificationChannel(CHOICE_CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE) return false
-    val open = Intent(Intent.ACTION_VIEW, Uri.parse(address.uri))
-      .setClassName(context, "dev.pampa.pampai.assist.TranscribeChoiceActivity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val open = address.intent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     val pending = PendingIntent.getActivity(context, CHOICE_ID, open, PendingIntent.FLAG_IMMUTABLE)
-    val text = when (reason) {
-      "price_confirm" -> "Conferma la spesa per la trascrizione in PampAI."
+    val text = when {
+      reason == TranscribeChoices.PRICE -> "Conferma la spesa per la trascrizione in PampAI."
+      freePiece -> "Un pezzo è rimasto senza risposta. Scegli se saltarlo o riprovare."
+      reason == "charge_unresolved" -> "Un’altra trascrizione attende una scelta per un pezzo senza risposta."
       else -> AiAssistTexts.transcription(reason, "it")
     }
     val notification = NotificationCompat.Builder(context, CHOICE_CHANNEL)

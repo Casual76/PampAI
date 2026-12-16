@@ -6,6 +6,8 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSpend
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
@@ -50,7 +52,7 @@ data class ProviderUsage(
   val tokens: Int,
   /** Il valore a listino di quello che si e' consumato. Sui piani gratuiti non e' un costo: e' quanto sarebbe costato. */
   val costUsd: Double,
-  /** Vero per i servizi che fanno pagare davvero (OpenRouter riporta il costo); falso per Groq e Gemini, gratuiti per come li usiamo. */
+  /** Per questo servizio il tracker usa importi dichiarati per tutte le richieste. */
   val billed: Boolean,
   val rateLimited: Int,
   val errors: Int,
@@ -101,6 +103,7 @@ class UsageViewModel internal constructor(
   private val zoneProvider: () -> ZoneId = ZoneId::systemDefault,
   private val clock: () -> Long = System::currentTimeMillis,
   private val rolloverDelay: suspend (Long) -> Unit = { ms -> delay(ms) },
+  transcription: TranscriptionSettings? = null,
 ) : ViewModel() {
 
   @Inject
@@ -108,8 +111,10 @@ class UsageViewModel internal constructor(
     usage: UsageRepository,
     spendCap: SpendCapCoordinator,
     @ApplicationContext context: Context,
+    transcription: TranscriptionSettings,
   ) : this(
     usage = usage,
+    transcription = transcription,
     spendCap = spendCap,
     resolveAppLabel = { pkg ->
       AppMetaCache.knownPolicyName(pkg) ?: ProfileFieldLabels.appLabel(context, pkg) ?: pkg
@@ -122,6 +127,9 @@ class UsageViewModel internal constructor(
   val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
   val period = MutableStateFlow(UsagePeriod.DAY)
+  val transcriptionTotal: StateFlow<TranscriptionSpend?> = transcription?.totalSpend()
+    ?.survivingDatabaseErrors(null, "uso-trascrizione")
+    ?.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null) ?: MutableStateFlow(null)
 
   private fun start(period: UsagePeriod, nowMillis: Long, zone: ZoneId): ZonedDateTime =
     Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().minusDays((period.days - 1).toLong()).atStartOfDay(zone)
@@ -230,6 +238,9 @@ class UsageViewModel internal constructor(
     }
   }
 
+  // CORRECT salva soltanto gli importi dichiarati, anche fuori da OpenRouter.
+  private fun UsageEvent.reported() = provider == ProviderId.OPENROUTER || kind == "CORRECT"
+
   private fun summarize(
     period: UsagePeriod,
     list: List<UsageEvent>,
@@ -270,7 +281,7 @@ class UsageViewModel internal constructor(
         requests = byApp.size,
         tokens = byApp.sumOf { it.tokens },
         costUsd = byApp.sumOf { it.costUsd ?: 0.0 },
-        billedUsd = byApp.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
+        billedUsd = byApp.filter { it.reported() }.sumOf { it.costUsd ?: 0.0 },
       )
     }.sortedWith(
       compareByDescending<AppUsage> { it.requests }
@@ -291,7 +302,7 @@ class UsageViewModel internal constructor(
       requests = list.size,
       tokens = list.sumOf { it.tokens },
       costUsd = list.sumOf { it.costUsd ?: 0.0 },
-      paidUsd = list.filter { it.provider == ProviderId.OPENROUTER }.sumOf { it.costUsd ?: 0.0 },
+      paidUsd = list.filter { it.reported() }.sumOf { it.costUsd ?: 0.0 },
       rateLimited = list.count { it.rateLimited },
       providers = providers,
       apps = apps,

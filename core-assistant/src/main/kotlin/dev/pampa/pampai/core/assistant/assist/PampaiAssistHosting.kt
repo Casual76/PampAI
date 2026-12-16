@@ -35,6 +35,7 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
 import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
+import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiCorrections
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -84,6 +85,7 @@ class PampaiAssistHosting internal constructor(
    * (se non sono pronti, si riprova al prossimo accesso).
    */
   private val transcriptionFactory: (() -> TranscribeParts?)? = null,
+  private val corrections: dagger.Lazy<PampaiCorrections>? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -106,6 +108,7 @@ class PampaiAssistHosting internal constructor(
     providerFactory: dagger.Lazy<ProviderFactory>? = null,
     settingsStore: dagger.Lazy<AiSettingsStore>? = null,
     keyStore: dagger.Lazy<AiKeyStore>? = null,
+    corrections: dagger.Lazy<PampaiCorrections>? = null,
   ) : this(
     context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
     files = {
@@ -128,6 +131,7 @@ class PampaiAssistHosting internal constructor(
       )
     },
     importer = { importer.get() },
+    corrections = corrections,
     transcriptionFactory = if (database == null || providerFactory == null || settingsStore == null || keyStore == null) null
     else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
   )
@@ -146,7 +150,9 @@ class PampaiAssistHosting internal constructor(
         context, LazyExecutor(executor, history), history,
         ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
         devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
-        dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(parts?.host),
+        dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(
+          parts?.host, if (provisional) null else corrections?.get()?.part(),
+        ),
       ), parts, provisional)
       fun complete() = transcriptionFactory?.invoke()?.let(::make)
       val built = if (provisional || transcriptionFactory == null) null else try {
