@@ -163,10 +163,17 @@ class MemoryFixUiTest {
     val rig = chatRig(quietMemory())
     rig.vm.markNextShare()
     rig.busy.value = true
+    val waiting = mutableListOf<dev.pampa.pampai.core.assistant.runtime.QueuedRequest>()
+    every { rig.runtime.submitIfCurrent(any(), any(), any()) } answers {
+      if (rig.busy.value) waiting += dev.pampa.pampai.core.assistant.runtime.QueuedRequest(firstArg(), 1L)
+      true
+    }
+    every { rig.runtime.takeWaiting() } answers { waiting.toList().also { waiting.clear() } }
     rig.vm.viewModelScope.launch { rig.vm.send("Testo condiviso di prova: frequento la 4Z") }
     idle()
     assertEquals(1, rig.preflights.size)
     assertEquals("share", rig.preflights[0].source)
+    assertEquals("share", waiting.single().request.source)
     // «Ferma»: la coda torna nella bozza; poi la persona la rimanda.
     rig.vm.cancel()
     rig.busy.value = false

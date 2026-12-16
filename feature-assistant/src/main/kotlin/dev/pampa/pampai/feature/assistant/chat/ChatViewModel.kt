@@ -537,6 +537,8 @@ class ChatViewModel @Inject constructor(
   private val liveAnswer = run {
     val histories = linkedMapOf<Long?, LiveSteps>()
     tracked.map { (state, track) ->
+      // Se il filtro ha nascosto un turno, Idle descrive la pagina visitata. Non chiude i passi del turno nascosto.
+      if (!owns(track, state)) return@map LiveAnswer(conversationId = track.app)
       val steps = histories.getOrPut(track.token) { LiveSteps(::toolApp) }
       if (histories.size > 12) histories.remove(histories.keys.first())
       steps.onState(state)
@@ -1049,7 +1051,7 @@ class ChatViewModel @Inject constructor(
           if (current.isBusy && before?.isBusy != true) pendingYes.clear()
           val facts = turnFacts.getOrPut(track.token) { LiveQuestionFacts() }
           if (turnFacts.size > 12) turnFacts.remove(turnFacts.keys.first())
-          facts.onState(current)
+          if (owns(track, current)) facts.onState(current)
           if (current.isBusy) retryClock.cancel()
           if (current is AssistantState.Failed && before?.isBusy == true) onLiveFailed(current, facts)
           previous = current
