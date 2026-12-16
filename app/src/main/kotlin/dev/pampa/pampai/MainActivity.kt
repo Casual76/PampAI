@@ -346,13 +346,19 @@ internal class EntryHolderViewModel(
 
   private var consumedStamp: Long = 0L
 
-  // Nuovo ViewModel sia dopo la morte del processo sia dopo la rimozione del compito.
-  // Una rotazione ritrova questo oggetto. onNewIntent non passa da qui.
+  // Il compito ripristina il marcatore anche se Android ha distrutto l'Activity e il ViewModel.
+  // Solo nello stesso processo il runtime conserva ancora la selezione della chat.
+  private companion object {
+    val process = java.util.UUID.randomUUID().toString()
+    const val PROCESS_KEY = "pampai.entry.process"
+  }
   private var created = false
   fun created(request: EntryRequest?) {
     if (created) return
     created = true
-    accept(request ?: EntryRequest(newChat = true))
+    val restored = saved.get<String>(PROCESS_KEY) == process
+    saved[PROCESS_KEY] = process
+    if (request != null || !restored) accept(request ?: EntryRequest(newChat = true))
   }
 
   fun accept(request: EntryRequest?) {
