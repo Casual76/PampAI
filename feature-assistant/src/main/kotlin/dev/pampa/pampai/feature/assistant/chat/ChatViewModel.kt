@@ -90,13 +90,13 @@ import kotlinx.coroutines.flow.transform
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Un plugin scegliibile nel composer: una categoria del catalogo. */
 /** La sorgente è observeConversations, che esclude anche le chat UtilityChats. */
-internal fun recentChats(history: List<Conversation>, locked: Boolean): List<Conversation> =
-  if (locked) emptyList() else history.asSequence().filterNot { it.temporary }
+internal fun recentChats(history: List<Conversation>): List<Conversation> =
+  history.asSequence().filterNot { it.temporary }
     .sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAtMillis })
     .take(5).toList()
 
+/** Un plugin scegliibile nel composer: una categoria del catalogo. */
 data class PluginOption(val id: String, val label: String, val hint: String)
 
 /**
@@ -321,7 +321,7 @@ class ChatViewModel @Inject constructor(
   private val history = conversations.observeConversations()
     .survivingDatabaseErrors(emptyList(), "chat recenti")
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-  val recent = history.map { recentChats(it, locked = false) }
+  val recent = history.map(::recentChats)
     .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
   val unread get() = runtime.replies.unread
 

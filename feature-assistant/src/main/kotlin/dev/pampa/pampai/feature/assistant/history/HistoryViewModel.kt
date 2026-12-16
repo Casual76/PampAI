@@ -54,14 +54,16 @@ class HistoryViewModel @Inject constructor(
 
   val unread get() = runtime.replies.unread
   val replyNotices get() = runtime.replies.notices
-  suspend fun answeredChats(ids: List<Long>): List<Conversation> {
+  suspend fun answeredChats(ids: List<Long>): List<Conversation> = try {
     val chats = conversations.observeConversations().first().associateBy { it.id }
-    return ids.filter { it in unread.value }.mapNotNull { chats[it] }
+    ids.filter { it in unread.value }.mapNotNull { chats[it] }
+  } catch (e: CancellationException) {
+    throw e
+  } catch (_: Exception) {
+    android.util.Log.w("HistoryViewModel", "Lettura dei titoli delle chat non riuscita")
+    emptyList()
   }
   val activeConversationId: StateFlow<Long?> = runtime.activeConversationId
-
-  val busy: StateFlow<Boolean> = runtime.runningCount.map { it > 0 }.distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
   private val queryFlow = MutableStateFlow("")
   val query: StateFlow<String> = queryFlow

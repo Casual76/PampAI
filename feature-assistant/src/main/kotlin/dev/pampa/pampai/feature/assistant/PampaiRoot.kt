@@ -225,9 +225,7 @@ fun PampaiRoot(
   LaunchedEffect(replies, lifecycle, notificationHost) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
       replies.replyNotices.collect { ids ->
-        val chats = try { replies.answeredChats(ids) } catch (e: kotlinx.coroutines.CancellationException) {
-          throw e
-        } catch (_: Exception) { emptyList() }
+        val chats = replies.answeredChats(ids)
         if (chats.isEmpty() || keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true) return@collect
         notificationHost.show(dev.pampa.pampai.feature.assistant.chat.replyNotice(chats,
           open = { id -> fromNotice = EntryRequest(conversationId = id) },

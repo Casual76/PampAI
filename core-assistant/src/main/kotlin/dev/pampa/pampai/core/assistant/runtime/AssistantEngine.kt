@@ -1737,7 +1737,7 @@ class AssistantEngine @Inject constructor(
       } catch (e: CancellationException) {
         throw e
       } catch (_: Exception) {
-        // Il titolo è facoltativo. La risposta è già stata salvata.
+        Log.w(TAG, "Salvataggio del titolo automatico non riuscito")
       }
     }
     if (titles.putIfAbsent(id, job) == null) {
@@ -1761,7 +1761,10 @@ class AssistantEngine @Inject constructor(
             temperature = 0.2,
           ),
         ).message.text?.trim()?.trim('"', '«', '»', '.')?.takeIf { it.isNotBlank() && it.length <= 80 }
-      }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+      }.onFailure {
+        if (it is CancellationException) throw it
+        Log.w(TAG, "Richiesta del titolo automatico non riuscita")
+      }.getOrNull()
       if (title != null) {
         conversations.rename(conversationId, title, auto = true)
         return

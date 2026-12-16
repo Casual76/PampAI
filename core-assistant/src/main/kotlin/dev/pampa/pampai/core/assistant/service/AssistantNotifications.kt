@@ -14,7 +14,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
-import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.ModelTier
 import dev.pampa.pampai.core.assistant.R
@@ -133,27 +132,6 @@ class AssistantNotifications @Inject constructor(
   fun cancelProgress() {
     runCatching { NotificationManagerCompat.from(context).cancel(PROGRESS_ID) }
   }
-
-  /** La riga di stato dal `statusKey` dello stato: la stessa lingua della card, senza risorse. */
-  fun statusLine(state: AssistantState): String = when (state) {
-    is AssistantState.Classifying -> "Capisco cosa serve…"
-    is AssistantState.Working -> statusFor(state.statusKey, state.tier)
-    is AssistantState.WaitingRateLimit -> "${state.provider.label} ha raggiunto il limite: riprovo fra ${dev.pampa.pampai.core.assistant.chat.AriaFailures.waitWords(state.secondsLeft)}"
-    is AssistantState.SwitchingProvider -> "Passo a ${state.to.label}…"
-    is AssistantState.Answering -> "Rispondo…"
-    is AssistantState.AwaitingConfirmation -> "Aspetto la tua conferma nell'app"
-    is AssistantState.Done -> "Fatto"
-    is AssistantState.Failed -> AriaFailures.text(AriaFailures.classify(state))
-    is AssistantState.Cancelled -> "Fermata"
-    else -> "Un momento…"
-  }
-
-  /**
-   * La frase di un fallimento senza altri dettagli (la riga di avanzamento): la tabella di [AriaFailures], con il solo
-   * [FailureKind]. Le frasi sono una copia sola dalla F12.pampai.6b1.
-   */
-  fun failureText(kind: FailureKind): String = AriaFailures.text(AriaFailures.classify(kind))
-
 
   private fun firstLines(answer: String): String = answer.lineSequence().filter { it.isNotBlank() }.take(4).joinToString("\n").take(400)
 

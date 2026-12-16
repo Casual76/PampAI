@@ -135,12 +135,11 @@ class EmptyPageTest {
     assertTrue(log.all { it.throwable == null && !it.msg.contains("testo-privato-di-prova") })
   }
 
-  @Test fun recentFiveAndLockscreen() {
+  @Test fun recentFivePinnedFirst() {
     val list = (1L..8L).map { id ->
       ChatVmFixture.conversation(id, temporary = id == 8L).copy(updatedAtMillis = id, pinned = id == 1L)
     }
-    assertTrue(recentChats(list, locked = true).isEmpty())
-    assertEquals(listOf(1L, 7L, 6L, 5L, 4L), recentChats(list, locked = false).map { it.id })
+    assertEquals(listOf(1L, 7L, 6L, 5L, 4L), recentChats(list).map { it.id })
   }
 
   @Test fun unreadUsesFluidDotSize() {
