@@ -13,31 +13,33 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * I permessi Android chiesti da un tool mentre gira: il tool chiama [ensure], e se il permesso
  * manca compare una richiesta che `MainActivity` (quando e' davanti) traduce nel dialogo di sistema;
- * il tool aspetta al massimo 45 secondi e poi risponde "permesso mancante", mai un'eccezione.
+ * la persona ha 45 secondi dalla presentazione per rispondere, anche dopo un altro dialogo.
  * Nella sessione di sistema non si puo' chiedere: il tool lo dice, e l'utente lo concede dall'app.
  */
 @Singleton
 class PermissionGate @Inject constructor(@ApplicationContext private val context: Context) {
 
   /** Una richiesta in attesa: i permessi e il motivo, in parole, per il testo sopra il dialogo. */
-  data class Request(val id: Long, val permissions: List<String>, val reason: String)
+  class Request(val id: Long, val permissions: List<String>, val reason: String) {
+    internal val shown = CompletableDeferred<Unit>()
+    internal val answer = CompletableDeferred<Boolean>()
+  }
 
   // Android presenta un solo dialogo per volta. Le altre chat aspettano qui, senza sostituire pending.
   private val dialogs = Mutex()
   private val ids = AtomicLong(0)
   private val pendingFlow = MutableStateFlow<Request?>(null)
   val pending: StateFlow<Request?> = pendingFlow
-  private val results = MutableStateFlow<Pair<Long, Boolean>?>(null)
 
   /** Vero mentre un'Activity dell'app puo' mostrare il dialogo di sistema. */
   @Volatile var handlerAttached: Boolean = false
@@ -51,27 +53,33 @@ class PermissionGate @Inject constructor(@ApplicationContext private val context
   suspend fun ensure(reason: String, vararg permissions: String, timeoutMillis: Long = 45_000L): Boolean {
     if (has(*permissions)) return true
     if (!handlerAttached) return false
-    return withTimeoutOrNull(timeoutMillis) {
-      dialogs.withLock {
-        if (has(*permissions)) return@withLock true
-        if (!handlerAttached) return@withLock false
-        val request = Request(ids.incrementAndGet(), permissions.toList(), reason)
-        pendingFlow.value = request
-        try {
-          results.first { it?.first == request.id }?.second == true || has(*permissions)
-        } finally {
-          pendingFlow.compareAndSet(request, null)
-        }
+    return dialogs.withLock {
+      if (has(*permissions)) return@withLock true
+      if (!handlerAttached) return@withLock false
+      val request = Request(ids.incrementAndGet(), permissions.toList(), reason)
+      pendingFlow.value = request
+      try {
+        // Il dialogo precedente può essere ancora aperto anche dopo lo stop della sua chat.
+        // Un'Activity sparita prima del lancio non deve tenere occupata la fila per sempre.
+        withTimeoutOrNull(120_000L) { request.shown.await() } ?: return@withLock false
+        withTimeoutOrNull(timeoutMillis) { request.answer.await() } == true || has(*permissions)
+      } finally {
+        pendingFlow.compareAndSet(request, null)
       }
-    } ?: false
+    }
   }
 
-  /** L'Activity ha ricevuto l'esito del dialogo. */
-  fun shown(id: Long) = Unit
+  /** L'Activity ha lanciato il dialogo di sistema. Una ricreazione non riavvia il conto. */
+  fun shown(id: Long) {
+    pendingFlow.value?.takeIf { it.id == id }?.shown?.complete(Unit)
+  }
 
   fun resolve(id: Long, granted: Boolean) {
-    results.value = id to granted
-    if (pendingFlow.value?.id == id) pendingFlow.value = null
+    val request = pendingFlow.value?.takeIf { it.id == id } ?: return
+    if (pendingFlow.compareAndSet(request, null)) {
+      request.shown.complete(Unit)
+      request.answer.complete(granted)
+    }
   }
 
   /** Il testo per il modello quando un permesso manca: cosa manca e dove si concede. */

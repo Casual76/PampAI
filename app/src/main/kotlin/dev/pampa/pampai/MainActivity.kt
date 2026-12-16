@@ -99,6 +99,7 @@ class MainActivity : ComponentActivity() {
     if (request.id != permissions.pending.value?.id) return
     pendingPermissionId = request.id
     permissionLauncher.launch(request.permissions.toTypedArray())
+    permissions.shown(request.id)
   }
 
   private val entryHolder: EntryHolderViewModel by viewModels()
