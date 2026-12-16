@@ -60,17 +60,17 @@ class AssistantForegroundService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     lastStart = startId
     val runtime = runtimeOrNull()
-    if (runtime == null || intent?.action == ACTION_STOP) {
+    if (intent?.action == ACTION_STOP) {
       runtime?.cancelAll()
       if (workers == 0) stopIfIdle()
       return START_NOT_STICKY
     }
-    val count = runtime.runningCount.value
-    if (count > 0) {
-      runCatching { startForeground(AssistantNotifications.PROGRESS_ID, notifications.progress(count), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
-        .onFailure { Log.w(TAG, "primo piano negato", it) }
-    }
-    drain(runtime)
+    // Anche se Ferma è arrivato prima di onStartCommand, Android aspetta la promozione
+    // richiesta da startForegroundService. STOP arriva invece da PendingIntent.getService.
+    val count = runtime?.runningCount?.value ?: 0
+    runCatching { startForeground(AssistantNotifications.PROGRESS_ID, notifications.progress(count.coerceAtLeast(1)), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
+      .onFailure { Log.w(TAG, "primo piano negato", it) }
+    if (runtime != null) drain(runtime) else if (workers == 0) stopIfIdle()
     return START_NOT_STICKY
   }
 
@@ -85,6 +85,7 @@ class AssistantForegroundService : Service() {
             if (!result.cancelled && runtime.notifyResult(queued.request, result)) notifications.showResult(result)
           }
         } finally {
+          runtime.releaseUnattached(queued.token)
           workers--
           if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true) drain(runtime)
         }

@@ -430,6 +430,17 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
+  /** Se il servizio non è arrivato ad attach, nessun job chiamerà detach per questo posto. */
+  internal fun releaseUnattached(token: Long) {
+    synchronized(lock) {
+      val turn = turns.active(token) ?: return
+      if (!turn.taken || turn.job != null) return
+      turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
+      turns.finish(turn)
+      refresh()
+    }
+  }
+
   fun selectConversation(id: Long?) {
     synchronized(lock) {
       if (id == null || id != appKey) {
