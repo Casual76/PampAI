@@ -57,6 +57,7 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.core.assistant.runtime.TurnContext
 import dev.pampa.pampai.core.assistant.runtime.LiveTrack
+import dev.pampa.pampai.core.assistant.runtime.PageId
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -212,7 +213,8 @@ private data class ComposerInputs(
   val turn: TurnContext?,
   val temporary: Boolean,
   val busy: Boolean,
-  val queued: List<QueuedQuestion>,
+  /** Le domande in attesa, con la pagina a cui appartengono. */
+  val queued: Pair<PageId, List<QueuedQuestion>>,
 )
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
@@ -387,7 +389,7 @@ class ChatViewModel @Inject constructor(
       selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
   }
 
-  private val queue = runtime.liveTrack.map { it.queued }.distinctUntilChanged().map { it.map(::queued) }
+  private val queue = runtime.liveTrack.map { it.page to it.queued }.distinctUntilChanged().map { (page, items) -> page to items.map(::queued) }
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
@@ -532,6 +534,7 @@ class ChatViewModel @Inject constructor(
     val steps: List<AiStatusStep> = emptyList(),
     val story: Boolean = false,
     val conversationId: Long? = null,
+    val page: PageId? = null,
   )
 
   // I passi appartengono al turno, anche se si passa da una chat occupata a un'altra occupata.
@@ -539,11 +542,11 @@ class ChatViewModel @Inject constructor(
     val histories = linkedMapOf<Long?, LiveSteps>()
     tracked.map { (state, track) ->
       // Se il filtro ha nascosto un turno, Idle descrive la pagina visitata. Non chiude i passi del turno nascosto.
-      if (!owns(track, state)) return@map LiveAnswer(conversationId = track.app)
+      if (!owns(track, state)) return@map LiveAnswer(conversationId = track.app, page = track.page)
       val steps = histories.getOrPut(track.token) { LiveSteps(::toolApp) }
       if (histories.size > 12) histories.remove(histories.keys.first())
       steps.onState(state)
-      LiveAnswer(state, if (state.isBusy) steps.steps else emptyList(), state != AssistantState.Idle && steps.story, track.app)
+      LiveAnswer(state, if (state.isBusy) steps.steps else emptyList(), state != AssistantState.Idle && steps.story, track.app, track.page)
     }.stateIn(viewModelScope, SharingStarted.Eagerly, LiveAnswer())
   }
 
@@ -573,7 +576,7 @@ class ChatViewModel @Inject constructor(
   fun appPackage(label: String): String? = runCatching { registryHolder.catalog.value.appPackage(label) }.getOrNull()
 
   private val throttledState = combine(liveAnswer, runtime.liveTrack) { answer, track ->
-    if (track.app == answer.conversationId && owns(track, answer.state)) answer else LiveAnswer()
+    if (answer.page?.isSame(track.page) == true || track.app == answer.conversationId && owns(track, answer.state)) answer else LiveAnswer()
   }.distinctUntilChanged().transform { answer ->
     emit(answer)
     if (answer.state is AssistantState.Answering) delay(66)
@@ -592,8 +595,14 @@ class ChatViewModel @Inject constructor(
       queue,
     ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
   ) { (conversation, messages, runs), answer, pending, chat, inputs ->
-    val selected = runtime.activeConversationId.value
-    val (live, steps, story) = answer.takeIf { it.conversationId == selected && (conversation == null || conversation.id == selected) } ?: LiveAnswer()
+    // Id della chat, risposta viva e coda arrivano da flussi diversi. Quando una chat nuova prende il suo id, quello che
+    // era della pagina resta: senza, per un attimo la pagina si crederebbe vuota e tornerebbe quella iniziale.
+    val track = runtime.liveTrack.value
+    val selected = track.app
+    val (queuedOn, queued) = inputs.queued
+    val (live, steps, story) = answer.takeIf {
+      (it.conversationId == selected || it.page?.isSame(track.page) == true) && (conversation == null || conversation.id == selected)
+    } ?: LiveAnswer()
     ChatUiState(
       conversation = conversation,
       messages = messages,
@@ -610,9 +619,9 @@ class ChatViewModel @Inject constructor(
       failoverEnabled = chat.failoverEnabled,
       // Prima della prima domanda la conversazione non c'e' ancora: vale la scelta del menu "+".
       temporary = conversation?.temporary ?: inputs.temporary,
-      busyElsewhere = (inputs.busy && live == AssistantState.Idle) || inputs.queued.isNotEmpty(),
+      busyElsewhere = (inputs.busy && live == AssistantState.Idle) || queued.isNotEmpty(),
       // Coda e stato vivo arrivano da due flussi: la domanda appena promossa non è più in coda.
-      queued = inputs.queued.filter { it.conversationId == selected && !(live.isBusy && it.token == runtime.liveTrack.value.token) },
+      queued = queued.filter { (it.conversationId == selected || queuedOn.isSame(track.page)) && !(live.isBusy && it.token == track.token) },
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }

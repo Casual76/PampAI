@@ -689,8 +689,8 @@ fun ChatRoute(
             Spacer(Modifier.height(ChatTurnTopClearance))
             turn.question?.let { question ->
               MessageSlot(question, cut = slotCuts(question)) { shown ->
-                val rising = remember(shown.id) { rise.claim(shown.id) }
-                Box(Modifier.fieldRise(rising)) {
+                val flight = remember(shown.id) { rise.savedFlight(shown.id) }
+                Box(Modifier.fieldRise(flight)) {
                 UserBubble(
                   shown,
                   showEdit = shown.id == lastUserId && shown.version != null,
@@ -744,8 +744,7 @@ fun ChatRoute(
         if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
-            val rising = remember { rise.claimLive() }
-            Box(Modifier.fieldRise(rising)) {
+            val flight = remember { rise.liveFlight() }
             LiveBubble(
               state.live!!,
               state.pending,
@@ -755,8 +754,9 @@ fun ChatRoute(
               story = state.liveStory,
               failedAtMillis = state.liveFailedAtMillis,
               conversationId = state.conversation?.id,
+              // Sale la domanda, come nelle chat salvate. Lo stato di Aria si vede subito: la pagina non è mai vuota.
+              questionModifier = Modifier.fieldRise(flight),
             )
-            }
           }
         }
         if (state.queued.isNotEmpty() && state.live?.isBusy != true) {

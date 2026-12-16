@@ -36,6 +36,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.questionOrNull
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
@@ -134,6 +135,21 @@ class EmptyPageTest {
     assertTrue(history)
   }
 
+  /** L'avviso con «Apri» sta sopra il campo, che resta tutto in vista. */
+  @Test fun replyNoticeLeavesFieldFree() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    lateinit var host: dev.antigravity.fluidengine.ui.fluid.FluidNotificationHostState
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id, { host = it }) { _, tick ->
+      val showing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Main).launch { host.show(replyNotice(titles.take(1), {}, {})) }
+      tick(80)
+      val card = rule.onNodeWithText("Apri").fetchSemanticsNode().boundsInRoot
+      val field = rule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
+      assertTrue("avviso $card, campo $field", card.height > 0f && card.bottom <= field.top)
+      showing.cancel()
+    }
+  }
+
   @Test fun failedAndMixedNotices() {
     var opened: Long? = null
     val one = replyNotice(titles.take(1), { opened = it }, {}, setOf(5L))
@@ -198,9 +214,11 @@ class EmptyPageTest {
         every { loaded } returns MutableStateFlow(true)
         every { activeAttempt } returns MutableStateFlow(null)
         every { imageChoiceNeeded } returns MutableStateFlow(false)
+        every { accepts(any(), any()) } returns true
       },
       keyStore = mockk(relaxed = true),
-      gate = mockk(relaxed = true),
+      gate = dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate(
+        dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate(), mockk(relaxed = true)),
       conversations = repo,
       stt = mockk(relaxed = true) {
         every { state } returns MutableStateFlow(dev.pampa.pampai.core.assistant.voice.SttState.Idle)
@@ -374,9 +392,52 @@ class EmptyPageTest {
     tick(12)
     rule.onNodeWithText(text).assertExists()
     rule.onNodeWithText("In coda", substring = true).assertDoesNotExist()
-    if (existing) rule.onNode(rise, useUnmergedTree = true).assertExists()
-    else rule.onNode(rise, useUnmergedTree = true).assertDoesNotExist()
+    // La riga salvata di una chat nuova finisce la salita della bolla viva: non ricomincia dal campo.
+    val left = rule.onAllNodes(rise, useUnmergedTree = true).fetchSemanticsNodes().map { it.config[FieldRiseRemaining] }
+    if (existing) assertEquals(1, left.size) else assertTrue("$left", left.all { it < 0.05f })
     assertEquals(1, repo.observeConversations().first().size)
+  }
+
+  /** Con Room, runtime e motore veri: dall'invio alla risposta la pagina iniziale non torna, e la bolla sale una volta. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun firstQuestionNeverBlinks() = withRuntime { runtime, repo, db ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val engine = realEngine(context, db, repo, runtime) { answer.await() }
+    val text = "Prima richiesta"
+    savedPage(runtime, repo, null) { vm, tick ->
+      rule.onNode(hasSetTextAction()).performTextInput(text)
+      tick(5)
+      val seen = java.util.concurrent.CopyOnWriteArrayList<ChatUiState>()
+      val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { vm.state.collect { seen += it } }
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
+      val from = seen.indexOfFirst { it.live != null }
+      val turn = checkNotNull(runtime.takePendingRequest())
+      val serving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
+      }
+      fun look() {
+        rule.onNodeWithTag(EMPTY_GREETING_TAG, useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(text).assertExists()
+      }
+      rule.waitUntil(10_000) { tick(1); vm.state.value.messages.any { it.text == text } }
+      tick(12)
+      look()
+      answer.complete(Unit)
+      rule.waitUntil(10_000) { tick(1); vm.state.value.messages.any { it.text == "Risposta di prova." } }
+      serving.join()
+      tick(12)
+      look()
+      watching.cancel()
+      val after = seen.drop(from)
+      val blank = after.count { it.messages.isEmpty() && it.live == null && it.queued.isEmpty() }
+      assertEquals("stati vuoti dopo l'invio, su ${after.size}", 0, blank)
+      // Finché la domanda non è fra i messaggi, la sua bolla viva resta montata e dice sempre quel testo.
+      val before = after.takeWhile { state -> state.messages.isEmpty() }
+      assertTrue(before.all { it.live?.questionOrNull() == text })
+      assertEquals(1, repo.observeConversations().first().size)
+    }
   }
 
   @Test fun savedFailureReturnsToField() = savedFailure(away = false)
@@ -384,7 +445,8 @@ class EmptyPageTest {
 
   /** La pagina vera di una chat con messaggi, con l'orologio fermo come in [sendOnPage]. */
   private suspend fun savedPage(
-    runtime: AssistantRuntime, repo: ConversationsRepository, id: Long?, block: suspend (ChatViewModel, (Int) -> Unit) -> Unit,
+    runtime: AssistantRuntime, repo: ConversationsRepository, id: Long?,
+    onHost: ((dev.antigravity.fluidengine.ui.fluid.FluidNotificationHostState) -> Unit)? = null, block: suspend (ChatViewModel, (Int) -> Unit) -> Unit,
   ) {
     runtime.selectConversation(id)
     val fixture = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true)
@@ -401,7 +463,15 @@ class EmptyPageTest {
     }
     rule.setContent {
       PampaiTheme(EngineSettings()) {
-        SessionModalRoot(1L) { ChatRoute(0.dp, rememberChatBackdrops(), {}, {}, {}, viewModel = vm) }
+        SessionModalRoot(1L) {
+          val notices = if (onHost == null) null else dev.antigravity.fluidengine.ui.fluid.rememberFluidNotificationHostState().also(onHost)
+          CompositionLocalProvider(dev.antigravity.fluidengine.ui.fluid.LocalFluidNotificationHostState provides notices) {
+            Box {
+              ChatRoute(0.dp, rememberChatBackdrops(), {}, {}, {}, viewModel = vm)
+              if (notices != null) dev.antigravity.fluidengine.ui.fluid.FluidNotificationHost(notices)
+            }
+          }
+        }
       }
     }
     if (id != null) rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }

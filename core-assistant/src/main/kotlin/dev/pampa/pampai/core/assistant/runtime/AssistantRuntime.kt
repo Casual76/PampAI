@@ -242,14 +242,16 @@ class AssistantRuntime @Inject constructor(
     val popup = turns.visible(sessionKey)
     val sessionLive = if (voiceKey == sessionKey && voiceSurface == Surface.SESSION && voiceState != AssistantState.Idle)
       voiceState else popup?.shown ?: AssistantState.Idle
-    activeConversation.value = app
-    sessionConversation.value = session
     activeCount.value = turns.count
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
       turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(),
-      turn?.takeIf { it.returnable && !it.saving && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null)
+      turn?.takeIf { it.returnable && !it.saving && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null,
+      turn?.originalKey)
+    // Dopo la traccia: chi vede l'id nuovo deve poter già sapere di quale pagina è.
+    activeConversation.value = app
+    sessionConversation.value = session
     stateFlow.value = current
     popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
     sessionFlow.value = sessionLive
@@ -1014,7 +1016,16 @@ data class LiveTrack(
   val starting: QueuedRequest? = null,
   /** In questa pagina c'è almeno una domanda non partita da rimettere nel campo. */
   val unsent: Boolean = false,
-)
+  /** La chiave che la pagina aveva quando la sua domanda è partita. Una chat nuova la cambia con l'id di Room. */
+  val bornAs: Long? = null,
+) {
+  val page get() = PageId(pageKey, bornAs)
+}
+
+/** Una pagina della chat. [isSame] la riconosce anche mentre la chat nuova passa dalla sua chiave all'id di Room. */
+data class PageId(val key: Long?, val bornAs: Long?) {
+  fun isSame(other: PageId): Boolean = key == other.key || bornAs != null && bornAs == other.bornAs
+}
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */
 suspend fun preflightAssistantRequest(

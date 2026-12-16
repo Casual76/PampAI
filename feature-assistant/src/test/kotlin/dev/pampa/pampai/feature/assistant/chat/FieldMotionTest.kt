@@ -90,6 +90,31 @@ class FieldMotionTest {
     assertEquals("arrivata", 0f, remaining(), 0.01f)
   }
 
+  /** La chat nuova prende il suo id a metà salita: la riga salvata continua la stessa salita, senza salti. */
+  @Test fun savedBubbleContinuesLiveRise() {
+    val rise = FieldRise()
+    rise.arm(emptySet())
+    val saved = androidx.compose.runtime.mutableStateOf(false)
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        if (saved.value) Box(Modifier.fieldRise(androidx.compose.runtime.remember { rise.savedFlight(1L) }).testTag("bolla").size(80.dp))
+        else Box(Modifier.fieldRise(androidx.compose.runtime.remember { rise.liveFlight() }).testTag("bolla").size(80.dp))
+      }
+    }
+    val seen = mutableListOf<Float>()
+    repeat(40) { frame ->
+      if (frame == 6) saved.value = true
+      androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+      rule.mainClock.advanceTimeByFrame()
+      seen += remaining()
+    }
+    assertTrue("a metà strada quando cambia: $seen", seen[6] in 0.1f..0.95f)
+    assertTrue("sempre verso il suo posto: $seen", seen.zipWithNext().all { (a, b) -> b <= a && a - b < 0.25f })
+    assertEquals(0f, seen.last(), 0.01f)
+    assertEquals("nessun'altra la riprende", null, rise.savedFlight(2L))
+  }
+
   @Test fun riseSnapsWithReducedMotion() {
     mountRise(reduced = true)
     rule.mainClock.advanceTimeByFrame()

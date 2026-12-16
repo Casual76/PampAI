@@ -744,6 +744,7 @@ internal fun LiveBubble(
   failedAtMillis: Long? = null,
   /** F12.pampai.6b3 (E-8) · Conversazione corrente per rendere univoca `messageKey` della domanda viva. */
   conversationId: Long? = null,
+  questionModifier: Modifier = Modifier,
 ) {
   // F12.pampai.6b1 (R-2, § 2.4): non piu' `FluidLiveBubble` (la domanda opaca a 18 dp per tutta la prima risposta, il testo
   // senza il taglio del `[[`, niente Perla ne' passi), ma gli stessi pezzi dei messaggi salvati. La chiave dell'item resta
@@ -759,7 +760,7 @@ internal fun LiveBubble(
   val now = rememberWallMinute(failure?.takeIf { it.case == dev.pampa.pampai.core.assistant.chat.AriaFailureCase.LIMIT_DAY }?.retryAtMillis)
   Column(verticalArrangement = Arrangement.spacedBy(26.dp)) {
     live.questionOrNull()?.takeIf { it.isNotBlank() }?.let { question ->
-      FluidUserBubble(
+      Box(questionModifier) { FluidUserBubble(
         text = question,
         actions = listOf(FluidMessageAction("Copia", Icons.Rounded.ContentCopy) { copy(context, question) }),
         strings = AriaQuestion.Strings,
@@ -772,7 +773,7 @@ internal fun LiveBubble(
         onLinkClick = null,
         links = true,
         tail = AriaQuestion.Tail,
-      )
+      ) }
     }
     FluidAssistantBubble(
       text = shown,
