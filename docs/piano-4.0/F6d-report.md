@@ -143,3 +143,126 @@ Nessun telefono, tablet o emulatore acquisito. Nessuna prova con chiavi o serviz
 Restano da collaudare su dispositivo l'aspetto e la lettura TalkBack, la rimozione del compito con servizio vivo
 e le notifiche nel pannello di Android. Il runtime, la coda e i pallini sono di processo. Dopo la morte del processo
 le chat salvate sono rilette da Room. Nessun difetto dell'engine rilevato e nessuna modifica richiesta all'engine.
+
+## Correzioni giro 1
+
+I verbali di Opus e Sonnet si riferiscono a `d763a1e`. Dopo l'allineamento a `958e942`, il merge `256aa43` ha incluso
+`origin/main` a `ff78acd` senza conflitti. La correzione della verifica dei conteggi della copia (`3c8c21f`, merge
+`f415215`) era già nella storia. Il solo file aggiunto dal merge è l'aggiornamento dello stato.
+Le indicazioni di questo giro sostituiscono quelle del primo report su coda, voce, avvio e avvisi.
+
+| Sigla | Correzione | Prova | Commit |
+| --- | --- | --- | --- |
+| B-1 Opus e Sonnet | Il registro conserva il blocco del conto e restituisce il tempo residuo nella stessa transazione. Il client della chat consegna il limite all'orchestratore. | `SharedCooldownTest`, con due esecuzioni concorrenti, Room e due servizi HTTP locali | `c538b10`, `4f646ff` |
+| C-1 Opus e Sonnet | Fino alla partenza basta la chiave provvisoria. Le query della cronologia, della ripresa, del conteggio e della ricerca escludono le chat senza messaggi. All'avvio la pulizia ricontrolla la condizione nella transazione di cancellazione. Risparmia fissate e rami, le temporanee hanno già la loro pulizia. | `removingFourthLeavesNoChat`, `stoppingFourthLeavesNoChat`, `emptyDraftNeverEntersHistory`, `startupDropsOnlyAbandonedDrafts` | `1f40067`, `4f646ff` |
+| C-2 Opus, N-5 Sonnet | `FluidBadge(count = null)` in cassetto, ricerca, tessere e recenti. | `unreadUsesFluidDotSize` controlla la misura del tema e «Nuova risposta». `recentPageStartsAtGreeting` verifica il pallino nella pagina. | `c221ab2` |
+| C-2 Sonnet, N-11 Opus | Il servizio reale riceve più avvii. Tre lavori si sospendono e il completamento di uno avvia il quarto senza una nuova chiamata della UI. Ferma tutto svuota la fila. | `serviceStartsFourthThenStopsAtLastId`, `serviceStopDiscardsFourth`. Il servizio Robolectric è collegato con `buildService`, con iniezione manuale al posto di Hilt. Il motore finto aggancia e rilascia lavori reali. | `d39684a` |
+| C-3 Sonnet | Un permesso per volta. La finestra di 45 s parte quando l'Activity lancia il dialogo. L'attesa di presentazione ha un limite separato di 120 s nel caso l'Activity sparisca. | `eachDialogHasFortyFiveSeconds` e `timeoutStartsAtSystemDialog`, con tempo virtuale | `dd09005` |
+| C-4 Sonnet, N-1 Opus | Anche i fallimenti lasciano il pallino. L'avviso distingue successi, errori ed esiti misti. Dopo 400 ms le chat non riaperte passano alla notifica di sistema se PampAI è uscita. | `failedOtherChatNotifiesOnce`, `failedAndMixedNotices`, `leavingDuringBatchPostsSystemResult`, `burstCoalescesAndSkipsOpened` | `6236eed` |
+| N-2 Opus | Il microfono può partire con tre chat al lavoro. A trascrizione finita la domanda dell'app usa un posto di chat e il pop-up mantiene il suo posto. Ogni turno ha il proprio cancello. Solo l'ultimo turno vocale può parlare e ricevere un sì a voce. | `appVoiceReplyLeavesPopupFree`, `transcribedQuestionUsesAChatSlot`, `concurrentVoiceConfirmationsStayPrivate`, `popupWaitsForMicCleanupOnly` | `59ca9f0`, `e5faed6` |
+| N-4 e N-5 Opus | Ogni avvio da `startForegroundService` chiama `startForeground` anche a fila già vuota. STOP arriva da `getService`. Il servizio libera per token il lavoro preso e mai agganciato. | `stoppedBeforeStartStillEntersForeground`, `serviceReleasesUnattachedTurn` | `26a94d5` |
+| N-1 Sonnet | Un marcatore di processo nello stato salvato del compito distingue una ricreazione da un nuovo processo. Restano prioritarie le aperture esplicite. | `restoredTaskKeepsChatOnlyInSameProcess`, `newTaskAndLiveTask`, `notificationTargetWinsOnLaunch` | `e48d474`, `e0b5fc5` |
+| N-7, N-8 Opus e N-3 Sonnet | Avvisi diagnostici senza testi né eccezioni per titolo e lettura delle chat. Rimossi `statusLine`, `failureText` dalle notifiche, `HistoryViewModel.busy`, `recentChats.locked` e il delegato `cancel` senza utenti di produzione. Ripristinato il commento di `PluginOption`. | `titleFailureLoggedWithoutContent`, `missingTitlesLoggedWithoutContent`, `lockedEntryHidesTitles`, `recentFivePinnedFirst`, `TracedToolSafetyTest` | `a48b664`, `59ca9f0` |
+
+### Dettagli delle prove
+
+- `ProviderAttemptLifecycle.kt:327–333` dell'engine trasforma un errore ordinario di `beforeAttempt` in
+  `ProviderObserverFailure`. Perciò il diniego attraversa quel confine portando con sé `AiError.RateLimited`.
+  Solo il client della chat lo riconverte, per completamento e flusso. Il codice HTTP rimane nullo perché il
+  tentativo locale non è partito. Nessuna nuova spesa per il tentativo rifiutato. Restano definitivi i dinieghi di
+  budget e selezione. Ricerca durevole e trascrizione conservano le proprie regole. Nessuna modifica richiesta all'engine.
+- La prova precedente `rateLimitStaysInItsOwnChat` resta un controllo di isolamento dello stato. In quella nuova il
+  motore e l'orchestratore sono reali. La seconda chat riceve una chiamata a uno strumento quando la prima ha
+  già registrato il 429. Si controllano anche invii e registrazioni dei tentativi.
+- Il primo test sul servizio mostrava già la promozione normale. Il guasto prima di `attach` lasciava invece
+  la quarta chat in coda. La [documentazione Android sui servizi in primo piano](https://developer.android.com/develop/background-work/services/fgs/troubleshooting)
+  conferma il rischio di `ForegroundServiceDidNotStartInTimeException` quando manca la promozione.
+- La prova della voce che aspettava il pop-up è stata aggiornata perché adesso la trascrizione dell'app entra nella
+  fila della sua chat. Il blocco delle recenti è verificato sulla pagina vera, dove si legge lo stato del dispositivo.
+  La prova dell'avviso di successo controlla l'esclusione degli annullamenti. I fallimenti hanno una prova dedicata.
+
+### Note rimaste e scostamenti
+
+- N-3 Opus e N-7 Sonnet. La coda resta in memoria. Se si cambia pagina, una chat nuova in attesa sarà nel cassetto
+  dal primo turno salvato. La morte del processo perde il testo in attesa. Se il secondo controllo delle immagini
+  fallisce prima del turno, il testo e gli allegati non vengono ripristinati automaticamente nel campo.
+- N-6 Opus. `submitIfCurrent` mantiene l'avvio del servizio sotto il lucchetto del runtime. Nessun blocco reciproco osservato.
+- N-9 e N-10 Opus, N-4 e N-5 Sonnet. Resta il caso della spiegazione «altre chat» quando si aspetta il pop-up nella
+  stessa conversazione. Da verificare sul dispositivo la lettura TalkBack di riga, puntina e pallino, la data e
+  l'allineamento sul telefono e sul tablet. Nessuna nuova regione viva per la fila.
+- N-2 e N-6 Sonnet. «Ultima» segue la data anche con chat fissate. Per riservatezza non si genera un titolo dal
+  modello per una domanda fatta a schermo bloccato. Può rimanere il titolo troncato.
+- Nessun dispositivo o emulatore acquisito, nessuna installazione e nessuna chiave reale. La verifica del servizio
+  e del ciclo di vita è su JVM e Robolectric. Restano da collaudare la rimozione del compito, il dialogo dei permessi
+  e le notifiche su Android fisico.
+
+### Prove intermedie e controprove
+
+Le prime prove sono in `d39684a`. Tutti i lotti sono passati da `gradle-slots` nella radice dedicata `f6d`.
+
+| Lotto | Esito |
+| --- | --- |
+| `rosso` | 6 su 22 fallite. Pop-up, tempo dei permessi, mancato avviso di errore e uscita durante i 400 ms. Le due prove di rete si fermavano già sulla prima chat perché il server rispondeva come a un flusso anche alle chiamate preliminari. Distinte le risposte HTTP, poi attesa la chiusura di entrambe le chat prima di chiudere Room. |
+| `rosso2` | Nel nucleo errore di compilazione per il nome della proprietà Robolectric, corretto in `stopSelfResultId`. Nell'interfaccia rosse X, Ferma e misura del pallino (3 su 16). Nell'app rossa la ricreazione nello stesso processo (1 su 11). |
+| `rosso3` | Nucleo 13 su 31 fallite. Entrambe le prove di rete ora arrivano alla seconda chat, che restituisce `UNKNOWN`. Rossi anche voce e conferme, avvio senza turni, guasto prima di attach, due casi del permesso, due casi di avviso, due casi di cronologia e traccia del titolo. Interfaccia 5 su 18 fallite, per X, Ferma, pallino, testo di errore e traccia dei titoli. |
+| `mirate` | Nucleo 85/85 e app 11/11. Interfaccia 17/19. Passando al runtime vero nelle due prove di X e Ferma, il doppio dell'altoparlante non esponeva flussi reali per i segni della voce e lo stato di lettura. Riparata la fixture in `4f646ff`. |
+| `controprova` | 7 su 7 rosse come atteso. Tolto temporaneamente il passaggio dal diniego al limite, falliscono ripiego, attesa residua e riprovo. Tolta la raccolta a fine lavoro, il quarto turno non parte. Ripristinata la creazione anticipata, X e Ferma lasciano un id. Queste tre modifiche di prova sono state rimosse prima della corsa completa. Il settimo caso ha rilevato una sovrapposizione fra chiusura del microfono della conferma e dettatura del pop-up. Ora i due ascolti usano lo stesso mutex. |
+
+In `SharedCooldownTest` l'orologio del registro permette di far trascorrere 45 o 119 dei 120 secondi indicati dal
+servizio. Si controllano i 75 secondi residui, il passaggio al servizio di riserva e, con un solo secondo residuo,
+lo stato `WaitingRateLimit` seguito da una risposta effettiva sul servizio iniziale.
+
+### Prima verifica completa del giro 1
+
+Lotto `pampai-6d-g1-finale` su `e5faed6`, 1.283 s dopo 143 s di coda. Interfaccia 813/813, app 173/173,
+nucleo 1.566/1.567. Unico errore in `UtilityChatsEngineTest.inFlightUtilityChatProtectedFromCleanup` alla riga 170.
+La prova scriveva due chat dopo un ritardo fisso di 50 ms, mentre la pulizia del runtime poteva ancora intervenire.
+In `7275ea7` attende il vero `preflight`, che aspetta la conclusione della pulizia prima di proseguire.
+Invariati gli assert sulle chat da preservare e da eliminare. Superati assemble, verifica dex e lint.
+Lint segnalava 44 avvisi e 1 suggerimento. Due avvisi `VisibleForTests` riguardavano il valore di serie di
+`SavedStateHandle`. Prima della partenza del lotto successivo `e0b5fc5` ha lasciato la costruzione esplicita solo
+nelle prove. In produzione lo stato salvato arriva dalla factory di Android.
+
+La richiesta `pampai-6d-g1-finale2` è scaduta in coda, prima di eseguire Gradle (codice 75, rinnovo assente per
+302 s). Dopo una nuova pulizia degli XML, il lotto `pampai-6d-g1-finale3` su `e0b5fc5` è passato in 646 s
+dopo 411 s di coda. Verificati 320 XML nuovi, 1.567 prove del nucleo, 813 dell'interfaccia e 173 dell'app.
+Tutte le 2.553 prove sono passate, comprese le tre di `SharedCooldownTest`. Lint senza errori, 42 avvisi e un
+suggerimento. Superati anche assemblaggio e controllo DEX.
+
+### Integrazione con la .5b
+
+Durante i lavori `origin/main` è avanzato a `bc53583`, includendo la .5b e Room v17. Il secondo merge
+`84350c7` conserva interamente lo schema di `main`. Il solo conflitto era nei commenti di due prove di
+`SessionDictationRuntimeTest`. Entrambi i rami aspettavano già Idle. Restano entrambi i commenti, le due attese
+e la lettura di `sessionState` della .6d. Rispetto a `origin/main`, in `PampaiDatabase.kt` cambiano solo i
+predicati e le query di `ConversationDao`. Nessuna differenza nelle esportazioni Room, nei manifest, nel riferimento
+di `engine` o in `PromptTokenBudgetTest`.
+
+### Verifica finale del giro 1
+
+Codice verificato su `84350c7447de0dad02feab68528f1262f6476866` con `origin/main` a `bc53583`.
+Il commit successivo contiene solo l'aggiornamento del report. Lotto `pampai-6d-g1-integrazione`
+del 16 dicembre 2026, PASS, 1.355 s dopo 31 s di coda, posto 5 rilasciato.
+Prima dell'avvio sono state svuotate e controllate le tre cartelle
+`<modulo>/test-results/testDebugUnitTest` della radice dedicata. Tutti i 324 XML sono successivi alla
+pulizia. La somma degli elementi `testcase` coincide con i totali delle suite in ciascun modulo.
+
+```text
+:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:lintDebug --rerun :app:assembleDebug --rerun
+:app:verificaMetodiDexDebug --rerun --continue -Ppampai.buildRoot=/home/builder/pampai-build/f6d
+--no-daemon --no-watch-fs --max-workers=2
+```
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.601 | 0 | 0 | 0 |
+| feature-assistant | 114 | 829 | 0 | 0 | 0 |
+| app | 23 | 174 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.604** | **0** | **0** | **0** |
+
+- `SharedCooldownTest` 3/3, `ParallelRuntimeTest` 27/27, `Migration16To17Test` 2/2, `PromptTokenBudgetTest` 2/2.
+  I tre punti di `strictToolExecution = true` restano presenti.
+- `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` superato.
+- `verificaMetodiDexDebug` superato. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
+- Lunghezza massima dei nomi nuovi di prova 39 caratteri. `git diff --check origin/main..HEAD` senza rilievi.
