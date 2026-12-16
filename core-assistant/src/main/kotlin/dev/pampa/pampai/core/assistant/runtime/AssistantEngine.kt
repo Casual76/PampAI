@@ -518,6 +518,7 @@ class AssistantEngine @Inject constructor(
       runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
       runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
       dropTemporary()
+      runtime.clearUnsent()
       conversations.deleteAll()
     }
   }

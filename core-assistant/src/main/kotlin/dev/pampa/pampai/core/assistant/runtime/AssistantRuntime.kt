@@ -585,11 +585,13 @@ class AssistantRuntime @Inject constructor(
       (listOfNotNull(voiceJob) + turns.keys.mapNotNull { turns.visible(it)?.job }).also { cancelAll() }
     }
     jobs.forEach { it.join() }
-    synchronized(lock) {
-      turns.newChats().filter { it.failed }.forEach { replies.open(it.key) }
-      turns.clearUnsent()
-      refresh()
-    }
+    clearUnsent()
+  }
+
+  internal fun clearUnsent() = synchronized(lock) {
+    turns.newChats().filter { it.failed }.forEach { replies.open(it.key) }
+    turns.clearUnsent()
+    refresh()
   }
 
   fun cancelConversation(id: Long) = cancelConversation(id, clearQueue = true)
