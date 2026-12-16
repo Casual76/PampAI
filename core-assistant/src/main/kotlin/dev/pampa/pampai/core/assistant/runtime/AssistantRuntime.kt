@@ -642,6 +642,8 @@ class AssistantRuntime @Inject constructor(
     val addressed = if (result.conversationId <= 0 && result.failure != null && turn.request.isNewHistoryChat) {
       val key = synchronized(lock) { turns.failedKey(turn.token) } ?: return
       result.copy(conversationId = key)
+    } else if (result.conversationId <= 0 && result.failure != null && turn.request.conversationId != null) {
+      result.copy(conversationId = turn.request.conversationId)
     } else result
     if (notifyResult(turn.request, addressed)) notifications.showResult(addressed)
   }
