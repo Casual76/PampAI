@@ -1,6 +1,5 @@
 package dev.pampa.pampai.core.assistant.voice
 
-import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import javax.inject.Inject
@@ -10,8 +9,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
@@ -29,13 +26,13 @@ class VoiceConfirmation @Inject constructor(
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
   private var job: Job? = null
 
-  /** Si aggancia al cancello: parte quando compare una conferma e [lastMode] dice voce. */
-  fun attach(lastMode: StateFlow<AskMode>) {
+  /** Il cancello di processo è riservato ai turni vocali. I turni di testo hanno cancelli privati. */
+  fun attach() {
     scope.launch {
       gate.current.collect { pending ->
         job?.cancel()
         job = null
-        if (pending != null && lastMode.value == AskMode.VOICE) job = scope.launch { ask(pending) }
+        if (pending != null) job = scope.launch { ask(pending) }
       }
     }
   }

@@ -1,0 +1,129 @@
+package dev.pampa.pampai.core.assistant.runtime
+
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.tools.Surface
+import kotlinx.coroutines.Job
+
+/** Una domanda ammessa, anche prima che il servizio la raccolga. */
+class QueuedRequest(val request: AssistantRequest, val token: Long)
+
+/** Tutte le operazioni avvengono sotto il lock del runtime. Chiavi negative per chat ancora senza id Room. */
+internal class TurnQueue {
+  class Turn(var key: Long, var queued: QueuedRequest) {
+    val request get() = queued.request
+    val token get() = queued.token
+    val reserved = request.surface == Surface.SESSION || request.mode == AskMode.VOICE
+    var taken = false
+    var job: Job? = null
+    var stopped = false
+    var discarded = false
+    var waited = false
+    var confirmation: PendingConfirmation? = null
+    var state: AssistantState = AssistantState.Working(request.question, 0, 1, "thinking", 0, ProviderId.defaultOrder.first())
+    val shown: AssistantState get() = confirmation?.takeIf { state.isBusy }?.let {
+      AssistantState.AwaitingConfirmation(request.question, it, state.providerOrNull() ?: ProviderId.defaultOrder.first())
+    } ?: state
+  }
+
+  private val waiting = mutableListOf<Turn>()
+  private val running = linkedMapOf<Long, Turn>()
+  private val finished = linkedMapOf<Long, Turn>()
+
+  val count get() = running.size
+  val full get() = running.values.count { !it.reserved } >= 3
+  val reservedBusy get() = running.values.any { it.reserved && !it.stopped }
+  val keys get() = (running.values + waiting).mapTo(mutableSetOf()) { it.key }
+
+  fun offer(turn: Turn) {
+    waiting += turn
+    promote()
+    turn.waited = turn in waiting
+  }
+
+  // FIFO fra le teste ammissibili. Una seconda domanda in A non trattiene B o il pop-up.
+  private fun promote() {
+    val blocked = running.values.mapTo(mutableSetOf()) { it.key }
+    val iterator = waiting.iterator()
+    while (iterator.hasNext()) {
+      val turn = iterator.next()
+      if (!blocked.add(turn.key)) continue
+      val occupied = if (turn.reserved) running.values.any { it.reserved } else full
+      if (occupied) continue
+      iterator.remove()
+      finished.remove(turn.key)
+      running[turn.token] = turn
+    }
+  }
+
+  fun take(): QueuedRequest? = running.values.firstOrNull { !it.taken && !it.stopped }
+    ?.also { it.taken = true }?.queued
+
+  fun active(token: Long): Turn? = running[token]?.takeUnless { it.stopped }
+  fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key } ?: finished[key]
+  fun pending(key: Long) = waiting.filter { it.key == key }.map { it.queued }
+  fun clearWaiting(key: Long) { waiting.removeAll { it.key == key } }
+  fun remove(key: Long, token: Long): Boolean =
+    waiting.removeAll { it.key == key && it.token == token }.also { if (it) promote() }
+
+  fun bind(token: Long, id: Long): Long? {
+    val turn = active(token) ?: return null
+    val old = turn.key
+    turn.key = id
+    for (next in waiting.filter { it.key == old }) {
+      next.key = id
+      next.queued = QueuedRequest(next.request.copy(conversationId = id), next.token)
+    }
+    return old
+  }
+
+  fun detach(job: Job) {
+    val turn = running.values.firstOrNull { it.job === job } ?: return
+    finish(turn)
+  }
+
+  fun finish(turn: Turn) {
+    running.remove(turn.token)
+    turn.job = null
+    turn.confirmation = null
+    // La cronologia resta in Room. Non trattenere allegati o risposte di chat senza limite.
+    if (!turn.state.isBusy && !turn.discarded) {
+      turn.queued = QueuedRequest(turn.request.copy(attachments = emptyList()), turn.token)
+      finished[turn.key] = turn
+      if (finished.size > 12) finished.remove(finished.keys.first())
+    }
+    promote()
+  }
+
+  fun reset(key: Long) { finished.remove(key) }
+
+  fun forget(key: Long) {
+    reset(key)
+    running.values.firstOrNull { it.key == key }?.discarded = true
+  }
+
+  fun stop(key: Long): Job? {
+    waiting.removeAll { it.key == key }
+    reset(key)
+    val turn = running.values.firstOrNull { it.key == key } ?: return null
+    turn.stopped = true
+    turn.confirmation = null
+    turn.state = AssistantState.Cancelled(turn.request.question, (turn.state as? AssistantState.Answering)?.partial)
+    val job = turn.job
+    // La chiusura non cancellabile del turno in Room deve finire prima del prossimo turno nella stessa chat.
+    if (job == null) finish(turn)
+    return job
+  }
+}
+
+private fun AssistantState.providerOrNull(): ProviderId? = when (this) {
+  is AssistantState.Classifying -> provider
+  is AssistantState.Working -> provider
+  is AssistantState.WaitingRateLimit -> provider
+  is AssistantState.SwitchingProvider -> to
+  is AssistantState.Answering -> provider
+  is AssistantState.AwaitingConfirmation -> provider
+  else -> null
+}

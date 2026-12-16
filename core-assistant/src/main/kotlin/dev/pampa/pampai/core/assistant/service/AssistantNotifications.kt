@@ -49,7 +49,8 @@ class AssistantNotifications @Inject constructor(
     }
   }
 
-  fun progress(question: String, status: String): Notification {
+  fun progress(count: Int): Notification {
+    val status = if (count == 1) "Rispondo in una chat" else "Rispondo in $count chat"
     ensureChannel()
     val stop = PendingIntent.getService(
       context, 1,
@@ -58,7 +59,7 @@ class AssistantNotifications @Inject constructor(
     )
     return NotificationCompat.Builder(context, CHANNEL_ID)
       .setSmallIcon(R.drawable.ic_stat_aria)
-      .setContentTitle(question.take(60))
+      .setContentTitle("Aria")
       .setContentText(status)
       .setStyle(NotificationCompat.BigTextStyle().bigText(status))
       .setOngoing(true)
@@ -66,7 +67,7 @@ class AssistantNotifications @Inject constructor(
       .setSilent(true)
       .setCategory(NotificationCompat.CATEGORY_PROGRESS)
       .setProgress(0, 0, true)
-      .addAction(0, "Ferma", stop)
+      .addAction(0, "Ferma tutto", stop)
       .setContentIntent(openConversation(null))
       .build()
   }
@@ -80,12 +81,12 @@ class AssistantNotifications @Inject constructor(
 
   /** L'unico punto che chiama `notify`: il controllo del permesso sta qui, e lint lo vede qui. */
   @SuppressLint("MissingPermission")
-  private fun post(id: Int, notification: Notification) {
+  private fun post(id: Int, notification: Notification, tag: String? = null) {
     if (!canPost()) return
-    runCatching { NotificationManagerCompat.from(context).notify(id, notification) }
+    runCatching { NotificationManagerCompat.from(context).notify(tag, id, notification) }
   }
 
-  fun updateProgress(question: String, status: String) = post(PROGRESS_ID, progress(question, status))
+  fun updateProgress(count: Int) = post(PROGRESS_ID, progress(count))
 
   /**
    * La notifica della risposta, con l'app in secondo piano. F12.pampai.20b: spenta «Notifiche delle risposte» (dalle
@@ -106,7 +107,7 @@ class AssistantNotifications @Inject constructor(
       .setContentIntent(openConversation(result.conversationId))
       .setCategory(NotificationCompat.CATEGORY_MESSAGE)
       .build()
-    post(RESULT_ID, notification)
+    post(RESULT_ID, notification, tag = "chat-${result.conversationId}")
   }
 
   /**

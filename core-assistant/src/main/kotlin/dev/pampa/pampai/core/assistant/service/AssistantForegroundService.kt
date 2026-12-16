@@ -12,15 +12,11 @@ import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import javax.inject.Inject
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -55,70 +51,65 @@ class AssistantForegroundService : Service() {
    * questo gestore un'eccezione in una coroutine di questo scope faceva cadere tutta l'app.
    */
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> Log.e(TAG, "lavoro del service fallito", e) })
-  private var work: Job? = null
-
-  /** Cresce a ogni richiesta: solo il lavoro piu' recente ha il diritto di fermare il service. */
-  private var generation = 0
+  // Accesso solo sul filo principale, come onStartCommand e stopSelfResult.
+  private var workers = 0
+  private var lastStart = 0
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    lastStart = startId
     val runtime = runtimeOrNull()
-    if (runtime == null) {
-      // Un processo appena nato (o con i dati non pronti): nessuna domanda in corso, nessuna in coda.
-      // Una notifica di avanzamento rimasta da un processo morto se ne va.
-      if (intent?.action == ACTION_STOP) notifications.cancelProgress()
-      if (work?.isActive != true) stopSelf(startId)
+    if (runtime == null || intent?.action == ACTION_STOP) {
+      runtime?.cancelAll()
+      if (workers == 0) stopIfIdle()
       return START_NOT_STICKY
     }
-    if (intent?.action == ACTION_STOP) {
-      runtime.cancel()
-      return START_NOT_STICKY
+    val count = runtime.runningCount.value
+    if (count > 0) {
+      runCatching { startForeground(AssistantNotifications.PROGRESS_ID, notifications.progress(count), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
+        .onFailure { Log.w(TAG, "primo piano negato", it) }
     }
-    val engine = lazyEngine.get()
-    val queued = runtime.takePendingRequest()
-    if (queued == null) {
-      if (work?.isActive != true) stopSelf(startId)
-      return START_NOT_STICKY
-    }
-    val request = queued.request
-    val notification = notifications.progress(request.question, "Un momento…")
-    // Se Android non concede il primo piano la domanda gira lo stesso, finche' il processo vive:
-    // meglio che perderla qui.
-    runCatching { startForeground(AssistantNotifications.PROGRESS_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC) }
-      .onFailure { Log.w(TAG, "primo piano negato", it) }
-    val mine = ++generation
-    work?.cancel()
-    work = scope.launch {
-      val updater = launch {
-        runtime.state.map { notifications.statusLine(it) }.distinctUntilChanged().collect { notifications.updateProgress(request.question, it) }
-      }
-      val result = try {
-        engine.execute(request, queued.token)
-      } catch (e: CancellationException) {
-        null
-      } finally {
-        updater.cancel()
-      }
-      // F12.pampai.20b: `showResult` rispetta «Notifiche delle risposte» (spente, niente notifica della risposta).
-      if (result != null && !runtime.appInForeground) notifications.showResult(result)
-      if (mine == generation) {
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        notifications.cancelProgress()
-        stopSelf(startId)
-      }
-    }
+    drain(runtime)
     return START_NOT_STICKY
+  }
+
+  private fun drain(runtime: AssistantRuntime) {
+    while (true) {
+      val queued = runtime.takePendingRequest() ?: break
+      workers++
+      scope.launch(Dispatchers.Main.immediate) {
+        try {
+          kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val result = runtime.withTurn(queued) { lazyEngine.get().execute(queued.request, queued.token) }
+            if (!result.cancelled && runtime.notifyResult(queued.request, result)) notifications.showResult(result)
+          }
+        } finally {
+          workers--
+          if (scope.coroutineContext[kotlinx.coroutines.Job]?.isActive == true) drain(runtime)
+        }
+      }
+    }
+    val count = runtime.runningCount.value
+    if (count > 0) notifications.updateProgress(count)
+    else if (workers == 0) stopIfIdle()
+  }
+
+  private fun stopIfIdle() {
+    if (!stopSelfResult(lastStart)) return
+    stopForeground(STOP_FOREGROUND_REMOVE)
+    notifications.cancelProgress()
   }
 
   /** Android 15: il tempo per questo tipo di service e' finito. Si ferma, e la domanda risulta fermata. */
   override fun onTimeout(startId: Int, fgsType: Int) {
-    runtimeOrNull()?.cancel()
+    runtimeOrNull()?.cancelAll()
     stopForeground(STOP_FOREGROUND_REMOVE)
     stopSelf()
   }
 
   override fun onDestroy() {
+    if (workers > 0) runtimeOrNull()?.cancelAll()
     scope.cancel()
     super.onDestroy()
   }

@@ -116,22 +116,7 @@ sealed interface VoiceEvent {
   data object HeardNothing : VoiceEvent
 }
 
-/** Una domanda in coda per il service, con la generazione ([AssistantRuntime]) a cui appartiene. */
-internal class QueuedRequest(val request: AssistantRequest, val token: Long)
-
-/**
- * Lo stato di Aria per tutto il processo: la UI lo osserva, il service lo alimenta. Vive quanto
- * l'app; una domanda parte da qui ([submit]) e viene eseguita dal service in primo piano, cosi'
- * sopravvive alla chiusura dell'app. La voce si ascolta qui ([startListening], con
- * [DualSttEngine]) e si legge qui ([AriaSpeaker], solo per le domande fatte a voce), perche' il
- * microfono e l'altoparlante hanno senso solo con l'app (o la sessione) davanti.
- *
- * Lo stato vivo ha un padrone solo, la **generazione**: cresce a ogni domanda accodata, a ogni
- * ascolto, a ogni "ferma". Chi scrive lo stato porta la sua ([publish]), e se nel frattempo e'
- * cresciuta la scrittura non passa. Cosi' le pulizie di un lavoro fermato (il Cancelled di una
- * domanda vecchia, l'Idle di un ascolto chiuso) non coprono mai quello nuovo: prima "Nuova chat"
- * durante una risposta lasciava nella chat vuota la bolla "fermata" della domanda di prima.
- */
+/** Il runtime è unico. Ogni turno possiede stato, generazione, conferma e lavoro cancellabile. */
 @Singleton
 class AssistantRuntime @Inject constructor(
   @ApplicationContext private val context: Context,
@@ -187,27 +172,20 @@ class AssistantRuntime @Inject constructor(
   private val sessionConversation = MutableStateFlow<Long?>(null)
   val sessionConversationId: StateFlow<Long?> = sessionConversation
 
-  /**
-   * Di chi e' lo stato vivo: da quale superficie e' partita la domanda e su quale conversazione.
-   * La chat dell'app mostra il lavoro in corso solo se e' suo, cosi' una risposta dell'overlay non
-   * compare come una bolla in una chat nuova dell'app.
-   */
+  /** Superficie dell'ultimo ascolto, per indirizzare gli eventi del microfono. */
   private val liveOwnerFlow = MutableStateFlow(LiveOwner(Surface.APP, null))
   val liveOwner: StateFlow<LiveOwner> = liveOwnerFlow
 
-  /**
-   * Le tre cose qui sopra in un valore solo, scritto in un colpo: chi le confronta fra loro (il
-   * filtro dello stato vivo della chat e dell'overlay) deve leggere questa, perche' tre flussi
-   * separati si possono vedere a meta' di un cambio (il padrone nuovo con la conversazione vecchia).
-   * Le proprieta' separate restano per chi ne legge una sola, e per il `.value` letto subito dopo
-   * un [selectConversation].
-   */
+  /** Lo stato e la coda della chat selezionata cambiano insieme, anche alla nascita dell'id Room. */
   private val liveTrackFlow = MutableStateFlow(LiveTrack(null, null, LiveOwner(Surface.APP, null)))
   val liveTrack: StateFlow<LiveTrack> = liveTrackFlow
 
-  val pendingConfirmation: StateFlow<PendingConfirmation?> = gate.current
+  private val pendingFlow = MutableStateFlow<PendingConfirmation?>(null)
+  val pendingConfirmation: StateFlow<PendingConfirmation?> = pendingFlow
+  private val sessionPending = MutableStateFlow<PendingConfirmation?>(null)
+  val sessionConfirmation: StateFlow<PendingConfirmation?> = sessionPending
 
-  /** Come e' arrivata l'ultima domanda: la lettura ad alta voce vale solo per quelle a voce. */
+  /** Modalità della domanda nella chat selezionata. */
   private val lastModeFlow = MutableStateFlow(AskMode.TEXT)
   val lastMode: StateFlow<AskMode> = lastModeFlow
 
@@ -221,10 +199,70 @@ class AssistantRuntime @Inject constructor(
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
-  private var generation = 0L
-  private var pending: QueuedRequest? = null
-  private var running: Job? = null
-  private var beforeConfirmation: AssistantState? = null
+  private val turns = TurnQueue()
+  private var sequence = 0L
+  private var newKey = -2L
+  private var appKey = -1L
+  private var sessionKey = -2L
+  private var appEpoch = 0L
+  private var sessionEpoch = 0L
+  private var voiceKey = 0L
+  private var voiceSurface = Surface.APP
+  private var voiceState: AssistantState = AssistantState.Idle
+  private val sessionFlow = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  private val popupModel = MutableStateFlow<ModelPolicy?>(null)
+  val sessionAttempt: StateFlow<ModelPolicy?> = popupModel
+  val sessionState: StateFlow<AssistantState> = sessionFlow
+  private val spokenState = MutableStateFlow<AssistantState>(AssistantState.Idle)
+  private val activeCount = MutableStateFlow(0)
+  val runningCount: StateFlow<Int> = activeCount
+  val replies = ReplyInbox(scope)
+  @Volatile var chatVisible = false
+
+  private fun key(surface: Surface) = if (surface == Surface.SESSION) sessionKey else appKey
+  private fun bump(surface: Surface) {
+    if (surface == Surface.SESSION) sessionEpoch++ else appEpoch++
+  }
+
+  private fun refresh() {
+    val app = appKey.takeIf { it > 0 }
+    val session = sessionKey.takeIf { it > 0 }
+    val turn = turns.visible(appKey)
+    val speakingHere = voiceKey == appKey && voiceSurface == Surface.APP && voiceState != AssistantState.Idle
+    val current = if (speakingHere) voiceState else turn?.shown ?: AssistantState.Idle
+    val owner = LiveOwner(if (speakingHere) Surface.APP else turn?.request?.surface ?: Surface.APP, app)
+    val popup = turns.visible(sessionKey)
+    val sessionLive = if (voiceKey == sessionKey && voiceSurface == Surface.SESSION && voiceState != AssistantState.Idle)
+      voiceState else popup?.shown ?: AssistantState.Idle
+    activeConversation.value = app
+    sessionConversation.value = session
+    activeCount.value = turns.count
+    modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
+    lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
+    liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
+      turn?.takeIf { it.waited }?.token, turn?.token)
+    stateFlow.value = current
+    popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
+    sessionFlow.value = sessionLive
+    pendingFlow.value = (current as? AssistantState.AwaitingConfirmation)?.confirmation
+    sessionPending.value = (sessionLive as? AssistantState.AwaitingConfirmation)?.confirmation
+  }
+
+  private fun listen(surface: Surface, id: Long?): Long {
+    bump(surface)
+    if (id != null) {
+      if (surface == Surface.SESSION) sessionKey = id else appKey = id
+    }
+    voiceSurface = surface
+    voiceKey = key(surface)
+    voiceState = AssistantState.Listening(0L)
+    voiceRedirect = null
+    voiceToken = ++sequence
+    liveOwnerFlow.value = LiveOwner(surface, id)
+    refresh()
+    return voiceToken
+  }
+
   @Volatile private var voiceJob: Job? = null
   private var voiceToken = -1L
   private var voiceRedirect: DictationRedirect? = null
@@ -237,8 +275,9 @@ class AssistantRuntime @Inject constructor(
     val onCancelled: () -> Unit,
   )
 
+  private val startupCleanup: Job
+
   init {
-    scope.launch { runCatching { conversations.failStale() } }
     // Manutenzione: senza, consumi e tracce crescevano per sempre.
     scope.launch {
       val now = System.currentTimeMillis()
@@ -249,7 +288,8 @@ class AssistantRuntime @Inject constructor(
     // ChatViewModel), ma un'app uccisa dal sistema mentre la chat era aperta non passa di li':
     // qui, prima che qualunque domanda possa partire, il disco torna pulito. Non serve avvisare
     // l'engine: la sua memoria per processo e' ancora vuota.
-    scope.launch {
+    startupCleanup = scope.launch {
+      runCatching { conversations.failStale() }
       runCatching { conversations.deleteTemporary().forEach { modelSelection.forget(it) } }
       // Lo stesso per le chat «solo comandi rapidi» lasciate (UtilityChats): un timer di ieri non resta su disco. Mai
       // quelle gia' riaperte (app, overlay), ne' quelle con una richiesta in coda o in avvio (R-1).
@@ -258,30 +298,12 @@ class AssistantRuntime @Inject constructor(
           .forEach { modelSelection.forget(it) }
       }
     }
-    voiceConfirmation.attach(lastModeFlow)
-    // Un'azione che aspetta il si': lo stato lo dice — la card mostra Conferma/Annulla — e quando
-    // la risposta arriva (o scade) si torna a com'era.
-    scope.launch {
-      gate.current.collect { asked ->
-        synchronized(lock) {
-          val current = stateFlow.value
-          if (asked != null) {
-            if (current !is AssistantState.AwaitingConfirmation && current.isBusy) {
-              beforeConfirmation = current
-              stateFlow.value = AssistantState.AwaitingConfirmation(current.questionOrEmpty(), asked, current.providerOrNull() ?: ProviderId.defaultOrder.first())
-            }
-          } else if (current is AssistantState.AwaitingConfirmation) {
-            stateFlow.value = beforeConfirmation ?: AssistantState.Working(current.question, 0, 1, "thinking", 0, current.provider)
-            beforeConfirmation = null
-          }
-        }
-      }
-    }
+    voiceConfirmation.attach()
     // La lettura ad alta voce: frase per frase mentre la risposta scorre, per le domande a voce.
     scope.launch {
       var reading = false
-      combine(stateFlow, settingsStore.settings) { s, cfg -> s to cfg.speakReplies }.collect { (current, speakReplies) ->
-        val wanted = speakReplies && lastModeFlow.value == AskMode.VOICE
+      combine(spokenState, settingsStore.settings) { s, cfg -> s to cfg.speakReplies }.collect { (current, speakReplies) ->
+        val wanted = speakReplies
         when (current) {
           is AssistantState.Answering -> if (wanted) {
             if (!reading) {
@@ -307,176 +329,243 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  val isBusy: Boolean get() = stateFlow.value.isBusy
+  val isBusy: Boolean get() = stateFlow.value.isBusy || liveTrackFlow.value.queued.isNotEmpty()
 
   /** Image preflight runs before either composer consumes its draft, and again before DB writes. */
   suspend fun preflight(request: AssistantRequest) {
+    startupCleanup.join()
     try { budgets.foreground(request.modelPolicy, "preflight") { preflightAssistantRequest(request, conversations, modelSelection) } }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { throw RuntimeBudgetRefusal(e.reason, e) }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { throw RuntimeBudgetRefusal("OBSERVER_STORAGE_FAILURE", e) }
   }
 
-  /** Fa partire una domanda: il service la esegue e la porta a termine anche ad app chiusa. */
-  fun submit(request: AssistantRequest) {
-    if (isBusy) cancel()
-    enqueue(request)
+  fun submit(request: AssistantRequest) { enqueue(request) }
+
+  val requestGeneration: Long get() = synchronized(lock) { appEpoch }
+  val sessionGeneration: Long get() = synchronized(lock) { sessionEpoch }
+  val chatSlotsFull: Boolean get() = synchronized(lock) { turns.full }
+  val sessionBusy: Boolean get() = synchronized(lock) {
+    turns.reservedBusy || sessionFlow.value.isBusy || voiceState.isBusy
   }
 
-  /** Snapshot for a preparation which must never replace a newer request or listening session. */
-  val requestGeneration: Long get() = synchronized(lock) { generation }
-
-  /**
-   * R-1: tutte le conversazioni che la pulizia delle chat «solo comandi rapidi» non deve toccare: aperte nell'app o
-   * nell'overlay, oppure con una richiesta gia' in coda ([pending]) o in avvio ([liveOwnerFlow] mentre [isBusy]) prima
-   * ancora che `startTurn` scriva la riga `PENDING` in Room.
-   */
   internal fun protectedConversationIds(): Set<Long> = synchronized(lock) {
-    setOfNotNull(
-      activeConversation.value,
-      sessionConversation.value,
-      pending?.request?.conversationId,
-      liveOwnerFlow.value.conversationId.takeIf { stateFlow.value.isBusy },
-    )
+    (turns.keys + appKey + sessionKey).filterTo(mutableSetOf()) { it > 0 }
   }
 
-  /** Recheck and dispatch atomically: a suspended preparation cannot cancel a newer owner. */
-  fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean = synchronized(lock) {
-    if (generation != expectedGeneration || (!replaceBusy && isBusy)) return false
-    if (isBusy) cancel()
-    enqueue(request)
-  }
+  fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean =
+    synchronized(lock) {
+      val session = request.surface == Surface.SESSION
+      if (expectedGeneration != (if (session) sessionEpoch else appEpoch)) return false
+      if (!replaceBusy && session && sessionBusy) return false
+      enqueue(request)
+    }
 
-  /**
-   * Accoda [request] con una generazione nuova e avvia il service. Con [expected] (una domanda
-   * uscita da un ascolto) parte solo se la generazione e' ancora quella dell'ascolto: un "ferma"
-   * arrivato mentre si trascriveva vince.
-   *
-   * @return false se non e' partita (vuota, superata, o il service non si e' avviato).
-   */
   private fun enqueue(request: AssistantRequest, expected: Long? = null): Boolean {
     val text = request.question.trim()
     if (text.isEmpty() && request.attachments.isEmpty()) return false
-    val queued = synchronized(lock) {
-      if (expected != null && expected != generation) return false
-      val made = QueuedRequest(request.copy(question = text.ifEmpty { "Guarda l'allegato." }, modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++generation)
-      modelSelection.activeAttempt.value = made.request.modelPolicy
-      pending = made
-      beforeConfirmation = null
-      lastModeFlow.value = request.mode
-      track(request.surface, request.conversationId)
-      stateFlow.value = AssistantState.Working(text, 0, 1, "thinking", 0, ProviderId.defaultOrder.first())
+    val turn = synchronized(lock) {
+      if (expected != null && (expected != voiceToken || key(request.surface) != voiceKey)) return false
+      if (expected != null) {
+        voiceState = AssistantState.Idle
+        voiceToken = -1L
+      }
+      val surface = request.surface
+      val target = request.conversationId ?: key(surface).takeIf { it < 0 } ?: --newKey
+      if (surface == Surface.SESSION) sessionKey = target else appKey = target
+      bump(surface)
+      val item = QueuedRequest(request.copy(question = text.ifEmpty { "Guarda l'allegato." },
+        modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++sequence)
+      val made = TurnQueue.Turn(target, item)
+      turns.offer(made)
+      if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle
+      if (request.mode == AskMode.VOICE) liveOwnerFlow.value = LiveOwner(surface, request.conversationId)
+      refresh()
       made
     }
-    speaker.stop()
-    val started = runCatching { ContextCompat.startForegroundService(context, Intent(context, AssistantForegroundService::class.java)) }
-    val error = started.exceptionOrNull() ?: return true
-    notStarted(queued, error)
-    return false
-  }
-
-  /**
-   * Il service non e' partito: succede quando una trascrizione finisce con l'app gia' in secondo
-   * piano (da Android 12 un service in primo piano non parte da li'). La domanda non si perde in
-   * silenzio: lo stato lo dice e una notifica la riporta, da rifare con l'app aperta.
-   */
-  private fun notStarted(queued: QueuedRequest, error: Throwable) {
-    Log.w(TAG, "il service non e' partito", error)
-    synchronized(lock) {
-      if (pending === queued) pending = null
-      if (generation == queued.token) stateFlow.value = AssistantState.Failed(queued.request.question, FailureKind.UNKNOWN, null, null, null)
+    if (request.mode == AskMode.VOICE) speaker.stop()
+    try {
+      ContextCompat.startForegroundService(context, Intent(context, AssistantForegroundService::class.java))
+      return true
+    } catch (error: Exception) {
+      Log.w(TAG, "il service non è partito", error)
+      synchronized(lock) {
+        // Un servizio già in esecuzione può aver raccolto la domanda prima del rifiuto di Android.
+        if (turn.taken) return true
+        if (!turns.remove(turn.key, turn.token) && turns.active(turn.token) != null) {
+          turn.state = AssistantState.Failed(text, FailureKind.UNKNOWN, null, null, null)
+          turns.finish(turn)
+        }
+        refresh()
+      }
+      notifications.showNotStarted(text)
+      return false
     }
-    notifications.showNotStarted(queued.request.question)
   }
 
-  /** Il service prende la domanda in coda (una sola: l'ultima accodata). */
-  internal fun takePendingRequest(): QueuedRequest? = synchronized(lock) {
-    val queued = pending
-    pending = null
-    queued
-  }
+  internal fun takePendingRequest(): QueuedRequest? = synchronized(lock) { turns.take() }
 
-  /**
-   * Lo stato della generazione [token]: passa solo se e' ancora quella di adesso. Mentre la card
-   * chiede una conferma, uno stato di lavoro che arriva resta da parte e torna dopo il si' o il no.
-   *
-   * @return false se la scrittura e' stata scartata perche' [token] e' superato.
-   */
   internal fun publish(token: Long, state: AssistantState): Boolean = synchronized(lock) {
-    if (token != generation) return false
-    val shown = stateFlow.value
-    if (shown is AssistantState.AwaitingConfirmation && gate.current.value != null && state.isBusy && state !is AssistantState.AwaitingConfirmation) {
-      beforeConfirmation = state
+    if (token == voiceToken && token >= 0) {
+      voiceState = state
     } else {
-      stateFlow.value = state
-      if (!state.isBusy) modelSelection.activeAttempt.value = null
+      val turn = turns.active(token) ?: return false
+      turn.state = state
+      if (turn.request.mode == AskMode.VOICE) spokenState.value = state
     }
+    refresh()
     true
   }
 
-  /** Il lavoro della domanda [token] comincia: false se nel frattempo e' stata fermata o superata. */
   internal fun attach(token: Long, job: Job): Boolean = synchronized(lock) {
-    if (token != generation) return false
-    running = job
+    val turn = turns.active(token) ?: return false
+    if (turn.job != null) return false
+    turn.job = job
     true
   }
 
   internal fun detach(job: Job) {
-    synchronized(lock) { if (running === job) running = null }
+    synchronized(lock) {
+      turns.detach(job)
+      refresh()
+    }
   }
 
-  /** Quale conversazione continua la prossima domanda dell'app; null = se ne apre una nuova. */
   fun selectConversation(id: Long?) {
     synchronized(lock) {
-      activeConversation.value = id
-      liveTrackFlow.value = liveTrackFlow.value.copy(app = id)
+      if (id == null || id != appKey) {
+        if (appKey < 0) turns.reset(appKey)
+        appKey = id ?: --newKey
+        appEpoch++
+      }
+      if (id != null) replies.open(id)
+      refresh()
     }
   }
 
-  /** Come [selectConversation], per l'overlay di sistema. */
   fun selectSessionConversation(id: Long?) {
     synchronized(lock) {
-      sessionConversation.value = id
-      liveTrackFlow.value = liveTrackFlow.value.copy(session = id)
+      sessionKey = id ?: --newKey
+      sessionEpoch++
+      refresh()
     }
   }
 
-  /** La domanda [token] di [surface] lavora su [id]: la superficie la segue, e lo stato vivo e' suo. */
   internal fun setActiveConversation(id: Long?, surface: Surface, token: Long) {
-    synchronized(lock) { if (token == generation) track(surface, id) }
+    synchronized(lock) {
+      val old = turns.bind(token, id ?: return) ?: return
+      if (surface == Surface.SESSION && sessionKey == old) sessionKey = id
+      if (surface == Surface.APP && appKey == old) appKey = id
+      refresh()
+    }
   }
 
-  /** Da chiamare sotto [lock]. */
-  private fun track(surface: Surface, id: Long?) {
-    val owner = LiveOwner(surface, id)
-    if (surface == Surface.SESSION) sessionConversation.value = id else activeConversation.value = id
-    liveOwnerFlow.value = owner
-    liveTrackFlow.value = if (surface == Surface.SESSION) liveTrackFlow.value.copy(session = id, owner = owner) else liveTrackFlow.value.copy(app = id, owner = owner)
+  /** Le domande ancora in attesa tornano nel campo alla pressione di Ferma. */
+  fun takeWaiting(): List<QueuedRequest> = synchronized(lock) {
+    turns.pending(appKey).also { list ->
+      turns.clearWaiting(appKey)
+      refresh()
+    }
   }
 
-  fun resolveConfirmation(id: Long, confirmed: Boolean) = gate.resolve(id, confirmed)
+  fun unqueue(token: Long): Boolean = synchronized(lock) {
+    turns.remove(appKey, token).also { refresh() }
+  }
 
-  /**
-   * Ferma tutto: ascolto, lettura, domanda in coda o in corso, conferma in attesa. Lo stato
-   * "fermata" lo scrive subito questo tasto, con il testo parziale che si vedeva; chi viene fermato
-   * scrive su disco, ma il suo stato non passa piu' (la generazione e' cresciuta).
-   */
-  fun cancel() {
-    modelSelection.activeAttempt.value = null
+  fun cancel() = stop(Surface.APP)
+  fun cancelSession() = stop(Surface.SESSION)
+
+  private fun stop(surface: Surface) {
+    val target = synchronized(lock) {
+      bump(surface)
+      key(surface)
+    }
+    cancelListening(surface)
+    synchronized(lock) {
+      if (surface == Surface.SESSION && turns.visible(target)?.request?.surface != Surface.SESSION) return
+      cancelConversation(target)
+    }
+  }
+
+  fun cancelConversation(id: Long) {
     val job = synchronized(lock) {
-      generation++
-      pending = null
-      beforeConfirmation = null
-      val shown = stateFlow.value
-      if (shown.isBusy) stateFlow.value = AssistantState.Cancelled(shown.questionOrEmpty().ifEmpty { null }, (shown as? AssistantState.Answering)?.partial)
-      val job = running
-      running = null
+      val turn = turns.visible(id)
+      val job = turns.stop(id)
+      if (turn?.request?.mode == AskMode.VOICE) spokenState.value = turn.state
+      refresh()
       job
     }
-    stt.stopNow()
-    voiceJob?.cancel()
-    speaker.stop()
-    gate.cancel()
     job?.cancel(CancellationException("fermato dall'utente"))
+  }
+
+  internal fun forgetConversation(id: Long) {
+    synchronized(lock) {
+      turns.forget(id)
+      replies.open(id)
+      if (voiceKey == id && !voiceState.isBusy) voiceState = AssistantState.Idle
+      refresh()
+    }
+  }
+
+  fun cancelAll() {
+    cancelListening()
+    synchronized(lock) {
+      appEpoch++
+      sessionEpoch++
+      turns.keys.forEach(::cancelConversation)
+    }
+  }
+
+  fun reset() = reset(Surface.APP)
+  fun reset(surface: Surface) {
+    synchronized(lock) {
+      val target = key(surface)
+      if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle
+      turns.reset(target)
+      refresh()
+    }
+  }
+
+  internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult): Boolean {
+    val id = result.conversationId
+    if (result.cancelled) return false
+    if (request.surface != Surface.APP || result.answer == null || id <= 0 || request.temporary) return !appInForeground
+    if (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id)) return !appInForeground
+    return synchronized(lock) { replies.complete(id, appKey == id && chatVisible, appInForeground) }
+  }
+
+  private var confirmationId = 0L
+  private val answers = mutableMapOf<Long, (Boolean) -> Unit>()
+
+  /** Gli id dei cancelli Fluid sono locali. La UI riceve un id di processo che non può confermare un altro turno. */
+  internal suspend fun <T> withTurn(turn: QueuedRequest, block: suspend () -> T): T {
+    val local = gate.forTurn(turn.request.mode == AskMode.VOICE)
+    return kotlinx.coroutines.withContext(local) {
+      val observer = launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+        var shown: Long? = null
+        try {
+          local.gate.current.collect { pending ->
+            synchronized(lock) {
+              shown?.let(answers::remove)
+              val owner = turns.active(turn.token) ?: return@synchronized
+              owner.confirmation = pending?.let {
+                val id = ++confirmationId
+                shown = id
+                answers[id] = { yes -> local.gate.resolve(it.id, yes) }
+                it.copy(id = id)
+              }
+              refresh()
+            }
+          }
+        } finally {
+          synchronized(lock) { shown?.let(answers::remove) }
+        }
+      }
+      try { block() } finally { observer.cancel() }
+    }
+  }
+
+  fun resolveConfirmation(id: Long, confirmed: Boolean) {
+    synchronized(lock) { answers.remove(id) }?.invoke(confirmed)
   }
 
   /** Zittisce la lettura, senza toccare la domanda. */
@@ -492,11 +581,6 @@ class AssistantRuntime @Inject constructor(
   /** F12.pampai.6b2 (§ 4.2) · La voce cloud e' quella scelta (la sintesi passa dalla rete): la lettura ci mette di piu' a partire. */
   val readsWithCloud: Boolean get() = speaker.usesCloud()
 
-  /** Torna al silenzio: dopo una risposta letta, un errore visto, una card chiusa. */
-  fun reset() {
-    synchronized(lock) { if (!stateFlow.value.isBusy) stateFlow.value = AssistantState.Idle }
-  }
-
   /**
    * Il tocco sul tasto (o l'invocazione): ascolta con il motore doppio, e fa partire la domanda come
    * se fosse stata scritta. Se nessuno parla nei primi secondi esce [VoiceEvent.InitialSilence] e la
@@ -508,18 +592,13 @@ class AssistantRuntime @Inject constructor(
    */
   fun startListening(conversationId: Long?, surface: Surface = Surface.APP, attachments: List<PendingAttachment> = emptyList(), temporary: Boolean = false, locked: Boolean = false, modelPolicy: ModelPolicy? = null, source: String = "app") {
     val selectedPolicy = modelPolicy ?: modelSelection.state.value.selected(conversationId)
-    if (isBusy) cancel()
+    if (synchronized(lock) { sessionBusy && !voiceState.isVoice() }) return
     speaker.stop()
     var previous: Job? = null
     var token = 0L
     val job = synchronized(lock) {
       previous = voiceJob
-      token = ++generation
-      voiceToken = token
-      voiceRedirect = null
-      beforeConfirmation = null
-      track(surface, conversationId)
-      stateFlow.value = AssistantState.Listening(0L)
+      token = listen(surface, conversationId)
       scope.launch(start = CoroutineStart.LAZY) {
         // Un microfono solo: l'ascolto di prima si chiude del tutto (pulizie comprese) prima che
         // questo cominci, cosi' non tocca il motore della voce mentre lavora per quello nuovo.
@@ -606,7 +685,7 @@ class AssistantRuntime @Inject constructor(
     onCancelled: () -> Unit = {},
   ): Boolean = synchronized(lock) {
     val active = voiceJob
-    if (active == null || active.isCompleted || voiceToken != generation || stateFlow.value !is AssistantState.Listening || liveOwnerFlow.value.surface != surface) {
+    if (active == null || active.isCompleted || voiceToken < 0 || voiceState !is AssistantState.Listening || voiceSurface != surface) {
       return false
     }
     voiceRedirect = DictationRedirect(voiceToken, onResult, onNoSpeech, onFailure, onCancelled)
@@ -642,15 +721,9 @@ class AssistantRuntime @Inject constructor(
     var previous: Job? = null
     var token = 0L
     val job = synchronized(lock) {
-      val shown = stateFlow.value
-      if (shown.isBusy && !shown.isVoice()) return false
+      if (turns.reservedBusy || (sessionFlow.value.isBusy && !sessionFlow.value.isVoice())) return false
       previous = voiceJob
-      token = ++generation
-      voiceToken = token
-      voiceRedirect = null
-      beforeConfirmation = null
-      track(surface, if (surface == Surface.SESSION) sessionConversation.value else activeConversation.value)
-      stateFlow.value = AssistantState.Listening(0L)
+      token = listen(surface, key(surface).takeIf { it > 0 })
       scope.launch(start = CoroutineStart.LAZY) {
         previous?.cancelAndJoin()
         try {
@@ -698,7 +771,7 @@ class AssistantRuntime @Inject constructor(
     return true
   }
 
-  private fun isCurrent(token: Long): Boolean = synchronized(lock) { token == generation }
+  private fun isCurrent(token: Long): Boolean = synchronized(lock) { token == voiceToken }
 
   private fun AssistantState.isVoice(): Boolean = this is AssistantState.Listening || this == AssistantState.Transcribing
 
@@ -711,36 +784,19 @@ class AssistantRuntime @Inject constructor(
    * chiudere l'overlay dopo una domanda a voce non tocca niente. Prima restava acceso un "zitto"
    * che, al primo ascolto fermato dopo, faceva sparire lo stato "fermata".
    */
-  fun cancelListening() {
+  fun cancelListening(surface: Surface? = null) {
     val job = synchronized(lock) {
       val current = voiceJob ?: return
-      if (voiceToken != generation || current.isCompleted) return
-      generation++
-      stateFlow.value = AssistantState.Idle
+      if (surface != null && surface != voiceSurface) return
+      if (voiceToken < 0 || current.isCompleted) return
+      voiceToken = -1L
+      voiceState = AssistantState.Idle
+      bump(voiceSurface)
+      refresh()
       current
     }
     job.cancel()
     stt.stopNow()
-  }
-
-  private fun AssistantState.questionOrEmpty(): String = when (this) {
-    is AssistantState.Classifying -> question
-    is AssistantState.Working -> question
-    is AssistantState.WaitingRateLimit -> question
-    is AssistantState.SwitchingProvider -> question
-    is AssistantState.Answering -> question
-    is AssistantState.AwaitingConfirmation -> question
-    else -> ""
-  }
-
-  private fun AssistantState.providerOrNull(): ProviderId? = when (this) {
-    is AssistantState.Classifying -> provider
-    is AssistantState.Working -> provider
-    is AssistantState.WaitingRateLimit -> provider
-    is AssistantState.SwitchingProvider -> to
-    is AssistantState.Answering -> provider
-    is AssistantState.AwaitingConfirmation -> provider
-    else -> null
   }
 
   private companion object {
@@ -756,7 +812,15 @@ data class LiveOwner(val surface: Surface, val conversationId: Long?)
  * Un'istantanea coerente di chi segue cosa: la conversazione della chat dell'app, quella
  * dell'overlay, e il padrone dello stato vivo. Scritta in un colpo solo ([AssistantRuntime.liveTrack]).
  */
-data class LiveTrack(val app: Long?, val session: Long?, val owner: LiveOwner)
+data class LiveTrack(
+  val app: Long?,
+  val session: Long?,
+  val owner: LiveOwner,
+  val live: AssistantState? = null,
+  val queued: List<QueuedRequest> = emptyList(),
+  val queuedStart: Long? = null,
+  val token: Long? = null,
+)
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */
 suspend fun preflightAssistantRequest(
