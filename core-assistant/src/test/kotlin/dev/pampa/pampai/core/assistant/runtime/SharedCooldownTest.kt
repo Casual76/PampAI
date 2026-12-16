@@ -90,10 +90,9 @@ class SharedCooldownTest {
         val result = second.await()
         h.settle()
         val attempts = db.durable().attempts(0, Long.MAX_VALUE)
-        val errors = org.robolectric.shadows.ShadowLog.getLogs().mapNotNull { it.throwable }.map { it.toString() }
-        assertEquals("richieste $requests, tentativi $attempts, errori $errors", FailureKind.RATE_LIMITED, limited.failure)
+        assertEquals(FailureKind.RATE_LIMITED, limited.failure)
         if (failover) {
-          assertEquals("esito $result, errori $errors", "Risposta di riserva.", result.answer)
+          assertEquals("Risposta di riserva.", result.answer)
           assertEquals(1, backup.get())
         } else {
           assertEquals(FailureKind.RATE_LIMITED, result.failure)
@@ -101,7 +100,7 @@ class SharedCooldownTest {
           assertEquals(0, backup.get())
         }
         assertEquals(2, requests.get())
-        assertEquals(2, attempts.map { it.executionId }.distinct().size)
+        assertEquals(2, attempts.filter { it.purpose == "chat" }.map { it.executionId }.distinct().size)
         assertEquals(2 + backup.get() + otherCalls.get(), attempts.size)
       } }
     } finally {

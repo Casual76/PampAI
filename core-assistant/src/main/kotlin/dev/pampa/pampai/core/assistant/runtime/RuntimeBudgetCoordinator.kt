@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.provider.*
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.pampa.pampai.core.assistant.durable.*
 import java.util.UUID
 import javax.inject.Inject
@@ -332,7 +334,16 @@ class RuntimeBudgetCoordinator private constructor(
           beforeReserveHook?.invoke(now)
           doReserve(now)
         }
-        if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+        if (!result.admitted) {
+          val denied = ProviderAdmissionDenied(result.reason)
+          // Il trasporto avvolge gli errori degli osservatori. Attraversiamo quel confine col
+          // diniego e restituiamo il limite all'orchestratore solo nel client della chat.
+          if (lease == null && purpose == "chat" && result.reason == "COOLDOWN" && result.retryAfterMillis != null) {
+            denied.initCause(AiError.RateLimited(result.retryAfterMillis / 1000.0, RateLimitInfo.EMPTY,
+              message = "Il servizio ha raggiunto il limite.", httpCode = null, providerMessage = null))
+          }
+          throw denied
+        }
         admitted = true
         if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
         lease?.let {
@@ -365,7 +376,7 @@ class RuntimeBudgetCoordinator private constructor(
     }
 
     override suspend fun afterAttempt(settlement: ProviderSettlement) {
-      val now = System.currentTimeMillis()
+      val now = clock()
       val r = settlement.rateLimit
       val observedDelay = listOfNotNull(settlement.retryAfterSec,
         r.resetRequestsSec?.takeIf { r.remainingRequests == 0 }, r.resetTokensSec?.takeIf { r.remainingTokens == 0 })
