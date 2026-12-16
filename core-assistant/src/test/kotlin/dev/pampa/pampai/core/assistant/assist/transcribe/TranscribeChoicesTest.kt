@@ -375,6 +375,21 @@ class TranscribeChoicesTest {
     assertNull(jobs.single { it.reason == "uncertain_spend" }.choice)
   }
 
+  @Test fun paidFailureWarnsOfDoubleCharge() = runBlocking {
+    allowNotices()
+    paidUnknown()
+    kit.observed(kit.mistral, 600)
+    kit.mistral.handler = { _, _ -> throw AiError.Network("rete di prova") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS)
+    kit.drive()
+    val address = requireNotNull(ChoiceAddress.of(kit.jobs.get(NOTES, id)!!))
+    val sheet = TranscribeChoices({ kit.parts }, { "Pampa Notes" }).sheet(address)!!
+    assertTrue(sheet.message.contains("pagare due volte"))
+    val notice = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.single()
+    assertEquals(sheet.message, notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+  }
+
   @Test fun freeFailureDoesNotWarnOfDoubleCharge() = runBlocking {
     allowNotices()
     kit.groq.handler = { _, _ -> throw AiError.Server(503, "occupato") }

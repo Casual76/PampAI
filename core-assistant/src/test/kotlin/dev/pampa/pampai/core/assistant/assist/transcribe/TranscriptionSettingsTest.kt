@@ -10,10 +10,14 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
@@ -53,20 +57,15 @@ class TranscriptionSettingsTest {
     kit.assertDone(id)
     assertEquals("Storia di prova", settings.read().single().folders.single().label)
     settings.setCap(NOTES, folder, 120_000)
-    assertTrue(kit.db.transcribeSpend().forApp(NOTES).all { it.folderLabel == null })
-    assertNull(kit.db.transcribeCaps().get(NOTES, folder)!!.folderLabel)
     kit.call("transcribe_release", """{"protocol":5,"jobId":"$id"}""")
     assertTrue(kit.jobs.get(NOTES, id)?.released != false)
     assertEquals("Cartella 1", settings.read().single().folders.single().label)
-    assertNull(kit.db.transcribeCaps().get(NOTES, folder)?.folderLabel)
+    assertNull(kit.db.transcribeJobs().get(NOTES, id)?.folderLabel)
+    assertEquals(120_000L, kit.db.transcribeCaps().get(NOTES, folder)!!.capMicros)
     kit.jobs.remove(NOTES, id)
-    kit.db.openHelper.readableDatabase.query(
-      "SELECT folderLabel, jobDurationMillis FROM assist_transcribe_spend"
-    ).use {
-      assertTrue(it.moveToFirst())
-      assertNull(it.getString(0))
-      assertEquals(kit.codec.durationMillis, it.getLong(1))
-    }
+    val entry = settings.read().single().folders.single().jobs.single()
+    assertEquals(kit.codec.durationMillis, entry.duration)
+    assertEquals(kit.codec.durationMillis, kit.db.transcribeSpend().forApp(NOTES).first().jobDurationMillis)
   }
 
   @Test fun forgetClearsAllFolderLabels() = clearNames(true)
@@ -81,16 +80,19 @@ class TranscriptionSettingsTest {
     kit.drive()
     val db = kit.db
     val spend = db.transcribeSpend()
-    val row = spend.forApp(NOTES).first().copy(folderLabel = label, chargedMicros = 123)
+    val row = spend.forApp(NOTES).first().copy(chargedMicros = 123)
     spend.upsert(row)
-    spend.upsert(row.copy(packageName = "altra.app", attemptId = "altra"))
-    db.transcribeCaps().upsert(TranscribeCapEntity(NOTES, folder, 120_000, "USD", T0, label))
-    assertEquals(label, db.transcribeJobs().all().single().folderLabel)
+    db.transcribeCaps().upsert(TranscribeCapEntity(NOTES, folder, 120_000, "USD", T0))
+    val jobs = db.transcribeJobs()
+    val job = jobs.all().single()
+    assertEquals(label, job.folderLabel)
+    val other = "$NOTES.debug"
+    kit.host.setAppConsent(other, AiAssistConsentState.Allowed)
+    kit.host.setNeedConsent(other, "transcribe", AiAssistConsentState.Allowed)
+    kit.jobs.put(kit.jobs.get(NOTES, job.jobId)!!.copy(packageName = other), null)
     if (forget) revoke.forgetApp(NOTES) else revoke.changeAppConsent(NOTES, AiAssistConsentState.Denied)
-    assertTrue(db.transcribeJobs().all().all { it.folderLabel == null && label !in it.body })
-    assertTrue(spend.forApp(NOTES).all { it.folderLabel == null })
-    assertEquals(label, spend.get("altra")!!.folderLabel)
-    assertNull(db.transcribeCaps().get(NOTES, folder)!!.folderLabel)
+    assertTrue(jobs.all().filter { it.packageName == NOTES }.all { it.folderLabel == null && label !in it.body })
+    assertEquals(label, jobs.get(other, job.jobId)!!.folderLabel)
     val group = settings.read().single { it.pkg == NOTES }.folders.single()
     assertEquals("Cartella 1", group.label)
     assertEquals(123L, group.spend.spent)
@@ -184,8 +186,37 @@ class TranscriptionSettingsTest {
     assertEquals("key_billing", kit.transcribe().str("reason"))
   }
 
+  @Test fun approvalsAppearWhenDataReady() = runBlocking {
+    val startup = MutableStateFlow<DataStartupState>(DataStartupState.Running)
+    kit.host.setNeedConsent(NOTES, "transcribe", AiAssistConsentState.Denied)
+    kit.host.setNeedConsent(NOTES, "transcribe", AiAssistConsentState.Allowed)
+    val opening = TranscriptionSettings(
+      database = {
+        assertEquals(DataStartupState.Ready, startup.value)
+        kit.db
+      },
+      parts = { null }, label = { "Pampa Notes" }, startup = startup,
+      revision = TranscribeWiring.consentRevision(ApplicationProvider.getApplicationContext()),
+    )
+    val row = AssistModelApprovalEntity(NOTES, "groq", "attuale", T0, consentRevision = 1)
+    kit.db.modelApprovals().upsert(row)
+    kit.db.modelApprovals().upsert(row.copy(model = "scaduto", consentRevision = 0))
+    val approvals = withTimeout(5_000) {
+      opening.approvalChanges().onEach {
+        if (startup.value == DataStartupState.Running) {
+          assertTrue(it.isEmpty())
+          startup.value = DataStartupState.Ready
+        }
+      }.first { it.isNotEmpty() }
+    }
+    assertEquals(listOf("attuale"), approvals.map { it.model })
+  }
+
   @Test fun expiredConsentHidesApproval() = runBlocking {
-    kit.db.modelApprovals().upsert(AssistModelApprovalEntity(NOTES, "groq", "prova", T0, consentRevision = 1))
+    val row = AssistModelApprovalEntity(NOTES, "groq", "prova", T0)
+    kit.db.modelApprovals().upsert(row)
+    assertEquals(row.model, settings.approvals().single().model)
+    kit.db.modelApprovals().upsert(row.copy(consentRevision = 1))
     assertTrue(settings.approvals().isEmpty())
   }
 

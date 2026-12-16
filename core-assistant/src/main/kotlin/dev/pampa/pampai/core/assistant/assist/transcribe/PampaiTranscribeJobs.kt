@@ -163,6 +163,11 @@ class PampaiTranscribeJobs(
 
   internal var billingTarget: (AiAssistTranscribeJob) -> BillingTarget? = { null }
 
+  /** Solo uno zero esplicito esclude il rischio di addebito, anche dopo un riavvio. */
+  internal fun uncertainPieceIsFree(job: AiAssistTranscribeJob): Boolean =
+    database().transcribeSpend().lastUncertain(job.packageName, job.jobId, job.createdAt, job.chunks.size)
+      ?.chargedMicros == 0L
+
   internal fun savedTarget(j: AiAssistTranscribeJob) =
     database().transcribeJobs().get(j.packageName, j.jobId)?.let { TranscribeJobCodec.billing(it.body) }
 

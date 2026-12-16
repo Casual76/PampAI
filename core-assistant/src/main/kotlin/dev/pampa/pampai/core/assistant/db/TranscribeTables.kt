@@ -248,7 +248,6 @@ data class TranscribeSpendEntity(
   val createdAtMillis: Long,
   @ColumnInfo(defaultValue = "NULL") val settledAtMillis: Long? = null,
   @ColumnInfo(defaultValue = "0") val tariffSample: Boolean = false,
-  @ColumnInfo(defaultValue = "NULL") val folderLabel: String? = null,
   @ColumnInfo(defaultValue = "NULL") val jobCreatedAtMillis: Long? = null,
   @ColumnInfo(defaultValue = "NULL") val jobDurationMillis: Long? = null,
 ) {
@@ -276,9 +275,6 @@ interface TranscribeSpendDao {
     AND jobCreatedAtMillis = :created AND pieceIndex = :piece AND outcome = 'uncertain'
     ORDER BY rowid DESC LIMIT 1""")
   fun lastUncertain(pkg: String, job: String, created: Long, piece: Int): TranscribeSpendEntity?
-
-  @Query("UPDATE assist_transcribe_spend SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
-  fun clearLabels(pkg: String)
 
   @Query("""SELECT * FROM assist_transcribe_spend WHERE packageName = :pkg AND service = :service AND model = :model
     AND COALESCE(settledAtMillis, createdAtMillis) >= :start AND COALESCE(settledAtMillis, createdAtMillis) < :end""")
@@ -315,16 +311,12 @@ data class TranscribeCapEntity(
   val capMicros: Long,
   @ColumnInfo(defaultValue = "USD") val currency: String = "USD",
   val updatedAtMillis: Long,
-  @ColumnInfo(defaultValue = "NULL") val folderLabel: String? = null,
 ) {
   override fun toString() = "TranscribeCapEntity(capMicros=$capMicros)"
 }
 
 @Dao
 interface TranscribeCapDao {
-  @Query("UPDATE assist_transcribe_caps SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
-  fun clearLabels(pkg: String)
-
   @Query("SELECT * FROM assist_transcribe_caps")
   fun all(): List<TranscribeCapEntity>
 

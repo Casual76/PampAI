@@ -36,7 +36,6 @@ class TranscribeParts(
   val cloud: PampaiLongTranscriber,
   val clock: () -> Long = System::currentTimeMillis,
   val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
-  internal val consentRevision: (String) -> Long = { 0L },
   private val enqueue: (String, String, Long) -> Unit = { _, _, _ -> },
 ) {
   init {
@@ -103,6 +102,13 @@ data class BillingTarget(val provider: ProviderId, val model: String, val revisi
 
 object TranscribeWiring {
 
+  // R38 incrementa la revisione nello stesso commit del no o di «Dimentica».
+  // Si può leggerla anche se la trascrizione non è disponibile.
+  internal fun consentRevision(context: Context): (String) -> Long {
+    val prefs = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
+    return { pkg -> prefs.getLong("transcription-revision:$pkg", 0) }
+  }
+
   fun create(
     context: Context,
     db: () -> PampaiDatabase,
@@ -125,9 +131,7 @@ object TranscribeWiring {
         TranscribeAudioSource(fd.fileDescriptor, fd.statSize) { fd.close() }
       },
     )
-    val prefs = app.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
-    // R38 incrementa questa revisione nello stesso commit del no o di Dimentica.
-    fun revision(pkg: String) = prefs.getLong("transcription-revision:$pkg", 0)
+    val revision = consentRevision(app)
     val transcriber = PampaiLongTranscriber(
       providers = { providers().ordered(ProviderFactory.Kind.STT) },
       settings = { settings().current() },
@@ -159,7 +163,6 @@ object TranscribeWiring {
         events.reconcile()
       },
       cloud = transcriber,
-      consentRevision = ::revision,
       enqueue = events::enqueue,
       setBilling = save@{ target, billing ->
         // TranscribeChoices detiene KeyStoreWriteLock dal ricontrollo del foglio fino al salvataggio.

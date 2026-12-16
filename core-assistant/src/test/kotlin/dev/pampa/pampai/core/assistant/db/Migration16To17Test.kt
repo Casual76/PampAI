@@ -30,6 +30,9 @@ class Migration16To17Test {
     InstrumentationRegistry.getInstrumentation(), file, AndroidSQLiteDriver(), PampaiDatabase::class)
 
   private fun seed(db: SQLiteConnection) {
+    db.execSQL("""INSERT INTO assist_transcribe_jobs
+      (packageName, jobId, createdAt, state, folderKey, expiresAt, updatedAtMillis, body)
+      VALUES ('app.prova', 'lavoro', 900, 'paused', 'c1', 5000, 1000, '{}')""")
     db.execSQL("""INSERT INTO assist_transcribe_spend
       (attemptId, packageName, folderKey, jobId, service, model, chargedMicros, outcome, createdAtMillis)
       VALUES ('prova', 'app.prova', 'c1', 'lavoro', 'groq', 'modello', 450, 'charged', 1000)""")
@@ -51,16 +54,22 @@ class Migration16To17Test {
     try {
       val opened = db.openHelper.readableDatabase
       assertEquals(17, opened.version)
-      opened.query("""SELECT chargedMicros, folderLabel, jobDurationMillis, jobCreatedAtMillis
-        FROM assist_transcribe_spend""").use {
+      opened.query("SELECT folderKey, folderLabel, durationMillis FROM assist_transcribe_jobs").use {
         assertTrue(it.moveToFirst())
-        assertEquals(450L, it.getLong(0))
-        assertTrue(it.isNull(1) && it.isNull(2) && it.isNull(3))
+        assertEquals("c1", it.getString(0))
+        assertTrue(it.isNull(1) && it.isNull(2))
       }
-      opened.query("SELECT capMicros, folderLabel FROM assist_transcribe_caps").use {
+      opened.query("SELECT * FROM assist_transcribe_spend").use {
         assertTrue(it.moveToFirst())
-        assertEquals(12345L, it.getLong(0))
-        assertTrue(it.isNull(1))
+        assertEquals(450L, it.getLong(it.getColumnIndexOrThrow("chargedMicros")))
+        assertTrue(it.isNull(it.getColumnIndexOrThrow("jobDurationMillis")))
+        assertTrue(it.isNull(it.getColumnIndexOrThrow("jobCreatedAtMillis")))
+        assertEquals(-1, it.getColumnIndex("folderLabel"))
+      }
+      opened.query("SELECT * FROM assist_transcribe_caps").use {
+        assertTrue(it.moveToFirst())
+        assertEquals(12345L, it.getLong(it.getColumnIndexOrThrow("capMicros")))
+        assertEquals(-1, it.getColumnIndex("folderLabel"))
       }
       for ((table, count) in mapOf("conversations" to 1, "messages" to 3, "attachments" to 1, "memories" to 1)) {
         opened.query("SELECT COUNT(*) FROM $table").use { assertTrue(it.moveToFirst()); assertEquals(count, it.getInt(0)) }
@@ -72,7 +81,7 @@ class Migration16To17Test {
       assertEquals(16, copy.version)
       copy.rawQuery("SELECT * FROM assist_transcribe_spend", null).use {
         assertTrue(it.moveToFirst())
-        assertEquals(-1, it.getColumnIndex("folderLabel"))
+        assertEquals(-1, it.getColumnIndex("jobDurationMillis"))
         assertEquals(450L, it.getLong(it.getColumnIndexOrThrow("chargedMicros")))
       }
     }

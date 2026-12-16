@@ -87,8 +87,7 @@ open class TranscribeChoices(
           Option("wait", "Aspetta"), Option("continue_without_words", "Continua senza i tempi"),
           Option("other_service", "Usa un altro servizio").takeIf { j.fallback != null }))
         UNCERTAIN -> {
-          val free = p.db().transcribeSpend().lastUncertain(j.packageName, j.jobId, j.createdAt, j.chunks.size)
-            ?.chargedMicros == 0L
+          val free = p.jobs.uncertainPieceIsFree(j)
           build(if (free) "Pezzo senza risposta" else "Possibile addebito",
             if (free) "Il servizio gratuito non ha restituito il testo. Puoi riprovare o saltare il pezzo."
             else AiAssistTexts.transcription(reason, "it"),

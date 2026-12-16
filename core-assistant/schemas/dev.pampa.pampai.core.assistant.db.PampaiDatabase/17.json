@@ -2,7 +2,7 @@
   "formatVersion": 1,
   "database": {
     "version": 17,
-    "identityHash": "60f97c9d35e58275592662edd1d0031f",
+    "identityHash": "775e29359675037ddfb821a7cba9a3af",
     "entities": [
       {
         "tableName": "aria_grants",
@@ -3051,7 +3051,7 @@
       },
       {
         "tableName": "assist_transcribe_spend",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`attemptId` TEXT NOT NULL, `packageName` TEXT NOT NULL, `folderKey` TEXT DEFAULT NULL, `jobId` TEXT NOT NULL, `service` TEXT NOT NULL, `model` TEXT NOT NULL, `keyRevision` INTEGER NOT NULL DEFAULT 0, `pieceIndex` INTEGER NOT NULL DEFAULT 0, `durationMillis` INTEGER NOT NULL DEFAULT 0, `reservedMicros` INTEGER NOT NULL DEFAULT 0, `chargedMicros` INTEGER DEFAULT NULL, `currency` TEXT NOT NULL DEFAULT 'USD', `outcome` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `settledAtMillis` INTEGER DEFAULT NULL, `tariffSample` INTEGER NOT NULL DEFAULT 0, `folderLabel` TEXT DEFAULT NULL, `jobCreatedAtMillis` INTEGER DEFAULT NULL, `jobDurationMillis` INTEGER DEFAULT NULL, PRIMARY KEY(`attemptId`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`attemptId` TEXT NOT NULL, `packageName` TEXT NOT NULL, `folderKey` TEXT DEFAULT NULL, `jobId` TEXT NOT NULL, `service` TEXT NOT NULL, `model` TEXT NOT NULL, `keyRevision` INTEGER NOT NULL DEFAULT 0, `pieceIndex` INTEGER NOT NULL DEFAULT 0, `durationMillis` INTEGER NOT NULL DEFAULT 0, `reservedMicros` INTEGER NOT NULL DEFAULT 0, `chargedMicros` INTEGER DEFAULT NULL, `currency` TEXT NOT NULL DEFAULT 'USD', `outcome` TEXT NOT NULL, `createdAtMillis` INTEGER NOT NULL, `settledAtMillis` INTEGER DEFAULT NULL, `tariffSample` INTEGER NOT NULL DEFAULT 0, `jobCreatedAtMillis` INTEGER DEFAULT NULL, `jobDurationMillis` INTEGER DEFAULT NULL, PRIMARY KEY(`attemptId`))",
         "fields": [
           {
             "fieldPath": "attemptId",
@@ -3156,12 +3156,6 @@
             "defaultValue": "0"
           },
           {
-            "fieldPath": "folderLabel",
-            "columnName": "folderLabel",
-            "affinity": "TEXT",
-            "defaultValue": "NULL"
-          },
-          {
             "fieldPath": "jobCreatedAtMillis",
             "columnName": "jobCreatedAtMillis",
             "affinity": "INTEGER",
@@ -3216,7 +3210,7 @@
       },
       {
         "tableName": "assist_transcribe_caps",
-        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`packageName` TEXT NOT NULL, `folderKey` TEXT NOT NULL DEFAULT '', `capMicros` INTEGER NOT NULL, `currency` TEXT NOT NULL DEFAULT 'USD', `updatedAtMillis` INTEGER NOT NULL, `folderLabel` TEXT DEFAULT NULL, PRIMARY KEY(`packageName`, `folderKey`))",
+        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`packageName` TEXT NOT NULL, `folderKey` TEXT NOT NULL DEFAULT '', `capMicros` INTEGER NOT NULL, `currency` TEXT NOT NULL DEFAULT 'USD', `updatedAtMillis` INTEGER NOT NULL, PRIMARY KEY(`packageName`, `folderKey`))",
         "fields": [
           {
             "fieldPath": "packageName",
@@ -3249,12 +3243,6 @@
             "columnName": "updatedAtMillis",
             "affinity": "INTEGER",
             "notNull": true
-          },
-          {
-            "fieldPath": "folderLabel",
-            "columnName": "folderLabel",
-            "affinity": "TEXT",
-            "defaultValue": "NULL"
           }
         ],
         "primaryKey": {
@@ -3268,7 +3256,7 @@
     ],
     "setupQueries": [
       "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
-      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '60f97c9d35e58275592662edd1d0031f')"
+      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '775e29359675037ddfb821a7cba9a3af')"
     ]
   }
 }

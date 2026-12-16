@@ -113,8 +113,6 @@ class AssistRevocationCoordinator internal constructor(
         db.runInTransaction {
           db.modelApprovals().deleteFor(pkg)
           db.transcribeJobs().clearLabels(pkg)
-          db.transcribeSpend().clearLabels(pkg)
-          db.transcribeCaps().clearLabels(pkg)
         }
       }
       p.reconcile()

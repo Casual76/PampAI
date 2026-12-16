@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import android.content.Context
+import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -7,6 +9,9 @@ import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
 import dev.pampa.pampai.core.assistant.db.TranscriptionHeader
 import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
+import dev.pampa.pampai.core.assistant.startup.DataStartup
+import dev.pampa.pampai.core.assistant.startup.DataStartupState
+import dev.pampa.pampai.core.assistant.startup.usable
 import java.time.LocalDate
 import java.time.ZoneId
 import java.util.concurrent.Callable
@@ -14,7 +19,9 @@ import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -52,14 +59,23 @@ class TranscriptionSettings internal constructor(
   private val parts: () -> TranscribeParts?,
   private val label: (String) -> String,
   private val clients: () -> Set<String> = { emptySet() },
+  private val startup: StateFlow<DataStartupState>? = null,
+  private val revision: (String) -> Long = { 0L },
 ) {
-  @Inject constructor(db: dagger.Lazy<PampaiDatabase>, hosting: PampaiAssistHosting) :
-    this(db::get, { hosting.transcriptionParts }, hosting::appLabel, {
+  @Inject constructor(
+    db: dagger.Lazy<PampaiDatabase>, hosting: PampaiAssistHosting,
+    startup: DataStartup, @ApplicationContext context: Context,
+  ) : this(
+    db::get, { hosting.transcriptionParts }, hosting::appLabel,
+    clients = {
       val host = hosting.host
       (host.policy.apps.keys + host.consents.known()).filterTo(mutableSetOf()) {
         host.policy.allows(it, AiAssistPolicy.ScopeTranscribe)
       }
-    })
+    },
+    startup = startup.state,
+    revision = TranscribeWiring.consentRevision(context),
+  )
 
   fun totalSpend(): Flow<TranscriptionSpend> = flow {
     emitAll(database().transcribeSpend().totals().map {
@@ -160,12 +176,17 @@ class TranscriptionSettings internal constructor(
   )
 
   fun approvalChanges(): Flow<List<ModelApproval>> = flow {
+    // Lascia visibili le altre impostazioni durante la migrazione. Al primo avvio
+    // riuscito Room emette anche se non sono cambiati né i sì né le spese.
+    if (startup != null && !startup.value.usable) {
+      emit(emptyList())
+      startup.first { it.usable }
+    }
     emitAll(database().invalidationTracker.createFlow("assist_model_approvals", "assist_transcribe_spend").map { approvals() })
   }.flowOn(Dispatchers.IO)
 
   suspend fun approvals(): List<ModelApproval> = withContext(Dispatchers.IO) {
     val db = database()
-    val revision = parts()?.consentRevision ?: return@withContext emptyList()
     val zone = ZoneId.systemDefault()
     val month = LocalDate.now(zone).withDayOfMonth(1)
     val from = month.atStartOfDay(zone).toInstant().toEpochMilli()
