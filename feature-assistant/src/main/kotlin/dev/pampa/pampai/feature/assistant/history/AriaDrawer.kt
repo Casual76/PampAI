@@ -44,7 +44,6 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +55,7 @@ import dev.antigravity.fluidengine.search.toAnnotatedString
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
+import dev.antigravity.fluidengine.ui.fluid.FluidBadge
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawer
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
@@ -655,8 +655,7 @@ private fun ConversationTile(
 
 @Composable
 internal fun UnreadDot() {
-  Box(Modifier.size(9.dp).background(MaterialTheme.colorScheme.primary, androidx.compose.foundation.shape.CircleShape)
-    .semantics { contentDescription = "Nuova risposta" })
+  FluidBadge(count = null, contentDescription = "Nuova risposta")
 }
 
 @Composable
