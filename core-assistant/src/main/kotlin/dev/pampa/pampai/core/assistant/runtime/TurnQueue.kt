@@ -12,6 +12,9 @@ class QueuedRequest(val request: AssistantRequest, val token: Long)
 /** Solo in memoria. L'id in preparazione serve a evitare due righe alla prima emissione di Room. */
 data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null)
 
+internal val AssistantRequest.isNewHistoryChat: Boolean
+  get() = conversationId == null && surface == Surface.APP && !temporary && !locked
+
 /** Tutte le operazioni avvengono sotto il lock del runtime. Chiavi negative per chat ancora senza id Room. */
 internal class TurnQueue(private val newKey: () -> Long) {
   class Turn(var key: Long, var queued: QueuedRequest) {
@@ -19,7 +22,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
     var creatingId: Long? = null
     val request get() = queued.request
     val token get() = queued.token
-    val newChat get() = key < 0 && request.surface == Surface.APP && !request.temporary && !request.locked
+    val newChat get() = key < 0 && request.isNewHistoryChat
     val preview = request.question.take(80).replace('\n', ' ').trim()
     // L'ascolto non occupa posti. Dopo la trascrizione la domanda dell'app è un turno della sua chat.
     val reserved = request.surface == Surface.SESSION
@@ -154,6 +157,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
     reset(key)
     val turn = running.values.firstOrNull { it.key == key } ?: return null
     turn.stopped = true
+    if (turn.newChat) turn.discarded = true
     turn.confirmation = null
     turn.state = AssistantState.Cancelled(turn.request.question, (turn.state as? AssistantState.Answering)?.partial)
     val job = turn.job

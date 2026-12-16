@@ -637,8 +637,7 @@ class AssistantRuntime @Inject constructor(
   /** Il motore usa -1 se non ha salvato il turno. Per gli avvisi serve la chiave della sua pagina. */
   internal suspend fun deliverResult(turn: QueuedRequest, result: ExecutionResult) {
     if (result.cancelled) return
-    val addressed = if (result.conversationId <= 0 && result.failure != null &&
-      turn.request.surface == Surface.APP && !turn.request.temporary && !turn.request.locked) {
+    val addressed = if (result.conversationId <= 0 && result.failure != null && turn.request.isNewHistoryChat) {
       val key = synchronized(lock) { turns.failedKey(turn.token) } ?: return
       result.copy(conversationId = key)
     } else result
