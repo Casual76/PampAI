@@ -627,5 +627,5 @@ private const val ScrimAlpha = 0.45f
 internal fun SessionModelControl(controller: SessionController, conversationId: Long?) {
   val settings = controller.aiSettings.collectAsStateWithLifecycle().value
   val catalogues = controller.modelSelection.catalogues.collectAsStateWithLifecycle().value
-  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, settings = settings)
+  dev.pampa.pampai.feature.assistant.chat.ExactModelControl(controller.modelSelection, conversationId, catalogues, settings = settings, activeAttempt = controller.activeAttempt)
 }

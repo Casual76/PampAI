@@ -190,12 +190,13 @@ class MicrophonePermissionTest {
     try {
       val runtime = mockk<AssistantRuntime>(relaxed = true)
       val selection = mockk<ModelSelection>(relaxed = true)
-      every { runtime.state } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+      every { runtime.sessionState } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+      every { runtime.sessionAttempt } returns MutableStateFlow(null)
       every { runtime.liveOwner } returns MutableStateFlow(LiveOwner(Surface.APP, null))
       every { runtime.sessionConversationId } returns MutableStateFlow<Long?>(null)
       every { runtime.voiceEvents } returns MutableSharedFlow()
       every { runtime.modelSelection } returns selection
-      every { runtime.isBusy } returns false
+      every { runtime.sessionBusy } returns false
       every { selection.state } returns MutableStateFlow(ModelPickerState())
       every { selection.loaded } returns MutableStateFlow(true)
       val controller = SessionController(runtime, mockk<ConversationsRepository>(relaxed = true), ScreenContextStore(), scope,

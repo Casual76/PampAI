@@ -86,6 +86,7 @@ internal fun ExactModelControl(
   catalogues: Map<ProviderId, ModelCatalogue> = emptyMap(),
   inToolbar: Boolean = false,
   showActiveAttempt: Boolean = true,
+  activeAttempt: kotlinx.coroutines.flow.StateFlow<dev.pampa.pampai.core.assistant.runtime.ModelPolicy?> = selection.activeAttempt,
   launcher: (@Composable (open: () -> Unit) -> Unit)? = null,
   onManageModels: (() -> Unit)? = null,
   /**
@@ -111,7 +112,7 @@ internal fun ExactModelControl(
       helper = false
     }
   }
-  val active by selection.activeAttempt.collectAsState()
+  val active by activeAttempt.collectAsState()
   val policy = state.selected(conversationId)
   val scope = rememberCoroutineScope()
   val showAll = { quick = false; helper = false; expanded = false; query = ""; open = true }

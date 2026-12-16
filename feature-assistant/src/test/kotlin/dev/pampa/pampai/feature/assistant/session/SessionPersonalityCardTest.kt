@@ -145,7 +145,8 @@ class SessionPersonalityCardTest {
       }
       val runtime = mockk<AssistantRuntime>(relaxed = true)
       val selection = mockk<ModelSelection>(relaxed = true)
-      every { runtime.state } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+      every { runtime.sessionState } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+      every { runtime.sessionAttempt } returns MutableStateFlow(null)
       every { runtime.liveOwner } returns MutableStateFlow(LiveOwner(Surface.SESSION, null))
       every { runtime.sessionConversationId } returns MutableStateFlow(null)
       every { runtime.voiceEvents } returns MutableSharedFlow()
