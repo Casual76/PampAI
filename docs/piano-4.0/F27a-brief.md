@@ -499,8 +499,8 @@ Fuori ricerca, generazione, nano e pubblicazione. La .27b aggiungerà il foglio 
 
 ## 13. Appunti per la R39 (R39-Z, `24f1422f`, 16/12 sera)
 
-P-108, P-109, P-110, P-111 e P-113 sono consegnate sulla R39-W, da unire nella R39. Manca la revisione di un altro modello: **i nomi
-qui sotto possono ancora cambiare**, vale il rapporto dell'engine al momento dell'adozione. I difetti erano veri, riprodotti
+P-108, P-109, P-110, P-111 e P-113 sono consegnate sulla R39-W, da unire nella R39. **Approvata il 16/12 sera** (899 prove
+verdi). Il testo completo di adozione arriva con la R39: se qualcosa qui sotto è diverso, vale quello. I difetti erano veri, riprodotti
 dall'engine sulla R38.
 
 **Prima di cominciare l'orchestratore decide la base.** Se la R39 è già su `main`, si parte da lì e **non si scrivono**
@@ -525,3 +525,7 @@ override fun confirmUri(packageName: String, opId: String) =
   notifica.
 - **Da provare sul tablet:** la nostra attività con le notifiche spente, il ritorno alla galleria, un provider fermo. Per la
   tastiera è incerto, perché è un servizio e non ha un'`Activity` davanti: lo guarda l'engine con loro, e intanto vale la notifica.
+- **Consegna in ritardo (nuovo):** il motivo è `delivery_timeout`. La foto c'è ancora e si recupera con lo stesso `opId`, quindi
+  **mai proporre «Riprova»**, che potrebbe far pagare due volte: si offre «Controlla il risultato». Un client R38 non conosce
+  questo motivo, quindi PampAI, MyCloud Gallery e Fluid Keyboard si aggiornano **insieme**. Serve una prova nostra: con
+  `delivery_timeout` nessun nuovo invio e la copia si ritrova.
