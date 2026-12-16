@@ -129,7 +129,15 @@ class AssistantSettingsViewModel @Inject constructor(
       if (!key.isNullOrBlank()) keyStore.set(provider, key)
       before
     }
-    if (!key.isNullOrBlank() && AiKeyBilling.applies(provider)) billing?.current(provider)
+    if (!key.isNullOrBlank() && AiKeyBilling.applies(provider)) {
+      try {
+        billing?.current(provider)
+      } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        // La prossima lettura della chiave riallinea Room. La verifica può continuare.
+      }
+    }
     val wasVerified = statesBefore[provider]?.verified == true
     val verifiedBefore = statesBefore.filterValues { it.verified }.keys
     val result = verifier.verify(provider)

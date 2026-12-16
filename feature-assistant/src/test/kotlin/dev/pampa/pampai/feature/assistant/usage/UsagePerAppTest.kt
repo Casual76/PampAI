@@ -72,6 +72,29 @@ class UsagePerAppTest {
 
   @OptIn(ExperimentalCoroutinesApi::class)
   @Test
+  fun correctionTotalsUseReportedCost() {
+    Dispatchers.setMain(UnconfinedTestDispatcher())
+    val store = ViewModelStore()
+    try {
+      runBlocking {
+        val row = UsageEvent(System.currentTimeMillis(), ProviderId.GEMINI, "prova", "CORRECT",
+          80, 20, 0.003, null, 180L, null, false, null, null, callerApp = "app.prova")
+        val repo = mockk<UsageRepository>()
+        every { repo.observeSince(any()) } returns MutableStateFlow(listOf(row, row.copy(kind = "CHAT")))
+        val vm = UsageViewModel(repo)
+        store.put("usage", vm)
+        val summary = withTimeout(5_000) { vm.summary.filterNotNull().first() }
+        assertEquals(0.003, summary.paidUsd, 1e-6)
+        assertEquals(0.003, summary.apps.single().billedUsd, 1e-6)
+      }
+    } finally {
+      store.clear()
+      Dispatchers.resetMain()
+    }
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
+  @Test
   fun usageGroupsByCallerApp() {
     Dispatchers.setMain(UnconfinedTestDispatcher())
     val store = ViewModelStore()

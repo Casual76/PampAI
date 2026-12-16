@@ -222,7 +222,7 @@ internal fun AssistAppsScreen(
               FluidToggleRow(
                 title = "Correzione delle trascrizioni",
                 subtitle = "${consentLabel(current)}. ${app.label} può mandare ad Aria il testo da correggere, " +
-                  "con il titolo, gli appunti e il Vocabolario. La correzione si attiva in ${app.label}.",
+                  "con il titolo, gli appunti e il Vocabolario. Si attiva in ${app.label} e conta nel tetto giornaliero delle richieste.",
                 checked = current == AiAssistConsentState.Allowed,
                 onCheckedChange = { allow ->
                   onCorrection(app.packageName, if (allow) AiAssistConsentState.Allowed else AiAssistConsentState.Denied)

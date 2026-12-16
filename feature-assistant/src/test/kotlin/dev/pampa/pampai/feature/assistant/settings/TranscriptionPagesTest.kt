@@ -8,6 +8,7 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidGlassModalHostState
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidGlassModalHostState
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.assist.transcribe.*
 import dev.pampa.pampai.feature.assistant.assist.AssistAppItem
@@ -38,13 +39,62 @@ class TranscriptionPagesTest {
     assertEquals("Trascrizione", SettingsPage.fromSection(opened).title)
   }
 
-  @Test fun usageLinksToLongJobs() {
+  @Test fun searchFindsCapsAndLedger() {
+    val links = settingsLinks(null, null, false, false, true)
+    for (query in listOf("tetto", "trascrizione lunga")) {
+      assertTrue(searchSettings(links.values, query).contains(links.getValue("consumi")))
+    }
+  }
+
+  @Test fun loadingLedgerExplainsWait() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        TranscriptionLedgerScreen(null, {}, { _, _, _ -> })
+      }
+    }
+    rule.onNodeWithText("Recupero le spese e i tetti delle app.").assertExists()
+  }
+
+  @Test fun tapOpensExactConfirmation() {
+    val address = ChoiceAddress("dev.pampa.pampanotes", AiAssistDictation.newOpId(), AiAssistDictation.newOpId())
+    val total = TranscriptionSpend(300, uncertain = 300)
+    val job = TranscriptionEntry(1_800_000_000_000, 600_000, total, "uncertain_spend", address)
+    val folder = TranscriptionFolder(null, total, null, listOf(job), "")
+    val app = TranscriptionAccount(address.owner, "Pampa Notes", total, null, listOf(folder))
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        TranscriptionLedgerScreen(listOf(app), {}, { _, _, _ -> })
+      }
+    }
+    rule.onNodeWithText("Apri la conferma").assertHasClickAction().performClick()
+    val intent = org.robolectric.Shadows.shadowOf(rule.activity).nextStartedActivity
+    assertEquals("dev.pampa.pampai.assist.TranscribeChoiceActivity", intent.component?.className)
+    assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+    assertEquals(address, ChoiceAddress.parse(requireNotNull(intent.data)))
+  }
+
+  @Test @Config(qualifiers = "it-rIT-w412dp-h2400dp-port-xhdpi")
+  fun resetExplainsCorrectionTotal() {
     rule.setContent {
       PampaiTheme(EngineSettings()) {
         UsageScreen(UsageSummary(), true, UsagePeriod.DAY, {}, {}, {}, {})
       }
     }
-    rule.onNodeWithText("Trascrizione lunga").assertHasClickAction().assertIsDisplayed()
+    rule.onNodeWithText("Azzera il tracker").performClick()
+    rule.onNodeWithText("totale delle correzioni", substring = true).assertExists()
+  }
+
+  @Test fun usageLinksToLongJobs() {
+    var opened = false
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        UsageScreen(UsageSummary(), true, UsagePeriod.DAY, {}, {}, {}, {}, onOpenTranscription = { opened = true },
+          transcriptionTotal = TranscriptionSpend(123_000))
+      }
+    }
+    rule.onNodeWithText("0,123 USD", substring = true).assertExists()
+    rule.onNodeWithText("Trascrizione lunga").assertHasClickAction().assertIsDisplayed().performClick()
+    rule.runOnIdle { assertTrue(opened) }
   }
 
   @Test fun capsExactToOneMicro() {
@@ -75,7 +125,10 @@ class TranscriptionPagesTest {
         }
       }
     }
-    rule.onNodeWithText("Tetto per Pampa Notes").assertHasClickAction()
+    val capRow = rule.onNodeWithText("Tetto per Pampa Notes").assertHasClickAction()
+    if (rule.activity.resources.configuration.screenWidthDp >= 1000) {
+      assertTrue(capRow.fetchSemanticsNode().boundsInRoot.width < rule.onRoot().fetchSemanticsNode().boundsInRoot.width * 0.9f)
+    }
     rule.onNodeWithText("Tetto per Corso finto").assertHasClickAction()
     rule.onNodeWithText("id-finto", substring = true).assertDoesNotExist()
     rule.onNodeWithText("addebito incerto", substring = true, ignoreCase = true).assertExists()
@@ -99,6 +152,7 @@ class TranscriptionPagesTest {
       }
     }
     rule.onNodeWithText("Correzione delle trascrizioni").assertExists()
+    rule.onNodeWithContentDescription("tetto giornaliero", substring = true).assertExists()
     rule.onNodeWithContentDescription("spesa non ha limite", substring = true).assertExists()
     rule.onNodeWithContentDescription("spesa non nota", substring = true, ignoreCase = true).assertExists()
     rule.onNodeWithText("modello-finto", substring = true).assertIsOn().performClick()

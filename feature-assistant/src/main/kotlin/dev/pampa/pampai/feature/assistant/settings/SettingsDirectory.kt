@@ -121,7 +121,7 @@ internal fun settingsLinks(
     link("voce", AriaGlyph.Voice, "Dettatura, lettura e vibrazione",
       "microfono permessi permesso accesso registrazione riconoscimento audio parole whisper assistente predefinito tastiera tasto di accensione leggi risposte vibra aptica volume voce di lettura")
     link("ai", AriaGlyph.Power, enabled, "attiva accendi disattiva spegni abilita consenso assistente")
-    link("consumi", AriaGlyph.Usage, "Richieste, token e costi", "spesa costo prezzo budget quota limite credito", "Consumi")
+    link("consumi", AriaGlyph.Usage, "Richieste, token e costi", "spesa costo prezzo budget quota limite credito tetto trascrizione lunga", "Consumi")
     // F12.pampai.20a · «Aria e tu»: la personalita', i ricordi, i promemoria. «Il tuo profilo» non c'e' piu': i suoi fatti
     // sono gia' ricordi; le fonti, gli aggiornamenti e le esclusioni restano in «Fonti e apprendimento».
     link("personalita", AriaGlyph.Personality, "Il carattere di Aria, come ti parla e la cronologia",

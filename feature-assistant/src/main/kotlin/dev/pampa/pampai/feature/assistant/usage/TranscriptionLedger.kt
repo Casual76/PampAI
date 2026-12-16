@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -49,7 +50,7 @@ internal class TranscriptionLedgerViewModel @Inject constructor(
   val error = MutableStateFlow<String?>(null)
   val accounts = settings.accounts().catch {
     error.value = "Non riesco a leggere il registro. Riapri la pagina per riprovare."
-  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+  }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(replayExpirationMillis = 0), null)
 
   fun setCap(pkg: String, key: String?, value: Long?) {
     viewModelScope.launch {
@@ -117,7 +118,7 @@ private fun AccountRows(editor: CapEditor, spend: TranscriptionSpend, edit: () -
     if (spend.unknown && editor.current != null) {
       FluidListDivider()
       FluidListRow("Spesa da verificare",
-        "Il servizio non ha comunicato tutti gli importi. Finché c’è un tetto, se manca anche una stima puoi usare solo modelli gratuiti.")
+        "Il servizio non ha comunicato tutti gli importi. PampAI non può calcolare quanto resta. Con questo tetto puoi usare solo modelli gratuiti.")
     }
   }
 }
@@ -129,6 +130,7 @@ internal fun TranscriptionLedgerScreen(
   onCap: (String, String?, Long?) -> Unit,
   error: String? = null,
 ) {
+  val context = LocalContext.current
   var edit by remember { mutableStateOf<CapEditor?>(null) }
   val date = remember { DateTimeFormatter.ofPattern("d MMM yyyy · HH:mm", Locale.ITALIAN).withZone(ZoneId.systemDefault()) }
   FluidScreen(
@@ -141,7 +143,8 @@ internal fun TranscriptionLedgerScreen(
     }
     if (accounts.isNullOrEmpty() && error == null) item {
       FluidListGroup(glass = true) {
-        FluidListRow(if (accounts == null) "Lettura del registro…" else "Nessuna trascrizione", "")
+        if (accounts == null) FluidListRow("Lettura del registro…", "Recupero le spese e i tetti delle app.")
+        else FluidListRow("Nessuna trascrizione", "Le spese compariranno qui dopo il primo lavoro.")
       }
     }
     accounts.orEmpty().forEach { app ->
@@ -152,6 +155,7 @@ internal fun TranscriptionLedgerScreen(
       if (app.folders.isEmpty()) item {
         FluidSectionHeader("Nessuna trascrizione", detail = "Le cartelle compaiono quando l’app le comunica con un lavoro.")
       }
+      val pending = app.folders.flatMap { it.jobs }.firstOrNull { it.reason == "uncertain_spend" }
       app.folders.forEach { folder ->
         if (folder.key != null) item {
           val target = CapEditor(app.pkg, folder.key, folder.label, folder.cap)
@@ -162,11 +166,25 @@ internal fun TranscriptionLedgerScreen(
         items(folder.jobs.size) { index ->
           val job = folder.jobs[index]
           val whenStarted = date.format(Instant.ofEpochMilli(job.start))
+          val target = if (job.reason == "charge_unresolved") pending else job
+          val choice = target?.choice
           val detail = when (job.reason) {
-            "charge_unresolved" -> "Fermo per un addebito incerto su un altro lavoro di ${app.label}. " +
-              "Apri quel lavoro nell’app e scegli se saltare il pezzo o riprovare. Riprovando potresti pagare due volte."
-            "uncertain_spend" -> "Il servizio potrebbe aver addebitato un pezzo senza rispondere. " +
-              "Apri la richiesta di conferma e scegli se saltarlo o riprovare. Riprovando potresti pagare due volte."
+            "charge_unresolved" -> {
+              val other = pending?.let { date.format(Instant.ofEpochMilli(it.start)) }
+              val why = if (pending?.freePiece == true) "un pezzo senza risposta" else "un addebito incerto"
+              val where = if (choice == null) "Apri ${app.label}." else "Scegli se saltare il pezzo o riprovare."
+              "In attesa di una scelta per $why su un altro lavoro di ${app.label}${other?.let { " ($it)" }.orEmpty()}. $where"
+            }
+            "uncertain_spend" -> {
+              val why = if (job.freePiece) "Il servizio gratuito non ha restituito il testo."
+                else "Il servizio potrebbe aver addebitato il pezzo. Riprovando potresti pagare due volte."
+              val where = if (choice == null) "Apri ${app.label} e scegli" else "Scegli"
+              "$why $where se saltare il pezzo o riprovare."
+            }
+            "price_confirm" -> "Conferma la spesa per proseguire."
+            "key_billing" -> "Indica se la chiave ha la fatturazione attiva."
+            "words_quota" -> if (choice == null) "Scegli in ${app.label} come continuare con i tempi delle parole."
+              else "Scegli come continuare con i tempi delle parole."
             "budget" -> "Tetto raggiunto. Controlla i limiti dell’app, della cartella e del lavoro."
             else -> null
           }
@@ -174,7 +192,8 @@ internal fun TranscriptionLedgerScreen(
             FluidListRow(listOfNotNull(whenStarted, job.duration?.let(::duration)).joinToString(" · "), job.spend.summary())
             if (detail != null) {
               FluidListDivider()
-              FluidListRow("In pausa", detail)
+              if (choice == null) FluidListRow("In pausa", detail)
+              else FluidListRow("Apri la conferma", detail, onClick = { context.startActivity(choice.intent(context)) })
             }
           }
         }
