@@ -14,6 +14,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -159,16 +161,19 @@ class OpenRouterSttSettingsTest {
     condition()
   }
 
-  private fun mountModels(vm: AssistantSettingsViewModel, page: SettingsPage = SettingsPage.MODELS) {
+  private fun mountModels(
+    vm: AssistantSettingsViewModel, page: SettingsPage = SettingsPage.MODELS, open: (String) -> Unit = {},
+  ) {
     compose.setContent {
       PampaiTheme(EngineSettings()) {
         val host = rememberFluidGlassModalHostState()
+        val strings = ariaKeyStrings()
         val state by vm.state.collectAsState()
         val brands = rememberAriaAiBrands()
         CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
           Box(Modifier.fillMaxSize()) {
-            SettingsPageContent(page, onBack = {}, onOpenSection = {}, onOpenUsage = {}, state = state) {
-              assistantSettingsItems(vm, state, onOpenConsent = {}, page = page, brands = brands)
+            SettingsPageContent(page, onBack = {}, onOpenSection = open, onOpenUsage = {}, state = state) {
+              assistantSettingsItems(vm, state, onOpenConsent = {}, page = page, brands = brands, strings = strings, onOpenSection = open)
             }
             FluidGlassModalHost(state = host, backdrop = null)
           }
@@ -177,6 +182,29 @@ class OpenRouterSttSettingsTest {
     }
     waitMain { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues.isNotEmpty() }
     compose.waitForIdle()
+  }
+
+  @Test fun onlyServiceShowsModelAndBillingLink() {
+    runBlocking {
+      keys.set(ProviderId.OPENROUTER, null)
+      keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      keys.markVerified(ProviderId.GROQ, 1)
+      catalogs.save(ProviderId.GROQ, groqCatalogue)
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+    }
+    val vm = viewModel()
+    var opened = ""
+    mountModels(vm, SettingsPage.TRANSCRIPTION) { opened = it }
+    compose.onNodeWithText(AriaAiStrings.orderFirst).assertExists()
+    compose.onNodeWithContentDescription(AriaAiStrings.orderMoveUp).assertDoesNotExist()
+    compose.onNodeWithContentDescription(AriaAiStrings.orderMoveDown).assertDoesNotExist()
+    compose.onNodeWithText("Whisper Large v3 Turbo · Indica la fatturazione in «Chiavi e privacy».").performClick()
+    assertEquals("chiavi", opened)
+    compose.onNodeWithText("Qui puoi attivare o disattivare «Solo modelli gratuiti».").assertExists()
+    runBlocking { keys.setBilling(ProviderId.GROQ, AiKeyBilling.BillingAssumed, keys.fingerprint(ProviderId.GROQ)!!) }
+    waitMain { vm.state.value.keys[ProviderId.GROQ]?.billing == AiKeyBilling.BillingAssumed }
+    compose.onNodeWithText("Nessun modello gratuito. Disattiva", substring = true).performClick()
+    assertEquals("predefiniti", opened)
   }
 
   @Test fun verifySurvivesBillingStoreFailure() = runBlocking {
@@ -208,6 +236,7 @@ class OpenRouterSttSettingsTest {
     if (compose.activity.resources.configuration.screenWidthDp >= 1000) {
       assertTrue(row.fetchSemanticsNode().boundsInRoot.width < compose.onRoot().fetchSemanticsNode().boundsInRoot.width * 0.9f)
     }
+    compose.onNodeWithText("Transcribe 2 Pro · Tempi per parola · Gratuito").assertExists()
     row.performClick()
     val label = "${freeStt.displayName} · Tempi per parola"
     compose.onNodeWithText(label).assertExists()
@@ -232,13 +261,17 @@ class OpenRouterSttSettingsTest {
     val vm = viewModel()
     mountModels(vm, SettingsPage.KEYS)
     waitMain { vm.state.value.verified.containsAll(listOf(ProviderId.GROQ, ProviderId.GEMINI, ProviderId.OPENROUTER)) }
+    compose.onAllNodesWithText("Da indicare").assertCountEquals(2)
+    compose.onAllNodesWithText("Incolla la chiave…", useUnmergedTree = true).assertCountEquals(1)
+    compose.onAllNodesWithText("Incolla la nuova chiave…", useUnmergedTree = true).assertCountEquals(3)
     compose.onNodeWithText("Fatturazione di Gemini").assertExists()
     compose.onNodeWithText("Fatturazione di OpenRouter").assertDoesNotExist()
     compose.onNodeWithText("Fatturazione di Groq").performClick()
-    for (answer in listOf("Sì", "No", "Non lo so (conta a pagamento)")) {
+    compose.onNodeWithText("Con «Sì» o «Non lo so» PampAI considera la chiave a pagamento.", substring = true).assertExists()
+    for (answer in listOf("Sì", "No", "Non lo so", "Annulla")) {
       compose.onNodeWithText(answer).assertExists()
     }
-    compose.onNodeWithText("Non lo so (conta a pagamento)").performClick()
+    compose.onNodeWithText("Non lo so").performClick()
     waitMain { vm.state.value.keys[ProviderId.GROQ]?.billing == AiKeyBilling.BillingAssumed }
   }
 

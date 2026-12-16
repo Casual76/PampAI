@@ -23,7 +23,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
@@ -50,7 +54,9 @@ import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.assist.transcribe.ModelApproval
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
-import dev.pampa.pampai.feature.assistant.usage.summary
+import dev.antigravity.fluidengine.ui.theme.FluidToneTileSize
+import dev.pampa.pampai.feature.assistant.R
+import dev.pampa.pampai.feature.assistant.usage.spendSummary
 
 private enum class AppActionKind { BLOCK, REVOKE, CLEAR_HISTORY, FORGET_MEMORIES, FORGET_APP }
 
@@ -175,9 +181,9 @@ internal fun AssistAppsScreen(
         FluidListGroup(glass = true) {
           FluidListRow(
             title = app.label,
-            subtitle = if (expanded) "${appSummaryLine(app)} · Tocca per chiudere" else "${appSummaryLine(app)} · Tocca per gestire",
-            meta = if (!app.installed) "non installata" else null,
-            leading = { AppIconGlyph(app.icon, app.label) },
+            subtitle = appSummaryLine(app),
+            meta = if (!app.installed) stringResource(R.string.assist_app_absent) else null,
+            leading = { AppIconGlyph(app.icon, app.label, FluidToneTileSize) },
             leadingTile = app.icon == null,
             tone = when (app.appConsent) {
               AiAssistConsentState.Allowed -> FluidTone.Primary
@@ -207,7 +213,7 @@ internal fun AssistAppsScreen(
             FluidToggleRow(
               title = "Blocca app",
               subtitle = if (app.appConsent == AiAssistConsentState.Denied) {
-                "Bloccata: ogni domanda viene rifiutata subito. Spegnerlo riporta l'app a «Da chiedere»."
+                stringResource(R.string.assist_app_blocked)
               } else {
                 "Impedisce subito all'app di usare Aria e ferma eventuali domande in corso."
               },
@@ -234,8 +240,7 @@ internal fun AssistAppsScreen(
               FluidListDivider()
               FluidToggleRow(
                 title = "Prezzo sconosciuto senza chiedere · ${TranscribeChoices.serviceName(approval.service)} · ${approval.model}",
-                subtitle = "Senza un tetto la spesa non ha limite. Questo mese · ${approval.monthly.summary()}. " +
-                  "Disattiva per chiedere di nuovo al prossimo lavoro con prezzo sconosciuto.",
+                subtitle = stringResource(R.string.assist_approval_detail, LocalResources.current.spendSummary(approval.monthly)),
                 checked = true,
                 onCheckedChange = { if (!it) onRevokeApproval(approval) },
               )
@@ -403,13 +408,13 @@ private fun ConsentChoiceChips(
 }
 
 @Composable
-internal fun AppIconGlyph(icon: ImageBitmap?, contentDescription: String) {
+internal fun AppIconGlyph(icon: ImageBitmap?, contentDescription: String, size: Dp = 34.dp) {
   if (icon != null) {
     Image(
       bitmap = icon,
       contentDescription = contentDescription,
       modifier = Modifier
-        .size(34.dp)
+        .size(size)
         .clip(ContinuousCornerShape(FluidRadius.Control)),
     )
   } else {
@@ -428,16 +433,17 @@ private fun consentLabel(state: AiAssistConsentState): String = when (state) {
   AiAssistConsentState.Denied -> "Nega"
 }
 
+@Composable
 private fun appSummaryLine(app: AssistAppItem): String = listOfNotNull(
   when (app.appConsent) {
-    AiAssistConsentState.Allowed -> "Consentita"
-    AiAssistConsentState.Denied -> "Bloccata"
-    AiAssistConsentState.NotAsked -> "Da chiedere"
+    AiAssistConsentState.Allowed -> stringResource(R.string.assist_app_allowed)
+    AiAssistConsentState.Denied -> stringResource(R.string.assist_app_denied)
+    AiAssistConsentState.NotAsked -> stringResource(R.string.assist_app_ask)
   },
-  app.historyCount.takeIf { it > 0 }?.let { if (it == 1) "1 voce" else "$it voci" },
+  app.historyCount.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.assist_app_entries, it, it) },
   when {
-    !app.memoryAvailable -> "memoria non disponibile"
-    !app.memoryProposalAllowed -> "ricordi bloccati"
+    !app.memoryAvailable -> stringResource(R.string.assist_app_no_memory)
+    !app.memoryProposalAllowed -> stringResource(R.string.assist_app_memory_blocked)
     else -> null
   },
 ).joinToString(" · ")

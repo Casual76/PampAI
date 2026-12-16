@@ -24,7 +24,12 @@ import dev.pampa.pampai.core.assistant.runtime.ExactModel
 import dev.pampa.pampai.feature.assistant.theme.BrandMark
 import dev.pampa.pampai.feature.assistant.theme.ModelMark
 import dev.pampa.pampai.feature.assistant.theme.brand
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import dev.pampa.pampai.feature.assistant.R
+import dev.pampa.pampai.feature.assistant.chat.modelName
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -62,7 +67,6 @@ import dev.pampa.pampai.feature.assistant.assist.USAGE_SPEND_CAP_WARNING_TAG
 import java.util.Locale
 
 private fun tokens(n: Int): String = if (n >= 1_000_000) String.format(Locale.getDefault(), "%.1fM", n / 1_000_000.0) else if (n >= 1000) String.format(Locale.getDefault(), "%.1fk", n / 1000.0) else n.toString()
-private fun cost(usd: Double): String = if (usd <= 0.0) "0 $" else String.format(Locale.getDefault(), "%.4f $", usd)
 
 /** Il free tier di Gemini: circa mille richieste al giorno sui modelli flash, senza header di limite. La soglia dell'avviso. */
 private const val GEMINI_FREE_DAILY = 1_000
@@ -146,6 +150,12 @@ internal fun UsageScreen(
   onOpenTranscription: () -> Unit = {},
   transcriptionTotal: TranscriptionSpend? = null,
 ) {
+  val resources = LocalResources.current
+  fun requests(count: Int) = resources.getQuantityString(R.plurals.usage_requests, count, count)
+  fun tokenCount(count: Int) = resources.getString(R.string.usage_tokens, tokens(count))
+  fun progress(used: Int, cap: Int, percent: Int) = resources.getString(R.string.usage_cap_progress, used, cap, percent)
+  fun blocked(used: Int, cap: Int) = resources.getString(R.string.usage_cap_blocked, used, cap)
+
   var confirmClear by remember { mutableStateOf(false) }
   var editCapDialog by remember { mutableStateOf(false) }
 
@@ -178,8 +188,9 @@ internal fun UsageScreen(
 
     item(key = "long-transcription") {
       FluidListGroup(glass = true) {
-        val amount = transcriptionTotal?.let { "Totale complessivo · ${it.summary()}. " }.orEmpty()
-        FluidListRow("Trascrizione lunga", "${amount}Spese e tetti per app e cartella. Fuori dal tetto giornaliero delle richieste.",
+        val detail = transcriptionTotal?.let { stringResource(R.string.ledger_summary, resources.spendSummary(it, total = true)) }
+          ?: stringResource(R.string.ledger_link)
+        FluidListRow(stringResource(R.string.ledger_title), detail,
           onClick = onOpenTranscription)
       }
     }
@@ -194,7 +205,7 @@ internal fun UsageScreen(
       is SpendCapStatus.Warning80 -> item(key = "cap-warning-80") {
         FluidInlineMessage(
           title = "Vicino al tetto giornaliero",
-          message = "Usati ${cap.used} tentativi su ${cap.cap} oggi (${cap.percent}%). Al 100% PampAI fermerà chat e domande dalle app prima di inviare richieste in rete.",
+          message = stringResource(R.string.usage_cap_warning, progress(cap.used, cap.cap, cap.percent)),
           tone = FluidTone.Warning,
           action = "Modifica tetto",
           onClick = { editCapDialog = true },
@@ -206,7 +217,7 @@ internal fun UsageScreen(
       is SpendCapStatus.Blocked100 -> item(key = "cap-blocked-100") {
         FluidInlineMessage(
           title = "Tetto giornaliero raggiunto",
-          message = "Raggiunti ${cap.used} tentativi su ${cap.cap} oggi (100%). Chat e domande dalle app sono ferme fino a domani o finché non alzi o togli il tetto.",
+          message = stringResource(R.string.usage_cap_stop, blocked(cap.used, cap.cap)),
           tone = FluidTone.Danger,
           action = "Alza o togli il tetto",
           onClick = { editCapDialog = true },
@@ -221,14 +232,14 @@ internal fun UsageScreen(
     item(key = "totals-card") {
       FluidCard(glass = true) {
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
-          Stat("Richieste", if (ready) summary.requests.toString() else "\u2014", Modifier.weight(1f))
+          Stat(pluralStringResource(R.plurals.usage_request_label, summary.requests), if (ready) summary.requests.toString() else "\u2014", Modifier.weight(1f))
           Stat("Token", if (ready) tokens(summary.tokens) else "\u2014", Modifier.weight(1f))
-          Stat("Speso", if (ready) cost(summary.paidUsd) else "\u2014", Modifier.weight(1f))
+          Stat("Speso", if (ready) resources.cost(summary.paidUsd) else "\u2014", Modifier.weight(1f))
         }
         if (ready && summary.costUsd > summary.paidUsd) {
           Spacer(Modifier.height(6.dp))
           Text(
-            "Con le stime a listino il totale sarebbe ${cost(summary.costUsd)}. Il costo effettivo dipende dalla chiave.",
+            stringResource(R.string.usage_list_estimate, resources.cost(summary.costUsd)),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
           )
@@ -245,9 +256,9 @@ internal fun UsageScreen(
         title = "Tetto giornaliero",
         detail = when (val cap = summary.spendCap) {
           SpendCapStatus.None -> "Nessun limite configurato"
-          is SpendCapStatus.Ok -> "${cap.used} / ${cap.cap} tentativi oggi (${cap.percent}%)"
-          is SpendCapStatus.Warning80 -> "${cap.used} / ${cap.cap} tentativi oggi (${cap.percent}%)"
-          is SpendCapStatus.Blocked100 -> "${cap.used} / ${cap.cap} tentativi oggi (100% · bloccato)"
+          is SpendCapStatus.Ok -> progress(cap.used, cap.cap, cap.percent)
+          is SpendCapStatus.Warning80 -> progress(cap.used, cap.cap, cap.percent)
+          is SpendCapStatus.Blocked100 -> blocked(cap.used, cap.cap)
         },
       )
     }
@@ -292,12 +303,9 @@ internal fun UsageScreen(
           summary.apps.forEachIndexed { index, app ->
             FluidListRow(
               title = app.label,
-              subtitle = "${app.requests} richieste · ${tokens(app.tokens)} token",
-              meta = when {
-                app.billedUsd > 0.0 -> cost(app.billedUsd)
-                app.costUsd > 0.0 -> "a listino ${cost(app.costUsd)}"
-                else -> "0 $"
-              },
+              subtitle = "${requests(app.requests)} · ${tokenCount(app.tokens)}",
+              meta = if (app.billedUsd <= 0.0 && app.costUsd > 0.0) resources.listPrice(app.costUsd)
+                else resources.cost(app.billedUsd),
             )
             if (index < summary.apps.lastIndex) FluidListDivider()
           }
@@ -309,7 +317,8 @@ internal fun UsageScreen(
       item(key = "rate-limited") {
         FluidInlineMessage(
           title = "Limiti raggiunti",
-          message = "${summary.rateLimited} richieste rifiutate per limite (429) nel periodo: Aria passa al servizio dopo, ma conviene distanziare le domande o aggiungere una chiave.",
+          message = stringResource(R.string.usage_refused_advice,
+            pluralStringResource(R.plurals.usage_refused, summary.rateLimited, summary.rateLimited)),
           tone = FluidTone.Warning,
         )
       }
@@ -318,7 +327,7 @@ internal fun UsageScreen(
       item(key = "gemini-warning") {
         FluidInlineMessage(
           title = "Gemini vicino al tetto giornaliero",
-          message = "${summary.geminiToday} richieste oggi: il piano gratuito ne concede circa $GEMINI_FREE_DAILY al giorno.",
+          message = stringResource(R.string.usage_gemini_today, requests(summary.geminiToday), GEMINI_FREE_DAILY),
           tone = FluidTone.Warning,
         )
       }
@@ -339,15 +348,18 @@ internal fun UsageScreen(
           FluidSectionHeader(
             title = provider.provider.label,
             detail = listOfNotNull(
-              "${provider.requests} richieste",
-              "${tokens(provider.tokens)} token",
+              requests(provider.requests),
+              tokenCount(provider.tokens),
               when {
-                provider.billed -> cost(provider.costUsd)
+                provider.billed -> resources.cost(provider.costUsd)
                 provider.models.any { it.kind == "CORRECT" } -> "Vedi importi per modello"
-                else -> "A listino ${cost(provider.costUsd)}"
+                else -> resources.listPrice(provider.costUsd)
               },
               provider.rateLimited.takeIf { it > 0 }?.let { "$it × 429" },
-              provider.remainingRequests?.let { "restano $it richieste" + (provider.remainingTokens?.let { t -> ", ${tokens(t)} token" } ?: "") },
+              provider.remainingRequests?.let {
+                resources.getQuantityString(R.plurals.usage_remaining, it, it) +
+                  provider.remainingTokens?.let { t -> ", ${tokenCount(t)}" }.orEmpty()
+              },
             ).joinToString(" · "),
           )
         }
@@ -355,21 +367,22 @@ internal fun UsageScreen(
       item(key = "provider-g-${provider.provider.id}") {
         FluidListGroup(glass = true) {
           provider.models.forEachIndexed { index, model ->
+            val identity = ExactModel(provider.provider, model.model)
             FluidListRow(
-              title = model.model,
+              title = modelName(identity, emptyMap()),
               leadingTile = false,
-              leading = { ModelMark(ExactModel(provider.provider, model.model)) },
+              leading = { ModelMark(identity) },
               subtitle = listOfNotNull(
                 usageKindLabel(model.kind),
-                "${model.requests} richieste",
-                "${tokens(model.tokens)} token",
+                requests(model.requests),
+                tokenCount(model.tokens),
                 model.audioSeconds.takeIf { it > 0 }?.let { "${it.toInt()} s audio" },
-                model.errors.takeIf { it > 0 }?.let { "$it errori" },
+                model.errors.takeIf { it > 0 }?.let { resources.getQuantityString(R.plurals.usage_errors, it, it) },
               ).joinToString(" · "),
               meta = when {
                 model.kind == "CORRECT" && model.costUsd == 0.0 -> "Nessun addebito comunicato"
-                provider.billed || model.kind == "CORRECT" -> cost(model.costUsd)
-                else -> "a listino ${cost(model.costUsd)}"
+                provider.billed || model.kind == "CORRECT" -> resources.cost(model.costUsd)
+                else -> resources.listPrice(model.costUsd)
               },
             )
             if (index < provider.models.lastIndex) FluidListDivider()

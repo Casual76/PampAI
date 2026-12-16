@@ -14,6 +14,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import dev.pampa.pampai.feature.assistant.R
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.Modifier
@@ -113,6 +115,7 @@ fun SettingsRoute(
   val state by viewModel.state.collectAsStateWithLifecycle()
   val page = SettingsPage.fromSection(section)
   val brands = rememberAriaAiBrands()
+  val strings = if (page == SettingsPage.KEYS) ariaKeyStrings() else AriaAiStrings
   val hubChat = if (page.showsCurrentModel) chat.state.collectAsStateWithLifecycle().value else null
   val currentModel = hubChat?.let { modelSummary(state, it) }
   val currentBrand = hubChat?.takeIf { state.verified.isNotEmpty() }?.let {
@@ -126,7 +129,7 @@ fun SettingsRoute(
       if (page == SettingsPage.OVERVIEW) item(key = "models-current") {
         ModelOverview(state, chat, onOpenSection)
       }
-      assistantSettingsItems(viewModel, state, onOpenConsent, page, brands = brands)
+      assistantSettingsItems(viewModel, state, onOpenConsent, page, brands, strings, onOpenSection)
       if ((page == SettingsPage.MODELS && state.verified.isEmpty()) ||
         (page == SettingsPage.SERVICES && state.verified.size < 2)) {
         item { FluidListGroup(glass = true) {
@@ -183,10 +186,16 @@ internal fun SettingsPageContent(
       else -> onOpenSection(key)
     }
   }
+  val defaultsDetail = if (page == SettingsPage.TRANSCRIPTION) stringResource(R.string.stt_defaults) else null
   val links = androidx.compose.runtime.remember(
+    defaultsDetail,
     currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified,
     onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null,
-  ) { settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand) }
+  ) {
+    val directory = settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand)
+    if (defaultsDetail == null) directory
+    else directory + ("predefiniti" to directory.getValue("predefiniti").copy(summary = defaultsDetail))
+  }
   FluidScreen(
     ambient = FluidAmbient(tone = FluidHeroTone.Primary),
     title = page.title, onBack = onBack, listState = list, extraBottomPadding = bottomInset, itemSpacing = 12.dp,

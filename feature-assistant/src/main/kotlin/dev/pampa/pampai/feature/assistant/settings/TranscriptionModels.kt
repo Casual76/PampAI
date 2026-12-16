@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyCost
 import dev.antigravity.fluidengine.ai.keys.KeyState
@@ -15,6 +16,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.TranscriptionModels
 import dev.antigravity.fluidengine.ai.provider.TranscriptionTiming
 import dev.antigravity.fluidengine.aiui.settings.FluidAiBrands
+import dev.antigravity.fluidengine.aiui.settings.FluidModelWords
 import dev.antigravity.fluidengine.aiui.settings.FluidModelPickRequest
 import dev.antigravity.fluidengine.aiui.settings.FluidModelPickerPortal
 import dev.antigravity.fluidengine.aiui.settings.FluidProviderOrderList
@@ -25,72 +27,96 @@ import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.assist.transcribe.BillingSelection
+import dev.pampa.pampai.feature.assistant.R
+import dev.pampa.pampai.feature.assistant.theme.BrandMark
+import dev.pampa.pampai.feature.assistant.theme.brand
 import kotlinx.coroutines.launch
 
 internal fun LazyListScope.transcriptionItems(
   state: AssistantSettingsUiState,
   viewModel: AssistantSettingsViewModel,
   brands: FluidAiBrands,
+  onOpenSection: (String) -> Unit,
 ) {
   val order = (state.settings.sttOrder + ProviderId.transcriptionOrder).distinct()
   item(key = "transcription-header") {
-    FluidSectionHeader("Ordine dei servizi", detail = "La dettatura e le trascrizioni lunghe usano lo stesso ordine e gli stessi modelli.")
+    FluidSectionHeader(stringResource(R.string.stt_order), detail = stringResource(R.string.stt_order_detail))
   }
-  if (state.verified.isNotEmpty()) item(key = "transcription-order") {
-    FluidProviderOrderList(order, state.verified, { viewModel.setSttOrder(it) },
-      strings = AriaAiStrings, glass = true, brands = brands)
+  val verified = state.verified
+  if (verified.isNotEmpty()) item(key = "transcription-order") {
+    val only = verified.singleOrNull()
+    if (only != null) {
+      FluidListGroup(glass = true) {
+        FluidListRow(only.label, AriaAiStrings.orderFirst, leadingTile = false, leading = { BrandMark(only.brand) })
+      }
+    } else {
+      FluidProviderOrderList(order, verified, { viewModel.setSttOrder(it) },
+        strings = AriaAiStrings, glass = true, brands = brands)
+    }
   }
   item(key = "transcription-models") {
-    FluidSectionHeader("Modelli di trascrizione", detail = if (state.settings.modelStyle.freeOnly)
-      "«Solo modelli gratuiti» è attivo. Puoi cambiarlo in «Modelli predefiniti»."
-    else "Per avere i tempi di ogni parola scegli un modello che li offre.")
+    FluidSectionHeader(stringResource(R.string.stt_models), detail = stringResource(
+      if (state.settings.modelStyle.freeOnly) R.string.stt_free_only else R.string.stt_timing_hint))
   }
   order.forEach { id ->
-    item(key = "transcription-model-${id.id}") { ServiceModel(id, state, viewModel, brands) }
+    item(key = "transcription-model-${id.id}") { ServiceModel(id, state, viewModel, brands, onOpenSection) }
   }
 }
 
+@Composable
 private fun ModelInfo.timingLabel() = when (timing) {
-  TranscriptionTiming.WORD -> "Tempi per parola"
-  TranscriptionTiming.SEGMENT -> "Tempi per segmento"
-  TranscriptionTiming.NONE -> "Senza tempi"
+  TranscriptionTiming.WORD -> stringResource(R.string.stt_word)
+  TranscriptionTiming.SEGMENT -> stringResource(R.string.stt_segment)
+  TranscriptionTiming.NONE -> stringResource(R.string.stt_no_timing)
 }
 
 @Composable
 private fun ServiceModel(
   id: ProviderId, state: AssistantSettingsUiState, viewModel: AssistantSettingsViewModel, brands: FluidAiBrands,
+  onOpenSection: (String) -> Unit,
 ) {
   val catalogue = state.catalogues[id]
   val billing = state.keys[id]?.billing ?: AiKeyBilling.Unknown
   val options = TranscriptionModels.selectable(id, state.settings, billing, catalogue)
   val selected = TranscriptionModels.select(id, state.settings, billing, catalogue)
-  val model = options.firstOrNull { it.id == selected }
+  // Con il filtro attivo il modello in attesa di fatturazione è scelto, ma non ancora selezionabile.
+  val model = catalogue?.stt?.firstOrNull { it.id == selected }
   val verified = id in state.verified
   val choose = verified && options.isNotEmpty()
-  val detail = when {
-    !verified -> "Verifica la chiave in «Chiavi e privacy»."
-    catalogue == null || catalogue.sttRetryAtMillis != null -> "Catalogo non disponibile"
-    catalogue.stt.isEmpty() -> "Nessun modello di trascrizione disponibile"
-    !choose && AiKeyBilling.applies(id) && billing == AiKeyBilling.Unknown ->
-      "Indica la fatturazione in «Chiavi e privacy»."
-    !choose -> "Nessun modello gratuito disponibile"
-    model == null -> "Scegli un modello"
-    else -> {
-      val price = when (TranscriptionModels.cost(id, billing, model.id, catalogue)) {
-        AiKeyCost.Ask -> "Fatturazione da indicare"
-        AiKeyCost.Free -> "Gratuito"
-        AiKeyCost.Paid -> if (id == ProviderId.OPENROUTER) "Prezzo al minuto sconosciuto" else "A pagamento"
-        AiKeyCost.Unavailable -> "Non disponibile"
-      }
-      "${model.displayName} · ${model.timingLabel()} · $price"
+  val needsBilling = !choose && AiKeyBilling.applies(id) && billing == AiKeyBilling.Unknown
+  val hint = when {
+    !verified -> R.string.stt_verify
+    catalogue == null || catalogue.sttRetryAtMillis != null -> R.string.stt_no_catalogue
+    catalogue.stt.isEmpty() -> R.string.stt_no_models
+    needsBilling -> R.string.stt_indicate_billing
+    !choose -> R.string.stt_no_free
+    model == null -> R.string.stt_choose
+    else -> null
+  }
+  val name = model?.let { FluidModelWords.name(id, it.id, catalogue, AriaAiStrings) }
+  val detail = if (hint != null) {
+    listOfNotNull(name, stringResource(hint)).joinToString(" · ")
+  } else {
+    val current = requireNotNull(model)
+    val price = when (TranscriptionModels.cost(id, billing, current.id, catalogue)) {
+      AiKeyCost.Ask -> R.string.stt_billing_missing
+      AiKeyCost.Free -> R.string.stt_free
+      AiKeyCost.Paid -> if (id == ProviderId.OPENROUTER) R.string.stt_price_unknown else R.string.stt_paid
+      AiKeyCost.Unavailable -> R.string.stt_unavailable
     }
+    "$name · ${current.timingLabel()} · ${stringResource(price)}"
   }
   var open by remember { mutableStateOf(false) }
   FluidListGroup(glass = true) {
-    FluidListRow("Modello di ${id.label}", detail, onClick = if (choose) ({ open = true }) else null)
+    FluidListRow(stringResource(R.string.stt_model, id.label), detail, onClick = when {
+      choose -> { { open = true } }
+      hint == R.string.stt_verify || hint == R.string.stt_indicate_billing -> { { onOpenSection("chiavi") } }
+      hint == R.string.stt_no_free -> { { onOpenSection("predefiniti") } }
+      else -> null
+    })
     if (verified && !choose) {
       FluidListDivider()
-      FluidListRow("Aggiorna il catalogo di ${id.label}", "Cerca modelli di trascrizione", onClick = { viewModel.refreshCatalogue(id) })
+      FluidListRow(stringResource(R.string.stt_refresh, id.label), stringResource(R.string.stt_search), onClick = { viewModel.refreshCatalogue(id) })
     }
   }
   if (catalogue != null && choose) {
@@ -109,20 +135,20 @@ internal fun LazyListScope.billingItems(state: AssistantSettingsUiState, viewMod
   val keys = state.keys.filter { (id, key) -> key.present && AiKeyBilling.applies(id) }
   if (keys.isEmpty()) return
   item(key = "billing-header") {
-    FluidSectionHeader("Fatturazione delle chiavi", detail =
-      "Per le trascrizioni lunghe «Sì» e «Non lo so» contano a pagamento. Con «Solo modelli gratuiti» PampAI salta queste chiavi.")
+    FluidSectionHeader(stringResource(R.string.billing_title), detail = stringResource(R.string.billing_detail))
   }
   keys.forEach { (id, key) ->
     item(key = "billing-${id.id}") { BillingRow(id, key, viewModel) }
   }
 }
 
-private fun AiKeyBilling.answer() = when (this) {
-  AiKeyBilling.Unknown -> "Non detto"
-  AiKeyBilling.Billing -> "Sì"
-  AiKeyBilling.Free -> "No"
-  AiKeyBilling.BillingAssumed -> "Non lo so (conta a pagamento)"
-}
+@Composable
+private fun AiKeyBilling.answer() = stringResource(when (this) {
+  AiKeyBilling.Unknown -> R.string.billing_missing
+  AiKeyBilling.Billing -> R.string.billing_yes
+  AiKeyBilling.Free -> R.string.billing_no
+  AiKeyBilling.BillingAssumed -> R.string.billing_unsure
+})
 
 @Composable
 private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettingsViewModel) {
@@ -130,8 +156,8 @@ private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettin
   var shown by remember { mutableStateOf<BillingSelection?>(null) }
   var failed by remember { mutableStateOf(false) }
   FluidListGroup(glass = true) {
-    FluidListRow("Fatturazione di ${id.label}",
-      if (failed) "La chiave è cambiata o la scelta non è stata salvata. Riprova." else key.billing.answer(),
+    FluidListRow(stringResource(R.string.billing_service, id.label),
+      if (failed) stringResource(R.string.billing_failed) else key.billing.answer(),
       onClick = {
         scope.launch {
           shown = runCatching { viewModel.billingFor(id) }.getOrNull()
@@ -141,15 +167,15 @@ private fun BillingRow(id: ProviderId, key: KeyState, viewModel: AssistantSettin
   }
   shown?.let { current ->
     FluidAlert(
-      title = "Questa chiave di ${id.label} ha la fatturazione attiva?",
-      message = "Se rispondi «No», PampAI usa il livello gratuito fino al limite del servizio.",
+      title = stringResource(R.string.billing_question, id.label),
+      message = stringResource(R.string.billing_explanation),
       onDismissRequest = { shown = null },
       actions = listOf(AiKeyBilling.Billing, AiKeyBilling.Free, AiKeyBilling.BillingAssumed).map { answer ->
         FluidAlertAction(answer.answer(), {
           shown = null
           scope.launch { failed = !runCatching { viewModel.setBilling(current, answer) }.getOrDefault(false) }
-        })
-      } + FluidAlertAction("Annulla", { shown = null }),
+        }, FluidAlertAction.Emphasis.Preferred)
+      } + FluidAlertAction(stringResource(R.string.billing_cancel), { shown = null }, FluidAlertAction.Emphasis.Normal),
     )
   }
 }
