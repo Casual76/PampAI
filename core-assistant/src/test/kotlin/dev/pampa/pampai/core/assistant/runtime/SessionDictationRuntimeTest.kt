@@ -153,7 +153,8 @@ class SessionDictationRuntimeTest {
     val silent = CompletableDeferred<Unit>()
     runtime.startDictation(onResult = { error("niente testo") }, onNoSpeech = { silent.complete(Unit) })
     silent.awaitShort()
-    assertEquals(AssistantState.Idle, runtime.state.value)
+    // Il callback precede la pubblicazione, come verifica noSpeechAndFailureRunBeforeIdle.
+    awaitState { it == AssistantState.Idle }
   }
 
   @Test fun failureGoesToCallbackWithItsKind() {
@@ -161,7 +162,7 @@ class SessionDictationRuntimeTest {
     val failed = CompletableDeferred<AssistantFailure>()
     runtime.startDictation(onResult = { error("niente testo") }, onFailure = { failed.complete(it) })
     assertEquals(FailureKind.NETWORK, failed.awaitShort().kind)
-    assertEquals(AssistantState.Idle, runtime.state.value)
+    awaitState { it == AssistantState.Idle }
   }
 
   @Test fun listeningStateIsMirroredFromStt() {

@@ -105,8 +105,16 @@ class AssistRevocationCoordinator internal constructor(
   private fun retire(pkg: String) {
     val p = parts(pkg) ?: return
     synchronized(p.jobs) {
-      p.db().modelApprovals().deleteFor(pkg)
-      p.host.sweep()
+      val db = p.db()
+      try {
+        p.host.sweep()
+      } finally {
+        // Gli importi e i tetti continuano a proteggere l'app anche dopo un nuovo consenso.
+        db.runInTransaction {
+          db.modelApprovals().deleteFor(pkg)
+          db.transcribeJobs().clearLabels(pkg)
+        }
+      }
       p.reconcile()
       check(p.jobs.all().none { it.packageName == pkg && !it.released })
     }

@@ -65,7 +65,7 @@ class AboutViewModel @Inject constructor(updater: AppUpdater, @ApplicationContex
 /** Routes contain no chat state; leaving a page never changes or submits the draft. */
 internal enum class SettingsPage(val title: String) {
   HUB("Impostazioni"), AI("Stato di Aria"), KEYS("Chiavi e privacy"), OVERVIEW("Modelli"),
-  MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Attività recente"), VOICE("Voce e assistente"),
+  TRANSCRIPTION("Trascrizione"), MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Attività recente"), VOICE("Voce e assistente"),
   ACTIONS("App e azioni"), PERMISSIONS("Permessi"), TRUSTED("Azioni fidate"),
   APPS("App collegate"), APPEARANCE("Aspetto"), ABOUT("Informazioni");
   companion object {
@@ -74,6 +74,7 @@ internal enum class SettingsPage(val title: String) {
       "chiavi" -> KEYS
       "ordine", "servizi" -> SERVICES
       "modelli" -> OVERVIEW
+      "trascrizione" -> TRANSCRIPTION
       "predefiniti" -> MODELS
       "riserva", "preferenze" -> POLICY
       "voce", "assistente" -> VOICE
@@ -209,10 +210,11 @@ internal fun SettingsPageContent(
       when (page) {
         SettingsPage.OVERVIEW -> {
           if (state?.verified?.isEmpty() != true) {
-            settingsGroup("Configurazione", links, open, "predefiniti", "servizi", "chiavi")
-          }
+            settingsGroup("Configurazione", links, open, "predefiniti", "trascrizione", "servizi", "chiavi")
+          } else settingsGroup("Configurazione", links, open, "trascrizione", "chiavi")
           settingsGroup("Utilizzo", links, open, "preferenze", "consumi")
         }
+        SettingsPage.TRANSCRIPTION -> settingsGroup(null, links, open, "chiavi", "predefiniti")
         SettingsPage.AI -> settingsGroup(null, links, open, "chiavi", "modelli")
         SettingsPage.ACTIONS -> settingsGroup("Accessi", links, open, "permessi", "fidate", "app", "consensi")
         SettingsPage.PERMISSIONS -> settingsGroup("Microfono", links, open, "voce")

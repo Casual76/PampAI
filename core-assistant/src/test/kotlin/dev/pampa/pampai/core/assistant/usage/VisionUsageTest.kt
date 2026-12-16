@@ -15,6 +15,7 @@ class VisionUsageTest {
     override suspend fun insert(entity: UsageEventEntity): Long { rows += entity; return rows.size.toLong() }
     override fun observeSince(fromMillis: Long) = flowOf(rows.toList())
     override suspend fun countSince(fromMillis: Long, provider: String) = rows.count { it.provider == provider }
+    override fun correctionCost(pkg: String) = rows.filter { it.callerApp == pkg && it.kind == "CORRECT" }.sumOf { it.costUsd ?: 0.0 }
     override suspend fun deleteAll() { rows.clear() }
     override suspend fun prune(beforeMillis: Long) {}
   }

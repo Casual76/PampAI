@@ -163,6 +163,11 @@ class PampaiTranscribeJobs(
 
   internal var billingTarget: (AiAssistTranscribeJob) -> BillingTarget? = { null }
 
+  /** Solo uno zero esplicito esclude il rischio di addebito, anche dopo un riavvio. */
+  internal fun uncertainPieceIsFree(job: AiAssistTranscribeJob): Boolean =
+    database().transcribeSpend().lastUncertain(job.packageName, job.jobId, job.createdAt, job.chunks.size)
+      ?.chargedMicros == 0L
+
   internal fun savedTarget(j: AiAssistTranscribeJob) =
     database().transcribeJobs().get(j.packageName, j.jobId)?.let { TranscribeJobCodec.billing(it.body) }
 
@@ -227,7 +232,9 @@ class PampaiTranscribeJobs(
       previous?.attempt?.let { a ->
         // Un tentativo rimasto aperto senza saldo: mai partito vale zero, partito resta incerto (conta come speso).
         d.transcribeSpend().get(a.attemptId)?.takeIf { it.outcome == RESERVED || it.outcome == DISPATCHED }?.let { row ->
-          d.transcribeSpend().upsert(row.copy(outcome = if (row.outcome == RESERVED) NOT_DISPATCHED else UNCERTAIN, chargedMicros = if (row.outcome == RESERVED) 0 else null, settledAtMillis = clock()))
+          val closed = if (row.outcome == RESERVED) row.copy(outcome = NOT_DISPATCHED, chargedMicros = 0)
+          else row.uncertain(a)
+          d.transcribeSpend().upsert(closed.copy(settledAtMillis = clock()))
         }
       }
       recent.remove(packageName to jobId)
@@ -279,9 +286,8 @@ class PampaiTranscribeJobs(
         val cap = job.request?.budget?.maxMicros
         fun exceeds(limit: Long?, used: Long) = limit != null && (a.reservedMicros == 0L || a.reservedMicros > limit - used)
         // Se una spesa passata non ha neppure una tariffa per stimarla, il residuo non è dimostrabile.
-        fun unpriced(row: TranscribeSpendEntity) = row.outcome == CHARGED && row.chargedMicros == null && row.reservedMicros == 0L
         if (exceeds(appCap, appUsed) || exceeds(folderCap, folderUsed) || exceeds(cap, job.receipt.spentMicros) ||
-          appCap != null && rows.any(::unpriced) || folderCap != null && folderRows.any(::unpriced)) {
+          appCap != null && rows.any { it.unpriced() } || folderCap != null && folderRows.any { it.unpriced() }) {
           outcome = AiAssistAdmission.Refused("budget")
           return@runInTransaction
         }
@@ -301,7 +307,7 @@ class PampaiTranscribeJobs(
   /**
    * La spesa della trascrizione per l'app ([key] null) o per una sua cartella: i pezzi pagati (costo attestato o
    * stimato) e quelli incerti; le prenotazioni aperte no (le conta l'engine nel resto del lavoro). Il tetto e' quello di
-   * `assist_transcribe_caps` (le pagine per sceglierlo arrivano con F12.pampai.5b).
+   * `assist_transcribe_caps`.
    */
   fun budget(packageName: String, key: String?): AiAssistBudgetStatus {
     val d = database()
@@ -309,6 +315,11 @@ class PampaiTranscribeJobs(
     val cap = d.transcribeCaps().get(packageName, key ?: "")?.capMicros
     return AiAssistBudgetStatus(rows.sumOf(::spent), cap, CURRENCY)
   }
+
+  // Solo la tariffa fissata alla partenza prova la gratuità. Una prenotazione nulla
+  // da sola può anche indicare un prezzo sconosciuto.
+  private fun TranscribeSpendEntity.uncertain(attempt: AiAssistTranscribeAttempt) =
+    copy(outcome = UNCERTAIN, chargedMicros = 0L.takeIf { attempt.service.isFree() })
 
   private fun settle(
     d: PampaiDatabase,
@@ -329,10 +340,10 @@ class PampaiTranscribeJobs(
         row.copy(outcome = CHARGED, chargedMicros = added.takeIf { known },
           tariffSample = proof?.success == true)
       }
-      SETTLED_MAYBE -> row.copy(outcome = UNCERTAIN, chargedMicros = null)
+      SETTLED_MAYBE -> row.uncertain(before)
       // Un tentativo chiuso senza saldo: mai partito vale zero, partito resta incerto.
       else -> if (row.outcome == RESERVED && !before.dispatched) row.copy(outcome = NOT_DISPATCHED, chargedMicros = 0)
-      else row.copy(outcome = UNCERTAIN, chargedMicros = null)
+      else row.uncertain(before)
     }
     d.transcribeSpend().upsert(closed.copy(settledAtMillis = now))
   }
@@ -341,6 +352,8 @@ class PampaiTranscribeJobs(
     attemptId = a.attemptId,
     packageName = job.packageName,
     folderKey = job.request?.budget?.key,
+    jobCreatedAtMillis = job.createdAt,
+    jobDurationMillis = job.durationMillis,
     jobId = job.jobId,
     service = a.service.service,
     model = a.service.model,
@@ -378,6 +391,8 @@ class PampaiTranscribeJobs(
     body = TranscribeJobCodec.encode(job.copy(
       chunks = job.chunks.map { it.copy(text = it.text?.let { "" }) }, segments = emptyList()), billing),
     segmentCount = job.segments.size,
+    folderLabel = job.request?.budget?.label?.takeIf { job.request?.budget?.key != null && it.isNotBlank() },
+    durationMillis = job.durationMillis,
   )
 
   internal companion object {

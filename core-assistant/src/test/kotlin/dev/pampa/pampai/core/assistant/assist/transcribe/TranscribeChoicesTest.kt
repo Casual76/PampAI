@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
+import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -332,6 +333,103 @@ class TranscribeChoicesTest {
     assertEquals(1, kit.publications)
     kit.cancel(id)
     assertEquals(0, notices())
+  }
+
+  @Test fun ledgerReopensDismissedDecision() = runBlocking {
+    allowNotices()
+    kit.observed(kit.mistral, 600)
+    paidUnknown()
+    kit.mistral.handler = { _, _ -> throw AiError.Network("rete di prova") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS)
+    kit.drive()
+    assertEquals(1, notices())
+    app.getSystemService(NotificationManager::class.java)!!.cancelAll()
+    kit.restart()
+    kit.events.reconcile()
+    assertEquals(0, notices())
+    val settings = TranscriptionSettings({ kit.db }, { kit.parts }, { "Pampa Notes" })
+    val entry = settings.read().single { it.pkg == NOTES }.folders.single().jobs.single()
+    val address = requireNotNull(entry.choice)
+    val choices = TranscribeChoices({ kit.parts }, { "Pampa Notes" })
+    val sheet = requireNotNull(choices.sheet(address))
+    assertEquals("uncertain_spend", sheet.reason)
+    assertTrue(choices.answer(sheet, "skip"))
+    assertNull(choices.sheet(address))
+  }
+
+  @Test fun ledgerRespectsWhereToAnswer() = runBlocking {
+    val settings = TranscriptionSettings({ kit.db }, { kit.parts }, { "Pampa Notes" })
+    paidUnknown()
+    val first = AiAssistDictation.newOpId()
+    kit.transcribe(first, extra = SEGMENTS, choices = "app")
+    val price = settings.read().single().folders.single().jobs.single()
+    assertEquals("price_confirm", price.reason)
+    assertNotNull(price.choice)
+    kit.cancel(first)
+    kit.observed(kit.mistral, 600)
+    kit.mistral.handler = { _, _ -> throw AiError.Network("rete di prova") }
+    kit.transcribe(extra = SEGMENTS, choices = "app")
+    kit.drive()
+    val jobs = settings.read().single { it.pkg == NOTES }.folders.single().jobs
+    assertNull(jobs.single { it.reason == "uncertain_spend" }.choice)
+  }
+
+  @Test fun paidFailureWarnsOfDoubleCharge() = runBlocking {
+    allowNotices()
+    paidUnknown()
+    kit.observed(kit.mistral, 600)
+    kit.mistral.handler = { _, _ -> throw AiError.Network("rete di prova") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS)
+    kit.drive()
+    val address = requireNotNull(ChoiceAddress.of(kit.jobs.get(NOTES, id)!!))
+    val sheet = TranscribeChoices({ kit.parts }, { "Pampa Notes" }).sheet(address)!!
+    assertTrue(sheet.message.contains("pagare due volte"))
+    val notice = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.single()
+    assertEquals(sheet.message, notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString())
+  }
+
+  @Test fun freeFailureDoesNotWarnOfDoubleCharge() = runBlocking {
+    allowNotices()
+    kit.groq.handler = { _, _ -> throw AiError.Server(503, "occupato") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive()
+    val address = requireNotNull(ChoiceAddress.of(kit.jobs.get(NOTES, id)!!))
+    val sheet = TranscribeChoices({ kit.parts }, { "Pampa Notes" }).sheet(address)!!
+    assertTrue(sheet.message.contains("gratuito"))
+    val settings = TranscriptionSettings({ kit.db }, { kit.parts }, { "Pampa Notes" })
+    val entry = settings.read().single().folders.single().jobs.single()
+    assertTrue(entry.freePiece)
+    assertFalse(entry.spend.unknown)
+    val notice = shadowOf(app.getSystemService(NotificationManager::class.java)).allNotifications.single()
+    assertFalse(notice.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("addebit"))
+  }
+
+  @Test fun higherAppCapDoesNotRepeatFolderAlert() = runBlocking {
+    allowNotices()
+    paidUnknown()
+    kit.observed(kit.mistral, 600)
+    val settings = TranscriptionSettings({ kit.db }, { kit.parts }, { "Pampa Notes" })
+    settings.setCap(NOTES, null, 20_000)
+    settings.setCap(NOTES, "corso", 10)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = SEGMENTS, budget = """"key":"corso","currency":"USD"""")
+    kit.drive()
+    assertEquals("budget", kit.jobs.get(NOTES, id)?.reason)
+    assertEquals(1, kit.publications)
+    kit.scheduled.clear()
+    settings.setCap(NOTES, "altra", 1)
+    settings.setCap(NOTES, "altra", 2)
+    assertTrue(kit.scheduled.isEmpty())
+    settings.setCap(NOTES, null, 30_000)
+    kit.drive()
+    assertEquals(1, kit.publications)
+    assertTrue(kit.mistral.calls.isEmpty())
+    settings.setCap(NOTES, "corso", 25_000)
+    kit.drive()
+    kit.assertDone(id)
   }
 
   @Test fun dismissedChoiceStaysDismissed() {

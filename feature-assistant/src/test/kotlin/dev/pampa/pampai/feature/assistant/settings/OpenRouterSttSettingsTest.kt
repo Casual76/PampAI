@@ -1,6 +1,7 @@
 package dev.pampa.pampai.feature.assistant.settings
 
 import android.os.Looper
+import dev.antigravity.fluidengine.ai.keys.VerifyResult
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -12,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -40,7 +42,10 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.feature.assistant.theme.rememberAriaAiBrands
+import io.mockk.coEvery
 import io.mockk.coVerify
+import dev.pampa.pampai.core.assistant.assist.transcribe.BillingSelection
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionBilling
 import io.mockk.every
 import io.mockk.mockk
 import java.io.File
@@ -130,12 +135,22 @@ class OpenRouterSttSettingsTest {
 
   @After fun tearDown() = scope.cancel()
 
-  private fun viewModel(): AssistantSettingsViewModel {
+  private fun viewModel(roomFails: Boolean = false): AssistantSettingsViewModel {
     val pampai = mockk<PampaiSettingsStore>(relaxed = true)
     every { pampai.settings } returns MutableStateFlow(PampaiSettings())
     val engine = mockk<EngineSettingsStore>(relaxed = true)
     every { engine.settings } returns MutableStateFlow(EngineSettings())
-    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(), mockk(relaxed = true), engine)
+    val billing = mockk<TranscriptionBilling>()
+    coEvery { billing.current(any()) } answers {
+      check(!roomFails)
+      BillingSelection(firstArg(), AiKeyBilling.Unknown, 1)
+    }
+    coEvery { billing.set(any(), any()) } coAnswers {
+      val id = firstArg<BillingSelection>().provider
+      keys.setBilling(id, secondArg(), keys.fingerprint(id)!!)
+    }
+    return AssistantSettingsViewModel(settings, keys, verifier, catalogs, AiDiagnosticsLog(), pampai, RegistryHolder(),
+      mockk(relaxed = true), engine, billing = billing)
   }
 
   private fun waitMain(condition: () -> Boolean) = compose.waitUntil(30_000) {
@@ -144,7 +159,7 @@ class OpenRouterSttSettingsTest {
     condition()
   }
 
-  private fun mountModels(vm: AssistantSettingsViewModel) {
+  private fun mountModels(vm: AssistantSettingsViewModel, page: SettingsPage = SettingsPage.MODELS) {
     compose.setContent {
       PampaiTheme(EngineSettings()) {
         val host = rememberFluidGlassModalHostState()
@@ -152,8 +167,8 @@ class OpenRouterSttSettingsTest {
         val brands = rememberAriaAiBrands()
         CompositionLocalProvider(LocalFluidGlassModalHostState provides host) {
           Box(Modifier.fillMaxSize()) {
-            LazyColumn(Modifier.fillMaxSize()) {
-              assistantSettingsItems(vm, state, onOpenConsent = {}, page = SettingsPage.MODELS, brands = brands)
+            SettingsPageContent(page, onBack = {}, onOpenSection = {}, onOpenUsage = {}, state = state) {
+              assistantSettingsItems(vm, state, onOpenConsent = {}, page = page, brands = brands)
             }
             FluidGlassModalHost(state = host, backdrop = null)
           }
@@ -162,6 +177,69 @@ class OpenRouterSttSettingsTest {
     }
     waitMain { vm.state.value.verified.isNotEmpty() && vm.state.value.catalogues.isNotEmpty() }
     compose.waitForIdle()
+  }
+
+  @Test fun verifySurvivesBillingStoreFailure() = runBlocking {
+    coEvery { verifier.verify(ProviderId.GROQ) } returns VerifyResult.Invalid
+    assertEquals(VerifyResult.Invalid, viewModel(roomFails = true).saveAndVerify(ProviderId.GROQ, "prova-nuova"))
+    coVerify(exactly = 1) { verifier.verify(ProviderId.GROQ) }
+  }
+
+  @Test @Config(qualifiers = "it-rIT-w1280dp-h960dp-land-xhdpi")
+  fun transcriptionOnTablet() = transcriptionOrdersAndFiltersModels()
+
+  @Test fun transcriptionOrdersAndFiltersModels() {
+    runBlocking {
+      keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      keys.markVerified(ProviderId.GROQ, 1)
+      keys.setBilling(ProviderId.GROQ, AiKeyBilling.Free, keys.fingerprint(ProviderId.GROQ)!!)
+      catalogs.save(ProviderId.GROQ, groqCatalogue)
+      catalogs.save(ProviderId.OPENROUTER, openRouterWithStt.copy(stt = listOf(
+        freeStt.copy(timing = dev.antigravity.fluidengine.ai.provider.TranscriptionTiming.WORD), paidStt)))
+      settings.setSttOrder(listOf(ProviderId.GROQ, ProviderId.OPENROUTER))
+      settings.setModelStyle(AiModelStyleChoice(freeOnly = true))
+    }
+    val vm = viewModel()
+    mountModels(vm, SettingsPage.fromSection("trascrizione"))
+    compose.onNodeWithText("Ordine dei servizi", ignoreCase = true).assertExists()
+    compose.onAllNodes(androidx.compose.ui.test.hasContentDescription(AriaAiStrings.orderMoveUp))[1].performClick()
+    waitMain { vm.state.value.settings.sttOrder.first() == ProviderId.OPENROUTER }
+    val row = compose.onNodeWithText("Modello di OpenRouter")
+    if (compose.activity.resources.configuration.screenWidthDp >= 1000) {
+      assertTrue(row.fetchSemanticsNode().boundsInRoot.width < compose.onRoot().fetchSemanticsNode().boundsInRoot.width * 0.9f)
+    }
+    row.performClick()
+    val label = "${freeStt.displayName} · Tempi per parola"
+    compose.onNodeWithText(label).assertExists()
+    compose.onNodeWithText(paidStt.displayName, substring = true).assertDoesNotExist()
+    compose.onNodeWithText(label).performClick()
+    waitMain { vm.state.value.settings.sttModels[ProviderId.OPENROUTER] == freeStt.id }
+  }
+
+  @Test @Config(qualifiers = "it-rIT-w1280dp-h1400dp-port-xhdpi")
+  fun billingOnTablet() = keysOfferBillingForGroqAndGemini()
+
+  @Test fun keysOfferBillingForGroqAndGemini() {
+    runBlocking {
+      keys.set(ProviderId.GROQ, "chiave-di-prova-groq")
+      keys.markVerified(ProviderId.GROQ, 1)
+      catalogs.save(ProviderId.GROQ, groqCatalogue)
+    }
+    runBlocking {
+      keys.set(ProviderId.GEMINI, "chiave-di-prova-gemini")
+      keys.markVerified(ProviderId.GEMINI, 1)
+    }
+    val vm = viewModel()
+    mountModels(vm, SettingsPage.KEYS)
+    waitMain { vm.state.value.verified.containsAll(listOf(ProviderId.GROQ, ProviderId.GEMINI, ProviderId.OPENROUTER)) }
+    compose.onNodeWithText("Fatturazione di Gemini").assertExists()
+    compose.onNodeWithText("Fatturazione di OpenRouter").assertDoesNotExist()
+    compose.onNodeWithText("Fatturazione di Groq").performClick()
+    for (answer in listOf("Sì", "No", "Non lo so (conta a pagamento)")) {
+      compose.onNodeWithText(answer).assertExists()
+    }
+    compose.onNodeWithText("Non lo so (conta a pagamento)").performClick()
+    waitMain { vm.state.value.keys[ProviderId.GROQ]?.billing == AiKeyBilling.BillingAssumed }
   }
 
   private fun openSttSheet() {

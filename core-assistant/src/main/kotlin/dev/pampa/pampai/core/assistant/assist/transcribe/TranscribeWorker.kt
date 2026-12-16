@@ -148,7 +148,7 @@ class TranscribeWorker internal constructor(
     private val running = AtomicInteger()
     private const val NETWORK = "rete"
     private const val READY = "pronto"
-    private val RETRYABLE = setOf("busy", "not_ready", "no_space")
+    private val RETRYABLE = setOf("busy", "not_ready", "no_space", "budget")
     private const val PERIODIC = "trascrizione-pulizia"
 
     /** Va installato prima del primo lavoro. Copre anche la caduta fra commit Room e enqueue. */
