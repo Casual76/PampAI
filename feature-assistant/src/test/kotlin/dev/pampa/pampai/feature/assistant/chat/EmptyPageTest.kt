@@ -432,6 +432,8 @@ class EmptyPageTest {
   }
 
   private fun savedFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
+    // La pulizia dell'avvio toglie le chat ancora senza messaggi: prima deve finire.
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val id = savedChat(repo)
     savedPage(runtime, repo, id) { vm, tick ->
       assertTrue(vm.send("Prima richiesta"))
@@ -469,6 +471,7 @@ class EmptyPageTest {
 
   @Suppress("INVISIBLE_REFERENCE")
   private fun stopOnPage(saving: Boolean) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     savedPage(runtime, repo, null) { vm, tick ->
       val text = "Prima richiesta"
       assertTrue(vm.send(text))

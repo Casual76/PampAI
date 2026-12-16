@@ -383,6 +383,8 @@ class ParallelRuntimeTest {
   @Test fun selectionDoesNotReuseDeletedReply() {
     send(1)
     val a = next(1)
+    // La risposta cancellata era di una domanda già in Room: non c'è niente da restituire al campo.
+    runtime.questionSaved(a.first.token)
     runtime.publish(a.first.token, AssistantState.Failed("prima", FailureKind.NETWORK, null, null, "privato"))
     runtime.detach(a.second)
     runtime.selectConversation(null)
