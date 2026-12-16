@@ -269,6 +269,25 @@ class ParallelRuntimeTest {
     assertEquals(AssistantState.Idle, runtime.state.value)
   }
 
+  @Test fun lateCrossCannotReturnSavedQuestion() = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val repo = HistoryHarness(context, db, runtime.scope, liveRuntime = runtime).conversations
+      val (key, first) = fourth(AssistantRequest(null, "quarta", AskMode.TEXT))
+      runtime.selectConversation(key)
+      val token = runtime.liveTrack.value.queued.single().token
+      runtime.detach(first)
+      assertEquals(token, runtime.takePendingRequest()?.token)
+      val id = repo.createConversation("quarta", 1)
+      runtime.preparingConversation(id, token)
+      repo.startTurn(id, dev.pampa.pampai.core.assistant.db.Anchor.Continue, "quarta", AskMode.TEXT, emptyList(), 2)
+      assertFalse(runtime.unqueue(token))
+      runtime.setActiveConversation(id, Surface.APP, token)
+      assertEquals(id, runtime.activeConversationId.value)
+      assertEquals(id, repo.observeConversations().first().single().id)
+    } finally { db.close() }
+  }
+
   @Test fun promotedDraftBindsWithoutStealingFocus() = runBlocking {
     val (key, job) = fourth(AssistantRequest(null, "quarta", AskMode.TEXT))
     runtime.detach(job)
@@ -390,6 +409,39 @@ class ParallelRuntimeTest {
     assertTrue(runtime.notifyResult(question, result))
   }
 
+  @Test fun savedPreflightFailureNotifies() = runBlocking {
+    coEvery { repository.conversation(9) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(9) } returns false
+    runtime.appInForeground = false
+    send(9)
+    val (turn, job) = next(9)
+    runtime.detach(job)
+    val failed = ExecutionResult(-1, turn.request.question, null, FailureKind.NETWORK, false)
+    runtime.deliverResult(turn, failed)
+    assertEquals(setOf(9L), runtime.replies.unread.value)
+    coVerify(exactly = 1) { notifications.showResult(failed.copy(conversationId = 9)) }
+  }
+
+  @Test fun ariaClearsUnsentAndUnread() = runBlocking {
+    val db = androidx.room.Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val h = HistoryHarness(context, db, runtime.scope, liveRuntime = runtime)
+      runtime.submit(AssistantRequest(null, "prova", AskMode.TEXT))
+      val turn = checkNotNull(runtime.takePendingRequest())
+      val job = Job()
+      runtime.attach(turn.token, job)
+      runtime.publish(turn.token, AssistantState.Failed("prova", FailureKind.NETWORK, null, null, null))
+      runtime.detach(job)
+      val key = runtime.liveTrack.value.newChats.single { it.failed }.key
+      runtime.deliverResult(turn, ExecutionResult(-1, "prova", null, FailureKind.NETWORK, false))
+      assertEquals(setOf(key), runtime.replies.unread.value)
+      h.engine.settingChanges.cleanup.deleteAll()
+      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+      assertTrue(runtime.replies.unread.value.isEmpty())
+      assertNull(runtime.resolveChat(key))
+    } finally { db.close() }
+  }
+
   @Test fun failedOtherChatNotifiesOnce() = runBlocking {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
@@ -450,6 +502,33 @@ class ParallelRuntimeTest {
     verify(exactly = 0) { speaker.stop() }
     send(11, surface = surface)
     verify(exactly = 1) { speaker.stop() }
+  }
+
+  @Test fun dictationStopsPreviousVoice() = successfulDictation(false)
+  @Test fun redirectedDictationStopsVoice() = successfulDictation(true)
+
+  private fun successfulDictation(redirect: Boolean) = runBlocking {
+    send(1, mode = AskMode.VOICE)
+    val (turn, _) = next(1)
+    val partial = AssistantState.Answering("prova", "Inizio.", dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ)
+    runtime.publish(turn.token, partial)
+    verify(timeout = 5_000) { speaker.speakNewSentences("Inizio.", false, any()) }
+    val heard = CompletableDeferred<SttResult>()
+    val draft = CompletableDeferred<String>()
+    coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { heard.await() }
+    if (redirect) {
+      runtime.startListening(null, Surface.SESSION)
+      assertTrue(runtime.promoteListeningToDictation(onResult = { draft.complete(it) }))
+    } else assertTrue(runtime.startDictation(onResult = { draft.complete(it) }))
+    val resumed = CompletableDeferred<Unit>()
+    every { speaker.speakNewSentences(any(), any(), any()) } answers { resumed.complete(Unit); Unit }
+    heard.complete(SttResult("bozza", SttSource.SYSTEM, 1.0))
+    withTimeout(5_000) {
+      assertEquals("bozza", draft.await())
+      runtime.sessionState.first { it == AssistantState.Idle }
+    }
+    assertTrue(runtime.publish(turn.token, done))
+    assertNull(kotlinx.coroutines.withTimeoutOrNull(1_000) { resumed.await() })
   }
 
   @Test fun emptyDictationRestoresVoice() = runBlocking {
