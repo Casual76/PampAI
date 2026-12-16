@@ -85,6 +85,7 @@ class LongHistoryEngineTest {
     for (id in ids) {
       val cache = checkNotNull(cached(h.engine, id))
       assertEquals(id, cache.id)
+      assertNotNull("lettura del turno $id", h.engine.turnContextsByChat.value[id])
       assertEquals(listOf("traccia-$id"), cache.exchanges.map { it.question })
     }
     assertTrue(h.askInputs.all { it.strictToolExecution })

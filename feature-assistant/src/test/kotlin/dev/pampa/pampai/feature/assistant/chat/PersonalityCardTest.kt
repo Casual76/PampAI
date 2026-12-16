@@ -167,7 +167,7 @@ class PersonalityCardTest {
     every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     val engine = mockk<AssistantEngine>(relaxed = true)
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val memory = mockk<MemoryRepository>(relaxed = true)
     every { memory.currentVaultProblem() } returns null
     every { memory.observeNotices() } returns MutableStateFlow(emptyList())

@@ -94,6 +94,13 @@ internal class ChatVmFixture(
     repoSetup(repo)
   }
 
+  private var serial = 0L
+  fun startNextQueued() {
+    val item = track.value.queued.first()
+    submitted += item.request
+    track.value = track.value.copy(queued = track.value.queued.drop(1), queuedStart = item.token)
+  }
+
   val runtime = mockk<AssistantRuntime>(relaxed = true).also { rt ->
     val selection = mockk<ModelSelection>(relaxed = true)
     every { selection.state } returns MutableStateFlow(ModelPickerState())
@@ -102,6 +109,7 @@ internal class ChatVmFixture(
     every { selection.activeAttempt } returns MutableStateFlow(null)
     every { rt.modelSelection } returns selection
     every { rt.state } returns runtimeState
+    every { rt.replies.unread } returns MutableStateFlow(emptySet<Long>())
     every { rt.activeConversationId } returns active
     every { rt.liveTrack } returns track
     every { rt.pendingConfirmation } returns pending
@@ -115,7 +123,19 @@ internal class ChatVmFixture(
     every { rt.isBusy } answers { runtimeState.value.isBusy }
     every { rt.appInForeground } answers { foreground }
     every { rt.requestGeneration } returns 1L
-    every { rt.submitIfCurrent(any(), any(), any()) } answers { submitted += firstArg<AssistantRequest>(); true }
+    every { rt.submitIfCurrent(any(), any(), any()) } answers {
+      val request = firstArg<AssistantRequest>()
+      if (runtimeState.value.isBusy && !thirdArg<Boolean>()) {
+        val item = dev.pampa.pampai.core.assistant.runtime.QueuedRequest(request, ++serial)
+        track.value = track.value.copy(queued = track.value.queued + item)
+      } else submitted += request
+      true
+    }
+    every { rt.unqueue(any()) } answers {
+      val token = firstArg<Long>()
+      track.value = track.value.copy(queued = track.value.queued.filterNot { it.token == token })
+      true
+    }
     every { rt.resolveConfirmation(any(), any()) } answers { resolved += firstArg<Long>() to secondArg<Boolean>() }
   }
 
@@ -127,7 +147,7 @@ internal class ChatVmFixture(
   }
 
   val engine = mockk<AssistantEngine>(relaxed = true).also { e ->
-    every { e.turnContext } returns MutableStateFlow(null)
+    every { e.turnContextsByChat } returns MutableStateFlow(emptyMap())
   }
 
   val aiSettingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->

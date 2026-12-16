@@ -97,6 +97,7 @@ internal class HistoryHarness(
   val routerCalls = AtomicInteger()
   val summaryCalls = AtomicInteger()
 
+  @Volatile var titleHandler: suspend () -> String = { "Titolo di prova" }
   @Volatile var streamHandler: suspend (ChatRequest) -> List<ChatDelta> = { listOf(text("Risposta di prova."), finish()) }
 
   /** Il riassunto finto ripete tutto quello che riceve: se un ricordo ci entrasse, si vedrebbe. */
@@ -136,7 +137,7 @@ internal class HistoryHarness(
       val reply = when {
         req.jsonSchema == AiMemoryExtractor.Schema -> """{"fatti":[]}"""
         req.jsonSchema != null -> { routerCalls.incrementAndGet(); """{"gruppi":[]}""" }
-        req.maxOutputTokens == 24 -> "Titolo di prova"
+        req.maxOutputTokens == 24 -> titleHandler()
         else -> { summaryCalls.incrementAndGet(); summaryHandler(req) }
       }
       ChatTurn(Message.Assistant(reply), FinishReason.STOP, Usage(30, 10, 40), RateLimitInfo.EMPTY)

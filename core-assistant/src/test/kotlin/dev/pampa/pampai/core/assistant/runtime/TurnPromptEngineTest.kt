@@ -303,7 +303,7 @@ class TurnPromptEngineTest {
       if (req.messages.last() is Message.ToolResult) {
         listOf(HistoryHarness.text("Ecco."), HistoryHarness.finish(Usage(3_000, 50, 3_050), served = "vendor/gratuito:free"))
       } else {
-        atFirstSend = h.engine.turnContext.value?.estimate
+        atFirstSend = h.engine.turnContextsByChat.value[cid]?.estimate
         listOf(dev.antigravity.fluidengine.ai.provider.ChatDelta.ToolCallPart(0, "c1", "calcola", """{"espressione":"2+2"}"""),
           dev.antigravity.fluidengine.ai.provider.ChatDelta.Finish(dev.antigravity.fluidengine.ai.provider.FinishReason.TOOL_CALLS, Usage(1_000, 20, 1_020), dev.antigravity.fluidengine.ai.net.RateLimitInfo.EMPTY, servedModel = "vendor/gratuito:free"))
       }
@@ -314,7 +314,7 @@ class TurnPromptEngineTest {
     assertNull("prima della risposta dietro il router la finestra non si sa", first.window)
     assertTrue("la domanda entra nella stima del primo invio: ${first.tokens} contro ${draft.tokens}", first.tokens > draft.tokens)
     // Completamento: l'ultima chiamata (non la somma dei giri), il modello servito e la sua finestra.
-    val done = h.engine.turnContext.value!!.estimate
+    val done = h.engine.turnContextsByChat.value[cid]!!.estimate
     assertEquals(ContextEstimate(3_050, 65_536, measured = true, model = "vendor/gratuito:free"), done)
     val run = h.conversations.observeRuns(cid).first().last()
     assertEquals(3_050, run.contextTokens)

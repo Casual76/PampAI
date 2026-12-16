@@ -149,6 +149,7 @@ class ChatTurnsTest {
 
     // 5. Aria finisce -> la prima in coda parte davvero -> queuedStarts passa a 1.
     f.runtimeState.value = AssistantState.Idle
+    f.startNextQueued()
     f.vm.onChatVisible()
     assertEquals("domanda in coda partita davvero", 1L, f.vm.queuedStarts.value)
     assertEquals(0, f.vm.state.value.queued.size)

@@ -96,7 +96,7 @@ class MemoryFixUiTest {
     every { runtime.modelSelection } returns modelSelection
     every { runtime.isBusy } answers { busy.value }
     val engine = mockk<AssistantEngine>(relaxed = true)
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val preflights = CopyOnWriteArrayList<AssistantRequest>()
     coEvery { engine.preflight(any()) } answers { preflights += firstArg<AssistantRequest>(); Unit }
     val settingsStore = mockk<AiSettingsStore>(relaxed = true)

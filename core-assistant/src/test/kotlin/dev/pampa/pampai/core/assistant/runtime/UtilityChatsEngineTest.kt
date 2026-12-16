@@ -94,6 +94,29 @@ class UtilityChatsEngineTest {
     assertEquals(setOf(cid), h.conversations.search("batteria").map { it.conversationId }.toSet())
   }
 
+  @Test fun aSingleTitleWhileFirstIsPending() = runBlocking {
+    val h = HistoryHarness(context, database("one-title"), scope)
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+    h.titleHandler = { started.complete(Unit); resume.await(); "Titolo finto" }
+    val first = h.ask(null, "Come funzionano le nuvole?")
+    kotlinx.coroutines.withTimeout(5_000) { started.await() }
+    h.ask(first.conversationId, "E le precipitazioni?")
+    resume.complete(Unit)
+    h.settle()
+    assertEquals(1, h.titleCalls())
+  }
+
+  @Test fun lockedChatDoesNotLaunchTitle() = runBlocking {
+    val h = HistoryHarness(context, database("locked-title"), scope)
+    val result = h.ask(null, "Come funzionano le nuvole?") {
+      it.copy(surface = dev.pampa.pampai.core.assistant.tools.Surface.SESSION, locked = true)
+    }
+    assertTrue(result.answer != null)
+    h.settle()
+    assertEquals(0, h.titleCalls())
+  }
+
   @Test fun normalQuestionGetsTitleAsBefore() = runBlocking {
     val h = HistoryHarness(context, database("utility-normal.db"), scope)
     val cid = h.conversations.createConversation("chi ha scritto i Promessi sposi?", 1_000L)
@@ -145,7 +168,7 @@ class UtilityChatsEngineTest {
       assertEquals("solo quella davvero abbandonata sparisce", listOf(abandoned), deleted)
       assertNotNull("la chat utility in avvio resta intatta su disco", h.conversations.conversation(inFlight))
       // Una volta annullato il lavoro in corso, non e' piu' protetta.
-      runtime.cancel()
+      runtime.cancelConversation(inFlight)
       assertFalse(inFlight in runtime.protectedConversationIds())
     } finally {
       runtime.scope.cancel()
