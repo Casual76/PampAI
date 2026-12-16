@@ -59,10 +59,12 @@ internal class FieldRise {
     return true
   }
 
-  /** La bolla in coda al posto [index] sale dal campo? Vero una volta sola, per la prima arrivata dopo [arm]. */
+  /**
+   * La bolla in coda al posto [index] sale dal campo? Vero una volta sola, per la prima arrivata dopo [arm]. Vale anche
+   * per una chat nuova che aspetta un posto: alla partenza la sua bolla viva non risale.
+   */
   fun claimQueued(index: Int): Boolean {
-    val before = queuedBefore ?: return false
-    if (baseline == null || index < before) return false
+    if (baseline == null || index < (queuedBefore ?: 0)) return false
     disarm()
     return true
   }
