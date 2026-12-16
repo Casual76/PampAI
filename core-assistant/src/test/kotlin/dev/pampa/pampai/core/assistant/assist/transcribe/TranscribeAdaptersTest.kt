@@ -130,6 +130,17 @@ class TranscribeAdaptersTest {
     assertEquals(11_500L, jobs.budget(NOTES, null).spentMicros)
   }
 
+  @Test fun freeInterruptedRemovalCostsZero() {
+    val j = job()
+    val a = attempt(j, free, 0)
+    jobs.reserve(j.copy(attempt = a))
+    jobs.put(j.copy(attempt = a.copy(dispatched = true)), null)
+    jobs.remove(NOTES, j.jobId)
+    val row = db.transcribeSpend().get(a.attemptId)!!
+    assertEquals("uncertain", row.outcome)
+    assertEquals(0L, row.chargedMicros)
+  }
+
   @Test fun removeClosesOpenAttempt() {
     val j = job()
     val reserved = attempt(j, paid, 6_000)

@@ -187,9 +187,8 @@ interface TranscribeJobDao {
     FROM assist_transcribe_jobs WHERE released = 0 ORDER BY createdAt""")
   fun headers(): List<TranscriptionHeader>
 
-  @Query("""SELECT folderLabel FROM assist_transcribe_jobs WHERE packageName = :pkg
-    AND folderKey = :key AND folderLabel IS NOT NULL ORDER BY createdAt DESC LIMIT 1""")
-  fun folderLabel(pkg: String, key: String): String?
+  @Query("UPDATE assist_transcribe_jobs SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
+  fun clearLabels(pkg: String)
 
   @Query("SELECT * FROM assist_transcribe_jobs WHERE packageName = :packageName AND jobId = :jobId")
   fun get(packageName: String, jobId: String): TranscribeJobEntity?
@@ -256,11 +255,30 @@ data class TranscribeSpendEntity(
   override fun toString() = "TranscribeSpendEntity(outcome=$outcome)"
 }
 
+class TranscribeTotals(
+  val spent: Long, val reserved: Long, val uncertain: Long, val estimated: Boolean, val unknown: Boolean,
+)
+
 @Dao
 interface TranscribeSpendDao {
-  @Query("""SELECT folderLabel FROM assist_transcribe_spend WHERE packageName = :pkg
-    AND folderKey = :key AND folderLabel IS NOT NULL ORDER BY createdAtMillis DESC LIMIT 1""")
-  fun folderLabel(pkg: String, key: String): String?
+  /** Stesse regole del registro, senza caricare i tentativi nella pagina Consumi. */
+  @Query("""SELECT
+    COALESCE(SUM(CASE outcome WHEN 'charged' THEN COALESCE(chargedMicros, reservedMicros)
+      WHEN 'uncertain' THEN reservedMicros ELSE 0 END), 0) AS spent,
+    COALESCE(SUM(CASE WHEN outcome IN ('reserved','dispatched') THEN reservedMicros ELSE 0 END), 0) AS reserved,
+    COALESCE(SUM(CASE WHEN outcome = 'uncertain' THEN reservedMicros ELSE 0 END), 0) AS uncertain,
+    COUNT(CASE WHEN outcome = 'charged' AND chargedMicros IS NULL AND reservedMicros > 0 THEN 1 END) > 0 AS estimated,
+    COUNT(CASE WHEN outcome IN ('charged','uncertain') AND chargedMicros IS NULL AND reservedMicros = 0 THEN 1 END) > 0 AS unknown
+    FROM assist_transcribe_spend""")
+  fun totals(): kotlinx.coroutines.flow.Flow<TranscribeTotals>
+
+  @Query("""SELECT * FROM assist_transcribe_spend WHERE packageName = :pkg AND jobId = :job
+    AND jobCreatedAtMillis = :created AND pieceIndex = :piece AND outcome = 'uncertain'
+    ORDER BY rowid DESC LIMIT 1""")
+  fun lastUncertain(pkg: String, job: String, created: Long, piece: Int): TranscribeSpendEntity?
+
+  @Query("UPDATE assist_transcribe_spend SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
+  fun clearLabels(pkg: String)
 
   @Query("""SELECT * FROM assist_transcribe_spend WHERE packageName = :pkg AND service = :service AND model = :model
     AND COALESCE(settledAtMillis, createdAtMillis) >= :start AND COALESCE(settledAtMillis, createdAtMillis) < :end""")
@@ -304,6 +322,9 @@ data class TranscribeCapEntity(
 
 @Dao
 interface TranscribeCapDao {
+  @Query("UPDATE assist_transcribe_caps SET folderLabel = NULL WHERE packageName = :pkg AND folderLabel IS NOT NULL")
+  fun clearLabels(pkg: String)
+
   @Query("SELECT * FROM assist_transcribe_caps")
   fun all(): List<TranscribeCapEntity>
 

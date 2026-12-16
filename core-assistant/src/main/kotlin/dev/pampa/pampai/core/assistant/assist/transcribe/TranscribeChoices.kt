@@ -86,12 +86,18 @@ open class TranscribeChoices(
         WORDS -> build("Tempi delle parole", AiAssistTexts.transcription(reason, "it"), listOfNotNull(
           Option("wait", "Aspetta"), Option("continue_without_words", "Continua senza i tempi"),
           Option("other_service", "Usa un altro servizio").takeIf { j.fallback != null }))
-        UNCERTAIN -> build("Possibile addebito", AiAssistTexts.transcription(reason, "it"),
-          listOf(Option("retry", "Riprova"), Option("skip", "Salta il pezzo")))
+        UNCERTAIN -> {
+          val free = p.db().transcribeSpend().lastUncertain(j.packageName, j.jobId, j.createdAt, j.chunks.size)
+            ?.chargedMicros == 0L
+          build(if (free) "Pezzo senza risposta" else "Possibile addebito",
+            if (free) "Il servizio gratuito non ha restituito il testo. Puoi riprovare o saltare il pezzo."
+            else AiAssistTexts.transcription(reason, "it"),
+            listOf(Option("retry", "Riprova"), Option("skip", "Salta il pezzo")))
+        }
         else -> {
           val guidance = when (reason) {
             "budget" -> "Il limite di spesa è stato raggiunto. Controlla il budget prima di riprendere."
-            "charge_unresolved" -> "Decidi prima cosa fare del possibile addebito nell’altra trascrizione."
+            "charge_unresolved" -> "Decidi prima se saltare il pezzo senza risposta o riprovare nell’altra trascrizione."
             "uri_lost" -> "Apri $app e concedi di nuovo l’accesso alla registrazione."
             else -> return@synchronized null
           }

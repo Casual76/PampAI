@@ -28,6 +28,7 @@ data class TranscriptionSpend(
 
 data class TranscriptionEntry(
   val start: Long, val duration: Long?, val spend: TranscriptionSpend, val reason: String?,
+  val choice: ChoiceAddress? = null, val freePiece: Boolean = false,
 )
 
 data class TranscriptionFolder(
@@ -45,7 +46,7 @@ data class ModelApproval(
   val pkg: String, val service: String, val model: String, val since: Long, val monthly: TranscriptionSpend,
 )
 
-/** Nessuna lettura dei contenuti o delle pagine dei pezzi. Il registro sopravvive al rilascio del lavoro. */
+/** Solo per le decisioni in sospeso leggiamo la richiesta. Nessuna lettura delle pagine dei pezzi. */
 class TranscriptionSettings internal constructor(
   private val database: () -> PampaiDatabase,
   private val parts: () -> TranscribeParts?,
@@ -60,6 +61,12 @@ class TranscriptionSettings internal constructor(
       }
     })
 
+  fun totalSpend(): Flow<TranscriptionSpend> = flow {
+    emitAll(database().transcribeSpend().totals().map {
+      TranscriptionSpend(it.spent, it.reserved, it.uncertain, it.estimated, it.unknown)
+    })
+  }.flowOn(Dispatchers.IO)
+
   fun accounts(): Flow<List<TranscriptionAccount>> = flow {
     emitAll(database().invalidationTracker.createFlow(
       "assist_transcribe_jobs", "assist_transcribe_spend", "assist_transcribe_caps",
@@ -69,38 +76,63 @@ class TranscriptionSettings internal constructor(
   suspend fun read(): List<TranscriptionAccount> = withContext(Dispatchers.IO) {
     val db = database()
     val packages = clients()
+    val now = parts()?.clock?.invoke() ?: System.currentTimeMillis()
+    val decisions = mutableMapOf<TranscriptionHeader, Decision>()
     val (jobs, rows, caps) = db.runInTransaction(Callable {
-      Triple(db.transcribeJobs().headers(), db.transcribeSpend().all(), db.transcribeCaps().all())
+      val headers = db.transcribeJobs().headers()
+      for (header in headers) {
+        if (header.reason !in setOf(TranscribeChoices.PRICE, TranscribeChoices.BILLING,
+            TranscribeChoices.WORDS, TranscribeChoices.UNCERTAIN)) continue
+        val row = db.transcribeJobs().get(header.packageName, header.jobId) ?: continue
+        if (row.expiresAt <= now) continue
+        val job = TranscribeJobCodec.decode(row.body)
+        // Come nello stato di R38, prezzo e fatturazione si decidono sempre in PampAI.
+        // Per le altre scelte rispettiamo Notes e l'eventuale avviso di riserva già emesso.
+        val local = job.reason == TranscribeChoices.PRICE || job.reason == TranscribeChoices.BILLING ||
+          job.request?.ui?.answerIn == "pampai" || job.notified
+        val free = job.reason == TranscribeChoices.UNCERTAIN &&
+          db.transcribeSpend().lastUncertain(row.packageName, row.jobId, row.createdAt, row.chunksDone)?.chargedMicros == 0L
+        decisions[header] = Decision(ChoiceAddress.of(job).takeIf { local }, free)
+      }
+      Triple(headers, db.transcribeSpend().all(), db.transcribeCaps().all())
     })
     val byApp = rows.groupBy { it.packageName }
     val headers = jobs.groupBy { it.packageName }
     val limits = caps.groupBy { it.packageName }
     (packages + byApp.keys + headers.keys + limits.keys).map { pkg ->
       val appRows = byApp[pkg].orEmpty()
-      val folders = folders(appRows, headers[pkg].orEmpty(), limits[pkg].orEmpty())
+      val folders = folders(appRows, headers[pkg].orEmpty(), limits[pkg].orEmpty(), decisions)
       TranscriptionAccount(pkg, label(pkg), appRows.total(),
         limits[pkg]?.firstOrNull { it.folderKey.isEmpty() }?.capMicros, folders)
     }.sortedBy { it.label }
   }
 
+  private class Decision(val address: ChoiceAddress?, val free: Boolean)
+
   private fun folders(
     rows: List<TranscribeSpendEntity>, headers: List<TranscriptionHeader>, limits: List<TranscribeCapEntity>,
+    decisions: Map<TranscriptionHeader, Decision>,
   ): List<TranscriptionFolder> {
     val byFolder = rows.groupBy { it.folderKey }
     val live = headers.groupBy { it.folderKey }
     val caps = limits.filter { it.folderKey.isNotEmpty() }.associateBy { it.folderKey }
-    val keys = (byFolder.keys + live.keys + caps.keys).sortedWith(nullsLast())
+    // Una nuova chiave che precede le altre in ordine alfabetico non cambia i numeri già visibili.
+    val keys = (byFolder.keys + live.keys + caps.keys).sortedWith(compareBy<String?> { it == null }.thenBy {
+      minOf(byFolder[it]?.firstOrNull()?.let { row -> row.jobCreatedAtMillis ?: row.createdAtMillis } ?: Long.MAX_VALUE,
+        live[it]?.firstOrNull()?.createdAt ?: Long.MAX_VALUE, caps[it]?.updatedAtMillis ?: Long.MAX_VALUE)
+    }.thenBy { it })
     return keys.mapIndexed { index, key ->
       val attempts = byFolder[key].orEmpty()
       val recent = live[key].orEmpty()
       val name = recent.lastNotNullOfOrNull { it.folderLabel }
-        ?: attempts.lastNotNullOfOrNull { it.folderLabel } ?: caps[key]?.folderLabel
-      TranscriptionFolder(key, attempts.total(), caps[key]?.capMicros, entries(attempts, recent),
+      TranscriptionFolder(key, attempts.total(), caps[key]?.capMicros, entries(attempts, recent, decisions),
         name ?: "Cartella ${index + 1}")
     }
   }
 
-  private fun entries(rows: List<TranscribeSpendEntity>, jobs: List<TranscriptionHeader>): List<TranscriptionEntry> {
+  private fun entries(
+    rows: List<TranscribeSpendEntity>, jobs: List<TranscriptionHeader>, decisions: Map<TranscriptionHeader, Decision>,
+  ): List<TranscriptionEntry> {
     val headers = jobs.associateBy { it.jobId to it.createdAt }
     val latest = jobs.associateBy { it.jobId }
     val groups = rows.groupBy { row ->
@@ -113,7 +145,9 @@ class TranscriptionSettings internal constructor(
       val header = headers[key]
       val duration = header?.durationMillis ?: group.firstOrNull()?.jobDurationMillis
         ?: group.groupBy { it.pieceIndex }.values.sumOf { piece -> piece.maxOf { it.durationMillis } }.takeIf { it > 0 }
-      TranscriptionEntry(key.second ?: group.first().createdAtMillis, duration, group.total(), header?.reason)
+      val decision = decisions[header]
+      TranscriptionEntry(key.second ?: group.first().createdAtMillis, duration, group.total(), header?.reason,
+        decision?.address, decision?.free == true)
     }.sortedByDescending { it.start }
   }
 
@@ -131,12 +165,13 @@ class TranscriptionSettings internal constructor(
 
   suspend fun approvals(): List<ModelApproval> = withContext(Dispatchers.IO) {
     val db = database()
+    val revision = parts()?.consentRevision ?: return@withContext emptyList()
     val zone = ZoneId.systemDefault()
     val month = LocalDate.now(zone).withDayOfMonth(1)
     val from = month.atStartOfDay(zone).toInstant().toEpochMilli()
     val until = month.plusMonths(1).atStartOfDay(zone).toInstant().toEpochMilli()
     db.runInTransaction(Callable {
-      db.modelApprovals().all().map { a ->
+      db.modelApprovals().all().filter { it.consentRevision == revision(it.packageName) }.map { a ->
         val rows = db.transcribeSpend().monthly(a.packageName, a.service, a.model, from, until)
         ModelApproval(a.packageName, a.service, a.model, a.approvedAtMillis, rows.total())
       }
@@ -157,11 +192,8 @@ class TranscriptionSettings internal constructor(
     val previous = db.runInTransaction(Callable {
       val caps = db.transcribeCaps()
       val old = caps.get(pkg, key)
-      if (micros == null) caps.delete(pkg, key) else {
-        val label = folder?.let { db.transcribeJobs().folderLabel(pkg, it) ?: db.transcribeSpend().folderLabel(pkg, it) }
-        caps.upsert(TranscribeCapEntity(pkg, key, micros, updatedAtMillis = System.currentTimeMillis(),
-          folderLabel = label ?: old?.folderLabel))
-      }
+      if (micros == null) caps.delete(pkg, key)
+      else caps.upsert(TranscribeCapEntity(pkg, key, micros, updatedAtMillis = System.currentTimeMillis()))
       old?.capMicros
     })
     if (previous != null && (micros == null || micros > previous)) parts()?.recheckBudget(pkg, folder)

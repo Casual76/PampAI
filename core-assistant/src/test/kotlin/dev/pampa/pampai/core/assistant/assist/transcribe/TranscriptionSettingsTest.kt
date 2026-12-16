@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistDictation
 import dev.antigravity.fluidengine.ai.keys.*
@@ -10,6 +12,7 @@ import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
 import io.mockk.coEvery
 import io.mockk.mockk
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.*
@@ -43,21 +46,104 @@ class TranscriptionSettingsTest {
     return TranscriptionBilling(keys, kit.keyStates) { kit.parts }
   }
 
-  @Test fun folderAndDurationSurviveRelease() {
+  @Test fun onlyDurationSurvivesRelease() = runBlocking {
     val id = AiAssistDictation.newOpId()
     kit.transcribe(id, budget = key + ""","label":"Storia di prova"""")
     kit.drive()
     kit.assertDone(id)
+    assertEquals("Storia di prova", settings.read().single().folders.single().label)
+    settings.setCap(NOTES, folder, 120_000)
+    assertTrue(kit.db.transcribeSpend().forApp(NOTES).all { it.folderLabel == null })
+    assertNull(kit.db.transcribeCaps().get(NOTES, folder)!!.folderLabel)
     kit.call("transcribe_release", """{"protocol":5,"jobId":"$id"}""")
     assertTrue(kit.jobs.get(NOTES, id)?.released != false)
+    assertEquals("Cartella 1", settings.read().single().folders.single().label)
+    assertNull(kit.db.transcribeCaps().get(NOTES, folder)?.folderLabel)
     kit.jobs.remove(NOTES, id)
     kit.db.openHelper.readableDatabase.query(
       "SELECT folderLabel, jobDurationMillis FROM assist_transcribe_spend"
     ).use {
       assertTrue(it.moveToFirst())
-      assertEquals("Storia di prova", it.getString(0))
+      assertNull(it.getString(0))
       assertEquals(kit.codec.durationMillis, it.getLong(1))
     }
+  }
+
+  @Test fun forgetClearsAllFolderLabels() = clearNames(true)
+
+  @Test fun revokeClearsAllFolderLabels() = clearNames(false)
+
+  private fun clearNames(forget: Boolean) = runBlocking {
+    val revoke = AssistRevocationCoordinator({ kit.host }, mockk(relaxed = true), mockk(relaxed = true), {},
+      transcription = { kit.parts })
+    val label = "Storia di prova"
+    kit.transcribe(budget = key + ""","label":"$label"""")
+    kit.drive()
+    val db = kit.db
+    val spend = db.transcribeSpend()
+    val row = spend.forApp(NOTES).first().copy(folderLabel = label, chargedMicros = 123)
+    spend.upsert(row)
+    spend.upsert(row.copy(packageName = "altra.app", attemptId = "altra"))
+    db.transcribeCaps().upsert(TranscribeCapEntity(NOTES, folder, 120_000, "USD", T0, label))
+    assertEquals(label, db.transcribeJobs().all().single().folderLabel)
+    if (forget) revoke.forgetApp(NOTES) else revoke.changeAppConsent(NOTES, AiAssistConsentState.Denied)
+    assertTrue(db.transcribeJobs().all().all { it.folderLabel == null && label !in it.body })
+    assertTrue(spend.forApp(NOTES).all { it.folderLabel == null })
+    assertEquals(label, spend.get("altra")!!.folderLabel)
+    assertNull(db.transcribeCaps().get(NOTES, folder)!!.folderLabel)
+    val group = settings.read().single { it.pkg == NOTES }.folders.single()
+    assertEquals("Cartella 1", group.label)
+    assertEquals(123L, group.spend.spent)
+    assertEquals(120_000L, group.cap)
+  }
+
+  @Test fun summaryKeepsUnknownAndUncertain() = runBlocking {
+    val dao = kit.db.transcribeSpend()
+    val row = TranscribeSpendEntity("uno", NOTES, folder, "primo", "mistral", "prova",
+      outcome = "charged", chargedMicros = 123, createdAtMillis = T0)
+    dao.upsert(row)
+    dao.upsert(row.copy(attemptId = "due", packageName = "altra", outcome = "uncertain",
+      reservedMicros = 30, chargedMicros = null))
+    dao.upsert(row.copy(attemptId = "tre", chargedMicros = null))
+    dao.upsert(row.copy(attemptId = "quattro", chargedMicros = null, reservedMicros = 7))
+    dao.upsert(row.copy(attemptId = "cinque", outcome = "reserved", chargedMicros = null, reservedMicros = 10))
+    assertEquals(TranscriptionSpend(160, 10, 30, estimated = true, unknown = true), settings.totalSpend().first())
+  }
+
+  @Test fun numbersFollowFirstAppearance() = runBlocking {
+    val row = TranscribeSpendEntity("uno", NOTES, "z", "primo", "groq", "prova",
+      outcome = "charged", chargedMicros = 0, createdAtMillis = T0)
+    kit.db.transcribeSpend().upsert(row)
+    kit.db.transcribeSpend().upsert(row.copy(attemptId = "due", folderKey = "a", createdAtMillis = T0 + 1))
+    assertEquals("Cartella 1", settings.read().single().folders.single { it.key == "z" }.label)
+  }
+
+  @Test fun free503LeavesRoomForPaidJob() = runBlocking {
+    settings.setCap(NOTES, null, 20_000)
+    kit.settings = kit.settings.copy(modelStyle = AiModelStyleChoice(freeOnly = true))
+    kit.groq.handler = { _, _ -> throw AiError.Server(503, "occupato") }
+    kit.transcribe(budget = key + ""","onUnknownCharge":"continue"""")
+    kit.drive()
+    assertTrue(kit.groq.calls.isNotEmpty())
+    val attempts = kit.db.transcribeSpend().forApp(NOTES)
+    assertTrue(attempts.any { it.outcome == "uncertain" })
+    assertFalse(settings.read().single().spend.unknown)
+    assertTrue(attempts.all { it.chargedMicros == 0L })
+    kit.settings = kit.settings.copy(modelStyle = AiModelStyleChoice(freeOnly = false))
+    kit.services = listOf(kit.mistral)
+    kit.observed(kit.mistral, 600)
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id, extra = segments, budget = key)
+    kit.drive()
+    kit.assertDone(id)
+    assertEquals(15_000L, kit.budget().long("spentMicros"))
+    val next = AiAssistDictation.newOpId()
+    val calls = kit.mistral.calls.size
+    kit.transcribe(next, extra = segments, budget = key)
+    kit.drive()
+    assertEquals("budget", kit.status(next).str("reason"))
+    assertEquals(calls, kit.mistral.calls.size)
+    assertEquals(15_000L, kit.budget().long("spentMicros"))
   }
 
   @Test fun billingMovesWaitingToFreeService() = runBlocking {
@@ -96,6 +182,11 @@ class TranscriptionSettingsTest {
     assertEquals(AiKeyBilling.Unknown, billing.current(service)?.billing)
     assertEquals(AiKeyBilling.Unknown.id, kit.db.aiKeyStates().get(service.id)?.billing)
     assertEquals("key_billing", kit.transcribe().str("reason"))
+  }
+
+  @Test fun expiredConsentHidesApproval() = runBlocking {
+    kit.db.modelApprovals().upsert(AssistModelApprovalEntity(NOTES, "groq", "prova", T0, consentRevision = 1))
+    assertTrue(settings.approvals().isEmpty())
   }
 
   @Test fun revokeOneAsksAgainOnlyForThatModel() = runBlocking {

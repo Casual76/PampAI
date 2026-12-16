@@ -36,6 +36,7 @@ class TranscribeParts(
   val cloud: PampaiLongTranscriber,
   val clock: () -> Long = System::currentTimeMillis,
   val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
+  internal val consentRevision: (String) -> Long = { 0L },
   private val enqueue: (String, String, Long) -> Unit = { _, _, _ -> },
 ) {
   init {
@@ -72,9 +73,8 @@ class TranscribeParts(
   }
 
   /**
-   * R38 espone raiseJobCap solo per il tetto del singolo lavoro. Quando cambia il limite
-   * locale rimettiamo in coda esclusivamente le pause per budget, sotto lo stesso monitor.
-   * Il ponte rivaluta consenso, prezzo, tutti i tetti e termine prima di un nuovo invio.
+   * R38 rivaluta le pause budget in nextAttempt. Basta un giro del worker per tutti i lavori.
+   * Conserviamo la pausa finché il ponte non supera anche gli altri tetti, così non si ripete l'avviso.
    */
   internal fun recheckBudget(pkg: String, folder: String?) = synchronized(jobs) {
     for (row in jobs.all()) {
@@ -82,9 +82,8 @@ class TranscribeParts(
         row.reason != "budget" || row.attempt != null || row.expiresAt <= clock()) continue
       val request = row.request ?: continue
       if (folder != null && request.budget.key != folder) continue
-      jobs.put(row.copy(state = if (row.audioReleased) "queued" else "preparing", reason = null,
-        eligibleAt = null, fallback = null, resumed = true, pauseScreenMillis = null, notified = false))
       enqueue(pkg, row.jobId, clock())
+      break
     }
   }
 
@@ -160,6 +159,7 @@ object TranscribeWiring {
         events.reconcile()
       },
       cloud = transcriber,
+      consentRevision = ::revision,
       enqueue = events::enqueue,
       setBilling = save@{ target, billing ->
         // TranscribeChoices detiene KeyStoreWriteLock dal ricontrollo del foglio fino al salvataggio.
