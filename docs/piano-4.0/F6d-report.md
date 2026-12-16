@@ -304,15 +304,15 @@ il testo e gli allegati della prima. Dopo il recupero si applica il comportament
 
 | Rilievo | Causa e intervento | Prove | Commit |
 | --- | --- | --- | --- |
-| G2-1, N2-5 | Le liste vedevano solo Room e la chiusura del turno scartava gli allegati. Ora il runtime espone le righe provvisorie, conserva le richieste fallite e indirizza gli avvisi. Cassetto e recenti usano la stessa selezione e nascondono i testi sul blocco. | `fourthReopensFromDrawer`, `fourthReopensFromRecent`, `twoNewChatsThenStopAll`, `removeDuringPreflightRestoresQuestion`, `promotedDraftBindsWithoutStealingFocus`, `openedDraftFollowsItsFirstMessage`, `oneRowThroughoutFirstSave`, `failedDraftHasNoticeAndFile`, `failedDraftPostsAddressedResult`, `unsentNotificationOpensDraftOnce`, `failedRowRestoresTextAndAttachment`, `lockedDrawerHidesDrafts`, `lockedEntryHidesTitles`, `leavingTemporaryDropsQueuedDraft` | `8347228`, `3fee462`, `f5ab61f` |
+| G2-1, N2-5 | Le liste vedevano solo Room e la chiusura del turno scartava gli allegati. Ora il runtime espone le righe provvisorie, conserva le richieste fallite e indirizza gli avvisi. Cassetto e recenti usano la stessa selezione e nascondono i testi sul blocco. | `fourthReopensFromDrawer`, `fourthReopensFromRecent`, `twoNewChatsThenStopAll`, `removeDuringPreflightRestoresQuestion`, `promotedDraftBindsWithoutStealingFocus`, `openedDraftFollowsItsFirstMessage`, `oneRowThroughoutFirstSave`, `failedDraftHasNoticeAndFile`, `failedDraftPostsAddressedResult`, `unsentNotificationOpensDraftOnce`, `failedRowRestoresTextAndAttachment`, `lockedDrawerHidesDrafts`, `lockedEntryHidesTitles`, `leavingTemporaryDropsQueuedDraft` | `8347228`, `3fee462`, `f5ab61f`, `29b7241`, `93d0ec3`, `27d7bfa` |
 | C2-1 | Solo una nuova domanda a voce fermava la lettura. Il runtime segue anche la chiave della chat letta, compreso il primo id assegnato. Un invio scritto lì ferma la lettura. Un'altra chat la lascia proseguire. | `writtenQuestionStopsOwnReading`, `popupTextStopsOwnReading` | `0e3f9e6` |
 | C2-2 | Un risultato tardivo lasciava occupato il microfono. Se il gettone è corrente e la chiave è cambiata si scarta il testo e si torna a riposo. Prima di eliminare si annulla e si attende la chiusura dell'ascolto interessato. | `lateSpeechDoesNotBlockPopup`, `deleteStopsOnlyItsMicrophone`, `deleteAllStopsMicrophone` | `0e3f9e6` |
 | G2-4 | L'ascolto azzerava la voce del turno in corso. Ora la sospende durante la cattura e ripristina stato e conferma del turno ancora valido se non parte una domanda. | `emptyDictationRestoresVoice`, `popupWaitsForMicCleanupOnly` | `0e3f9e6` |
-| G2-2, N2-1 | Lo scopo `image-helper` perdeva la politica della chat. Eredita la gestione del limite dal chiamante e consegna `RATE_LIMITED` con servizio e attesa anche prima dell'orchestratore. Il controllo separato della bozza e i lavori durevoli conservano i loro dinieghi. | `imageHelperInheritsChatLimitOnly` con HTTP locale, 429, registro Room, 75 s residui e un solo invio | `8f122ca` |
-| N2-2 | Il tentativo rifiutato in locale aggiungeva un errore ai Consumi. Si esclude il limite senza chiamata HTTP né uso, conservando il caso dei gratuiti. | `secondRoundWaitsThenRetries` confronta registro, chiamate e Consumi | `8f122ca` |
+| G2-2, N2-1 | Lo scopo `image-helper` perdeva la politica della chat. Eredita la gestione del limite dal chiamante e consegna `RATE_LIMITED` con servizio e attesa anche prima dell'orchestratore. Il controllo separato della bozza e i lavori durevoli conservano i loro dinieghi. | `imageHelperInheritsChatLimitOnly` con HTTP locale, 429, registro Room, 75 s residui e un solo invio | `8f122ca`, `1929082` |
+| N2-2 | Il tentativo rifiutato in locale aggiungeva un errore ai Consumi. Si esclude il limite senza chiamata HTTP né uso, conservando il caso dei gratuiti. | `secondRoundWaitsThenRetries` confronta registro, chiamate e Consumi | `8f122ca`, `93d0ec3`, `bc0718d` |
 | N2-3 | Il diniego locale interrompeva il titolo come un annullamento. Solo per `COOLDOWN`, a lavoro ancora attivo, si segnala il tentativo senza contenuto e si prova il servizio successivo già ammesso. | `titleSkipsServiceCoolingDown` con due servizi HTTP locali | `8f122ca` |
 | G2-5, N2-6 | Mancavano il «sì» trascritto e la ripresa contemporanea di tre chat. La prova della pulizia non comprendeva copie, temporanee e allegati. L'uscita dall'app dipendeva dal tempo reale. Ora l'orologio della finestra di 400 ms è virtuale. | `spokenYesConfirmsOnlyLatestTurn`, `threeResumeOnceWithinDailyCap`, `startupDropsOnlyAbandonedDrafts`, `leavingDuringBatchPostsSystemResult` | `7bd03a2`, `f5ab61f` |
-| G2-3 | La sezione iniziale descriveva posti e assegnazione dell'id superati. Aggiornate le sezioni «Avvio e schermate», «Turni, coda e servizio» e la nota sul giro 1. | Rilettura rispetto a `TurnQueue`, `AssistantRuntime` e `AssistantEngine.beginTurn` | Questo aggiornamento del report |
+| G2-3 | La sezione iniziale descriveva posti e assegnazione dell'id superati. Aggiornate le sezioni «Avvio e schermate», «Turni, coda e servizio» e la nota sul giro 1. | Rilettura rispetto a `TurnQueue`, `AssistantRuntime` e `AssistantEngine.beginTurn` | `091a955f` |
 | N2-7 | Mancavano i ritocchi della .5b. Integrati prima delle correzioni. Dopo le prove è arrivato solo un aggiornamento dello stato del piano. | Suite dei tre moduli sulla base unita e confronto dei file dopo l'ultimo merge | `455cedd`, `be2b9c7a` |
 
 ### Limiti e verifiche sul tablet
@@ -380,3 +380,32 @@ Nucleo 1.616/1.617, interfaccia 840/840, app 175/175. Passati assemblaggio, veri
 immagini. La guardia bloccava l'invio, ma l'aiuto convertiva in `AssistantFailure` anche il rifiuto di «Solo
 modelli gratuiti». In `1929082` la conversione di G2-2 e N2-1 si applica al solo limite locale condiviso,
 senza codice HTTP e senza `freeModelCap`. La prova preesistente è invariata.
+
+### Verifica finale del giro 2
+
+Lotto `pampai-6d-g2-finale2` del 16 dicembre 2026 su `192908222b1e143456027927e4dbb729eca1d35c`.
+PASS in 1.259 s dopo 1.332 s di coda, posto 2 rilasciato. Prima di rilanciare ho eliminato i vecchi XML nelle
+tre cartelle dedicate e verificato che fossero vuote. Tutti i 324 XML sono successivi alla pulizia. Gli
+elementi `testcase` coincidono con i conteggi delle suite. Il successivo merge `be2b9c7a` da `origin/main`
+a `4f29df3a` ha aggiornato unicamente `STATO.md`. Rispetto al codice verificato cambiano solo i due documenti.
+
+```text
+:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:lintDebug --rerun :app:assembleDebug --rerun
+:app:verificaMetodiDexDebug --rerun --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d
+--no-daemon --no-watch-fs --continue
+```
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.617 | 0 | 0 | 0 |
+| feature-assistant | 114 | 840 | 0 | 0 | 0 |
+| app | 23 | 175 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.632** | **0** | **0** | **0** |
+
+- `FreeOnlyTest` 18/18, `SharedCooldownTest` 6/6, `ParallelRuntimeTest` 40/40, `EmptyPageTest` 24/24,
+  `MainEntryTest` 12/12, `Migration16To17Test` e `PromptTokenBudgetTest` 2/2 ciascuna.
+- `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e `verificaMetodiDexDebug`
+  superati. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
+- Il nome di prova più lungo aggiunto in questo giro misura 38 caratteri. `git diff --check origin/main..HEAD`
+  senza rilievi. Nessuna modifica richiesta all'engine.
