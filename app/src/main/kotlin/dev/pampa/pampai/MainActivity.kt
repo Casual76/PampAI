@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -85,11 +86,21 @@ class MainActivity : ComponentActivity() {
   /** La richiesta di permesso che il dialogo di sistema sta mostrando, per rispondere al tool giusto. */
   private var pendingPermissionId: Long? = null
   private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-    pendingPermissionId?.let { permissions.resolve(it, result.values.all { granted -> granted }) }
+    val id = pendingPermissionId
     pendingPermissionId = null
+    if (id != null) permissions.resolve(id, result.isNotEmpty() && result.values.all { granted -> granted })
+    // La chat può essere stata fermata mentre il dialogo di sistema era ancora sullo schermo.
+    permissions.pending.value?.let(::showPermission)
   }
 
   /** Conserva la richiesta pendente attraverso rotazioni durante `DataStartup` lento fino al consumo (K10). */
+  private fun showPermission(request: PermissionGate.Request) {
+    if (pendingPermissionId != null || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+    if (request.id != permissions.pending.value?.id) return
+    pendingPermissionId = request.id
+    permissionLauncher.launch(request.permissions.toTypedArray())
+  }
+
   private val entryHolder: EntryHolderViewModel by viewModels()
 
   /** PA-08: le risorse in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
@@ -113,11 +124,8 @@ class MainActivity : ComponentActivity() {
     }
     // Un tool che gira nel service chiede un permesso: il dialogo lo mostra l'Activity, se e' davanti.
     lifecycleScope.launch {
-      permissions.pending.collect { request ->
-        if (request != null && pendingPermissionId == null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-          pendingPermissionId = request.id
-          permissionLauncher.launch(request.permissions.toTypedArray())
-        }
+      lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+        permissions.pending.collect { request -> request?.let(::showPermission) }
       }
     }
     setContent {

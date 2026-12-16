@@ -14,6 +14,8 @@ import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
@@ -30,6 +32,8 @@ class PermissionGate @Inject constructor(@ApplicationContext private val context
   /** Una richiesta in attesa: i permessi e il motivo, in parole, per il testo sopra il dialogo. */
   data class Request(val id: Long, val permissions: List<String>, val reason: String)
 
+  // Android presenta un solo dialogo per volta. Le altre chat aspettano qui, senza sostituire pending.
+  private val dialogs = Mutex()
   private val ids = AtomicLong(0)
   private val pendingFlow = MutableStateFlow<Request?>(null)
   val pending: StateFlow<Request?> = pendingFlow
@@ -47,11 +51,19 @@ class PermissionGate @Inject constructor(@ApplicationContext private val context
   suspend fun ensure(reason: String, vararg permissions: String, timeoutMillis: Long = 45_000L): Boolean {
     if (has(*permissions)) return true
     if (!handlerAttached) return false
-    val request = Request(ids.incrementAndGet(), permissions.toList(), reason)
-    pendingFlow.value = request
-    val granted = withTimeoutOrNull(timeoutMillis) { results.first { it?.first == request.id }?.second } ?: false
-    if (pendingFlow.value?.id == request.id) pendingFlow.value = null
-    return granted || has(*permissions)
+    return withTimeoutOrNull(timeoutMillis) {
+      dialogs.withLock {
+        if (has(*permissions)) return@withLock true
+        if (!handlerAttached) return@withLock false
+        val request = Request(ids.incrementAndGet(), permissions.toList(), reason)
+        pendingFlow.value = request
+        try {
+          results.first { it?.first == request.id }?.second == true || has(*permissions)
+        } finally {
+          pendingFlow.compareAndSet(request, null)
+        }
+      }
+    } ?: false
   }
 
   /** L'Activity ha ricevuto l'esito del dialogo. */
