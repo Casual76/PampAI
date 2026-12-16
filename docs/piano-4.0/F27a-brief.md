@@ -1,650 +1,498 @@
 # F12.pampai.27a · La modifica delle foto per le altre app — brief
 
-Leggi prima [le regole comuni](brief-comune.md). Lavoro su `f12/27a-modifica-foto` in
-`D:\t3-worktrees\pampai\f12-27a`. Base esaminata `main@801ba355`, con il seguito di
-`origin/f12/6d-piu-chat@fe82200b`. Prima del codice riallinearsi al suo ingresso su main e ricontrollare schema,
-limiti e notifiche. Engine in sola lettura, `v4.0.0-r38`, `2f13ea06`. Qui il sottomodulo è vuoto, i riferimenti
-sono alla copia in `C:\VibeCoded Projects\PampAI\engine`. Nessuna modifica all'engine.
+**Tre consegne, sei tappe, Room v18.** MyCloud Gallery e Fluid Keyboard mandano ad Aria una foto e
+un'istruzione. PampAI restituisce una copia privata. La scelta del servizio e del modello spetta ad Alessio,
+anche con un solo modello disponibile. Nessuna domanda di prodotto aperta.
 
-**Consegna proposta in due pacchetti**, come nel piano. Il primo prepara i dati e prova una modifica completa
-col servizio finto. Il secondo collega le due app, le impostazioni e il trasporto vero. La capacità diventa
-pubblica solo quando c'è tutta la strada fino al rilascio del risultato. **Room v18**, una sola migrazione.
+Leggere [regole comuni](brief-comune.md), [piano](piano.md) 166–190, 1164–1231, 1316–1322 e § 8,
+[decisioni](richieste/decisioni-9-12.md) A1–A8, D3–D6, E2, E5–E7, G3, G6, H2–H5, **I1–I2**,
+[proposta](richieste/proposta-r37-ia.md) P-31a, P-31c, P-32, P-33, P-35 § 6 e § 3.3,
+[Allegato A](richieste/assist-image-edit.md) §§ 3–10 e [revisione del brief](revisioni/F27a-brief-revisione-opus.md).
+Per il riuso vedere [brief .5a](F5a-brief.md), [report .5a](F5a-report.md), [brief .5b](F5b-brief.md) e
+[report .5b](F5b-report.md). Prevalgono le decisioni e il contratto aggiornato.
 
-Valgono [piano.md](piano.md) 166–190, 1164–1231, 1316–1322 e § 8, le
-[decisioni di Alessio](richieste/decisioni-9-12.md) A1–A8, D3–D6, E2, E5–E7, G3, G6, H2–H5,
-[proposta](richieste/proposta-r37-ia.md) P-31a, P-31c, P-32 §§ 1–11, P-33, P-35 § 6 e § 3.3,
-[Allegato A](richieste/assist-image-edit.md) §§ 3–10. In caso di differenza seguire le decisioni e la proposta
-aggiornata. Per le firme e il comportamento verificare il codice R38. Leggere anche i brief [.5a](F5a-brief.md) e [.5b](F5b-brief.md),
-il [report .5a](F5a-report.md) §§ 2, 7 e correzioni e il [report .5b](F5b-report.md) 9–76, 173–201, 250–264.
-
-**Per orientarsi** seguire i §§ 1–2 per l'esperienza e i pezzi esistenti, §§ 3–7 per il progetto, § 8 per le
-richieste all'engine, §§ 9–10 per tappe e prove, §§ 11–12 per le consegne esterne e le due decisioni aperte.
+Worktree `D:\t3-worktrees\pampai\f12-27a`, ramo `f12/27a-modifica-foto`. Codice esaminato a `801ba355`
+e `origin/f12/6d-piu-chat@fe4a246a` (solo due verbali in più rispetto a `fe82200b`). Partire dopo l'unione
+della .6d, riallineare prima il ramo e verificare schema e punti d'integrazione. Engine in sola lettura
+`C:\VibeCoded Projects\PampAI\engine`, `v4.0.0-r38@2f13ea06`. R39 e R40 sono impegni futuri (§ 8).
+I riferimenti sono verifiche del sorgente. Le prove indicate qui vanno eseguite da chi implementa.
 
 ## 1. Cosa vede Alessio
 
-1. **Impostazioni → Modelli → Modifica delle foto.** Una riga mostra servizio, modello e costo indicativo
-   per una modifica, oppure «Scegli un modello». Si sceglie fra Gemini e OpenRouter. La scelta vale per tutte
-   e due le app. «Supporto per le immagini» continua a servire per leggere una foto in chat. Con «Solo modelli
-   gratuiti» acceso e nessun modello adatto si legge **«Nessun modello gratuito modifica le foto»** e sotto
-   «Se lo spegni, anche Aria e la trascrizione potranno usare modelli a pagamento». Nessuno lo spegne da sé.
-   Con la chiave Gemini dichiarata senza fatturazione, «La tua chiave Gemini non permette di modificare foto».
-   «Vai a Chiavi e privacy» apre la pagina esistente.
-2. **La prima volta in MyCloud Gallery** un unico foglio di PampAI chiede i permessi mancanti per l'app e le foto.
-   Esempio di testo da comporre col nome verificato e la scelta corrente, conservando anche gli altri avvisi
-   dovuti dal ponte. «Vuoi consentire a MyCloud Gallery di modificare foto con Aria? La foto e la tua istruzione
-   lasciano il dispositivo e arrivano a Gemini con la tua chiave. Il servizio può conservarle secondo le sue regole.
-   Una modifica può costare. PampAI elimina la foto di partenza e tiene la copia modificata per al massimo un'ora.
-   Non salva una chat.» Tasti «Consenti» e «Non consentire». Se l'app ha già il sì, si chiede solo quello per le foto.
-3. **La spesa è una decisione distinta.** Anche alla prima modifica a pagamento di Gallery segue «MyCloud Gallery
-   vuole modificare una foto con Gemini», nome del modello e «Costo stimato per questa modifica circa 0,04 USD»
-   oppure «Il prezzo non è noto. Il servizio potrebbe addebitarti la modifica». Tasti «Modifica» e «Annulla».
-   Se serve, aggiungere «L'istruzione viene da un altro contenuto» o «La richiesta è partita in secondo piano».
-   Mai anteprima, istruzione o titolo del file. Il no vale per questa richiesta. L'originale resta intatto.
-4. **In Fluid Keyboard** c'è il tasto «Modifica» su una copia scelta, con sola istruzione. Il consenso per le foto
-   spiega anche «Dopo il tuo sì, le modifiche che chiedi dalla tastiera partono anche se costano. Ti avviseremo
-   se ne chiedi molte di seguito, se l'istruzione viene da un altro contenuto o se la richiesta parte in secondo
-   piano». Mostrare servizio, modello e stima o prezzo ignoto. La prima autorizzazione a un prezzo ignoto ha il
-   suo avviso esplicito (§ 4). La .27b aggiungerà il seguito in «Chiedi ad Aria» e le altre voci nello stesso
-   foglio, senza richiedere i sì già dati.
-5. **Quando il foglio non si può mostrare**, in particolare con PampAI in secondo piano, una notifica privata
-   «Aria aspetta il tuo sì» e «Apri PampAI per controllare la modifica della foto». A schermo bloccato solo
-   «Apri PampAI». Il tocco porta alla richiesta precisa dopo lo sblocco. Si conferma solo nel foglio. Nessun
-   permesso di notifica, canale spento o apertura impedita senza altra superficie disponibile significa che la
-   richiesta si chiude senza inviare. Spiegare in PampAI «Per confermare quando PampAI è chiusa, attiva le
-   notifiche». Durante il lavoro l'app chiamante mostra le frasi del ponte, compresi «Aspetto la conferma in
-   PampAI», «In coda» e «Aria sta modificando la foto». Nessun avviso di risposta in chat.
-6. **App che usano PampAI → nome app.** «Modifica delle foto» con «Consenti», «Chiedi», «Nega», limite modificabile
-   «Fino a 30 modifiche in 24 ore» e, per la tastiera, i modelli autorizzati a prezzo ignoto con «Chiedi di
-   nuovo». Accendere da qui richiede gli stessi avvisi del primo consenso. Prima di revocare durante un invio
-   avvisare «La modifica si ferma. Se la foto è già partita, il servizio potrebbe addebitartela».
-   In **Consumi** si vedono app, modello, numero di modifiche e importi distinti fra dichiarati, stimati e ignoti.
-   **Dalle app**, cronologia, recenti e ricordi restano uguali anche in errore.
+- **Impostazioni → Modelli → Modifica delle foto.** «Scegli un modello», poi servizio, modello e costo
+  indicativo per modifica. La scelta è unica per le due app e distinta da «Supporto per le immagini» della
+  chat. Se manca una chiave, «Vai a Chiavi e privacy». Se si sceglie Gemini e la fatturazione è «Non detto»,
+  chiedere lì una volta per quella chiave «La fatturazione è attiva?» con «Sì», «No», «Non lo so».
+  Annullando non si salva la nuova scelta. «No» rende il modello indisponibile. «Non lo so» conta a pagamento.
+  Con «Solo modelli gratuiti» attivo e nessuna opzione idonea, «Nessun modello gratuito modifica le foto».
+  «Se lo spegni, anche Aria e la trascrizione potranno usare modelli a pagamento». Mai spegnerlo da soli.
+- **Primo consenso.** Un solo foglio per app e foto, o solo per il permesso che manca. Mostrare `step.question`
+  **intera**, compresi gli avvisi della tastiera su dettatura e chat. Sotto, un solo paragrafo di PampAI
+  se il foglio chiede `image_edit`. Nel testo sostituire i segnaposto con la scelta verificata e con
+  «gratuito», «circa 0,04 USD a modifica» o «prezzo non noto». Nella variante di prova il titolo identifica
+  **«PampAI di prova»** (A6). Mantenere i tasti del ponte.
+  - Gallery — «Ora useresti [servizio e modello], [costo]. Ti chiederemo conferma per ogni modifica a
+    pagamento. La copia resta in PampAI al massimo un'ora.»
+  - Keyboard — «Ora useresti [servizio e modello], [costo]. Le modifiche che chiedi partono anche se costano.
+    Ti chiederemo conferma alla prima modifica con prezzo ignoto, per richieste ravvicinate, in secondo piano
+    o con testo non fidato. La copia resta in PampAI al massimo un'ora.»
+- **Ogni modifica a pagamento di Gallery**, compresa la prima, ha una conferma distinta. Sulla R38, mentre
+  Gallery è davanti, di norma arriva la notifica «Aria aspetta il tuo sì». Toccandola e sbloccando si apre
+  «MyCloud Gallery vuole modificare una foto con [servizio e modello]», con la stima oppure «Il prezzo non è
+  noto. La modifica può costare». «Modifica» o «Annulla». Nessuna anteprima o istruzione. Il no vale solo
+  per quel lavoro. La notifica non autorizza mai una spesa.
+- **Prima di iniziare** verificare permesso, notifiche dell'app e canale delle conferme. Se spenti, mostrare
+  «Attiva le notifiche di PampAI per confermare le modifiche» e «Attiva le notifiche» nel primo foglio,
+  nella riga del modello e nella pagina dell'app. Il tasto chiede il permesso dove possibile o apre le
+  impostazioni dell'app o del canale. Ricontrollare al ritorno. Gallery a pagamento resta indisponibile
+  con questo motivo già nello scope (§ 5). Non bloccare una richiesta che non richiede il sì.
+- **App che usano PampAI → nome app.** «Modifica delle foto» con «Consenti», «Chiedi», «Nega», limite
+  modificabile «Fino a 30 modifiche in 24 ore» e per Keyboard «Chiedi di nuovo» accanto ai modelli
+  autorizzati a prezzo ignoto. Stessi avvisi attivando da qui. Prima di revocare durante un invio,
+  «La modifica si ferma. Se la foto è già partita, il servizio potrebbe addebitartela».
+- **Consumi** mostra modifiche per app, servizio e modello, con importi dichiarati, stimati, ignoti o da
+  verificare. Nessuna voce in «Dalle app», nei ricordi o nelle chat recenti.
 
-### Esiti da far leggere alle due app
+## 2. Cosa riusare
 
-Usare `AiAssistTexts.imageEditLine`, `error.message("it")` e `AiAssistImageEdit.actionFor`
-(`AiAssistTexts.kt:60–73,85–109,132–145,173,234–276`, `AiAssistImageEdit.kt:126–139`). Le frasi sotto indicano
-il senso nelle schermate e le aggiunte dove il ponte è generico. Non inoltrare testo del servizio. Con `spent=true`
-e uscita mancante aggiungere **«Questa modifica potrebbe esserti già costata. Riprovare può costare di nuovo»**.
-Prima si cerca la copia con «Controlla il risultato». Solo un nuovo gesto può creare un altro lavoro.
+`C`, `F`, `A` indicano `core-assistant`, `feature-assistant` e `app` sotto `src/main/kotlin/dev/pampa/pampai/`
+più `core/assistant/`, `feature/assistant/` o niente. `B` è `engine-ai-bridge/src/main/kotlin/dev/antigravity/fluidengine/ai/bridge/assist/`,
+`H` è `B/AiAssistImageEditHost.kt`, `E` è `engine-ai/src/main/kotlin/dev/antigravity/fluidengine/ai/`.
+Per le prove sostituire `main` con `test` o `testFixtures`. Nell'engine leggere `docs/riferimento/api/ai-bridge.md:658–659,673 ss.`
+e `docs/riferimento/moduli/ai-bridge.md:1464–1628,1685–1702`.
 
-| Caso | Frase o azione |
+| Punto | Punto di integrazione e modifica necessaria |
 |---|---|
-| `not_installed`, `needs_update`, `not_ready` | «Installa PampAI», «Aggiorna PampAI», «Apri PampAI e controlla che Aria sia attiva e la chiave verificata». Distinguere l'avvio in corso. |
-| `consent_required`, `not_authorized` | «Per modificare le foto con Aria serve il tuo sì». Aprire il foglio una volta. Con diniego ricordato «Questa app non può modificare foto con Aria». Rimando ai permessi, nessun ciclo di richieste. |
-| `image_no_model`, `image_free_only` | «Scegli un modello per modificare le foto in PampAI» o il motivo sui gratuiti del punto 1. «Apri PampAI». |
-| `price_unknown_with_cap`, tetto raggiunto, `limit_reached`, 429 | «Per rispettare il limite scegli un servizio con prezzo noto». Se il tetto è esaurito «Hai raggiunto il limite. Riprova più tardi». Mostrare l'attesa solo se nota. |
-| `busy`, `no_space` | «Aria è occupata. Riprova tra poco» oppure «In PampAI non c'è spazio per un'altra copia». |
-| `too_large`, istruzione vuota, `file_sensitive` | «Accorcia l'istruzione a 1.000 caratteri», «Scrivi cosa vuoi cambiare», «Questa foto è protetta». Fermarsi già nell'app. |
-| `file_unreadable`, `file_changed`, `file_unsupported`, `file_too_large` | «Scegli di nuovo la foto», «Il file è cambiato», «Aria non può leggere questo formato», «Prova con una foto più piccola». Distinguere byte, pixel e memoria. Per copia danneggiata ripetere la sola lettura. |
-| `mask`, `mask_size`, `mask_empty`, `crop_aspect` | «Non riesco a leggere la selezione», «La selezione ha proporzioni diverse dalla foto», «Segna la zona da cambiare», «Prova con una zona più piccola». |
-| `image_refused`, `image_no_result`, `misaligned` | «Il servizio ha rifiutato la modifica. Cambia l'istruzione», «Aria non ha restituito una foto», «La copia non combacia con la selezione». Nessun nuovo tentativo automatico. |
-| `failed/model_changed`, `cancelled`, `timeout`, `interrupted`, `failed` | «È cambiato il modello. Riprova per confermare», «Annullata», «È scaduto il tempo», «Aria si è fermata», «Non sono riuscita a completare la modifica». |
-| `result_gone` | «La copia non è più disponibile in PampAI». Non trasformare il rilascio o la scadenza in un nuovo invio. |
+| Ospite | `A/assist/PampaiAssistHost.kt:22–36`, `A/PampaiApplication.kt:56–68,128–148`, `C/assist/PampaiAssistHosting.kt:139–170,307–320` e `AssistReadiness.kt:28–38`. Aggiungere la parte foto al grafo definitivo dopo `DataStartup.usable` (PA-22), mantenere il provvisorio non pronto. |
+| Risultati | `C/assist/transcribe/TranscribeWiring.kt:121–125`, `PampaiResultIndex.kt:13–38` e `PampaiResultProvider.kt:17–25` condividono già il registro P-31a. `core-assistant/src/main/AndroidManifest.xml:37–50` dichiara `dataSync` e `${applicationId}.ai.result`. Nessun altro provider. |
+| Consenso | `A/assist/AssistGateActivity.kt:63–95,111–159` scarta `NeedsImageEdit`. Estendere l'attesa dell'ospite completo e il filtro. `B/AiAssistConsent.kt:142–185,374–415,533–590` e `AiAssistConsentNeeds.kt:101–106` offrono deposito, foglio e risposte. |
+| Chiavi | `C/db/TranscribeTables.kt:23–126` contiene indice, stato delle chiavi e sì per modello. `C/assist/transcribe/PampaiKeyStates.kt:27–62` e `TranscriptionBilling.kt:18–55` gestiscono revisione e cambio con `KeyStoreWriteLock`. Riutilizzare il foglio di `F/settings/TranscriptionModels.kt:135–179`. |
+| Pagine | `F/settings/SettingsRoute.kt:68–85,129–132,220–223`, `SettingsDirectory.kt:116–124,138–146`, `AssistantSettingsItems.kt:164–179`. Riga nel gruppo «Configurazione» di `OVERVIEW` anche senza chiavi. `F/assist/AssistAppsViewModel.kt:120–158,175–209` e `AssistAppsRoute.kt:225–247,394–406` per i permessi. |
+| Importi | `C/assist/AssistUsage.kt:15–49` può saltare la scrittura, `C/usage/UsageRepository.kt:97–129,141–177` stima testo e audio e può conservare messaggi del servizio. Scrivere direttamente il consumo foto (§ 5). Correggere `F/usage/UsageViewModel.kt:241–285,300–305` e `UsageRoute.kt:232–244,300–310,374–386,458–466` per non assimilare prezzo ignoto a zero o stima ad addebito. |
 
-## 2. Cosa c'è già
+**Dopo la .6d** (righe a `fe4a246a`) mantenere indipendenti le tre chat, la quarta in attesa, il posto
+della sessione e le conferme per turno (`C/runtime/AssistantRuntime.kt:185–204`, `TurnQueue.kt:13–58`,
+`PampaiConfirmationGate.kt:15–43`). Nessuna foto in `ReplyInbox.kt:14–45`, nel conteggio o nel comando
+«Ferma» di `C/service/AssistantForegroundService.kt:69–102` e `AssistantNotifications.kt:51–66`.
+Condividere solo il coordinamento dei limiti e dei consumi indicato al § 5.
 
-I numeri si riferiscono ai due commit sopra. `C`, `F` e `A` indicano rispettivamente `core-assistant`,
-`feature-assistant` e `app`, sotto `src/main/kotlin/dev/pampa/pampai/` più `core/assistant/`, `feature/assistant/`
-o niente. `B` indica `engine-ai-bridge/src/main/kotlin/dev/antigravity/fluidengine/ai/bridge/assist/`.
-`E` indica `engine-ai/src/main/kotlin/dev/antigravity/fluidengine/ai/`. Per le prove sostituire `main` con
-`test` o `testFixtures`. Riferimenti R38 in `docs/riferimento/api/ai-bridge.md:658–659,673 ss.` e
-`docs/riferimento/moduli/ai-bridge.md:730–899,1464–1628,1685–1702`. Sono letture del codice e delle prove,
-non esiti di prove eseguite per questo brief.
+## 3. Un lavoro, dal gesto alla copia
 
-| Punto | Da conservare e da collegare |
-|---|---|
-| Ingresso | `A/assist/PampaiAssistHost.kt:22–36`, `A/PampaiApplication.kt:56–68,128–148`, `C/assist/PampaiAssistHosting.kt:139–170,229–251,307–320`. Un grafo per processo, provvisorio finché i dati non sono usabili. Solo trascrizione e correzione in `parts`. Aggiungere qui le foto. `C/assist/AssistReadiness.kt:28–38` richiede anche Aria e una chiave verificata. |
-| Risultati | `C/assist/transcribe/TranscribeWiring.kt:121–125,157–164` costruisce il registro P-31a. `PampaiResultIndex.kt:13–38` traduce già tutti i campi e `PampaiResultProvider.kt:17–25` riapre proprio quel registro. `core-assistant/src/main/AndroidManifest.xml:37–50` dichiara già `dataSync` e `${applicationId}.ai.result`. Nessun secondo provider. |
-| Consenso | `B/AiAssistConsent.kt:142–200,533–590` sa già salvare il bisogno, gestire «Dimentica» e comporre il foglio. `A/assist/AssistGateActivity.kt:63–95,111–159` oggi scarta `NeedsImageEdit`. Estendere sia l'attesa dell'ospite completo sia il filtro. `C/assist/AssistRevocationCoordinator.kt:87–135,150–160` conosce la pulizia di Notes. Estendere revoca, blocco e dimenticanza. |
-| Conferme | `C/assist/AssistConfirmationBroker.kt:118–169` respinge i non fidati e serializza le scritture. `A/assist/AssistConfirmActivity.kt:39–135` e `AndroidAssistConfirmationPresenter.kt:30–106` offrono esempi di ciclo di vita, notifica e gettone. Per le foto serve un'attesa propria senza tasto di pagamento dalla notifica. |
-| Impostazioni | `F/settings/SettingsRoute.kt:68–85,129–132,220–223` distingue `OVERVIEW` da `MODELS`. `SettingsDirectory.kt:116–124,138–146`, `AssistantSettingsItems.kt:164–179` e `TranscriptionModels.kt:35–62,135–179` danno navigazione, elenco e fatturazione già visibili. `ModelOverview.kt:98–101` è l'aiuto alla chat. `F/assist/AssistAppsViewModel.kt:120–158,175–209` e `AssistAppsRoute.kt:225–247,394–406` hanno scelta e revoca delle correzioni e dei sì di Notes. |
-| Chiavi e sì | `C/db/TranscribeTables.kt:23–56,64–84,91–126` contiene `assist_results`, `ai_key_states`, `assist_model_approvals`. `C/assist/transcribe/PampaiKeyStates.kt:27–62` e `TranscriptionBilling.kt:18–55` gestiscono revisione, fatturazione e sostituzione sotto `KeyStoreWriteLock`. Riutilizzarli. |
-| Soldi | `C/durable/DurableEntities.kt:59–73,151–163`, `BudgetLedger.kt:44–136,139–169`, `C/usage/SpendCapCoordinator.kt:111–113,264–280,356–371`. Il tetto giornaliero AI-06 conta richieste, con `money=null`. La .5 usa tetti propri per l'audio. `C/assist/transcribe/PampaiCorrections.kt:90–117,127–162` mostra un tentativo con saldo anche in errore. |
-| Consumi | `C/assist/AssistUsage.kt:15–49` usa il livello della chat e può saltare la scrittura. `C/usage/UsageRepository.kt:97–129,141–177` ha stime per testo e audio, può includere messaggi del servizio. `F/usage/UsageViewModel.kt:241–285,300–305` somma i null come zero e deduce l'addebito dal servizio. `UsageRoute.kt:232–244,300–310,374–386,458–466` richiede una voce e importi dedicati. |
-| Lavori e pulizia | `C/assist/transcribe/TranscribeWorker.kt:49–70,132–165` mostra l'ingresso Hilt e la pulizia periodica. Non copiarne i tentativi automatici. `C/assist/files/AssistFileCleanup.kt:38–42,74–79` governa altri file. `A/PampaiApplication.kt:29–32` e `C/research/ResearchWorker.kt:48–54` consentono un `CoroutineWorker` con costruttore Android normale. |
+1. **Identità e permessi.** Protocollo 5, `assist_image_edit` v1, `history=none`. Solo Gallery e Keyboard
+   con `ScopeImageEdit`, firma e pacchetto unico dall'UID (`B/AiAssistPolicy.kt:41–60,161–190`,
+   `AiAssistHostProvider.kt:66–114`). Controllare chiamante prima degli extra anche nel ripiego P-110.
+   L'app controlla lo scope e usa `consentIntent(needs)`. In PampAI `callerOf`, `consentHost()`, parte
+   presente, `begin` e `answer`. Il no iniziale blocca l'app, a permesso app già dato nega solo il bisogno.
+   Indietro o avvio incompleto non decidono. Nessun consenso implicito per file, web o galleria.
+2. **Accettazione.** Un `AiAssistImageEditHost` nel grafo, con `ModificaFotoPampai : AiAssistImageEditor`,
+   `AiAssistContentFileReader`, `DirectoryAiAssistImageTemps`, codec Android, ricevute, approvazioni e
+   lavoro accelerato reali. Passare lo stesso `TranscribeParts.registry`. Lasciare prima la trascrizione,
+   che esegue già `sweep(startup=true)` (`B/AiAssistTranscribeHost.kt:52–66`). Se manca il registro o il
+   recupero foto fallisce non offrire le foto. Preservare Notes e gli altri ingressi. DAO e codec su IO.
+   Dopo i controlli locali (§§ 5 e 8), H 199–284 prenota spazio per il risultato e salva `accepted`.
+3. **Lettura immediata.** Copiare foto e maschera entro 60 s in `noBackupFilesDir/image-edit/in/`,
+   nomi casuali. R38 controlla proprietario, peso effettivo, formato, misure e selezione. Nessuna rete.
+   Solo dopo la lettura parte, se necessaria, l'attesa di `editor.confirm`, fino a 120 s propri.
+4. **Posto dopo il sì.** Una modifica alla volta, coda breve fino a 60 s dopo il sì. Una Gallery in attesa
+   di conferma non occupa il posto della tastiera. Usare i limiti A5 del ponte, 6 accettazioni al minuto e
+   30 nelle ultime 24 ore per app, personalizzabili con `perDay` positivo (H 401–417,428–505). Anche un no
+   successivo all'accettazione conta per A5. Nessuna prenotazione di denaro fino all'ammissione del trasporto.
+5. **Worker.** Solo con posto ottenuto, `scheduled` e `enqueueUniqueWork` per impronta di archivio, app e
+   operazione, `KEEP`, `setExpedited(DROP_WORK_REQUEST)`. Passare solo gli identificativi minimi.
+   Rifiuto o mancato avvio entro 10 s → `busy` senza spesa. Ignorare partenze tardive. Prima di Android 12
+   fornire `getForegroundInfo`, notifica muta `dataSync` «Aria sta modificando una foto». Il worker verifica
+   archivio, dati e ospite del processo. Chiama `runWork(pkg, opId)` una volta e restituisce solo successo
+   o fallimento, mai `retry`. Vedere `C/assist/transcribe/TranscribeWorker.kt:49–70,132–165` per Hilt
+   e pulizia periodica, senza copiarne la ripresa automatica.
+6. **Invio e ritorno.** R38 prepara il ritaglio, chiama `put(editing)` poi `editor.edit(call)`. Applicare § 5.
+   Unica `ImageEditRequest` con ID fissato, `call.image`, MIME, `call.prompt` già delimitato se non fidato,
+   eventuale `call.mask` nativa e risoluzione supportata. Per la ricomposizione senza maschera nativa
+   anteporre «Cambia solo quello che chiede l'istruzione. Lascia il resto identico». Mai ricostruire il testo
+   da `call.instruction`. Restituire `AiAssistImageEditOutput` con byte, MIME, servizio, modello e classe di costo,
+   omettendo il testo opzionale. Il ponte elimina gli ingressi, ricompone, pubblica, tenta di salvare `done`
+   e consegna (H 799–940). Stato, annullamento e pulizia al § 7.
 
-**Dopo la .6d.** Il confronto `git diff main...origin/f12/6d-piu-chat --stat` su queste basi tocca 61 file.
-A `fe82200b`, `C/db/PampaiDatabase.kt:536` è ancora v17. `C/runtime/AssistantRuntime.kt:185–204`,
-`TurnQueue.kt:13–58` e `PampaiConfirmationGate.kt:15–43` separano tre chat, la quarta in attesa, il posto
-della sessione e le conferme per turno. `ReplyInbox.kt:14–45`, `C/service/AssistantForegroundService.kt:69–102`
-e `AssistantNotifications.kt:51–66` contano e avvisano per quelle risposte. Nessuna foto passa da queste strutture,
-da «Ferma» della chat o dalla sua notifica. Condividere il coordinatore del budget aggiornato (§ 5).
+## 4. Il sì e la notifica
 
-## 3. La strada di una foto
-
-**Un solo ospite.** In `PampaiAssistHosting.current()` costruire a dati pronti il pezzo
-`AiAssistImageEditHost(editor, reader, temps, receipts, work, approvals = …)` e conservarne il riferimento nel
-grafo per il worker. Usare `AiAssistContentFileReader`, `DirectoryAiAssistImageTemps`, il codec Android di serie
-e lo stesso `TranscribeParts.registry`. Lasciare per prima la trascrizione, che in
-`B/AiAssistTranscribeHost.kt:52–66` riconcilia i suoi proprietari e chiama già `sweep(startup=true)`. Preparare
-e riconciliare le ricevute foto prima di esporre grafo e provider. Mai ricreare l'ospite a ogni lavoro.
-Se manca il registro, nessuna offerta foto. Se fallisce la sola inizializzazione foto, preservare Notes e gli
-altri ingressi, segnalare indisponibilità e riprovare al riavvio. `attach` legge subito Room e assorbe alcune
-eccezioni. Verificare che il recupero sia riuscito, senza sostituire un errore con un elenco vuoto. Avvio,
-DAO sincroni e preparazione immagini fuori dal filo principale, dipendenze pigre, PA-22.
-
-Nel seguito **H** indica `B/AiAssistImageEditHost.kt`. R38 fa già l'accettazione, le fasi, la coda, la composizione
-e il ritorno. PampAI implementa le tre funzioni di `AiAssistImageEditor` e i depositi, la finestra e il lavoro
-Android (`B/AiAssistImageEdit.kt:457–475,514–590,597–700`). **Distinguere lo spazio su disco, il posto per
-modificare e la prenotazione economica.**
-
-| Passo | Cosa avviene, in ordine |
-|---|---|
-| 1 · Prima di offrire il file | L'app controlla `check`, `status.imageEdit` e `AiAssistEntry.forImageEdit`. Protocollo 5 con `assist_history`, capacità `assist_image_edit` v1 e `ScopeImageEdit`. Firma, UID con un solo pacchetto, tabella e identità dal sistema (`B/AiAssistHostProvider.kt:66–114`, `AiAssistPolicy.kt:41–60,161–190`). Gallery e Keyboard sono abilitate. Notes no. Il client può negoziare prima di creare l'URI. Per evitare anche l'offerta in caso di blocco controllare lo scope nell'app. |
-| 2 · Consenso | `consentIntent(needs)`, `AiAssistConsent.callerOf` prima degli extra, `consentHost()`, parte presente e ambito permesso, `begin` e `answer`. Il foglio riunisce solo i bisogni da chiedere. «Non consentire» al primo uso nega l'app, con l'app già autorizzata nega solo il bisogno. Indietro o avvio incompleto non decidono. Rileggere lo stato. Non concedere `file`, `images`, `web` o `gallery` per una modifica diretta. |
-| 3 · Ammissione | `editImage` con `history=none`, `opId` casuale di 128 bit stabile per il gesto. H 199–284 verifica consenso, protocollo, duplicato o annullamento precedente, prontezza, `capabilities(caller)`, prezzo ignoto con tetto, istruzione ripulita di 1–1.000 caratteri, formati, pesi, proprietario dei due URI e limiti. Prenota fino a 20 MiB nel registro risultati. Scrive la ricevuta `accepted` in modo sincrono, poi avvia il lavoro locale. Nessuna chiamata al servizio. |
-| 4 · Lettura immediata | `accepted → receiving`, subito prima che scada l'offerta monouso. Entro 60 s complessivi, foto e maschera in `noBackupFilesDir/image-edit/in/`, nomi casuali. H 428–445, 600–699 controlla byte effettivi, `checkError`, intestazione, proporzioni e maschera vuota. Nessuna rete. |
-| 5 · Sì per l'azione | H 446–483, 519–562 applica § 4 e, quando serve, emette `confirm waiting`, chiama `editor.confirm(request)` e chiude con `confirm done`. Fino a 120 s propri. Il no dà `cancelled`, tempo scaduto `timeout`. In entrambi i casi `spent=false`. |
-| 6 · Posto | Solo ora H 484–505, 701–732 prende l'unico posto globale. Altrimenti `queued` in ordine di sì, fino a 60 s, poi `busy`. Mentre Gallery aspetta il sì la tastiera può lavorare. Ricevuta `scheduled` una volta ottenuto il posto. |
-| 7 · Android | `AiAssistImageEditWork.enqueue` avvia `enqueueUniqueWork` con nome da impronta di archivio, pacchetto e operazione, `KEEP`, `setExpedited(DROP_WORK_REQUEST)`, senza ripetizioni o avvio differito ordinario. Dati minimi per trovare la ricevuta, nessun contenuto. Rifiuto o mancato avvio entro 10 s dà `busy` con attesa suggerita, niente spesa. Un avvio tardivo non può vincere. Sotto Android 12, `getForegroundInfo` e notifica muta `dataSync` «Aria sta modificando una foto». |
-| 8 · Ultimo controllo del ponte | `doWork` verifica archivio e dati, recupera il medesimo pezzo e chiama una volta `runWork(pkg, opId)`. H 743–843 rilegge ricevuta, modello, costo e sì, prepara il ritaglio, scrive durevolmente `editing, spent=true` **prima** di `editor.edit(call)`. È il punto dal quale il ponte presume una spesa possibile. Non è la prova di un addebito. |
-| 9 · Prenotazione e invio | L'editor verifica il piano di quel lavoro, prepara una sola `ImageEditRequest`. Nell'ammissione P-33 prenota nel registro condiviso, poi segna la partenza all'ultimo controllo del trasporto (§ 5). Un solo invio, 120 s. Saldo anche in errore. Restituisce `AiAssistImageEditOutput` con byte, MIME, servizio, modello e classe di costo, senza testo facoltativo. |
-| 10 · Consegna | H 845–940 elimina gli ingressi dopo la risposta, ricompone e ricodifica, pubblica con `host.publishResult`, tenta di salvare `done` con riferimento e scadenza, poi emette `delivering` e `done`. Su errore H 1016–1039,1064–1098 chiude, libera e pulisce. Il worker traduce `Success/Failure` in `Result.success()/failure()`, mai `retry()`. L'app copia e verifica, poi rilascia. |
-
-**Limiti reali.** H 401–417, `B/AiAssistImageEdit.kt:157–175`. Sei accettazioni per app negli ultimi 60 s,
-trenta nelle ultime 24 ore, modificabili per app col campo `perDay` positivo. Finestra mobile anche dopo riavvio,
-mentre AI-06 segue il giorno civile. Anche un no dopo l'accettazione conta qui. Con una in corso c'è normalmente un
-posto di attesa per app, due in tutto. Il controllo reale è sui lavori vivi, massimo due della stessa app e tre
-complessivi, incluse le letture e le attese del sì. `takeSlot` non ricontrolla il singolo posto per app.
-`askLoad` conta tutte le modifiche vive contro i limiti delle **nuove domande esterne**, due per app e quattro
-totali (H 1244–1247, `B/AiAssistHost.kt:62–66,2501–2508`). L'ammissione foto non fa il controllo inverso sulle
-chat già aperte. Non sottrarre posti alla .6d.
-
-### L'immagine e la maschera
-
-- Solo JPEG, PNG, WebP, HEIC o HEIF statici. Ingresso massimo 20 MiB, 50 milioni di pixel e 12.000 px per lato.
-  Maschera facoltativa della galleria, PNG grigio o alfa a 8 bit, 4 MiB e 50 MP. Bianco da cambiare, soglia 128
-  sull'alfa quando esiste. `brush`, `auto` o `mixed`. Coordinate della foto mostrata. Entro lo 0,5% delle proporzioni
-  si ridimensiona. Tutta bianca equivale all'intera foto, vuota si ferma prima del sì.
-- Il chiamante applica l'orientamento e ricodifica **sempre** senza GPS, EXIF o XMP, anche se la posizione nelle
-  altre esportazioni è ammessa. Se non riesce, niente offerta. Verificare anche la maschera. In più R38 orienta
-  JPEG e WebP, ricodifica i pixel prima del servizio e dopo la risposta. Non affidarsi al recupero di `irot` HEIC.
-  Uscita SDR. `B/AiAssistImageEditImaging.kt:52–79,123–151,190–203,381–403` e H 943–1012.
-- R38 ritaglia con margine del 25% per lato, almeno 256 px dove c'è spazio, adatta alle proporzioni dichiarate,
-  riduce e ricompone col bordo sfumato di 4–24 px. Solo Gemini diretto `gemini-nano-banana-3` riceve anche il PNG
-  nativo in R38 (`E/provider/ImageEditProvider.kt:43–46,161–176`). Ricomposizione anche lì. Per gli altri mandare
-  il ritaglio con la consegna fissa «Cambia solo quello che chiede l'istruzione. Lascia il resto identico» seguita
-  da `call.prompt`, che ha già il recinto per il testo non fidato. Mai ricostruire il messaggio da `call.instruction`.
-- Scarto oltre il 2% nelle proporzioni della risposta mascherata, con possibile spesa. Con maschera si conserva la
-  misura di lavoro fino a 16 MP, oltre si campiona per potenze di due già leggendo. Senza maschera vale la risposta
-  decodificata. `same` dà PNG da PNG, altrimenti JPEG. Oltre 20 MiB si passa a JPEG 95, poi 85, 75 ed eventualmente
-  si riduce ancora, `recompressed=true`. Solo nel PNG non ridotto si garantiscono i pixel originali fuori dal bordo.
-  Non promettere il mantenimento dei byte JPEG o del gainmap.
-
-## 4. Chi autorizza e quando
-
-Il sì per app e foto precede sempre i casi sotto. Non riprodurre le regole H2 in un secondo contatore.
-H 527–562 è più aggiornato del commento H 43–45.
-
-| Richiesta dopo il consenso | MyCloud Gallery | Fluid Keyboard |
+| Dopo i permessi per app e foto | Gallery | Keyboard |
 |---|---|---|
-| Tocco, fidata, gratuita | Parte | Parte |
-| Tocco, fidata, prezzo noto a pagamento | Sì ogni volta, A2 | Parte, H2 |
-| Tocco, fidata, prezzo ignoto senza tetto in denaro | Sì ogni volta | H4 la prima volta per quel servizio e modello, poi parte |
-| Prezzo ignoto con tetto in denaro applicabile | Blocco prima della lettura anche se già autorizzata | Stesso blocco |
-| `untrusted` anche gratuita, origine in secondo piano o, in .27b, `touched` | Sì puntuale | Sì puntuale |
-| Dalla quarta richiesta della tastiera in 5 minuti | Restano A2 e A3 | Sì puntuale finché la finestra non si libera |
+| Tocco fidato, gratuito | Parte | Parte |
+| Tocco fidato, pagato a prezzo noto | Sì ogni volta (A2) | Parte (H2) |
+| Prezzo ignoto senza tetto in denaro | Sì ogni volta | Primo sì per servizio e modello (H4) |
+| `untrusted` anche gratuito, secondo piano o futuro `touched` | Sì puntuale | Sì puntuale |
+| Dalla quarta modifica della tastiera in 5 minuti | Restano A2 e A3 | Sì puntuale finché la finestra non si libera |
 
-- Vale il caso più restrittivo. Raffica calcolata dalle altre accettazioni della tastiera, escluse le annullate
-  senza spesa. Solo `unknownPriceFirstTime=true` mostra «Il prezzo non è noto. Se consenti, da ora questo modello
-  potrà partire senza chiedertelo e senza un limite di spesa. Puoi cambiare idea in App che usano PampAI».
-  Tasti «Consenti per questo modello» e «Annulla». Un sì puntuale per raffica, origine o testo non fidato **non
-  salva H4**, neppure con prezzo ignoto (`R38P35RevisioneTest.kt:185–226` nelle prove di B).
-- Un'attesa cancellabile per coppia pacchetto e `opId`, gettone casuale monouso e scadenza monotona. Tenere solo
-  in memoria i dati necessari al foglio. Attività interna non esportata, esclusa dai recenti, tocco coperto
-  rifiutato, nessuna risposta da schermo bloccato. Una sola finestra visibile per volta, altre richieste
-  raggiungibili dalla propria notifica. Il tempo della coda delle finestre rientra nei 120 s. Se l'apertura
-  non è consentita o non arriva il segnale di visibilità, pubblicare una sola notifica per richiesta, canale
-  dedicato, `PendingIntent` esplicito immutabile e distinto. Una rotazione riaggancia la stessa attesa.
-  Indietro, rifiuto o rimozione dell'avviso quando è l'unico accesso chiudono con no. A revoca, timeout o morte
-  ritirare avvisi e invalidare gettoni, anche all'avvio seguente. Un vecchio tocco non conferma un nuovo lavoro.
-- `B/AiAssistImages.kt:376–395` e H 471–475,519. Implementare `AiAssistImageEditApprovals` su
-  `assist_model_approvals`. La chiave R38 è `servizio|modello`, quindi usare etichette stabili «Gemini» e
-  «OpenRouter» e l'ID intero del modello, separare al primo `|` e salvare con `service=foto/<provider.id>`.
-  Nessun nome abbreviato come chiave. Tenere i sì di modelli diversi anche passando da A a B e tornando ad A.
-- Isolare **anche le query e la riconciliazione** G2. `C/assist/transcribe/TranscribeWiring.kt:141–145,160–163`
-  oggi chiama `clearOtherModels` e scorre tutti i sì, `TranscribeModelApprovals.kt:10–13` cancella per servizio,
-  `TranscriptionSettings.kt:178–205` mostra tutti quelli con la revisione Notes. Filtrare il prefisso foto
-  nelle letture e cancellazioni di gruppo, inclusi `deleteFor` e la pulizia delle revoche della trascrizione.
-  Modificare il modello di dettatura non deve togliere H4. «Chiedi di nuovo» revoca solo la riga mostrata,
-  confrontando anche `approvedAtMillis`. Nessun recupero automatico di un sì scaduto.
-- Proteggere H4 col numero di revisione foto del § 6. Il callback `approve` non ha `opId` e l'engine ne assorbe
-  l'errore. Salvare la decisione esplicita H4 con la revisione del foglio ancora vivo, **prima** di restituire
-  vero da `confirm`. Il successivo `approve` riconosce in modo idempotente quella registrazione, senza ricreare
-  un sì tolto nel frattempo. Se non si può registrarla non dare il via. Mai inferire il sì dalla spesa.
+Prima i blocchi del § 5. H 446–483,527–562 decide quando chiedere. Un sì puntuale per raffica, origine
+o testo non fidato non salva H4. Solo con `unknownPriceFirstTime=true` mostrare «Il prezzo non è noto.
+Se consenti, da ora questo modello potrà partire senza chiedertelo e senza un limite di spesa. Puoi cambiare
+idea in App che usano PampAI». Tasti «Consenti per questo modello» e «Annulla».
 
-## 5. Modello, prezzo e contabilità
+- Attesa cancellabile per app e `opId`, gettone casuale monouso, termine monotono. Non usare il broker
+  delle scritture che rifiuta i non fidati (`C/assist/AssistConfirmationBroker.kt:126–132`).
+  Provare la finestra se consentito. Se non è visibile entro **400 ms**, o subito se l'apertura è impedita,
+  pubblicare una notifica privata per quella richiesta. È la via normale da Gallery sulla R38
+  ([avvii Android dallo sfondo](https://developer.android.com/guide/components/activities/secure-bal)).
+  A schermo bloccato solo «Apri PampAI». `PendingIntent` interno, esplicito, immutabile e distinto, senza
+  tasti di pagamento. Se nessuna via è disponibile chiudere senza invio. Se il blocco arriva a richiesta
+  avviata R38 può restituire solo `cancelled` per `confirm=false` (H 460–470).
+- Una finestra alla volta. Altre richieste raggiungibili dal proprio avviso entro i 120 s. **Home o cambio
+  app ripropongono la notifica**, rotazione riaggancia, Indietro o «Annulla» chiudono con no. Rimozione
+  dell'unico avviso senza finestra chiude con no. A scadenza, revoca o riavvio invalidare gli accessi e
+  ritirare gli avvisi. Riferimenti .4d in `AssistConfirmationBroker.kt:144–159,188–199,248`,
+  `A/assist/AssistConfirmActivity.kt:75–87` e `AndroidAssistConfirmationPresenter.kt:30–106`.
+- `AiAssistImageEditApprovals` (`B/AiAssistImages.kt:376–395`, H 471–475,519) usa in memoria «servizio|ID».
+  Salvare H4 in `assist_model_approvals` per pacchetto, `service=foto/<provider.id>` e ID intero, con la
+  revisione foto corrente. Persistenza prima di restituire vero dal foglio H4. Il successivo `approve`,
+  privo di `opId`, è idempotente e non ricrea un sì revocato. Mai salvare da un foglio scaduto. Revoca
+  singola confrontando anche `approvedAtMillis`. Cambiare modello e tornare al precedente conserva il suo sì.
+- Escludere `foto/` dalla riconciliazione di Notes (`C/assist/transcribe/TranscribeWiring.kt:160–163`,
+  anche nella cancellazione per pacchetto) e dall'elenco `TranscriptionSettings.kt:188–199`. Lasciare
+  `clearOtherModels` e `clearService` invariati, filtrano per servizio esatto (`C/db/TranscribeTables.kt:108–112`).
 
-### Una scelta condivisa fra interfaccia e ospite
+## 5. Modello, controlli e soldi
 
-Salvare insieme servizio e ID in `C/settings/PampaiSettingsStore.kt:45–46,119–125,166,246`, con una revisione
-incrementata nella stessa modifica. Nessuna chiave e nessun cambio delle preferenze di chat o voce.
-Un risolutore unico legge scelta, catalogo locale, disponibilità della chiave verificata, fatturazione, regola
-dei gratuiti, prezzo e limiti. `capabilities` è sincrona, usarvi uno stato locale coerente e già caricato.
-Se incompleto o in errore dare `ready=false`. Nessun aggiornamento del catalogo, verifica di chiave o ricerca
-di prezzi scatenati da scope, consenso o lavoro. L'aggiornamento esplicito è nelle impostazioni.
+### Una scelta condivisa
 
-- Solo `ProviderFactory.build(provider, settings)` con le impostazioni correnti, `ready.catalogue.image` e
-  `ready.provider as? ImageEditProvider`. `Kind` ha solo `CHAT/STT`. Nessuna dipendenza da `chatModel`, nessun
-  `forVerification`, nessun client diretto. `E/provider/ProviderFactory.kt:106–132,158–206,361–393` filtra e
-  ricontrolla selezione, chiave e listino. Scartare modello scomparso, catalogo mancante, sezione in attesa di
-  rinnovo o ID ambiguo. Non cambiare servizio, usare un modello di riserva o far ripartire da sé.
-- `E/provider/ModelCatalog.kt:57–59,93–108,150–165,197–216` e `OpenRouterProvider.kt:177–187,240–252`.
-  Gemini deve offrire `generateContent`. OpenRouter deve leggere **e** emettere immagini raster. Passare
-  `imageOnly` dal catalogo, politica dei dati e instradamento scelti (PA-19). R38 usa `images` per il solo
-  contenuto immagine, `chat/completions` per testo e immagine. Niente download da URL suggeriti dal modello.
-- `E/keys/AiModelStyle.kt:315–319,332–368` e `AiSettingsStore.kt:55`. Con `AiFreeOnly.cost(…, AiKeyUse.Image, …)`,
-  Gemini `free` è indisponibile perché l'elenco esplicito è vuoto. `unknown`, `billing` e `billing_assumed`
-  contano a pagamento, anche al primo uso. «Non lo so» resta tale. Groq non modifica foto. Per OpenRouter vale
-  `AiFreeOnly.isFreeImage`, con `prompt, completion, request, image, image_output, image_token, web_search`
-  presenti e **tutte** le voci a zero. Il suffisso `:free` da solo non basta. Prezzo mancante, variabile,
-  negativo, non interpretabile o `openrouter/auto` non dimostrano gratuità.
-- Con «Solo modelli gratuiti» attivo e nessuna scelta gratuita valida, dare `image_free_only` prima di aprire
-  la foto e di usare la rete (E2). Non perdere la scelta salvata. Col filtro spento e nessun modello idoneo,
-  `image_no_model`. Rispettare prima di tutto la prontezza generale, che può dare `not_ready`. Distinguere
-  **chiave di costo presunto a pagamento** e **prezzo del modello ignoto**. Il primo criterio esclude i
-  gratuiti, il secondo determina H4 e il rifiuto con tetto.
-- Esporre `service, model, cost, nativeMask, longSide, inputLongSide, aspectRatios, perDay, spendingCapActive`
-  da un profilo del modello. Usare misure e proporzioni documentate quando disponibili, evitare opzioni
-  non supportate, lasciare `size` assente se non accettata. I valori di serie R38 (2048 px, proporzioni
-  libere) non provano le capacità del servizio. Listino per modifica datato in `CostTable` con ID esatto,
-  risoluzione e fonte, separato dai token della chat. `free` solo se dimostrato, `paid` per una stima difendibile,
-  `unknown` negli altri casi. Su OpenRouter distinguere l'ultimo costo osservato dello stesso modello, se
-  disponibile, da una tariffa garantita. Un costo variabile resta ignoto ai fini dei tetti. Mai stimare da byte.
+- Salvare insieme servizio, ID e revisione in `C/settings/PampaiSettingsStore.kt:45–46,119–125,166,246`.
+  Nessuna scelta automatica, nemmeno se il modello sparisce. Un unico risolutore per impostazioni, scope
+  e lavoro. `capabilities(caller)` è sincrona. Usare dati locali coerenti e aggiornati, altrimenti
+  `not_ready`. Nessun aggiornamento catalogo o verifica chiavi in rete scatenati da scope, consenso o lavoro.
+- `ProviderFactory.build(provider, settings)` con chiave verificata e scelta corrente, `ready.catalogue.image`
+  e `ready.provider as? ImageEditProvider`. Solo `IMAGE`, ID univoco. Rifiutare catalogo assente o in attesa.
+  Nessun client diretto, `forVerification` o riserva. Gemini con `generateContent`. OpenRouter con immagini
+  raster in ingresso e uscita, `imageOnly` dal catalogo, politica dati e instradamento scelti (PA-19).
+  `E/provider/ProviderFactory.kt:106–132,158–206,361–393`, `ModelCatalog.kt:93–108,150–165,197–216` e
+  `OpenRouterProvider.kt:177–187`. Usare `nativeMask` solo per Gemini diretto `gemini-nano-banana-3` nella R38.
+- `AiFreeOnly.cost(…, AiKeyUse.Image, …)`. Gemini `free` è indisponibile, elenco gratuito vuoto. `unknown`
+  residuo, `billing` e `billing_assumed` contano a pagamento (G3, H5). Una chiave nuova azzera la risposta.
+  Groq non modifica foto. Su OpenRouter solo `AiFreeOnly.isFreeImage` con tutte le voci richieste presenti
+  e tutte a zero. `:free` da solo non basta (`E/keys/AiModelStyle.kt:315–319,332–368`, `AiSettingsStore.kt:55`).
+- Listino datato per modello e misura in `CostTable`. `free` solo se provato, `paid` con stima attendibile,
+  `unknown` se manca il prezzo o è variabile. Una chiave a pagamento non rende noto il prezzo. Valore
+  osservato e stima non garantiscono un massimo. Mai dedurre token dai byte.
 
-**Legare la scelta al lavoro.** Al primo `put(accepted)` fissare sotto la chiave della ricevuta un piano
-immutabile in memoria con pacchetto, ID esatto, revisione scelta e chiave, fatturazione, classe e stima mostrate,
-condizioni di invio e revisione del consenso. Escludere credenziali e contenuti. Rimuovere il piano a
-ogni esito o ritiro. Se il foglio ricevuto non
-corrisponde, fermarsi. Verificare di nuovo al sì, a `put(editing)` contro servizio, modello e costo che H scrive,
-nell'editor per `(caller.packageName, call.opId)` e in ammissione. Mai una variabile «ultima richiesta».
-Scelta o consenso cambiati invalidano i lavori precedenti anche dopo un ritorno alla scelta iniziale. Il cambio
-in coda richiede un nuovo gesto. R38 non porta l'identità completa dall'ammissione all'invio (§ 8). Rifiutare
-se non si può dimostrare la corrispondenza. Il controllo finale sulle revisioni proprie di PampAI e il segno
-di partenza vanno serializzati con revoche e cambi, senza trattenere blocchi su HTTP.
+### In che punto fermarsi
 
-### Un solo tentativo sul registro delle chat
+Il piano del lavoro resta in memoria per pacchetto e `opId`. Comprende ID esatto, revisioni di scelta,
+chiave e consenso, fatturazione, regole dei dati, prezzo mostrato e presenza della selezione. Nessuna
+credenziale o contenuto. Scartarlo alla chiusura. Un cambio anche seguito dal ritorno alla scelta precedente
+invalida il piano. `capabilities` non riceve `opId`, quindi controlla l'idoneità attuale. Il confronto esatto
+per lavoro spetta al deposito. In R38 `spent` indica una spesa possibile, non certifica l'invio.
 
-1. **Prima della lettura** distinguere i tetti. AI-06 è il totale giornaliero delle **richieste** con giorno e
-   fuso locali, compresa una richiesta per modifica inviata. Non attiva `spendingCapActive`. A5 è il limite
-   separato di accettazioni per app. I tetti di Notes per cartella e lavoro non si applicano. Leggere i
-   `BudgetCap` globali applicabili della finestra corrente, esclusi quelli solo per la ricerca in sottofondo.
-   Con tetto monetario e `unknown` dare `price_unknown_with_cap` prima della foto, anche con H4. Con limite
-   finito in token o denaro e senza massimi affidabili rifiutare già qui, spiegandolo in PampAI. Finestra
-   configurata ma scaduta, dati incerti o budget indisponibile non autorizzano. Controllo preliminare soltanto,
-   l'ammissione definitiva resta atomica.
-2. **Nel worker**, alla chiamata P-33, aggiungere a `C/runtime/RuntimeBudgetCoordinator.kt` una via dedicata
-   per le foto riusando esecuzione interattiva, priorità, `reserveGuard`, `BudgetLedger` e quota condivisa del
-   servizio. `origin=background` riguarda il sì. Il lavoro rimane interattivo. Niente `jobId` di
-   ricerca. A `fe82200b` vedere 62–84,103–123,300–401 e `BudgetLedger.kt:19,44–54`. Installare **un solo**
-   `ProviderAttemptLifecycle` via `ProviderExecutionContext`, senza sommarlo a `foreground` con un altro adattatore.
-   Non usare `foregroundSpeech`. Il controllo chat in `C/runtime/FreeOnly.kt:59–72,171–176,193–204` considera
-   solo OpenRouter e il catalogo chat, il suo involucro perde l'interfaccia immagini. Usare la regola immagini.
-3. **`beforeAttempt`** esige `kind=IMAGE_EDIT`, unico candidato, modello e servizio attesi, zero strumenti o web,
-   dati pronti e piano ancora valido. Dentro la guardia giornaliera, un'unica transazione Room collega la
-   ricevuta viva alla prenotazione `ledger.reserve`. Usare per il registro un ID stabile `foto/<key>` dall'impronta
-   R38, associato a un solo `attemptId` fisico di P-33 nella ricevuta. `aria_attempts.attemptId` è già primario.
-   Rifiutare il secondo tentativo prima della rete anche se il primo è incerto. Nessun nuovo addebito quando
-   scade la ricevuta e il registro conosce ancora l'operazione. Niente prenotazioni al consenso o in coda.
-   Conservare la quota `<PROVIDER.name>/configured-account`. Su rifiuto propagare l'attesa della .6d,
-   senza avviare un altro servizio.
-4. **Il limite reale della R38.** `E/provider/ProviderAttemptLifecycle.kt:276–304` dà `maxOutputTokens=null`.
-   La politica corrente nega massimi non provati e `TariffValidator.Deny` non certifica un listino.
-   `BudgetLedger` consente il solo limite richieste con massimi nulli, mentre con tetti di token o denaro chiede
-   limiti affidabili e, per i soldi, una tariffa valida comprensiva di tutti i costi. Mai passare zeri inventati,
-   usare una stima come massimo, rimuovere un tetto o arrotondare per difetto. Finché mancano queste prove,
-   una modifica soggetta a tali tetti resta bloccata. Non aggiungere un finto tetto in dollari all'interfaccia.
-5. **`ProviderTransportStart`** prima di HTTP controlla che il lavoro sia ancora attivo e il tentativo sia quello
-   prenotato. Scrive in modo sincrono il segno «invio possibile» una volta sola. Fallimento locale chiude
-   l'invio. Il trasporto ricontrolla anche le revisioni dell'engine (`E/provider/ProviderAttemptLifecycle.kt:181–199`,
-   `E/net/AiHttp.kt:268–287`). `E/provider/ImageEditProvider.kt:28–82,124–151` esegue un invio e raccoglie i
-   consumi anche con errori. Nessun secondo POST per cambiare un parametro, superare un 429 o riparare una risposta.
-6. **`afterAttempt`** in `NonCancellable`, su IO. Saldo per ID stabile, inserimento di un solo `usage_events`
-   e segno di contabilizzazione nella stessa transazione Room. Scrivere il ritardo 429 condiviso come in .6d
-   (`RuntimeBudgetCoordinator.kt:378–401`), usare `retryAfterMillis` quando disponibile. Con certezza
-   `NOT_DISPATCHED` e nessun importo osservato liberare la prenotazione, zero consumi. Coprire il caso in cui
-   `beforeAttempt` fallisce dopo il commit con `releaseIfReserved` dell'esecuzione esatta, perché chi fallisce
-   prima di entrare nella lista degli osservatori non riceve il saldo (`ProviderAttemptLifecycle.kt:307–335`).
-   Una risposta o un invio possibile consumano una richiesta, anche se il modello rifiuta, il ritaglio non combacia,
-   il chiamante annulla o il file non si salva. `MAY_HAVE_DISPATCHED` conserva il rischio. Su errore del saldo
-   lasciare il tentativo da riconciliare, mai un nuovo invio.
-7. **Numeri.** `kind=IMAGE_EDIT`, `callerApp` dal sistema, servizio e modello validati, data, durata, token e
-   limiti se presenti, `conversationId=null`, categoria d'errore fissa. `usage.costUsd` finito e non negativo
-   prevale, anche su Gemini. Altrimenti zero solo per gratuità provata, stima separata se attendibile o valore
-   nullo e «Costo non noto». Per un'interruzione senza risposta «Addebito da verificare». Nessuna conversione
-   implicita nei soldi del registro se manca la valuta certificata. Conservare i limiti riservati in caso di
-   dubbio. Un callback ripetuto trova già saldo e segno. Azzerare i consumi non azzera tetti, ricevute o segni.
-8. **Errori.** Intercettare `ProviderAdmissionDenied` e `ProviderObserverFailure` prima di `CancellationException`,
-   rilanciare la cancellazione reale. Tradurre in `AiAssistException` con soli codici e motivi ammessi.
-   `BLOCKED → image_refused`, testo solo, dati illeggibili o URL senza byte → `image_no_result`, 401 →
-   `not_ready`, 429 o limite → `limit_reached`, altri errori di rete → `failed` o `timeout`. Conservare
-   `image_free_only`, `image_no_model` e, per un cambio effettivo, `failed/model_changed`.
-   Mai usare `providerMessage`, `Throwable.message` o il testo del modello.
+| Momento | Cosa verificare | Se il controllo fallisce | `spent` R38 |
+|---|---|---|---|
+| `capabilities` in scope, prima della lettura e nel worker (H 168–173,224–229,799–805) | Prontezza, modello, regola dei gratuiti, prezzo, limiti, attesa del modello e notifiche | `ready=false` e codice specifico. Nessuna rete | Nessun lavoro o `false` |
+| `put(accepted)` e sì | Fissare il piano sulla richiesta verificata. Confrontare servizio, modello, costo e revisione del foglio con il piano vivo | Non accettare o non confermare. Nessun sì H4 tardivo | `false` |
+| `put(scheduled)` | Stato precedente, lavoro vivo, nessuna revoca | Lanciare, nessun worker | `false` |
+| `put(editing)` **prima di scrivere** | Rifare controllo tetti e attesa, confrontare piano, chiave, consensi, servizio, ID e costo della ricevuta con quelli attuali | Lanciare anche per cambio fra modelli pagati dello stesso servizio. H 835–837 dà `failed` generico. Se H stesso si è fermato a 822 può già dare `model_changed` | `false` |
+| `beforeAttempt` nel trasporto | Ultimo veto. Lavoro ancora vivo, scelta effettiva, gratuità, tetti e attesa sotto la guardia della prenotazione | Negare la rete e liberare solo l'eventuale riserva propria. Zero consumi | Può essere già `true` |
+| `ProviderTransportStart` | Stessa operazione e tentativo, nessuna revoca, registrare la partenza una sola volta | Senza registrazione non partire. Decide il saldo del trasporto | Può essere già `true` |
 
-## 6. Room v18 e recupero
+**Rifiuti nelle capacità**, nell'ordine applicabile. `reason` per le app è una frase fissa senza nome di
+servizio o modello, altrimenti `B/AiAssistRedaction.kt:24–28,76–79` può eliminarla. Il rifiuto immediato H 225
+porta solo il codice. Il motivo si legge in `assist_scope.imageEdit.reason` (§ 11).
 
-**Serve la v18.** In `C/db/PampaiDatabase.kt:145–165,438–455,524–582`, lo schema esportato v17
-(39 tabelle, `identityHash 775e29359675037ddfb821a7cba9a3af`) non conserva l'equivalente di
-`B/AiAssistImageEdit.kt:659–700`. L'indice contiene solo file già pubblicati. Non distingue un lavoro
-annullato prima dell'accettazione da uno interrotto dopo la partenza. `dictation_receipts` non ha né stato
-intermedio né risultato. Le tabelle audio hanno altre scadenze. Una mappa o WorkManager non garantiscono
-la scrittura prima della rete.
+- Dopo la prontezza generale, con «Solo modelli gratuiti» attivo e nessuna scelta gratuita valida,
+  `image_free_only` prima della foto e della rete (PA-06, E2). Conservare la scelta salvata. A filtro spento
+  se manca un modello idoneo, `image_no_model`. Per la chiave dichiarata gratuita, «La chiave scelta non ha
+  la fatturazione». I nomi restano nei campi dedicati e nell'interfaccia di PampAI.
+- Prezzo ignoto e tetto **monetario applicabile** → `price_unknown_with_cap` prima della lettura, anche
+  con H4. Impostare `spendingCapActive` sul solo denaro. Altrimenti con limite globale del Profilo salvato,
+  attivo, scaduto o non ancora iniziato, `not_ready` e «I limiti globali in PampAI non permettono di
+  modificare foto». Stessa frase in «Modifica delle foto» con «Vai ai limiti globali» → `ProfilePage.UPDATES`.
+  Il foglio richiede token positivi (`F/profile/UpdatesRoute.kt:160–182`), P-33 non fornisce massimi
+  verificabili (`E/provider/ProviderAttemptLifecycle.kt:288–304`). Il registro esige una finestra valida
+  e, con limiti finiti, massimi provati. Applicare la regola prudente anche al valore speciale `Long.MAX_VALUE`
+  se impostato nel Profilo. Escludere tetti di Notes e limiti dei soli aggiornamenti automatici.
+- Se AI-06 è esaurito o il modello foto in attesa, `limit_reached`. Leggere finestra e richieste correnti
+  (`C/usage/SpendCapCoordinator.kt:252–280,356–371`), anche al cambio giorno o fuso. Evitare letture
+  sospese sotto una transazione Room già aperta. All'ultimo posto decide sempre la prenotazione.
+- Gallery con costo `paid` o `unknown` e notifiche disabilitate sulla R38 → `not_ready`, motivo del § 1.
+  Per i casi conoscibili solo a `confirm`, se manca una superficie per il sì, nessun invio.
+  Dopo P-113 consentire il percorso diretto verificato. Mantenere il controllo per i client vecchi.
 
-**Schema proposto, solo aggiunte.** `C/db/ModificheFoto.kt` per entità e DAO, `PAMPAI_DB_VERSION=18` e
-`AutoMigration(from=17, to=18)`. Nomi delle colonne allineati ai tipi del ponte dove esistono. Nelle righe
-seguenti `T` è TEXT NOT NULL DEFAULT '', `I` è INTEGER NOT NULL DEFAULT 0 (booleani 0/1 e tempi Long in ms),
-`T?` e `I?` ammettono NULL con DEFAULT NULL. Indicare il valore di serie in `@ColumnInfo`. Scrivere sempre
-i valori reali e rifiutare chiavi vuote. Nessuna foto, istruzione, frase, URI o copia del corpo JSON.
+### Una sola prenotazione, attese separate
 
-| Tabella | Colonne esatte e vincoli |
+1. Aggiungere una via foto a `C/runtime/RuntimeBudgetCoordinator.kt:62–84,103–123,300–401` (.6d).
+   Una sola esecuzione interattiva, `jobId=null` e `background=false` anche con origine in secondo piano.
+   Usare `reserveGuard` di AI-06 e un solo `ProviderAttemptLifecycle` via `ProviderExecutionContext`.
+   Non sovrapporre l'adattatore chat o voce. `C/runtime/FreeOnly.kt:59–72,171–204` verifica la chat.
+   Il suo involucro perde l'interfaccia immagini. Ricontrollare la regola foto su `IMAGE_EDIT`, unico
+   candidato atteso, nessuno strumento o web. Un invio, 120 s, nessun secondo POST.
+2. **Nessun cambio a `BudgetLedger.reserve`.** Usare `quotaKey = foto/<provider.id>/<id modello canonico>`
+   sia in `quotaEligibility` sia in `AttemptReservation` e `cooldown`. Identica per le due app sullo stesso
+   modello, separata da altri modelli e da `<PROVIDER.name>/configured-account` delle chat. Su 429 salvare
+   l'attesa osservata o il ritardo prudente della .6d solo su questa chiave. Nessun rinvio automatico.
+   `C/durable/BudgetLedger.kt:36–51,63–109` a `fe4a246a` legge l'attesa per chiave ma somma le richieste
+   dell'intera finestra. AI-06 resta condiviso, conta una richiesta per invio e non attiva il tetto in denaro.
+   Su 429 Gemini con `unknown` o `billing_assumed` mostrare nella riga foto «Il servizio ha rifiutato la
+   modifica. Controlla se la tua chiave ha la fatturazione» e «Vai a Chiavi e privacy». Nessuna diagnosi
+   automatica della causa del 429.
+3. Nella guardia giornaliera, stessa transazione Room per verificare la ricevuta viva e prenotare con ID
+   stabile `foto/<key>`. Chiave primaria già in `aria_attempts`, un solo ID fisico legato in memoria.
+   `allowUncappedForeground=true` segue la regola esistente in assenza di limiti del Profilo. Nessun massimo
+   inventato. Al passaggio al trasporto aggiornare `dispatchAtMillis` solo se nullo e ancora autorizzato,
+   in modo durevole e serializzato con le revoche. Non trattenere blocchi su HTTP.
+4. In `afterAttempt` su IO e `NonCancellable` verificare `settlementKey` **prima** di scrivere. Se manca,
+   saldo e unica riga `usage_events` nella stessa transazione. Una ripetizione già saldata non inserisce nulla,
+   un saldo incompatibile va segnalato. Con `NOT_DISPATCHED` e nessun addebito liberare senza consumo.
+   Se `beforeAttempt` fallisce dopo il commit usare `releaseIfReserved` dell'esecuzione esatta, perché
+   l'osservatore non ancora ammesso non riceve il saldo (`E/provider/ProviderAttemptLifecycle.kt:181–195,307–335`).
+   Intercettare `ProviderAdmissionDenied` e `ProviderObserverFailure` prima di `CancellationException`,
+   rilanciare la cancellazione reale. Incertezza o errore di registrazione non autorizzano un nuovo invio.
+5. Con risposta o invio possibile, anche se la consegna fallisce, `kind=IMAGE_EDIT`, `callerApp` verificata,
+   servizio e modello validati, data, durata, token e limiti disponibili, `conversationId=null`, errore per
+   categoria. `usage.costUsd` finito e non negativo prevale anche su Gemini. Altrimenti zero solo se gratuito
+   provato, stima separata o NULL e «Costo non noto». Per un invio dubbio «Addebito da verificare».
+   Mai convertire una stima in saldo certo del registro. Azzerare i consumi non azzera tetti o ricevute.
+   Tradurre in `AiAssistException` solo codici sicuri. Blocco del servizio → `image_refused`, testo solo o
+   dati illeggibili → `image_no_result`, 401 → `not_ready`, 429 → `limit_reached` con attesa se nota,
+   rete → `failed` o `timeout`. Nessun messaggio grezzo né download da URL suggeriti dal modello.
+
+## 6. Room v18
+
+La v17 ha 39 tabelle (`identityHash 775e29359675037ddfb821a7cba9a3af`). L'indice dei risultati non registra
+le fasi precedenti alla pubblicazione. Le ricevute della dettatura non bastano. In `C/db/PampaiDatabase.kt:145–165,524–582`
+(v17 anche in .6d, riga 536) aggiungere `AutoMigration(from=17, to=18)`, versione 18 ed entità in
+`C/db/ModificheFoto.kt`. PA-14, un solo ramo sullo schema. `T` è TEXT NOT NULL DEFAULT '', `I` è INTEGER
+NOT NULL DEFAULT 0, `T?` e `I?` ammettono NULL con DEFAULT NULL. Indicare `@ColumnInfo(defaultValue=…)`.
+Scrivere tutti i valori reali, booleani 0/1 e tempi Long in ms, chiavi non vuote.
+
+| Tabella | Aggiunte esatte |
 |---|---|
-| `assist_image_edit_receipts`, campi del ponte | `key T PRIMARY KEY, packageName T, opId T, atMillis I, state T, accepted I, spent I, outcome T?, reason T?, retryAfterMillis I?, resultId T?, expiresAtMillis I?, service T?, model T?, cost T?, mask T?, recompressed I, mime T?, width I?, height I?, sourceKey T?, released I` |
-| Stessa tabella, campi di PampAI | `consentRevision I, attemptId T?, dispatchAtMillis I?, accounted I`. Indice unico `(packageName,opId)`, indici `(atMillis)` e `(packageName,sourceKey,atMillis)`. `key` è quella passata dal ponte, `receiptKey` è interna. `mask` è solo il modo. |
-| `assist_image_edit_policy` | `packageName T PRIMARY KEY, perDay INTEGER NOT NULL DEFAULT 30, consentRevision I, revoking I`. Una riga per app su primo uso. Permessi sempre nel deposito P-31c. Qui solo limite, versione e revoca da terminare dopo caduta. |
-| `usage_events` | Aggiungere solo `costSource T?`. NULL conserva il trattamento preesistente. Per le foto `dichiarato`, `stimato`, `gratuito`, `ignoto` o `incerto`. L'importo in USD usa `costUsd` esistente. Propagare `costSource` anche in `UsageEvent` e `UsageRepository.toModel()`. |
+| `assist_image_edit_receipts` | `key T PRIMARY KEY, packageName T, opId T, atMillis I, state T, accepted I, spent I, outcome T?, reason T?, retryAfterMillis I?, resultId T?, expiresAtMillis I?, service T?, model T?, cost T?, mask T?, recompressed I, mime T?, width I?, height I?, sourceKey T?, released I, dispatchAtMillis I?`. Solo indice unico `(packageName,opId)` oltre alla chiave primaria. |
+| `assist_image_edit_policy` | `packageName T PRIMARY KEY, perDay INTEGER NOT NULL DEFAULT 30, consentRevision I, revoking I`. Una riga per app. Permessi nel deposito P-31c. |
+| `usage_events` | `costSource T?`. NULL per il comportamento precedente. Foto con `dichiarato`, `stimato`, `gratuito`, `ignoto` o `incerto`. Usare `costUsd` esistente, propagare l'origine anche a `UsageEvent` e `toModel()`. |
 
-- `get/put/all/removeBefore` bloccanti su IO. Scrittura condizionale e durevole prima di tornare. Aggiornare
-  solo i campi del ponte al suo `put`. Mai far arretrare uno stato finale, azzerare `spent`, `released` o
-  sovrascrivere un annullamento anticipato, né perdere il legame col tentativo. Un errore di lettura non
-  è un via libera. H 251 e 546 trasforma un errore di `all()` in lista vuota. Se la lettura fallisce, il
-  deposito segna la verifica come fallita e rifiuta l'accettazione o l'invio, fino a una riconciliazione
-  completa. La quarta modifica non può passare senza conferma per un errore di Room.
-- All'avvio riconciliare le operazioni del processo precedente prima di ammetterne altre, in modo idempotente.
-  `accepted/scheduled` senza invio → `interrupted` senza spesa. `editing` → `interrupted, spent=true` come
-  in H 153–164. Se l'operazione non ha prenotazione non scrivere consumi. Se ha riserva e manca il segno
-  durevole di partenza, liberarla. Se il segno esiste senza saldo, chiudere una sola volta come invio possibile
-  e costo incerto. Se già saldata non ricalcolare. Gestire la cancellazione fra segno e HTTP col saldo di R38
-  quando c'è. Mai ricreare una richiesta dalla ricevuta. Nessun `Result.retry()`, nemmeno al riavvio del worker.
-- Dopo `done` valido conservare la copia fino al termine originale. Se il processo muore fra pubblicazione e
-  scrittura finale, non dedurre `done` dalla sola presenza del file. Riconciliare solo associazioni provate,
-  ritirare le voci senza ricevuta valida tramite registro e segnalare l'interruzione con possibile spesa (§ 8).
-  Con indice illeggibile non cancellare alla cieca e non esporre risultati non verificati.
-- Revoca e «Dimentica» alzano la revisione foto, scrivono `revoking=1` e tolgono H4 sotto transazione, chiudono
-  le attese, passano da `host.setNeedConsent`, `setAppConsent` o `forget` e ritirano permessi e copie anche
-  dei lavori già finiti. Azzerare il segno solo dopo la pulizia verificata. Se la revoca è incompleta all'avvio,
-  bloccare la consegna e ogni invio interessato e finire il ritiro prima di accettare un nuovo sì. Invalidare il
-  bisogno foto se il vecchio permesso fosse ancora leggibile. Nessun rimborso implicito. Una revoca di sole
-  foto non tocca audio, chat o altri permessi. Ripulire le ricevute oltre 24 ore dopo la riconciliazione, anche
-  con l'app inattiva al primo risveglio utile. Conservare nel registro condiviso solo la normale contabilità.
-- Esportare `core-assistant/schemas/dev.pampa.pampai.core.assistant.db.PampaiDatabase/18.json`. Attese
-  41 tabelle. Nessun cambiamento a `17.json`. Aggiornare `MigrationsTest.kt:22–34` e l'asserzione sull'apertura
-  corrente in `Migration16To17Test.kt:51–56` mantenendo la prova mirata a 17 e la sua copia a 16.
-  Come in `Migration16To17Test.kt:22–96` provare sia `MigrationTestHelper` sia l'apertura reale da v17
-  (`C/di/DatabaseModule.kt:121,178–196,235–244`). Controllare `pampai.db.v17-backup` in sola lettura,
-  versione 17, dati anche dal WAL, nessuna colonna v18. Sul nuovo archivio verificare vecchie righe, indici,
-  integrità, chiavi esterne e valori di serie. Provare seconda apertura e errore di copia distinguendo una
-  copia verificata da una grezza o fallita secondo PA-25. Non alterare la via di recupero. PA-14, un solo
-  ramo sullo schema. La .27b prenderà il successivo per `touched`.
+- I primi 22 campi riproducono `B/AiAssistImageEdit.kt:659–700`, `key` viene dal ponte, `mask` è solo
+  il modo. Unica aggiunta alla ricevuta `dispatchAtMillis`. Per il recupero bastano ID derivato e
+  `aria_attempts.settlementKey` (`BudgetLedger.kt:142–170`). La revisione viva è nel piano, quella durevole
+  nelle regole e nei sì H4. H 251,546,1127 filtra `all()` in memoria. Nessun indice temporale aggiuntivo.
+- `put` sincrono e condizionale. **`accepted`, `scheduled` o `editing` sopra una ricevuta chiusa o in revoca
+  lanciano**. Esigere inserimento iniziale o predecessore corretto. **`done`, `failed` o aggiornamento
+  `released` fuori ordine si ignorano**. Conservare il primo annullamento anche prima di `accepted`,
+  la spesa già segnata e `dispatchAtMillis`. Un vero errore di scrittura si segnala. H 275–279,488,836
+  prosegue se il deposito tace. H 251,546 tratta un errore di lettura come lista vuota. In quel caso
+  bloccare nuove ammissioni e invii fino alla riconciliazione, per non perdere limiti o conferma di raffica.
+- Esportare `core-assistant/schemas/dev.pampa.pampai.core.assistant.db.PampaiDatabase/18.json` (41 tabelle),
+  lasciare `17.json` intatto. Aggiornare `MigrationsTest.kt:22–34` e la versione corrente in
+  `Migration16To17Test.kt:56` mantenendo la prova mirata 16 → 17. Provare `MigrationTestHelper` e apertura
+  reale (`C/di/DatabaseModule.kt:121,178–196,235–244`), integrità, indici, chiavi esterne e seconda apertura.
+  Riaprire `pampai.db.v17-backup` in sola lettura, verificare versione, dati anche dal WAL e assenza delle
+  aggiunte. Distinguere copia verificata, grezza e fallita. Nessun ripristino distruttivo (PA-25).
 
-## 7. Durata, annullamento e riservatezza
+## 7. Interruzioni, revoca e privacy
 
-| Momento | Se si annulla, si perde l'app o muore PampAI |
+| Momento | Azione |
 |---|---|
-| Prima di `accepted` | Chiudere le offerte non prese. `cancelImageEdit` anticipato lascia una ricevuta `accepted=false, spent=false` che prevale sull'arrivo tardivo. Se è caduta la connessione chiedere lo stato con lo stesso ID prima di concludere che nulla è partito. |
-| Lettura, sì, coda o `scheduled` | Annullare toglie attesa, notifica, temporanei e prenotazione di spazio, libera il posto, nessuna rete. Se muore PampAI si applica § 6. Se muore il chiamante, H 1239–1242 stacca solo il canale. Una sorgente non ancora copiata può interrompersi e dare `file_unreadable`. Con la copia pronta si prosegue, sempre rispettando il sì. |
-| `editing` e composizione | Fermare la coroutine e il trasporto, nessun invio sostitutivo. Il confine economico è quello del § 5. Con Gallery chiusa il worker può finire. Con PampAI interrotta o worker rilanciato si conserva il rischio, si libera il posto e si consulta lo stato. |
-| `done` e lettura | `imageEditStatus(opId)` ridà il permesso al proprietario per la parte restante dell'ora anche dopo riavvio. Dopo copia riuscita `releaseImageEdit`, ripetibile. `result_release` ritira il file, `image_edit_release` chiude anche l'operazione. Un annullamento tardivo elimina la copia e mantiene il consumo. |
-| Revoca in qualunque fase | Blocco dell'app → `not_authorized`, solo foto → `consent_required` durante il lavoro. Nessun risultato dopo la revoca, nemmeno rinnovando il sì. Una copia già letta dall'app non può essere richiamata. |
+| Prima dell'accettazione | Chiudere le offerte non prese. Registrare l'annullamento anticipato con `accepted=false, spent=false`. A connessione persa chiedere lo stato dello stesso ID. |
+| Lettura, sì, coda o `scheduled` | Annullare libera attesa, avviso, spazio e file. Se muore il chiamante proseguire se la sorgente è disponibile, altrimenti `file_unreadable`. Se muore PampAI, `interrupted` senza spesa. |
+| `editing`, risposta o consegna | Annullare anche il trasporto. Il chiamante può morire e tornare. Se muore PampAI o riparte il worker, R38 chiude `interrupted` con possibile spesa. Non reinviare, nemmeno senza risposta. |
+| `done` valido | `imageEditStatus(opId)` riconsegna al proprietario per il tempo restante. Annullamento tardivo o rilascio eliminano la copia e mantengono il saldo. |
 
-- H 1111–1247 e `B/AiAssistHost.kt:370–391,482–517` per stato e revoche. Non confondere la chiusura del
-  flusso di osservazione con l'annullamento. I file in ingresso spariscono a ogni esito e all'avvio dopo caduta.
-  Verificare anche la cancellazione fisica, non basta l'evento `image deleted`.
-- `B/AiAssistResults.kt:123–146,435–462,714–760,847–939,976–1015,1196–1229,1253–1276`.
-  Solo `noBackupFilesDir/results/edit/`, nome casuale, voce `edit`, modo `ttl`. Un'ora dalla pubblicazione,
-  mai prolungata dalla lettura. 64 voci e 200 MiB per app, 512 MiB totali, incluse le riserve. Si possono
-  sacrificare miniature e immagini trovate, mai copie modificate o trascrizioni vive. Alla scadenza impedire nuove
-  aperture anche se il timer è andato perso. Rimuovere alla prima pulizia utile, all'avvio e con `registry.sweep()`
-  nel giro periodico già installato. Una sola pulizia iniziale. Mai svuotare `results` o `in` durante un lavoro vivo.
-- Permesso di **sola lettura** sul singolo URI al pacchetto del sistema, secondo controllo UID su apertura,
-  metadati e rinnovo. Un'altra app, anche firmata uguale, non legge né rilascia il risultato altrui. Provare
-  anche UID cambiato dopo reinstallazione. `AiAssistResultReader(context, hostPackage).copyTo` controlla
-  autorità, dimensione e SHA-256 prima di sostituire la copia locale (`B/AiAssistResultReader.kt:62–108,141–164`).
-  Se la lettura si interrompe o l'impronta non torna, scartare il parziale e rileggere, senza rifare la modifica.
-- A4, PA-15 e PA-21. Nessun passaggio da `AssistExecutor`, cronologia, indicizzazione, memoria, dopo-turno,
-  strumenti, posizione o allegati di una chat. Nessun byte nei Bundle. Nessun contenuto, URI, gettone,
-  identificativo di operazione, impronta, chiave o risposta grezza nei log, diagnostica, notifiche, `toString`
-  o report. Non salvare richieste nel lavoro Android, nelle preferenze o nello stato ripristinabile delle
-  attività. La sola eccezione a «nessuna storia» sono i dati tecnici e i consumi numerici indicati sopra.
-  PA-03 e `strictToolExecution` restano invariati sui percorsi che hanno strumenti.
+- Prima di esporre grafo e provider e **prima della potatura di H 153–164**, riconciliare il processo precedente.
+  Senza prenotazione, nessun consumo. Con riserva aperta e senza `dispatchAtMillis` liberare a zero.
+  Con segno e senza saldo chiudere una volta come `MAY_HAVE_DISPATCHED` con rischio conservato. Se saldata
+  non riscrivere. Mai ricreare il lavoro. Potare dopo 24 ore solo ricevute concluse e riconciliate.
+- Revoca foto, blocco e «Dimentica» in `C/assist/AssistRevocationCoordinator.kt:87–160`. In transazione
+  alzare revisione, segnare `revoking=1` e togliere H4. Chiudere fogli e lavori, passare da `setNeedConsent`,
+  `setAppConsent` o `forget` e ritirare anche risultati già disponibili. Il no foto usa `apply()`
+  (`B/AiAssistConsent.kt:170–184`). Mantenere il blocco fino a persistenza e pulizia verificate. Dopo caduta
+  completare il ritiro prima di qualsiasi consegna o nuovo sì. Revocare le sole foto lascia intatti gli altri
+  permessi. Nessun rimborso implicito.
+- Eliminare gli ingressi fisici a ogni esito e i residui all'avvio. Solo `noBackupFilesDir/results/edit/`,
+  tipo `edit`, modo `ttl`, un'ora dalla pubblicazione, senza rinnovo della scadenza. Rifiutare aperture scadute
+  anche senza timer. `registry.sweep()` alla pulizia periodica, mai svuotare cartelle vive. Rispettare 64 voci
+  e 200 MiB per app, 512 MiB totali, senza espellere copie pagate o trascrizioni vive.
+  URI puntuale in sola lettura, controllo UID su apertura, metadati e rinnovo. Un'altra app, anche firmata
+  uguale, non legge o ritira il risultato altrui (`B/AiAssistResults.kt:714–773,847–939,976–1015,1196–1229`).
+- A4, PA-15, PA-21. Mai `AssistExecutor`, cronologia, indicizzazione, strumenti, posizione o dopo-turno.
+  Nessun byte nei Bundle. Niente foto, maschere, istruzioni o frasi del servizio in registri, dati del worker,
+  ricevute, consumi, notifiche, diagnostica, stato salvato, `toString` o report. Mai esporre URI, gettoni,
+  impronte, ID di lavoro o chiavi nei log. Conservare solo i dati tecnici necessari.
 
-## 8. Richieste da passare all'engine
+## 8. Ripieghi isolati sulla R38
 
-Testo per l'orchestratore. Nessun nuovo protocollo o duplicato dell'ospite in PampAI. Chiedere prove mirate
-sulla R38 e un aggiornamento compatibile dove necessario (PA-01). Sono differenze lette nel codice, da
-riprodurre prima di dichiarare un difetto osservato.
+Richieste accettate dall'engine. Non anticipare le API. All'adozione del relativo tag verificare «Che cosa
+cambia per PampAI» e togliere il solo ripiego coperto, mantenendo la prova sul comportamento pubblico.
 
-1. **Spesa e modello.** «Fornite un passaggio prima di `editing` con `opId`, identità e revisione della scelta
-   accettata, costo e possibilità di rifiutare con codice e `spent=false`. Conservate la stessa identità in
-   `edit(call)`. Provate due modelli a pagamento dello stesso servizio, cambio di prezzo e tetto esaurito
-   durante la coda». H 597–598,799–854 assimila ignoto e pagato, confronta solo alcuni cambi e scrive `spent`
-   prima dell'adattatore. `capabilities` non riceve l'ID del lavoro e `call` non contiene il modello.
-   La protezione locale del § 5 evita l'invio, ma un veto tardivo può ancora apparire come spesa possibile
-   o `failed` generico. Non falsificare la ricevuta per correggere la frase.
-2. **Risultato durevole.** «Prima di annunciare `done` garantite l'abbinamento fra voce e ricevuta oppure un
-   recupero dimostrabile per operazione. Provate scrittura dell'indice o della ricevuta fallita, caduta fra
-   le due e revoca concorrente». `B/AiAssistResults.kt:598–605,633–651` può pubblicare solo in memoria.
-   H 870–938 ignora l'errore del `put` finale e H 1140–1157 ridà la copia dalla ricevuta. La normale
-   riconsegna non copre queste finestre. Se manca la prova, dichiarare il limite, mai pagare per ricostruire.
-3. **Maschera e origine.** «Rifiutate una maschera presente ma non decodificabile già nel messaggio, senza
-   trattarla come assente. Esponete la maschera solo a Gallery e respingetela dalla tastiera. Rendete esplicita
-   l'origine nel client della tastiera». `B/AiAssistImageEditWire.kt:45–57,71–108,153` e H 239–248 accettano
-   una maschera da entrambe le app. Un descrittore malformato può diventare null. Il client scrive sempre
-   `origin`, predefinito `Foreground` (`AiAssistImageEdit.kt:274–282`). Solo se assente sul filo la tastiera
-   è trattata in secondo piano. Le app devono validare origine e selezione prima di offrire il file.
-4. **Coda e memoria.** «Verificate il caso di due modifiche di Gallery dietro una della tastiera, il conteggio
-   delle attese nei limiti delle domande, una lettura che resta bloccata e la liberazione dei dati a fine lavoro».
-   H 401–424,435–439,634–663,701–718,1244–1247 usa una lettura bloccante e pota su accessi successivi.
-   Il minuto di `KeepMillis` non è un timer che azzera l'istruzione. Chiedere rilascio del contenuto a fine
-   lavoro e termine effettivo anche con una sorgente ferma. Non promettere un limite di memoria misurato.
-5. **Servizi e banco.** Chiedere profili verificati per dimensioni, proporzioni, maschera nativa e costi
-   massimi, compresa l'eventuale opzione per fissare le proporzioni via P-33. `ImageEditRequest` offre
-   `size` ma nessun parametro per il rapporto dei lati. Chiedere inoltre un chiamante Android P-32 firmato,
-   con identità ammessa e destinazione bloccata alla prova. In R38 ho trovato il banco JVM
-   `R38P32Kit.kt:191–209,235–275` con lavoro finto, non un APK P-32 già pronto per questa verifica.
+| File proposto | Sulla R38 | Quando cambia | Prova che resta |
+|---|---|---|---|
+| `C/assist/foto/ControlliR38.kt` | Doppio controllo locale prima di `editing`, rifiuto generico da `put`. Resta una breve corsa fino alla prenotazione. | P-108, R39-Z. Usare il passaggio prima della rete, identità accettata nella chiamata e spesa solo alla partenza. Veto di PampAI con motivo, per esempio `model_changed`, e `spent=false`. Ricevuta non salvata prima della rete → rifiuto con motivo distinto. Resta il veto economico. | `cambioModelloPrimaDiEditing`, `tettoFinitoInCodaNonRisultaSpeso` |
+| `C/assist/foto/RecuperoR38.kt` | Prima di esporre i risultati confrontare indice, file e ricevuta per app, operazione e gettone. Nessun `done` dedotto dal solo file. Ritirare voci orfane certe. Se l'indice è illeggibile preservare i file e bloccare la consegna. | P-109, R39-Z. Abbinamento garantito e recupero per `opId`. H 870–925 e `B/AiAssistResults.kt:598–605,633–651` oggi possono perdere la riconsegna. | `morteFraIndiceERicevuta` |
+| `A/assist/IngressoFotoR38.kt` e collegamento in `PampaiAssistHost.kt` | Rifiutare descrittori ambigui e maschere dalla tastiera. Con origine assente trattare come secondo piano. | P-110, R39-Z. Spostare queste verifiche al ponte dopo la prova sul tag. | `mascheraIlleggibileZeroInvii`, `mascheraSoloGalleryEOrigine` |
+| `C/assist/foto/LetturaR38.kt` | Avvolgere il lettore, chiudere flusso e descrittore se il trasferimento si ferma o scade (H 634–663). Lasciare la coda al ponte, gestire `busy` e scartare il piano locale alla fine. | P-111, R39-Z. Verificare coda fra app, sorgente ferma e rilascio dell'istruzione. Togliere la protezione locale solo dove il difetto risulta risolto. | `codaESorgenteFerma` |
+| `C/assist/foto/ProfiliFotoR38.kt` e copione del § 10 | Misure e proporzioni documentate per modello, nessun parametro inventato. Oggi `ImageEditRequest` offre `size` ma nessun rapporto dei lati. Per il banco usare un client di sviluppo ammesso. | P-112, R40. Usare i profili, le proporzioni e l'app di prova P-32 dopo verifica. | `ritaglioERicomposizionePampai` |
 
-**Linea di sicurezza.** Se una prova trova invio senza autorizzazione, maschera persa e foto intera partita,
-secondo addebito, accesso altrui o revoca inefficace, non attivare il percorso coinvolto. Consegnare il resto
-con la prova rossa e la richiesta puntuale. Un limite della frase economica non autorizza mai a saltare la guardia.
+**La selezione non può scomparire.** `B/AiAssistImageEditWire.kt:77–108` trasforma un descrittore incompleto in
+`null`. Dopo il parser non si distingue più dalla foto senza selezione. Serve il controllo **prima** del parser.
 
-## 9. Tappe consegnabili e prove
+1. In `A/assist/PampaiAssistHost.kt` intercettare solo `image_edit` nell'[ingresso Android a quattro argomenti](https://developer.android.com/reference/android/content/ContentProvider#call(java.lang.String,java.lang.String,java.lang.String,android.os.Bundle))
+   `call(authority,method,arg,extras)` disponibile dal minimo API 29. Il [trasporto Android 10](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-10.0.0_r1/core/java/android/content/ContentProvider.java#452)
+   passa da qui. La variante a tre argomenti di `B/AiAssistHostProvider.kt:66` è finale. Prima degli extra
+   verificare UID, pacchetto unico, firma ammessa e scope come alle righe 109–114,295–299. Per le richieste
+   valide delegare una volta al metodo del ponte con i suoi controlli intatti. Nessun altro metodo cambia.
+2. Leggere il JSON originale (`B/AiAssistProtocol.kt:141,185–187,817,839–846`). Se `mask` è presente, anche
+   null, esigere oggetto valido di Gallery, URI `content` della sua `.ai.attach` entro 512 caratteri, PNG,
+   peso intero positivo entro 4 MiB e misure valide. Rifiutare struttura ambigua, chiavi duplicate o dati
+   malformati senza delegare. Per maschera non valida `file_unsupported/mask`. Passare al ponte lo stesso
+   messaggio validato, legando il vincolo di selezione a pacchetto e `opId` fino a `put(accepted)`.
+   Non sovrascriverlo con duplicati. Se manca la verifica, non accettare il lavoro diretto. Origine mancante o illeggibile
+   va resa `background` prima di delegare. Non riscrivere istruzione o `untrusted`.
+3. Per errore di lettura o decodifica fermarsi come H 616–623,672–696. Se era attesa una zona e manca
+   `call.maskMode`, fermare prima del trasporto. Controllare il modo, perché in `composited` i byte
+   `call.mask` sono correttamente nulli (H 943–972). Gallery normalizza una selezione esplicitamente
+   totale a foto intera prima dell'invio. Un errore non diventa mai «tutta la foto». Provare con
+   `ContentResolver.call`, descrittore rotto e PNG illeggibile, zero POST. La chiamata a tre argomenti di
+   `PampaiAssistHostTest.kt:69` da sola non esercita questo ripiego.
 
-Prove rosse prima del comportamento che proteggono. Ogni tappa si compila e si verifica da sola sulla precedente.
-Un solo proprietario alla volta per schema, manifest, grafo, budget, consumi e navigazione. I nomi fra apici
-in questa sezione sono metodi `@Test` proposti, sotto 50 caratteri. Usare orologio virtuale, Room vera su
-Robolectric, sorgenti e servizi finti. `core-assistant/build.gradle:56–57,90–100` offre già WorkManager di
-prova e le fixture del ponte. `FakeAiAssistImageEditor` è in `testing/AiAssistHostFixtures.kt:86–106`.
-`R38P32Kit` è interno ai test dell'engine, usarlo come esempio. In PampAI esercitare il ponte pubblico
-con `PampaiAssistHostTest.kt:69` in `app/src/test` come modello per `provider.call`. Gli adattatori finti
-non devono simulare il risultato della verifica che si intende provare.
+**P-113, R39-Z, è un'aggiunta.** Oggi `confirmUri` esiste per Notes (`B/AiAssistTranscribe.kt:334`,
+`AiAssistTranscribeHost.kt:362`). Per le foto la nuova apertura diretta si affianca alla notifica, che
+**resta** per i client vecchi e se l'apertura fallisce. Preparare subito il controllo della tappa 4.
 
-### Pacchetto 1 · Il percorso completo sul banco
+## 9. Tre consegne e prove
 
-**Tappa 1 — Ricevute e pulizia.** File del § 6, `C/assist/foto/RicevuteFoto.kt`, `RegoleFoto.kt`,
-`PampaiResultIndex.kt` e prove in `C/test/db` e `C/test/assist/foto`. Migrazione e recupero, senza offrire
-la capacità. In `Migration17To18Test`, `v17ConCopiaEVecchiDati`, `schema18SoloAggiunte`,
-`catenaDa7ConRamiEAllegati` e `copiaFallitaNonDiventaValida`. Seminare chat ad albero, allegato, ricordo,
-chiave palesemente finta, dati e saldo Notes, consenso G2, ricevuta dettatura e consumi v17.
-`tuttiICampiDellaRicevuta`, `riavvioNonCancellaLeCopieVive`, `revocaIncompletaAlRiavvio`,
-`indiceIlleggibileNonSvuotaIFile`, `ricevutaFinaleNonTornaIndietro`.
+Prove rosse prima del comportamento che proteggono. Ogni tappa si verifica sulla precedente. I nomi negli
+elenchi sono i nuovi metodi `@Test`. Un proprietario per volta per schema, manifest, grafo, conti e navigazione.
+I conteggi escludono suite esistenti, prove dell'engine e passi manuali.
 
-**Tappa 2 — Selezione, trasporto e soldi.** `C/assist/foto/ModelliFoto.kt`, `ModificaFotoPampai.kt`,
-`C/settings/PampaiSettingsStore.kt`, `C/runtime/RuntimeBudgetCoordinator.kt`, `C/usage/UsageRepository.kt`,
-DAO del § 6. Adattatore con ammissione vera e risposte simulate, senza schermate. Prove P-33 1–6 e
-Allegato A 10–14, 37–39, 42 con cataloghi e risposte inventati nel formato dei due servizi, inclusi entrambi
-gli indirizzi OpenRouter. Contare le chiamate sul trasporto, anche per 401, 429, blocco e solo testo.
-`geminiEOpenRouterUnaChiamata`, `soloGratisZeroReteEZeroLetture`, `prezziMancantiMaiGratis`,
-`quattroStatiGeminiECambioChiave`, `tettoEPrezzoIgnotoPrimaDelFile`, `nuovoModelloDopoIlSiNonParte`,
-`tettoTokenSenzaMassimoFerma`, `chatEFotoUltimaRichiesta`, `cambioGiornoDuranteLaCoda`,
-`errore429CondivisoSenzaRinvio`, `saldoRipetutoUnConsumo`, `annulloFraRiservaEInvio`,
-`rispostaPersaCostoIncerto`, `nessunContenutoNeiRegistri`.
+### Consegna 1 · Tappe 1–3, 41 prove, capacità non pubblica
 
-**Tappa 3 — Ospite e worker.** `C/assist/foto/OspiteFoto.kt`, `LavoroFoto.kt`, `ConfermeFoto.kt`,
-`ApprovazioniFoto.kt`, `C/assist/PampaiAssistHosting.kt`, depositi e riconciliazione .5 del § 4.
-Montare con dipendenze di prova e presentatore finto. Verificare P-31a 1, 3–5f, 8–12 e Allegato A 1–9,
-15–36, 40–41, 43–50. `protocolloVecchioNessunaOfferta`, `soloAppAutorizzate`,
-`appDiProvaSoloConOspiteDiProva`, `stessoIdDueAppSeparate`, `doppioneSimultaneoUnSoloInvio`,
-`annulloPrimaEDopoAccettazione`, `annulloDuranteInvioEConsegna`, `limitiSeiTrentaECodaPiena`,
-`atteseContanoPerLeDomandeEsterne`, `tuboRottoPesoMimePixelEProprietario`,
-`sorgenteProtettaSenzaUri`, `quotaFinitaOLavoroTardivo`, `workerRilanciatoPrimaEDuranteInvio`,
-`morteFraIndiceERicevuta`, `statoDopoRiavvioNonRipaga`, `riletturaImprontaERilascioDoppio`,
-`altroUidNegatoAncheConIlGettone`, `scadeDopoUnOraSenzaRinnovo`, `spazioEsauritoSalvaLeCopieVive`,
-`temporaneiVuotiPerOgniEsito`, `nessunByteNelPonte`, `nessunaStoriaAncheInErrore`.
-Controllare anche rifiuto della settima, tetto cambiato, concorrenza per l'ultimo posto e persistenza al riavvio.
+**1 · Room e ricevute, 8 prove.** File del § 6, `C/assist/foto/RicevuteFoto.kt` e `RegoleFoto.kt`.
+Seminare conversazioni con rami, allegati, ricordi, chiave finta, dati e saldo Notes, G2, dettatura e consumi.
+In `Migration17To18Test` e prove del deposito verificare copia, transizioni e le due corse con annullamento.
+`schema18SoloAggiunte`, `v17ConCopiaEVecchiDati`, `catenaDa7ConRamiEAllegati`, `copiaFallitaNonDiventaValida`,
+`ricevutaCompletaETermine`, `accettazioneDopoAnnullamentoLancia`, `invioDopoChiusuraORevocaLancia`,
+`esitoTardivoNonSovrascrive`.
 
-**Taglio fra i pacchetti.** Con le tre tappe verdi si può consegnare la parte interna. Nessun tasto morto,
-nessuna capacità nelle build distribuite, nessuna spesa reale. Conservare tutti i casi del § 10 come condizione
-per completare la .27a.
+**2 · Funzione d'invio e contabilità, 9 prove.** `C/assist/foto/ModelliFoto.kt`, `InvioFoto.kt`,
+`ProfiliFotoR38.kt`, `PampaiSettingsStore.kt`, `RuntimeBudgetCoordinator.kt` e `UsageRepository.kt`.
+Ingresso di PampAI con piano, modello e byte sintetici. Trasporto finto con risposte e saldi controllabili.
+Nessuna dipendenza da `AiAssistImageEditCall` o `AiAssistImageEditConfirmation`, costruttori interni
+(`B/AiAssistImageEdit.kt:514,541`). Provare i 429 nei due versi, altro modello disponibile, ultimo posto
+condiviso, 401, rifiuto, testo solo, annullamento e caduta tra prenotazione, segno e saldo.
+`geminiEOpenRouterUnSoloInvio`, `prezziIncompletiMaiGratis`, `quattroStatiGeminiECambioChiave`,
+`erroriESaldoSenzaTesti`, `atteseSeparatePerModelloEChat`, `chatEFotoUltimaRichiesta`, `annulloFraRiservaEInvio`,
+`saldoRipetutoUnConsumo`, `invioDubbioNonRiparte`.
 
-### Pacchetto 2 · I sì, le impostazioni e le app
+**3 · Ospite vero sul banco, 24 prove.** `C/assist/foto/OspiteFoto.kt`, `ModificaFotoPampai.kt`,
+`LavoroFoto.kt`, `ConfermeFoto.kt`, `ApprovazioniFoto.kt`, `PampaiAssistHosting.kt`, filtri Notes del § 4 e
+ripieghi del § 8. Collegare l'editor alla funzione della tappa 2 con presentatore finto, Room, orologio virtuale
+e lavoro controllabile. Verificare l'ordine con sorgente che scade a 60 s, cambio di giorno in coda, letture,
+invii e saldi. Stesso ID contemporaneo e worker rilanciato → al più un invio. Nessuna storia anche in errore.
+Provare anche perdita di `all()`, pulizia fisica, attesa dietro l'altra app e rilascio del posto dopo stallo.
+`tastieraSiNotesNo`, `galleriaPrimoSiPoiOgniSpesa`, `siDopo90Secondi`, `secondaConSiDopo50Secondi`,
+`secondaConfermataInCoda50Secondi`, `nonFidataGratisNoSenzaSpesa`, `tastieraLavoraMentreGalleryAspetta`,
+`galleriaMuoreERiprendeEntroUnOra`, `soloGratisZeroReteEZeroLetture`, `prezzoIgnotoConTettoPrimaDelFile`,
+`limiteGlobaleBloccaLeFoto`, `motivoFatturazioneNelloScope`, `tettoFinitoInCodaNonRisultaSpeso`,
+`attesaDelServizioNonRisultaSpesa`, `cambioModelloPrimaDiEditing`, `mascheraIlleggibileZeroInvii`,
+`mascheraSoloGalleryEOrigine`, `ritaglioERicomposizionePampai`, `codaESorgenteFerma`, `quotaFinitaOLavoroTardivo`,
+`riavvioNeiPuntiDiSpesa`, `morteFraIndiceERicevuta`, `revocaIncompletaAlRiavvio`, `indiceIlleggibileNonSvuotaIFile`.
 
-**Tappa 4 — Fogli e avvisi.** `A/assist/AssistGateActivity.kt`, nuova `ConfermaFotoActivity.kt`,
-`AvvisiFoto.kt`, `A/assist/AssistHostSource.kt`, `A/PampaiApplication.kt`, `app/src/main/AndroidManifest.xml`,
-`C/assist/AssistRevocationCoordinator.kt`. Collegare §§ 1 e 4 con il design Fluid, parole italiane (PA-08),
-notifica di riserva e revoca. `primoFoglioAppEFoto`, `noRicordatoEIndietroNeutro`,
-`dueFogliNonSiScambianoIlSi`, `rotazioneEToccoVecchio`, `notificaPrivataSenzaPagamento`,
-`notificheNegateNessunaSpesa`, `revocaDuranteOgniFase`, `quartaInCinqueMinutiChiede`,
-`erroreLetturaNonSaltaLaRaffica`,
-`prezzoIgnotoSoloPrimaVolta`, `siPuntualeNonSalvaH4`, `origineAssenteChiedeAllaTastiera`,
-`cambioVoceNonCancellaH4`, `revocaFotoNonToccaNotes`, `treChatSessioneEFotoIndipendenti`.
+**Taglio.** Percorso completo sul banco, senza capacità pubblica né tasti inattivi. Nessun invio vero.
 
-**Tappa 5 — Pagine e integrazione.** `F/settings/SettingsRoute.kt`, `SettingsDirectory.kt`,
-`AssistantSettingsItems.kt`, `AssistantSettingsViewModel.kt`, nuova `ModelliFoto.kt`,
-`F/assist/AssistAppsRoute.kt` e `AssistAppsViewModel.kt`, `F/usage/UsageRoute.kt`,
-`UsageViewModel.kt` e `UsageAmounts.kt`. Riga nel gruppo «Configurazione» di «Modelli» anche senza chiavi,
-ricerca delle impostazioni e selettore Fluid con solo gli idonei. Riusare «Chiavi e privacy» e completare
-`feature-assistant/src/main/res/values/strings.xml:81–90`. Oggi `billing_detail` parla solo di trascrizione.
-Aggiungere «Per modificare foto con Gemini serve la fatturazione. Se non hai risposto o hai scelto
-“Non lo so”, PampAI considera le modifiche a pagamento». Usare le stesse
-componenti, colori, spazi e larghezza di lettura dell'app. Abilitare il collegamento nel grafo solo con
-tutti i pezzi presenti. `sceltaFotoRestaDopoRiavvio`, `nessunGratuitoSpiegaLaScelta`,
-`tettoPerAppModificabile`, `revocaDelSoloModelloMostrato`, `stimaNonDiventaAddebito`,
-`importoIgnotoNonMostraZero`, `consumiFotoPerAppEServizio`, `telefonoTabletETestoGrande`,
-`avvioLentoNessunSiInventato`. Verificare semantica, ordine del fuoco, caratteri al 200% e tema chiaro e scuro.
+### Consegna 2 · Tappe 4–5, 18 prove, esperienza completa su servizi finti
 
-**Tappa 6 — Variante di prova e consegna.** `app/src/diProva/…/prova/CopioneAi.kt:96–110`,
+**4 · Fogli e avvisi, 11 prove.** `A/assist/AssistGateActivity.kt`, `ConfermaFotoActivity.kt`, `AvvisiFoto.kt`,
+`AssistHostSource.kt`, `A/PampaiApplication.kt`, manifest e `C/assist/AssistRevocationCoordinator.kt`.
+Attività interna fuori dai recenti, tocco coperto respinto. Collegare un solo gestore delle attese alla
+notifica e, su R39, all'ingresso P-113. Sulla R38 provare il validatore con indirizzi finti, senza esportare
+una nuova porta. Su R39 il client apre solo PampAI verificata con firma. All'ingresso verificare anche
+l'identità reale del chiamante, firma e corrispondenza con app, operazione, revisione e gettone dell'attesa.
+Rifiutare identità non verificabile, indirizzo vecchio o scaduto, già usato o di un altro chiamante.
+Un indirizzo valido si consuma atomicamente all'apertura. La rotazione conserva la sessione, Home ripropone
+l'accesso interno. **Aprire non è acconsentire**. Solo la risposta esplicita nella schermata di PampAI
+può autorizzare. Un accesso non valido non modifica l'attesa legittima. Riprovare col client reale su R39.
+`consensoUnicoConAvvisiETitoloProva`, `notificheSpentePrimaDelTocco`, `homeRiproponeLaNotifica`,
+`dueFogliRotazioneEScadenza`, `indirizzoVecchioRifiutato`, `indirizzoGiaUsatoRifiutato`,
+`indirizzoDiAltraAppRifiutato`, `aprireNonAutorizzaLaSpesa`, `rafficaEOrigineChiedonoIlSi`, `siPuntualeNonSalvaH4`,
+`revocaDuranteOgniFase`.
+
+**5 · Impostazioni e consumi, 7 prove.** File del § 2, `F/settings/AssistantSettingsViewModel.kt`,
+`ModelliFoto.kt`, `F/usage/UsageAmounts.kt`, `feature-assistant/src/main/res/values/strings.xml:81–90`.
+Componenti Fluid, ricerca, larghezza tablet, temi chiaro e scuro, testo al 200% e accessibilità.
+Completare `billing_detail` che oggi parla solo di trascrizione. Verificare anche la scelta al riavvio,
+revoca del singolo H4, pulizia periodica di Notes e avvisi contemporanei alle chat.
+`modelloUnicoSceltoAMano`, `fatturazioneAllaSceltaEAvviso429`, `tettoFotoEStatiDiBlocco`,
+`siH4PersistenteSeparatoDaNotes`, `consumiPerAppSenzaZeriFalsi`, `treChatSessioneEFotoIndipendenti`,
+`telefonoTabletETestoGrande`.
+
+**Taglio.** Tutto collegato sul banco. Nessuna esposizione in distribuzione prima della verifica finale.
+
+### Consegna 3 · Tappa 6, 4 prove e collaudo
+
+**6 · Variante di prova e integrazione.** `app/src/diProva/…/prova/CopioneAi.kt:103–104`,
 `ScriptedProvider.kt:155–166,213–224` e se attivo `app/src/debug/…/debug/FaultyProvider.kt:29–35`.
-I decoratori `ChatProvider by real` nascondono `ImageEditProvider`. Far supportare al copione catalogo immagini,
-modifica deterministica, attese, rifiuto ed errore con attivazione esplicita delle stesse fasi di ammissione,
-partenza e saldo finti. Mai delegare una foto di prova alla rete. `copioneFotoNonChiamaIlVero`,
-`copioneAttraversaIlBudget`, `workerParteConGrafoFreddo`, `nessunaNotificaDopoRiavvio`. Conservare attivi
-i limiti di `ProvaWrites`. Seguire § 10 prima di dichiarare completa la tappa.
+I decoratori `ChatProvider by real` nascondono `ImageEditProvider`. Col copione **acceso** simulare catalogo,
+modifica, ritardi, errori, ammissione e saldo senza mai chiamare la rete. Spento, il client è quello reale.
+Verificare il grafo a freddo e il caso del secondo UID anche su Android. Completare il § 10.
+`copioneFotoSenzaReteConBudget`, `jpeg50MpConMaschera`, `altraAppNonLeggeNeRitiraLaCopia`,
+`riavvioConCopiaERilascioDoppio`.
 
-## 10. Collaudo e condizioni d'uscita
+## 10. Collaudo e uscita
 
-### Banco senza chiavi
+- **P-32 § 11 sul banco PampAI.** Tappa 3, casi 9–13 e 16. Verificare Keyboard abilitata e Notes esclusa,
+  primo sì e seconda gratuita fidata senza conferma, pagata Gallery sempre confermata, sì dopo 90 s,
+  seconda confermata dopo 50 s e seconda già confermata in coda 50 s, `untrusted` gratuita rifiutata con
+  `cancelled, spent=false`, Keyboard che finisce mentre Gallery aspetta e riconsegna entro un'ora dopo
+  morte di Gallery. Inoltre `image_free_only` con zero letture e zero rete e migrazione con copia.
+- **Evitare doppioni.** Per 1–8, 14 e 15 rimandare a `R38P32ImageEditTest.kt:516–638` e mantenere una
+  sola prova del percorso PampAI dal ritaglio alla ricomposizione. La 14 dell'engine usa 800×600 e limite
+  ridotto. In tappa 6 una sola prova con codec Android reale, JPEG sintetico 8.000×6.250 entro 20 MiB e
+  maschera, servizio finto. Misurare memoria Java e nativa, tempi, copia ridotta entro 16 MP e 20 MiB,
+  pulizia e assenza di GPS, EXIF e XMP anche nei byte inviati. Le prove R38 di compatibilità, parser e
+  composizione restano nell'engine. `R38P32Kit.kt:191–209` usa lavoro finto, non dimostra l'avvio Android.
+- **Tab S9** solo nella finestra concordata dall'orchestratore, copione, hash APK e ripristino approvati,
+  `--user 0` e dati inventati. Solo `dev.pampa.pampai.debug`, variante `prova` R8 firmata. **Mai aprire,
+  interrogare o toccare `dev.pampa.pampai`**, nemmeno per confronto. Mantenere `ProvaWrites`.
+  Con copione acceso e Gallery di sviluppo o client P-32 ammesso, provare due processi, prima autorizzazione,
+  annullo, notifica spenta e accesa, blocco, Home, rotazione, TalkBack, morte separata di app e ospite,
+  worker, revoca, stato, scadenza, UID estraneo e rilascio. Il banco dell'engine non sostituisce Gallery per I2.
+- **I2 autorizza un solo invio pagato** da Gallery di sviluppo sul Tab S9, copione spento, immagine quadrata
+  inventata, pennello e istruzione breve. Gemini diretto `gemini-3.1-flash-lite-image` a 1K, **circa 0,04 USD**
+  ([listino standard](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite-image), 0,0336 USD per
+  l'uscita più input e testo, stima). Ricontrollare disponibilità e prezzo prima di spendere. Se cambiano,
+  chiedere di nuovo il sì. Solo l'orchestratore chiede al momento la chiave con fatturazione attiva tramite
+  canale segreto. Mai chiavi vere in chat, codice, file, catture o registri. Verificare consenso, copia, rilascio
+  e singolo consumo. **Nessuna ripetizione**, neanche su errore o esito dubbio. Niente altri invii pagati.
+- Per chi implementa, solo `gradle-slots` fino a `[gradle-slots] FINE`. Verifica fresca con
+  `--rerun --continue --no-build-cache`, `testDebugUnitTest` dei tre moduli, `:app:lintDebug`,
+  `:app:assembleDebug`, `:app:verificaMetodiDexDebug` e `:app:assembleProva`. Includere regressioni .6d, Notes, dettatura, import,
+  `PromptTokenBudgetTest` e `strictToolExecution` invariati. `git diff --check` pulito. Nel futuro
+  `F27a-report.md` separare prove eseguite, riferimenti engine e non verificato, fallimenti, spesa, difetti
+  visivi e limiti. Disinstallare solo le varianti di prova installate, ripristinare e restituire il dispositivo.
 
-La matrice completa le tappe 3–6. Copre **tutte le prove P-32 § 11** sul percorso PampAI. Iniettare una
-risposta a colore noto, il tempo e il trasporto. Contare letture, invii fisici, riserve, saldi, righe e permessi.
-Non basta verificare che un metodo sia stato chiamato. Le prove R38 sono riferimenti per il comportamento.
+## 11. Cosa chiedere a Gallery e Keyboard
 
-| P-32 | Metodo o metodi | Risultato da dimostrare |
-|---|---|---|
-| 1–2 | `mascheraInScalaOProporzioniErrate`, `mascheraVuotaOPiena` | Ridimensionamento proporzionale, `mask_size` o `mask_empty` con zero invii, tutta bianca come senza maschera. |
-| 3–5 | `pixelPngFuoriDalBordoIdentici`, `risposta1024TornaAllaMisuraDiLavoro`, `soloRitaglioConMargine` | Confrontare i pixel dentro e fuori dal bordo, misura finale e dimensioni effettivamente inviate per una selezione piccola. |
-| 6–7 | `rispostaDisallineataGiaInviata`, `mascheraNativaERicomposizione` | `image_no_result/misaligned` con `spent=true`, un solo consumo. Solo il modello nativo riceve la maschera e anche lì si ricompone. |
-| 8 e 15 | `orientamentoSeiComeFotoDritta`, `nienteGpsExifXmpInEntrambeLeDirezioni` | Stessa zona per JPEG già ruotato ed EXIF 6. Ispezionare i byte ricodificati in uscita verso il finto e quelli della copia. |
-| 9–10 | `tastieraSiNotesNo`, `galleriaPrimoSiPoiSoloSeServe` | Primo foglio unico, seconda gratuita fidata senza conferma, pagata o ignota sempre confermata in Gallery. Tastiera diretta con H2 e H4 anche al riavvio. |
-| 11 | `siDopo90Secondi`, `secondaConSiDopo50Secondi`, `secondaGiaConfermataInCoda50Secondi` | Tre esiti riusciti. Usare una sorgente che scade davvero a 60 s. Nella seconda prova ritardare il sì mentre la prima lavora. Nella terza il sì è immediato e poi si aspetta il posto. La prova R38 211–231 fa quest'ultima variante. |
-| 12–13 | `nonFidataGratisNoSenzaSpesa`, `tastieraLavoraMentreGalleryAspetta` | Evento di conferma anche gratuita, no → `cancelled, spent=false`, nessuna rete. In parallelo la tastiera già autorizzata conclude prima del sì di Gallery. |
-| 14 | `jpeg50MpConMaschera`, `pngOltre20MiBEsceJpeg` | Esercitare anche il limite reale con codec Android. JPEG ridotto entro il limite, PNG troppo pesante → JPEG e `recompressed=true`, nessun secondo invio. |
-| 16 | `galleriaMuoreERiprendeEntroUnOra` | Dopo la partenza muore il chiamante, il worker conclude. Nuovo client e permesso, copia identica, scadenza invariata, una sola chiamata. |
+- APK di sviluppo firmato, pacchetto, versione, SHA-256, commit engine e copione. Vincolare `hostPackage` a
+  `dev.pampa.pampai.debug` e `devHostPackage=null` anche per «Apri PampAI». Senza variante di prova fermarsi
+  (`B/AiAssistClient.kt:61–75,1317–1329`). Usare `AiAssistClient`, `origin` esplicito, `foreground` solo dal
+  gesto, `untrusted` per testo suggerito, dal campo o esterno. Foto statica dritta, sempre ricodificata senza
+  posizione né metadati, URI privato monouso in lettura. Se impossibile, non offrire. PampAI ricodifica ancora.
+  JPEG, PNG, WebP, HEIC o HEIF, massimo 20 MiB, 50 MP e lato 12.000 px. Istruzione 1–1.000 caratteri.
+  Specificare `origin` anche con il client Kotlin, che di serie scrive `foreground` (`B/AiAssistImageEdit.kt:281`).
+- Mostrare `status.imageEdit.reason` prima del tocco. `forImageEdit` ricava la frase dal solo codice
+  (`B/AiAssistImageEdit.kt:426–435`). Usare `error.message("it")` e `actionFor` con «Apri PampAI»,
+  «Aggiorna PampAI», «Attiva le notifiche» o «Vai ai limiti globali» secondo il caso. Con `failed` generico
+  «Non è stato possibile completare la modifica». Dire «È cambiato il modello» solo col motivo corrispondente.
+  Con `spent=true` e copia mancante «Controlla il risultato. Riprovare potrebbe costare di nuovo».
+- Conservare l'`opId` prima del gesto di invio, osservare e riagganciarsi con `imageEditStatus`. Un nuovo ID
+  solo su gesto nuovo. Copiare con `AiAssistResultReader.copyTo` verificando autorità, dimensione e SHA-256.
+  Su `file_changed` scartare il parziale e rileggere, mai rigenerare. Poi `releaseImageEdit` ripetibile.
+- **Gallery** deve aspettarsi l'ID del modello, non una traduzione (scope R38 troncato a 80 caratteri,
+  `B/AiAssistImageEditWire.kt:155–156`). P-34, pennello o selezione automatica con avviso E5. PNG grigio o
+  alfa 8 bit nelle coordinate mostrate, soglia 128, 4 MiB. Se l'esportazione della zona fallisce fermarsi.
+  Avvisare per riduzione, SDR e ricompressione. Verificare `HiddenMask`, gruppi e AppLock prima dell'offerta.
+  Escludere Nascosti e visore protetto anche nel dubbio. Al blocco annullare, pulire, rilasciare copie tardive.
+  Solo «Salva copia» su scelta dell'utente.
+- **Keyboard** solo testo sulla propria copia, senza pennello. Provider proprio per `commitContent` o appunti,
+  mai inoltrare l'URI di PampAI. Chiedere attività di prova senza attivare la tastiera vera o usare campi veri.
 
-Riferimenti in `B` sotto `src/test`, `R38P32ImageEditTest.kt:55–285,285–505,516–640,642–817`,
-`R38P32RevisioneTest.kt:39–159` e `R38P32CompatTest.kt:38–109`. A 625–638 il JPEG è 800×600 e il limite
-del PNG è abbassato a 60.000 byte. `R38P32Kit.kt:108–188,191–209` usa codec e lavoro finti.
-In `E/provider` sotto `src/test` vedere anche `R38P33ImageModelsTest.kt:28–208`. Provare le regressioni
-della .6d (`ParallelRuntimeTest`, `SharedCooldownTest`, `ReplyInboxTest`, `SpendCapTest`), Notes, import,
-dettatura, `FreeOnlyTest`, `DataStartupWiringTest`, `PromptTokenBudgetTest` e gli argomenti stretti invariati.
+## 12. Decisioni prese e rischi
 
-### Tab S9 e spesa minima
-
-- Solo nella finestra concordata dall'orchestratore con l'engine, copione, hash degli APK, ripristino e
-  regole del brief comune. `--user 0`, dati inventati, app di sviluppo firmate. **Mai aprire, interrogare,
-  aggiornare o toccare `dev.pampa.pampai`**, nemmeno per confronto. Usare solo `dev.pampa.pampai.debug`
-  con variante `prova` R8 (`app/build.gradle:95–109,139–146`). Il client di sviluppo di serie prova anche
-  il pacchetto vero (`B/AiAssistClient.kt:61–75,1317–1329`). Esigere nella build di prova del chiamante
-  `hostPackage = "dev.pampa.pampai.debug"` e `devHostPackage = null`. Verificare anche la destinazione
-  di «Apri PampAI». Se manca il pacchetto di prova, fermarsi. PA-17, PA-18, PA-23 e PA-24.
-- **A costo zero** con client di prova dell'engine idoneo oppure Gallery di sviluppo e copione. Provare prima
-  il blocco gratuito, primo sì, no, annullamento, passaggio di app, notifica e rotazione, stato dopo morte
-  dei due processi separatamente, rilascio, revoca e altra app che tenta apertura, lettura dei metadati e
-  rilascio con il riferimento di prova. Registrare esiti e contatori senza URI. Controllare TalkBack reale,
-  focus, schermo bloccato senza dati, avvisi contemporanei delle chat e permessi effettivi. Provare Android
-  29–30 sul banco per il ramo del primo piano precedente ad Android 12.
-- **Memoria e foto grandi senza spesa.** JPEG sintetico 8.000×6.250 entro 20 MiB e maschera entro 4 MiB,
-  prova distinta con PNG ad alta entropia in ricomposizione. Usare il codec Android, misurare picco di memoria
-  Java e nativa, tempi, dimensioni e pulizia anche con le chat attive. Con un esaurimento di memoria verificare
-  l'errore pulito e in quale fase è avvenuto. Vedere `docs/riferimento/moduli/ai-bridge.md:1591–1628`.
-- **Un solo invio pagato** dopo l'approvazione esplicita di Alessio, con la **build di sviluppo di MyCloud
-  Gallery** e il copione spento. Un'immagine quadrata inventata, una zona col pennello, istruzione breve,
-  Gemini diretto `gemini-3.1-flash-lite-image` a 1K se presente e verificato. Controllare consenso, costo,
-  copia, zona esterna, rilascio e singolo consumo. Secondo il [listino Google, tariffa standard](https://aistudio.google.com/docs/pricing#gemini-3.1-flash-lite-image)
-  consultato il 16/12/2026, 0,0336 USD per l'immagine in uscita, più 0,25 USD per milione di token in ingresso
-  e 1,50 USD per milione di token di testo e ragionamento in uscita. **Circa 0,04 USD complessivi** per
-  questa prova, stima e non massimo garantito. Ricontrollare disponibilità e tariffa prima dell'ok. Se cambiano,
-  rifare la proposta. Nessuna prova pagata OpenRouter, Keyboard, maschera nativa o ripetizione dopo errore
-  o esito dubbio (A6, E7). Solo l'orchestratore gestisce i segreti con il canale privato e il caricatore
-  di prova. Nessuna chiave vera in codice, file di lavoro, copioni, chat, schermate o registri.
-- Se c'è solo il banco dell'engine, chiudere le verifiche di sua competenza e segnare **non verificata**
-  la coppia Gallery + Gemini. Stesso criterio per l'IME reale, per i casi Android mancanti e se Alessio rimanda
-  la spesa. Rimuovere la variante di prova e i soli dati di prova creati, ripristinare e restituire il dispositivo.
-
-### Verifica di chi implementa
-
-Build dal worktree assegnato con engine R38 predisposto dall'orchestratore. Solo coda `gradle-slots` e
-regole comuni, un lotto per volta fino a `[gradle-slots] FINE`. Verifica finale fresca delle tre suite
-`:core-assistant:testDebugUnitTest :feature-assistant:testDebugUnitTest :app:testDebugUnitTest` e
-`:app:lintDebug :app:assembleDebug :app:verificaMetodiDexDebug :app:assembleProva` con risultati XML
-del lotto corrente, `--rerun --continue --no-build-cache`. `git diff --check` pulito contro la base integrata.
-Nel futuro `docs/piano-4.0/F27a-report.md` riportare tabella piano → metodi → esiti, migrazione e copia,
-prove Android, ogni fallimento, difetti R38 con righe, spesa autorizzata ed effettiva se nota, cose non
-verificate, difetti visivi e risorse restituite. Nessun aggiornamento del piano o dello stato da parte
-dell'implementatore.
-
-## 11. Accordi con le app e confini
-
-**Chiedere a entrambe** un APK di sviluppo con pacchetto, versione, SHA-256, firma compatibile verificata,
-commit dell'engine e copione ripetibile, destinazione di prova vincolata come sopra. `AiAssistClient` R38,
-provider privato `<app>.ai.attach` con sola lettura, `AiAssistImageEditRequest` con `origin` e `untrusted`
-espliciti, `lang=it` sul filo. Testo suggerito, letto dal campo o ricevuto da un'altra fonte va marcato non
-fidato. Salvare l'ID del gesto prima dell'invio. Usare `observeImageEdit` e `imageEditStatus` per riagganciarsi,
-`cancelImageEdit` per fermare e `releaseImageEdit` dopo la copia verificata. Un duplicato porta allo stato,
-mai a un nuovo ID automatico. Nessuna chiave nell'app chiamante. Riferimento `B/AiAssistImageEditClient.kt:46–159`.
-
-- **MyCloud Gallery** (`dev.pampa.mycloudgallery.debug` o variante di sviluppo ammessa). Chiedere prova
-  dall'editor al confronto con l'originale e «Salva copia». Gallery prepara anteprima, maschera e avviso per
-  riduzione, SDR e ricompressione. P-34 resta a Gallery, pennello ed eventuale selezione automatica al primo
-  uso con avviso del peso (E5). Mai foto dei Nascosti o del visore protetto. Ricontrollare `HiddenMask`,
-  gruppi di copie e blocco subito prima dell'offerta. Nel dubbio escludere. Se la foto diventa nascosta o
-  scatta AppLock, annullare, eliminare cache e maschera, rilasciare un risultato tardivo senza mostrarlo.
-- **Fluid Keyboard** (`dev.pampa.keyboard.debug`). Chiedere anche una piccola attività di prova per il
-  tocco diretto senza cambiare la tastiera vera. Copia privata dritta e pulita, testo senza pennello,
-  `foreground` solo dal gesto esplicito, prova di origine assente e raffica. Copiare con SHA-256 e offrire
-  dal proprio provider in lettura per `commitContent` o pillola degli appunti (D5), senza inoltrare l'URI
-  PampAI. Nessun inserimento in campi veri.
-- **La .27b** aggiungerà il foglio unico web, immagini, modifica e interruttore facoltativo per Gallery,
-  `AiAssistImagesHost`, `touched` persistente e lo strumento asincrono `modifica_immagine`. Riutilizzare
-  `AiAssistHost.startImageEditFor(call,sink,Held,…)` (`B/AiAssistHost.kt:1454–1515`), una modifica per
-  domanda, ID derivato da pacchetto, `sendId` o `requestId` e coppia immagine, recupero con
-  `imageEditStatusFor(resultId,itemId)`. H 287–378,892–909,1117–1135 prevede già `sourceKey` ed
-  `editItem`. La copia sorgente di un seguito è della .27b per la sua ora, separata dal rilascio della copia
-  consegnata. Qui non attivare ricerche, strumenti o accesso alle foto della galleria. Nessuna eccezione a PA-21.
-  Fuori anche generazione da zero (.25), nano, rifacimento di Notes, nuovi permessi, modifica dell'originale
-  e pubblicazione.
-
-## 12. Decisioni ancora utili e rischio residuo
-
-1. **Alla prima configurazione, se c'è un solo modello adatto, lo scegli tu?** A, «Lo scelgo io»
-   **(consigliata)**. Una volta toccata la riga sai quale servizio riceverà le foto e quanto può costare.
-   B, «Usa l'unico disponibile». Meno passaggi, ma il servizio si seleziona da solo. Se ne esistono più
-   di uno o la scelta salvata sparisce, chiedere sempre di scegliere. Nessun cambio automatico successivo.
-2. **Autorizzi l'unica prova Gemini sul tablet quando il resto è verde?** A, «Sì, un invio da circa
-   0,04 USD» **(consigliata)** per controllare che Gallery riceva davvero la copia. B, «Solo prove gratuite
-   per ora». In quel caso rimane aperta la prova pagata del piano. L'approvazione va raccolta prima della
-   spesa, senza chiedere le chiavi in chat.
-
-Restano ferme A1–A8, E2, G3, H2, H4 e H5. La stima di due pacchetti presuppone che arrivino le build
-client. Le principali incertezze sono la memoria del codec sul Tab, le proporzioni effettive della risposta
-del servizio e la riconsegna se cade il processo durante la scrittura finale. Le eventuali correzioni dell'engine
-e i tempi per ottenerle sono separati dalla stima PampAI.
+I1 impone la scelta manuale. I2 copre il solo invio del § 10. Si parte con la notifica sulla R38.
+Restano da misurare sul Tab memoria, proporzioni, avvio del worker e notifiche. Restano possibili il veto
+tardivo con `spent=true` e la perdita di una copia durante la scrittura finale. Mai compensare con un reinvio.
+Se mancano permesso, integrità della selezione, isolamento o prova di invio unico, non attivare il percorso.
+Fuori ricerca, generazione, nano e pubblicazione. La .27b aggiungerà il foglio unico web e immagini, `touched`,
+`AiAssistImagesHost` e `startImageEditFor`, una modifica per domanda, con le stesse regole e `sourceKey` già pronta.
