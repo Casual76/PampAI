@@ -338,7 +338,9 @@ class MainActivity : ComponentActivity() {
  * Conserva `EntryRequest` pendente in un `ViewModel` di Activity (nessuna dipendenza da Room/Hilt)
  * cosi' la rotazione durante `DataStartup` lento non perde il deep-link, e dopo il consumo non lo riattiva (K10).
  */
-internal class EntryHolderViewModel : ViewModel() {
+internal class EntryHolderViewModel(
+  private val saved: androidx.lifecycle.SavedStateHandle = androidx.lifecycle.SavedStateHandle(),
+) : ViewModel() {
   private val _pending = MutableStateFlow<EntryRequest?>(null)
   val pending: StateFlow<EntryRequest?> = _pending.asStateFlow()
 

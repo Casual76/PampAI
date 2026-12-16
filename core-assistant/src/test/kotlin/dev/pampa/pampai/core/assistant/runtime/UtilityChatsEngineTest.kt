@@ -117,6 +117,16 @@ class UtilityChatsEngineTest {
     assertEquals(0, h.titleCalls())
   }
 
+  @Test fun titleFailureLoggedWithoutContent() = runBlocking {
+    val h = HistoryHarness(context, database("failed-title"), scope)
+    h.titleHandler = { error("testo-privato-di-prova") }
+    assertNotNull(h.ask(null, "Come funzionano le nuvole?").answer)
+    h.settle()
+    val log = org.robolectric.shadows.ShadowLog.getLogs().filter { it.msg.contains("titolo automatico") }
+    assertTrue(log.any { it.type == android.util.Log.WARN })
+    assertTrue(log.all { it.throwable == null && !it.msg.contains("testo-privato-di-prova") })
+  }
+
   @Test fun normalQuestionGetsTitleAsBefore() = runBlocking {
     val h = HistoryHarness(context, database("utility-normal.db"), scope)
     val cid = h.conversations.createConversation("chi ha scritto i Promessi sposi?", 1_000L)

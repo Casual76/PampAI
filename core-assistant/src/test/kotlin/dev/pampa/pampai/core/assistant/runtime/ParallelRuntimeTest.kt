@@ -1,6 +1,16 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import dev.pampa.pampai.core.assistant.service.AssistantForegroundService
+import dev.pampa.pampai.core.assistant.service.AssistantNotifications
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withContext
+import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
@@ -22,6 +32,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runTest
+import io.mockk.coVerify
 import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -49,6 +62,7 @@ class ParallelRuntimeTest {
   private val confirmations = PampaiConfirmationGate(
     dev.antigravity.fluidengine.ai.orchestrator.AiConfirmationGate(), mockk(relaxed = true))
   private val repository = mockk<dev.pampa.pampai.core.assistant.db.ConversationsRepository>(relaxed = true)
+  private val notifications = mockk<dev.pampa.pampai.core.assistant.service.AssistantNotifications>(relaxed = true)
   private val runtime = AssistantRuntime(
     context = context,
     settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings()) },
@@ -60,7 +74,7 @@ class ParallelRuntimeTest {
     speaker = mockk(relaxed = true) { every { speaking } returns MutableStateFlow(false) },
     usage = mockk(relaxed = true),
     budgets = mockk(relaxed = true),
-    notifications = mockk(relaxed = true),
+    notifications = notifications,
     voiceConfirmation = mockk(relaxed = true),
   )
 
@@ -122,6 +136,38 @@ class ParallelRuntimeTest {
     assertEquals("seconda", two.reason)
     permissions.resolve(two.id, false)
     assertFalse(second.await())
+  }
+
+  @Test fun eachDialogHasFortyFiveSeconds() = runTest {
+    val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
+    permissions.handlerAttached = true
+    val first = async { permissions.ensure("prima", "prova.uno") }
+    val one = permissions.pending.filterNotNull().first()
+    permissions.shown(one.id)
+    val second = async { permissions.ensure("seconda", "prova.due") }
+    delay(40_000)
+    permissions.resolve(one.id, true)
+    assertTrue(first.await())
+    val two = permissions.pending.filterNotNull().first()
+    permissions.shown(two.id)
+    delay(44_000)
+    assertFalse(second.isCompleted)
+    permissions.resolve(two.id, true)
+    assertTrue(second.await())
+  }
+
+  @Test fun timeoutStartsAtSystemDialog() = runTest {
+    val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
+    permissions.handlerAttached = true
+    val result = async { permissions.ensure("prima", "prova.uno") }
+    val one = permissions.pending.filterNotNull().first()
+    delay(25_000)
+    permissions.shown(one.id)
+    delay(44_000)
+    assertFalse(result.isCompleted)
+    delay(1_001)
+    assertFalse(result.await())
+    assertNull(permissions.pending.value)
   }
 
   @Test fun stopDoesNotFreeSlotBeforeCleanup() {
@@ -201,7 +247,7 @@ class ParallelRuntimeTest {
     runtime.appInForeground = true
     runtime.chatVisible = true
     runtime.selectConversation(7)
-    assertFalse(runtime.notifyResult(question, result.copy(answer = null, failure = FailureKind.NETWORK)))
+    assertFalse(runtime.notifyResult(question, result.copy(answer = null, cancelled = true)))
     assertTrue(runtime.replies.unread.value.isEmpty())
     assertFalse(runtime.notifyResult(question, result))
     assertEquals(setOf(9L), runtime.replies.unread.value)
@@ -213,6 +259,59 @@ class ParallelRuntimeTest {
     assertTrue(runtime.notifyResult(question, result))
   }
 
+  @Test fun failedOtherChatNotifiesOnce() = runBlocking {
+    coEvery { repository.conversation(9) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(9) } returns false
+    runtime.appInForeground = true
+    runtime.chatVisible = true
+    runtime.selectConversation(7)
+    val notice = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { runtime.replies.notices.first() }
+    val failed = ExecutionResult(9, "test", null, FailureKind.NETWORK, false)
+    assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), failed))
+    assertEquals(setOf(9L), runtime.replies.unread.value)
+    assertEquals(listOf(9L), withTimeout(3_000) { notice.await() })
+    runtime.selectConversation(9)
+    assertTrue(runtime.replies.unread.value.isEmpty())
+  }
+
+  @Test fun leavingDuringBatchPostsSystemResult() = runBlocking {
+    coEvery { repository.conversation(9) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(9) } returns false
+    runtime.appInForeground = true
+    val result = ExecutionResult(9, "test", "risposta", null, false)
+    assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result))
+    runtime.appInForeground = false
+    coVerify(timeout = 3_000, exactly = 1) { notifications.showResult(result) }
+  }
+
+  @Test fun appVoiceReplyLeavesPopupFree() {
+    send(1, mode = AskMode.VOICE)
+    val app = next(1)
+    assertFalse(runtime.sessionBusy)
+    val popup = AssistantRequest(2, "pop-up", AskMode.TEXT, surface = Surface.SESSION)
+    assertTrue(runtime.submitIfCurrent(popup, runtime.sessionGeneration, replaceBusy = false))
+    next(2)
+    assertTrue(app.second.isActive)
+  }
+
+  @Test fun concurrentVoiceConfirmationsStayPrivate() = runBlocking {
+    send(1, mode = AskMode.VOICE)
+    val app = next(1)
+    send(2, surface = Surface.SESSION, mode = AskMode.VOICE)
+    val popup = next(2)
+    val first = async { runtime.withTurn(app.first) { confirmations.ask("chiama", "app", null) } }
+    val second = async { runtime.withTurn(popup.first) { confirmations.ask("chiama", "pop-up", null) } }
+    val one = withTimeout(3_000) { runtime.pendingConfirmation.filterNotNull().first() }
+    val two = withTimeout(3_000) { runtime.sessionConfirmation.filterNotNull().first() }
+    assertEquals("app", one.title)
+    assertEquals("pop-up", two.title)
+    runtime.resolveConfirmation(two.id, false)
+    assertEquals("REJECTED", second.await().name)
+    assertFalse(first.isCompleted)
+    runtime.resolveConfirmation(one.id, true)
+    assertEquals("CONFIRMED", first.await().name)
+  }
+
   @Test fun threeThenFourthInOrder() {
     (1L..5L).forEach { send(it) }
     next(1)
@@ -222,6 +321,113 @@ class ParallelRuntimeTest {
     runtime.detach(second.second)
     next(4)
     assertNull(runtime.takePendingRequest())
+  }
+
+  /** Robolectric collega il vero servizio. Qui forniamo i campi che onCreate riceverebbe da Hilt. */
+  private inner class ServiceRun(failBeforeAttach: Long? = null) : AutoCloseable {
+    val started = java.util.concurrent.ConcurrentHashMap.newKeySet<Long>()
+    val release = (1L..4L).associateWith { CompletableDeferred<Unit>() }
+    val service = Robolectric.buildService(AssistantForegroundService::class.java).get()
+    val shadow = shadowOf(service)
+
+    init {
+      val engine = mockk<AssistantEngine>()
+      coEvery { engine.execute(any(), any()) } coAnswers {
+        val request = firstArg<AssistantRequest>()
+        val id = checkNotNull(request.conversationId)
+        if (id == failBeforeAttach) error("guasto di prova prima di attach")
+        val job = Job(currentCoroutineContext().job)
+        try {
+          check(runtime.attach(secondArg(), job))
+          started.add(id)
+          withContext(job) { release.getValue(id).await() }
+          ExecutionResult(id, request.question, null, null, cancelled = true)
+        } finally {
+          job.complete()
+          runtime.detach(job)
+        }
+      }
+      service.dataStartup = mockk { every { usable } returns true }
+      service.lazyRuntime = dagger.Lazy { runtime }
+      service.lazyEngine = dagger.Lazy { engine }
+      service.notifications = AssistantNotifications(context, mockk())
+    }
+
+    fun start(id: Int, action: String? = null) {
+      service.onStartCommand(Intent().setAction(action), 0, id)
+    }
+
+    fun until(check: () -> Boolean) = runBlocking {
+      withTimeout(5_000) {
+        while (!check()) {
+          shadowOf(Looper.getMainLooper()).idle()
+          delay(5)
+        }
+      }
+    }
+
+    override fun close() {
+      runtime.cancelAll()
+      release.values.forEach { it.complete(Unit) }
+      service.onDestroy()
+    }
+  }
+
+  @Test fun serviceStartsFourthThenStopsAtLastId() {
+    ServiceRun().use { run ->
+      (1L..3L).forEach { send(it) }
+      run.start(1)
+      run.until { run.started.size == 3 }
+      send(4)
+      run.start(2)
+      assertEquals(setOf(1L, 2L, 3L), run.started)
+      assertEquals("chat 4", runtime.liveTrack.value.queued.single().request.question)
+      run.release.getValue(2).complete(Unit)
+      run.until { 4L in run.started }
+      assertEquals(3, runtime.runningCount.value)
+      assertFalse(run.shadow.isStoppedBySelf)
+      run.release.values.forEach { it.complete(Unit) }
+      run.until { run.shadow.isStoppedBySelf }
+      assertEquals(2, run.shadow.stopSelfResultId)
+      assertEquals(0, runtime.runningCount.value)
+    }
+  }
+
+  @Test fun serviceStopDiscardsFourth() {
+    ServiceRun().use { run ->
+      (1L..4L).forEach { send(it) }
+      run.start(3)
+      run.until { run.started.size == 3 }
+      run.start(4, AssistantForegroundService.ACTION_STOP)
+      run.until { run.shadow.isStoppedBySelf }
+      assertEquals(setOf(1L, 2L, 3L), run.started)
+      assertTrue(runtime.liveTrack.value.queued.isEmpty())
+      assertEquals(4, run.shadow.stopSelfResultId)
+      assertEquals(0, runtime.runningCount.value)
+    }
+  }
+
+  @Test fun serviceReleasesUnattachedTurn() {
+    ServiceRun(failBeforeAttach = 1).use { run ->
+      (1L..4L).forEach { send(it) }
+      run.start(1)
+      run.until { 4L in run.started }
+      assertEquals(setOf(2L, 3L, 4L), run.started)
+      run.release.values.forEach { it.complete(Unit) }
+      run.until { run.shadow.isStoppedBySelf }
+      assertEquals(0, runtime.runningCount.value)
+    }
+  }
+
+  @Test fun stoppedBeforeStartStillEntersForeground() {
+    ServiceRun().use { run ->
+      send(1)
+      runtime.cancel()
+      run.start(8)
+      assertEquals(AssistantNotifications.PROGRESS_ID, run.shadow.lastForegroundNotificationId)
+      assertTrue(run.shadow.isStoppedBySelf)
+      assertTrue(run.started.isEmpty())
+    }
   }
 
   @Test fun sameChatWaitsWithoutBlockingOthers() {

@@ -15,6 +15,8 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -32,6 +34,7 @@ import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.Memory
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.verify
 import java.io.File
@@ -101,12 +104,70 @@ class EmptyPageTest {
     assertTrue(history)
   }
 
+  @Test fun failedAndMixedNotices() {
+    var opened: Long? = null
+    val one = replyNotice(saved.value.take(1), { opened = it }, {}, setOf(5L))
+    assertEquals("Aria non è riuscita a rispondere in «Titolo di prova segreto»", one.message)
+    one.inlineActions.single().onClick()
+    assertEquals(5L, opened)
+    assertEquals("Aria non è riuscita a rispondere in 2 chat",
+      replyNotice(saved.value, {}, {}, setOf(5L, 7L)).message)
+    assertEquals("Aria ha risposto in una chat e non è riuscita a rispondere in un’altra",
+      replyNotice(saved.value, {}, {}, setOf(5L)).message)
+  }
+
+  @Test fun missingTitlesLoggedWithoutContent() {
+    val f = fixture()
+    val history = dev.pampa.pampai.feature.assistant.history.HistoryViewModel(f.conversations, f.runtime, f.engine)
+    every { f.conversations.observeConversations() } throws IllegalStateException("testo-privato-di-prova")
+    val chats = kotlinx.coroutines.runBlocking { history.answeredChats(listOf(5L)) }
+    assertTrue(chats.isEmpty())
+    val log = org.robolectric.shadows.ShadowLog.getLogs().filter { it.msg.contains("titoli delle chat") }
+    assertTrue(log.any { it.type == android.util.Log.WARN })
+    assertTrue(log.all { it.throwable == null && !it.msg.contains("testo-privato-di-prova") })
+  }
+
   @Test fun recentFiveAndLockscreen() {
     val list = (1L..8L).map { id ->
       ChatVmFixture.conversation(id, temporary = id == 8L).copy(updatedAtMillis = id, pinned = id == 1L)
     }
     assertTrue(recentChats(list, locked = true).isEmpty())
     assertEquals(listOf(1L, 7L, 6L, 5L, 4L), recentChats(list, locked = false).map { it.id })
+  }
+
+  @Test fun unreadUsesFluidDotSize() {
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        dev.pampa.pampai.feature.assistant.history.UnreadDot()
+      }
+    }
+    rule.onNodeWithContentDescription("Nuova risposta")
+      .assertWidthIsEqualTo(dev.antigravity.fluidengine.ui.fluid.FluidBadgeDefaults.DotSize)
+  }
+
+  @Test fun removingFourthLeavesNoChat() = queuedDraft(stop = false)
+
+  @Test fun stoppingFourthLeavesNoChat() = queuedDraft(stop = true)
+
+  private fun queuedDraft(stop: Boolean) {
+    val f = fixture()
+    every { f.runtime.chatSlotsFull } returns true
+    every { f.runtime.submitIfCurrent(any(), any(), any()) } answers {
+      val queued = dev.pampa.pampai.core.assistant.runtime.QueuedRequest(firstArg(), 4L)
+      f.track.value = f.track.value.copy(queued = listOf(queued))
+      true
+    }
+    every { f.runtime.takeWaiting() } answers {
+      f.track.value.queued.also { f.track.value = f.track.value.copy(queued = emptyList()) }
+    }
+    val text = "Domanda in attesa"
+    assertTrue(kotlinx.coroutines.runBlocking { f.vm.send(text) })
+    val queued = f.track.value.queued.single()
+    if (stop) f.vm.cancel() else f.vm.unqueue(QueuedQuestion(text, token = queued.token))
+    assertTrue(f.track.value.queued.isEmpty())
+    assertEquals(text, f.vm.draft.value)
+    coVerify(exactly = 0) { f.conversations.createConversation(any(), any(), any(), any()) }
+    assertNull(queued.request.conversationId)
   }
 
   @Test fun lockedEntryHidesTitles() {

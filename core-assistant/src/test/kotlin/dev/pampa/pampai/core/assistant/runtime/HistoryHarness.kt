@@ -79,6 +79,7 @@ internal class HistoryHarness(
   val providerId: ProviderId = ProviderId.GROQ,
   chatModel: String = "chat-finto",
   attachmentReader: AttachmentReader = mockk(relaxed = true),
+  transports: List<ReadyProvider>? = null,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
@@ -149,8 +150,8 @@ internal class HistoryHarness(
     }
     val ready = ReadyProvider(provider, chatModel, null, "router-finto", chatModel, catalogue)
     val factory = mockk<ProviderFactory>()
-    coEvery { factory.ordered(any()) } returns listOf(ready)
-    coEvery { factory.build(any(), any()) } returns ready
+    coEvery { factory.ordered(any()) } returns (transports ?: listOf(ready))
+    coEvery { factory.build(any(), any()) } returns (transports?.first() ?: ready)
 
     val freeOnly = FreeOnlyGuard(settingsStore)
     val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly)

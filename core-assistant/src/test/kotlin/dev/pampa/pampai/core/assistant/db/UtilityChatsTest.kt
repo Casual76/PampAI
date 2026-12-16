@@ -24,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -254,6 +255,30 @@ class UtilityChatsTest {
     repo.startTurn(fresh, Anchor.Continue, "accendi la torcia", AskMode.TEXT, emptyList(), tick())
     assertTrue(fresh in listed())
     assertFalse(repo.isUtilityOnly(fresh))
+  }
+
+  @Test fun emptyDraftNeverEntersHistory() = runBlocking {
+    val cid = chat("domanda abbandonata")
+    assertTrue(listed().isEmpty())
+    assertNull(repo.latest())
+    assertEquals(0, repo.observeTotals().first().conversations)
+    assertFalse(cid in db.conversations().searchableIds())
+    assertTrue(found("abbandonata").isEmpty())
+    repo.startTurn(cid, Anchor.Continue, "domanda ora inviata", AskMode.TEXT, emptyList(), tick())
+    assertEquals(listOf(cid), listed())
+    assertEquals(cid, repo.latest()?.id)
+    assertTrue(cid in db.conversations().searchableIds())
+  }
+
+  @Test fun startupDropsOnlyAbandonedDrafts() = runBlocking {
+    val empty = chat("domanda abbandonata")
+    val pinned = chat("fissata").also { repo.setPinned(it, true) }
+    val active = chat("turno iniziato")
+    repo.startTurn(active, Anchor.Continue, "domanda", AskMode.TEXT, emptyList(), tick())
+    repo.failStale()
+    assertNull(repo.conversation(empty))
+    assertNotNull(repo.conversation(pinned))
+    assertEquals(active, repo.latest()?.id)
   }
 
   @Test fun cleanupDropsOnlyAbandonedUtility() = runBlocking {

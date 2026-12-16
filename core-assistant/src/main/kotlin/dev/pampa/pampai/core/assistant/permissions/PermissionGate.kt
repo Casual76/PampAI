@@ -67,6 +67,8 @@ class PermissionGate @Inject constructor(@ApplicationContext private val context
   }
 
   /** L'Activity ha ricevuto l'esito del dialogo. */
+  fun shown(id: Long) = Unit
+
   fun resolve(id: Long, granted: Boolean) {
     results.value = id to granted
     if (pendingFlow.value?.id == id) pendingFlow.value = null

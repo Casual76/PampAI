@@ -48,6 +48,23 @@ class MainEntryTest {
     assertNull(MainActivity.entryOf(intent))
   }
 
+  @Test fun restoredTaskKeepsChatOnlyInSameProcess() {
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(null)
+    first.consume(first.pending.value!!.stamp)
+    val restored = EntryHolderViewModel(state)
+    restored.created(null)
+    assertNull(restored.pending.value)
+    val explicit = EntryHolderViewModel(state)
+    explicit.created(MainActivity.entryOf(Intent().putExtra(MainActivity.EXTRA_NEW, true)))
+    assertTrue(explicit.pending.value!!.newChat)
+    val old = androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" })
+    val restarted = EntryHolderViewModel(old)
+    restarted.created(null)
+    assertTrue(restarted.pending.value!!.newChat)
+  }
+
   @Test
   fun homeExtraIsReadAndRemoved() {
     val intent = Intent().putExtra(MainActivity.EXTRA_HOME, true)

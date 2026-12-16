@@ -890,6 +890,7 @@ internal fun replyNotice(
   chats: List<dev.pampa.pampai.core.assistant.db.Conversation>,
   open: (Long) -> Unit,
   all: () -> Unit,
+  failed: Set<Long> = emptySet(),
 ): FluidNotification {
   val one = chats.singleOrNull()
   val message = if (one != null) "Aria ha risposto in «${one.title}»" else "Aria ha risposto in ${chats.size} chat"
