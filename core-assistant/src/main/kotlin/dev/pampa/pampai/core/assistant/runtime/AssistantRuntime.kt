@@ -486,6 +486,17 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
+  suspend fun cancelBeforeDelete(id: Long) {
+    val job = synchronized(lock) { turns.visible(id)?.job.also { cancelConversation(id) } }
+    job?.join()
+    forgetConversation(id)
+  }
+
+  suspend fun cancelAllBeforeDelete() {
+    val jobs = synchronized(lock) { turns.keys.mapNotNull { turns.visible(it)?.job }.also { cancelAll() } }
+    jobs.forEach { it.join() }
+  }
+
   fun cancelConversation(id: Long) {
     val job = synchronized(lock) {
       val turn = turns.visible(id)

@@ -1674,10 +1674,6 @@ class ChatViewModel @Inject constructor(
       // Giro 1 (Opus 5): il consiglio del modello vale per la visita di una chat; `tipShown` e' gia' salvato.
       tipAnchor.value = null
     }
-    viewModelScope.launch {
-      val chosen = conversations.conversation(conversationId)?.plugin
-      if (runtime.activeConversationId.value == conversationId) plugin.value = chosen
-    }
     // Aprire un'altra conversazione e' lasciare quella di adesso: se era temporanea, sparisce. Il
     // lavoro in corso invece continua, come per "Nuova chat": aprire nell'app quella dell'overlay
     // (il gesto "espandi", una notifica) la lascia finire, e aprirne un'altra non la interrompe.
@@ -1690,6 +1686,14 @@ class ChatViewModel @Inject constructor(
       dropTemporary(keep)
     }
     runtime.selectConversation(conversationId)
+    plugin.value = null
+    val epoch = composerEpoch.value
+    viewModelScope.launch {
+      val chosen = conversations.conversation(conversationId)?.plugin
+      if (runtime.activeConversationId.value == conversationId && composerEpoch.value == epoch && plugin.value == null) {
+        plugin.value = chosen
+      }
+    }
   }
 
   /**

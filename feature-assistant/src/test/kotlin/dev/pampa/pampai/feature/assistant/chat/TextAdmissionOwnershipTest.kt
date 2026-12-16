@@ -4,7 +4,6 @@ import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import kotlinx.coroutines.*
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -33,66 +32,50 @@ class TextAdmissionOwnershipTest {
     }
   }
 
-  @Test fun preparingQueuedItemRemainsRecoverableAndLateHelperCannotCancelB() = runTest {
-    val a = QueuedQuestion("A", conversationId = 10)
-    val queue = MutableStateFlow(listOf(a))
-    var epoch = 0
-    var conversation = 10L
-    var busy = false
-    var dispatches = 0
-    var restored = emptyList<QueuedQuestion>()
+  @Test fun lateHelperLeavesOtherChatAlone() = runTest {
     val helper = CompletableDeferred<Unit>()
-    val boundary = QueuedSendAdmission(this, queue, { withContext(NonCancellable) { helper.await() } },
-      { !busy }, {
-        val captured = epoch; val owner = conversation
-        val owns = { captured == epoch && conversation == owner }; owns
-      }, { dispatches++; true }, { _, error -> throw AssertionError(error) })
-    boundary.flush(); runCurrent()
-    assertEquals(listOf(a), queue.value) // not dropped while helper is suspended
-    boundary.flush(); runCurrent() // repeated idle events do not create another preparation
-    boundary.cancel()
-    epoch++; conversation = 20L; busy = true
-    restored = restored + queue.value; queue.value = emptyList() // real releaseQueue order
-    helper.complete(Unit); runCurrent()
-    assertEquals(listOf(a), restored)
-    assertTrue(queue.value.isEmpty())
-    assertEquals(0, dispatches)
+    var active = 1L
+    val dispatched = mutableListOf<Long>()
+    val pending = async {
+      SendAdmission { withContext(NonCancellable) { helper.await() } }
+        .dispatch(AssistantRequest(1, "in coda", AskMode.TEXT), { active == 1L }) { dispatched += 1L; true }
+    }
+    runCurrent()
+    active = 2L
+    dispatched += 2L
+    helper.complete(Unit)
+    assertFalse(pending.await())
+    assertEquals(listOf(2L), dispatched)
   }
 
-  @Test fun anotherBusyRequestKeepsPreparedQueueAndLaterFlushDispatchesExactlyOnce() = runTest {
-    val a = QueuedQuestion("A", conversationId = 10)
-    val queue = MutableStateFlow(listOf(a))
+  @Test fun oneSubmissionWithCapturedOptions() = runTest {
     val helper = CompletableDeferred<Unit>()
-    var busy = false
-    var dispatches = 0
-    val boundary = QueuedSendAdmission(this, queue, { helper.await() }, { !busy }, { { true } },
-      { assertEquals(a, it); dispatches++; true }, { _, error -> throw AssertionError(error) })
-    boundary.flush(); runCurrent()
-    busy = true; helper.complete(Unit); runCurrent()
-    assertEquals(listOf(a), queue.value)
-    assertEquals(0, dispatches)
-    busy = false; boundary.flush(); runCurrent()
-    assertTrue(queue.value.isEmpty())
-    assertEquals(1, dispatches)
+    val request = AssistantRequest(1, "in coda", AskMode.TEXT, forceWebSearch = true, source = "share")
+    val dispatched = mutableListOf<AssistantRequest>()
+    val pending = async {
+      SendAdmission { helper.await() }.dispatch(request, { true }) { dispatched += request; true }
+    }
+    runCurrent()
+    assertTrue(dispatched.isEmpty())
+    helper.complete(Unit)
+    assertTrue(pending.await())
+    assertSame(request, dispatched.single())
   }
 
-  @Test fun stoppedNonCooperativePreparationCannotRemoveAReplacementQueueItem() = runTest {
-    val a = QueuedQuestion("A", conversationId = 10)
-    val b = QueuedQuestion("B", conversationId = 20)
-    val queue = MutableStateFlow(listOf(a))
-    val oldHelper = CompletableDeferred<Unit>()
-    var owner = 10L
-    var calls = 0
-    val dispatched = mutableListOf<QueuedQuestion>()
-    val boundary = QueuedSendAdmission(this, queue, {
-      if (++calls == 1) withContext(NonCancellable) { oldHelper.await() }
-    }, { true }, { val captured = owner; val owns = { owner == captured }; owns },
-      { dispatched += it; true }, { _, error -> throw AssertionError(error) })
-    boundary.flush(); runCurrent()
-    boundary.cancel(); owner = 20L; queue.value = listOf(b)
-    boundary.flush(); runCurrent()
-    oldHelper.complete(Unit); runCurrent()
-    assertEquals(listOf(b), dispatched)
-    assertTrue(queue.value.isEmpty())
+  @Test fun stopInvalidatesSuspendedSend() = runTest {
+    val helper = CompletableDeferred<Unit>()
+    var generation = 0
+    val pending = async {
+      val captured = generation
+      SendAdmission { withContext(NonCancellable) { helper.await() } }
+        .dispatch(AssistantRequest(1, "in coda", AskMode.TEXT), { generation == captured }) {
+          fail("una preparazione fermata non deve partire")
+          true
+        }
+    }
+    runCurrent()
+    generation++
+    helper.complete(Unit)
+    assertFalse(pending.await())
   }
 }

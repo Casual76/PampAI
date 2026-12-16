@@ -120,7 +120,7 @@ class HistoryViewModel @Inject constructor(
 
   fun delete(id: Long) = viewModelScope.launch {
     // Si ferma solo il lavoro su questa conversazione: una risposta dell'overlay su un'altra resta.
-    runtime.cancelConversation(id)
+    runtime.cancelBeforeDelete(id)
     if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
     if (runtime.activeConversationId.value == id) runtime.selectConversation(null)
     engine.forget(id)
@@ -128,7 +128,7 @@ class HistoryViewModel @Inject constructor(
   }
 
   fun deleteAll() = viewModelScope.launch {
-    runtime.cancelAll()
+    runtime.cancelAllBeforeDelete()
     runtime.selectSessionConversation(null)
     runtime.selectConversation(null)
     items.value.forEach { engine.forget(it.id) }
