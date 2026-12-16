@@ -69,6 +69,7 @@ import dev.antigravity.fluidengine.ui.fluid.FluidTextField
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.fluidClip
 import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
+import dev.antigravity.fluidengine.ui.fluid.fluidNotificationAvoidance
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
@@ -357,6 +358,8 @@ internal fun DrawerWorkspace(
         onClick = onSettings,
         icon = Icons.Rounded.Settings,
         minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+        // Un avviso in basso si posa sopra «Impostazioni», non addosso.
+        modifier = Modifier.fluidNotificationAvoidance(),
       )
     },
   ) {

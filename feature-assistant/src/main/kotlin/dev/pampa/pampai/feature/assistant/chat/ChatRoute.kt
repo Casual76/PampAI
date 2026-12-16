@@ -79,6 +79,7 @@ import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureDetailsSheet
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.foundation.EngineCompatibility
+import dev.antigravity.fluidengine.ui.fluid.fluidNotificationAvoidance
 import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
@@ -650,7 +651,9 @@ fun ChatRoute(
               // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp)
-              .fluidReadingWidth(PampaiReadingWidth),
+              .fluidReadingWidth(PampaiReadingWidth)
+              // «Aria ha risposto in …» si posa sopra il campo: l'host degli avvisi sta alla radice e non lo vede da sé.
+              .fluidNotificationAvoidance(),
           ) {
             Composer(
               backdrop = stack,
