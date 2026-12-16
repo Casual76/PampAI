@@ -78,6 +78,8 @@ class HistoryViewModel @Inject constructor(
   internal suspend fun answeredChats(ids: List<Long>): List<ReplyTitle> = try {
     val chats = if (ids.any { it > 0 }) conversations.observeConversations().first()
       .associate { it.id to ReplyTitle(it.id, it.title) }.toMutableMap() else mutableMapOf()
+    // Una chat di soli comandi non è nella lista, ma può avere una domanda non inviata.
+    ids.filter { it > 0 && it !in chats }.forEach { id -> conversations.conversation(id)?.let { chats[id] = ReplyTitle(id, it.title) } }
     runtime.liveTrack.value.newChats.filter { it.failed }.forEach { chats[it.key] = ReplyTitle(it.key, it.title) }
     ids.filter { it in unread.value }.mapNotNull { chats[it] }
   } catch (e: CancellationException) {

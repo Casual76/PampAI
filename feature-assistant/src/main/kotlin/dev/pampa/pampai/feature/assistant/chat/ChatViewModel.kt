@@ -1220,10 +1220,16 @@ class ChatViewModel @Inject constructor(
 
   private fun recoverUnsent(track: LiveTrack) {
     val key = track.pageKey ?: return
-    if (track.newChats.none { it.key == key && it.failed }) return
+    if (!track.unsent && track.newChats.none { it.key == key && it.failed }) return
     val draft = runtime.recoverUnsent(key) ?: return
-    plugin.value = draft.request.plugin
+    draft.request.plugin?.let { plugin.value = it }
     backToField(listOf(queued(draft)))
+    // In una chat con messaggi la bolla viva non c'è: perché la domanda non è partita lo dice l'avviso.
+    draft.failure?.takeIf { key > 0 }?.let {
+      notices.tryEmit("La domanda non è partita ed è tornata nel campo. " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true))
+    }
+    // Nella stessa chat può esserne fallita più d'una.
+    recoverUnsent(runtime.liveTrack.value)
   }
 
   /** Toglie una domanda dalla coda e la rimette nel campo, per correggerla o per non mandarla. */

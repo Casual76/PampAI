@@ -3,11 +3,12 @@ package dev.pampa.pampai.core.assistant.runtime
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
 import kotlinx.coroutines.Job
 
-/** Una domanda ammessa, anche prima che il servizio la raccolga. */
-class QueuedRequest(val request: AssistantRequest, val token: Long)
+/** Una domanda ammessa, anche prima che il servizio la raccolga. [failure] dice perché torna nel campo. */
+class QueuedRequest(val request: AssistantRequest, val token: Long, val failure: AssistantState.Failed? = null)
 
 /** Solo in memoria. L'id in preparazione serve a evitare due righe alla prima emissione di Room. */
 data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null, val running: Boolean = false)
@@ -23,6 +24,10 @@ internal class TurnQueue(private val newKey: () -> Long) {
     val request get() = queued.request
     val token get() = queued.token
     val newChat get() = key < 0 && request.isNewHistoryChat
+    /** La domanda è in Room, o l'ha ancora il campo. Se no, un errore la mette fra le «Non inviate». */
+    var kept = false
+    /** «Rigenera» non ha un testo da restituire: la domanda è già in Room. */
+    val returnable get() = request.surface == Surface.APP && request.anchor !is Anchor.Regenerate
     val preview = request.question.take(80).replace('\n', ' ').trim()
     // L'ascolto non occupa posti. Dopo la trascrizione la domanda dell'app è un turno della sua chat.
     val reserved = request.surface == Surface.SESSION
@@ -41,28 +46,30 @@ internal class TurnQueue(private val newKey: () -> Long) {
   private val waiting = mutableListOf<Turn>()
   private val running = linkedMapOf<Long, Turn>()
   private val finished = linkedMapOf<Long, Turn>()
-  // Le bozze da restituire non sono risposte recenti: non espellerle al tredicesimo turno.
+  // Per token: in una chat salvata possono fallire più domande. Non sono risposte recenti: non espellerle al tredicesimo turno.
   private val unsent = linkedMapOf<Long, Turn>()
 
   fun newChats(): List<NewChat> = (unsent.values.asSequence() + running.values + waiting)
     .filter { it.newChat && !it.stopped && !it.discarded }
     .distinctBy { it.key }.sortedByDescending { it.token }
-    .map { NewChat(it.key, it.preview, it.key in unsent, it.creatingId, it.token in running) }.toList()
+    .map { NewChat(it.key, it.preview, it.token in unsent, it.creatingId, it.token in running) }.toList()
 
   /** Anche un tocco già in consegna quando arriva l'id deve raggiungere la stessa chat. */
   fun resolve(key: Long): Long? {
-    if (key >= 0 || key in unsent || waiting.any { it.newChat && it.key == key }) return key
+    if (key >= 0 || key in unsentKeys || waiting.any { it.newChat && it.key == key }) return key
     return (running.values.asSequence() + finished.values)
       .firstOrNull { it.originalKey == key && (it.newChat || it.key > 0) && !it.stopped && !it.discarded }?.key
   }
 
-  fun failedKey(token: Long) = unsent.values.firstOrNull { it.token == token }?.key
-  fun failed(key: Long) = unsent[key]?.queued
+  val unsentKeys get() = unsent.values.mapTo(mutableSetOf()) { it.key }
+  fun failedKey(token: Long) = unsent[token]?.key
+  fun failed(key: Long) = unsent.values.firstOrNull { it.key == key }?.queued
 
   fun recover(key: Long): QueuedRequest? {
-    val turn = unsent.remove(key) ?: return null
-    val draft = turn.queued
-    rememberResult(turn)
+    val turn = unsent.remove(failed(key)?.token) ?: return null
+    val draft = QueuedRequest(turn.request, turn.token, turn.state as? AssistantState.Failed)
+    // In una chat con messaggi l'errore lo dice l'avviso, e non deve finire sulla risposta di prima.
+    if (key < 0) rememberResult(turn)
     return draft
   }
 
@@ -98,7 +105,8 @@ internal class TurnQueue(private val newKey: () -> Long) {
     ?.also { it.taken = true }?.queued
 
   fun active(token: Long): Turn? = running[token]?.takeUnless { it.stopped }
-  fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key } ?: unsent[key] ?: finished[key]
+  fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key }
+    ?: unsent.values.firstOrNull { it.key == key } ?: finished[key]
   fun pending(key: Long) = waiting.filter { it.key == key }.map { it.queued }
   fun clearWaiting(key: Long) { waiting.removeAll { it.key == key } }
   fun remove(key: Long, token: Long): Boolean =
@@ -124,11 +132,12 @@ internal class TurnQueue(private val newKey: () -> Long) {
     running.remove(turn.token)
     turn.job = null
     turn.confirmation = null
-    if (turn.newChat && !turn.discarded && turn.state is AssistantState.Failed) {
+    if (turn.state is AssistantState.Failed && !turn.kept && !turn.discarded && turn.returnable &&
+      (turn.newChat || turn.request.conversationId != null)) {
       turn.creatingId = null
-      unsent[turn.key] = turn
-      // La prima non è partita. Le domande successive restano insieme, senza sovrascrivere la bozza.
-      val following = waiting.filter { it.key == turn.key }
+      unsent[turn.token] = turn
+      // La prima di una chat nuova non è partita. Le successive restano insieme, senza sovrascrivere la bozza.
+      val following = waiting.filter { turn.newChat && it.key == turn.key }
       if (following.isNotEmpty()) {
         val next = newKey()
         following.forEach { it.key = next; it.originalKey = next }
@@ -149,6 +158,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
 
   fun forget(key: Long) {
     reset(key)
+    unsent.values.removeAll { it.key == key }
     running.values.firstOrNull { it.key == key }?.discarded = true
   }
 

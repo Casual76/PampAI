@@ -249,7 +249,7 @@ class AssistantRuntime @Inject constructor(
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
       turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(),
-      turn?.takeIf { it.newChat && !it.stopped && it.state.isBusy }?.queued)
+      turn?.takeIf { it.newChat && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null)
     stateFlow.value = current
     popupModel.value = popup?.request?.modelPolicy.takeIf { sessionLive.isBusy }
     sessionFlow.value = sessionLive
@@ -385,7 +385,7 @@ class AssistantRuntime @Inject constructor(
   }
 
   internal fun protectedConversationIds(): Set<Long> = synchronized(lock) {
-    (turns.keys + appKey + sessionKey).filterTo(mutableSetOf()) { it > 0 }
+    (turns.keys + turns.unsentKeys + appKey + sessionKey).filterTo(mutableSetOf()) { it > 0 }
   }
 
   fun submitIfCurrent(request: AssistantRequest, expectedGeneration: Long, replaceBusy: Boolean = true): Boolean =
@@ -447,6 +447,7 @@ class AssistantRuntime @Inject constructor(
         if (!turns.remove(turn.key, turn.token) && turns.active(turn.token) != null) {
           // submit restituisce false: il campo possiede ancora la domanda.
           turn.discarded = turn.newChat
+          turn.kept = true
           turn.state = AssistantState.Failed(text, FailureKind.UNKNOWN, null, null, null)
           turns.finish(turn)
         }
@@ -493,10 +494,22 @@ class AssistantRuntime @Inject constructor(
       turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
       turns.finish(turn)
       refresh()
-      if (turn.newChat) scope.launch {
+      if (turns.failedKey(token) != null) scope.launch {
         deliverResult(turn.queued, ExecutionResult(-1, turn.request.question, null, FailureKind.UNKNOWN, false))
       }
     }
+  }
+
+  /** La domanda è in Room: da qui un errore si legge nella sua risposta, e la domanda non torna nel campo. */
+  internal fun questionSaved(token: Long) {
+    synchronized(lock) { turns.active(token)?.kept = true }
+  }
+
+  /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se non c'è niente da restituire. */
+  internal fun failUnsaved(token: Long): Boolean = synchronized(lock) {
+    val turn = turns.active(token)?.takeUnless { it.kept } ?: return false
+    turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
+    true
   }
 
   fun resolveChat(key: Long): Long? = synchronized(lock) { turns.resolve(key) }
@@ -662,7 +675,9 @@ class AssistantRuntime @Inject constructor(
     val id = result.conversationId
     if (result.cancelled) return false
     if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || request.temporary) return !appInForeground
-    if (id > 0 && (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id))) return !appInForeground
+    if (id > 0 && (conversations.conversation(id)?.temporary != false ||
+        // Una chat di soli comandi non è nel cassetto: senza avviso la sua domanda non inviata non si ritroverebbe.
+        (conversations.isUtilityOnly(id) && synchronized(lock) { turns.failed(id) } == null))) return !appInForeground
     return synchronized(lock) {
       if (id <= 0 && turns.failed(id)?.request !== request) return false
       inbox.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
@@ -976,6 +991,8 @@ data class LiveTrack(
   val pageKey: Long? = app,
   val newChats: List<NewChat> = emptyList(),
   val starting: QueuedRequest? = null,
+  /** In questa pagina c'è almeno una domanda non partita da rimettere nel campo. */
+  val unsent: Boolean = false,
 )
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */

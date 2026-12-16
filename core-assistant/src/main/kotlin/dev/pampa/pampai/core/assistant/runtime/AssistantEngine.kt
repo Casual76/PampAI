@@ -336,6 +336,10 @@ class AssistantEngine @Inject constructor(
     } catch (e: CancellationException) {
       currentCoroutineContext().ensureActive()
       ExecutionResult(request.conversationId ?: -1L, request.question, null, null, cancelled = true)
+    } catch (e: Exception) {
+      // Il registro dei consumi può non scriversi, prima ancora che la domanda cominci.
+      if (!runtime.failUnsaved(token)) throw e
+      ExecutionResult(-1L, request.question, null, FailureKind.UNKNOWN, cancelled = false)
     } finally {
       job.complete()
       runtime.detach(job)
@@ -629,6 +633,7 @@ class AssistantEngine @Inject constructor(
     // Solo la nuova pagina in cronologia segue la chiave provvisoria fino al primo messaggio.
     if (!request.isNewHistoryChat) runtime.setActiveConversation(conversationId, request.surface, token)
     val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now)
+    runtime.questionSaved(token)
     if (request.isNewHistoryChat) {
       run.savedConversationId = conversationId
       runtime.setActiveConversation(conversationId, request.surface, token)
