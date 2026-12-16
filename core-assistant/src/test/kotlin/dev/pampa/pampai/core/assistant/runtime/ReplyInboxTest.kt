@@ -23,19 +23,19 @@ class ReplyInboxTest {
 
   @Test fun burstCoalescesAndSkipsOpened() = runTest {
     val inbox = ReplyInbox(this)
-    val seen = mutableListOf<List<Long>>()
+    val seen = mutableListOf<ReplyBatch>()
     inbox.notices.onEach { seen += it }.launchIn(backgroundScope)
     runCurrent()
-    for (id in 1L..3L) inbox.complete(id, false, true)
+    for (id in 1L..3L) inbox.complete(id, false, true, failed = id != 1L)
     inbox.open(2)
     advanceUntilIdle()
     runCurrent()
-    assertEquals(listOf(listOf(1L, 3L)), seen)
+    assertEquals(listOf(ReplyBatch(listOf(1L, 3L), setOf(3L))), seen)
   }
 
   @Test fun outsideUsesSystemAndKeepsDot() = runTest {
     val inbox = ReplyInbox(this)
-    val seen = mutableListOf<List<Long>>()
+    val seen = mutableListOf<ReplyBatch>()
     inbox.notices.onEach { seen += it }.launchIn(backgroundScope)
     runCurrent()
     assertTrue(inbox.complete(9, visible = true, foreground = false))

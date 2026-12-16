@@ -224,10 +224,11 @@ fun PampaiRoot(
   val keyguard = LocalContext.current.getSystemService(android.app.KeyguardManager::class.java)
   LaunchedEffect(replies, lifecycle, notificationHost) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-      replies.replyNotices.collect { ids ->
-        val chats = replies.answeredChats(ids)
+      replies.replyNotices.collect { batch ->
+        val chats = replies.answeredChats(batch.ids)
         if (chats.isEmpty() || keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true) return@collect
         notificationHost.show(dev.pampa.pampai.feature.assistant.chat.replyNotice(chats,
+          failed = batch.failed,
           open = { id -> fromNotice = EntryRequest(conversationId = id) },
           all = {
             navController.popBackStack(Routes.Home, inclusive = false)

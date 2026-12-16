@@ -216,7 +216,7 @@ class AssistantRuntime @Inject constructor(
   private val spokenState = MutableStateFlow<AssistantState>(AssistantState.Idle)
   private val activeCount = MutableStateFlow(0)
   val runningCount: StateFlow<Int> = activeCount
-  val replies = ReplyInbox(scope)
+  val replies = ReplyInbox(scope) { appInForeground }
   @Volatile var chatVisible = false
 
   private fun key(surface: Surface) = if (surface == Surface.SESSION) sessionKey else appKey
@@ -550,9 +550,19 @@ class AssistantRuntime @Inject constructor(
   internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult): Boolean {
     val id = result.conversationId
     if (result.cancelled) return false
-    if (request.surface != Surface.APP || result.answer == null || id <= 0 || request.temporary) return !appInForeground
+    if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || id <= 0 || request.temporary) return !appInForeground
     if (conversations.conversation(id)?.temporary != false || conversations.isUtilityOnly(id)) return !appInForeground
-    return synchronized(lock) { replies.complete(id, appKey == id && chatVisible, appInForeground) }
+    return synchronized(lock) {
+      replies.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
+        try {
+          notifications.showResult(result)
+        } catch (e: CancellationException) {
+          throw e
+        } catch (_: Exception) {
+          Log.w(TAG, "Notifica della risposta non riuscita")
+        }
+      }
+    }
   }
 
   private var confirmationId = 0L

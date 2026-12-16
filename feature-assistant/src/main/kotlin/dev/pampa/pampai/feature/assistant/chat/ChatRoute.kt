@@ -893,7 +893,18 @@ internal fun replyNotice(
   failed: Set<Long> = emptySet(),
 ): FluidNotification {
   val one = chats.singleOrNull()
-  val message = if (one != null) "Aria ha risposto in «${one.title}»" else "Aria ha risposto in ${chats.size} chat"
+  val failures = chats.count { it.id in failed }
+  val successes = chats.size - failures
+  val target = if (one != null) "«${one.title}»" else "${chats.size} chat"
+  val message = when {
+    failures == 0 -> "Aria ha risposto in $target"
+    successes == 0 -> "Aria non è riuscita a rispondere in $target"
+    else -> {
+      val answered = if (successes == 1) "una chat" else "$successes chat"
+      val missed = if (failures == 1) "un’altra" else "altre $failures"
+      "Aria ha risposto in $answered e non è riuscita a rispondere in $missed"
+    }
+  }
   val action = dev.antigravity.fluidengine.ui.fluid.FluidNotificationAction(
     if (one == null) "Tutte le chat" else "Apri", { if (one == null) all() else open(one.id) })
   return FluidNotification(id = "risposte-${System.nanoTime()}", title = "", message = message,

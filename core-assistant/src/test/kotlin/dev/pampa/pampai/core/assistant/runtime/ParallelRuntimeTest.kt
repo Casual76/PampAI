@@ -269,7 +269,7 @@ class ParallelRuntimeTest {
     val failed = ExecutionResult(9, "test", null, FailureKind.NETWORK, false)
     assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), failed))
     assertEquals(setOf(9L), runtime.replies.unread.value)
-    assertEquals(listOf(9L), withTimeout(3_000) { notice.await() })
+    assertEquals(ReplyBatch(listOf(9L), setOf(9L)), withTimeout(3_000) { notice.await() })
     runtime.selectConversation(9)
     assertTrue(runtime.replies.unread.value.isEmpty())
   }
