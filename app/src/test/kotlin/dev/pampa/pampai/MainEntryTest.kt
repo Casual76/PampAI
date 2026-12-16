@@ -23,6 +23,31 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = AssistTestApp::class)
 class MainEntryTest {
 
+  @Test fun newTaskAndLiveTask() {
+    val task = EntryHolderViewModel()
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    task.created(MainActivity.entryOf(launcher))
+    assertTrue(task.pending.value?.newChat == true)
+    task.consume(task.pending.value!!.stamp)
+    task.created(MainActivity.entryOf(launcher))
+    assertNull(task.pending.value)
+    task.accept(MainActivity.entryOf(launcher))
+    assertNull(task.pending.value)
+    val reopened = EntryHolderViewModel()
+    reopened.created(MainActivity.entryOf(launcher))
+    assertTrue(reopened.pending.value?.newChat == true)
+  }
+
+  @Test fun notificationTargetWinsOnLaunch() {
+    val task = EntryHolderViewModel()
+    val intent = Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, 34L)
+    task.created(MainActivity.entryOf(intent))
+    assertEquals(34L, task.pending.value?.conversationId)
+    assertFalse(task.pending.value!!.newChat)
+    assertNull(MainActivity.entryOf(intent))
+  }
+
   @Test
   fun homeExtraIsReadAndRemoved() {
     val intent = Intent().putExtra(MainActivity.EXTRA_HOME, true)

@@ -103,7 +103,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     navigationBarScrimOff()
     AppShortcuts.publish(this)
-    entryHolder.accept(entryOf(intent))
+    entryHolder.created(entryOf(intent))
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
     // Se fallisce, il runtime aspetta il giro che riesce (il «Riprova» della pagina).
     lifecycleScope.launch {
@@ -335,6 +335,15 @@ internal class EntryHolderViewModel : ViewModel() {
   val pending: StateFlow<EntryRequest?> = _pending.asStateFlow()
 
   private var consumedStamp: Long = 0L
+
+  // Nuovo ViewModel sia dopo la morte del processo sia dopo la rimozione del compito.
+  // Una rotazione ritrova questo oggetto. onNewIntent non passa da qui.
+  private var created = false
+  fun created(request: EntryRequest?) {
+    if (created) return
+    created = true
+    accept(request ?: EntryRequest(newChat = true))
+  }
 
   fun accept(request: EntryRequest?) {
     if (request != null && request.stamp != consumedStamp) {
