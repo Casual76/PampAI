@@ -137,6 +137,24 @@ class NotesCorrectionTest {
     assertEquals("invalid_output", send("Una domanda?").response().error())
   }
 
+  @Test fun noUsageForLocalRefusal() {
+    coEvery { chat.complete(any()) } coAnswers {
+      firstArg<ChatRequest>().beforeDispatch(ProviderDispatch(provider, model, ReasoningLevel.NONE, null))
+      throw ProviderAdmissionDenied("FREE_ONLY")
+    }
+    assertEquals("not_ready", send().response().error())
+    assertTrue(runBlocking { kit.db.usageEvents().observeSince(0).first().isEmpty() })
+  }
+
+  @Test fun freeCostNotConfusedWithListPrice() {
+    provider = ProviderId.GEMINI
+    model = "gemini-3.6-flash"
+    coEvery { chat.complete(any()) } returns ChatTurn(
+      Message.Assistant(reply), FinishReason.STOP, Usage(1200, 40, 1240), RateLimitInfo())
+    assertEquals("free", send().response()["receipt"]!!.jsonObject.str("cost"))
+    assertEquals(0L, budget().long("spentMicros"))
+  }
+
   @Test fun freeOnlyAndGeminiJson() {
     kit.settings = kit.settings.copy(modelStyle = AiModelStyleChoice(freeOnly = true))
     assertEquals("not_ready", send().response().error())

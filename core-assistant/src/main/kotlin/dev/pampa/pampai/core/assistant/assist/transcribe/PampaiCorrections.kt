@@ -19,9 +19,12 @@ import dev.antigravity.fluidengine.ai.provider.ChatRequest
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.antigravity.fluidengine.ai.provider.Message
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
+import dev.antigravity.fluidengine.ai.provider.ProviderAttemptLifecycle
+import dev.antigravity.fluidengine.ai.provider.ProviderDispatchCertainty
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure
+import dev.antigravity.fluidengine.ai.provider.ProviderSettlement
 import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.ReasoningLevel
 import dev.pampa.pampai.core.assistant.assist.AssistExecutor
@@ -33,7 +36,6 @@ import dev.pampa.pampai.core.assistant.runtime.FreeOnly
 import dev.pampa.pampai.core.assistant.runtime.FreeOnlyGuard
 import dev.pampa.pampai.core.assistant.runtime.ModelPolicy
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
-import dev.pampa.pampai.core.assistant.usage.CostTable
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.coroutines.NonCancellable
@@ -72,7 +74,8 @@ class PampaiCorrections internal constructor(
     val ready = providers().firstOrNull { it.chatModel.isNotBlank() } ?: fail(AiAssistError.NotReady)
     val id = ready.provider.id
     val model = ready.chatModel
-    val sent = AtomicBoolean()
+    val attempted = AtomicBoolean()
+    var dispatched: ProviderSettlement? = null
     val request = ChatRequest(
       model = model,
       messages = listOf(Message.System(requireNotNull(prompt.system)), Message.User(prompt.user)),
@@ -80,7 +83,14 @@ class PampaiCorrections internal constructor(
       jsonSchema = SCHEMA,
       readTimeoutMillis = 60_000,
       // Anche un adattatore che prova a togliere un parametro dopo un 400 può inviare una sola volta.
-      beforeDispatch = { if (!sent.compareAndSet(false, true)) throw ProviderAdmissionDenied("CORRECT_ALREADY_SENT") },
+      beforeDispatch = { if (!attempted.compareAndSet(false, true)) throw ProviderAdmissionDenied("CORRECT_ALREADY_SENT") },
+      // beforeDispatch precede la prenotazione AI-06 e la verifica finale delle chiavi.
+      // Solo il saldo del trasporto distingue una chiamata da un rifiuto locale.
+      lifecycle = object : ProviderAttemptLifecycle {
+        override suspend fun afterAttempt(settlement: ProviderSettlement) {
+          if (settlement.certainty != ProviderDispatchCertainty.NOT_DISPATCHED) dispatched = settlement
+        }
+      },
     )
     if (FreeOnly.blocks(current, id, request, ready.catalogue) != null) fail(AiAssistError.NotReady)
     val start = System.currentTimeMillis()
@@ -111,17 +121,26 @@ class PampaiCorrections internal constructor(
       })
     } finally {
       // Saldo prima del callback, anche se il JSON non passerà la validazione di R38.
-      if (sent.get() || turn != null) withContext(NonCancellable) {
-        val usage = turn?.usage
+      val wire = dispatched
+      val failure = error?.let(AssistUsage::code)
+      if (wire != null || turn != null) withContext(NonCancellable) {
+        val usage = turn?.usage ?: wire?.usage
+        val limits = turn?.rateLimit ?: wire?.rateLimit
         val now = System.currentTimeMillis()
         db().usageEvents().insert(UsageEventEntity(
           atMillis = now, provider = id.id, model = model, kind = "CORRECT", callerApp = caller.packageName,
           promptTokens = usage?.promptTokens, completionTokens = usage?.completionTokens,
-          costUsd = usage?.costUsd ?: CostTable.estimate(id, model, usage),
+          // Il totale dato a Notes è una spesa. Il listino di un modello gratuito non è un addebito.
+          costUsd = usage?.costUsd?.takeIf { it.isFinite() && it >= 0.0 },
           durationMillis = (now - start).coerceAtLeast(0), conversationId = null,
-          error = if (turn == null) error?.let(AssistUsage::code) ?: "INTERRUPTED" else null,
-          rateLimited = error is AiError.RateLimited, remainingRequests = turn?.rateLimit?.remainingRequests,
-          remainingTokens = turn?.rateLimit?.remainingTokens,
+          error = when {
+            turn != null -> null
+            failure != null -> failure
+            wire?.httpStatus == 400 -> "BAD_REQUEST"
+            else -> "INTERRUPTED"
+          },
+          rateLimited = error is AiError.RateLimited, remainingRequests = limits?.remainingRequests,
+          remainingTokens = limits?.remainingTokens,
         ))
       }
     }
