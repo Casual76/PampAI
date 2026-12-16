@@ -1,7 +1,8 @@
 # F12.pampai.6d · Più chat insieme e avvio sulle recenti
 
 Ramo `f12/6d-piu-chat`, base `253c097`, sottomodulo `engine` fermo a `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`.
-Nessun nuovo permesso. Schema Room v16 invariato. Nessuna modifica al prompt, ad `AiAssistHost` o ai suoi limiti.
+Nessun nuovo permesso. Dopo l'integrazione con la .5b lo schema Room è la v17 di `main`.
+Nessuna modifica al prompt, ad `AiAssistHost` o ai suoi limiti.
 
 ## Commit
 
@@ -30,17 +31,19 @@ Sotto la Perla e i suggerimenti la pagina usa le righe Fluid, nella larghezza di
 a cinque voci dalla cronologia filtrata da Room (`UtilityChats` e temporanee escluse), prima le fissate, poi le
 altre, con data decrescente in ciascun gruppo. «Riprendi l'ultima chat» segue la data a prescindere dalle
 fissate. «Tutte le chat» richiama la stessa azione del menu, pagina sul telefono e cassetto sul tablet. Le
-recenti e il suggerimento di ripresa si nascondono sul blocco schermo e nelle temporanee.
+recenti e il suggerimento di ripresa si nascondono sul blocco schermo e nelle temporanee. Sopra queste cinque
+voci compaiono anche le domande di chat nuove in attesa di salvataggio o non inviate.
 
 ## Turni, coda e servizio
 
-- `TurnQueue` riserva fino a tre posti per i testi dell'app e uno condiviso dal pop-up e dalla voce. Una sola
+- `TurnQueue` riserva fino a tre posti alle chat dell'app e un altro al pop-up. Il microfono è unico e
+  l'ascolto non occupa posti. La domanda trascritta usa il posto della sua superficie. Una sola
   domanda per conversazione anche fra superfici diverse. FIFO fra le prime domande ammissibili. Una seconda
   domanda nella stessa chat non blocca un'altra chat libera. Il servizio raccoglie i lavori ammessi e alla
   fine di ciascuno raccoglie quelli appena promossi, anche se la UI è stata distrutta.
 - Il runtime protegge con lo stesso lock l'ammissione, il proprietario del turno, la coda e il passaggio dalla
-  chiave provvisoria all'id Room. Se manca un posto una chat nuova riceve un id prima dell'attesa per poterla
-  ritrovare nel cassetto. Il cambio di pagina non sposta la coda nella nuova bozza. La X usa l'id dell'invio,
+  chiave provvisoria all'id Room. La chiave identifica la pagina nel cassetto e nelle recenti finché il
+  motore salva il primo messaggio. Cambiare pagina lascia la coda dov'era. La X usa l'id dell'invio,
   anche per due testi uguali. Ferma nella chat restituisce i testi ancora in coda al campo e annulla il lavoro
   di quella chat. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
 - Un solo `AssistantForegroundService`, con lavori figli sotto `SupervisorJob`. La notifica di avanzamento
@@ -183,9 +186,8 @@ Le indicazioni di questo giro sostituiscono quelle del primo report su coda, voc
 
 ### Note rimaste e scostamenti
 
-- N-3 Opus e N-7 Sonnet. La coda resta in memoria. Se si cambia pagina, una chat nuova in attesa sarà nel cassetto
-  dal primo turno salvato. La morte del processo perde il testo in attesa. Se il secondo controllo delle immagini
-  fallisce prima del turno, il testo e gli allegati non vengono ripristinati automaticamente nel campo.
+- N-3 Opus e N-7 Sonnet. La coda resta in memoria. Alla morte del processo si perdono testo e allegati in attesa.
+  Il giro 2 ha corretto il rientro e il recupero del primo invio fallito delle chat nuove.
 - N-6 Opus. `submitIfCurrent` mantiene l'avvio del servizio sotto il lucchetto del runtime. Nessun blocco reciproco osservato.
 - N-9 e N-10 Opus, N-4 e N-5 Sonnet. Resta il caso della spiegazione «altre chat» quando si aspetta il pop-up nella
   stessa conversazione. Da verificare sul dispositivo la lettura TalkBack di riga, puntina e pallino, la data e
@@ -266,3 +268,115 @@ pulizia. La somma degli elementi `testcase` coincide con i totali delle suite in
 - `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` superato.
 - `verificaMetodiDexDebug` superato. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
 - Lunghezza massima dei nomi nuovi di prova 39 caratteri. `git diff --check origin/main..HEAD` senza rilievi.
+
+## Correzioni giro 2
+
+Base dei verbali `fe82200b`. Dopo il fast-forward a `fe4a246a`, il merge `455cedd` ha incorporato `origin/main`
+a `801ba355` senza conflitti. Le prime prove sono in `7bd03a2` e `031f6a9`. I lotti di questo giro hanno usato
+`gradle-slots` sulla VM con la radice dedicata `/home/builder/pampai-build/f6d` e due worker.
+
+### La quarta chat
+
+In cima al cassetto, anche nella pagina Conversazioni del telefono, e sopra le cinque recenti salvate, una
+`FluidSidebarRow` mostra l'inizio della domanda e «In coda». Il tocco apre la pagina con la bolla, la X e
+«Ferma». La ricerca nel cassetto confronta anche l'anteprima in memoria. Fissa, Rinomina ed Elimina agiscono
+solo sulle chat salvate. Le nuove righe restano fuori da Room, dall'indice su disco e da «Riprendi l'ultima chat».
+
+La chiave negativa appartiene al processo. Ogni pagina ha la sua anche quando due domande sono identiche.
+Il primo messaggio rende visibile la chat in Room. Durante la scrittura il runtime comunica l'id in preparazione
+per escludere un doppione se Room emette per prima. Al cambio di chiave le liste aspettano la nuova lettura
+prima di sostituire la riga. L'id reale segue solo la pagina che stava mostrando la domanda. Un tocco in transito
+può ancora risolvere la vecchia chiave. Quando Aria finisce altrove, il pallino appartiene alla chat salvata.
+
+Se il controllo iniziale fallisce, «Non inviata» resta nella lista. Il runtime conserva la richiesta con i byte
+degli allegati fuori dalla cache delle dodici risposte. `ReplyInbox` usa la chiave della pagina per l'avviso Fluid
+o per la notifica di sistema, secondo visibilità e preferenze. La notifica omette il testo della domanda. Tornando
+sulla pagina si recuperano nel campo testo, allegati, provenienza di Condividi e opzioni della domanda. La pagina
+già visibile recupera la bozza direttamente. La X e «Ferma» restituiscono la domanda anche durante il controllo.
+Il cambio di pagina annulla la temporanea in attesa, che rimane fuori dalle liste. Al riavvio la pulizia delle
+temporanee resta separata da quella delle bozze abbandonate.
+
+Se c'erano più domande nella stessa chat nuova e la prima fallisce prima di creare la chat, la prima rimane
+recuperabile come «Non inviata». Le successive proseguono insieme con una nuova chiave, così non sovrascrivono
+il testo e gli allegati della prima. Dopo il recupero si applica il comportamento ordinario del campo.
+
+### Rilievi e prove
+
+| Rilievo | Causa e intervento | Prove | Commit |
+| --- | --- | --- | --- |
+| G2-1, N2-5 | Le liste vedevano solo Room e la chiusura del turno scartava gli allegati. Ora il runtime espone le righe provvisorie, conserva le richieste fallite e indirizza gli avvisi. Cassetto e recenti usano la stessa selezione e nascondono i testi sul blocco. | `fourthReopensFromDrawer`, `fourthReopensFromRecent`, `twoNewChatsThenStopAll`, `removeDuringPreflightRestoresQuestion`, `promotedDraftBindsWithoutStealingFocus`, `openedDraftFollowsItsFirstMessage`, `oneRowThroughoutFirstSave`, `failedDraftHasNoticeAndFile`, `failedDraftPostsAddressedResult`, `unsentNotificationOpensDraftOnce`, `failedRowRestoresTextAndAttachment`, `lockedDrawerHidesDrafts`, `lockedEntryHidesTitles`, `leavingTemporaryDropsQueuedDraft` | `8347228`, `3fee462`, `f5ab61f` |
+| C2-1 | Solo una nuova domanda a voce fermava la lettura. Il runtime segue anche la chiave della chat letta, compreso il primo id assegnato. Un invio scritto lì ferma la lettura. Un'altra chat la lascia proseguire. | `writtenQuestionStopsOwnReading`, `popupTextStopsOwnReading` | `0e3f9e6` |
+| C2-2 | Un risultato tardivo lasciava occupato il microfono. Se il gettone è corrente e la chiave è cambiata si scarta il testo e si torna a riposo. Prima di eliminare si annulla e si attende la chiusura dell'ascolto interessato. | `lateSpeechDoesNotBlockPopup`, `deleteStopsOnlyItsMicrophone`, `deleteAllStopsMicrophone` | `0e3f9e6` |
+| G2-4 | L'ascolto azzerava la voce del turno in corso. Ora la sospende durante la cattura e ripristina stato e conferma del turno ancora valido se non parte una domanda. | `emptyDictationRestoresVoice`, `popupWaitsForMicCleanupOnly` | `0e3f9e6` |
+| G2-2, N2-1 | Lo scopo `image-helper` perdeva la politica della chat. Eredita la gestione del limite dal chiamante e consegna `RATE_LIMITED` con servizio e attesa anche prima dell'orchestratore. Il controllo separato della bozza e i lavori durevoli conservano i loro dinieghi. | `imageHelperInheritsChatLimitOnly` con HTTP locale, 429, registro Room, 75 s residui e un solo invio | `8f122ca` |
+| N2-2 | Il tentativo rifiutato in locale aggiungeva un errore ai Consumi. Si esclude il limite senza chiamata HTTP né uso, conservando il caso dei gratuiti. | `secondRoundWaitsThenRetries` confronta registro, chiamate e Consumi | `8f122ca` |
+| N2-3 | Il diniego locale interrompeva il titolo come un annullamento. Solo per `COOLDOWN`, a lavoro ancora attivo, si segnala il tentativo senza contenuto e si prova il servizio successivo già ammesso. | `titleSkipsServiceCoolingDown` con due servizi HTTP locali | `8f122ca` |
+| G2-5, N2-6 | Mancavano il «sì» trascritto e la ripresa contemporanea di tre chat. La prova della pulizia non comprendeva copie, temporanee e allegati. L'uscita dall'app dipendeva dal tempo reale. Ora l'orologio della finestra di 400 ms è virtuale. | `spokenYesConfirmsOnlyLatestTurn`, `threeResumeOnceWithinDailyCap`, `startupDropsOnlyAbandonedDrafts`, `leavingDuringBatchPostsSystemResult` | `7bd03a2`, `f5ab61f` |
+| G2-3 | La sezione iniziale descriveva posti e assegnazione dell'id superati. Aggiornate le sezioni «Avvio e schermate», «Turni, coda e servizio» e la nota sul giro 1. | Rilettura rispetto a `TurnQueue`, `AssistantRuntime` e `AssistantEngine.beginTurn` | Questo aggiornamento del report |
+| N2-7 | Mancavano i ritocchi della .5b. Integrati prima delle correzioni. Dopo le prove è arrivato solo un aggiornamento dello stato del piano. | Suite dei tre moduli sulla base unita e confronto dei file dopo l'ultimo merge | `455cedd`, `be2b9c7a` |
+
+### Limiti e verifiche sul tablet
+
+- N2-4 resta aperto. Il dialogo riceve i suoi 45 s dalla presentazione, ma il tempo totale dello strumento include
+  la fila. Con due permessi molto lenti il terzo può scadere prima di apparire. Alzare i 90 s comuni cambierebbe
+  il limite degli altri strumenti e del pop-up. Serve una decisione sulla gestione del tempo di attesa dei permessi.
+- La coda, i fallimenti senza chat e i pallini sono di processo. Android può perdere tutte queste informazioni
+  quando termina il processo. Le chat salvate restano in Room. `submitIfCurrent` conserva il lucchetto all'avvio
+  del servizio. Resta invariato il trattamento di un controllo fallito in una chat che esiste già.
+- Nessun dispositivo o emulatore acquisito, nessuna installazione e nessuna chiave reale. Resta da controllare la
+  ricreazione reale dell'Activity con stato salvato da Android (N2-6). Provare «Non conservare le attività», il
+  ritorno al compito e la rimozione dai recenti con servizio vivo.
+- Sul tablet riempire i tre posti e lasciare in coda due chat nuove. Riaprirle da entrambe le liste, togliere la
+  prima con la X, osservare il passaggio della seconda a chat salvata e il pallino. Controllare scorrimento,
+  allineamento e lettura TalkBack di stato, data, puntina e pallino. Ripetere con «Ferma tutto», una temporanea,
+  lo schermo bloccato e una foto rifiutata. Toccare sia l'avviso nell'app sia la notifica Android.
+- Provare la lettura interrotta da un testo nella stessa chat e nel pop-up, una dettatura vuota, la cancellazione
+  a microfono aperto, due conferme vocali e tre richieste di permesso lente con rotazione.
+
+### Prove intermedie e controprove del giro 2
+
+| Lotto | Esito |
+| --- | --- |
+| `rosso` | La compilazione si è fermata su un import di `fail` mancante in `ParallelRuntimeTest`, poi corretto. |
+| `rosso2` | Sul codice precedente sono cadute 8 prove su 41 nel nucleo. Lettura nell'app e nel pop-up, dettatura vuota, cancellazione singola e risultato tardivo, aiuto immagini, titolo sotto limite e doppio errore nei Consumi. Nell'interfaccia sono fallite le due aperture della quarta chat, nell'app il passaggio della chiave dalla notifica. |
+| `mirate` | Errore di compilazione nella notifica. La chiamata `apply` risolveva un metodo di Android. Il riepilogo condizionale ora usa `also` in `f5ab61f`. |
+| `mirate2` | Nucleo 62/62 e app 12/12. Errore di compilazione della prova di blocco del cassetto. Il metodo Robolectric è `setKeyguardLocked`, corretto in `29b7241`. |
+| `interfaccia` | 24/24 verdi in `EmptyPageTest`, compresa la X della bolla Fluid dopo la riapertura dalle recenti. |
+| `controprova` | Cadute tutte e 16 le prove selezionate, 12 nel nucleo e 4 nell'interfaccia. Le modifiche temporanee a sette file Kotlin sono state rimosse e il confronto con Git ha confermato il ripristino. |
+
+Ogni prova di comportamento aggiunta o estesa ha mostrato il difetto sul codice precedente o togliendo la
+protezione corrispondente. Non tutte le garanzie erano assenti all'inizio del giro. In particolare il «sì» a
+voce, la ripresa delle tre chat, la pulizia e l'annullamento dell'ascolto con «Cancella tutto» funzionavano già.
+Per le 16 controprove ho controllato i singoli fallimenti negli XML.
+
+- Alterando la risposta della voce, il «sì» ha prodotto un rifiuto. Lasciando acceso il microfono, la cancellazione
+  globale è rimasta in attesa. Ignorando il passaggio in secondo piano è mancata la notifica alla scadenza
+  della finestra virtuale. Togliendo la conversione del limite per la chat, nessuna delle tre è entrata in attesa.
+  Allargando la pulizia delle bozze alle temporanee è mancata la riga da preservare.
+- Saltando le chiavi provvisorie in «Ferma tutto», la quarta chat è partita. Invertendo il controllo sulla pagina,
+  il nuovo id ha rubato la selezione a chi era altrove e ha lasciato senza id chi era rimasto. Senza la chiave
+  della bozza sono mancati sia l'avviso sia la notifica indirizzata. Senza il recupero del ViewModel il campo era vuoto.
+- Senza il filtro dell'id in preparazione c'erano due righe. Senza controllo del blocco si leggeva la domanda nel
+  cassetto. Saltando l'annullamento della temporanea, liberare un posto la faceva partire.
+- Due controlli più stretti in `93d0ec3` hanno trovato altri due problemi. La X durante il controllo lasciava
+  lo stato «Fermata» dopo il rilascio del lavoro. `27d7bfa` scarta quel risultato e limita il passaggio tardivo
+  all'id alle nuove chat dell'app che vanno in cronologia. Il controllo immagini fuori dal turno poteva lasciare
+  nei Consumi il diniego locale grezzo. `bc0718d` esclude anche quello. La prova distingue il 429 HTTP dai due
+  dinieghi locali sul registro vero.
+
+### File di raccordo
+
+Oltre a chat, cassetto, runtime e relative prove, in questo giro sono cambiati `MainActivity.kt` e
+`MainEntryTest.kt` per l'ingresso dalla notifica, `AssistantForegroundService.kt` e `AssistantNotifications.kt`
+per la consegna, `UsageRepository.kt` per i Consumi, `UtilityChatsTest.kt` per la pulizia e questo report.
+Il merge della .5b è separato. Nessuna modifica allo schema v17, al manifest, ai permessi, a `engine` R38,
+a `PromptTokenBudgetTest` o ai tre punti di `strictToolExecution = true`.
+
+### Prima suite completa del giro 2
+
+Lotto `pampai-6d-g2-finale` su `27d7bfa`, durata 1.728 s dopo 670 s di coda. Controllati 324 XML nuovi.
+Nucleo 1.616/1.617, interfaccia 840/840, app 175/175. Passati assemblaggio, verifica DEX e lint con
+0 errori, 42 avvisi e 1 suggerimento. Un solo fallimento in `FreeOnlyTest` sul modello a pagamento per le
+immagini. La guardia bloccava l'invio, ma l'aiuto convertiva in `AssistantFailure` anche il rifiuto di «Solo
+modelli gratuiti». In `1929082` la conversione di G2-2 e N2-1 si applica al solo limite locale condiviso,
+senza codice HTTP e senza `freeModelCap`. La prova preesistente è invariata.
