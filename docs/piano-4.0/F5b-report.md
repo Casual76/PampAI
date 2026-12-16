@@ -3,6 +3,9 @@
 Ramo `f12/5b-trascrizione-impostazioni`, brief `0a6f17d7` da `main@8539fcd2`.
 Worktree `/home/builder/pampai-f12-5b`. Engine R38 `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`.
 
+Le sezioni funzionali descrivono il codice del giro 2. I lotti precedenti documentano la
+storia delle prove. Per i conteggi della consegna vale «Verifica finale del giro 2» in fondo.
+
 ## Scelte di prodotto
 
 - Confermo la proposta del brief. I lavori lunghi restano fuori dal tetto giornaliero AI-06 e da
@@ -39,11 +42,13 @@ Worktree `/home/builder/pampai-f12-5b`. Engine R38 `2f13ea06dbc5c6c8df4698e2e7cc
 - **Consumi → Trascrizione lunga**. Tetti modificabili per app e cartella, data, durata e costo dei
   lavori. Importi in USD con virgola o punto, fino a sei decimali. Zero toglie il tetto. Il registro
   distingue la parte nota, le stime, le prenotazioni e le somme incerte. La pausa per addebito incerto
-  spiega come saltare il pezzo o riprovare, con il rischio di pagarlo due volte. Il registro non decide
-  per conto di Notes. Azzerare il tracker delle richieste non cancella le spese dell’audio.
+  permette di aprire la conferma in PampAI o indica dove rispondere in Notes. La notifica e il
+  foglio avvisano del rischio di pagare due volte, salvo gratuità accertata. Azzerare il tracker
+  delle richieste conserva le spese dell’audio e azzera il totale delle correzioni.
 - **App che usano PampAI → Pampa Notes**. Permesso per le correzioni, nome del servizio e del modello
   autorizzato per il prezzo sconosciuto, avviso di spesa illimitata e spesa del mese. Spegnere
   l’interruttore toglie solo quel sì. La scelta «Non chiedere più» si dà nel foglio di conferma della spesa.
+  Se la pagina è già aperta durante la migrazione, i sì validi compaiono appena i dati sono pronti.
 
 ## Room e durata dei dati
 
@@ -52,17 +57,20 @@ Il primo test dopo il rilascio ha riprodotto il limite di v16. In R38
 `budget.label`. Le righe di spesa v16 conservano la chiave tecnica della cartella e la durata
 del singolo tentativo. Sommando le durate si rischia di contare più volte uno stesso pezzo.
 
-La **v17**, hash `60f97c9d35e58275592662edd1d0031f`, conserva tutte le 39 tabelle e aggiunge sei colonne facoltative con valore predefinito NULL tramite
+La **v17**, `identityHash` `775e29359675037ddfb821a7cba9a3af`, conserva le 39 tabelle
+della v16. Room genera quattro sole aggiunte facoltative con `DEFAULT NULL` tramite
 `AutoMigration(16, 17)`.
 
 | Tabella | Aggiunte |
 |---|---|
-| `assist_transcribe_jobs` | `folderLabel`, `durationMillis` per leggere il registro senza aprire il corpo del lavoro, anche prima del primo invio |
-| `assist_transcribe_spend` | `folderLabel`, `jobCreatedAtMillis`, `jobDurationMillis` per conservare la cartella, distinguere generazioni e mostrare la durata originale dopo il rilascio |
-| `assist_transcribe_caps` | `folderLabel` per i tetti senza un saldo o lavoro ancora visibile |
+| `assist_transcribe_jobs` | `folderLabel`, `durationMillis` per mostrare nome e durata anche prima del primo invio |
+| `assist_transcribe_spend` | `jobCreatedAtMillis`, `jobDurationMillis` per distinguere lavori con lo stesso identificativo e mostrare la durata originale dopo il rilascio |
 
-Non si inventa il nome delle cartelle di v16. Senza un nome fornito dall’app compare «Cartella»
-con un numero. Per i vecchi tentativi senza durata complessiva si somma una sola durata per indice
+Il nome si legge solo dai lavori ancora disponibili. Il rilascio, la revoca e «Dimentica» lo
+rimuovono. Spese e tetti conservano solo la chiave tecnica della cartella. Senza un nome, anche
+per i dati v16, compare «Cartella N». La numerazione segue la prima comparsa. Se rimane solo
+un tetto, modificarlo può cambiare il numero perché si usa la data dell’ultimo aggiornamento.
+Per i vecchi tentativi senza durata complessiva si somma una sola durata per indice
 di pezzo. In assenza della data di creazione originale si usa il primo tentativo. Gli importi
 rimangono quelli del registro. Lo schema 16 di partenza ha SHA-256
 `3f534318d8f57401fab438b1fb43b3bf093535a45c2c57a376716b65e525008d`.
@@ -71,8 +79,11 @@ rimangono quelli del registro. Lo schema 16 di partenza ha SHA-256
 
 `PampaiCorrections` usa i servizi delle domande delle app con le stesse guardie per i gratuiti e
 senza riserve di OpenRouter. Il primo modello di chat disponibile riceve i due messaggi di R38
-e lo schema JSON. Nessuno strumento. Un solo invio anche se il client tentasse di togliere
-un parametro dopo un 400. La validazione delle sostituzioni resta nel ponte.
+e, dove supportato, lo schema JSON. Nessuno strumento. Un solo invio anche se il client tentasse
+di togliere un parametro dopo un 400. Se il client identifica un rifiuto di `response_format`,
+le richieste successive a quel servizio e modello omettono lo schema fino al riavvio del processo.
+Vale anche quando il rifiuto dipende da un instradamento temporaneo. Dopo il riavvio il primo
+invio può fallire di nuovo. La validazione delle sostituzioni resta nel ponte.
 `CORRECT` in `usage_events` conserva solo dati di consumo e il pacchetto del chiamante.
 `budget_status(kind = "correct")` legge soltanto le correzioni dell’app rimaste nel tracker
 (90 giorni, azzerabile). Il protocollo della correzione non passa una cartella. Per una chiave
@@ -83,7 +94,7 @@ totale parziale. Per il singolo invio di OpenRouter a prezzo ignoto la ricevuta 
 
 ## Prove di comportamento
 
-I 27 nuovi metodi di prova hanno nomi lunghi al massimo 38 caratteri. Ho eseguito le prove prima
+I 27 metodi della prima consegna avevano nomi lunghi al massimo 38 caratteri. Ho eseguito le prove prima
 di introdurre i rispettivi comportamenti. Per le API ancora assenti ho usato dichiarazioni minime
 con risultato vuoto e per la correzione un ospite senza la capacità. Le asserzioni aggiunte
 successivamente alle stesse prove, come il tocco su «Salva», non hanno un rosso separato.
@@ -93,19 +104,17 @@ successivamente alle stesse prove, come il tocco su «Salva», non hanno un ross
 | `TranscriptionSettingsTest.billingMovesWaitingToFreeService`, `newKeyRejectsOldAnswerAndAsksAgain` | Il lavoro sospeso riprende su un gratuito. Sia «Sì» sia «Non lo so» escludono la chiave. Senza il filtro il prezzo va confermato. La chiave nuova invalida il foglio precedente e riparte da «Non detto». |
 | `revokeOneAsksAgainOnlyForThatModel`, `ledgerIncludesRetiredUnknownAndMonthly` | Si richiede la conferma successiva, rimangono gli altri sì e si distingue la spesa del mese da quella totale. |
 | `lowerFolderCapStopsBeforeSending`, `uncertainCountedOnceAndBlockedVisible`, `uncertainWithoutAmountIsNotZero` | Abbassare il tetto ferma prima della rete, toglierlo fa rivalutare il lavoro. Visibili sia la richiesta di scelta sia il lavoro bloccato. Lo stesso addebito incerto conta una volta. |
-| `folderAndDurationSurviveRelease`, `Migration16To17Test` | Cartella e durata dopo rilascio, schema esportato, conservazione delle righe, apertura con `DatabaseModule` e copia `pampai.db.v16-backup`. |
+| `onlyDurationSurvivesRelease`, `Migration16To17Test` | Dopo il rilascio resta la durata e sparisce il nome della cartella. Verificati schema esportato, conservazione delle righe, apertura con `DatabaseModule` e copia `pampai.db.v16-backup`. |
 | `OpenRouterSttSettingsTest`, `TranscriptionPagesTest` | Navigazione, riordino per TalkBack, selezione col filtro, fatturazione, visibilità della spesa, tetti con sei decimali e salvataggio su telefono e tablet, descrizione e stato dell’interruttore per modello. |
 | `AssistGateActivityTest.notesCorrectAndTranscribeTogether` | Un foglio per entrambi i bisogni, compresi titolo, appunti e Vocabolario, e salvataggio di entrambe le risposte. |
 | `NotesCorrectionTest` | Provider del ponte con callback Binder locale. Limite di due richieste in corso, 24.001 caratteri respinti prima della rete, istruzioni confinate nei dati, frase rimossa, risposta a domanda, ambiguità, distanza dagli appunti e Vocabolario, JSON con recinto e rotto, ricevuta, revoca, contabilità e assenza di storia. Client Gemini e OpenRouter reali su HTTP locale con risposte simulate, compreso un 400. |
 
 ## Limiti dell’engine e decisioni da seguire
 
-- `engine-ai-bridge/…/AiAssistTranscribeHost.kt:603–608,629–649`. R38 espone un risveglio
-  per la fatturazione e permette di alzare il tetto del singolo lavoro. Manca l’equivalente per
-  una variazione del tetto dell’app o della cartella. In PampAI `TranscribeParts.recheckBudget`
-  rimette in coda sotto il monitor dei lavori solo le pause `budget` interessate, senza tentativo
-  aperto e senza proroga. Il ponte e la prenotazione ricontrollano i limiti prima del pezzo.
-  Chiedo all’orchestratore di proporre un metodo specifico all’engine.
+- Quando si alza o si toglie un tetto, `TranscribeParts.recheckBudget` accoda un giro del
+  worker se trova una pausa interessata. La pausa resta intatta. R38 rivaluta i limiti in
+  `AiAssistTranscribeHost.kt:1194–1269` e la prenotazione li ricontrolla in transazione.
+  Non serve un nuovo metodo dell’engine.
 - Resta il limite della .5a in `AiAssistTranscribeHost.kt:297–298,519`. La pausa
   `key_billing` non espone direttamente il servizio. La pagina usa il riferimento della .5a.
   Nessuna modifica dell’engine. Per `correct` non ho riscontrato altri difetti.
@@ -137,32 +146,7 @@ Spazio iniziale disponibile su `/` pari a 230 GiB. Servizi finti e dati inventat
 | `ripresa-rosso` | Feature 12/12. Core 6/8. I due nuovi rossi hanno riprodotto il costo a listino di 460 µUSD restituito per una correzione gratuita e l’evento di consumo scritto per un rifiuto locale. Corretti in `4fc132f` usando il saldo del trasporto e l’importo comunicato dal servizio. |
 | `finale` | PASS su `4fc132f943534ce6450fbfacad7ab0ac66f7a700`. Tutti e sei i task verdi al primo giro completo. Attesa in coda 22 min 7 s, Gradle 17 min 42 s. Posto 3 rilasciato. |
 
-## Verifica finale fresca del 16/12
-
-Ho svuotato e verificato vuote le tre cartelle `test-results/testDebugUnitTest` sotto la radice
-di build `f5b`. Il runner ha eseguito `--continue` e `--rerun` per ciascuno dei sei task.
-Tutti i 320 XML sono successivi allo svuotamento. Il numero di elementi `testcase` coincide
-con i totali delle suite.
-
-| Modulo | XML | Prove | Fallite | Errori | Saltate |
-|---|---:|---:|---:|---:|---:|
-| `core-assistant` | 183 | 1.539 | 0 | 0 | 0 |
-| `feature-assistant` | 114 | 810 | 0 | 0 | 0 |
-| `app` | 23 | 171 | 0 | 0 | 0 |
-| **Totale** | **320** | **2.520** | **0** | **0** | **0** |
-
-- `PromptTokenBudgetTest` 2/2 e `StrictToolExecutionTest` 5/5 invariati.
-  `NotesCorrectionTest` 8/8, `TranscriptionSettingsTest` 8/8, `Migration16To17Test` 2/2,
-  `TranscriptionPagesTest` 6/6, `OpenRouterSttSettingsTest` 6/6, `AssistGateActivityTest` 24/24.
-- `:app:lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. Nessuna segnalazione nei file modificati.
-- `:app:assembleDebug` superato, APK di debug generato. Manifesto unito con 25 `uses-permission`,
-  zero nuovi permessi.
-- `:app:verificaMetodiDexDebug` superato. Massimo complessivo 28.949 unità su 60.000
-  in BouncyCastle. Massimo di PampAI 11.567 su 20.000 in `PampaiDatabase_Impl…onValidateSchema`.
-- `git diff --check origin/main..HEAD` vuoto, con `origin/main` aggiornato a `7b2cfdf`.
-  La verifica è sul ramo della sottofase. Non ho integrato i cambi successivi di main,
-  inclusa la correzione dei conteggi della copia di sicurezza. L’integrazione spetta all’orchestratore.
-  Sottomodulo invariato e pulito. Nessuna risorsa di prova da restituire.
+Il lotto `finale` chiudeva la prima consegna, prima dell’unione con `main` e dei due giri di correzioni.
 
 ## Correzioni giro 1
 
@@ -170,11 +154,12 @@ Le indicazioni di questa sezione aggiornano la consegna iniziale. O indica il ve
 S quello Sonnet. Il ramo parte dalla verifica `540f8b21`. Con `9275d83c` ho unito senza
 conflitti `origin/main@7b2cfdf0`, compresa la verifica dei conteggi della copia di sicurezza
 `3c8c21fc`. La seconda unione `e400b74e` aggiunge il solo aggiornamento di stato
-`ff78acdb` arrivato prima della verifica finale. Sottomodulo invariato a R38, nessuna modifica a schema, migrazione o permessi.
+`ff78acdb` arrivato prima della verifica finale del giro 1. In quel giro sono rimasti invariati
+R38, lo schema, la migrazione e i permessi.
 
 | Sigla | Correzione | Prova | Commit |
 |---|---|---|---|
-| O C-1, S C-2 | Il nome viene solo dal lavoro ancora disponibile. Il rilascio lo elimina. Il no e «Dimentica» ripuliscono le tre tabelle del pacchetto, mantenendo saldi e tetti. | `onlyDurationSurvivesRelease`, `forgetClearsAllFolderLabels`, `revokeClearsAllFolderLabels` | `ff28bbb2` |
+| O C-1, S C-2 | Il nome viene solo dal lavoro ancora disponibile. Il rilascio lo elimina. Il no e «Dimentica» rimuovono i nomi del pacchetto, mantenendo saldi e tetti. | `onlyDurationSurvivesRelease`, `forgetClearsAllFolderLabels`, `revokeClearsAllFolderLabels` | `ff28bbb2` |
 | O C-2, S N-6a | «Apri la conferma» apre la decisione attuale anche dopo lo scarto della notifica. Il lavoro bloccato rimanda a quello da risolvere, con data e app. Per le scelte di Notes la riga indica l’app. | `ledgerReopensDismissedDecision`, `ledgerRespectsWhereToAnswer`, `tapOpensExactConfirmation` | `ff28bbb2`, `a54cdadb` |
 | O N-1a, S C-3, O N-9, S N-8 | Il cambio di tetto accoda un giro del worker senza cancellare la pausa. Se resta un limite non parte un secondo avviso. | `higherAppCapDoesNotRepeatFolderAlert`, `appCapWakesWorkerWithoutClearingPause`, `lowerFolderCapStopsBeforeSending` | `ff28bbb2` |
 | S C-1, S N-8 | Per il tentativo sicuramente gratuito l’esito di rete resta incerto e il costo è zero, anche alla rimozione. Il foglio distingue il pezzo gratuito. Un prezzo ignoto resta vincolante. | `free503LeavesRoomForPaidJob`, `freeInterruptedRemovalCostsZero`, `freeFailureDoesNotWarnOfDoubleCharge`, `uncertainWithoutAmountIsNotZero` | `ff28bbb2` |
@@ -187,10 +172,9 @@ conflitti `origin/main@7b2cfdf0`, compresa la verifica dei conteggi della copia 
 
 ### Scelte e limiti rimasti
 
-- **Durata dei dati.** La v17 conserva le colonne nullable già esportate. Le nuove spese e i
-  nuovi tetti lasciano `folderLabel` a NULL. Restano le chiavi tecniche opache, necessarie
-  per applicare i tetti cumulativi. Nessuna potatura degli importi. I numeri di «Cartella N»
-  sono indicativi, a parità di data vale l’ordine delle chiavi.
+- **Durata dei dati.** Restano le chiavi tecniche opache, necessarie per applicare i tetti
+  cumulativi. Nessuna potatura degli importi. A parità di data vale l’ordine delle chiavi
+  per la numerazione delle cartelle. Lo schema definitivo è in «Room e durata dei dati».
 - **Riesame dei tetti.** `AiAssistTranscribeHost.kt:1194–1269` rivaluta anche le pause
   `budget` a ogni giro. Prima della correzione, con sole pause per tetto il filtro in
   `TranscribeWorker.doWork` saltava `runWorker` anche al giro periodico. Adesso lo esegue.
@@ -246,26 +230,75 @@ Ho usato l’attesa dello stato già presente nella stessa classe per entrambi i
 Il rosso era sul silenzio. La prova `noSpeechAndFailureRunBeforeIdle` continua a verificare
 l’ordine dei due eventi. `SessionDictationRuntimeTest` 12/12. Nessuna modifica al runtime.
 
-### Verifica finale del giro 1
+Nel lotto `finale5` del giro 1 sono passati tutti i sei task su `origin/main@ff78acdb`
+già unito. Le tre cartelle XML erano state svuotate prima della corsa. I risultati di
+quel lotto precedono la revisione dello schema del giro 2.
 
-Su `origin/main@ff78acdb` già unito, cartelle `test-results/testDebugUnitTest` dei tre
-moduli svuotate e controllate vuote. Ciascuno dei sei task con `--rerun`, insieme a
-`--continue --no-parallel --no-daemon --no-watch-fs --max-workers=2` e
-`-Ppampai.buildRoot=/home/builder/pampai-build/f5b`. Tutti i 321 XML sono successivi allo
-svuotamento, con conteggi verificati anche sui singoli elementi `testcase`.
+## Ritocchi del giro 2
+
+Base `4f4be1c0` con i due verbali della verifica 2. Il commit `f0259977` riunisce
+le correzioni, lo schema esportato e le prove. La v17 era ancora in sviluppo e nessun
+dispositivo l’aveva ricevuta. La migrazione parte dalla v16 di `origin/main`.
+
+| Rilievo | Modifica e verifica |
+|---|---|
+| Opus N-1, Sonnet C-1 | Tolto `folderLabel` da spese e tetti, insieme alle due query di pulizia e alle relative chiamate. `v16RowsAndBackupKept` controlla l’assenza di entrambe le colonne, i quattro nuovi campi nulli, le righe v16 e la copia preventiva. `autoMigrationMatchesExport` convalida la migrazione contro l’esportazione. Dopo la revoca o «Dimentica» la prova controlla il nome intatto sul lavoro di un’altra app. |
+| Opus C-1 e N-7, Sonnet N-6b | `approvalChanges()` lascia caricare la pagina durante l’avvio e aspetta `DataStartupState.Ready` prima di accedere a Room. La revisione del consenso viene dalle stesse preferenze usate dal trascrittore. `approvalsAppearWhenDataReady` passa da avvio a dati pronti con un’unica sottoscrizione, nessuna scrittura successiva e parti di trascrizione assenti. Distingue il sì attuale da quello scaduto dopo una revoca. Anche `expiredConsentHidesApproval` controlla prima il caso valido. |
+| Opus N-5, Sonnet N-1 | Foglio e notifica leggono lo stesso ultimo tentativo incerto per app, lavoro, data di creazione e pezzo. Solo uno zero esplicito esclude il rischio di addebito. `paidFailureWarnsOfDoubleCharge` confronta il testo Android con il foglio e verifica «pagare due volte». `freeFailureDoesNotWarnOfDoubleCharge` copre il gratuito. |
+| Opus N-2, Sonnet C-2 | Aggiornati schema, durata dei dati, prove, riesame dei tetti e conteggi. Lo stato del piano resta all’orchestratore. |
+
+### Note per l’integrazione
+
+- **Registro e rotazione** (Opus N-3 e N-4, Sonnet N-4 e N-5). Alla chiusura dell’ultimo
+  osservatore il registro libera subito la copia in memoria. Alla rotazione può ricomparire
+  il caricamento e si perde il dialogo del tetto. A ogni invalidazione si rileggono tutte le
+  spese e si decodificano i corpi dei lavori in pausa con una scelta. La sola modifica delle
+  preferenze a pagina aperta non invalida Room. Il percorso normale di revoca elimina i sì
+  dal database. Per la numerazione delle cartelle vale la sezione sullo schema.
+- **Ripresa** (Sonnet N-3). Con sole pause per tetto il primo giro del worker può riprendere
+  l’invio senza avviso in primo piano. Restano da verificare su dispositivo la ripresa,
+  Doze, l’apertura dal registro, TalkBack e la coppia firmata con Notes.
+- **Altre verifiche** (Sonnet N-2 e N-6a, Opus N-6). Il limite sullo schema JSON è nella
+  sezione sulle correzioni. Non è stato simulato l’abbassamento del tetto durante un pezzo
+  già prenotato. Se la .6d cambierà lo schema dopo l’unione dovrà partire dalla nuova v17.
+  Nessun nuovo difetto dell’engine. Nessun dispositivo, emulatore, servizio o chiave reale usato.
+
+### Lotti del giro 2
+
+Tutti nel worktree della sottofase tramite `gradle-slots`, con radice `f5b` e
+`--continue --no-parallel --no-daemon --no-watch-fs --max-workers=2`.
+
+| Lotto con prefisso `pampai-5b-g2-` | Esito |
+|---|---|
+| `rosso` | 3 fallimenti attesi su 42 prima delle correzioni. `v16RowsAndBackupKept` trovava ancora la colonna all’indice 16. `approvalsAppearWhenDataReady` scadeva dopo 5 s senza una seconda emissione. `paidFailureWarnsOfDoubleCharge` trovava il testo neutro. In questa corsa lo stato di avvio era un parametro ancora ignorato. Dopo il rosso ho rafforzato la prova con la revisione reale successiva a una revoca e il controllo che Room non si apra in anticipo. |
+| `schema` | PASS, `:core-assistant:kspDebugKotlin` ha rigenerato `17.json` prima della copia negli asset delle prove. Il primo confronto esterno dei JSON assumeva che Room scrivesse sempre `notNull`. Gestito il campo omesso per le colonne facoltative, verificati i 39 schemi e le quattro istruzioni `ADD COLUMN` generate. |
+| `mirate` | PASS, 62/62. Migrazione 2/2, conteggi della copia 4/4, consenso 3/3, impostazioni 15/15, scelte 25/25, fogli 13/13. |
+| `finale` | **PASS** al primo giro completo. Nessuna attesa in coda, Gradle 32 min 59 s. Un’interruzione del collegamento di controllo non ha fermato la build. Verificata la prosecuzione dello stesso lotto e la riga FINE con uscita 0 e posto 3 rilasciato. |
+
+### Verifica finale del giro 2
+
+Codice `f02599778877ab790ba41bbbcebca23a2b053f42` con `origin/main@ff78acdb` già unito.
+Ho svuotato e controllato vuote le tre cartelle `test-results/testDebugUnitTest` sotto
+`/home/builder/pampai-build/f5b`. Il runner ha eseguito tutti e sei i task con `--rerun`
+su ciascuno e `--continue`. I 321 XML sono successivi allo svuotamento. Per ogni suite ho
+controllato che i conteggi coincidano con quelli dei singoli elementi `testcase`.
 
 | Modulo | XML | Prove | Fallite | Errori | Saltate |
 |---|---:|---:|---:|---:|---:|
-| `core-assistant` | 184 | 1.557 | 0 | 0 | 0 |
+| `core-assistant` | 184 | 1.559 | 0 | 0 | 0 |
 | `feature-assistant` | 114 | 818 | 0 | 0 | 0 |
 | `app` | 23 | 171 | 0 | 0 | 0 |
-| **Totale** | **321** | **2.546** | **0** | **0** | **0** |
+| **Totale** | **321** | **2.548** | **0** | **0** | **0** |
 
-- `CopyCountsTest` 4/4, `Migration16To17Test` 2/2, `PromptTokenBudgetTest` 2/2,
-  `StrictToolExecutionTest` 5/5, `CropOnlyTest` 2/2 e `TranscribeChoiceActivityTest` 5/5.
-  I nuovi nomi delle prove arrivano a 37 caratteri.
-- `:app:lintDebug` superato. Il rapporto già aggiornato indica 0 errori, 42 avvisi e
-  1 suggerimento. Nessuna segnalazione nei file della sottofase.
-- `:app:assembleDebug` superato con APK presente. `:app:verificaMetodiDexDebug` superato,
-  massimo complessivo 28.949 su 60.000 e massimo di PampAI 11.567 su 20.000.
-- `git diff --check origin/main..HEAD` vuoto. Room v17 e sottomodulo invariati.
+- `Migration16To17Test` 2/2, `CopyCountsTest` 4/4, `TranscriptionSettingsTest` 15/15,
+  `TranscribeChoicesTest` 25/25, `NotesCorrectionTest` 10/10, `TranscriptionPagesTest` 10/10,
+  `OpenRouterSttSettingsTest` 9/9, `AssistGateActivityTest` 24/24 e `TranscribeChoiceActivityTest` 5/5.
+- `PromptTokenBudgetTest` 2/2, `StrictToolExecutionTest` 5/5, `SessionDictationRuntimeTest` 12/12
+  e `CropOnlyTest` 2/2. Entrambi i nuovi nomi dei metodi di prova sono sotto i 50 caratteri.
+- `:app:lintDebug` superato. Il rapporto aggiornato indica 0 errori, 42 avvisi e 1 suggerimento.
+  Nessuna segnalazione nei file della sottofase.
+- `:app:assembleDebug` superato, con `app-debug.apk` generato nella corsa.
+  `:app:verificaMetodiDexDebug` superato. Massimo complessivo 28.949 su 60.000 in BouncyCastle,
+  massimo di PampAI 11.529 su 20.000 in `PampaiDatabase_Impl…onValidateSchema`.
+- `git diff --check origin/main..HEAD` vuoto. `16.json` identico a quello di `origin/main`,
+  sottomodulo invariato a R38 e nessuna risorsa di prova da restituire.
