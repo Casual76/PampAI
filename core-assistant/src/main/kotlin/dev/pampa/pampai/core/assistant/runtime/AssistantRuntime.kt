@@ -284,6 +284,14 @@ class AssistantRuntime @Inject constructor(
     spokenConfirmation.value = previous?.confirmation
   }
 
+  private fun finishDictation(token: Long) = synchronized(lock) {
+    if (token != voiceToken) return
+    spokenToken = -1L
+    spokenKey = 0L
+    endListening()
+    refresh()
+  }
+
   @Volatile private var voiceJob: Job? = null
   private var voiceToken = -1L
   private var voiceRedirect: DictationRedirect? = null
@@ -764,7 +772,7 @@ class AssistantRuntime @Inject constructor(
             if (result != null && result.text.isNotBlank()) {
               if (isCurrent(token)) {
                 redirect.onResult(result.text)
-                publish(token, AssistantState.Idle)
+                finishDictation(token)
               }
             } else if (isCurrent(token)) {
               stt.reset()
@@ -885,7 +893,7 @@ class AssistantRuntime @Inject constructor(
           if (result != null && result.text.isNotBlank()) {
             if (isCurrent(token)) {
               onResult(result.text)
-              publish(token, AssistantState.Idle)
+              finishDictation(token)
             }
           } else if (isCurrent(token)) {
             stt.reset()
