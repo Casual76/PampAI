@@ -24,7 +24,7 @@ import org.robolectric.annotation.Config
 class MainEntryTest {
 
   @Test fun newTaskAndLiveTask() {
-    val task = EntryHolderViewModel()
+    val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
     val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
     task.created(MainActivity.entryOf(launcher))
     assertTrue(task.pending.value?.newChat == true)
@@ -33,13 +33,13 @@ class MainEntryTest {
     assertNull(task.pending.value)
     task.accept(MainActivity.entryOf(launcher))
     assertNull(task.pending.value)
-    val reopened = EntryHolderViewModel()
+    val reopened = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
     reopened.created(MainActivity.entryOf(launcher))
     assertTrue(reopened.pending.value?.newChat == true)
   }
 
   @Test fun notificationTargetWinsOnLaunch() {
-    val task = EntryHolderViewModel()
+    val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
     val intent = Intent(Intent.ACTION_MAIN).putExtra(
       dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, 34L)
     task.created(MainActivity.entryOf(intent))
@@ -177,7 +177,7 @@ class MainEntryTest {
   @Test
   fun pendingEntrySurvivesRotationUntilConsumed() {
     val intent = gateIntent("chat-rot-1", "dev.pampa.fluidweather")
-    val holder = EntryHolderViewModel()
+    val holder = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
 
     // 1. Prima onCreate durante DataStartup lento: entryOf legge e toglie gli extra dall'Intent.
     val initial = MainActivity.entryOf(intent)
