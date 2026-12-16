@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.provider.ModelTier
+import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.provider.ChatTurn
 import dev.pampa.pampai.core.assistant.db.UsageEventDao
@@ -55,7 +56,8 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
 
   // Il diniego locale non ha raggiunto il servizio. Il tetto dei gratuiti conserva la sua voce.
   private fun localCooldown(error: Throwable?) =
-    error is AiError.RateLimited && error.httpCode == null && !error.freeModelCap
+    (error is AiError.RateLimited && error.httpCode == null && !error.freeModelCap) ||
+      (error is ProviderAdmissionDenied && error.reason == "COOLDOWN")
 
   override fun onTurn(event: AiUsageEvent) {
     if (event.usage == null && localCooldown(event.error)) return
