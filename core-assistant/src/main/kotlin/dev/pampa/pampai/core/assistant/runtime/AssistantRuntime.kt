@@ -960,12 +960,21 @@ class AssistantRuntime @Inject constructor(
     cancelMicrophone(surface)
   }
 
-  private fun cancelMicrophone(surface: Surface? = null, conversationId: Long? = null): Job? {
+  /** Le parole dal vivo sono già nel campo: la dettatura è riuscita, e la risposta letta prima resta zitta. */
+  fun takeDictation(surface: Surface) {
+    cancelMicrophone(surface, taken = true)
+  }
+
+  private fun cancelMicrophone(surface: Surface? = null, conversationId: Long? = null, taken: Boolean = false): Job? {
     val job = synchronized(lock) {
       val current = voiceJob ?: return null
       if (surface != null && surface != voiceSurface) return null
       if (conversationId != null && conversationId != voiceKey) return null
       if (voiceToken < 0 || current.isCompleted) return null
+      if (taken) {
+        spokenToken = -1L
+        spokenKey = 0L
+      }
       endListening()
       bump(voiceSurface)
       refresh()

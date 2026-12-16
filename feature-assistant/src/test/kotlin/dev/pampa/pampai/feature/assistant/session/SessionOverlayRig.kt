@@ -145,11 +145,13 @@ internal class SessionRig(
       if (clearPartialOnCancel) partial.value = null
       onCancelled?.invoke()
     }
-    every { runtime.cancelListening(Surface.SESSION) } answers {
+    val endListening = {
       cancels += 1
       if (state.value is AssistantState.Listening || state.value == AssistantState.Transcribing) state.value = AssistantState.Idle
       if (clearPartialOnCancel) partial.value = null
     }
+    every { runtime.cancelListening(Surface.SESSION) } answers { endListening() }
+    every { runtime.takeDictation(Surface.SESSION) } answers { endListening() }
     every { runtime.selectSessionConversation(any()) } answers { conversation.value = firstArg() }
     every { runtime.stopListening() } answers { stops += 1 }
     every { conversations.observeMessages(any()) } returns flowOf(emptyList())

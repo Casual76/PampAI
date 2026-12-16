@@ -563,7 +563,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
       voicePreparation.cancel()
-      runtime.cancelListening(Surface.SESSION)
+      runtime.takeDictation(Surface.SESSION)
       draft.value = LiveDictationFormatter.append(draft.value, liveText)
       textMode.value = true
       true
