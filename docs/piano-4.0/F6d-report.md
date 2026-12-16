@@ -518,7 +518,7 @@ Non è un difetto. Dalla `.6b2` la riga parte chiusa sotto ogni risposta riuscit
 
 ### Verifica del giro 4
 
-Lotto `pampai-6d-g4-finale` su `c28215e`, 17 dicembre 2026. Stesso comando del giro 2, sei task con `--rerun`, due worker e
+Lotto `pampai-6d-g4-finale` su `c28215e`, 16 dicembre 2026. Stesso comando del giro 2, sei task con `--rerun`, due worker e
 radice `/home/builder/pampai-build/f6d`. PASS in 944 s dopo 1.053 s di coda. XML azzerati prima del lotto, controllati data e
 numero di `testcase` di ogni file. Dopo il lotto cambia solo questo documento.
 
