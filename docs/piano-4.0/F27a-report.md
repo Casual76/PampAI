@@ -23,6 +23,9 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 | `45b432a2` | Consumi delle chat: una riga che non si scrive non chiude l'app e non butta la risposta |
 | `a4fe923c` | Correzioni per Notes: un consumo non scritto non butta la correzione arrivata |
 | `3e4df6b0` | Chat: un salvataggio fallito non butta la risposta arrivata |
+| `1a2f2e9e` | Avvio: due pulizie insieme non chiudono più l'app |
+| `b1392d38` | Consumi: il tipo dell'errore, mai la frase del servizio |
+| `2a3896d8` | Prova della risposta non salvata con la transazione vera di Room |
 
 ## Dopo il primo critico
 
@@ -120,10 +123,59 @@ prova vista cadere prima.
 - **Visto in più, non toccato:** un aggiornamento automatico che ha già salvato una data lontana nel suo programma la aspetta tutta. Da
   un limite del servizio non ne nascono più.
 
+## Dopo il terzo critico
+
+Per il [terzo critico](revisioni/F27a-verifica3-opus.md) la differenza **regge**. Ha chiesto quattro correzioni, tutte fatte. Le cinque
+prove nuove le ho viste cadere prima.
+
+| Punto | Adesso | Prova caduta prima |
+|---|---|---|
+| **A1** due pulizie insieme all'avvio | Il recupero toglie le righe che ci sono ancora, ignora quelle già sparite e rifiuta sempre le **vive** | `recoveryIgnoresRowsAlreadyGone` |
+| **A1** una chat che finisce sembrava abbandonata | L'ID e la riga vanno via insieme, sotto lo stesso blocco | `endingChatNeverLooksAbandoned` |
+| **A1** pulizia dell'avvio che non riesce | `ResearchScheduler` parte lo stesso e rilancia solo l'annullamento. La riga rimasta la toglie `hasForeground()` | `failedStartupCleanupNeverEscapes` |
+| **A2** tabella dei risultati | Corrette due righe e aggiunte quelle che mancavano, qui sotto | — |
+| **N7** frase del servizio nei consumi | Si salva solo il tipo dell'errore, per esempio «errore del servizio (503)» | `speechUsageKeepsOnlyErrorKind`, `errorsKeepOnlyTheirKind` |
+| **N8** prova che dimostrava meno | `unsavedChatAnswerStaysReadable` usa la transazione vera di Room e controlla che il salvataggio fallito sia tornato indietro tutto | — |
+
+**A1 in corsa vera.** Con una prova temporanea, poi tolta, ho fatto correre 1.500 volte lettura, recupero, `hasForeground()` e fine di una chat:
+nessun errore e nessuna riga viva scambiata per abbandonata. Col vecchio `require` gli errori erano 36, con l'ID tolto prima del blocco le
+righe scambiate erano 489.
+
+**N7, gli altri punti.** La stessa frase finiva nei consumi anche per le **chat** e per la **descrizione di una foto**
+(`UsageRepository.describe`). Era voluto dal 30 settembre (`d5ea08cb`), ma oggi nessuna pagina la mostra: gli errori si contano soltanto. Il
+motivo detto dal servizio resta nei «Dettagli» della risposta fallita, che non ho toccato. Le righe già scritte tengono la frase finché non
+scadono, dopo 90 giorni. Consumi delle altre app, correzioni, foto e ricordi salvavano già solo il tipo.
+
+**Altri lavori lanciati all'avvio in `applicationScope`.** Li ho guardati tutti. Non ho corretto niente oltre ad A1.
+
+| Lavoro | Può chiudere l'app? |
+|---|---|
+| **`ResearchScheduler.start`, la parte dopo la pulizia** | **Sì, provato.** Il `try` copre solo quello che si fa a ogni cambiamento. Se fallisce la *lettura* di aree, piani, tetti, permessi o esclusioni, l'errore esce. Può succedere anche dopo l'avvio. Provato con una tabella tolta: esce `SQLiteException`. C'era già prima di questo ramo |
+| Creazione di `ResearchScheduler` e dell'ospite di `TranscribeWorker` | Solo se non si riesce a costruire l'oggetto: sta fuori dal `runCatching`. Letto |
+| Avvio dei dati, pulizie dei file, modelli, ricerca, configurazione remota, cataloghi | No, l'errore viene preso. Letto |
+
+**Decisioni dell'orchestratore.**
+- **Turni riservati:** la risposta non si mostra senza il salvataggio che ricontrolla il permesso. La regola resta.
+- **Telefono bloccato (N3):** resta come oggi. La regola vale per dati del Profilo, ricerca nelle fonti e ricordi con una fonte. Una domanda da
+  bloccato scorreva già a schermo. Il commento in `AssistantEngine` ora lo dice.
+- **In un lavoretto a parte, dopo l'unione della `.6d`:** la domanda dopo che non conosce la risposta tenuta (N1), «Riprova» che paga un'altra
+  volta senza dirlo (N2), il nuovo tentativo del **salvataggio**, mai dell'invio, per turni riservati e ricerche, e «Riprova» di una ricerca
+  rimasta `RUNNING`. Qui non sono toccati.
+- **Accettate:** N4, N5 e N6.
+
+**Cose note, accettate:**
+- **N4:** se l'orologio va indietro per un momento, un'attesa vera si accorcia. Costa un 429 in più, che non si paga.
+- **N5:** se la riga dei consumi di una chat non si scrive, manca per sempre. Il registro la richiesta ce l'ha, quindi il tetto del giorno non
+  cambia: manca solo il costo nella pagina Consumi. Per le foto la riga si ricrea.
+- **N6:** se una fonte viene revocata e nello stesso momento Room non scrive, l'errore esce da `AssistantEngine.execute` (nel ramo
+  `TurnPrivacyInvalidated` la chiusura del turno non è protetta). Lo prende il servizio, ma lo stato «fallito» non arriva. Nessun testo esce.
+  Servono due guasti insieme, e c'era già.
+
 ## Risultati arrivati e nostri errori di scrittura
 
 Una passata sola su tutti i punti dove, dopo una risposta pagata o arrivata, scriviamo noi: consumi, saldi, ricevute e salvataggi.
 Ho corretto solo dove si perdeva qualcosa che si vede o si paga. Le tre correzioni nuove hanno una prova vista cadere prima.
+Le righe segnate **[3]** le ha corrette o aggiunte il terzo critico.
 
 | Punto | Se la scrittura fallisce | Esito |
 |---|---|---|
@@ -140,14 +192,19 @@ Ho corretto solo dove si perdeva qualcosa che si vede o si paga. Le tre correzio
 | **Cronologia «Dalle app»** | Si scrive a parte, si perde solo la voce | regge |
 | **Ricevute degli strumenti** | Il turno si ferma e l'azione resta «esito non verificato». Non si ripete da sola: è la regola che c'era | regge |
 | **Ricerca nelle fonti**, risposta nella chat | Il risultato è già nel lavoro: «Riprova» lo rilegge senza pagare. Nelle chat temporanee no, lì si perde | regge, tranne le temporanee |
-| **Ricerca nelle fonti**, passo finale del lavoro | La sintesi pagata si perde e «Riprova» la paga di nuovo | **resta**, vedi sotto |
-| **Chat coi dati del Profilo** | La risposta si perde e non si mostra | **resta**, vedi sotto · `unsavedPrivateAnswerStaysHidden` |
+| **Ricerca nelle fonti**, passo finale del lavoro **[3]** | La sintesi pagata si perde e il lavoro resta `RUNNING`. «Riprova» **non funziona più**, nemmeno dopo un'ora (`RETRY_FENCED`), quindi non paga. Per avere la risposta bisogna rifare la domanda, e quella si paga | **resta**, lavoretto a parte |
+| **Chat coi dati del Profilo o con un ricordo che ha una fonte** **[3]** | La risposta si perde e non si mostra. Un ricordo «sempre presente» con una fonte può stare in molte domande normali | **resta per regola** · `unsavedPrivateAnswerStaysHidden` |
+| **Turni riservati, controllo del permesso in rete** **[3]** | Dopo la risposta, e prima di salvare, il permesso si rinnova **in rete** (`TurnPrivacy.check`, `ResearchAcceptance.check`). Se l'app della fonte non risponde, la risposta pagata si perde **anche col disco sano** | **resta per regola**, c'era già |
+| **Ricerca web dentro una chat** (`cerca_web`) **[3]** | Il risultato pagato vive nel turno. Se il turno si ferma, «Riprova» lo paga di nuovo | resta, c'era già |
+| **Riga dell'invio** (`recordDispatch`) **[3]** | Si scrive prima della partenza: se fallisce non parte niente | regge |
+| **Voce cloud** **[3]** | L'audio si sente, il consumo si scrive a parte | regge |
+| **Attesa dopo una risposta riuscita** **[3]** | Se le richieste sono finite e il saldo non si scrive, si perde anche l'attesa: un 429 in più, che non si paga | resta, innocuo |
 
-**Quello che resta: i turni riservati.** Ricerca nelle fonti e chat coi dati del Profilo si mostrano solo a salvataggio fatto, perché è
-quella scrittura a ricontrollare il permesso sui dati. Mostrarli lo stesso cambierebbe una regola di riservatezza: non l'ho toccata, va
-decisa a parte.
+**I turni riservati.** Ricerca nelle fonti, dati del Profilo e ricordi con una fonte si mostrano solo a salvataggio fatto, perché è in quel
+momento che si ricontrolla il permesso sui dati. Deciso: **la regola resta**.
 
-**Cosa cambia per chi usa l'app:** solo con il disco che non scrive. La frase d'errore è la stessa di prima; in più, sopra, c'è il testo arrivato.
+**Cosa cambia per chi usa l'app:** nelle chat normali, solo con il disco che non scrive. La frase d'errore è la stessa di prima; in più, sopra,
+c'è il testo arrivato. Per i turni riservati questo ramo non cambia niente: possono perdere la risposta anche col disco sano, come prima.
 
 ## Cosa c'è
 
@@ -226,6 +283,10 @@ OpenRouter sono **quelli veri dell'engine**, con le connessioni portate su un se
 fissano quello che deve restare così. Ho spento cinque pezzi uno alla volta, compreso quello che tiene nascosto il turno riservato:
 ognuno fa cadere la sua prova.
 
+**Dopo il terzo critico, altre 5:** 2 in `ArrivedAnswerTest`, una in `ResearchSchedulerTest`, una in `VisionUsageTest`, una in `FreeOnlyTest`.
+Tutte rosse sul codice di prima. Otto interruttori spenti uno alla volta, otto prove giuste cadute. Due di questi sono i guasti di N8 che prima
+la prova non distingueva.
+
 **Cadono senza il codice?** Questa è la tabella del primo giro, coi pezzi principali. Il giro completo è in «Dopo il primo critico».
 
 | Pezzo tolto | Cade |
@@ -253,18 +314,16 @@ insieme al codice, e le prove al contrario qui sopra sono il loro controllo.
 
 ## Verifica
 
-**Ultimo giro, su `3e4df6b0`** (XML svuotati, `--rerun --no-build-cache`): `:core-assistant` **1.744 prove, 0 cadute**, cioè le 1.739 di
-prima più 5. Lint dei tre moduli: solo i 7 errori già noti, nei miei file nessun errore e nessun avviso. Metodo più grande di PampAI
-ancora 12.272 unità. `:app` e `:feature-assistant` non sono cambiati e le loro prove non le ho rifatte.
-
-Il giro completo è di `45b432a2`, dopo il secondo critico, con gli XML svuotati e `--rerun --no-build-cache`.
+Ultimo giro completo su `2a3896d8`, dopo il terzo critico, con gli XML svuotati e `--rerun --no-build-cache`.
 
 | Controllo | Esito |
 |---|---|
-| `testDebugUnitTest` dei tre moduli | **2.837 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.739, `:feature-assistant` 911. Sono le 2.805 del primo giro più 32. È passata anche la prova instabile del ritaglio |
-| `lintDebug` dei tre moduli | `:app` 0 errori. 2 in `:core-assistant` e 5 in `:feature-assistant`: sono i **7 già noti**, che un altro agente sta correggendo su `fix/prova-ritaglio`. **Nei file di questo ramo nessun errore e nessun avviso** |
-| `:app:assembleDebug`, `:app:verificaMetodiDexDebug` | Riusciti. Il metodo più grande di PampAI è 12.272 unità su 20.000 |
-| `git diff --check`, `engine`, `17.json` | Puliti e invariati |
+| `testDebugUnitTest` dei tre moduli | **2.847 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.749, `:feature-assistant` 911. Sono le 2.842 di prima più 5 |
+| `lintDebug` dei tre moduli | `:app` 0 errori, 2 in `:core-assistant`, 5 in `:feature-assistant`: sono i **7 già noti**, che si chiudono con `fix/prova-ritaglio`. **Nei file di questo ramo nessun errore e nessun avviso** |
+| `:app:verificaMetodiDexDebug` | Riuscito. Il metodo più grande di PampAI è 12.272 unità su 20.000 |
+| `git diff --check`, `engine`, `17.json`, `18.json`, manifest | Puliti e invariati |
+
+Righe di produzione: +27/−25 in questo giro, +1.311/−72 in tutto da `f901ecc8`.
 
 Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su telefono o tablet, invii veri.
 
