@@ -144,7 +144,7 @@ class AssistantNotifications @Inject constructor(
    */
   fun showNotStarted(question: String, sound: Boolean = true, chat: Long? = null) {
     ensureChannel()
-    val then = if (chat != null) "È rimasta nella chat: tocca Riprova quando vuoi." else "Non sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
+    val then = if (chat != null) "È rimasta nella chat: tocca Riprova quando vuoi. Se non la trovi, chiedimelo di nuovo." else "Non sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
     val text = "«${question.take(200)}»\n$then"
     val notification = NotificationCompat.Builder(context, REPLIES_CHANNEL_ID)
       .setSilent(!sound || !takeSound())

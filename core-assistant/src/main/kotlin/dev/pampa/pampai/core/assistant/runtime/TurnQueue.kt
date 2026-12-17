@@ -21,7 +21,8 @@ internal val AssistantRequest.isNewHistoryChat: Boolean
   get() = conversationId == null && surface == Surface.APP && !temporary && !locked
 
 /** Tutte le operazioni avvengono sotto il lock del runtime. Chiavi negative per chat ancora senza id Room. */
-internal class TurnQueue {
+/** [gone]: una bolla è uscita dalla chat che le dà la chiave, per qualunque strada. */
+internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
   class Turn(var key: Long, var queued: QueuedRequest) {
     var originalKey = key
     var creatingId: Long? = null
@@ -92,7 +93,10 @@ internal class TurnQueue {
 
   fun held(token: Long) = held[token]?.queued
   /** La bolla [token] passa al campo. */
-  fun hold(token: Long) = unsent.remove(token)?.also { held[token] = it }?.queued
+  fun hold(token: Long) = unbubble(token)?.also { held[token] = it }?.queued
+
+  /** L'unica strada per cui una bolla esce: «Riprova», la X, «Elimina», la chat che se ne va, la pulizia. */
+  private fun unbubble(token: Long?) = token?.let(unsent::remove)?.also { gone(it.key) }
 
   /** Il campo lascia la domanda [token]: con [back] torna bolla nella sua chat, altrimenti è partita o è una bozza. */
   fun release(token: Long, back: Boolean) {
@@ -102,13 +106,13 @@ internal class TurnQueue {
   }
 
   /** «Elimina» sulla riga [row] del cassetto: solo la domanda che si legge lì. */
-  fun drop(row: NewChat) = unsent.values.remove(unsent.values.firstOrNull { it.key == row.key && it.preview == row.title })
+  fun drop(row: NewChat) = unbubble(unsent.values.firstOrNull { it.key == row.key && it.preview == row.title }?.token)
 
   /** La domanda [request] è ancora qui, come bolla o nel campo che l'ha ripresa con la X. */
   fun stays(request: AssistantRequest) = (unsent.values + held.values).any { it.request == request }
 
   fun clearUnsent() {
-    unsent.clear()
+    unsent.keys.toList().forEach(::unbubble)
     held.clear()
   }
 
@@ -152,7 +156,7 @@ internal class TurnQueue {
   /** Toglie dalla pagina [key] una domanda in attesa o rimasta come bolla, e la consegna. Fino a [release] resta fra le riprese. */
   fun remove(key: Long, token: Long): QueuedRequest? {
     val turn = (waiting + unsent.values).firstOrNull { it.key == key && it.token == token } ?: return null
-    unsent.remove(token)
+    unbubble(token)
     held[token] = turn
     if (waiting.remove(turn)) promote()
     return turn.queued
@@ -207,7 +211,7 @@ internal class TurnQueue {
   fun forget(key: Long) {
     reset(key)
     waiting.removeAll { it.key == key }
-    unsent.values.removeAll { it.key == key }
+    unsent.values.filter { it.key == key }.forEach { unbubble(it.token) }
     held.values.removeAll { it.key == key }
     running.values.firstOrNull { it.key == key }?.discarded = true
   }

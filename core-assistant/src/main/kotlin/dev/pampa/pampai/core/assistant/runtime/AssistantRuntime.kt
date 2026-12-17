@@ -221,7 +221,8 @@ class AssistantRuntime @Inject constructor(
   private val lock = Any()
   // Una notifica rimasta dopo la morte del processo non deve selezionare la prossima bozza.
   private var newKey = -kotlin.random.Random.nextLong(3L, Long.MAX_VALUE / 2)
-  private val turns = TurnQueue()
+  // Con la bolla se ne va anche la notifica che la annunciava.
+  private val turns = TurnQueue { notifications.cancelResult(it) }
   private var sequence = 0L
   private var appKey = --newKey
   private var sessionKey = -2L
@@ -603,7 +604,7 @@ class AssistantRuntime @Inject constructor(
   /** «Riprova»: la stessa domanda, nella stessa chat. Se Android rifiuta il servizio la bolla resta. */
   fun retry(token: Long): Boolean = synchronized(lock) {
     val item = turns.remove(appKey, token) ?: return false
-    enqueue(item.request).also { leftField(token, back = !it) }.also { if (it) notifications.cancelResult(item.key) }
+    enqueue(item.request).also { leftField(token, back = !it) }
   }
 
   /** Una domanda ripresa con la X. Null se il campo l'ha già lasciata, o se la sua chat è stata cancellata. */
@@ -621,7 +622,6 @@ class AssistantRuntime @Inject constructor(
   /** «Elimina» sulla riga «Non inviata» [row] del cassetto: se ne va solo quella domanda. */
   fun deleteUnsent(row: NewChat) = synchronized(lock) {
     turns.drop(row)
-    chatOpened(row.key)
     refresh()
   }
 

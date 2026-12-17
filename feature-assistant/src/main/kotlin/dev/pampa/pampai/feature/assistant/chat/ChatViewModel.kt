@@ -1186,8 +1186,8 @@ class ChatViewModel @Inject constructor(
     retryClock.cancel()
     val epoch = textPreparationGeneration
     // Un suggerimento lascia nel campo la domanda ripresa con la X, e con lei le sue foto.
-    val staying = (takenBack(field?.text) - takenBack(text).toSet()).flatMap { it.request.attachments }
-    val attachments = pendingAttachments.value - staying.toSet()
+    val staying = takenBack(field?.text) - takenBack(text).toSet()
+    val attachments = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
@@ -1199,8 +1199,9 @@ class ChatViewModel @Inject constructor(
     val capturedConversation = runtime.activeConversationId.value
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
-    val capturedDeep = deepNext.value
-    val capturedWebSearch = webSearchNext.value
+    // Anche le pillole: sono sue.
+    val capturedDeep = deepNext.value && staying.none { it.request.deep }
+    val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
     val capturedSource = if (sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val policy = selectedPolicy(capturedConversation)
@@ -1219,7 +1220,7 @@ class ChatViewModel @Inject constructor(
     // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
     pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
-    deepNext.value = false
+    if (capturedDeep) deepNext.value = false
     // C7: la pillola «Cerca sul web» sparisce all'invio (in coda la porta la domanda).
     if (capturedWebSearch) webSearchNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
@@ -1320,7 +1321,7 @@ class ChatViewModel @Inject constructor(
 
   /**
    * L'unica strada per cui una domanda ripresa con la X esce dal campo. Se è partito [sent] escono quelle che contiene. Senza, il
-   * campo sta per svuotarsi o per essere riscritto: quelle ancora intere lì dentro tornano bolle nella loro chat, con le loro foto.
+   * campo sta per svuotarsi o per essere riscritto: quelle ancora intere lì dentro tornano bolle nella loro chat, con foto e pillole.
    * Quelle cambiate o cancellate sono ormai bozze come le altre.
    */
   private fun leaveField(sent: String? = null) {
@@ -1330,6 +1331,8 @@ class ChatViewModel @Inject constructor(
     if (sent == null) {
       left.forEach { runtime.leftField(it, back = false) }
       pendingAttachments.value -= leaving.flatMap { it.request.attachments }.toSet()
+      if (leaving.any { it.request.deep }) deepNext.value = false
+      if (leaving.any { it.request.forceWebSearch }) webSearchNext.value = false
     }
     taken = if (sent == null) longArrayOf() else left.toLongArray()
   }

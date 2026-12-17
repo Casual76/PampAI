@@ -153,7 +153,7 @@ class ReplySoundTest {
     })
     notifications.showNotStarted("Domanda", chat = 7)
     val bubble = manager.activeNotifications.single { it.tag == "chat-7" }.notification
-    assertTrue(bubble.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().endsWith("È rimasta nella chat: tocca Riprova quando vuoi."))
+    assertTrue(bubble.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().endsWith("È rimasta nella chat: tocca Riprova quando vuoi. Se non la trovi, chiedimelo di nuovo."))
     assertEquals(7L, shadowOf(bubble.contentIntent).savedIntent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L))
     notifications.cancelResult(7)
     assertTrue(manager.activeNotifications.none { it.id == AssistantNotifications.RESULT_ID })
