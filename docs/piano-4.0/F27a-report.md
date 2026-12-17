@@ -14,6 +14,68 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 | `38fb4ad0` | Scelta, via delle foto nel registro delle spese, invio |
 | `8669db73` | Prova: la prenotazione passa dalla guardia del tetto giornaliero |
 | `efd74b63` | Tolte le misure in pixel non verificate |
+| `aa80a36c` | Attesa delle chat dopo un limite: al massimo un giorno |
+| `538ac7f5` | Chiusi i punti del primo critico |
+| `2dc0e6dd` | Brief: zero solo se gratuito, N1 nella tappa 3, N9 nella 5 |
+
+## Dopo il primo critico
+
+Per il [primo critico](revisioni/F27a-verifica1-opus.md) reggono tutte e due le tappe, con otto punti da chiudere prima della terza.
+Sono chiusi. La terza colonna è la prova che **cade sul codice di prima**: le ho scritte e viste cadere prima di correggere.
+C5 e N4 stanno nella stessa prova, che prima si fermava già sullo zero: per N4 valgono gli interruttori qui sotto.
+
+| Punto | Adesso | Prova caduta prima |
+|---|---|---|
+| **C1** foto pagata persa nella pulizia | Un errore nel togliere la riga del primo piano non esce più | `fotoPagataSopravviveAllaPulizia` |
+| **C2** una lettura fallita spegne le foto | `ModelliFoto.stato()` prova da sola a rimettersi in pari, se i dati sono pronti. Se Room fallisce ancora resta `not_ready` | `letturaPersaSiRimetteInPari` |
+| **C3** conto aperto fino al riavvio | Conta l'esecuzione viva (`active`). In più, un saldo o una liberazione non scritti segnano «da rivedere», e la prossima domanda sullo stato chiude il conto | `contoApertoSiChiudeDaVivo` |
+| **C4** gratuito con un prezzo vecchio | Gratuito solo con un catalogo di meno di un giorno. Senza data, più vecchio o con la data nel futuro: `not_ready` | `gratuitoSoloConCatalogoFresco` |
+| **C5** zero detto dal servizio | Vale solo se il modello è provato gratuito. Altrimenti stima, ignoto o incerto | `costoDettoSoloSeCredibile` |
+| **C6** stesso piano inviato di nuovo | Il piano si consuma all'inizio di `invia`, anche se poi si ferma prima di prenotare | `pianoUsatoUnaVoltaSola` |
+| **C7** attesa senza fine, foto | Al massimo 24 ore | `attesaMassimaUnGiorno` |
+| **C7** attesa senza fine, chat | Al massimo 24 ore. Nient'altro cambia | `chatWaitLastsOneDayAtMost` |
+| **C8** protezioni senza prova | Vedi sotto | — |
+| **N4** numeri impossibili | Token negativi o sopra 10 milioni non entrano né nel registro né nei consumi. Un costo detto sopra 100 USD non si crede | `costoDettoSoloSeCredibile` |
+| **N5** gratuita interrotta dalla morte | 0, `gratuito`, letto dalla ricevuta | `gratuitaInterrottaCostaZero` |
+| **N7** selezione e byte | Byte senza selezione dichiarata: mai. Selezione senza byte: mai, ai modelli che la usano da sé | `selezioneEByteVannoInsieme` |
+| **N8** annullata che esce come «senza il sì» | Esce `cancelled` | `chiusaDopoLaPrenotazioneNonParte`, `chiusaPrimaNonPrenota` |
+| **N10** codice inutile | Tolti `StatoFoto.editor`, `StatoFoto.catalogo` e `PHOTOS_UPDATED`. `editor()` dà solo il client | — |
+
+**C8, le protezioni.** Il critico ne ha contate 17 scoperte su 52, ma l'elenco completo non è nei suoi file: ne nomina sette righe.
+Ho quindi rifatto il giro da capo, spezzando ogni condizione: **104 protezioni spente una alla volta, 55 scoperte** sul codice di prima.
+
+- **41 hanno ora una prova**, comprese tutte e sette le righe del critico. Sono prove che passavano anche prima, perché la protezione
+  c'era già, e cadono se la si toglie. Quella urgente, la modifica chiusa fra prenotazione e
+  partenza, è `chiusaDopoLaPrenotazioneNonParte`.
+- **14 tolte:**
+  - `accepted` controllato in tre punti: una riga non accettata è sempre `failed`;
+  - partenza già segnata, revoca e revisione alla prenotazione: le ferma il segno della partenza, all'ultimo istante;
+  - annullamento dopo la prenotazione: lo guarda già l'engine prima di aprire la connessione;
+  - revoca in corso nel confronto col piano: una revoca alza sempre la revisione;
+  - riga esistente prima di inserire `accepted`: l'inserimento lancia da solo;
+  - modello sparito con «Solo modelli gratuiti» e client assente: coperti dalla condizione accanto;
+  - maschera tolta ai modelli che non la usano: lo fa già l'engine, e la prova guarda il corpo inviato;
+  - due sostituite: il limite contro l'overflow dell'attesa (ora 24 ore) e quello sulla durata negativa (ora si misura con un
+    orologio che non torna indietro).
+
+Una l'avevo tolta e l'ho rimessa: il secondo trasporto nella stessa via. Il registro lo rifiuta, ma se Room fallisse proprio lì si
+libererebbe il posto di quello già partito. Ora ha la sua prova (`saldoRipetutoUnConsumo`).
+
+**Giro rifatto dopo le correzioni:** 105 interruttori, uno solo non visto, la maschera, che per questo è fra le tolte. Il secondo
+trasporto, rimesso dopo, l'ho controllato a parte. Quindi ogni protezione rimasta, di quelle provate, fa cadere almeno una prova.
+
+**Restano così, per scelta:**
+- **N2:** chiave di OpenRouter cambiata e rimessa senza che nessuno guardi in mezzo. Il piano resta valido: stessa chiave, stesso prezzo.
+- **N3:** un catalogo riscritto nei millisecondi dell'invio può dare un falso `model_changed`. Nessuna spesa, si riprova.
+- **N6:** un tetto di token del Profilo messo dopo una foto senza token ferma le chat per quella finestra, come già dopo una dettatura.
+- **N11:** `released` vince sullo stato nella ricevuta. Il ponte R38 non manda nessuna delle due combinazioni strane.
+
+**Visto e non toccato:**
+- **La dettatura** (`foregroundSpeech`) scrive l'attesa sulla **stessa chiave delle chat** e non ha il tetto di 24 ore. Un'attesa
+  assurda chiesta lì ferma ancora le chat. L'ordine diceva «solo quello» per le chat, quindi la segnalo. È una riga.
+- La pulizia finale delle **chat** (`foreground`) ha lo stesso difetto di C1: un errore lì prende il posto della risposta.
+- Dopo C1 la riga in `aria_foreground` può restare fino al riavvio, e intanto ferma gli aggiornamenti automatici.
+- Se l'orologio torna indietro di giorni, un'attesa già scritta si allunga di altrettanto. Toglierlo chiede di cambiare `reserve`.
 
 ## Cosa c'è
 
@@ -44,8 +106,9 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 - **Listino delle foto** in `CostTable`, per modello e misura, con la data. C'è **una sola voce verificata**:
   `gemini-3.1-flash-lite-image` a 1K. Tutti gli altri modelli hanno prezzo ignoto.
 
-**Costo scritto nei consumi.** Nell'ordine: detto dal servizio (`dichiarato`), gratuito provato (0, `gratuito`), senza risposta
-certa (vuoto, `incerto`), riuscito con prezzo a listino (`stimato`), altrimenti vuoto (`ignoto`). Mai uno zero non provato.
+**Costo scritto nei consumi.** Nell'ordine: detto dal servizio, se è credibile e maggiore di zero (`dichiarato`), gratuito provato
+(0, `gratuito`), senza risposta certa (vuoto, `incerto`), riuscito con prezzo a listino (`stimato`), altrimenti vuoto (`ignoto`).
+Uno zero si scrive solo se il modello è provato gratuito, anche quando lo zero lo dice il servizio.
 
 ## Che cosa succede se muore il processo qui
 
@@ -56,6 +119,7 @@ certa (vuoto, `incerto`), riuscito con prezzo a listino (`stimato`), altrimenti 
 | **Dopo la prenotazione, prima del segno** | Prenotazione aperta, nessuna ora di partenza | Si libera a zero, il posto del giorno torna, nessun consumo | Mai |
 | **Dopo il segno, prima del primo byte** | Prenotazione aperta con l'ora di partenza | Vale come forse partita: un consumo `incerto` senza costo, posto occupato | Mai |
 | **Invio in corso, o risposta arrivata e non saldata** | Uguale a sopra | Uguale a sopra. La foto, se c'era, è persa | Mai |
+| **Saldo o liberazione non scritti, processo vivo** | Prenotazione aperta | Non serve: si chiude alla prossima domanda sullo stato, quando Room risponde. Intanto le foto sono ferme | Mai |
 | **Durante il saldo** | Una sola transazione: tutto o niente | Uguale alla riga sopra o a quella sotto, mai a metà | Mai |
 | **Dopo il saldo, prima di `done`** | Saldo e consumo scritti | Non si riscrive niente. Il ponte chiude `interrupted` con spesa | Mai |
 | Durante la riconciliazione | Una transazione, si annulla intera | Si rifà. Due riavvii danno lo stesso conto di uno | Mai |
@@ -67,6 +131,9 @@ del primo byte» ha su disco gli stessi dati dell'invio in corso. Revoca e ricon
 provato lo spegnimento improvviso del telefono: l'ultima scrittura di Room può perdersi, e una modifica partita può risultare
 mai partita. Anche allora non riparte.
 
+«Mai» vale per due motivi diversi. Dopo la prenotazione la stessa ricevuta la ferma il registro, anche dopo un riavvio. Prima della
+prenotazione la ferma il piano, che si usa una volta e muore col processo.
+
 ## Prove
 
 **Tappa 1, 11 prove** (le 8 del brief e 3 in più): `Migration17To18Test` (4) e `RicevuteFotoTest` (7). Le tre in più:
@@ -76,7 +143,10 @@ mai partita. Anche allora non riparte.
 OpenRouter sono **quelli veri dell'engine**, con le connessioni portate su un server locale. Le quattro in più:
 `cambioAncheTornatoFermaIlPiano`, `saldoNonScrittoNonRiparte`, `tempoScadutoNonEAnnullamento`, `mortePuntoPerPunto`.
 
-**Cadono senza il codice?** Ho tolto o rovinato 26 pezzi di codice, uno alla volta, e ogni volta è caduta almeno la prova giusta.
+**Dopo il critico, altre 17 prove:** `ProtezioniFotoTest` (14), due in `RicevuteFotoTest` (`gratuitaInterrottaCostaZero`,
+`avvioTuttoONiente`), una in `SharedCooldownTest` per le chat. In più nuovi controlli dentro prove che c'erano già.
+
+**Cadono senza il codice?** Questa è la tabella del primo giro, coi pezzi principali. Il giro completo è in «Dopo il primo critico».
 
 | Pezzo tolto | Cade |
 |---|---|
@@ -85,7 +155,7 @@ OpenRouter sono **quelli veri dell'engine**, con le connessioni portate su un se
 | Guardia del tetto giornaliero | `chatEFotoUltimaRichiesta` |
 | Veto dopo la prenotazione, rilascio, segno della partenza | `annulloFraRiservaEInvio` |
 | Controllo del saldo già scritto, del modello fisico | `saldoRipetutoUnConsumo` |
-| Consumo nella transazione del saldo | `saldoNonScrittoNonRiparte` |
+| Consumo nella transazione del saldo | `contoApertoSiChiudeDaVivo`. Prima non cadeva niente: il critico aveva ragione |
 | Limiti del Profilo anche scaduti, gratuito dal listino e non dal nome, niente zeri | `prezziIncompletiMaiGratis` |
 | Regola della chiave senza fatturazione | `quattroStatiGeminiECambioChiave` |
 | Revisione della scelta, selezione persa | `cambioAncheTornatoFermaIlPiano` |
@@ -103,11 +173,11 @@ insieme al codice, e le prove al contrario qui sopra sono il loro controllo.
 
 ## Verifica
 
-Fatta su `efd74b63`, con gli XML svuotati e `--rerun --no-build-cache`.
+Rifatta su `2dc0e6dd`, dopo le correzioni, con gli XML svuotati e `--rerun --no-build-cache`.
 
 | Controllo | Esito |
 |---|---|
-| `testDebugUnitTest` dei tre moduli | **2.805 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.707, `:feature-assistant` 911. Sono le 2.781 di prima più 24. È passata anche la prova instabile del ritaglio |
+| `testDebugUnitTest` dei tre moduli | **2.822 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.724, `:feature-assistant` 911. Sono le 2.805 del primo giro più 17. È passata anche la prova instabile del ritaglio |
 | `lintDebug` dei tre moduli | `:app` 0 errori. 2 in `:core-assistant` e 5 in `:feature-assistant`: sono i **7 già noti**, che un altro agente sta correggendo su `fix/prova-ritaglio`. **Nei file di questo ramo nessun errore e nessun avviso** |
 | `:app:assembleDebug`, `:app:verificaMetodiDexDebug` | Riusciti. Il metodo più grande di PampAI è 12.272 unità su 20.000 |
 | `git diff --check`, `engine`, `17.json` | Puliti e invariati |
@@ -121,13 +191,15 @@ Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su t
 2. **L'ultimo veto si chiede due volte**, prima e dopo la prenotazione, e non dentro la guardia giornaliera. Dentro avrebbe letto
    impostazioni e chiavi tenendo fermo il tetto di tutte le chat. Ricevuta viva, consenso, limiti del Profilo e prenotazione
    stanno invece nella stessa transazione.
+   La revoca la decide il segno della partenza, all'ultimo istante.
 3. **Chiave Gemini dichiarata senza fatturazione:** `image_no_model` col motivo «La chiave scelta non ha la fatturazione». Il brief
    dava la frase e non il codice. Ho seguito P-33.
 4. **Chiave da verificare, catalogo assente o in attesa:** `not_ready`, perché fra poco potrebbe andare. Con «Solo modelli
    gratuiti» vince sempre `image_free_only`.
 5. **Stessa chiave tolta e rimessa:** se nel mezzo nessuno guarda, il piano resta valido. È la stessa chiave, quindi stesso conto
    e stesso prezzo. Usare l'ora di verifica avrebbe fermato modifiche buone a ogni verifica periodica.
-6. **Attesa dopo un limite:** vale la regola della chat, anche senza un 429 se il servizio dice che le richieste sono finite.
+6. **Attesa dopo un limite:** vale la regola della chat, anche senza un 429 se il servizio dice che le richieste sono finite. Al
+   massimo 24 ore, per le foto e per le chat.
 7. **Stima dopo l'invio:** foto più token d'ingresso. Il testo d'uscita non si somma, perché nei token d'uscita c'è già la foto.
    Prima dell'invio si mostra il prezzo arrotondato al centesimo per eccesso, 0,04 USD.
 8. **`ProfiliFotoR38` non contiene i lati in pixel e le proporzioni:** non li ho verificati e non li ho inventati.
@@ -138,14 +210,23 @@ Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su t
 - Ordine: `modelli.piano()` → `put(accepted)` → `put(scheduled)` → `modelli.controlla(piano)` → `put(editing)` → `invio.invia()`.
   Con la R39 `controlla` va in `prepare`.
 - `capabilities` è sincrona e `ModelliFoto.stato()` no: va chiamata fuori dal filo principale.
-- `RicevuteFoto.riconcilia(ledger, budgets::ownsExecution)` va richiamata dopo una lettura fallita, altrimenti le foto restano
-  ferme fino al riavvio.
+- **Rinnovo del catalogo (C4), il punto di aggancio.** `ModelliFoto` non va in rete. Quando il no viene solo dal catalogo (manca,
+  aspetta, o uno zero ha più di un giorno), `StatoFoto.daRinnovare` dice cosa rinnovare: servizio e `forza`. La tappa 3 lo legge dopo
+  `stato()` e chiama `AiKeyVerifier.refreshIfStale(servizio, force = forza)`, uno alla volta e fuori dalla risposta all'app.
+  `forza` è vera solo se la data salvata è nel futuro, perché l'engine la crederebbe fresca. Senza questo, in un processo vivo da più
+  di un giorno le foto gratuite restano ferme.
+- Dopo una lettura fallita non serve richiamare niente: `stato()` ci riprova da sola. `put(accepted)` però lancia finché nessuno
+  chiede lo stato, quindi `stato()`, `piano()` o `controlla()` vanno sempre prima.
+- Un piano si usa una volta. Se `invia` si ferma, anche prima della rete, la modifica è chiusa: non si richiama con lo stesso piano.
+- Il ponte R38 consegna il risultato anche se il deposito lo segna rilasciato: chi revoca deve fermarlo.
 - `RegoleFoto`: `cominciaRevoca` prima di salvare il no, `finisciRevoca` dopo la pulizia, `revocheDaFinire` all'avvio.
 - `AssistModelApprovalDao.deleteFor` di Notes cancella anche i sì delle foto (`service` che comincia per `foto/`): va messo il
   filtro, come nell'elenco delle impostazioni.
-- `FotoDaInviare.conSelezione` va preso da `call.maskMode`, non dalla presenza dei byte della maschera.
-- **Senza rete** il segno della partenza si scrive lo stesso, perché l'engine lo chiede prima di aprire la connessione. Risulta
-  «Addebito da verificare» e occupa un posto del giorno, come già succede alle chat. Conviene guardare la rete prima di `editing`.
+- `FotoDaInviare.conSelezione` va preso da `call.maskMode`, non dalla presenza dei byte della maschera. Coi byte e senza
+  selezione dichiarata `invia` rifiuta.
+- **Senza rete (N1, obbligatorio).** Il segno della partenza si scrive lo stesso, perché l'engine lo chiede prima di aprire la
+  connessione: risulta «Addebito da verificare» e occupa un posto del giorno. La rete si guarda prima di `editing`. È nel brief, con
+  la prova `senzaReteNessunaModificaParte`.
 - Il prezzo va ricontrollato prima dell'invio pagato del § 10.
 
 ## Dove attaccare per primi
@@ -155,6 +236,7 @@ Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su t
 2. **La finestra fra l'ultimo veto e il primo byte.** Lì la ricevuta e il consenso si ricontrollano, la scelta del modello no:
    un cambio in quei millisecondi spende col modello accettato.
 3. **Il saldo che non si scrive.** Se il database fallisce dopo una risposta buona, la foto pagata si perde. Il conto resta aperto e
-   diventa `incerto` al riavvio.
-4. **Le ammissioni chiuse dopo una lettura fallita.** Se la tappa 3 dimentica di riconciliare, le foto restano ferme.
+   diventa `incerto` alla prossima domanda sullo stato.
+4. **La riconciliazione a processo vivo.** Gira mentre un altro invio può essere in corso: deve leggere prima i conti aperti e
+   chiedere dopo chi è vivo. Al contrario chiuderebbe un invio appena nato.
 5. **La regola prudente sui limiti del Profilo.** Anche un limite scaduto blocca le foto, e l'utente deve toglierlo.
