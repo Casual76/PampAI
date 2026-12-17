@@ -541,15 +541,22 @@ Base `713bd88c`. PampAI aveva `POST_NOTIFICATIONS` nel manifest e lo controllava
 rispondendo, al ritorno una riga in chat chiede se avvisare. Un no vale per sempre. Una riga nelle impostazioni permette di
 accendere le notifiche dopo. Niente richiesta nell'accoglienza.
 
+**Decisione di Alessio (17 dicembre 2026): «Si fa sentire, se sei via da un po'».** La risposta suona o vibra se arriva almeno 20
+secondi dopo che si è usciti. Prima resta silenziosa.
+
+Questa sezione descrive il codice dopo la revisione in `revisioni/F6d-verifica-permesso-opus.md`.
+
 ### I testi
 
 | Dove | Testo |
 | --- | --- |
 | In chat, in fondo all'ultimo turno. Nella chat nuova, fra il saluto e le recenti | «Vuoi che ti avvisi quando ho finito?», tasti «Sì, avvisami» e «No» |
-| Impostazioni, pagina dei permessi, «Dati e funzioni del telefono» | «Notifiche», con «Spente · Per avvisarti quando Aria ha risposto o aspetta una conferma.» oppure «Attive · …» |
+| Impostazioni, pagina dei permessi, «Dati e funzioni del telefono» | «Notifiche», con «Spente · Per le risposte di Aria, le conferme e i promemoria.» oppure «Attive · …» |
 | La stessa riga con «Notifiche delle risposte» spenta | «Attive · Gli avvisi delle risposte sono spenti. Per riaccenderli, chiedilo ad Aria.» |
+| La stessa riga con il solo canale «Risposte di Aria» spento | «Attive · Gli avvisi delle risposte sono spenti nelle impostazioni di Android.» |
 | Il tasto della riga | «Consenti», o «Apri le impostazioni» se il dialogo di Android non può comparire |
 | «Accessi speciali», prima «Notifiche e musica» | «Notifiche delle altre app e musica» |
+| Canale nuovo in Android | «Risposte di Aria», «Quando Aria ha risposto o si è fermata. Suona solo se sei via da un po'.» |
 
 ### Com'è fatto
 
@@ -557,26 +564,49 @@ accendere le notifiche dopo. Niente richiesta nell'accoglienza.
   Il solo pop-up non conta. Una rotazione si riconosce da `isChangingConfigurations`. Un foglio aperto da PampAI (file,
   foto, fotocamera, scanner) si riconosce perché passa da `startActivityForResult`. Un permesso chiesto da Aria si riconosce da
   `pendingPermissionId`. I dialoghi dei permessi e il pop-up di norma lasciano PampAI visibile, quindi `onStop` non arriva.
-- **La riga.** `AlertsOffer` la tiene in memoria e la mostra solo con le notifiche spente, «Notifiche delle risposte» accesa e
-  nessuna risposta già data. Si conta dopo 600 ms a schermo. Da lì resta nella sua chat e nel suo turno, come il consiglio del
-  modello. Cambiando chat finisce, e può tornare una volta sola, alla prossima uscita.
-- **«Sì».** Apre il dialogo di Android. Dopo un rifiuto, o se Android risponde no in meno di mezzo secondo senza mostrare niente, si
-  va alle impostazioni delle notifiche di PampAI. Con il permesso dato la riga sparisce, la notifica di avanzamento si
-  rimanda subito e quelle delle risposte arrivano: il permesso si rilegge a ogni avviso.
+- **La riga.** `AlertsOffer` la tiene in memoria e la mostra solo con gli avvisi spenti, «Notifiche delle risposte» accesa e
+  nessuna risposta già data. Si conta dopo 600 ms con la pagina davanti e la metà della riga sopra il campo. Vista, resta fino alla
+  prossima uscita con una risposta in corso. Poi può tornare una volta sola.
+- **«Sì» e «Consenti».** Aprono il dialogo di Android. «Già negato» non si riconosce più dal tempo. Si confronta
+  `shouldShowRequestPermissionRationale` prima e dopo: se cambia è un rifiuto vero, il primo o il secondo, e si salva. Se è falso
+  prima e dopo non c'è stato né un sì né un rifiuto, e si aprono le impostazioni delle notifiche di PampAI. Se è vero prima e dopo, il
+  dialogo si è visto ed è stato chiuso: non succede altro, e la riga resta. Con un rifiuto già salvato si va subito alle impostazioni.
 - **«No» e il rifiuto di Android.** Restano nel DataStore (`alerts_answer`), con il numero di volte in cui la riga si è vista
-  (`alerts_offers`). Chiudere il dialogo senza scegliere non è un no: la riga resta.
-- **Le impostazioni.** Lo stato si rilegge da Android a ogni ritorno e guarda anche il canale degli avvisi di Aria.
+  (`alerts_offers`). Chiudere il dialogo senza scegliere non è mai un no.
+- **L'avanzamento.** Si rimanda a ogni ritorno nella chat e a ogni uscita con una risposta in corso. Così ricompare anche se le
+  notifiche si accendono dalle impostazioni e si va subito a Home. Non serve più ricordare se si sono «appena accese».
+- **Il suono.** Le risposte e gli errori («Aria si è fermata», «La domanda non è partita») stanno sul canale nuovo
+  `aria_risposte`, di importanza normale. L'avanzamento resta su `aria`, basso e muto. I 20 secondi si contano da quando PampAI non è più
+  visibile, con `elapsedRealtime`. Dopo un suono le altre risposte restano mute per 30 secondi. Chi aveva spento «Aria» in Android trova spento anche il
+  canale nuovo. Promemoria, conferme e trascrizioni non cambiano.
+- **Le impostazioni.** Lo stato si rilegge da Android a ogni ritorno. La riga e la proposta in chat guardano il canale delle
+  risposte, o «Aria» finché quello nuovo non è nato.
+
+### Dopo il critico
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | La volta si conta nella riga, quando è davvero a schermo. | `readTextDoesNotMove` (cambiata), `queuedQuestionDoesNotCount`, `briefReturnDoesNotCount`, `rowBehindFieldDoesNotCount` |
+| R2 | Niente soglia di tempo: se nessuno ha scelto si aprono le impostazioni. | `silentRefusalAlwaysOpensSettings` (a 700 ms non si apriva niente), `silentRefusalOpensSettings` |
+| R3 | Solo un rifiuto vero è un no. | `closedDialogIsNeverNo` |
+| R4 | L'avanzamento si rimanda anche all'uscita. | `leavingRenewsProgress` |
+| R7 | Una frase sola per risposte, conferme e promemoria. Con il solo canale delle risposte spento la riga non dice «Spente». | Le prove di `AlertsPermissionRowTest` che leggono il testo, `blockedRepliesChannelIsTold` |
+| R8 | Il suono dopo 20 secondi. Codice nuovo: prima non c'era niente da far cadere. | `ReplySoundTest` (11 prove), `runtimeTellsWhoMaySound`, cadute togliendo il codice |
+| R9 | Restano protette il canale spento, i dati non pronti, un foglio che ne apre un altro, la rotazione sotto il dialogo, la chat chiusa subito dopo il «No» e il secondo rifiuto. | `blockedRepliesChannelIsTold`, `unreadyDataDoesNothing`, `secondPickerDoesNotEither`, `rotationUnderDialogKeepsRefusal`, `noSurvivesClosingChat`, `secondRefusalIsRefusalToo`: cadono togliendo la protezione |
+
+**Tolto:** il legame fra riga e chat (`Row.page`, `opened()`, la raccolta nel ViewModel), la soglia di mezzo secondo, il flusso con lo
+stato del permesso, il valore di `refresh()` e il conto in `ChatRoute`. Con il legame è cambiata una cosa: la riga non finisce più
+cambiando chat. Segue l'utente fino alla prossima uscita, sempre come una volta sola. In cambio, dopo due uscite non c'è più
+nemmeno se la chat è rimasta la stessa.
+
+**Restano così:** R5, la seconda richiesta di permesso che Android rifiuta mentre ce n'è già una aperta (succedeva già col microfono), e
+R6, Home premuto dal selettore dei file, che non conta come uscita.
 
 ### Prove
 
-Quarantotto prove nuove. Prima di questo lavoro le classi non esistevano, quindi «rosse prima» è stato controllato togliendo il
-codice. Con le funzioni svuotate ne cadono 38 su 47. Togliendo invece i soli controlli cadono anche altre 7:
-`permissionAlreadyGivenNeverOffers`, `anyAnswerIsForever`, `permissionArrivesOnce`, `allowedOrSwitchedOffShowsNothing`,
-`rowStaysUnderItsTurn`, `homeWithoutRepliesDoesNot`, `rotationDoesNot`. La quarantottesima,
-`permissionInProgressDoesNot`, è arrivata dopo (`40d05d6`) e cade togliendo il suo controllo.
-
-Due non sono cadute in nessuna controprova. `dialogOnTopDoesNot` fissa il comportamento di Android: con un dialogo sopra,
-`onStop` non arriva. `popupNeverAsks` controlla che il codice del pop-up non usi la richiesta.
+Le 48 prove della prima versione sono diventate 69. Nella prima versione, con le funzioni svuotate ne cadevano 38 su 47, e altre 8
+togliendo i soli controlli. Due non sono mai cadute: `dialogOnTopDoesNot`, che fissa un comportamento di Android (con un dialogo sopra
+`onStop` non arriva), e `popupNeverAsks`, che controlla che il codice del pop-up non usi la richiesta.
 
 | Richiesta | Prove |
 | --- | --- |
@@ -586,9 +616,12 @@ Due non sono cadute in nessuna controprova. `dialogOnTopDoesNot` fissa il compor
 | Rotazione, dialoghi, foglio dei file | `rotationDoesNot`, `dialogOnTopDoesNot`, `permissionInProgressDoesNot`, `filePickerDoesNotThenHomeDoes` |
 | Schermo bloccato e pop-up | `lockedScreenHidesItUntilUnlock`, `popupNeverAsks` |
 | «No» dopo il riavvio | `noSurvivesRestart` (DataStore vero), `noIsTheLastWord` |
-| Rifiuto di Android | `androidRefusalIsNeverAskedAgain`, `silentRefusalOpensAndroidSettings`, `refusalLeadsToAndroidSettings` |
+| Rifiuto di Android | `androidRefusalIsNeverAskedAgain`, `secondRefusalIsRefusalToo`, `silentRefusalAlwaysOpensSettings`, `refusalLeadsToAndroidSettings` |
 | Permesso durante una risposta | `permissionDuringReplyDelivers`, `yesAsksAndroidAndRowGoes` |
 | Impostazioni al ritorno da Android | `rowFollowsAndroidOnReturn` |
+| 19 e 21 secondi | `nineteenSecondsIsSilent`, `twentyOneSecondsSounds`, `onlyReturningResetsTheCount` |
+| Due risposte vicine | `closeRepliesSoundOnce`, `silentReplyKeepsTheSound` |
+| Canale vecchio spento, aggiornamento, avanzamento muto | `blockedOldChannelStaysRespected`, `updateKeepsOldChannel`, `laterBlockOnlyMutesProgress`, `progressIsAlwaysMuted` |
 | Il testo che si legge, il campo, 200 %, tablet, TalkBack | `readTextDoesNotMove`, `bottomReaderSeesRowAboveField`, `largeTextKeepsButtonsWhole`, `tabletKeepsReadingColumn`, `talkBackReadsQuestionAndButtons` |
 
 In `permissionDuringReplyDelivers` la notifica della risposta arrivava già prima, perché il permesso si rilegge a ogni avviso. È
@@ -601,8 +634,10 @@ nuovo il ritorno immediato di quella di avanzamento, ed è quello che fa cadere 
 - Aprire un link o un'altra app da PampAI conta come uscita. Conta anche spegnere lo schermo: la riga aspetta lo sblocco.
 - Se Android chiude l'app prima del ritorno, la riga non compare. Può nascere all'uscita successiva.
 - Uscire da PampAI mentre è aperto un foglio (per esempio dalla scelta dei file) non conta.
-- Se Android apre un dialogo e il rifiuto arriva in meno di mezzo secondo senza cambiare altro, PampAI lo legge come «già negato»
-  e apre le impostazioni. Con un dito è improbabile.
+- Se Android non ha mai negato e il primo dialogo si chiude con Indietro, si aprono le impostazioni delle notifiche. Dall'app quel caso è
+  uguale a un «già negato» senza dialogo, e così «Sì» fa sempre qualcosa. Non si salva nessun no.
+- Le risposte a una domanda del pop-up restano mute: il pop-up può essere ancora a schermo.
+- Se PampAI si chiude e riparte senza essere mai aperta, le risposte restano mute.
 - Uscita e ritorno sono provati in due pezzi: `MainActivity` vera con il runtime finto, e la pagina della chat vera con l'uscita
   data a mano. Il dialogo di Android è finto in tutte le prove.
 
@@ -612,27 +647,35 @@ nuovo il ritorno immediato di quella di avanzamento, ed è quello che fa cadere 
 2. «Sì, avvisami», poi consenti: la riga sparisce e l'avanzamento compare nella tendina. Esci: arriva «Aria ha risposto».
 3. Da capo, ma nega nel dialogo. Esci e torna con un'altra risposta in corso: niente riga. In impostazioni c'è «Apri le impostazioni».
 4. Ruota, apri la scelta dei file e il pop-up mentre Aria risponde: la riga non compare.
-5. Ignora la riga e cambia chat: torna una volta alla prossima uscita, poi basta.
+5. Ignora la riga: torna una volta alla prossima uscita, poi basta. Se risali in una chat lunga e non la vedi, non si consuma.
 6. Accendi e spegni le notifiche da Android: la riga «Notifiche» cambia al ritorno.
 7. La stessa riga in verticale, a schermo diviso e con il testo al massimo.
+8. Esci con una risposta che dura più di 20 secondi: si sente. Con una più breve no. Due risposte vicine: un suono solo.
+9. Nelle impostazioni di Android ci sono «Aria» e «Risposte di Aria». Spegni solo il secondo: la riga in PampAI lo dice.
+10. Chiudi il dialogo con Indietro, e poi ruota il tablet con il dialogo aperto: «Sì» e «Consenti» aprono sempre qualcosa.
 
 ### Verifica
 
-Lotto `pampai-6d-avvisi-finale`, 17 dicembre 2026, sul codice di `40d05d6` prima del rebase su `ca54c33`, che cambia solo
-documenti. Stesso comando del giro 4, sei task con `--rerun` e due worker. PASS in 827 s dopo 629 s di coda. XML svuotati prima
-del lotto e numero di `testcase` controllato in ogni file.
+Prima versione: lotto `pampai-6d-avvisi-finale`, 2.721 prove verdi.
+
+Dopo il critico: lotto `pampai-6d-g5-finale2` su `be905e8`, 17 dicembre 2026, con dentro anche il giro 5. Stesso comando del giro 4, sei
+task con `--rerun` e due worker. PASS in 487 s. XML svuotati prima e numero di `testcase` controllato in ogni file.
 
 | Modulo | XML | Prove | Fallite | Errori | Saltate |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| core-assistant | 188 | 1.652 | 0 | 0 | 0 |
-| feature-assistant | 117 | 885 | 0 | 0 | 0 |
-| app | 25 | 184 | 0 | 0 | 0 |
-| **Totale** | **330** | **2.721** | **0** | **0** | **0** |
+| core-assistant | 189 | 1.677 | 0 | 0 | 0 |
+| feature-assistant | 117 | 903 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.767** | **0** | **0** | **0** |
 
-`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 4. `assembleDebug` e `verificaMetodiDexDebug` superati, con
-massimi di 11.529/20.000 unità per PampAI e 28.949/60.000 nell'APK. In `src/main` 406 righe aggiunte e 14 tolte. Manifest,
-schema Room, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo misura 33 caratteri. Niente
-è stato visto su un dispositivo.
+Il lotto precedente, sullo stesso codice, aveva una prova rossa: `cropDialogCancelConfirmWorksInModalRoot` di `CropOnlyTest`, scaduta dopo
+10 secondi di attesa. Riguarda il ritaglio delle foto, che questo lavoro non tocca, e la macchina era molto carica. Da sola è passata
+tre volte su tre, e poi nella suite completa. Resta una prova che può scadere sotto carico.
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 5. `assembleDebug` e `verificaMetodiDexDebug` superati, con massimi
+di 11.529/20.000 e 28.949/60.000. In `src/main` la prima versione aggiungeva 406 righe e ne toglieva 14. Le correzioni al permesso ne aggiungono 78 e ne
+tolgono 84, il suono ne aggiunge 60 e ne toglie 16. Manifest, schema Room, `engine`, prompt e `strictToolExecution` non sono
+toccati. Niente è stato visto su un dispositivo.
 
 ## Correzioni giro 5
 
