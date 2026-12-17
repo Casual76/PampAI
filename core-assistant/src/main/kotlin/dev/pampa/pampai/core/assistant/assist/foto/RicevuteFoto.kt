@@ -129,7 +129,7 @@ class RicevuteFoto internal constructor(
         if (ricevuta != null && ricevuta.dispatchAtMillis == null) {
           ledger.releaseIfReserved(riga.attemptId, riga.executionId, MAI_PARTITA)
         } else {
-          ledger.settle(riga.attemptId, ObservedSettlement(riga.attemptId, "MAY_HAVE_DISPATCHED", null, null, INTERROTTA))
+          ledger.settle(riga.attemptId, ObservedSettlement(riga.attemptId, "MAY_HAVE_DISPATCHED", null, null, "INTERRUPTED"))
           d.usageEvents().insert(consumoIncerto(riga, ricevuta))
         }
       }
@@ -167,7 +167,7 @@ class RicevuteFoto internal constructor(
     /** L'id della prenotazione nel registro: `foto/<chiave della ricevuta>`, sempre lo stesso per la stessa modifica. */
     const val PREFISSO = "foto/"
     const val CONSUMO = "IMAGE_EDIT"
-    internal const val INTERROTTA = "INTERRUPTED"
+    internal const val INTERROTTA = "interrotta"
     private const val MAI_PARTITA = "RECOVERED_NOT_DISPATCHED"
     private val CHIUSE = setOf(AiAssistImageEdit.StateDone, AiAssistImageEdit.StateFailed)
 

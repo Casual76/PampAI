@@ -1,8 +1,12 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import androidx.room.withTransaction
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.RateLimitInfo
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
+import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import dev.pampa.pampai.core.assistant.durable.*
 import java.util.UUID
 import javax.inject.Inject
@@ -29,6 +33,22 @@ sealed interface BudgetExecutionResult<out T> {
   data class Yielded(val reason: String, val eligibleAt: Long?) : BudgetExecutionResult<Nothing>
   data class StorageFailure(val attemptId: String) : BudgetExecutionResult<Nothing>
 }
+
+/**
+ * F12.pampai.27a · Una modifica di foto da inviare **una volta sola**: di quale ricevuta, con quale modello e con quale
+ * revisione del consenso. Nessun contenuto.
+ */
+internal class PhotoDispatch(
+  val receiptKey: String,
+  val provider: ProviderId,
+  /** L'ID canonico, quello del catalogo. */
+  val model: String,
+  val consentRevision: Long,
+  /** L'ultimo no di chi ha fatto il piano (scelta, chiave, gratuita'), o null. Si chiede prima e dopo la prenotazione. */
+  val veto: suspend () -> String?,
+  /** La riga dei consumi di un invio partito o forse partito. */
+  val usage: (settlement: ProviderSettlement, durationMillis: Long) -> UsageEventEntity,
+)
 
 /** App-owned lifecycle around every transport. No content, credentials or profile rows are stored. */
 @Singleton
@@ -258,6 +278,136 @@ class RuntimeBudgetCoordinator private constructor(
     }
   }
 
+  /**
+   * F12.pampai.27a · La via delle foto per le altre app: **una prenotazione, un trasporto, un saldo**.
+   *
+   * - L'id nel registro e' `foto/<chiave della ricevuta>`, quindi la stessa ricevuta non si prenota due volte, nemmeno dopo
+   *   un riavvio o un annullamento: un invio dubbio non riparte mai.
+   * - La quota e' `foto/<servizio>/<modello>`: un 429 ferma quel modello per le foto, non le chat e non gli altri modelli.
+   *   Il tetto giornaliero (AI-06) e' quello di tutti, una richiesta per invio.
+   * - Subito prima del primo byte si scrive nella ricevuta l'ora della partenza. Se non si scrive non si parte.
+   * - Saldo, attesa e riga dei consumi stanno in una sola transazione. Nel registro il denaro resta ignoto.
+   */
+  internal suspend fun <T> photo(photo: PhotoDispatch, block: suspend () -> T): T {
+    val id = "$process/foto/${UUID.randomUUID()}"
+    val lane = PhotoLane(id, photo)
+    try {
+      lock.withLock { ledger.setForeground(id, true); active.add(id) }
+      return withContext(ProviderExecutionContext(id, "image_edit", lane) + ProviderTransportStart(lane::onDispatch)) { block() }
+    } catch (e: ProviderAdmissionDenied) {
+      stop.value = RuntimeBudgetStop(id, e.reason, false)
+      throw e
+    } catch (e: ProviderObserverFailure) {
+      stop.value = RuntimeBudgetStop(id, "OBSERVER_STORAGE_FAILURE", true)
+      throw e
+    } finally {
+      withContext(NonCancellable) { lock.withLock { ledger.setForeground(id, false); active.remove(id) } }
+    }
+  }
+
+  /** Quanto manca prima che [model] possa modificare un'altra foto; null se puo' adesso. */
+  internal suspend fun photoWait(provider: ProviderId, model: String): Long? =
+    (ledger.quotaEligibility(photoQuota(provider, model)) - clock()).takeIf { it > 0 }
+
+  /**
+   * I limiti globali salvati nel Profilo, anche scaduti o non ancora cominciati. Chiedono un massimo di token che per una
+   * foto nessuno garantisce. Non contano il tetto giornaliero e i limiti dei soli aggiornamenti automatici.
+   */
+  internal suspend fun profileCaps(): List<BudgetCap> = db.durable().caps().filter { !it.backgroundOnly && it.id != USER_DAILY_CAP_ID }
+
+  private inner class PhotoLane(val id: String, val photo: PhotoDispatch) : ProviderAttemptLifecycle {
+    private val attemptId = RicevuteFoto.idTentativo(photo.receiptKey)
+    private val quotaKey = photoQuota(photo.provider, photo.model)
+    /** L'unico invio fisico ammesso, dopo la prenotazione. */
+    @Volatile private var admitted: ProviderAttempt? = null
+    private var startedAt = 0L
+
+    override suspend fun beforeAttempt(attempt: ProviderAttempt) {
+      val wire = attempt.dispatch
+      if (admitted != null) throw ProviderAdmissionDenied("DUPLICATE_ATTEMPT")
+      if (attempt.kind != ProviderAttemptKind.IMAGE_EDIT || wire.provider != photo.provider || wire.model != photo.model ||
+        attempt.modelCandidates != listOf(photo.model) || attempt.toolCount != 0 || attempt.webSearch || attempt.documents) {
+        throw ProviderAdmissionDenied("MODEL_NOT_ALLOWED")
+      }
+      photo.veto()?.let { throw ProviderAdmissionDenied(it) }
+      var reserved = false
+      try {
+        // La ricevuta e la prenotazione nella stessa transazione: una revoca viene tutta prima o tutta dopo.
+        val doReserve: suspend (Long) -> Admission = { now ->
+          db.withTransaction {
+            denial()?.let { Admission(false, it) } ?: ledger.reserve(
+              AttemptReservation(attemptId, id, null, "interactive", wire.provider.name, wire.model, "image_edit", quotaKey,
+                background = false, inputTokenBound = null, outputTokenBound = null, allowUncappedForeground = true), now)
+          }
+        }
+        val guard = reserveGuard
+        val result = if (guard != null) guard(doReserve) else clock().let { beforeReserveHook?.invoke(it); doReserve(it) }
+        if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+        reserved = true
+        photo.veto()?.let { throw ProviderAdmissionDenied(it) }
+        currentCoroutineContext().ensureActive()
+        startedAt = clock()
+        admitted = attempt
+      } catch (t: Throwable) {
+        // Chi non e' ancora ammesso non riceve il saldo: la riserva, se c'e', si libera qui.
+        if (reserved || t !is ProviderAdmissionDenied) withContext(NonCancellable) {
+          ledger.releaseIfReserved(attemptId, id, when (t) {
+            is ProviderAdmissionDenied -> t.reason
+            is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
+            else -> "BEFORE_ATTEMPT_ERROR"
+          })
+        }
+        throw t
+      }
+    }
+
+    /** Dentro la transazione della prenotazione. */
+    private suspend fun denial(): String? {
+      val receipt = db.imageEdits().receipt(photo.receiptKey)
+      if (receipt == null || !receipt.accepted || receipt.state != AiAssistImageEdit.StateEditing) return "RECEIPT_CLOSED"
+      // Una partenza gia' segnata senza prenotazione non dovrebbe esistere: nel dubbio non si riparte.
+      if (receipt.dispatchAtMillis != null) return "DUPLICATE_ATTEMPT"
+      val policy = db.imageEdits().policy(receipt.packageName)
+      if (policy?.revoking == true || (policy?.consentRevision ?: 0L) != photo.consentRevision) return "CONSENT_REVOKED"
+      return if (profileCaps().isEmpty()) null else PHOTO_PROFILE_CAP
+    }
+
+    /** Sul filo di rete, un attimo prima del primo byte. */
+    fun onDispatch(attempt: ProviderAttempt) {
+      if (attempt.attemptId != admitted?.attemptId) throw ProviderAdmissionDenied("DUPLICATE_ATTEMPT")
+      if (db.imageEdits().markDispatch(photo.receiptKey, photo.consentRevision, clock()) != 1) throw ProviderAdmissionDenied("CONSENT_REVOKED")
+    }
+
+    override suspend fun afterAttempt(settlement: ProviderSettlement) {
+      val now = clock()
+      val usage = settlement.usage?.takeIf { it.promptTokens >= 0 && it.completionTokens >= 0 && it.totalTokens >= 0 }
+      val tokens = usage?.let { maxOf(it.totalTokens.toLong(), it.promptTokens.toLong() + it.completionTokens) }
+      db.withTransaction {
+        val first = requireNotNull(ledger.attempt(attemptId)).settlementKey == null
+        // Uguale a quello gia' scritto: non cambia niente. Diverso: lancia.
+        ledger.settle(attemptId, ObservedSettlement(attemptId, settlement.certainty.name, tokens, null, settlement.errorType))
+        if (!first) return@withTransaction
+        photoDelay(settlement)?.let { (millis, reason) -> ledger.cooldown(quotaKey, now + millis.coerceAtMost(Long.MAX_VALUE - now), reason) }
+        if (settlement.certainty != ProviderDispatchCertainty.NOT_DISPATCHED) db.usageEvents().insert(photo.usage(settlement, now - startedAt))
+      }
+    }
+  }
+
+  /** L'attesa dopo un 429, con le regole della chat: quella detta dal servizio, o un ritardo prudente se non dice niente. */
+  private fun photoDelay(settlement: ProviderSettlement): Pair<Long, String>? {
+    val limits = settlement.rateLimit
+    val observed = listOfNotNull(settlement.retryAfterSec, limits.resetRequestsSec?.takeIf { limits.remainingRequests == 0 },
+      limits.resetTokensSec?.takeIf { limits.remainingTokens == 0 }).filter { it.isFinite() && it >= 0 }.maxOrNull()
+    return when {
+      observed != null -> (observed * 1000).toLong() to "OBSERVED_RETRY_ELIGIBILITY"
+      settlement.httpStatus == 429 || settlement.applicationStatus == 429 ->
+        kotlin.random.Random.nextLong(30_000, 60_001) to "LOCAL_BACKOFF_UNKNOWN_RESET"
+      else -> null
+    }
+  }
+
+  private fun photoQuota(provider: ProviderId, model: String) = "${RicevuteFoto.PREFISSO}${provider.id}/$model"
+
   /** Runner-facing fenced execution. Denials yield once; the runner checkpoints and schedules.
    * Background never falls back into uncapped mode. Foreground is uncapped only before global setup.
    * Lease/source vectors are checked by ledger before either admission path. */
@@ -413,4 +563,9 @@ class RuntimeBudgetCoordinator private constructor(
   }
   // Shared conservative bucket across key rotations: no secret/account identifiers persisted.
   private fun quota(provider: ProviderId) = "${provider.name}/configured-account"
+
+  internal companion object {
+    /** Il no per un limite globale salvato nel Profilo. */
+    const val PHOTO_PROFILE_CAP = "PROFILE_CAP"
+  }
 }
