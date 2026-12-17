@@ -373,7 +373,6 @@ class EmptyPageTest {
       watching.cancel()
       assertTrue(seen.any { it.live?.isBusy == true })
       assertTrue("in coda e viva insieme", seen.none { it.queued.isNotEmpty() && it.live?.isBusy == true })
-      assertTrue("pagina vuota alla partenza", seen.none { it.messages.isEmpty() && it.queued.isEmpty() && it.live == null })
     }
     val token = checkNotNull(runtime.liveTrack.value.token)
     if (recent || drawer) {

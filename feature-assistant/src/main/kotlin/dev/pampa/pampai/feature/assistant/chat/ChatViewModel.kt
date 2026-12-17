@@ -124,6 +124,8 @@ data class QueuedQuestion(
 )
 
 data class ChatUiState(
+  /** La pagina del runtime: la riconosce anche mentre una chat nuova prende il suo id. */
+  val page: PageId? = null,
   val modelSelection: ModelSelection? = null,
   val selection: ModelPickerState = ModelPickerState(),
   val conversation: Conversation? = null,
@@ -215,11 +217,9 @@ private data class ComposerInputs(
   val turn: TurnContext?,
   val temporary: Boolean,
   val busy: Boolean,
-  val queue: QueueOn,
+  /** Le domande in attesa, con la pagina a cui appartengono. */
+  val queued: Pair<PageId, List<QueuedQuestion>>,
 )
-
-/** Le domande in attesa, con la pagina a cui appartengono, e quella al lavoro: cambiano insieme. */
-private data class QueueOn(val page: PageId, val items: List<QueuedQuestion>, val running: Long?)
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
 internal const val PERSONALITY_UNDO_GONE = "Questo cambio non c'è più nella cronologia: puoi tornare a una versione dalla pagina."
@@ -396,8 +396,7 @@ class ChatViewModel @Inject constructor(
       selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
   }
 
-  private val queue = runtime.liveTrack.map { Triple(it.page, it.queued, it.token.takeIf { _ -> it.live?.isBusy == true }) }
-    .distinctUntilChanged().map { (page, items, running) -> QueueOn(page, items.map(::queued), running) }
+  private val queue = runtime.liveTrack.map { it.page to it.queued }.distinctUntilChanged().map { (page, items) -> page to items.map(::queued) }
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
@@ -607,13 +606,12 @@ class ChatViewModel @Inject constructor(
     // era della pagina resta: senza, per un attimo la pagina si crederebbe vuota e tornerebbe quella iniziale.
     val track = runtime.liveTrack.value
     val selected = track.app
-    val (queuedOn, queued, running) = inputs.queue
-    val here = conversation == null || conversation.id == selected
-    val arrived = answer.takeIf { (it.conversationId == selected || it.page?.isSame(track.page) == true) && here } ?: LiveAnswer()
-    // Appena esce dalla coda la domanda è già al lavoro, ma la bolla viva arriva da un flusso più lento: la pagina resterebbe vuota.
-    val starting = track.live?.takeIf { it.isBusy && running == track.token && !arrived.state.isBusy && here && owns(track, it) }
-    val (live, steps, story) = if (starting == null) arrived else LiveAnswer(starting)
+    val (queuedOn, queued) = inputs.queued
+    val (live, steps, story) = answer.takeIf {
+      (it.conversationId == selected || it.page?.isSame(track.page) == true) && (conversation == null || conversation.id == selected)
+    } ?: LiveAnswer()
     ChatUiState(
+      page = track.page,
       conversation = conversation,
       messages = messages,
       runs = runs.associateBy { it.messageId },

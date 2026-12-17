@@ -227,7 +227,7 @@ fun ChatRoute(
 
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
-  val scrollKey = scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null)
+  val scrollKey = remember(scrollKeys) { ChatPageKeys(scrollKeys) }.keyFor(state)
   val scroll = rememberFluidChatScroll(scrollKey)
   val listState = scroll.list
   // F12.pampai.6b3 (tappa 7, § 2.5, P-45 + P-67): seguito dell'engine (`FluidFollowBottom`) e registro `debug` (`ChatFollow`).

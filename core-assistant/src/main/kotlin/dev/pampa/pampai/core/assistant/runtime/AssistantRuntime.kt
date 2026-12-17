@@ -1070,7 +1070,8 @@ data class LiveTrack(
 
 /** Una pagina della chat. [isSame] la riconosce anche mentre la chat nuova passa dalla sua chiave all'id di Room. */
 data class PageId(val key: Long?, val bornAs: Long?) {
-  fun isSame(other: PageId): Boolean = key == other.key || bornAs != null && bornAs == other.bornAs
+  fun isSame(other: PageId): Boolean = key == other.key || bornAs != null && (bornAs == other.bornAs || bornAs == other.key) ||
+    key != null && key == other.bornAs
 }
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */

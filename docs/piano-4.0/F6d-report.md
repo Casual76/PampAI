@@ -830,3 +830,46 @@ Sono le 2.767 di prima più 6 nuove. `lintDebug` ha dato 0 errori, 42 avvisi e 1
 `verificaMetodiDexDebug` superati, con massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 18 righe aggiunte e 9 tolte, in tre
 file. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo
 aggiunto misura 27 caratteri. Niente è stato visto su un dispositivo.
+
+## La domanda che spariva sul Tab S9
+
+Rilievo 1 di `revisioni/F6d-qa-tabs9-2.md`: una domanda non partita spariva, 3 volte su 3, e solo nella R8.
+
+**Causa.** Per un attimo possono esserci due `MainActivity` nello stesso processo. La nuova fa `onStart` e scrive «davanti», poi la
+vecchia fa `onStop` e scrive «dietro». Era un solo vero/falso, e restava falso fino al primo Home e ritorno. Il registro `events`
+del Tab lo mostra alle 14:04:30: `clear-task-all`, `on_start` della nuova alle .503, `on_stop` della vecchia alle .891.
+
+**R8 non c'entra.** Il suo bytecode è giusto e la debug perde la domanda allo stesso modo. Nel collaudo la debug aveva avuto una sola
+Activity.
+
+### Quando capita
+
+| Caso | Esito di prima | Come lo so |
+| --- | --- | --- |
+| Indietro e riapertura entro mezzo secondo, con PampAI aperta da una notifica, una scorciatoia, la condivisione o un'altra app | persa | provato con `am start`. Dall'icona Indietro non chiude l'Activity: ragionato, non provato |
+| Un'altra app o un lanciatore che apre PampAI con `CLEAR_TASK` mentre è davanti | persa | provato |
+| Aggiornamento con PampAI davanti, e poi riapertura | dipende | sul Tab è successo. Sull'emulatore `install -r` seguito da una sola apertura non lo fa. Chi ha mandato il secondo avvio sul Tab non si sa |
+| Rotazione e cambio di tema | a posto | provato: Android ferma la vecchia prima di creare la nuova. `recreate()` fa la stessa strada (ragionato) |
+| Condivisione con PampAI davanti | a posto | provato: arriva in `onNewIntent` |
+
+PampAI non usa mai `CLEAR_TASK` e `singleTask` è rispettato: due Activity insieme sono un comportamento lecito di Android.
+
+### Correzione
+
+- **`OnScreen`** tiene chi è a schermo, uno per uno: chi si ferma toglie solo sé stesso. Lo usano `appInForeground`, `chatVisible` e
+  `PermissionGate.handlerAttached`, che avevano tutti lo stesso difetto. Così tornano giusti pallino, notifica di sistema, suono dopo
+  20 secondi, avviso nell'app e dialogo dei permessi. `TurnQueue` non legge nessuno di questi segni.
+- **Il recupero guarda solo la pagina.** Se la chat è a schermo il testo torna nel campo, anche se il segnale dell'app fosse sbagliato.
+- **Con l'Activity in pausa il testo aspetta** nella sua chat: un'Activity chiusa resta visibile ancora un attimo, e il suo campo sparirebbe
+  col testo dentro. Torna alla ripresa, o alla prossima apertura di quella chat.
+- **L'Activity vecchia che finisce** non chiude più la chat aperta nella nuova, non cancella la sua temporanea e non fa nascere la riga «Vuoi
+  che ti avvisi». Gli avvisi «Aria ha risposto» li prende solo un'Activity ripresa.
+
+Con i due ritocchi dello stesso collaudo:
+
+- **Pagina vuota per 76 ms** quando parte la quarta. Non erano coda e bolla viva su due flussi: nei fotogrammi del Tab sparisce anche il
+  campo. La schermata non si disegna finché una lista nuova non è in fondo, e una chat nuova teneva la sua lista solo se prima dell'id si
+  era vista la bolla viva. La quarta esce dalla coda e finisce in Room fra due fotogrammi, quindi la lista si rifaceva. Ora decide la
+  pagina del runtime (`ChatPageKeys`).
+- **Cursore in fondo** al testo che torna nel campo. Vale per ogni testo messo da fuori nella chat, anche «Modifica e rinvia». Il campo
+  dell'engine (`FluidComposerField`) prende solo la stringa e non lo permette: la chat usa la copia che il pop-up aveva già. Il pop-up resta com'era.
