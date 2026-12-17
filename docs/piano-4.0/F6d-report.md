@@ -532,3 +532,104 @@ numero di `testcase` di ogni file. Dopo il lotto cambia solo questo documento.
 `lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 3. `assembleDebug` e `verificaMetodiDexDebug` superati.
 In `src/main` 215 righe aggiunte e 72 tolte, in `src/diProva` 32 e 1. Schema Room, manifest, permessi, `engine`,
 `PromptTokenBudgetTest` e `strictToolExecution` non sono toccati. Il nome di prova più lungo aggiunto misura 36 caratteri.
+
+## Il permesso delle notifiche
+
+Base `713bd88c`. PampAI aveva `POST_NOTIFICATIONS` nel manifest e lo controllava, ma non lo chiedeva mai.
+
+**Decisione di Alessio (16 dicembre 2026): «Quando serve davvero».** La prima volta che si esce da PampAI mentre Aria sta
+rispondendo, al ritorno una riga in chat chiede se avvisare. Un no vale per sempre. Una riga nelle impostazioni permette di
+accendere le notifiche dopo. Niente richiesta nell'accoglienza.
+
+### I testi
+
+| Dove | Testo |
+| --- | --- |
+| In chat, in fondo all'ultimo turno. Nella chat nuova, fra il saluto e le recenti | «Vuoi che ti avvisi quando ho finito?», tasti «Sì, avvisami» e «No» |
+| Impostazioni, pagina dei permessi, «Dati e funzioni del telefono» | «Notifiche», con «Spente · Per avvisarti quando Aria ha risposto o aspetta una conferma.» oppure «Attive · …» |
+| La stessa riga con «Notifiche delle risposte» spenta | «Attive · Gli avvisi delle risposte sono spenti. Per riaccenderli, chiedilo ad Aria.» |
+| Il tasto della riga | «Consenti», o «Apri le impostazioni» se il dialogo di Android non può comparire |
+| «Accessi speciali», prima «Notifiche e musica» | «Notifiche delle altre app e musica» |
+
+### Com'è fatto
+
+- **L'uscita.** La decide `MainActivity.onStop`, e solo con almeno una risposta di chat in corso (`AssistantRuntime.chatAnswering`).
+  Il solo pop-up non conta. Una rotazione si riconosce da `isChangingConfigurations`. Un foglio aperto da PampAI (file,
+  foto, fotocamera, scanner) si riconosce perché passa da `startActivityForResult`. Un permesso chiesto da Aria si riconosce da
+  `pendingPermissionId`. I dialoghi dei permessi e il pop-up di norma lasciano PampAI visibile, quindi `onStop` non arriva.
+- **La riga.** `AlertsOffer` la tiene in memoria e la mostra solo con le notifiche spente, «Notifiche delle risposte» accesa e
+  nessuna risposta già data. Si conta dopo 600 ms a schermo. Da lì resta nella sua chat e nel suo turno, come il consiglio del
+  modello. Cambiando chat finisce, e può tornare una volta sola, alla prossima uscita.
+- **«Sì».** Apre il dialogo di Android. Dopo un rifiuto, o se Android risponde no in meno di mezzo secondo senza mostrare niente, si
+  va alle impostazioni delle notifiche di PampAI. Con il permesso dato la riga sparisce, la notifica di avanzamento si
+  rimanda subito e quelle delle risposte arrivano: il permesso si rilegge a ogni avviso.
+- **«No» e il rifiuto di Android.** Restano nel DataStore (`alerts_answer`), con il numero di volte in cui la riga si è vista
+  (`alerts_offers`). Chiudere il dialogo senza scegliere non è un no: la riga resta.
+- **Le impostazioni.** Lo stato si rilegge da Android a ogni ritorno e guarda anche il canale degli avvisi di Aria.
+
+### Prove
+
+Quarantotto prove nuove. Prima di questo lavoro le classi non esistevano, quindi «rosse prima» è stato controllato togliendo il
+codice. Con le funzioni svuotate ne cadono 38 su 47. Togliendo invece i soli controlli cadono anche altre 7:
+`permissionAlreadyGivenNeverOffers`, `anyAnswerIsForever`, `permissionArrivesOnce`, `allowedOrSwitchedOffShowsNothing`,
+`rowStaysUnderItsTurn`, `homeWithoutRepliesDoesNot`, `rotationDoesNot`. La quarantottesima,
+`permissionInProgressDoesNot`, è arrivata dopo (`40d05d6`) e cade togliendo il suo controllo.
+
+Due non sono cadute in nessuna controprova. `dialogOnTopDoesNot` fissa il comportamento di Android: con un dialogo sopra,
+`onStop` non arriva. `popupNeverAsks` controlla che il codice del pop-up non usi la richiesta.
+
+| Richiesta | Prove |
+| --- | --- |
+| Uscita con una risposta in corso e ritorno | `homeDuringReplyOffers`, `leavingWithoutPermissionOffers`, `rowAfterReturnWithFinishedReply`, `rowWhileStillAnswering` |
+| Senza risposte in corso | `homeWithoutRepliesDoesNot`, `onlyChatRepliesCountAsAnswering` |
+| Permesso già dato, «Notifiche delle risposte» spenta | `permissionAlreadyGivenNeverOffers`, `repliesSwitchedOffNeverOffer`, `allowedOrSwitchedOffShowsNothing` |
+| Rotazione, dialoghi, foglio dei file | `rotationDoesNot`, `dialogOnTopDoesNot`, `permissionInProgressDoesNot`, `filePickerDoesNotThenHomeDoes` |
+| Schermo bloccato e pop-up | `lockedScreenHidesItUntilUnlock`, `popupNeverAsks` |
+| «No» dopo il riavvio | `noSurvivesRestart` (DataStore vero), `noIsTheLastWord` |
+| Rifiuto di Android | `androidRefusalIsNeverAskedAgain`, `silentRefusalOpensAndroidSettings`, `refusalLeadsToAndroidSettings` |
+| Permesso durante una risposta | `permissionDuringReplyDelivers`, `yesAsksAndroidAndRowGoes` |
+| Impostazioni al ritorno da Android | `rowFollowsAndroidOnReturn` |
+| Il testo che si legge, il campo, 200 %, tablet, TalkBack | `readTextDoesNotMove`, `bottomReaderSeesRowAboveField`, `largeTextKeepsButtonsWhole`, `tabletKeepsReadingColumn`, `talkBackReadsQuestionAndButtons` |
+
+In `permissionDuringReplyDelivers` la notifica della risposta arrivava già prima, perché il permesso si rilegge a ogni avviso. È
+nuovo il ritorno immediato di quella di avanzamento, ed è quello che fa cadere la prova.
+
+### Limiti
+
+- Chi è fermo in fondo a una chat più alta dello schermo vede il testo salire dell'altezza della riga al ritorno: la pagina segue il fondo.
+  Chi legge più su non vede spostarsi niente, ma trova la riga solo scendendo.
+- Aprire un link o un'altra app da PampAI conta come uscita. Conta anche spegnere lo schermo: la riga aspetta lo sblocco.
+- Se Android chiude l'app prima del ritorno, la riga non compare. Può nascere all'uscita successiva.
+- Uscire da PampAI mentre è aperto un foglio (per esempio dalla scelta dei file) non conta.
+- Se Android apre un dialogo e il rifiuto arriva in meno di mezzo secondo senza cambiare altro, PampAI lo legge come «già negato»
+  e apre le impostazioni. Con un dito è improbabile.
+- Uscita e ritorno sono provati in due pezzi: `MainActivity` vera con il runtime finto, e la pagina della chat vera con l'uscita
+  data a mano. Il dialogo di Android è finto in tutte le prove.
+
+### Da guardare sul Tab S9
+
+1. Notifiche spente e mai chieste. Fai una domanda lunga (`lentissimo`), premi Home e torna: la riga c'è, sopra il campo.
+2. «Sì, avvisami», poi consenti: la riga sparisce e l'avanzamento compare nella tendina. Esci: arriva «Aria ha risposto».
+3. Da capo, ma nega nel dialogo. Esci e torna con un'altra risposta in corso: niente riga. In impostazioni c'è «Apri le impostazioni».
+4. Ruota, apri la scelta dei file e il pop-up mentre Aria risponde: la riga non compare.
+5. Ignora la riga e cambia chat: torna una volta alla prossima uscita, poi basta.
+6. Accendi e spegni le notifiche da Android: la riga «Notifiche» cambia al ritorno.
+7. La stessa riga in verticale, a schermo diviso e con il testo al massimo.
+
+### Verifica
+
+Lotto `pampai-6d-avvisi-finale`, 17 dicembre 2026, sul codice di `40d05d6` prima del rebase su `ca54c33`, che cambia solo
+documenti. Stesso comando del giro 4, sei task con `--rerun` e due worker. PASS in 827 s dopo 629 s di coda. XML svuotati prima
+del lotto e numero di `testcase` controllato in ogni file.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 188 | 1.652 | 0 | 0 | 0 |
+| feature-assistant | 117 | 885 | 0 | 0 | 0 |
+| app | 25 | 184 | 0 | 0 | 0 |
+| **Totale** | **330** | **2.721** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 4. `assembleDebug` e `verificaMetodiDexDebug` superati, con
+massimi di 11.529/20.000 unità per PampAI e 28.949/60.000 nell'APK. In `src/main` 406 righe aggiunte e 14 tolte. Manifest,
+schema Room, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo misura 33 caratteri. Niente
+è stato visto su un dispositivo.
