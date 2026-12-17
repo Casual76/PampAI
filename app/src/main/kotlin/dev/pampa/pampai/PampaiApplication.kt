@@ -133,9 +133,10 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       dataStartup.ensureStarted()
       dataStartup.state.first { it.usable }
       launch(kotlinx.coroutines.Dispatchers.IO) {
-        dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWorker.start(this@PampaiApplication, assistHosting)
+        val hosting = built("ospite delle altre app") { assistHosting } ?: return@launch
+        dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWorker.start(this@PampaiApplication, hosting)
       }
-      researchScheduler.get().start(applicationScope)
+      built("pianificatore degli aggiornamenti") { researchScheduler.get() }?.start(applicationScope)
       // F12.pampai.4b: la pulizia delle copie dei file delle chat, una volta al giorno anche a app chiusa.
       runCatching { dev.pampa.pampai.core.assistant.assist.files.AssistFileCleanupWorker.schedule(this@PampaiApplication) }
       // F12.pampai.6b2 (§ 2.5): i file delle chat condivise piu' vecchi di un'ora, all'avvio e con il lavoro un'ora dopo.
@@ -174,6 +175,10 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
       }
     }
   }
+
+  /** Un pezzo dell'avvio che non si costruisce non chiude l'app: resta il tipo dell'errore, e chi lo chiede dopo riprova a costruirlo. */
+  private fun <T : Any> built(name: String, build: () -> T): T? =
+    runCatching(build).onFailure { Log.w(TAG, "$name non disponibile: ${it.javaClass.simpleName}") }.getOrNull()
 
   private companion object {
     const val TAG = "PampAI"
