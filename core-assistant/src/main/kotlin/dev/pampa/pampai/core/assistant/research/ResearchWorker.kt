@@ -33,6 +33,7 @@ class ResearchWorker(
       scheduler.get().execute(area, generation)
       Result.success()
     } catch (cancel: kotlinx.coroutines.CancellationException) { throw cancel }
+    catch (_: ResearchSettingsUnreadable) { Result.retry() } // Nothing started: WorkManager waits longer each time, the area is not suspended.
     catch (_: Exception) {
       // Storage can itself be unavailable. Never retry an unknown dispatch through WorkManager.
       try { scheduler.get().recordFailure(area) } catch (_: Exception) { }

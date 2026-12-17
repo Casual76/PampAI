@@ -14,7 +14,7 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
-private val Context.researchPlans by preferencesDataStore("aria_research_plans")
+internal val Context.researchPlans by preferencesDataStore("aria_research_plans")
 @Serializable data class AreaReadPlan(val area: String, val revision: String = UUID.randomUUID().toString(),
   val reads: List<ResearchRead>, val provider: String, val model: String, val effort: String? = null,
   val helperProvider: String? = null, val helperModel: String? = null, val profilingConsent: Boolean = false, val maxRecords: Int = 100) {
