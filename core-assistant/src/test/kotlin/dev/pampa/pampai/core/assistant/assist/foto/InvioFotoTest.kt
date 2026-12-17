@@ -37,6 +37,7 @@ import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.percorso
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.rifiutata
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
+import dev.pampa.pampai.core.assistant.durable.Admission
 import dev.pampa.pampai.core.assistant.durable.BudgetCap
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.durable.ObservedSettlement
@@ -343,6 +344,12 @@ class InvioFotoTest {
     assertEquals(2, kit.arrivate.size)
     assertEquals(AiAssistError.LimitReached, rifiutata { p.invio.invia(troppa, foto()) }.code)
     assertNull(kit.conto(troppa))
+    assertEquals(2, kit.arrivate.size)
+
+    // La prenotazione passa dalla guardia che rinnova il giorno e tiene fermo il tetto mentre cambia.
+    p.tetto.setDailyRequestCap(null)
+    p.budgets.setReserveGuard { Admission(false, "CAP_EXCEEDED") }
+    assertEquals(AiAssistError.LimitReached, rifiutata { p.invio.invia(troppa, foto()) }.code)
     assertEquals(2, kit.arrivate.size)
   }
 
