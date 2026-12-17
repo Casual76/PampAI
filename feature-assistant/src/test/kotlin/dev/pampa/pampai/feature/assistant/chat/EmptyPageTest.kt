@@ -485,9 +485,9 @@ class EmptyPageTest {
     block(vm, tick)
   }
 
-  private suspend fun savedChat(repo: ConversationsRepository): Long {
+  private suspend fun savedChat(repo: ConversationsRepository, attachments: List<PendingAttachment> = emptyList()): Long {
     val id = repo.createConversation("Già aperta", 1)
-    val previous = repo.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, emptyList(), 2)
+    val previous = repo.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, attachments, 2)
     repo.complete(previous.assistantId, "Fatto", emptyList())
     return id
   }
@@ -559,6 +559,7 @@ class EmptyPageTest {
         val id = repo.createConversation(text, 3)
         runtime.preparingConversation(id, token)
         val turn = repo.startTurn(id, Anchor.Continue, text, AskMode.TEXT, emptyList(), 4)
+        runtime.questionSaved(token)
         vm.cancel()
         runtime.setActiveConversation(id, Surface.APP, token)
         repo.cancel(turn.assistantId, null)
@@ -572,6 +573,159 @@ class EmptyPageTest {
       } else assertEquals(text, fieldText())
       assertEquals(if (saving) 1 else 0, repo.observeConversations().first().size)
     }
+  }
+
+  @Test fun editStoppedBeforeSaveStaysEdit() = returnedEdit("prima")
+  @Test fun editStoppedWhileThinkingStaysEdit() = returnedEdit("pensa")
+  @Test fun failedEditStaysEdit() = returnedEdit("fallita")
+
+  /** Una modifica che non arriva in fondo torna nel campo come modifica: rimandata, è ancora una versione con la sua foto. */
+  @Suppress("INVISIBLE_REFERENCE")
+  private fun returnedEdit(moment: String) = withRuntime { runtime, repo, db ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
+    val id = savedChat(repo, listOf(photo))
+    var thinking: kotlinx.coroutines.CompletableDeferred<Unit>? = kotlinx.coroutines.CompletableDeferred()
+    val engine = realEngine(context, db, repo, runtime) { thinking?.run { complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+    fun serve() = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+      val turn = checkNotNull(runtime.takePendingRequest())
+      runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
+    }
+    savedPage(runtime, repo, id) { vm, tick ->
+      val asked = vm.state.value.messages.first()
+      assertTrue(vm.editAndResend(asked, "Prima corretta"))
+      tick(5)
+      when (moment) {
+        "prima" -> vm.cancel()
+        "pensa" -> {
+          val serving = serve()
+          rule.waitUntil(10_000) { tick(1); thinking?.isCompleted == true }
+          vm.cancel()
+          rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+        }
+        else -> failPreflight(runtime)
+      }
+      rule.waitUntil(5_000) { tick(1); vm.state.value.messages.map { it.text } == listOf("Prima", "Fatto") }
+      tick(20)
+      assertEquals("Prima corretta", fieldText())
+      rule.onNodeWithText("Modifico il messaggio").assertExists()
+      thinking = null
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
+      val serving = serve()
+      rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+      val messages = repo.observeMessages(id).first()
+      assertEquals(listOf("Prima corretta", "Risposta di prova."), messages.map { it.text })
+      assertEquals(2, messages.first().version?.count)
+      assertEquals(1, messages.first().attachments.size)
+      tick(20)
+      assertEquals("", fieldText())
+      rule.onNodeWithText("Modifico il messaggio").assertDoesNotExist()
+    }
+  }
+
+  @Test fun handoffKeepsUnsentQuestion() = handoffAfterFailure(away = true)
+  @Test fun handoffKeepsReturnedQuestion() = handoffAfterFailure(away = false)
+
+  /**
+   * «Continua in PampAI» verso una chat con una domanda non partita: nel campo ci sono tutte e due, con le loro foto. Con
+   * la chat già aperta la domanda è tornata nel campo un attimo prima, quando l'app è tornata davanti.
+   */
+  private fun handoffAfterFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    fun photo(name: String) = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", name, byteArrayOf(1, 2))
+    savedPage(runtime, repo, id) { vm, tick ->
+      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), forceWebSearch = true))
+      if (away) vm.newConversation()
+      tick(5)
+      failPreflight(runtime)
+      if (!away) tick(20)
+      val draft = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Bozza del pop-up", listOf(photo("due.jpg")), null)
+      assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(draft), id))
+      rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+      tick(20)
+      assertEquals("Prima richiesta\n\nBozza del pop-up", fieldText())
+      assertEquals(listOf("uno.jpg", "due.jpg"), vm.state.value.attachments.map { it.name })
+      assertTrue(vm.webSearchNext.value)
+    }
+  }
+
+  /** Cambiando chat prima che il campo la prenda, la modifica non passa alla chat nuova. */
+  @Test fun returnedEditStaysInItsChat() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    runtime.selectConversation(id)
+    val vm = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo).vm
+    fun stopEdit() {
+      runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(1)))
+      vm.cancel()
+    }
+    stopEdit()
+    vm.newConversation()
+    assertNull(vm.takeDraftEdit())
+    vm.open(id)
+    stopEdit()
+    assertEquals(ComposerState.Edit(id, 1), vm.takeDraftEdit())
+    assertNull(vm.takeDraftEdit())
+  }
+
+  /** Se nel campo c'è già un'altra modifica, il testo che torna si aggiunge e la modifica resta quella. */
+  @Test fun returnedEditNeverSwapsTarget() {
+    val composer = ComposerState()
+    composer.fill("Prima corretta", edit = ComposerState.Edit(7, 1))
+    composer.fill("Altra corretta", edit = ComposerState.Edit(7, 3))
+    assertEquals(ComposerState.Edit(7, 1), composer.editing)
+    assertEquals("Prima corretta\n\nAltra corretta", composer.text)
+  }
+
+  @Test fun pluginReturnsInSavedChat() = pluginReturns(true)
+  @Test fun pluginReturnsInNewChat() = pluginReturns(false)
+
+  private fun pluginReturns(saved: Boolean) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    savedPage(runtime, repo, if (saved) savedChat(repo) else null) { vm, tick ->
+      vm.plugin.value = "PRODUTTIVITA"
+      assertTrue(vm.send("Prima richiesta"))
+      val key = checkNotNull(runtime.liveTrack.value.pageKey)
+      vm.newConversation()
+      tick(5)
+      failPreflight(runtime)
+      tick(5)
+      assertNull(vm.plugin.value)
+      vm.open(key)
+      tick(20)
+      assertEquals("Prima richiesta", fieldText())
+      assertEquals("PRODUTTIVITA", vm.plugin.value)
+    }
+  }
+
+  /** L'id arriva dal motore mentre la pagina si aggiorna per altro: la bolla viva e quella in coda restano. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun newIdKeepsLiveAndQueue() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    runtime.selectConversation(null)
+    val fixture = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo)
+    val vm = fixture.vm
+    val seen = java.util.concurrent.CopyOnWriteArrayList<ChatUiState>()
+    val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { vm.state.collect { seen += it } }
+    val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+    repeat(2) { runtime.submit(AssistantRequest(null, "Domanda $it", AskMode.TEXT)) }
+    val token = checkNotNull(runtime.takePendingRequest()).token
+    looper.idleFor(java.time.Duration.ofSeconds(1))
+    assertEquals(1, vm.state.value.queued.size)
+    assertTrue(vm.state.value.live != null)
+    seen.clear()
+    // Fuori dal thread principale, come il motore: la pagina si ricalcola per le impostazioni con la traccia già nuova.
+    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+      fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = !fixture.aiSettings.value.enabled)
+      runtime.setActiveConversation(44, Surface.APP, token)
+    }
+    looper.idleFor(java.time.Duration.ofSeconds(1))
+    watching.cancel()
+    assertTrue(seen.isNotEmpty())
+    assertEquals("bolla viva persa, su ${seen.size}", 0, seen.count { it.live == null })
+    assertEquals("bolla in coda persa, su ${seen.size}", 0, seen.count { it.queued.size != 1 })
   }
 
   @Test fun failedRowRestoresTextAndAttachment() {

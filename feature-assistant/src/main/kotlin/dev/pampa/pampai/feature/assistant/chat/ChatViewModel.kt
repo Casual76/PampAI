@@ -1264,8 +1264,6 @@ class ChatViewModel @Inject constructor(
     draft.failure?.takeIf { key > 0 }?.let {
       notices.tryEmit("La domanda non è partita ed è tornata nel campo. " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true))
     }
-    // Nella stessa chat può esserne fallita più d'una.
-    recoverUnsent(runtime.liveTrack.value)
   }
 
   /** Toglie una domanda dalla coda e la rimette nel campo, per correggerla o per non mandarla. */
@@ -1274,6 +1272,10 @@ class ChatViewModel @Inject constructor(
   }
 
   private fun backToField(questions: List<QueuedQuestion>) {
+    // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
+    draftEdit = draftEdit ?: questions.firstNotNullOfOrNull { question ->
+      (question.request?.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(question.conversationId), it.replacing) }
+    }
     draft.value = (listOfNotNull(draft.value) + questions.map { it.text }).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
     pendingAttachments.value = (questions.flatMap { it.attachments } + pendingAttachments.value).take(MAX_ATTACHMENTS)
     if (questions.any { it.deep }) deepNext.value = true
@@ -1639,8 +1641,10 @@ class ChatViewModel @Inject constructor(
   /** Claim only the explicit destination. No submit, queue flush or voice action here. */
   fun acceptHandoff(token: String, target: Long?): Boolean {
     val value = dev.pampa.pampai.feature.assistant.session.DraftHandoffs.consume(token, target) ?: return false
-    if (target == null) newConversation() else { open(target); clearComposer() }
-    pendingAttachments.value = value.attachments
+    // Cambiando chat [open] svuota il campo prima di aprire. Dopo non si tocca, e nemmeno se la chat è già questa: una sua
+    // domanda non partita può essere appena tornata lì.
+    if (target == null) newConversation() else open(target)
+    pendingAttachments.value = pendingAttachments.value + value.attachments
     handoffDraft.value = value.text
     value.policy?.let { policy ->
       handoffPolicy = target to policy
@@ -1666,6 +1670,7 @@ class ChatViewModel @Inject constructor(
     savedStateHandle[KEY_COMPOSER_EPOCH] = composerEpoch.value
     pendingAttachments.value = emptyList()
     draft.value = null
+    draftEdit = null
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
@@ -1738,13 +1743,13 @@ class ChatViewModel @Inject constructor(
       temporaryNext.value = false
       dropTemporary(keep)
     }
+    // Prima di aprire: il recupero di una domanda non partita rimette il suo plugin.
+    if (switching || conversationId > 0) plugin.value = null
     runtime.selectConversation(conversationId)
     if (conversationId < 0) {
-      if (switching) plugin.value = null
       recoverUnsent(runtime.liveTrack.value)
       return
     }
-    plugin.value = null
     val epoch = composerEpoch.value
     viewModelScope.launch {
       val chosen = conversations.conversation(conversationId)?.plugin
@@ -1884,6 +1889,10 @@ class ChatViewModel @Inject constructor(
    * consuma la chat, che lo aggiunge a quello che c'e' gia' scritto invece di sostituirlo.
    */
   val draft = MutableStateFlow<String?>(null)
+
+  /** La domanda che [draft] corregge, se torna da una modifica non partita. Il campo la prende insieme al testo. */
+  private var draftEdit: ComposerState.Edit? = null
+  internal fun takeDraftEdit(): ComposerState.Edit? = draftEdit.also { draftEdit = null }
 
   /**
    * Modifica e rinvia: una versione nuova della domanda, sorella di quella di prima, con un ramo
