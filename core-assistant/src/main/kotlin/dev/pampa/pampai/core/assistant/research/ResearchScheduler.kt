@@ -36,7 +36,9 @@ interface ResearchWorkQueue {
     observer = scope.launch {
       // This application has one default process and no remote runtime service. Coordinator excludes
       // every marker bearing this live process identity; reservations are deliberately untouched.
-      budgets.recoverAbandonedForeground(budgets.abandonedForeground().toSet())
+      try { budgets.recoverAbandonedForeground(budgets.abandonedForeground().toSet()) } catch (e: CancellationException) { throw e } catch (_: Exception) {
+        // A failed cleanup must not close the app: hasForeground() removes what is left.
+      }
       combine(setup.areas, setup.plans, setup.caps, foundation.grantsFlow, foundation.exclusionsFlow) { _, _, _, _, _ -> Unit }
         .collect { try { reconcile() } catch (e: CancellationException) { throw e } catch (_: Exception) {
           // The next policy emission/startup retries local reconciliation, never source/model dispatch.

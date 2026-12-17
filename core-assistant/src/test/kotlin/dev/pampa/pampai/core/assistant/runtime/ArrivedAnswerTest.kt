@@ -2,6 +2,7 @@ package dev.pampa.pampai.core.assistant.runtime
 
 import android.content.Context
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -154,6 +155,38 @@ class ArrivedAnswerTest {
       assertFalse(name, budgets.hasForeground())
       assertEquals(name, 0, db.durable().foregroundCount())
     }
+  }
+
+  /** A1: all'avvio due lavori puliscono le stesse righe. Quella gia' tolta dall'altro non e' un errore. */
+  @Test fun recoveryIgnoresRowsAlreadyGone() = runBlocking {
+    val ledger = BudgetLedger(db)
+    ledger.setForeground("processo-morto/uno", true)
+    val seen = budgets.abandonedForeground().toSet()
+    assertFalse(budgets.hasForeground())
+    ledger.setForeground("processo-morto/due", true)
+    budgets.recoverAbandonedForeground(seen + "processo-morto/due")
+    assertEquals(0, db.durable().foregroundCount())
+  }
+
+  /** A1, l'altra strada: una chat che sta finendo non si trova mai fra le abbandonate. */
+  @Test fun endingChatNeverLooksAbandoned() = runBlocking {
+    val started = CompletableDeferred<Unit>()
+    val finish = CompletableDeferred<Unit>()
+    val chat = launch(Dispatchers.Default) { budgets.foreground(null) { started.complete(Unit); finish.await() } }
+    started.await()
+    // Chi legge ha gia' il suo turno ma aspetta Room. Intanto la chat finisce.
+    val taken = CompletableDeferred<Unit>()
+    val free = CompletableDeferred<Unit>()
+    val busy = launch(Dispatchers.IO) { db.withTransaction { taken.complete(Unit); free.await() } }
+    taken.await()
+    val seen = async(Dispatchers.Default) { budgets.abandonedForeground() }
+    delay(200)
+    finish.complete(Unit)
+    delay(200)
+    free.complete(Unit)
+    assertEquals(emptyList<String>(), seen.await())
+    joinAll(chat, busy)
+    assertEquals(0, db.durable().foregroundCount())
   }
 
   /** La descrizione di una foto per una chat e' una risposta pagata come le altre. */

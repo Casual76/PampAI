@@ -128,21 +128,22 @@ class RuntimeBudgetCoordinator private constructor(
   private suspend fun removed(id: String): Boolean =
     try { ledger.setForeground(id, false); true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
 
-  /** Fine di un'esecuzione. Un errore qui non prende il posto di quello che e' successo: la riga rimasta la toglie [hasForeground]. */
+  /**
+   * Fine di un'esecuzione. Un errore qui non prende il posto di quello che e' successo: la riga rimasta la toglie [hasForeground].
+   * L'ID e la riga vanno via insieme, sotto [lock]: chi guarda non trova fra le abbandonate una che sta finendo.
+   */
   private suspend fun end(id: String) = withContext(NonCancellable) {
-    active.remove(id)
-    try { lock.withLock { ledger.setForeground(id, false) } } catch (_: Exception) { }
+    try { lock.withLock { active.remove(id); ledger.setForeground(id, false) } } catch (_: Exception) { }
   }
 
   suspend fun abandonedForeground(): List<String> = lock.withLock { ledger.foregroundExecutions().filter { it !in active } }
   /** Mette in pari le ricevute delle foto. Non tocca le esecuzioni **vive**; una finita senza conto la chiude, anche se e' nata qui. */
   internal suspend fun reconcilePhotos(receipts: RicevuteFoto) = receipts.riconcilia(ledger) { it in active }
 
-  /** Explicit process-restart reconciliation. Never ends work owned by this live process. */
+  /** Explicit process-restart reconciliation. Never ends work owned by this live process; a row [hasForeground] already removed is fine. */
   suspend fun recoverAbandonedForeground(ids: Set<String>) = lock.withLock {
-    val abandoned = ledger.foregroundExecutions().filter { it !in active }.toSet()
-    require(ids.all { it in abandoned })
-    ids.forEach { ledger.setForeground(it, false) }
+    require(ids.none { it in active })
+    ledger.foregroundExecutions().filter { it in ids }.forEach { ledger.setForeground(it, false) }
   }
 
   suspend fun <T> foreground(policy: ModelPolicy?, purpose: String = "chat", block: suspend () -> T): T {

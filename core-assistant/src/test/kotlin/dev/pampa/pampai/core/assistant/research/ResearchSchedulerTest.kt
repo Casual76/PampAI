@@ -98,6 +98,21 @@ class ResearchSchedulerTest {
       coVerify(exactly = 0) { runner.admitBackground(any(), any(), any()) }
     } finally { scope.cancel() }
   }
+  /** F12.pampai.27a (A1): la pulizia dell'avvio che non riesce non chiude l'app e non ferma il pianificatore. */
+  @Test fun failedStartupCleanupNeverEscapes() = runBlocking {
+    enabled()
+    BudgetLedger(db).setForeground("older-process/request", true)
+    db.openHelper.writableDatabase.execSQL(
+      "CREATE TRIGGER guasto BEFORE DELETE ON aria_foreground BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    val escaped = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + CoroutineExceptionHandler { _, e -> escaped += e })
+    try {
+      scheduler.start(scope)
+      withTimeoutOrNull(5000) { store.statuses.first { rows -> rows.any { it.area == area && it.state == ScheduleState.ENQUEUED } } }
+      assertEquals(emptyList<Throwable>(), escaped.toList())
+      assertEquals(ScheduleState.ENQUEUED, store.get(area)!!.state)
+    } finally { scope.cancel() }
+  }
   @Test fun persistedCadenceAndConstraintsArePassedToQueueAndReopened() = runBlocking {
     enabled(); scheduler.reconcile()
     val queued = queue.enqueued.single()
