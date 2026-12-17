@@ -242,8 +242,10 @@ porta solo il codice. Il motivo si legge in `assist_scope.imageEdit.reason` (§ 
    rilanciare la cancellazione reale. Incertezza o errore di registrazione non autorizzano un nuovo invio.
 5. Con risposta o invio possibile, anche se la consegna fallisce, `kind=IMAGE_EDIT`, `callerApp` verificata,
    servizio e modello validati, data, durata, token e limiti disponibili, `conversationId=null`, errore per
-   categoria. `usage.costUsd` finito e non negativo prevale anche su Gemini. Altrimenti zero solo se gratuito
-   provato, stima separata o NULL e «Costo non noto». Per un invio dubbio «Addebito da verificare».
+   categoria. `usage.costUsd` credibile e **maggiore di zero** prevale anche su Gemini. Uno zero detto dal
+   servizio è certo **solo se il modello è provato gratuito**, perché con la chiave propria di un fornitore
+   l'addebito arriva da un'altra parte. Altrimenti stima separata o NULL e «Costo non noto». Per un invio
+   dubbio «Addebito da verificare».
    Mai convertire una stima in saldo certo del registro. Azzerare i consumi non azzera tetti o ricevute.
    Tradurre in `AiAssistException` solo codici sicuri. Blocco del servizio → `image_refused`, testo solo o
    dati illeggibili → `image_no_result`, 401 → `not_ready`, 429 → `limit_reached` con attesa se nota,
@@ -356,7 +358,7 @@ Prove rosse prima del comportamento che proteggono. Ogni tappa si verifica sulla
 elenchi sono i nuovi metodi `@Test`. Un proprietario per volta per schema, manifest, grafo, conti e navigazione.
 I conteggi escludono suite esistenti, prove dell'engine e passi manuali.
 
-### Consegna 1 · Tappe 1–3, 41 prove, capacità non pubblica
+### Consegna 1 · Tappe 1–3, 42 prove, capacità non pubblica
 
 **1 · Room e ricevute, 8 prove.** File del § 6, `C/assist/foto/RicevuteFoto.kt` e `RegoleFoto.kt`.
 Seminare conversazioni con rami, allegati, ricordi, chiave finta, dati e saldo Notes, G2, dettatura e consumi.
@@ -375,7 +377,7 @@ condiviso, 401, rifiuto, testo solo, annullamento e caduta tra prenotazione, seg
 `erroriESaldoSenzaTesti`, `atteseSeparatePerModelloEChat`, `chatEFotoUltimaRichiesta`, `annulloFraRiservaEInvio`,
 `saldoRipetutoUnConsumo`, `invioDubbioNonRiparte`.
 
-**3 · Ospite vero sul banco, 24 prove.** `C/assist/foto/OspiteFoto.kt`, `ModificaFotoPampai.kt`,
+**3 · Ospite vero sul banco, 25 prove.** `C/assist/foto/OspiteFoto.kt`, `ModificaFotoPampai.kt`,
 `LavoroFoto.kt`, `ConfermeFoto.kt`, `ApprovazioniFoto.kt`, `PampaiAssistHosting.kt`, filtri Notes del § 4 e
 ripieghi del § 8. Collegare l'editor alla funzione della tappa 2 con presentatore finto, Room, orologio virtuale
 e lavoro controllabile. Verificare l'ordine con sorgente che scade a 60 s, cambio di giorno in coda, letture,
@@ -387,11 +389,17 @@ Provare anche perdita di `all()`, pulizia fisica, attesa dietro l'altra app e ri
 `limiteGlobaleBloccaLeFoto`, `motivoFatturazioneNelloScope`, `tettoFinitoInCodaNonRisultaSpeso`,
 `attesaDelServizioNonRisultaSpesa`, `cambioModelloPrimaDiEditing`, `mascheraIlleggibileZeroInvii`,
 `mascheraSoloGalleryEOrigine`, `ritaglioERicomposizionePampai`, `codaESorgenteFerma`, `quotaFinitaOLavoroTardivo`,
-`riavvioNeiPuntiDiSpesa`, `morteFraIndiceERicevuta`, `revocaIncompletaAlRiavvio`, `indiceIlleggibileNonSvuotaIFile`.
+`riavvioNeiPuntiDiSpesa`, `morteFraIndiceERicevuta`, `revocaIncompletaAlRiavvio`, `indiceIlleggibileNonSvuotaIFile`,
+`senzaReteNessunaModificaParte`.
+
+**Obbligatorio, dal primo critico (N1).** Senza rete nessuna ricevuta passa a `editing` e nessun posto del giorno si
+perde. L'engine segna la partenza prima di aprire la connessione, quindi la rete si guarda prima di `put(editing)`.
+Se il nome del servizio non si risolve o la connessione è rifiutata, all'engine si può chiedere l'esito «mai partita».
+La tappa 3 fa anche partire il rinnovo del catalogo quando `StatoFoto.daRinnovare` lo chiede (`F27a-report.md`).
 
 **Taglio.** Percorso completo sul banco, senza capacità pubblica né tasti inattivi. Nessun invio vero.
 
-### Consegna 2 · Tappe 4–5, 18 prove, esperienza completa su servizi finti
+### Consegna 2 · Tappe 4–5, 19 prove, esperienza completa su servizi finti
 
 **4 · Fogli e avvisi, 11 prove.** `A/assist/AssistGateActivity.kt`, `ConfermaFotoActivity.kt`, `AvvisiFoto.kt`,
 `AssistHostSource.kt`, `A/PampaiApplication.kt`, manifest e `C/assist/AssistRevocationCoordinator.kt`.
@@ -408,14 +416,18 @@ può autorizzare. Un accesso non valido non modifica l'attesa legittima. Riprova
 `indirizzoDiAltraAppRifiutato`, `aprireNonAutorizzaLaSpesa`, `rafficaEOrigineChiedonoIlSi`, `siPuntualeNonSalvaH4`,
 `revocaDuranteOgniFase`.
 
-**5 · Impostazioni e consumi, 7 prove.** File del § 2, `F/settings/AssistantSettingsViewModel.kt`,
+**5 · Impostazioni e consumi, 8 prove.** File del § 2, `F/settings/AssistantSettingsViewModel.kt`,
 `ModelliFoto.kt`, `F/usage/UsageAmounts.kt`, `feature-assistant/src/main/res/values/strings.xml:81–90`.
 Componenti Fluid, ricerca, larghezza tablet, temi chiaro e scuro, testo al 200% e accessibilità.
 Completare `billing_detail` che oggi parla solo di trascrizione. Verificare anche la scelta al riavvio,
 revoca del singolo H4, pulizia periodica di Notes e avvisi contemporanei alle chat.
 `modelloUnicoSceltoAMano`, `fatturazioneAllaSceltaEAvviso429`, `tettoFotoEStatiDiBlocco`,
 `siH4PersistenteSeparatoDaNotes`, `consumiPerAppSenzaZeriFalsi`, `treChatSessioneEFotoIndipendenti`,
-`telefonoTabletETestoGrande`.
+`telefonoTabletETestoGrande`, `consumoDiAriaSenzaZeriFalsi`.
+
+**Dal primo critico (N9).** Anche lo strumento «consumo» di Aria (`C/tools/aria/AriaExtraTools.kt:117–118`) somma i costi
+ignoti come zero e risponde «0 (piani gratuiti o prezzi non noti)». Deve dire quanti consumi hanno un costo ignoto o da
+verificare, senza contarli come zero.
 
 **Taglio.** Tutto collegato sul banco. Nessuna esposizione in distribuzione prima della verifica finale.
 
