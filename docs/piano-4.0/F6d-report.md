@@ -1044,3 +1044,125 @@ nelle due varianti, massimi 11.529/20.000 e 28.949/60.000. Schema Room, manifest
 - Di una chat temporanea, lasciata la pagina, non resta niente: nemmeno la bolla.
 - `ChatShareTest.shareSendsTheWholeChatReadOnly` è caduta una volta nella prima suite completa («una cartella sola», ne ha trovate due) ed è
   passata nelle cinque esecuzioni dopo. Il secondo tocco arriva quando il primo file è già pronto. Né la prova né «Condividi» sono toccati qui.
+
+## Dopo la verifica 8
+
+Rilievi e note di `revisioni/F6d-verifica8-opus.md`. Il disegno della bolla resta com'è.
+
+### Cosa cambia
+
+- **Le domande riprese con la X le tiene il runtime** (`TurnQueue.held`), legate alla loro chat come le bolle. Prima le teneva solo la
+  schermata.
+  - **Rilievo 2.** Una chat cancellata, tutte cancellate, o una temporanea lasciata: le sue domande riprese se ne vanno con lei. Niente può
+    rimetterle come bolla.
+  - **Nota 4b.** Se la chat prende l'id, la domanda ripresa la segue, come le bolle e le domande in coda.
+  - La chat di una domanda ripresa è protetta dalla pulizia delle chat di soli comandi, finché la domanda è nel campo.
+- **Rilievo 1. Una strada sola per uscire dal campo** (`ChatViewModel.leaveField`):
+  - all'invio escono solo le domande riprese che il testo mandato contiene intere;
+  - un suggerimento non manda le loro foto, che restano nel vassoio;
+  - una domanda cambiata a mano porta con sé le sue foto;
+  - prima che «Modifica» riscriva il campo (`ComposerState.startEditing`), quello che veniva da una bolla torna bolla, foto comprese.
+
+  Ho cercato gli altri punti che toccano il campo:
+  - «Condividi», il pop-up e il suggerimento con Aria al lavoro aggiungono testo in fondo;
+  - un link incollato si aggiunge sulla stessa riga, e da lì la domanda conta come cambiata;
+  - il tasto che toglie la modifica svuota il campo solo se contiene ancora il messaggio di prima, che è già nella chat.
+- **Rilievo 3.** Una domanda a voce rifiutata da Android resta come bolla nella sua chat, nuova o salvata. Nel pop-up e con «Rigenera»
+  l'errore torna a vedersi com'era su `0b926d06`: `427eaea7` l'aveva nascosto anche lì.
+- **Nota 4a, fatta in un altro modo.** Le domande riprese si salvano insieme al campo (`SavedStateHandle`). Se Android distrugge
+  l'Activity, la domanda torna bolla; quando Android la ricrea, la riprende nel campo con le sue foto. Mentre l'Activity non c'è, la domanda è
+  al sicuro nella sua chat, anche se poi l'Activity non torna più. Saltare la bolla solo per l'Activity che tornerà avrebbe voluto sapere
+  «finisce davvero» proprio nel momento in cui `onCleared` arriva prima della pagina.
+- **Nota 4f.** La riga «Non inviata» ha lo stesso menu delle altre righe (pressione lunga, tasto «…», TalkBack) con solo «Elimina», e la
+  stessa conferma: «Eliminare la domanda?». Toglie solo la domanda che la riga mostra: se nella stessa chat ce n'è un'altra, la riga mostra
+  quella. Le righe in coda e le chat salvate restano come sono.
+- **Nota 4g.** `onCleared` guarda se c'è un'altra pagina della chat viva (`AssistantRuntime.pageAlive`), anche se un dialogo la copre.
+  La temporanea aperta lì non si cancella.
+- **Note 4c, 4d e 4e** restano come sono:
+  - con la X durante una modifica, la domanda si accoda al testo della modifica;
+  - dopo la X il cursore sta all'inizio;
+  - una bolla in una chat salvata non si vede dal cassetto.
+
+### Righe
+
+In `src/main`, rispetto a `4dfd87c3`: **+140 −49**, di codice **+60**. Rispetto a `0b926d06`, l'intera F6d: +385 −291.
+
+| Punto | Righe nette, circa |
+| --- | ---: |
+| Rilievo 1: invio, suggerimento con foto, «Modifica» | 22 |
+| Rilievo 2: le riprese nel runtime (con la 4b) | 20 |
+| Rilievo 3: la voce rifiutata | 2 |
+| Nota 4a | 6 |
+| Nota 4f: «Elimina» sulla riga, con la conferma condivisa | 22 |
+| Nota 4g | 4 |
+
+### Prove
+
+`TakenBackTest` raccoglie le prove del critico. Restano le sue sette rosse:
+- le due `crossThenDelete…`;
+- `crossThenSuggestionThenLeave`;
+- `crossThenEditLastMessage`;
+- le due `spokenRefused…`;
+- la 4b, ora `crossBeforeIdFollowsItsChat`.
+
+Aggiungo `suggestionLeavesPhotos`, `editReturnsPhotosToo`, `recreatedActivityHasItOnce`, `coveredNewPageKeepsItsTemporaryChat`. Nel runtime ci
+sono `forgottenChatTakesHeldQuestions`, `deletedRowTakesOneQuestion`, `refusedWithoutBubbleShowsError` e `temporaryHeldQuestionEndsToo`. Nella
+pagina c'è `unsentRowHasDelete`.
+
+Le prove del critico, sul codice di adesso, prima di cambiarle: 11 su 12 verdi. Restava `fuzzDelete`, seme 28: X, poi «elimina» sulla chat della
+domanda, poi «Nuova chat». Il gioco cercava ancora quella domanda, che adesso per scelta se ne va con la chat. Nella versione tenuta, cancellare
+una chat smette di seguire anche le sue domande riprese. In più ci sono quattro mosse: un suggerimento, «Modifica» col campo pieno, l'Activity
+ricreata da Android, «Elimina» su una riga. Sono 120 sequenze a semi fissi: 1001–1040 su una pagina, 5001–5040 con due Activity, 1–40 con le
+cancellazioni.
+
+Ho tolto le protezioni a gruppi, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| Le foto restano col suggerimento; la ripresa dopo la ricreazione; `pageAlive`; la 4b; «Elimina» solo quella | `suggestionLeavesPhotos`, `recreatedActivityHasItOnce`, `coveredNewPageKeepsItsTemporaryChat`, `crossBeforeIdFollowsItsChat`, `deletedRowTakesOneQuestion`, i tre giochi |
+| Le foto tornano con la bolla; escono solo le domande mandate; la chat dimenticata se le porta via; la voce resta bolla | `editReturnsPhotosToo`, `crossThenSuggestionThenLeave`, `crossThenDelete…`, `forgottenChatTakesHeldQuestions`, `spokenRefused…`, `refusedWithoutBubbleShowsError`, i tre giochi |
+| «Modifica» rimette la bolla; la chat è protetta finché la domanda è nel campo | `crossThenEditLastMessage`, `editReturnsPhotosToo`, `inFlightUtilityChatProtectedFromCleanup`, i tre giochi |
+| La temporanea lasciata con la domanda nel campo | `temporaryHeldQuestionEndsToo`, aggiunta dopo: prima nessuna prova la vedeva da sola |
+
+**App vera**, R8 `45347653`, emulatore Android 17:
+
+| Caso della verifica 8 | Esito |
+| --- | --- |
+| 4 · X, poi «Elimina» la chat, poi «Nuova chat» | 3/3: niente riga, conferma «Eliminare la conversazione?» |
+| 5 · X, poi «Elimina tutto» | 3/3: cassetto vuoto |
+| 6 · X in una chat nuova, poi un suggerimento, poi «Nuova chat» | 3/3: il suggerimento parte, la domanda resta nel campo e poi torna bolla nella chat nata col suggerimento |
+| 7 · X, poi «Modifica», poi un'altra chat | 3/3: bolla subito, e ancora lì al ritorno |
+| 4f · «Elimina» su una riga «Non inviata» | 3/3: menu con solo «Elimina», conferma «Eliminare la domanda?», le chat salvate restano |
+| Rientri: icona, «Nuova chat», «Condividi», avviso di un'altra chat | 3/3 ciascuno |
+
+Due «avviso» li ho rifatti: la lettura dello schermo arrivava a metà del cambio di pagina, e la bolla era già nella sua chat. La nota 4a
+sull'emulatore non l'ho provata: lì le Opzioni sviluppatore sono spente e non le ho accese. `settings put global always_finish_activities`
+non basta, l'Activity non si distruggeva. La copre `recreatedActivityHasItOnce`.
+
+### Verifica
+
+Lotto `pampai-6d-otto-finale` su `45347653`, 17 dicembre 2026, con `--rerun`. Dopo cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.693 | 0 | 0 | 0 |
+| feature-assistant | 119 | 949 | 0 | 0 | 0 |
+| app | 25 | 191 | 0 | 0 | 0 |
+| **Totale** | **333** | **2.833** | **0** | **0** | **0** |
+
+Lint: 0 errori in `app`, i soliti 2 in `core-assistant` e 5 in `feature-assistant`. Guardia dex passata nelle due varianti. Schema Room,
+manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-45347653.apk` | 193.079.311 | `9e2c6697f55aa2355b4923f854ef60d7810b00a895a6bda9df04f60335aec360` |
+| `app-prova-45347653.apk` (R8) | 65.601.443 | `bcb81316a999db757cb7261448038f68e345bcf27f6aabf5c85e1ded30a83e98` |
+
+### Restano
+
+- Le pillole («Cerca sul web», «Pensa più a fondo») valgono per la prossima domanda che parte, anche se è un suggerimento. La domanda
+  ripresa con la X che resta nel campo può perderle. Tornata bolla, le ha ancora.
+- Se Android distrugge l'Activity e la scheda poi si chiude dalle recenti, il testo del campo si perde come ogni bozza: la domanda però è
+  rimasta bolla nella sua chat.
+- `showNotStarted` dice ancora «riapri Aria e chiedimelo di nuovo». Per la voce adesso basta «Riprova» nella sua chat. Il testo non l'ho
+  cambiato.
