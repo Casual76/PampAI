@@ -37,6 +37,8 @@ data class UsageEvent(
   val remainingRequests: Int?,
   val remainingTokens: Int?,
   val callerApp: String? = null,
+  /** Per le foto, da dove viene [costUsd] (`OrigineCosto`); null per gli altri consumi. */
+  val costSource: String? = null,
 ) {
   val tokens: Int get() = (promptTokens ?: 0) + (completionTokens ?: 0)
 }
@@ -139,7 +141,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   }
 
   private fun UsageEventEntity.toModel() = UsageEvent(
-    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp,
+    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp, costSource,
   )
 }
 
