@@ -655,8 +655,7 @@ class ParallelRuntimeTest {
     else assertEquals(listOf("Prima", "Fatto"), h.texts(id))
   }
 
-  /** Ripetuta: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id, circa una volta su quindici. */
-  @Test fun stopWhileSavingInNewChat() = repeat(50) { stopWhileSaving(false) }
+  @Test fun stopWhileSavingInNewChat() = stopWhileSaving(false)
   @Test fun stopWhileSavingInSavedChat() = stopWhileSaving(true)
 
   /** «Ferma» durante l'indicizzazione: la domanda è già in Room, quindi resta lì con i suoi file e la risposta si chiude. */
@@ -685,6 +684,40 @@ class ParallelRuntimeTest {
       assertEquals(MessageStatus.CANCELLED, messages.last().status)
       assertNull(runtime.recoverUnsent(id))
     }
+  }
+
+  /**
+   * Room chiude il suo lavoro un attimo dopo la transazione. Se «Ferma» è arrivato, il blocco non annullabile esce allora con
+   * l'annullamento: la chat nuova deve avere già il suo id. Qui quel lavoro resta aperto apposta.
+   */
+  @Test fun stopAtEndOfSaveStillBindsId() {
+    val search = mockk<PampaiSearchEngine>(relaxed = true)
+    withEngine(search) { h ->
+      coEvery { search.indexMessage(any()) } coAnswers {
+        kotlinx.coroutines.CoroutineScope(currentCoroutineContext()).launch { delay(50) }
+        assertTrue(runtime.takeWaiting().isEmpty())
+        runtime.cancel()
+      }
+      runtime.selectConversation(null)
+      runtime.submit(AssistantRequest(null, "domanda", AskMode.TEXT))
+      assertTrue(withTimeout(5_000) { h.serve() }.cancelled)
+      val id = checkNotNull(h.conversations.latest()?.id)
+      assertEquals(id, runtime.activeConversationId.value)
+      assertEquals(listOf("domanda", ""), h.texts(id))
+    }
+  }
+
+  /** Al modello arrivano le foto della domanda di prima e quelle aggiunte alla modifica. */
+  @Test fun editSendsOldAndNewPhotos() = withEngine { h ->
+    val id = h.conversations.createConversation("Foto", 1)
+    val asked = h.conversations.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, listOf(photo), 2)
+    h.conversations.complete(asked.assistantId, "Fatto", emptyList())
+    runtime.selectConversation(id)
+    val added = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "nuova.jpg", byteArrayOf(3, 4, 5))
+    runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, listOf(added), anchor = Anchor.Edit(asked.questionId)))
+    assertEquals("Risposta di prova.", h.serve().answer)
+    val sent = h.askInputs.last().attachments.filterIsInstance<dev.antigravity.fluidengine.ai.provider.ContentPart.Image>()
+    assertEquals(listOf(2, 3), sent.map { it.bytes.size })
   }
 
   @Test fun stopWhileSavingReturnsEdit() = stoppedEdit("salva")

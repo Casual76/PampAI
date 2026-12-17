@@ -1251,7 +1251,8 @@ class ChatViewModel @Inject constructor(
     runtime.chatVisible = true
     val track = runtime.liveTrack.value
     track.pageKey?.let { runtime.chatOpened(it) }
-    recoverUnsent(track)
+    // In una coroutine: così il recupero della domanda dopo aspetta che questa sia nel campo, e l'ordine resta.
+    viewModelScope.launch { recoverUnsent(track) }
   }
 
   private fun recoverUnsent(track: LiveTrack) {
@@ -1898,7 +1899,7 @@ class ChatViewModel @Inject constructor(
    * Modifica e rinvia: una versione nuova della domanda, sorella di quella di prima, con un ramo
    * suo. Le risposte di prima non si cancellano: restano fra le versioni ("‹ 1/2 ›").
    *
-   * Gli allegati li ricopia l'engine dalla domanda di prima, file compresi: "cosa c'e' in questa
+   * Gli allegati li ricopia l'engine dalla domanda di prima, file compresi, e ci aggiunge quelli del vassoio: "cosa c'e' in questa
    * foto?" corretto in "…in questa immagine?" arriva al modello con l'immagine. Con Aria al
    * lavoro va in coda come ogni altro invio.
    *
@@ -1926,7 +1927,15 @@ class ChatViewModel @Inject constructor(
     }
     val policy = runtime.modelSelection.state.value.selected(message.conversationId)
     val capturedWebSearch = webSearchNext.value
-    val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
+    // Le foto di prima le ricopia il motore: dal vassoio partono solo quelle nuove, e il limite vale per tutte insieme.
+    val tray = pendingAttachments.value
+    val before = if (tray.isEmpty()) emptyList() else conversations.pendingAttachmentsOf(message.id)
+    val added = tray.filter { new -> before.none { it.bytes.contentEquals(new.bytes) } }
+    if (tray.isNotEmpty() && before.size + added.size > MAX_ATTACHMENTS) {
+      notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
+      return false
+    }
+    val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
     try { if (!SendAdmission(engine::preflight).admit(request) {
         epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
       }) return false }
@@ -1934,6 +1943,7 @@ class ChatViewModel @Inject constructor(
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
     if (!submitPrepared(request, epoch, onStarted)) return false
     emitHaptic(FluidHapticEvent.Confirm)
+    pendingAttachments.value = pendingAttachments.value.filter { it !in tray }
     if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")
     return true

@@ -660,7 +660,7 @@ class AssistantEngine @Inject constructor(
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
     // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
     if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
-    val attached = if (anchor is Anchor.Regenerate || (request.attachments.isEmpty() && anchor !is Anchor.Continue)) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
+    val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
     return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
   }

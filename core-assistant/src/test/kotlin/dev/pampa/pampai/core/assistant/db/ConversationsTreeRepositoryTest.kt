@@ -163,10 +163,12 @@ class ConversationsTreeRepositoryTest {
     assertArrayEquals(File(original.path).readBytes(), File(copy.path).readBytes())
     assertEquals(4, repo.pendingAttachmentsOf(edited.userId!!).single().bytes.size)
 
-    // Un "modifica" con allegati nuovi usa quelli, non la copia.
+    // Un "modifica" con allegati nuovi li aggiunge a quelli di prima.
     val other = PendingAttachment(AttachmentKind.DOCUMENT, "text/plain", "nota.txt", "ciao".toByteArray())
     val withNew = ask(c, "e questa?", Anchor.Edit(first.userId!!), attachments = listOf(other))
-    assertEquals(listOf("nota.txt"), repo.message(withNew.userId!!)!!.attachments.map { it.name })
+    assertEquals(listOf(original.name, "nota.txt"), repo.message(withNew.userId!!)!!.attachments.map { it.name })
+    val (_, sent) = repo.replayContext(c, Anchor.Edit(first.userId!!), listOf(other))
+    assertEquals(listOf(original.name, "nota.txt"), sent.map { it.name })
   }
 
   /**

@@ -574,8 +574,8 @@ class ConversationsRepository internal constructor(
    * risposta in attesa e la foglia attiva, che diventa la risposta nuova.
    *
    * - [Anchor.Continue]: la domanda si attacca alla foglia del cammino che si sta guardando.
-   * - [Anchor.Edit]: la domanda nuova e' sorella di quella sostituita (stesso padre). Senza
-   *   [attachments] nuovi si ricopiano quelli della domanda di prima, file compresi: una riga, un
+   * - [Anchor.Edit]: la domanda nuova e' sorella di quella sostituita (stesso padre). Si ricopiano
+   *   gli allegati della domanda di prima, file compresi, e [attachments] si aggiunge: una riga, un
    *   file, e cancellare un ramo non tocca mai i file di un altro.
    * - [Anchor.Regenerate]: nessuna domanda nuova; la risposta e' sorella di quella sostituita. Un
    *   id di una domanda (una domanda rimasta senza risposta) vale come "rispondi di nuovo a questa".
@@ -586,7 +586,7 @@ class ConversationsRepository internal constructor(
     // I file prima della transazione: scrivere su disco la dentro terrebbe fermo il database.
     val staged = when (anchor) {
       Anchor.Continue -> stage(attachments, now)
-      is Anchor.Edit -> if (attachments.isNotEmpty()) stage(attachments, now) else copyAttachments(anchor.replacing, now)
+      is Anchor.Edit -> stage(attachments, now).let { added -> copyAttachments(anchor.replacing, now) + added }
       is Anchor.Regenerate -> emptyList()
     }
     return try {
@@ -1029,8 +1029,7 @@ class ConversationsRepository internal constructor(
       is Anchor.Regenerate -> message(anchor.replacing)?.let { if (it.role == MessageRole.USER) it.id else it.parentId }
         ?: error("La domanda da rigenerare non esiste")
     }
-    val current = if (anchor is Anchor.Regenerate || (anchor is Anchor.Edit && supplied.isEmpty()))
-      pendingAttachmentsOf(requireNotNull(questionId)) else supplied
+    val current = questionId?.let { pendingAttachmentsOf(it) }.orEmpty() + if (anchor is Anchor.Regenerate) emptyList() else supplied
     // F12.pampai.2a: niente piu' tetto di 8 scambi, il ramo intero.
     return exchanges(conversationId, questionId) to current
   }

@@ -624,6 +624,96 @@ class EmptyPageTest {
     }
   }
 
+  private fun photo(name: String, vararg bytes: Byte) = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", name, bytes)
+
+  @Test fun stoppedEditSendsQueuedPhoto() = editWithNewPhoto(handoff = false)
+  @Test fun handoffPhotoLeavesWithEdit() = editWithNewPhoto(handoff = true)
+
+  /** Una domanda con foto si unisce nel campo a una modifica: partono le foto di prima e quella nuova, una volta sola. */
+  @Suppress("INVISIBLE_REFERENCE")
+  private fun editWithNewPhoto(handoff: Boolean) = withRuntime { runtime, repo, db ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo, listOf(photo("prima.jpg", 1, 2)))
+    val added = photo("nuova.jpg", 3, 4)
+    var thinking: kotlinx.coroutines.CompletableDeferred<Unit>? = kotlinx.coroutines.CompletableDeferred()
+    val engine = realEngine(context, db, repo, runtime) { thinking?.run { complete(Unit); kotlinx.coroutines.awaitCancellation() } }
+    savedPage(runtime, repo, id) { vm, tick ->
+      fun stopWhileThinking() {
+        val serving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+          val turn = checkNotNull(runtime.takePendingRequest())
+          runtime.deliverResult(turn, runtime.withTurn(turn) { engine.execute(turn.request, turn.token) })
+        }
+        rule.waitUntil(10_000) { tick(1); thinking?.isCompleted != false }
+        if (thinking != null) vm.cancel()
+        rule.waitUntil(10_000) { tick(1); serving.isCompleted }
+        tick(20)
+      }
+      assertTrue(vm.editAndResend(vm.state.value.messages.first(), "Prima corretta"))
+      if (!handoff) runtime.submit(AssistantRequest(id, "Cosa c'è qui?", AskMode.TEXT, listOf(added)))
+      stopWhileThinking()
+      if (handoff) {
+        val draft = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Cosa c'è qui?", listOf(added), null)
+        assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(draft), id))
+        tick(20)
+      }
+      val text = fieldText()
+      assertTrue(text, "Prima corretta" in text && "Cosa c'è qui?" in text)
+      // Fermata un'altra volta, nel vassoio torna solo la foto nuova: quella di prima la ricopia sempre il motore.
+      repeat(2) { round ->
+        assertEquals(listOf("nuova.jpg"), vm.state.value.attachments.map { it.name })
+        thinking = if (round == 0) kotlinx.coroutines.CompletableDeferred() else null
+        rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+        rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
+        assertTrue(vm.state.value.attachments.isEmpty())
+        stopWhileThinking()
+      }
+      val asked = repo.observeMessages(id).first().first()
+      assertEquals(text, asked.text)
+      assertEquals(2, asked.version?.count)
+      assertEquals(listOf("prima.jpg", "nuova.jpg"), asked.attachments.map { it.name })
+    }
+  }
+
+  /** Oltre il limite la modifica non parte e non perde niente. Una foto che la domanda ha già non si raddoppia. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun editPhotosRespectLimit() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo, listOf(photo("prima.jpg", 1, 2)))
+    savedPage(runtime, repo, id) { vm, tick ->
+      val asked = vm.state.value.messages.first()
+      val draft = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Altro",
+        listOf(photo("copia.jpg", 1, 2)) + (1..5).map { photo("$it.jpg", 3, it.toByte()) }, null)
+      assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(draft), id))
+      assertFalse(vm.editAndResend(asked, "Prima corretta"))
+      tick(2)
+      assertEquals(6, vm.state.value.attachments.size)
+      vm.removeAttachment(5)
+      tick(2)
+      assertTrue(vm.editAndResend(asked, "Prima corretta"))
+      assertEquals((1..4).map { "$it.jpg" }, checkNotNull(runtime.takePendingRequest()).request.attachments.map { it.name })
+      tick(2)
+      assertTrue(vm.state.value.attachments.isEmpty())
+    }
+  }
+
+  /** Due domande fallite con PampAI dietro tornano nell'ordine in cui sono state scritte. */
+  @Test fun unsentReturnInWrittenOrder() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      listOf("Prima richiesta", "Seconda richiesta").forEach { runtime.submit(AssistantRequest(id, it, AskMode.TEXT)) }
+      vm.onChatHidden()
+      runtime.appInForeground = false
+      repeat(2) { failPreflight(runtime) }
+      tick(5)
+      assertEquals("", fieldText())
+      runtime.appInForeground = true
+      vm.onChatVisible()
+      tick(20)
+      assertEquals("Prima richiesta\n\nSeconda richiesta", fieldText())
+    }
+  }
+
   @Test fun handoffKeepsUnsentQuestion() = handoffAfterFailure(away = true)
   @Test fun handoffKeepsReturnedQuestion() = handoffAfterFailure(away = false)
 
@@ -634,7 +724,6 @@ class EmptyPageTest {
   private fun handoffAfterFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val id = savedChat(repo)
-    fun photo(name: String) = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", name, byteArrayOf(1, 2))
     savedPage(runtime, repo, id) { vm, tick ->
       runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), plugin = "PRODUTTIVITA",
         forceWebSearch = true))
@@ -703,10 +792,10 @@ class EmptyPageTest {
 
   /** L'id arriva dal motore mentre la pagina si aggiorna per altro: la bolla viva e quella in coda restano. */
   @Suppress("INVISIBLE_REFERENCE")
-  @Test fun newIdKeepsLiveAndQueue() = withRuntime { runtime, repo, _ ->
+  @Test fun newIdKeepsLiveAndQueue() = withRuntime { runtime, _, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     runtime.selectConversation(null)
-    val fixture = ChatVmFixture(context, conversationId = null, queueRuntime = runtime, queueRepository = repo)
+    val fixture = ChatVmFixture(context, conversationId = null, queueRuntime = runtime)
     val vm = fixture.vm
     val seen = java.util.concurrent.CopyOnWriteArrayList<ChatUiState>()
     val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { vm.state.collect { seen += it } }
