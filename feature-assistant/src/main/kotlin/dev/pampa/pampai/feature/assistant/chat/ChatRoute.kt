@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -102,6 +103,7 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
+import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.io.File
 
@@ -246,6 +248,18 @@ fun ChatRoute(
     scroll.revealTurn(key)
   }
   val currentRevealTurn by rememberUpdatedState(revealTurn)
+  // F12.pampai.6d · «Vuoi che ti avvisi quando ho finito?», al ritorno in PampAI e mai a schermo bloccato.
+  val alertsRow by viewModel.alertsRow.collectAsStateWithLifecycle()
+  val screenLocked = rememberLocked()
+  val alertsTurn = alertsPlace(alertsRow.takeUnless { screenLocked }, state, turns)
+  val requestAlerts = rememberAlertsRequest { granted -> if (granted) viewModel.refreshAlerts() else viewModel.answerAlerts(AlertsAnswer.Denied) }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshAlerts() }
+  LaunchedEffect(alertsTurn, state.conversation?.id) {
+    if (alertsTurn == null) return@LaunchedEffect
+    kotlinx.coroutines.delay(ALERTS_SEEN_MS)
+    viewModel.onAlertsRowSeen(alertsTurn)
+  }
+  val alertsCard: @Composable () -> Unit = { AlertsOfferCard(onYes = requestAlerts, onNo = { viewModel.answerAlerts(AlertsAnswer.No) }) }
   // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
   LaunchedEffect(scrollKey, state.live, turns) {
     val live = state.live
@@ -676,7 +690,7 @@ fun ChatRoute(
         }
         if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
           item(key = "saluto") {
-            ChatEmptyPage(viewModel, state, onAll = onOpenMenu, onSuggestion = { suggestion ->
+            ChatEmptyPage(viewModel, state, onAll = onOpenMenu, notice = alertsCard.takeIf { alertsTurn == ALERTS_EMPTY_PAGE }, onSuggestion = { suggestion ->
               // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
               // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
               if (viewModel.state.value.anyBusy) composer.fill(suggestion)
@@ -740,6 +754,7 @@ fun ChatRoute(
                 )
               }
             }
+            if (alertsTurn == turn.key) Box(Modifier.padding(top = AlertsRowGap)) { alertsCard() }
           }
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco. Stessa chiave `"turn-0"` del primo
@@ -760,6 +775,7 @@ fun ChatRoute(
               // Sale la domanda, come nelle chat salvate. Lo stato di Aria si vede subito: la pagina non è mai vuota.
               questionModifier = Modifier.fieldRise(flight),
             )
+            if (alertsTurn != null) Box(Modifier.padding(top = AlertsRowGap)) { alertsCard() }
           }
         }
         if (state.queued.isNotEmpty() && state.live?.isBusy != true) {
@@ -835,6 +851,9 @@ internal val ChatTopVeilMinRoom: Dp = 220.dp
 /** Aria sopra ogni `fluidChatTurn` (e sopra le bolle in coda) per superare la coda del velo superiore di `FluidScreen` (DC-V1). */
 internal val ChatTurnTopClearance: Dp = 24.dp
 
+/** Lo stacco fra la risposta e la riga delle notifiche. */
+private val AlertsRowGap: Dp = 16.dp
+
 /** Stacco fra gli item della `LazyColumn`: sommato a [ChatTurnTopClearance] mantiene i 26 dp tra turni consecutivi. */
 private val ChatListItemGap: Dp = 2.dp
 
@@ -853,6 +872,8 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   viewModel: ChatViewModel,
   state: ChatUiState,
   onAll: () -> Unit = {},
+  /** F12.pampai.6d · La riga delle notifiche, fra il saluto e le recenti: in fondo non si vedrebbe. */
+  notice: (@Composable () -> Unit)? = null,
   onSuggestion: (String) -> Unit,
 ) {
   val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
@@ -869,6 +890,7 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
     onResumeLast = { resume?.let(viewModel::open) },
     onSuggestion = onSuggestion,
   )
+  notice?.let { Box(Modifier.padding(bottom = 16.dp)) { it() } }
   if (showRecent) {
     val unread by viewModel.unread.collectAsStateWithLifecycle()
     dev.pampa.pampai.feature.assistant.history.RecentChats(history, unread, viewModel::open, onAll)

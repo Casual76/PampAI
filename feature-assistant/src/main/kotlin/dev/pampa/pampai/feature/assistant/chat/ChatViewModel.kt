@@ -60,6 +60,8 @@ import dev.pampa.pampai.core.assistant.runtime.LiveTrack
 import dev.pampa.pampai.core.assistant.runtime.PageId
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
+import dev.pampa.pampai.core.assistant.service.AlertsOffer
+import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.tools.RegistryHolder
@@ -244,6 +246,8 @@ class ChatViewModel @Inject constructor(
   private val savedStateHandle: SavedStateHandle,
   /** F12.pampai.20a · La cassaforte della personalita', per «Annulla» sulla card «Ho cambiato la mia personalità». */
   private val personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
+  /** F12.pampai.6d · «Vuoi che ti avvisi quando ho finito?». */
+  private val alerts: AlertsOffer = AlertsOffer(context, pampaiSettings),
 ) : ViewModel() {
 
   internal constructor(
@@ -260,10 +264,11 @@ class ChatViewModel @Inject constructor(
     registryHolder: RegistryHolder,
     remote: RemoteSwitches,
     personality: PersonalityStore = PersonalityStore(InMemoryPersonalityFiles()),
+    alerts: AlertsOffer = AlertsOffer(context, pampaiSettings),
   ) : this(
     context, conversations, memory, runtime, engine, reader,
     settingsStore, keyStore, catalogs, pampaiSettings, registryHolder, remote,
-    SavedStateHandle(), personality,
+    SavedStateHandle(), personality, alerts,
   )
 
   /** Il file di controllo remoto: kill switch e aggiornamenti, per il banner in cima alla chat. */
@@ -867,6 +872,26 @@ class ChatViewModel @Inject constructor(
     markTipShown()
   }
 
+  /** F12.pampai.6d · La riga delle notifiche in chat, o null se non c'è niente da chiedere ([AlertsOffer]). */
+  val alertsRow: StateFlow<AlertsOffer.Row?> = alerts.row.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+  /** Al ritorno in PampAI e dopo il dialogo: con le notifiche accese la riga sparisce e gli avvisi partono subito. */
+  fun refreshAlerts() {
+    if (alerts.refresh()) runtime.alertsTurnedOn()
+  }
+
+  fun onAlertsRowSeen(turn: String) = saveAlerts { alerts.seen(runtime.liveTrack.value.page, turn) }
+
+  /** Il «No» della riga, o il rifiuto nel dialogo di Android: PampAI non lo richiede più da sola. */
+  fun answerAlerts(answer: AlertsAnswer) = saveAlerts { alerts.answer(answer) }
+
+  // Come `markTipShown`: chiudere la chat subito dopo non deve perdere la scelta.
+  private fun saveAlerts(write: suspend () -> Unit) {
+    viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
+      runCatching { write() }.onFailure { Log.w(TAG, "richiesta delle notifiche non salvata", it) }
+    }
+  }
+
   private fun markTipShown() {
     viewModelScope.launch(kotlinx.coroutines.NonCancellable) {
       // Giro 2 (N5): rilettura e scrittura sotto il lucchetto della scelta (`ModelStyleEdits`), come `FreeOnlyStartupStep`.
@@ -971,6 +996,7 @@ class ChatViewModel @Inject constructor(
   }
 
   init {
+    viewModelScope.launch { runtime.liveTrack.map { it.page }.distinctUntilChanged().collect(alerts::opened) }
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
     viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.

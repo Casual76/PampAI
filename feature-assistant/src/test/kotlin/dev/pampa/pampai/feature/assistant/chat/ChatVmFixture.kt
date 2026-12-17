@@ -165,7 +165,14 @@ internal class ChatVmFixture(
     every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
-  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
+  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> 
+    every { p.settings } returns pampaiSettings
+    coEvery { p.setAlertsAnswer(any()) } answers { pampaiSettings.value = pampaiSettings.value.copy(alertsAnswer = firstArg()) }
+    coEvery { p.countAlertsOffer() } answers { pampaiSettings.value = pampaiSettings.value.let { it.copy(alertsOffers = it.alertsOffers + 1) } }
+  }
+
+  /** F12.pampai.6d · La richiesta delle notifiche, sullo stesso archivio finto delle impostazioni. */
+  val alerts = dev.pampa.pampai.core.assistant.service.AlertsOffer(context, pampaiStore)
   private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
 
   /** Il lettore degli allegati: le immagini restano coi loro byte (giro 3, N-F). */
@@ -186,6 +193,7 @@ internal class ChatVmFixture(
     pampaiSettings = pampaiStore,
     registryHolder = RegistryHolder(),
     remote = remote,
+    alerts = alerts,
   )
 
   companion object {
