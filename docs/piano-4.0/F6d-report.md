@@ -846,9 +846,11 @@ Activity.
 
 | Caso | Esito di prima | Come lo so |
 | --- | --- | --- |
-| Indietro e riapertura entro mezzo secondo, con PampAI aperta da una notifica, una scorciatoia, la condivisione o un'altra app | persa | provato con `am start`. Dall'icona Indietro non chiude l'Activity: ragionato, non provato |
+| Indietro e riapertura entro mezzo secondo, con PampAI aperta da un'altra app | persa | provato con `am start`. Per notifica, scorciatoia e condivisione è ragionato: Android chiude l'Activity allo stesso modo |
+| Indietro e riapertura con PampAI aperta dall'icona | a posto | provato sull'icona vera: Indietro la manda dietro e l'Activity resta una |
 | Un'altra app o un lanciatore che apre PampAI con `CLEAR_TASK` mentre è davanti | persa | provato |
 | Aggiornamento con PampAI davanti, e poi riapertura | dipende | sul Tab è successo. Sull'emulatore `install -r` seguito da una sola apertura non lo fa. Chi ha mandato il secondo avvio sul Tab non si sa |
+| Scheda tolta dalle recenti con una risposta in corso, e riapertura subito | non si sa | non provato: sull'emulatore il gesto non ha tolto la scheda |
 | Rotazione e cambio di tema | a posto | provato: Android ferma la vecchia prima di creare la nuova. `recreate()` fa la stessa strada (ragionato) |
 | Condivisione con PampAI davanti | a posto | provato: arriva in `onNewIntent` |
 
@@ -873,3 +875,54 @@ Con i due ritocchi dello stesso collaudo:
   pagina del runtime (`ChatPageKeys`).
 - **Cursore in fondo** al testo che torna nel campo. Vale per ogni testo messo da fuori nella chat, anche «Modifica e rinvia». Il campo
   dell'engine (`FluidComposerField`) prende solo la stringa e non lo permette: la chat usa la copia che il pop-up aveva già. Il pop-up resta com'era.
+
+### Prove
+
+Sull'emulatore Android 17, a 1600 × 2560. «Persa» vuol dire né nel campo, né nella chat, né un avviso, con la notifica di sistema della chat aperta.
+
+| Copione `controllo` | debug prima | R8 prima | debug dopo | R8 dopo |
+| --- | --- | --- | --- | --- |
+| Appena aperta, mai Home (installazione pulita) | nel campo | nel campo | 2/2 | 10/10 |
+| Dopo `install -r` con l'app davanti, mai Home | nel campo | nel campo | 1/1 | 1/1 |
+| Dopo Home e ritorno | nel campo | nel campo | 2/2 | 10/10 |
+| Dopo `am start --activity-clear-task` | **persa** | **persa** | 2/2 | 10/10 |
+| Dopo Indietro e riapertura veloce | **persa** | **persa** | 2/2 | 10/10 |
+
+Le colonne «prima» sono di una prova per caso in una chat salvata, sugli APK `3cefa530`. Le colonne «dopo» sono metà chat salvate e metà chat
+nuove, tranne `install -r` (una salvata). Nei giri R8 «dopo» il registro `events` mostra 10 volte l'`onStop` della vecchia dopo l'`onStart` della nuova. Su Android 15 la sequenza
+del Tab con R8 era a posto anche prima. Una domanda fallita mentre PampAI si chiudeva ha lasciato il pallino, e aprendo la sua chat il testo era nel campo.
+
+Ho tolto le protezioni una alla volta o a gruppi, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| Un posto per ciascuno in `OnScreen` | `oldActivityRemovesOnlyItself`, `oldActivityStopsAfterNew` |
+| Recupero legato anche al segnale dell'app, attesa in pausa, cursore (insieme) | `wrongSignalStillReturnsQuestion`, `closingPageLeavesQuestion`, `pausedPageGetsThemInOrder`, `savedFailureReturnsToField`, `savedFailureWaitsInItsChat` |
+| `onCleared` che si ferma se c'è una nuova Activity | `oldPageRemovesOnlyItself` |
+| `ChatPageKeys` | `queuedQuestionKeepsList`, `otherChatHasItsOwnList` |
+
+`otherChatHasItsOwnList` copre un difetto vicino che c'era già: aprendo un'altra chat durante una risposta appena partita, quella ereditava la lista
+della pagina di prima.
+
+**Pagina vuota: non vista sull'emulatore**, né con gli APK di prima (debug e R8) né con la debug corretta, un video ciascuno. La correzione poggia sui fotogrammi del Tab e sulla prova rossa. Da confermare sul Tab.
+
+### Verifica
+
+Lotto `pampai-6d-r8-finale` su `b3a7ebdb`, 17 dicembre 2026, sul PC, con `--rerun`. Dopo il lotto cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.684 | 0 | 0 | 0 |
+| feature-assistant | 118 | 920 | 0 | 0 | 0 |
+| app | 25 | 190 | 0 | 0 | 0 |
+| **Totale** | **332** | **2.794** | **0** | **0** | **0** |
+
+Il lotto finisce in errore solo per i lint di `core-assistant` (2) e `feature-assistant` (5): sono i 7 errori già noti, corretti su
+`fix/prova-ritaglio`, e nessuno sta nelle righe toccate qui. `:app:lintDebug` ha 0 errori. `assembleDebug`, `assembleProva` e la guardia dex delle due
+varianti sono passati (massimi 11.529/20.000 e 28.949/60.000). Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+### Restano
+
+- Il testo già tornato nel campo si perde se l'Activity viene chiusa, come ogni bozza scritta a mano.
+- Riaperta da fuori con `CLEAR_TASK`, PampAI parte da una chat nuova e non da quella che era aperta, come dopo ogni chiusura.
+- Da guardare sul Tab S9: `controllo` dopo `am start --activity-clear-task`, e la quarta domanda fotogramma per fotogramma.
