@@ -633,15 +633,16 @@ class AssistantEngine @Inject constructor(
     if (!request.isNewHistoryChat) runtime.setActiveConversation(conversationId, request.surface, token)
     runtime.preparingConversation(conversationId, token)
     // La scrittura va fino in fondo anche dopo «Ferma»: la domanda non è più del campo, e la risposta aperta va chiusa.
+    // Anche l'id della chat nuova si dà qui dentro: all'uscita l'annullamento può già scattare.
     val started = withContext(NonCancellable) {
       conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now).also {
         run.turn = it
         runtime.questionSaved(token)
+        if (request.isNewHistoryChat) {
+          run.savedConversationId = conversationId
+          runtime.setActiveConversation(conversationId, request.surface, token)
+        }
       }
-    }
-    if (request.isNewHistoryChat) {
-      run.savedConversationId = conversationId
-      runtime.setActiveConversation(conversationId, request.surface, token)
     }
     currentCoroutineContext().ensureActive()
     // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un

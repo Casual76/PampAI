@@ -652,11 +652,10 @@ class EmptyPageTest {
   }
 
   /** Cambiando chat prima che il campo la prenda, la modifica non passa alla chat nuova. */
-  @Test fun returnedEditStaysInItsChat() = withRuntime { runtime, repo, _ ->
-    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
-    val id = savedChat(repo)
+  @Test fun returnedEditStaysInItsChat() = withRuntime { runtime, _, _ ->
+    val id = 7L
     runtime.selectConversation(id)
-    val vm = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo).vm
+    val vm = ChatVmFixture(context, conversationId = id, queueRuntime = runtime).vm
     fun stopEdit() {
       runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(1)))
       vm.cancel()

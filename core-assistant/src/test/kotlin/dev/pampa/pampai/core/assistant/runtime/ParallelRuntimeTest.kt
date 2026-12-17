@@ -635,7 +635,8 @@ class ParallelRuntimeTest {
     else assertEquals(listOf("Prima", "Fatto"), h.texts(id))
   }
 
-  @Test fun stopWhileSavingInNewChat() = stopWhileSaving(false)
+  /** Ripetuta: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id, circa una volta su quindici. */
+  @Test fun stopWhileSavingInNewChat() = repeat(50) { stopWhileSaving(false) }
   @Test fun stopWhileSavingInSavedChat() = stopWhileSaving(true)
 
   /** «Ferma» durante l'indicizzazione: la domanda è già in Room, quindi resta lì con i suoi file e la risposta si chiude. */
