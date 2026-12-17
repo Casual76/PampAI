@@ -6,9 +6,11 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import dev.antigravity.fluidengine.ai.provider.ProviderId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -40,6 +42,12 @@ enum class TypingHaptics {
 
 /** F12.pampai.6d · La risposta a «Vuoi che ti avvisi quando ho finito?»: il tasto «No» o il rifiuto nel dialogo di Android. */
 enum class AlertsAnswer { No, Denied }
+
+/**
+ * F12.pampai.27a · Il modello scelto **a mano** per modificare le foto delle altre app: servizio, ID esatto e revisione.
+ * La [revision] cresce a ogni cambio, anche se poi si torna alla scelta di prima: una modifica gia' accettata si ferma.
+ */
+data class PhotoEditChoice(val provider: ProviderId, val model: String, val revision: Long)
 
 /**
  * Le impostazioni di PampAI che non stanno nell'engine (quelle dell'assistente — chiavi, ordine
@@ -115,6 +123,8 @@ data class PampaiSettings(
   val alertsAnswer: AlertsAnswer? = null,
   /** F12.pampai.6d · Quante volte la riga si è vista. Ignorarla non è un no, ma torna una volta sola. */
   val alertsOffers: Int = 0,
+  /** F12.pampai.27a · Null = mai scelto: PampAI non ne sceglie uno da sola. */
+  val photoEdit: PhotoEditChoice? = null,
 )
 
 /** F12.pampai.20b · Le sezioni di «Oggi» di serie. */
@@ -211,6 +221,29 @@ class PampaiSettingsStore(private val context: Context) {
   }
 
   suspend fun setAlertsAnswer(answer: AlertsAnswer) = edit { it[Keys.AlertsAnswer] = answer.name }
+  /**
+   * F12.pampai.27a · Il modello delle foto, scelto dall'utente. Servizio, ID e revisione si scrivono insieme. La stessa
+   * scelta non cambia niente. La revisione resta anche senza scelta, cosi' non torna mai indietro.
+   */
+  suspend fun setPhotoEditModel(provider: ProviderId, model: String) {
+    require(provider == ProviderId.GEMINI || provider == ProviderId.OPENROUTER) { "servizio senza modifica delle foto" }
+    val id = model.trim().let { if (provider == ProviderId.GEMINI) it.removePrefix("models/") else it }
+    require(id.isNotEmpty()) { "modello delle foto vuoto" }
+    edit {
+      if (it[Keys.PhotoEditProvider] == provider.id && it[Keys.PhotoEditModel] == id) return@edit
+      it[Keys.PhotoEditProvider] = provider.id
+      it[Keys.PhotoEditModel] = id
+      it[Keys.PhotoEditRevision] = (it[Keys.PhotoEditRevision] ?: 0L) + 1
+    }
+  }
+
+  suspend fun clearPhotoEditModel() = edit {
+    if (it[Keys.PhotoEditModel] == null) return@edit
+    it.remove(Keys.PhotoEditProvider)
+    it.remove(Keys.PhotoEditModel)
+    it[Keys.PhotoEditRevision] = (it[Keys.PhotoEditRevision] ?: 0L) + 1
+  }
+
   suspend fun countAlertsOffer() = edit { it[Keys.AlertsOffers] = (it[Keys.AlertsOffers] ?: 0) + 1 }
 
   private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
@@ -240,7 +273,14 @@ class PampaiSettingsStore(private val context: Context) {
       replyNotifications = this[Keys.ReplyNotifications] ?: defaults.replyNotifications,
       alertsAnswer = this[Keys.AlertsAnswer]?.let { name -> runCatching { AlertsAnswer.valueOf(name) }.getOrNull() },
       alertsOffers = this[Keys.AlertsOffers] ?: defaults.alertsOffers,
+      photoEdit = photoEdit(),
     )
+  }
+
+  private fun Preferences.photoEdit(): PhotoEditChoice? {
+    val provider = ProviderId.fromId(this[Keys.PhotoEditProvider]) ?: return null
+    val model = this[Keys.PhotoEditModel] ?: return null
+    return PhotoEditChoice(provider, model, this[Keys.PhotoEditRevision] ?: return null)
   }
 
   internal object Keys {
@@ -269,5 +309,9 @@ class PampaiSettingsStore(private val context: Context) {
     val ReplyNotifications = booleanPreferencesKey("reply_notifications")
     val AlertsAnswer = stringPreferencesKey("alerts_answer")
     val AlertsOffers = intPreferencesKey("alerts_offers")
+    /** F12.pampai.27a · Il modello delle foto: assente = mai scelto. */
+    val PhotoEditProvider = stringPreferencesKey("photo_edit_provider")
+    val PhotoEditModel = stringPreferencesKey("photo_edit_model")
+    val PhotoEditRevision = longPreferencesKey("photo_edit_revision")
   }
 }

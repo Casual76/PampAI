@@ -177,6 +177,32 @@ object CostTable {
     return (u.promptTokens * price.prompt + u.completionTokens * price.completion) / 1_000_000.0
   }
 
+  /**
+   * F12.pampai.27a · Le modifiche di foto, per modello **e misura** d'uscita. Si paga soprattutto la foto che torna, quindi
+   * il prezzo per token del catalogo non basta a dire quanto costa: chi non e' qui ha prezzo ignoto, mai zero.
+   */
+  private class PhotoPrice(val image: Double, val prompt: Double)
+
+  /** Quando e' stato letto il listino delle foto. Va ricontrollato prima di ogni invio vero. */
+  const val PHOTOS_UPDATED = "2026-12-16"
+
+  /** Listino standard di Google: 0,0336 $ a foto 1K, 0,25 $ per milione di token in ingresso. */
+  private val photos: Map<String, PhotoPrice> = mapOf("gemini/gemini-3.1-flash-lite-image@1K" to PhotoPrice(0.0336, 0.25))
+
+  /** Il prezzo da mostrare **prima** di una modifica, al centesimo per eccesso; null se non e' noto. Non e' un massimo. */
+  fun photoPrice(provider: ProviderId, model: String, size: String?): Double? =
+    photos["${provider.id}/$model@$size"]?.let { kotlin.math.ceil(it.image * 100 - 1e-9) / 100 }
+
+  /**
+   * La stima **dopo** una modifica riuscita: la foto piu' i token d'ingresso detti dal servizio. Il poco testo d'uscita non
+   * si somma, perche' nei token d'uscita c'e' gia' la foto. Senza token detti vale [photoPrice].
+   */
+  fun estimatePhoto(provider: ProviderId, model: String, size: String?, usage: dev.antigravity.fluidengine.ai.provider.Usage?): Double? {
+    val price = photos["${provider.id}/$model@$size"] ?: return null
+    val prompt = usage?.promptTokens?.takeIf { it > 0 } ?: return photoPrice(provider, model, size)
+    return price.image + prompt * price.prompt / 1_000_000.0
+  }
+
   /** Whisper su Groq: 0,04 $ per ora di audio (large-v3), 0,111 $ (large-v3-turbo). */
   fun estimateAudio(provider: ProviderId, model: String, audioSeconds: Double): Double? {
     if (provider != ProviderId.GROQ) return null
