@@ -44,8 +44,8 @@ voci compaiono anche le domande di chat nuove in attesa di salvataggio o non inv
 - Il runtime protegge con lo stesso lock l'ammissione, il proprietario del turno, la coda e il passaggio dalla
   chiave provvisoria all'id Room. La chiave identifica la pagina nel cassetto e nelle recenti finché il
   motore salva il primo messaggio. Cambiare pagina lascia la coda dov'era. La X usa l'id dell'invio,
-  anche per due testi uguali. Ferma nella chat restituisce i testi ancora in coda al campo e annulla il lavoro
-  di quella chat. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
+  anche per due testi uguali. Ferma nella chat annulla il lavoro di quella chat, e i testi ancora
+  in coda restano lì come bolle. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
 - Un solo `AssistantForegroundService`, con lavori figli sotto `SupervisorJob`. La notifica di avanzamento
   mostra solo Aria e il conteggio dei turni attivi. L'azione globale è esplicita («Ferma tutto»).
   L'ultimo startId decide la chiusura. Un errore di rete o 429 resta nel suo turno. Il raffreddamento della
@@ -835,6 +835,9 @@ aggiunto misura 27 caratteri. Niente è stato visto su un dispositivo.
 
 Rilievo 1 di `revisioni/F6d-qa-tabs9-2.md`: una domanda non partita spariva, 3 volte su 3, e solo nella R8.
 
+> Questa sezione è del primo giro (`b3a7ebdb`). Il ritorno da solo nel campo e il cursore in fondo non ci sono più: vale
+> «La domanda non partita resta nella chat», più sotto. Restano la causa, `OnScreen`, `onCleared` e `ChatPageKeys`.
+
 **Causa.** Per un attimo possono esserci due `MainActivity` nello stesso processo. La nuova fa `onStart` e scrive «davanti», poi la
 vecchia fa `onStop` e scrive «dietro». Era un solo vero/falso, e restava falso fino al primo Home e ritorno. Il registro `events`
 del Tab lo mostra alle 14:04:30: `clear-task-all`, `on_start` della nuova alle .503, `on_stop` della vecchia alle .891.
@@ -861,20 +864,15 @@ PampAI non usa mai `CLEAR_TASK` e `singleTask` è rispettato: due Activity insie
 - **`OnScreen`** tiene chi è a schermo, uno per uno: chi si ferma toglie solo sé stesso. Lo usano `appInForeground`, `chatVisible` e
   `PermissionGate.handlerAttached`, che avevano tutti lo stesso difetto. Così tornano giusti pallino, notifica di sistema, suono dopo
   20 secondi, avviso nell'app e dialogo dei permessi. `TurnQueue` non legge nessuno di questi segni.
-- **Il recupero guarda solo la pagina.** Se la chat è a schermo il testo torna nel campo, anche se il segnale dell'app fosse sbagliato.
-- **Con l'Activity in pausa il testo aspetta** nella sua chat: un'Activity chiusa resta visibile ancora un attimo, e il suo campo sparirebbe
-  col testo dentro. Torna alla ripresa, o alla prossima apertura di quella chat.
 - **L'Activity vecchia che finisce** non chiude più la chat aperta nella nuova, non cancella la sua temporanea e non fa nascere la riga «Vuoi
   che ti avvisi». Gli avvisi «Aria ha risposto» li prende solo un'Activity ripresa.
 
-Con i due ritocchi dello stesso collaudo:
+Con un ritocco dello stesso collaudo:
 
 - **Pagina vuota per 76 ms** quando parte la quarta. Non erano coda e bolla viva su due flussi: nei fotogrammi del Tab sparisce anche il
   campo. La schermata non si disegna finché una lista nuova non è in fondo, e una chat nuova teneva la sua lista solo se prima dell'id si
   era vista la bolla viva. La quarta esce dalla coda e finisce in Room fra due fotogrammi, quindi la lista si rifaceva. Ora decide la
   pagina del runtime (`ChatPageKeys`).
-- **Cursore in fondo** al testo che torna nel campo. Vale per ogni testo messo da fuori nella chat, anche «Modifica e rinvia». Il campo
-  dell'engine (`FluidComposerField`) prende solo la stringa e non lo permette: la chat usa la copia che il pop-up aveva già. Il pop-up resta com'era.
 
 ### Prove
 
@@ -897,7 +895,6 @@ Ho tolto le protezioni una alla volta o a gruppi, e le prove cadono:
 | Protezione tolta | Prove che cadono |
 | --- | --- |
 | Un posto per ciascuno in `OnScreen` | `oldActivityRemovesOnlyItself`, `oldActivityStopsAfterNew` |
-| Recupero legato anche al segnale dell'app, attesa in pausa, cursore (insieme) | `wrongSignalStillReturnsQuestion`, `closingPageLeavesQuestion`, `pausedPageGetsThemInOrder`, `savedFailureReturnsToField`, `savedFailureWaitsInItsChat` |
 | `onCleared` che si ferma se c'è una nuova Activity | `oldPageRemovesOnlyItself` |
 | `ChatPageKeys` | `queuedQuestionKeepsList`, `otherChatHasItsOwnList` |
 
@@ -923,6 +920,127 @@ varianti sono passati (massimi 11.529/20.000 e 28.949/60.000). Schema Room, mani
 
 ### Restano
 
-- Il testo già tornato nel campo si perde se l'Activity viene chiusa, come ogni bozza scritta a mano.
 - Riaperta da fuori con `CLEAR_TASK`, PampAI parte da una chat nuova e non da quella che era aperta, come dopo ogni chiusura.
 - Da guardare sul Tab S9: `controllo` dopo `am start --activity-clear-task`, e la quarta domanda fotogramma per fotogramma.
+
+## La domanda non partita resta nella chat
+
+Dopo la verifica 7 (`revisioni/F6d-verifica7-opus.md`). La domanda non partita usciva da sola da un posto sicuro ed entrava in uno che si
+svuota. Ora **resta nella sua chat come bolla finché non decide Alessio**, e nel campo non entra più niente da solo.
+
+### Cosa si vede
+
+- In fondo alla chat c'è la domanda, con sotto «Non è partita» e il motivo, il tasto **«Riprova»** e la **X**, che TalkBack legge «Riporta nel campo».
+- Dopo «Ferma» prima del salvataggio c'è «Fermata». Vale anche per le domande in coda, che prima tornavano nel campo.
+- Una modifica dice «La modifica non è partita». «Riprova» rimanda la modifica, la X la riapre. La domanda di prima resta com'era.
+- Più domande non partite: una bolla ciascuna, in ordine d'invio. Intanto si scrive e si manda la prossima.
+- Una chat mai salvata resta nel cassetto, e aprendola c'è la bolla. Le domande dopo la prima restano con lei: prima finivano in un'altra chat.
+- Se la chat non è davanti ci sono pallino, notifica o avviso breve, come prima. Se è davanti ci sono la bolla, il colpo e la frase di TalkBack.
+
+### Com'è fatto
+
+- La bolla la tiene `TurnQueue.unsent`, in memoria. Si toglie con «Riprova», con la X o cancellando la chat. Se Android rifiuta il servizio, resta.
+- **La X toglie la bolla e scrive nel campo in un passo solo**, dopo il testo che c'è già. Se gli allegati superano il limite non succede
+  niente, e un avviso lo dice. Prima quelli in più si perdevano.
+- **X mentre una richiesta da fuori cambia chat.** Il campo si svuota solo in `clearComposer()` e in `onCleared()`. Prima di svuotarlo tutti e due
+  guardano se una domanda ripresa con la X è ancora intera lì dentro: se c'è, torna bolla nella **sua** chat. Non serve un fotogramma in
+  mezzo, perché la X e lo svuotamento usano lo stesso campo sullo stesso filo. Se è stata mandata, cambiata o cancellata è una bozza come le altre.
+- **«Davanti» va da `onResume` a `onPause`**, prima andava da `onStart` a `onStop`. Quello che fallisce fra la pausa e l'arresto ora viene
+  detto (nota 4). Il dialogo dei permessi resta legato a `onStart` e `onStop`.
+- **Testo condiviso.** `draft` e la bozza passata dal pop-up si tolgono dal loro posto solo se contengono ancora il testo appena messo
+  (`compareAndSet`) e se il campo è ancora quello della pagina.
+- **Scrivere subito dopo «Invia»** (nota 6, 4 righe): nel campo resta solo quello scritto dopo.
+- **Il campo** (`AssistantComposer.kt`) è identico a `3cefa530`. Dopo la X il cursore sta all'inizio, come su `main`.
+- Coda, bolle e turno al lavoro si leggono insieme dalla stessa traccia: una domanda non si vede due volte e non manca per un fotogramma.
+- **Chat di soli comandi.** Il cassetto non le elenca, e una bolla rimasta lì era salva ma irraggiungibile. L'ha fatto notare
+  `inFlightUtilityChatProtectedFromCleanup`, caduta nella prima suite completa. Ora hanno la riga «Non inviata» finché la bolla c'è.
+
+Tolti: `recoverUnsent`, `paused`, `onActivityPaused/Resumed`, `LifecycleResumeEffect`, l'avviso «è tornata nel campo», `takeWaiting`, `takeBack`,
+`LiveTrack.starting`, il doppio giro di `refresh()`, lo spostamento delle domande successive in un'altra chat, `ComposerField`,
+`QueuedQuestion.asRequest` e i sei campi di `QueuedQuestion` rimasti senza lettori.
+
+### Righe
+
+In `src/main`, rispetto a `0b926d06`: **+270 −267**. Di codice sono **due in meno**, i commenti cinque in più. Nel conto ci sono le 41 righe
+nette della bolla nuova in `ChatMessages.kt`: senza, sarebbero 38 in meno. Non è «meno» come chiesto, è pari con una cosa in più a schermo.
+
+### Prove
+
+Le prove del critico, adattate al disegno nuovo, sul codice di prima (`0b926d06`) cadono in 6 su 7: `reentryFromOtherChat`, `reentryFromNewChat`,
+`reentryFromShare`, `failureWhileTyping`, `letterAndDeleteInOneFrame`, `typingRightAfterSend`. `reentryFromIcon` passava anche prima. Il testo
+condiviso perso non si riproduce in Robolectric: lo copre l'emulatore.
+
+Ho tolto le protezioni, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| La traccia vale sulla risposta viva rimasta indietro (due rami, uno alla volta) | `newQuestionIsAlwaysInOnePlace`, `savedQuestionIsAlwaysInOnePlace` |
+| La domanda mandata esce da quelle riprese con la X | `sentQuestionNeverComesBackTwice` |
+| La X rifiuta gli allegati oltre il limite | `crossRefusesTooManyPhotos` |
+| La domanda ripresa torna bolla quando il campo si svuota o l'Activity finisce | `takenBackSurvivesOutsideRequest`, `closingPagePutsQuestionBack` |
+| L'errore diventa bolla subito, non alla chiusura del turno | `failureMovesQuestionAtOnce` e le due `stopKeepsShownFailure…` |
+| «Ferma» lascia la bolla subito | le due `stopBeforeSave…`, `stopBeforeWriteNeverSavesToo`, `removeDuringPreflightRestoresQuestion` |
+| La bolla segue la chat quando prende l'id | `bubbleFollowsItsChat` |
+| Di una temporanea lasciata non resta niente | `temporaryBubbleEndsWithItsChat` |
+| «Davanti» finisce con la pausa | `pausedIsNoLongerInFront` e altre 7 di `LeavingAppTest` |
+| Alla ripresa si segna vista la pagina | `failureUnderDialogIsTold` |
+| Riga nel cassetto per le chat di soli comandi | `commandChatWithBubbleHasItsRow`, `commandChatFailureIsAnnounced` |
+
+**App vera**, emulatore Android 17, copione `controllo`. La domanda parte, si va alla Home, fallisce dietro e si rientra. «A posto» vuol dire: il
+segno c'è, il campo ha solo quello che deve avere, e nella sua chat la bolla ha motivo, «Riprova» e X.
+
+| Si rientra da | debug | R8 |
+| --- | --- | --- |
+| Icona | 5/5 | 5/5 |
+| «Nuova chat» | 5/5 | 5/5 |
+| «Condividi», col testo condiviso nel campo | 5/5 | 20/20 |
+| Avviso di un'altra chat | 5/5 | 5/5 |
+| `am start --activity-clear-task`, poi una domanda che non parte | 5/5 | 5/5 |
+
+Tre giri li ho rifatti, e il motivo era nel mio script:
+
+- «Nuova chat» in debug, quinta volta: Home è arrivato 2 secondi dopo il fallimento, quindi niente notifica, com'è giusto. Lo script prendeva da lì
+  l'id della chat e non l'ha aperta.
+- «Avviso» in debug: le bolle c'erano 5 volte su 5, ma lo script cercava la domanda dell'altra chat, scorsa in alto.
+- «Condividi» in R8, quarta volta su 5: lo strumento che legge lo schermo si è bloccato 17 secondi e la lettura era vuota. Non prova che il
+  testo ci fosse, quindi ho reso la lettura robusta e l'ho rifatto 20 volte.
+
+A mano, in R8: «Domani voglio uscire» già scritto e la X danno le due frasi, la prima intera. Aprendo subito un'altra chat da fuori, la bolla è di nuovo
+nella sua chat e il campo è vuoto. «Riprova» la manda e arriva la risposta. Il gesto dell'assistente dentro PampAI resta nella chat aperta, da
+dietro apre il pop-up.
+
+Catture della bolla, una fallita e una fermata, in debug e R8: telefono (1080 × 2400) e tablet (1600 × 2560, 340 dpi), chiaro e scuro, testo al 100 e al 200 %.
+Niente tagliato. L'albero di accessibilità ha domanda, motivo, «Riprova» e «Riporta nel campo» in quest'ordine: la voce di TalkBack non l'ho ascoltata.
+I rientri della debug sono su `4e6f74fe`: dopo cambiano solo 4 dp sotto la bolla.
+
+### Verifica
+
+Su `36f81e58`, 17 dicembre 2026, sul PC, con `--rerun`. Dopo cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.689 | 0 | 0 | 0 |
+| feature-assistant | 118 | 934 | 0 | 0 | 0 |
+| app | 25 | 191 | 0 | 0 | 0 |
+| **Totale** | **332** | **2.814** | **0** | **0** | **0** |
+
+La tabella mette insieme due lotti. Nel completo (`pampai-6d-bolla-finale3`) ne è caduta una su 2.814,
+`OpenRouterSttSettingsTest.sttChoicePersistsAcrossRecreation`: Windows ha trovato il suo file temporaneo «utilizzato da un altro processo». Ho rifatto
+l'intero modulo (`pampai-6d-interfaccia`), 934 su 934. Il completo di prima, su `4e6f74fe`, era 2.814 su 2.814.
+
+Lint: 0 errori in `app`, 2 in `core-assistant` e 5 in `feature-assistant`. Sono i 7 già noti, corretti su `fix/prova-ritaglio`. Guardia dex passata
+nelle due varianti, massimi 11.529/20.000 e 28.949/60.000. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-36f81e58.apk` | 193.071.499 | `da2e2b0c54bce700e9291882ea2111c2ebbc72097ca88b7bb5c917c07a91f78a` |
+| `app-prova-36f81e58.apk` (R8) | 65.601.441 | `89c2d71e9e5184fdc099bbacae8e3613f0fc0c41bc2eb913ec126e65a2ab422c` |
+
+### Restano
+
+- **Le bolle stanno in memoria.** Se Android chiude il processo si perdono, come prima il testo nel campo. Per salvarle serve lo schema di Room.
+- Dopo la X il cursore sta all'inizio del testo, come deciso.
+- Riaperta da fuori con `CLEAR_TASK`, PampAI parte da una chat nuova. La bolla resta nella sua chat.
+- Di una chat temporanea, lasciata la pagina, non resta niente: nemmeno la bolla.
+- `ChatShareTest.shareSendsTheWholeChatReadOnly` è caduta una volta nella prima suite completa («una cartella sola», ne ha trovate due) ed è
+  passata nelle cinque esecuzioni dopo. Il secondo tocco arriva quando il primo file è già pronto. Né la prova né «Condividi» sono toccati qui.
