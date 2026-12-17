@@ -574,8 +574,8 @@ class ConversationsRepository internal constructor(
    * risposta in attesa e la foglia attiva, che diventa la risposta nuova.
    *
    * - [Anchor.Continue]: la domanda si attacca alla foglia del cammino che si sta guardando.
-   * - [Anchor.Edit]: la domanda nuova e' sorella di quella sostituita (stesso padre). Senza
-   *   [attachments] nuovi si ricopiano quelli della domanda di prima, file compresi: una riga, un
+   * - [Anchor.Edit]: la domanda nuova e' sorella di quella sostituita (stesso padre). Si ricopiano
+   *   gli allegati della domanda di prima, file compresi, e [attachments] si aggiunge: una riga, un
    *   file, e cancellare un ramo non tocca mai i file di un altro.
    * - [Anchor.Regenerate]: nessuna domanda nuova; la risposta e' sorella di quella sostituita. Un
    *   id di una domanda (una domanda rimasta senza risposta) vale come "rispondi di nuovo a questa".
@@ -586,7 +586,7 @@ class ConversationsRepository internal constructor(
     // I file prima della transazione: scrivere su disco la dentro terrebbe fermo il database.
     val staged = when (anchor) {
       Anchor.Continue -> stage(attachments, now)
-      is Anchor.Edit -> if (attachments.isNotEmpty()) stage(attachments, now) else copyAttachments(anchor.replacing, now)
+      is Anchor.Edit -> stage(attachments, now).let { added -> copyAttachments(anchor.replacing, now) + added }
       is Anchor.Regenerate -> emptyList()
     }
     return try {
@@ -632,11 +632,14 @@ class ConversationsRepository internal constructor(
         )
         conversationDao.setActiveLeaf(conversationId, assistantId)
         Turn(userId, assistantId, questionId, shownLeaf, conversationId, historyLeafId)
-      }.also { turn -> turn.userId?.let { id -> index { indexMessage(id) } } }
+      }
     } catch (e: Throwable) {
       // Le righe non ci sono (la transazione e' tornata indietro): nemmeno i file devono restare.
       withContext(NonCancellable + Dispatchers.IO) { staged.forEach { runCatching { File(it.path).delete() } } }
       throw e
+    }.also { turn ->
+      // Fuori dal `catch`: qui le righe ci sono, e i loro file restano.
+      turn.userId?.let { id -> index { indexMessage(id) } }
     }
   }
 
@@ -863,7 +866,14 @@ class ConversationsRepository internal constructor(
   }
 
   /** Al riavvio: una risposta rimasta aperta non e' piu' "in corso". */
-  suspend fun failStale() = messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
+  suspend fun failStale(): List<Long> {
+    messageDao.failStale(MessageStatus.FAILED.name, FailureKind.UNKNOWN.name, listOf(MessageStatus.PENDING.name, MessageStatus.STREAMING.name))
+    // Anche le domande accodate prima della .6d potevano lasciare solo il titolo. Ricontrolla
+    // l'assenza di messaggi dentro la transazione che cancella e restituisci gli id da dimenticare.
+    return conversationDao.abandonedDraftIds().filter { id ->
+      delete(id, guard = { conversationDao.isAbandonedDraft(id) })
+    }
+  }
 
   suspend fun touch(conversationId: Long, nowMillis: Long, provider: ProviderId?) = conversationDao.touch(conversationId, nowMillis, provider?.id)
 
@@ -1019,8 +1029,7 @@ class ConversationsRepository internal constructor(
       is Anchor.Regenerate -> message(anchor.replacing)?.let { if (it.role == MessageRole.USER) it.id else it.parentId }
         ?: error("La domanda da rigenerare non esiste")
     }
-    val current = if (anchor is Anchor.Regenerate || (anchor is Anchor.Edit && supplied.isEmpty()))
-      pendingAttachmentsOf(requireNotNull(questionId)) else supplied
+    val current = questionId?.let { pendingAttachmentsOf(it) }.orEmpty() + if (anchor is Anchor.Regenerate) emptyList() else supplied
     // F12.pampai.2a: niente piu' tetto di 8 scambi, il ramo intero.
     return exchanges(conversationId, questionId) to current
   }

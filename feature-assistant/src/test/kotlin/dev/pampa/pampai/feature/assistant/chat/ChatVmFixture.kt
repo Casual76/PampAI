@@ -54,6 +54,8 @@ internal class ChatVmFixture(
   verifiedForLayout: Boolean = false,
   /** F12.pampai.6b2-bis · Altri servizi con la chiave verificata: «Chiedi a…», il menu di «Riprova». */
   verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
+  queueRuntime: AssistantRuntime? = null,
+  queueRepository: ConversationsRepository? = null,
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -69,7 +71,7 @@ internal class ChatVmFixture(
    */
   fun showConversation(id: Long?) {
     active.value = id
-    track.value = track.value.copy(app = id)
+    track.value = track.value.copy(app = id, pageKey = id)
   }
   val messages = MutableStateFlow<List<Message>>(emptyList())
   val runs = MutableStateFlow<List<Run>>(emptyList())
@@ -94,6 +96,13 @@ internal class ChatVmFixture(
     repoSetup(repo)
   }
 
+  private var serial = 0L
+  fun startNextQueued() {
+    val item = track.value.queued.first()
+    submitted += item.request
+    track.value = track.value.copy(queued = track.value.queued.drop(1), queuedStart = item.token)
+  }
+
   val runtime = mockk<AssistantRuntime>(relaxed = true).also { rt ->
     val selection = mockk<ModelSelection>(relaxed = true)
     every { selection.state } returns MutableStateFlow(ModelPickerState())
@@ -102,6 +111,7 @@ internal class ChatVmFixture(
     every { selection.activeAttempt } returns MutableStateFlow(null)
     every { rt.modelSelection } returns selection
     every { rt.state } returns runtimeState
+    every { rt.replies.unread } returns MutableStateFlow(emptySet<Long>())
     every { rt.activeConversationId } returns active
     every { rt.liveTrack } returns track
     every { rt.pendingConfirmation } returns pending
@@ -115,7 +125,19 @@ internal class ChatVmFixture(
     every { rt.isBusy } answers { runtimeState.value.isBusy }
     every { rt.appInForeground } answers { foreground }
     every { rt.requestGeneration } returns 1L
-    every { rt.submitIfCurrent(any(), any(), any()) } answers { submitted += firstArg<AssistantRequest>(); true }
+    every { rt.submitIfCurrent(any(), any(), any()) } answers {
+      val request = firstArg<AssistantRequest>()
+      if (runtimeState.value.isBusy && !thirdArg<Boolean>()) {
+        val item = dev.pampa.pampai.core.assistant.runtime.QueuedRequest(request, ++serial)
+        track.value = track.value.copy(queued = track.value.queued + item)
+      } else submitted += request
+      true
+    }
+    every { rt.unqueue(any()) } answers {
+      val token = firstArg<Long>()
+      track.value = track.value.copy(queued = track.value.queued.filterNot { it.token == token })
+      true
+    }
     every { rt.resolveConfirmation(any(), any()) } answers { resolved += firstArg<Long>() to secondArg<Boolean>() }
   }
 
@@ -127,7 +149,7 @@ internal class ChatVmFixture(
   }
 
   val engine = mockk<AssistantEngine>(relaxed = true).also { e ->
-    every { e.turnContext } returns MutableStateFlow(null)
+    every { e.turnContextsByChat } returns MutableStateFlow(emptyMap())
   }
 
   val aiSettingsStore = mockk<AiSettingsStore>(relaxed = true).also { s ->
@@ -143,7 +165,14 @@ internal class ChatVmFixture(
     every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
-  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> every { p.settings } returns pampaiSettings }
+  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> 
+    every { p.settings } returns pampaiSettings
+    coEvery { p.setAlertsAnswer(any()) } answers { pampaiSettings.value = pampaiSettings.value.copy(alertsAnswer = firstArg()) }
+    coEvery { p.countAlertsOffer() } answers { pampaiSettings.value = pampaiSettings.value.let { it.copy(alertsOffers = it.alertsOffers + 1) } }
+  }
+
+  /** F12.pampai.6d · La richiesta delle notifiche, sullo stesso archivio finto delle impostazioni. */
+  val alerts = dev.pampa.pampai.core.assistant.service.AlertsOffer(context, pampaiStore)
   private val remote = mockk<RemoteSwitches>(relaxed = true).also { r -> every { r.status } returns MutableStateFlow(RemoteStatus()) }
 
   /** Il lettore degli allegati: le immagini restano coi loro byte (giro 3, N-F). */
@@ -153,9 +182,9 @@ internal class ChatVmFixture(
 
   val vm = ChatViewModel(
     context = context,
-    conversations = conversations,
+    conversations = queueRepository ?: conversations,
     memory = memory,
-    runtime = runtime,
+    runtime = queueRuntime ?: runtime,
     engine = engine,
     reader = reader,
     settingsStore = aiSettingsStore,
@@ -164,6 +193,7 @@ internal class ChatVmFixture(
     pampaiSettings = pampaiStore,
     registryHolder = RegistryHolder(),
     remote = remote,
+    alerts = alerts,
   )
 
   companion object {

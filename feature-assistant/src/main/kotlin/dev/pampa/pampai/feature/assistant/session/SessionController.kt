@@ -22,7 +22,6 @@ import dev.pampa.pampai.core.assistant.settings.SettingChangeExecutor
 import dev.pampa.pampai.core.assistant.settings.SettingUndoResult
 import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
-import dev.pampa.pampai.core.assistant.runtime.LiveOwner
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.screen.ScreenContextStore
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -34,7 +33,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -91,6 +89,7 @@ class SessionController(
   }
 
   val modelSelection get() = runtime.modelSelection
+  val activeAttempt get() = runtime.sessionAttempt
 
   /**
    * Le impostazioni dell'IA, per «Solo modelli gratuiti» nel selettore dell'overlay come nella chat (F6b1, giro 2, punto 2).
@@ -115,16 +114,16 @@ class SessionController(
    * un `Answering` nuovo, e ognuno ricomporrebbe la card e rianalizzerebbe il Markdown. Gli altri
    * stati passano subito, `Done` compreso.
    */
-  val state: StateFlow<AssistantState> = combine(runtime.state, runtime.liveOwner, conversationId) { s, owner, session -> owned(s, owner, session) }
+  val state: StateFlow<AssistantState> = runtime.sessionState
     .transform { s ->
       emit(s)
       if (s is AssistantState.Answering) delay(AnsweringThrottleMillis)
     }
-    .stateIn(scope, SharingStarted.Eagerly, owned(runtime.state.value, runtime.liveOwner.value, runtime.sessionConversationId.value))
+    .stateIn(scope, SharingStarted.Eagerly, runtime.sessionState.value)
 
   val micLevel = runtime.micLevel
   val partial = runtime.partialTranscript
-  val pendingConfirmation = runtime.pendingConfirmation
+  val pendingConfirmation = runtime.sessionConfirmation
   val speaking = runtime.speaking
   val screenState = screen.state
 
@@ -252,8 +251,8 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
-    if (runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION) runtime.cancel()
-    else runtime.cancelListening()
+    if (runtime.sessionState.value.isBusy) runtime.cancelSession()
+    else runtime.cancelListening(Surface.SESSION)
     runtime.selectSessionConversation(null)
     draft.value = ""
     attachmentsFlow.value = emptyList()
@@ -284,7 +283,7 @@ class SessionController(
     }
     // Una risposta dell'overlay ancora in corso, chiesta a telefono sbloccato, non si mostra su
     // quello bloccato: si ferma.
-    if (locked && runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION) runtime.cancel()
+    if (locked && runtime.sessionState.value.isBusy) runtime.cancelSession()
     // Riaperta mentre e' ancora a schermo (una seconda pressione) continua sempre.
     val recent = visible || (hiddenAt > 0L && now - hiddenAt < CONTINUE_WINDOW_MILLIS)
     val continues = !locked && recent
@@ -296,10 +295,11 @@ class SessionController(
     // Provvisorio: [begin] lo corregge con l'impostazione "parti in testo". Durante l'orb la barra
     // non mostra ne' campo ne' voce, quindi il cambio non si vede.
     textMode.value = !startVoice
-    if (!runtime.isBusy) runtime.reset()
+    if (!runtime.sessionBusy) runtime.reset(Surface.SESSION)
     eventsJob?.cancel()
     eventsJob = scope.launch {
       runtime.voiceEvents.collect { event ->
+        if (runtime.liveOwner.value.surface != Surface.SESSION) return@collect
         when (event) {
           VoiceEvent.InitialSilence -> textMode.value = true
           VoiceEvent.HeardNothing -> {
@@ -346,7 +346,7 @@ class SessionController(
     visible = false
     eventsJob?.cancel()
     eventsJob = null
-    runtime.cancelListening()
+    runtime.cancelListening(Surface.SESSION)
     // B-4: avvisa sincronamente la tastiera (`idle`) prima che `PampaiSession.onHide()` metta in pausa l'host e stacchi l'IME.
     onHiding?.invoke()
     selecting.value = false
@@ -371,7 +371,7 @@ class SessionController(
   suspend fun askPrepared(text: String): Boolean {
     if (!visible) return false
     val generation = draftGeneration
-    val runtimeGeneration = runtime.requestGeneration
+    val runtimeGeneration = runtime.sessionGeneration
     val attached = attachmentsFlow.value
     val target = conversationId.value
     modelSelection.loaded.first { it }
@@ -394,7 +394,7 @@ class SessionController(
   }
 
   fun startVoice() {
-    if (!visible || runtime.isBusy) return
+    if (!visible || runtime.sessionBusy) return
     if (!microphoneGranted()) {
       // Il «no» al microfono: la voce non parte (finirebbe in «microfono non disponibile»), si torna al testo e lo si dice.
       textMode.value = true
@@ -410,7 +410,7 @@ class SessionController(
       try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, Surface.SESSION, locked = locked, modelPolicy = policy)); admitted = true }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notice.value = e.message ?: "Bozza conservata" }
-    }, stillOwned = { admitted && visible && generation == draftGeneration && id == conversationId.value && !runtime.isBusy }, listen = {
+    }, stillOwned = { admitted && visible && generation == draftGeneration && id == conversationId.value && !runtime.sessionBusy }, listen = {
       textMode.value = false
       notice.value = null
       attachmentsFlow.value = attachmentsFlow.value.filter { it !in attached }
@@ -429,7 +429,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
-    runtime.cancelListening()
+    runtime.cancelListening(Surface.SESSION)
     textMode.value = true
   }
 
@@ -478,7 +478,7 @@ class SessionController(
         if (promoted) return DictationStartResult.AlreadyListening
         synchronized(dictationLock) { if (token == dictationToken) dictationFlow.value = false }
       }
-    } else if (runtime.isBusy || preparingVoice.value) {
+    } else if (runtime.sessionBusy || preparingVoice.value) {
       return DictationStartResult.Busy
     }
     notice.value = null
@@ -563,7 +563,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
       voicePreparation.cancel()
-      runtime.cancelListening()
+      runtime.takeDictation(Surface.SESSION)
       draft.value = LiveDictationFormatter.append(draft.value, liveText)
       textMode.value = true
       true
@@ -571,7 +571,7 @@ class SessionController(
   }
 
   /** Lo stato vivo della sessione **adesso** (quello di [state] arriva un giro di dispatcher dopo). */
-  fun liveState(): AssistantState = owned(runtime.state.value, runtime.liveOwner.value, runtime.sessionConversationId.value)
+  fun liveState(): AssistantState = runtime.sessionState.value
 
   /** `cancel` della tastiera (la ✕): si butta l'ascolto, la bozza resta com'era. */
   fun cancelDictation() {
@@ -582,7 +582,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
-    runtime.cancelListening()
+    runtime.cancelListening(Surface.SESSION)
   }
 
   /** Il codice d'errore della tastiera per un fallimento dell'ascolto. */
@@ -603,7 +603,7 @@ class SessionController(
       dictationFlow.value = false
       dictationIncognito = false
     }
-    if (!preparing) runtime.cancel()
+    if (!preparing) runtime.cancelSession()
   }
 
   fun stopSpeaking() = runtime.stopSpeaking()
@@ -696,13 +696,6 @@ class SessionController(
      * — un attimo, ma un raccoglitore ci puo' cadere — la coppia e' (nuova, padrone senza id). Uno
      * `Idle` li' toglieva la card e la rifaceva entrare.
      */
-    fun owned(state: AssistantState, owner: LiveOwner, session: Long?): AssistantState {
-      val mine = when (owner.surface) {
-        Surface.SESSION -> owner.conversationId == null || owner.conversationId == session
-        else -> owner.conversationId != null && owner.conversationId == session
-      }
-      return if (mine) state else AssistantState.Idle
-    }
   }
 }
 

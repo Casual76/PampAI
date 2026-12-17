@@ -38,13 +38,14 @@ class SessionAdmissionTest {
     var generation = 3L
     var busy = mode == "busy"
     var dispatches = 0
-    every { runtime.state } returns state
+    every { runtime.sessionState } returns state
+    every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns owner
     every { runtime.sessionConversationId } returns conversation
     every { runtime.voiceEvents } returns MutableSharedFlow()
     every { runtime.modelSelection } returns selection
-    every { runtime.requestGeneration } answers { generation }
-    every { runtime.isBusy } answers { busy }
+    every { runtime.sessionGeneration } answers { generation }
+    every { runtime.sessionBusy } answers { busy }
     every { selection.state } returns MutableStateFlow(ModelPickerState())
     every { selection.loaded } returns MutableStateFlow(true)
     every { conversations.observeMessages(any()) } returns flowOf(emptyList())

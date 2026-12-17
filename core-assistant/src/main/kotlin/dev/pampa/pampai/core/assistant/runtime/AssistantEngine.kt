@@ -120,6 +120,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.job
@@ -279,8 +280,9 @@ class AssistantEngine @Inject constructor(
 
   private fun generationOf(conversationId: Long): Long = sessionGenerations[conversationId] ?: 0L
 
-  private fun closeSession(conversationId: Long) {
+  @Synchronized private fun closeSession(conversationId: Long) {
     sessionGenerations.merge(conversationId, 1L, Long::plus)
+    memoryConversations.remove(conversationId)
     sessionMemories.remove(conversationId)
   }
 
@@ -295,7 +297,16 @@ class AssistantEngine @Inject constructor(
   /** R11: id dei messaggi utente arrivati da «Condividi» senza conferma (SharedPreferences, schema Room v8 intatto). */
   private val shareProvenance = SharedMessageProvenance(context)
 
-  private val turnContexts = MutableStateFlow<TurnContext?>(null)
+  private val titles = ConcurrentHashMap<Long, Job>()
+  private val turnContexts = MutableStateFlow<Map<Long, TurnContext>>(emptyMap())
+
+  private fun updateReading(id: Long, estimate: ContextEstimate) {
+    turnContexts.update { existing ->
+      // I quattro turni attivi e qualche lettura appena conclusa. Riaprendo si rilegge comunque Room.
+      val next = (existing - id) + (id to TurnContext(id, estimate))
+      if (next.size <= 12) next else next - next.keys.first()
+    }
+  }
 
   /** Solo per le prove: osserva l'[AskInput] preparato per l'orchestratore (`followUps`, `strictToolExecution`). */
   internal var observeAskInput: ((AskInput<PampaiToolContext>) -> Unit)? = null
@@ -305,7 +316,7 @@ class AssistantEngine @Inject constructor(
    * mandarlo, e a risposta salvata il conto finale (quello del servizio, se l'ha dato). Resta l'ultimo finche' non
    * parte un'altra domanda: la chat lo guarda solo mentre la sua conversazione sta lavorando.
    */
-  val turnContext: kotlinx.coroutines.flow.StateFlow<TurnContext?> = turnContexts
+  val turnContextsByChat: kotlinx.coroutines.flow.StateFlow<Map<Long, TurnContext>> = turnContexts
 
   /**
    * Il lavoro gira sotto un [Job] figlio: e' quello che [AssistantRuntime.cancel] ferma. Fermarlo non
@@ -325,6 +336,10 @@ class AssistantEngine @Inject constructor(
     } catch (e: CancellationException) {
       currentCoroutineContext().ensureActive()
       ExecutionResult(request.conversationId ?: -1L, request.question, null, null, cancelled = true)
+    } catch (e: Exception) {
+      // Il registro dei consumi può non scriversi, prima ancora che la domanda cominci.
+      if (!runtime.failUnsaved(token)) throw e
+      ExecutionResult(-1L, request.question, null, FailureKind.UNKNOWN, cancelled = false)
     } finally {
       job.complete()
       runtime.detach(job)
@@ -374,6 +389,7 @@ class AssistantEngine @Inject constructor(
     /** La domanda: per «Rigenera» quella su disco ([beginTurn]). */
     var question: String = request.question
     var savedConversationId: Long? = null
+    var sessionGeneration = 0L
     var turn: Turn? = null
     var persister: Job? = null
     var used: Conversation? = null
@@ -455,7 +471,7 @@ class AssistantEngine @Inject constructor(
     try {
       answerTurn(run, token, this)
     } catch (e: CancellationException) {
-      onAnswerCancelled(run, e)
+      onAnswerCancelled(run, token, e)
     } catch (e: AssistantFailure) {
       onAnswerFailure(run, e)
     } catch (e: Throwable) {
@@ -506,6 +522,7 @@ class AssistantEngine @Inject constructor(
       runCatching { conversations.observeConversations().first() }.getOrDefault(emptyList()).forEach { forget(it.id) }
       runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { forget(it) }
       dropTemporary()
+      runtime.clearUnsent()
       conversations.deleteAll()
     }
   }
@@ -556,7 +573,7 @@ class AssistantEngine @Inject constructor(
       ask.orchestrator.askWithRequestPreview(ask.input, progress) { preview ->
         val prepared = ContextMeter.fromPreview(preview, history.first, history.ordered)
         run.estimate = prepared
-        turnContexts.value = TurnContext(begun.conversationId, prepared)
+        updateReading(begun.conversationId, prepared)
       }
     }
     // F12.pampai.6b3 (tappa 8, § 3.5, P-46) + R38 (P-60): `ChipParser` dell'engine preserva gia' i `[[…]]` nel codice;
@@ -606,12 +623,28 @@ class AssistantEngine @Inject constructor(
         },
         temporary = request.temporary,
       )
-    run.savedConversationId = conversationId
+    if (!request.isNewHistoryChat) run.savedConversationId = conversationId
+    turnContexts.update { it - conversationId }
     // C9: la generazione della sessione quando il turno parte (una chiusura durante lo stream la fa crescere).
     val sessionGeneration = generationOf(conversationId)
+    run.sessionGeneration = sessionGeneration
     request.modelPolicy?.let { runtime.modelSelection.bindConversation(conversationId, it, request.temporary || conversations.conversation(conversationId)?.temporary == true) }
-    runtime.setActiveConversation(conversationId, request.surface, token)
-    val started = conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now)
+    // Solo la nuova pagina in cronologia segue la chiave provvisoria fino al primo messaggio.
+    if (!request.isNewHistoryChat) runtime.setActiveConversation(conversationId, request.surface, token)
+    runtime.preparingConversation(conversationId, token)
+    // La scrittura va fino in fondo anche dopo «Ferma»: la domanda non è più del campo, e la risposta aperta va chiusa.
+    // Anche l'id della chat nuova si dà qui dentro: all'uscita l'annullamento può già scattare.
+    val started = withContext(NonCancellable) {
+      conversations.startTurn(conversationId, anchor, question, request.mode, request.attachments, run.now).also {
+        run.turn = it
+        runtime.questionSaved(token)
+        if (request.isNewHistoryChat) {
+          run.savedConversationId = conversationId
+          runtime.setActiveConversation(conversationId, request.surface, token)
+        }
+      }
+    }
+    currentCoroutineContext().ensureActive()
     // R11: salva su disco la provenienza `share` della domanda (e la propaga anche su «Modifica e rinvia» di un
     // messaggio condiviso) per preservarla su «Rigenera» e «Modifica e rinvia» anche dopo riavvio.
     val editedShared = anchor is Anchor.Edit && (
@@ -622,13 +655,12 @@ class AssistantEngine @Inject constructor(
       withContext(Dispatchers.IO) { shareProvenance.markShared(conversationId, started.questionId) }
     }
     val toolAttempt = operationLedger.attempt(started.conversationId, started.questionId.toString(), started.assistantId, isWrite = { SourceBridgePolicy.actionFor(it, registry.find(it)?.isAction == true) }, reconcile = receiptActions::reconcile)
-    run.turn = started
     // C8: una modifica o una rigenerazione cambia il ramo attivo: i dopo-turno rimasti sul ramo vecchio si fermano.
     if (anchor is Anchor.Edit || anchor is Anchor.Regenerate) invalidateAfterTurn(conversationId)
     // Rigenera e modifica: la domanda e i suoi allegati sono quelli su disco (per "modifica" gli
     // allegati ricopiati sul messaggio nuovo), non cio' che la UI si e' ricordata di passare.
     if (anchor is Anchor.Regenerate) conversations.message(started.questionId)?.text?.let { run.question = it }
-    val attached = if (anchor is Anchor.Regenerate || (request.attachments.isEmpty() && anchor !is Anchor.Continue)) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
+    val attached = if (anchor !is Anchor.Continue) conversations.pendingAttachmentsOf(started.questionId) else request.attachments
     run.request = request.copy(question = run.question, attachments = attached)
     return BegunTurn(conversationId, sessionGeneration, started, editedShared, toolAttempt)
   }
@@ -1198,7 +1230,7 @@ class AssistantEngine @Inject constructor(
       }
     }
     // Prima del Done: l'anello passa dalla stima al conto del servizio senza mostrare un numero di mezzo.
-    context?.let { turnContexts.value = TurnContext(conversationId, it) }
+    context?.let { updateReading(conversationId, it) }
     val isTemporary = stored?.temporary == true || request.temporary
     // C11: la lista unica dei lettori esterni (MemoryProvenance), le app di mezzo e gli strumenti usati.
     val hasExternalReads = readsExternal(toolContext, result)
@@ -1210,7 +1242,8 @@ class AssistantEngine @Inject constructor(
     if (turnPrivacy.privateTurn || locked) {
       // Un turno privato o da bloccato non resta nella storia in memoria (B2: non sovrascrive la storia sbloccata).
       memoryConversations.remove(conversationId)
-    } else if (generationOf(conversationId) == sessionGeneration) {
+    } else synchronized(this) {
+      if (generationOf(conversationId) != sessionGeneration) return@synchronized
       // NB-10: libera i byte degli allegati degli scambi non ultimi dalla cache RAM (come fa il caricamento da Room).
       releaseOldAttachments(conversation)
       memoryConversations[conversationId] = CachedConversation(
@@ -1259,16 +1292,12 @@ class AssistantEngine @Inject constructor(
     // (UtilityChats: un timer, la torcia chiesti al modello): e' fuori dalla cronologia, e una chiamata al modello per il
     // suo titolo sarebbe sprecata. Se un turno sostanziale la porta in cronologia, il titolo arriva allora (`autoTitled`
     // e' ancora falso).
-    if (!turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
+    if (!locked && !turnPrivacy.privateTurn && !toolContext.deletesCurrentConversation && stored != null && !stored.autoTitled && !stored.temporary &&
       !runCatching { conversations.isUtilityOnly(conversationId) }.getOrDefault(false)) {
       // Prima chi ha appena risposto: se il primo della lista era al limite per la domanda,
       // lo e' anche per il titolo, e chiederglielo lo stesso vuol dire non avere il titolo.
       val forTitle = ordered.sortedBy { it.provider.id != result.provider }
-      runtime.scope.launch {
-        try { budgets.foreground(request.modelPolicy, "title") { autoTitle(conversationId, question, result.answer, forTitle) } }
-        catch (_: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { /* title remains pending */ }
-        catch (_: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { /* never replay storage failure */ }
-      }
+      launchTitle(conversationId, request.modelPolicy, question, result.answer, forTitle)
     }
     return ExecutionResult(conversationId, question, result.answer, null, cancelled = false)
   }
@@ -1277,7 +1306,7 @@ class AssistantEngine @Inject constructor(
    * Il ramo di [answer] per una [CancellationException]: la privacy del turno invalidata, un servizio non ammesso dal
    * budget o un errore di chi osserva, oppure la domanda fermata (dall'utente o dal service che chiude).
    */
-  private suspend fun onAnswerCancelled(run: AnswerRun, e: CancellationException): ExecutionResult {
+  private suspend fun onAnswerCancelled(run: AnswerRun, token: Long, e: CancellationException): ExecutionResult {
     val live = run.live
     val registry = run.registry
     if (e is dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated) {
@@ -1301,7 +1330,7 @@ class AssistantEngine @Inject constructor(
       run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
       if (fenced) run.savedConversationId?.let { memoryConversations.remove(it) }
       val partial = if (fenced) null else (live.value as? AssistantState.Answering)?.partial
-      run.turn?.let { closeFailed(it, FailureKind.UNKNOWN, partial, run.now, e.message, run.traced, run.used.takeUnless { fenced || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+      run.turn?.let { closeFailed(run.sessionGeneration, it, FailureKind.UNKNOWN, partial, run.now, e.message, run.traced, run.used.takeUnless { fenced || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
       live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, null, null, partial)
       return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
     }
@@ -1316,8 +1345,8 @@ class AssistantEngine @Inject constructor(
         runCatching {
           if (closeCancelledTurn(conversations, started, run.anchor !is Anchor.Continue, partial,
               run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList())) {
-            if (!fencedCancel && !run.locked) keepCached(started, run.used)
-          }
+            if (!fencedCancel && !run.locked) keepCached(started, run.used, run.sessionGeneration)
+          } else runtime.questionSaved(token, saved = false)
         }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
       }
     }
@@ -1339,7 +1368,7 @@ class AssistantEngine @Inject constructor(
     val waitSec = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error).retryAfterSec
     val detail = FailureDetail(e.provider, e.reason, e.error?.httpCode, e.error?.providerMessage,
       retryAtMillis = waitSec?.let { System.currentTimeMillis() + it * 1_000L })
-    run.turn?.let { started -> closeFailed(started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList()) }
+    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, e.kind, partial, run.now, e.error?.message ?: e.kind.name, run.traced, run.used.takeUnless { fencedFail || run.locked }, detail, e.switches, run.imageInterpretations.toList()) }
     run.live.value = AssistantState.Failed(run.question, e.kind, e.error, e.retryAfterSec, partial, provider = e.provider, reason = e.reason)
     // C3: il caso si sceglie qui, dove c'e' ancora l'errore del servizio; nel risultato va solo il caso, mai il testo.
     val classified = dev.pampa.pampai.core.assistant.chat.AriaFailures.classify(e.kind, e.retryAfterSec, e.provider, e.error)
@@ -1355,7 +1384,7 @@ class AssistantEngine @Inject constructor(
     if (fencedErr) run.savedConversationId?.let { memoryConversations.remove(it) }
     Log.w(TAG, "domanda fallita", e)
     withContext(NonCancellable) { run.persister?.cancelAndJoin() }
-    run.turn?.let { started -> closeFailed(started, FailureKind.UNKNOWN, null, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
+    run.turn?.let { started -> closeFailed(run.sessionGeneration, started, FailureKind.UNKNOWN, null, run.now, e.message ?: e::class.simpleName, run.traced, run.used.takeUnless { fencedErr || run.locked }, imageInterpretations = run.imageInterpretations.toList()) }
     run.live.value = AssistantState.Failed(run.question, FailureKind.UNKNOWN, e as? AiError, null, null)
     return ExecutionResult(run.savedConversationId ?: -1L, run.question, null, FailureKind.UNKNOWN, cancelled = false)
   }
@@ -1366,6 +1395,7 @@ class AssistantEngine @Inject constructor(
    * lo stesso.
    */
   private suspend fun closeFailed(
+    sessionGeneration: Long,
     turn: Turn,
     kind: FailureKind,
     partial: String?,
@@ -1381,7 +1411,7 @@ class AssistantEngine @Inject constructor(
       conversations.fail(turn.assistantId, kind, partial)
       conversations.addFailedRun(turn.conversationId, turn.assistantId, startedAt, System.currentTimeMillis(), "failed", error, traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registryHolder.catalog.value.registry.find(it.name)?.isAction == true) }, detail, switches, imageInterpretations)
       conversations.touch(turn.conversationId, System.currentTimeMillis(), null)
-      keepCached(turn, used)
+      keepCached(turn, used, sessionGeneration)
     }.onFailure { Log.w(TAG, "chiusura della domanda fallita non riuscita", it) }
   }
 
@@ -1390,7 +1420,8 @@ class AssistantEngine @Inject constructor(
    * quando riesce): la conversazione in memoria vale anche per la foglia nuova, e la domanda dopo,
    * che si attacca li', non la ricostruisce dal disco.
    */
-  private fun keepCached(turn: Turn, used: Conversation?) {
+  @Synchronized private fun keepCached(turn: Turn, used: Conversation?, sessionGeneration: Long) {
+    if (generationOf(turn.conversationId) != sessionGeneration) return
     if (used != null) {
       val prev = memoryConversations[turn.conversationId]
       memoryConversations[turn.conversationId] = CachedConversation(
@@ -1492,13 +1523,13 @@ class AssistantEngine @Inject constructor(
       val next = copyConversation(cached.conversation, registryHolder.catalog.value.registry)
       next.exchanges += Exchange(request.question, answer, emptyList(), provider, finished)
       releaseOldAttachments(next)
-      memoryConversations[conversationId] = CachedConversation(
+      memoryConversations.replace(conversationId, cached, CachedConversation(
         leafId = turn.assistantId,
         conversation = next,
         policy = cached.policy,
         // Una risposta scritta qui (comando rapido, kill switch) non e' un turno verificato per il dopo-turno (C7).
         lastTurnSafe = false,
-      )
+      ))
     }
     live.value = AssistantState.Done(
       question = request.question, answer = answer, chips = emptyList(), provider = provider, mode = request.mode,
@@ -1715,6 +1746,24 @@ class AssistantEngine @Inject constructor(
    * proprio quello che ha appena esaurito i token del minuto, e un titolo mancato lascia in
    * cronologia la domanda troncata a meta' parola.
    */
+  private fun launchTitle(id: Long, policy: ModelPolicy?, question: String, answer: String, candidates: List<ReadyProvider>) {
+    val job = runtime.scope.launch(start = CoroutineStart.LAZY) {
+      try {
+        if (conversations.conversation(id)?.autoTitled == false) {
+          budgets.foreground(policy, "title") { autoTitle(id, question, answer, candidates) }
+        }
+      } catch (e: CancellationException) {
+        throw e
+      } catch (_: Exception) {
+        Log.w(TAG, "Salvataggio del titolo automatico non riuscito")
+      }
+    }
+    if (titles.putIfAbsent(id, job) == null) {
+      job.invokeOnCompletion { titles.remove(id, job) }
+      job.start()
+    } else job.cancel()
+  }
+
   private suspend fun autoTitle(conversationId: Long, question: String, answer: String, candidates: List<ReadyProvider>) {
     for (ready in candidates) {
       val title = runCatching {
@@ -1730,7 +1779,12 @@ class AssistantEngine @Inject constructor(
             temperature = 0.2,
           ),
         ).message.text?.trim()?.trim('"', '«', '»', '.')?.takeIf { it.isNotBlank() && it.length <= 80 }
-      }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+      }.onFailure {
+        if (it is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied && it.reason == "COOLDOWN") {
+          currentCoroutineContext().ensureActive()
+        } else if (it is CancellationException) throw it
+        Log.w(TAG, "Richiesta del titolo automatico non riuscita")
+      }.getOrNull()
       if (title != null) {
         conversations.rename(conversationId, title, auto = true)
         return
@@ -1865,7 +1919,6 @@ class AssistantEngine @Inject constructor(
    * chiude e la sua generazione cresce, cosi' un turno ancora in streaming non la riapre.
    */
   fun closeConversation(conversationId: Long) {
-    memoryConversations.remove(conversationId)
     closeSession(conversationId)
   }
 
@@ -1874,7 +1927,9 @@ class AssistantEngine @Inject constructor(
    * i dopo-turno ancora in corso per i suoi messaggi (C8).
    */
   fun forget(conversationId: Long) {
-    memoryConversations.remove(conversationId)
+    titles.remove(conversationId)?.cancel()
+    turnContexts.update { it - conversationId }
+    runtime.forgetConversation(conversationId)
     closeSession(conversationId)
     afterTurnRuns.remove(conversationId)?.forEach { it.job.cancel() }
     runtime.modelSelection.forget(conversationId)

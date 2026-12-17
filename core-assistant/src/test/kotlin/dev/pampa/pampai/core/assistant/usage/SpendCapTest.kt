@@ -28,6 +28,8 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -131,6 +133,16 @@ class SpendCapTest {
     delay(150)
     val afterNone = usageRepo.observeSince(0L).first()
     assertEquals("history = none non aggiunge righe a usage_events", 1, afterNone.size)
+  }
+
+  @Test fun twoChatsCompeteForTheLastRequest() = runBlocking {
+    answerOk()
+    spendCap.setDailyRequestCap(1)
+    val results = List(2) { async(Dispatchers.IO) { runCatching { chatCall() } } }.awaitAll()
+    assertEquals(1, results.count { it.isSuccess })
+    assertTrue(results.single { it.isFailure }.exceptionOrNull() is dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied)
+    assertEquals(1, calls.get())
+    assertEquals(SpendCapStatus.Blocked100(1, 1), spendCap.currentStatus())
   }
 
   @Test

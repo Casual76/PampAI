@@ -7,6 +7,14 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.currentCoroutineContext
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
+
+/** Anche i turni vocali possono sovrapporsi. Ciascuno mostra solo le proprie conferme. */
+internal class TurnGate(val gate: AiConfirmationGate) : AbstractCoroutineContextElement(Key) {
+  companion object Key : CoroutineContext.Key<TurnGate>
+}
 
 /**
  * Il cancello delle conferme di Aria: quello dell'engine, piu' le **azioni fidate** che l'utente ha
@@ -27,12 +35,12 @@ class PampaiConfirmationGate @Inject constructor(
    */
   suspend fun ask(tool: String, title: String, detail: String?): ConfirmationOutcome {
     if (canTrust(tool) && settings.current().trustedActions.contains(tool)) return ConfirmationOutcome.CONFIRMED
-    return gate.ask(title, detail)
+    return (currentCoroutineContext()[TurnGate]?.gate ?: gate).ask(title, detail)
   }
 
-  fun resolve(id: Long, confirmed: Boolean) = gate.resolve(id, confirmed)
+  internal fun forTurn() = TurnGate(AiConfirmationGate(gate.timeoutMillis))
 
-  fun cancel() = gate.cancel()
+  fun resolve(id: Long, confirmed: Boolean) = gate.resolve(id, confirmed)
 
   companion object {
     /** I tool che non si possono mai mettere fra le azioni fidate. */

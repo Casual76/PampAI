@@ -28,6 +28,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.ModelStyleEdits
+import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.bridge.RemoteCatalogs
 import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
@@ -259,6 +260,11 @@ class AssistantSettingsViewModel @Inject constructor(
   fun refreshConnected() = remoteCatalogs.refreshAsync()
 
   fun setTrusted(tool: String, trusted: Boolean) = viewModelScope.launch { pampaiStore.setTrusted(tool, trusted) }
+
+  /** F12.pampai.6d · Un rifiuto dato da qui vale anche per la riga in chat: PampAI non lo richiede più da sola. */
+  fun onAlertsDenied() {
+    viewModelScope.launch { pampaiStore.setAlertsAnswer(AlertsAnswer.Denied) }
+  }
 
   fun setSttMode(mode: SttMode) = viewModelScope.launch { pampaiStore.setSttMode(mode) }
   fun setStartInText(enabled: Boolean) = viewModelScope.launch { pampaiStore.setStartInText(enabled) }

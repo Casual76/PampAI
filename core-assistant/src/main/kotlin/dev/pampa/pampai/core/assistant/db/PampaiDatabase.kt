@@ -188,6 +188,12 @@ data class ReminderEntity(
   val lastFiredAtMillis: Long? = null,
 )
 
+// Un processo può morire fra la creazione della chat e la scrittura del primo turno.
+private const val HAS_MESSAGES = "EXISTS (SELECT 1 FROM messages m WHERE m.conversationId = c.id)"
+private const val IN_HISTORY = "c.`temporary` = 0 AND $HAS_MESSAGES AND NOT ${UtilityChats.UTILITY_ONLY}"
+private const val ABANDONED_DRAFT = "c.`temporary` = 0 AND c.pinned = 0 AND c.forkedFromId IS NULL " +
+  "AND c.forkedFromTitle IS NULL AND NOT $HAS_MESSAGES"
+
 /**
  * La cronologia esclude sempre le temporanee (`observeAll`, `latest`, `observeCount`): una chat
  * temporanea esiste solo finche' e' aperta, e chi la sta guardando la chiede per id.
@@ -197,7 +203,7 @@ data class ReminderEntity(
  */
 @Dao
 interface ConversationDao {
-  @Query("SELECT * FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.pinned DESC, c.updatedAtMillis DESC")
+  @Query("SELECT * FROM conversations c WHERE $IN_HISTORY ORDER BY c.pinned DESC, c.updatedAtMillis DESC")
   fun observeAll(): Flow<List<ConversationEntity>>
 
   @Query("SELECT * FROM conversations WHERE id = :id")
@@ -206,15 +212,21 @@ interface ConversationDao {
   @Query("SELECT * FROM conversations WHERE id = :id")
   suspend fun get(id: Long): ConversationEntity?
 
-  @Query("SELECT * FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.updatedAtMillis DESC LIMIT 1")
+  @Query("SELECT * FROM conversations c WHERE $IN_HISTORY ORDER BY c.updatedAtMillis DESC LIMIT 1")
   suspend fun latest(): ConversationEntity?
 
-  @Query("SELECT COUNT(*) FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY}")
+  @Query("SELECT COUNT(*) FROM conversations c WHERE $IN_HISTORY")
   fun observeCount(): Flow<Int>
 
   /** F12.pampai.6a · Le conversazioni che la ricerca indicizza (`PampaiSearchIndex`): mai le temporanee, mai le utility. */
-  @Query("SELECT c.id FROM conversations c WHERE c.`temporary` = 0 AND NOT ${UtilityChats.UTILITY_ONLY} ORDER BY c.id ASC")
+  @Query("SELECT c.id FROM conversations c WHERE $IN_HISTORY ORDER BY c.id ASC")
   suspend fun searchableIds(): List<Long>
+
+  @Query("SELECT c.id FROM conversations c WHERE $ABANDONED_DRAFT")
+  suspend fun abandonedDraftIds(): List<Long>
+
+  @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND $ABANDONED_DRAFT)")
+  suspend fun isAbandonedDraft(id: Long): Boolean
 
   /** Vero se la conversazione [id] e' «solo comandi rapidi» ([UtilityChats.UTILITY_ONLY]); falso se non c'e'. */
   @Query("SELECT EXISTS(SELECT 1 FROM conversations c WHERE c.id = :id AND ${UtilityChats.UTILITY_ONLY})")

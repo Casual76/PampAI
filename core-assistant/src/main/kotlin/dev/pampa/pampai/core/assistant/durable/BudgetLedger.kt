@@ -16,7 +16,7 @@ fun interface TariffValidator {
 data class AttemptReservation(val attemptId: String, val executionId: String, val jobId: String?, val area: String,
   val provider: String, val model: String, val purpose: String, val quotaKey: String, val background: Boolean,
   val inputTokenBound: Long?, val outputTokenBound: Long?, val tariff: TariffProof? = null, val jobFence: Long? = null, val jobOwner: String? = null, val allowUncappedForeground: Boolean = false)
-data class Admission(val admitted: Boolean, val reason: String, val attempt: BudgetAttempt? = null)
+data class Admission(val admitted: Boolean, val reason: String, val attempt: BudgetAttempt? = null, val retryAfterMillis: Long? = null)
 data class ObservedSettlement(val key: String, val certainty: String, val tokens: Long?, val money: Long?, val error: String? = null)
 
 open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: TariffValidator = TariffValidator.Deny, private val proofs: SourceProofValidator = SourceProofValidator.Deny) {
@@ -45,7 +45,10 @@ open class BudgetLedger(private val db: PampaiDatabase, private val tariffs: Tar
     fun deny(reason: String) = Admission(false, reason)
     require(listOf(request.attemptId, request.executionId, request.provider, request.model, request.purpose, request.quotaKey).all { it.isNotBlank() })
     if (dao.attempt(request.attemptId) != null) return@withTransaction deny("DUPLICATE_ATTEMPT")
-    if ((dao.cooldown(request.quotaKey)?.eligibleAt ?: 0) > now) return@withTransaction deny("COOLDOWN")
+    val eligibleAt = dao.cooldown(request.quotaKey)?.eligibleAt
+    if (eligibleAt != null && eligibleAt > now) {
+      return@withTransaction Admission(false, "COOLDOWN", retryAfterMillis = eligibleAt - now)
+    }
     if (request.background && dao.foregroundCount() > 0) return@withTransaction deny("FOREGROUND_PRIORITY")
     if (request.jobId != null) {
       val job = dao.job(request.jobId) ?: return@withTransaction deny("JOB_REQUIRED")

@@ -1,0 +1,832 @@
+# F12.pampai.6d · Più chat insieme e avvio sulle recenti
+
+Ramo `f12/6d-piu-chat`, base `253c097`, sottomodulo `engine` fermo a `2f13ea06dbc5c6c8df4698e2e7cc7b3566fdca45`.
+Nessun nuovo permesso. Dopo l'integrazione con la .5b lo schema Room è la v17 di `main`.
+Nessuna modifica al prompt, ad `AiAssistHost` o ai suoi limiti.
+
+## Commit
+
+| Commit | Intervento |
+| --- | --- |
+| `ceb417b` | Prime prove rosse del runtime e della pagina vuota, prove concorrenti di budget, gratuiti e cache |
+| `7b095c0` | Primo ingresso del compito in una chat nuova, con precedenza alle richieste esplicite |
+| `548cc21` | Richieste dei permessi Android in fila, con il risultato legato alla richiesta |
+| `57eb2a1` | Tre posti per le chat, uno per pop-up e voce, servizio unico, conferme e avvisi |
+| `a26a94b` | Stato della sessione, microfono e modello del pop-up |
+| `76201b2` | Coda della chat, contatore per conversazione, vita della cache e titolo |
+| `8a00014` | Recenti, pallino, avviso Fluid e spiegazione dell'attesa |
+| `c47e0c8` | Rimozione della vecchia coda del composer e attesa della chiusura prima di eliminare una chat |
+| `4753d5d` | Riprovo automatico per turno, ammissione del microfono e protezione anche col blocco semplice |
+| `6cc480e` | Stato dei passi al rientro e doppi del runtime per aptica e bozza condivisa |
+| `ea1718a` | Attesa deterministica di Idle dopo il richiamo di dettatura |
+
+## Avvio e schermate
+
+Il primo `onCreate` di un nuovo `EntryHolderViewModel` genera una richiesta di chat nuova quando manca una
+destinazione esplicita. Vale anche se il servizio tiene vivo il processo dopo la rimozione del compito. Il ritorno
+nello stesso compito e la rotazione conservano la selezione. Le aperture per id, l'ultima chat, la condivisione,
+il passaggio dal pop-up e le altre destinazioni esplicite seguono il percorso di ingresso esistente.
+
+Sotto la Perla e i suggerimenti la pagina usa le righe Fluid, nella larghezza di lettura della chat. Prende fino
+a cinque voci dalla cronologia filtrata da Room (`UtilityChats` e temporanee escluse), prima le fissate, poi le
+altre, con data decrescente in ciascun gruppo. «Riprendi l'ultima chat» segue la data a prescindere dalle
+fissate. «Tutte le chat» richiama la stessa azione del menu, pagina sul telefono e cassetto sul tablet. Le
+recenti e il suggerimento di ripresa si nascondono sul blocco schermo e nelle temporanee. Sopra queste cinque
+voci compaiono anche le domande di chat nuove in attesa di salvataggio o non inviate.
+
+## Turni, coda e servizio
+
+- `TurnQueue` riserva fino a tre posti alle chat dell'app e un altro al pop-up. Il microfono è unico e
+  l'ascolto non occupa posti. La domanda trascritta usa il posto della sua superficie. Una sola
+  domanda per conversazione anche fra superfici diverse. FIFO fra le prime domande ammissibili. Una seconda
+  domanda nella stessa chat non blocca un'altra chat libera. Il servizio raccoglie i lavori ammessi e alla
+  fine di ciascuno raccoglie quelli appena promossi, anche se la UI è stata distrutta.
+- Il runtime protegge con lo stesso lock l'ammissione, il proprietario del turno, la coda e il passaggio dalla
+  chiave provvisoria all'id Room. La chiave identifica la pagina nel cassetto e nelle recenti finché il
+  motore salva il primo messaggio. Cambiare pagina lascia la coda dov'era. La X usa l'id dell'invio,
+  anche per due testi uguali. Ferma nella chat restituisce i testi ancora in coda al campo e annulla il lavoro
+  di quella chat. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
+- Un solo `AssistantForegroundService`, con lavori figli sotto `SupervisorJob`. La notifica di avanzamento
+  mostra solo Aria e il conteggio dei turni attivi. L'azione globale è esplicita («Ferma tutto»).
+  L'ultimo startId decide la chiusura. Un errore di rete o 429 resta nel suo turno. Il raffreddamento della
+  quota del servizio, quando dovuto, continua a valere per i successivi invii sullo stesso conto.
+- `ReplyInbox` conserva gli id non letti in memoria fino all'apertura. Raggruppa le risposte vicine in 400 ms
+  ed esclude le chat già riaperte. Un avviso Fluid con «Apri» porta alla conversazione, quello plurale conta le
+  chat e apre la cronologia. Il pallino ha l'etichetta «Nuova risposta» anche nelle tessere del telefono, nella
+  ricerca e nelle recenti. Fuori dall'app rimane la notifica di sistema con le preferenze esistenti e un tag
+  distinto per chat per non sovrascrivere una risposta con l'altra.
+
+## Concorrenza e riservatezza
+
+| Area | Protezione |
+| --- | --- |
+| Budget e spesa | `RuntimeBudgetCoordinator.foreground` crea un id, un contesto del trasporto e i modelli serviti per esecuzione. La riserva è già transazionale in `BudgetLedger`. `SpendCapCoordinator.guardReserve` serializza cambio di giorno, aggiornamento del limite e riserva. Nessun contatore parallelo aggiunto. Due tentativi sull'ultimo posto producono un solo invio. Anche il tetto monetario con tariffa finta verificata ammette un solo tentativo. |
+| Solo modelli gratuiti | `FreeOnlyGuard` continua a proteggere ogni trasporto. Tre chat con modello a pagamento non effettuano invii a pagamento. Le scelte viaggiano nella richiesta accodata. Il selettore del pop-up legge solo il modello della sessione. |
+| Cache e memoria di turno | Copia della conversazione per id e foglia. Pubblicazione della copia e dei ricordi di sessione sotto controllo di generazione, sincronizzato con la chiusura anche in errore e su annullamento. I comandi locali sostituiscono solo la copia letta. Il contatore del contesto è indicizzato per chat. |
+| Ricordi | Estrattore per turno, provenienza e controlli sul ramo attivo, scritture protette dal mutex di `AiMemoryBook`, avvisi e outbox per messaggio. Restano le esclusioni per blocco, chat temporanea, contenuti esterni e privati. |
+| Titolo | Una sola generazione concorrente per conversazione, cancellata quando la si dimentica. Rilettura prima della richiesta e UPDATE condizionato già presente in Room. Nessuna richiesta di titolo per una domanda dal blocco. |
+| Consumi e ricevute | Sink per richiesta e inserimento di un evento per chiamata. Gli id di esecuzione e tentativo del budget rimangono distinti. `LedgerAttempt` è creato per conversazione, domanda e risposta. Le letture in attesa di commit e le tracce sono locali al turno. |
+| Conferme e permessi | Cancello Fluid di testo per turno nel contesto coroutine, id univoci per la UI, cancello della voce riservato alla voce. Le richieste dei permessi Android condividono il solo dialogo di sistema senza sostituire la richiesta in attesa. |
+| Schermo bloccato | La sessione conserva la decisione al momento della domanda, il catalogo ristretto e il preflight senza storia sbloccata. Stato del pop-up e ascolto separati dalla chat. |
+| Altre app | Invariati il percorso effimero e le sue conferme autonome. Restano `strictToolExecution = true` e la validazione stretta dei comandi rapidi. |
+
+## Prove e fallimenti intermedi
+
+Tutte le build dalla coda della VM con `-Ppampai.buildRoot=/home/builder/pampai-build/f6d --no-daemon --no-watch-fs --max-workers=2`.
+I servizi delle prove sono finti. I controlli delle garanzie già presenti (riserve, modelli gratuiti, isolamento
+della storia) erano verdi prima delle modifiche che le utilizzano.
+
+| Lotto | Esito |
+| --- | --- |
+| `rosso` | Falliti i sette casi iniziali di `ParallelRuntimeTest` (tre posti, FIFO, stop, 429, pop-up, dettatura e id tardivo) e `recentOpensPinnedChat`. Verde il tetto giornaliero. |
+| `rosso2` | Ancora i sette casi e la recente, più conteggio nella notifica, tre casi di `ReplyInboxTest`, cinque recenti e blocco, avviso e tocco, primo ingresso. In totale 11 fallimenti nel nucleo, 3 nell'interfaccia, 1 nell'app. |
+| `nucleo` | 27 su 28 verdi. Timeout atteso su `confirmationsBelongToTheirTurns` prima dei cancelli separati. |
+| `insieme` | Errore di compilazione delle prove del nucleo per l'import rimosso di `flow.first`, poi ripristinato. Con `--continue` passano 133 prove dell'interfaccia e 10 dell'app. |
+| `guardie` | Cinque rossi nel nucleo. Due richieste di titolo invece di una, titolo dal blocco, lettura del contesto persa, errore della chat eliminata rimasto in memoria, dialoghi dei permessi sovrapposti. Rosso nell'interfaccia su `recentPageStartsAtGreeting` perché il seguito del fondo spostava il saluto sopra la barra. |
+| `verifica` | PASS in 486 s dopo 147 s di coda. 38 prove del nucleo, 10 dell'interfaccia e 10 dell'app, assemble e guardia dex. |
+| `finale` | Primo giro completo fresco, 1.474 s. Nucleo 1.550/1.550, app 172/172, interfaccia 804/808. In `AnswerEndTest`, `toolReturnBeforeRun` e `toolReturnBeforeDone` misuravano uno spostamento di 2 dp. `ReplyHapticsTest.queuedQuestionKeepsBothEnds` attendeva il preflight nel ViewModel e `MemoryFixUiTest.c11SharedDraftKeepsShareOnRelease` non simulava la coda del runtime. Lint, assemble, dex e le due prove del prompt sono passati. |
+| `ritorno` | PASS in 116 s. Ripetute con `--rerun` tutte e quattro le prove cadute, 4/4 verdi. |
+| `finale2` | Secondo giro completo fresco, 636 s. Interfaccia 808/808, app 172/172, lint, assemble, dex e prompt verdi. Nucleo 1.549/1.550. In `SessionDictationRuntimeTest.failureGoesToCallbackWithItsKind` il test è ripreso dopo il callback ma prima di Idle e ha letto Listening. |
+
+## Cambi alle prove precedenti
+
+- La vecchia prova della pagina vuota escludeva tutti i titoli. Ora esclude ancora i ricordi, verifica i titoli
+  delle recenti e il tocco, e controlla che non appaiano a schermo bloccato.
+- Le prove di dettatura e i doppi del pop-up osservano ora la sessione. La prova del pop-up occupato riguarda
+  il suo posto. La prova della pulizia delle utility ferma per id la chat lasciata.
+- Le prove di scorrimento e invio simulano esplicitamente la promozione della coda da parte del runtime.
+  Le prove dell'anello leggono la misura per id. Rimangono i controlli sul contenuto del prompt.
+- I tre casi di `TextAdmissionOwnershipTest` legati alla vecchia classe `QueuedSendAdmission` sono stati
+  riscritti sul confine di preflight ancora in produzione. La coda effettiva ora è provata sul runtime vero
+  (`queuedItemsStayWithTheirChat`, `queuedBeforeRoomUsesTheNewId`, `stopDoesNotFreeSlotBeforeCleanup` e
+  `sameChatWaitsWithoutBlockingOthers`). Il servizio ripete il preflight nel motore prima di scrivere il turno.
+- File di raccordo oltre a quelli elencati nel brief. `MainActivity` distingue il compito nuovo, `PermissionGate`
+  protegge il dialogo unico, `PampaiSession`, `SessionOverlay` e `ExactModelPicker` usano lo stato specifico del
+  pop-up. `PampaiConfirmationGate` e `VoiceConfirmation` separano le conferme. `AssistantNotifications` prepara
+  la notifica senza contenuti. Le fixture seguono le nuove proprietà.
+- Rimaste invariate le due prove di posizione di `AnswerEndTest`. Lo stato Idle prodotto dal filtro quando
+  si visita un'altra pagina non conclude più il passaggio degli strumenti della chat nascosta. Nelle prove di
+  aptica e bozza condivisa il runtime finto segnala la promozione o restituisce il messaggio in attesa allo stop.
+  Restano le verifiche di entrambi i segnali di fine e della provenienza dopo il reinvio.
+- La dettatura pubblica Idle dopo il richiamo, come verifica `noSpeechAndFailureRunBeforeIdle`. Le due prove
+  che attendevano solo il richiamo (errore e silenzio) ora attendono esplicitamente anche Idle entro cinque
+  secondi. Nessun ritardo fisso e nessun cambio al contratto della voce.
+
+## Verifica finale
+
+Codice verificato su `ea1718a`. Il commit successivo contiene solo questo report. Lotto `pampai-6d-finale3`
+del 16 dicembre 2026, PASS, 402 s, attesa 0 s, posto 1 rilasciato. Prima dell'avvio sono state rimosse e
+controllate vuote le tre cartelle `<modulo>/test-results/testDebugUnitTest` sotto la radice dedicata.
+Tutti i 319 file XML sono successivi alla pulizia. Gli elementi `testcase` corrispondono ai totali delle suite.
+
+```text
+:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:lintDebug --rerun :app:assembleDebug --rerun
+:app:verificaMetodiDexDebug --rerun --continue -Ppampai.buildRoot=/home/builder/pampai-build/f6d
+--no-daemon --no-watch-fs --max-workers=2
+```
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 183 | 1.550 | 0 | 0 | 0 |
+| feature-assistant | 113 | 808 | 0 | 0 | 0 |
+| app | 23 | 172 | 0 | 0 | 0 |
+| **Totale** | **319** | **2.530** | **0** | **0** | **0** |
+
+- `PromptTokenBudgetTest` invariato, 2/2 verdi (`typicalTwoToolQuestionGrowsAtMost25` e `resourceSizesWithinBudget`).
+- `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` superato.
+- `verificaMetodiDexDebug` superato. Metodo massimo di PampAI 11.453 unità su 20.000, intero APK 28.949 su 60.000.
+- Lunghezza massima dei nomi nuovi di prova 39 caratteri. `git diff --check origin/main..HEAD` senza rilievi.
+- Nessuna modifica ai manifest, alle esportazioni Room, a `PampaiDatabase.kt`, a `PromptTokenBudgetTest` o al riferimento di `engine`.
+  La verifica è sulla variante debug e non comprende la firma tra app.
+
+## Limiti e risorse
+
+Nessun telefono, tablet o emulatore acquisito. Nessuna prova con chiavi o servizi reali, nessuna installazione.
+Restano da collaudare su dispositivo l'aspetto e la lettura TalkBack, la rimozione del compito con servizio vivo
+e le notifiche nel pannello di Android. Il runtime, la coda e i pallini sono di processo. Dopo la morte del processo
+le chat salvate sono rilette da Room. Nessun difetto dell'engine rilevato e nessuna modifica richiesta all'engine.
+
+## Correzioni giro 1
+
+I verbali di Opus e Sonnet si riferiscono a `d763a1e`. Dopo l'allineamento a `958e942`, il merge `256aa43` ha incluso
+`origin/main` a `ff78acd` senza conflitti. La correzione della verifica dei conteggi della copia (`3c8c21f`, merge
+`f415215`) era già nella storia. Il solo file aggiunto dal merge è l'aggiornamento dello stato.
+Le indicazioni di questo giro sostituiscono quelle del primo report su coda, voce, avvio e avvisi.
+
+| Sigla | Correzione | Prova | Commit |
+| --- | --- | --- | --- |
+| B-1 Opus e Sonnet | Il registro conserva il blocco del conto e restituisce il tempo residuo nella stessa transazione. Il client della chat consegna il limite all'orchestratore. | `SharedCooldownTest`, con due esecuzioni concorrenti, Room e due servizi HTTP locali | `c538b10`, `4f646ff` |
+| C-1 Opus e Sonnet | Fino alla partenza basta la chiave provvisoria. Le query della cronologia, della ripresa, del conteggio e della ricerca escludono le chat senza messaggi. All'avvio la pulizia ricontrolla la condizione nella transazione di cancellazione. Risparmia fissate e rami, le temporanee hanno già la loro pulizia. | `removingFourthLeavesNoChat`, `stoppingFourthLeavesNoChat`, `emptyDraftNeverEntersHistory`, `startupDropsOnlyAbandonedDrafts` | `1f40067`, `4f646ff` |
+| C-2 Opus, N-5 Sonnet | `FluidBadge(count = null)` in cassetto, ricerca, tessere e recenti. | `unreadUsesFluidDotSize` controlla la misura del tema e «Nuova risposta». `recentPageStartsAtGreeting` verifica il pallino nella pagina. | `c221ab2` |
+| C-2 Sonnet, N-11 Opus | Il servizio reale riceve più avvii. Tre lavori si sospendono e il completamento di uno avvia il quarto senza una nuova chiamata della UI. Ferma tutto svuota la fila. | `serviceStartsFourthThenStopsAtLastId`, `serviceStopDiscardsFourth`. Il servizio Robolectric è collegato con `buildService`, con iniezione manuale al posto di Hilt. Il motore finto aggancia e rilascia lavori reali. | `d39684a` |
+| C-3 Sonnet | Un permesso per volta. La finestra di 45 s parte quando l'Activity lancia il dialogo. L'attesa di presentazione ha un limite separato di 120 s nel caso l'Activity sparisca. | `eachDialogHasFortyFiveSeconds` e `timeoutStartsAtSystemDialog`, con tempo virtuale | `dd09005` |
+| C-4 Sonnet, N-1 Opus | Anche i fallimenti lasciano il pallino. L'avviso distingue successi, errori ed esiti misti. Dopo 400 ms le chat non riaperte passano alla notifica di sistema se PampAI è uscita. | `failedOtherChatNotifiesOnce`, `failedAndMixedNotices`, `leavingDuringBatchPostsSystemResult`, `burstCoalescesAndSkipsOpened` | `6236eed` |
+| N-2 Opus | Il microfono può partire con tre chat al lavoro. A trascrizione finita la domanda dell'app usa un posto di chat e il pop-up mantiene il suo posto. Ogni turno ha il proprio cancello. Solo l'ultimo turno vocale può parlare e ricevere un sì a voce. | `appVoiceReplyLeavesPopupFree`, `transcribedQuestionUsesAChatSlot`, `concurrentVoiceConfirmationsStayPrivate`, `popupWaitsForMicCleanupOnly` | `59ca9f0`, `e5faed6` |
+| N-4 e N-5 Opus | Ogni avvio da `startForegroundService` chiama `startForeground` anche a fila già vuota. STOP arriva da `getService`. Il servizio libera per token il lavoro preso e mai agganciato. | `stoppedBeforeStartStillEntersForeground`, `serviceReleasesUnattachedTurn` | `26a94d5` |
+| N-1 Sonnet | Un marcatore di processo nello stato salvato del compito distingue una ricreazione da un nuovo processo. Restano prioritarie le aperture esplicite. | `restoredTaskKeepsChatOnlyInSameProcess`, `newTaskAndLiveTask`, `notificationTargetWinsOnLaunch` | `e48d474`, `e0b5fc5` |
+| N-7, N-8 Opus e N-3 Sonnet | Avvisi diagnostici senza testi né eccezioni per titolo e lettura delle chat. Rimossi `statusLine`, `failureText` dalle notifiche, `HistoryViewModel.busy`, `recentChats.locked` e il delegato `cancel` senza utenti di produzione. Ripristinato il commento di `PluginOption`. | `titleFailureLoggedWithoutContent`, `missingTitlesLoggedWithoutContent`, `lockedEntryHidesTitles`, `recentFivePinnedFirst`, `TracedToolSafetyTest` | `a48b664`, `59ca9f0` |
+
+### Dettagli delle prove
+
+- `ProviderAttemptLifecycle.kt:327–333` dell'engine trasforma un errore ordinario di `beforeAttempt` in
+  `ProviderObserverFailure`. Perciò il diniego attraversa quel confine portando con sé `AiError.RateLimited`.
+  Solo il client della chat lo riconverte, per completamento e flusso. Il codice HTTP rimane nullo perché il
+  tentativo locale non è partito. Nessuna nuova spesa per il tentativo rifiutato. Restano definitivi i dinieghi di
+  budget e selezione. Ricerca durevole e trascrizione conservano le proprie regole. Nessuna modifica richiesta all'engine.
+- La prova precedente `rateLimitStaysInItsOwnChat` resta un controllo di isolamento dello stato. In quella nuova il
+  motore e l'orchestratore sono reali. La seconda chat riceve una chiamata a uno strumento quando la prima ha
+  già registrato il 429. Si controllano anche invii e registrazioni dei tentativi.
+- Il primo test sul servizio mostrava già la promozione normale. Il guasto prima di `attach` lasciava invece
+  la quarta chat in coda. La [documentazione Android sui servizi in primo piano](https://developer.android.com/develop/background-work/services/fgs/troubleshooting)
+  conferma il rischio di `ForegroundServiceDidNotStartInTimeException` quando manca la promozione.
+- La prova della voce che aspettava il pop-up è stata aggiornata perché adesso la trascrizione dell'app entra nella
+  fila della sua chat. Il blocco delle recenti è verificato sulla pagina vera, dove si legge lo stato del dispositivo.
+  La prova dell'avviso di successo controlla l'esclusione degli annullamenti. I fallimenti hanno una prova dedicata.
+
+### Note rimaste e scostamenti
+
+- N-3 Opus e N-7 Sonnet. La coda resta in memoria. Alla morte del processo si perdono testo e allegati in attesa.
+  Il giro 2 ha corretto il rientro e il recupero del primo invio fallito delle chat nuove.
+- N-6 Opus. `submitIfCurrent` mantiene l'avvio del servizio sotto il lucchetto del runtime. Nessun blocco reciproco osservato.
+- N-9 e N-10 Opus, N-4 e N-5 Sonnet. Resta il caso della spiegazione «altre chat» quando si aspetta il pop-up nella
+  stessa conversazione. Da verificare sul dispositivo la lettura TalkBack di riga, puntina e pallino, la data e
+  l'allineamento sul telefono e sul tablet. Nessuna nuova regione viva per la fila.
+- N-2 e N-6 Sonnet. «Ultima» segue la data anche con chat fissate. Per riservatezza non si genera un titolo dal
+  modello per una domanda fatta a schermo bloccato. Può rimanere il titolo troncato.
+- Nessun dispositivo o emulatore acquisito, nessuna installazione e nessuna chiave reale. La verifica del servizio
+  e del ciclo di vita è su JVM e Robolectric. Restano da collaudare la rimozione del compito, il dialogo dei permessi
+  e le notifiche su Android fisico.
+
+### Prove intermedie e controprove
+
+Le prime prove sono in `d39684a`. Tutti i lotti sono passati da `gradle-slots` nella radice dedicata `f6d`.
+
+| Lotto | Esito |
+| --- | --- |
+| `rosso` | 6 su 22 fallite. Pop-up, tempo dei permessi, mancato avviso di errore e uscita durante i 400 ms. Le due prove di rete si fermavano già sulla prima chat perché il server rispondeva come a un flusso anche alle chiamate preliminari. Distinte le risposte HTTP, poi attesa la chiusura di entrambe le chat prima di chiudere Room. |
+| `rosso2` | Nel nucleo errore di compilazione per il nome della proprietà Robolectric, corretto in `stopSelfResultId`. Nell'interfaccia rosse X, Ferma e misura del pallino (3 su 16). Nell'app rossa la ricreazione nello stesso processo (1 su 11). |
+| `rosso3` | Nucleo 13 su 31 fallite. Entrambe le prove di rete ora arrivano alla seconda chat, che restituisce `UNKNOWN`. Rossi anche voce e conferme, avvio senza turni, guasto prima di attach, due casi del permesso, due casi di avviso, due casi di cronologia e traccia del titolo. Interfaccia 5 su 18 fallite, per X, Ferma, pallino, testo di errore e traccia dei titoli. |
+| `mirate` | Nucleo 85/85 e app 11/11. Interfaccia 17/19. Passando al runtime vero nelle due prove di X e Ferma, il doppio dell'altoparlante non esponeva flussi reali per i segni della voce e lo stato di lettura. Riparata la fixture in `4f646ff`. |
+| `controprova` | 7 su 7 rosse come atteso. Tolto temporaneamente il passaggio dal diniego al limite, falliscono ripiego, attesa residua e riprovo. Tolta la raccolta a fine lavoro, il quarto turno non parte. Ripristinata la creazione anticipata, X e Ferma lasciano un id. Queste tre modifiche di prova sono state rimosse prima della corsa completa. Il settimo caso ha rilevato una sovrapposizione fra chiusura del microfono della conferma e dettatura del pop-up. Ora i due ascolti usano lo stesso mutex. |
+
+In `SharedCooldownTest` l'orologio del registro permette di far trascorrere 45 o 119 dei 120 secondi indicati dal
+servizio. Si controllano i 75 secondi residui, il passaggio al servizio di riserva e, con un solo secondo residuo,
+lo stato `WaitingRateLimit` seguito da una risposta effettiva sul servizio iniziale.
+
+### Prima verifica completa del giro 1
+
+Lotto `pampai-6d-g1-finale` su `e5faed6`, 1.283 s dopo 143 s di coda. Interfaccia 813/813, app 173/173,
+nucleo 1.566/1.567. Unico errore in `UtilityChatsEngineTest.inFlightUtilityChatProtectedFromCleanup` alla riga 170.
+La prova scriveva due chat dopo un ritardo fisso di 50 ms, mentre la pulizia del runtime poteva ancora intervenire.
+In `7275ea7` attende il vero `preflight`, che aspetta la conclusione della pulizia prima di proseguire.
+Invariati gli assert sulle chat da preservare e da eliminare. Superati assemble, verifica dex e lint.
+Lint segnalava 44 avvisi e 1 suggerimento. Due avvisi `VisibleForTests` riguardavano il valore di serie di
+`SavedStateHandle`. Prima della partenza del lotto successivo `e0b5fc5` ha lasciato la costruzione esplicita solo
+nelle prove. In produzione lo stato salvato arriva dalla factory di Android.
+
+La richiesta `pampai-6d-g1-finale2` è scaduta in coda, prima di eseguire Gradle (codice 75, rinnovo assente per
+302 s). Dopo una nuova pulizia degli XML, il lotto `pampai-6d-g1-finale3` su `e0b5fc5` è passato in 646 s
+dopo 411 s di coda. Verificati 320 XML nuovi, 1.567 prove del nucleo, 813 dell'interfaccia e 173 dell'app.
+Tutte le 2.553 prove sono passate, comprese le tre di `SharedCooldownTest`. Lint senza errori, 42 avvisi e un
+suggerimento. Superati anche assemblaggio e controllo DEX.
+
+### Integrazione con la .5b
+
+Durante i lavori `origin/main` è avanzato a `bc53583`, includendo la .5b e Room v17. Il secondo merge
+`84350c7` conserva interamente lo schema di `main`. Il solo conflitto era nei commenti di due prove di
+`SessionDictationRuntimeTest`. Entrambi i rami aspettavano già Idle. Restano entrambi i commenti, le due attese
+e la lettura di `sessionState` della .6d. Rispetto a `origin/main`, in `PampaiDatabase.kt` cambiano solo i
+predicati e le query di `ConversationDao`. Nessuna differenza nelle esportazioni Room, nei manifest, nel riferimento
+di `engine` o in `PromptTokenBudgetTest`.
+
+### Verifica finale del giro 1
+
+Codice verificato su `84350c7447de0dad02feab68528f1262f6476866` con `origin/main` a `bc53583`.
+Il commit successivo contiene solo l'aggiornamento del report. Lotto `pampai-6d-g1-integrazione`
+del 16 dicembre 2026, PASS, 1.355 s dopo 31 s di coda, posto 5 rilasciato.
+Prima dell'avvio sono state svuotate e controllate le tre cartelle
+`<modulo>/test-results/testDebugUnitTest` della radice dedicata. Tutti i 324 XML sono successivi alla
+pulizia. La somma degli elementi `testcase` coincide con i totali delle suite in ciascun modulo.
+
+```text
+:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:lintDebug --rerun :app:assembleDebug --rerun
+:app:verificaMetodiDexDebug --rerun --continue -Ppampai.buildRoot=/home/builder/pampai-build/f6d
+--no-daemon --no-watch-fs --max-workers=2
+```
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.601 | 0 | 0 | 0 |
+| feature-assistant | 114 | 829 | 0 | 0 | 0 |
+| app | 23 | 174 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.604** | **0** | **0** | **0** |
+
+- `SharedCooldownTest` 3/3, `ParallelRuntimeTest` 27/27, `Migration16To17Test` 2/2, `PromptTokenBudgetTest` 2/2.
+  I tre punti di `strictToolExecution = true` restano presenti.
+- `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` superato.
+- `verificaMetodiDexDebug` superato. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
+- Lunghezza massima dei nomi nuovi di prova 39 caratteri. `git diff --check origin/main..HEAD` senza rilievi.
+
+## Correzioni giro 2
+
+Base dei verbali `fe82200b`. Dopo il fast-forward a `fe4a246a`, il merge `455cedd` ha incorporato `origin/main`
+a `801ba355` senza conflitti. Le prime prove sono in `7bd03a2` e `031f6a9`. I lotti di questo giro hanno usato
+`gradle-slots` sulla VM con la radice dedicata `/home/builder/pampai-build/f6d` e due worker.
+
+### La quarta chat
+
+In cima al cassetto, anche nella pagina Conversazioni del telefono, e sopra le cinque recenti salvate, una
+`FluidSidebarRow` mostra l'inizio della domanda e «In coda». Il tocco apre la pagina con la bolla, la X e
+«Ferma». La ricerca nel cassetto confronta anche l'anteprima in memoria. Fissa, Rinomina ed Elimina agiscono
+solo sulle chat salvate. Le nuove righe restano fuori da Room, dall'indice su disco e da «Riprendi l'ultima chat».
+
+La chiave negativa appartiene al processo. Ogni pagina ha la sua anche quando due domande sono identiche.
+Il primo messaggio rende visibile la chat in Room. Durante la scrittura il runtime comunica l'id in preparazione
+per escludere un doppione se Room emette per prima. Al cambio di chiave le liste aspettano la nuova lettura
+prima di sostituire la riga. L'id reale segue solo la pagina che stava mostrando la domanda. Un tocco in transito
+può ancora risolvere la vecchia chiave. Quando Aria finisce altrove, il pallino appartiene alla chat salvata.
+
+Se il controllo iniziale fallisce, «Non inviata» resta nella lista. Il runtime conserva la richiesta con i byte
+degli allegati fuori dalla cache delle dodici risposte. `ReplyInbox` usa la chiave della pagina per l'avviso Fluid
+o per la notifica di sistema, secondo visibilità e preferenze. Solo la notifica di una «Non inviata» di una chat nuova omette
+il testo della domanda: quella di una risposta, o di una domanda non partita in una chat salvata, lo mostra. Tornando
+sulla pagina si recuperano nel campo testo, allegati, provenienza di Condividi e opzioni della domanda. La pagina
+già visibile recupera la bozza direttamente. La X e «Ferma» restituiscono la domanda anche durante il controllo.
+Il cambio di pagina annulla la temporanea in attesa, che rimane fuori dalle liste. Al riavvio la pulizia delle
+temporanee resta separata da quella delle bozze abbandonate.
+
+Se c'erano più domande nella stessa chat nuova e la prima fallisce prima di creare la chat, la prima rimane
+recuperabile come «Non inviata». Le successive proseguono insieme con una nuova chiave, così non sovrascrivono
+il testo e gli allegati della prima. Dopo il recupero si applica il comportamento ordinario del campo.
+
+### Rilievi e prove
+
+| Rilievo | Causa e intervento | Prove | Commit |
+| --- | --- | --- | --- |
+| G2-1, N2-5 | Le liste vedevano solo Room e la chiusura del turno scartava gli allegati. Ora il runtime espone le righe provvisorie, conserva le richieste fallite e indirizza gli avvisi. Cassetto e recenti usano la stessa selezione e nascondono i testi sul blocco. | `fourthReopensFromDrawer`, `fourthReopensFromRecent`, `twoNewChatsThenStopAll`, `removeDuringPreflightRestoresQuestion`, `promotedDraftBindsWithoutStealingFocus`, `openedDraftFollowsItsFirstMessage`, `oneRowThroughoutFirstSave`, `failedDraftHasNoticeAndFile`, `failedDraftPostsAddressedResult`, `unsentNotificationOpensDraftOnce`, `failedRowRestoresTextAndAttachment`, `lockedDrawerHidesDrafts`, `lockedEntryHidesTitles`, `leavingTemporaryDropsQueuedDraft` | `8347228`, `3fee462`, `f5ab61f`, `29b7241`, `93d0ec3`, `27d7bfa` |
+| C2-1 | Solo una nuova domanda a voce fermava la lettura. Il runtime segue anche la chiave della chat letta, compreso il primo id assegnato. Un invio scritto lì ferma la lettura. Un'altra chat la lascia proseguire. | `writtenQuestionStopsOwnReading`, `popupTextStopsOwnReading` | `0e3f9e6` |
+| C2-2 | Un risultato tardivo lasciava occupato il microfono. Se il gettone è corrente e la chiave è cambiata si scarta il testo e si torna a riposo. Prima di eliminare si annulla e si attende la chiusura dell'ascolto interessato. | `lateSpeechDoesNotBlockPopup`, `deleteStopsOnlyItsMicrophone`, `deleteAllStopsMicrophone` | `0e3f9e6` |
+| G2-4 | L'ascolto azzerava la voce del turno in corso. Ora la sospende durante la cattura e ripristina stato e conferma del turno ancora valido se non parte una domanda. | `emptyDictationRestoresVoice`, `popupWaitsForMicCleanupOnly` | `0e3f9e6` |
+| G2-2, N2-1 | Lo scopo `image-helper` perdeva la politica della chat. Eredita la gestione del limite dal chiamante e consegna `RATE_LIMITED` con servizio e attesa anche prima dell'orchestratore. Il controllo separato della bozza e i lavori durevoli conservano i loro dinieghi. | `imageHelperInheritsChatLimitOnly` con HTTP locale, 429, registro Room, 75 s residui e un solo invio | `8f122ca`, `1929082` |
+| N2-2 | Il tentativo rifiutato in locale aggiungeva un errore ai Consumi. Si esclude il limite senza chiamata HTTP né uso, conservando il caso dei gratuiti. | `secondRoundWaitsThenRetries` confronta registro, chiamate e Consumi | `8f122ca`, `93d0ec3`, `bc0718d` |
+| N2-3 | Il diniego locale interrompeva il titolo come un annullamento. Solo per `COOLDOWN`, a lavoro ancora attivo, si segnala il tentativo senza contenuto e si prova il servizio successivo già ammesso. | `titleSkipsServiceCoolingDown` con due servizi HTTP locali | `8f122ca` |
+| G2-5, N2-6 | Mancavano il «sì» trascritto e la ripresa contemporanea di tre chat. La prova della pulizia non comprendeva copie, temporanee e allegati. L'uscita dall'app dipendeva dal tempo reale. Ora l'orologio della finestra di 400 ms è virtuale. | `spokenYesConfirmsOnlyLatestTurn`, `threeResumeOnceWithinDailyCap`, `startupDropsOnlyAbandonedDrafts`, `leavingDuringBatchPostsSystemResult` | `7bd03a2`, `f5ab61f` |
+| G2-3 | La sezione iniziale descriveva posti e assegnazione dell'id superati. Aggiornate le sezioni «Avvio e schermate», «Turni, coda e servizio» e la nota sul giro 1. | Rilettura rispetto a `TurnQueue`, `AssistantRuntime` e `AssistantEngine.beginTurn` | `091a955f` |
+| N2-7 | Mancavano i ritocchi della .5b. Integrati prima delle correzioni. Dopo le prove è arrivato solo un aggiornamento dello stato del piano. | Suite dei tre moduli sulla base unita e confronto dei file dopo l'ultimo merge | `455cedd`, `be2b9c7a` |
+
+### Limiti e verifiche sul tablet
+
+- N2-4 resta aperto. Il dialogo riceve i suoi 45 s dalla presentazione, ma il tempo totale dello strumento include
+  la fila. Con due permessi molto lenti il terzo può scadere prima di apparire. Alzare i 90 s comuni cambierebbe
+  il limite degli altri strumenti e del pop-up. Serve una decisione sulla gestione del tempo di attesa dei permessi.
+- La coda, i fallimenti senza chat e i pallini sono di processo. Android può perdere tutte queste informazioni
+  quando termina il processo. Le chat salvate restano in Room. `submitIfCurrent` conserva il lucchetto all'avvio
+  del servizio. Resta invariato il trattamento di un controllo fallito in una chat che esiste già.
+- Nessun dispositivo o emulatore acquisito, nessuna installazione e nessuna chiave reale. Resta da controllare la
+  ricreazione reale dell'Activity con stato salvato da Android (N2-6). Provare «Non conservare le attività», il
+  ritorno al compito e la rimozione dai recenti con servizio vivo.
+- Sul tablet riempire i tre posti e lasciare in coda due chat nuove. Riaprirle da entrambe le liste, togliere la
+  prima con la X, osservare il passaggio della seconda a chat salvata e il pallino. Controllare scorrimento,
+  allineamento e lettura TalkBack di stato, data, puntina e pallino. Ripetere con «Ferma tutto», una temporanea,
+  lo schermo bloccato e una foto rifiutata. Toccare sia l'avviso nell'app sia la notifica Android.
+- Provare la lettura interrotta da un testo nella stessa chat e nel pop-up, una dettatura vuota, la cancellazione
+  a microfono aperto, due conferme vocali e tre richieste di permesso lente con rotazione.
+
+### Prove intermedie e controprove del giro 2
+
+| Lotto | Esito |
+| --- | --- |
+| `rosso` | La compilazione si è fermata su un import di `fail` mancante in `ParallelRuntimeTest`, poi corretto. |
+| `rosso2` | Sul codice precedente sono cadute 8 prove su 41 nel nucleo. Lettura nell'app e nel pop-up, dettatura vuota, cancellazione singola e risultato tardivo, aiuto immagini, titolo sotto limite e doppio errore nei Consumi. Nell'interfaccia sono fallite le due aperture della quarta chat, nell'app il passaggio della chiave dalla notifica. |
+| `mirate` | Errore di compilazione nella notifica. La chiamata `apply` risolveva un metodo di Android. Il riepilogo condizionale ora usa `also` in `f5ab61f`. |
+| `mirate2` | Nucleo 62/62 e app 12/12. Errore di compilazione della prova di blocco del cassetto. Il metodo Robolectric è `setKeyguardLocked`, corretto in `29b7241`. |
+| `interfaccia` | 24/24 verdi in `EmptyPageTest`, compresa la X della bolla Fluid dopo la riapertura dalle recenti. |
+| `controprova` | Cadute tutte e 16 le prove selezionate, 12 nel nucleo e 4 nell'interfaccia. Le modifiche temporanee a sette file Kotlin sono state rimosse e il confronto con Git ha confermato il ripristino. |
+
+Ogni prova di comportamento aggiunta o estesa ha mostrato il difetto sul codice precedente o togliendo la
+protezione corrispondente. Non tutte le garanzie erano assenti all'inizio del giro. In particolare il «sì» a
+voce, la ripresa delle tre chat, la pulizia e l'annullamento dell'ascolto con «Cancella tutto» funzionavano già.
+Per le 16 controprove ho controllato i singoli fallimenti negli XML.
+
+- Alterando la risposta della voce, il «sì» ha prodotto un rifiuto. Lasciando acceso il microfono, la cancellazione
+  globale è rimasta in attesa. Ignorando il passaggio in secondo piano è mancata la notifica alla scadenza
+  della finestra virtuale. Togliendo la conversione del limite per la chat, nessuna delle tre è entrata in attesa.
+  Allargando la pulizia delle bozze alle temporanee è mancata la riga da preservare.
+- Saltando le chiavi provvisorie in «Ferma tutto», la quarta chat è partita. Invertendo il controllo sulla pagina,
+  il nuovo id ha rubato la selezione a chi era altrove e ha lasciato senza id chi era rimasto. Senza la chiave
+  della bozza sono mancati sia l'avviso sia la notifica indirizzata. Senza il recupero del ViewModel il campo era vuoto.
+- Senza il filtro dell'id in preparazione c'erano due righe. Senza controllo del blocco si leggeva la domanda nel
+  cassetto. Saltando l'annullamento della temporanea, liberare un posto la faceva partire.
+- Due controlli più stretti in `93d0ec3` hanno trovato altri due problemi. La X durante il controllo lasciava
+  lo stato «Fermata» dopo il rilascio del lavoro. `27d7bfa` scarta quel risultato e limita il passaggio tardivo
+  all'id alle nuove chat dell'app che vanno in cronologia. Il controllo immagini fuori dal turno poteva lasciare
+  nei Consumi il diniego locale grezzo. `bc0718d` esclude anche quello. La prova distingue il 429 HTTP dai due
+  dinieghi locali sul registro vero.
+
+### File di raccordo
+
+Oltre a chat, cassetto, runtime e relative prove, in questo giro sono cambiati `MainActivity.kt` e
+`MainEntryTest.kt` per l'ingresso dalla notifica, `AssistantForegroundService.kt` e `AssistantNotifications.kt`
+per la consegna, `UsageRepository.kt` per i Consumi, `UtilityChatsTest.kt` per la pulizia e questo report.
+Il merge della .5b è separato. Nessuna modifica allo schema v17, al manifest, ai permessi, a `engine` R38,
+a `PromptTokenBudgetTest` o ai tre punti di `strictToolExecution = true`.
+
+### Prima suite completa del giro 2
+
+Lotto `pampai-6d-g2-finale` su `27d7bfa`, durata 1.728 s dopo 670 s di coda. Controllati 324 XML nuovi.
+Nucleo 1.616/1.617, interfaccia 840/840, app 175/175. Passati assemblaggio, verifica DEX e lint con
+0 errori, 42 avvisi e 1 suggerimento. Un solo fallimento in `FreeOnlyTest` sul modello a pagamento per le
+immagini. La guardia bloccava l'invio, ma l'aiuto convertiva in `AssistantFailure` anche il rifiuto di «Solo
+modelli gratuiti». In `1929082` la conversione di G2-2 e N2-1 si applica al solo limite locale condiviso,
+senza codice HTTP e senza `freeModelCap`. La prova preesistente è invariata.
+
+### Verifica finale del giro 2
+
+Lotto `pampai-6d-g2-finale2` del 16 dicembre 2026 su `192908222b1e143456027927e4dbb729eca1d35c`.
+PASS in 1.259 s dopo 1.332 s di coda, posto 2 rilasciato. Prima di rilanciare ho eliminato i vecchi XML nelle
+tre cartelle dedicate e verificato che fossero vuote. Tutti i 324 XML sono successivi alla pulizia. Gli
+elementi `testcase` coincidono con i conteggi delle suite. Il successivo merge `be2b9c7a` da `origin/main`
+a `4f29df3a` ha aggiornato unicamente `STATO.md`. Rispetto al codice verificato cambiano solo i due documenti.
+
+```text
+:core-assistant:testDebugUnitTest --rerun :feature-assistant:testDebugUnitTest --rerun
+:app:testDebugUnitTest --rerun :app:lintDebug --rerun :app:assembleDebug --rerun
+:app:verificaMetodiDexDebug --rerun --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d
+--no-daemon --no-watch-fs --continue
+```
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.617 | 0 | 0 | 0 |
+| feature-assistant | 114 | 840 | 0 | 0 | 0 |
+| app | 23 | 175 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.632** | **0** | **0** | **0** |
+
+- `FreeOnlyTest` 18/18, `SharedCooldownTest` 6/6, `ParallelRuntimeTest` 40/40, `EmptyPageTest` 24/24,
+  `MainEntryTest` 12/12, `Migration16To17Test` e `PromptTokenBudgetTest` 2/2 ciascuna.
+- `lintDebug` superato con 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e `verificaMetodiDexDebug`
+  superati. Metodo massimo di PampAI 11.529 unità su 20.000, intero APK 28.949 su 60.000.
+- Il nome di prova più lungo aggiunto in questo giro misura 38 caratteri. `git diff --check origin/main..HEAD`
+  senza rilievi. Nessuna modifica richiesta all'engine.
+
+## Correzioni giro 3
+
+Base `fa2d81da`, stesso codice di `1e78916a`. Prove in `3a15cd7`, `4409127` e `104640f`. Prima delle
+correzioni sono caduti gli undici casi in tabella. Il controllo `savedChatRisesOnSave` era già verde
+una volta fatto avanzare il looper insieme all'orologio Compose. Dopo le correzioni, 80/80 nel lotto mirato.
+
+| Punto | Causa e correzione | Prove rosse sulla base | Commit |
+| --- | --- | --- | --- |
+| R3-1, F3-1, R3-5 | Il campo contava fra le attese anche il turno già al lavoro senza id. Ora sale una volta la bolla viva con lo stato di Aria. La quarta passa alla bolla viva alla promozione. Nelle liste resta una riga apribile senza dicitura fino al salvataggio. | `firstSendAfterLaunch`, `newChatRisesOnce`, `fourthGoesLiveBeforeSave`, `runningChatInDrawer`, `runningChatInRecent` | `11cc133` |
+| N3-1 | Una X già in consegna poteva riportare nel campo la domanda appena scritta. Dall'id in preparazione in poi il tocco tardivo viene ignorato. | `lateCrossCannotReturnSavedQuestion` | `11cc133` |
+| F3-2 | Se il controllo fallisce senza id, la chat salvata riceve notifica e pallino tramite l'id della richiesta. | `savedPreflightFailureNotifies` | `d25d3aa` |
+| N3-4 | La cancellazione di Aria lasciava le bozze in memoria. Ora usa la stessa pulizia di righe e pallini del cassetto. | `ariaClearsUnsentAndUnread` | `d10c915` |
+| R3-2, N3-5 | La dettatura ripristinava la lettura sospesa anche dopo aver ricevuto testo. Il successo scollega la voce precedente, anche passando dall'ascolto alla tastiera. Dopo un ascolto vuoto la lettura può ripartire dall'inizio. | `dictationStopsPreviousVoice`, `redirectedDictationStopsVoice` | `62d546f` |
+| Copione | `lentissimo` usa `LONG_TEXT` in pezzi da 12 caratteri ogni 400 ms, solo in debug e prova. Tre flussi simultanei sullo stesso orologio virtuale completano 331 pezzi ciascuno in 132,4 s totali. | `verySlowChatsOverlap` | `dd77a94` |
+
+Robolectric usa `ChatRoute`, ViewModel, runtime e Room in memoria. Il servizio resta fermo dopo l'invio.
+La prova pilota scritture e passaggio dell'id, controlla il movimento con `FieldRiseRemaining` e tiene
+aperta la stessa sottoscrizione in `oneRowThroughoutFirstSave`. Nessun collaudo fisico sul tablet.
+
+- N3-1, qui «Ferma» conservava una piccola finestra fra restituzione e salvataggio. Non era un limite accettabile: chiusa nel giro 4 (R2).
+- N3-2, «Ferma tutto» continua a scartare le domande mai partite, come prima.
+- N3-3/R3-3, aprire una «Non inviata» la trasferisce nel campo. Come le altre bozze si perde cambiando chat.
+- N3-6/R3-4, se la prima fallisce prima di creare la chat, le successive proseguono insieme a parte per preservare la prima.
+- N2-4, con tre permessi in fila il terzo può scadere prima di apparire. Il limite comune degli strumenti resta invariato.
+
+### Verifica del giro 3
+
+Lotto `pampai-6d-g3-finale` su `dd77a947`, 16 dicembre 2026. Stesso comando del giro 2, sei task con
+`--rerun`, due worker e radice `/home/builder/pampai-build/f6d`. XML azzerati prima del lotto, verificati
+data e numero di `testcase` di ogni file. Dopo 551 s di coda il lotto è partito sul posto 2.
+Il terminale ha chiuso il runner prima di Gradle. Per questo `gradle-slots` riporta «abbandonato».
+Il registro del demone `daemon-1076072.out.log` riporta `BUILD SUCCESSFUL in 17m 36s`.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.622 | 0 | 0 | 0 |
+| feature-assistant | 114 | 846 | 0 | 0 | 0 |
+| app | 23 | 176 | 0 | 0 | 0 |
+| **Totale** | **324** | **2.644** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e `verificaMetodiDexDebug`
+superati. Massimi di 11.529/20.000 unità per PampAI e 28.949/60.000 nell'APK. Verificata la presenza
+di `lentissimo` nel DEX debug. In `src/main` 32 righe aggiunte e 17 tolte, in `src/diProva` 5 e 1.
+
+## Correzioni giro 4
+
+Base `ca5b3a0`, stesso codice di `c1fe9477`. Le prove del verbale sono in `3bb1f13`, gli aggiustamenti in `f9a77e0`.
+Tutte le prove in tabella cadono su `c1fe9477`, tranne quelle segnate «guardia» o «nuova». Una prova «guardia» era già
+verde: l'ho fatta cadere togliendo la riga che protegge. Una prova «nuova» controlla codice che prima non c'era.
+
+| Punto | Causa e correzione | Prove | Commit |
+| --- | --- | --- | --- |
+| R1 | Se il controllo iniziale falliva, il motore tornava `-1` e la domanda spariva. Le «Non inviate» valevano solo per le chat nuove. Ora valgono anche per quelle salvate: la coda tiene domanda, allegati, opzioni e motivo finché il testo non torna nel campo. (Giro 5: la pagina però perdeva il plugin e l'aggancio di una modifica.) Vale anche per un errore nel registro dei consumi o in Room. | `savedFailuresWaitInTheirChat`, `savedFailuresPostNotification`, `commandChatFailureIsAnnounced`, `failedWriteKeepsQuestion`, `failedBudgetKeepsQuestion` (motore vero), `savedFailureReturnsToField`, `savedFailureWaitsInItsChat` (testo a schermo). Guardie: `deletedChatDropsItsUnsent`, `regenerateNeverReturnsToField` | `53be758` |
+| R2 | «Ferma» restituiva la domanda e, nello stesso istante, Room poteva scriverla. Ora decide il lucchetto del runtime: prima della scrittura la domanda torna nel campo e non si scrive, dopo resta nella chat e il campo resta vuoto. (Giro 5: non era vero per una modifica, che dopo veniva buttata, né se la scrittura non riusciva.) Confermati i due sospetti sull'indicizzazione: la risposta restava `PENDING` e il `catch` di `startTurn` cancellava i file di righe già scritte. La scrittura ora arriva in fondo anche se si ferma. | `stopBeforeSaveInSavedChat`, `stopWhileSavingInNewChat`, `stopWhileSavingInSavedChat`, `stopBeforeWriteNeverSavesToo`, `stopWhileSavingLeavesFieldEmpty`. Già verdi: `stopBeforeSaveInNewChat`, `stopBeforeSaveFillsField` | `c1549d5` |
+| R3 | Il tocco sulle parole dal vivo passava dalla stessa strada dell'annullamento, che fa ripartire la lettura. Ora ha la sua. | `takenWordsKeepPreviousVoiceQuiet`. Guardia: `cancelledWordsResumePreviousVoice` | `a26f94b` |
+| R4 | La salita aspettava la bolla viva anche per la quarta domanda. Ora sale la bolla «In coda», all'invio. | `fourthGoesLiveBeforeSave`, `riseClaimsOnlyFirstNewQuestion` (fissavano il vecchio comportamento) | `a1a525f` |
+| R5 | L'avviso non guardava se la chat esiste ancora. | `deletedChatGetsNoNotice` | `fa92bc1` |
+| R6 | Coda e stato vivo arrivano da due flussi. La domanda già viva si toglie dalla coda mostrata. | Guardia: il controllo «in coda e viva insieme» in `fourthGoesLiveBeforeSave` | `5af11c3` |
+| Guardie | `starting` dentro `takeWaiting` e il controllo del token in `finishDictation`. | `stopBeforeSaveInNewChat`, `stopBeforeSaveInSavedChat`, `lateDictationLeavesNewOneOpen` | `3bb1f13` |
+| A | Vedi sotto. | `firstQuestionNeverBlinks` (Room, runtime e motore veri; da sola vede solo la metà in `throttledState`, le altre due le guarda il giro 5). Nuova: `savedBubbleContinuesLiveRise` | `30dcd90` |
+| B | L'avviso in basso evita solo i pezzi che si fanno conoscere, e il nostro campo non lo faceva. Ora lo fanno il campo e «Impostazioni», con `fluidNotificationAvoidance` dell'engine. | `replyNoticeLeavesFieldFree`. Guardia: `replyNoticeLeavesSettingsFree` | `350f28e` |
+| C | Testo semplice nella notifica, notifica tolta quando la sua chat si apre, sezione «In attesa» sopra le fissate. | `waitingChatsHaveTheirSection`. Nuove: `resultIsPlainAndGoesWithItsChat`, `openedChatClearsItsNotification`, `returningToChatClearsItsNotification` | `a2cda6b`, `5441cf4` |
+| Copione | `controllo` fa fallire una volta l'avvio della prossima domanda, poi lascia passare. Solo in debug e prova, nessuna riga in `src/main`. | Nuova: `nextQuestionCannotWriteOnlyOnce` | `0e4399f` |
+
+### Il lampeggio della prima domanda (A)
+
+La causa è nostra, non dell'engine. Quando la chat nuova riceve l'id di Room, il runtime cambia insieme la chat aperta,
+la risposta viva e la coda. La pagina però li riceve da flussi diversi. Per uno stato la chat era già quella nuova e la
+risposta viva portava ancora la pagina senza id: il filtro in `ChatViewModel.state` la scartava, i messaggi non
+erano ancora letti, e la pagina si credeva vuota. La pagina iniziale tornava, la bolla viva si smontava, la lista
+ripartiva da capo e la salita, già spesa, non si rifaceva. Lo stesso buco c'era nell'ordine inverso, in `throttledState`:
+l'ha trovato la prova col motore vero dopo la prima correzione.
+
+Ora `LiveTrack` porta anche la chiave che la pagina aveva alla partenza della domanda, e `PageId.isSame` riconosce la
+stessa pagina nei due ordini. La salita è una sola: la riga salvata la continua dal punto e dalla velocità della
+bolla viva. Nella chat nuova sale solo la domanda, come nelle chat salvate, e lo stato di Aria si vede dal primo
+fotogramma. Prima saliva da trasparente tutto il turno: è la spiegazione più probabile dei primi 0,22 s bianchi, da
+confermare sul tablet.
+
+### La fila Copia, Leggi, Rigenera (D)
+
+Non è un difetto. Dalla `.6b2` la riga parte chiusa sotto ogni risposta riuscita, anche l'ultima, e un tocco la apre
+(`piano.md:738`, `F6b2-brief.md:150`, passo 1 del collaudo `.6b2`). Il codice è lo stesso su `origin/main`. La frase
+«sempre sotto l'ultima» è del piano precedente (`piano-aggiornamento-chat-moderna.md:174`). Il chip resta fuori dalla riga, sempre visibile.
+
+### Richiesta all'engine
+
+`FluidNotification` non ha un tocco su tutta la card. «Apri» resta quindi un tasto largo quanto l'avviso. Testo pronto:
+
+> **`FluidNotification.onClick: (() -> Unit)? = null`** · Un avviso che porta da qualche parte («Aria ha risposto in …») si
+> tocca dove capita. Con `onClick` il tocco su tutta la card esegue il richiamo una volta e chiude l'avviso con
+> `ActionPerformed`. I gesti di trascinamento e la × restano come sono. TalkBack legge la card come un pulsante, con
+> un'etichetta passata dall'app. Senza tasti in linea la card resta bassa, e si può ancora scegliere `placement = Bottom`.
+
+### Cosa resta
+
+- La prima domanda di una chat **temporanea** nuova, se non parte, resta nella sua bolla con l'errore: il testo non torna nel campo.
+- «Rigenera» che fallisce prima di partire non mostra il motivo. La domanda è già nella chat e non si perde.
+- Le domande non partite vivono in memoria: se Android chiude l'app si perdono. Come le altre bozze, il testo tornato nel campo si perde cambiando chat (N3-3).
+- «Ferma tutto» continua a scartare le domande mai partite (N3-2).
+- «Modifica e rinvia» non partita tornava come bozza normale, senza le foto: chiuso nel giro 5.
+- Un errore che non viene da un servizio dice solo «Qualcosa è andato storto.».
+- `controllo` blocca la scrittura subito prima della domanda, non il controllo stesso. L'effetto per chi usa l'app è lo stesso.
+- Niente è stato visto su un dispositivo: lampeggio, posizione dell'avviso e copione vanno riguardati sul Tab S9.
+
+### Verifica del giro 4
+
+Lotto `pampai-6d-g4-finale` su `c28215e`, 16 dicembre 2026. Stesso comando del giro 2, sei task con `--rerun`, due worker e
+radice `/home/builder/pampai-build/f6d`. PASS in 944 s dopo 1.053 s di coda. XML azzerati prima del lotto, controllati data e
+numero di `testcase` di ogni file. Dopo il lotto cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 187 | 1.638 | 0 | 0 | 0 |
+| feature-assistant | 115 | 858 | 0 | 0 | 0 |
+| app | 24 | 177 | 0 | 0 | 0 |
+| **Totale** | **326** | **2.673** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 3. `assembleDebug` e `verificaMetodiDexDebug` superati.
+In `src/main` 215 righe aggiunte e 72 tolte, in `src/diProva` 32 e 1. Schema Room, manifest, permessi, `engine`,
+`PromptTokenBudgetTest` e `strictToolExecution` non sono toccati. Il nome di prova più lungo aggiunto misura 36 caratteri.
+
+## Il permesso delle notifiche
+
+Base `713bd88c`. PampAI aveva `POST_NOTIFICATIONS` nel manifest e lo controllava, ma non lo chiedeva mai.
+
+**Decisione di Alessio (16 dicembre 2026): «Quando serve davvero».** La prima volta che si esce da PampAI mentre Aria sta
+rispondendo, al ritorno una riga in chat chiede se avvisare. Un no vale per sempre. Una riga nelle impostazioni permette di
+accendere le notifiche dopo. Niente richiesta nell'accoglienza.
+
+**Decisione di Alessio (17 dicembre 2026): «Si fa sentire, se sei via da un po'».** La risposta suona o vibra se arriva almeno 20
+secondi dopo che si è usciti. Prima resta silenziosa.
+
+Questa sezione descrive il codice dopo la revisione in `revisioni/F6d-verifica-permesso-opus.md`.
+
+### I testi
+
+| Dove | Testo |
+| --- | --- |
+| In chat, in fondo all'ultimo turno. Nella chat nuova, fra il saluto e le recenti | «Vuoi che ti avvisi quando ho finito?», tasti «Sì, avvisami» e «No» |
+| Impostazioni, pagina dei permessi, «Dati e funzioni del telefono» | «Notifiche», con «Spente · Per le risposte di Aria, le conferme e i promemoria.» oppure «Attive · …» |
+| La stessa riga con «Notifiche delle risposte» spenta | «Attive · Gli avvisi delle risposte sono spenti. Per riaccenderli, chiedilo ad Aria.» |
+| La stessa riga con il solo canale «Risposte di Aria» spento | «Attive · Gli avvisi delle risposte sono spenti nelle impostazioni di Android.» |
+| Il tasto della riga | «Consenti», o «Apri le impostazioni» se il dialogo di Android non può comparire |
+| «Accessi speciali», prima «Notifiche e musica» | «Notifiche delle altre app e musica» |
+| Canale nuovo in Android | «Risposte di Aria», «Quando Aria ha risposto o si è fermata. Suona solo se sei via da un po'.» |
+
+### Com'è fatto
+
+- **L'uscita.** La decide `MainActivity.onStop`, e solo con almeno una risposta di chat in corso (`AssistantRuntime.chatAnswering`).
+  Il solo pop-up non conta. Una rotazione si riconosce da `isChangingConfigurations`. Un foglio aperto da PampAI (file,
+  foto, fotocamera, scanner) si riconosce perché passa da `startActivityForResult`. Un permesso chiesto da Aria si riconosce da
+  `pendingPermissionId`. I dialoghi dei permessi e il pop-up di norma lasciano PampAI visibile, quindi `onStop` non arriva.
+- **La riga.** `AlertsOffer` la tiene in memoria e la mostra solo con gli avvisi spenti, «Notifiche delle risposte» accesa e
+  nessuna risposta già data. Si conta dopo 600 ms con la pagina davanti e la metà della riga sopra il campo. Sta sempre in
+  fondo all'ultimo turno della chat aperta. Vista, finisce alla prossima uscita da PampAI, qualunque sia. Può tornare una volta sola, alla
+  prossima uscita con una risposta in corso.
+- **«Sì» e «Consenti».** Aprono il dialogo di Android. «Già negato» non si riconosce più dal tempo. Si confronta
+  `shouldShowRequestPermissionRationale` prima e dopo: se cambia è un rifiuto vero, il primo o il secondo, e si salva. Se è falso
+  prima e dopo non c'è stato né un sì né un rifiuto, e si aprono le impostazioni delle notifiche di PampAI. Se è vero prima e dopo, il
+  dialogo si è visto ed è stato chiuso: non succede altro, e la riga resta. Con un rifiuto già salvato si va subito alle impostazioni.
+- **«No» e il rifiuto di Android.** Restano nel DataStore (`alerts_answer`), con il numero di volte in cui la riga si è vista
+  (`alerts_offers`). Chiudere il dialogo senza scegliere non è mai un no.
+- **L'avanzamento.** Si rimanda a ogni ritorno nella chat e a ogni uscita con una risposta in corso. Così ricompare anche se le
+  notifiche si accendono dalle impostazioni e si va subito a Home. Non serve più ricordare se si sono «appena accese».
+- **Il suono.** Le risposte e gli errori («Aria si è fermata», «La domanda non è partita») stanno sul canale nuovo
+  `aria_risposte`, di importanza normale. L'avanzamento resta su `aria`, basso e muto. I 20 secondi si contano da quando PampAI non è più
+  visibile, con `elapsedRealtime`. Dopo un suono le altre risposte restano mute per 30 secondi, o finché non si torna in PampAI. Chi aveva spento «Aria» in Android trova spento anche il
+  canale nuovo. Promemoria, conferme e trascrizioni non cambiano.
+- **Le impostazioni.** Lo stato si rilegge da Android a ogni ritorno. La riga e la proposta in chat guardano il canale delle
+  risposte, o «Aria» finché quello nuovo non è nato.
+
+### Dopo il critico
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | La volta si conta nella riga, quando è davvero a schermo. | `readTextDoesNotMove` (cambiata), `queuedQuestionDoesNotCount`, `briefReturnDoesNotCount`, `rowBehindFieldDoesNotCount` |
+| R2 | Niente soglia di tempo: se nessuno ha scelto si aprono le impostazioni. | `silentRefusalAlwaysOpensSettings` (a 700 ms non si apriva niente), `silentRefusalOpensSettings` |
+| R3 | Solo un rifiuto vero è un no. | `closedDialogIsNeverNo` |
+| R4 | L'avanzamento si rimanda anche all'uscita. | `leavingRenewsProgress` |
+| R7 | Una frase sola per risposte, conferme e promemoria. Con il solo canale delle risposte spento la riga non dice «Spente». | Le prove di `AlertsPermissionRowTest` che leggono il testo, `blockedRepliesChannelIsTold` |
+| R8 | Il suono dopo 20 secondi. Codice nuovo: prima non c'era niente da far cadere. | `ReplySoundTest` (11 prove), `runtimeTellsWhoMaySound`, cadute togliendo il codice |
+| R9 | Restano protette il canale spento, i dati non pronti, un foglio che ne apre un altro, la rotazione sotto il dialogo, la chat chiusa subito dopo il «No» e il secondo rifiuto. | `blockedRepliesChannelIsTold`, `unreadyDataDoesNothing`, `secondPickerDoesNotEither`, `rotationUnderDialogKeepsRefusal`, `noSurvivesClosingChat`, `secondRefusalIsRefusalToo`: cadono togliendo la protezione |
+
+**Tolto:** il legame fra riga e chat (`Row.page`, `opened()`, la raccolta nel ViewModel), la soglia di mezzo secondo, il flusso con lo
+stato del permesso, il valore di `refresh()` e il conto in `ChatRoute`. La riga non finisce più cambiando chat: segue l'utente fino
+alla prossima uscita, sempre come una volta sola.
+
+**Restano così:** R5, la seconda richiesta di permesso che Android rifiuta mentre ce n'è già una aperta (succedeva già col microfono), e
+R6, Home premuto dal selettore dei file, che non conta come uscita.
+
+### Dopo la seconda verifica
+
+Rilievi in `revisioni/F6d-verifica-permesso2-opus.md`.
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | Tornando in PampAI finisce anche la pausa di 30 secondi fra due suoni. | `newExitAfterSoundSounds` |
+| R2 | La riga non ricorda più il turno: `turn-0` è uguale in ogni chat. Sta sempre in fondo all'ultimo. | `otherChatShowsItAtTheBottom` |
+| R3 | Ogni uscita vera chiude una riga già vista, anche se Aria non sta rispondendo. | `ignoredRowComesBackOnce` |
+| R5 | Le impostazioni aperte da «Sì» sono un foglio di PampAI, come la scelta dei file: andarci non spende la seconda volta. | `settingsTripIsNotLeaving` |
+
+**R4, prove vere.** `rotationUnderDialogKeepsRefusal` ricrea davvero la pagina e lo conta. `progressIsAlwaysMuted` guarda la notifica e non il
+canale. Nuove: `soundStartsAtTwentySeconds` (19,9 e 20,0 secondi, con il telefono che dorme), `updatedNotificationSoundsToo`,
+`popupNotStartedStaysSilent`, `rowAboveThePageDoesNotCount`, `pageBehindDoesNotCount`. `closeRepliesSoundOnce` ora prova anche 29,9 e 30,0
+secondi. Le nove protezioni scoperte dal critico sono state tolte di nuovo: ognuna fa cadere almeno una prova.
+
+Poiché la riga sta sempre in fondo, una domanda nuova se la porta dietro. Prima restava sotto il suo turno.
+
+**Restano così**, e si guardano con Alessio: «Aria» ridotto a icona a mano non rende mute le risposte; la riga si conta anche se la copre una foto a
+tutto schermo o il pop-up; una domanda nata nel pop-up e continuata in PampAI può far comparire la riga, ma la sua risposta resta muta.
+
+### Prove
+
+Le 48 prove della prima versione sono diventate 77. Nella prima versione, con le funzioni svuotate ne cadevano 38 su 47, e altre 8
+togliendo i soli controlli. Due non sono mai cadute: `dialogOnTopDoesNot`, che fissa un comportamento di Android (con un dialogo sopra
+`onStop` non arriva), e `popupNeverAsks`, che controlla che il codice del pop-up non usi la richiesta.
+
+| Richiesta | Prove |
+| --- | --- |
+| Uscita con una risposta in corso e ritorno | `homeDuringReplyOffers`, `leavingWithoutPermissionOffers`, `rowAfterReturnWithFinishedReply`, `rowWhileStillAnswering` |
+| Senza risposte in corso | `homeWithoutRepliesOnlyEndsRow`, `onlyChatRepliesCountAsAnswering` |
+| Permesso già dato, «Notifiche delle risposte» spenta | `permissionAlreadyGivenNeverOffers`, `repliesSwitchedOffNeverOffer`, `allowedOrSwitchedOffShowsNothing` |
+| Rotazione, dialoghi, foglio dei file | `rotationDoesNot`, `dialogOnTopDoesNot`, `permissionInProgressDoesNot`, `filePickerDoesNotThenHomeDoes` |
+| Schermo bloccato e pop-up | `lockedScreenHidesItUntilUnlock`, `popupNeverAsks` |
+| «No» dopo il riavvio | `noSurvivesRestart` (DataStore vero), `noIsTheLastWord` |
+| Rifiuto di Android | `androidRefusalIsNeverAskedAgain`, `secondRefusalIsRefusalToo`, `silentRefusalAlwaysOpensSettings`, `refusalLeadsToAndroidSettings` |
+| Permesso durante una risposta | `permissionDuringReplyDelivers`, `yesAsksAndroidAndRowGoes` |
+| Impostazioni al ritorno da Android | `rowFollowsAndroidOnReturn` |
+| 19 e 21 secondi | `nineteenSecondsIsSilent`, `twentyOneSecondsSounds`, `onlyReturningResetsTheCount` |
+| Due risposte vicine | `closeRepliesSoundOnce`, `silentReplyKeepsTheSound` |
+| Canale vecchio spento, aggiornamento, avanzamento muto | `blockedOldChannelStaysRespected`, `updateKeepsOldChannel`, `laterBlockOnlyMutesProgress`, `progressIsAlwaysMuted` |
+| Il testo che si legge, il campo, 200 %, tablet, TalkBack | `readTextDoesNotMove`, `bottomReaderSeesRowAboveField`, `largeTextKeepsButtonsWhole`, `tabletKeepsReadingColumn`, `talkBackReadsQuestionAndButtons` |
+
+In `permissionDuringReplyDelivers` la notifica della risposta arrivava già prima, perché il permesso si rilegge a ogni avviso. È
+nuovo il ritorno immediato di quella di avanzamento, ed è quello che fa cadere la prova.
+
+### Limiti
+
+- Chi è fermo in fondo a una chat più alta dello schermo vede il testo salire dell'altezza della riga al ritorno: la pagina segue il fondo.
+  Chi legge più su non vede spostarsi niente, ma trova la riga solo scendendo.
+- Aprire un link o un'altra app da PampAI conta come uscita. Conta anche spegnere lo schermo: la riga aspetta lo sblocco.
+- Se Android chiude l'app prima del ritorno, la riga non compare. Può nascere all'uscita successiva.
+- Uscire da PampAI mentre è aperto un foglio (per esempio dalla scelta dei file) non conta.
+- Se Android non ha mai negato e il primo dialogo si chiude con Indietro, si aprono le impostazioni delle notifiche. Dall'app quel caso è
+  uguale a un «già negato» senza dialogo, e così «Sì» fa sempre qualcosa. Non si salva nessun no.
+- Le risposte a una domanda del pop-up restano mute: il pop-up può essere ancora a schermo.
+- Se PampAI si chiude e riparte senza essere mai aperta, le risposte restano mute.
+- Uscita e ritorno sono provati in due pezzi: `MainActivity` vera con il runtime finto, e la pagina della chat vera con l'uscita
+  data a mano. Il dialogo di Android è finto in tutte le prove.
+
+### Da guardare sul Tab S9
+
+1. Notifiche spente e mai chieste. Fai una domanda lunga (`lentissimo`), premi Home e torna: la riga c'è, sopra il campo.
+2. «Sì, avvisami», poi consenti: la riga sparisce e l'avanzamento compare nella tendina. Esci: arriva «Aria ha risposto».
+3. Da capo, ma nega nel dialogo. Esci e torna con un'altra risposta in corso: niente riga. In impostazioni c'è «Apri le impostazioni».
+4. Ruota, apri la scelta dei file e il pop-up mentre Aria risponde: la riga non compare.
+5. Ignora la riga ed esci senza domande in corso: al ritorno non c'è più. Torna una volta, dopo un'uscita con Aria al lavoro, poi basta. Apri un'altra chat lunga: la riga è in fondo. Se risali in una chat lunga e non la vedi, non si consuma.
+6. Accendi e spegni le notifiche da Android: la riga «Notifiche» cambia al ritorno.
+7. La stessa riga in verticale, a schermo diviso e con il testo al massimo.
+8. Dopo un suono apri PampAI, esci di nuovo e aspetta un'altra risposta per più di 20 secondi: si sente anche quella. Esci con una risposta che dura più di 20 secondi: si sente. Con una più breve no. Due risposte vicine: un suono solo.
+9. Nelle impostazioni di Android ci sono «Aria» e «Risposte di Aria». Spegni solo il secondo: la riga in PampAI lo dice.
+10. Chiudi il dialogo con Indietro, e poi ruota il tablet con il dialogo aperto: «Sì» e «Consenti» aprono sempre qualcosa.
+
+### Verifica
+
+Prima versione: lotto `pampai-6d-avvisi-finale`, 2.721 prove verdi.
+
+Dopo il critico: lotto `pampai-6d-g5-finale2` su `be905e8`, 17 dicembre 2026, con dentro anche il giro 5. Stesso comando del giro 4, sei
+task con `--rerun` e due worker. PASS in 487 s. XML svuotati prima e numero di `testcase` controllato in ogni file.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.677 | 0 | 0 | 0 |
+| feature-assistant | 117 | 903 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.767** | **0** | **0** | **0** |
+
+Il lotto precedente, sullo stesso codice, aveva una prova rossa: `cropDialogCancelConfirmWorksInModalRoot` di `CropOnlyTest`, scaduta dopo
+10 secondi di attesa. Riguarda il ritaglio delle foto, che questo lavoro non tocca, e la macchina era molto carica. Da sola è passata
+tre volte su tre, e poi nella suite completa. Resta una prova che può scadere sotto carico.
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 5. `assembleDebug` e `verificaMetodiDexDebug` superati, con massimi
+di 11.529/20.000 e 28.949/60.000. In `src/main` la prima versione aggiungeva 406 righe e ne toglieva 14. Le correzioni al permesso ne aggiungono 78 e ne
+tolgono 84, il suono ne aggiunge 60 e ne toglie 16. Manifest, schema Room, `engine`, prompt e `strictToolExecution` non sono
+toccati. Niente è stato visto su un dispositivo.
+
+Dopo la seconda verifica: lotto `pampai-6d-g6-finale2` su `2eb85489`, 17 dicembre 2026, stesso comando. PASS in 327 s.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.683 | 0 | 0 | 0 |
+| feature-assistant | 117 | 911 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.781** | **0** | **0** | **0** |
+
+Lint, `assembleDebug` e guardia dex come prima: 0 errori, 42 avvisi, 11.529/20.000 e 28.949/60.000. In `src/main` 31 righe aggiunte e 32 tolte.
+
+**Prova instabile.** Anche in questo giro il primo lotto aveva una sola rossa, ancora `cropDialogCancelConfirmWorksInModalRoot`: in due lotti completi su
+quattro la foto da ritagliare non è pronta entro 10 secondi. Di solito è pronta in mezzo secondo. Ripetendo solo le classi vicine, otto volte
+con `AlertsOfferUiTest` e tre senza, è sempre passata, una volta in 8 secondi. La causa non è stata trovata. Né la prova né il ritaglio
+sono cambiati qui, e un'attesa troppo corta c'era già stata (`f75dca5`). Va guardata a parte.
+
+## Correzioni giro 5
+
+Base `ca54c33`, poi rebase su `e58875f` (il permesso delle notifiche). Rilievi in `revisioni/F6d-verifica5-opus.md`.
+
+**La regola per «Ferma» (R1 e R2).** Quando un turno si chiude conta dov'è la domanda, non se qualcuno ha toccato «Ferma». Se non
+è in Room e nessuno l'ha ripresa, è una «Non inviata» e torna nel campo quando la sua chat è davanti (`TurnQueue.Turn.lost`).
+Il motore dice quando la domanda entra in Room e, per una modifica buttata, quando ne esce. Un errore già a schermo non si copre.
+
+**La regola per il recupero (R3, R4, R9).** Prima si svuota, poi si apre. Aprire può già riportare una domanda, quindi dopo non si
+azzera più niente. Nel runtime, se il recupero rientra in `refresh()`, la traccia si riscrive dopo coi valori nuovi.
+
+| «Ferma» arriva | Domanda in chat nuova | Domanda in chat salvata | Modifica |
+| --- | --- | --- | --- |
+| prima del salvataggio | campo | campo | campo, come modifica |
+| durante il salvataggio | resta in chat, «Fermata» | resta in chat, «Fermata» | campo, come modifica; la versione si butta |
+| dopo, senza testo di Aria | resta in chat | resta in chat | campo, come modifica; la versione si butta |
+| dopo, con del testo | resta in chat | resta in chat | resta in chat, versione a metà |
+| la scrittura non riesce, o l'errore è già a schermo | «Non inviata», poi campo | «Non inviata», poi campo | «Non inviata», poi campo come modifica |
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | La versione buttata restituisce la domanda. | `stopWhileSavingReturnsEdit`, `stopWhileThinkingReturnsEdit`, `editStoppedWhileThinkingStaysEdit`. Guardie: `stopAfterTextKeepsEdit`, `deletedChatDropsStoppedEdit`, `deleteAllDropsStoppedEdit` |
+| R2 | Vedi la regola. | `stopThenFailedWriteInSavedChat`, `stopThenFailedWriteInNewChat`, `stopKeepsShownFailureInSavedChat`, `stopKeepsShownFailureInNewChat` |
+| R3 | «Continua in PampAI» aggiunge la sua bozza a quello che c'è, foto comprese. Vale anche se la chat è già aperta e la domanda è tornata un attimo prima. | `handoffKeepsUnsentQuestion`. Guardia: `handoffKeepsReturnedQuestion` |
+| R4 | Il plugin si azzera prima di aprire, e solo cambiando chat. | `pluginReturnsInSavedChat`, `pluginReturnsInNewChat` |
+| R9 | Vedi la regola. | `recoveryLeavesNoOldState` |
+| R5 | Il campo riprende la modifica: al rinvio è di nuovo una versione, e il motore ricopia le foto. | `failedEditStaysEdit`, `editStoppedBeforeSaveStaysEdit`. Nuove: `returnedEditStaysInItsChat`, `returnedEditNeverSwapsTarget` |
+| R6 | Cancellare una chat, o tutte, toglie anche la notifica. | `deletedChatClearsItsNotification`, `deleteAllClearsNotifications` |
+| Nuovo | `stopWhileSavingInNewChat` cadeva una volta ogni tanto, e aveva ragione: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id. La domanda era in Room, ma la pagina restava su una chat senza id. Ora l'id si dà insieme alla scrittura. | `stopWhileSavingInNewChat`, allora ripetuta 50 volte: cadeva solo a caso. Ora c'è una prova che cade sempre, vedi «Rifinitura dopo la verifica 6» |
+
+**Protezioni scoperte.** Le ho tolte e la prova è caduta ogni volta. Le tre metà del lampeggio le ho tolte in lanci diversi:
+
+| Protezione | Prova |
+| --- | --- |
+| `turn.kept` quando Android rifiuta il servizio | `refusedServiceLeavesOneCopy` |
+| `takeUnless { it.kept }` in `failUnsaved` | `errorAfterSaveIsNotUnsent` |
+| Il ritorno del plugin | `pluginReturnsInSavedChat`, `pluginReturnsInNewChat` |
+| Lampeggio: `isSame` in `ChatViewModel.state` | `newIdKeepsLiveAndQueue` (bolla viva) |
+| Lampeggio: `isSame` per la coda | `newIdKeepsLiveAndQueue` (bolla in coda) |
+| Lampeggio: l'id scritto dopo la traccia | `newIdArrivesAfterItsTrack` |
+
+Nessuna delle tre è ridondante. Lo era il recupero ripetuto in fondo a `recoverUnsent`: tolto, e `savedFailureWaitsInItsChat` vede
+ancora tornare due domande.
+
+### Restano come sono
+
+- R7: «Ferma tutto» scarta le domande che non avevano cominciato a salvarsi. Decide Alessio.
+- R8: il testo tornato nel campo si perde cambiando chat, come ogni bozza.
+- R10: se apri la chat mentre la notifica sta uscendo, può comparire subito dopo.
+- R11: l'avviso con un campo molto alto si guarda sul tablet.
+- Se nel campo c'è già del testo, la modifica che torna si aggiunge sotto e il campo resta «Modifico il messaggio». Un tocco sulla pillola la toglie e lascia il testo.
+- Dopo «Ferma» da un'altra chat o dalla notifica, una domanda non salvata aspetta nella sua chat senza pallino né avviso.
+
+### Verifica del giro 5
+
+Lotto `pampai-6d-g5-finale` su `71ab2f9`, 17 dicembre 2026, dopo il rebase sul permesso delle notifiche. Stesso comando del
+giro 4, sei task con `--rerun`, due worker e radice `/home/builder/pampai-build/f6d-g5`. PASS in 761 s. XML svuotati prima, data
+e numero di `testcase` controllati in ogni file. Dopo il lotto cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 188 | 1.667 | 0 | 0 | 0 |
+| feature-assistant | 117 | 895 | 0 | 0 | 0 |
+| app | 25 | 184 | 0 | 0 | 0 |
+| **Totale** | **330** | **2.746** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 4. `assembleDebug` e `verificaMetodiDexDebug` superati, con
+massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 68 righe aggiunte e 28 tolte, in sei file. Schema Room, manifest,
+permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo aggiunto misura 33 caratteri.
+Niente è stato visto su un dispositivo.
+
+## Rifinitura dopo la verifica 6
+
+Base `2561173`, con dentro le correzioni al permesso delle notifiche. Rilievi in `revisioni/F6d-verifica6-opus.md`.
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 e R2 | «Modifica e rinvia» manda anche le foto del vassoio, dopo quelle della domanda di prima, e svuota il vassoio. Una foto che la domanda ha già non parte due volte. | `stoppedEditSendsQueuedPhoto`, `handoffPhotoLeavesWithEdit`, `editPhotosRespectLimit` |
+| R3 | Due domande non partite tornano nell'ordine in cui sono state scritte. È una riga: il recupero parte in una coroutine, così il secondo aspetta il primo. | `unsentReturnInWrittenOrder` |
+
+- **Limite di allegati.** Resta 5 e conta vecchie e nuove insieme. Se si supera, la modifica non parte, un avviso lo dice e testo e foto restano nel campo.
+- **Nel motore.** Gli allegati di una modifica ora sono solo quelli nuovi: si aggiungono ai vecchi, prima li sostituivano. Nessuno nell'app usava la sostituzione. Per questo è cambiata l'attesa di una prova già esistente in `ConversationsTreeRepositoryTest` («modifica e rinvia crea una domanda sorella con le copie degli allegati»), che cade anche lei sul codice di prima.
+- **Guardia sul motore.** `editSendsOldAndNewPhotos` controlla che al modello arrivino tutte e due le foto. Cade rimettendo la riga di prima in `AssistantEngine`; non l'ho lanciata su tutto il codice di prima.
+- **Modifica senza foto nuove.** Invariata: la coprono `editStoppedBeforeSaveStaysEdit`, `editStoppedWhileThinkingStaysEdit` e `failedEditStaysEdit`, non toccate.
+
+**L'id dato dentro `NonCancellable`.** Ora lo protegge `stopAtEndOfSaveStillBindsId`, che sostituisce le 50 ripetizioni. Il guasto
+nasce solo se, quando la scrittura finisce, un suo lavoro interno è ancora aperto: capita con la transazione di Room, per un istante.
+La prova tiene aperto quel lavoro apposta e tocca «Ferma» lì. Con l'id fuori dalla protezione è caduta 40 volte su 40, con la
+protezione 0 su 40.
+
+`newIdKeepsLiveAndQueue` è caduta una volta per un difetto suo: chiudeva Room mentre la pagina leggeva ancora. Ora usa l'archivio
+finto delle altre prove, e cade ancora togliendo ciascuna delle due protezioni che controlla.
+
+### Restano dalla verifica 6
+
+- R4: più di cinque foto fra domanda tornata e pop-up: secondo l'ordine, le ultime si perdono senza avviso o ne restano sei.
+- R5: un invio nell'istante esatto in cui la chat nuova riceve l'id può aprire un'altra chat.
+- R6: se il disco rifiuta di buttare la versione fermata, la sua risposta resta in attesa fino al riavvio.
+
+### Verifica della rifinitura
+
+Lotto `pampai-6d-g5b-finale` su `d94fad5`, 17 dicembre 2026, dopo il rebase: la suite gira sui due lavori insieme. Stesso comando
+del giro 5. PASS in 543 s. XML svuotati prima, data e numero di `testcase` controllati in ogni file. Dopo il lotto cambia solo
+questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.679 | 0 | 0 | 0 |
+| feature-assistant | 117 | 907 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.773** | **0** | **0** | **0** |
+
+Sono le 2.767 di prima più 6 nuove. `lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e
+`verificaMetodiDexDebug` superati, con massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 18 righe aggiunte e 9 tolte, in tre
+file. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo
+aggiunto misura 27 caratteri. Niente è stato visto su un dispositivo.

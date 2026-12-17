@@ -1,17 +1,14 @@
 package dev.pampa.pampai.core.assistant.voice
 
-import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
-import dev.pampa.pampai.core.assistant.runtime.PampaiConfirmationGate
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
@@ -21,36 +18,41 @@ import kotlinx.coroutines.launch
  */
 @Singleton
 class VoiceConfirmation @Inject constructor(
-  private val gate: PampaiConfirmationGate,
   private val stt: DualSttEngine,
   private val speaker: AriaSpeaker,
 ) {
 
-  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-  private var job: Job? = null
-
-  /** Si aggancia al cancello: parte quando compare una conferma e [lastMode] dice voce. */
-  fun attach(lastMode: StateFlow<AskMode>) {
+  /** Solo l'ultima domanda a voce conserva il microfono. Le altre hanno ancora i loro tasti. */
+  fun attach(scope: CoroutineScope, current: StateFlow<PendingConfirmation?>, microphone: Mutex, resolve: (Long, Boolean) -> Unit) {
     scope.launch {
-      gate.current.collect { pending ->
-        job?.cancel()
-        job = null
-        if (pending != null && lastMode.value == AskMode.VOICE) job = scope.launch { ask(pending) }
+      current.collectLatest { pending ->
+        if (pending != null) ask(pending, current, microphone, resolve)
       }
     }
   }
 
-  private suspend fun ask(pending: PendingConfirmation) {
+  private suspend fun ask(
+    pending: PendingConfirmation,
+    current: StateFlow<PendingConfirmation?>,
+    microphone: Mutex,
+    resolve: (Long, Boolean) -> Unit,
+  ) {
     speaker.speakNow("${pending.title.trimEnd('?', '.')}. Confermo?")
     // Il telefono legge la frase: si aspetta che finisca prima di aprire il microfono, o si ascolta se stesso.
     delay(600)
     while (speaker.speaking.value) delay(100)
     repeat(2) { attempt ->
-      if (gate.current.value?.id != pending.id) return
-      val heard = runCatching { stt.listen(initialSilenceMillis = 5_000, maxDurationMillis = 6_000) }.getOrNull()?.text ?: return
+      if (current.value?.id != pending.id) return
+      val heard = runCatching {
+        microphone.withLock {
+          if (current.value?.id != pending.id) return
+          stt.listen(initialSilenceMillis = 5_000, maxDurationMillis = 6_000)
+        }
+      }.getOrNull()?.text ?: return
+      if (current.value?.id != pending.id) return
       when (YesNo.parse(heard)) {
-        true -> { gate.resolve(pending.id, true); return }
-        false -> { gate.resolve(pending.id, false); return }
+        true -> { resolve(pending.id, true); return }
+        false -> { resolve(pending.id, false); return }
         null -> if (attempt == 0) {
           speaker.speakNow("Sì o no?")
           delay(600)

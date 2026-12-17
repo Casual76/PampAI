@@ -2,12 +2,14 @@ package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.keys.AiDefaults
 import dev.antigravity.fluidengine.ai.keys.AiFreeOnly
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.DispatchAuditEntity
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
@@ -62,13 +64,26 @@ internal fun ReadyProvider.audited(attempt: String, conversation: Long, message:
   })
   return copy(provider = object : ChatProvider by inner {
     override suspend fun complete(request: ChatRequest): ChatTurn =
-      inner.complete(attach(request)).also { turn -> served().note(inner.id, request.model, turn.servedModel, catalog) }
+      reportChatLimit { inner.complete(attach(request)) }
+        .also { turn -> served().note(inner.id, request.model, turn.servedModel, catalog) }
 
     override fun stream(request: ChatRequest): Flow<ChatDelta> = flow {
-      inner.stream(attach(request)).collect { delta ->
-        if (delta is ChatDelta.Finish) served().note(inner.id, request.model, delta.servedModel, catalog)
-        emit(delta)
+      reportChatLimit {
+        inner.stream(attach(request)).collect { delta ->
+          if (delta is ChatDelta.Finish) served().note(inner.id, request.model, delta.servedModel, catalog)
+          emit(delta)
+        }
       }
     }
   })
+}
+
+/** Un limite comune segue la stessa politica del 429. I dinieghi di spesa e di selezione restano definitivi. */
+private suspend inline fun <T> reportChatLimit(block: () -> T): T = try {
+  block()
+} catch (denied: ProviderAdmissionDenied) {
+  currentCoroutineContext().ensureActive()
+  val limit = denied.cause as? AiError.RateLimited
+  if (denied.reason == "COOLDOWN" && limit != null) throw limit
+  throw denied
 }

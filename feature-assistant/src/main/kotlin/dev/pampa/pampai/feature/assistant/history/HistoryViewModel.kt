@@ -9,6 +9,7 @@ import dev.pampa.pampai.core.assistant.db.SearchHit
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.runtime.AssistantEngine
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.NewChat
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.FlowPreview
@@ -18,12 +19,34 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /** Il risultato di una ricerca nel cassetto: per quale domanda (gia' ripulita) e cosa ha trovato. */
 data class HistorySearch(val query: String = "", val hits: List<SearchHit> = emptyList())
+
+internal data class ReplyTitle(val id: Long, val title: String)
+
+/** Le righe senza id hanno solo l'azione di apertura. Non partecipano alle operazioni su Room. */
+internal data class ChatRows(val saved: List<Conversation> = emptyList(), val pending: List<NewChat> = emptyList())
+
+@OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+internal fun ConversationsRepository.chatRows(runtime: AssistantRuntime) =
+  runtime.liveTrack.map { it.newChats }.distinctUntilChanged().flatMapLatest { pending ->
+    // Rileggi dopo la prima scrittura prima di togliere la riga provvisoria. Se Room arriva
+    // prima del cambio di chiave, il suo id in preparazione esclude già il doppione.
+    observeConversations().survivingDatabaseErrors(emptyList(), "cronologia")
+      .filter { runtime.liveTrack.value.newChats == pending }
+      .map { saved ->
+        ChatRows(saved, pending.filterNot { draft ->
+          draft.creatingId != null && saved.any { it.id == draft.creatingId }
+        })
+      }
+  }
 
 /** Un risultato può precedere l'ultima emissione di Room, per esempio dopo una cancellazione. */
 internal fun HistorySearch.forExistingChats(items: List<Conversation>): HistorySearch {
@@ -47,14 +70,26 @@ class HistoryViewModel @Inject constructor(
   private val engine: AssistantEngine,
 ) : ViewModel() {
 
-  val items: StateFlow<List<Conversation>> = conversations.observeConversations()
-    .survivingDatabaseErrors(emptyList(), "cronologia")
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+  internal val rows = conversations.chatRows(runtime)
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatRows())
 
-  val activeConversationId: StateFlow<Long?> = runtime.activeConversationId
-
-  val busy: StateFlow<Boolean> = runtime.state.map { it.isBusy }.distinctUntilChanged()
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+  val unread get() = runtime.replies.unread
+  val replyNotices get() = runtime.replies.notices
+  internal suspend fun answeredChats(ids: List<Long>): List<ReplyTitle> = try {
+    val chats = if (ids.any { it > 0 }) conversations.observeConversations().first()
+      .associate { it.id to ReplyTitle(it.id, it.title) }.toMutableMap() else mutableMapOf()
+    // Una chat di soli comandi non è nella lista, ma può avere una domanda non inviata.
+    ids.filter { it > 0 && it !in chats }.forEach { id -> conversations.conversation(id)?.let { chats[id] = ReplyTitle(id, it.title) } }
+    runtime.liveTrack.value.newChats.filter { it.failed }.forEach { chats[it.key] = ReplyTitle(it.key, it.title) }
+    ids.filter { it in unread.value }.mapNotNull { chats[it] }
+  } catch (e: CancellationException) {
+    throw e
+  } catch (_: Exception) {
+    android.util.Log.w("HistoryViewModel", "Lettura dei titoli delle chat non riuscita")
+    emptyList()
+  }
+  val activeConversationId = runtime.liveTrack.map { it.pageKey }.distinctUntilChanged()
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
   private val queryFlow = MutableStateFlow("")
   val query: StateFlow<String> = queryFlow
@@ -108,21 +143,23 @@ class HistoryViewModel @Inject constructor(
     } catch (ignored: Exception) {
       null
     } ?: hit.conversationId
-    if (items.value.any { it.id == id }) open(id)
+    if (rows.value.saved.any { it.id == id }) open(id)
   }
 
   fun delete(id: Long) = viewModelScope.launch {
     // Si ferma solo il lavoro su questa conversazione: una risposta dell'overlay su un'altra resta.
-    if (runtime.isBusy && runtime.liveTrack.value.owner.conversationId == id) runtime.cancel()
+    runtime.cancelBeforeDelete(id)
+    if (runtime.sessionConversationId.value == id) runtime.selectSessionConversation(null)
     if (runtime.activeConversationId.value == id) runtime.selectConversation(null)
     engine.forget(id)
     conversations.delete(id)
   }
 
   fun deleteAll() = viewModelScope.launch {
-    if (runtime.isBusy) runtime.cancel()
+    runtime.cancelAllBeforeDelete()
+    runtime.selectSessionConversation(null)
     runtime.selectConversation(null)
-    items.value.forEach { engine.forget(it.id) }
+    rows.value.saved.forEach { engine.forget(it.id) }
     // La lista non contiene nemmeno le chat «solo comandi rapidi» (UtilityChats), anche quella forse aperta nell'overlay:
     // `deleteAll` cancella anche loro, e l'engine le dimentica.
     runCatching { conversations.utilityChatIds() }.getOrDefault(emptyList()).forEach { engine.forget(it) }
