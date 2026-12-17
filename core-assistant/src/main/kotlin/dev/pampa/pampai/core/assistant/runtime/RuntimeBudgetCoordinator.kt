@@ -93,6 +93,9 @@ class RuntimeBudgetCoordinator private constructor(
   suspend fun abandonedForeground(): List<String> = lock.withLock {
     ledger.foregroundExecutions().filter { it !in active && !it.startsWith("$process/") }
   }
+  /** Vero per le esecuzioni di questo processo: una riconciliazione non le tocca mai. */
+  internal fun ownsExecution(executionId: String): Boolean = executionId.startsWith("$process/")
+
   /** Explicit process-restart reconciliation. Never ends work owned by this live process. */
   suspend fun recoverAbandonedForeground(ids: Set<String>) = lock.withLock {
     val abandoned = ledger.foregroundExecutions().filter { it !in active && !it.startsWith("$process/") }.toSet()
