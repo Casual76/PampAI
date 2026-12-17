@@ -26,6 +26,8 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 | `1a2f2e9e` | Avvio: due pulizie insieme non chiudono più l'app |
 | `b1392d38` | Consumi: il tipo dell'errore, mai la frase del servizio |
 | `2a3896d8` | Prova della risposta non salvata con la transazione vera di Room |
+| `9f2b7404` | Aggiornamenti automatici: una lettura fallita non chiude l'app e si riprova |
+| `1c231de4` | Avvio: un pezzo che non si costruisce non chiude l'app |
 
 ## Dopo il primo critico
 
@@ -126,7 +128,7 @@ prova vista cadere prima.
 ## Dopo il terzo critico
 
 Per il [terzo critico](revisioni/F27a-verifica3-opus.md) la differenza **regge**. Ha chiesto quattro correzioni, tutte fatte. Le cinque
-prove nuove le ho viste cadere prima.
+prove nuove le ho viste cadere prima. Poi ho corretto anche le letture del pianificatore, più sotto.
 
 | Punto | Adesso | Prova caduta prima |
 |---|---|---|
@@ -146,13 +148,27 @@ righe scambiate erano 489.
 motivo detto dal servizio resta nei «Dettagli» della risposta fallita, che non ho toccato. Le righe già scritte tengono la frase finché non
 scadono, dopo 90 giorni. Consumi delle altre app, correzioni, foto e ricordi salvavano già solo il tipo.
 
-**Altri lavori lanciati all'avvio in `applicationScope`.** Li ho guardati tutti. Non ho corretto niente oltre ad A1.
+**Altri lavori lanciati all'avvio in `applicationScope`.** Li ho guardati tutti. Dove un errore poteva uscire, adesso non esce più.
 
-| Lavoro | Può chiudere l'app? |
-|---|---|
-| **`ResearchScheduler.start`, la parte dopo la pulizia** | **Sì, provato.** Il `try` copre solo quello che si fa a ogni cambiamento. Se fallisce la *lettura* di aree, piani, tetti, permessi o esclusioni, l'errore esce. Può succedere anche dopo l'avvio. Provato con una tabella tolta: esce `SQLiteException`. C'era già prima di questo ramo |
-| Creazione di `ResearchScheduler` e dell'ospite di `TranscribeWorker` | Solo se non si riesce a costruire l'oggetto: sta fuori dal `runCatching`. Letto |
-| Avvio dei dati, pulizie dei file, modelli, ricerca, configurazione remota, cataloghi | No, l'errore viene preso. Letto |
+| Lavoro | Prima | Adesso |
+|---|---|---|
+| **`ResearchScheduler.start`**, lettura di aree, piani, tetti, permessi ed esclusioni | Un errore usciva e poteva chiudere l'app, anche dopo l'avvio. C'era già prima di questo ramo | L'app resta aperta e si riprova, vedi sotto · `failedReadRestartsWhenItPasses`, `lastingReadFaultWaitsAndSendsNothing` |
+| Creazione di `ResearchScheduler` e dell'ospite di `TranscribeWorker` | Un errore di costruzione usciva | Resta nel registro il tipo dell'errore e il resto dell'avvio va avanti. Chi li chiede dopo riprova a costruirli, il pianificatore si riaccende al prossimo avvio. **Letto, senza una prova**: servirebbe un grafo di Hilt che fallisce |
+| Avvio dei dati, pulizie dei file, modelli, ricerca, configurazione remota, cataloghi | L'errore era già preso | Uguale. Letto |
+
+**Il pianificatore quando una lettura non riesce.**
+- Aspetta 30 secondi, poi il doppio ogni volta, al massimo mezz'ora. Dopo un giro riuscito riparte da 30 secondi. Vale anche se a fallire è il
+  riesame delle aree, che prima restava fermo fino al cambiamento dopo.
+- Nel registro di Android va solo il tipo dell'errore: il messaggio può ripetere quello che si leggeva.
+- Esce solo l'annullamento del pianificatore stesso. Quello di un lavoro di Android annullato è un guasto come gli altri, e prima lo
+  spegneva in silenzio · `onlyItsOwnCancellationStopsScheduler`.
+- **Nessuna ricerca automatica parte finché non si legge tutto.** Un lavoro già in coda può partire da WorkManager per conto suo: adesso
+  rilegge aree, piani, tetti, permessi ed esclusioni prima di tutto il resto. Se una lettura fallisce non prenota e non invia, e WorkManager
+  lo rimanda con attese sempre più lunghe. Prima guardava solo il piano della sua area, e un guasto lì fermava l'area finché non si
+  cambiavano le scelte.
+- **Effetto da sapere:** un solo piano illeggibile ferma le ricerche automatiche di **tutte** le aree. È voluto, in dubbio non si spende.
+- **Resta com'era:** un guasto di Room che arriva dopo quelle letture, a ricerca cominciata, sospende l'area finché non si cambiano le
+  scelte. Lì un invio può essere già partito, e non si ripete da solo.
 
 **Decisioni dell'orchestratore.**
 - **Turni riservati:** la risposta non si mostra senza il salvataggio che ricontrolla il permesso. La regola resta.
@@ -162,6 +178,8 @@ scadono, dopo 90 giorni. Consumi delle altre app, correzioni, foto e ricordi sal
   volta senza dirlo (N2), il nuovo tentativo del **salvataggio**, mai dell'invio, per turni riservati e ricerche, e «Riprova» di una ricerca
   rimasta `RUNNING`. Qui non sono toccati.
 - **Accettate:** N4, N5 e N6.
+- **Consumi:** la frase del servizio resta fuori anche per le chat. Le righe vecchie scadono da sole.
+- **Letture del pianificatore:** corrette in questo ramo, così il critico guarda tutto insieme.
 
 **Cose note, accettate:**
 - **N4:** se l'orologio va indietro per un momento, un'attesa vera si accorcia. Costa un 429 in più, che non si paga.
@@ -283,9 +301,9 @@ OpenRouter sono **quelli veri dell'engine**, con le connessioni portate su un se
 fissano quello che deve restare così. Ho spento cinque pezzi uno alla volta, compreso quello che tiene nascosto il turno riservato:
 ognuno fa cadere la sua prova.
 
-**Dopo il terzo critico, altre 5:** 2 in `ArrivedAnswerTest`, una in `ResearchSchedulerTest`, una in `VisionUsageTest`, una in `FreeOnlyTest`.
-Tutte rosse sul codice di prima. Otto interruttori spenti uno alla volta, otto prove giuste cadute. Due di questi sono i guasti di N8 che prima
-la prova non distingueva.
+**Dopo il terzo critico, altre 8:** 2 in `ArrivedAnswerTest`, 4 in `ResearchSchedulerTest`, una in `VisionUsageTest`, una in `FreeOnlyTest`.
+Tutte rosse sul codice di prima. Ho spento 16 pezzi uno alla volta e ogni volta è caduta la prova giusta. Due di questi sono i guasti di N8
+che prima la prova non distingueva.
 
 **Cadono senza il codice?** Questa è la tabella del primo giro, coi pezzi principali. Il giro completo è in «Dopo il primo critico».
 
@@ -314,16 +332,16 @@ insieme al codice, e le prove al contrario qui sopra sono il loro controllo.
 
 ## Verifica
 
-Ultimo giro completo su `2a3896d8`, dopo il terzo critico, con gli XML svuotati e `--rerun --no-build-cache`.
+Ultimo giro completo su `1c231de4`, dopo il terzo critico, con gli XML svuotati e `--rerun --no-build-cache`.
 
 | Controllo | Esito |
 |---|---|
-| `testDebugUnitTest` dei tre moduli | **2.847 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.749, `:feature-assistant` 911. Sono le 2.842 di prima più 5 |
+| `testDebugUnitTest` dei tre moduli | **2.850 prove, 0 cadute**: `:app` 187, `:core-assistant` 1.752, `:feature-assistant` 911. Sono le 2.842 di prima più 8 |
 | `lintDebug` dei tre moduli | `:app` 0 errori, 2 in `:core-assistant`, 5 in `:feature-assistant`: sono i **7 già noti**, che si chiudono con `fix/prova-ritaglio`. **Nei file di questo ramo nessun errore e nessun avviso** |
 | `:app:verificaMetodiDexDebug` | Riuscito. Il metodo più grande di PampAI è 12.272 unità su 20.000 |
 | `git diff --check`, `engine`, `17.json`, `18.json`, manifest | Puliti e invariati |
 
-Righe di produzione: +27/−25 in questo giro, +1.311/−72 in tutto da `f901ecc8`.
+Righe di produzione: +70/−35 dopo il terzo critico (da `1f90e005`), +1.354/−82 in tutto da `f901ecc8`.
 
 Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su telefono o tablet, invii veri.
 
