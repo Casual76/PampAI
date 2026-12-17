@@ -203,6 +203,15 @@ class ParallelRuntimeTest {
     coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == 5L }, false) }
   }
 
+  /** R8 · «La domanda non è partita»: quella del pop-up non si fa sentire. */
+  @Test fun popupNotStartedStaysSilent() {
+    refuseService = true
+    send(1)
+    send(5, surface = Surface.SESSION)
+    io.mockk.verify(exactly = 1) { notifications.showNotStarted("chat 1", true) }
+    io.mockk.verify(exactly = 1) { notifications.showNotStarted("chat 5", false) }
+  }
+
   @Test fun onlyChatRepliesCountAsAnswering() {
     assertFalse(runtime.chatAnswering)
     runtime.alertsTurnedOn()

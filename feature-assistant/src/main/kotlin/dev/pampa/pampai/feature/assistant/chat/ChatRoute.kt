@@ -321,7 +321,7 @@ fun ChatRoute(
       onYes = requestAlerts,
       onNo = { viewModel.answerAlerts(AlertsAnswer.No) },
       fieldTop = { composerTop.floatValue },
-      onSeen = { alertsTurn?.let(viewModel::onAlertsRowSeen) },
+      onSeen = viewModel::onAlertsRowSeen,
     )
   }
 

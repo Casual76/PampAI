@@ -35,10 +35,12 @@ class ReplySoundTest {
 
   @Before fun allow() = shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
 
-  private fun pass(seconds: Long) = ShadowSystemClock.advanceBy(Duration.ofSeconds(seconds))
+  private fun pass(seconds: Long) = passMillis(seconds * 1_000)
+  private fun passMillis(millis: Long) = ShadowSystemClock.advanceBy(Duration.ofMillis(millis))
 
   /** `setSilent` mette la notifica nel gruppo «silent», dove suona solo il riassunto che non c'è. */
-  private val Notification.sounds get() = channelId == "aria_risposte" && groupAlertBehavior != Notification.GROUP_ALERT_SUMMARY
+  private val Notification.muted get() = groupAlertBehavior == Notification.GROUP_ALERT_SUMMARY
+  private val Notification.sounds get() = channelId == "aria_risposte" && !muted
 
   private fun posted(chat: Long) = manager.activeNotifications.single { it.tag == "chat-$chat" }.notification
 
@@ -64,6 +66,28 @@ class ReplySoundTest {
     assertTrue(reply(1))
   }
 
+  /** Il confine esatto, con il telefono che intanto dorme: il sonno conta. */
+  @Test fun soundStartsAtTwentySeconds() {
+    notifications.appVisible(false)
+    ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(19_900))
+    assertFalse(reply(1))
+    ShadowSystemClock.simulateDeepSleep(Duration.ofMillis(100))
+    assertTrue(reply(2))
+  }
+
+  /** R1 · Dopo un suono si torna in PampAI e si esce di nuovo: a 21 secondi dalla nuova uscita si sente. */
+  @Test fun newExitAfterSoundSounds() {
+    notifications.appVisible(false)
+    pass(25)
+    assertTrue(reply(1))
+    pass(2)
+    notifications.appVisible(true)
+    pass(4)
+    notifications.appVisible(false)
+    pass(21)
+    assertTrue(reply(2))
+  }
+
   /** Una rotazione o un dialogo con PampAI già via non fanno ripartire il conto; tornare davanti sì. */
   @Test fun onlyReturningResetsTheCount() {
     notifications.appVisible(false)
@@ -85,8 +109,20 @@ class ReplySoundTest {
     pass(3)
     assertFalse("un'altra chat", reply(2))
     assertFalse("la stessa chat", reply(1))
-    pass(31)
-    assertTrue(reply(3))
+    passMillis(26_900)
+    assertFalse("29,9 secondi dopo il suono", reply(2))
+    passMillis(100)
+    assertTrue("30 secondi dopo", reply(3))
+  }
+
+  /** La notifica muta di una chat, aggiornata da una risposta che deve sentirsi: niente «avvisa una volta sola». */
+  @Test fun updatedNotificationSoundsToo() {
+    notifications.appVisible(false)
+    pass(5)
+    assertFalse(reply(1))
+    pass(20)
+    assertTrue(reply(1))
+    assertEquals(0, posted(1).flags and Notification.FLAG_ONLY_ALERT_ONCE)
   }
 
   /** Aria finisce prima dei 20 secondi in una chat e dopo in un'altra: la prima, muta, non consuma il suono. */
@@ -123,7 +159,7 @@ class ReplySoundTest {
     notifications.updateProgress(1)
     val progress = manager.activeNotifications.single { it.id == AssistantNotifications.PROGRESS_ID }.notification
     assertEquals("aria", progress.channelId)
-    assertFalse(progress.sounds)
+    assertTrue("muto anche se «Aria» è stato alzato a mano", progress.muted)
     assertEquals(NotificationManager.IMPORTANCE_LOW, importance("aria"))
   }
 

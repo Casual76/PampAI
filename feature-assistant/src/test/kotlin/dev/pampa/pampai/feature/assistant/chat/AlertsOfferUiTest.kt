@@ -12,9 +12,16 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -30,9 +37,13 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
@@ -136,10 +147,10 @@ class AlertsOfferUiTest {
     tick(40)
   }
 
-  /** Home con una risposta in corso, e ritorno. Chi decide che è un'uscita è `MainActivity` (`LeavingAppTest`). */
-  private fun leaveAndReturn(f: ChatVmFixture, frames: Int = 60, away: () -> Unit = {}) {
+  /** Home, di serie con una risposta in corso, e ritorno. Chi decide che è un'uscita è `MainActivity` (`LeavingAppTest`). */
+  private fun leaveAndReturn(f: ChatVmFixture, frames: Int = 60, answering: Boolean = true, away: () -> Unit = {}) {
     rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-    runBlocking { f.alerts.left() }
+    runBlocking { f.alerts.left(answering) }
     away()
     rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     tick(frames)
@@ -322,21 +333,37 @@ class AlertsOfferUiTest {
     assertNull("il dialogo si è visto: niente impostazioni", shadowOf(app).nextStartedActivity)
   }
 
-  /** Lo schermo ruota con il dialogo aperto: il rifiuto si riconosce ancora. */
+  /** Lo schermo ruota con il dialogo aperto e la pagina si ricrea: il rifiuto si riconosce ancora. */
   @Test fun rotationUnderDialogKeepsRefusal() {
     remembersRefusal(true)
     answerNow = false
     val f = fixture()
     val tester = StateRestorationTester(rule)
-    mount(f, setContent = { tester.setContent(it) })
+    var pages = 0
+    mount(f, setContent = { page -> tester.setContent { remember { pages++ }; page() } })
     leaveAndReturn(f)
     tap(ALERTS_YES)
+    // Con l'orologio fermo la pagina non si ricrea.
+    rule.mainClock.autoAdvance = true
     tester.emulateSavedInstanceStateRestore()
+    rule.mainClock.autoAdvance = false
     tick(20)
+    assertEquals("la pagina è un'altra", 2, pages)
     reply = { remembersRefusal(false); false }
     answerDialog()
     tick(20)
     assertEquals(AlertsAnswer.Denied, f.pampaiSettings.value.alertsAnswer)
+  }
+
+  /** Le impostazioni aperte da «Sì» sono un foglio di PampAI: andarci non è un'uscita, e non consuma la seconda volta. */
+  @Test fun settingsTripIsNotLeaving() {
+    val f = fixture()
+    mount(f)
+    leaveAndReturn(f)
+    tap(ALERTS_YES)
+    val opened = shadowOf(rule.activity).nextStartedActivityForResult
+    assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, opened.intent.action)
+    assertTrue(opened.requestCode >= 0)
   }
 
   /** La chat si chiude appena dopo il tocco: la scelta si salva lo stesso. */
@@ -365,21 +392,34 @@ class AlertsOfferUiTest {
     assertEquals("accese in Android: la riga sparisce", 0, rows())
   }
 
-  /** Ignorarla non è un no: resta fino alla prossima uscita, anche cambiando chat, e poi torna una volta sola. */
+  /** Ignorarla non è un no: finisce alla prossima uscita, e torna una volta sola se Aria stava rispondendo. */
   @Test fun ignoredRowComesBackOnce() {
     val f = fixture()
     mount(f)
     leaveAndReturn(f)
-    f.showConversation(2L)
-    tick(60)
     assertEquals(1, rows())
-    assertEquals("la stessa volta", 1, shows(f))
+    repeat(3) {
+      leaveAndReturn(f, answering = false)
+      assertEquals("uscita senza risposte in corso", 0, rows())
+    }
     leaveAndReturn(f)
     assertEquals("un'altra volta", 1, rows())
     assertEquals(2, shows(f))
     leaveAndReturn(f)
     assertEquals("poi basta", 0, rows())
     assertNull(f.pampaiSettings.value.alertsAnswer)
+  }
+
+  /** In ogni chat il primo turno ha lo stesso nome: aperta una chat lunga, la riga sta in fondo e non sotto il primo. */
+  @Test fun otherChatShowsItAtTheBottom() {
+    val f = fixture()
+    mount(f)
+    leaveAndReturn(f)
+    f.messages.value = history(4, long = true).map { it.copy(conversationId = 2L) }
+    f.showConversation(2L)
+    tick(80)
+    rule.onNodeWithText(ALERTS_QUESTION).assertIsDisplayed()
+    assertEquals("la stessa volta", 1, shows(f))
   }
 
   /** R1 · Un ritorno di 80 ms non consuma una delle due volte. */
@@ -416,7 +456,7 @@ class AlertsOfferUiTest {
     val f = fixture()
     mount(f)
     rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
-    runBlocking { f.alerts.left() }
+    runBlocking { f.alerts.left(answering = true) }
     rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     tick(3)
     f.showConversation(2L)
@@ -425,17 +465,51 @@ class AlertsOfferUiTest {
     assertEquals(1, f.pampaiSettings.value.alertsOffers)
   }
 
-  @Test fun rowStaysUnderItsTurn() {
-    val row = AlertsOffer.Row()
-    val one = chatTurns(history(1))
-    val two = chatTurns(history(2))
+  private var seen = 0
+
+  /** Solo la riga, con la sua posizione e il ciclo di vita dati a mano. */
+  private fun mountCard(owner: LifecycleOwner? = null, up: () -> Dp = { 0.dp }) {
+    rule.mainClock.autoAdvance = false
+    rule.setContent {
+      CompositionLocalProvider(LocalLifecycleOwner provides (owner ?: LocalLifecycleOwner.current)) {
+        PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+          Box(Modifier.offset(y = -up())) { AlertsOfferCard({}, {}, fieldTop = { 1_000f }, onSeen = { seen++ }) }
+        }
+      }
+    }
+    tick(60)
+  }
+
+  /** PampAI si vede ma non è davanti (un dialogo sopra, due finestre): la riga non si conta. */
+  @Test fun pageBehindDoesNotCount() {
+    val owner = object : LifecycleOwner {
+      override val lifecycle = LifecycleRegistry.createUnsafe(this)
+    }
+    owner.lifecycle.currentState = Lifecycle.State.STARTED
+    mountCard(owner)
+    assertEquals(0, seen)
+    owner.lifecycle.currentState = Lifecycle.State.RESUMED
+    tick(60)
+    assertEquals(1, seen)
+  }
+
+  /** Pagina iniziale scorsa in basso: la riga è salita oltre il bordo alto. */
+  @Test fun rowAboveThePageDoesNotCount() {
+    var up by mutableStateOf(300.dp)
+    mountCard { up }
+    assertEquals(0, seen)
+    up = 0.dp
+    tick(60)
+    assertEquals(1, seen)
+  }
+
+  @Test fun rowIsUnderTheLastTurn() {
+    val turns = chatTurns(history(2))
     val saved = ChatUiState(conversation = ChatVmFixture.conversation(1))
-    assertNull(alertsPlace(null, saved, one))
-    assertEquals(one.last().key, alertsPlace(row, saved, one))
-    assertEquals("la risposta nuova non se la porta dietro", one.last().key, alertsPlace(row.copy(turn = one.last().key), saved, two))
-    assertEquals("su un'altra versione va in fondo", two.last().key, alertsPlace(row.copy(turn = "turn-999"), saved, two))
-    assertNull("messaggi ancora da leggere", alertsPlace(row, saved, emptyList()))
-    assertEquals(ALERTS_EMPTY_PAGE, alertsPlace(row, ChatUiState(), emptyList()))
+    assertNull(alertsPlace(null, saved, turns))
+    assertEquals(turns.last().key, alertsPlace(AlertsOffer.Row(), saved, turns))
+    assertNull("messaggi ancora da leggere", alertsPlace(AlertsOffer.Row(), saved, emptyList()))
+    assertEquals(ALERTS_EMPTY_PAGE, alertsPlace(AlertsOffer.Row(), ChatUiState(), emptyList()))
   }
 
   /** R1 · Chi legge più su non vede spostarsi niente, e la volta si conta solo quando arriva in fondo. */

@@ -12,19 +12,19 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
+import kotlinx.coroutines.flow.update
 
 /**
  * F12.pampai.6d · La riga in chat «Vuoi che ti avvisi quando ho finito?». Nasce quando si esce da PampAI con una risposta
- * in corso e gli avvisi spenti (`MainActivity.onStop`), e resta fino alla prossima uscita. Vive in memoria: se Android
- * chiude l'app non torna. Nel DataStore restano la risposta data e quante volte si è vista.
+ * in corso e gli avvisi spenti (`MainActivity.onStop`). Una volta vista finisce alla prossima uscita, qualunque sia. Vive in
+ * memoria: se Android chiude l'app non torna. Nel DataStore restano la risposta data e quante volte si è vista.
  */
 @Singleton
 class AlertsOffer @Inject constructor(
   @ApplicationContext private val context: Context,
   private val store: PampaiSettingsStore,
 ) {
-  /** [turn] è il turno in cui la riga si è vista. Null: non si è ancora vista. */
-  data class Row(val turn: String? = null)
+  data class Row(val seen: Boolean = false)
 
   private val current = MutableStateFlow<Row?>(null)
 
@@ -33,11 +33,11 @@ class AlertsOffer @Inject constructor(
 
   private val PampaiSettings.wantsOffer get() = replyNotifications && alertsAnswer == null
 
-  /** Si è usciti da PampAI con una risposta in corso. Una riga già vista finisce qui: ignorarla non è un no. */
-  suspend fun left() {
+  /** Si è usciti da PampAI. Una riga già vista finisce: ignorarla non è un no. Ne nasce una solo se Aria sta rispondendo. */
+  suspend fun left(answering: Boolean) {
     val settings = store.settings.first()
-    val offer = !AssistantNotifications.delivered(context) && settings.wantsOffer && settings.alertsOffers < MAX_OFFERS
-    current.value = if (offer) Row() else null
+    val offer = answering && !AssistantNotifications.delivered(context) && settings.wantsOffer && settings.alertsOffers < MAX_OFFERS
+    current.update { row -> if (offer) Row() else row?.takeUnless { it.seen } }
   }
 
   /** Con gli avvisi accesi in Android non c'è più niente da chiedere. */
@@ -45,10 +45,9 @@ class AlertsOffer @Inject constructor(
     if (AssistantNotifications.delivered(context)) current.value = null
   }
 
-  /** La riga è sotto gli occhi, nel turno [turn]. La prima volta si conta. */
-  suspend fun seen(turn: String) {
-    val before = current.getAndUpdate { it?.copy(turn = turn) }
-    if (before != null && before.turn == null) store.countAlertsOffer()
+  /** La riga è sotto gli occhi. La prima volta si conta. */
+  suspend fun seen() {
+    if (current.getAndUpdate { it?.copy(seen = true) }?.seen == false) store.countAlertsOffer()
   }
 
   companion object {

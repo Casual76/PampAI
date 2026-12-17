@@ -41,38 +41,38 @@ class AlertsOfferTest {
 
   @Test fun leavingWithoutPermissionOffers() = runBlocking {
     assertNull(shown())
-    offer.left()
+    offer.left(answering = true)
     assertEquals(AlertsOffer.Row(), shown())
   }
 
   @Test fun permissionAlreadyGivenNeverOffers() = runBlocking {
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    offer.left()
+    offer.left(answering = true)
     assertNull(shown())
   }
 
   @Test fun silencedAppOffersToo() = runBlocking {
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     shadowOf(manager).setNotificationsEnabled(false)
-    offer.left()
+    offer.left(answering = true)
     assertNotNull(shown())
   }
 
   @Test @Config(sdk = [31]) fun beforeAndroid13OnlyIfSilenced() = runBlocking {
-    offer.left()
+    offer.left(answering = true)
     assertNull("accese di serie", shown())
     shadowOf(manager).setNotificationsEnabled(false)
-    offer.left()
+    offer.left(answering = true)
     assertNotNull(shown())
   }
 
   @Test fun repliesSwitchedOffNeverOffer() = runBlocking {
     settings.value = PampaiSettings(replyNotifications = false)
-    offer.left()
+    offer.left(answering = true)
     assertNull(shown())
     settings.value = PampaiSettings()
     assertNull("riaccenderle non la fa nascere", shown())
-    offer.left()
+    offer.left(answering = true)
     assertNotNull(shown())
     settings.value = PampaiSettings(replyNotifications = false)
     assertNull("spente con la riga a schermo", shown())
@@ -81,33 +81,38 @@ class AlertsOfferTest {
   @Test fun anyAnswerIsForever() = runBlocking {
     AlertsAnswer.entries.forEach { answer ->
       settings.value = PampaiSettings()
-      offer.left()
+      offer.left(answering = true)
       store.setAlertsAnswer(answer)
       assertNull(shown())
-      offer.left()
+      offer.left(answering = true)
       assertNull("dopo $answer", shown())
     }
   }
 
   @Test fun ignoredRowComesBackOnce() = runBlocking {
-    offer.left()
-    offer.left()
-    assertEquals("mai vista, mai contata", 0, settings.value.alertsOffers)
-    offer.seen("turn-0")
-    offer.seen("turn-4")
-    assertEquals("resta, nel turno dove si vede", AlertsOffer.Row("turn-4"), shown())
+    offer.left(answering = false)
+    assertNull("senza risposte in corso non nasce", shown())
+    offer.left(answering = true)
+    offer.left(answering = false)
+    assertEquals("mai vista: aspetta ancora", AlertsOffer.Row(), shown())
+    assertEquals(0, settings.value.alertsOffers)
+    offer.seen()
+    offer.seen()
+    assertNotNull("resta fino all'uscita", shown())
     assertEquals(1, settings.value.alertsOffers)
-    offer.left()
+    offer.left(answering = false)
+    assertNull("finisce a ogni uscita", shown())
+    offer.left(answering = true)
     assertEquals("un'altra volta", AlertsOffer.Row(), shown())
-    offer.seen("turn-4")
+    offer.seen()
     assertEquals(2, settings.value.alertsOffers)
-    offer.left()
+    offer.left(answering = true)
     assertNull("poi basta", shown())
     assertNull("ignorarla non è un no", settings.value.alertsAnswer)
   }
 
   @Test fun permissionEndsTheRow() = runBlocking {
-    offer.left()
+    offer.left(answering = true)
     offer.refresh()
     assertNotNull(shown())
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
@@ -122,7 +127,7 @@ class AlertsOfferTest {
   @Test fun blockedRepliesChannelOffersToo() = runBlocking {
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     manager.createNotificationChannel(NotificationChannel(AssistantNotifications.REPLIES_CHANNEL_ID, "Risposte", NotificationManager.IMPORTANCE_NONE))
-    offer.left()
+    offer.left(answering = true)
     assertNotNull(shown())
   }
 
@@ -131,12 +136,12 @@ class AlertsOfferTest {
     val disk = PampaiSettingsStore(app)
     val before = disk.current()
     val first = AlertsOffer(app, disk)
-    first.left()
+    first.left(answering = true)
     assertNotNull(first.row.first())
-    first.seen("turn-0")
+    first.seen()
     disk.setAlertsAnswer(AlertsAnswer.No)
     val restarted = AlertsOffer(app, PampaiSettingsStore(app))
-    restarted.left()
+    restarted.left(answering = true)
     assertNull(restarted.row.first())
     assertEquals(before.copy(alertsAnswer = AlertsAnswer.No, alertsOffers = 1), PampaiSettingsStore(app).current())
   }

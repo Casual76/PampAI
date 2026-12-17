@@ -65,6 +65,8 @@ class AssistantNotifications @Inject constructor(
   @Synchronized
   fun appVisible(visible: Boolean) {
     leftAt = if (visible) null else leftAt ?: SystemClock.elapsedRealtime()
+    // Tornati in PampAI, la pausa fra due suoni non serve più: un'uscita nuova riparte da capo.
+    if (visible) soundAt = null
   }
 
   /** Vero se la risposta si fa sentire: si è via da almeno [SOUND_AFTER_MS] e non ha suonato un'altra da poco. */

@@ -61,20 +61,14 @@ internal const val ALERTS_EMPTY_PAGE = "pagina-nuova"
 /** Dopo questo tempo a schermo la riga conta come vista. */
 private const val ALERTS_SEEN_MS = 600L
 
-/**
- * In quale turno va la riga: quello dove si è già vista, se c'è ancora; altrimenti l'ultimo. Sta in fondo al turno, sotto
- * la risposta: il testo sopra non si muove, e una risposta nuova non se la porta dietro.
- */
-internal fun alertsPlace(row: AlertsOffer.Row?, state: ChatUiState, turns: List<ChatTurn>): String? {
-  if (row == null) return null
-  val keys = when {
-    turns.isNotEmpty() -> turns.map { it.key }
-    state.live != null -> listOf(turnKey(null))
-    // I messaggi di una chat salvata si stanno ancora leggendo.
-    state.conversation != null -> return null
-    else -> return ALERTS_EMPTY_PAGE
-  }
-  return row.turn?.takeIf { it in keys } ?: keys.last()
+/** In quale turno va la riga: l'ultimo della chat aperta, in fondo, sotto la risposta. Il testo sopra non si muove. */
+internal fun alertsPlace(row: AlertsOffer.Row?, state: ChatUiState, turns: List<ChatTurn>): String? = when {
+  row == null -> null
+  turns.isNotEmpty() -> turns.last().key
+  state.live != null -> turnKey(null)
+  // I messaggi di una chat salvata si stanno ancora leggendo.
+  state.conversation != null -> null
+  else -> ALERTS_EMPTY_PAGE
 }
 
 /**
@@ -163,7 +157,10 @@ private fun Context.refusedAlerts(): Boolean =
 /** Le impostazioni delle notifiche di PampAI; se il telefono non ha quella pagina, la scheda dell'app. */
 internal fun openAlertsSettings(context: Context) {
   runCatching {
-    context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    // Come un foglio: andarci e tornare non è un'uscita da PampAI, e la riga non spende la seconda volta.
+    checkNotNull(context.findActivity()).startActivityForResult(
+      Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName), 0,
+    )
   }.onFailure {
     runCatching { context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))) }
   }

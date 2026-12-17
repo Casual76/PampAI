@@ -235,7 +235,7 @@ class MainActivity : ComponentActivity() {
   }
 
   /**
-   * F12.pampai.6d · Si è usciti da PampAI mentre Aria risponde: al ritorno la chat chiede se avvisare ([AlertsOffer]).
+   * F12.pampai.6d · Si è usciti da PampAI: se Aria sta rispondendo, al ritorno la chat chiede se avvisare ([AlertsOffer]).
    * Non è un'uscita una rotazione o un altro cambio di configurazione, né un foglio o un dialogo aperto da qui. I dialoghi
    * dei permessi e il pop-up di Aria lasciano l'Activity visibile: `onStop` non arriva proprio.
    */
@@ -244,10 +244,11 @@ class MainActivity : ComponentActivity() {
     val runtime = runtime.get()
     // Le notifiche possono essersi accese dentro PampAI: uscendo l'avanzamento deve vedersi.
     runtime.alertsTurnedOn()
-    if (runtime.chatAnswering) runtime.scope.launch { alertsOffer.left() }
+    val answering = runtime.chatAnswering
+    runtime.scope.launch { alertsOffer.left(answering) }
   }
 
-  /** Vero mentre è aperto un foglio chiesto da PampAI: scelta di file o foto, fotocamera, scanner. */
+  /** Vero mentre è aperto un foglio chiesto da PampAI: file, foto, fotocamera, scanner, impostazioni delle notifiche. */
   private var awaitingResult = false
 
   @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")

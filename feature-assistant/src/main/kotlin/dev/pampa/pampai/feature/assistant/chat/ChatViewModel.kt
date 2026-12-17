@@ -881,7 +881,7 @@ class ChatViewModel @Inject constructor(
     runtime.alertsTurnedOn()
   }
 
-  fun onAlertsRowSeen(turn: String) = saveAlerts { alerts.seen(turn) }
+  fun onAlertsRowSeen() = saveAlerts { alerts.seen() }
 
   /** Il «No» della riga, o il rifiuto nel dialogo di Android: PampAI non lo richiede più da sola. */
   fun answerAlerts(answer: AlertsAnswer) = saveAlerts { pampaiSettings.setAlertsAnswer(answer) }

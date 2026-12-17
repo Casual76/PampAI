@@ -47,17 +47,22 @@ class LeavingAppTest {
     controller.start().resume()
   }
 
-  private fun offers(times: Int) = coVerify(exactly = times) { offer.left() }
+  private fun offers(times: Int) {
+    coVerify(exactly = times) { offer.left(true) }
+    coVerify(exactly = times) { offer.left(any()) }
+  }
 
   @Test fun homeDuringReplyOffers() {
     controller.pause().stop()
     offers(1)
   }
 
-  @Test fun homeWithoutRepliesDoesNot() {
+  /** Non chiede niente, ma è un'uscita: una riga già vista finisce. */
+  @Test fun homeWithoutRepliesOnlyEndsRow() {
     answering = false
     controller.pause().stop()
-    offers(0)
+    coVerify(exactly = 1) { offer.left(false) }
+    coVerify(exactly = 0) { offer.left(true) }
   }
 
   @Test fun rotationDoesNot() {
