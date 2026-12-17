@@ -69,6 +69,13 @@ class LeavingAppTest {
     offers(0)
   }
 
+  /** Se il telefono copre tutto lo schermo con il dialogo dei permessi, `onStop` arriva lo stesso. */
+  @Test fun permissionInProgressDoesNot() {
+    ReflectionHelpers.setField(activity, "pendingPermissionId", 7L)
+    controller.pause().stop()
+    offers(0)
+  }
+
   @Test fun filePickerDoesNotThenHomeDoes() {
     val picker = activity.activityResultRegistry.register("file", ActivityResultContracts.OpenMultipleDocuments()) {}
     picker.launch(arrayOf("*/*"))
