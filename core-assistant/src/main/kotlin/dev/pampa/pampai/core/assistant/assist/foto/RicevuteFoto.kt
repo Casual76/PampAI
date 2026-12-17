@@ -18,6 +18,7 @@ import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
 import dev.pampa.pampai.core.assistant.startup.DataStartup
 import dev.pampa.pampai.core.assistant.startup.DataStartupStep
 import dev.pampa.pampai.core.assistant.startup.usable
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Provider
 import javax.inject.Singleton
@@ -25,6 +26,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /**
@@ -38,8 +41,8 @@ import kotlinx.coroutines.withContext
  * - La spesa gia' segnata, il segno della partenza e la data non tornano mai indietro. Un errore vero di scrittura lancia.
  *
  * **Chiuso finche' non si sa.** Il ponte legge [all] per i limiti e tratta un errore come una lista vuota. Quindi, prima
- * della prima [riconcilia] e dopo una lettura fallita, nessuna ricevuta nuova avanza e nessuna modifica parte, finche' una
- * [riconcilia] non riesce.
+ * della prima [riconcilia], dopo una lettura fallita e dopo un conto non scritto, nessuna ricevuta nuova avanza e nessuna
+ * modifica parte, finche' una [riconcilia] non riesce. Ci riprova da sola ogni domanda sullo stato ([tornaInPari]).
  */
 @Singleton
 class RicevuteFoto internal constructor(
@@ -50,17 +53,31 @@ class RicevuteFoto internal constructor(
 
   @Inject constructor(database: dagger.Lazy<PampaiDatabase>, startup: DataStartup) : this(database::get, { startup.usable })
 
-  @Volatile private var riconciliate = false
+  /** Quante volte i conti sono diventati incerti, e a quale di queste e' arrivata l'ultima [riconcilia] riuscita. */
+  private val incertezze = AtomicInteger(1)
+  @Volatile private var risolta = 0
+  private val turno = Mutex()
 
   /** Vero quando le ricevute sono lette e in pari coi conti: solo allora si ammette e si invia. */
-  val inPari: Boolean get() = riconciliate && datiPronti()
+  val inPari: Boolean get() = risolta == incertezze.get() && datiPronti()
+
+  /** Un conto e' rimasto aperto: da adesso non si ammette niente finche' una [riconcilia] non lo chiude. */
+  internal fun daRivedere() { incertezze.incrementAndGet() }
+
+  /** Come [inPari], ma se non lo e' e i dati ci sono prova prima a [riconcilia]re. Se non riesce resta chiuso. */
+  internal suspend fun tornaInPari(riconcilia: suspend () -> Unit): Boolean {
+    if (!inPari && datiPronti()) turno.withLock {
+      if (!inPari) try { riconcilia() } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+    }
+    return inPari
+  }
 
   override fun get(key: String): AiAssistImageEditReceipt? = sulDisco { db().imageEdits().receipt(key)?.ricevuta() }
 
   override fun all(): List<AiAssistImageEditReceipt> = try {
     sulDisco { db().imageEdits().receipts().map { it.ricevuta() } }
   } catch (e: Exception) {
-    riconciliate = false
+    daRivedere()
     throw e
   }
 
@@ -73,13 +90,14 @@ class RicevuteFoto internal constructor(
       val dao = d.imageEdits()
       val old = dao.receipt(receipt.key)
       check(old == null || (old.packageName == receipt.packageName && old.opId == receipt.opId)) { "ricevuta di un'altra modifica" }
-      val viva = old != null && old.accepted && old.state !in CHIUSE
+      val viva = old != null && old.state !in CHIUSE
       val revoca = dao.policy(receipt.packageName)?.revoking == true
       // Il rilascio riguarda solo una modifica finita. Il ponte lo manda anche per una ancora in corso: si ignora.
       if (receipt.released && receipt.state != AiAssistImageEdit.StateDone) return@runInTransaction
       when (receipt.state) {
         AiAssistImageEdit.StateAccepted -> {
-          avanti(old == null && receipt.accepted && !revoca)
+          // Sopra una che c'e' gia' lancia l'inserimento.
+          avanti(receipt.accepted && !revoca)
           dao.insert(receipt.riga())
         }
         AiAssistImageEdit.StateScheduled -> {
@@ -114,17 +132,18 @@ class RicevuteFoto internal constructor(
    * Mette in pari i conti rimasti aperti da un processo morto, **prima** che l'ospite nasca (il ponte, quando nasce, pota
    * e chiude le ricevute). Non ricrea mai un lavoro e non ne invia nessuno. Per ogni prenotazione senza saldo:
    * - senza il segno della partenza: si libera a zero, nessun consumo;
-   * - col segno: si chiude una volta come «forse partita», con un consumo `incerto` senza costo, nella stessa transazione;
+   * - col segno: si chiude una volta come «forse partita», con un consumo `incerto` senza costo (zero se la ricevuta la
+   *   dice gratuita), nella stessa transazione;
    * - senza ricevuta (non dovrebbe succedere): vale come forse partita.
    *
-   * [diQuestoProcesso] riconosce le esecuzioni vive di adesso, che non si toccano: si puo' rifare anche a processo
-   * avviato, dopo una lettura fallita. Se lancia, le ammissioni restano chiuse.
+   * [viva] riconosce le esecuzioni vive adesso, che non si toccano: si puo' rifare anche a processo avviato. Si chiede
+   * **dopo** aver letto i conti aperti, altrimenti si chiuderebbe un invio appena nato. Se lancia, le ammissioni restano chiuse.
    */
-  suspend fun riconcilia(ledger: BudgetLedger, diQuestoProcesso: (executionId: String) -> Boolean) = withContext(io) {
-    riconciliate = false
+  suspend fun riconcilia(ledger: BudgetLedger, viva: (executionId: String) -> Boolean) = withContext(io) {
+    val incertezza = incertezze.incrementAndGet()
     val d = db()
     d.withTransaction {
-      d.imageEdits().openAttempts().filterNot { diQuestoProcesso(it.executionId) }.forEach { riga ->
+      d.imageEdits().openAttempts().filterNot { viva(it.executionId) }.forEach { riga ->
         val ricevuta = d.imageEdits().receipt(riga.attemptId.removePrefix(PREFISSO))
         if (ricevuta != null && ricevuta.dispatchAtMillis == null) {
           ledger.releaseIfReserved(riga.attemptId, riga.executionId, MAI_PARTITA)
@@ -136,7 +155,7 @@ class RicevuteFoto internal constructor(
       // La lettura che il ponte fara' per i limiti deve riuscire adesso.
       d.imageEdits().receipts()
     }
-    riconciliate = true
+    risolta = incertezza
   }
 
   private fun consumoIncerto(riga: BudgetAttempt, ricevuta: ImageEditReceiptEntity?) = UsageEventEntity(
@@ -146,7 +165,7 @@ class RicevuteFoto internal constructor(
     kind = CONSUMO,
     promptTokens = null,
     completionTokens = null,
-    costUsd = null,
+    costUsd = if (ricevuta?.cost == AiAssistImageEdit.CostFree) 0.0 else null,
     durationMillis = 0,
     conversationId = null,
     error = INTERROTTA,
@@ -154,7 +173,7 @@ class RicevuteFoto internal constructor(
     remainingRequests = null,
     remainingTokens = null,
     callerApp = ricevuta?.packageName,
-    costSource = OrigineCosto.INCERTO,
+    costSource = if (ricevuta?.cost == AiAssistImageEdit.CostFree) OrigineCosto.GRATUITO else OrigineCosto.INCERTO,
   )
 
   /** Il ponte puo' chiamare anche dal filo principale (una revoca dalle impostazioni): Room si usa sempre fuori. */
@@ -177,11 +196,10 @@ class RicevuteFoto internal constructor(
 
 /**
  * La riconciliazione a ogni avvio dei dati (PA-22): finisce prima che l'ospite delle altre app possa nascere. Se non
- * riesce l'app si apre lo stesso e restano ferme solo le foto ([RicevuteFoto.inPari] falso).
+ * riesce l'app si apre lo stesso e restano ferme solo le foto, finche' una domanda sullo stato non ci riprova.
  */
 class RiconciliazioneFoto @Inject constructor(
   private val ricevute: Provider<RicevuteFoto>,
-  private val ledger: Provider<BudgetLedger>,
   private val budgets: Provider<RuntimeBudgetCoordinator>,
 ) : DataStartupStep {
   override val key = "image_edit_reconcile"
@@ -190,7 +208,7 @@ class RiconciliazioneFoto @Inject constructor(
 
   override suspend fun run() {
     try {
-      ricevute.get().riconcilia(ledger.get(), budgets.get()::ownsExecution)
+      budgets.get().reconcilePhotos(ricevute.get())
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {

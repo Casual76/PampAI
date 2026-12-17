@@ -9,9 +9,9 @@ import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyCost
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyUse
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
-import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.OpenRouterDataPolicy
 import dev.antigravity.fluidengine.ai.provider.OpenRouterRouting
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
@@ -24,6 +24,7 @@ import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
 import dev.pampa.pampai.core.assistant.usage.CostTable
 import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -61,16 +62,23 @@ data class SceltaFoto(
  * Cosa si puo' fare adesso. [scelta] c'e' anche con un [rifiuto], quando si sa di quale modello si parla.
  *
  * @param tettoInDenaro fra i limiti globali del Profilo ce n'e' uno in denaro che vale adesso.
+ * @param daRinnovare il [rifiuto] viene solo dal catalogo dei modelli: rinnovarlo puo' bastare. Qui non si va in rete.
  */
 class StatoFoto internal constructor(
   val scelta: SceltaFoto?,
   val rifiuto: RifiutoFoto?,
   val tettoInDenaro: Boolean,
-  internal val editor: ImageEditProvider?,
-  internal val catalogo: ModelInfo?,
+  val daRinnovare: RinnovoCatalogo?,
 ) {
   val pronto: Boolean get() = rifiuto == null
 }
+
+/**
+ * Il rinnovo da chiedere a chi puo' andare in rete: `AiKeyVerifier.refreshIfStale(servizio, force = forza)`.
+ *
+ * @param forza la data salvata e' nel futuro (orologio spostato): l'engine la crederebbe fresca.
+ */
+data class RinnovoCatalogo(val servizio: ProviderId, val forza: Boolean)
 
 /**
  * Il piano di una modifica accettata: sta **solo in memoria**, e muore con la modifica. Nessun contenuto.
@@ -85,13 +93,18 @@ class PianoFoto internal constructor(
   val revisioneConsenso: Long,
   val conSelezione: Boolean,
 ) {
+  private val usato = AtomicBoolean()
+
+  /** Vero solo la prima volta: un piano si invia una volta, anche se quella si e' fermata prima di partire. */
+  internal fun usa(): Boolean = usato.compareAndSet(false, true)
+
   override fun toString() = "PianoFoto(${scelta.servizio.id}, costo=${scelta.costo}, selezione=$conSelezione)"
 }
 
 /**
  * F12.pampai.27a · **L'unico posto** che dice se una foto si puo' modificare, con quale modello e a che prezzo: lo usano le
- * impostazioni, la risposta alle app e il lavoro. Legge solo dati locali, non rinfresca niente in rete, e **non sceglie mai
- * un modello da solo**, nemmeno se quello scelto sparisce.
+ * impostazioni, la risposta alle app e il lavoro. Legge solo dati locali, non rinfresca niente in rete (dice quando serve,
+ * [StatoFoto.daRinnovare]), e **non sceglie mai un modello da solo**, nemmeno se quello scelto sparisce.
  */
 @Singleton
 class ModelliFoto @Inject constructor(
@@ -109,11 +122,11 @@ class ModelliFoto @Inject constructor(
 
   /** Tutti i controlli, anche i limiti: per l'app che chiede, per l'accettazione e per l'ultimo passo prima di `editing`. */
   suspend fun stato(): StatoFoto = withContext(Dispatchers.IO) {
-    if (!ricevute.inPari) return@withContext StatoFoto(null, NON_PRONTO, false, null, null)
+    if (!ricevute.tornaInPari { budgets.reconcilePhotos(ricevute) }) return@withContext StatoFoto(null, NON_PRONTO, false, null)
     val limiti = budgets.profileCaps()
     val ora = System.currentTimeMillis()
     val denaro = limiti.any { it.money != null && ora in it.start until it.end }
-    val (scelta, rifiuto, editor, catalogo) = leggi()
+    val (scelta, rifiuto, _, daRinnovare) = leggi()
     StatoFoto(scelta, rifiuto ?: scelta?.let {
       when {
         denaro && it.costo == AiAssistImageEdit.CostUnknown -> RifiutoFoto(AiAssistError.PriceUnknownWithCap)
@@ -121,7 +134,7 @@ class ModelliFoto @Inject constructor(
         tetto.currentStatus() is SpendCapStatus.Blocked100 -> RifiutoFoto(AiAssistError.LimitReached)
         else -> budgets.photoWait(it.servizio, it.modello)?.let { millis -> RifiutoFoto(AiAssistError.LimitReached, attesaMillis = millis) }
       }
-    }, denaro, editor, catalogo)
+    }, denaro, daRinnovare)
   }
 
   /** Fissa il piano di una modifica che si sta accettando; lancia `AiAssistException` col motivo se adesso non si puo'. */
@@ -139,16 +152,19 @@ class ModelliFoto @Inject constructor(
     adesso.rifiuto ?: cambiato(piano, adesso.scelta)
   }
 
-  /** Il client per inviare, e la sua riga del catalogo; lancia se il piano non vale piu'. I limiti li decide la prenotazione. */
-  internal suspend fun editor(piano: PianoFoto): Pair<ImageEditProvider, ModelInfo> = withContext(Dispatchers.IO) {
+  /** Un conto non si e' potuto scrivere: la prossima domanda sullo [stato] lo chiude, se Room risponde. */
+  internal fun contoAperto() = ricevute.daRivedere()
+
+  /** Il client per inviare; lancia se il piano non vale piu'. I limiti li decide la prenotazione. */
+  internal suspend fun editor(piano: PianoFoto): ImageEditProvider = withContext(Dispatchers.IO) {
     val letta = leggi()
     (letta.rifiuto ?: cambiato(piano, letta.scelta))?.let { throw it.errore() }
-    requireNotNull(letta.editor) to requireNotNull(letta.catalogo)
+    requireNotNull(letta.editor)
   }
 
   /**
    * L'ultimo no, chiesto dalla prenotazione: prima e dopo. Non guarda i limiti, perche' la prenotazione stessa puo' aver
-   * preso l'ultimo posto. Null = si parte.
+   * preso l'ultimo posto, e non prova a rimettere in pari i conti: qui un dubbio ferma. Null = si parte.
    */
   internal suspend fun veto(piano: PianoFoto): RifiutoFoto? = withContext(Dispatchers.IO) {
     if (!ricevute.inPari) return@withContext NON_PRONTO
@@ -156,16 +172,19 @@ class ModelliFoto @Inject constructor(
     letta.rifiuto ?: cambiato(piano, letta.scelta)
   }
 
-  private fun cambiato(piano: PianoFoto, adesso: SceltaFoto?): RifiutoFoto? {
-    val regola = regole.regola(piano.app)
-    return when {
-      regola.inRevoca || regola.revisioneConsenso != piano.revisioneConsenso -> RifiutoFoto(AiAssistError.ConsentRequired)
-      adesso != piano.scelta -> CAMBIATO
-      else -> null
-    }
+  private fun cambiato(piano: PianoFoto, adesso: SceltaFoto?): RifiutoFoto? = when {
+    // Una revoca alza la revisione appena comincia.
+    regole.regola(piano.app).revisioneConsenso != piano.revisioneConsenso -> RifiutoFoto(AiAssistError.ConsentRequired)
+    adesso != piano.scelta -> CAMBIATO
+    else -> null
   }
 
-  private data class Letta(val scelta: SceltaFoto?, val rifiuto: RifiutoFoto?, val editor: ImageEditProvider? = null, val catalogo: ModelInfo? = null)
+  private data class Letta(
+    val scelta: SceltaFoto?,
+    val rifiuto: RifiutoFoto?,
+    val editor: ImageEditProvider? = null,
+    val daRinnovare: RinnovoCatalogo? = null,
+  )
 
   private suspend fun leggi(): Letta {
     val ai = impostazioni.current()
@@ -198,14 +217,19 @@ class ModelliFoto @Inject constructor(
     )
     val editor = pronto?.provider as? ImageEditProvider
     val stato = chiavi.currentStates()[servizio]
+    val catalogo = pronto?.catalogue
+    val eta = System.currentTimeMillis() - (ai.modelsRefreshedAt[servizio] ?: 0)
     return when {
-      soloGratuiti && (riga == null || uso != AiKeyCost.Free) -> Letta(scelta, SOLO_GRATUITI)
+      soloGratuiti && uso != AiKeyCost.Free -> Letta(scelta, SOLO_GRATUITI)
       stato?.present != true -> Letta(scelta, NESSUN_MODELLO)
       uso == AiKeyCost.Unavailable -> Letta(scelta, SENZA_FATTURAZIONE)
-      // Chiave da verificare o illeggibile adesso, catalogo assente o in attesa: forse dopo si', quindi non «nessun modello».
-      !stato.verified || pronto == null || pronto.catalogue == null || pronto.catalogue?.imageRetryAtMillis != null -> Letta(scelta, NON_PRONTO)
+      // Chiave da verificare, catalogo assente o in attesa: forse dopo si', quindi non «nessun modello».
+      !stato.verified -> Letta(scelta, NON_PRONTO)
+      // Uno zero letto piu' di un giorno fa non prova che sia gratis adesso. La stessa durata usa l'engine per rinnovare.
+      catalogo == null || catalogo.imageRetryAtMillis != null || (uso == AiKeyCost.Free && eta !in 0 until AiKeyVerifier.DAY_MILLIS) ->
+        Letta(scelta, NON_PRONTO, daRinnovare = RinnovoCatalogo(servizio, forza = eta < 0))
       riga == null || editor == null -> Letta(scelta, NESSUN_MODELLO)
-      else -> Letta(scelta, null, editor, riga)
+      else -> Letta(scelta, null, editor)
     }
   }
 

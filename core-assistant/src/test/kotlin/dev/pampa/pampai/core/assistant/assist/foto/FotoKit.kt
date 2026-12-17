@@ -79,10 +79,12 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
   inner class Processo(val ledger: BudgetLedger = BudgetLedger(db)) {
     val budgets = RuntimeBudgetCoordinator(ledger, db)
     val tetto = SpendCapCoordinator(preferenze, budgets, { db.durable() })
-    val ricevute = RicevuteFoto({ db })
+    /** Room occupata, ma solo per chi legge le ricevute. */
+    @Volatile var occupata = false
+    val ricevute = RicevuteFoto({ check(!occupata) { "occupata" }; db })
     val modelli = ModelliFoto(preferenze, impostazioni, chiavi, fabbrica, budgets, tetto, ricevute, { db })
     val invio = InvioFoto(modelli, budgets)
-    suspend fun riconcilia() = ricevute.riconcilia(ledger, budgets::ownsExecution)
+    suspend fun riconcilia() = budgets.reconcilePhotos(ricevute)
 
     /** Accetta, mette in coda e segna `editing`, come fara' l'ospite. */
     suspend fun piano(op: String, app: String = GALLERIA, conSelezione: Boolean = false): PianoFoto {
@@ -107,7 +109,7 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
     chiavi.markVerified(ProviderId.GEMINI, 1L)
     fatturazione(fatturazione)
     cataloghi.save(ProviderId.GEMINI, ModelCatalog.gemini(Json.parseToJsonElement(
-      listOf(CHAT, LITE, ALTRO).joinToString(",", "[", "]") { """{"name":"models/$it","supportedGenerationMethods":["generateContent"]}""" })))
+      setOf(CHAT, LITE, ALTRO, modello).joinToString(",", "[", "]") { """{"name":"models/$it","supportedGenerationMethods":["generateContent"]}""" })))
     impostazioni.setChatModel(ProviderId.GEMINI, CHAT)
     soloGratuiti(false)
     preferenze.setPhotoEditModel(ProviderId.GEMINI, modello)
@@ -118,8 +120,8 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
 
   suspend fun soloGratuiti(acceso: Boolean) = impostazioni.setModelStyle(AiModelStyleChoice(freeOnly = acceso))
 
-  /** Un modello di foto di OpenRouter col listino [prezzi] (JSON), scelto per le foto. */
-  suspend fun openRouter(prezzi: String, id: String = ROUTER, soloFoto: Boolean = false) {
+  /** Un modello di foto di OpenRouter col listino [prezzi] (JSON), scelto per le foto, letto a [rinnovato] (null = mai). */
+  suspend fun openRouter(prezzi: String, id: String = ROUTER, soloFoto: Boolean = false, rinnovato: Long? = System.currentTimeMillis()) {
     chiavi.set(ProviderId.OPENROUTER, "chiave-di-prova-openrouter")
     chiavi.markVerified(ProviderId.OPENROUTER, 1L)
     val uscite = if (soloFoto) "[\"image\"]" else "[\"image\",\"text\"]"
@@ -127,6 +129,7 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
     val catalogo = ModelCatalog.openRouter(Json.parseToJsonElement(
       """{"data":[{"id":"$id","pricing":$prezzi,"architecture":{"input_modalities":["text","image"],"output_modalities":$uscite}$misure}]}"""))
     cataloghi.save(ProviderId.OPENROUTER, catalogo)
+    rinnovato?.let { impostazioni.markModelsRefreshed(ProviderId.OPENROUTER, it) }
     preferenze.setPhotoEditModel(ProviderId.OPENROUTER, id)
   }
 
@@ -139,6 +142,12 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
 
   fun geminiRisponde(modello: String = LITE, codice: Int = 200, corpo: String = FOTO_GEMINI, testate: Map<String, String> = emptyMap(), prima: () -> Unit = {}) =
     rispondi(percorso(modello), codice, corpo, testate, prima)
+
+  /** Da adesso Room rifiuta [quando] (la parte di un TRIGGER fra nome e BEGIN), finche' non si [ripara]. */
+  suspend fun rompi(quando: String) = sql("CREATE TRIGGER guasto_${++guasti} $quando BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+  suspend fun ripara() { while (guasti > 0) sql("DROP TRIGGER guasto_${guasti--}") }
+  private var guasti = 0
+  suspend fun sql(comando: String) = withContext(Dispatchers.IO) { db.openHelper.writableDatabase.execSQL(comando) }
 
   suspend fun consumi(): List<UsageEventEntity> = db.usageEvents().observeSince(0).first()
   suspend fun conto(piano: PianoFoto): BudgetAttempt? = db.durable().attempt(RicevuteFoto.idTentativo(piano.chiave))
@@ -171,6 +180,9 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
 
     fun apri(context: Context, file: File): PampaiDatabase =
       Room.databaseBuilder(context, PampaiDatabase::class.java, file.absolutePath).build()
+
+    /** Un altro piano per la stessa ricevuta: il primo si usa una volta, e qui si guarda cosa dice il registro. */
+    fun gemello(p: PianoFoto) = PianoFoto(p.app, p.opId, p.chiave, p.scelta, p.revisioneConsenso, p.conSelezione)
 
     /** L'errore dato alle app: senza causa e senza parole del servizio o dell'utente. */
     suspend fun rifiutata(block: suspend () -> Any?): AiAssistError {

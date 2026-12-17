@@ -183,10 +183,10 @@ object CostTable {
    */
   private class PhotoPrice(val image: Double, val prompt: Double)
 
-  /** Quando e' stato letto il listino delle foto. Va ricontrollato prima di ogni invio vero. */
-  const val PHOTOS_UPDATED = "2026-12-16"
-
-  /** Listino standard di Google: 0,0336 $ a foto 1K, 0,25 $ per milione di token in ingresso. */
+  /**
+   * Listino standard di Google, letto il 16/12/2026: 0,0336 $ a foto 1K, 0,25 $ per milione di token in ingresso. Va
+   * ricontrollato prima di ogni invio vero.
+   */
   private val photos: Map<String, PhotoPrice> = mapOf("gemini/gemini-3.1-flash-lite-image@1K" to PhotoPrice(0.0336, 0.25))
 
   /** Il prezzo da mostrare **prima** di una modifica, al centesimo per eccesso; null se non e' noto. Non e' un massimo. */

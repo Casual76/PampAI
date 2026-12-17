@@ -33,6 +33,7 @@ import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.ROUTER
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.TASTIERA
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.ZERI
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.foto
+import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.gemello
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.percorso
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.rifiutata
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
@@ -93,7 +94,7 @@ class InvioFotoTest {
     kit.geminiRisponde()
     val piano = p.piano("op-1")
     // Due lavori insieme sulla stessa ricevuta: ne parte uno.
-    val insieme = List(2) { async(Dispatchers.IO) { runCatching { p.invio.invia(piano, foto()) } } }.awaitAll()
+    val insieme = List(2) { async(Dispatchers.IO) { runCatching { p.invio.invia(gemello(piano), foto()) } } }.awaitAll()
     val esito = insieme.single { it.isSuccess }.getOrThrow()
     assertArrayEquals(java.util.Base64.getDecoder().decode(PNG), esito.bytes)
     assertEquals("image/png", esito.mime)
@@ -109,8 +110,8 @@ class InvioFotoTest {
       assertNull(it.conversationId)
       assertNull(it.error)
     }
-    // Lo stesso piano non invia due volte.
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
+    // La stessa ricevuta non si invia due volte.
+    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(gemello(piano), foto()) }.code)
     assertEquals(1, kit.arrivate.size)
 
     // OpenRouter con testo e foto: il costo lo dice il servizio, e la politica dei dati parte con la richiesta.
@@ -137,6 +138,9 @@ class InvioFotoTest {
     val p = processo()
     kit.soloGratuiti(false)
     assertEquals("nessuna scelta: PampAI non ne fa una", AiAssistError.ImageNoModel, p.modelli.stato().rifiuto?.codice)
+    kit.soloGratuiti(true)
+    assertEquals(AiAssistError.ImageFreeOnly, p.modelli.stato().rifiuto?.codice)
+    kit.soloGratuiti(false)
 
     // `:free` nel nome, ma manca una voce del listino: il prezzo e' ignoto.
     kit.openRouter("""{"prompt":"0","completion":"0","request":"0","image":"0","image_output":"0","web_search":"0"}""", "finto/foto:free")
@@ -228,7 +232,9 @@ class InvioFotoTest {
       assertNull(p.modelli.controlla(piano))
       cambia(piano)
       assertEquals(codice, p.modelli.controlla(piano)?.codice)
-      assertEquals(codice, rifiutata { p.invio.invia(piano, foto()) }.code)
+      val errore = rifiutata { p.invio.invia(piano, foto()) }
+      assertEquals(codice, errore.code)
+      if (codice == AiAssistError.Failed) assertEquals(AiAssistImageEdit.ReasonModelChanged, errore.reason)
       assertNull("nessuna prenotazione", kit.conto(piano))
     }
     ferma(AiAssistError.Failed) {
@@ -236,11 +242,14 @@ class InvioFotoTest {
       kit.preferenze.setPhotoEditModel(ProviderId.GEMINI, LITE)
     }
     ferma(AiAssistError.Failed) { kit.preferenze.clearPhotoEditModel(); kit.preferenze.setPhotoEditModel(ProviderId.GEMINI, "models/$LITE") }
+    ferma(AiAssistError.Failed) { kit.openRouter("""{"prompt":"0.001"}""") }
+    kit.gemini()
     ferma(AiAssistError.ImageFreeOnly) { kit.soloGratuiti(true) }
     kit.soloGratuiti(false)
     ferma(AiAssistError.ConsentRequired) { piano ->
       val regole = RegoleFoto { db }
       val revisione = io { regole.cominciaRevoca(piano.app) }
+      assertEquals(AiAssistError.ConsentRequired, rifiutata { p.modelli.piano(piano.app, "op-in-revoca", "impronta-in-revoca", false) }.code)
       io { p.ricevute.put(p.ricevute.get(piano.chiave)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Cancelled)) }
       (0 until giro - 1).forEach { n ->
         io { p.ricevute.put(p.ricevute.get("impronta-$GALLERIA-op-$n")!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Failed)) }
@@ -252,7 +261,7 @@ class InvioFotoTest {
     kit.preferenze.setPhotoEditModel(ProviderId.GEMINI, LITE)
     assertNull(p.modelli.controlla(piano))
     // La selezione persa per strada non diventa «tutta la foto».
-    assertEquals(AiAssistError.FileUnsupported, rifiutata { p.invio.invia(piano, foto(conSelezione = true)) }.code)
+    assertEquals(AiAssistError.FileUnsupported, rifiutata { p.invio.invia(gemello(piano), foto(conSelezione = true)) }.code)
     assertEquals(AiAssistError.FileUnsupported, rifiutata { p.invio.invia(p.piano("op-zona", conSelezione = true), foto()) }.code)
     assertEquals(0, kit.arrivate.size)
     p.invio.invia(piano, foto())
@@ -349,14 +358,14 @@ class InvioFotoTest {
     // La prenotazione passa dalla guardia che rinnova il giorno e tiene fermo il tetto mentre cambia.
     p.tetto.setDailyRequestCap(null)
     p.budgets.setReserveGuard { Admission(false, "CAP_EXCEEDED") }
-    assertEquals(AiAssistError.LimitReached, rifiutata { p.invio.invia(troppa, foto()) }.code)
+    assertEquals(AiAssistError.LimitReached, rifiutata { p.invio.invia(gemello(troppa), foto()) }.code)
     assertEquals(2, kit.arrivate.size)
   }
 
   /** La via delle foto con un veto finto: la seconda domanda arriva **dopo** la prenotazione e prima della rete. */
   private suspend fun conVeto(p: FotoKit.Processo, piano: PianoFoto, dopoLaPrenotazione: suspend () -> String?) {
     var domande = 0
-    val (editor, _) = p.modelli.editor(piano)
+    val editor = p.modelli.editor(piano)
     p.budgets.photo(PhotoDispatch(piano.chiave, ProviderId.GEMINI, LITE, piano.revisioneConsenso,
       { if (++domande == 2) dopoLaPrenotazione() else null }, { s, _ -> consumoFinto(s) })) { editor.editImage(richiesta()) }
   }
@@ -403,15 +412,16 @@ class InvioFotoTest {
     fine.countDown()
     assertEquals(1L, kit.conto(partita)!!.chargedRequests)
     kit.consumi().single().let { assertEquals(listOf(null, OrigineCosto.INCERTO, "interrotta"), listOf(it.costUsd, it.costSource, it.error)) }
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(partita, foto()) }.code)
+    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(gemello(partita), foto()) }.code)
     assertEquals(1, kit.arrivate.size)
     assertTrue("nessuna esecuzione resta in primo piano", p.ledger.foregroundExecutions().isEmpty())
   }
 
   private fun tentativo(id: String = UUID.randomUUID().toString(), modello: String = LITE, candidati: List<String> = listOf(modello),
-    strumenti: Int = 0, genere: ProviderAttemptKind = ProviderAttemptKind.IMAGE_EDIT) = ProviderAttempt(id, null, null,
-    ProviderDispatch(ProviderId.GEMINI, modello, ReasoningLevel.NONE, effective = null, support = "OMITTED"), false, 10, null, strumenti, 10,
-    false, null, false, false, candidati, null, genere)
+    strumenti: Int = 0, genere: ProviderAttemptKind = ProviderAttemptKind.IMAGE_EDIT, servizio: ProviderId = ProviderId.GEMINI,
+    ricerca: Boolean = false, documenti: Boolean = false) = ProviderAttempt(id, null, null,
+    ProviderDispatch(servizio, modello, ReasoningLevel.NONE, effective = null, support = "OMITTED"), false, 10, null, strumenti, 10,
+    ricerca, null, documenti, false, candidati, null, genere)
   private fun saldo(t: ProviderAttempt, certezza: ProviderDispatchCertainty = ProviderDispatchCertainty.RESPONSE_RECEIVED, errore: String? = null) =
     ProviderSettlement(t, if (errore == null) ProviderAttemptOutcome.SUCCESS else ProviderAttemptOutcome.FAILED, certezza, null, RateLimitInfo.EMPTY, 200, null, errore, false)
 
@@ -423,12 +433,19 @@ class InvioFotoTest {
       val via = currentCoroutineContext()[ProviderExecutionContext]!!.lifecycle
       val parti = currentCoroutineContext()[ProviderTransportStart]!!.onDispatch
       // Solo il modello del piano, da solo, e solo per una foto.
-      for (altro in listOf(tentativo(modello = ALTRO), tentativo(candidati = listOf(LITE, ALTRO)), tentativo(strumenti = 1), tentativo(genere = ProviderAttemptKind.CHAT))) {
+      for (altro in listOf(tentativo(modello = ALTRO), tentativo(modello = ALTRO, candidati = listOf(LITE)), tentativo(candidati = listOf(LITE, ALTRO)),
+        tentativo(servizio = ProviderId.OPENROUTER), tentativo(strumenti = 1), tentativo(ricerca = true), tentativo(documenti = true),
+        tentativo(genere = ProviderAttemptKind.CHAT))) {
         assertEquals("MODEL_NOT_ALLOWED", (runCatching { via.beforeAttempt(altro) }.exceptionOrNull() as ProviderAdmissionDenied).reason)
       }
       val t = tentativo()
       via.beforeAttempt(t)
-      assertTrue("un secondo trasporto non entra", runCatching { via.beforeAttempt(tentativo()) }.isFailure)
+      // Un secondo trasporto non entra, e se Room fallisce proprio li' non si porta via il posto del primo.
+      p.budgets.setReserveGuard { error("occupata") }
+      assertTrue(runCatching { via.beforeAttempt(tentativo()) }.isFailure)
+      p.budgets.setReserveGuard(null)
+      assertTrue(runCatching { via.beforeAttempt(tentativo()) }.isFailure)
+      assertNull("il posto del primo resta suo", kit.conto(piano)!!.settlementKey)
       assertTrue(runCatching { io { parti(tentativo()) } }.isFailure)
       io { parti(t) }
       assertTrue("la partenza si segna una volta", runCatching { io { parti(t) } }.isFailure)
@@ -454,9 +471,9 @@ class InvioFotoTest {
     assertEquals("il posto resta occupato", 1L, kit.conto(piano)!!.chargedRequests)
 
     kit.geminiRisponde()
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
+    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(gemello(piano), foto()) }.code)
     val riavviato = processo()
-    assertEquals(AiAssistError.Failed, rifiutata { riavviato.invio.invia(piano, foto()) }.code)
+    assertEquals(AiAssistError.Failed, rifiutata { riavviato.invio.invia(gemello(piano), foto()) }.code)
     assertEquals(1, kit.arrivate.size)
     assertEquals(1, kit.consumi().size)
   }
@@ -472,9 +489,10 @@ class InvioFotoTest {
     assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
     assertTrue("conto e consumo si scrivono insieme o niente", kit.consumi().isEmpty())
     assertNull(kit.conto(piano)!!.settlementKey)
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
-    processo()
+    assertEquals("ferme finche' il conto non si chiude", AiAssistError.NotReady, rifiutata { p.invio.invia(gemello(piano), foto()) }.code)
+    val riavviato = processo()
     assertEquals(OrigineCosto.INCERTO, kit.consumi().single().costSource)
+    assertEquals(AiAssistError.Failed, rifiutata { riavviato.invio.invia(gemello(piano), foto()) }.code)
     assertEquals(1, kit.arrivate.size)
   }
 
@@ -515,7 +533,7 @@ class InvioFotoTest {
         vivo.geminiRisponde { copia("partita") }
         val piano = p.piano("op-1")
         copia("accettata")
-        val (editor: ImageEditProvider, _) = p.modelli.editor(piano)
+        val editor = p.modelli.editor(piano)
         var domande = 0
         p.budgets.photo(PhotoDispatch(piano.chiave, ProviderId.GEMINI, LITE, 0, { if (++domande == 2) copia("prenotata"); null }, { s, _ -> consumoFinto(s) })) {
           editor.editImage(richiesta())

@@ -89,7 +89,7 @@ interface ImageEditDao {
    * consenso di quando la modifica e' stata presa. Zero righe: non si parte.
    */
   @Query("""UPDATE assist_image_edit_receipts SET dispatchAtMillis = :at
-    WHERE `key` = :key AND dispatchAtMillis IS NULL AND accepted = 1 AND state = 'editing'
+    WHERE `key` = :key AND dispatchAtMillis IS NULL AND state = 'editing'
     AND NOT EXISTS (SELECT 1 FROM assist_image_edit_policy p WHERE p.packageName = assist_image_edit_receipts.packageName AND p.revoking = 1)
     AND COALESCE((SELECT p.consentRevision FROM assist_image_edit_policy p WHERE p.packageName = assist_image_edit_receipts.packageName), 0) = :consentRevision""")
   fun markDispatch(key: String, consentRevision: Long, at: Long): Int

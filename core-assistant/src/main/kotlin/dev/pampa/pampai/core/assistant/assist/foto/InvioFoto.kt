@@ -14,6 +14,7 @@ import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import dev.pampa.pampai.core.assistant.runtime.PhotoDispatch
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import dev.pampa.pampai.core.assistant.runtime.photoTokens
 import dev.pampa.pampai.core.assistant.usage.CostTable
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -27,8 +28,8 @@ import kotlinx.coroutines.withContext
 /**
  * La foto da inviare, gia' dritta, ripulita e ridotta. [maschera] va solo ai modelli che la usano da se'.
  *
- * @param conSelezione questa foto e' il ritaglio di una selezione. Deve dire la stessa cosa del piano: una selezione persa
- *   per strada non diventa mai «tutta la foto».
+ * @param conSelezione questa foto e' il ritaglio di una selezione. Deve dire la stessa cosa del piano e della [maschera]: una
+ *   selezione persa per strada non diventa mai «tutta la foto».
  */
 class FotoDaInviare(
   val bytes: ByteArray,
@@ -51,27 +52,36 @@ class FotoModificata(val bytes: ByteArray, val mime: String, val testo: String?,
  *
  * La ricevuta del piano dev'essere gia' in `editing`. Gli errori escono come `AiAssistException` con un codice sicuro, senza
  * causa e senza frasi del servizio. Un annullamento vero si rilancia com'e'. **Dopo una chiamata, qualunque sia l'esito, lo
- * stesso piano non invia piu'.**
+ * stesso piano non invia piu'**: il piano si consuma subito, e la stessa ricevuta la ferma il registro anche dopo un riavvio.
  */
 @Singleton
 class InvioFoto @Inject constructor(private val modelli: ModelliFoto, private val budgets: RuntimeBudgetCoordinator) {
 
-  suspend fun invia(piano: PianoFoto, foto: FotoDaInviare): FotoModificata = withContext(Dispatchers.IO) {
-    if (foto.conSelezione != piano.conSelezione) throw RifiutoFoto(AiAssistError.FileUnsupported, AiAssistImageEdit.ReasonMask).errore()
+  suspend fun invia(piano: PianoFoto, foto: FotoDaInviare): FotoModificata {
+    if (!piano.usa()) throw RifiutoFoto(AiAssistError.Failed).errore()
+    return withContext(Dispatchers.IO) { unaVolta(piano, foto) }
+  }
+
+  private suspend fun unaVolta(piano: PianoFoto, foto: FotoDaInviare): FotoModificata {
     val scelta = piano.scelta
+    val profilo = ProfiliFotoR38.di(scelta.servizio, scelta.modello)
+    val conByte = foto.maschera != null
+    if (foto.conSelezione != piano.conSelezione || (conByte && !foto.conSelezione) || (profilo.mascheraNativa && foto.conSelezione && !conByte)) {
+      throw RifiutoFoto(AiAssistError.FileUnsupported, AiAssistImageEdit.ReasonMask).errore()
+    }
     var no: RifiutoFoto? = null
     val invio = PhotoDispatch(
       receiptKey = piano.chiave, provider = scelta.servizio, model = scelta.modello, consentRevision = piano.revisioneConsenso,
       veto = { modelli.veto(piano)?.also { no = it }?.let { VETO } },
       usage = { saldo, durata -> consumo(piano, saldo, durata) },
+      onUnsettled = modelli::contoAperto,
     )
     try {
-      val (editor, riga) = modelli.editor(piano)
-      val profilo = ProfiliFotoR38.di(scelta.servizio, scelta.modello)
-      val richiesta = ImageEditRequest(scelta.modello, foto.bytes, foto.mime, foto.istruzione,
-        foto.maschera.takeIf { profilo.mascheraNativa }, profilo.misura, riga.imageOnly)
+      val editor = modelli.editor(piano)
+      // La selezione l'engine la manda solo al modello che la usa da se'.
+      val richiesta = ImageEditRequest(scelta.modello, foto.bytes, foto.mime, foto.istruzione, foto.maschera, profilo.misura)
       val esito = budgets.photo(invio) { editor.editImage(richiesta) }
-      FotoModificata(esito.bytes, esito.mime, esito.text, scelta)
+      return FotoModificata(esito.bytes, esito.mime, esito.text, scelta)
     } catch (e: Exception) {
       // Chi ha annullato riceve il suo annullamento, anche se sotto e' diventato un altro errore.
       currentCoroutineContext().ensureActive()
@@ -85,6 +95,7 @@ class InvioFoto @Inject constructor(private val modelli: ModelliFoto, private va
       VETO -> veto ?: ModelliFoto.CAMBIATO
       "CAP_EXCEEDED", "COOLDOWN" -> limite(scelta)
       RuntimeBudgetCoordinator.PHOTO_PROFILE_CAP -> ModelliFoto.LIMITI_GLOBALI
+      RuntimeBudgetCoordinator.PHOTO_CLOSED -> RifiutoFoto(AiAssistError.Cancelled)
       "CONSENT_REVOKED" -> RifiutoFoto(AiAssistError.ConsentRequired)
       "selection_changed" -> ModelliFoto.CAMBIATO
       AiAssistError.ImageFreeOnly, AiAssistError.ImageNoModel, AiAssistError.NotReady -> RifiutoFoto(e.reason)
@@ -101,13 +112,17 @@ class InvioFoto @Inject constructor(private val modelli: ModelliFoto, private va
   private suspend fun limite(scelta: SceltaFoto) = RifiutoFoto(AiAssistError.LimitReached,
     attesaMillis = try { budgets.photoWait(scelta.servizio, scelta.modello) } catch (e: CancellationException) { throw e } catch (_: Exception) { null })
 
-  /** La riga dei consumi di un invio partito, o forse partito. Mai uno zero che non sia provato. */
+  /**
+   * La riga dei consumi di un invio partito, o forse partito. **Mai uno zero che non sia provato**: se lo dice il servizio non
+   * basta, perche' con la chiave propria di un fornitore l'addebito arriva da un'altra parte. Zero solo se il modello e' gratuito.
+   */
   private fun consumo(piano: PianoFoto, saldo: ProviderSettlement, durata: Long): UsageEventEntity {
     val scelta = piano.scelta
-    val dichiarato = saldo.usage?.costUsd?.takeIf { it.isFinite() && it >= 0 }
+    val token = saldo.photoTokens()
+    val dichiarato = saldo.usage?.costUsd?.takeIf { it > 0 && it <= COSTO_CREDIBILE }
     val dubbio = saldo.certainty != ProviderDispatchCertainty.RESPONSE_RECEIVED || saldo.outcome == ProviderAttemptOutcome.CANCELLED
     val stima = if (saldo.outcome != ProviderAttemptOutcome.SUCCESS) null
-      else CostTable.estimatePhoto(scelta.servizio, scelta.modello, ProfiliFotoR38.di(scelta.servizio, scelta.modello).misura, saldo.usage)
+      else CostTable.estimatePhoto(scelta.servizio, scelta.modello, ProfiliFotoR38.di(scelta.servizio, scelta.modello).misura, token)
     val (costo, origine) = when {
       dichiarato != null -> dichiarato to OrigineCosto.DICHIARATO
       scelta.costo == AiAssistImageEdit.CostFree -> 0.0 to OrigineCosto.GRATUITO
@@ -120,8 +135,8 @@ class InvioFoto @Inject constructor(private val modelli: ModelliFoto, private va
       provider = scelta.servizio.id,
       model = scelta.modello,
       kind = RicevuteFoto.CONSUMO,
-      promptTokens = saldo.usage?.promptTokens,
-      completionTokens = saldo.usage?.completionTokens,
+      promptTokens = token?.promptTokens,
+      completionTokens = token?.completionTokens,
       costUsd = costo,
       durationMillis = durata,
       conversationId = null,
@@ -151,5 +166,8 @@ class InvioFoto @Inject constructor(private val modelli: ModelliFoto, private va
 
   private companion object {
     const val VETO = "PHOTO_VETO"
+
+    /** In dollari: nessuna foto costa cosi' tanto. Un numero piu' grande e' un errore del servizio, non un addebito. */
+    const val COSTO_CREDIBILE = 100.0
   }
 }

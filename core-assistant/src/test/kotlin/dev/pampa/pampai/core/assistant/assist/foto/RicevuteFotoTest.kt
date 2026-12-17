@@ -134,6 +134,11 @@ class RicevuteFotoTest {
     ricevute.put(r)
     lancia(r)
     lancia(r.inModifica())
+    // Una riga e' di un'app sola, e ha sempre una chiave.
+    lancia(r.copy(packageName = TASTIERA).fallita())
+    listOf(r.copy(key = ""), r.copy(key = "altra", packageName = ""), r.copy(key = "altra", opId = " "), presa("mai-accettata").copy(accepted = false))
+      .forEach { storta -> assertThrows(Exception::class.java) { ricevute.put(storta) } }
+    assertEquals(listOf(r.key), ricevute.all().map { it.key })
     ricevute.put(r.chiesta())
     ricevute.put(r.inModifica())
     lancia(r.chiesta())
@@ -248,12 +253,68 @@ class RicevuteFotoTest {
   @Test fun avvioGuastoFermaSoloLeFoto() = runBlocking {
     var guasto = true
     val deposito = RicevuteFoto({ check(!guasto) { "disco finto" }; db })
-    val passo = RiconciliazioneFoto({ deposito }, { ledger }, { RuntimeBudgetCoordinator(ledger, db) })
+    val passo = RiconciliazioneFoto({ deposito }, { RuntimeBudgetCoordinator(ledger, db) })
     passo.run()
     assertFalse(deposito.inPari)
     guasto = false
     passo.run()
     assertTrue(deposito.inPari)
+    // Se si rifa' e non riesce, si richiude.
+    guasto = true
+    passo.run()
+    assertFalse(deposito.inPari)
+    guasto = false
+
+    // Le ricevute si devono poter leggere tutte: e' quello che fara' il ponte per i limiti.
+    sql("ALTER TABLE assist_image_edit_receipts RENAME TO nascosta")
+    passo.run()
+    assertFalse(deposito.inPari)
+    sql("ALTER TABLE nascosta RENAME TO assist_image_edit_receipts")
+    passo.run()
+    assertTrue(deposito.inPari)
+
+    // Coi dati di PampAI non ancora pronti non si tocca Room e non si ammette niente.
+    var pronti = false
+    val chiuso = RicevuteFoto({ db }, { pronti })
+    chiuso.riconcilia(ledger) { false }
+    assertFalse(chiuso.inPari)
+    assertThrows(IllegalStateException::class.java) { chiuso.all() }
+    assertFalse(chiuso.tornaInPari { throw AssertionError("troppo presto per toccare Room") })
+    pronti = true
+    assertTrue(chiuso.tornaInPari { chiuso.riconcilia(ledger) { false } })
+  }
+
+  private suspend fun sql(comando: String) = io { db.openHelper.writableDatabase.execSQL(comando) }
+
+  /** Il saldo e il consumo di un processo morto si scrivono insieme, o il consumo sarebbe perso per sempre. */
+  @Test fun avvioTuttoONiente() = runBlocking {
+    inPari()
+    val r = presa("op-1")
+    finoA(r, AiAssistImageEdit.StateEditing)
+    prenota(r)
+    io { db.imageEdits().markDispatch(r.key, 0, 2_500) }
+    sql("CREATE TRIGGER guasto BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    assertTrue(runCatching { inPari() }.isFailure)
+    assertNull(ledger.attempt(RicevuteFoto.idTentativo(r.key))!!.settlementKey)
+    sql("DROP TRIGGER guasto")
+    inPari()
+    assertEquals(1, db.usageEvents().observeSince(0).first().size)
+  }
+
+  /** N5: la ricevuta sa gia' che il modello era gratuito. */
+  @Test fun gratuitaInterrottaCostaZero() = runBlocking {
+    inPari()
+    for (costo in listOf(AiAssistImageEdit.CostFree, AiAssistImageEdit.CostUnknown)) {
+      val r = presa(costo)
+      ricevute.put(r)
+      ricevute.put(r.chiesta())
+      ricevute.put(r.inModifica().copy(cost = costo))
+      prenota(r, "processo-morto/foto/$costo")
+      io { db.imageEdits().markDispatch(r.key, 0, 2_500) }
+      inPari()
+    }
+    assertEquals(setOf(0.0 to OrigineCosto.GRATUITO, null to OrigineCosto.INCERTO),
+      db.usageEvents().observeSince(0).first().map { it.costUsd to it.costSource }.toSet())
   }
 
   @Test fun avvioChiudeIContiUnaVolta() = runBlocking {
