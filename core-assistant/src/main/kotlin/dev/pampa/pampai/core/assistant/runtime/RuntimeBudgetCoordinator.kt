@@ -255,7 +255,7 @@ class RuntimeBudgetCoordinator private constructor(
               r.resetRequestsSec?.takeIf { r.remainingRequests == 0 },
               r.resetTokensSec?.takeIf { r.remainingTokens == 0 },
             ).filter { it.isFinite() && it >= 0 }.maxOrNull()
-            val delay = observedDelay?.times(1000)?.coerceAtMost((Long.MAX_VALUE - now).toDouble())?.toLong()
+            val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_WAIT_MILLIS)?.toLong()
               ?: kotlin.random.Random.nextLong(30_000, 60_001)
             ledger.cooldown(
               quotaKey,

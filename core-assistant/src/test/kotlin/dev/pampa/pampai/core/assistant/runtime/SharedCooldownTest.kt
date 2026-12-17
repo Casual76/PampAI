@@ -3,7 +3,9 @@ package dev.pampa.pampai.core.assistant.runtime
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -64,6 +66,28 @@ class SharedCooldownTest {
           assertTrue(runCatching { RuntimeBudgetCoordinator(ledger, db) { now }.foreground(null) { client.complete(request) } }.isFailure)
           assertEquals(asked, now + expected, ledger.quotaEligibility("GROQ/configured-account"))
         }
+      }
+    } finally { db.close() }
+  }
+
+  /** La dettatura scrive l'attesa sulla chiave delle chat: vale lo stesso massimo. */
+  @Test fun dictationWaitLastsOneDayAtMost() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val now = System.currentTimeMillis()
+    val day = 24 * 3_600_000L
+    try {
+      for ((asked, expected) in listOf(120.0 to 120_000L, 86_400.0 to day, 86_401.0 to day, 1e15 to day)) {
+        val ledger = BudgetLedger(db)
+        db.openHelper.writableDatabase.execSQL("DELETE FROM aria_cooldowns")
+        val error = runCatching {
+          RuntimeBudgetCoordinator(ledger, db) { now }.foregroundSpeech(ProviderId.GROQ, "voce-di-prova") { dispatched ->
+            dispatched()
+            throw AiError.RateLimited(asked, RateLimitInfo.EMPTY, message = "limite finto", httpCode = 429)
+          }
+        }.exceptionOrNull()
+        assertTrue(error is AiError.RateLimited)
+        assertEquals("$asked", now + expected, ledger.quotaEligibility("GROQ/configured-account"))
       }
     } finally { db.close() }
   }
