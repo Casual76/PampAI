@@ -346,7 +346,7 @@ internal fun QueuedBubble(
       Text(if (count == 1) "1 allegato" else "$count allegati", style = MaterialTheme.typography.labelSmall, color = AriaQuestion.colors().content)
     }),
     below = {
-      Column(horizontalAlignment = Alignment.End) {
+      Column(Modifier.padding(top = 4.dp), horizontalAlignment = Alignment.End) {
         Text(
           unsentLine(question),
           style = MaterialTheme.typography.bodySmall,
