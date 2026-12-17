@@ -5,6 +5,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,6 +32,10 @@ import dev.antigravity.fluidengine.ui.theme.FluidListDivider
 import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.pampa.pampai.core.assistant.permissions.SpecialAccess
+import dev.pampa.pampai.core.assistant.service.AssistantNotifications
+import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
+import dev.pampa.pampai.core.assistant.settings.PampaiSettings
+import dev.pampa.pampai.feature.assistant.chat.rememberAlertsRequest
 
 /** Un permesso a runtime con le parole per spiegarlo. */
 private data class RuntimePermission(val title: String, val why: String, val permissions: List<String>)
@@ -108,8 +113,43 @@ private fun PermissionAction(text: String) {
   )
 }
 
+/**
+ * F12.pampai.6d · Le notifiche di PampAI, da non confondere con «Notifiche delle altre app e musica» qui sotto. Lo stato si
+ * rilegge da Android a ogni ritorno. Dopo un rifiuto Android può non mostrare più il dialogo: si va alle sue impostazioni.
+ */
 @Composable
-fun PermissionsSection() {
+internal fun AlertsPermissionRow(settings: PampaiSettings, onDenied: () -> Unit) {
+  val context = LocalContext.current
+  val resume = rememberResumeEpoch()
+  var epoch by remember { mutableIntStateOf(0) }
+  val on = remember(epoch, resume) { AssistantNotifications.delivered(context) }
+  val denied = settings.alertsAnswer == AlertsAnswer.Denied
+  val request = rememberAlertsRequest(denied = denied) { granted ->
+    if (!granted) onDenied()
+    epoch++
+  }
+  // Con il permesso già dato (app o canale spenti) il dialogo non c'è.
+  val dialog = !denied && Build.VERSION.SDK_INT >= 33 &&
+    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+  FluidListRow(
+    title = "Notifiche",
+    subtitle = when {
+      !on -> "Spente · $ALERTS_WHY"
+      // Si spegne e si riaccende parlando con Aria («Notifiche delle risposte»).
+      !settings.replyNotifications -> "Attive · Gli avvisi delle risposte sono spenti. Per riaccenderli, chiedilo ad Aria."
+      else -> "Attive · $ALERTS_WHY"
+    },
+    meta = if (dialog) null else OPEN_SETTINGS_ACTION,
+    badge = if (dialog) ({ PermissionAction(ALLOW_ACTION) }) else null,
+    onClick = request,
+  )
+}
+
+private const val ALERTS_WHY = "Per avvisarti quando Aria ha risposto o aspetta una conferma."
+internal const val OPEN_SETTINGS_ACTION = "Apri le impostazioni"
+
+@Composable
+internal fun PermissionsSection(settings: PampaiSettings, onAlertsDenied: () -> Unit) {
   val context = LocalContext.current
   val resume = rememberResumeEpoch()
   Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -119,6 +159,8 @@ fun PermissionsSection() {
         if (index > 0) FluidListDivider()
         RuntimePermissionRow(permission.title, permission.why, permission.permissions)
       }
+      FluidListDivider()
+      AlertsPermissionRow(settings, onAlertsDenied)
     }
     FluidSectionHeader("Accessi speciali", detail = "Si gestiscono nelle impostazioni di Android.")
     FluidListGroup(glass = true) {
@@ -126,7 +168,7 @@ fun PermissionsSection() {
         if (index > 0) FluidListDivider()
         val granted = remember(access, resume) { access.granted(context) }
         val (title, detail) = when (access) {
-          SpecialAccess.NOTIFICATIONS -> "Notifiche e musica" to "Leggere e chiudere le notifiche e controllare la musica di altre app."
+          SpecialAccess.NOTIFICATIONS -> "Notifiche delle altre app e musica" to "Leggere e chiudere le notifiche e controllare la musica di altre app."
           SpecialAccess.WRITE_SETTINGS -> "Schermo" to "Cambiare la luminosità e la rotazione."
           SpecialAccess.DND -> "Non disturbare" to "Attivare Non disturbare e silenziare la suoneria."
           SpecialAccess.EXACT_ALARM -> "Promemoria puntuali" to if (granted) "Far suonare i promemoria al minuto." else "I promemoria potrebbero arrivare in ritardo."
