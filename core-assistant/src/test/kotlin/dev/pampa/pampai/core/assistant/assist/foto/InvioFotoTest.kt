@@ -478,7 +478,7 @@ class InvioFotoTest {
     assertEquals(1, kit.consumi().size)
   }
 
-  /** Il servizio ha risposto e il conto non si scrive: la foto si perde, ma non si paga due volte. */
+  /** Il servizio ha risposto e il conto non si scrive: la foto arriva, e non si paga due volte. */
   @Test fun saldoNonScrittoNonRiparte() = runBlocking {
     val p = kit.Processo(object : BudgetLedger(db) {
       override suspend fun settle(attemptId: String, settlement: ObservedSettlement) = throw IllegalStateException("disco pieno, FRASE-SENTINELLA")
@@ -486,7 +486,7 @@ class InvioFotoTest {
     kit.gemini()
     kit.geminiRisponde()
     val piano = p.piano("op-1")
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
+    assertEquals("image/png", p.invio.invia(piano, foto()).mime)
     assertTrue("conto e consumo si scrivono insieme o niente", kit.consumi().isEmpty())
     assertNull(kit.conto(piano)!!.settlementKey)
     assertEquals("ferme finche' il conto non si chiude", AiAssistError.NotReady, rifiutata { p.invio.invia(gemello(piano), foto()) }.code)

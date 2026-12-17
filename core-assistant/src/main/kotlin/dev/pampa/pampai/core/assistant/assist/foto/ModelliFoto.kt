@@ -219,14 +219,16 @@ class ModelliFoto @Inject constructor(
     val stato = chiavi.currentStates()[servizio]
     val catalogo = pronto?.catalogue
     val eta = System.currentTimeMillis() - (ai.modelsRefreshedAt[servizio] ?: 0)
+    val daLeggere = catalogo == null || catalogo.imageRetryAtMillis != null
     return when {
-      soloGratuiti && uso != AiKeyCost.Free -> Letta(scelta, SOLO_GRATUITI)
+      // I prezzi di OpenRouter stanno nel catalogo: finche' manca o aspetta non si sa se il modello costa.
+      soloGratuiti && uso != AiKeyCost.Free && !(router && daLeggere && stato?.present == true) -> Letta(scelta, SOLO_GRATUITI)
       stato?.present != true -> Letta(scelta, NESSUN_MODELLO)
       uso == AiKeyCost.Unavailable -> Letta(scelta, SENZA_FATTURAZIONE)
       // Chiave da verificare, catalogo assente o in attesa: forse dopo si', quindi non «nessun modello».
       !stato.verified -> Letta(scelta, NON_PRONTO)
       // Uno zero letto piu' di un giorno fa non prova che sia gratis adesso. La stessa durata usa l'engine per rinnovare.
-      catalogo == null || catalogo.imageRetryAtMillis != null || (uso == AiKeyCost.Free && eta !in 0 until AiKeyVerifier.DAY_MILLIS) ->
+      daLeggere || (uso == AiKeyCost.Free && eta !in 0 until AiKeyVerifier.DAY_MILLIS) ->
         Letta(scelta, NON_PRONTO, daRinnovare = RinnovoCatalogo(servizio, forza = eta < 0))
       riga == null || editor == null -> Letta(scelta, NESSUN_MODELLO)
       else -> Letta(scelta, null, editor)

@@ -64,7 +64,7 @@ class SharedCooldownTest {
           val request = ChatRequest("prova:free", listOf(Message.User("prova")), maxOutputTokens = 40)
           db.openHelper.writableDatabase.execSQL("DELETE FROM aria_cooldowns")
           assertTrue(runCatching { RuntimeBudgetCoordinator(ledger, db) { now }.foreground(null) { client.complete(request) } }.isFailure)
-          assertEquals(asked, now + expected, ledger.quotaEligibility("GROQ/configured-account"))
+          assertEquals(asked, now + expected, db.durable().cooldown("GROQ/configured-account")!!.eligibleAt)
         }
       }
     } finally { db.close() }
@@ -87,7 +87,37 @@ class SharedCooldownTest {
           }
         }.exceptionOrNull()
         assertTrue(error is AiError.RateLimited)
-        assertEquals("$asked", now + expected, ledger.quotaEligibility("GROQ/configured-account"))
+        assertEquals("$asked", now + expected, db.durable().cooldown("GROQ/configured-account")!!.eligibleAt)
+      }
+    } finally { db.close() }
+  }
+
+  /** R2: un'attesa scritta con l'orologio avanti, o da una versione di prima, si accorcia quando si legge e da li' scorre. */
+  @Test fun farWaitIsReadAsOneDay() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val day = 24 * 3_600_000L
+    try {
+      TinyHttpServer().use { server ->
+        server.handle("/chat/completions") { _, response ->
+          response.reply(200, """{"choices":[{"message":{"role":"assistant","content":"ciao"},"finish_reason":"stop"}]}""")
+        }
+        val client = ready(server, ProviderId.GROQ).provider
+        val request = ChatRequest("prova:free", listOf(Message.User("prova")), maxOutputTokens = 40)
+        val clock = AtomicLong(System.currentTimeMillis())
+        val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db, clock::get)
+        val ways = listOf<Pair<String, suspend () -> Any?>>(
+          "chat" to { budgets.foreground(null) { client.complete(request) } },
+          "dettatura" to { budgets.foregroundSpeech(ProviderId.GROQ, "voce-di-prova") { dispatched -> dispatched(); "testo" } },
+        )
+        for ((name, ask) in ways) {
+          BudgetLedger(db).cooldown("GROQ/configured-account", clock.get() + 365 * day, "OBSERVED_RETRY_ELIGIBILITY")
+          val denied = runCatching { ask() }.exceptionOrNull() as ProviderAdmissionDenied
+          assertEquals(name, "COOLDOWN", denied.reason)
+          if (name == "chat") assertEquals(86_400.0, (denied.cause as AiError.RateLimited).retryAfterSec!!, 0.0)
+          clock.addAndGet(day)
+          assertNotNull(name, ask())
+        }
       }
     } finally { db.close() }
   }

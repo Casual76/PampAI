@@ -146,7 +146,7 @@ interface ResearchWorkQueue {
     if (budgets.hasForeground()) {
       schedule(p, row.copy(slot = row.slot + 1, reason = "FOREGROUND_PRIORITY", nextEligibleAt = now + 60_000)); return@withLock
     }
-    val cooldown = listOfNotNull(p.plan?.provider, p.plan?.helperProvider).mapNotNull { foundation.providerEligibility(it) }.maxOrNull()
+    val cooldown = listOfNotNull(p.plan?.provider, p.plan?.helperProvider).mapNotNull { foundation.providerEligibility(it, now) }.maxOrNull()
     if (cooldown != null && cooldown > now) {
       schedule(p, row.copy(slot = row.slot + 1, reason = "COOLDOWN", nextEligibleAt = cooldown)); return@withLock
     }

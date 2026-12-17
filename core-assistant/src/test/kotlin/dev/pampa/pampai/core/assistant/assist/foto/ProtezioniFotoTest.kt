@@ -34,6 +34,7 @@ import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.durable.Admission
 import dev.pampa.pampai.core.assistant.durable.AttemptReservation
 import dev.pampa.pampai.core.assistant.runtime.KeyStoreWriteLock
+import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -120,7 +121,7 @@ class ProtezioniFotoTest {
     assertEquals(0L, kit.conto(aperto)!!.chargedRequests)
   }
 
-  /** C3: un conto che non si e' scritto si chiude appena Room risponde, non al prossimo riavvio. */
+  /** C3 e R1: la foto arrivata si consegna anche se il suo conto non si scrive, e il conto si chiude appena Room risponde. */
   @Test fun contoApertoSiChiudeDaVivo() = runBlocking {
     val p = processo()
     kit.gemini()
@@ -128,9 +129,10 @@ class ProtezioniFotoTest {
     // Il consumo non si scrive: con lui non si scrive neanche il saldo, altrimenti il consumo sarebbe perso per sempre.
     val inviata = p.piano("op-1")
     kit.rompi("BEFORE INSERT ON usage_events")
-    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(inviata, foto()) }.code)
+    assertEquals("image/png", p.invio.invia(inviata, foto()).mime)
     assertNull("saldata senza consumo", kit.conto(inviata)!!.settlementKey)
     assertTrue(kit.consumi().isEmpty())
+    assertEquals("ferme finche' il conto non si chiude", ModelliFoto.NON_PRONTO, p.modelli.stato().rifiuto)
     kit.ripara()
     assertNull(p.modelli.stato().rifiuto)
     kit.consumi().single().let { assertEquals(listOf(null, OrigineCosto.INCERTO), listOf(it.costUsd, it.costSource)) }
@@ -148,6 +150,38 @@ class ProtezioniFotoTest {
     assertEquals(1, kit.consumi().size)
     listOf(inviata, ferma).forEach { assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(gemello(it), foto()) }.code) }
     assertEquals(1, kit.arrivate.size)
+  }
+
+  /** R1 vale solo per una foto arrivata: un invio finito male, o mai partito, resta un errore. */
+  @Test fun senzaFotoRestaUnErrore() = runBlocking {
+    val p = processo()
+    kit.gemini()
+    for ((op, esito, certezza) in listOf(
+      Triple("fallita", ProviderAttemptOutcome.FAILED, ProviderDispatchCertainty.RESPONSE_RECEIVED),
+      Triple("annullata", ProviderAttemptOutcome.CANCELLED, ProviderDispatchCertainty.MAY_HAVE_DISPATCHED),
+      Triple("mai-partita", ProviderAttemptOutcome.NOT_DISPATCHED, ProviderDispatchCertainty.NOT_DISPATCHED),
+    )) {
+      salda { ProviderSettlement(it, esito, certezza, null, RateLimitInfo.EMPTY, null, null, null, false) }
+      val piano = p.piano(op)
+      kit.rompi("BEFORE UPDATE ON aria_attempts")
+      assertEquals(op, AiAssistError.Failed, rifiutata { p.invio.invia(piano, foto()) }.code)
+      kit.ripara()
+      assertNull(op, p.modelli.stato().rifiuto)
+      assertNotNull(op, kit.conto(piano)!!.settlementKey)
+    }
+  }
+
+  /** N5: la partenza e' gia' segnata ma il registro non ha la riga. Non riparte, e non si chiede di nuovo il permesso. */
+  @Test fun partenzaGiaSegnataNonEUnaRevoca() = runBlocking {
+    val p = processo()
+    kit.gemini()
+    kit.geminiRisponde()
+    val piano = p.piano("op-1")
+    p.invio.invia(piano, foto())
+    kit.sql("DELETE FROM aria_attempts")
+    assertEquals(AiAssistError.Failed, rifiutata { p.invio.invia(gemello(piano), foto()) }.code)
+    assertEquals(1, kit.arrivate.size)
+    assertEquals(0L, kit.conto(piano)!!.chargedRequests)
   }
 
   @Test fun riconciliaNonToccaUnInvioVivo() = runBlocking {
@@ -213,6 +247,35 @@ class ProtezioniFotoTest {
     assertEquals(ModelliFoto.NON_PRONTO, p.modelli.stato().rifiuto)
     // Impronta e fatturazione sono della stessa chiave: mentre qualcuno la cambia, si aspetta.
     KeyStoreWriteLock.mutex.withLock { assertNull(withTimeoutOrNull(200) { p.modelli.stato() }) }
+  }
+
+  /** R4: senza prezzi non si sa se il modello costa. Quando basta rinnovare, si dice quello. */
+  @Test fun soloGratuitiCatalogoDaRinnovare() = runBlocking {
+    val p = processo()
+    val costa = ModelliFoto.SOLO_GRATUITI to null
+    val rinnova = ModelliFoto.NON_PRONTO to RinnovoCatalogo(ProviderId.OPENROUTER, false)
+    suspend fun detto() = p.modelli.stato().let { it.rifiuto to it.daRinnovare }
+    kit.soloGratuiti(true)
+    // Di Gemini lo dice la fatturazione, non il catalogo: rinnovarlo non cambia niente.
+    kit.preferenze.setPhotoEditModel(ProviderId.GEMINI, LITE)
+    kit.chiavi.set(ProviderId.GEMINI, "chiave-di-prova-gemini")
+    kit.chiavi.markVerified(ProviderId.GEMINI, 1L)
+    assertEquals("Gemini", costa, detto())
+    kit.preferenze.setPhotoEditModel(ProviderId.OPENROUTER, ROUTER)
+    assertEquals("senza chiave", costa, detto())
+    kit.chiavi.set(ProviderId.OPENROUTER, "chiave-di-prova-openrouter")
+    kit.chiavi.markVerified(ProviderId.OPENROUTER, 1L)
+    assertEquals("catalogo mancante", rinnova, detto())
+    kit.openRouter(ZERI)
+    assertEquals(null to null, detto())
+    // L'engine, quando il rinnovo trova un limite, toglie i prezzi e segna l'attesa. Resta anche quando e' passata.
+    val c = kit.cataloghi.load(ProviderId.OPENROUTER)!!
+    for (attesa in listOf(600_000L, -1L)) {
+      kit.cataloghi.save(ProviderId.OPENROUTER, ModelCatalogue(c.chat, c.stt, c.image, null, System.currentTimeMillis() + attesa))
+      assertEquals("in attesa da $attesa", rinnova, detto())
+    }
+    kit.openRouter("""{"prompt":"0.001"}""")
+    assertEquals("a pagamento", costa, detto())
   }
 
   /** Un client finto che fa una sola partenza e salda come dice [saldo]. */
@@ -307,6 +370,20 @@ class ProtezioniFotoTest {
     assertTrue(dopo("finite", RateLimitInfo(remainingRequests = 0, resetRequestsSec = 90.0))!! in 60_000..90_000)
     assertTrue(dopo("token-finiti", RateLimitInfo(remainingTokens = 0, resetTokensSec = 90.0))!! in 60_000..90_000)
     for (assurda in listOf(Double.NaN, Double.POSITIVE_INFINITY, -5.0)) assertTrue("$assurda", dopo("attesa$assurda", RateLimitInfo.EMPTY, 429, assurda)!! in 25_000..60_000)
+  }
+
+  /** R2: un'attesa scritta con l'orologio avanti, o da una versione di prima, si accorcia quando si legge e da li' scorre. */
+  @Test fun attesaLontanaVistaComeUnGiorno() = runBlocking {
+    val p = processo()
+    kit.gemini()
+    kit.geminiRisponde()
+    val giorno = AiKeyVerifier.DAY_MILLIS
+    val quota = "foto/gemini/$LITE"
+    p.ledger.cooldown(quota, System.currentTimeMillis() + 365 * giorno, "OBSERVED_RETRY_ELIGIBILITY")
+    val attesa = p.modelli.stato().rifiuto!!.attesaMillis!!
+    assertTrue("$attesa", attesa in giorno - 60_000..giorno)
+    val domani = RuntimeBudgetCoordinator(p.ledger, db) { System.currentTimeMillis() + giorno }
+    assertNull("non riparte da capo a ogni lettura", domani.photoWait(ProviderId.GEMINI, LITE))
   }
 
   /** La ricevuta si chiude subito dopo la prenotazione, e chi invia non lo sa ancora: nient'altro fermerebbe l'invio. */

@@ -128,6 +128,29 @@ class ResearchSchedulerTest {
     scheduler.reconcile(); scheduler.execute(area, store.get(area)!!.generation)
     assertEquals("RESULT_UNCERTAIN", store.get(area)!!.reason)
   }
+  /** F12.pampai.27a (R2): un'attesa scritta con l'orologio avanti non ferma gli aggiornamenti per piu' di un giorno. */
+  @Test fun farCooldownIsReadAsOneDay() = runBlocking {
+    enabled(); scheduler.reconcile()
+    BudgetLedger(db).cooldown("GROQ/configured-account", clock.wall() + 365 * 86_400_000L, "observed")
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertEquals("COOLDOWN" to clock.wall() + 86_400_000L, store.get(area)!!.let { it.reason to it.nextEligibleAt })
+  }
+  /** F12.pampai.27a (R3): la riga lasciata da una chat finita si toglie qui, non al prossimo riavvio. */
+  @Test fun finishedForegroundRowDoesNotStopUpdates() = runBlocking {
+    enabled(); scheduler.reconcile()
+    val sql = db.openHelper.writableDatabase
+    sql.execSQL("CREATE TRIGGER guasto BEFORE DELETE ON aria_foreground BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+    assertEquals("risposta", budgets.foreground(policy) { "risposta" })
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertEquals("Room ancora guasta: si riprova fra un minuto", "FOREGROUND_PRIORITY" to ScheduleState.ENQUEUED,
+      store.get(area)!!.let { it.reason to it.state })
+    sql.execSQL("DROP TRIGGER guasto")
+    clock.at += 60_000
+    scheduler.execute(area, store.get(area)!!.generation)
+    assertNotEquals("FOREGROUND_PRIORITY", store.get(area)!!.reason)
+    coVerify(exactly = 1) { runner.admitBackground(any(), any(), any()) }
+    assertEquals(0, db.durable().foregroundCount())
+  }
   @Test fun exhaustedBudgetUsesOnlyAnAlreadyAuthorizedFutureWindow() = runBlocking {
     enabled()
     val now = clock.wall()

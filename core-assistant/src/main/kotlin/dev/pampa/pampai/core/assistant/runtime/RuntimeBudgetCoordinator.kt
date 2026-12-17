@@ -117,16 +117,30 @@ class RuntimeBudgetCoordinator private constructor(
 
   suspend fun removeCap(id: String) = ledger.removeCap(id)
 
-  suspend fun hasForeground(): Boolean = lock.withLock { ledger.foregroundExecutions().isNotEmpty() }
-  suspend fun abandonedForeground(): List<String> = lock.withLock {
-    ledger.foregroundExecutions().filter { it !in active && !it.startsWith("$process/") }
+  /**
+   * C'e' un lavoro vivo in primo piano? Una riga rimasta da uno finito, o da un processo morto, fermerebbe gli
+   * aggiornamenti automatici fino al riavvio: si toglie qui. Se Room non la toglie la risposta resta si', e si richiede dopo.
+   */
+  suspend fun hasForeground(): Boolean = lock.withLock {
+    val rows = ledger.foregroundExecutions()
+    rows.any { it in active } || rows.any { !removed(it) }
   }
+  private suspend fun removed(id: String): Boolean =
+    try { ledger.setForeground(id, false); true } catch (e: CancellationException) { throw e } catch (_: Exception) { false }
+
+  /** Fine di un'esecuzione. Un errore qui non prende il posto di quello che e' successo: la riga rimasta la toglie [hasForeground]. */
+  private suspend fun end(id: String) = withContext(NonCancellable) {
+    active.remove(id)
+    try { lock.withLock { ledger.setForeground(id, false) } } catch (_: Exception) { }
+  }
+
+  suspend fun abandonedForeground(): List<String> = lock.withLock { ledger.foregroundExecutions().filter { it !in active } }
   /** Mette in pari le ricevute delle foto. Non tocca le esecuzioni **vive**; una finita senza conto la chiude, anche se e' nata qui. */
   internal suspend fun reconcilePhotos(receipts: RicevuteFoto) = receipts.riconcilia(ledger) { it in active }
 
   /** Explicit process-restart reconciliation. Never ends work owned by this live process. */
   suspend fun recoverAbandonedForeground(ids: Set<String>) = lock.withLock {
-    val abandoned = ledger.foregroundExecutions().filter { it !in active && !it.startsWith("$process/") }.toSet()
+    val abandoned = ledger.foregroundExecutions().filter { it !in active }.toSet()
     require(ids.all { it in abandoned })
     ids.forEach { ledger.setForeground(it, false) }
   }
@@ -149,10 +163,7 @@ class RuntimeBudgetCoordinator private constructor(
       stop.value = RuntimeBudgetStop(id, "OBSERVER_STORAGE_FAILURE", true)
       throw e
     } finally {
-      // Un errore qui non prende il posto di una risposta riuscita, e nemmeno di un annullamento.
-      withContext(NonCancellable) {
-        lock.withLock { active.remove(id); try { ledger.setForeground(id, false) } catch (_: Exception) { } }
-      }
+      end(id)
     }
   }
 
@@ -181,7 +192,7 @@ class RuntimeBudgetCoordinator private constructor(
     var admitted = false
     try {
       val doReserve: suspend (Long) -> Admission = { attemptNow ->
-        ledger.reserve(
+        reserve(
           AttemptReservation(
             attemptId = attemptId,
             executionId = executionId,
@@ -217,11 +228,14 @@ class RuntimeBudgetCoordinator private constructor(
         is CancellationException -> "CANCELLED_BEFORE_DISPATCH"
         else -> "BEFORE_ATTEMPT_ERROR"
       }
-      if (admitted || t !is ProviderAdmissionDenied) {
-        withContext(NonCancellable) { ledger.releaseIfReserved(attemptId, executionId, reason) }
-      }
       if (t is ProviderAdmissionDenied) stop.value = RuntimeBudgetStop(executionId, t.reason, false)
-      withContext(NonCancellable) { lock.withLock { ledger.setForeground(executionId, false); active.remove(executionId) } }
+      try {
+        if (admitted || t !is ProviderAdmissionDenied) {
+          withContext(NonCancellable) { ledger.releaseIfReserved(attemptId, executionId, reason) }
+        }
+      } finally {
+        end(executionId)
+      }
       throw t
     }
 
@@ -229,12 +243,7 @@ class RuntimeBudgetCoordinator private constructor(
     try {
       val value = block { dispatched = true }
       withContext(NonCancellable) {
-        try {
-          ledger.settle(attemptId, ObservedSettlement(attemptId, "RESPONSE_RECEIVED", null, null, null))
-        } catch (err: Throwable) {
-          stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
-          throw ProviderObserverFailure(attemptId, err)
-        }
+        arrived(executionId) { ledger.settle(attemptId, ObservedSettlement(attemptId, "RESPONSE_RECEIVED", null, null, null)) }
       }
       return value
     } catch (t: Throwable) {
@@ -258,7 +267,7 @@ class RuntimeBudgetCoordinator private constructor(
               r.resetRequestsSec?.takeIf { r.remainingRequests == 0 },
               r.resetTokensSec?.takeIf { r.remainingTokens == 0 },
             ).filter { it.isFinite() && it >= 0 }.maxOrNull()
-            val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_WAIT_MILLIS)?.toLong()
+            val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_COOLDOWN_MILLIS.toDouble())?.toLong()
               ?: kotlin.random.Random.nextLong(30_000, 60_001)
             ledger.cooldown(
               quotaKey,
@@ -283,10 +292,23 @@ class RuntimeBudgetCoordinator private constructor(
       }
       throw t
     } finally {
-      withContext(NonCancellable) {
-        lock.withLock { ledger.setForeground(executionId, false); active.remove(executionId) }
-      }
+      end(executionId)
     }
+  }
+
+  /** Scrive il conto di una risposta **arrivata**. Se Room non lo scrive la risposta resta buona: e' gia' pagata. */
+  private suspend fun arrived(executionId: String, write: suspend () -> Unit): Boolean = try {
+    write()
+    true
+  } catch (_: Exception) {
+    stop.value = RuntimeBudgetStop(executionId, "OBSERVER_STORAGE_FAILURE", true)
+    false
+  }
+
+  /** Come [BudgetLedger.reserve], con le attese troppo lontane gia' accorciate. */
+  private suspend fun reserve(request: AttemptReservation, now: Long): Admission {
+    ledger.quotaEligibility(request.quotaKey, now)
+    return ledger.reserve(request, now)
   }
 
   /**
@@ -298,7 +320,8 @@ class RuntimeBudgetCoordinator private constructor(
    *   Il tetto giornaliero (AI-06) e' quello di tutti, una richiesta per invio.
    * - Subito prima del primo byte si scrive nella ricevuta l'ora della partenza. Se non si scrive non si parte.
    * - Saldo, attesa e riga dei consumi stanno in una sola transazione. Nel registro il denaro resta ignoto.
-   * - Una foto gia' pagata non si perde per un errore nel fare pulizia.
+   * - Una foto arrivata si consegna sempre, anche se il conto o la pulizia non si scrivono: il conto resta aperto e lo chiude
+   *   la prossima [reconcilePhotos]. Un errore di scrittura **prima** della partenza invece ferma tutto.
    */
   internal suspend fun <T> photo(photo: PhotoDispatch, block: suspend () -> T): T {
     val id = "$process/foto/${UUID.randomUUID()}"
@@ -315,13 +338,13 @@ class RuntimeBudgetCoordinator private constructor(
     } finally {
       active.remove(id)
       if (lane.unsettled) photo.onUnsettled()
-      withContext(NonCancellable) { try { lock.withLock { ledger.setForeground(id, false) } } catch (_: Exception) { } }
+      end(id)
     }
   }
 
   /** Quanto manca prima che [model] possa modificare un'altra foto; null se puo' adesso. */
   internal suspend fun photoWait(provider: ProviderId, model: String): Long? =
-    (ledger.quotaEligibility(photoQuota(provider, model)) - clock()).takeIf { it > 0 }
+    clock().let { now -> (ledger.quotaEligibility(photoQuota(provider, model), now) - now).takeIf { it > 0 } }
 
   /**
    * I limiti globali salvati nel Profilo, anche scaduti o non ancora cominciati. Chiedono un massimo di token che per una
@@ -353,7 +376,7 @@ class RuntimeBudgetCoordinator private constructor(
         // La ricevuta e la prenotazione nella stessa transazione: una modifica chiusa non prende un posto.
         val doReserve: suspend (Long) -> Admission = { now ->
           db.withTransaction {
-            denial()?.let { Admission(false, it) } ?: ledger.reserve(
+            denial()?.let { Admission(false, it) } ?: reserve(
               AttemptReservation(attemptId, id, null, "interactive", wire.provider.name, wire.model, "image_edit", quotaKey,
                 background = false, inputTokenBound = null, outputTokenBound = null, allowUncappedForeground = true), now)
           }
@@ -382,11 +405,11 @@ class RuntimeBudgetCoordinator private constructor(
 
     private suspend fun account(write: suspend () -> Unit) = try { write() } catch (t: Throwable) { unsettled = true; throw t }
 
-    private fun closed() = db.imageEdits().receipt(photo.receiptKey)?.state != AiAssistImageEdit.StateEditing
+    private fun receipt() = db.imageEdits().receipt(photo.receiptKey)?.takeIf { it.state == AiAssistImageEdit.StateEditing }
 
     /** Dentro la transazione della prenotazione. Il consenso lo guarda l'ultimo istante, [onDispatch]. */
     private suspend fun denial(): String? = when {
-      closed() -> PHOTO_CLOSED
+      receipt() == null -> PHOTO_CLOSED
       profileCaps().isNotEmpty() -> PHOTO_PROFILE_CAP
       else -> null
     }
@@ -395,14 +418,15 @@ class RuntimeBudgetCoordinator private constructor(
     fun onDispatch(attempt: ProviderAttempt) {
       if (attempt.attemptId != admitted?.attemptId) throw ProviderAdmissionDenied("DUPLICATE_ATTEMPT")
       if (db.imageEdits().markDispatch(photo.receiptKey, photo.consentRevision, clock()) != 1) {
-        throw ProviderAdmissionDenied(if (closed()) PHOTO_CLOSED else "CONSENT_REVOKED")
+        val open = receipt() ?: throw ProviderAdmissionDenied(PHOTO_CLOSED)
+        throw ProviderAdmissionDenied(if (open.dispatchAtMillis != null) "DUPLICATE_ATTEMPT" else "CONSENT_REVOKED")
       }
     }
 
     override suspend fun afterAttempt(settlement: ProviderSettlement) {
       val tokens = settlement.photoTokens()?.let { maxOf(it.totalTokens.toLong(), it.promptTokens.toLong() + it.completionTokens) }
       val duration = (System.nanoTime() - startedAt) / 1_000_000
-      account { db.withTransaction {
+      val write: suspend () -> Unit = { db.withTransaction {
         val first = requireNotNull(ledger.attempt(attemptId)).settlementKey == null
         // Uguale a quello gia' scritto: non cambia niente. Diverso: lancia.
         ledger.settle(attemptId, ObservedSettlement(attemptId, settlement.certainty.name, tokens, null, settlement.errorType))
@@ -410,6 +434,7 @@ class RuntimeBudgetCoordinator private constructor(
         photoDelay(settlement)?.let { (millis, reason) -> ledger.cooldown(quotaKey, clock() + millis, reason) }
         if (settlement.certainty != ProviderDispatchCertainty.NOT_DISPATCHED) db.usageEvents().insert(photo.usage(settlement, duration))
       } }
+      if (settlement.outcome != ProviderAttemptOutcome.SUCCESS) account(write) else if (!arrived(id, write)) unsettled = true
     }
   }
 
@@ -419,7 +444,7 @@ class RuntimeBudgetCoordinator private constructor(
     val observed = listOfNotNull(settlement.retryAfterSec, limits.resetRequestsSec?.takeIf { limits.remainingRequests == 0 },
       limits.resetTokensSec?.takeIf { limits.remainingTokens == 0 }).filter { it.isFinite() && it >= 0 }.maxOrNull()
     return when {
-      observed != null -> (observed * 1000).coerceAtMost(MAX_WAIT_MILLIS).toLong() to "OBSERVED_RETRY_ELIGIBILITY"
+      observed != null -> (observed * 1000).coerceAtMost(MAX_COOLDOWN_MILLIS.toDouble()).toLong() to "OBSERVED_RETRY_ELIGIBILITY"
       settlement.httpStatus == 429 || settlement.applicationStatus == 429 ->
         kotlin.random.Random.nextLong(30_000, 60_001) to "LOCAL_BACKOFF_UNKNOWN_RESET"
       else -> null
@@ -442,15 +467,16 @@ class RuntimeBudgetCoordinator private constructor(
     } catch (e: ProviderAdmissionDenied) {
       stop.value = RuntimeBudgetStop(id, e.reason, false)
       val eligibility = if (e.reason == "COOLDOWN") {
-        listOfNotNull(job.provider, job.helperProvider).map { ledger.quotaEligibility(quota(ProviderId.valueOf(it))) }
-          .maxOrNull()?.takeIf { it > System.currentTimeMillis() }
+        val now = clock()
+        listOfNotNull(job.provider, job.helperProvider).map { ledger.quotaEligibility(quota(ProviderId.valueOf(it)), now) }
+          .maxOrNull()?.takeIf { it > now }
       } else null
       BudgetExecutionResult.Yielded(e.reason, eligibility)
     } catch (e: ProviderObserverFailure) {
       stop.value = RuntimeBudgetStop(id, "OBSERVER_STORAGE_FAILURE", true)
       BudgetExecutionResult.StorageFailure(e.attemptId)
     } finally {
-      if (foreground) withContext(NonCancellable) { lock.withLock { ledger.setForeground(id, false); active.remove(id) } }
+      if (foreground) end(id)
     }
   }
 
@@ -505,7 +531,7 @@ class RuntimeBudgetCoordinator private constructor(
       var admitted = false
       try {
         val doReserve: suspend (Long) -> Admission = { attemptNow ->
-          ledger.reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
+          reserve(AttemptReservation(attempt.attemptId, id, lease?.job?.id, lease?.job?.area ?: "interactive",
             wire.provider.name, wire.model, if (attempt.webSearch) "web-helper" else purpose, quota(wire.provider), lease?.job?.execution == "BACKGROUND",
             valid?.inputTokens, valid?.totalOutputTokens, jobFence = lease?.fence, jobOwner = lease?.owner,
             allowUncappedForeground = uncapped), attemptNow)
@@ -559,7 +585,12 @@ class RuntimeBudgetCoordinator private constructor(
       }
     }
 
+    /** Senza saldo una risposta arrivata resta nel registro come alla prenotazione: una richiesta fatta, che i limiti contano. */
     override suspend fun afterAttempt(settlement: ProviderSettlement) {
+      if (settlement.outcome != ProviderAttemptOutcome.SUCCESS) account(settlement) else arrived(id) { account(settlement) }
+    }
+
+    private suspend fun account(settlement: ProviderSettlement) {
       val now = clock()
       val r = settlement.rateLimit
       val observedDelay = listOfNotNull(settlement.retryAfterSec,
@@ -568,7 +599,7 @@ class RuntimeBudgetCoordinator private constructor(
       val rateLimited = settlement.httpStatus == 429
       if (observedDelay != null || rateLimited) {
         // Unknown reset: local bounded jitter, clearly labelled, never presented as provider reset.
-        val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_WAIT_MILLIS)?.toLong()
+        val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_COOLDOWN_MILLIS.toDouble())?.toLong()
           ?: kotlin.random.Random.nextLong(30_000, 60_001)
         ledger.cooldown(quota(settlement.attempt.dispatch.provider), Math.addExact(now, delay),
           if (observedDelay != null) "OBSERVED_RETRY_ELIGIBILITY" else "LOCAL_BACKOFF_UNKNOWN_RESET")
@@ -590,8 +621,5 @@ class RuntimeBudgetCoordinator private constructor(
 
     /** Il no per una modifica chiusa nel frattempo, di solito annullata. */
     const val PHOTO_CLOSED = "RECEIPT_CLOSED"
-
-    /** La piu' lunga attesa creduta dopo un limite del servizio: nessuna schermata la puo' togliere. */
-    const val MAX_WAIT_MILLIS = 24 * 3_600_000.0
   }
 }
