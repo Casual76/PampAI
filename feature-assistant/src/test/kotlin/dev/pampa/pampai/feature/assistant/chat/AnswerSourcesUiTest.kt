@@ -7,6 +7,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsNode
@@ -90,7 +91,7 @@ class AnswerSourcesUiTest {
   }
 
   private fun showAnswer(run: Run, reduced: Boolean = false) = host(reduced) {
-    AssistantMessage(answer(), run, null, null, AnswerActions(), expandedAnswer = mutableStateOf<Long?>(11L))
+    AssistantMessage(answer(), run, null, null, AnswerActions(), expandedAnswer = remember { mutableStateOf<Long?>(11L) })
   }
 
   private fun top(tag: String): Float = rule.onNodeWithTag(tag, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
@@ -204,7 +205,7 @@ class AnswerSourcesUiTest {
     val run = AnswerSourcesFixture.run(11, AnswerSourceSet(web = AnswerSourcesFixture.all.web))
     host {
       AssistantMessage(
-        answer().copy(receipts = emptyList()), run, null, null, AnswerActions(), expandedAnswer = mutableStateOf<Long?>(null),
+        answer().copy(receipts = emptyList()), run, null, null, AnswerActions(), expandedAnswer = remember { mutableStateOf<Long?>(null) },
         tip = { ModelTipCard(false, {}, {}, AriaModelStrings, glass = true, modifier = Modifier.testTag(MODEL_TIP_TAG)) },
       )
     }

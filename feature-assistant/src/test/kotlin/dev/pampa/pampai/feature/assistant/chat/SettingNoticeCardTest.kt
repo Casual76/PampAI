@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
@@ -74,7 +75,7 @@ class SettingNoticeCardTest {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {
           Column(Modifier.verticalScroll(rememberScrollState())) {
-            AssistantMessage(message, null, null, null, actions, expandedAnswer = mutableStateOf(message.id), tip = null)
+            AssistantMessage(message, null, null, null, actions, expandedAnswer = remember { mutableStateOf(message.id) }, tip = null)
           }
         }
       }
