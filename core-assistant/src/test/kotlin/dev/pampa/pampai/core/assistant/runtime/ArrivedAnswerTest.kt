@@ -7,7 +7,9 @@ import dev.antigravity.fluidengine.ai.net.AiHttp
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.*
+import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import java.io.File
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.toList
@@ -148,6 +150,35 @@ class ArrivedAnswerTest {
       }
       assertFalse(name, budgets.hasForeground())
       assertEquals(name, 0, db.durable().foregroundCount())
+    }
+  }
+
+  /** La descrizione di una foto per una chat e' una risposta pagata come le altre. */
+  @Test fun imageDescriptionSurvivesUnwrittenUsage() = runBlocking {
+    breakRoom("INSERT ON usage_events")
+    UsageRepository(db.usageEvents()).recordVision(ProviderId.GROQ, "prova", null, 1, null, null)
+  }
+
+  /** Il consumo di una chat si scrive a parte: se non si scrive, la risposta c'e' e PampAI non si chiude. */
+  @Test fun wholeChatSurvivesUnwrittenAccounts() = runBlocking {
+    answers()
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val escaped = CopyOnWriteArrayList<Throwable>()
+    val before = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { _, e -> escaped += e }
+    try {
+      val h = HistoryHarness(context, db, scope, transports = listOf(ReadyProvider(client, "prova", null, "prova")))
+      breakRoom("UPDATE ON aria_attempts")
+      db.openHelper.writableDatabase.execSQL(
+        "CREATE TRIGGER guasto2 BEFORE INSERT ON usage_events BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+      val result = h.ask(h.newChat(), "domanda di prova")
+      h.settle()
+      assertEquals("ciao", result.answer)
+      delay(300)
+      assertEquals(emptyList<Throwable>(), escaped.toList())
+    } finally {
+      Thread.setDefaultUncaughtExceptionHandler(before)
+      scope.cancel()
     }
   }
 }

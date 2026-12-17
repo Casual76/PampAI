@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.usage
 
+import android.util.Log
 import dev.antigravity.fluidengine.ai.net.AiError
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageEvent
 import dev.antigravity.fluidengine.ai.orchestrator.AiUsageSink
@@ -12,6 +13,7 @@ import dev.pampa.pampai.core.assistant.db.UsageEventDao
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -53,6 +55,13 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+  /** La risposta c'e' gia': un consumo che non si scrive non la butta e non chiude l'app. */
+  private suspend fun write(row: UsageEventEntity) {
+    try { dao.insert(row) } catch (e: CancellationException) { throw e } catch (e: Exception) {
+      Log.w("Consumi", "consumo non scritto: ${e.javaClass.simpleName}")
+    }
+  }
+
   /** Gli eventi piu' vecchi del periodo piu' lungo che la pagina Consumi mostra non servono a nessuno. */
   suspend fun prune(nowMillis: Long) = dao.prune(nowMillis - RETENTION_MILLIS)
 
@@ -64,7 +73,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   override fun onTurn(event: AiUsageEvent) {
     if (event.usage == null && localCooldown(event.error)) return
     scope.launch {
-      dao.insert(
+      write(
         UsageEventEntity(
           atMillis = event.atMillis,
           provider = event.provider.id,
@@ -87,7 +96,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
   /** Una trascrizione: i secondi di audio, nessun token. */
   fun recordSpeech(provider: ProviderId, model: String, audioSeconds: Double, durationMillis: Long, error: String? = null) {
     scope.launch {
-      dao.insert(
+      write(
         UsageEventEntity(
           atMillis = System.currentTimeMillis(), provider = provider.id, model = model, kind = "STT",
           promptTokens = null, completionTokens = null, costUsd = CostTable.estimateAudio(provider, model, audioSeconds),
@@ -110,7 +119,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
     conversationId: Long?, error: Throwable?) = withContext(NonCancellable + Dispatchers.IO) {
     val cause = (error as? AssistantFailure)?.error ?: error
     if (turn == null && localCooldown(cause)) return@withContext
-    dao.insert(UsageEventEntity(
+    write(UsageEventEntity(
       atMillis = System.currentTimeMillis(), provider = provider.id, model = model, kind = "VISION_HELPER",
       promptTokens = turn?.usage?.promptTokens, completionTokens = turn?.usage?.completionTokens,
       costUsd = turn?.usage?.costUsd ?: CostTable.estimate(provider, model, turn?.usage),
