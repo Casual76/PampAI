@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -26,8 +27,8 @@ import javax.inject.Singleton
 
 /**
  * Le due notifiche di Aria: quella di avanzamento, che tiene vivo il service e dice cosa sta
- * facendo, e quella della risposta, che compare solo se l'app non e' davanti e riapre la
- * conversazione. Stesso canale, importanza bassa: e' lavoro chiesto dall'utente, non un allarme.
+ * facendo, sul canale «Aria» sempre muto, e quella della risposta, che compare solo se l'app non e' davanti e riapre la
+ * conversazione. F12.pampai.6d (Alessio, 17/12): la risposta sta su un canale suo e si fa sentire se si e' via da un po'.
  */
 @Singleton
 class AssistantNotifications @Inject constructor(
@@ -40,13 +41,39 @@ class AssistantNotifications @Inject constructor(
 
   fun ensureChannel() {
     val manager = manager ?: return
-    if (manager.getNotificationChannel(CHANNEL_ID) == null) {
+    // Chi aveva spento «Aria» in Android aveva spento anche le risposte: il canale nuovo nasce spento.
+    val off = manager.getNotificationChannel(CHANNEL_ID)?.importance == NotificationManager.IMPORTANCE_NONE
+    // Su un canale che c'e' gia' Android aggiorna solo nome e descrizione.
+    manager.createNotificationChannel(
+      NotificationChannel(CHANNEL_ID, "Aria", NotificationManager.IMPORTANCE_LOW).apply { description = "Avanzamento di Aria." },
+    )
+    if (manager.getNotificationChannel(REPLIES_CHANNEL_ID) == null) {
       manager.createNotificationChannel(
-        NotificationChannel(CHANNEL_ID, "Aria", NotificationManager.IMPORTANCE_LOW).apply {
-          description = "Avanzamento e risposte di Aria."
-        },
+        NotificationChannel(
+          REPLIES_CHANNEL_ID, "Risposte di Aria",
+          if (off) NotificationManager.IMPORTANCE_NONE else NotificationManager.IMPORTANCE_DEFAULT,
+        ).apply { description = "Quando Aria ha risposto o si è fermata. Suona solo se sei via da un po'." },
       )
     }
+  }
+
+  /** Da quando PampAI non è a schermo. Null mentre lo è, o se in questo processo non lo è mai stata. */
+  private var leftAt: Long? = null
+  private var soundAt: Long? = null
+
+  /** Lo dice il runtime. Ripetere lo stesso stato non fa ripartire il conto. */
+  @Synchronized
+  fun appVisible(visible: Boolean) {
+    leftAt = if (visible) null else leftAt ?: SystemClock.elapsedRealtime()
+  }
+
+  /** Vero se la risposta si fa sentire: si è via da almeno [SOUND_AFTER_MS] e non ha suonato un'altra da poco. */
+  @Synchronized
+  private fun takeSound(): Boolean {
+    val now = SystemClock.elapsedRealtime()
+    if (now - (leftAt ?: return false) < SOUND_AFTER_MS || soundAt.let { it != null && now - it < SOUND_GAP_MS }) return false
+    soundAt = now
+    return true
   }
 
   fun progress(count: Int): Notification {
@@ -84,14 +111,16 @@ class AssistantNotifications @Inject constructor(
   /**
    * La notifica della risposta, con l'app in secondo piano. F12.pampai.20b: spenta «Notifiche delle risposte» (dalle
    * impostazioni o da `imposta`), non compare; la notifica di avanzamento del service resta.
+   * [sound] falso: una domanda del pop-up, che può essere ancora a schermo.
    */
-  suspend fun showResult(result: ExecutionResult) {
+  suspend fun showResult(result: ExecutionResult, sound: Boolean = true) {
     if (result.cancelled) return
     if (runCatching { settings.current().replyNotifications }.getOrDefault(true).not()) return
     ensureChannel()
     // C3: la stessa frase della chat, dalla stessa tabella (AriaFailures), col servizio e l'attesa del risultato.
     val text = result.answer?.let { firstLines(PlainText.of(it)) } ?: resultFailureText(result)
-    val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+    val notification = NotificationCompat.Builder(context, REPLIES_CHANNEL_ID)
+      .setSilent(!sound || !takeSound())
       .setSmallIcon(R.drawable.ic_stat_aria)
       .setContentTitle(if (result.answer != null) "Aria ha risposto" else "Aria si è fermata")
       .setContentText(text)
@@ -110,10 +139,11 @@ class AssistantNotifications @Inject constructor(
    * secondo piano, per esempio dopo una trascrizione finita tardi): la si dice, con la domanda,
    * cosi' non sparisce in silenzio. Il tocco riapre l'app.
    */
-  fun showNotStarted(question: String) {
+  fun showNotStarted(question: String, sound: Boolean = true) {
     ensureChannel()
     val text = "«${question.take(200)}»\nNon sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
-    val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+    val notification = NotificationCompat.Builder(context, REPLIES_CHANNEL_ID)
+      .setSilent(!sound || !takeSound())
       .setSmallIcon(R.drawable.ic_stat_aria)
       .setContentTitle("La domanda non è partita")
       .setContentText(question.take(80))
@@ -147,6 +177,13 @@ class AssistantNotifications @Inject constructor(
 
   companion object {
     const val CHANNEL_ID = "aria"
+    const val REPLIES_CHANNEL_ID = "aria_risposte"
+
+    /** Prima di questo tempo dall'uscita la risposta arriva in silenzio. */
+    internal const val SOUND_AFTER_MS = 20_000L
+
+    /** Più risposte insieme suonano una volta sola. */
+    internal const val SOUND_GAP_MS = 30_000L
     const val PROGRESS_ID = 4101
     const val RESULT_ID = 4102
 
@@ -158,9 +195,12 @@ class AssistantNotifications @Inject constructor(
       return NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
-    /** Gli avvisi di Aria arrivano davvero: in Android si può spegnere anche solo il loro canale. */
-    fun delivered(context: Context): Boolean = allowed(context) &&
-      context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
+    /** Gli avvisi delle risposte arrivano davvero: in Android si può spegnere anche solo il loro canale. Prima che nasca vale «Aria». */
+    fun delivered(context: Context): Boolean {
+      val manager = context.getSystemService(NotificationManager::class.java)
+      val channel = manager?.getNotificationChannel(REPLIES_CHANNEL_ID) ?: manager?.getNotificationChannel(CHANNEL_ID)
+      return allowed(context) && channel?.importance != NotificationManager.IMPORTANCE_NONE
+    }
 
     /** La frase del risultato di una domanda fallita: la stessa della chat per lo stesso errore (C3). */
     fun resultFailureText(result: ExecutionResult): String =

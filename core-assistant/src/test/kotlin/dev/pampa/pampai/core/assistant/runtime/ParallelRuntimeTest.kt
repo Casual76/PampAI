@@ -169,7 +169,7 @@ class ParallelRuntimeTest {
     val real = AssistantNotifications(context, mockk {
       coEvery { current() } returns dev.pampa.pampai.core.assistant.settings.PampaiSettings()
     })
-    coEvery { notifications.showResult(any()) } coAnswers { real.showResult(firstArg()) }
+    coEvery { notifications.showResult(any(), any()) } coAnswers { real.showResult(firstArg(), secondArg()) }
     every { notifications.updateProgress(any()) } answers { real.updateProgress(firstArg()) }
     val manager = context.getSystemService(android.app.NotificationManager::class.java)
     send(1)
@@ -181,6 +181,26 @@ class ParallelRuntimeTest {
     assertEquals("l'avanzamento torna subito", listOf(AssistantNotifications.PROGRESS_ID), manager.activeNotifications.map { it.id })
     runtime.deliverResult(turn.first, ExecutionResult(1, "chat 1", "Finito.", null, false))
     assertTrue(manager.activeNotifications.any { it.tag == "chat-1" })
+  }
+
+  /** R8 · Il runtime dice alle notifiche quando PampAI è a schermo, e quali risposte non si fanno sentire. */
+  @Test fun runtimeTellsWhoMaySound() = runBlocking {
+    coEvery { repository.conversation(any()) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(any()) } returns false
+    runtime.appInForeground = true
+    runtime.appInForeground = false
+    io.mockk.verifyOrder {
+      notifications.appVisible(true)
+      notifications.appVisible(false)
+    }
+    send(1)
+    val chat = next(1)
+    send(5, surface = Surface.SESSION)
+    val popup = next(5)
+    runtime.deliverResult(chat.first, ExecutionResult(1, "chat 1", "Fatto.", null, false))
+    runtime.deliverResult(popup.first, ExecutionResult(5, "chat 5", "Fatto.", null, false))
+    coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == 1L }, true) }
+    coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == 5L }, false) }
   }
 
   @Test fun onlyChatRepliesCountAsAnswering() {

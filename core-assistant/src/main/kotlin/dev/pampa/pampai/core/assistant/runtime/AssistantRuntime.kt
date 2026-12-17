@@ -198,6 +198,10 @@ class AssistantRuntime @Inject constructor(
 
   /** Vero mentre un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
   @Volatile var appInForeground: Boolean = false
+    set(value) {
+      field = value
+      notifications.appVisible(value)
+    }
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
@@ -227,7 +231,7 @@ class AssistantRuntime @Inject constructor(
   /** Una risposta di chat (non del solo pop-up) è in corso: uscendo adesso un avviso servirebbe. */
   val chatAnswering: Boolean get() = synchronized(lock) { turns.answering(appKey) }
 
-  /** Le notifiche si sono appena accese: quella di avanzamento, che Android aveva nascosto, si rimanda. */
+  /** Le notifiche possono essersi appena accese: quella di avanzamento, che Android aveva nascosto, si rimanda. */
   fun alertsTurnedOn() {
     activeCount.value.takeIf { it > 0 }?.let(notifications::updateProgress)
   }
@@ -479,7 +483,7 @@ class AssistantRuntime @Inject constructor(
         }
         refresh()
       }
-      notifications.showNotStarted(text)
+      notifications.showNotStarted(text, sound = request.surface == Surface.APP)
       return false
     }
   }
@@ -712,7 +716,7 @@ class AssistantRuntime @Inject constructor(
     } else if (result.conversationId <= 0 && result.failure != null && turn.request.conversationId != null) {
       result.copy(conversationId = turn.request.conversationId)
     } else result
-    if (notifyResult(turn.request, addressed)) notifications.showResult(addressed)
+    if (notifyResult(turn.request, addressed)) notifications.showResult(addressed, sound = turn.request.surface == Surface.APP)
   }
 
   internal suspend fun notifyResult(request: AssistantRequest, result: ExecutionResult, inbox: ReplyInbox = replies): Boolean {
