@@ -1011,6 +1011,14 @@ class ParallelRuntimeTest {
     assertNull(runtime.resolveChat(key))
   }
 
+  /** Lo stesso se la domanda è ancora nel campo quando la pagina cambia. */
+  @Test fun temporaryHeldQuestionEndsToo() {
+    val token = fail(null, AssistantRequest(null, "segreta", AskMode.TEXT, temporary = true)).token
+    assertNotNull(runtime.unqueue(token))
+    runtime.selectConversation(9)
+    assertNull(runtime.takenBack(token))
+  }
+
   /** Chi vede l'id nuovo della chat sa già di quale pagina è. */
   @Test fun newIdArrivesAfterItsTrack() = runBlocking {
     runtime.submit(AssistantRequest(null, "prima", AskMode.TEXT))
