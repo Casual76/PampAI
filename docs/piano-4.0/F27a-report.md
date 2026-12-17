@@ -17,6 +17,8 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 | `aa80a36c` | Attesa delle chat dopo un limite: al massimo un giorno |
 | `538ac7f5` | Chiusi i punti del primo critico |
 | `2dc0e6dd` | Brief: zero solo se gratuito, N1 nella tappa 3, N9 nella 5 |
+| `5bb11963` | Attesa della dettatura dopo un limite: al massimo un giorno |
+| `995bc7f9` | Chat: una risposta riuscita non si perde se fallisce la pulizia finale |
 
 ## Dopo il primo critico
 
@@ -70,11 +72,16 @@ trasporto, rimesso dopo, l'ho controllato a parte. Quindi ogni protezione rimast
 - **N6:** un tetto di token del Profilo messo dopo una foto senza token ferma le chat per quella finestra, come già dopo una dettatura.
 - **N11:** `released` vince sullo stato nella ricevuta. Il ponte R38 non manda nessuna delle due combinazioni strane.
 
+**Aggiunti dopo, decisi dall'orchestratore.** Le due prove sono cadute sul codice di prima.
+- **Dettatura** (`foregroundSpeech`): l'attesa dopo un limite va sulla chiave delle chat, e ora ha lo stesso massimo di 24 ore.
+  Prova: `dictationWaitLastsOneDayAtMost`.
+- **Chat** (`foreground`): un errore nella pulizia finale non prende più il posto della risposta, di un annullamento o dell'errore
+  vero. Prova: `failedCleanupKeepsChatOutcome`.
+
 **Visto e non toccato:**
-- **La dettatura** (`foregroundSpeech`) scrive l'attesa sulla **stessa chiave delle chat** e non ha il tetto di 24 ore. Un'attesa
-  assurda chiesta lì ferma ancora le chat. L'ordine diceva «solo quello» per le chat, quindi la segnalo. È una riga.
-- La pulizia finale delle **chat** (`foreground`) ha lo stesso difetto di C1: un errore lì prende il posto della risposta.
-- Dopo C1 la riga in `aria_foreground` può restare fino al riavvio, e intanto ferma gli aggiornamenti automatici.
+- La pulizia finale della dettatura (`foregroundSpeech`) e dei lavori (`job`) è ancora scritta come quella delle chat prima di questa
+  correzione: un errore lì prende il posto del risultato.
+- Dopo C1, e ora anche per le chat, la riga in `aria_foreground` può restare fino al riavvio, e intanto ferma gli aggiornamenti automatici.
 - Se l'orologio torna indietro di giorni, un'attesa già scritta si allunga di altrettanto. Toglierlo chiede di cambiare `reserve`.
 
 ## Cosa c'è
@@ -181,6 +188,9 @@ Rifatta su `2dc0e6dd`, dopo le correzioni, con gli XML svuotati e `--rerun --no-
 | `lintDebug` dei tre moduli | `:app` 0 errori. 2 in `:core-assistant` e 5 in `:feature-assistant`: sono i **7 già noti**, che un altro agente sta correggendo su `fix/prova-ritaglio`. **Nei file di questo ramo nessun errore e nessun avviso** |
 | `:app:assembleDebug`, `:app:verificaMetodiDexDebug` | Riusciti. Il metodo più grande di PampAI è 12.272 unità su 20.000 |
 | `git diff --check`, `engine`, `17.json` | Puliti e invariati |
+
+**Dopo le due aggiunte** ho rifatto `:core-assistant` (**1.726 prove, 0 cadute**) e i tre lint, con lo stesso esito. Le altre due suite
+e l'APK no: non c'è niente che le riguardi.
 
 Non fatti: `:app:assembleProva` (non richiesto per queste due tappe), prove su telefono o tablet, invii veri.
 
