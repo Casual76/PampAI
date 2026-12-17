@@ -152,6 +152,46 @@ class ParallelRuntimeTest {
     assertEquals(listOf("chat-8"), manager.activeNotifications.map { it.tag })
   }
 
+  /** F12.pampai.6d · Il permesso dato a metà risposta vale per quella risposta: lo stato si rilegge a ogni avviso. */
+  @Test fun permissionDuringReplyDelivers() = runBlocking {
+    val row = mockk<dev.pampa.pampai.core.assistant.db.Conversation>(relaxed = true)
+    coEvery { repository.conversation(1) } returns row
+    coEvery { repository.isUtilityOnly(1) } returns false
+    val real = AssistantNotifications(context, mockk {
+      coEvery { current() } returns dev.pampa.pampai.core.assistant.settings.PampaiSettings()
+    })
+    coEvery { notifications.showResult(any()) } coAnswers { real.showResult(firstArg()) }
+    every { notifications.updateProgress(any()) } answers { real.updateProgress(firstArg()) }
+    val manager = context.getSystemService(android.app.NotificationManager::class.java)
+    send(1)
+    val turn = next(1)
+    runtime.alertsTurnedOn()
+    assertTrue("senza permesso niente", manager.activeNotifications.isEmpty())
+    shadowOf(context as android.app.Application).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+    runtime.alertsTurnedOn()
+    assertEquals("l'avanzamento torna subito", listOf(AssistantNotifications.PROGRESS_ID), manager.activeNotifications.map { it.id })
+    runtime.deliverResult(turn.first, ExecutionResult(1, "chat 1", "Finito.", null, false))
+    assertTrue(manager.activeNotifications.any { it.tag == "chat-1" })
+  }
+
+  @Test fun onlyChatRepliesCountAsAnswering() {
+    assertFalse(runtime.chatAnswering)
+    runtime.alertsTurnedOn()
+    io.mockk.verify(exactly = 0) { notifications.updateProgress(any()) }
+    send(5, surface = Surface.SESSION)
+    next(5)
+    assertFalse("solo il pop-up", runtime.chatAnswering)
+    runtime.selectConversation(5)
+    assertTrue("la stessa chat aperta in PampAI", runtime.chatAnswering)
+    runtime.selectConversation(6)
+    send(1)
+    next(1)
+    runtime.selectConversation(6)
+    assertTrue("in un'altra chat", runtime.chatAnswering)
+    runtime.cancelConversation(1)
+    assertFalse("fermata", runtime.chatAnswering)
+  }
+
   @Test fun openedChatClearsItsNotification() {
     runtime.selectConversation(7)
     io.mockk.verify(exactly = 1) { notifications.cancelResult(7) }

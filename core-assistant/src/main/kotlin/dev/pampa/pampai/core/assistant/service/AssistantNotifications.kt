@@ -72,17 +72,10 @@ class AssistantNotifications @Inject constructor(
       .build()
   }
 
-  private fun canPost(): Boolean {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-      ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-    ) return false
-    return NotificationManagerCompat.from(context).areNotificationsEnabled()
-  }
-
   /** L'unico punto che chiama `notify`: il controllo del permesso sta qui, e lint lo vede qui. */
   @SuppressLint("MissingPermission")
   private fun post(id: Int, notification: Notification, tag: String? = null) {
-    if (!canPost()) return
+    if (!allowed(context)) return
     runCatching { NotificationManagerCompat.from(context).notify(tag, id, notification) }
   }
 
@@ -156,6 +149,18 @@ class AssistantNotifications @Inject constructor(
     const val CHANNEL_ID = "aria"
     const val PROGRESS_ID = 4101
     const val RESULT_ID = 4102
+
+    /** Le notifiche di PampAI sono accese: il permesso di Android 13 c'è e l'app non è stata silenziata. */
+    fun allowed(context: Context): Boolean {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+      ) return false
+      return NotificationManagerCompat.from(context).areNotificationsEnabled()
+    }
+
+    /** Gli avvisi di Aria arrivano davvero: in Android si può spegnere anche solo il loro canale. */
+    fun delivered(context: Context): Boolean = allowed(context) &&
+      context.getSystemService(NotificationManager::class.java)?.getNotificationChannel(CHANNEL_ID)?.importance != NotificationManager.IMPORTANCE_NONE
 
     /** La frase del risultato di una domanda fallita: la stessa della chat per lo stesso errore (C3). */
     fun resultFailureText(result: ExecutionResult): String =

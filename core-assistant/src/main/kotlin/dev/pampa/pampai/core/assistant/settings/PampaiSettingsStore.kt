@@ -38,6 +38,9 @@ enum class TypingHaptics {
   fun allowsTicks(reducedMotion: Boolean): Boolean = this == On || (this == Auto && !reducedMotion)
 }
 
+/** F12.pampai.6d · La risposta a «Vuoi che ti avvisi quando ho finito?»: il tasto «No» o il rifiuto nel dialogo di Android. */
+enum class AlertsAnswer { No, Denied }
+
 /**
  * Le impostazioni di PampAI che non stanno nell'engine (quelle dell'assistente — chiavi, ordine
  * dei provider, modelli — sono di `AiSettingsStore`, e restano li').
@@ -108,6 +111,10 @@ data class PampaiSettings(
    * (`AssistantNotifications.showResult`). Chiave assente = accese.
    */
   val replyNotifications: Boolean = true,
+  /** F12.pampai.6d · Chiave assente = nessuna risposta. Con una risposta la riga in chat non torna più. */
+  val alertsAnswer: AlertsAnswer? = null,
+  /** F12.pampai.6d · In quante chat la riga si è vista. Ignorarla non è un no, ma torna una volta sola. */
+  val alertsOffers: Int = 0,
 )
 
 /** F12.pampai.20b · Le sezioni di «Oggi» di serie. */
@@ -203,6 +210,9 @@ class PampaiSettingsStore(private val context: Context) {
     if (enabled) it.remove(Keys.ReplyNotifications) else it[Keys.ReplyNotifications] = false
   }
 
+  suspend fun setAlertsAnswer(answer: AlertsAnswer) = edit { it[Keys.AlertsAnswer] = answer.name }
+  suspend fun countAlertsOffer() = edit { it[Keys.AlertsOffers] = (it[Keys.AlertsOffers] ?: 0) + 1 }
+
   private suspend fun edit(block: (androidx.datastore.preferences.core.MutablePreferences) -> Unit) {
     context.pampaiStore.edit(block)
   }
@@ -228,6 +238,8 @@ class PampaiSettingsStore(private val context: Context) {
       todaySections = this[Keys.TodaySections]?.filterTo(LinkedHashSet()) { it in TODAY_SECTIONS } ?: defaults.todaySections,
       webSearchViaProvider = this[Keys.WebSearchViaProvider] ?: defaults.webSearchViaProvider,
       replyNotifications = this[Keys.ReplyNotifications] ?: defaults.replyNotifications,
+      alertsAnswer = this[Keys.AlertsAnswer]?.let { name -> runCatching { AlertsAnswer.valueOf(name) }.getOrNull() },
+      alertsOffers = this[Keys.AlertsOffers] ?: defaults.alertsOffers,
     )
   }
 
@@ -255,5 +267,7 @@ class PampaiSettingsStore(private val context: Context) {
     val WebSearchViaProvider = booleanPreferencesKey("web_search_via_provider")
     /** F12.pampai.20b · Le notifiche delle risposte: assente = accese. */
     val ReplyNotifications = booleanPreferencesKey("reply_notifications")
+    val AlertsAnswer = stringPreferencesKey("alerts_answer")
+    val AlertsOffers = intPreferencesKey("alerts_offers")
   }
 }

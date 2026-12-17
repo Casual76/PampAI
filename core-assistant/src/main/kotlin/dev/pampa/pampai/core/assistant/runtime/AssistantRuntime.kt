@@ -224,6 +224,14 @@ class AssistantRuntime @Inject constructor(
   private var spokenKey = 0L
   private val activeCount = MutableStateFlow(0)
   val runningCount: StateFlow<Int> = activeCount
+  /** Una risposta di chat (non del solo pop-up) è in corso: uscendo adesso un avviso servirebbe. */
+  val chatAnswering: Boolean get() = synchronized(lock) { turns.answering(appKey) }
+
+  /** Le notifiche si sono appena accese: quella di avanzamento, che Android aveva nascosto, si rimanda. */
+  fun alertsTurnedOn() {
+    activeCount.value.takeIf { it > 0 }?.let(notifications::updateProgress)
+  }
+
   val replies = ReplyInbox(scope) { appInForeground }
   @Volatile var chatVisible = false
 

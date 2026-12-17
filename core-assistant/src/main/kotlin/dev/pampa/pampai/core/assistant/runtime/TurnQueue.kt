@@ -79,6 +79,8 @@ internal class TurnQueue(private val newKey: () -> Long) {
 
   val count get() = running.size
   private val full get() = running.values.count { !it.reserved } >= 3
+  /** Una risposta di chat è in corso. Il pop-up conta solo se la sua chat è quella aperta ([app]). */
+  fun answering(app: Long) = running.values.any { !it.stopped && it.state.isBusy && (it.request.surface == Surface.APP || it.key == app) }
   val reservedBusy get() = running.values.any { it.reserved && !it.stopped }
   val keys get() = (running.values + waiting).mapTo(mutableSetOf()) { it.key }
 
