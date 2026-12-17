@@ -50,6 +50,7 @@ import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.fail
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -952,12 +953,52 @@ class ParallelRuntimeTest {
     val item = checkNotNull(runtime.unqueue(bubble.token))
     assertTrue(unsent.isEmpty())
     runtime.selectConversation(7)
-    runtime.putBack(item)
+    runtime.leftField(item.token, back = true)
     assertTrue(unsent.isEmpty())
     runtime.selectConversation(9)
     val back = runtime.liveTrack.value.unsent.single()
     assertEquals(item.request, back.request)
     assertEquals(bubble.ended, back.ended)
+  }
+
+  /** Cancellata la chat, una sua domanda ripresa con la X non può più tornare bolla. */
+  @Test fun forgottenChatTakesHeldQuestions() = runBlocking {
+    for (forget in listOf<suspend () -> Unit>({ runtime.forgetConversation(9) }, { runtime.cancelBeforeDelete(9) }, { runtime.cancelAllBeforeDelete() })) {
+      val token = fail(9, AssistantRequest(9, "domanda", AskMode.TEXT)).token
+      assertNotNull(runtime.unqueue(token))
+      assertNotNull(runtime.takenBack(token))
+      forget()
+      assertNull(runtime.takenBack(token))
+      runtime.leftField(token, back = true)
+      assertTrue(unsent.isEmpty())
+      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    }
+  }
+
+  /** «Elimina» toglie solo la domanda che la riga mostra. Quella dopo prende il suo posto, e la sua chat resta. */
+  @Test fun deletedRowTakesOneQuestion() {
+    fail(null, AssistantRequest(null, "prima", AskMode.TEXT))
+    fail(runtime.liveTrack.value.pageKey, AssistantRequest(null, "seconda", AskMode.TEXT))
+    val row = runtime.liveTrack.value.newChats.single()
+    runtime.deleteUnsent(row)
+    val next = runtime.liveTrack.value.newChats.single()
+    assertEquals(row.key, next.key)
+    assertEquals(setOf("prima", "seconda"), setOf(row.title, next.title))
+    runtime.deleteUnsent(row)
+    assertEquals("la stessa riga due volte non tocca l'altra", listOf(next), runtime.liveTrack.value.newChats)
+    runtime.deleteUnsent(next)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+  }
+
+  /** Nel pop-up e con «Rigenera» non c'è una bolla: il rifiuto di Android si vede come errore. */
+  @Test fun refusedWithoutBubbleShowsError() {
+    refuseService = true
+    send(5, surface = Surface.SESSION)
+    assertTrue(runtime.sessionState.value is AssistantState.Failed)
+    runtime.selectConversation(9)
+    runtime.submit(AssistantRequest(9, "domanda", AskMode.TEXT, anchor = Anchor.Regenerate(1)))
+    assertTrue(unsent.isEmpty())
+    assertTrue(runtime.state.value is AssistantState.Failed)
   }
 
   /** Anche una temporanea tiene la sua domanda finché è aperta. Lasciata, non ne resta niente. */

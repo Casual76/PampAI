@@ -168,8 +168,12 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var editing by mutableStateOf<Edit?>(null)
     private set
 
+  /** Chiamato prima che [startEditing] riscriva il campo: quello che c'era e veniva da una bolla torna bolla. */
+  internal var beforeRewrite: () -> Unit = {}
+
   /** "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. */
   fun startEditing(message: Message) {
+    beforeRewrite()
     editing = Edit(message.conversationId, message.id)
     text = message.text
     source = SOURCE_APP

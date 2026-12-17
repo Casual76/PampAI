@@ -1,6 +1,7 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.Anchor
@@ -62,6 +63,8 @@ internal class TurnQueue {
   private val finished = linkedMapOf<Long, Turn>()
   // Per token: in una chat salvata possono fallire più domande. Non sono risposte recenti: non espellerle al tredicesimo turno.
   private val unsent = linkedMapOf<Long, Turn>()
+  // Riprese con la X e ancora nel campo. Seguono la loro chat come le bolle, e se ne vanno con lei.
+  private val held = linkedMapOf<Long, Turn>()
 
   fun newChats(): List<NewChat> = (running.values.asSequence() + waiting + unsent.values)
     .filter { if (it.token in unsent) it.newChat || it.key > 0 && !it.request.temporary else it.newChat && !it.stopped && !it.discarded }
@@ -75,7 +78,7 @@ internal class TurnQueue {
       .firstOrNull { it.originalKey == key && (it.newChat || it.key > 0) && !it.stopped && !it.discarded }?.key
   }
 
-  val unsentKeys get() = unsent.values.mapTo(mutableSetOf()) { it.key }
+  val unsentKeys get() = (unsent.values + held.values).mapTo(mutableSetOf()) { it.key }
   fun failedKey(token: Long) = unsent[token]?.key
   fun unsent(key: Long) = unsent.values.filter { it.key == key }.sortedBy { it.token }.map { it.queued }
 
@@ -87,7 +90,24 @@ internal class TurnQueue {
     unsent[turn.token] = turn
   }
 
-  fun clearUnsent() = unsent.clear()
+  fun held(token: Long) = held[token]?.queued
+  /** La bolla [token] passa al campo. */
+  fun hold(token: Long) = unsent.remove(token)?.also { held[token] = it }?.queued
+
+  /** Il campo lascia la domanda [token]: con [back] torna bolla nella sua chat, altrimenti è partita o è una bozza. */
+  fun release(token: Long, back: Boolean) {
+    val turn = held.remove(token)?.takeIf { back } ?: return
+    if (turn.queued.ended == null) turn.stop()
+    keep(turn)
+  }
+
+  /** «Elimina» sulla riga [row] del cassetto: solo la domanda che si legge lì. */
+  fun drop(row: NewChat) = unsent.values.remove(unsent.values.firstOrNull { it.key == row.key && it.preview == row.title })
+
+  fun clearUnsent() {
+    unsent.clear()
+    held.clear()
+  }
 
   val count get() = running.size
   private val full get() = running.values.count { !it.reserved } >= 3
@@ -126,10 +146,11 @@ internal class TurnQueue {
   fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key && !it.discarded } ?: finished[key]
   fun pending(key: Long) = waiting.filter { it.key == key }.map { it.queued }
 
-  /** Toglie dalla pagina [key] una domanda in attesa o rimasta come bolla, e la consegna. */
+  /** Toglie dalla pagina [key] una domanda in attesa o rimasta come bolla, e la consegna. Fino a [release] resta fra le riprese. */
   fun remove(key: Long, token: Long): QueuedRequest? {
     val turn = (waiting + unsent.values).firstOrNull { it.key == key && it.token == token } ?: return null
     unsent.remove(token)
+    held[token] = turn
     if (waiting.remove(turn)) promote()
     return turn.queued
   }
@@ -138,7 +159,7 @@ internal class TurnQueue {
     val turn = running[token]?.takeIf { !it.stopped || it.saving } ?: return null
     val old = turn.key
     turn.key = id
-    for (next in (waiting + unsent.values).filter { it.key == old }) {
+    for (next in (waiting + unsent.values + held.values).filter { it.key == old }) {
       next.key = id
       next.queued = QueuedRequest(next.request.copy(conversationId = id), next.token, id, next.queued.ended)
     }
@@ -159,6 +180,14 @@ internal class TurnQueue {
     promote()
   }
 
+  /** Android non ha lasciato partire il servizio. [owned]: la domanda l'ha ancora il campo, o la bolla, e di questo turno non resta niente. */
+  fun refuse(turn: Turn, owned: Boolean) {
+    if (!waiting.remove(turn) && active(turn.token) == null) return
+    if (owned) turn.discarded = true
+    turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
+    finish(turn)
+  }
+
   private fun rememberResult(turn: Turn) {
     turn.queued = QueuedRequest(turn.request.copy(attachments = emptyList()), turn.token)
     finished[turn.key] = turn
@@ -169,13 +198,14 @@ internal class TurnQueue {
 
   /** Di una chat temporanea, lasciata la pagina, non resta niente. */
   fun leave(key: Long) {
-    if ((running.values + waiting + unsent.values).any { it.key == key && it.request.temporary }) forget(key) else reset(key)
+    if ((running.values + waiting + unsent.values + held.values).any { it.key == key && it.request.temporary }) forget(key) else reset(key)
   }
 
   fun forget(key: Long) {
     reset(key)
     waiting.removeAll { it.key == key }
     unsent.values.removeAll { it.key == key }
+    held.values.removeAll { it.key == key }
     running.values.firstOrNull { it.key == key }?.discarded = true
   }
 

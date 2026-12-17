@@ -198,6 +198,7 @@ class AssistantRuntime @Inject constructor(
 
   private val apps = OnScreen()
   private val chats = OnScreen()
+  private val pages = OnScreen()
 
   /** Vero mentre almeno un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
   val appInForeground: Boolean get() = apps.any
@@ -212,6 +213,9 @@ class AssistantRuntime @Inject constructor(
   fun chatShown(owner: Any, visible: Boolean) {
     chats.set(owner, visible)
   }
+
+  /** La pagina della chat [owner] nasce o finisce, anche se non è davanti. Torna se ne resta un'altra. */
+  fun pageAlive(owner: Any, alive: Boolean): Boolean = pages.set(owner, alive)
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
@@ -465,11 +469,8 @@ class AssistantRuntime @Inject constructor(
       synchronized(lock) {
         // Un servizio già in esecuzione può aver raccolto la domanda prima del rifiuto di Android.
         if (turn.taken) return true
-        if (turns.remove(turn.key, turn.token) == null && turns.active(turn.token) != null) {
-          // submit restituisce false: il campo, o la bolla, possiede ancora la domanda.
-          turn.discarded = true
-          turns.finish(turn)
-        }
+        // submit restituisce false: il campo, o la bolla, possiede ancora la domanda. Quella a voce non ha altro posto: resta bolla.
+        turns.refuse(turn, owned = expected == null && turn.returnable)
         refresh()
       }
       notifications.showNotStarted(text, sound = request.surface == Surface.APP)
@@ -589,7 +590,8 @@ class AssistantRuntime @Inject constructor(
 
   /**
    * La X: toglie dalla chat aperta una domanda in attesa, non partita o appena promossa, e la consegna al campo. Tutto dentro
-   * lo stesso lucchetto, così la scrittura in Room non può più cominciare. Null se è già nella chat.
+   * lo stesso lucchetto, così la scrittura in Room non può più cominciare. Null se è già nella chat. Fino a [leftField] la domanda
+   * resta legata alla sua chat.
    */
   fun unqueue(token: Long): QueuedRequest? = synchronized(lock) {
     val turn = turns.active(token)
@@ -600,14 +602,25 @@ class AssistantRuntime @Inject constructor(
   /** «Riprova»: la stessa domanda, nella stessa chat. Se Android rifiuta il servizio la bolla resta. */
   fun retry(token: Long): Boolean = synchronized(lock) {
     val item = turns.remove(appKey, token) ?: return false
-    enqueue(item.request).also { if (!it) putBack(item) }
+    enqueue(item.request).also { leftField(token, back = !it) }
   }
 
-  /** Una domanda ripresa con la X torna bolla nella sua chat: il campo si svuota prima che la persona l'abbia mandata. */
-  fun putBack(item: QueuedRequest) = synchronized(lock) {
-    val turn = TurnQueue.Turn(turns.resolve(item.key) ?: item.key, item)
-    turn.state = item.ended ?: AssistantState.Cancelled(item.request.question, null)
-    turns.keep(turn)
+  /** Una domanda ripresa con la X. Null se il campo l'ha già lasciata, o se la sua chat è stata cancellata. */
+  fun takenBack(token: Long): QueuedRequest? = synchronized(lock) { turns.held(token) }
+
+  /** Android ha ricreato l'Activity, e il suo campo ha di nuovo il testo della bolla [token]. */
+  fun takeAgain(token: Long): QueuedRequest? = synchronized(lock) { turns.hold(token)?.also { refresh() } }
+
+  /** Il campo lascia la domanda [token]: con [back] torna bolla nella sua chat, se c'è ancora. Altrimenti è partita o è una bozza. */
+  fun leftField(token: Long, back: Boolean) = synchronized(lock) {
+    turns.release(token, back)
+    refresh()
+  }
+
+  /** «Elimina» sulla riga «Non inviata» [row] del cassetto: se ne va solo quella domanda. */
+  fun deleteUnsent(row: NewChat) = synchronized(lock) {
+    turns.drop(row)
+    if (row.key !in turns.unsentKeys) chatOpened(row.key)
     refresh()
   }
 

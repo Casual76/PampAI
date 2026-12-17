@@ -56,6 +56,8 @@ internal class ChatVmFixture(
   verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
   queueRuntime: AssistantRuntime? = null,
   queueRepository: ConversationsRepository? = null,
+  /** Quello che Android ha salvato di un ViewModel di prima, se ricrea l'Activity. */
+  val savedState: androidx.lifecycle.SavedStateHandle = androidx.lifecycle.SavedStateHandle(),
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -194,6 +196,7 @@ internal class ChatVmFixture(
     pampaiSettings = pampaiStore,
     registryHolder = RegistryHolder(),
     remote = remote,
+    savedStateHandle = savedState,
     alerts = alerts,
   )
 

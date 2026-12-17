@@ -185,8 +185,11 @@ class UtilityChatsEngineTest {
       assertTrue(inFlight in runtime.protectedConversationIds())
       assertEquals(NewChat(inFlight, "e spiegami la fotosintesi", failed = true), runtime.liveTrack.value.newChats.single())
       runtime.selectConversation(inFlight)
-      assertNotNull(runtime.unqueue(runtime.liveTrack.value.unsent.single().token))
+      val token = runtime.liveTrack.value.unsent.single().token
+      assertNotNull(runtime.unqueue(token))
       runtime.selectConversation(null)
+      assertTrue("nel campo puo' ancora tornare bolla", inFlight in runtime.protectedConversationIds())
+      runtime.leftField(token, back = false)
       assertFalse(inFlight in runtime.protectedConversationIds())
       assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     } finally {

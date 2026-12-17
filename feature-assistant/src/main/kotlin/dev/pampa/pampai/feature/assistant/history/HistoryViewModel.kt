@@ -154,6 +154,8 @@ class HistoryViewModel @Inject constructor(
     conversations.delete(id)
   }
 
+  fun deleteUnsent(row: NewChat) = runtime.deleteUnsent(row)
+
   fun deleteAll() = viewModelScope.launch {
     runtime.cancelAllBeforeDelete()
     runtime.selectSessionConversation(null)

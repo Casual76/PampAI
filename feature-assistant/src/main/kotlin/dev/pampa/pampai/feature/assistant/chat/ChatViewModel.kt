@@ -1001,6 +1001,9 @@ class ChatViewModel @Inject constructor(
   }
 
   init {
+    runtime.pageAlive(this, true)
+    // Android ha distrutto l'Activity e la ricrea: il testo torna nel campo con lei, quindi non deve restare anche come bolla.
+    taken.toList().mapNotNull(runtime::takeAgain).forEach { fillTray(it.request) }
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
     viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
@@ -1182,7 +1185,9 @@ class ChatViewModel @Inject constructor(
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
-    val attachments = pendingAttachments.value
+    // Un suggerimento lascia nel campo la domanda ripresa con la X, e con lei le sue foto.
+    val staying = (takenBack(field?.text) - takenBack(text).toSet()).flatMap { it.request.attachments }
+    val attachments = pendingAttachments.value - staying.toSet()
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
@@ -1226,7 +1231,7 @@ class ChatViewModel @Inject constructor(
   private fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
     val generation = runtime.requestGeneration
     if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
-    takenBack.clear()
+    leaveField(sent = request.question)
     if (runtime.liveTrack.value.queued.isEmpty()) onStarted()
     return true
   }
@@ -1260,9 +1265,19 @@ class ChatViewModel @Inject constructor(
 
   /** Il campo della pagina ([ChatRoute]): la X ci scrive nello stesso passo in cui toglie la bolla. */
   internal var field: ComposerState? = null
+    set(value) {
+      field = value
+      value?.beforeRewrite = { leaveField() }
+    }
 
-  /** Le domande riprese con la X e non ancora mandate. */
-  private val takenBack = mutableListOf<dev.pampa.pampai.core.assistant.runtime.QueuedRequest>()
+  /** Le domande riprese con la X e ancora nel campo. Si salvano insieme al suo testo: le domande le tiene il runtime. */
+  private var taken: LongArray
+    get() = savedStateHandle[KEY_TAKEN] ?: longArrayOf()
+    set(value) { savedStateHandle[KEY_TAKEN] = value }
+
+  /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
+  private fun takenBack(text: String?) = taken.toList().mapNotNull(runtime::takenBack)
+    .filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
 
   /** «Riprova» su una domanda non partita: la stessa richiesta, com'era. */
   fun retryUnsent(question: QueuedQuestion) {
@@ -1286,10 +1301,15 @@ class ChatViewModel @Inject constructor(
     }
     val item = runtime.unqueue(question.token) ?: return
     val request = item.request
-    takenBack += item
+    taken += item.token
     // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
     val edit = (request.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(request.conversationId), it.replacing) }
     composer.fill(request.question, request.source, edit)
+    fillTray(request)
+  }
+
+  /** Quello che una domanda ripresa porta con sé oltre al testo. */
+  private fun fillTray(request: AssistantRequest) {
     pendingAttachments.value = request.attachments + pendingAttachments.value
     request.plugin?.let { plugin.value = it }
     if (request.deep) deepNext.value = true
@@ -1299,13 +1319,19 @@ class ChatViewModel @Inject constructor(
   }
 
   /**
-   * Il campo sta per svuotarsi, anche per una richiesta da fuori: una domanda ripresa con la X e ancora intera lì dentro torna
-   * bolla nella sua chat. Quella mandata, cambiata o cancellata è ormai una bozza come le altre.
+   * L'unica strada per cui una domanda ripresa con la X esce dal campo. Se è partito [sent] escono quelle che contiene. Senza, il
+   * campo sta per svuotarsi o per essere riscritto: quelle ancora intere lì dentro tornano bolle nella loro chat, con le loro foto.
+   * Quelle cambiate o cancellate sono ormai bozze come le altre.
    */
-  private fun leaveField() {
-    val text = "\n\n${field?.text.orEmpty()}\n\n"
-    takenBack.filter { "\n\n${it.request.question}\n\n" in text }.forEach(runtime::putBack)
-    takenBack.clear()
+  private fun leaveField(sent: String? = null) {
+    val leaving = takenBack(sent ?: field?.text)
+    leaving.forEach { runtime.leftField(it.token, back = sent == null) }
+    val left = taken.filter { token -> leaving.none { it.token == token } }
+    if (sent == null) {
+      left.forEach { runtime.leftField(it, back = false) }
+      pendingAttachments.value -= leaving.flatMap { it.request.attachments }.toSet()
+    }
+    taken = if (sent == null) longArrayOf() else left.toLongArray()
   }
 
   /** PA-04: un «no» alla richiesta del microfono. La bozza resta; si dice dove consentirlo. */
@@ -1885,8 +1911,8 @@ class ChatViewModel @Inject constructor(
   override fun onCleared() {
     runtime.chatShown(this, false)
     leaveField()
-    // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova.
-    if (runtime.appInForeground) return super.onCleared()
+    // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova, anche se un dialogo la copre.
+    if (runtime.pageAlive(this, false)) return super.onCleared()
     // D4 = B: chiudendo la chat si azzera lo snapshot della memoria di quella conversazione.
     runtime.activeConversationId.value?.let(engine::closeConversation)
     // L'app chiusa per davvero (non un giro di schermo, non le impostazioni sopra la chat): la
@@ -2115,6 +2141,7 @@ class ChatViewModel @Inject constructor(
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
     private const val KEY_DRAFT_SOURCE = "draft_source"
+    private const val KEY_TAKEN = "taken_back"
     private const val KEY_COMPOSER_EPOCH = "composer_epoch"
 
     /**

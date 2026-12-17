@@ -17,7 +17,9 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertWidthIsEqualTo
@@ -1260,6 +1262,31 @@ class EmptyPageTest {
     val titles = HistoryViewModel(f.conversations, f.runtime, f.engine)
     every { f.runtime.replies.unread } returns MutableStateFlow(setOf(99L))
     assertEquals("il titolo resta quello della chat", listOf(ReplyTitle(99, ChatVmFixture.conversation(99).title)), titles.answeredChats(listOf(99)))
+  }
+
+  /** «Non inviata» si elimina come le altre righe: stesso menu e stessa conferma. Una in coda no, e una chat salvata resta com'è. */
+  @Test fun unsentRowHasDelete() {
+    val f = fixture()
+    val failed = NewChat(-55, "Bozza fallita", failed = true)
+    f.track.value = f.track.value.copy(newChats = listOf(failed, NewChat(-56, "In attesa di un posto", failed = false)))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { AriaHistoryContent(history, {}, {}, {}, {}, {}, null, null, null, onBack = {}) } }
+    }
+    val row = { key: Long -> rule.onNodeWithTag(dev.pampa.pampai.feature.assistant.history.DrawerTags.conversation(key), useUnmergedTree = false) }
+    val actions = androidx.compose.ui.semantics.SemanticsActions.CustomActions
+    assertEquals(listOf("Elimina"), row(-55).fetchSemanticsNode().config[actions].map { it.label })
+    assertFalse(actions in row(-56).fetchSemanticsNode().config)
+    row(-55).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare la domanda?").assertExists()
+    verify(exactly = 0) { f.runtime.deleteUnsent(any()) }
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    verify(exactly = 1) { f.runtime.deleteUnsent(failed) }
+    rule.onNodeWithText("Eliminare la domanda?").assertDoesNotExist()
   }
 
   @Test fun lockedDrawerHidesDrafts() {
