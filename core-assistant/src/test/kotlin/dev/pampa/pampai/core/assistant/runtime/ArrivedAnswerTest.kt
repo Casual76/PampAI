@@ -11,6 +11,7 @@ import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.*
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
+import io.mockk.coEvery
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
@@ -197,7 +198,15 @@ class ArrivedAnswerTest {
 
   private fun harness(block: suspend (HistoryHarness) -> Unit) = runBlocking {
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    try { block(HistoryHarness(context, db, scope)) } finally { scope.cancel() }
+    try {
+      block(HistoryHarness(context, db, scope).also { h ->
+        // Come in PampAI, il salvataggio finale e' una transazione di Room: se un pezzo non si scrive, non resta niente.
+        coEvery { h.mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers { db.withTransaction { firstArg<suspend () -> Any?>().invoke() } }
+        coEvery { h.mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers {
+          db.withTransaction { arg<suspend () -> Any?>(5).invoke() }
+        }
+      })
+    } finally { scope.cancel() }
   }
 
   /** La risposta della chat e' arrivata e il salvataggio finale non riesce: il testo resta a schermo, e nel turno se si puo'. */
@@ -212,6 +221,7 @@ class ArrivedAnswerTest {
       assertEquals(where, "Risposta di prova.", (h.published.last() as AssistantState.Failed).partial)
       val saved = db.messages().listByConversation(chat).last()
       assertEquals(where, "FAILED" to "Risposta di prova.", saved.status to saved.text)
+      assertFalse("$where: il salvataggio e' tornato indietro tutto", db.runs().listByConversation(chat).any { it.outcome == "ok" })
     }
     // Neanche la chiusura si scrive: il testo si legge lo stesso.
     val chat = h.newChat()

@@ -1393,7 +1393,8 @@ class AssistantEngine @Inject constructor(
   private suspend fun onAnswerError(run: AnswerRun, e: Throwable): ExecutionResult {
     val fencedErr = run.fenced
     // La risposta era arrivata e Room non l'ha salvata: il testo resta a schermo e, se adesso si scrive, nel turno fallito.
-    // Mai per un turno riservato, che si mostra solo a salvataggio fatto.
+    // Mai per un turno riservato (dati del Profilo, ricerca nelle fonti, un ricordo con una fonte): si mostra solo a
+    // salvataggio fatto, che ne ricontrolla il permesso. Una domanda da telefono bloccato non lo e': scorreva gia' a schermo.
     val arrived = run.arrived.takeUnless { fencedErr }
     run.used?.let { dropUncommitted(it, run.turnBase, run.summaryBefore) }
     if (fencedErr) run.savedConversationId?.let { memoryConversations.remove(it) }
