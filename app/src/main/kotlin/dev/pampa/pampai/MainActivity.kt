@@ -31,6 +31,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.assist.AppShortcuts
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -79,6 +80,8 @@ class MainActivity : ComponentActivity() {
   // Pigri: leggono dei piccoli file accanto ai database, e si chiedono su IO.
   @Inject lateinit var recovery: dagger.Lazy<DatabaseRecovery>
   @Inject lateinit var freshStart: dagger.Lazy<FreshStart>
+
+  @Inject lateinit var alertsOffer: AlertsOffer
 
   /** Fra onStart e onStop: va nel runtime appena l'avvio dei dati e' finito. */
   private var visible = false
@@ -226,8 +229,36 @@ class MainActivity : ComponentActivity() {
   override fun onStop() {
     visible = false
     syncForeground()
+    offerAlerts()
     permissions.handlerAttached = false
     super.onStop()
+  }
+
+  /**
+   * F12.pampai.6d · Si è usciti da PampAI mentre Aria risponde: al ritorno la chat chiede se avvisare ([AlertsOffer]).
+   * Non è un'uscita una rotazione o un altro cambio di configurazione, né un foglio o un dialogo aperto da qui. I dialoghi
+   * dei permessi e il pop-up di Aria lasciano l'Activity visibile: `onStop` non arriva proprio.
+   */
+  private fun offerAlerts() {
+    if (isChangingConfigurations || awaitingResult || pendingPermissionId != null || !dataStartup.usable) return
+    val runtime = runtime.get()
+    if (runtime.chatAnswering) runtime.scope.launch { alertsOffer.left() }
+  }
+
+  /** Vero mentre è aperto un foglio chiesto da PampAI: scelta di file o foto, fotocamera, scanner. */
+  private var awaitingResult = false
+
+  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+  override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+    super.startActivityForResult(intent, requestCode, options)
+    if (requestCode >= 0) awaitingResult = true
+  }
+
+  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    // Prima di super: chi riceve il risultato può aprire subito un altro foglio.
+    awaitingResult = false
+    super.onActivityResult(requestCode, resultCode, data)
   }
 
   /**
