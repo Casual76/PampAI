@@ -463,14 +463,14 @@ verde: l'ho fatta cadere togliendo la riga che protegge. Una prova «nuova» con
 
 | Punto | Causa e correzione | Prove | Commit |
 | --- | --- | --- | --- |
-| R1 | Se il controllo iniziale falliva, il motore tornava `-1` e la domanda spariva. Le «Non inviate» valevano solo per le chat nuove. Ora valgono anche per quelle salvate: la coda tiene domanda, allegati, opzioni e motivo finché il testo non torna nel campo. Vale anche per un errore nel registro dei consumi o in Room. | `savedFailuresWaitInTheirChat`, `savedFailuresPostNotification`, `commandChatFailureIsAnnounced`, `failedWriteKeepsQuestion`, `failedBudgetKeepsQuestion` (motore vero), `savedFailureReturnsToField`, `savedFailureWaitsInItsChat` (testo a schermo). Guardie: `deletedChatDropsItsUnsent`, `regenerateNeverReturnsToField` | `53be758` |
-| R2 | «Ferma» restituiva la domanda e, nello stesso istante, Room poteva scriverla. Ora decide il lucchetto del runtime: prima della scrittura la domanda torna nel campo e non si scrive, dopo resta nella chat e il campo resta vuoto. Confermati i due sospetti sull'indicizzazione: la risposta restava `PENDING` e il `catch` di `startTurn` cancellava i file di righe già scritte. La scrittura ora arriva in fondo anche se si ferma. | `stopBeforeSaveInSavedChat`, `stopWhileSavingInNewChat`, `stopWhileSavingInSavedChat`, `stopBeforeWriteNeverSavesToo`, `stopWhileSavingLeavesFieldEmpty`. Già verdi: `stopBeforeSaveInNewChat`, `stopBeforeSaveFillsField` | `c1549d5` |
+| R1 | Se il controllo iniziale falliva, il motore tornava `-1` e la domanda spariva. Le «Non inviate» valevano solo per le chat nuove. Ora valgono anche per quelle salvate: la coda tiene domanda, allegati, opzioni e motivo finché il testo non torna nel campo. (Giro 5: la pagina però perdeva il plugin e l'aggancio di una modifica.) Vale anche per un errore nel registro dei consumi o in Room. | `savedFailuresWaitInTheirChat`, `savedFailuresPostNotification`, `commandChatFailureIsAnnounced`, `failedWriteKeepsQuestion`, `failedBudgetKeepsQuestion` (motore vero), `savedFailureReturnsToField`, `savedFailureWaitsInItsChat` (testo a schermo). Guardie: `deletedChatDropsItsUnsent`, `regenerateNeverReturnsToField` | `53be758` |
+| R2 | «Ferma» restituiva la domanda e, nello stesso istante, Room poteva scriverla. Ora decide il lucchetto del runtime: prima della scrittura la domanda torna nel campo e non si scrive, dopo resta nella chat e il campo resta vuoto. (Giro 5: non era vero per una modifica, che dopo veniva buttata, né se la scrittura non riusciva.) Confermati i due sospetti sull'indicizzazione: la risposta restava `PENDING` e il `catch` di `startTurn` cancellava i file di righe già scritte. La scrittura ora arriva in fondo anche se si ferma. | `stopBeforeSaveInSavedChat`, `stopWhileSavingInNewChat`, `stopWhileSavingInSavedChat`, `stopBeforeWriteNeverSavesToo`, `stopWhileSavingLeavesFieldEmpty`. Già verdi: `stopBeforeSaveInNewChat`, `stopBeforeSaveFillsField` | `c1549d5` |
 | R3 | Il tocco sulle parole dal vivo passava dalla stessa strada dell'annullamento, che fa ripartire la lettura. Ora ha la sua. | `takenWordsKeepPreviousVoiceQuiet`. Guardia: `cancelledWordsResumePreviousVoice` | `a26f94b` |
 | R4 | La salita aspettava la bolla viva anche per la quarta domanda. Ora sale la bolla «In coda», all'invio. | `fourthGoesLiveBeforeSave`, `riseClaimsOnlyFirstNewQuestion` (fissavano il vecchio comportamento) | `a1a525f` |
 | R5 | L'avviso non guardava se la chat esiste ancora. | `deletedChatGetsNoNotice` | `fa92bc1` |
 | R6 | Coda e stato vivo arrivano da due flussi. La domanda già viva si toglie dalla coda mostrata. | Guardia: il controllo «in coda e viva insieme» in `fourthGoesLiveBeforeSave` | `5af11c3` |
 | Guardie | `starting` dentro `takeWaiting` e il controllo del token in `finishDictation`. | `stopBeforeSaveInNewChat`, `stopBeforeSaveInSavedChat`, `lateDictationLeavesNewOneOpen` | `3bb1f13` |
-| A | Vedi sotto. | `firstQuestionNeverBlinks` (Room, runtime e motore veri). Nuova: `savedBubbleContinuesLiveRise` | `30dcd90` |
+| A | Vedi sotto. | `firstQuestionNeverBlinks` (Room, runtime e motore veri; da sola vede solo la metà in `throttledState`, le altre due le guarda il giro 5). Nuova: `savedBubbleContinuesLiveRise` | `30dcd90` |
 | B | L'avviso in basso evita solo i pezzi che si fanno conoscere, e il nostro campo non lo faceva. Ora lo fanno il campo e «Impostazioni», con `fluidNotificationAvoidance` dell'engine. | `replyNoticeLeavesFieldFree`. Guardia: `replyNoticeLeavesSettingsFree` | `350f28e` |
 | C | Testo semplice nella notifica, notifica tolta quando la sua chat si apre, sezione «In attesa» sopra le fissate. | `waitingChatsHaveTheirSection`. Nuove: `resultIsPlainAndGoesWithItsChat`, `openedChatClearsItsNotification`, `returningToChatClearsItsNotification` | `a2cda6b`, `5441cf4` |
 | Copione | `controllo` fa fallire una volta l'avvio della prossima domanda, poi lascia passare. Solo in debug e prova, nessuna riga in `src/main`. | Nuova: `nextQuestionCannotWriteOnlyOnce` | `0e4399f` |
@@ -511,7 +511,7 @@ Non è un difetto. Dalla `.6b2` la riga parte chiusa sotto ogni risposta riuscit
 - «Rigenera» che fallisce prima di partire non mostra il motivo. La domanda è già nella chat e non si perde.
 - Le domande non partite vivono in memoria: se Android chiude l'app si perdono. Come le altre bozze, il testo tornato nel campo si perde cambiando chat (N3-3).
 - «Ferma tutto» continua a scartare le domande mai partite (N3-2).
-- «Modifica e rinvia» non partita torna come bozza normale, senza gli allegati copiati dalla domanda originale.
+- «Modifica e rinvia» non partita tornava come bozza normale, senza le foto: chiuso nel giro 5.
 - Un errore che non viene da un servizio dice solo «Qualcosa è andato storto.».
 - `controllo` blocca la scrittura subito prima della domanda, non il controllo stesso. L'effetto per chi usa l'app è lo stesso.
 - Niente è stato visto su un dispositivo: lampeggio, posizione dell'avviso e copione vanno riguardati sul Tab S9.
@@ -633,3 +633,74 @@ del lotto e numero di `testcase` controllato in ogni file.
 massimi di 11.529/20.000 unità per PampAI e 28.949/60.000 nell'APK. In `src/main` 406 righe aggiunte e 14 tolte. Manifest,
 schema Room, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo misura 33 caratteri. Niente
 è stato visto su un dispositivo.
+
+## Correzioni giro 5
+
+Base `ca54c33`, poi rebase su `e58875f` (il permesso delle notifiche). Rilievi in `revisioni/F6d-verifica5-opus.md`.
+
+**La regola per «Ferma» (R1 e R2).** Quando un turno si chiude conta dov'è la domanda, non se qualcuno ha toccato «Ferma». Se non
+è in Room e nessuno l'ha ripresa, è una «Non inviata» e torna nel campo quando la sua chat è davanti (`TurnQueue.Turn.lost`).
+Il motore dice quando la domanda entra in Room e, per una modifica buttata, quando ne esce. Un errore già a schermo non si copre.
+
+**La regola per il recupero (R3, R4, R9).** Prima si svuota, poi si apre. Aprire può già riportare una domanda, quindi dopo non si
+azzera più niente. Nel runtime, se il recupero rientra in `refresh()`, la traccia si riscrive dopo coi valori nuovi.
+
+| «Ferma» arriva | Domanda in chat nuova | Domanda in chat salvata | Modifica |
+| --- | --- | --- | --- |
+| prima del salvataggio | campo | campo | campo, come modifica |
+| durante il salvataggio | resta in chat, «Fermata» | resta in chat, «Fermata» | campo, come modifica; la versione si butta |
+| dopo, senza testo di Aria | resta in chat | resta in chat | campo, come modifica; la versione si butta |
+| dopo, con del testo | resta in chat | resta in chat | resta in chat, versione a metà |
+| la scrittura non riesce, o l'errore è già a schermo | «Non inviata», poi campo | «Non inviata», poi campo | «Non inviata», poi campo come modifica |
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | La versione buttata restituisce la domanda. | `stopWhileSavingReturnsEdit`, `stopWhileThinkingReturnsEdit`, `editStoppedWhileThinkingStaysEdit`. Guardie: `stopAfterTextKeepsEdit`, `deletedChatDropsStoppedEdit`, `deleteAllDropsStoppedEdit` |
+| R2 | Vedi la regola. | `stopThenFailedWriteInSavedChat`, `stopThenFailedWriteInNewChat`, `stopKeepsShownFailureInSavedChat`, `stopKeepsShownFailureInNewChat` |
+| R3 | «Continua in PampAI» aggiunge la sua bozza a quello che c'è, foto comprese. Vale anche se la chat è già aperta e la domanda è tornata un attimo prima. | `handoffKeepsUnsentQuestion`. Guardia: `handoffKeepsReturnedQuestion` |
+| R4 | Il plugin si azzera prima di aprire, e solo cambiando chat. | `pluginReturnsInSavedChat`, `pluginReturnsInNewChat` |
+| R9 | Vedi la regola. | `recoveryLeavesNoOldState` |
+| R5 | Il campo riprende la modifica: al rinvio è di nuovo una versione, e il motore ricopia le foto. | `failedEditStaysEdit`, `editStoppedBeforeSaveStaysEdit`. Nuove: `returnedEditStaysInItsChat`, `returnedEditNeverSwapsTarget` |
+| R6 | Cancellare una chat, o tutte, toglie anche la notifica. | `deletedChatClearsItsNotification`, `deleteAllClearsNotifications` |
+| Nuovo | `stopWhileSavingInNewChat` cadeva una volta ogni tanto, e aveva ragione: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id. La domanda era in Room, ma la pagina restava su una chat senza id. Ora l'id si dà insieme alla scrittura. | `stopWhileSavingInNewChat`, ripetuta 50 volte (cadeva fra il giro 12 e il 19) |
+
+**Protezioni scoperte.** Le ho tolte e la prova è caduta ogni volta. Le tre metà del lampeggio le ho tolte in lanci diversi:
+
+| Protezione | Prova |
+| --- | --- |
+| `turn.kept` quando Android rifiuta il servizio | `refusedServiceLeavesOneCopy` |
+| `takeUnless { it.kept }` in `failUnsaved` | `errorAfterSaveIsNotUnsent` |
+| Il ritorno del plugin | `pluginReturnsInSavedChat`, `pluginReturnsInNewChat` |
+| Lampeggio: `isSame` in `ChatViewModel.state` | `newIdKeepsLiveAndQueue` (bolla viva) |
+| Lampeggio: `isSame` per la coda | `newIdKeepsLiveAndQueue` (bolla in coda) |
+| Lampeggio: l'id scritto dopo la traccia | `newIdArrivesAfterItsTrack` |
+
+Nessuna delle tre è ridondante. Lo era il recupero ripetuto in fondo a `recoverUnsent`: tolto, e `savedFailureWaitsInItsChat` vede
+ancora tornare due domande.
+
+### Restano come sono
+
+- R7: «Ferma tutto» scarta le domande che non avevano cominciato a salvarsi. Decide Alessio.
+- R8: il testo tornato nel campo si perde cambiando chat, come ogni bozza.
+- R10: se apri la chat mentre la notifica sta uscendo, può comparire subito dopo.
+- R11: l'avviso con un campo molto alto si guarda sul tablet.
+- Se nel campo c'è già del testo, la modifica che torna si aggiunge sotto e il campo resta «Modifico il messaggio». Un tocco sulla pillola la toglie e lascia il testo.
+- Dopo «Ferma» da un'altra chat o dalla notifica, una domanda non salvata aspetta nella sua chat senza pallino né avviso.
+
+### Verifica del giro 5
+
+Lotto `pampai-6d-g5-finale` su `71ab2f9`, 17 dicembre 2026, dopo il rebase sul permesso delle notifiche. Stesso comando del
+giro 4, sei task con `--rerun`, due worker e radice `/home/builder/pampai-build/f6d-g5`. PASS in 761 s. XML svuotati prima, data
+e numero di `testcase` controllati in ogni file. Dopo il lotto cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 188 | 1.667 | 0 | 0 | 0 |
+| feature-assistant | 117 | 895 | 0 | 0 | 0 |
+| app | 25 | 184 | 0 | 0 | 0 |
+| **Totale** | **330** | **2.746** | **0** | **0** | **0** |
+
+`lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento, come nel giro 4. `assembleDebug` e `verificaMetodiDexDebug` superati, con
+massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 68 righe aggiunte e 28 tolte, in sei file. Schema Room, manifest,
+permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo aggiunto misura 33 caratteri.
+Niente è stato visto su un dispositivo.
