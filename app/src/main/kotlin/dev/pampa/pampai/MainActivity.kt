@@ -223,25 +223,37 @@ class MainActivity : ComponentActivity() {
     super.onStart()
     visible = true
     syncForeground()
-    permissions.handlerAttached = true
+    permissions.attach(this, true)
   }
 
   override fun onStop() {
+    hidden()
+    offerAlerts()
+    super.onStop()
+  }
+
+  override fun onDestroy() {
+    hidden()
+    super.onDestroy()
+  }
+
+  /** Toglie solo questa Activity: la nuova può essere già partita ([dev.pampa.pampai.core.assistant.runtime.OnScreen]). */
+  private fun hidden() {
     visible = false
     syncForeground()
-    offerAlerts()
-    permissions.handlerAttached = false
-    super.onStop()
+    permissions.attach(this, false)
   }
 
   /**
    * F12.pampai.6d · Si è usciti da PampAI: se Aria sta rispondendo, al ritorno la chat chiede se avvisare ([AlertsOffer]).
    * Non è un'uscita una rotazione o un altro cambio di configurazione, né un foglio o un dialogo aperto da qui. I dialoghi
-   * dei permessi e il pop-up di Aria lasciano l'Activity visibile: `onStop` non arriva proprio.
+   * dei permessi e il pop-up di Aria lasciano l'Activity visibile: `onStop` non arriva proprio. Se davanti c'è già un'altra
+   * `MainActivity`, in PampAI si è ancora.
    */
   private fun offerAlerts() {
     if (isChangingConfigurations || awaitingResult || pendingPermissionId != null || !dataStartup.usable) return
     val runtime = runtime.get()
+    if (runtime.appInForeground) return
     // Le notifiche possono essersi accese dentro PampAI: uscendo l'avanzamento deve vedersi.
     runtime.alertsTurnedOn()
     val answering = runtime.chatAnswering
@@ -269,7 +281,7 @@ class MainActivity : ComponentActivity() {
    * usa; dopo un avvio fallito non si crea, e il «Riprova» lo rimette in strada).
    */
   private fun syncForeground() {
-    if (dataStartup.usable) runtime.get().appInForeground = visible
+    if (dataStartup.usable) runtime.get().appShown(this, visible)
   }
 
   companion object {

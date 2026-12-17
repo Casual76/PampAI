@@ -5,6 +5,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import dev.pampa.pampai.assist.AssistTestApp
 import dev.pampa.pampai.core.assistant.permissions.PermissionGate
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.runtime.OnScreen
 import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import io.mockk.coVerify
 import io.mockk.every
@@ -12,6 +13,8 @@ import io.mockk.mockk
 import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -29,21 +32,30 @@ import org.robolectric.util.ReflectionHelpers
 @Config(sdk = [35], application = AssistTestApp::class)
 class LeavingAppTest {
   private var answering = true
+  private val onScreen = OnScreen()
   private val offer = mockk<AlertsOffer>(relaxed = true)
   private val assistant = mockk<AssistantRuntime>(relaxed = true) {
     every { chatAnswering } answers { answering }
     every { scope } returns CoroutineScope(Dispatchers.Unconfined)
+    every { appInForeground } answers { onScreen.any }
+    every { appShown(any(), any()) } answers { onScreen.set(firstArg(), secondArg()) }
   }
   private val controller = Robolectric.buildActivity(MainActivity::class.java)
   private val activity = controller.get()
 
   private var usable = true
 
-  @Before fun open() {
+  private val gate = PermissionGate(activity)
+
+  private fun wire(activity: MainActivity) {
     activity.dataStartup = mockk { every { usable } answers { this@LeavingAppTest.usable } }
     activity.runtime = dagger.Lazy { assistant }
-    activity.permissions = PermissionGate(activity)
+    activity.permissions = gate
     activity.alertsOffer = offer
+  }
+
+  @Before fun open() {
+    wire(activity)
     controller.start().resume()
   }
 
@@ -106,6 +118,38 @@ class LeavingAppTest {
     shadowOf(activity).receiveResult(sent.intent, android.app.Activity.RESULT_CANCELED, null)
     controller.pause().stop()
     offers(0)
+  }
+
+  /**
+   * PampAI chiusa con Indietro e riaperta subito, o riaperta da fuori con `CLEAR_TASK`: per un attimo le Activity sono due, e la
+   * vecchia si ferma dopo che la nuova è partita. In PampAI si è ancora: né uscita né notifiche, e i permessi si chiedono.
+   */
+  @Test fun oldActivityStopsAfterNew() {
+    val next = Robolectric.buildActivity(MainActivity::class.java).also { wire(it.get()) }
+    controller.pause()
+    next.start().resume()
+    controller.stop()
+    assertTrue(onScreen.any)
+    assertTrue(gate.handlerAttached)
+    offers(0)
+    verify(exactly = 0) { assistant.alertsTurnedOn() }
+    next.pause().stop()
+    assertFalse(onScreen.any)
+    assertFalse(gate.handlerAttached)
+    offers(1)
+  }
+
+  @Test fun destroyedWithoutStopIsGone() {
+    controller.destroy()
+    assertFalse(onScreen.any)
+    assertFalse(gate.handlerAttached)
+  }
+
+  @Test fun returningIsInFrontAgain() {
+    controller.pause().stop()
+    assertFalse(onScreen.any)
+    controller.restart().start().resume()
+    assertTrue(onScreen.any)
   }
 
   /** Con i dati non ancora pronti il runtime non si crea: leggerebbe il database. */

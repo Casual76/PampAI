@@ -215,9 +215,11 @@ private data class ComposerInputs(
   val turn: TurnContext?,
   val temporary: Boolean,
   val busy: Boolean,
-  /** Le domande in attesa, con la pagina a cui appartengono. */
-  val queued: Pair<PageId, List<QueuedQuestion>>,
+  val queue: QueueOn,
 )
+
+/** Le domande in attesa, con la pagina a cui appartengono, e quella al lavoro: cambiano insieme. */
+private data class QueueOn(val page: PageId, val items: List<QueuedQuestion>, val running: Long?)
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
 internal const val PERSONALITY_UNDO_GONE = "Questo cambio non c'è più nella cronologia: puoi tornare a una versione dalla pagina."
@@ -394,7 +396,8 @@ class ChatViewModel @Inject constructor(
       selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
   }
 
-  private val queue = runtime.liveTrack.map { it.page to it.queued }.distinctUntilChanged().map { (page, items) -> page to items.map(::queued) }
+  private val queue = runtime.liveTrack.map { Triple(it.page, it.queued, it.token.takeIf { _ -> it.live?.isBusy == true }) }
+    .distinctUntilChanged().map { (page, items, running) -> QueueOn(page, items.map(::queued), running) }
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
@@ -604,10 +607,12 @@ class ChatViewModel @Inject constructor(
     // era della pagina resta: senza, per un attimo la pagina si crederebbe vuota e tornerebbe quella iniziale.
     val track = runtime.liveTrack.value
     val selected = track.app
-    val (queuedOn, queued) = inputs.queued
-    val (live, steps, story) = answer.takeIf {
-      (it.conversationId == selected || it.page?.isSame(track.page) == true) && (conversation == null || conversation.id == selected)
-    } ?: LiveAnswer()
+    val (queuedOn, queued, running) = inputs.queue
+    val here = conversation == null || conversation.id == selected
+    val arrived = answer.takeIf { (it.conversationId == selected || it.page?.isSame(track.page) == true) && here } ?: LiveAnswer()
+    // Appena esce dalla coda la domanda è già al lavoro, ma la bolla viva arriva da un flusso più lento: la pagina resterebbe vuota.
+    val starting = track.live?.takeIf { it.isBusy && running == track.token && !arrived.state.isBusy && here && owns(track, it) }
+    val (live, steps, story) = if (starting == null) arrived else LiveAnswer(starting)
     ChatUiState(
       conversation = conversation,
       messages = messages,
@@ -1140,7 +1145,7 @@ class ChatViewModel @Inject constructor(
     viewModelScope.launch {
       var last = runtime.liveTrack.value.queuedStart
       runtime.liveTrack.collect { track ->
-        if (chatVisible && runtime.appInForeground) recoverUnsent(track)
+        if (chatVisible) recoverUnsent(track)
         val started = track.queuedStart
         if (started != null && started != last) {
           last = started
@@ -1234,7 +1239,7 @@ class ChatViewModel @Inject constructor(
    */
   fun onChatHidden(changingConfigurations: Boolean = false) {
     chatVisible = false
-    runtime.chatVisible = false
+    runtime.chatShown(this, false)
     textPreparationGeneration++
     voicePreparation.cancel()
     if (changingConfigurations) retryClock.hold() else retryClock.cancel()
@@ -1248,14 +1253,29 @@ class ChatViewModel @Inject constructor(
   fun onChatVisible() {
     chatVisible = true
     retryClock.resume()
-    runtime.chatVisible = true
+    runtime.chatShown(this, true)
     val track = runtime.liveTrack.value
     track.pageKey?.let { runtime.chatOpened(it) }
     // In una coroutine: così il recupero della domanda dopo aspetta che questa sia nel campo, e l'ordine resta.
     viewModelScope.launch { recoverUnsent(track) }
   }
 
+  /**
+   * Vero mentre l'Activity della chat è in pausa. Può essere già chiusa e restare visibile ancora un attimo: una domanda non
+   * partita tornerebbe in un campo che sparisce con lei. Aspetta nella sua chat, e torna quando una pagina è davanti davvero.
+   */
+  private var paused = false
+
+  fun onActivityPaused() { paused = true }
+
+  fun onActivityResumed() {
+    paused = false
+    // In una coroutine, come in [onChatVisible].
+    if (chatVisible) viewModelScope.launch { recoverUnsent(runtime.liveTrack.value) }
+  }
+
   private fun recoverUnsent(track: LiveTrack) {
+    if (paused) return
     val key = track.pageKey ?: return
     if (!track.unsent && track.newChats.none { it.key == key && it.failed }) return
     val draft = runtime.recoverUnsent(key) ?: return
@@ -1869,6 +1889,9 @@ class ChatViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    runtime.chatShown(this, false)
+    // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova.
+    if (runtime.appInForeground) return super.onCleared()
     // D4 = B: chiudendo la chat si azzera lo snapshot della memoria di quella conversazione.
     runtime.activeConversationId.value?.let(engine::closeConversation)
     // L'app chiusa per davvero (non un giro di schermo, non le impostazioni sopra la chat): la

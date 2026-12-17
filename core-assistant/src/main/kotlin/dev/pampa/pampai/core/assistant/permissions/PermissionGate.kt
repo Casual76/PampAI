@@ -10,6 +10,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import dagger.hilt.android.qualifiers.ApplicationContext
+import dev.pampa.pampai.core.assistant.runtime.OnScreen
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -41,8 +42,15 @@ class PermissionGate @Inject constructor(@ApplicationContext private val context
   private val pendingFlow = MutableStateFlow<Request?>(null)
   val pending: StateFlow<Request?> = pendingFlow
 
-  /** Vero mentre un'Activity dell'app puo' mostrare il dialogo di sistema. */
-  @Volatile var handlerAttached: Boolean = false
+  private val handlers = OnScreen()
+
+  /** Vero mentre almeno un'Activity dell'app puo' mostrare il dialogo di sistema. */
+  val handlerAttached: Boolean get() = handlers.any
+
+  /** L'Activity [owner] puo' mostrare il dialogo, o non puo' piu' ([OnScreen]). */
+  fun attach(owner: Any, attached: Boolean) {
+    handlers.set(owner, attached)
+  }
 
   fun has(vararg permissions: String): Boolean = permissions.all { context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
 

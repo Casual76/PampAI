@@ -50,7 +50,9 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.addOutline
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import dev.antigravity.fluidengine.aiui.chat.*
 import dev.antigravity.fluidengine.aiui.strings.FluidChatStrings
 import dev.antigravity.fluidengine.imelink.FluidImeLink
@@ -130,14 +132,14 @@ internal fun AssistantComposer(
   val input: @Composable () -> Unit = {
     if (voiceActive && voiceLine != null) voiceLine()
     else if (imeLink != null) FluidImeLinkHost(imeLink) {
-      LinkedComposerField(
+      ComposerField(
         value = value, onValueChange = onValueChange, placeholder = placeholder, onSend = onSend,
-        maxLines = maxLines, modifier = inputModifier, link = imeLink,
+        maxLines = maxLines, modifier = inputModifier.testTag(LINKED_FIELD_TAG), link = imeLink,
       )
     }
-    else FluidComposerField(
-      value = value, onValueChange = onValueChange, placeholder = placeholder, enabled = true,
-      onSend = onSend, maxLines = maxLines, modifier = inputModifier,
+    else ComposerField(
+      value = value, onValueChange = onValueChange, placeholder = placeholder, onSend = onSend,
+      maxLines = maxLines, modifier = inputModifier,
     )
   }
   val controls: @Composable RowScope.(GlassBackdropState) -> Unit = { buttons ->
@@ -370,30 +372,40 @@ private fun ChatInputRow(
 }
 
 /**
- * F12.pampai.8a · Il campo collegato alla tastiera: lo stesso di `FluidComposerField` (testo sul vetro, cursore del
- * colore primario, Invio che manda, segnaposto, `fluidNotificationFocusedField`), con le opzioni della tastiera scritte
- * dal modulo ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano.
+ * Il campo, lo stesso di `FluidComposerField` (testo sul vetro, cursore del colore primario, Invio che manda, segnaposto,
+ * `fluidNotificationFocusedField`), con due cose in più. F12.pampai.8a · Collegato alla tastiera ([link]) prende le sue
+ * opzioni ([FluidImeLink.keyboardOptions]): aspetto e `dev.pampa.voice=1` in `privateImeOptions`, mai a mano. F12.pampai.6d ·
+ * Nella chat un testo messo da fuori (una domanda che torna, una modifica) lascia il cursore in fondo: il campo dell'engine,
+ * che prende solo la stringa, lo lascerebbe all'inizio.
  */
 @Composable
-private fun LinkedComposerField(
+private fun ComposerField(
   value: String,
   onValueChange: (String) -> Unit,
   placeholder: String,
   onSend: () -> Unit,
   maxLines: Int,
   modifier: Modifier,
-  link: FluidImeLink,
+  link: FluidImeLink? = null,
 ) {
   val scheme = MaterialTheme.colorScheme
+  val options = KeyboardOptions(imeAction = ImeAction.Send)
+  var typed by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+  // Nel campo collegato la bozza arriva con un attimo di ritardo su chi scrive: lì il cursore resta dov'è.
+  if (typed.text != value) typed = if (link == null) TextFieldValue(value, TextRange(value.length)) else typed.copy(text = value)
   BasicTextField(
-    value = value,
-    onValueChange = onValueChange,
+    value = typed,
+    onValueChange = {
+      val changed = it.text != typed.text
+      typed = it
+      if (changed) onValueChange(it.text)
+    },
     maxLines = maxLines,
     textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
     cursorBrush = SolidColor(scheme.primary),
-    keyboardOptions = link.keyboardOptions(KeyboardOptions(imeAction = ImeAction.Send)),
+    keyboardOptions = link?.keyboardOptions(options) ?: options,
     keyboardActions = KeyboardActions(onSend = { onSend() }),
-    modifier = modifier.testTag(LINKED_FIELD_TAG).fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
+    modifier = modifier.fluidNotificationFocusedField().padding(horizontal = 10.dp, vertical = 12.dp),
     decorationBox = { inner ->
       Box {
         if (value.isEmpty()) Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = scheme.onSurfaceVariant)

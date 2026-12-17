@@ -189,6 +189,11 @@ fun ChatRoute(
   LaunchedEffect(lifecycle, viewModel) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
+  // Conta l'Activity, non la pagina: durante un cambio di pagina quella che arriva non è ancora «ripresa».
+  androidx.lifecycle.compose.LifecycleResumeEffect(viewModel, lifecycleOwner = context.findActivity() as? androidx.lifecycle.LifecycleOwner ?: preparationLifecycle) {
+    viewModel.onActivityResumed()
+    onPauseOrDispose { viewModel.onActivityPaused() }
+  }
   // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
   LaunchedEffect(draft, composer) {
     val incoming = draft ?: return@LaunchedEffect

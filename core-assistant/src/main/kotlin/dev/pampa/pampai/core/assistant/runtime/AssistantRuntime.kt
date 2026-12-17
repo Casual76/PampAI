@@ -196,12 +196,22 @@ class AssistantRuntime @Inject constructor(
 
   val settings: Flow<AiSettings> = settingsStore.settings
 
-  /** Vero mentre un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
-  @Volatile var appInForeground: Boolean = false
-    set(value) {
-      field = value
-      notifications.appVisible(value)
-    }
+  private val apps = OnScreen()
+  private val chats = OnScreen()
+
+  /** Vero mentre almeno un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
+  val appInForeground: Boolean get() = apps.any
+
+  /** Vero mentre almeno una pagina della chat e' davanti. */
+  val chatVisible: Boolean get() = chats.any
+
+  /** L'Activity [owner] e' partita o si e' fermata ([OnScreen]). */
+  fun appShown(owner: Any, visible: Boolean) = notifications.appVisible(apps.set(owner, visible))
+
+  /** La pagina della chat [owner] e' comparsa o se n'e' andata ([OnScreen]). */
+  fun chatShown(owner: Any, visible: Boolean) {
+    chats.set(owner, visible)
+  }
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
@@ -237,7 +247,6 @@ class AssistantRuntime @Inject constructor(
   }
 
   val replies = ReplyInbox(scope) { appInForeground }
-  @Volatile var chatVisible = false
 
   private fun key(surface: Surface) = if (surface == Surface.SESSION) sessionKey else appKey
   private fun bump(surface: Surface) {

@@ -97,6 +97,9 @@ class EmptyPageTest {
 
   private val context: Context get() = ApplicationProvider.getApplicationContext()
 
+  /** L'Activity davanti nelle prove che ne hanno una sola. */
+  private val screen = Any()
+
   /** Due chat salvate: la fissata, piu' vecchia, in cima alla lista (come `observeAll`), e la piu' recente sotto. */
   private val saved = MutableStateFlow(
     listOf(
@@ -334,7 +337,7 @@ class EmptyPageTest {
     fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
     val vm = fixture.vm
     if (newPage || full) vm.newConversation()
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     val showDrawer = androidx.compose.runtime.mutableStateOf(false)
     val history = HistoryViewModel(repo, runtime, fixture.engine)
     // Come in ChatScrollPageTest, avanziamo anche il looper mentre la Perla è animata.
@@ -370,6 +373,7 @@ class EmptyPageTest {
       watching.cancel()
       assertTrue(seen.any { it.live?.isBusy == true })
       assertTrue("in coda e viva insieme", seen.none { it.queued.isNotEmpty() && it.live?.isBusy == true })
+      assertTrue("pagina vuota alla partenza", seen.none { it.messages.isEmpty() && it.queued.isEmpty() && it.live == null })
     }
     val token = checkNotNull(runtime.liveTrack.value.token)
     if (recent || drawer) {
@@ -458,7 +462,7 @@ class EmptyPageTest {
     val fixture = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true)
     fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
     val vm = fixture.vm
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     rule.mainClock.autoAdvance = false
     val tick: (Int) -> Unit = { frames ->
       repeat(frames) {
@@ -536,6 +540,8 @@ class EmptyPageTest {
       }
       val expected = listOfNotNull("Bozza".takeUnless { away }, "Prima richiesta", "Seconda richiesta")
       assertEquals(expected.joinToString("\n\n"), fieldText())
+      assertEquals("cursore in fondo", androidx.compose.ui.text.TextRange(fieldText().length),
+        rule.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange])
       val notice = org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
       assertTrue(notice, "tornata nel campo" in notice && "Niente rete" in notice)
       assertEquals(listOf("Prima", "Fatto"), vm.state.value.messages.map { it.text })
@@ -696,6 +702,103 @@ class EmptyPageTest {
     }
   }
 
+  /**
+   * Due Activity insieme, nell'ordine di Android: la nuova è davanti, e solo dopo la vecchia si ferma e finisce. Se ne va da
+   * sola: la domanda torna nel campo che si vede, senza pallino, e la chat aperta resta com'è.
+   */
+  @Test fun oldPageRemovesOnlyItself() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
+    savedPage(runtime, repo, id) { vm, tick ->
+      old.close()
+      assertTrue(runtime.appInForeground && runtime.chatVisible)
+      verify(exactly = 0) { old.fixture.engine.closeConversation(any()) }
+      assertTrue(vm.send("Prima richiesta"))
+      tick(10)
+      failPreflight(runtime)
+      tick(20)
+      assertEquals("Prima richiesta", fieldText())
+      assertTrue(runtime.replies.unread.value.isEmpty())
+    }
+  }
+
+  /** Conta solo la pagina: anche se PampAI si credesse dietro, un testo che si può rimettere sotto gli occhi ci torna. */
+  @Test fun wrongSignalStillReturnsQuestion() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      runtime.appShown(screen, false)
+      assertTrue(vm.send("Prima richiesta"))
+      tick(10)
+      failPreflight(runtime)
+      tick(20)
+      assertEquals("Prima richiesta", fieldText())
+    }
+  }
+
+  /** La domanda fallisce mentre l'Activity se ne sta andando: il suo campo sparirebbe, quindi aspetta la prossima. */
+  @Test fun closingPageLeavesQuestion() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
+    runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT))
+    old.fixture.vm.onActivityPaused()
+    failPreflight(runtime)
+    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+    assertNull(old.fixture.vm.draft.value)
+    savedPage(runtime, repo, id) { _, tick ->
+      old.close()
+      tick(20)
+      assertEquals("Prima richiesta", fieldText())
+    }
+  }
+
+  /** Chiusa l'ultima Activity, la chat aperta si chiude davvero. */
+  @Test fun lastPageClosesItsChat() = withRuntime { runtime, repo, _ ->
+    val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
+    old.close()
+    verify(exactly = 1) { old.fixture.engine.closeConversation(id) }
+  }
+
+  private inner class OldPage(private val runtime: AssistantRuntime, val fixture: ChatVmFixture) {
+    private val activity = Any()
+    init {
+      runtime.appShown(activity, true)
+      fixture.vm.onChatVisible()
+    }
+
+    /** `onPause`, `onStop`, `onDestroy`. */
+    fun close() {
+      fixture.vm.onActivityPaused()
+      runtime.appShown(activity, false)
+      fixture.vm.onChatHidden()
+      androidx.lifecycle.ViewModelStore().apply { put("vecchia", fixture.vm) }.clear()
+    }
+  }
+
+  private fun oldPage(runtime: AssistantRuntime, repo: ConversationsRepository, id: Long): OldPage {
+    runtime.selectConversation(id)
+    return OldPage(runtime, ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true))
+  }
+
+  /** Con qualcosa sopra l'Activity (un dialogo dei permessi) la domanda torna nel campo appena se ne va. */
+  @Test fun pausedPageGetsThemInOrder() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      listOf("Prima richiesta", "Seconda richiesta").forEach { runtime.submit(AssistantRequest(id, it, AskMode.TEXT)) }
+      vm.onActivityPaused()
+      repeat(2) { failPreflight(runtime) }
+      tick(5)
+      assertEquals("", fieldText())
+      vm.onActivityResumed()
+      tick(20)
+      assertEquals("Prima richiesta\n\nSeconda richiesta", fieldText())
+    }
+  }
+
   /** Due domande fallite con PampAI dietro tornano nell'ordine in cui sono state scritte. */
   @Test fun unsentReturnInWrittenOrder() = withRuntime { runtime, repo, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
@@ -703,11 +806,11 @@ class EmptyPageTest {
     savedPage(runtime, repo, id) { vm, tick ->
       listOf("Prima richiesta", "Seconda richiesta").forEach { runtime.submit(AssistantRequest(id, it, AskMode.TEXT)) }
       vm.onChatHidden()
-      runtime.appInForeground = false
+      runtime.appShown(screen, false)
       repeat(2) { failPreflight(runtime) }
       tick(5)
       assertEquals("", fieldText())
-      runtime.appInForeground = true
+      runtime.appShown(screen, true)
       vm.onChatVisible()
       tick(20)
       assertEquals("Prima richiesta\n\nSeconda richiesta", fieldText())

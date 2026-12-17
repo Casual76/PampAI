@@ -81,6 +81,8 @@ class ParallelRuntimeTest {
   private val budgets = mockk<RuntimeBudgetCoordinator>(relaxed = true)
   /** Vero: Android rifiuta il servizio in primo piano. */
   private var refuseService = false
+  /** L'Activity (e la sua chat) delle prove che ne hanno una sola. */
+  private val screen = Any()
   private val runtime = AssistantRuntime(
     context = object : android.content.ContextWrapper(context) {
       override fun startForegroundService(service: Intent): android.content.ComponentName? {
@@ -187,8 +189,8 @@ class ParallelRuntimeTest {
   @Test fun runtimeTellsWhoMaySound() = runBlocking {
     coEvery { repository.conversation(any()) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(any()) } returns false
-    runtime.appInForeground = true
-    runtime.appInForeground = false
+    runtime.appShown(screen, true)
+    runtime.appShown(screen, false)
     io.mockk.verifyOrder {
       notifications.appVisible(true)
       notifications.appVisible(false)
@@ -236,9 +238,39 @@ class ParallelRuntimeTest {
     io.mockk.verify(exactly = 0) { notifications.cancelResult(8) }
   }
 
+  /** F12.pampai.6d · L'ordine di Android quando PampAI si chiude e si riapre subito: la vecchia si ferma dopo che la nuova è partita. */
+  @Test fun oldActivityRemovesOnlyItself() = runBlocking {
+    coEvery { repository.conversation(1) } returns mockk(relaxed = true)
+    coEvery { repository.isUtilityOnly(1) } returns false
+    val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
+    val (old, new) = Any() to Any()
+    fun show(owner: Any, visible: Boolean) {
+      runtime.appShown(owner, visible)
+      runtime.chatShown(owner, visible)
+      permissions.attach(owner, visible)
+    }
+    show(old, true)
+    show(new, true)
+    // Due volte, come `onStop` e poi `onDestroy`.
+    repeat(2) { show(old, false) }
+    assertTrue(runtime.appInForeground && runtime.chatVisible && permissions.handlerAttached)
+    io.mockk.verify(exactly = 0) { notifications.appVisible(false) }
+    send(1)
+    val (turn, job) = next(1)
+    runtime.questionSaved(turn.token)
+    runtime.publish(turn.token, done)
+    runtime.detach(job)
+    runtime.deliverResult(turn, ExecutionResult(1, "chat 1", "Fatto.", null, false))
+    assertTrue("pallino sulla chat aperta", runtime.replies.unread.value.isEmpty())
+    coVerify(exactly = 0) { notifications.showResult(any(), any()) }
+    show(new, false)
+    assertFalse(runtime.appInForeground || runtime.chatVisible || permissions.handlerAttached)
+    io.mockk.verify(exactly = 1) { notifications.appVisible(false) }
+  }
+
   @Test fun twoPermissionsWaitForOwnResult() = runBlocking {
     val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
-    permissions.handlerAttached = true
+    permissions.attach(screen, true)
     val first = async { permissions.ensure("prima", "prova.permesso.uno", timeoutMillis = 3_000) }
     val one = permissions.pending.filterNotNull().first()
     val second = async { permissions.ensure("seconda", "prova.permesso.due", timeoutMillis = 3_000) }
@@ -254,7 +286,7 @@ class ParallelRuntimeTest {
 
   @Test fun eachDialogHasFortyFiveSeconds() = runTest {
     val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
-    permissions.handlerAttached = true
+    permissions.attach(screen, true)
     val first = async { permissions.ensure("prima", "prova.uno") }
     val one = permissions.pending.filterNotNull().first()
     permissions.shown(one.id)
@@ -272,7 +304,7 @@ class ParallelRuntimeTest {
 
   @Test fun timeoutStartsAtSystemDialog() = runTest {
     val permissions = dev.pampa.pampai.core.assistant.permissions.PermissionGate(context)
-    permissions.handlerAttached = true
+    permissions.attach(screen, true)
     val result = async { permissions.ensure("prima", "prova.uno") }
     val one = permissions.pending.filterNotNull().first()
     delay(25_000)
@@ -405,7 +437,7 @@ class ParallelRuntimeTest {
     assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     runtime.publish(turn.token, done)
     runtime.detach(active)
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     coEvery { repository.conversation(99) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(99) } returns false
     runtime.deliverResult(turn, ExecutionResult(99, "quarta", "risposta", null, false))
@@ -439,8 +471,8 @@ class ParallelRuntimeTest {
       every { selection.accepts(any(), true) } returns true
       runtime.preflight(request)
       val (key, job) = fourth(request)
-      runtime.appInForeground = foreground
-      runtime.chatVisible = true
+      runtime.appShown(screen, foreground)
+      runtime.chatShown(screen, true)
       every { selection.accepts(any(), true) } returns false
       runtime.detach(job)
       val turn = checkNotNull(runtime.takePendingRequest())
@@ -499,8 +531,8 @@ class ParallelRuntimeTest {
     coEvery { repository.isUtilityOnly(9) } returns false
     val question = AssistantRequest(9, "test", AskMode.TEXT)
     val result = ExecutionResult(9, "test", "risposta", null, false)
-    runtime.appInForeground = true
-    runtime.chatVisible = true
+    runtime.appShown(screen, true)
+    runtime.chatShown(screen, true)
     runtime.selectConversation(7)
     assertFalse(runtime.notifyResult(question, result.copy(answer = null, cancelled = true)))
     assertTrue(runtime.replies.unread.value.isEmpty())
@@ -510,14 +542,14 @@ class ParallelRuntimeTest {
     assertTrue(runtime.replies.unread.value.isEmpty())
     assertFalse(runtime.notifyResult(question, result))
     assertTrue(runtime.replies.unread.value.isEmpty())
-    runtime.appInForeground = false
+    runtime.appShown(screen, false)
     assertTrue(runtime.notifyResult(question, result))
   }
 
   @Test fun savedPreflightFailureNotifies() = runBlocking {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
-    runtime.appInForeground = false
+    runtime.appShown(screen, false)
     send(9)
     val (turn, job) = next(9)
     runtime.detach(job)
@@ -574,8 +606,8 @@ class ParallelRuntimeTest {
     runtime.submit(first)
     runtime.submit(AssistantRequest(id, "seconda", AskMode.TEXT, listOf(photo)))
     runtime.selectConversation(null)
-    runtime.appInForeground = foreground
-    runtime.chatVisible = true
+    runtime.appShown(screen, foreground)
+    runtime.chatShown(screen, true)
     every { selection.accepts(any(), true) } returns false
     val results = List(2) { h.serve() }
     assertTrue(results.all { it.conversationId == -1L && it.failure != null })
@@ -632,7 +664,7 @@ class ParallelRuntimeTest {
 
   @Test fun deletedChatGetsNoNotice() = runBlocking {
     coEvery { repository.conversation(9) } returns null
-    runtime.appInForeground = false
+    runtime.appShown(screen, false)
     send(9)
     val (turn, job) = next(9)
     runtime.detach(job)
@@ -978,8 +1010,8 @@ class ParallelRuntimeTest {
   @Test fun failedOtherChatNotifiesOnce() = runBlocking {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
-    runtime.appInForeground = true
-    runtime.chatVisible = true
+    runtime.appShown(screen, true)
+    runtime.chatShown(screen, true)
     runtime.selectConversation(7)
     val notice = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { runtime.replies.notices.first() }
     val failed = ExecutionResult(9, "test", null, FailureKind.NETWORK, false)
@@ -994,13 +1026,13 @@ class ParallelRuntimeTest {
   @Test fun leavingDuringBatchPostsSystemResult() = runTest {
     coEvery { repository.conversation(9) } returns mockk(relaxed = true)
     coEvery { repository.isUtilityOnly(9) } returns false
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     val result = ExecutionResult(9, "test", "risposta", null, false)
     val inbox = ReplyInbox(this) { runtime.appInForeground }
     assertFalse(runtime.notifyResult(AssistantRequest(9, "test", AskMode.TEXT), result, inbox))
     testScheduler.advanceTimeBy(399)
     coVerify(exactly = 0) { notifications.showResult(any()) }
-    runtime.appInForeground = false
+    runtime.appShown(screen, false)
     testScheduler.advanceUntilIdle()
     coVerify(exactly = 1) { notifications.showResult(result) }
   }
