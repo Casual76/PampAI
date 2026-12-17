@@ -705,7 +705,7 @@ azzera più niente. Nel runtime, se il recupero rientra in `refresh()`, la tracc
 | R9 | Vedi la regola. | `recoveryLeavesNoOldState` |
 | R5 | Il campo riprende la modifica: al rinvio è di nuovo una versione, e il motore ricopia le foto. | `failedEditStaysEdit`, `editStoppedBeforeSaveStaysEdit`. Nuove: `returnedEditStaysInItsChat`, `returnedEditNeverSwapsTarget` |
 | R6 | Cancellare una chat, o tutte, toglie anche la notifica. | `deletedChatClearsItsNotification`, `deleteAllClearsNotifications` |
-| Nuovo | `stopWhileSavingInNewChat` cadeva una volta ogni tanto, e aveva ragione: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id. La domanda era in Room, ma la pagina restava su una chat senza id. Ora l'id si dà insieme alla scrittura. | `stopWhileSavingInNewChat`, ripetuta 50 volte (cadeva fra il giro 12 e il 19) |
+| Nuovo | `stopWhileSavingInNewChat` cadeva una volta ogni tanto, e aveva ragione: uscendo dalla scrittura l'annullamento può scattare prima che la pagina riceva l'id. La domanda era in Room, ma la pagina restava su una chat senza id. Ora l'id si dà insieme alla scrittura. | `stopWhileSavingInNewChat`, allora ripetuta 50 volte: cadeva solo a caso. Ora c'è una prova che cade sempre, vedi «Rifinitura dopo la verifica 6» |
 
 **Protezioni scoperte.** Le ho tolte e la prova è caduta ogni volta. Le tre metà del lampeggio le ho tolte in lanci diversi:
 
@@ -747,3 +747,49 @@ e numero di `testcase` controllati in ogni file. Dopo il lotto cambia solo quest
 massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 68 righe aggiunte e 28 tolte, in sei file. Schema Room, manifest,
 permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo aggiunto misura 33 caratteri.
 Niente è stato visto su un dispositivo.
+
+## Rifinitura dopo la verifica 6
+
+Base `2561173`, con dentro le correzioni al permesso delle notifiche. Rilievi in `revisioni/F6d-verifica6-opus.md`.
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 e R2 | «Modifica e rinvia» manda anche le foto del vassoio, dopo quelle della domanda di prima, e svuota il vassoio. Una foto che la domanda ha già non parte due volte. | `stoppedEditSendsQueuedPhoto`, `handoffPhotoLeavesWithEdit`, `editPhotosRespectLimit` |
+| R3 | Due domande non partite tornano nell'ordine in cui sono state scritte. È una riga: il recupero parte in una coroutine, così il secondo aspetta il primo. | `unsentReturnInWrittenOrder` |
+
+- **Limite di allegati.** Resta 5 e conta vecchie e nuove insieme. Se si supera, la modifica non parte, un avviso lo dice e testo e foto restano nel campo.
+- **Nel motore.** Gli allegati di una modifica ora sono solo quelli nuovi: si aggiungono ai vecchi, prima li sostituivano. Nessuno nell'app usava la sostituzione. Per questo è cambiata l'attesa di una prova già esistente in `ConversationsTreeRepositoryTest` («modifica e rinvia crea una domanda sorella con le copie degli allegati»), che cade anche lei sul codice di prima.
+- **Guardia sul motore.** `editSendsOldAndNewPhotos` controlla che al modello arrivino tutte e due le foto. Cade rimettendo la riga di prima in `AssistantEngine`; non l'ho lanciata su tutto il codice di prima.
+- **Modifica senza foto nuove.** Invariata: la coprono `editStoppedBeforeSaveStaysEdit`, `editStoppedWhileThinkingStaysEdit` e `failedEditStaysEdit`, non toccate.
+
+**L'id dato dentro `NonCancellable`.** Ora lo protegge `stopAtEndOfSaveStillBindsId`, che sostituisce le 50 ripetizioni. Il guasto
+nasce solo se, quando la scrittura finisce, un suo lavoro interno è ancora aperto: capita con la transazione di Room, per un istante.
+La prova tiene aperto quel lavoro apposta e tocca «Ferma» lì. Con l'id fuori dalla protezione è caduta 40 volte su 40, con la
+protezione 0 su 40.
+
+`newIdKeepsLiveAndQueue` è caduta una volta per un difetto suo: chiudeva Room mentre la pagina leggeva ancora. Ora usa l'archivio
+finto delle altre prove, e cade ancora togliendo ciascuna delle due protezioni che controlla.
+
+### Restano dalla verifica 6
+
+- R4: più di cinque foto fra domanda tornata e pop-up: secondo l'ordine, le ultime si perdono senza avviso o ne restano sei.
+- R5: un invio nell'istante esatto in cui la chat nuova riceve l'id può aprire un'altra chat.
+- R6: se il disco rifiuta di buttare la versione fermata, la sua risposta resta in attesa fino al riavvio.
+
+### Verifica della rifinitura
+
+Lotto `pampai-6d-g5b-finale` su `d94fad5`, 17 dicembre 2026, dopo il rebase: la suite gira sui due lavori insieme. Stesso comando
+del giro 5. PASS in 543 s. XML svuotati prima, data e numero di `testcase` controllati in ogni file. Dopo il lotto cambia solo
+questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.679 | 0 | 0 | 0 |
+| feature-assistant | 117 | 907 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.773** | **0** | **0** | **0** |
+
+Sono le 2.767 di prima più 6 nuove. `lintDebug` ha dato 0 errori, 42 avvisi e 1 suggerimento. `assembleDebug` e
+`verificaMetodiDexDebug` superati, con massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 18 righe aggiunte e 9 tolte, in tre
+file. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo
+aggiunto misura 27 caratteri. Niente è stato visto su un dispositivo.
