@@ -636,7 +636,8 @@ class EmptyPageTest {
     val id = savedChat(repo)
     fun photo(name: String) = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", name, byteArrayOf(1, 2))
     savedPage(runtime, repo, id) { vm, tick ->
-      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), forceWebSearch = true))
+      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), plugin = "PRODUTTIVITA",
+        forceWebSearch = true))
       if (away) vm.newConversation()
       tick(5)
       failPreflight(runtime)
@@ -648,6 +649,7 @@ class EmptyPageTest {
       assertEquals("Prima richiesta\n\nBozza del pop-up", fieldText())
       assertEquals(listOf("uno.jpg", "due.jpg"), vm.state.value.attachments.map { it.name })
       assertTrue(vm.webSearchNext.value)
+      assertEquals("PRODUTTIVITA", vm.plugin.value)
     }
   }
 

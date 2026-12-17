@@ -1743,8 +1743,8 @@ class ChatViewModel @Inject constructor(
       temporaryNext.value = false
       dropTemporary(keep)
     }
-    // Prima di aprire: il recupero di una domanda non partita rimette il suo plugin.
-    if (switching || conversationId > 0) plugin.value = null
+    // Solo cambiando chat, e prima di aprire: il recupero di una domanda non partita rimette il suo plugin.
+    if (switching) plugin.value = null
     runtime.selectConversation(conversationId)
     if (conversationId < 0) {
       recoverUnsent(runtime.liveTrack.value)
