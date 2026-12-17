@@ -240,7 +240,23 @@ class AssistantRuntime @Inject constructor(
     if (surface == Surface.SESSION) sessionEpoch++ else appEpoch++
   }
 
+  private var refreshing = false
+  private var changed = false
+
+  /** Chi segue la traccia può cambiare la coda da qui dentro (il recupero): allora si riscrive tutto, dopo, coi valori nuovi. */
   private fun refresh() {
+    changed = true
+    if (refreshing) return
+    refreshing = true
+    try {
+      while (changed) {
+        changed = false
+        writeTrack()
+      }
+    } finally { refreshing = false }
+  }
+
+  private fun writeTrack() {
     val app = appKey.takeIf { it > 0 }
     val session = sessionKey.takeIf { it > 0 }
     val turn = turns.visible(appKey)
@@ -510,9 +526,12 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  /** La domanda è in Room: da qui un errore si legge nella sua risposta, e la domanda non torna nel campo. */
-  internal fun questionSaved(token: Long) {
-    synchronized(lock) { turns.active(token)?.kept = true }
+  /**
+   * La domanda è in Room, anche se intanto è stata fermata: un errore si legge nella sua risposta, e non torna nel campo.
+   * Con [saved] falso non c'è più: la versione fermata prima della prima parola è stata buttata.
+   */
+  internal fun questionSaved(token: Long, saved: Boolean = true) {
+    synchronized(lock) { turns.open(token)?.kept = saved }
   }
 
   /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se non c'è niente da restituire. */
@@ -537,7 +556,7 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  /** La chat è davanti: niente pallino, e la sua notifica sparisce dalla tendina. */
+  /** La chat è davanti, o non c'è più: niente pallino, e la sua notifica sparisce dalla tendina. */
   fun chatOpened(key: Long) {
     replies.open(key)
     notifications.cancelResult(key)
@@ -621,21 +640,21 @@ class AssistantRuntime @Inject constructor(
 
   suspend fun cancelBeforeDelete(id: Long) {
     cancelMicrophone(conversationId = id)?.join()
-    val job = synchronized(lock) { turns.visible(id)?.job.also { cancelConversation(id) } }
+    val job = synchronized(lock) { turns.visible(id)?.job.also { turns.forget(id); cancelConversation(id) } }
     job?.join()
     forgetConversation(id)
   }
 
   suspend fun cancelAllBeforeDelete() {
     val jobs = synchronized(lock) {
-      (listOfNotNull(voiceJob) + turns.keys.mapNotNull { turns.visible(it)?.job }).also { cancelAll() }
+      (listOfNotNull(voiceJob) + turns.keys.mapNotNull { turns.visible(it)?.job }).also { turns.keys.forEach(turns::forget); cancelAll() }
     }
     jobs.forEach { it.join() }
     clearUnsent()
   }
 
   internal fun clearUnsent() = synchronized(lock) {
-    turns.newChats().filter { it.failed }.forEach { replies.open(it.key) }
+    turns.newChats().filter { it.failed }.forEach { chatOpened(it.key) }
     turns.clearUnsent()
     refresh()
   }
@@ -659,7 +678,7 @@ class AssistantRuntime @Inject constructor(
   internal fun forgetConversation(id: Long) {
     synchronized(lock) {
       turns.forget(id)
-      replies.open(id)
+      chatOpened(id)
       if (voiceKey == id && !voiceState.isBusy) voiceState = AssistantState.Idle
       refresh()
     }

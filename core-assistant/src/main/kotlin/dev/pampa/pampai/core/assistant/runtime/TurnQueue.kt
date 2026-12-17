@@ -26,10 +26,17 @@ internal class TurnQueue(private val newKey: () -> Long) {
     val newChat get() = key < 0 && request.isNewHistoryChat
     /** Vero da quando comincia la scrittura in Room: da lì «Ferma» e la X lasciano la domanda nella sua chat. */
     var saving = false
-    /** La domanda è in Room, o l'ha ancora il campo. Se no, un errore la mette fra le «Non inviate». */
+    /** La domanda è in Room, o l'ha ancora il campo. Torna falso se la sua versione si butta senza risposta. */
     var kept = false
     /** «Rigenera» non ha un testo da restituire: la domanda è già in Room. */
     val returnable get() = request.surface == Surface.APP && request.anchor !is Anchor.Regenerate
+    /**
+     * La regola di chi si chiude: conta dov'è la domanda, non se qualcuno ha toccato «Ferma». Se non è in Room e nessuno l'ha
+     * ripresa, è una «Non inviata». Fanno eccezione quelle fermate prima di cominciare a scriverle: il campo le ha già
+     * riprese, o «Ferma tutto» le ha scartate.
+     */
+    val lost get() = !kept && !discarded && returnable && (saving || state is AssistantState.Failed) &&
+      (newChat || request.conversationId != null)
     val preview = request.question.take(80).replace('\n', ' ').trim()
     // L'ascolto non occupa posti. Dopo la trascrizione la domanda dell'app è un turno della sua chat.
     val reserved = request.surface == Surface.SESSION
@@ -52,7 +59,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
   private val unsent = linkedMapOf<Long, Turn>()
 
   fun newChats(): List<NewChat> = (unsent.values.asSequence() + running.values + waiting)
-    .filter { it.newChat && !it.stopped && !it.discarded }
+    .filter { it.newChat && (it.token in unsent || !it.stopped && !it.discarded) }
     .distinctBy { it.key }.sortedByDescending { it.token }
     .map { NewChat(it.key, it.preview, it.token in unsent, it.creatingId, it.token in running) }.toList()
 
@@ -108,6 +115,8 @@ internal class TurnQueue(private val newKey: () -> Long) {
   fun take(): QueuedRequest? = running.values.firstOrNull { !it.taken && !it.stopped }
     ?.also { it.taken = true }?.queued
 
+  /** Anche fermato, finché il posto non si chiude. */
+  fun open(token: Long): Turn? = running[token]
   fun active(token: Long): Turn? = running[token]?.takeUnless { it.stopped }
   fun visible(key: Long): Turn? = running.values.firstOrNull { it.key == key }
     ?: unsent.values.firstOrNull { it.key == key } ?: finished[key]
@@ -136,8 +145,7 @@ internal class TurnQueue(private val newKey: () -> Long) {
     running.remove(turn.token)
     turn.job = null
     turn.confirmation = null
-    if (turn.state is AssistantState.Failed && !turn.kept && !turn.discarded && turn.returnable &&
-      (turn.newChat || turn.request.conversationId != null)) {
+    if (turn.lost) {
       turn.creatingId = null
       unsent[turn.token] = turn
       // La prima di una chat nuova non è partita. Le successive restano insieme, senza sovrascrivere la bozza.
@@ -170,6 +178,8 @@ internal class TurnQueue(private val newKey: () -> Long) {
     if (clearQueue) clearWaiting(key)
     reset(key)
     val turn = running.values.firstOrNull { it.key == key } ?: return null
+    // L'errore è già a schermo: non c'è più niente da fermare, e il posto si chiude da solo.
+    if (turn.state is AssistantState.Failed) return null
     turn.stopped = true
     if (turn.newChat && !turn.saving) turn.discarded = true
     turn.confirmation = null

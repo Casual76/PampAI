@@ -8,6 +8,8 @@ import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
+import kotlinx.coroutines.launch
+import androidx.room.withTransaction
 import kotlinx.coroutines.withContext
 import org.robolectric.Robolectric
 import org.robolectric.Shadows.shadowOf
@@ -77,8 +79,15 @@ class ParallelRuntimeTest {
     every { speaking } returns MutableStateFlow(false)
   }
   private val budgets = mockk<RuntimeBudgetCoordinator>(relaxed = true)
+  /** Vero: Android rifiuta il servizio in primo piano. */
+  private var refuseService = false
   private val runtime = AssistantRuntime(
-    context = context,
+    context = object : android.content.ContextWrapper(context) {
+      override fun startForegroundService(service: Intent): android.content.ComponentName? {
+        check(!refuseService) { "servizio rifiutato" }
+        return super.startForegroundService(service)
+      }
+    },
     settingsStore = mockk(relaxed = true) { every { settings } returns flowOf(AiSettings(speakReplies = true)) },
     modelSelection = selection,
     keyStore = mockk(relaxed = true),
@@ -655,6 +664,206 @@ class ParallelRuntimeTest {
       assertEquals(MessageStatus.CANCELLED, messages.last().status)
       assertNull(runtime.recoverUnsent(id))
     }
+  }
+
+  @Test fun stopWhileSavingReturnsEdit() = stoppedEdit("salva")
+  @Test fun stopWhileThinkingReturnsEdit() = stoppedEdit("pensa")
+  @Test fun stopAfterTextKeepsEdit() = stoppedEdit("scrive")
+
+  /** Una versione fermata prima della prima parola si butta: il testo corretto torna al campo. Con del testo resta nella chat. */
+  private fun stoppedEdit(moment: String) {
+    val search = mockk<PampaiSearchEngine>(relaxed = true)
+    withEngine(search) { h ->
+      val id = h.savedChat()
+      val asked = h.conversations.observeMessages(id).first().first()
+      val reached = CompletableDeferred<Unit>()
+      val release = CompletableDeferred<Unit>()
+      if (moment == "salva") coEvery { search.indexMessage(any()) } coAnswers { reached.complete(Unit); release.await() }
+      h.streamFlow = {
+        kotlinx.coroutines.flow.flow {
+          while (moment == "scrive") {
+            emit(HistoryHarness.text("Comincio a rispondere. "))
+            delay(20)
+          }
+          reached.complete(Unit)
+          awaitCancellation()
+        }
+      }
+      runtime.selectConversation(id)
+      runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(asked.id), forceWebSearch = true))
+      val run = async { h.serve() }
+      if (moment == "scrive") withTimeout(5_000) { runtime.state.first { it is AssistantState.Answering } }
+      else withTimeout(5_000) { reached.await() }
+      assertTrue(runtime.takeWaiting().isEmpty())
+      runtime.cancel()
+      release.complete(Unit)
+      assertTrue(withTimeout(5_000) { run.await() }.cancelled)
+      val back = runtime.recoverUnsent(id)?.request
+      if (moment == "scrive") {
+        assertNull(back)
+        assertEquals("Prima corretta", h.texts(id).first())
+      } else {
+        assertEquals("Prima corretta", back?.question)
+        assertEquals(Anchor.Edit(asked.id), back?.anchor)
+        assertTrue(back?.forceWebSearch == true)
+        assertEquals(listOf("Prima", "Fatto"), h.texts(id))
+      }
+      assertNull(runtime.recoverUnsent(id))
+    }
+  }
+
+  @Test fun stopThenFailedWriteInSavedChat() = stopThenFailedWrite(true)
+  @Test fun stopThenFailedWriteInNewChat() = stopThenFailedWrite(false)
+
+  /** Room occupata, «Ferma», poi la scrittura non riesce: la domanda non è da nessuna parte, quindi è «Non inviata». */
+  private fun stopThenFailedWrite(saved: Boolean) = withEngine { h ->
+    val old = if (saved) h.savedChat() else null
+    h.db.openHelper.writableDatabase.execSQL(
+      "CREATE TEMP TRIGGER guasto BEFORE INSERT ON messages BEGIN SELECT RAISE(ABORT, 'disco di prova'); END")
+    val release = CompletableDeferred<Unit>()
+    coEvery { selection.bindConversation(any(), any(), any()) } coAnswers {
+      val busy = CompletableDeferred<Unit>()
+      runtime.scope.launch { h.db.withTransaction { busy.complete(Unit); release.await() } }
+      busy.await()
+    }
+    runtime.selectConversation(old)
+    val policy = ModelPolicy(ExactModel(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, "chat-finto"), null)
+    runtime.submit(AssistantRequest(old, "domanda", AskMode.TEXT, listOf(photo), modelPolicy = policy))
+    val key = checkNotNull(runtime.liveTrack.value.pageKey)
+    val run = async { h.serve() }
+    withTimeout(5_000) { runtime.liveTrack.first { it.starting == null } }
+    assertTrue(runtime.takeWaiting().isEmpty())
+    runtime.cancel()
+    release.complete(Unit)
+    withTimeout(5_000) { run.await() }
+    assertEquals(if (saved) emptyList() else listOf(NewChat(key, "domanda", failed = true)), runtime.liveTrack.value.newChats)
+    val back = runtime.recoverUnsent(key)?.request
+    assertEquals("domanda", back?.question)
+    assertEquals(listOf(photo), back?.attachments)
+    assertEquals(AssistantState.Idle, if (saved) runtime.state.value else AssistantState.Idle)
+    if (old != null) assertEquals(listOf("Prima", "Fatto"), h.texts(old)) else assertNull(h.conversations.latest())
+  }
+
+  @Test fun stopKeepsShownFailureInSavedChat() = stopAfterFailure(9)
+  @Test fun stopKeepsShownFailureInNewChat() = stopAfterFailure(null)
+
+  /** L'errore è già a schermo ma il posto non è ancora chiuso: «Ferma» riprende la coda e non copre l'errore. */
+  private fun stopAfterFailure(id: Long?) {
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "prima", AskMode.TEXT))
+    runtime.submit(AssistantRequest(id, "dopo", AskMode.TEXT))
+    val key = checkNotNull(runtime.liveTrack.value.pageKey)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    assertTrue(runtime.attach(turn.token, job))
+    val failure = AssistantState.Failed("prima", FailureKind.NETWORK, null, null, null)
+    runtime.publish(turn.token, failure)
+    assertEquals(listOf("dopo"), runtime.takeWaiting().map { it.request.question })
+    runtime.cancel()
+    runtime.detach(job)
+    val back = runtime.recoverUnsent(key)
+    assertEquals("prima", back?.request?.question)
+    assertEquals(failure, back?.failure)
+    assertNull(runtime.takePendingRequest())
+  }
+
+  /** Chi recupera la domanda mentre il runtime aggiorna la traccia non gli fa riscrivere lo stato di prima. */
+  @Test fun recoveryLeavesNoOldState() = runBlocking {
+    runtime.selectConversation(9)
+    runtime.submit(AssistantRequest(9, "domanda", AskMode.TEXT))
+    val (turn, job) = next(9)
+    var back: QueuedRequest? = null
+    val page = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+      runtime.liveTrack.collect { if (it.unsent) back = runtime.recoverUnsent(9) ?: back }
+    }
+    runtime.publish(turn.token, AssistantState.Failed("domanda", FailureKind.NETWORK, null, null, null))
+    runtime.detach(job)
+    page.cancel()
+    assertEquals("domanda", back?.request?.question)
+    assertEquals(AssistantState.Idle, runtime.liveTrack.value.live)
+    assertEquals(AssistantState.Idle, runtime.state.value)
+    assertEquals(AskMode.TEXT, runtime.lastMode.value)
+  }
+
+  /** Chi vede l'id nuovo della chat sa già di quale pagina è. */
+  @Test fun newIdArrivesAfterItsTrack() = runBlocking {
+    runtime.submit(AssistantRequest(null, "prima", AskMode.TEXT))
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val known = mutableListOf<Long?>()
+    val page = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+      runtime.activeConversationId.collect { if (it != null) known += runtime.liveTrack.value.app }
+    }
+    runtime.setActiveConversation(44, Surface.APP, turn.token)
+    page.cancel()
+    assertEquals(listOf<Long?>(44), known)
+  }
+
+  /** Android rifiuta il servizio: il campo tiene la domanda, e non ne torna una seconda copia. */
+  @Test fun refusedServiceLeavesOneCopy() {
+    runtime.selectConversation(9)
+    refuseService = true
+    assertFalse(runtime.submitIfCurrent(AssistantRequest(9, "domanda", AskMode.TEXT), runtime.requestGeneration))
+    assertEquals(0, runtime.runningCount.value)
+    assertNull(runtime.recoverUnsent(9))
+    assertFalse(runtime.liveTrack.value.unsent)
+  }
+
+  /** Un errore fuori dal turno dopo il salvataggio non dice «non partita»: la domanda è nella chat. */
+  @Test fun errorAfterSaveIsNotUnsent() {
+    runtime.selectConversation(9)
+    runtime.submit(AssistantRequest(9, "domanda", AskMode.TEXT))
+    val (turn, job) = next(9)
+    runtime.preparingConversation(9, turn.token)
+    runtime.questionSaved(turn.token)
+    assertFalse(runtime.failUnsaved(turn.token))
+    assertTrue(runtime.state.value.isBusy)
+    runtime.detach(job)
+    assertNull(runtime.recoverUnsent(9))
+  }
+
+  @Test fun deletedChatClearsItsNotification() = runBlocking {
+    runtime.cancelBeforeDelete(9)
+    verify(exactly = 1) { notifications.cancelResult(9) }
+    verify(exactly = 0) { notifications.cancelResult(8) }
+  }
+
+  /** «Elimina tutte»: spariscono le notifiche delle chat salvate e quelle delle domande mai partite. */
+  @Test fun deleteAllClearsNotifications() = withEngine { h ->
+    val ids = List(2) { h.savedChat() }
+    runtime.selectConversation(null)
+    runtime.submit(AssistantRequest(null, "prova", AskMode.TEXT))
+    val key = checkNotNull(runtime.liveTrack.value.pageKey)
+    runtime.selectConversation(ids.first())
+    every { selection.accepts(any(), any()) } returns false
+    coEvery { budgets.foreground<Unit>(any(), "preflight", any()) } throws IllegalStateException("guasto di prova")
+    h.serve()
+    io.mockk.clearMocks(notifications, answers = false)
+    h.engine.settingChanges.cleanup.deleteAll()
+    (ids + key).forEach { verify(atLeast = 1) { notifications.cancelResult(it) } }
+  }
+
+  /** Cancellare la chat mentre Aria pensa a una modifica: il testo non torna nel campo di una chat che non c'è più. */
+  @Test fun deletedChatDropsStoppedEdit() = deletedWhileEditing(all = false)
+  @Test fun deleteAllDropsStoppedEdit() = deletedWhileEditing(all = true)
+
+  private fun deletedWhileEditing(all: Boolean) = withEngine { h ->
+    val id = h.savedChat()
+    val asked = h.conversations.observeMessages(id).first().first()
+    val thinking = CompletableDeferred<Unit>()
+    h.streamFlow = { kotlinx.coroutines.flow.flow { thinking.complete(Unit); awaitCancellation() } }
+    runtime.selectConversation(id)
+    runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(asked.id)))
+    val run = async { h.serve() }
+    withTimeout(5_000) { thinking.await() }
+    var back: QueuedRequest? = null
+    val page = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
+      runtime.liveTrack.collect { if (it.unsent) back = runtime.recoverUnsent(id) ?: back }
+    }
+    withTimeout(5_000) { if (all) runtime.cancelAllBeforeDelete() else runtime.cancelBeforeDelete(id) }
+    run.await()
+    page.cancel()
+    assertNull(back)
+    assertNull(runtime.recoverUnsent(id))
   }
 
   /** La pagina torna nel campo solo con quello che non è in Room, anche se «Ferma» arriva un attimo prima della scrittura. */

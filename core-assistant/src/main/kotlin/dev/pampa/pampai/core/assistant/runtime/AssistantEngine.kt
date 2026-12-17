@@ -471,7 +471,7 @@ class AssistantEngine @Inject constructor(
     try {
       answerTurn(run, token, this)
     } catch (e: CancellationException) {
-      onAnswerCancelled(run, e)
+      onAnswerCancelled(run, token, e)
     } catch (e: AssistantFailure) {
       onAnswerFailure(run, e)
     } catch (e: Throwable) {
@@ -1305,7 +1305,7 @@ class AssistantEngine @Inject constructor(
    * Il ramo di [answer] per una [CancellationException]: la privacy del turno invalidata, un servizio non ammesso dal
    * budget o un errore di chi osserva, oppure la domanda fermata (dall'utente o dal service che chiude).
    */
-  private suspend fun onAnswerCancelled(run: AnswerRun, e: CancellationException): ExecutionResult {
+  private suspend fun onAnswerCancelled(run: AnswerRun, token: Long, e: CancellationException): ExecutionResult {
     val live = run.live
     val registry = run.registry
     if (e is dev.pampa.pampai.core.assistant.research.TurnPrivacyInvalidated) {
@@ -1345,7 +1345,7 @@ class AssistantEngine @Inject constructor(
           if (closeCancelledTurn(conversations, started, run.anchor !is Anchor.Continue, partial,
               run.now, System.currentTimeMillis(), run.traced?.traces.orEmpty().filter { SourceBridgePolicy.actionFor(it.name, registry.find(it.name)?.isAction == true) }, run.imageInterpretations.toList())) {
             if (!fencedCancel && !run.locked) keepCached(started, run.used, run.sessionGeneration)
-          }
+          } else runtime.questionSaved(token, saved = false)
         }.onFailure { Log.w(TAG, "chiusura della domanda fermata non riuscita", it) }
       }
     }

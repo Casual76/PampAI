@@ -105,6 +105,9 @@ internal class HistoryHarness(
   @Volatile var titleHandler: suspend () -> String = { "Titolo di prova" }
   @Volatile var streamHandler: suspend (ChatRequest) -> List<ChatDelta> = { listOf(text("Risposta di prova."), finish()) }
 
+  /** Al posto di [streamHandler], per fermare la risposta a metà. */
+  @Volatile var streamFlow: ((ChatRequest) -> kotlinx.coroutines.flow.Flow<ChatDelta>)? = null
+
   /** Il riassunto finto ripete tutto quello che riceve: se un ricordo ci entrasse, si vedrebbe. */
   @Volatile var summaryHandler: (ChatRequest) -> String = { req -> "Riassunto finto. " + req.messages.joinToString(" ") { (it as? Message.User)?.text.orEmpty() }.takeLast(1_500) }
   @Volatile var pampai = PampaiSettings(quickCommands = false)
@@ -151,7 +154,7 @@ internal class HistoryHarness(
     every { provider.stream(any()) } answers {
       val req = firstArg<ChatRequest>()
       streamRequests += req
-      flow { streamHandler(req).forEach { emit(it) } }
+      streamFlow?.invoke(req) ?: flow { streamHandler(req).forEach { emit(it) } }
     }
     val ready = ReadyProvider(provider, chatModel, null, "router-finto", chatModel, catalogue)
     val factory = mockk<ProviderFactory>()
