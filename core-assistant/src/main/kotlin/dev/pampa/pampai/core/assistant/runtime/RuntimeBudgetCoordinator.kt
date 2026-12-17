@@ -388,7 +388,7 @@ class RuntimeBudgetCoordinator private constructor(
         ledger.settle(attemptId, ObservedSettlement(attemptId, settlement.certainty.name, tokens, null, settlement.errorType))
         if (!first) return@withTransaction
         photoDelay(settlement)?.let { (millis, reason) -> ledger.cooldown(quotaKey, now + millis.coerceAtMost(Long.MAX_VALUE - now), reason) }
-        if (settlement.certainty != ProviderDispatchCertainty.NOT_DISPATCHED) db.usageEvents().insert(photo.usage(settlement, now - startedAt))
+        if (settlement.certainty != ProviderDispatchCertainty.NOT_DISPATCHED) db.usageEvents().insert(photo.usage(settlement, (now - startedAt).coerceAtLeast(0)))
       }
     }
   }
