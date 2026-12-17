@@ -128,7 +128,7 @@ Ho corretto solo dove si perdeva qualcosa che si vede o si paga. Le tre correzio
 | Punto | Se la scrittura fallisce | Esito |
 |---|---|---|
 | **Correzioni per Notes** | Notes riceveva `failed` al posto della correzione, o dell'errore vero del servizio. Adesso si perde solo la riga dei consumi, quindi quella spesa manca anche dal totale che Notes legge | **corretto qui** · `correctionSurvivesUnwrittenUsage` |
-| **Chat, salvataggio finale** | La risposta spariva dallo schermo e dal disco. Adesso il testo resta sotto «Qualcosa è andato storto» e, se Room scrive ancora, nel turno fallito | **corretto qui** · `unsavedChatAnswerStaysReadable` |
+| **Chat, salvataggio finale** | La risposta spariva dallo schermo e dal disco. Adesso il testo resta, con sotto «Qualcosa è andato storto», e se Room scrive ancora si salva nel turno fallito | **corretto qui** · `unsavedChatAnswerStaysReadable` |
 | **Chat, testo a metà** (ogni 300 ms) | L'errore fermava la risposta mentre arrivava. Adesso si va avanti e la risposta si salva intera | **corretto qui** · `unwrittenPartialDoesNotStopAnswer` |
 | **Riassunto** della chat | Si salva insieme alla risposta, quindi vale la riga del salvataggio finale. Il riassunto si rifà alla domanda dopo | **corretto qui**, con la chat |
 | **Trascrizione lunga** | Il processo tiene il pezzo e ripete la scrittura, mai l'invio. Se PampAI muore prima, il pezzo è `incerto` e decide l'utente | regge · `paidPieceSurvivesUnwrittenSave`, nuova |
@@ -147,7 +147,7 @@ Ho corretto solo dove si perdeva qualcosa che si vede o si paga. Le tre correzio
 quella scrittura a ricontrollare il permesso sui dati. Mostrarli lo stesso cambierebbe una regola di riservatezza: non l'ho toccata, va
 decisa a parte.
 
-**Cosa cambia per chi usa l'app:** solo con il disco che non scrive. La frase d'errore è la stessa di prima, con sopra il testo arrivato.
+**Cosa cambia per chi usa l'app:** solo con il disco che non scrive. La frase d'errore è la stessa di prima; in più, sopra, c'è il testo arrivato.
 
 ## Cosa c'è
 
