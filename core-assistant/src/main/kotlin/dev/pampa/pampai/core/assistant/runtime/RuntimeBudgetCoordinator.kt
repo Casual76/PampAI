@@ -548,7 +548,7 @@ class RuntimeBudgetCoordinator private constructor(
       val rateLimited = settlement.httpStatus == 429
       if (observedDelay != null || rateLimited) {
         // Unknown reset: local bounded jitter, clearly labelled, never presented as provider reset.
-        val delay = observedDelay?.times(1000)?.coerceAtMost((Long.MAX_VALUE - now).toDouble())?.toLong()
+        val delay = observedDelay?.times(1000)?.coerceAtMost(MAX_WAIT_MILLIS)?.toLong()
           ?: kotlin.random.Random.nextLong(30_000, 60_001)
         ledger.cooldown(quota(settlement.attempt.dispatch.provider), Math.addExact(now, delay),
           if (observedDelay != null) "OBSERVED_RETRY_ELIGIBILITY" else "LOCAL_BACKOFF_UNKNOWN_RESET")
@@ -567,5 +567,8 @@ class RuntimeBudgetCoordinator private constructor(
   internal companion object {
     /** Il no per un limite globale salvato nel Profilo. */
     const val PHOTO_PROFILE_CAP = "PROFILE_CAP"
+
+    /** La piu' lunga attesa creduta dopo un limite del servizio: nessuna schermata la puo' togliere. */
+    const val MAX_WAIT_MILLIS = 24 * 3_600_000.0
   }
 }

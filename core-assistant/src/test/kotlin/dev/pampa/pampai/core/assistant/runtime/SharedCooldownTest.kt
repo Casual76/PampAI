@@ -47,6 +47,27 @@ class SharedCooldownTest {
 
   @Test fun secondRoundWaitsThenRetries() = exercise(failover = false, remaining = 1)
 
+  /** F12.pampai.27a (C7): un'attesa assurda chiesta dal servizio non ferma le chat per sempre. Le altre non cambiano. */
+  @Test fun chatWaitLastsOneDayAtMost() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    val now = System.currentTimeMillis()
+    val day = 24 * 3_600_000L
+    try {
+      for ((asked, expected) in listOf("120" to 120_000L, "86400" to day, "86401" to day, "999999999999" to day)) {
+        TinyHttpServer().use { server ->
+          server.handle("/chat/completions") { _, response -> response.reply(429, "{}", mapOf("Retry-After" to asked)) }
+          val ledger = BudgetLedger(db)
+          val client = ready(server, ProviderId.GROQ).provider
+          val request = ChatRequest("prova:free", listOf(Message.User("prova")), maxOutputTokens = 40)
+          db.openHelper.writableDatabase.execSQL("DELETE FROM aria_cooldowns")
+          assertTrue(runCatching { RuntimeBudgetCoordinator(ledger, db) { now }.foreground(null) { client.complete(request) } }.isFailure)
+          assertEquals(asked, now + expected, ledger.quotaEligibility("GROQ/configured-account"))
+        }
+      }
+    } finally { db.close() }
+  }
+
   @Test fun imageHelperInheritsChatLimitOnly() = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
