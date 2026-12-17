@@ -92,6 +92,29 @@ class SharedCooldownTest {
     } finally { db.close() }
   }
 
+  /** La pulizia finale non prende mai il posto di quello che e' successo: ne' di una risposta, ne' di un annullamento, ne' di un errore. */
+  @Test fun failedCleanupKeepsChatOutcome() = runBlocking {
+    val context: Context = ApplicationProvider.getApplicationContext()
+    val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
+    try {
+      val budgets = RuntimeBudgetCoordinator(BudgetLedger(db), db)
+      db.openHelper.writableDatabase.execSQL(
+        "CREATE TRIGGER guasto BEFORE DELETE ON aria_foreground BEGIN SELECT RAISE(ABORT, 'guasto finto'); END")
+      assertEquals("risposta", budgets.foreground(null) { "risposta" })
+
+      val started = CompletableDeferred<Unit>()
+      var seen: Throwable? = null
+      val job = launch(Dispatchers.IO) {
+        try { budgets.foreground(null) { started.complete(Unit); awaitCancellation() } } catch (t: Throwable) { seen = t; throw t }
+      }
+      started.await()
+      job.cancelAndJoin()
+      assertTrue("$seen", job.isCancelled && seen is CancellationException)
+
+      assertEquals("errore vero", runCatching { budgets.foreground(null) { error("errore vero") } }.exceptionOrNull()?.message)
+    } finally { db.close() }
+  }
+
   @Test fun imageHelperInheritsChatLimitOnly() = runBlocking {
     val context: Context = ApplicationProvider.getApplicationContext()
     val db = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()

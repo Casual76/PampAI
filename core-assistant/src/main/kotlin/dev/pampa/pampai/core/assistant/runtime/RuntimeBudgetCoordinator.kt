@@ -149,7 +149,10 @@ class RuntimeBudgetCoordinator private constructor(
       stop.value = RuntimeBudgetStop(id, "OBSERVER_STORAGE_FAILURE", true)
       throw e
     } finally {
-      withContext(NonCancellable) { lock.withLock { ledger.setForeground(id, false); active.remove(id) } }
+      // Un errore qui non prende il posto di una risposta riuscita, e nemmeno di un annullamento.
+      withContext(NonCancellable) {
+        lock.withLock { active.remove(id); try { ledger.setForeground(id, false) } catch (_: Exception) { } }
+      }
     }
   }
 
