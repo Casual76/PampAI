@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
+import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.durable.*
@@ -12,6 +14,7 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.toList
 import kotlinx.serialization.json.JsonObjectBuilder
 import org.junit.After
@@ -157,6 +160,61 @@ class ArrivedAnswerTest {
   @Test fun imageDescriptionSurvivesUnwrittenUsage() = runBlocking {
     breakRoom("INSERT ON usage_events")
     UsageRepository(db.usageEvents()).recordVision(ProviderId.GROQ, "prova", null, 1, null, null)
+  }
+
+  private fun harness(block: suspend (HistoryHarness) -> Unit) = runBlocking {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    try { block(HistoryHarness(context, db, scope)) } finally { scope.cancel() }
+  }
+
+  /** La risposta della chat e' arrivata e il salvataggio finale non riesce: il testo resta a schermo, e nel turno se si puo'. */
+  @Test fun unsavedChatAnswerStaysReadable() = harness { h ->
+    for (where in listOf("UPDATE ON messages WHEN NEW.status = 'DONE'", "INSERT ON runs WHEN NEW.outcome = 'ok'", "INSERT ON exchange_records")) {
+      val chat = h.newChat()
+      breakRoom(where)
+      val result = h.ask(chat, "domanda di prova")
+      repair()
+      h.settle()
+      assertEquals(where, FailureKind.UNKNOWN, result.failure)
+      assertEquals(where, "Risposta di prova.", (h.published.last() as AssistantState.Failed).partial)
+      val saved = db.messages().listByConversation(chat).last()
+      assertEquals(where, "FAILED" to "Risposta di prova.", saved.status to saved.text)
+    }
+    // Neanche la chiusura si scrive: il testo si legge lo stesso.
+    val chat = h.newChat()
+    breakRoom("UPDATE ON messages WHEN NEW.status IN ('DONE', 'FAILED')")
+    h.ask(chat, "domanda di prova")
+    repair()
+    assertEquals("Risposta di prova.", (h.published.last() as AssistantState.Failed).partial)
+  }
+
+  /** Un turno coi dati del profilo non si mostra senza il salvataggio: la sua regola di riservatezza non cambia. */
+  @Test fun unsavedPrivateAnswerStaysHidden() = harness { h ->
+    val item = RetrievedProfile(ProfileItem("p-priv", "cv.grades", "8", "OBSERVATION", "job-1", 1_000L), emptyList(), emptyList())
+    h.turnPrivacy = { q -> h.publicTurn(q, profile = listOf(item), block = "dato privato di prova") }
+    val chat = h.newChat()
+    breakRoom("UPDATE ON messages WHEN NEW.status = 'DONE'")
+    h.ask(chat, "domanda di prova")
+    repair()
+    assertNull((h.published.last() as AssistantState.Failed).partial)
+    assertTrue(db.messages().listByConversation(chat).last().text.isNullOrEmpty())
+  }
+
+  /** Il testo a meta' si salva per comodita': se non si scrive, la risposta va avanti e si salva intera. */
+  @Test fun unwrittenPartialDoesNotStopAnswer() = harness { h ->
+    val chat = h.newChat()
+    h.streamFlow = { flow {
+      emit(HistoryHarness.text("Prima parte, "))
+      delay(900)
+      emit(HistoryHarness.text("seconda parte."))
+      delay(900)
+      emit(HistoryHarness.finish())
+    } }
+    breakRoom("UPDATE ON messages WHEN NEW.status = 'STREAMING'")
+    val result = h.ask(chat, "domanda di prova")
+    repair()
+    assertEquals("Prima parte, seconda parte.", result.answer)
+    assertEquals("DONE" to "Prima parte, seconda parte.", db.messages().listByConversation(chat).last().let { it.status to it.text })
   }
 
   /** Il consumo di una chat si scrive a parte: se non si scrive, la risposta c'e' e PampAI non si chiude. */
