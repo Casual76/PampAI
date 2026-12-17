@@ -565,8 +565,9 @@ Questa sezione descrive il codice dopo la revisione in `revisioni/F6d-verifica-p
   foto, fotocamera, scanner) si riconosce perché passa da `startActivityForResult`. Un permesso chiesto da Aria si riconosce da
   `pendingPermissionId`. I dialoghi dei permessi e il pop-up di norma lasciano PampAI visibile, quindi `onStop` non arriva.
 - **La riga.** `AlertsOffer` la tiene in memoria e la mostra solo con gli avvisi spenti, «Notifiche delle risposte» accesa e
-  nessuna risposta già data. Si conta dopo 600 ms con la pagina davanti e la metà della riga sopra il campo. Vista, resta fino alla
-  prossima uscita con una risposta in corso. Poi può tornare una volta sola.
+  nessuna risposta già data. Si conta dopo 600 ms con la pagina davanti e la metà della riga sopra il campo. Sta sempre in
+  fondo all'ultimo turno della chat aperta. Vista, finisce alla prossima uscita da PampAI, qualunque sia. Può tornare una volta sola, alla
+  prossima uscita con una risposta in corso.
 - **«Sì» e «Consenti».** Aprono il dialogo di Android. «Già negato» non si riconosce più dal tempo. Si confronta
   `shouldShowRequestPermissionRationale` prima e dopo: se cambia è un rifiuto vero, il primo o il secondo, e si salva. Se è falso
   prima e dopo non c'è stato né un sì né un rifiuto, e si aprono le impostazioni delle notifiche di PampAI. Se è vero prima e dopo, il
@@ -577,7 +578,7 @@ Questa sezione descrive il codice dopo la revisione in `revisioni/F6d-verifica-p
   notifiche si accendono dalle impostazioni e si va subito a Home. Non serve più ricordare se si sono «appena accese».
 - **Il suono.** Le risposte e gli errori («Aria si è fermata», «La domanda non è partita») stanno sul canale nuovo
   `aria_risposte`, di importanza normale. L'avanzamento resta su `aria`, basso e muto. I 20 secondi si contano da quando PampAI non è più
-  visibile, con `elapsedRealtime`. Dopo un suono le altre risposte restano mute per 30 secondi. Chi aveva spento «Aria» in Android trova spento anche il
+  visibile, con `elapsedRealtime`. Dopo un suono le altre risposte restano mute per 30 secondi, o finché non si torna in PampAI. Chi aveva spento «Aria» in Android trova spento anche il
   canale nuovo. Promemoria, conferme e trascrizioni non cambiano.
 - **Le impostazioni.** Lo stato si rilegge da Android a ogni ritorno. La riga e la proposta in chat guardano il canale delle
   risposte, o «Aria» finché quello nuovo non è nato.
@@ -595,23 +596,43 @@ Questa sezione descrive il codice dopo la revisione in `revisioni/F6d-verifica-p
 | R9 | Restano protette il canale spento, i dati non pronti, un foglio che ne apre un altro, la rotazione sotto il dialogo, la chat chiusa subito dopo il «No» e il secondo rifiuto. | `blockedRepliesChannelIsTold`, `unreadyDataDoesNothing`, `secondPickerDoesNotEither`, `rotationUnderDialogKeepsRefusal`, `noSurvivesClosingChat`, `secondRefusalIsRefusalToo`: cadono togliendo la protezione |
 
 **Tolto:** il legame fra riga e chat (`Row.page`, `opened()`, la raccolta nel ViewModel), la soglia di mezzo secondo, il flusso con lo
-stato del permesso, il valore di `refresh()` e il conto in `ChatRoute`. Con il legame è cambiata una cosa: la riga non finisce più
-cambiando chat. Segue l'utente fino alla prossima uscita, sempre come una volta sola. In cambio, dopo due uscite non c'è più
-nemmeno se la chat è rimasta la stessa.
+stato del permesso, il valore di `refresh()` e il conto in `ChatRoute`. La riga non finisce più cambiando chat: segue l'utente fino
+alla prossima uscita, sempre come una volta sola.
 
 **Restano così:** R5, la seconda richiesta di permesso che Android rifiuta mentre ce n'è già una aperta (succedeva già col microfono), e
 R6, Home premuto dal selettore dei file, che non conta come uscita.
 
+### Dopo la seconda verifica
+
+Rilievi in `revisioni/F6d-verifica-permesso2-opus.md`.
+
+| Punto | Correzione | Prove che cadono sul codice di prima |
+| --- | --- | --- |
+| R1 | Tornando in PampAI finisce anche la pausa di 30 secondi fra due suoni. | `newExitAfterSoundSounds` |
+| R2 | La riga non ricorda più il turno: `turn-0` è uguale in ogni chat. Sta sempre in fondo all'ultimo. | `otherChatShowsItAtTheBottom` |
+| R3 | Ogni uscita vera chiude una riga già vista, anche se Aria non sta rispondendo. | `ignoredRowComesBackOnce` |
+| R5 | Le impostazioni aperte da «Sì» sono un foglio di PampAI, come la scelta dei file: andarci non spende la seconda volta. | `settingsTripIsNotLeaving` |
+
+**R4, prove vere.** `rotationUnderDialogKeepsRefusal` ricrea davvero la pagina e lo conta. `progressIsAlwaysMuted` guarda la notifica e non il
+canale. Nuove: `soundStartsAtTwentySeconds` (19,9 e 20,0 secondi, con il telefono che dorme), `updatedNotificationSoundsToo`,
+`popupNotStartedStaysSilent`, `rowAboveThePageDoesNotCount`, `pageBehindDoesNotCount`. `closeRepliesSoundOnce` ora prova anche 29,9 e 30,0
+secondi. Le nove protezioni scoperte dal critico sono state tolte di nuovo: ognuna fa cadere almeno una prova.
+
+Poiché la riga sta sempre in fondo, una domanda nuova se la porta dietro. Prima restava sotto il suo turno.
+
+**Restano così**, e si guardano con Alessio: «Aria» ridotto a icona a mano non rende mute le risposte; la riga si conta anche se la copre una foto a
+tutto schermo o il pop-up; una domanda nata nel pop-up e continuata in PampAI può far comparire la riga, ma la sua risposta resta muta.
+
 ### Prove
 
-Le 48 prove della prima versione sono diventate 69. Nella prima versione, con le funzioni svuotate ne cadevano 38 su 47, e altre 8
+Le 48 prove della prima versione sono diventate 77. Nella prima versione, con le funzioni svuotate ne cadevano 38 su 47, e altre 8
 togliendo i soli controlli. Due non sono mai cadute: `dialogOnTopDoesNot`, che fissa un comportamento di Android (con un dialogo sopra
 `onStop` non arriva), e `popupNeverAsks`, che controlla che il codice del pop-up non usi la richiesta.
 
 | Richiesta | Prove |
 | --- | --- |
 | Uscita con una risposta in corso e ritorno | `homeDuringReplyOffers`, `leavingWithoutPermissionOffers`, `rowAfterReturnWithFinishedReply`, `rowWhileStillAnswering` |
-| Senza risposte in corso | `homeWithoutRepliesDoesNot`, `onlyChatRepliesCountAsAnswering` |
+| Senza risposte in corso | `homeWithoutRepliesOnlyEndsRow`, `onlyChatRepliesCountAsAnswering` |
 | Permesso già dato, «Notifiche delle risposte» spenta | `permissionAlreadyGivenNeverOffers`, `repliesSwitchedOffNeverOffer`, `allowedOrSwitchedOffShowsNothing` |
 | Rotazione, dialoghi, foglio dei file | `rotationDoesNot`, `dialogOnTopDoesNot`, `permissionInProgressDoesNot`, `filePickerDoesNotThenHomeDoes` |
 | Schermo bloccato e pop-up | `lockedScreenHidesItUntilUnlock`, `popupNeverAsks` |
@@ -647,10 +668,10 @@ nuovo il ritorno immediato di quella di avanzamento, ed è quello che fa cadere 
 2. «Sì, avvisami», poi consenti: la riga sparisce e l'avanzamento compare nella tendina. Esci: arriva «Aria ha risposto».
 3. Da capo, ma nega nel dialogo. Esci e torna con un'altra risposta in corso: niente riga. In impostazioni c'è «Apri le impostazioni».
 4. Ruota, apri la scelta dei file e il pop-up mentre Aria risponde: la riga non compare.
-5. Ignora la riga: torna una volta alla prossima uscita, poi basta. Se risali in una chat lunga e non la vedi, non si consuma.
+5. Ignora la riga ed esci senza domande in corso: al ritorno non c'è più. Torna una volta, dopo un'uscita con Aria al lavoro, poi basta. Apri un'altra chat lunga: la riga è in fondo. Se risali in una chat lunga e non la vedi, non si consuma.
 6. Accendi e spegni le notifiche da Android: la riga «Notifiche» cambia al ritorno.
 7. La stessa riga in verticale, a schermo diviso e con il testo al massimo.
-8. Esci con una risposta che dura più di 20 secondi: si sente. Con una più breve no. Due risposte vicine: un suono solo.
+8. Dopo un suono apri PampAI, esci di nuovo e aspetta un'altra risposta per più di 20 secondi: si sente anche quella. Esci con una risposta che dura più di 20 secondi: si sente. Con una più breve no. Due risposte vicine: un suono solo.
 9. Nelle impostazioni di Android ci sono «Aria» e «Risposte di Aria». Spegni solo il secondo: la riga in PampAI lo dice.
 10. Chiudi il dialogo con Indietro, e poi ruota il tablet con il dialogo aperto: «Sì» e «Consenti» aprono sempre qualcosa.
 
@@ -676,6 +697,22 @@ tre volte su tre, e poi nella suite completa. Resta una prova che può scadere s
 di 11.529/20.000 e 28.949/60.000. In `src/main` la prima versione aggiungeva 406 righe e ne toglieva 14. Le correzioni al permesso ne aggiungono 78 e ne
 tolgono 84, il suono ne aggiunge 60 e ne toglie 16. Manifest, schema Room, `engine`, prompt e `strictToolExecution` non sono
 toccati. Niente è stato visto su un dispositivo.
+
+Dopo la seconda verifica: lotto `pampai-6d-g6-finale2` su `2eb85489`, 17 dicembre 2026, stesso comando. PASS in 327 s.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.683 | 0 | 0 | 0 |
+| feature-assistant | 117 | 911 | 0 | 0 | 0 |
+| app | 25 | 187 | 0 | 0 | 0 |
+| **Totale** | **331** | **2.781** | **0** | **0** | **0** |
+
+Lint, `assembleDebug` e guardia dex come prima: 0 errori, 42 avvisi, 11.529/20.000 e 28.949/60.000. In `src/main` 31 righe aggiunte e 32 tolte.
+
+**Prova instabile.** Anche in questo giro il primo lotto aveva una sola rossa, ancora `cropDialogCancelConfirmWorksInModalRoot`: in due lotti completi su
+quattro la foto da ritagliare non è pronta entro 10 secondi. Di solito è pronta in mezzo secondo. Ripetendo solo le classi vicine, otto volte
+con `AlertsOfferUiTest` e tre senza, è sempre passata, una volta in 8 secondi. La causa non è stata trovata. Né la prova né il ritaglio
+sono cambiati qui, e un'attesa troppo corta c'era già stata (`f75dca5`). Va guardata a parte.
 
 ## Correzioni giro 5
 
