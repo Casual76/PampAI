@@ -83,7 +83,7 @@ class MainActivity : ComponentActivity() {
 
   @Inject lateinit var alertsOffer: AlertsOffer
 
-  /** Fra onStart e onStop: va nel runtime appena l'avvio dei dati e' finito. */
+  /** Fra onResume e onPause: va nel runtime appena l'avvio dei dati e' finito. */
   private var visible = false
 
   /** La richiesta di permesso che il dialogo di sistema sta mostrando, per rispondere al tool giusto. */
@@ -221,27 +221,35 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    visible = true
-    syncForeground()
     permissions.attach(this, true)
   }
 
+  /** In pausa PampAI è già dietro: fra la pausa e l'arresto passa anche un secondo, e quello che finisce lì va detto. */
+  override fun onResume() {
+    super.onResume()
+    shown(true)
+  }
+
+  override fun onPause() {
+    shown(false)
+    super.onPause()
+  }
+
   override fun onStop() {
-    hidden()
+    permissions.attach(this, false)
     offerAlerts()
     super.onStop()
   }
 
   override fun onDestroy() {
-    hidden()
+    shown(false)
+    permissions.attach(this, false)
     super.onDestroy()
   }
 
-  /** Toglie solo questa Activity: la nuova può essere già partita ([dev.pampa.pampai.core.assistant.runtime.OnScreen]). */
-  private fun hidden() {
-    visible = false
+  private fun shown(now: Boolean) {
+    visible = now
     syncForeground()
-    permissions.attach(this, false)
   }
 
   /**

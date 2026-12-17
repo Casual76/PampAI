@@ -145,6 +145,15 @@ class LeavingAppTest {
     assertFalse(gate.handlerAttached)
   }
 
+  /** Già dalla pausa: quello che finisce prima dell'arresto deve avere il suo avviso. Ma non è ancora un'uscita. */
+  @Test fun pausedIsNoLongerInFront() {
+    controller.pause()
+    assertFalse(onScreen.any)
+    offers(0)
+    controller.resume()
+    assertTrue(onScreen.any)
+  }
+
   @Test fun returningIsInFrontAgain() {
     controller.pause().stop()
     assertFalse(onScreen.any)

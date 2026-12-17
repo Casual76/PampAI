@@ -168,16 +168,17 @@ class MemoryFixUiTest {
       if (rig.busy.value) waiting += dev.pampa.pampai.core.assistant.runtime.QueuedRequest(firstArg(), 1L)
       true
     }
-    every { rig.runtime.takeWaiting() } answers { waiting.toList().also { waiting.clear() } }
+    every { rig.runtime.unqueue(1L) } answers { waiting.removeAt(0) }
     rig.vm.viewModelScope.launch { rig.vm.send("Testo condiviso di prova: frequento la 4Z") }
     idle()
     assertEquals(1, rig.preflights.size)
     assertEquals("share", rig.preflights[0].source)
     assertEquals("share", waiting.single().request.source)
-    // «Ferma»: la coda torna nella bozza; poi la persona la rimanda.
-    rig.vm.cancel()
+    // La X: la domanda torna nel campo, e poi la persona la rimanda.
+    rig.vm.field = dev.pampa.pampai.feature.assistant.chat.ComposerState()
+    rig.vm.unqueue(dev.pampa.pampai.feature.assistant.chat.QueuedQuestion("Testo condiviso di prova: frequento la 4Z", token = 1L))
     rig.busy.value = false
-    val draft = rig.vm.draft.value
+    val draft = rig.vm.field?.text
     assertNotNull(draft)
     rig.vm.viewModelScope.launch { rig.vm.send(draft!!) }
     idle()

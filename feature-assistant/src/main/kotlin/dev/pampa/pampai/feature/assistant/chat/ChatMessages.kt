@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.FlowRow
@@ -93,6 +94,7 @@ import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.pampa.pampai.core.assistant.chat.AriaFailure
+import dev.pampa.pampai.core.assistant.chat.AriaFailures
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
 import dev.pampa.pampai.core.assistant.chat.Greetings
@@ -307,18 +309,57 @@ internal const val EMPTY_GREETING_TAG = "chat-empty-greeting"
 /** Un suggerimento della chat vuota. */
 internal const val SUGGESTION_TAG = "chat-suggestion"
 
+/** Cosa si legge sotto una domanda rimasta nella chat senza partire: cos'è successo, e il motivo se è fallita. */
+internal fun unsentLine(question: QueuedQuestion): String {
+  val edit = question.request?.anchor is dev.pampa.pampai.core.assistant.db.Anchor.Edit
+  if (question.ended is AssistantState.Cancelled) return if (edit) "Modifica fermata." else "Fermata."
+  val why = (question.ended as? AssistantState.Failed)?.let { " " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true) }
+  return (if (edit) "La modifica non è partita." else "Non è partita.") + why.orEmpty()
+}
+
 /**
  * Una domanda scritta mentre Aria lavorava, che aspetta il suo turno: la bolla della domanda, piu'
  * tenue, con sotto "In coda" e la X che la riporta nel campo. Parte da sola quando Aria finisce.
+ *
+ * F12.pampai.6d · Se non è partita ([QueuedQuestion.ended]) la stessa bolla resta lì, con il motivo, «Riprova» e la stessa X.
  */
 @Composable
 internal fun QueuedBubble(
   question: QueuedQuestion,
   onCancel: () -> Unit,
+  onRetry: () -> Unit = {},
   conversationId: Long? = question.conversationId,
   index: Int = 0,
 ) {
-  FluidQueuedBubble(
+  if (question.ended != null) FluidUserBubble(
+    text = question.text,
+    strings = AriaQuestion.Strings,
+    markdown = true,
+    collapse = AriaQuestion.Collapse,
+    shape = AriaQuestion.Shape,
+    colors = AriaQuestion.colors(),
+    messageKey = AriaQuestion.queuedKey(conversationId, index),
+    glass = AriaQuestion.Glass,
+    tail = AriaQuestion.Tail,
+    attachments = if (question.attachments.isEmpty()) null else ({
+      val count = question.attachments.size
+      Text(if (count == 1) "1 allegato" else "$count allegati", style = MaterialTheme.typography.labelSmall, color = AriaQuestion.colors().content)
+    }),
+    below = {
+      Column(horizontalAlignment = Alignment.End) {
+        Text(
+          unsentLine(question),
+          style = MaterialTheme.typography.bodySmall,
+          color = if (question.ended is AssistantState.Cancelled) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error,
+          textAlign = androidx.compose.ui.text.style.TextAlign.End,
+        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          FluidPillAction(Icons.Rounded.Refresh, "Riprova", onClick = onRetry)
+          FluidSmallAction(Icons.Rounded.Close, "Riporta nel campo", onCancel)
+        }
+      }
+    },
+  ) else FluidQueuedBubble(
     text = question.text,
     onCancel = onCancel,
     attachmentCount = question.attachments.size,

@@ -70,7 +70,7 @@ class WebPillVmTest {
     assertTrue(runBlocking { f.vm.send("Le ultime notizie inventate") })
     assertTrue("in coda, non partita", f.submitted.isEmpty())
     val queued = f.vm.state.value.queued.single()
-    assertTrue("la coda la porta con se'", queued.forceWebSearch && queued.asRequest().forceWebSearch)
+    assertTrue("la coda la porta con se'", queued.request?.forceWebSearch == true)
     assertFalse("il campo e' libero", f.vm.webSearchNext.value)
   }
 
@@ -79,6 +79,7 @@ class WebPillVmTest {
     f.runtimeState.value = working()
     f.vm.setWebSearchNext(true)
     assertTrue(runBlocking { f.vm.send("Una domanda in coda") })
+    f.vm.field = ComposerState()
     f.vm.unqueue(f.vm.state.value.queued.single())
     assertTrue("tolta dalla coda, la pillola torna", f.vm.webSearchNext.value)
   }

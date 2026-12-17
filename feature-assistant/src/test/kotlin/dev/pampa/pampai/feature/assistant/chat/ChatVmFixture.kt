@@ -135,8 +135,9 @@ internal class ChatVmFixture(
     }
     every { rt.unqueue(any()) } answers {
       val token = firstArg<Long>()
+      val item = track.value.queued.firstOrNull { it.token == token }
       track.value = track.value.copy(queued = track.value.queued.filterNot { it.token == token })
-      true
+      item
     }
     every { rt.resolveConfirmation(any(), any()) } answers { resolved += firstArg<Long>() to secondArg<Boolean>() }
   }

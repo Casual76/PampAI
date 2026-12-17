@@ -197,9 +197,9 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     text = if (text.isBlank()) url else text.trimEnd() + " " + url
   }
 
-  /** La domanda e' partita (o e' in coda): campo vuoto, nessuna correzione in corso. */
-  fun sent() {
-    text = ""
+  /** La domanda [submitted] e' partita (o e' in coda): nel campo resta solo quello scritto dopo l'invio, e nessuna correzione. */
+  fun sent(submitted: String = text) {
+    text = text.removePrefix(submitted).trimStart()
     editing = null
     source = SOURCE_APP
   }
@@ -724,7 +724,7 @@ internal fun Composer(
       try {
         val accepted = actions.onSend(query)
         if (accepted) { sentLive = liveAtSend; sentHold = true }
-        if (accepted && composer.text == submittedText) composer.sent()
+        if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
       } finally { preparingSend = false; preparation = null }
     }
   }

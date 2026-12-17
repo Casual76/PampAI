@@ -113,6 +113,12 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(id, text, mode, surface = surface))
   }
 
+  /** La X sulla prima bolla della chat [key], se è quella aperta. */
+  private fun takeBack(key: Long): AssistantRequest? = runtime.liveTrack.value.takeIf { it.pageKey == key }
+    ?.unsent?.firstOrNull()?.let { runtime.unqueue(it.token)?.request }
+
+  private val unsent get() = runtime.liveTrack.value.unsent.map { it.request.question }
+
   private fun next(id: Long): Pair<QueuedRequest, Job> {
     val queued = checkNotNull(runtime.takePendingRequest()) { "attesa chat $id" }
     assertEquals(id, queued.request.conversationId)
@@ -336,10 +342,10 @@ class ParallelRuntimeTest {
     val ticket = runtime.liveTrack.value.queued.first().token
     send(2)
     assertTrue(runtime.liveTrack.value.queued.isEmpty())
-    assertFalse(runtime.unqueue(ticket))
+    assertNull(runtime.unqueue(ticket))
     runtime.selectConversation(1)
-    assertTrue(runtime.unqueue(ticket))
-    assertFalse(runtime.unqueue(ticket))
+    assertEquals("da rivedere", runtime.unqueue(ticket)?.request?.question)
+    assertNull(runtime.unqueue(ticket))
     assertEquals("da inviare", runtime.liveTrack.value.queued.single().request.question)
     runtime.detach(first.second)
     next(2)
@@ -380,12 +386,13 @@ class ParallelRuntimeTest {
     assertTrue(runtime.liveTrack.value.queued.single().token != token)
     runtime.selectConversation(second)
     assertEquals(token, runtime.liveTrack.value.queued.single().token)
+    // «Ferma tutto» non butta le domande mai salvate: ognuna resta nella sua chat.
     runtime.cancelAll()
     runtime.detach(job)
-    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertEquals(setOf(first, second), runtime.liveTrack.value.newChats.filter { it.failed }.map { it.key }.toSet())
     assertNull(runtime.takePendingRequest())
-    assertNull(runtime.resolveChat(first))
-    assertNull(runtime.resolveChat(second))
+    assertEquals(first, runtime.resolveChat(first))
+    assertEquals(listOf("uguali"), unsent)
   }
 
   @Test fun removeDuringPreflightRestoresQuestion() {
@@ -395,9 +402,9 @@ class ParallelRuntimeTest {
     val job = Job()
     runtime.attach(turn.token, job)
     runtime.selectConversation(key)
-    assertEquals(turn, runtime.liveTrack.value.starting)
-    assertTrue(runtime.unqueue(turn.token))
+    assertEquals("quarta", runtime.unqueue(turn.token)?.request?.question)
     assertTrue(job.isCancelled)
+    assertTrue(unsent.isEmpty())
     assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     assertFalse(runtime.publish(turn.token, done))
     runtime.detach(job)
@@ -416,7 +423,7 @@ class ParallelRuntimeTest {
       val id = repo.createConversation("quarta", 1)
       runtime.preparingConversation(id, token)
       repo.startTurn(id, dev.pampa.pampai.core.assistant.db.Anchor.Continue, "quarta", AskMode.TEXT, emptyList(), 2)
-      assertFalse(runtime.unqueue(token))
+      assertNull(runtime.unqueue(token))
       runtime.setActiveConversation(id, Surface.APP, token)
       assertEquals(id, runtime.activeConversationId.value)
       assertEquals(id, repo.observeConversations().first().single().id)
@@ -432,6 +439,7 @@ class ParallelRuntimeTest {
     assertEquals(key, runtime.liveTrack.value.newChats.single().key)
     runtime.preparingConversation(99, turn.token)
     assertEquals(99L, runtime.liveTrack.value.newChats.single().creatingId)
+    runtime.questionSaved(turn.token)
     runtime.setActiveConversation(99, Surface.APP, turn.token)
     assertEquals(2L, runtime.activeConversationId.value)
     assertTrue(runtime.liveTrack.value.newChats.isEmpty())
@@ -486,13 +494,13 @@ class ParallelRuntimeTest {
         assertEquals(ReplyBatch(listOf(key), setOf(key)), withTimeout(3_000) { runtime.replies.notices.first() })
         coVerify(exactly = 0) { notifications.showResult(any()) }
       } else coVerify(exactly = 1) { notifications.showResult(result.copy(conversationId = key)) }
-      assertNull(runtime.recoverUnsent(key))
+      assertNull(takeBack(key))
       runtime.selectConversation(key)
-      val draft = checkNotNull(runtime.recoverUnsent(key))
-      assertEquals("foto", draft.request.question)
-      assertEquals(photo, draft.request.attachments.single())
-      assertEquals("share", draft.request.source)
-      assertNull(runtime.recoverUnsent(key))
+      val draft = checkNotNull(takeBack(key))
+      assertEquals("foto", draft.question)
+      assertEquals(photo, draft.attachments.single())
+      assertEquals("share", draft.source)
+      assertNull(takeBack(key))
       assertTrue(runtime.liveTrack.value.newChats.isEmpty())
       assertTrue(runtime.replies.unread.value.isEmpty())
     } finally { db.close() }
@@ -616,14 +624,15 @@ class ParallelRuntimeTest {
     else coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == id && it.question == "prima" }) }
     assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     assertTrue(id in runtime.protectedConversationIds())
-    assertNull(runtime.recoverUnsent(id))
+    assertNull(takeBack(id))
     runtime.selectConversation(id)
-    val back = List(2) { checkNotNull(runtime.recoverUnsent(id)).request }
+    assertEquals(listOf("prima", "seconda"), unsent)
+    val back = List(2) { checkNotNull(takeBack(id)) }
     assertEquals(listOf("prima", "seconda"), back.map { it.question })
     assertEquals(first.attachments, back.first().attachments)
     assertTrue(back.first().deep)
     assertEquals("share", back.first().source)
-    assertNull(runtime.recoverUnsent(id))
+    assertNull(takeBack(id))
     assertEquals(AssistantState.Idle, runtime.state.value)
     assertEquals(listOf("Prima", "Fatto"), h.texts(id))
   }
@@ -638,7 +647,7 @@ class ParallelRuntimeTest {
     runtime.selectConversation(id)
     runtime.submit(AssistantRequest(id, "domanda", AskMode.TEXT))
     assertTrue(h.serve().failure != null)
-    assertEquals("domanda", runtime.recoverUnsent(id)?.request?.question)
+    assertEquals("domanda", takeBack(id)?.question)
     assertEquals(listOf("Prima", "Fatto"), h.texts(id))
   }
 
@@ -648,18 +657,19 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(id, "foto", AskMode.TEXT, listOf(photo)))
     every { selection.accepts(any(), true) } returns false
     h.serve()
+    assertEquals(listOf("foto"), unsent)
     runtime.cancelBeforeDelete(id)
-    assertNull(runtime.recoverUnsent(id))
+    assertTrue(unsent.isEmpty())
   }
 
-  @Test fun regenerateNeverReturnsToField() = withEngine { h ->
+  @Test fun regenerateNeverBecomesBubble() = withEngine { h ->
     val id = h.savedChat()
     val answer = h.conversations.observeMessages(id).first().last()
     runtime.selectConversation(id)
     runtime.submit(AssistantRequest(id, "Prima", AskMode.TEXT, anchor = Anchor.Regenerate(answer.id)))
     every { selection.accepts(any(), any()) } returns false
     assertTrue(h.serve().failure != null)
-    assertNull(runtime.recoverUnsent(id))
+    assertTrue(unsent.isEmpty())
   }
 
   @Test fun deletedChatGetsNoNotice() = runBlocking {
@@ -686,11 +696,15 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(id, "dopo", AskMode.TEXT))
     val run = async { h.serve() }
     withTimeout(5_000) { checking.await() }
-    val back = runtime.takeWaiting().map { it.request }
     runtime.cancel()
+    // Le bolle ci sono subito, prima ancora che il posto si chiuda, e la risposta di prima non si tocca.
+    assertEquals(listOf("domanda", "dopo"), unsent)
+    assertEquals(AssistantState.Idle, runtime.state.value)
     assertTrue(withTimeout(5_000) { run.await() }.cancelled)
-    assertEquals(listOf("domanda", "dopo"), back.map { it.question })
-    assertEquals(photo, back.first().attachments.single())
+    val left = runtime.liveTrack.value.unsent
+    assertEquals(listOf("domanda", "dopo"), left.map { it.request.question })
+    assertTrue(left.all { it.ended is AssistantState.Cancelled })
+    assertEquals(photo, left.first().request.attachments.single())
     assertEquals(AssistantState.Idle, runtime.state.value)
     if (id == null) assertNull(h.conversations.latest())
     else assertEquals(listOf("Prima", "Fatto"), h.texts(id))
@@ -712,18 +726,16 @@ class ParallelRuntimeTest {
       runtime.submit(AssistantRequest(old, "dopo", AskMode.TEXT))
       val run = async { h.serve() }
       withTimeout(5_000) { indexing.await() }
-      val back = runtime.takeWaiting().map { it.request.question }
       runtime.cancel()
       release.complete(Unit)
       assertTrue(withTimeout(5_000) { run.await() }.cancelled)
-      assertEquals(listOf("dopo"), back)
+      assertEquals(listOf("dopo"), unsent)
       val id = checkNotNull(old ?: h.conversations.latest()?.id)
       assertEquals(id, runtime.activeConversationId.value)
       val messages = h.conversations.observeMessages(id).first()
       val asked = messages.single { it.text == "domanda" }
       assertTrue(java.io.File(asked.attachments.single().path).exists())
       assertEquals(MessageStatus.CANCELLED, messages.last().status)
-      assertNull(runtime.recoverUnsent(id))
     }
   }
 
@@ -736,7 +748,6 @@ class ParallelRuntimeTest {
     withEngine(search) { h ->
       coEvery { search.indexMessage(any()) } coAnswers {
         kotlinx.coroutines.CoroutineScope(currentCoroutineContext()).launch { delay(50) }
-        assertTrue(runtime.takeWaiting().isEmpty())
         runtime.cancel()
       }
       runtime.selectConversation(null)
@@ -765,7 +776,7 @@ class ParallelRuntimeTest {
   @Test fun stopWhileThinkingReturnsEdit() = stoppedEdit("pensa")
   @Test fun stopAfterTextKeepsEdit() = stoppedEdit("scrive")
 
-  /** Una versione fermata prima della prima parola si butta: il testo corretto torna al campo. Con del testo resta nella chat. */
+  /** Una versione fermata prima della prima parola si butta, e il testo corretto resta come bolla. Con del testo resta nella chat. */
   private fun stoppedEdit(moment: String) {
     val search = mockk<PampaiSearchEngine>(relaxed = true)
     withEngine(search) { h ->
@@ -789,11 +800,10 @@ class ParallelRuntimeTest {
       val run = async { h.serve() }
       if (moment == "scrive") withTimeout(5_000) { runtime.state.first { it is AssistantState.Answering } }
       else withTimeout(5_000) { reached.await() }
-      assertTrue(runtime.takeWaiting().isEmpty())
       runtime.cancel()
       release.complete(Unit)
       assertTrue(withTimeout(5_000) { run.await() }.cancelled)
-      val back = runtime.recoverUnsent(id)?.request
+      val back = takeBack(id)
       if (moment == "scrive") {
         assertNull(back)
         assertEquals("Prima corretta", h.texts(id).first())
@@ -803,7 +813,7 @@ class ParallelRuntimeTest {
         assertTrue(back?.forceWebSearch == true)
         assertEquals(listOf("Prima", "Fatto"), h.texts(id))
       }
-      assertNull(runtime.recoverUnsent(id))
+      assertNull(takeBack(id))
     }
   }
 
@@ -826,23 +836,25 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(old, "domanda", AskMode.TEXT, listOf(photo), modelPolicy = policy))
     val key = checkNotNull(runtime.liveTrack.value.pageKey)
     val run = async { h.serve() }
-    withTimeout(5_000) { runtime.liveTrack.first { it.starting == null } }
-    assertTrue(runtime.takeWaiting().isEmpty())
+    val turns = org.robolectric.util.ReflectionHelpers.getField<TurnQueue>(runtime, "turns")
+    val token = checkNotNull(runtime.liveTrack.value.token)
+    withTimeout(5_000) { while (turns.active(token)?.saving != true) delay(5) }
     runtime.cancel()
+    assertTrue("non si sa ancora se è in Room", unsent.isEmpty())
     release.complete(Unit)
     withTimeout(5_000) { run.await() }
     assertEquals(if (saved) emptyList() else listOf(NewChat(key, "domanda", failed = true)), runtime.liveTrack.value.newChats)
-    val back = runtime.recoverUnsent(key)?.request
+    val back = takeBack(key)
     assertEquals("domanda", back?.question)
     assertEquals(listOf(photo), back?.attachments)
-    assertEquals(AssistantState.Idle, if (saved) runtime.state.value else AssistantState.Idle)
+    assertEquals(AssistantState.Idle, runtime.state.value)
     if (old != null) assertEquals(listOf("Prima", "Fatto"), h.texts(old)) else assertNull(h.conversations.latest())
   }
 
   @Test fun stopKeepsShownFailureInSavedChat() = stopAfterFailure(9)
   @Test fun stopKeepsShownFailureInNewChat() = stopAfterFailure(null)
 
-  /** L'errore è già a schermo ma il posto non è ancora chiuso: «Ferma» riprende la coda e non copre l'errore. */
+  /** La domanda è già fallita ma il posto non è ancora chiuso: «Ferma» ferma quella in attesa e non copre l'errore. */
   private fun stopAfterFailure(id: Long?) {
     runtime.selectConversation(id)
     runtime.submit(AssistantRequest(id, "prima", AskMode.TEXT))
@@ -853,31 +865,108 @@ class ParallelRuntimeTest {
     assertTrue(runtime.attach(turn.token, job))
     val failure = AssistantState.Failed("prima", FailureKind.NETWORK, null, null, null)
     runtime.publish(turn.token, failure)
-    assertEquals(listOf("dopo"), runtime.takeWaiting().map { it.request.question })
+    assertEquals(listOf("prima"), unsent)
+    assertEquals(listOf("dopo"), runtime.liveTrack.value.queued.map { it.request.question })
     runtime.cancel()
     runtime.detach(job)
-    val back = runtime.recoverUnsent(key)
-    assertEquals("prima", back?.request?.question)
-    assertEquals(failure, back?.failure)
+    val left = runtime.liveTrack.value.unsent
+    assertEquals(key, runtime.liveTrack.value.pageKey)
+    assertEquals(listOf("prima", "dopo"), left.map { it.request.question })
+    assertEquals(failure, left.first().ended)
+    assertTrue(left.last().ended is AssistantState.Cancelled)
     assertNull(runtime.takePendingRequest())
   }
 
-  /** Chi recupera la domanda mentre il runtime aggiorna la traccia non gli fa riscrivere lo stato di prima. */
-  @Test fun recoveryLeavesNoOldState() = runBlocking {
+  /** La domanda passa dal turno alla bolla in un passo solo: mai in due posti, mai in nessuno, e l'errore non va sulla risposta di prima. */
+  @Test fun failureMovesQuestionAtOnce() = runBlocking {
     runtime.selectConversation(9)
     runtime.submit(AssistantRequest(9, "domanda", AskMode.TEXT))
     val (turn, job) = next(9)
-    var back: QueuedRequest? = null
+    val places = mutableListOf<Int>()
     val page = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
-      runtime.liveTrack.collect { if (it.unsent) back = runtime.recoverUnsent(9) ?: back }
+      runtime.liveTrack.collect { places += it.unsent.size + (if (it.live?.isBusy == true) 1 else 0); assertFalse(it.live is AssistantState.Failed) }
     }
     runtime.publish(turn.token, AssistantState.Failed("domanda", FailureKind.NETWORK, null, null, null))
+    assertEquals(AssistantState.Idle, runtime.state.value)
     runtime.detach(job)
     page.cancel()
-    assertEquals("domanda", back?.request?.question)
-    assertEquals(AssistantState.Idle, runtime.liveTrack.value.live)
+    assertTrue("$places", places.all { it == 1 })
+    assertEquals(listOf("domanda"), unsent)
+  }
+
+  private fun fail(id: Long?, request: AssistantRequest): QueuedRequest {
+    runtime.selectConversation(id)
+    runtime.submit(request)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    val job = Job()
+    runtime.attach(turn.token, job)
+    runtime.publish(turn.token, AssistantState.Failed(request.question, FailureKind.NETWORK, null, null, null))
+    runtime.detach(job)
+    return runtime.liveTrack.value.unsent.last()
+  }
+
+  /** «Riprova» rimanda la stessa richiesta: testo, allegati, ancora, pillole, provenienza e modello. */
+  @Test fun retrySendsTheSameRequest() {
+    val policy = ModelPolicy(ExactModel(dev.antigravity.fluidengine.ai.provider.ProviderId.GROQ, "chat-finto"), null)
+    val request = AssistantRequest(9, "Prima corretta", AskMode.TEXT, listOf(photo), anchor = Anchor.Edit(4), plugin = "PRODUTTIVITA",
+      deep = true, modelPolicy = policy, source = "share", forceWebSearch = true)
+    val bubble = fail(9, request)
+    assertEquals(request, bubble.request)
+    assertTrue(runtime.retry(bubble.token))
+    assertTrue(unsent.isEmpty())
+    assertTrue(runtime.state.value.isBusy)
+    assertEquals(request, next(9).first.request)
+    assertFalse("una volta sola", runtime.retry(bubble.token))
+  }
+
+  @Test fun refusedRetryKeepsTheBubble() {
+    val bubble = fail(9, AssistantRequest(9, "domanda", AskMode.TEXT))
+    refuseService = true
+    assertFalse(runtime.retry(bubble.token))
+    assertEquals(listOf("domanda"), unsent)
+    assertEquals(0, runtime.runningCount.value)
     assertEquals(AssistantState.Idle, runtime.state.value)
-    assertEquals(AskMode.TEXT, runtime.lastMode.value)
+  }
+
+  /** In una chat nuova la prima non parte e la seconda sì: la chat nasce con la seconda, e la bolla della prima la segue. */
+  @Test fun bubbleFollowsItsChat() {
+    val bubble = fail(null, AssistantRequest(null, "prima", AskMode.TEXT))
+    runtime.submit(AssistantRequest(null, "seconda", AskMode.TEXT))
+    assertEquals(listOf("prima"), unsent)
+    assertEquals("seconda", runtime.liveTrack.value.newChats.single().title)
+    val turn = checkNotNull(runtime.takePendingRequest())
+    runtime.preparingConversation(44, turn.token)
+    runtime.questionSaved(turn.token)
+    runtime.setActiveConversation(44, Surface.APP, turn.token)
+    assertEquals(listOf("prima"), unsent)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertTrue(runtime.retry(bubble.token))
+    assertEquals(44L, runtime.activeConversationId.value)
+    assertEquals(44L, runtime.liveTrack.value.queued.single().request.conversationId)
+  }
+
+  /** La X toglie e consegna insieme. Rimessa giù, la domanda torna nella sua chat anche se intanto ne è aperta un'altra. */
+  @Test fun putBackReturnsToItsChat() {
+    val bubble = fail(9, AssistantRequest(9, "domanda", AskMode.TEXT, listOf(photo)))
+    val item = checkNotNull(runtime.unqueue(bubble.token))
+    assertTrue(unsent.isEmpty())
+    runtime.selectConversation(7)
+    runtime.putBack(item)
+    assertTrue(unsent.isEmpty())
+    runtime.selectConversation(9)
+    val back = runtime.liveTrack.value.unsent.single()
+    assertEquals(item.request, back.request)
+    assertEquals(bubble.ended, back.ended)
+  }
+
+  /** Anche una temporanea tiene la sua domanda finché è aperta. Lasciata, non ne resta niente. */
+  @Test fun temporaryBubbleEndsWithItsChat() {
+    fail(null, AssistantRequest(null, "segreta", AskMode.TEXT, temporary = true))
+    val key = checkNotNull(runtime.liveTrack.value.pageKey)
+    assertEquals(listOf("segreta"), unsent)
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    runtime.selectConversation(9)
+    assertNull(runtime.resolveChat(key))
   }
 
   /** Chi vede l'id nuovo della chat sa già di quale pagina è. */
@@ -899,8 +988,7 @@ class ParallelRuntimeTest {
     refuseService = true
     assertFalse(runtime.submitIfCurrent(AssistantRequest(9, "domanda", AskMode.TEXT), runtime.requestGeneration))
     assertEquals(0, runtime.runningCount.value)
-    assertNull(runtime.recoverUnsent(9))
-    assertFalse(runtime.liveTrack.value.unsent)
+    assertTrue(unsent.isEmpty())
   }
 
   /** Un errore fuori dal turno dopo il salvataggio non dice «non partita»: la domanda è nella chat. */
@@ -913,7 +1001,7 @@ class ParallelRuntimeTest {
     assertFalse(runtime.failUnsaved(turn.token))
     assertTrue(runtime.state.value.isBusy)
     runtime.detach(job)
-    assertNull(runtime.recoverUnsent(9))
+    assertTrue(unsent.isEmpty())
   }
 
   @Test fun deletedChatClearsItsNotification() = runBlocking {
@@ -937,7 +1025,7 @@ class ParallelRuntimeTest {
     (ids + key).forEach { verify(atLeast = 1) { notifications.cancelResult(it) } }
   }
 
-  /** Cancellare la chat mentre Aria pensa a una modifica: il testo non torna nel campo di una chat che non c'è più. */
+  /** Cancellare la chat mentre Aria pensa a una modifica: di una chat che non c'è più non resta una bolla. */
   @Test fun deletedChatDropsStoppedEdit() = deletedWhileEditing(all = false)
   @Test fun deleteAllDropsStoppedEdit() = deletedWhileEditing(all = true)
 
@@ -950,24 +1038,24 @@ class ParallelRuntimeTest {
     runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(asked.id)))
     val run = async { h.serve() }
     withTimeout(5_000) { thinking.await() }
-    var back: QueuedRequest? = null
+    var seen = false
     val page = launch(kotlinx.coroutines.Dispatchers.Unconfined) {
-      runtime.liveTrack.collect { if (it.unsent) back = runtime.recoverUnsent(id) ?: back }
+      runtime.liveTrack.collect { if (it.unsent.isNotEmpty()) seen = true }
     }
     withTimeout(5_000) { if (all) runtime.cancelAllBeforeDelete() else runtime.cancelBeforeDelete(id) }
     run.await()
     page.cancel()
-    assertNull(back)
-    assertNull(runtime.recoverUnsent(id))
+    assertFalse(seen)
   }
 
-  /** La pagina torna nel campo solo con quello che non è in Room, anche se «Ferma» arriva un attimo prima della scrittura. */
+  /** Diventa una bolla solo quello che non è in Room, anche se «Ferma» arriva un attimo prima della scrittura. */
   @Test fun stopBeforeWriteNeverSavesToo() {
     runtime.submit(AssistantRequest(null, "domanda", AskMode.TEXT))
     val turn = checkNotNull(runtime.takePendingRequest())
     val job = Job()
     runtime.attach(turn.token, job)
-    assertEquals("domanda", runtime.takeWaiting().single().request.question)
+    runtime.cancel()
+    assertEquals(listOf("domanda"), unsent)
     assertTrue(job.isCancelled)
     assertTrue(runCatching { runtime.preparingConversation(44, turn.token) }
       .exceptionOrNull() is kotlinx.coroutines.CancellationException)
@@ -1390,6 +1478,7 @@ class ParallelRuntimeTest {
     send(2)
     val b = next(2)
     val failed = AssistantState.Failed("chat 1", FailureKind.RATE_LIMITED, null, 30, null)
+    runtime.questionSaved(a.first.token)
     assertTrue(runtime.publish(a.first.token, failed))
     runtime.detach(a.second)
     assertTrue(b.second.isActive)
