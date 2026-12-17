@@ -21,6 +21,8 @@ queste classi, quindi in PampAI non cambia niente da vedere. I quattro file di r
 | `995bc7f9` | Chat: una risposta riuscita non si perde se fallisce la pulizia finale |
 | `2a2b869f` | Chiusi i punti del secondo critico |
 | `45b432a2` | Consumi delle chat: una riga che non si scrive non chiude l'app e non butta la risposta |
+| `a4fe923c` | Correzioni per Notes: un consumo non scritto non butta la correzione arrivata |
+| `3e4df6b0` | Chat: un salvataggio fallito non butta la risposta arrivata |
 
 ## Dopo il primo critico
 
@@ -115,10 +117,37 @@ prova vista cadere prima.
 - **N4:** una scelta tolta fra l'ultimo veto e il primo byte spende col modello accettato.
 - **N7:** le attese dette alle app da `PampaiAssistTranscriber` e `PampaiLongTranscriber` non passano dal registro e non hanno un massimo.
 - **N8:** `daRinnovare` si riempie anche quando la chiave non si legge, e lì rinnovare non serve: la tappa 3 non deve riprovare a oltranza.
-- **Visto in più, non toccato:** `PampaiCorrections` scrive il consumo dopo la risposta. Se non si scrive, una correzione per Notes già
-  arrivata si perde. È della `.5a`, non delle chat.
 - **Visto in più, non toccato:** un aggiornamento automatico che ha già salvato una data lontana nel suo programma la aspetta tutta. Da
   un limite del servizio non ne nascono più.
+
+## Risultati arrivati e nostri errori di scrittura
+
+Una passata sola su tutti i punti dove, dopo una risposta pagata o arrivata, scriviamo noi: consumi, saldi, ricevute e salvataggi.
+Ho corretto solo dove si perdeva qualcosa che si vede o si paga. Le tre correzioni nuove hanno una prova vista cadere prima.
+
+| Punto | Se la scrittura fallisce | Esito |
+|---|---|---|
+| **Correzioni per Notes** | Notes riceveva `failed` al posto della correzione, o dell'errore vero del servizio. Adesso si perde solo la riga dei consumi, quindi quella spesa manca anche dal totale che Notes legge | **corretto qui** · `correctionSurvivesUnwrittenUsage` |
+| **Chat, salvataggio finale** | La risposta spariva dallo schermo e dal disco. Adesso il testo resta sotto «Qualcosa è andato storto» e, se Room scrive ancora, nel turno fallito | **corretto qui** · `unsavedChatAnswerStaysReadable` |
+| **Chat, testo a metà** (ogni 300 ms) | L'errore fermava la risposta mentre arrivava. Adesso si va avanti e la risposta si salva intera | **corretto qui** · `unwrittenPartialDoesNotStopAnswer` |
+| **Riassunto** della chat | Si salva insieme alla risposta, quindi vale la riga del salvataggio finale. Il riassunto si rifà alla domanda dopo | **corretto qui**, con la chat |
+| **Trascrizione lunga** | Il processo tiene il pezzo e ripete la scrittura, mai l'invio. Se PampAI muore prima, il pezzo è `incerto` e decide l'utente | regge · `paidPieceSurvivesUnwrittenSave`, nuova |
+| **Immagini**: foto per le app, descrizione di una foto | Corrette nei giri prima: la foto o la descrizione arriva | regge |
+| **Dettatura, voce e domande delle altre app**: saldo e consumi | Corretti nei giri prima, o scritti a parte | regge |
+| **Titolo** | La risposta non c'entra. Il titolo si richiede alla domanda dopo | regge |
+| **Ricordi** | La risposta non c'entra. I ricordi di quel turno si perdono | regge |
+| **Chat dei file e di testo delle altre app** | Il testo è già arrivato a pezzi. Poi si dice che il turno non è salvato: è la regola L6 della `.4b` | regge |
+| **Cronologia «Dalle app»** | Si scrive a parte, si perde solo la voce | regge |
+| **Ricevute degli strumenti** | Il turno si ferma e l'azione resta «esito non verificato». Non si ripete da sola: è la regola che c'era | regge |
+| **Ricerca nelle fonti**, risposta nella chat | Il risultato è già nel lavoro: «Riprova» lo rilegge senza pagare. Nelle chat temporanee no, lì si perde | regge, tranne le temporanee |
+| **Ricerca nelle fonti**, passo finale del lavoro | La sintesi pagata si perde e «Riprova» la paga di nuovo | **resta**, vedi sotto |
+| **Chat coi dati del Profilo** | La risposta si perde e non si mostra | **resta**, vedi sotto · `unsavedPrivateAnswerStaysHidden` |
+
+**Quello che resta: i turni riservati.** Ricerca nelle fonti e chat coi dati del Profilo si mostrano solo a salvataggio fatto, perché è
+quella scrittura a ricontrollare il permesso sui dati. Mostrarli lo stesso cambierebbe una regola di riservatezza: non l'ho toccata, va
+decisa a parte.
+
+**Cosa cambia per chi usa l'app:** solo con il disco che non scrive. La frase d'errore è la stessa di prima, con sopra il testo arrivato.
 
 ## Cosa c'è
 
@@ -192,6 +221,11 @@ OpenRouter sono **quelli veri dell'engine**, con le connessioni portate su un se
 **Dopo le due aggiunte e il secondo critico, altre 15:** 4 in `ProtezioniFotoTest`, 6 in `ArrivedAnswerTest` (nuova), 3 in
 `SharedCooldownTest`, 2 in `ResearchSchedulerTest`. Ho spento 14 protezioni nuove una alla volta: ognuna fa cadere almeno una prova.
 
+**Dopo la passata sui risultati arrivati, altre 5:** 3 in `ArrivedAnswerTest`, una in `NotesCorrectionTest`, una in
+`TranscribeDurableTest`. Tre sono cadute sul codice di prima. Le altre due, trascrizione lunga e turno riservato, erano già verdi e
+fissano quello che deve restare così. Ho spento cinque pezzi uno alla volta, compreso quello che tiene nascosto il turno riservato:
+ognuno fa cadere la sua prova.
+
 **Cadono senza il codice?** Questa è la tabella del primo giro, coi pezzi principali. Il giro completo è in «Dopo il primo critico».
 
 | Pezzo tolto | Cade |
@@ -219,7 +253,11 @@ insieme al codice, e le prove al contrario qui sopra sono il loro controllo.
 
 ## Verifica
 
-Rifatta per intero su `45b432a2`, dopo il secondo critico, con gli XML svuotati e `--rerun --no-build-cache`.
+**Ultimo giro, su `3e4df6b0`** (XML svuotati, `--rerun --no-build-cache`): `:core-assistant` **1.744 prove, 0 cadute**, cioè le 1.739 di
+prima più 5. Lint dei tre moduli: solo i 7 errori già noti, nei miei file nessun errore e nessun avviso. Metodo più grande di PampAI
+ancora 12.272 unità. `:app` e `:feature-assistant` non sono cambiati e le loro prove non le ho rifatte.
+
+Il giro completo è di `45b432a2`, dopo il secondo critico, con gli XML svuotati e `--rerun --no-build-cache`.
 
 | Controllo | Esito |
 |---|---|
