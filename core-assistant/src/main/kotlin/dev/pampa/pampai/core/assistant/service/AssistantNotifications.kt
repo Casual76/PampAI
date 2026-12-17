@@ -139,11 +139,13 @@ class AssistantNotifications @Inject constructor(
   /**
    * Una domanda che non e' potuta partire (il service in primo piano non si avvia con l'app in
    * secondo piano, per esempio dopo una trascrizione finita tardi): la si dice, con la domanda,
-   * cosi' non sparisce in silenzio. Il tocco riapre l'app.
+   * cosi' non sparisce in silenzio. Il tocco riapre l'app. Se la domanda resta come bolla nella chat [chat], il tocco porta lì, e la
+   * notifica se ne va come quella di una risposta.
    */
-  fun showNotStarted(question: String, sound: Boolean = true) {
+  fun showNotStarted(question: String, sound: Boolean = true, chat: Long? = null) {
     ensureChannel()
-    val text = "«${question.take(200)}»\nNon sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
+    val then = if (chat != null) "È rimasta nella chat: tocca Riprova quando vuoi." else "Non sono riuscita a partire: riapri Aria e chiedimelo di nuovo."
+    val text = "«${question.take(200)}»\n$then"
     val notification = NotificationCompat.Builder(context, REPLIES_CHANNEL_ID)
       .setSilent(!sound || !takeSound())
       .setSmallIcon(R.drawable.ic_stat_aria)
@@ -151,10 +153,10 @@ class AssistantNotifications @Inject constructor(
       .setContentText(question.take(80))
       .setStyle(NotificationCompat.BigTextStyle().bigText(text))
       .setAutoCancel(true)
-      .setContentIntent(openConversation(null))
+      .setContentIntent(openConversation(chat))
       .setCategory(NotificationCompat.CATEGORY_ERROR)
       .build()
-    post(RESULT_ID, notification)
+    post(RESULT_ID, notification, tag = chat?.let(::resultTag))
   }
 
   /** La chat è aperta: la sua notifica non serve più. */

@@ -913,7 +913,9 @@ class ParallelRuntimeTest {
       deep = true, modelPolicy = policy, source = "share", forceWebSearch = true)
     val bubble = fail(9, request)
     assertEquals(request, bubble.request)
+    io.mockk.clearMocks(notifications, answers = false)
     assertTrue(runtime.retry(bubble.token))
+    io.mockk.verify(exactly = 1) { notifications.cancelResult(9) }
     assertTrue(unsent.isEmpty())
     assertTrue(runtime.state.value.isBusy)
     assertEquals(request, next(9).first.request)
@@ -927,6 +929,13 @@ class ParallelRuntimeTest {
     assertEquals(listOf("domanda"), unsent)
     assertEquals(0, runtime.runningCount.value)
     assertEquals(AssistantState.Idle, runtime.state.value)
+    // La notifica dice che è rimasta, e porta a quella chat. Anche a una nuova, con la sua chiave.
+    io.mockk.verify(exactly = 1) { notifications.showNotStarted("domanda", true, 9) }
+    refuseService = false
+    val fresh = fail(null, AssistantRequest(null, "nuova", AskMode.TEXT))
+    refuseService = true
+    assertFalse(runtime.retry(fresh.token))
+    io.mockk.verify(exactly = 1) { notifications.showNotStarted("nuova", true, fresh.key) }
   }
 
   /** In una chat nuova la prima non parte e la seconda sì: la chat nasce con la seconda, e la bolla della prima la segue. */
@@ -980,7 +989,9 @@ class ParallelRuntimeTest {
     fail(null, AssistantRequest(null, "prima", AskMode.TEXT))
     fail(runtime.liveTrack.value.pageKey, AssistantRequest(null, "seconda", AskMode.TEXT))
     val row = runtime.liveTrack.value.newChats.single()
+    io.mockk.clearMocks(notifications, answers = false)
     runtime.deleteUnsent(row)
+    io.mockk.verify(exactly = 1) { notifications.cancelResult(row.key) }
     val next = runtime.liveTrack.value.newChats.single()
     assertEquals(row.key, next.key)
     assertEquals(setOf("prima", "seconda"), setOf(row.title, next.title))

@@ -104,6 +104,9 @@ internal class TurnQueue {
   /** «Elimina» sulla riga [row] del cassetto: solo la domanda che si legge lì. */
   fun drop(row: NewChat) = unsent.values.remove(unsent.values.firstOrNull { it.key == row.key && it.preview == row.title })
 
+  /** La domanda [request] è ancora qui, come bolla o nel campo che l'ha ripresa con la X. */
+  fun stays(request: AssistantRequest) = (unsent.values + held.values).any { it.request == request }
+
   fun clearUnsent() {
     unsent.clear()
     held.clear()

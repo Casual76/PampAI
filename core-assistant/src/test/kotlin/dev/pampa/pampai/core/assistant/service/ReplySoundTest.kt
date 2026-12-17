@@ -144,6 +144,25 @@ class ReplySoundTest {
     assertTrue(notStarted().sounds)
   }
 
+  /** Rimasta come bolla, la domanda ha la notifica della sua chat: la apre, e se ne va con lei. Senza bolla resta quella di prima. */
+  @Test fun notStartedPointsToItsBubble() {
+    val main = android.content.ComponentName(app, "dev.pampa.pampai.MainActivity")
+    shadowOf(app.packageManager).addActivityIfNotPresent(main)
+    shadowOf(app.packageManager).addIntentFilterForActivity(main, android.content.IntentFilter(android.content.Intent.ACTION_MAIN).apply {
+      addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+    })
+    notifications.showNotStarted("Domanda", chat = 7)
+    val bubble = manager.activeNotifications.single { it.tag == "chat-7" }.notification
+    assertTrue(bubble.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().endsWith("È rimasta nella chat: tocca Riprova quando vuoi."))
+    assertEquals(7L, shadowOf(bubble.contentIntent).savedIntent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L))
+    notifications.cancelResult(7)
+    assertTrue(manager.activeNotifications.none { it.id == AssistantNotifications.RESULT_ID })
+    notifications.showNotStarted("Domanda")
+    val gone = manager.activeNotifications.single { it.tag == null && it.id == AssistantNotifications.RESULT_ID }.notification
+    assertTrue(gone.extras.getCharSequence(Notification.EXTRA_BIG_TEXT).toString().endsWith("riapri Aria e chiedimelo di nuovo."))
+    assertFalse(shadowOf(gone.contentIntent).savedIntent.hasExtra(AssistantNotifications.EXTRA_CONVERSATION))
+  }
+
   /** Il pop-up può essere ancora a schermo, e chi non ha mai aperto PampAI non ne è uscito. */
   @Test fun popupRepliesStaySilent() {
     assertFalse(reply(1))

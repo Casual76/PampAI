@@ -466,14 +466,15 @@ class AssistantRuntime @Inject constructor(
       return true
     } catch (error: Exception) {
       Log.w(TAG, "il service non è partito", error)
-      synchronized(lock) {
+      val bubble = synchronized(lock) {
         // Un servizio già in esecuzione può aver raccolto la domanda prima del rifiuto di Android.
         if (turn.taken) return true
         // submit restituisce false: il campo, o la bolla, possiede ancora la domanda. Quella a voce non ha altro posto: resta bolla.
         turns.refuse(turn, owned = expected == null && turn.returnable)
         refresh()
+        turn.key.takeIf { turns.stays(turn.request) }
       }
-      notifications.showNotStarted(text, sound = request.surface == Surface.APP)
+      notifications.showNotStarted(text, sound = request.surface == Surface.APP, chat = bubble)
       return false
     }
   }
@@ -602,7 +603,7 @@ class AssistantRuntime @Inject constructor(
   /** «Riprova»: la stessa domanda, nella stessa chat. Se Android rifiuta il servizio la bolla resta. */
   fun retry(token: Long): Boolean = synchronized(lock) {
     val item = turns.remove(appKey, token) ?: return false
-    enqueue(item.request).also { leftField(token, back = !it) }
+    enqueue(item.request).also { leftField(token, back = !it) }.also { if (it) notifications.cancelResult(item.key) }
   }
 
   /** Una domanda ripresa con la X. Null se il campo l'ha già lasciata, o se la sua chat è stata cancellata. */
@@ -620,7 +621,7 @@ class AssistantRuntime @Inject constructor(
   /** «Elimina» sulla riga «Non inviata» [row] del cassetto: se ne va solo quella domanda. */
   fun deleteUnsent(row: NewChat) = synchronized(lock) {
     turns.drop(row)
-    if (row.key !in turns.unsentKeys) chatOpened(row.key)
+    chatOpened(row.key)
     refresh()
   }
 
