@@ -1244,6 +1244,24 @@ class EmptyPageTest {
     } finally { history.cancel() }
   }
 
+  /** Una chat di soli comandi non è in elenco: con una domanda non partita ci si torna dalla sua riga. */
+  @Test fun commandChatWithBubbleHasItsRow() = runBlocking {
+    val f = fixture()
+    val row = NewChat(99, "Spiegami la fotosintesi", failed = true)
+    f.track.value = f.track.value.copy(newChats = listOf(row))
+    val history = f.conversations.chatRows(f.runtime).produceIn(this)
+    try {
+      withTimeout(5_000) {
+        assertEquals(listOf(row), history.receive().pending)
+        saved.value += ChatVmFixture.conversation(99)
+        assertTrue("in elenco la riga è una", history.receive().pending.isEmpty())
+      }
+    } finally { history.cancel() }
+    val titles = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    every { f.runtime.replies.unread } returns MutableStateFlow(setOf(99L))
+    assertEquals("il titolo resta quello della chat", listOf(ReplyTitle(99, ChatVmFixture.conversation(99).title)), titles.answeredChats(listOf(99)))
+  }
+
   @Test fun lockedDrawerHidesDrafts() {
     val keyguard = context.getSystemService(android.app.KeyguardManager::class.java)!!
     val f = fixture()

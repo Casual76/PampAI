@@ -389,7 +389,7 @@ class ParallelRuntimeTest {
     // «Ferma tutto» non butta le domande mai salvate: ognuna resta nella sua chat.
     runtime.cancelAll()
     runtime.detach(job)
-    assertEquals(setOf(first, second), runtime.liveTrack.value.newChats.filter { it.failed }.map { it.key }.toSet())
+    assertEquals(setOf(first, second), runtime.liveTrack.value.newChats.filter { it.failed && it.key < 0 }.map { it.key }.toSet())
     assertNull(runtime.takePendingRequest())
     assertEquals(first, runtime.resolveChat(first))
     assertEquals(listOf("uguali"), unsent)
@@ -622,7 +622,7 @@ class ParallelRuntimeTest {
     assertEquals(setOf(id), runtime.replies.unread.value)
     if (foreground) assertEquals(ReplyBatch(listOf(id), setOf(id)), withTimeout(3_000) { runtime.replies.notices.first() })
     else coVerify(exactly = 1) { notifications.showResult(match { it.conversationId == id && it.question == "prima" }) }
-    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertEquals(listOf(NewChat(id, "prima", failed = true)), runtime.liveTrack.value.newChats)
     assertTrue(id in runtime.protectedConversationIds())
     assertNull(takeBack(id))
     runtime.selectConversation(id)
@@ -843,7 +843,7 @@ class ParallelRuntimeTest {
     assertTrue("non si sa ancora se è in Room", unsent.isEmpty())
     release.complete(Unit)
     withTimeout(5_000) { run.await() }
-    assertEquals(if (saved) emptyList() else listOf(NewChat(key, "domanda", failed = true)), runtime.liveTrack.value.newChats)
+    assertEquals(listOf(NewChat(key, "domanda", failed = true)), runtime.liveTrack.value.newChats)
     val back = takeBack(key)
     assertEquals("domanda", back?.question)
     assertEquals(listOf(photo), back?.attachments)
@@ -939,8 +939,9 @@ class ParallelRuntimeTest {
     runtime.questionSaved(turn.token)
     runtime.setActiveConversation(44, Surface.APP, turn.token)
     assertEquals(listOf("prima"), unsent)
-    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
+    assertEquals(NewChat(44, "prima", failed = true), runtime.liveTrack.value.newChats.single())
     assertTrue(runtime.retry(bubble.token))
+    assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     assertEquals(44L, runtime.activeConversationId.value)
     assertEquals(44L, runtime.liveTrack.value.queued.single().request.conversationId)
   }

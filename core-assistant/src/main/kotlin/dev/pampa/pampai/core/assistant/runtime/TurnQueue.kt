@@ -13,7 +13,7 @@ import kotlinx.coroutines.Job
  */
 class QueuedRequest(val request: AssistantRequest, val token: Long, val key: Long = 0L, val ended: AssistantState? = null)
 
-/** Solo in memoria. L'id in preparazione serve a evitare due righe alla prima emissione di Room. */
+/** Una riga del cassetto tenuta in memoria: una chat senza id, o una con una bolla. [creatingId] evita due righe quando arriva Room. */
 data class NewChat(val key: Long, val title: String, val failed: Boolean, val creatingId: Long? = null, val running: Boolean = false)
 
 internal val AssistantRequest.isNewHistoryChat: Boolean
@@ -64,7 +64,7 @@ internal class TurnQueue {
   private val unsent = linkedMapOf<Long, Turn>()
 
   fun newChats(): List<NewChat> = (running.values.asSequence() + waiting + unsent.values)
-    .filter { it.newChat && (it.token in unsent || !it.stopped && !it.discarded) }
+    .filter { if (it.token in unsent) it.newChat || it.key > 0 && !it.request.temporary else it.newChat && !it.stopped && !it.discarded }
     .distinctBy { it.key }.sortedByDescending { it.token }
     .map { NewChat(it.key, it.preview, it.token in unsent, it.creatingId, it.token in running) }.toList()
 
