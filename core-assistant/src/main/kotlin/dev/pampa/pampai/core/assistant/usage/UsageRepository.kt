@@ -84,7 +84,7 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
           costUsd = event.usage?.costUsd ?: CostTable.estimate(event.provider, event.model, event.usage),
           durationMillis = event.durationMillis,
           conversationId = event.conversationId,
-          error = event.error?.let { describe(it) },
+          error = event.error?.let(::describe),
           rateLimited = event.rateLimited,
           remainingRequests = event.rateLimit.remainingRequests,
           remainingTokens = event.rateLimit.remainingTokens,
@@ -124,20 +124,22 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
       promptTokens = turn?.usage?.promptTokens, completionTokens = turn?.usage?.completionTokens,
       costUsd = turn?.usage?.costUsd ?: CostTable.estimate(provider, model, turn?.usage),
       durationMillis = durationMillis, conversationId = conversationId,
-      // Do not store arbitrary exception messages, which may contain request details.
-      error = cause?.let { if (it is AiError) describe(it) else it.javaClass.simpleName },
+      error = cause?.let(::describe),
       rateLimited = cause is AiError.RateLimited, remainingRequests = turn?.rateLimit?.remainingRequests,
       remainingTokens = turn?.rateLimit?.remainingTokens,
     ))
   }
 
-  /**
-   * L'errore in una riga per i Consumi. Con quello che ha detto il servizio (engine 2.8.0, gia' corto
-   * e senza chiavi): "richiesta rifiutata (404)" da solo non diceva mai perche', e un router sparito
-   * restava un mistero a ogni domanda.
-   */
-  private fun describe(error: AiError): String {
-    val base = when (error) {
+  private fun UsageEventEntity.toModel() = UsageEvent(
+    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp, costSource,
+  )
+
+  companion object {
+    /**
+     * L'errore in una riga per i Consumi: il suo tipo, mai la frase del servizio ne' il messaggio di un'eccezione, che
+     * possono ripetere la domanda. Il perche' detto dal servizio sta nei «Dettagli» della risposta fallita.
+     */
+    fun describe(error: Throwable): String = when (error) {
       is AiError.RateLimited -> if (error.freeModelCap) "tetto giornaliero gratuito" else "limite di richieste"
       is AiError.Unauthorized -> "chiave rifiutata"
       is AiError.Server -> "errore del servizio (${error.code})"
@@ -145,13 +147,9 @@ class UsageRepository @Inject constructor(private val dao: UsageEventDao) : AiUs
       is AiError.Network -> "rete"
       is AiError.Timeout -> "tempo scaduto"
       is AiError.Parse -> "risposta illeggibile"
+      else -> error.javaClass.simpleName
     }
-    return error.providerMessage?.takeIf { it.isNotBlank() }?.let { "$base: $it" } ?: base
   }
-
-  private fun UsageEventEntity.toModel() = UsageEvent(
-    atMillis, ProviderId.fromId(provider) ?: ProviderId.GROQ, model, kind, promptTokens, completionTokens, costUsd, audioSeconds, durationMillis, error, rateLimited, remainingRequests, remainingTokens, callerApp, costSource,
-  )
 }
 
 /**

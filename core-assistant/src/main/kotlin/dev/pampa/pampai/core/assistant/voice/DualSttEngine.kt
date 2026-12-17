@@ -355,7 +355,7 @@ class DualSttEngine @Inject constructor(
     } catch (e: AiError.Unauthorized) {
       throw AssistantFailure(FailureKind.UNAUTHORIZED, e)
     } catch (e: Throwable) {
-      ordered.firstOrNull()?.let { usage.recordSpeech(it.provider.id, it.sttModel.orEmpty(), audioSeconds, System.currentTimeMillis() - started, e.message ?: "errore") }
+      ordered.firstOrNull()?.let { usage.recordSpeech(it.provider.id, it.sttModel.orEmpty(), audioSeconds, System.currentTimeMillis() - started, UsageRepository.describe(e)) }
       null
     }
   }

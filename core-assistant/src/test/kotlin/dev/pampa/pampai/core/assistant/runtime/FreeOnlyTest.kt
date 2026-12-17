@@ -25,7 +25,9 @@ import dev.antigravity.fluidengine.ai.provider.ModelInfo
 import dev.antigravity.fluidengine.ai.provider.ModelKind
 import dev.antigravity.fluidengine.ai.provider.OpenRouterDataPolicy
 import dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied
+import dev.antigravity.fluidengine.ai.provider.ChatProvider
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
+import dev.antigravity.fluidengine.ai.provider.ReadyProvider
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.ConversationsRepository
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
@@ -416,6 +418,26 @@ class FreeOnlyTest {
         assertNull("il failover STT verso OpenRouter a pagamento deve fermarsi con freeOnly acceso", text)
         assertTrue("nessun POST /audio/transcriptions verso OpenRouter: ${w.net.urls}",
           w.net.urls.none { it.contains("openrouter.ai") })
+      } finally {
+        dir.deleteRecursively()
+      }
+    }
+  }
+
+  /** F12.pampai.27a (N7): il microfono della chat salva nei consumi il tipo dell'errore, mai la frase del servizio. */
+  @Test fun speechUsageKeepsOnlyErrorKind() = runBlocking {
+    World(freeOnly = false).use { w ->
+      val voice = mockk<ChatProvider>()
+      every { voice.id } returns ProviderId.GROQ
+      coEvery { voice.transcribe(any(), any(), any()) } throws AiError.Server(503, "frase finta del servizio")
+      val factory = mockk<ProviderFactory>()
+      coEvery { factory.ordered(any()) } returns listOf(ReadyProvider(voice, "chat-finto", "voce-finta", null))
+      val usage = mockk<dev.pampa.pampai.core.assistant.usage.UsageRepository>(relaxed = true)
+      val stt = DualSttEngine(context, factory, w.keys, mockk(relaxed = true), usage, FreeOnlyGuard(w.settings, w.catalogs))
+      val dir = File(context.cacheDir, "stt-errore-${UUID.randomUUID()}").apply { mkdirs() }
+      try {
+        assertNull(stt.transcribe(File(dir, "voce.wav").apply { writeBytes(ByteArray(32) { 2 }) }, "it", null, 1.0))
+        io.mockk.verify(exactly = 1) { usage.recordSpeech(any(), any(), any(), any(), "errore del servizio (503)") }
       } finally {
         dir.deleteRecursively()
       }
