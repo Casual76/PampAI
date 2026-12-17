@@ -1,13 +1,16 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.ExifInterface
 import android.net.Uri
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasTestTag
@@ -28,6 +31,9 @@ import dev.pampa.pampai.core.assistant.db.AttachmentKind
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -150,5 +156,54 @@ class CropOnlyTest {
     assertEquals("nessun ritaglio salvato sullo scarto", 0, croppedCount)
     val leftover = File(rule.activity.cacheDir, "ritagli").listFiles().orEmpty()
     assertTrue("C5: nessuna sorgente orfana in cache/ritagli: ${leftover.map { it.name }}", leftover.isEmpty())
+  }
+
+  /**
+   * La foto da ritagliare pronta nell'istante peggiore: dopo la composizione che non l'ha ancora vista, prima dei suoi
+   * effetti. Con [Dispatchers.Unconfined] la scrittura finisce sempre lì, senza bisogno di una macchina carica. L'effetto
+   * nato senza foto non deve cancellarla: l'editor resterebbe per sempre su «Riprova».
+   */
+  @Test fun cropSourceReadyBeforeEffectsIsKept() {
+    val attachment = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto-prova.jpg", jpegWithGps())
+    var open by mutableStateOf(true)
+    rule.setContent {
+      PampaiTheme(EngineSettings(dynamicColorEnabled = false)) {
+        if (open) CropDialog(attachment, io = Dispatchers.Unconfined, onDismiss = { open = false }, onCropped = {})
+      }
+    }
+    rule.waitForIdle()
+    val sources = { File(rule.activity.cacheDir, "ritagli").listFiles().orEmpty().map { it.name } }
+    assertEquals("la foto da ritagliare resta finché il ritaglio è aperto: ${sources()}", 1, sources().size)
+    rule.runOnIdle { open = false }
+    rule.waitForIdle()
+    assertEquals("chiuso il ritaglio, la foto temporanea sparisce", emptyList<String>(), sources())
+  }
+
+  /** Annullato mentre la foto si sta ancora scrivendo: il file temporaneo appena nato non resta in cache (C5). */
+  @Test fun cancelDuringSourceWriteLeavesNoFile() {
+    val attachment = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto-prova.jpg", jpegWithGps())
+    var open by mutableStateOf(true)
+    val writes = ArrayDeque<Runnable>()
+    val io = object : CoroutineDispatcher() {
+      override fun dispatch(context: CoroutineContext, block: Runnable) { writes += block }
+    }
+    // La scrittura chiede la cartella della cache: in quel momento il ritaglio si chiude.
+    var cancelled = false
+    val slow = object : ContextWrapper(rule.activity) {
+      override fun getCacheDir(): File {
+        if (!cancelled) { cancelled = true; open = false; rule.waitForIdle() }
+        return super.getCacheDir()
+      }
+    }
+    rule.setContent {
+      CompositionLocalProvider(LocalContext provides slow) {
+        if (open) CropDialog(attachment, io = io, onDismiss = { open = false }, onCropped = {})
+      }
+    }
+    rule.waitForIdle()
+    rule.runOnUiThread { writes.removeFirst().run() }
+    rule.waitForIdle()
+    assertTrue("il ritaglio si è chiuso durante la scrittura", cancelled)
+    assertEquals("nessuna foto orfana", emptyList<String>(), File(rule.activity.cacheDir, "ritagli").listFiles().orEmpty().map { it.name })
   }
 }
