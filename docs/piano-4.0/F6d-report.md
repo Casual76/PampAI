@@ -1164,5 +1164,29 @@ manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
   ripresa con la X che resta nel campo può perderle. Tornata bolla, le ha ancora.
 - Se Android distrugge l'Activity e la scheda poi si chiude dalle recenti, il testo del campo si perde come ogni bozza: la domanda però è
   rimasta bolla nella sua chat.
-- `showNotStarted` dice ancora «riapri Aria e chiedimelo di nuovo». Per la voce adesso basta «Riprova» nella sua chat. Il testo non l'ho
-  cambiato.
+
+## La notifica della domanda non partita
+
+`AssistantNotifications.showNotStarted`, chiamata quando Android non lascia partire il servizio.
+
+- **La domanda resta come bolla** (a voce, o rimandata con «Riprova»): «È rimasta nella chat: tocca Riprova quando vuoi.». Il tocco apre
+  quella chat, anche una nuova senza id: la chiave provvisoria la riconosce il runtime dello stesso processo, come per le altre notifiche.
+  La notifica ha il segno della chat, quindi se ne va quando la chat si apre, quando «Riprova» la fa partire e quando la riga si elimina.
+- **Pop-up, e domande che restano nel campo:** la frase di prima, e il tocco apre PampAI.
+- Il runtime sa se la domanda è rimasta guardando le bolle e le domande riprese (`TurnQueue.stays`). Per «Riprova» la bolla torna al suo
+  posto subito dopo il rifiuto, e in quel momento è fra le riprese.
+
+In `src/main` +15 −9. Prove: `notStartedPointsToItsBubble` (testo, chat aperta dal tocco, via con la chat; senza bolla la frase di prima),
+`refusedRetryKeepsTheBubble` (chat salvata e chat nuova), `retrySendsTheSameRequest` e `deletedRowTakesOneQuestion` (la notifica se ne va).
+Sul codice di prima non compilano, perché il parametro della chat non c'era. Così ho tolto le righe nuove a due gruppi: cadono
+`retrySendsTheSameRequest` e `refusedRetryKeepsTheBubble`, poi `deletedRowTakesOneQuestion` e `notStartedPointsToItsBubble`.
+
+Lotto `pampai-6d-notifica-finale` su `357cd79b`, con `--rerun`: core-assistant 1.694, feature-assistant 949, app 191, in tutto **2.834 su
+2.834**. Lint come prima (0 errori in `app`, i soliti 7 negli altri due), guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-357cd79b.apk` | 193.079.907 | `377658c3431d61f6e70772a2b666e23135f5f94a5262bfe8043e6496cf9725ef` |
+| `app-prova-357cd79b.apk` (R8) | 65.601.448 | `30771563c319708e7b5a041cc234304b674374bc63f742eae7d4b965145b4f52` |
+
+La notifica a schermo non l'ho vista sull'emulatore: il rifiuto di Android lì non si ottiene a comando.
