@@ -12,6 +12,7 @@ import androidx.activity.compose.LocalActivityResultRegistryOwner
 import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.geometry.Offset
@@ -20,6 +21,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -31,6 +33,7 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.core.app.ActivityOptionsCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
@@ -38,15 +41,22 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageStatus
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.pampa.pampai.core.assistant.runtime.AssistantRequest
+import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
+import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.feature.assistant.session.SessionModalRoot
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
+import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.verify
 import java.io.File
 import java.time.Duration
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -76,12 +86,22 @@ class AlertsOfferUiTest {
   /** Il dialogo di Android finto: [reply] dice cosa succede mentre è aperto, e torna il sì o il no. */
   private var asked = 0
   private var reply: () -> Boolean = { false }
-  private val registry = object : ActivityResultRegistry() {
+  private var openDialog = 0
+  private var answerNow = true
+  private val registry: ActivityResultRegistry = object : ActivityResultRegistry() {
     override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
       asked++
-      dispatchResult(requestCode, mapOf(permission to reply()))
+      openDialog = requestCode
+      if (answerNow) answerDialog()
     }
   }
+
+  private fun answerDialog() {
+    registry.dispatchResult(openDialog, mapOf(permission to reply()))
+  }
+
+  /** Android «ricorda» un rifiuto e può ancora mostrare il dialogo. */
+  private fun remembersRefusal(value: Boolean) = shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(permission, value)
 
   private fun tick(count: Int = 1) = repeat(count) {
     Snapshot.sendApplyNotifications()
@@ -98,10 +118,10 @@ class AlertsOfferUiTest {
   private fun fixture(messages: List<Message> = history(1), id: Long? = 1L, settings: PampaiSettings = PampaiSettings()) =
     ChatVmFixture(app, conversationId = id, pampai = settings, verifiedForLayout = true).also { it.messages.value = messages }
 
-  private fun mount(f: ChatVmFixture, fontScale: Float = 1f) {
+  private fun mount(f: ChatVmFixture, fontScale: Float = 1f, setContent: (@Composable () -> Unit) -> Unit = { rule.setContent(it) }) {
     rule.mainClock.autoAdvance = false
     val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
-    rule.setContent {
+    setContent {
       CompositionLocalProvider(
         LocalActivityResultRegistryOwner provides owner,
         LocalDensity provides Density(LocalDensity.current.density, fontScale),
@@ -117,11 +137,24 @@ class AlertsOfferUiTest {
   }
 
   /** Home con una risposta in corso, e ritorno. Chi decide che è un'uscita è `MainActivity` (`LeavingAppTest`). */
-  private fun leaveAndReturn(f: ChatVmFixture, away: () -> Unit = {}) {
+  private fun leaveAndReturn(f: ChatVmFixture, frames: Int = 60, away: () -> Unit = {}) {
     rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
     runBlocking { f.alerts.left() }
     away()
     rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    tick(frames)
+  }
+
+  private fun shows(f: ChatVmFixture) = f.pampaiSettings.value.alertsOffers
+
+  /** Trascina la pagina: in su per scendere verso il fondo. */
+  private fun drag(distance: Float) {
+    val slop = ViewConfiguration.get(rule.activity).scaledTouchSlop.toFloat() * if (distance < 0) -1 else 1
+    rule.onNodeWithTag(CHAT_PAGE_TAG, useUnmergedTree = true).performTouchInput {
+      down(Offset(center.x, height * if (distance > 0) 0.3f else 0.7f))
+      repeat(6) { moveBy(Offset(0f, (distance + slop) / 6)); advanceEventTime(20) }
+      up()
+    }
     tick(60)
   }
 
@@ -224,17 +257,21 @@ class AlertsOfferUiTest {
     leaveAndReturn(f)
     reply = { shadowOf(app).grantPermissions(permission); true }
     tap(ALERTS_YES)
+    // Chiuso il dialogo, l'Activity torna davanti.
+    rule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+    tick(5)
     assertEquals(1, asked)
     assertEquals(0, rows())
     assertNull(f.pampaiSettings.value.alertsAnswer)
-    verify(exactly = 1) { f.runtime.alertsTurnedOn() }
+    verify(atLeast = 1) { f.runtime.alertsTurnedOn() }
   }
 
   @Test fun androidRefusalIsNeverAskedAgain() {
     val f = fixture()
     mount(f)
     leaveAndReturn(f)
-    reply = { shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(permission, true); false }
+    reply = { remembersRefusal(true); false }
     tap(ALERTS_YES)
     assertEquals(0, rows())
     assertEquals(AlertsAnswer.Denied, f.pampaiSettings.value.alertsAnswer)
@@ -244,27 +281,76 @@ class AlertsOfferUiTest {
     assertEquals(1, asked)
   }
 
-  /** Le notifiche erano già state negate altrove: Android risponde no senza mostrare niente. */
-  @Test fun silentRefusalOpensAndroidSettings() {
+  /** Il secondo rifiuto: Android lo ricordava già, e da qui non mostra più il dialogo. */
+  @Test fun secondRefusalIsRefusalToo() {
+    remembersRefusal(true)
     val f = fixture()
     mount(f)
     leaveAndReturn(f)
+    reply = { remembersRefusal(false); false }
     tap(ALERTS_YES)
-    val opened = shadowOf(app).nextStartedActivity
-    assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, opened.action)
-    assertEquals(app.packageName, opened.getStringExtra(Settings.EXTRA_APP_PACKAGE))
     assertEquals(AlertsAnswer.Denied, f.pampaiSettings.value.alertsAnswer)
+    assertNull(shadowOf(app).nextStartedActivity)
   }
 
-  @Test fun dialogClosedWithoutChoiceKeepsRow() {
+  /** R2 · Già negate per sempre altrove: Android risponde no senza mostrare niente, presto o tardi. «Sì» apre qualcosa. */
+  @Test fun silentRefusalAlwaysOpensSettings() {
+    val f = fixture()
+    mount(f)
+    leaveAndReturn(f)
+    listOf(700L, 3_000L, 0L).forEach { delay ->
+      reply = { ShadowSystemClock.advanceBy(Duration.ofMillis(delay)); false }
+      tap(ALERTS_YES)
+      val opened = shadowOf(app).nextStartedActivity
+      assertEquals("dopo $delay ms", Settings.ACTION_APP_NOTIFICATION_SETTINGS, opened?.action)
+      assertEquals(app.packageName, opened.getStringExtra(Settings.EXTRA_APP_PACKAGE))
+    }
+    assertNull("nessun rifiuto salvato", f.pampaiSettings.value.alertsAnswer)
+    assertEquals(1, rows())
+  }
+
+  /** R3 · Un dialogo chiuso con Indietro non è un no, nemmeno se Android ricorda un rifiuto di prima. */
+  @Test fun closedDialogIsNeverNo() {
+    remembersRefusal(true)
     val f = fixture()
     mount(f)
     leaveAndReturn(f)
     reply = { ShadowSystemClock.advanceBy(Duration.ofSeconds(2)); false }
     tap(ALERTS_YES)
-    assertEquals(1, rows())
     assertNull(f.pampaiSettings.value.alertsAnswer)
-    assertNull(shadowOf(app).nextStartedActivity)
+    assertEquals(1, rows())
+    assertNull("il dialogo si è visto: niente impostazioni", shadowOf(app).nextStartedActivity)
+  }
+
+  /** Lo schermo ruota con il dialogo aperto: il rifiuto si riconosce ancora. */
+  @Test fun rotationUnderDialogKeepsRefusal() {
+    remembersRefusal(true)
+    answerNow = false
+    val f = fixture()
+    val tester = StateRestorationTester(rule)
+    mount(f, setContent = { tester.setContent(it) })
+    leaveAndReturn(f)
+    tap(ALERTS_YES)
+    tester.emulateSavedInstanceStateRestore()
+    tick(20)
+    reply = { remembersRefusal(false); false }
+    answerDialog()
+    tick(20)
+    assertEquals(AlertsAnswer.Denied, f.pampaiSettings.value.alertsAnswer)
+  }
+
+  /** La chat si chiude appena dopo il tocco: la scelta si salva lo stesso. */
+  @Test fun noSurvivesClosingChat() {
+    val f = fixture()
+    val written = CompletableDeferred<Unit>()
+    var saved = false
+    coEvery { f.pampaiStore.setAlertsAnswer(any()) } coAnswers { written.await(); saved = true }
+    mount(f)
+    f.vm.answerAlerts(AlertsAnswer.No)
+    f.vm.viewModelScope.cancel()
+    written.complete(Unit)
+    tick(5)
+    assertTrue(saved)
   }
 
   @Test @Config(sdk = [31]) fun beforeAndroid13GoesToSettings() {
@@ -279,22 +365,50 @@ class AlertsOfferUiTest {
     assertEquals("accese in Android: la riga sparisce", 0, rows())
   }
 
-  @Test fun ignoredRowReturnsInOneOtherChat() {
+  /** Ignorarla non è un no: resta fino alla prossima uscita, anche cambiando chat, e poi torna una volta sola. */
+  @Test fun ignoredRowComesBackOnce() {
     val f = fixture()
     mount(f)
     leaveAndReturn(f)
     f.showConversation(2L)
-    tick(10)
-    assertEquals("solo nella sua chat", 0, rows())
-    f.showConversation(1L)
-    tick(10)
-    assertEquals(0, rows())
+    tick(60)
+    assertEquals(1, rows())
+    assertEquals("la stessa volta", 1, shows(f))
+    leaveAndReturn(f)
+    assertEquals("un'altra volta", 1, rows())
+    assertEquals(2, shows(f))
+    leaveAndReturn(f)
+    assertEquals("poi basta", 0, rows())
+    assertNull(f.pampaiSettings.value.alertsAnswer)
+  }
+
+  /** R1 · Un ritorno di 80 ms non consuma una delle due volte. */
+  @Test fun briefReturnDoesNotCount() {
+    val f = fixture()
+    mount(f)
+    repeat(3) { leaveAndReturn(f, frames = 5) }
+    rule.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+    tick(60)
+    assertEquals(0, shows(f))
     leaveAndReturn(f)
     assertEquals(1, rows())
-    f.showConversation(2L)
-    tick(10)
+    assertEquals(1, shows(f))
+  }
+
+  /** R1 · Nella chat nuova con la domanda in coda la riga non ha un posto: aspetta la risposta, e si conta lì. */
+  @Test fun queuedQuestionDoesNotCount() {
+    val f = fixture(emptyList(), id = null)
+    val request = AssistantRequest(null, "Quarta domanda", AskMode.TEXT, surface = Surface.APP)
+    f.track.value = f.track.value.copy(queued = listOf(QueuedRequest(request, 7L)))
+    mount(f)
     leaveAndReturn(f)
     assertEquals(0, rows())
+    assertEquals(0, shows(f))
+    f.track.value = f.track.value.copy(queued = emptyList())
+    f.runtimeState.value = AssistantState.Answering("Quarta domanda", "Sto scrivendo.", ProviderId.GROQ)
+    tick(60)
+    assertEquals(1, rows())
+    assertEquals(1, shows(f))
   }
 
   /** Una notifica o una scorciatoia cambiano chat subito dopo il ritorno: la riga va in quella che si apre. */
@@ -324,22 +438,30 @@ class AlertsOfferUiTest {
     assertEquals(ALERTS_EMPTY_PAGE, alertsPlace(row, ChatUiState(), emptyList()))
   }
 
+  /** R1 · Chi legge più su non vede spostarsi niente, e la volta si conta solo quando arriva in fondo. */
   @Test fun readTextDoesNotMove() {
     val f = fixture(history(4, long = true))
     mount(f)
-    val slop = ViewConfiguration.get(rule.activity).scaledTouchSlop.toFloat()
-    rule.onNodeWithTag(CHAT_PAGE_TAG, useUnmergedTree = true).performTouchInput {
-      down(Offset(center.x, height * 0.3f))
-      repeat(6) { moveBy(Offset(0f, (900f + slop) / 6)); advanceEventTime(20) }
-      up()
-    }
-    tick(60)
+    drag(900f)
     val anchor = "Paragrafo 8 della risposta 3"
     fun top() = rule.onNodeWithText(anchor, substring = true, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.top
     val before = top()
     leaveAndReturn(f)
-    assertEquals("la riga c'è, in fondo", AlertsOffer.Row(f.track.value.page, f.vm.alertsRow.value?.turn), f.vm.alertsRow.value)
     assertEquals(before, top(), 1f)
+    assertEquals("non si è vista", 0, shows(f))
+    drag(-1_500f)
+    rule.onNodeWithText(ALERTS_QUESTION).assertIsDisplayed()
+    assertEquals(1, shows(f))
+  }
+
+  /** R1 · Sotto il campo la riga è nella finestra ma non si legge. */
+  @Test fun rowBehindFieldDoesNotCount() {
+    val f = fixture(history(3, long = true))
+    mount(f)
+    drag(260f)
+    leaveAndReturn(f)
+    assertTrue("riga da ${rowBounds().top}, campo da ${fieldBounds().top}", rowBounds().center.y > fieldBounds().top)
+    assertEquals(0, shows(f))
   }
 
   @Test fun bottomReaderSeesRowAboveField() {

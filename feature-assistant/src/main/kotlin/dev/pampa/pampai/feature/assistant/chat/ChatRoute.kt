@@ -252,14 +252,8 @@ fun ChatRoute(
   val alertsRow by viewModel.alertsRow.collectAsStateWithLifecycle()
   val screenLocked = rememberLocked()
   val alertsTurn = alertsPlace(alertsRow.takeUnless { screenLocked }, state, turns)
-  val requestAlerts = rememberAlertsRequest { granted -> if (granted) viewModel.refreshAlerts() else viewModel.answerAlerts(AlertsAnswer.Denied) }
+  val requestAlerts = rememberAlertsRequest { viewModel.answerAlerts(AlertsAnswer.Denied) }
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshAlerts() }
-  LaunchedEffect(alertsTurn, state.conversation?.id) {
-    if (alertsTurn == null) return@LaunchedEffect
-    kotlinx.coroutines.delay(ALERTS_SEEN_MS)
-    viewModel.onAlertsRowSeen(alertsTurn)
-  }
-  val alertsCard: @Composable () -> Unit = { AlertsOfferCard(onYes = requestAlerts, onNo = { viewModel.answerAlerts(AlertsAnswer.No) }) }
   // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
   LaunchedEffect(scrollKey, state.live, turns) {
     val live = state.live
@@ -322,6 +316,14 @@ fun ChatRoute(
   val rise = remember { FieldRise() }
   LaunchedEffect(scrollKey) { rise.disarm() }
   val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
+  val alertsCard: @Composable () -> Unit = {
+    AlertsOfferCard(
+      onYes = requestAlerts,
+      onNo = { viewModel.answerAlerts(AlertsAnswer.No) },
+      fieldTop = { composerTop.floatValue },
+      onSeen = { alertsTurn?.let(viewModel::onAlertsRowSeen) },
+    )
+  }
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {

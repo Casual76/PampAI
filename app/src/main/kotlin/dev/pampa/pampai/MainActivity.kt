@@ -242,6 +242,8 @@ class MainActivity : ComponentActivity() {
   private fun offerAlerts() {
     if (isChangingConfigurations || awaitingResult || pendingPermissionId != null || !dataStartup.usable) return
     val runtime = runtime.get()
+    // Le notifiche possono essersi accese dentro PampAI: uscendo l'avanzamento deve vedersi.
+    runtime.alertsTurnedOn()
     if (runtime.chatAnswering) runtime.scope.launch { alertsOffer.left() }
   }
 

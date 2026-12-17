@@ -5,7 +5,6 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import androidx.test.core.app.ApplicationProvider
-import dev.pampa.pampai.core.assistant.runtime.PageId
 import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -16,10 +15,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -39,7 +36,6 @@ class AlertsOfferTest {
   }
   private val offer = AlertsOffer(app, store)
   private val manager = app.getSystemService(NotificationManager::class.java)
-  private val chat = PageId(1, null)
 
   private suspend fun shown() = offer.row.first()
 
@@ -86,56 +82,48 @@ class AlertsOfferTest {
     AlertsAnswer.entries.forEach { answer ->
       settings.value = PampaiSettings()
       offer.left()
-      offer.answer(answer)
+      store.setAlertsAnswer(answer)
       assertNull(shown())
       offer.left()
       assertNull("dopo $answer", shown())
-      assertEquals(answer, settings.value.alertsAnswer)
     }
   }
 
   @Test fun ignoredRowComesBackOnce() = runBlocking {
     offer.left()
-    offer.opened(chat)
-    offer.seen(chat, "turn-0")
-    offer.seen(chat, "turn-0")
     offer.left()
-    assertEquals("resta finché la chat è aperta", AlertsOffer.Row(chat, "turn-0"), shown())
+    assertEquals("mai vista, mai contata", 0, settings.value.alertsOffers)
+    offer.seen("turn-0")
+    offer.seen("turn-4")
+    assertEquals("resta, nel turno dove si vede", AlertsOffer.Row("turn-4"), shown())
     assertEquals(1, settings.value.alertsOffers)
-    offer.opened(PageId(2, null))
-    assertNull("un'altra chat", shown())
-    assertNull("ignorarla non è un no", settings.value.alertsAnswer)
     offer.left()
-    offer.seen(PageId(2, null), "turn-0")
-    assertNotNull("un'altra volta", shown())
-    offer.opened(chat)
+    assertEquals("un'altra volta", AlertsOffer.Row(), shown())
+    offer.seen("turn-4")
+    assertEquals(2, settings.value.alertsOffers)
     offer.left()
     assertNull("poi basta", shown())
-    assertEquals(2, settings.value.alertsOffers)
+    assertNull("ignorarla non è un no", settings.value.alertsAnswer)
   }
 
-  @Test fun unseenRowWaitsForTheOpenChat() = runBlocking {
+  @Test fun permissionEndsTheRow() = runBlocking {
     offer.left()
-    offer.opened(PageId(2, null))
+    offer.refresh()
     assertNotNull(shown())
-    assertEquals(0, settings.value.alertsOffers)
-  }
-
-  @Test fun newChatKeepsRowWhenSaved() = runBlocking {
-    offer.left()
-    offer.seen(PageId(-7, null), "pagina-nuova")
-    offer.opened(PageId(40, -7))
-    offer.opened(PageId(40, 40))
-    assertNotNull("la stessa chat, ora in Room", shown())
-  }
-
-  @Test fun permissionArrivesOnce() = runBlocking {
-    offer.left()
-    assertFalse(offer.refresh())
     shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    assertTrue("appena acceso", offer.refresh())
+    offer.refresh()
     assertNull(shown())
-    assertFalse(offer.refresh())
+    shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    offer.refresh()
+    assertNull("spente di nuovo: serve un'altra uscita", shown())
+  }
+
+  /** R8 · Spento solo il canale delle risposte: gli avvisi promessi non arriverebbero, e la riga lo chiede. */
+  @Test fun blockedRepliesChannelOffersToo() = runBlocking {
+    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+    manager.createNotificationChannel(NotificationChannel(AssistantNotifications.REPLIES_CHANNEL_ID, "Risposte", NotificationManager.IMPORTANCE_NONE))
+    offer.left()
+    assertNotNull(shown())
   }
 
   /** Il DataStore vero: un'istanza nuova, come dopo un riavvio, ritrova il «No» e il conto. */
@@ -145,19 +133,11 @@ class AlertsOfferTest {
     val first = AlertsOffer(app, disk)
     first.left()
     assertNotNull(first.row.first())
-    first.seen(chat, "turn-0")
-    first.answer(AlertsAnswer.No)
+    first.seen("turn-0")
+    disk.setAlertsAnswer(AlertsAnswer.No)
     val restarted = AlertsOffer(app, PampaiSettingsStore(app))
     restarted.left()
     assertNull(restarted.row.first())
     assertEquals(before.copy(alertsAnswer = AlertsAnswer.No, alertsOffers = 1), PampaiSettingsStore(app).current())
-  }
-
-  @Test fun blockedChannelIsNotDelivered() {
-    shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
-    assertTrue(AssistantNotifications.delivered(app))
-    manager.createNotificationChannel(NotificationChannel(AssistantNotifications.CHANNEL_ID, "Aria", NotificationManager.IMPORTANCE_NONE))
-    assertFalse(AssistantNotifications.delivered(app))
-    assertTrue("il permesso c'è", AssistantNotifications.allowed(app))
   }
 }

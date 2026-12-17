@@ -875,15 +875,16 @@ class ChatViewModel @Inject constructor(
   /** F12.pampai.6d · La riga delle notifiche in chat, o null se non c'è niente da chiedere ([AlertsOffer]). */
   val alertsRow: StateFlow<AlertsOffer.Row?> = alerts.row.stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-  /** Al ritorno in PampAI e dopo il dialogo: con le notifiche accese la riga sparisce e gli avvisi partono subito. */
+  /** Al ritorno in PampAI, anche dal dialogo: con le notifiche accese la riga sparisce e l'avanzamento si vede subito. */
   fun refreshAlerts() {
-    if (alerts.refresh()) runtime.alertsTurnedOn()
+    alerts.refresh()
+    runtime.alertsTurnedOn()
   }
 
-  fun onAlertsRowSeen(turn: String) = saveAlerts { alerts.seen(runtime.liveTrack.value.page, turn) }
+  fun onAlertsRowSeen(turn: String) = saveAlerts { alerts.seen(turn) }
 
   /** Il «No» della riga, o il rifiuto nel dialogo di Android: PampAI non lo richiede più da sola. */
-  fun answerAlerts(answer: AlertsAnswer) = saveAlerts { alerts.answer(answer) }
+  fun answerAlerts(answer: AlertsAnswer) = saveAlerts { pampaiSettings.setAlertsAnswer(answer) }
 
   // Come `markTipShown`: chiudere la chat subito dopo non deve perdere la scelta.
   private fun saveAlerts(write: suspend () -> Unit) {
@@ -996,7 +997,6 @@ class ChatViewModel @Inject constructor(
   }
 
   init {
-    viewModelScope.launch { runtime.liveTrack.map { it.page }.distinctUntilChanged().collect(alerts::opened) }
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
     viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.

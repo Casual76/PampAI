@@ -9,6 +9,7 @@ import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import org.junit.Before
@@ -36,8 +37,10 @@ class LeavingAppTest {
   private val controller = Robolectric.buildActivity(MainActivity::class.java)
   private val activity = controller.get()
 
+  private var usable = true
+
   @Before fun open() {
-    activity.dataStartup = mockk { every { usable } returns true }
+    activity.dataStartup = mockk { every { usable } answers { this@LeavingAppTest.usable } }
     activity.runtime = dagger.Lazy { assistant }
     activity.permissions = PermissionGate(activity)
     activity.alertsOffer = offer
@@ -86,6 +89,32 @@ class LeavingAppTest {
     shadowOf(activity).receiveResult(sent.intent, android.app.Activity.RESULT_CANCELED, null)
     controller.resume().pause().stop()
     offers(1)
+  }
+
+  /** Un foglio che ne apre un altro appena risponde: anche il secondo non è un'uscita. */
+  @Test fun secondPickerDoesNotEither() {
+    val registry = activity.activityResultRegistry
+    val second = registry.register("second", ActivityResultContracts.OpenMultipleDocuments()) {}
+    val first = registry.register("first", ActivityResultContracts.GetContent()) { second.launch(arrayOf("*/*")) }
+    first.launch("image/*")
+    val sent = shadowOf(activity).peekNextStartedActivityForResult()
+    shadowOf(activity).receiveResult(sent.intent, android.app.Activity.RESULT_CANCELED, null)
+    controller.pause().stop()
+    offers(0)
+  }
+
+  /** Con i dati non ancora pronti il runtime non si crea: leggerebbe il database. */
+  @Test fun unreadyDataDoesNothing() {
+    usable = false
+    activity.runtime = dagger.Lazy { error("runtime creato") }
+    controller.pause().stop()
+    offers(0)
+  }
+
+  /** R4 · Notifiche accese dalle impostazioni di PampAI e poi subito Home: l'avanzamento si rimanda uscendo. */
+  @Test fun leavingRenewsProgress() {
+    controller.pause().stop()
+    verify(exactly = 1) { assistant.alertsTurnedOn() }
   }
 
   @Test fun openingLinkIsLeaving() {

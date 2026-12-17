@@ -113,7 +113,7 @@ data class PampaiSettings(
   val replyNotifications: Boolean = true,
   /** F12.pampai.6d · Chiave assente = nessuna risposta. Con una risposta la riga in chat non torna più. */
   val alertsAnswer: AlertsAnswer? = null,
-  /** F12.pampai.6d · In quante chat la riga si è vista. Ignorarla non è un no, ma torna una volta sola. */
+  /** F12.pampai.6d · Quante volte la riga si è vista. Ignorarla non è un no, ma torna una volta sola. */
   val alertsOffers: Int = 0,
 )
 

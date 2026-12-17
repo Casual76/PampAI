@@ -121,13 +121,10 @@ private fun PermissionAction(text: String) {
 internal fun AlertsPermissionRow(settings: PampaiSettings, onDenied: () -> Unit) {
   val context = LocalContext.current
   val resume = rememberResumeEpoch()
-  var epoch by remember { mutableIntStateOf(0) }
-  val on = remember(epoch, resume) { AssistantNotifications.delivered(context) }
+  val on = remember(resume) { AssistantNotifications.allowed(context) }
+  val replies = remember(resume) { AssistantNotifications.delivered(context) }
   val denied = settings.alertsAnswer == AlertsAnswer.Denied
-  val request = rememberAlertsRequest(denied = denied) { granted ->
-    if (!granted) onDenied()
-    epoch++
-  }
+  val request = rememberAlertsRequest(denied, onDenied)
   // Con il permesso già dato (app o canale spenti) il dialogo non c'è.
   val dialog = !denied && Build.VERSION.SDK_INT >= 33 &&
     context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -135,6 +132,7 @@ internal fun AlertsPermissionRow(settings: PampaiSettings, onDenied: () -> Unit)
     title = "Notifiche",
     subtitle = when {
       !on -> "Spente · $ALERTS_WHY"
+      !replies -> "Attive · Gli avvisi delle risposte sono spenti nelle impostazioni di Android."
       // Si spegne e si riaccende parlando con Aria («Notifiche delle risposte»).
       !settings.replyNotifications -> "Attive · Gli avvisi delle risposte sono spenti. Per riaccenderli, chiedilo ad Aria."
       else -> "Attive · $ALERTS_WHY"
@@ -145,7 +143,7 @@ internal fun AlertsPermissionRow(settings: PampaiSettings, onDenied: () -> Unit)
   )
 }
 
-private const val ALERTS_WHY = "Per avvisarti quando Aria ha risposto o aspetta una conferma."
+private const val ALERTS_WHY = "Per le risposte di Aria, le conferme e i promemoria."
 internal const val OPEN_SETTINGS_ACTION = "Apri le impostazioni"
 
 @Composable

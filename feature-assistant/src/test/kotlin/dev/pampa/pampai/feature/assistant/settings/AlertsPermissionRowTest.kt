@@ -2,6 +2,8 @@ package dev.pampa.pampai.feature.assistant.settings
 
 import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.LocalActivityResultRegistryOwner
@@ -31,6 +33,7 @@ import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import java.io.File
+import java.time.Duration
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -40,6 +43,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowSystemClock
 
 /** F12.pampai.6d · La riga «Notifiche» nella pagina dei permessi: lo stato vero di Android e il tasto giusto. */
 @RunWith(RobolectricTestRunner::class)
@@ -74,7 +78,8 @@ class AlertsPermissionRowTest {
     }
   }
 
-  private fun row(state: String) = rule.onNodeWithText("$state · Per avvisarti", substring = true)
+  /** R7 · A cosa serve davvero il permesso. */
+  private fun row(state: String) = rule.onNodeWithText("$state · Per le risposte di Aria, le conferme e i promemoria.", substring = true)
 
   @Test fun allowAsksAndroid() {
     show()
@@ -82,6 +87,9 @@ class AlertsPermissionRowTest {
     reply = { shadowOf(app).grantPermissions(permission); true }
     row("Spente").performClick()
     assertEquals(1, asked)
+    // Chiuso il dialogo, l'Activity torna davanti.
+    rule.activityRule.scenario.moveToState(Lifecycle.State.STARTED)
+    rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     row("Attive").assertIsDisplayed()
     rule.onNodeWithText("Apri le impostazioni", substring = true).performClick()
     assertEquals(1, asked)
@@ -120,6 +128,24 @@ class AlertsPermissionRowTest {
     shadowOf(app).denyPermissions(permission)
     rule.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
     row("Spente").assertIsDisplayed()
+  }
+
+  /** R7, R8 · Spento solo il canale delle risposte: conferme e promemoria arrivano ancora, e la riga non dice «Spente». */
+  @Test fun blockedRepliesChannelIsTold() {
+    shadowOf(app).grantPermissions(permission)
+    app.getSystemService(NotificationManager::class.java)
+      .createNotificationChannel(NotificationChannel("aria_risposte", "Risposte di Aria", NotificationManager.IMPORTANCE_NONE))
+    show()
+    rule.onNodeWithText("Attive · Gli avvisi delle risposte sono spenti nelle impostazioni di Android.", substring = true).assertIsDisplayed()
+  }
+
+  /** R2 · Anche «Consenti» apre sempre qualcosa. */
+  @Test fun silentRefusalOpensSettings() {
+    show()
+    reply = { ShadowSystemClock.advanceBy(Duration.ofMillis(700)); false }
+    row("Spente").performClick()
+    assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, shadowOf(app).nextStartedActivity?.action)
+    assertNull(settings.alertsAnswer)
   }
 
   @Test fun repliesSwitchedOffIsTold() {
