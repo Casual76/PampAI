@@ -384,6 +384,13 @@ class ChatViewModel @Inject constructor(
   val preparingVoice = voicePreparation.preparing
 
   private val pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
+  // Le richieste consegnate al campo con la X. Servono anche a togliere dal vassoio le foto di una chat
+  // appena cancellata, quando il runtime ha già dimenticato la domanda. Android salva solo i gettoni.
+  private var taken = emptyList<QueuedRequest>()
+    set(value) {
+      field = value
+      savedStateHandle[KEY_TAKEN] = value.map { it.token }.toLongArray()
+    }
   private val contextEstimate = MutableStateFlow<ContextEstimate?>(null)
 
   private fun queued(item: dev.pampa.pampai.core.assistant.runtime.QueuedRequest): QueuedQuestion {
@@ -1004,7 +1011,8 @@ class ChatViewModel @Inject constructor(
   init {
     runtime.pageAlive(this, true)
     // Android ha distrutto l'Activity e la ricrea: il testo torna nel campo con lei, quindi non deve restare anche come bolla.
-    taken.toList().mapNotNull(runtime::takeAgain).forEach { fillTray(it.request) }
+    taken = savedStateHandle.get<LongArray>(KEY_TAKEN)?.toList().orEmpty().mapNotNull(runtime::takeAgain)
+    taken.forEach { fillTray(it.request) }
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
     viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
@@ -1148,6 +1156,7 @@ class ChatViewModel @Inject constructor(
     viewModelScope.launch {
       var last = runtime.liveTrack.value
       runtime.liveTrack.collect { track ->
+        if (track.pageKey != last.pageKey) discardForgotten()
         if (track.queuedStart != null && track.queuedStart != last.queuedStart) _queuedStarts.value++
         val before = last.unsent.map { it.token }
         if (track.page.isSame(last.page)) track.unsent.filter { it.ended !is AssistantState.Cancelled && it.token !in before }.forEach {
@@ -1182,11 +1191,14 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null, suggestion: Boolean = false, onStarted: () -> Unit = {}): Boolean {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
-    val staying = staying(text)
+    discardForgotten()
+    // Il tocco su un suggerimento non invia il campo, nemmeno se dice esattamente la stessa cosa.
+    val sending = if (suggestion) emptyList() else takenBack(text)
+    val staying = takenBack(field?.text) - sending.toSet()
     val attachments = trayWithout(staying)
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
@@ -1215,7 +1227,7 @@ class ChatViewModel @Inject constructor(
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
-    if (!submitPrepared(request, epoch, onStarted)) return false
+    if (!submitPrepared(request, epoch, sending, onStarted)) return false
     emitHaptic(FluidHapticEvent.Confirm)
     // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
@@ -1229,10 +1241,12 @@ class ChatViewModel @Inject constructor(
   }
 
   /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
-  private fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
+  private fun submitPrepared(request: AssistantRequest, epoch: Long, sending: List<QueuedRequest>, onStarted: () -> Unit): Boolean {
+    // Se durante il controllo una foto è stata tolta o ritagliata, non spedire i vecchi byte.
+    if (!pendingAttachments.value.containsAll(request.attachments)) return false
     val generation = runtime.requestGeneration
     if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
-    leaveField(sent = request.question)
+    leaveField(sent = sending)
     if (runtime.liveTrack.value.queued.isEmpty()) onStarted()
     return true
   }
@@ -1271,18 +1285,24 @@ class ChatViewModel @Inject constructor(
       value?.beforeRewrite = { leaveField() }
     }
 
-  /** Le domande riprese con la X e ancora nel campo. Si salvano insieme al suo testo: le domande le tiene il runtime. */
-  private var taken: LongArray
-    get() = savedStateHandle[KEY_TAKEN] ?: longArrayOf()
-    set(value) { savedStateHandle[KEY_TAKEN] = value }
-
-  /** Un suggerimento, o la voce, lascia nel campo la domanda ripresa con la X: quelle che [text] non contiene restano lì. */
-  private fun staying(text: String) = takenBack(field?.text) - takenBack(text).toSet()
   private fun trayWithout(staying: List<QueuedRequest>) = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
 
   /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
-  private fun takenBack(text: String?) = taken.toList().mapNotNull(runtime::takenBack)
-    .filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
+  private fun takenBack(text: String?) = taken.filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
+
+  /** La cancellazione dal cassetto può precedere il cambio di pagina. Controlla anche prima di ogni invio. */
+  private fun discardForgotten() {
+    val gone = taken.filter { runtime.takenBack(it.token) == null }
+    if (gone.isEmpty()) return
+    removeFromTray(gone)
+    taken -= gone.toSet()
+  }
+
+  private fun removeFromTray(items: List<QueuedRequest>) {
+    pendingAttachments.value = trayWithout(items)
+    if (items.any { it.request.deep }) deepNext.value = false
+    if (items.any { it.request.forceWebSearch }) webSearchNext.value = false
+  }
 
   /** «Riprova» su una domanda non partita: la stessa richiesta, com'era. */
   fun retryUnsent(question: QueuedQuestion) {
@@ -1306,7 +1326,7 @@ class ChatViewModel @Inject constructor(
     }
     val item = runtime.unqueue(question.token) ?: return
     val request = item.request
-    taken += item.token
+    taken += item
     // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
     val edit = (request.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(request.conversationId), it.replacing) }
     composer.fill(request.question, request.source, edit)
@@ -1324,21 +1344,19 @@ class ChatViewModel @Inject constructor(
   }
 
   /**
-   * L'unica strada per cui una domanda ripresa con la X esce dal campo. Se è partito [sent] escono quelle che contiene. Senza, il
+   * All'invio escono solo le domande [sent] prese dal campo prima di preparare la richiesta. Senza, il
    * campo sta per svuotarsi o per essere riscritto: quelle ancora intere lì dentro tornano bolle nella loro chat, con foto e pillole.
    * Quelle cambiate o cancellate sono ormai bozze come le altre.
    */
-  private fun leaveField(sent: String? = null) {
-    val leaving = takenBack(sent ?: field?.text)
+  private fun leaveField(sent: List<QueuedRequest>? = null) {
+    val leaving = sent ?: takenBack(field?.text)
     leaving.forEach { runtime.leftField(it.token, back = sent == null) }
-    val left = taken.filter { token -> leaving.none { it.token == token } }
+    val left = taken.filter { item -> leaving.none { it.token == item.token } }
     if (sent == null) {
-      left.forEach { runtime.leftField(it, back = false) }
-      pendingAttachments.value -= leaving.flatMap { it.request.attachments }.toSet()
-      if (leaving.any { it.request.deep }) deepNext.value = false
-      if (leaving.any { it.request.forceWebSearch }) webSearchNext.value = false
+      left.forEach { runtime.leftField(it.token, back = false) }
+      removeFromTray(leaving)
     }
-    taken = if (sent == null) longArrayOf() else left.toLongArray()
+    taken = if (sent == null) emptyList() else left
   }
 
   /** PA-04: un «no» alla richiesta del microfono. La bozza resta; si dice dove consentirlo. */
@@ -1354,7 +1372,8 @@ class ChatViewModel @Inject constructor(
     // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
     silenceReading("domanda")
     // La voce, come un suggerimento: le foto di una domanda ripresa restano nel campo con lei.
-    val attached = trayWithout(staying(""))
+    discardForgotten()
+    val attached = trayWithout(takenBack(field?.text))
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value
@@ -1365,7 +1384,10 @@ class ChatViewModel @Inject constructor(
       try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)); admitted = true }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
-    }, stillOwned = { admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value && !runtime.isBusy }, listen = {
+    }, stillOwned = {
+      admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
+        !runtime.isBusy && pendingAttachments.value.containsAll(attached)
+    }, listen = {
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
       if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
       pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
@@ -1974,9 +1996,12 @@ class ChatViewModel @Inject constructor(
       return false
     }
     val policy = runtime.modelSelection.state.value.selected(message.conversationId)
-    val capturedWebSearch = webSearchNext.value
+    discardForgotten()
+    val sending = takenBack(newText)
+    val staying = takenBack(field?.text) - sending.toSet()
+    val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // Le foto di prima le ricopia il motore: dal vassoio partono solo quelle nuove, e il limite vale per tutte insieme.
-    val tray = pendingAttachments.value
+    val tray = trayWithout(staying)
     val before = if (tray.isEmpty()) emptyList() else conversations.pendingAttachmentsOf(message.id)
     val added = tray.filter { new -> before.none { it.bytes.contentEquals(new.bytes) } }
     if (tray.isNotEmpty() && before.size + added.size > MAX_ATTACHMENTS) {
@@ -1989,7 +2014,7 @@ class ChatViewModel @Inject constructor(
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
-    if (!submitPrepared(request, epoch, onStarted)) return false
+    if (!submitPrepared(request, epoch, sending, onStarted)) return false
     emitHaptic(FluidHapticEvent.Confirm)
     pendingAttachments.value = pendingAttachments.value.filter { it !in tray }
     if (capturedWebSearch) webSearchNext.value = false
@@ -2095,18 +2120,24 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  fun removeAttachment(index: Int) {
-    pendingAttachments.value = pendingAttachments.value.filterIndexed { i, _ -> i != index }
-  }
+  fun removeAttachment(index: Int) = changeAttachment(index, null)
 
   /**
    * F12.pampai.6c (P-06) · Il ritaglio [cropped] prende il posto dell'allegato in [index], nello stesso posto del vassoio;
    * gli altri restano. Un indice che non c'e' piu' (l'allegato e' stato tolto nel frattempo) non cambia niente.
    */
-  fun replaceAttachment(index: Int, cropped: PendingAttachment) {
+  fun replaceAttachment(index: Int, cropped: PendingAttachment) = changeAttachment(index, cropped)
+
+  private fun changeAttachment(index: Int, replacement: PendingAttachment?) {
     val now = pendingAttachments.value
-    if (index !in now.indices) return
-    pendingAttachments.value = now.mapIndexed { i, attachment -> if (i == index) cropped else attachment }
+    val old = now.getOrNull(index) ?: return
+    // Stesso nome e stessi byte possono appartenere a due domande. Conta l'oggetto entrato nel vassoio con la X.
+    val owner = taken.firstOrNull { item -> item.request.attachments.any { it === old } }
+    if (owner != null) {
+      val changed = runtime.changeHeldAttachment(owner.token, old, replacement) ?: return
+      taken = taken.map { if (it === owner) changed else it }
+    }
+    pendingAttachments.value = now.mapIndexedNotNull { i, attachment -> if (i == index) replacement else attachment }
   }
 
   private suspend fun load(uri: Uri): PendingAttachment? {

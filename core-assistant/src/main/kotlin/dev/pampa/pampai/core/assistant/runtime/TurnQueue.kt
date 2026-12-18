@@ -4,6 +4,7 @@ import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.PendingConfirmation
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.attachments.PendingAttachment
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
 import kotlinx.coroutines.Job
@@ -92,6 +93,18 @@ internal class TurnQueue(private val gone: (Long) -> Unit = {}) {
   }
 
   fun held(token: Long) = held[token]?.queued
+
+  /** Una foto ripresa con la X si può ritagliare di nuovo o togliere. Un esito tardivo non può riscrivere una bolla. */
+  fun changeHeldAttachment(token: Long, old: PendingAttachment, replacement: PendingAttachment?): QueuedRequest? {
+    val turn = held[token] ?: return null
+    val files = turn.request.attachments.toMutableList()
+    val index = files.indexOfFirst { it === old }
+    if (index < 0) return null
+    if (replacement == null) files.removeAt(index) else files[index] = replacement
+    turn.queued = QueuedRequest(turn.request.copy(attachments = files), token, turn.key, turn.queued.ended)
+    return turn.queued
+  }
+
   /** La bolla [token] passa al campo. */
   fun hold(token: Long) = unbubble(token)?.also { held[token] = it }?.queued
 

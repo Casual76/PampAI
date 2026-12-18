@@ -541,7 +541,7 @@ private fun Home(
         "personalita" -> navController.navigate(Routes.Personality)
         else -> navController.openSettingsSection(chip.value)
       }
-      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?") } }
+      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?", suggestion = true) } }
       AriaChips.APP -> chip.value?.let { name -> openApp(context, name) }
       AriaChips.REMINDER -> navController.navigate(Routes.Reminders)
       else -> Unit

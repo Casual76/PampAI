@@ -970,6 +970,26 @@ class ParallelRuntimeTest {
     assertEquals(bubble.ended, back.ended)
   }
 
+  /** L'id arriva mentre la foto è nel campo. Il ritaglio cambia solo la foto ancora presente in quella domanda. */
+  @Test fun heldCropFollowsBindingAndRejectsLateChanges() {
+    val bubble = fail(null, AssistantRequest(null, "Foto", AskMode.TEXT, listOf(photo), deep = true, forceWebSearch = true))
+    val item = checkNotNull(runtime.unqueue(bubble.token))
+    runtime.submit(AssistantRequest(null, "Altra", AskMode.TEXT))
+    val first = checkNotNull(runtime.takePendingRequest())
+    runtime.setActiveConversation(11, Surface.APP, first.token)
+    val crop = PendingAttachment(photo.kind, photo.mime, photo.name, byteArrayOf(3))
+    val expected = item.request.copy(conversationId = 11L, attachments = listOf(crop))
+    assertEquals(expected, runtime.changeHeldAttachment(item.token, photo, crop)?.request)
+    assertNull(runtime.changeHeldAttachment(item.token, photo, null))
+    assertEquals(expected, runtime.takenBack(item.token)?.request)
+    runtime.leftField(item.token, back = true)
+    assertNull(runtime.changeHeldAttachment(item.token, crop, photo))
+    val back = runtime.liveTrack.value.unsent.single()
+    assertEquals(expected, back.request)
+    assertEquals(bubble.ended, back.ended)
+    assertEquals(11L, back.key)
+  }
+
   /** Cancellata la chat, una sua domanda ripresa con la X non può più tornare bolla. */
   @Test fun forgottenChatTakesHeldQuestions() = runBlocking {
     for (forget in listOf<suspend () -> Unit>({ runtime.forgetConversation(9) }, { runtime.cancelBeforeDelete(9) }, { runtime.cancelAllBeforeDelete() })) {

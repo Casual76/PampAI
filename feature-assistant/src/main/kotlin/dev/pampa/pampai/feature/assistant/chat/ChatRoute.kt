@@ -450,7 +450,7 @@ fun ChatRoute(
         if (viewModel.state.value.anyBusy) currentComposer.fill(suggestion)
         else scope.launch {
           val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
-          viewModel.send(suggestion, onStarted = { currentRevealTurn(key) })
+          viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(key) })
         }
       },
     )
@@ -702,7 +702,7 @@ fun ChatRoute(
               // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
               // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
               if (viewModel.state.value.anyBusy) composer.fill(suggestion)
-              else scope.launch { viewModel.send(suggestion, onStarted = { currentRevealTurn(turnKey(null)) }) }
+              else scope.launch { viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(turnKey(null)) }) }
             })
           }
         }

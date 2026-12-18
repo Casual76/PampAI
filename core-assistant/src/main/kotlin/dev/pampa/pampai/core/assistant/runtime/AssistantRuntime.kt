@@ -610,6 +610,10 @@ class AssistantRuntime @Inject constructor(
   /** Una domanda ripresa con la X. Null se il campo l'ha già lasciata, o se la sua chat è stata cancellata. */
   fun takenBack(token: Long): QueuedRequest? = synchronized(lock) { turns.held(token) }
 
+  /** Aggiorna solo la domanda ancora nel campo, conservando anche l'eventuale id assegnato nel frattempo. */
+  fun changeHeldAttachment(token: Long, old: PendingAttachment, replacement: PendingAttachment?): QueuedRequest? =
+    synchronized(lock) { turns.changeHeldAttachment(token, old, replacement) }
+
   /** Android ha ricreato l'Activity, e il suo campo ha di nuovo il testo della bolla [token]. */
   fun takeAgain(token: Long): QueuedRequest? = synchronized(lock) { turns.hold(token)?.also { refresh() } }
 
