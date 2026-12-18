@@ -1231,7 +1231,6 @@ class ChatViewModel @Inject constructor(
     emitHaptic(FluidHapticEvent.Confirm)
     // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
-    pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
     if (capturedDeep) deepNext.value = false
     // C7: la pillola «Cerca sul web» sparisce all'invio (in coda la porta la domanda).
     if (capturedWebSearch) webSearchNext.value = false
@@ -1241,12 +1240,15 @@ class ChatViewModel @Inject constructor(
   }
 
   /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
-  private fun submitPrepared(request: AssistantRequest, epoch: Long, sending: List<QueuedRequest>, onStarted: () -> Unit): Boolean {
+  private fun submitPrepared(
+    request: AssistantRequest, epoch: Long, sending: List<QueuedRequest>, onStarted: () -> Unit,
+    tray: List<PendingAttachment> = request.attachments,
+  ): Boolean {
     // Se durante il controllo una foto è stata tolta o ritagliata, non spedire i vecchi byte.
-    if (!pendingAttachments.value.containsAll(request.attachments)) return false
+    if (!pendingAttachments.value.containsAll(tray)) return false
     val generation = runtime.requestGeneration
     if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
-    leaveField(sent = sending)
+    leaveField(sent = sending, attachments = tray)
     if (runtime.liveTrack.value.queued.isEmpty()) onStarted()
     return true
   }
@@ -1344,19 +1346,22 @@ class ChatViewModel @Inject constructor(
   }
 
   /**
-   * All'invio escono solo le domande [sent] prese dal campo prima di preparare la richiesta. Senza, il
-   * campo sta per svuotarsi o per essere riscritto: quelle ancora intere lì dentro tornano bolle nella loro chat, con foto e pillole.
-   * Quelle cambiate o cancellate sono ormai bozze come le altre.
+   * Senza invio tornano bolle solo le domande ancora intere. All'invio escono le domande [sent] e le foto usate.
+   * Una bozza corretta a mano porta via anche il legame con la vecchia domanda: se fallisce di nuovo e si tocca
+   * la X, la stessa foto appartiene solo alla domanda nuova.
    */
-  private fun leaveField(sent: List<QueuedRequest>? = null) {
-    val leaving = sent ?: takenBack(field?.text)
-    leaving.forEach { runtime.leftField(it.token, back = sent == null) }
-    val left = taken.filter { item -> leaving.none { it.token == item.token } }
+  private fun leaveField(sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList()) {
     if (sent == null) {
-      left.forEach { runtime.leftField(it.token, back = false) }
-      removeFromTray(leaving)
+      val back = takenBack(field?.text)
+      taken.forEach { runtime.leftField(it.token, back = it in back) }
+      removeFromTray(back)
+      taken = emptyList()
+    } else {
+      val leaving = taken.filter { item -> item in sent || item.request.attachments.any { it in attachments } }
+      leaving.forEach { runtime.leftField(it.token, back = false) }
+      taken -= leaving.toSet()
+      pendingAttachments.value -= attachments.toSet()
     }
-    taken = if (sent == null) emptyList() else left
   }
 
   /** PA-04: un «no» alla richiesta del microfono. La bozza resta; si dice dove consentirlo. */
@@ -1390,7 +1395,7 @@ class ChatViewModel @Inject constructor(
     }, listen = {
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
       if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
-      pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
+      leaveField(sent = emptyList(), attachments = attached)
       runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })
   }
@@ -2014,9 +2019,8 @@ class ChatViewModel @Inject constructor(
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
-    if (!submitPrepared(request, epoch, sending, onStarted)) return false
+    if (!submitPrepared(request, epoch, sending, onStarted, tray)) return false
     emitHaptic(FluidHapticEvent.Confirm)
-    pendingAttachments.value = pendingAttachments.value.filter { it !in tray }
     if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")
     return true

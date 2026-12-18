@@ -390,6 +390,24 @@ class TakenBackTest {
     assertTrue(runtime.liveTrack.value.newChats.none { it.failed })
   }
 
+  /** La bozza corretta viene inviata con la sua foto. Se fallisce ancora, l'oggetto è lo stesso ma il gettone è nuovo. */
+  @Test fun cropAfterCorrectedResendBelongsToSecondCross() = withTakenPhoto { runtime, _, f ->
+    val field = checkNotNull(f.vm.field)
+    field.text = "Guarda questa meglio"
+    f.vm.replaceAttachment(0, crop)
+    assertTrue(f.vm.send(field.text))
+    field.sent()
+    fail(runtime)
+    val second = unsent(runtime).single()
+    assertEquals(listOf(crop), second.request.attachments)
+    f.vm.unqueue(q(second))
+    f.vm.replaceAttachment(0, lastCrop)
+    assertTrue(f.vm.send("Suggerimento toccato", suggestion = true))
+    assertTrue("il secondo ritaglio è partito col suggerimento", checkNotNull(runtime.takePendingRequest()).request.attachments.isEmpty())
+    assertEquals(listOf(lastCrop), runtime.takenBack(second.token)?.request?.attachments)
+    assertEquals(listOf(lastCrop), tray(f))
+  }
+
   @Test fun cropDuringPreflightCannotSendOldBytes() = withTakenPhoto { runtime, _, f ->
     coEvery { f.engine.preflight(any()) } coAnswers { f.vm.replaceAttachment(0, crop) }
     assertEquals(false, f.vm.send(f.vm.field!!.text))
