@@ -1195,11 +1195,13 @@ Rilievi 1 e 2 di `revisioni/F6d-verifica9-opus.md`, e la nota 3c. Le altre note 
 
 - **Pillole (rilievo 1).** «Cerca sul web» e «Pensa più a fondo» di una domanda ripresa con la X sono sue, come le foto.
   - Se la domanda è ancora intera nel campo e parte un'altra cosa (un suggerimento), questa parte senza le sue pillole e non le spegne.
-  - Tornata bolla, per esempio prima di «Modifica», la domanda si porta via le sue pillole: la modifica parte senza.
+  - Tornata bolla, per esempio prima di «Modifica», la domanda si porta via le sue pillole, ma **solo se è ancora intera nel campo**: la
+    modifica parte senza. Una domanda ripresa e poi corretta a mano è una bozza come le altre (verifica 10, nota 1).
   - Le pillole accese a mano valgono come prima. Se però la domanda ripresa ha la stessa pillola, non si distingue chi l'ha accesa, e vale
     come sua.
 - **Notifica (rilievo 2).** Ogni strada che toglie una bolla passa da `TurnQueue.unbubble`, che avvisa il runtime, e il runtime toglie la
-  notifica di quella chat. Sono «Riprova», la X, «Elimina», la chat cancellata, la temporanea lasciata e la pulizia.
+  notifica di quella chat. Sono «Riprova», la X, «Elimina», la chat cancellata, la temporanea lasciata e la pulizia. Non vale con due bolle
+  rifiutate nella stessa chat (la notifica è una per chat), né col segno provvisorio di una chat che poi prende il suo id (verifica 10).
   - Ne viene la nota 3g: «Elimina» non apre più la chat per finta, quindi il pallino di una risposta resta.
   - Il segno della notifica è quello della chat (nota 3h): togliendo una bolla se ne va anche l'avviso di una risposta della stessa chat.
     Succede solo con una chat di soli comandi, perché le altre si aprono per toccare la bolla.
@@ -1238,3 +1240,12 @@ prima, guardia dex passata.
 | --- | ---: | --- |
 | `app-debug-11f46e39.apk` | 193.082.627 | `07e0166ed515a9cc629f4adbeed705780e2cc295719d445a119dac93b2bc5b47` |
 | `app-prova-11f46e39.apk` (R8) | 65.617.819 | `96bd66ed4d18140d3a83f21c56091efef8326715608b6a3a5f04c6c97a1ecea6` |
+
+## Verifica 10 e decisioni
+
+`revisioni/F6d-verifica10-opus.md`: **SI UNISCE**, solo note (30 tentativi, 20 eseguiti; 550 + 600 semi casuali verdi). Decisioni
+dell'orchestratore, 18/12:
+- **Nota 1.** Una domanda ripresa con la X e poi corretta a mano è una bozza come le altre: foto e pillole vanno con la bozza, e «Modifica»
+  di un altro messaggio la sostituisce come succede su `main` a ogni bozza. Salvare le bozze è un lavoro a parte, già proposto ad Alessio.
+- **Note 2 e 3.** Restano come sono: chiedono due rifiuti di Android nella stessa chat, una chat di soli comandi o una gara di pochi
+  istanti.
