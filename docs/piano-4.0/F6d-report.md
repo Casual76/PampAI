@@ -1265,3 +1265,83 @@ Il controllo del ritaglio `3cefa530..60e43b46` approva la gestione del file temp
 Prima dell'unione resta da verificare un'interazione della .6d con il vassoio. Dopo la X un ritaglio cambia oggetto,
 ma l'esclusione per suggerimenti e voce si basa sugli oggetti della domanda ripresa. La prova sul tablet non include
 questo caso.
+
+## Riservatezza delle foto dopo la X · 18 dicembre 2026
+
+Base `f3c440791556a227f15cc55e20ca2ed5a6c53155` su `f12/6d-piu-chat`, allineata con avanzamento lineare. Engine R38
+`2f13ea06` in sola lettura.
+
+### Riproduzione
+
+`557ea464` aggiunge solo prove. Con la X il campo riprendeva una domanda non partita o in attesa. Il ritaglio
+sostituiva la foto nel vassoio, mentre `TurnQueue.held` aveva ancora l'originale. Quindi `trayWithout` escludeva
+l'oggetto sbagliato. La prova legge la richiesta che il servizio avrebbe preso dal runtime.
+
+Sul codice della base sono cadute **10 prove su 34**. In `TakenBackTest` sono nove.
+
+- Il ritaglio è partito con il suggerimento, con la voce, con «Modifica» di un altro messaggio e con un suggerimento
+  dopo l'eliminazione della chat. Con due X, una dalla bolla e una dalla coda, al file libero si è aggiunto un ritaglio.
+- Dopo due ritagli e il cambio di chat, e dopo la ricreazione dell'Activity, è tornata la foto sbagliata.
+  «Riprova» ha inviato anche l'originale tolto volontariamente.
+- Un ritaglio durante il controllo preliminare ha lasciato partire la richiesta con i byte precedenti.
+
+La decima, `EmptyPageTest.matchingSuggestionLeavesCropAndPillsInField`, tocca il suggerimento sulla pagina Compose
+con lo **stesso testo** della domanda ripresa. È partita la foto. Il solo confronto fra testi non distingue quel
+tocco da Invio nel campo.
+
+### Correzione
+
+- `c4ae5dde`. Ritaglio e rimozione aggiornano la richiesta nel runtime sotto lo stesso lucchetto della X.
+  Servono il gettone della domanda ancora nel campo e l'oggetto che occupava quel posto. Restano id, esito, ordine,
+  altre foto e opzioni. File distinti con nome e byte uguali restano distinti. Il campo usa la richiesta aggiornata
+  e salva solo i gettoni nel `SavedStateHandle`. Può togliere dal vassoio anche gli allegati che il runtime ha già
+  dimenticato cancellando la chat. La rimozione volontaria sostituisce per le foto il comportamento della nota 3c
+  della verifica 10. Per le pillole la decisione resta quella di prima.
+- La pagina segnala al ViewModel il tocco su un suggerimento della pagina vuota, un seguito o la domanda sul luogo.
+  Come la voce, questi invii lasciano nel campo foto e pillole della domanda ancora intera, anche a parità di testo.
+  Prima di consegnare la richiesta al runtime si controlla che gli allegati preparati siano ancora nel vassoio.
+- `802ee084`. Ho trovato un secondo passaggio da proteggere. Correggendo a mano la domanda, mandandola e
+  riprendendola dopo un altro errore, la stessa foto era ancora associata al primo gettone. Un altro ritaglio
+  partiva col suggerimento. Ora l'invio che usa la foto chiude il vecchio legame, anche per voce e modifica.
+- `5a8a139fc7e837adc17f1766cf021dc4516ffd98`. Con il caricamento del modello sospeso, togliere la foto bloccava
+  già l'invio finale, ma il motore riceveva ancora l'originale per il controllo preliminare. Ora la presenza nel
+  vassoio si verifica anche prima di quel controllo, che può coinvolgere il supporto visivo.
+
+**Resta la regola della verifica 10, nota 1.** Se la persona cambia il testo a mano e la domanda non è più intera,
+la bozza usa le sue foto e pillole come prima. Anche il tocco su un suggerimento può quindi mandarle.
+`manuallyChangedDraftKeepsCropAndPills` lo verifica. Se si cancella la chat, il campo scarta foto e pillole ancora
+legate ai gettoni cancellati, anche dopo una correzione del testo. «Modifica» di un altro messaggio rimette in bolla
+la domanda ancora intera con l'ultimo ritaglio. Il motore ricopia come prima gli allegati già salvati della modifica.
+
+### Prove sulla VM
+
+Ogni lotto ha usato `gradle-slots` nel worktree `/home/builder/pampai-f12-6d`, con `--rerun` per ciascun
+task di test, `--continue --no-daemon --no-watch-fs --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d`.
+Righe finali `FINE` e conteggi dagli XML, con il prefisso comune `pampai-6d-riservatezza-`.
+
+| Lotto | Codice | Esito | Durata |
+| --- | --- | --- | ---: |
+| `rosso` | `557ea464` | FAIL, 10 su 34 fallite | 418 s |
+| `verde` | `c4ae5dde` | PASS, stesse 34 su 34 | 152 s |
+| `secondax` | `c4ae5dde` con `cropAfterCorrectedResendBelongsToSecondCross` | FAIL, 1 su 1 fallita | 59 s |
+| `confine` | `802ee084` | PASS, 231 su 231 | 242 s |
+| `preflight` | `802ee084` con `removalBeforeModelLoadsSkipsPreflight` | FAIL, 1 su 1 fallita | 69 s |
+| `finale` | `5a8a139f` | PASS, 232 su 232 | 178 s |
+
+Gli 11 XML freschi dell'ultimo lotto contano **232 superate, 0 fallite, 0 errori, 0 saltate**. Tutti i posti sono
+stati rilasciati. In `core-assistant` sono `ParallelRuntimeTest` (93, compreso il cambio di id con il ritaglio e
+il rifiuto di modifiche tardive) e `StrictToolExecutionTest` (5). In `feature-assistant` sono `TakenBackTest` (26),
+`BubbleEdgesTest` (9), `EmptyPageTest` (72), `WebPillVmTest` (8), `ChatTurnsTest` (4), `VoicePreparationTest` (3),
+`FollowUpsUiTest` (7), `SendAdmissionTest` (1) e `TextAdmissionOwnershipTest` (4).
+`git diff --check` pulito rispetto a `f3c44079`.
+
+### Limiti
+
+- Prove JVM e Robolectric con Room di prova, byte inventati, motore o provider finti e trascrizione simulata. Nessun dispositivo,
+  servizio IA in rete, chiave o dato reale. La ricreazione riproduce il salvataggio, la chiusura del ViewModel e il ripristino
+  nello stesso processo. Dopo la morte del processo le bolle in memoria restano perse come prima.
+- Il controllo blocca l'uso dei vecchi byte prima di iniziare la preparazione e prima della consegna. Non può ritirare
+  una richiesta già partita verso il supporto visivo. La modifica riguarda gli allegati del vassoio e lascia invariata
+  la gestione del file temporaneo. Nessuna unione con `fix/prova-ritaglio`.
+- Solo il gruppo mirato, come concordato. Lotto completo, lint, APK e controllo dex dopo l'unione. Nessun difetto
+  dell'engine rilevato. Nessuna modifica a Room, permessi, prompt, piano o stato.
