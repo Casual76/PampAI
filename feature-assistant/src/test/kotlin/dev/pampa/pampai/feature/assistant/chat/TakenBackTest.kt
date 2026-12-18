@@ -380,17 +380,57 @@ class TakenBackTest {
     assertTrue(repo.chatRows(runtime).first().pending.none { it.key == id })
   }
 
-  /** Verifica 10, nota 1. Dopo una correzione a mano resta una bozza normale, anche col ritaglio. */
+  /** Invio dal campo dopo la correzione a mano consegna il testo aggiornato e il suo ritaglio. */
   @Test fun manuallyChangedDraftKeepsCropAndPills() = withTakenPhoto(pills = true) { runtime, _, f ->
     f.vm.replaceAttachment(0, crop)
     f.vm.field!!.text = "Guarda questa meglio"
-    assertTrue(f.vm.send("Suggerimento toccato"))
+    assertTrue(f.vm.send(f.vm.field!!.text))
     val sent = checkNotNull(runtime.takePendingRequest()).request
+    assertEquals("Guarda questa meglio", sent.question)
     assertEquals(listOf(crop), sent.attachments)
     assertTrue(sent.deep && sent.forceWebSearch)
     assertTrue(tray(f).isEmpty())
     f.vm.newConversation()
     assertTrue(runtime.liveTrack.value.newChats.none { it.failed })
+  }
+
+  @Test fun editedCropStaysWithDraftOnSuggestion() = withTakenPhoto(pills = true) { runtime, _, f ->
+    val field = checkNotNull(f.vm.field)
+    f.vm.replaceAttachment(0, crop)
+    field.text = "Leggi solo il titolo"
+    f.vm.replaceAttachment(0, lastCrop)
+    // Anche con le stesse parole, il suggerimento non equivale a Invio.
+    assertTrue(f.vm.send(field.text, suggestion = true))
+    val suggestion = checkNotNull(runtime.takePendingRequest()).request
+    assertTrue(suggestion.attachments.isEmpty())
+    assertTrue(!suggestion.deep && !suggestion.forceWebSearch)
+    assertEquals("Leggi solo il titolo", field.text)
+    assertEquals(listOf(lastCrop), tray(f))
+    assertTrue(f.vm.send(field.text))
+    val sent = runtime.liveTrack.value.queued.single().request
+    assertEquals(listOf(lastCrop), sent.attachments)
+    assertTrue(sent.deep && sent.forceWebSearch)
+    assertTrue(tray(f).isEmpty())
+  }
+
+  @Test fun editedCropStaysWithDraftOnVoice() = withTakenPhoto(spoken = "Altra domanda") { runtime, _, f ->
+    idle()
+    val field = checkNotNull(f.vm.field)
+    f.vm.replaceAttachment(0, crop)
+    field.text = "Questa è la versione corretta"
+    f.vm.startVoice(hasComposerText = true)
+    val spoken = kotlinx.coroutines.withTimeout(5_000) {
+      var item = runtime.takePendingRequest()
+      while (item == null) { idle(); kotlinx.coroutines.delay(5); item = runtime.takePendingRequest() }
+      item.request
+    }
+    assertEquals(AskMode.VOICE, spoken.mode)
+    assertTrue(spoken.attachments.isEmpty())
+    assertEquals("Questa è la versione corretta", field.text)
+    assertEquals(listOf(crop), tray(f))
+    assertTrue(f.vm.send(field.text))
+    assertEquals(listOf(crop), runtime.liveTrack.value.queued.single().request.attachments)
+    assertTrue(tray(f).isEmpty())
   }
 
   /** La bozza corretta viene inviata con la sua foto. Se fallisce ancora, l'oggetto è lo stesso ma il gettone è nuovo. */
