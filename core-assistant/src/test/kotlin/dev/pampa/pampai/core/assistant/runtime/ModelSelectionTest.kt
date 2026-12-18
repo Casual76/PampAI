@@ -2,6 +2,9 @@ package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.provider.*
 import dev.antigravity.fluidengine.ai.keys.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -36,6 +39,31 @@ class ModelSelectionTest {
     cache.interpret(pixels, policy.copy(helper = vision.copy(model = "different")), describe)
     assertEquals(3, calls)
   }
+  @Test fun draftChangedWhileWaitingForAnotherChatsCacheCannotStartItsFirstRead() = kotlinx.coroutines.runBlocking {
+    val cache = ImageInterpretationCache()
+    val policy = ModelPolicy(text, helper = vision)
+    val first = ContentPart.Image(byteArrayOf(1), "image/jpeg")
+    val second = ContentPart.Image(byteArrayOf(2), "image/jpeg")
+    val resume = CompletableDeferred<Unit>()
+    val other = async(start = CoroutineStart.UNDISPATCHED) {
+      cache.interpret(listOf(first), policy) { _, _ -> resume.await(); "prima" }
+    }
+    var owned = true
+    val waiting = async(start = CoroutineStart.UNDISPATCHED) {
+      admitDraftPreflight({ owned }) {
+        cache.interpret(listOf(second), policy) { _, _ -> error("Foto rimossa durante l'attesa") }
+      }
+    }
+    assertFalse(waiting.isCompleted)
+    owned = false
+    resume.complete(Unit)
+    assertTrue(other.await().single() is ContentPart.Text)
+    assertFalse(waiting.await())
+    val reads = mutableListOf<ContentPart.Image>()
+    cache.interpret(listOf(first, second), policy) { _, image -> reads += image; "seconda" }
+    assertEquals(listOf(second), reads)
+  }
+
   @Test fun `helper failure leaves original image intact and is retryable`() = kotlinx.coroutines.runBlocking {
     val cache = ImageInterpretationCache()
     val image = ContentPart.Image(byteArrayOf(1), "image/jpeg")
