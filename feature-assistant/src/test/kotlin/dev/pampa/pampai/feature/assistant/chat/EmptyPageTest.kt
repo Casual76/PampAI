@@ -709,6 +709,35 @@ class EmptyPageTest {
     }
   }
 
+  /** Tocco sul suggerimento e invio dal campo sono azioni diverse anche a parità di testo. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun matchingSuggestionLeavesCropAndPillsInField() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    savedPage(runtime, repo, null) { vm, tick ->
+      val text = suggestions()[1]
+      runtime.submit(AssistantRequest(null, text, AskMode.TEXT, listOf(photo("prova.jpg", 1)), deep = true, forceWebSearch = true))
+      failPreflight(runtime)
+      tick(10)
+      vm.unqueue(vm.state.value.unsent.single())
+      val crop = photo("prova.jpg", 2)
+      vm.replaceAttachment(0, crop)
+      tick(20)
+      assertEquals(text, fieldText())
+      rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true)[1].performClick()
+      tick(20)
+      val suggestion = checkNotNull(runtime.takePendingRequest()).request
+      assertEquals(text, suggestion.question)
+      assertTrue("il suggerimento omonimo ha preso la foto", suggestion.attachments.isEmpty())
+      assertTrue(!suggestion.deep && !suggestion.forceWebSearch)
+      assertEquals(listOf(crop), vm.state.value.attachments)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      tick(20)
+      val sent = runtime.liveTrack.value.queued.single().request
+      assertEquals(listOf(crop), sent.attachments)
+      assertTrue(sent.deep && sent.forceWebSearch)
+    }
+  }
+
   /** Mandata, non è più da restituire, nemmeno se dopo si scrive la stessa cosa. */
   @Test fun sentQuestionNeverComesBackTwice() = withRuntime { runtime, repo, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))

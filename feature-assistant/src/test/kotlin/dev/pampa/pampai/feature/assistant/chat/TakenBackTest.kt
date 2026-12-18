@@ -27,6 +27,8 @@ import dev.pampa.pampai.core.assistant.runtime.closeCancelledTurn
 import dev.pampa.pampai.core.assistant.tools.Surface
 import dev.pampa.pampai.feature.assistant.history.HistoryViewModel
 import dev.pampa.pampai.feature.assistant.history.chatRows
+import dev.pampa.pampai.feature.assistant.session.DraftHandoff
+import dev.pampa.pampai.feature.assistant.session.DraftHandoffs
 import io.mockk.coEvery
 import io.mockk.every
 import io.mockk.coVerify
@@ -236,18 +238,163 @@ class TakenBackTest {
     org.robolectric.util.ReflectionHelpers.getField<MutableStateFlow<List<PendingAttachment>>>(f.vm, "pendingAttachments").value
 
   private val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
+  private val crop = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", photo.name, byteArrayOf(3))
+  private val lastCrop = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", photo.name, byteArrayOf(4))
 
   /** Una domanda con foto non partita, ripresa con la X, in una chat salvata. */
-  private fun withTakenPhoto(block: suspend (AssistantRuntime, ConversationsRepository, ChatVmFixture) -> Unit) = withRuntime { runtime, repo, _ ->
+  private fun withTakenPhoto(
+    spoken: String? = null, pills: Boolean = false,
+    block: suspend (AssistantRuntime, ConversationsRepository, ChatVmFixture) -> Unit,
+  ) = withRuntime(spoken = spoken) { runtime, repo, _ ->
     val id = savedChat(repo)
     runtime.selectConversation(id)
     val f = vmOn(runtime, repo, id)
     f.vm.field = ComposerState()
-    runtime.submit(AssistantRequest(id, "Guarda questa", AskMode.TEXT, listOf(photo)))
+    runtime.submit(AssistantRequest(id, "Guarda questa", AskMode.TEXT, listOf(photo), deep = pills, forceWebSearch = pills))
     fail(runtime)
     f.vm.unqueue(q(unsent(runtime).single()))
     assertEquals(listOf(photo), tray(f))
     block(runtime, repo, f)
+  }
+
+  @Test fun suggestionLeavesCropUntilFieldIsSent() = withTakenPhoto(pills = true) { runtime, _, f ->
+    f.vm.replaceAttachment(0, crop)
+    assertTrue(f.vm.send("Suggerimento toccato"))
+    val suggestion = checkNotNull(runtime.takePendingRequest()).request
+    assertTrue("il ritaglio è partito col suggerimento", suggestion.attachments.isEmpty())
+    assertTrue(!suggestion.deep && !suggestion.forceWebSearch)
+    assertEquals(listOf(crop), tray(f))
+    assertTrue(f.vm.send(f.vm.field!!.text))
+    val sent = runtime.liveTrack.value.queued.single().request
+    assertEquals(listOf(crop), sent.attachments)
+    assertTrue(sent.deep && sent.forceWebSearch)
+    assertTrue(tray(f).isEmpty())
+  }
+
+  @Test fun voiceLeavesCropEvenWithSameWords() = withTakenPhoto(spoken = "Guarda questa", pills = true) { runtime, _, f ->
+    idle()
+    f.vm.replaceAttachment(0, crop)
+    f.vm.startVoice(hasComposerText = true)
+    val spoken = kotlinx.coroutines.withTimeout(5_000) {
+      var item = runtime.takePendingRequest()
+      while (item == null) { idle(); kotlinx.coroutines.delay(5); item = runtime.takePendingRequest() }
+      item.request
+    }
+    assertEquals(AskMode.VOICE, spoken.mode)
+    assertEquals("Guarda questa", spoken.question)
+    assertTrue("il ritaglio è partito a voce", spoken.attachments.isEmpty())
+    assertTrue(!spoken.deep && !spoken.forceWebSearch)
+    assertEquals(listOf(crop), tray(f))
+    assertTrue(f.vm.deepNext.value && f.vm.webSearchNext.value)
+  }
+
+  @Test fun retryAfterSwitchUsesOnlyLastCrop() = withTakenPhoto(pills = true) { runtime, repo, f ->
+    val id = checkNotNull(runtime.activeConversationId.value)
+    f.vm.replaceAttachment(0, crop)
+    f.vm.replaceAttachment(0, lastCrop)
+    f.vm.open(savedChat(repo))
+    assertTrue(tray(f).isEmpty())
+    f.vm.open(id)
+    val bubble = unsent(runtime).single()
+    assertEquals(listOf(lastCrop), bubble.request.attachments)
+    f.vm.retryUnsent(q(bubble))
+    val sent = checkNotNull(runtime.takePendingRequest()).request
+    assertEquals(listOf(lastCrop), sent.attachments)
+    assertTrue(sent.deep && sent.forceWebSearch)
+    assertTrue(unsent(runtime).isEmpty())
+  }
+
+  @Test fun removedPhotoNeverReturnsOnRetry() = withTakenPhoto { runtime, _, f ->
+    val id = checkNotNull(runtime.activeConversationId.value)
+    f.vm.removeAttachment(0)
+    f.vm.newConversation()
+    f.vm.open(id)
+    f.vm.retryUnsent(q(unsent(runtime).single()))
+    assertTrue("l'originale rimosso è stato rimandato", checkNotNull(runtime.takePendingRequest()).request.attachments.isEmpty())
+  }
+
+  @Test fun editAfterCropLeavesPhotoAndPillsWithBubble() = withTakenPhoto(pills = true) { runtime, repo, f ->
+    val message = repo.observeMessages(checkNotNull(runtime.activeConversationId.value)).first().last { it.role == MessageRole.USER }
+    f.vm.replaceAttachment(0, crop)
+    f.vm.field!!.startEditing(message)
+    assertTrue(f.vm.editAndResend(message, "Prima, corretta"))
+    val edit = checkNotNull(runtime.takePendingRequest()).request
+    assertTrue("la modifica ha preso il ritaglio", edit.attachments.isEmpty())
+    assertTrue(!edit.forceWebSearch && !f.vm.deepNext.value)
+    val bubble = unsent(runtime).single().request
+    assertEquals(listOf(crop), bubble.attachments)
+    assertTrue(bubble.deep && bubble.forceWebSearch)
+  }
+
+  /** Stesso testo, nome e byte, ma due domande diverse. La seconda è ripresa dalla coda. */
+  @Test fun twoCrossesKeepTheirOwnPhotosAndLeaveFreeAttachmentAlone() = withTakenPhoto { runtime, _, f ->
+    val id = checkNotNull(runtime.activeConversationId.value)
+    val twin = PendingAttachment(photo.kind, photo.mime, photo.name, photo.bytes.copyOf())
+    val document = PendingAttachment(AttachmentKind.DOCUMENT, "text/plain", "prova.txt", byteArrayOf(5))
+    runtime.submit(AssistantRequest(id, "In corso", AskMode.TEXT))
+    runtime.submit(AssistantRequest(id, "Guarda questa", AskMode.TEXT, listOf(twin, document)))
+    f.vm.unqueue(q(runtime.liveTrack.value.queued.single()))
+    val extra = DraftHandoff(id, "", listOf(photo), null)
+    assertTrue(f.vm.acceptHandoff(DraftHandoffs.put(extra), id))
+    val free = tray(f).last()
+    assertEquals(listOf(twin, document, photo, free), tray(f))
+    f.vm.replaceAttachment(2, crop)
+    f.vm.removeAttachment(0)
+    assertTrue(f.vm.send("Altro"))
+    assertEquals(listOf(free), runtime.liveTrack.value.queued.single().request.attachments)
+    assertEquals(listOf(document, crop), tray(f))
+    f.vm.newConversation()
+    f.vm.open(id)
+    assertEquals(listOf(listOf(crop), listOf(document)), unsent(runtime).map { it.request.attachments })
+  }
+
+  @Test fun recreatedActivityRestoresCropThenForgetsRemovedCrop() = withTakenPhoto { runtime, repo, f ->
+    val id = checkNotNull(runtime.activeConversationId.value)
+    fun recreate(old: ChatVmFixture): ChatVmFixture {
+      val saved = SavedStateHandle(old.savedState.keys().associateWith { old.savedState.get<Any?>(it) })
+      close(old)
+      val back = vmOn(runtime, repo, id, saved)
+      back.vm.field = ComposerState("Guarda questa")
+      assertTrue(unsent(runtime).isEmpty())
+      return back
+    }
+    f.vm.replaceAttachment(0, crop)
+    val back = recreate(f)
+    assertEquals(listOf(crop), tray(back))
+    back.vm.removeAttachment(0)
+    assertTrue(tray(recreate(back)).isEmpty())
+  }
+
+  @Test fun deletingChatCannotReleaseCropToNewSuggestion() = withTakenPhoto { runtime, repo, f ->
+    val id = checkNotNull(runtime.activeConversationId.value)
+    f.vm.replaceAttachment(0, crop)
+    val job = HistoryViewModel(repo, runtime, f.engine).delete(id)
+    while (!job.isCompleted) { idle(); Thread.sleep(2) }
+    assertEquals(null, repo.conversation(id))
+    assertTrue(f.vm.send("Altro"))
+    assertTrue("il ritaglio della chat cancellata è partito", checkNotNull(runtime.takePendingRequest()).request.attachments.isEmpty())
+    f.vm.newConversation()
+    assertTrue(repo.chatRows(runtime).first().pending.none { it.key == id })
+  }
+
+  /** Verifica 10, nota 1. Dopo una correzione a mano resta una bozza normale, anche col ritaglio. */
+  @Test fun manuallyChangedDraftKeepsCropAndPills() = withTakenPhoto(pills = true) { runtime, _, f ->
+    f.vm.replaceAttachment(0, crop)
+    f.vm.field!!.text = "Guarda questa meglio"
+    assertTrue(f.vm.send("Suggerimento toccato"))
+    val sent = checkNotNull(runtime.takePendingRequest()).request
+    assertEquals(listOf(crop), sent.attachments)
+    assertTrue(sent.deep && sent.forceWebSearch)
+    assertTrue(tray(f).isEmpty())
+    f.vm.newConversation()
+    assertTrue(runtime.liveTrack.value.newChats.none { it.failed })
+  }
+
+  @Test fun cropDuringPreflightCannotSendOldBytes() = withTakenPhoto { runtime, _, f ->
+    coEvery { f.engine.preflight(any()) } coAnswers { f.vm.replaceAttachment(0, crop) }
+    assertEquals(false, f.vm.send(f.vm.field!!.text))
+    assertEquals(null, runtime.takePendingRequest())
+    assertEquals(listOf(crop), tray(f))
   }
 
   /** Il suggerimento parte senza la foto, che aspetta nel campo con la sua domanda. Cambiata a mano, la domanda la porta con sé. */
