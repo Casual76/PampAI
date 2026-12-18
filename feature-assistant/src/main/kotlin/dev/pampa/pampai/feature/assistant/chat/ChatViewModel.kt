@@ -1196,9 +1196,10 @@ class ChatViewModel @Inject constructor(
     retryClock.cancel()
     val epoch = textPreparationGeneration
     discardForgotten()
-    // Il tocco su un suggerimento non invia il campo, nemmeno se dice esattamente la stessa cosa.
+    // Un suggerimento lascia nel campo tutti gli allegati ripresi con la X, anche se
+    // la persona ha riscritto la domanda o se il suggerimento ha le stesse parole.
     val sending = if (suggestion) emptyList() else takenBack(text)
-    val staying = takenBack(field?.text) - sending.toSet()
+    val staying = if (suggestion) taken else takenBack(field?.text) - sending.toSet()
     val attachments = trayWithout(staying)
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
@@ -1379,9 +1380,9 @@ class ChatViewModel @Inject constructor(
     // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
     // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
     silenceReading("domanda")
-    // La voce, come un suggerimento: le foto di una domanda ripresa restano nel campo con lei.
+    // Solo Invio può usare le foto riprese con la X. La trascrizione è una domanda separata.
     discardForgotten()
-    val attached = trayWithout(takenBack(field?.text))
+    val attached = trayWithout(taken)
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value
