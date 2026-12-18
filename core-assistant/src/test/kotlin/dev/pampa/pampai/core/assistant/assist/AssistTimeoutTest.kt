@@ -121,6 +121,22 @@ class AssistTimeoutTest {
     assertEquals(0, model.completes.get())
   }
 
+  @Test fun finishWithoutDataDoesNotClaimModelStartedReplying() = runBlocking {
+    val reachedEnd = CompletableDeferred<Unit>()
+    kit.model.stream = { listOf(FakeModel.finish()) }
+    kit.model.afterStream = {
+      tick.set(1_100)
+      reachedEnd.complete(Unit)
+      awaitCancellation()
+    }
+    val item = saved(ask())
+    assertTrue(reachedEnd.isCompleted)
+    assertEquals(AiAssistError.Timeout, item.entry.outcome)
+    assertEquals(AssistTimeout(Step.WAITING, 1_000), item.timeout)
+    assertEquals(1, kit.model.requests.size)
+    assertEquals(0, kit.model.completes.get())
+  }
+
   @Test fun overlappingSilentAndPartial() = runBlocking {
     val entered = CompletableDeferred<Unit>()
     val count = AtomicInteger()

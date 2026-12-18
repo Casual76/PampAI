@@ -123,6 +123,28 @@ class AssistTimingsTest {
   }
 
   @OptIn(ExperimentalCoroutinesApi::class)
+  @Test fun staggeredTimeoutsNotifyOpenPageAtEachDeadline() = runTest {
+    val times = AssistTimings(backgroundScope) { testScheduler.currentTime }
+    fun storeTimeout(): AiAssistHistoryEntry {
+      val call = request()
+      times.start(call, sink)
+      val entry = row(call)
+      times.stored(checkNotNull(times.finish(entry)), true)
+      return entry
+    }
+    val a = storeTimeout()
+    advanceTimeBy(1_000)
+    val b = storeTimeout()
+    advanceTimeBy(599_001)
+    assertNull(times.forEntry(a))
+    assertEquals(Step.ENTERED, times.forEntry(b)?.step)
+    val afterA = times.changes.value
+    advanceTimeBy(1_000)
+    assertTrue("anche B deve sparire dalla pagina aperta", times.changes.value > afterA)
+    assertNull(times.forEntry(b))
+  }
+
+  @OptIn(ExperimentalCoroutinesApi::class)
   @Test fun boundedAndExpires() = runTest {
     var now = 0L
     val times = AssistTimings(backgroundScope) { now }
