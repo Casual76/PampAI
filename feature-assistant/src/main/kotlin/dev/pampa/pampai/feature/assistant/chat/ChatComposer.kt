@@ -131,9 +131,11 @@ import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import java.io.File
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -952,30 +954,26 @@ private fun AttachmentTile(attachment: PendingAttachment, onRemove: () -> Unit, 
 internal fun CropDialog(
   attachment: PendingAttachment,
   onNotice: (String) -> Unit = {},
+  io: CoroutineDispatcher = Dispatchers.IO,
   onDismiss: () -> Unit,
   onCropped: (PendingAttachment) -> Unit,
 ) {
   val context = LocalContext.current
   val scope = rememberCoroutineScope()
   var source by remember(attachment) { mutableStateOf<File?>(null) }
+  // La foto temporanea ha un solo padrone: chi la crea la cancella, quando il ritaglio si chiude o si annulla a metà scrittura.
+  // Un secondo effetto che la leggeva da [source] poteva prenderla prima dell'editor e cancellargliela sotto.
   LaunchedEffect(attachment) {
     var created: File? = null
     try {
-      created = withContext(Dispatchers.IO) { AttachmentFiles.cropSource(context, attachment.bytes) }
-      if (created != null) {
-        source = created
-      } else {
-        onNotice(CROP_OPEN_FAILED)
-        onDismiss()
-      }
-    } catch (e: CancellationException) {
+      withContext(io) { created = AttachmentFiles.cropSource(context, attachment.bytes) }
+      source = created
+      if (created != null) awaitCancellation()
+      onNotice(CROP_OPEN_FAILED)
+      onDismiss()
+    } finally {
       created?.delete()
-      throw e
     }
-  }
-  DisposableEffect(source) {
-    val file = source
-    onDispose { file?.delete() }
   }
   val readySource = source ?: return
   var cropperRef by remember(readySource) { mutableStateOf<FluidImageEditorState?>(null) }
