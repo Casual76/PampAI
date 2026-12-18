@@ -71,7 +71,7 @@ class FromAppsTimeoutTest {
       rule.setContent {
         PampaiTheme(EngineSettings()) {
           FromAppsScreen(
-            groups = vm.groups.collectAsState().value, diagnostics = history.diagnostics.value,
+            groups = vm.groups.collectAsState().value, diagnostics = history.diagnostics.collectAsState().value,
             onBack = {}, onOpenApps = {}, onOpenPage = { _, _, _ -> }, onDeleteEntry = vm::deleteEntry,
             onDeleteApp = {}, onClearAll = {}, search = null, searchQuery = "", searchHits = null,
             searchFailed = false, searchOpen = false, onShowAll = {},
