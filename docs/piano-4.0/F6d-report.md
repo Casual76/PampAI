@@ -1458,3 +1458,36 @@ I 19 XML freschi di `confine` contano **312 superate, 0 fallite, 0 errori, 0 sal
   dell'engine rilevato. Nessuna modifica allo schema, al prompt, ai permessi, al piano o allo stato.
 - `git diff --check` pulito da `0c91fb04`. Nessuna unione con `fix/prova-ritaglio`. Lotto completo, lint, APK e
   controllo dex restano per l'unione.
+
+## Unione del 18 dicembre
+
+Il controllo del ritaglio ha approvato la durata del file temporaneo. La [verifica 11](revisioni/F6d-verifica11-astra.md)
+ha approvato la prima correzione della X e individuato il rischio di leggere una foto già rimossa.
+La [verifica 12](revisioni/F6d-verifica12-astra.md) ha approvato anche la correzione del controllo visivo
+e il comportamento della bozza corretto secondo la decisione di Alessio.
+
+Sulla VM sono stati combinati `c0426cbf` e `60e43b46` nell'albero
+`f7534de85e55389485a04b2084164f2acf8163e7`. In locale, `03adcb23` ha integrato la .6d
+con i due verbali finali e `a9058c3a` ha integrato il ritaglio e le correzioni di lint.
+Il confronto Git tra l'albero collaudato e il risultato locale mostra solo differenze in
+`docs/piano-4.0`. L'engine è R38 `2f13ea06`.
+
+| Modulo | XML nuovi | Prove riuscite | Errori lint | Avvisi lint |
+|---|---:|---:|---:|---:|
+| core-assistant | 189 | 1.697 | 0 | 46 |
+| feature-assistant | 121 | 990 | 0 | 39 |
+| app | 25 | 191 | 0 | 42 |
+| Totale | 335 | 2.878 | 0 | 127 |
+
+Nessun test saltato o fallito. Inclusi `TakenBackTest` (32), `VisualAdmissionTest` (11),
+`CropOnlyTest` (4) e `StrictToolExecutionTest` (5). Entrambi i lotti Gradle hanno restituito
+`FINE PASS`, in 1.041 e 661 secondi. Passati anche `lintVitalProva` e i controlli dex.
+La variante debug pesa 193.547.424 byte e la prova R8 65.552.560. I massimi dei metodi
+PampAI sono 11.529 e 6.332 unità su 20.000. Prove e registri della VM si trovano in
+`/home/builder/pampai-build/f6d-integrazione-c0426cbf-60e43b46-0IUGQoqB/`.
+
+Il [collaudo del tablet](revisioni/F6d-qa-tabs9-3.md) riguarda `11f46e39`.
+Le modifiche successive alle foto sono state provate con dati simulati sulla VM.
+Gli APK della VM hanno firma di sviluppo. Nessun aggiornamento dell'app personale in questo passaggio.
+Una chiamata già partita per la prima foto non si può ritirare. Restano le tre note della verifica 12
+su conteggio degli annullamenti locali, spegnimento tardivo di Aria e opzioni di una seconda X.
