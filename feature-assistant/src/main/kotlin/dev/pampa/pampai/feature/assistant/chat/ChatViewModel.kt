@@ -1285,7 +1285,7 @@ class ChatViewModel @Inject constructor(
   internal var field: ComposerState? = null
     set(value) {
       field = value
-      value?.beforeRewrite = { leaveField() }
+      value?.beforeRewrite = { leaveField(rewriting = true) }
     }
 
   private fun trayWithout(staying: List<QueuedRequest>) = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
@@ -1354,12 +1354,17 @@ class ChatViewModel @Inject constructor(
    * Inviando una bozza corretta a mano si scioglie il legame con la vecchia domanda. Se fallisce di nuovo
    * e si tocca la X, la stessa foto appartiene solo alla domanda nuova.
    */
-  private fun leaveField(sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList()) {
+  private fun leaveField(
+    sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList(), rewriting: Boolean = false,
+  ) {
     if (sent == null) {
       val back = takenBack(field?.text)
-      taken.forEach { runtime.leftField(it.token, back = it in back) }
+      // «Modifica» riscrive il testo ma lascia nel vassoio le foto della bozza corretta.
+      // Restano legate alla X anche se «Annulla» poi svuota il campo.
+      val kept = taken.filter { rewriting && it !in back && it.request.attachments.isNotEmpty() }
+      taken.filterNot { it in kept }.forEach { runtime.leftField(it.token, back = it in back) }
       removeFromTray(back)
-      taken = emptyList()
+      taken = kept
     } else {
       val leaving = taken.filter { item -> item in sent || item.request.attachments.any { it in attachments } }
       leaving.forEach { runtime.leftField(it.token, back = false) }
