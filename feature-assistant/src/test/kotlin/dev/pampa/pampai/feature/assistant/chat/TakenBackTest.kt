@@ -35,8 +35,11 @@ import io.mockk.coVerify
 import io.mockk.mockk
 import kotlin.random.Random
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -413,6 +416,21 @@ class TakenBackTest {
     assertEquals(false, f.vm.send(f.vm.field!!.text))
     assertEquals(null, runtime.takePendingRequest())
     assertEquals(listOf(crop), tray(f))
+  }
+
+  /** Anche il controllo preliminare può usare il supporto visivo. La foto è stata tolta prima che inizi. */
+  @Test fun removalBeforeModelLoadsSkipsPreflight() = withTakenPhoto { runtime, _, f ->
+    val loaded = runtime.modelSelection.loaded
+    loaded.value = false
+    coroutineScope {
+      val sending = async(start = CoroutineStart.UNDISPATCHED) { f.vm.send(f.vm.field!!.text) }
+      assertTrue(!sending.isCompleted)
+      f.vm.removeAttachment(0)
+      loaded.value = true
+      assertEquals(false, sending.await())
+    }
+    coVerify(exactly = 0) { f.engine.preflight(any()) }
+    assertEquals(null, runtime.takePendingRequest())
   }
 
   /** Il suggerimento parte senza la foto, che aspetta nel campo con la sua domanda. Cambiata a mano, la domanda la porta con sé. */

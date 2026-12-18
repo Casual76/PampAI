@@ -1203,6 +1203,7 @@ class ChatViewModel @Inject constructor(
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
+    if (!stillInTray(attachments)) return false
     if (text.isBlank() && attachments.isEmpty()) return false
     if (state.value.blockedByConsent) {
       notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
@@ -1244,8 +1245,7 @@ class ChatViewModel @Inject constructor(
     request: AssistantRequest, epoch: Long, sending: List<QueuedRequest>, onStarted: () -> Unit,
     tray: List<PendingAttachment> = request.attachments,
   ): Boolean {
-    // Se durante il controllo una foto è stata tolta o ritagliata, non spedire i vecchi byte.
-    if (!pendingAttachments.value.containsAll(tray)) return false
+    if (!stillInTray(tray)) return false
     val generation = runtime.requestGeneration
     if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
     leaveField(sent = sending, attachments = tray)
@@ -1288,6 +1288,9 @@ class ChatViewModel @Inject constructor(
     }
 
   private fun trayWithout(staying: List<QueuedRequest>) = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
+
+  /** Verifica prima del supporto visivo e di nuovo all'invio. Un ritaglio o una rimozione invalidano i vecchi byte. */
+  private fun stillInTray(files: List<PendingAttachment>) = pendingAttachments.value.containsAll(files)
 
   /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
   private fun takenBack(text: String?) = taken.filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
@@ -1347,8 +1350,8 @@ class ChatViewModel @Inject constructor(
 
   /**
    * Senza invio tornano bolle solo le domande ancora intere. All'invio escono le domande [sent] e le foto usate.
-   * Una bozza corretta a mano porta via anche il legame con la vecchia domanda: se fallisce di nuovo e si tocca
-   * la X, la stessa foto appartiene solo alla domanda nuova.
+   * Inviando una bozza corretta a mano si scioglie il legame con la vecchia domanda. Se fallisce di nuovo
+   * e si tocca la X, la stessa foto appartiene solo alla domanda nuova.
    */
   private fun leaveField(sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList()) {
     if (sent == null) {
@@ -1386,12 +1389,13 @@ class ChatViewModel @Inject constructor(
     val source = draftSource
     var admitted = false
     voicePreparation.start(preflight = {
+      if (!stillInTray(attached)) return@start
       try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)); admitted = true }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
     }, stillOwned = {
       admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
-        !runtime.isBusy && pendingAttachments.value.containsAll(attached)
+        !runtime.isBusy && stillInTray(attached)
     }, listen = {
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
       if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
@@ -2008,6 +2012,7 @@ class ChatViewModel @Inject constructor(
     // Le foto di prima le ricopia il motore: dal vassoio partono solo quelle nuove, e il limite vale per tutte insieme.
     val tray = trayWithout(staying)
     val before = if (tray.isEmpty()) emptyList() else conversations.pendingAttachmentsOf(message.id)
+    if (!stillInTray(tray)) return false
     val added = tray.filter { new -> before.none { it.bytes.contentEquals(new.bytes) } }
     if (tray.isNotEmpty() && before.size + added.size > MAX_ATTACHMENTS) {
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
