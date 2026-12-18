@@ -802,6 +802,17 @@ Il modello rimane nella barra superiore. Il campo occupa una sola riga a riposo.
   l'invio; la ricerca automatica funziona anche senza pillola; il movimento dell'invio con «Riduci movimento»; l'aptica
   dell'invio nel registro.
 
+#### F12.pampai.6d · Più chat e domande non partite
+
+Vedi [brief](F6d-brief.md) e [rapporto](F6d-report.md). All'avvio a freddo si apre una nuova chat con le
+cinque recenti. Possono rispondere fino a tre chat insieme. La quarta aspetta il suo turno.
+
+**Decisione di Alessio del 18/12 [U].** La X riporta nel campo la domanda e la sua foto.
+Se si ritaglia la foto e si cambia anche il testo, un suggerimento o una domanda a voce lasciano
+la foto nella bozza. Vale anche se il suggerimento ha le stesse parole del campo.
+Solo premendo Invio dal campo parte l'ultimo ritaglio. Una foto rimossa non deve ricomparire.
+La conservazione delle bozze dopo la chiusura del processo resta separata.
+
 ### F12.pampai.7a · Ricevute semplici e fonti apribili
 
 Si può fare senza il contratto delle schede: all'utente una riga sola con l'icona dell'app («Controllo il meteo»); i
