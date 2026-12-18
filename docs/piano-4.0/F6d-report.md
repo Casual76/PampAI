@@ -1208,8 +1208,8 @@ Rilievi 1 e 2 di `revisioni/F6d-verifica9-opus.md`, e la nota 3c. Le altre note 
 
 In `src/main` +23 −16. In tutta la F6d, rispetto a `0b926d06`: +409 −302.
 
-**Prove.** Le prove del critico sono in `BubbleEdgesTest`, 8 su 11:
-- tolte `voiceAfterCrossLeavesPhoto` (nota 3a) e `closedAppForgetsTemporaryBubble` (nota 3b), che restano come sono;
+**Prove.** Le prove del critico sono in `BubbleEdgesTest`, 9 su 11:
+- tolta `closedAppForgetsTemporaryBubble` (nota 3b), che resta com'è;
 - tolta `popupRefusedState`, che chiede il contrario di quello che si è voluto.
 
 Le altre quattro rosse sul codice di prima ora sono verdi: `suggestionLeavesPills`, `editAfterCrossLeavesPills`,
@@ -1219,8 +1219,9 @@ senza tenerlo sul ramo. Ho tolto le protezioni a due gruppi, e le prove cadono:
   `retrySendsTheSameRequest`, `deletedRowTakesOneQuestion`);
 - secondo gruppo: le pillole di `leaveField` (`editAfterCrossLeavesPills`, `suggestionLeavesPills`).
 
-**Resta, da decidere:** la nota 3a si chiude con una riga, togliendo alla voce le stesse foto che toglie `send`. Non l'ho fatto, perché le
-note restano come sono.
+**Nota 3a, chiusa dopo** (`11f46e39`). La voce passa dalla stessa strada del suggerimento (`staying`, `trayWithout`). Se nel campo c'è una
+domanda ripresa, la domanda a voce parte senza le sue foto, che restano nel vassoio. `voiceAfterCrossLeavesPhoto` cade sul codice di
+prima e passa adesso.
 
 Lotto `pampai-6d-nove-finale` su `4c275499`, con `--rerun`: core-assistant 1.694, feature-assistant 957, app 191, in tutto **2.842 su
 2.842**. Lint come prima (0 errori in `app`, i soliti 7 negli altri due), guardia dex passata.
@@ -1230,3 +1231,10 @@ Lotto `pampai-6d-nove-finale` su `4c275499`, con `--rerun`: core-assistant 1.694
 | `app-debug-4c275499.apk` | 193.082.363 | `718c41534e5c46e2680907c7d0637f70c76190a05843a46b9a5d6e456891f55e` |
 | `app-prova-4c275499.apk` (R8) | 65.617.828 | `9d3ab488783aa9c3195a81eca75268cc52194d9a13dd8fe0cf2c699fa2813f14` |
 
+Lotto `pampai-6d-voce-finale` su `11f46e39`, con `--rerun` dei moduli toccati: feature-assistant **958 su 958**, app **191 su 191**. Lint come
+prima, guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-11f46e39.apk` | 193.082.627 | `07e0166ed515a9cc629f4adbeed705780e2cc295719d445a119dac93b2bc5b47` |
+| `app-prova-11f46e39.apk` (R8) | 65.617.819 | `96bd66ed4d18140d3a83f21c56091efef8326715608b6a3a5f04c6c97a1ecea6` |
