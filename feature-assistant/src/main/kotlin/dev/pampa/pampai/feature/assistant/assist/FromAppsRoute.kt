@@ -1015,11 +1015,11 @@ private fun AssistTimeout.description(): String {
   val detail = when (step) {
     AssistTimeout.Step.ENTERED -> "Aria ha ricevuto la domanda"
     AssistTimeout.Step.PREPARING -> "Aria ha iniziato a preparare la domanda"
-    AssistTimeout.Step.WAITING -> "Aria aspettava il primo segnale del modello"
-    AssistTimeout.Step.RECEIVING -> "Aria ha iniziato a ricevere dati dal modello"
+    AssistTimeout.Step.WAITING -> "Aria era in attesa dei primi dati"
+    AssistTimeout.Step.RECEIVING -> "Aria ha iniziato a ricevere dati"
     AssistTimeout.Step.TOOL_STARTED -> "Aria ha richiesto l’uso di uno strumento"
     AssistTimeout.Step.TOOL_FINISHED -> "Aria ha concluso il passaggio con lo strumento"
-    AssistTimeout.Step.WAITING_AFTER_TOOL -> "Dopo lo strumento, Aria aspettava di nuovo il modello"
+    AssistTimeout.Step.WAITING_AFTER_TOOL -> "Dopo lo strumento, Aria era in attesa di altri dati"
   }
   val time = if (observedMillis < 1_000) "$observedMillis ms" else
     String.format(Locale.ITALIAN, "%.1f s", observedMillis / 1_000.0)

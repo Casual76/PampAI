@@ -1309,10 +1309,9 @@ class AssistExecutor internal constructor(
           mark(e)
           throw e
         }
-        timing?.received()
         onAnswer(request)
         val usableTools = request.tools.isNotEmpty() && turn.message.toolCalls.any { it.name.isNotBlank() }
-        if (turn.message.text.isNullOrBlank() && !usableTools) broken = true
+        if (turn.message.text.isNullOrBlank() && !usableTools) broken = true else timing?.received()
         return turn
       }
 
@@ -1325,12 +1324,16 @@ class AssistExecutor internal constructor(
           timing?.waiting()
           inner.stream(request).collect { delta ->
             if (!observed) {
-              timing?.received()
               observed = true
               onAnswer(request)
             }
-            if (delta is ChatDelta.Text && delta.text.isNotBlank()) content = true
-            if (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()) content = true
+            // Una fine sintetica (anche dopo HTTP 200 vuoto) non dimostra l'arrivo
+            // di dati. Per la diagnosi vale il primo contenuto utilizzabile.
+            if (!content && ((delta is ChatDelta.Text && delta.text.isNotBlank()) ||
+                (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()))) {
+              content = true
+              timing?.received()
+            }
             emit(delta)
           }
         } catch (e: AiError) {

@@ -87,7 +87,11 @@ internal class AssistTimings(
       if (!sweeping) {
         sweeping = true
         scope.launch {
-          do { delay(SWEEP_MILLIS) } while (sweep())
+          var next = SWEEP_MILLIS
+          while (next > 0) {
+            delay(next)
+            next = sweep()
+          }
         }
       }
       TimedAssistSink(sink, timing)
@@ -147,11 +151,15 @@ internal class AssistTimings(
   @Synchronized fun deleteApp(app: String) = remove { it.owner == app.hashCode() }
   @Synchronized fun clear() = remove { true }
 
-  @Synchronized private fun sweep(): Boolean {
+  @Synchronized private fun sweep(): Long {
     val time = runCatching { now() }.getOrNull()
     remove { time == null || time - it.started !in 0L until KEEP_MILLIS }
     sweeping = slots.isNotEmpty()
-    return sweeping
+    if (!sweeping || time == null) return 0L
+    // Notifica anche la pagina già aperta al primo termine, senza aspettare
+    // il controllo periodico successivo per le richieste partite a pochi secondi di distanza.
+    val first = slots.values.minOf { it.timing.started }
+    return (KEEP_MILLIS - (time - first)).coerceIn(1L, SWEEP_MILLIS)
   }
 
   private fun remove(matches: (AssistTiming) -> Boolean) {

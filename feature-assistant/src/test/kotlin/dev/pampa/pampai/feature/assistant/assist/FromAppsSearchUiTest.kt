@@ -134,7 +134,7 @@ class FromAppsSearchUiTest {
     val group = groups.single().copy(entries = listOf(expired), timeouts = mapOf(expired.requestId to measurement))
     show("spesa", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, expired.requestId)),
       groups = listOf(group), fontScale = 2f)
-    val message = "Dopo lo strumento, Aria aspettava di nuovo il modello · Tempo misurato 59,7 s"
+    val message = "Dopo lo strumento, Aria era in attesa di altri dati · Tempo misurato 59,7 s"
     list().performScrollToNode(hasText(message))
     rule.onNodeWithText(message).assertIsDisplayed()
     val layout = layoutOf(message)
