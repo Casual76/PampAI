@@ -168,7 +168,7 @@ internal class ChatVmFixture(
     every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
-  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> 
+  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p ->
     every { p.settings } returns pampaiSettings
     coEvery { p.setAlertsAnswer(any()) } answers { pampaiSettings.value = pampaiSettings.value.copy(alertsAnswer = firstArg()) }
     coEvery { p.countAlertsOffer() } answers { pampaiSettings.value = pampaiSettings.value.let { it.copy(alertsOffers = it.alertsOffers + 1) } }

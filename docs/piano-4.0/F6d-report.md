@@ -1249,3 +1249,19 @@ dell'orchestratore, 18/12:
   di un altro messaggio la sostituisce come succede su `main` a ogni bozza. Salvare le bozze è un lavoro a parte, già proposto ad Alessio.
 - **Note 2 e 3.** Restano come sono: chiedono due rifiuti di Android nella stessa chat, una chat di soli comandi o una gara di pochi
   istanti.
+
+## Terzo collaudo del 18 dicembre e verifica del ritaglio
+
+Il [verbale del Tab S9](revisioni/F6d-qa-tabs9-3.md) chiude il difetto di riapertura di ieri in debug e in prova R8.
+Sul PC sono stati confrontati gli SHA-256 dei due APK di `11f46e39` e i 4.511 campioni di ciascuna traccia.
+La quarta domanda cambia stato fra due fotogrammi consecutivi a 40,673267 e 40,704200 secondi. Il massimo intervallo
+tra due fotogrammi della registrazione è 47,678 ms. Nei fotogrammi registrati il campo rimane visibile.
+
+La scheda del permesso si riferisce all'ultima risposta. In presenza di domande non partite viene prima delle loro
+bolle, come in `03-icona.png`. La riga delle chat salvate differisce dall'anteprima di una domanda priva di una chat
+salvata. Gli snapshot incompleti non bastano a stabilire che cosa annunci TalkBack. Da verificare separatamente.
+
+Il controllo del ritaglio `3cefa530..60e43b46` approva la gestione del file temporaneo e le correzioni di lint.
+Prima dell'unione resta da verificare un'interazione della .6d con il vassoio. Dopo la X un ritaglio cambia oggetto,
+ma l'esclusione per suggerimenti e voce si basa sugli oggetti della domanda ripresa. La prova sul tablet non include
+questo caso.
