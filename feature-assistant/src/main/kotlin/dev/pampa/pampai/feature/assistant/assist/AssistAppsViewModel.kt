@@ -186,6 +186,7 @@ class AssistAppsViewModel internal constructor(
   fun setPageConsent(packageName: String, consent: AiAssistConsentState) {
     runSyncAction("Non sono riuscito ad aggiornare il permesso per la pagina") {
       host.setPageConsent(packageName, consent)
+      if (consent != AiAssistConsentState.Allowed) historyStore.discardTimings(packageName)
     }
   }
 

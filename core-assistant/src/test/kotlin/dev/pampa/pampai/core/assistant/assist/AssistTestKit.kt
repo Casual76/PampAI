@@ -78,6 +78,7 @@ internal class FakeBridge(
 ) : BridgeCalls {
   val runs = CopyOnWriteArrayList<Pair<String, String>>()
   val described = CopyOnWriteArrayList<String>()
+  @Volatile var beforeReply: suspend () -> Unit = {}
 
   override suspend fun describe(authority: String, name: String, args: JsonObject, language: String): Pair<String?, String?>? {
     described += name
@@ -86,6 +87,7 @@ internal class FakeBridge(
 
   override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
     runs += name to requestId
+    beforeReply()
     return RemoteResult.Done("$reply ($name)", false, parts)
   }
 

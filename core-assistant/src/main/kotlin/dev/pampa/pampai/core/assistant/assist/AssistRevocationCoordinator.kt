@@ -124,7 +124,10 @@ class AssistRevocationCoordinator internal constructor(
     try {
       host().setAppConsent(pkg, state)
     } finally {
-      if (state != AiAssistConsentState.Allowed) retire(pkg)
+      if (state != AiAssistConsentState.Allowed) {
+        historyStore.discardTimings(pkg)
+        retire(pkg)
+      }
     }
   }
 

@@ -45,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistOrigin
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistReceipt
@@ -79,6 +80,7 @@ import dev.antigravity.fluidengine.ui.theme.FluidListGroup
 import dev.antigravity.fluidengine.ui.theme.FluidListRow
 import dev.antigravity.fluidengine.ui.theme.FluidStatusBadge
 import dev.antigravity.fluidengine.ui.theme.FluidTone
+import dev.pampa.pampai.core.assistant.assist.AssistTimeout
 import java.text.DateFormat
 import java.util.Date
 import java.util.Locale
@@ -506,6 +508,7 @@ internal fun FromAppsScreen(
           )
           is FromAppsFound.Entry -> FromAppsEntryCard(
             entry = hit.entry,
+            timeout = hit.group.timeouts[hit.entry.requestId],
             appLabel = hit.group.label,
             formattedDate = remember(hit.entry.atMillis) { dateFormatter.format(Date(hit.entry.atMillis)) },
             onOpenPage = onOpenPage,
@@ -595,6 +598,7 @@ internal fun FromAppsScreen(
       items(items = group.entries, key = { "entry-${it.requestId}" }) { entry ->
         FromAppsEntryCard(
           entry = entry,
+          timeout = group.timeouts[entry.requestId],
           appLabel = group.label,
           formattedDate = remember(entry.atMillis) { dateFormatter.format(Date(entry.atMillis)) },
           onOpenPage = onOpenPage,
@@ -872,6 +876,7 @@ private fun FromAppsFileChatCard(
 @Composable
 private fun FromAppsEntryCard(
   entry: AiAssistHistoryEntry,
+  timeout: AssistTimeout?,
   appLabel: String,
   formattedDate: String,
   onOpenPage: (app: String, appName: String, uri: Uri) -> Unit,
@@ -927,6 +932,15 @@ private fun FromAppsEntryCard(
           } else {
             MaterialTheme.colorScheme.error
           },
+        )
+      }
+
+      if (entry.outcome == AiAssistError.Timeout && timeout != null) {
+        Text(
+          text = timeout.description(),
+          modifier = Modifier.fillMaxWidth(),
+          style = MaterialTheme.typography.bodySmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
       }
 
@@ -997,10 +1011,25 @@ private fun FromAppsEntryCard(
   }
 }
 
+private fun AssistTimeout.description(): String {
+  val detail = when (step) {
+    AssistTimeout.Step.ENTERED -> "Aria ha ricevuto la domanda"
+    AssistTimeout.Step.PREPARING -> "Aria ha iniziato a preparare la domanda"
+    AssistTimeout.Step.WAITING -> "Aria aspettava il primo segnale del modello"
+    AssistTimeout.Step.RECEIVING -> "Aria ha iniziato a ricevere dati dal modello"
+    AssistTimeout.Step.TOOL_STARTED -> "Aria ha richiesto l’uso di uno strumento"
+    AssistTimeout.Step.TOOL_FINISHED -> "Aria ha concluso il passaggio con lo strumento"
+    AssistTimeout.Step.WAITING_AFTER_TOOL -> "Dopo lo strumento, Aria aspettava di nuovo il modello"
+  }
+  val time = if (observedMillis < 1_000) "$observedMillis ms" else
+    String.format(Locale.ITALIAN, "%.1f s", observedMillis / 1_000.0)
+  return "$detail · Tempo misurato $time"
+}
+
 private fun outcomeLabel(outcome: String): String = when (outcome) {
   AiAssistHistoryEntry.OutcomeDone -> "Completata"
   "cancelled" -> "Annullata"
-  "timeout" -> "Tempo scaduto"
+  AiAssistError.Timeout -> "Tempo scaduto"
   "limit_reached" -> "Limite raggiunto"
   "not_ready" -> "Non pronta"
   "not_authorized" -> "Non autorizzata"

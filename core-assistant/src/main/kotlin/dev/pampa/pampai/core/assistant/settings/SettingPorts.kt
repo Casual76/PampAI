@@ -194,7 +194,9 @@ class AppSettingPorts @Inject constructor(
     runCatching { hosting.get().host.consents.appConsent(packageName) }.getOrNull()
 
   override fun setAppConsent(packageName: String, state: AiAssistConsentState): Boolean =
-    runCatching { hosting.get().host.setAppConsent(packageName, state) }.isSuccess
+    runCatching { hosting.get().host.setAppConsent(packageName, state) }.isSuccess.also {
+      if (state != AiAssistConsentState.Allowed) runCatching { history.get().discardTimings(packageName) }
+    }
 
   override suspend fun forgetApp(packageName: String): Boolean = runCatching { revocations.get().forgetApp(packageName) }.isSuccess
 
