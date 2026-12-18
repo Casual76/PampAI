@@ -404,7 +404,7 @@ class ChatViewModel @Inject constructor(
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
   // Separate from composerEpoch: hiding/Stop invalidates work without clearing the visible draft.
-  private var textPreparationGeneration = 0L
+  @Volatile private var textPreparationGeneration = 0L
   private var chatVisible = false
   /**
    * Chi risponde e quanto ci pensa, dal composer.
@@ -1225,7 +1225,8 @@ class ChatViewModel @Inject constructor(
       source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
-        epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value &&
+          stillInTray(attachments) && !state.value.blockedByConsent
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
@@ -1393,16 +1394,15 @@ class ChatViewModel @Inject constructor(
     val epoch = composerEpoch.value
     // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
     val source = draftSource
+    fun stillOwned() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
+      !runtime.isBusy && stillInTray(attached) && !state.value.blockedByConsent
     var admitted = false
     voicePreparation.start(preflight = {
-      if (!stillInTray(attached)) return@start
-      try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)); admitted = true }
+      val request = AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)
+      try { admitted = SendAdmission(runtime::preflight).admit(request, ::stillOwned) }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
-    }, stillOwned = {
-      admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
-        !runtime.isBusy && stillInTray(attached)
-    }, listen = {
+    }, stillOwned = { admitted && stillOwned() }, listen = {
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
       if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
       leaveField(sent = emptyList(), attachments = attached)
@@ -2026,7 +2026,8 @@ class ChatViewModel @Inject constructor(
     }
     val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
     try { if (!SendAdmission(engine::preflight).admit(request) {
-        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
+          stillInTray(tray) && !state.value.blockedByConsent
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
@@ -2089,7 +2090,8 @@ class ChatViewModel @Inject constructor(
     )
     try {
       SendAdmission(engine::preflight).dispatch(request, {
-        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
+          generation == runtime.requestGeneration && !state.value.blockedByConsent
       }) { runtime.submitIfCurrent(request, generation) }
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Immagini incompatibili") }

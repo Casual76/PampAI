@@ -397,6 +397,7 @@ class AssistantRuntime @Inject constructor(
   /** Image preflight runs before either composer consumes its draft, and again before DB writes. */
   suspend fun preflight(request: AssistantRequest) {
     startupCleanup.join()
+    checkDraftOwnership()
     try { budgets.foreground(request.modelPolicy, "preflight") { preflightAssistantRequest(request, conversations, modelSelection) } }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { throw RuntimeBudgetRefusal(e.reason, e) }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { throw RuntimeBudgetRefusal("OBSERVER_STORAGE_FAILURE", e) }
@@ -1072,8 +1073,10 @@ suspend fun preflightAssistantRequest(
   conversations: ConversationsRepository,
   modelSelection: ModelSelection,
 ) {
+    checkDraftOwnership()
     // N2-2: da bloccato non rileggere mai gli allegati della storia sbloccata durante il preflight.
     val replay = request.conversationId?.takeUnless { request.locked }?.let { conversations.replayContext(it, request.anchor, request.attachments) }
+    checkDraftOwnership()
     val parts = (replay?.second ?: request.attachments).map { it.toPart() } + replay?.first.orEmpty().flatMap { it.attachments }
     check(modelSelection.accepts(request.modelPolicy, parts.any { it is dev.antigravity.fluidengine.ai.provider.ContentPart.Image })) { "Scegli un modello con immagini verificate o un supporto visivo esplicito. La bozza è conservata." }
     request.modelPolicy?.takeIf { it.helper != null }?.let { modelSelection.interpretImages(parts, it, request.conversationId) }

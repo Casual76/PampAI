@@ -18,6 +18,8 @@ internal class ImageInterpretationCache {
     return lock.withLock {
       parts.map { part ->
         if (part !is ContentPart.Image) part else {
+          // Anche la prima può aver aspettato il mutex, le successive la risposta sull'immagine precedente.
+          checkDraftOwnership()
           val hash = java.security.MessageDigest.getInstance("SHA-256").digest(part.bytes).joinToString("") { "%02x".format(it) }
           val key = "$hash|${part.mime}|${helper.key}|${policy.effort}|description-v1"
           val cached = descriptions[key]
