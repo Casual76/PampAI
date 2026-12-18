@@ -34,7 +34,6 @@ import dev.pampa.pampai.feature.assistant.settings.typingHapticsSubtitle
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
 import dev.pampa.pampai.core.assistant.runtime.LiveOwner
 import dev.pampa.pampai.core.assistant.tools.Surface
-import io.mockk.coEvery
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.map
@@ -319,13 +318,12 @@ class ReplyHapticsTest {
     f.vm.onChatVisible()
     work(f)
     assertTrue(runBlocking { f.vm.send("Domanda") })
-    val gate = CompletableDeferred<Unit>()
-    var preparing = false
-    coEvery { f.engine.preflight(any()) } coAnswers { preparing = true; gate.await() }
     finish(f)
     elapse(80)
-    assertTrue(preparing && f.submitted.isEmpty())
-    gate.complete(Unit)
+    // Il secondo preflight ora è nel motore. Il runtime segnala la promozione dopo la prima risposta.
+    assertTrue(f.submitted.isEmpty())
+    assertEquals("Domanda", f.track.value.queued.single().request.question)
+    f.startNextQueued()
     ShadowLooper.idleMainLooper()
     assertEquals("Domanda", f.submitted.single().question)
     work(f)

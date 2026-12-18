@@ -34,6 +34,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.junit.After
@@ -62,6 +65,30 @@ class LongHistoryEngineTest {
   @After fun tearDown() {
     scope.cancel()
     opened.forEach { runCatching { it.close() } }
+  }
+
+  @Test fun twoStreamsKeepSeparateCaches() = runBlocking {
+    val h = HistoryHarness(context, database("parallel-cache"), scope)
+    val ids = listOf(h.newChat(), h.newChat())
+    val both = CompletableDeferred<Unit>()
+    h.streamHandler = {
+      if (h.streamRequests.size == 2) both.complete(Unit)
+      withTimeout(10_000) { both.await() }
+      listOf(HistoryHarness.text("risposta finta"), HistoryHarness.finish())
+    }
+    ids.map { id ->
+      async(Dispatchers.IO) {
+        h.engine.execute(AssistantRequest(id, "traccia-$id", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT), id)
+      }
+    }.forEach { assertNotNull(it.await().answer) }
+    h.settle()
+    for (id in ids) {
+      val cache = checkNotNull(cached(h.engine, id))
+      assertEquals(id, cache.id)
+      assertNotNull("lettura del turno $id", h.engine.turnContextsByChat.value[id])
+      assertEquals(listOf("traccia-$id"), cache.exchanges.map { it.question })
+    }
+    assertTrue(h.askInputs.all { it.strictToolExecution })
   }
 
   private fun database(name: String): PampaiDatabase {

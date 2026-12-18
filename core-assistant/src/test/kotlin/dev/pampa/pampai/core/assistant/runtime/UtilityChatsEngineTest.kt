@@ -94,6 +94,39 @@ class UtilityChatsEngineTest {
     assertEquals(setOf(cid), h.conversations.search("batteria").map { it.conversationId }.toSet())
   }
 
+  @Test fun aSingleTitleWhileFirstIsPending() = runBlocking {
+    val h = HistoryHarness(context, database("one-title"), scope)
+    val started = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val resume = kotlinx.coroutines.CompletableDeferred<Unit>()
+    h.titleHandler = { started.complete(Unit); resume.await(); "Titolo finto" }
+    val first = h.ask(null, "Come funzionano le nuvole?")
+    kotlinx.coroutines.withTimeout(5_000) { started.await() }
+    h.ask(first.conversationId, "E le precipitazioni?")
+    resume.complete(Unit)
+    h.settle()
+    assertEquals(1, h.titleCalls())
+  }
+
+  @Test fun lockedChatDoesNotLaunchTitle() = runBlocking {
+    val h = HistoryHarness(context, database("locked-title"), scope)
+    val result = h.ask(null, "Come funzionano le nuvole?") {
+      it.copy(surface = dev.pampa.pampai.core.assistant.tools.Surface.SESSION, locked = true)
+    }
+    assertTrue(result.answer != null)
+    h.settle()
+    assertEquals(0, h.titleCalls())
+  }
+
+  @Test fun titleFailureLoggedWithoutContent() = runBlocking {
+    val h = HistoryHarness(context, database("failed-title"), scope)
+    h.titleHandler = { error("testo-privato-di-prova") }
+    assertNotNull(h.ask(null, "Come funzionano le nuvole?").answer)
+    h.settle()
+    val log = org.robolectric.shadows.ShadowLog.getLogs().filter { it.msg.contains("titolo automatico") }
+    assertTrue(log.any { it.type == android.util.Log.WARN })
+    assertTrue(log.all { it.throwable == null && !it.msg.contains("testo-privato-di-prova") })
+  }
+
   @Test fun normalQuestionGetsTitleAsBefore() = runBlocking {
     val h = HistoryHarness(context, database("utility-normal.db"), scope)
     val cid = h.conversations.createConversation("chi ha scritto i Promessi sposi?", 1_000L)
@@ -127,8 +160,11 @@ class UtilityChatsEngineTest {
       voiceConfirmation = mockk(relaxed = true),
     )
     try {
-      // Lascia chiudere la pulizia d'avvio di `init` sul DB vuoto prima di creare le chat di prova (N2-1).
-      kotlinx.coroutines.delay(50)
+      // Come l'invio dell'app, attendi la pulizia di avvio prima di scrivere nel database.
+      // Il motore di HistoryHarness usa un runtime separato e non attraversa questo preflight.
+      kotlinx.coroutines.withTimeout(10_000) {
+        runtime.preflight(AssistantRequest(null, "che ore sono?", AskMode.TEXT))
+      }
       val inFlight = h.conversations.createConversation("timer 5 min", 1_000L)
       val abandoned = h.conversations.createConversation("che ore sono", 1_000L)
       assertNotNull(h.ask(inFlight, "che ore sono?").answer)
@@ -144,9 +180,18 @@ class UtilityChatsEngineTest {
       val deleted = h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds())
       assertEquals("solo quella davvero abbandonata sparisce", listOf(abandoned), deleted)
       assertNotNull("la chat utility in avvio resta intatta su disco", h.conversations.conversation(inFlight))
-      // Una volta annullato il lavoro in corso, non e' piu' protetta.
-      runtime.cancel()
+      // Fermata, la domanda resta li' come bolla: la chat e' protetta, e ha la sua riga nel cassetto, finche' la bolla c'e'.
+      runtime.cancelConversation(inFlight)
+      assertTrue(inFlight in runtime.protectedConversationIds())
+      assertEquals(NewChat(inFlight, "e spiegami la fotosintesi", failed = true), runtime.liveTrack.value.newChats.single())
+      runtime.selectConversation(inFlight)
+      val token = runtime.liveTrack.value.unsent.single().token
+      assertNotNull(runtime.unqueue(token))
+      runtime.selectConversation(null)
+      assertTrue("nel campo puo' ancora tornare bolla", inFlight in runtime.protectedConversationIds())
+      runtime.leftField(token, back = false)
       assertFalse(inFlight in runtime.protectedConversationIds())
+      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     } finally {
       runtime.scope.cancel()
     }

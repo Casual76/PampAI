@@ -220,7 +220,7 @@ internal fun LazyListScope.assistantSettingsItems(
         )
       }
     }
-    SettingsPage.PERMISSIONS -> item { PermissionsSection() }
+    SettingsPage.PERMISSIONS -> item { PermissionsSection(state.pampai, viewModel::onAlertsDenied) }
     SettingsPage.TRUSTED -> item { TrustedActionsSection(viewModel, state) }
     SettingsPage.APPS -> item { ConnectedAppsSection(viewModel) }
     else -> Unit

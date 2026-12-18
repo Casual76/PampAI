@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.keys.AiSettings
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure
+import dev.antigravity.fluidengine.ai.orchestrator.AskMode
 import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.FailureKind
 import dev.antigravity.fluidengine.ai.orchestrator.MicLevel
@@ -77,7 +78,7 @@ class SessionDictationRuntimeTest {
 
   private fun <T> CompletableDeferred<T>.awaitShort(): T = runBlocking { withTimeout(5_000) { await() } }
 
-  private fun awaitState(predicate: (AssistantState) -> Boolean) = runBlocking { withTimeout(5_000) { runtime.state.first(predicate) } }
+  private fun awaitState(predicate: (AssistantState) -> Boolean) = runBlocking { withTimeout(5_000) { runtime.sessionState.first(predicate) } }
 
   @Test fun resultGoesToCallbackNotToTheModel() {
     coEvery { stt.listen(any(), any(), any(), any()) } returns SttResult("metti latte nella lista", SttSource.SYSTEM, 1.2)
@@ -122,14 +123,14 @@ class SessionDictationRuntimeTest {
     assertTrue(runtime.startDictation(onResult = {}))
     runBlocking { withTimeout(5_000) { while (started.get() < 2) kotlinx.coroutines.delay(5) } }
     assertEquals("mai due microfoni aperti insieme", 1, most.get())
-    assertTrue(runtime.state.value is AssistantState.Listening)
+    assertTrue(runtime.sessionState.value is AssistantState.Listening)
     runtime.cancelListening()
   }
 
   @Test fun busyTurnIsNeverReplacedByDictation() {
-    assertTrue(runtime.publish(runtime.requestGeneration, AssistantState.Working("domanda", 0, 1, "thinking", 0, ProviderId.defaultOrder.first())))
+    runtime.submit(AssistantRequest(null, "domanda", AskMode.TEXT, surface = Surface.SESSION))
     assertFalse(runtime.startDictation(onResult = {}))
-    assertTrue(runtime.state.value is AssistantState.Working)
+    assertTrue(runtime.sessionState.value is AssistantState.Working)
     coVerify(exactly = 0) { stt.listen(any(), any(), any(), any()) }
   }
 
@@ -141,7 +142,7 @@ class SessionDictationRuntimeTest {
     runtime.startDictation(onResult = { results++ }, onNoSpeech = { silent++ })
     listening.awaitShort()
     runtime.cancelListening()
-    assertEquals(AssistantState.Idle, runtime.state.value)
+    assertEquals(AssistantState.Idle, runtime.sessionState.value)
     verify(timeout = 5_000) { stt.reset() }
     verify { stt.stopNow() }
     assertEquals(0, results)
@@ -162,6 +163,7 @@ class SessionDictationRuntimeTest {
     val failed = CompletableDeferred<AssistantFailure>()
     runtime.startDictation(onResult = { error("niente testo") }, onFailure = { failed.complete(it) })
     assertEquals(FailureKind.NETWORK, failed.awaitShort().kind)
+    // Il callback precede Idle (C-2): attendere entrambi, anche se il test riprende fra le due pubblicazioni.
     awaitState { it == AssistantState.Idle }
   }
 
@@ -194,13 +196,13 @@ class SessionDictationRuntimeTest {
   @Test fun noSpeechAndFailureRunBeforeIdle() {
     coEvery { stt.listen(any(), any(), any(), any()) } returns null
     val noSpeechState = CompletableDeferred<AssistantState>()
-    runtime.startDictation(onResult = { error("niente testo") }, onNoSpeech = { noSpeechState.complete(runtime.state.value) })
+    runtime.startDictation(onResult = { error("niente testo") }, onNoSpeech = { noSpeechState.complete(runtime.sessionState.value) })
     assertTrue("C-2: onNoSpeech gira prima di Idle", noSpeechState.awaitShort() is AssistantState.Listening)
     awaitState { it == AssistantState.Idle }
 
     coEvery { stt.listen(any(), any(), any(), any()) } throws AssistantFailure(FailureKind.NETWORK, null)
     val failureState = CompletableDeferred<AssistantState>()
-    runtime.startDictation(onResult = { error("niente testo") }, onFailure = { failureState.complete(runtime.state.value) })
+    runtime.startDictation(onResult = { error("niente testo") }, onFailure = { failureState.complete(runtime.sessionState.value) })
     assertTrue("C-2: onFailure gira prima di Idle", failureState.awaitShort() is AssistantState.Listening)
     awaitState { it == AssistantState.Idle }
   }
@@ -229,7 +231,7 @@ class SessionDictationRuntimeTest {
     coEvery { stt.listen(any(), any(), any(), any()) } coAnswers { listening.complete(Unit); awaitCancellation() }
     runtime.startDictation(onResult = {}, onCancelled = { cancelled.complete(Unit) })
     listening.awaitShort()
-    runtime.cancel()
+    runtime.cancelSession()
     cancelled.awaitShort()
   }
 }

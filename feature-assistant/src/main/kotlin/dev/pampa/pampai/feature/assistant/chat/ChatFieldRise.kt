@@ -32,6 +32,8 @@ import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 internal class FieldRise {
   private var baseline: Set<Long>? by mutableStateOf(null)
   private var queuedBefore: Int? by mutableStateOf(null)
+  // La salita della domanda viva e le domande che c'erano: la sua riga salvata la continua da dove è arrivata.
+  private var fromLive: Pair<Set<Long>, RiseFlight>? = null
 
   /** Vero mentre una domanda partita dal campo aspetta la sua bolla. */
   val armed: Boolean get() = baseline != null
@@ -59,10 +61,12 @@ internal class FieldRise {
     return true
   }
 
-  /** La bolla in coda al posto [index] sale dal campo? Vero una volta sola, per la prima arrivata dopo [arm]. */
+  /**
+   * La bolla in coda al posto [index] sale dal campo? Vero una volta sola, per la prima arrivata dopo [arm]. Vale anche
+   * per una chat nuova che aspetta un posto: alla partenza la sua bolla viva non risale.
+   */
   fun claimQueued(index: Int): Boolean {
-    val before = queuedBefore ?: return false
-    if (baseline == null || index < before) return false
+    if (baseline == null || index < (queuedBefore ?: 0)) return false
     disarm()
     return true
   }
@@ -74,6 +78,26 @@ internal class FieldRise {
     disarm()
     return true
   }
+
+  /** La salita della domanda viva, o null. */
+  fun liveFlight(): RiseFlight? {
+    val seen = baseline
+    return if (claimLive()) RiseFlight().also { fromLive = seen.orEmpty() to it } else null
+  }
+
+  /** La salita della domanda salvata [id]: la sua, o quella cominciata dalla domanda viva. */
+  fun savedFlight(id: Long): RiseFlight? {
+    val live = fromLive?.takeIf { id !in it.first }?.second
+    if (live != null) fromLive = null
+    return if (claim(id)) RiseFlight() else live
+  }
+}
+
+/** Una salita sola, anche quando la bolla viva lascia il posto alla sua riga salvata. */
+@Stable
+internal class RiseFlight {
+  val remaining = Animatable(1f)
+  var velocity = 0f
 }
 
 /** Quanto sotto il suo posto parte la bolla: circa l'altezza del campo a riposo. */
@@ -92,15 +116,20 @@ private var SemanticsPropertyReceiver.fieldRiseRemaining by FieldRiseRemaining
  * seguito della domanda in cima (`revealTurn`) non cambia.
  */
 @Composable
-internal fun Modifier.fieldRise(rising: Boolean): Modifier {
-  if (!rising) return this
+internal fun Modifier.fieldRise(rising: Boolean): Modifier = fieldRise(if (rising) remember { RiseFlight() } else null)
+
+@Composable
+internal fun Modifier.fieldRise(flight: RiseFlight?): Modifier {
+  if (flight == null) return this
   val reduced = LocalFluidMotionPolicy.current.reducedMotion
-  val remaining = remember { Animatable(if (reduced) 0f else 1f) }
-  LaunchedEffect(reduced) { remaining.animateTo(0f, fieldRiseSpec(reduced)) }
+  LaunchedEffect(flight, reduced) {
+    flight.remaining.animateTo(0f, fieldRiseSpec(reduced), flight.velocity) { flight.velocity = velocity }
+  }
+  fun left() = if (reduced) 0f else flight.remaining.value
   return this
-    .semantics { fieldRiseRemaining = remaining.value }
+    .semantics { fieldRiseRemaining = left() }
     .graphicsLayer {
-      val left = remaining.value
+      val left = left()
       translationY = FieldRiseDistance.toPx() * left
       alpha = (1f - left).coerceIn(0f, 1f)
     }

@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -208,15 +209,35 @@ fun PampaiRoot(
   // un'altra rotta le sta sopra, e rientrando rilancerebbe l'ultima richiesta come fosse nuova.
   var consumedStamp by rememberSaveable { mutableStateOf(0L) }
   var assistEntryApp by rememberSaveable { mutableStateOf<String?>(null) }
-  val pending = entry?.takeIf { it.stamp != consumedStamp }
+  var fromNotice by remember { mutableStateOf<EntryRequest?>(null) }
+  val pending = (entry ?: fromNotice)?.takeIf { it.stamp != consumedStamp }
 
   val markConsumed: (EntryRequest) -> Unit = { req ->
     consumedStamp = req.stamp
-    onEntryConsumed(req.stamp)
+    if (fromNotice?.stamp == req.stamp) fromNotice = null else onEntryConsumed(req.stamp)
   }
 
   // La richiesta e' per la chat (o per «Dalle app» se porta extra assist): se sopra c'e' un'altra pagina si torna alla
   // home o si apre «Dalle app». Durante l'onboarding non c'e' nessuna pagina in cui andare, e la richiesta cade.
+  val replies: HistoryViewModel = hiltViewModel(historyOwner)
+  val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+  val keyguard = LocalContext.current.getSystemService(android.app.KeyguardManager::class.java)
+  LaunchedEffect(replies, lifecycle, notificationHost) {
+    // Ogni avviso si consegna una volta sola: un'Activity in pausa può essere già chiusa, e lo mostrerebbe a nessuno.
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+      replies.replyNotices.collect { batch ->
+        val chats = replies.answeredChats(batch.ids)
+        if (chats.isEmpty() || keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true) return@collect
+        notificationHost.show(dev.pampa.pampai.feature.assistant.chat.replyNotice(chats,
+          failed = batch.failed,
+          open = { id -> fromNotice = EntryRequest(conversationId = id) },
+          all = {
+            navController.popBackStack(Routes.Home, inclusive = false)
+            if (drawerEnabled) drawerState.open() else navController.navigate(Routes.History) { launchSingleTop = true }
+          }))
+      }
+    }
+  }
   val assistLinks: dev.pampa.pampai.feature.assistant.assist.AssistChatLinkViewModel = hiltViewModel()
   EntryNavigationEffect(
     navController = navController,
@@ -520,7 +541,7 @@ private fun Home(
         "personalita" -> navController.navigate(Routes.Personality)
         else -> navController.openSettingsSection(chip.value)
       }
-      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?") } }
+      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?", suggestion = true) } }
       AriaChips.APP -> chip.value?.let { name -> openApp(context, name) }
       AriaChips.REMINDER -> navController.navigate(Routes.Reminders)
       else -> Unit

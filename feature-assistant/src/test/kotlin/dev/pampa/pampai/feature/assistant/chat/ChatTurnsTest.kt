@@ -143,12 +143,14 @@ class ChatTurnsTest {
 
     // 4. Annullare con X una domanda in coda NON fa scattare queuedStarts.
     val secondQueued = f.vm.state.value.queued.last()
+    f.vm.field = ComposerState()
     f.vm.unqueue(secondQueued)
     assertEquals(0L, f.vm.queuedStarts.value)
     assertEquals(1, f.vm.state.value.queued.size)
 
     // 5. Aria finisce -> la prima in coda parte davvero -> queuedStarts passa a 1.
     f.runtimeState.value = AssistantState.Idle
+    f.startNextQueued()
     f.vm.onChatVisible()
     assertEquals("domanda in coda partita davvero", 1L, f.vm.queuedStarts.value)
     assertEquals(0, f.vm.state.value.queued.size)

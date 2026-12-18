@@ -4,17 +4,24 @@ import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import dagger.hilt.android.EntryPointAccessors
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.PAMPAI_DB_NAME
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Il comando del servizio IA finto «a copione» (PA-18), nelle build di prova (`debug` e `prova`, `app/src/diProva`): mai
@@ -38,6 +45,7 @@ import kotlinx.coroutines.sync.withLock
  *   reale esistente (neanche se non verificata). Il segno di possesso si scrive prima della sentinella.
  * - `spento` / `op=off`: prima rimuove la chiave finta (solo se coincide ancora con [FAKE_KEY]), poi spegne il copione
  *   cosi' nessun client vero vede mai la sentinella.
+ * - `controllo`: ad app aperta e ferma, la prossima domanda fallisce prima di arrivare in Room, una volta sola.
  * - `op=status`: il copione, le chiavi (solo «presente», «assente», «finta») e se Aria e' accesa e col consenso. Il copione
  *   non accende Aria e non da' il consenso: quello passa dall'app, come per chiunque.
  *
@@ -56,6 +64,11 @@ class CopioneReceiver : BroadcastReceiver() {
     CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
       try {
         val entry = EntryPointAccessors.fromApplication(app, CopioneEntryPoint::class.java)
+        if (command == Command.On(Copione.CONTROLLO)) {
+          val db = openForLock(app.getDatabasePath(PAMPAI_DB_NAME))
+          val running = entry.copioneRuntime().runningCount
+          launch { runCatching { db.use { lockNextQuestion(it, running) } }.onFailure { Log.w(TAG, "controllo non riuscito (${it::class.java.simpleName})") } }
+        }
         val summary = process(command, entry.copione().state, EngineCopioneKeys(entry.keyStore()), entry.settings())
         if (ordered) pending.setResult(if (summary.ok) Activity.RESULT_OK else Activity.RESULT_CANCELED, summary.text, null)
       } catch (e: Throwable) {
@@ -173,6 +186,18 @@ class CopioneReceiver : BroadcastReceiver() {
     }
   }
 }
+
+/** Copione `controllo`: tiene occupate le scritture di Room dall'invio della prossima domanda alla fine del suo turno. */
+internal suspend fun lockNextQuestion(db: SQLiteDatabase, running: StateFlow<Int>) {
+  running.first { it > 0 }
+  db.beginTransactionNonExclusive()
+  // La transazione è legata al filo: qui si aspetta senza cambiarlo.
+  try { runBlocking { withTimeoutOrNull(30_000) { running.first { it == 0 } } } } finally { db.endTransaction() }
+}
+
+/** Una seconda connessione allo stesso file. Il gestore vuoto evita che un errore lo cancelli. */
+internal fun openForLock(file: File): SQLiteDatabase =
+  SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.ENABLE_WRITE_AHEAD_LOGGING) { }
 
 /** Le chiavi per il copione: l'engine nell'app, lo stesso store vero nelle prove. Mai il valore fuori di qui. */
 internal interface CopioneKeys {

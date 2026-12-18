@@ -107,7 +107,7 @@ class TracedToolSafetyTest {
             assertEquals("done", withTimeout(5000) { pending.await() }.answer)
             assertEquals(setOf("approved fact 0", "approved fact 1"), memories.list().map { it.text }.toSet())
           }
-        } finally { pending.cancelAndJoin(); gate.cancel() }
+        } finally { pending.cancelAndJoin(); rawGate.cancel() }
       } finally { db.close() }
     }
   }

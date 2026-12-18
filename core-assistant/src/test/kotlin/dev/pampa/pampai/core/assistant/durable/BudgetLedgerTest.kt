@@ -18,6 +18,22 @@ class BudgetLedgerTest {
   private fun memory() = Room.inMemoryDatabaseBuilder(context, PampaiDatabase::class.java).build()
   private fun request(id: String) = AttemptReservation(id, "execution", null, "music", "synthetic-provider", "exact-model", "synthesis", "provider/account", false, 20, 30)
   private suspend fun cap(l: BudgetLedger, requests: Long = 1, money: Long? = null) = l.configure(BudgetCap("global", false, 0, 10000, requests, 1000, money))
+  @Test fun parallelTurnsShareMoneyCap() = runBlocking {
+    val db = memory()
+    try {
+      val ledger = BudgetLedger(db, TariffValidator { it.id == "verified" })
+      cap(ledger, requests = 10, money = 75)
+      val tariff = TariffProof("verified", "synthetic-provider", "exact-model", 1000, 1, 1, 0, true)
+      val results = List(2) { i ->
+        async(Dispatchers.IO) {
+          ledger.reserve(request("a-$i").copy(executionId = "chat-$i", tariff = tariff), 100)
+        }
+      }.awaitAll()
+      assertEquals(1, results.count { it.admitted })
+      assertEquals(50L, db.durable().attempts(0, 10000).single().reservedMoney)
+    } finally { db.close() }
+  }
+
   @Test fun concurrentLastSlotHasExactlyOneWinner() = runBlocking {
     val db=memory(); try {
       val l=BudgetLedger(db); cap(l)

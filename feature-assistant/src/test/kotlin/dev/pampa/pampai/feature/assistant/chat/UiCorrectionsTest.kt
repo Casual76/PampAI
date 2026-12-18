@@ -341,7 +341,7 @@ class UiCorrectionsTest {
     val selection = selection()
     val captured = ModelPolicy(model, ThinkingLevel.LOW)
     val request = AssistantRequest(42L, "Gia in coda", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT, modelPolicy = captured)
-    val queued = QueuedQuestion(request.question, policy = captured, conversationId = 42, request = request)
+    val queued = QueuedQuestion(request.question, conversationId = 42, request = request)
     var settingsOpen by mutableStateOf(true)
     rule.setContent { PampaiTheme(EngineSettings()) { SessionModalRoot(1L) {
       if (settingsOpen) {
@@ -369,9 +369,8 @@ class UiCorrectionsTest {
     rule.runOnIdle {
       assertEquals(model, selection.state.value.selected(42)?.identity)
       assertEquals(ThinkingLevel.HIGH, selection.state.value.selected(42)?.effort)
-      assertSame(request, queued.asRequest())
-      assertEquals(captured, queued.asRequest().modelPolicy)
-      assertEquals(ThinkingLevel.LOW, queued.asRequest().modelPolicy?.effort)
+      assertEquals(captured, queued.request?.modelPolicy)
+      assertEquals(ThinkingLevel.LOW, queued.request?.modelPolicy?.effort)
     }
   }
 

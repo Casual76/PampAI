@@ -12,6 +12,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -30,6 +31,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.antigravity.fluidengine.storage.EngineSettingsStore
 import dev.pampa.pampai.assist.AppShortcuts
 import dev.pampa.pampai.core.assistant.runtime.AssistantRuntime
+import dev.pampa.pampai.core.assistant.service.AlertsOffer
 import dev.pampa.pampai.core.assistant.service.AssistantNotifications
 import dev.pampa.pampai.core.assistant.settings.PampaiSettings
 import dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore
@@ -79,17 +81,30 @@ class MainActivity : ComponentActivity() {
   @Inject lateinit var recovery: dagger.Lazy<DatabaseRecovery>
   @Inject lateinit var freshStart: dagger.Lazy<FreshStart>
 
-  /** Fra onStart e onStop: va nel runtime appena l'avvio dei dati e' finito. */
+  @Inject lateinit var alertsOffer: AlertsOffer
+
+  /** Fra onResume e onPause: va nel runtime appena l'avvio dei dati e' finito. */
   private var visible = false
 
   /** La richiesta di permesso che il dialogo di sistema sta mostrando, per rispondere al tool giusto. */
   private var pendingPermissionId: Long? = null
   private val permissionLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
-    pendingPermissionId?.let { permissions.resolve(it, result.values.all { granted -> granted }) }
+    val id = pendingPermissionId
     pendingPermissionId = null
+    if (id != null) permissions.resolve(id, result.isNotEmpty() && result.values.all { granted -> granted })
+    // La chat può essere stata fermata mentre il dialogo di sistema era ancora sullo schermo.
+    permissions.pending.value?.let(::showPermission)
   }
 
   /** Conserva la richiesta pendente attraverso rotazioni durante `DataStartup` lento fino al consumo (K10). */
+  private fun showPermission(request: PermissionGate.Request) {
+    if (pendingPermissionId != null || !lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) return
+    if (request.id != permissions.pending.value?.id) return
+    pendingPermissionId = request.id
+    permissionLauncher.launch(request.permissions.toTypedArray())
+    permissions.shown(request.id)
+  }
+
   private val entryHolder: EntryHolderViewModel by viewModels()
 
   /** PA-08: le risorse in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
@@ -103,7 +118,7 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
     navigationBarScrimOff()
     AppShortcuts.publish(this)
-    entryHolder.accept(entryOf(intent))
+    entryHolder.created(entryOf(intent))
     // Di solito l'ha gia' fatto partire l'applicazione: qui si aspetta che finisca (su IO, non qui).
     // Se fallisce, il runtime aspetta il giro che riesce (il «Riprova» della pagina).
     lifecycleScope.launch {
@@ -113,11 +128,8 @@ class MainActivity : ComponentActivity() {
     }
     // Un tool che gira nel service chiede un permesso: il dialogo lo mostra l'Activity, se e' davanti.
     lifecycleScope.launch {
-      permissions.pending.collect { request ->
-        if (request != null && pendingPermissionId == null && lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-          pendingPermissionId = request.id
-          permissionLauncher.launch(request.permissions.toTypedArray())
-        }
+      lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.STARTED) {
+        permissions.pending.collect { request -> request?.let(::showPermission) }
       }
     }
     setContent {
@@ -209,16 +221,67 @@ class MainActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    visible = true
-    syncForeground()
-    permissions.handlerAttached = true
+    permissions.attach(this, true)
+  }
+
+  /** In pausa PampAI è già dietro: fra la pausa e l'arresto passa anche un secondo, e quello che finisce lì va detto. */
+  override fun onResume() {
+    super.onResume()
+    shown(true)
+  }
+
+  override fun onPause() {
+    shown(false)
+    super.onPause()
   }
 
   override fun onStop() {
-    visible = false
-    syncForeground()
-    permissions.handlerAttached = false
+    permissions.attach(this, false)
+    offerAlerts()
     super.onStop()
+  }
+
+  override fun onDestroy() {
+    shown(false)
+    permissions.attach(this, false)
+    super.onDestroy()
+  }
+
+  private fun shown(now: Boolean) {
+    visible = now
+    syncForeground()
+  }
+
+  /**
+   * F12.pampai.6d · Si è usciti da PampAI: se Aria sta rispondendo, al ritorno la chat chiede se avvisare ([AlertsOffer]).
+   * Non è un'uscita una rotazione o un altro cambio di configurazione, né un foglio o un dialogo aperto da qui. I dialoghi
+   * dei permessi e il pop-up di Aria lasciano l'Activity visibile: `onStop` non arriva proprio. Se davanti c'è già un'altra
+   * `MainActivity`, in PampAI si è ancora.
+   */
+  private fun offerAlerts() {
+    if (isChangingConfigurations || awaitingResult || pendingPermissionId != null || !dataStartup.usable) return
+    val runtime = runtime.get()
+    if (runtime.appInForeground) return
+    // Le notifiche possono essersi accese dentro PampAI: uscendo l'avanzamento deve vedersi.
+    runtime.alertsTurnedOn()
+    val answering = runtime.chatAnswering
+    runtime.scope.launch { alertsOffer.left(answering) }
+  }
+
+  /** Vero mentre è aperto un foglio chiesto da PampAI: file, foto, fotocamera, scanner, impostazioni delle notifiche. */
+  private var awaitingResult = false
+
+  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+  override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
+    super.startActivityForResult(intent, requestCode, options)
+    if (requestCode >= 0) awaitingResult = true
+  }
+
+  @Suppress("DEPRECATION", "OVERRIDE_DEPRECATION")
+  override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+    // Prima di super: chi riceve il risultato può aprire subito un altro foglio.
+    awaitingResult = false
+    super.onActivityResult(requestCode, resultCode, data)
   }
 
   /**
@@ -226,7 +289,7 @@ class MainActivity : ComponentActivity() {
    * usa; dopo un avvio fallito non si crea, e il «Riprova» lo rimette in strada).
    */
   private fun syncForeground() {
-    if (dataStartup.usable) runtime.get().appInForeground = visible
+    if (dataStartup.usable) runtime.get().appShown(this, visible)
   }
 
   companion object {
@@ -244,7 +307,8 @@ class MainActivity : ComponentActivity() {
     internal fun entryOf(intent: Intent?): EntryRequest? {
       intent ?: return null
       return runCatching {
-        val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L).takeIf { it > 0 }
+        val conversation = intent.getLongExtra(AssistantNotifications.EXTRA_CONVERSATION, -1L)
+          .takeIf { it > 0 || it < -2L } // Le chiavi provvisorie sono validate dal runtime di questo processo.
         val voice = intent.getBooleanExtra(EXTRA_VOICE, false)
         val newChat = intent.getBooleanExtra(EXTRA_NEW, false)
         val last = intent.getBooleanExtra(EXTRA_LAST, false)
@@ -330,11 +394,28 @@ class MainActivity : ComponentActivity() {
  * Conserva `EntryRequest` pendente in un `ViewModel` di Activity (nessuna dipendenza da Room/Hilt)
  * cosi' la rotazione durante `DataStartup` lento non perde il deep-link, e dopo il consumo non lo riattiva (K10).
  */
-internal class EntryHolderViewModel : ViewModel() {
+internal class EntryHolderViewModel(
+  private val saved: androidx.lifecycle.SavedStateHandle,
+) : ViewModel() {
   private val _pending = MutableStateFlow<EntryRequest?>(null)
   val pending: StateFlow<EntryRequest?> = _pending.asStateFlow()
 
   private var consumedStamp: Long = 0L
+
+  // Il compito ripristina il marcatore anche se Android ha distrutto l'Activity e il ViewModel.
+  // Solo nello stesso processo il runtime conserva ancora la selezione della chat.
+  private companion object {
+    val process = java.util.UUID.randomUUID().toString()
+    const val PROCESS_KEY = "pampai.entry.process"
+  }
+  private var created = false
+  fun created(request: EntryRequest?) {
+    if (created) return
+    created = true
+    val restored = saved.get<String>(PROCESS_KEY) == process
+    saved[PROCESS_KEY] = process
+    if (request != null || !restored) accept(request ?: EntryRequest(newChat = true))
+  }
 
   fun accept(request: EntryRequest?) {
     if (request != null && request.stamp != consumedStamp) {

@@ -1,7 +1,9 @@
 package dev.pampa.pampai.feature.assistant.chat
 
+import dev.antigravity.fluidengine.aiui.chat.FluidChatScrollKeys
 import dev.pampa.pampai.core.assistant.db.Message
 import dev.pampa.pampai.core.assistant.db.MessageRole
+import dev.pampa.pampai.core.assistant.runtime.PageId
 
 /**
  * F12.pampai.6b3 (tappa 7, § 2.2, C2) · Un turno della lista (`fluidChatTurn`): la domanda e la sua
@@ -14,6 +16,24 @@ internal data class ChatTurn(
   val answer: Message?,
   val key: String,
 )
+
+/**
+ * F12.pampai.6d · Quale lista mostra la chat. L'engine fa ereditare a una chat appena nata la lista della pagina nuova solo se
+ * prima dell'id si è vista la bolla viva. Una domanda in attesa può uscire dalla coda e finire in Room fra due fotogrammi: la
+ * lista si rifaceva, e fino al fondo spariva tutta la pagina, campo compreso. Qui decide la pagina del runtime.
+ */
+internal class ChatPageKeys(private val keys: FluidChatScrollKeys) {
+  private var fresh: PageId? = null
+  private var last: Long? = null
+
+  fun keyFor(state: ChatUiState): String {
+    val id = state.conversation?.id
+    if (id == null) state.page?.takeIf { (it.key ?: 0L) < 0L }?.let { fresh = it }
+    else if (last == null) fresh?.let { keys.keyFor(null, liveShown = state.page?.isSame(it) == true) }
+    last = id
+    return keys.keyFor(id, liveShown = state.live != null)
+  }
+}
 
 /** Chiave stabile di un turno nella lista: dal padre della domanda (`0` per il primo turno). */
 internal fun turnKey(parentId: Long?): String = "turn-${parentId ?: 0L}"

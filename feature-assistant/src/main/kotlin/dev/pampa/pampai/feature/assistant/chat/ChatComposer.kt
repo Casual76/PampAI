@@ -168,8 +168,12 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
   var editing by mutableStateOf<Edit?>(null)
     private set
 
+  /** Chiamato prima che [startEditing] riscriva il campo: quello che c'era e veniva da una bolla torna bolla. */
+  internal var beforeRewrite: () -> Unit = {}
+
   /** "Modifica e rinvia": il testo della domanda nel campo, e il composer sa a chi rispondera'. */
   fun startEditing(message: Message) {
+    beforeRewrite()
     editing = Edit(message.conversationId, message.id)
     text = message.text
     source = SOURCE_APP
@@ -185,8 +189,9 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     }
   }
 
-  /** Un testo che arriva da fuori si aggiunge a quello gia' scritto, non lo cancella. */
-  fun fill(value: String, source: String = SOURCE_APP) {
+  /** Un testo che arriva da fuori si aggiunge a quello gia' scritto, non lo cancella. Con [edit] il campo riprende la modifica. */
+  fun fill(value: String, source: String = SOURCE_APP, edit: Edit? = null) {
+    if (editing == null) editing = edit
     text = if (text.isBlank()) value else text.trimEnd() + "\n\n" + value
     if (source == SOURCE_SHARE) this.source = SOURCE_SHARE
   }
@@ -196,9 +201,9 @@ internal class ComposerState(text: String = "", source: String = SOURCE_APP) {
     text = if (text.isBlank()) url else text.trimEnd() + " " + url
   }
 
-  /** La domanda e' partita (o e' in coda): campo vuoto, nessuna correzione in corso. */
-  fun sent() {
-    text = ""
+  /** La domanda [submitted] e' partita (o e' in coda): nel campo resta solo quello scritto dopo l'invio, e nessuna correzione. */
+  fun sent(submitted: String = text) {
+    text = text.removePrefix(submitted).trimStart()
     editing = null
     source = SOURCE_APP
   }
@@ -723,7 +728,7 @@ internal fun Composer(
       try {
         val accepted = actions.onSend(query)
         if (accepted) { sentLive = liveAtSend; sentHold = true }
-        if (accepted && composer.text == submittedText) composer.sent()
+        if (accepted && composer.text.startsWith(submittedText)) composer.sent(submittedText)
       } finally { preparingSend = false; preparation = null }
     }
   }
