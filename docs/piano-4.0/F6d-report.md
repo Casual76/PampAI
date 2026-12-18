@@ -1345,3 +1345,116 @@ il rifiuto di modifiche tardive) e `StrictToolExecutionTest` (5). In `feature-as
   la gestione del file temporaneo. Nessuna unione con `fix/prova-ritaglio`.
 - Solo il gruppo mirato, come concordato. Lotto completo, lint, APK e controllo dex dopo l'unione. Nessun difetto
   dell'engine rilevato. Nessuna modifica a Room, permessi, prompt, piano o stato.
+
+## Foto della X e letture del supporto visivo · 18 dicembre 2026
+
+Worktree `/home/builder/pampai-f12-6d`, ramo `f12/6d-piu-chat`. Dopo il controllo degli esiti e il fetch ho
+avanzato da `0c91fb04` in due passi lineari, prima a `353c25401b48468329eb9ebec623e727b25a3d9f` (sole prove),
+poi a `a2ac0d2f95d0508592c07399ffab5e142a69fd38`. Engine R38 `2f13ea06` in sola lettura.
+
+### La foto ripresa con la X aspetta Invio
+
+La decisione di Alessio supera la nota 1 della verifica 10 per gli invii indipendenti. Anche quando si riscrive
+il testo, la voce e i suggerimenti lasciano nella bozza gli allegati della X. Le due prove
+`TakenBackTest.editedCropStaysWithDraftOn*` fallivano sulle foto partite con la voce (riga 428) e col suggerimento
+(riga 405). A `a2ac0d2f` sono passate entrambe senza modifiche, comprese le verifiche di testo, pillole, ritaglio
+e Invio.
+
+`0db56b0f` copre anche «Annulla» quando il testo della modifica è quello del messaggio e il campo si svuota.
+
+- Se la X riprende direttamente una modifica con lo stesso testo, la foto rimane protetta. Entrambe le prove
+  passavano già.
+- Se si corregge a mano una domanda ripresa, poi si apre «Modifica» su un altro messaggio e si annulla, il
+  ritaglio rimaneva nel vassoio ma perdeva il gettone. Due prove rosse hanno trovato sia il ritaglio sia il file
+  libero nell'invio indipendente.
+- `0ef34bb9` conserva il gettone finché gli allegati della bozza corretta restano nel campo riscritto. Le domande
+  ancora intere tornano in bolla come prima. In tutti e quattro i casi solo il file libero parte con la voce o il
+  suggerimento. Invio a campo vuoto consegna l'ultimo ritaglio una volta sola.
+
+### Supporto visivo durante la preparazione
+
+`797bcbe3` aggiunge `VisualAdmissionTest`. Ogni caso crea una selezione con cache vuota e una chat in Room senza
+foto nella cronologia. A e B sono byte diversi con lo stesso nome. Il ViewModel riceve il vassoio tramite
+`DraftHandoff`. Il motore finto inoltra il controllo al runtime vero. Il provider finto registra le immagini
+all'ingresso di ogni `complete` e, separatamente, al trasporto simulato. Una barriera trattiene la risposta su A
+finché la prova ha compiuto l'azione. Si leggono anche la richiesta pronta per il servizio e la fila in attesa.
+
+| Azione mentre A è in corso | Chiamate prima | Chiamate dopo | Consegna al servizio dopo | In attesa dopo |
+| --- | --- | --- | --- | --- |
+| Invio, tolgo B | A, B | A | nessuna | 0 |
+| Invio, sostituisco B con B2 | A, B | A | nessuna | 0 |
+| Modifica, sostituisco B con B2 | A, B | A | nessuna | 0 |
+| Voce, tolgo B | A, B | A | nessuna, nessun ascolto | 0 |
+| Cambio chat e torno, elimino la chat o fermo l'invio | A, B | A | nessuna | 0 |
+| Spengo Aria | A, B | A | nessuna | 0 |
+| Nessuna modifica | A, B | A, B | una con A e B | 0 |
+
+Prima della correzione la fila era vuota anche nei casi difettosi. A parte l'invio senza modifiche, solo spegnendo
+Aria si vedeva anche una consegna al servizio. Per gli altri casi la perdita di riservatezza avveniva prima.
+Con la correzione, rimozione e sostituzione lasciano il testo e rispettivamente A oppure A e B2 nel campo, senza
+riprovare da sole. «Modifica» conserva il riferimento al messaggio. A parità di bozza il nuovo controllo della richiesta
+consegnata riusa la cache.
+
+Due ulteriori sospensioni coprono i confini. Togliendo B durante la costruzione del secondo provider, solo A
+raggiunge `complete`. Togliendo B fra l'ingresso in `complete` di A e il suo trasporto, il provider vede A ma al
+trasporto non arriva nulla.
+
+### Correzione e verifiche dei costi
+
+- `6c3d50876851f01b44d19fdea3f5ff70cb7c4c58` limita il controllo alla coroutine della preparazione in
+  `SendAdmission`. Il ViewModel verifica generazione, chat, consenso e vassoio acquisito. «Modifica» considera
+  tutto il vassoio prima della deduplicazione con la storia. Anche la voce usa il controllo, prima di ascoltare.
+  «Rigenera» verifica la sua generazione senza usare le foto del campo.
+- `AssistantRuntime.preflight` e `preflightAssistantRequest` ricontrollano dopo le attese di avvio, bilancio e
+  cronologia. La cache controlla ogni immagine sotto il mutex. `ModelSelection` verifica di nuovo dopo la lettura
+  delle impostazioni e la costruzione del provider, e prima della chiamata. Rilegge l'abilitazione di Aria dalle
+  stesse impostazioni usate per ciascuna descrizione. Restano modello esplicito, vincolo sui gratuiti, audit e
+  conteggio. `ProviderTransportStart` di R38 verifica ogni tentativo prima di HTTP e conserva l'eventuale
+  osservatore del chiamante. Una bozza cambiata fa rifiutare l'invio senza svuotare il campo. Le altre cancellazioni
+  si propagano. La richiesta in coda non trattiene riferimenti al campo.
+- `fb0a243c3887a7b0af4b18837baba426e1992f9d` prova l'attesa sulla cache occupata da un'altra chat. La prima
+  lettura della bozza invalidata non parte. La chat concorrente finisce e la sua descrizione resta disponibile.
+  La prova sul trasporto di R38 revoca la bozza subito dopo la prenotazione in Room, con tetto di una richiesta.
+  Il server locale riceve zero chiamate e il registro segna `NOT_DISPATCHED`, zero richieste e zero token.
+  Una preparazione valida usa il posto e chiama l'osservatore ereditato una sola volta. La successiva si ferma
+  con `CAP_EXCEEDED`.
+
+### Esiti sulla VM
+
+Tutti i lotti sono passati da `gradle-slots` nel worktree sopra, prefisso `pampai-6d-visivo-`, con
+`--rerun` per ogni task di test e `--continue --no-daemon --no-watch-fs --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d`.
+Durate dalle righe `FINE`, attesa esclusa.
+
+| Lotto | Codice | Esito | Durata |
+| --- | --- | --- | ---: |
+| `x-rosso` | `353c2540` | FAIL, 2 su 2 fallite | 72 s |
+| `x-verde` | `a2ac0d2f` | PASS, stesse 2 su 2 | 84 s |
+| `annulla-rosso` | `a2ac0d2f` con le prove di `0db56b0f` | FAIL, 2 su 4 fallite | 80 s |
+| `supporto-rosso` | prima versione del banco | FAIL, 11 su 11 per un errore del banco | 63 s |
+| `supporto-rosso2` | prove di `797bcbe3` sulla produzione di `a2ac0d2f` | FAIL, 10 su 11 fallite, passa l'invio invariato | 64 s |
+| `verde` | produzione di `6c3d5087` | PASS, 11 visive e 8 sulla X | 114 s |
+| `confine` | `fb0a243c` | PASS, 312 su 312 | 144 s |
+
+Nel primo `supporto-rosso` mancava la risposta simulata a `AiKeyStore.anyVerified`. Il runtime si fermava in
+costruzione con `MockKException`, prima di ogni chiamata. Ho aggiunto lo stato finto del servizio e ripetuto
+tutte le prove prima di cambiare la produzione.
+
+I 19 XML freschi di `confine` contano **312 superate, 0 fallite, 0 errori, 0 saltate**.
+
+- In `core-assistant` sono 156. `ParallelRuntimeTest` (93), `StrictToolExecutionTest` (5), `ModelSelectionTest`
+  (11), `RuntimeBudgetIntegrationTest` (17), `FreeOnlyTest` (18), `DynamicImagePolicyTest` (1),
+  `ImageProvenanceTest` (2) e `LockscreenPolicyTest` (9).
+- In `feature-assistant` sono 156. `TakenBackTest` (32), `VisualAdmissionTest` (11), `BubbleEdgesTest` (9),
+  `EmptyPageTest` (72), `WebPillVmTest` (8), `ChatTurnsTest` (4), `VoicePreparationTest` (3),
+  `FollowUpsUiTest` (7), `SendAdmissionTest` (1), `TextAdmissionOwnershipTest` (4) e `SessionAdmissionTest` (5).
+
+### Limiti e risorse
+
+- La richiesta per A già partita non si può ritirare. Restano le consuete regole della cache in memoria e del
+  cambio di chat. Nessun salvataggio nuovo delle bozze. I controlli della chat terminano prima che la richiesta
+  passi al runtime per l'esecuzione. Il pop-up continua a usare la sua ammissione.
+- Solo JVM e Robolectric con dati inventati, provider finti e server HTTP di prova su loopback per il bilancio.
+  Nessun dispositivo, servizio IA in rete, dato o chiave reale. Tutti i posti Gradle rilasciati. Nessun difetto
+  dell'engine rilevato. Nessuna modifica allo schema, al prompt, ai permessi, al piano o allo stato.
+- `git diff --check` pulito da `0c91fb04`. Nessuna unione con `fix/prova-ritaglio`. Lotto completo, lint, APK e
+  controllo dex restano per l'unione.
