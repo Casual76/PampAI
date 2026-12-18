@@ -58,6 +58,7 @@ import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.core.assistant.runtime.TurnContext
 import dev.pampa.pampai.core.assistant.runtime.LiveTrack
 import dev.pampa.pampai.core.assistant.runtime.PageId
+import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.service.AlertsOffer
@@ -1185,9 +1186,8 @@ class ChatViewModel @Inject constructor(
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
-    // Un suggerimento lascia nel campo la domanda ripresa con la X, e con lei le sue foto.
-    val staying = takenBack(field?.text) - takenBack(text).toSet()
-    val attachments = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
+    val staying = staying(text)
+    val attachments = trayWithout(staying)
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
@@ -1276,6 +1276,10 @@ class ChatViewModel @Inject constructor(
     get() = savedStateHandle[KEY_TAKEN] ?: longArrayOf()
     set(value) { savedStateHandle[KEY_TAKEN] = value }
 
+  /** Un suggerimento, o la voce, lascia nel campo la domanda ripresa con la X: quelle che [text] non contiene restano lì. */
+  private fun staying(text: String) = takenBack(field?.text) - takenBack(text).toSet()
+  private fun trayWithout(staying: List<QueuedRequest>) = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
+
   /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
   private fun takenBack(text: String?) = taken.toList().mapNotNull(runtime::takenBack)
     .filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
@@ -1349,7 +1353,8 @@ class ChatViewModel @Inject constructor(
     // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
     // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
     silenceReading("domanda")
-    val attached = pendingAttachments.value
+    // La voce, come un suggerimento: le foto di una domanda ripresa restano nel campo con lei.
+    val attached = trayWithout(staying(""))
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value

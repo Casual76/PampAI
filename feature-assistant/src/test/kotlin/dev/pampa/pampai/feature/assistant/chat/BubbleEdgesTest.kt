@@ -42,7 +42,7 @@ import org.robolectric.annotation.Config
 
 /**
  * F12.pampai.6d · Le prove della verifica 9 (`docs/piano-4.0/revisioni/F6d-verifica9-opus.md`): pillole della domanda ripresa, notifiche
- * che se ne vanno con la loro bolla, «Elimina», «Riprova» rifiutato. Le note 3a e 3b restano come sono, e le loro prove non sono qui.
+ * che se ne vanno con la loro bolla, «Elimina», «Riprova» rifiutato, la voce. La nota 3b resta com'è, e la sua prova non è qui.
  */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -173,6 +173,17 @@ class BubbleEdgesTest {
     assertTrue(f.vm.editAndResend(message, "Prima, corretta"))
     val sent = runtime.liveTrack.value.let { checkNotNull(runtime.takePendingRequest()).request }
     assertEquals("la modifica non deve avere «Cerca sul web» della bolla", false, sent.forceWebSearch)
+  }
+
+  // Nota 3a: la voce (il tasto dell'assistente con PampAI davanti) parte senza la foto della domanda ripresa, che resta nel campo con lei.
+  @Test fun voiceAfterCrossLeavesPhoto() = withRuntime(spoken = "Detto a voce") {
+    val (_, f) = takenWithPills()
+    f.vm.startVoice(hasComposerText = true)
+    settle()
+    val sent = checkNotNull(runtime.takePendingRequest()).request
+    assertEquals("Detto a voce", sent.question)
+    assertEquals("la foto è della domanda nel campo", emptyList<PendingAttachment>(), sent.attachments)
+    assertEquals(listOf(photo), tray(f))
   }
 
   // R3 · regole 2 e 5: domanda a voce rifiutata in una chat temporanea nuova, poi si entra da un'altra porta.
