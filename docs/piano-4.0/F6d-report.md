@@ -1160,8 +1160,6 @@ manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
 
 ### Restano
 
-- Le pillole («Cerca sul web», «Pensa più a fondo») valgono per la prossima domanda che parte, anche se è un suggerimento. La domanda
-  ripresa con la X che resta nel campo può perderle. Tornata bolla, le ha ancora.
 - Se Android distrugge l'Activity e la scheda poi si chiude dalle recenti, il testo del campo si perde come ogni bozza: la domanda però è
   rimasta bolla nella sua chat.
 
@@ -1190,3 +1188,45 @@ Lotto `pampai-6d-notifica-finale` su `357cd79b`, con `--rerun`: core-assistant 1
 | `app-prova-357cd79b.apk` (R8) | 65.601.448 | `30771563c319708e7b5a041cc234304b674374bc63f742eae7d4b965145b4f52` |
 
 La notifica a schermo non l'ho vista sull'emulatore: il rifiuto di Android lì non si ottiene a comando.
+
+## Dopo la verifica 9
+
+Rilievi 1 e 2 di `revisioni/F6d-verifica9-opus.md`, e la nota 3c. Le altre note restano come sono.
+
+- **Pillole (rilievo 1).** «Cerca sul web» e «Pensa più a fondo» di una domanda ripresa con la X sono sue, come le foto.
+  - Se la domanda è ancora intera nel campo e parte un'altra cosa (un suggerimento), questa parte senza le sue pillole e non le spegne.
+  - Tornata bolla, per esempio prima di «Modifica», la domanda si porta via le sue pillole: la modifica parte senza.
+  - Le pillole accese a mano valgono come prima. Se però la domanda ripresa ha la stessa pillola, non si distingue chi l'ha accesa, e vale
+    come sua.
+- **Notifica (rilievo 2).** Ogni strada che toglie una bolla passa da `TurnQueue.unbubble`, che avvisa il runtime, e il runtime toglie la
+  notifica di quella chat. Sono «Riprova», la X, «Elimina», la chat cancellata, la temporanea lasciata e la pulizia.
+  - Ne viene la nota 3g: «Elimina» non apre più la chat per finta, quindi il pallino di una risposta resta.
+  - Il segno della notifica è quello della chat (nota 3h): togliendo una bolla se ne va anche l'avviso di una risposta della stessa chat.
+    Succede solo con una chat di soli comandi, perché le altre si aprono per toccare la bolla.
+- **Nota 3c.** Il testo ora dice «È rimasta nella chat: tocca Riprova quando vuoi. Se non la trovi, chiedimelo di nuovo.»: dopo la morte
+  del processo la bolla non c'è più, e la frase lo ammette senza logica nuova.
+
+In `src/main` +23 −16. In tutta la F6d, rispetto a `0b926d06`: +409 −302.
+
+**Prove.** Le prove del critico sono in `BubbleEdgesTest`, 8 su 11:
+- tolte `voiceAfterCrossLeavesPhoto` (nota 3a) e `closedAppForgetsTemporaryBubble` (nota 3b), che restano come sono;
+- tolta `popupRefusedState`, che chiede il contrario di quello che si è voluto.
+
+Le altre quattro rosse sul codice di prima ora sono verdi: `suggestionLeavesPills`, `editAfterCrossLeavesPills`,
+`temporaryLeftTakesNotificationToo`, `deleteUnsentKeepsUnreadReply`. Il gioco del critico, 550 semi, passa tutto; l'ho fatto girare una volta
+senza tenerlo sul ramo. Ho tolto le protezioni a due gruppi, e le prove cadono:
+- primo gruppo: le pillole del suggerimento e la notifica di `unbubble` (`suggestionLeavesPills`, `temporaryLeftTakesNotificationToo`,
+  `retrySendsTheSameRequest`, `deletedRowTakesOneQuestion`);
+- secondo gruppo: le pillole di `leaveField` (`editAfterCrossLeavesPills`, `suggestionLeavesPills`).
+
+**Resta, da decidere:** la nota 3a si chiude con una riga, togliendo alla voce le stesse foto che toglie `send`. Non l'ho fatto, perché le
+note restano come sono.
+
+Lotto `pampai-6d-nove-finale` su `4c275499`, con `--rerun`: core-assistant 1.694, feature-assistant 957, app 191, in tutto **2.842 su
+2.842**. Lint come prima (0 errori in `app`, i soliti 7 negli altri due), guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-4c275499.apk` | 193.082.363 | `718c41534e5c46e2680907c7d0637f70c76190a05843a46b9a5d6e456891f55e` |
+| `app-prova-4c275499.apk` (R8) | 65.617.828 | `9d3ab488783aa9c3195a81eca75268cc52194d9a13dd8fe0cf2c699fa2813f14` |
+
