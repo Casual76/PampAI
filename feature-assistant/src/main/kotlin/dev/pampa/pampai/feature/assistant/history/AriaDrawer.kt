@@ -55,6 +55,7 @@ import dev.antigravity.fluidengine.search.toAnnotatedString
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidAlert
 import dev.antigravity.fluidengine.ui.fluid.FluidAlertAction
+import dev.antigravity.fluidengine.ui.fluid.FluidBadge
 import dev.antigravity.fluidengine.ui.fluid.FluidContextAction
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawer
 import dev.antigravity.fluidengine.ui.fluid.FluidDrawerState
@@ -68,11 +69,13 @@ import dev.antigravity.fluidengine.ui.fluid.FluidTextField
 import dev.antigravity.fluidengine.ui.fluid.GlassBackdropState
 import dev.antigravity.fluidengine.ui.fluid.fluidClip
 import dev.antigravity.fluidengine.ui.fluid.fluidContextMenuAnchor
+import dev.antigravity.fluidengine.ui.fluid.fluidNotificationAvoidance
 import dev.antigravity.fluidengine.ui.fluid.fluidPressable
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.SearchHit
+import dev.pampa.pampai.core.assistant.runtime.NewChat
 import java.text.DateFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -146,20 +149,26 @@ internal fun AriaHistoryContent(
   backdrop: GlassBackdropState? = null,
   onBack: (() -> Unit)? = null,
 ) {
-  val items: List<Conversation> = if (viewModel != null) viewModel.items.collectAsStateWithLifecycle().value else emptyList()
+  val locked = dev.pampa.pampai.feature.assistant.chat.rememberLocked()
+  val rows = if (viewModel != null && !locked) viewModel.rows.collectAsStateWithLifecycle().value else ChatRows()
+  val items = rows.saved
+  val unread = if (viewModel != null) viewModel.unread.collectAsStateWithLifecycle().value else emptySet()
   val active: Long? = if (viewModel != null) viewModel.activeConversationId.collectAsStateWithLifecycle().value else null
   val query: String = if (viewModel != null) viewModel.query.collectAsStateWithLifecycle().value else ""
   val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
   val results = remember(search, items) { search.forExistingChats(items) }
   var renaming by remember { mutableStateOf<Conversation?>(null) }
-  var deleting by remember { mutableStateOf<Conversation?>(null) }
+  // Titolo, testo e azione della conferma.
+  var deleting by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
   var deletingAll by remember { mutableStateOf(false) }
   val closing: (() -> Unit) -> () -> Unit = { action -> { drawer?.close(); action() } }
   val rowActions = if (viewModel != null) {
     DrawerRowActions(
+      unread = unread,
       open = { id -> drawer?.close(); onOpen(id) },
       rename = { renaming = it },
-      delete = { deleting = it },
+      delete = { deleting = Triple("Eliminare la conversazione?", "\"${it.title}\" sparisce con tutti i suoi messaggi e allegati.") { viewModel.delete(it.id) } },
+      deleteUnsent = { deleting = Triple("Eliminare la domanda?", "\"${it.title}\" sparisce con i suoi allegati.") { viewModel.deleteUnsent(it) } },
       pin = { viewModel.pin(it.id, !it.pinned) },
       openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpen) },
       deleteAll = { deletingAll = true },
@@ -171,8 +180,8 @@ internal fun AriaHistoryContent(
   val phone = drawer == null
   val cards = phone && LocalConfiguration.current.screenWidthDp >= 350 && LocalDensity.current.fontScale <= 1.25f
   val content: LazyListScope.() -> Unit = {
-    if (rowActions != null) {
-      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone)
+    if (rowActions != null && !locked) {
+      drawerHistory(items, active, query, results, rowActions, cards = cards, showDeleteAll = !phone, pending = rows.pending)
     }
   }
   if (drawer != null) {
@@ -206,7 +215,7 @@ internal fun AriaHistoryContent(
     )
   }
 
-  if (viewModel == null) return
+  if (viewModel == null || locked) return
 
   renaming?.let { conversation ->
     FluidPromptAlert(
@@ -221,15 +230,15 @@ internal fun AriaHistoryContent(
       placeholder = "Titolo della conversazione",
     )
   }
-  deleting?.let { conversation ->
+  deleting?.let { (title, message, delete) ->
     FluidAlert(
       onDismissRequest = { deleting = null },
-      title = "Eliminare la conversazione?",
-      message = "\"${conversation.title}\" sparisce con tutti i suoi messaggi e allegati.",
+      title = title,
+      message = message,
       actions = listOf(
         FluidAlertAction("Annulla", { deleting = null }),
         FluidAlertAction("Elimina", {
-          viewModel.delete(conversation.id)
+          delete()
           deleting = null
         }, FluidAlertAction.Emphasis.Destructive),
       ),
@@ -259,6 +268,8 @@ internal class DrawerRowActions(
   val pin: (Conversation) -> Unit,
   val openHit: (SearchHit) -> Unit = {},
   val deleteAll: () -> Unit = {},
+  val unread: Set<Long> = emptySet(),
+  val deleteUnsent: (NewChat) -> Unit = {},
 )
 
 /** I segni del cassetto per le prove. */
@@ -351,6 +362,8 @@ internal fun DrawerWorkspace(
         onClick = onSettings,
         icon = Icons.Rounded.Settings,
         minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+        // Un avviso in basso si posa sopra «Impostazioni», non addosso.
+        modifier = Modifier.fluidNotificationAvoidance(),
       )
     },
   ) {
@@ -393,12 +406,18 @@ internal fun LazyListScope.drawerHistory(
   actions: DrawerRowActions,
   cards: Boolean = false,
   showDeleteAll: Boolean = true,
+  pending: List<NewChat> = emptyList(),
 ) {
   val asked = query.trim()
+  val drafts = pending.filter { asked.length < DrawerSearchMinChars || it.title.contains(asked, ignoreCase = true) }
+  if (drafts.isNotEmpty()) item(key = "new-h") { FluidSidebarSection(title = "In attesa") }
+  drafts.forEach { draft ->
+    item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open, actions.deleteUnsent) }
+  }
   if (asked.length >= DrawerSearchMinChars) {
     val current = results.query == asked
     val hits = if (current) results.hits else emptyList()
-    if (current && hits.isEmpty()) {
+    if (current && hits.isEmpty() && drafts.isEmpty()) {
       item(key = "hits-none") { DrawerNote("Niente per \"$asked\"") }
     }
     // Un gruppo per conversazione, nell'ordine del primo passaggio trovato.
@@ -413,7 +432,10 @@ internal fun LazyListScope.drawerHistory(
           onClick = { actions.open(conversationId) },
           detail = if (found.size > 1) found.size.toString() else null,
           // .6b2-bis (§ 6.8) · Il segno del ramo anche nei risultati, da `SearchHit`.
-          trailing = first.forkedFromTitle?.let { title -> { BranchMark(conversationId, title) } },
+          trailing = {
+            if (conversationId in actions.unread) UnreadDot()
+            first.forkedFromTitle?.let { BranchMark(conversationId, it) }
+          },
           // Giro 3: 48 dp come le altre righe toccabili del cassetto.
           minHeight = FluidSidebarDefaults.ComfortableRowHeight,
           modifier = Modifier.testTag(DrawerTags.hitTitle(conversationId)),
@@ -475,7 +497,7 @@ internal fun LazyListScope.drawerHistory(
       }
     }
   }
-  if (items.isEmpty()) {
+  if (items.isEmpty() && drafts.isEmpty()) {
     item(key = "empty") { DrawerNote("Le conversazioni che farai restano qui.") }
   } else if (showDeleteAll) {
     item(key = "delete-all") {
@@ -570,8 +592,6 @@ private fun DrawerNote(text: String) {
 @Composable
 private fun ConversationRow(conversation: Conversation, active: Long?, actions: DrawerRowActions) {
   val menuActions = { conversationActions(conversation, actions) }
-  // Il tasto «…» apre lo stesso menu ancorato a se': la pressione lunga sulla riga lo apre sulla riga.
-  val buttonMenu = rememberFluidContextMenu(actions = menuActions)
   FluidSidebarRow(
     label = conversation.title,
     selected = conversation.id == active,
@@ -582,17 +602,25 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
       .semantics { customActions = conversationAccessibility(conversation, actions) },
     trailing = {
       // .6b2-bis (§ 6.8) · Il segno del ramo prima di «…».
+      if (conversation.id in actions.unread) UnreadDot()
       conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
-      Box(
-        Modifier.size(40.dp).fluidContextMenuAnchor(buttonMenu)
-          .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Altre azioni", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-      }
+      RowMenuButton(menuActions)
     },
     contextActions = menuActions,
   )
+}
+
+/** Il tasto «…» apre lo stesso menu ancorato a se': la pressione lunga sulla riga lo apre sulla riga. */
+@Composable
+private fun RowMenuButton(actions: () -> List<FluidContextAction>) {
+  val menu = rememberFluidContextMenu(actions = actions)
+  Box(
+    Modifier.size(40.dp).fluidContextMenuAnchor(menu)
+      .fluidPressable(onClick = { menu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(Icons.Rounded.MoreHoriz, contentDescription = "Altre azioni", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+  }
 }
 
 private fun conversationActions(conversation: Conversation, actions: DrawerRowActions) = listOf(
@@ -633,6 +661,7 @@ private fun ConversationTile(
     verticalArrangement = Arrangement.spacedBy(6.dp),
   ) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+      if (conversation.id in actions.unread) UnreadDot()
       Text(if (conversation.pinned) "Fissata" else date, style = MaterialTheme.typography.labelSmall,
         color = colors.onSurfaceVariant, modifier = Modifier.weight(1f, fill = false))
       // .6b2-bis (§ 6.8) · Il segno del ramo accanto alla data, non sopra il titolo. Giro 3 (N-I): senza alzare la riga della
@@ -641,5 +670,54 @@ private fun ConversationTile(
     }
     Text(conversation.title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface,
       maxLines = 5, overflow = TextOverflow.Ellipsis)
+  }
+}
+
+@Composable
+internal fun UnreadDot() {
+  FluidBadge(count = null, contentDescription = "Nuova risposta")
+}
+
+@Composable
+private fun NewChatRow(chat: NewChat, active: Long?, open: (Long) -> Unit, delete: ((NewChat) -> Unit)? = null) {
+  // Si elimina solo una domanda non inviata: una in coda si toglie dalla sua chat, con la X.
+  val remove = delete?.takeIf { chat.failed }?.let { { it(chat) } }
+  val menu = remove?.let { { listOf(FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true, onClick = it)) } }
+  FluidSidebarRow(
+    label = chat.title,
+    detail = when {
+      chat.failed -> "Non inviata"
+      chat.running -> null
+      else -> "In coda"
+    },
+    selected = chat.key == active,
+    onClick = { open(chat.key) },
+    minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+    modifier = Modifier.testTag(DrawerTags.conversation(chat.key))
+      .semantics { remove?.let { customActions = listOf(CustomAccessibilityAction("Elimina") { it(); true }) } },
+    trailing = menu?.let { { RowMenuButton(it) } },
+    contextActions = menu,
+  )
+}
+
+@Composable
+internal fun RecentChats(rows: ChatRows, unread: Set<Long>, open: (Long) -> Unit, all: () -> Unit) {
+  val date = remember { DateFormat.getDateInstance(DateFormat.SHORT, java.util.Locale.ITALIAN) }
+  Column(Modifier.fillMaxWidth()) {
+    FluidSidebarSection(title = "Chat recenti")
+    rows.pending.forEach { chat -> NewChatRow(chat, null, open) }
+    rows.saved.forEach { chat ->
+      FluidSidebarRow(
+        label = chat.title,
+        selected = false,
+        onClick = { open(chat.id) },
+        icon = if (chat.pinned) Icons.Rounded.PushPin else null,
+        detail = date.format(Date(chat.updatedAtMillis)),
+        trailing = if (chat.id in unread) ({ UnreadDot() }) else null,
+        minHeight = FluidSidebarDefaults.ComfortableRowHeight,
+      )
+    }
+    FluidSidebarRow(label = "Tutte le chat", selected = false, onClick = all,
+      minHeight = FluidSidebarDefaults.ComfortableRowHeight)
   }
 }

@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -187,6 +188,8 @@ object TranscribeWiring {
     }?.takeIf { it in 1..Long.MAX_VALUE / 86_400_000L }
   }
 
+  // Il permesso arriva dal manifest di `engine-net`, che da questo modulo il lint non vede.
+  @SuppressLint("MissingPermission")
   internal fun online(context: Context): Boolean = runCatching {
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
     val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching false

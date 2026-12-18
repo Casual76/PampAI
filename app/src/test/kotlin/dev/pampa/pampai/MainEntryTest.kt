@@ -23,6 +23,57 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], application = AssistTestApp::class)
 class MainEntryTest {
 
+  @Test fun newTaskAndLiveTask() {
+    val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
+    val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    task.created(MainActivity.entryOf(launcher))
+    assertTrue(task.pending.value?.newChat == true)
+    task.consume(task.pending.value!!.stamp)
+    task.created(MainActivity.entryOf(launcher))
+    assertNull(task.pending.value)
+    task.accept(MainActivity.entryOf(launcher))
+    assertNull(task.pending.value)
+    val reopened = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
+    reopened.created(MainActivity.entryOf(launcher))
+    assertTrue(reopened.pending.value?.newChat == true)
+  }
+
+  @Test fun notificationTargetWinsOnLaunch() {
+    val task = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
+    val intent = Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, 34L)
+    task.created(MainActivity.entryOf(intent))
+    assertEquals(34L, task.pending.value?.conversationId)
+    assertFalse(task.pending.value!!.newChat)
+    assertNull(MainActivity.entryOf(intent))
+  }
+
+  @Test fun unsentNotificationOpensDraftOnce() {
+    val intent = Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, -345L)
+    assertEquals(-345L, MainActivity.entryOf(intent)?.conversationId)
+    assertNull(MainActivity.entryOf(intent))
+    assertNull(MainActivity.entryOf(Intent(Intent.ACTION_MAIN).putExtra(
+      dev.pampa.pampai.core.assistant.service.AssistantNotifications.EXTRA_CONVERSATION, -1L)))
+  }
+
+  @Test fun restoredTaskKeepsChatOnlyInSameProcess() {
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(null)
+    first.consume(first.pending.value!!.stamp)
+    val restored = EntryHolderViewModel(state)
+    restored.created(null)
+    assertNull(restored.pending.value)
+    val explicit = EntryHolderViewModel(state)
+    explicit.created(MainActivity.entryOf(Intent().putExtra(MainActivity.EXTRA_NEW, true)))
+    assertTrue(explicit.pending.value!!.newChat)
+    val old = androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" })
+    val restarted = EntryHolderViewModel(old)
+    restarted.created(null)
+    assertTrue(restarted.pending.value!!.newChat)
+  }
+
   @Test
   fun homeExtraIsReadAndRemoved() {
     val intent = Intent().putExtra(MainActivity.EXTRA_HOME, true)
@@ -135,7 +186,7 @@ class MainEntryTest {
   @Test
   fun pendingEntrySurvivesRotationUntilConsumed() {
     val intent = gateIntent("chat-rot-1", "dev.pampa.fluidweather")
-    val holder = EntryHolderViewModel()
+    val holder = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle())
 
     // 1. Prima onCreate durante DataStartup lento: entryOf legge e toglie gli extra dall'Intent.
     val initial = MainActivity.entryOf(intent)

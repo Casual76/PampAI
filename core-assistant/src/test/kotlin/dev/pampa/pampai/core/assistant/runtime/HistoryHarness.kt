@@ -79,11 +79,16 @@ internal class HistoryHarness(
   val providerId: ProviderId = ProviderId.GROQ,
   chatModel: String = "chat-finto",
   attachmentReader: AttachmentReader = mockk(relaxed = true),
+  transports: List<ReadyProvider>? = null,
+  budgetClock: () -> Long = System::currentTimeMillis,
+  liveRuntime: AssistantRuntime? = null,
+  search: dev.pampa.pampai.core.assistant.search.PampaiSearchEngine? = null,
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
   val memory = MemoryRepository(vault, db.memories(), db.durable())
-  val conversations = ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
+  val conversations = if (search == null) ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db)
+    else ConversationsRepository(context, db.conversations(), db.messages(), db.attachments(), db.runs(), json, db, { search })
 
   /** Ogni giro di chat, com'e' partito. */
   val streamRequests = CopyOnWriteArrayList<ChatRequest>()
@@ -97,7 +102,11 @@ internal class HistoryHarness(
   val routerCalls = AtomicInteger()
   val summaryCalls = AtomicInteger()
 
+  @Volatile var titleHandler: suspend () -> String = { "Titolo di prova" }
   @Volatile var streamHandler: suspend (ChatRequest) -> List<ChatDelta> = { listOf(text("Risposta di prova."), finish()) }
+
+  /** Al posto di [streamHandler], per fermare la risposta a metà. */
+  @Volatile var streamFlow: ((ChatRequest) -> kotlinx.coroutines.flow.Flow<ChatDelta>)? = null
 
   /** Il riassunto finto ripete tutto quello che riceve: se un ricordo ci entrasse, si vedrebbe. */
   @Volatile var summaryHandler: (ChatRequest) -> String = { req -> "Riassunto finto. " + req.messages.joinToString(" ") { (it as? Message.User)?.text.orEmpty() }.takeLast(1_500) }
@@ -115,14 +124,15 @@ internal class HistoryHarness(
     coEvery { appSettings.current() } answers { pampai }
     every { appSettings.settings } answers { MutableStateFlow(pampai) }
     val gate = PampaiConfirmationGate(AiConfirmationGate(), appSettings)
-    val runtime = mockk<AssistantRuntime>(relaxed = true)
-    val selection = mockk<ModelSelection>(relaxed = true)
-    every { selection.state } returns MutableStateFlow(ModelPickerState())
-    every { runtime.modelSelection } returns selection
-    every { runtime.attach(any(), any()) } returns true
-    every { runtime.publish(any(), any()) } answers { published += secondArg<AssistantState>(); true }
-    coEvery { runtime.preflight(any()) } returns Unit
-    every { runtime.scope } returns scope
+    val runtime = liveRuntime ?: mockk<AssistantRuntime>(relaxed = true).also { rt ->
+      val selection = mockk<ModelSelection>(relaxed = true)
+      every { selection.state } returns MutableStateFlow(ModelPickerState())
+      every { rt.modelSelection } returns selection
+      every { rt.attach(any(), any()) } returns true
+      every { rt.publish(any(), any()) } answers { published += secondArg<AssistantState>(); true }
+      coEvery { rt.preflight(any()) } returns Unit
+      every { rt.scope } returns scope
+    }
     val settingsStore = mockk<AiSettingsStore>()
     coEvery { settingsStore.current() } answers { ai }
     coEvery { remote.stopMessage() } returns null
@@ -136,7 +146,7 @@ internal class HistoryHarness(
       val reply = when {
         req.jsonSchema == AiMemoryExtractor.Schema -> """{"fatti":[]}"""
         req.jsonSchema != null -> { routerCalls.incrementAndGet(); """{"gruppi":[]}""" }
-        req.maxOutputTokens == 24 -> "Titolo di prova"
+        req.maxOutputTokens == 24 -> titleHandler()
         else -> { summaryCalls.incrementAndGet(); summaryHandler(req) }
       }
       ChatTurn(Message.Assistant(reply), FinishReason.STOP, Usage(30, 10, 40), RateLimitInfo.EMPTY)
@@ -144,15 +154,15 @@ internal class HistoryHarness(
     every { provider.stream(any()) } answers {
       val req = firstArg<ChatRequest>()
       streamRequests += req
-      flow { streamHandler(req).forEach { emit(it) } }
+      streamFlow?.invoke(req) ?: flow { streamHandler(req).forEach { emit(it) } }
     }
     val ready = ReadyProvider(provider, chatModel, null, "router-finto", chatModel, catalogue)
     val factory = mockk<ProviderFactory>()
-    coEvery { factory.ordered(any()) } returns listOf(ready)
-    coEvery { factory.build(any(), any()) } returns ready
+    coEvery { factory.ordered(any()) } returns (transports ?: listOf(ready))
+    coEvery { factory.build(any(), any()) } returns (transports?.first() ?: ready)
 
     val freeOnly = FreeOnlyGuard(settingsStore)
-    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly)
+    val budgets = RuntimeBudgetCoordinator(BudgetLedger(db, proofs = SourceProofValidator.Deny), db, freeOnly, budgetClock)
     coEvery { mockFoundation.withLocalTransaction<Any?>(any()) } coAnswers { firstArg<suspend () -> Any?>().invoke() }
     coEvery { mockFoundation.withTurnPrivacy<Any?>(any(), any(), any(), any(), any(), any()) } coAnswers { arg<suspend () -> Any?>(5).invoke() }
     val research = mockk<ResearchForeground>()

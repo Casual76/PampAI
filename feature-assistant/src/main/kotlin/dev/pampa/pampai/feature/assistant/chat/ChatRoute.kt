@@ -66,6 +66,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
@@ -79,6 +80,7 @@ import dev.antigravity.fluidengine.aiui.halo.FluidHaloMood
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureDetailsSheet
 import dev.antigravity.fluidengine.aiui.overlay.FluidFailureReport
 import dev.antigravity.fluidengine.foundation.EngineCompatibility
+import dev.antigravity.fluidengine.ui.fluid.fluidNotificationAvoidance
 import dev.antigravity.fluidengine.ui.fluid.fluidReadingWidth
 import dev.antigravity.fluidengine.ui.fluid.FluidButton
 import dev.antigravity.fluidengine.ui.fluid.FluidButtonSize
@@ -101,6 +103,7 @@ import dev.pampa.pampai.core.assistant.db.MessageStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteStatus
 import dev.pampa.pampai.core.assistant.remote.RemoteSwitches
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
+import dev.pampa.pampai.core.assistant.settings.AlertsAnswer
 import dev.pampa.pampai.feature.assistant.theme.PampaiReadingWidth
 import java.io.File
 
@@ -181,17 +184,19 @@ fun ChatRoute(
       else android.widget.Toast.makeText(context, text, android.widget.Toast.LENGTH_SHORT).show()
     }
   }
-  // Tornando nella chat, una domanda rimasta in coda mentre l'app era dietro parte adesso: dal
-  // secondo piano il service in primo piano non si sarebbe avviato.
+  // La visibilità decide la consegna degli avvisi. La coda prosegue nel servizio.
   val lifecycle = LocalLifecycleOwner.current.lifecycle
   LaunchedEffect(lifecycle, viewModel) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
-  // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
-  LaunchedEffect(draft) {
+  androidx.compose.runtime.SideEffect { viewModel.field = composer }
+  // Un testo da fuori ("Condividi con Aria") si aggiunge al campo. Si prende una volta sola, e solo se è ancora lui: intanto può
+  // esserne arrivato un altro, o la chat può essere cambiata e questo campo sta per sparire.
+  LaunchedEffect(draft, composer) {
     val incoming = draft ?: return@LaunchedEffect
-    composer.fill(incoming, viewModel.currentDraftSource())
-    viewModel.draft.value = null
+    if (composerEpoch == viewModel.composerEpoch.value && viewModel.draft.compareAndSet(incoming, null)) {
+      composer.fill(incoming, viewModel.currentDraftSource())
+    }
   }
   // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
   LaunchedEffect(composer.source) {
@@ -201,8 +206,7 @@ fun ChatRoute(
   LaunchedEffect(handoffDraft, composer) {
     val incoming = handoffDraft ?: return@LaunchedEffect
     // The handoff already advanced composerEpoch. Append if the user typed before this effect.
-    composer.fill(incoming)
-    viewModel.handoffDraft.value = null
+    if (composerEpoch == viewModel.composerEpoch.value && viewModel.handoffDraft.compareAndSet(incoming, null)) composer.fill(incoming)
   }
 
   // F12.pampai.6b1 (C10, DC-1, DC-1b) · L'aptica della risposta: gli eventi del ViewModel in primo piano e il tick per
@@ -220,11 +224,15 @@ fun ChatRoute(
 
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
-  val scrollKey = scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null)
+  val scrollKey = remember(scrollKeys) { ChatPageKeys(scrollKeys) }.keyFor(state)
   val scroll = rememberFluidChatScroll(scrollKey)
   val listState = scroll.list
   // F12.pampai.6b3 (tappa 7, § 2.5, P-45 + P-67): seguito dell'engine (`FluidFollowBottom`) e registro `debug` (`ChatFollow`).
-  ChatFollow(scroll)
+  val emptyHome = state.conversation == null && state.isBlank
+  if (emptyHome) {
+    // Il saluto apre la pagina. Il seguito del fondo comincia con la prima domanda.
+    LaunchedEffect(scroll) { scroll.positioned = true }
+  } else ChatFollow(scroll)
   val turns = remember(state.messages) { chatTurns(state.messages) }
   val lastTurnAnswerId = remember(turns) { turns.lastOrNull()?.answer?.id }
   val hasTurns = turns.isNotEmpty() || state.live != null
@@ -242,6 +250,16 @@ fun ChatRoute(
     scroll.revealTurn(key)
   }
   val currentRevealTurn by rememberUpdatedState(revealTurn)
+  // F12.pampai.6d · «Vuoi che ti avvisi quando ho finito?», al ritorno in PampAI e mai a schermo bloccato.
+  val alertsRow by viewModel.alertsRow.collectAsStateWithLifecycle()
+  val screenLocked = rememberLocked()
+  val alertsTurn = alertsPlace(alertsRow.takeUnless { screenLocked }, state, turns)
+  val requestAlerts = rememberAlertsRequest { viewModel.answerAlerts(AlertsAnswer.Denied) }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    viewModel.refreshAlerts()
+    // Quello che è arrivato in pausa, con un dialogo sopra, adesso è sotto gli occhi.
+    viewModel.onChatVisible()
+  }
   // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
   LaunchedEffect(scrollKey, state.live, turns) {
     val live = state.live
@@ -304,6 +322,14 @@ fun ChatRoute(
   val rise = remember { FieldRise() }
   LaunchedEffect(scrollKey) { rise.disarm() }
   val reveal = remember(listState) { ChatReveal(listState) { composerTop.floatValue } }
+  val alertsCard: @Composable () -> Unit = {
+    AlertsOfferCard(
+      onYes = requestAlerts,
+      onNo = { viewModel.answerAlerts(AlertsAnswer.No) },
+      fieldTop = { composerTop.floatValue },
+      onSeen = viewModel::onAlertsRowSeen,
+    )
+  }
 
   val lastUserId = remember(state.messages) { state.messages.lastOrNull { it.role == MessageRole.USER }?.id }
   val expandedAnswer = androidx.compose.runtime.saveable.rememberSaveable(state.conversation?.id, lastUserId) {
@@ -424,7 +450,7 @@ fun ChatRoute(
         if (viewModel.state.value.anyBusy) currentComposer.fill(suggestion)
         else scope.launch {
           val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
-          viewModel.send(suggestion, onStarted = { currentRevealTurn(key) })
+          viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(key) })
         }
       },
     )
@@ -647,7 +673,9 @@ fun ChatRoute(
               // F12.pampai.6b3 (§ 6) · Il campo nella stessa colonna della risposta.
               .ariaBottomClearance()
               .padding(horizontal = 12.dp, vertical = 8.dp)
-              .fluidReadingWidth(PampaiReadingWidth),
+              .fluidReadingWidth(PampaiReadingWidth)
+              // «Aria ha risposto in …» si posa sopra il campo: l'host degli avvisi sta alla radice e non lo vede da sé.
+              .fluidNotificationAvoidance(),
           ) {
             Composer(
               backdrop = stack,
@@ -668,13 +696,13 @@ fun ChatRoute(
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
           }
         }
-        if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
+        if (state.isBlank) {
           item(key = "saluto") {
-            ChatEmptyPage(viewModel, state, onSuggestion = { suggestion ->
+            ChatEmptyPage(viewModel, state, onAll = onOpenMenu, notice = alertsCard.takeIf { alertsTurn == ALERTS_EMPTY_PAGE }, onSuggestion = { suggestion ->
               // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
               // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
               if (viewModel.state.value.anyBusy) composer.fill(suggestion)
-              else scope.launch { viewModel.send(suggestion, onStarted = { currentRevealTurn(turnKey(null)) }) }
+              else scope.launch { viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(turnKey(null)) }) }
             })
           }
         }
@@ -686,8 +714,8 @@ fun ChatRoute(
             Spacer(Modifier.height(ChatTurnTopClearance))
             turn.question?.let { question ->
               MessageSlot(question, cut = slotCuts(question)) { shown ->
-                val rising = remember(shown.id) { rise.claim(shown.id) }
-                Box(Modifier.fieldRise(rising)) {
+                val flight = remember(shown.id) { rise.savedFlight(shown.id) }
+                Box(Modifier.fieldRise(flight)) {
                 UserBubble(
                   shown,
                   showEdit = shown.id == lastUserId && shown.version != null,
@@ -734,6 +762,7 @@ fun ChatRoute(
                 )
               }
             }
+            if (alertsTurn == turn.key) Box(Modifier.padding(top = AlertsRowGap)) { alertsCard() }
           }
         }
         // Una conversazione nuova: la domanda in corso non e' ancora su disco. Stessa chiave `"turn-0"` del primo
@@ -741,8 +770,7 @@ fun ChatRoute(
         if (state.messages.isEmpty() && state.live != null) {
           fluidChatTurn(scroll, key = turnKey(null)) {
             Spacer(Modifier.height(ChatTurnTopClearance))
-            val rising = remember { rise.claimLive() }
-            Box(Modifier.fieldRise(rising)) {
+            val flight = remember { rise.liveFlight() }
             LiveBubble(
               state.live!!,
               state.pending,
@@ -752,17 +780,26 @@ fun ChatRoute(
               story = state.liveStory,
               failedAtMillis = state.liveFailedAtMillis,
               conversationId = state.conversation?.id,
+              // Sale la domanda, come nelle chat salvate. Lo stato di Aria si vede subito: la pagina non è mai vuota.
+              questionModifier = Modifier.fieldRise(flight),
             )
-            }
+            if (alertsTurn != null) Box(Modifier.padding(top = AlertsRowGap)) { alertsCard() }
           }
         }
-        state.queued.forEachIndexed { index, question ->
-          item(key = "coda-$index") {
-            val rising = remember(question) { rise.claimQueued(index) }
+        if (state.queued.isNotEmpty() && state.live?.isBusy != true) {
+          item(key = "attesa-chat") {
+            Text("Aria inizierà appena finirà di rispondere in una delle altre chat.",
+              style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+          }
+        }
+        (state.unsent + state.queued).sortedBy { it.token }.forEachIndexed { index, question ->
+          item(key = "coda-${question.token}") {
+            val rising = remember(question.token) { rise.claimQueued(state.queued.indexOf(question)) }
             Box(Modifier.padding(top = ChatTurnTopClearance).fieldRise(rising)) {
               QueuedBubble(
                 question,
                 onCancel = { viewModel.unqueue(question) },
+                onRetry = { viewModel.retryUnsent(question) },
                 conversationId = state.conversation?.id,
                 index = index,
               )
@@ -823,6 +860,9 @@ internal val ChatTopVeilMinRoom: Dp = 220.dp
 /** Aria sopra ogni `fluidChatTurn` (e sopra le bolle in coda) per superare la coda del velo superiore di `FluidScreen` (DC-V1). */
 internal val ChatTurnTopClearance: Dp = 24.dp
 
+/** Lo stacco fra la risposta e la riga delle notifiche. */
+private val AlertsRowGap: Dp = 16.dp
+
 /** Stacco fra gli item della `LazyColumn`: sommato a [ChatTurnTopClearance] mantiene i 26 dp tra turni consecutivi. */
 private val ChatListItemGap: Dp = 2.dp
 
@@ -840,17 +880,70 @@ internal fun resumeTarget(last: Long?, open: Long?, temporary: Boolean): Long? =
 internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   viewModel: ChatViewModel,
   state: ChatUiState,
+  onAll: () -> Unit = {},
+  /** F12.pampai.6d · La riga delle notifiche, fra il saluto e le recenti: in fondo non si vedrebbe. */
+  notice: (@Composable () -> Unit)? = null,
   onSuggestion: (String) -> Unit,
 ) {
   val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
   val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
-  val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary)
+  val locked = rememberLocked()
+  val history by viewModel.recent.collectAsStateWithLifecycle()
+  val showRecent = state.conversation == null && !state.temporary && !locked &&
+    (history.saved.isNotEmpty() || history.pending.isNotEmpty())
+  val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
   EmptyGreeting(
     domains = domains,
     hasLastChat = resume != null,
+    hasRecent = showRecent,
     onResumeLast = { resume?.let(viewModel::open) },
     onSuggestion = onSuggestion,
   )
+  notice?.let { Box(Modifier.padding(bottom = 16.dp)) { it() } }
+  if (showRecent) {
+    val unread by viewModel.unread.collectAsStateWithLifecycle()
+    dev.pampa.pampai.feature.assistant.history.RecentChats(history, unread, viewModel::open, onAll)
+  }
+}
+
+@Composable
+internal fun rememberLocked(): Boolean {
+  val context = LocalContext.current
+  val lifecycle = LocalLifecycleOwner.current.lifecycle
+  val keyguard = remember(context) { context.getSystemService(android.app.KeyguardManager::class.java) }
+  fun lockedNow() = keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true
+  var locked by remember(context) { mutableStateOf(lockedNow()) }
+  androidx.compose.runtime.DisposableEffect(lifecycle, keyguard) {
+    val observer = androidx.lifecycle.LifecycleEventObserver { _, _ -> locked = lockedNow() }
+    lifecycle.addObserver(observer)
+    onDispose { lifecycle.removeObserver(observer) }
+  }
+  return locked
+}
+
+internal fun replyNotice(
+  chats: List<dev.pampa.pampai.feature.assistant.history.ReplyTitle>,
+  open: (Long) -> Unit,
+  all: () -> Unit,
+  failed: Set<Long> = emptySet(),
+): FluidNotification {
+  val one = chats.singleOrNull()
+  val failures = chats.count { it.id in failed }
+  val successes = chats.size - failures
+  val target = if (one != null) "«${one.title}»" else "${chats.size} chat"
+  val message = when {
+    failures == 0 -> "Aria ha risposto in $target"
+    successes == 0 -> "Aria non è riuscita a rispondere in $target"
+    else -> {
+      val answered = if (successes == 1) "una chat" else "$successes chat"
+      val missed = if (failures == 1) "un’altra" else "altre $failures"
+      "Aria ha risposto in $answered e non è riuscita a rispondere in $missed"
+    }
+  }
+  val action = dev.antigravity.fluidengine.ui.fluid.FluidNotificationAction(
+    if (one == null) "Tutte le chat" else "Apri", { if (one == null) all() else open(one.id) })
+  return FluidNotification(id = "risposte-${System.nanoTime()}", title = "", message = message,
+    durationMillis = 4_000L, inlineActions = listOf(action), replaceGroup = "risposte")
 }
 
 /** La chiave dell'ultimo item della lista, alto quanto la tastiera. Senza semantica. */

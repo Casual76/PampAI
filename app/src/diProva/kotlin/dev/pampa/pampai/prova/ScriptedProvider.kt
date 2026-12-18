@@ -114,6 +114,12 @@ enum class Copione(val wire: String) {
    */
   LENTO("lento"),
 
+  /** F12.pampai.6d · Il testo di `lungo` a pezzi di 12 caratteri ogni 400 ms, circa due minuti per il collaudo di tre chat. */
+  LENTISSIMO("lentissimo"),
+
+  /** F12.pampai.6d · Come `testo`, ma la prossima domanda inviata fallisce prima di arrivare in Room, una volta sola ([lockNextQuestion]). */
+  CONTROLLO("controllo"),
+
   /**
    * F12.pampai.7a (collaudo combinato con la .20b) · Al primo giro chiama `imposta` con
    * `{"chiave":"suggerimenti","valore":"spento"}` (se e' fra gli strumenti offerti), al secondo conferma con una frase breve:
@@ -194,6 +200,7 @@ class ScriptedProvider(
         val pace = when (copione) {
           Copione.LUNGO -> LONG_PIECE_MILLIS
           Copione.LENTO -> SLOW_PIECE_MILLIS
+          Copione.LENTISSIMO -> 400L
           else -> null
         }
         if (pace != null) {
@@ -289,8 +296,8 @@ class ScriptedProvider(
   /** Il passo del copione per questa richiesta. L'errore si lancia qui, prima di qualunque risposta. */
   private fun step(request: ChatRequest): Step = when (copione) {
     Copione.ERRORE -> throw AiError.Server(503, "copione: servizio finto non disponibile (503)")
-    Copione.TESTO -> Step.Text(TEXT)
-    Copione.LUNGO, Copione.LENTO -> Step.Text(LONG_TEXT)
+    Copione.TESTO, Copione.CONTROLLO -> Step.Text(TEXT)
+    Copione.LUNGO, Copione.LENTO, Copione.LENTISSIMO -> Step.Text(LONG_TEXT)
     Copione.SEGUITI -> Step.Text(FOLLOW_UPS_TEXT)
     Copione.SEGUITI_LETTURA -> when {
       request.messages.lastOrNull() is Message.ToolResult -> Step.Text(FOLLOW_UPS_TEXT)

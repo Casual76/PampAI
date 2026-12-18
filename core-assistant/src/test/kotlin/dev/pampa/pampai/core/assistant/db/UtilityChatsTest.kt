@@ -24,6 +24,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -254,6 +255,42 @@ class UtilityChatsTest {
     repo.startTurn(fresh, Anchor.Continue, "accendi la torcia", AskMode.TEXT, emptyList(), tick())
     assertTrue(fresh in listed())
     assertFalse(repo.isUtilityOnly(fresh))
+  }
+
+  @Test fun emptyDraftNeverEntersHistory() = runBlocking {
+    val cid = chat("domanda abbandonata")
+    assertTrue(listed().isEmpty())
+    assertNull(repo.latest())
+    assertEquals(0, repo.observeTotals().first().conversations)
+    assertFalse(cid in db.conversations().searchableIds())
+    assertTrue(found("abbandonata").isEmpty())
+    repo.startTurn(cid, Anchor.Continue, "domanda ora inviata", AskMode.TEXT, emptyList(), tick())
+    assertEquals(listOf(cid), listed())
+    assertEquals(cid, repo.latest()?.id)
+    assertTrue(cid in db.conversations().searchableIds())
+  }
+
+  @Test fun startupDropsOnlyAbandonedDrafts() = runBlocking {
+    val empty = chat("domanda abbandonata")
+    val pinned = chat("fissata").also { repo.setPinned(it, true) }
+    val temporary = repo.createConversation("temporanea", tick(), temporary = true)
+    val origin = chat("origine")
+    val answer = model(origin, "prova", emptyList()).assistantId
+    val copy = (repo.copyBranch(origin, answer, tick()) as CopyResult.Copied).conversationId
+    val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "foto.jpg", byteArrayOf(1, 2, 3))
+    val files = chat("solo allegato")
+    val question = repo.startTurn(files, Anchor.Continue, "", AskMode.TEXT, listOf(photo), tick()).questionId
+    val active = chat("turno iniziato")
+    repo.startTurn(active, Anchor.Continue, "domanda", AskMode.TEXT, emptyList(), tick())
+    repo.failStale()
+    assertNull(repo.conversation(empty))
+    assertNotNull(repo.conversation(pinned))
+    assertTrue(repo.conversation(temporary)!!.temporary)
+    assertEquals(origin, repo.conversation(copy)!!.forkedFromId)
+    assertEquals(2, db.messages().listByConversation(copy).size)
+    assertNotNull(repo.conversation(files))
+    assertEquals("foto.jpg", db.attachments().listByMessage(question).single().name)
+    assertEquals(active, repo.latest()?.id)
   }
 
   @Test fun cleanupDropsOnlyAbandonedUtility() = runBlocking {

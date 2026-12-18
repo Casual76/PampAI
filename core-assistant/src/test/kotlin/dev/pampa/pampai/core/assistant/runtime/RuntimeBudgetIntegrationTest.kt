@@ -110,6 +110,46 @@ class RuntimeBudgetIntegrationTest {
     } }
   }
 
+  /** R38 ricontrolla la bozza anche dopo la prenotazione. Il tentativo fermato non consuma il solo posto. */
+  @Test fun draftRevokedDuringReservationStopsTransportAndReleasesBudget() = runBlocking {
+    memory().useDatabase { db -> TinyHttpServer().use { server ->
+      val calls = AtomicInteger()
+      server.handle("/chat/completions") { _, r -> calls.incrementAndGet(); r.reply(200, ok) }
+      val c = coordinator(db)
+      cap(c, requests = 1)
+      bounds(c)
+      val helper = ExactModel(ProviderId.GROQ, "helper")
+      val selected = policy.copy(helper = helper)
+      val ready = provider(server)
+      val image = ContentPart.Image(byteArrayOf(1, 2), "image/jpeg")
+      val photo = request(helper.model).copy(messages = listOf(Message.User(listOf(image))))
+      val owned = java.util.concurrent.atomic.AtomicBoolean(true)
+      val starts = AtomicInteger()
+      suspend fun send() = admitDraftPreflight(owned::get) {
+        c.foreground(selected, "preflight") { c.helper(helper) { ready.complete(photo) } }
+      }
+      c.setReserveGuard { reserve ->
+        reserve(System.currentTimeMillis()).also { assertTrue(it.admitted); owned.set(false) }
+      }
+      withContext(ProviderTransportStart { starts.incrementAndGet() }) {
+        assertFalse(send())
+        val stopped = db.durable().attempts(0, Long.MAX_VALUE).single()
+        assertEquals("NOT_DISPATCHED", stopped.state)
+        assertEquals(0L, stopped.chargedRequests)
+        assertEquals(0L, stopped.chargedTokens)
+        assertEquals(0, calls.get())
+        assertEquals(0, starts.get())
+        c.setReserveGuard(null)
+        owned.set(true)
+        assertTrue(send())
+        denied("CAP_EXCEEDED") { send() }
+        assertEquals(1, calls.get())
+        assertEquals(1, starts.get())
+        assertFalse(c.hasForeground())
+      }
+    } }
+  }
+
   @Test fun wrongExactModelIsTerminalBeforeSocket() = runBlocking {
     memory().useDatabase { db -> TinyHttpServer().use { server ->
       val calls = AtomicInteger(); server.handle("/chat/completions") { _, r -> calls.incrementAndGet(); r.reply(200, ok) }

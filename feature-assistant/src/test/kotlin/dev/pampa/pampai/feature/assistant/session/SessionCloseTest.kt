@@ -32,7 +32,8 @@ class SessionCloseTest {
     val selection = mockk<ModelSelection>(relaxed = true)
     val conversations = mockk<ConversationsRepository>(relaxed = true)
     val session = MutableStateFlow<Long?>(null)
-    every { runtime.state } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+    every { runtime.sessionState } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+    every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns MutableStateFlow(LiveOwner(Surface.SESSION, null))
     every { runtime.sessionConversationId } returns session
     every { runtime.voiceEvents } returns MutableSharedFlow()

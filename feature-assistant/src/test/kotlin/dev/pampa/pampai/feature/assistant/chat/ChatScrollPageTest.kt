@@ -36,6 +36,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import io.mockk.every
+import kotlinx.coroutines.flow.MutableStateFlow
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.unit.dp
@@ -134,6 +137,28 @@ class ChatScrollPageTest {
       }
     }
     tick(60)
+  }
+
+  @Test fun recentPageStartsAtGreeting() {
+    val chats = (1L..5L).map { ChatVmFixture.conversation(it).copy(title = "Prova $it", updatedAtMillis = it) }
+    val f = ChatVmFixture(context(), conversationId = null, verifiedForLayout = true) { repo ->
+      every { repo.observeConversations() } returns MutableStateFlow(chats)
+    }
+    every { f.runtime.replies.unread } returns MutableStateFlow(setOf(5L))
+    mountPage(f)
+    val greeting = rule.onNodeWithTag(EMPTY_GREETING_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+    assertTrue("Inizio del saluto a ${greeting.top} sotto la barra a $topBarPx", greeting.top >= topBarPx - 2)
+    rule.onNodeWithText("Prova 5").performScrollTo().assertIsDisplayed()
+    rule.onNodeWithContentDescription("Nuova risposta").assertIsDisplayed()
+  }
+
+  @Test fun waitingForOtherChatsIsExplained() {
+    val f = ChatVmFixture(context(), verifiedForLayout = true)
+    val q = dev.pampa.pampai.core.assistant.runtime.AssistantRequest(1L, "Quarta", dev.antigravity.fluidengine.ai.orchestrator.AskMode.TEXT)
+    f.track.value = f.track.value.copy(queued = listOf(dev.pampa.pampai.core.assistant.runtime.QueuedRequest(q, 4L)))
+    mountPage(f)
+    rule.onNodeWithText("una delle altre chat", substring = true).assertIsDisplayed()
+    rule.onNodeWithText("Quarta").assertIsDisplayed()
   }
 
   private fun composerBounds() = rule.onNodeWithTag("aria-composer", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
@@ -264,6 +289,7 @@ class ChatScrollPageTest {
 
     // 3. La domanda in coda parte col seguito ACCESO e compare in Room -> chiama revealTurn!
     f.runtimeState.value = AssistantState.Idle
+    f.startNextQueued()
     f.vm.onChatVisible()
     tick(10)
     val qQueued1 = ChatVmFixture.question(500, "Domanda in coda 1").copy(parentId = lastAnswer.id)
@@ -285,6 +311,7 @@ class ChatScrollPageTest {
     rule.onNodeWithTag(CHAT_JUMP_BUTTON_TAG).assertIsDisplayed()
     log.clear()
     f.runtimeState.value = AssistantState.Idle
+    f.startNextQueued()
     f.vm.onChatVisible()
     tick(10)
     val qQueued2 = ChatVmFixture.question(502, "Domanda in coda 2").copy(parentId = aQueued1.id)
@@ -354,6 +381,7 @@ class ChatScrollPageTest {
 
     // Il turno precedente fallisce: flushQueue(Failed) fa partire la coda mentre state.live e' ancora il vecchio Failed.
     f.runtimeState.value = AssistantState.Failed("Lavoro", FailureKind.NETWORK, null, null, null, ProviderId.GROQ)
+    f.startNextQueued()
     tick(10)
     val qQueued = ChatVmFixture.question(510, "Domanda in coda dopo errore").copy(parentId = initialMessages.last().id)
     val aQueued = ChatVmFixture.answer(511, 510, "Risposta coda dopo errore")

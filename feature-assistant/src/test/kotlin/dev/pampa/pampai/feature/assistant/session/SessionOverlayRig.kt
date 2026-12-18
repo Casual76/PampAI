@@ -97,7 +97,8 @@ internal class SessionRig(
     every { selection.imageChoiceNeeded } returns MutableStateFlow(false)
     every { selection.activeAttempt } returns MutableStateFlow(null)
     every { selection.loaded } returns MutableStateFlow(true)
-    every { runtime.state } returns state
+    every { runtime.sessionState } returns state
+    every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns owner
     every { runtime.sessionConversationId } returns conversation
     every { runtime.voiceEvents } returns MutableSharedFlow()
@@ -105,10 +106,10 @@ internal class SessionRig(
     every { runtime.settings } returns flowOf(settings)
     every { runtime.micLevel } returns micLevel
     every { runtime.partialTranscript } returns partial
-    every { runtime.pendingConfirmation } returns MutableStateFlow<PendingConfirmation?>(null)
+    every { runtime.sessionConfirmation } returns MutableStateFlow<PendingConfirmation?>(null)
     every { runtime.speaking } returns MutableStateFlow(false)
-    every { runtime.isBusy } answers { state.value.isBusy }
-    every { runtime.requestGeneration } returns 0L
+    every { runtime.sessionBusy } answers { state.value.isBusy }
+    every { runtime.sessionGeneration } returns 0L
     every { runtime.submitIfCurrent(any(), any(), any()) } returns true
     every { runtime.startDictation(any(), any(), any(), any(), any(), any(), any()) } answers {
       val now = state.value
@@ -137,18 +138,20 @@ internal class SessionRig(
         false
       }
     }
-    every { runtime.cancel() } answers {
+    every { runtime.cancelSession() } answers {
       cancels += 1
       val prev = state.value
       if (prev.isBusy) state.value = AssistantState.Cancelled(null, null)
       if (clearPartialOnCancel) partial.value = null
       onCancelled?.invoke()
     }
-    every { runtime.cancelListening() } answers {
+    val endListening = {
       cancels += 1
       if (state.value is AssistantState.Listening || state.value == AssistantState.Transcribing) state.value = AssistantState.Idle
       if (clearPartialOnCancel) partial.value = null
     }
+    every { runtime.cancelListening(Surface.SESSION) } answers { endListening() }
+    every { runtime.takeDictation(Surface.SESSION) } answers { endListening() }
     every { runtime.selectSessionConversation(any()) } answers { conversation.value = firstArg() }
     every { runtime.stopListening() } answers { stops += 1 }
     every { conversations.observeMessages(any()) } returns flowOf(emptyList())

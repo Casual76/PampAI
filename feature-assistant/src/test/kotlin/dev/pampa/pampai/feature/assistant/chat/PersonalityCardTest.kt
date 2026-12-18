@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -104,7 +105,7 @@ class PersonalityCardTest {
       PampaiTheme(EngineSettings()) {
         SessionModalRoot(1L) {
           Column(Modifier.verticalScroll(rememberScrollState())) {
-            AssistantMessage(message, null, null, null, actions, expandedAnswer = mutableStateOf(message.id), tip = null)
+            AssistantMessage(message, null, null, null, actions, expandedAnswer = remember { mutableStateOf(message.id) }, tip = null)
           }
         }
       }
@@ -167,7 +168,7 @@ class PersonalityCardTest {
     every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     val engine = mockk<AssistantEngine>(relaxed = true)
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val memory = mockk<MemoryRepository>(relaxed = true)
     every { memory.currentVaultProblem() } returns null
     every { memory.observeNotices() } returns MutableStateFlow(emptyList())

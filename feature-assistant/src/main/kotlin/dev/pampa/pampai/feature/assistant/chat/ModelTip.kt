@@ -112,7 +112,7 @@ internal fun ModelTipCard(
  * andrebbe fatta `heightIn(min = 32.dp)`.
  */
 @Composable
-private fun TipAction(icon: ImageVector, label: String, onClick: () -> Unit) {
+internal fun TipAction(icon: ImageVector, label: String, onClick: () -> Unit) {
   Box(
     Modifier.heightIn(min = 48.dp).fluidPressable(onClick = onClick, role = Role.Button, haptic = null),
     contentAlignment = Alignment.Center,

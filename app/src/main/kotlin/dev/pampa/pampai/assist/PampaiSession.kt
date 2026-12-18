@@ -330,7 +330,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
     val controller = controller ?: return
     val runtime = runtimeOrNull() ?: return
     val known = conversationId ?: runtime.sessionConversationId.value
-    val sessionInFlight = runtime.isBusy && runtime.liveOwner.value.surface == Surface.SESSION
+    val sessionInFlight = runtime.sessionState.value.isBusy
     if (known != null || !sessionInFlight) {
       openApp(known, fresh = known == null, transferDraft = true, settingsSection = settingsSection)
       return
@@ -348,8 +348,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
 
   /**
    * Porta davanti l'app. Con [conversationId] su quella conversazione (l'app non la ferma: e' la
-   * stessa del lavoro in corso). Senza, [fresh] chiede una chat nuova — ma solo a runtime fermo:
-   * con una risposta in corso l'app si apre dov'era, perche' cambiare conversazione la fermerebbe.
+   * stessa del lavoro in corso). Senza, [fresh] chiede una chat nuova senza fermare le altre.
    * Senza extra `MainActivity` non consuma nessuna richiesta e non tocca la chat aperta.
    */
   private fun openApp(conversationId: Long?, fresh: Boolean, transferDraft: Boolean = false, settingsSection: String? = null) {
@@ -357,7 +356,7 @@ class PampaiSession(context: Context) : VoiceInteractionSession(context) {
       .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
     when {
       conversationId != null -> intent.putExtra(AssistantNotifications.EXTRA_CONVERSATION, conversationId)
-      fresh && runtimeOrNull()?.isBusy != true -> intent.putExtra(MainActivity.EXTRA_NEW, true)
+      fresh -> intent.putExtra(MainActivity.EXTRA_NEW, true)
     }
     val token = if (transferDraft) controller?.handoff(conversationId) else null
     token?.let { intent.putExtra(DraftHandoffs.EXTRA, it) }

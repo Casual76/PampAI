@@ -119,7 +119,7 @@ class MemoryR2UiTest {
     every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     every { runtime.isBusy } returns false
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val preflights = CopyOnWriteArrayList<AssistantRequest>()
     coEvery { engine.preflight(any()) } answers { preflights += firstArg<AssistantRequest>(); Unit }
     val settingsStore = mockk<AiSettingsStore>(relaxed = true)
@@ -190,7 +190,8 @@ class MemoryR2UiTest {
     val selection = mockk<ModelSelection>(relaxed = true)
     val conversations = mockk<ConversationsRepository>(relaxed = true)
     val session = MutableStateFlow<Long?>(42L)
-    every { runtime.state } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+    every { runtime.sessionState } returns MutableStateFlow<AssistantState>(AssistantState.Idle)
+    every { runtime.sessionAttempt } returns MutableStateFlow(null)
     every { runtime.liveOwner } returns MutableStateFlow(LiveOwner(Surface.SESSION, 42L))
     every { runtime.sessionConversationId } returns session
     every { runtime.voiceEvents } returns MutableSharedFlow()

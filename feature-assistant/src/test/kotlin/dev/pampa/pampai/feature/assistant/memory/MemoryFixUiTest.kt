@@ -96,7 +96,7 @@ class MemoryFixUiTest {
     every { runtime.modelSelection } returns modelSelection
     every { runtime.isBusy } answers { busy.value }
     val engine = mockk<AssistantEngine>(relaxed = true)
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val preflights = CopyOnWriteArrayList<AssistantRequest>()
     coEvery { engine.preflight(any()) } answers { preflights += firstArg<AssistantRequest>(); Unit }
     val settingsStore = mockk<AiSettingsStore>(relaxed = true)
@@ -163,14 +163,22 @@ class MemoryFixUiTest {
     val rig = chatRig(quietMemory())
     rig.vm.markNextShare()
     rig.busy.value = true
+    val waiting = mutableListOf<dev.pampa.pampai.core.assistant.runtime.QueuedRequest>()
+    every { rig.runtime.submitIfCurrent(any(), any(), any()) } answers {
+      if (rig.busy.value) waiting += dev.pampa.pampai.core.assistant.runtime.QueuedRequest(firstArg(), 1L)
+      true
+    }
+    every { rig.runtime.unqueue(1L) } answers { waiting.removeAt(0) }
     rig.vm.viewModelScope.launch { rig.vm.send("Testo condiviso di prova: frequento la 4Z") }
     idle()
     assertEquals(1, rig.preflights.size)
     assertEquals("share", rig.preflights[0].source)
-    // «Ferma»: la coda torna nella bozza; poi la persona la rimanda.
-    rig.vm.cancel()
+    assertEquals("share", waiting.single().request.source)
+    // La X: la domanda torna nel campo, e poi la persona la rimanda.
+    rig.vm.field = dev.pampa.pampai.feature.assistant.chat.ComposerState()
+    rig.vm.unqueue(dev.pampa.pampai.feature.assistant.chat.QueuedQuestion("Testo condiviso di prova: frequento la 4Z", token = 1L))
     rig.busy.value = false
-    val draft = rig.vm.draft.value
+    val draft = rig.vm.field?.text
     assertNotNull(draft)
     rig.vm.viewModelScope.launch { rig.vm.send(draft!!) }
     idle()

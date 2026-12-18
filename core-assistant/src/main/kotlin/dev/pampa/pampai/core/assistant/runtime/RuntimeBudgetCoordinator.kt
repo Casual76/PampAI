@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.runtime
 
 import dev.antigravity.fluidengine.ai.provider.*
+import dev.antigravity.fluidengine.ai.net.AiError
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.pampa.pampai.core.assistant.durable.*
 import java.util.UUID
 import javax.inject.Inject
@@ -289,13 +291,24 @@ class RuntimeBudgetCoordinator private constructor(
       if (identity.provider.name != j.helperProvider || identity.model != j.helperModel) throw ProviderAdmissionDenied("HELPER_NOT_ALLOWED")
     }
     // B3: l'helper usa un RouterServedModels isolato, cosi' un modello servito dall'helper non autorizza il padre e viceversa.
-    return withContext(context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped) + RouterServedModels()) { block() }
+    val child = context(parent.executionId, "image-helper", identity, adapter.lease, adapter.uncapped, adapter.chat)
+    return try {
+      withContext(child + RouterServedModels()) { block() }
+    } catch (limit: AiError.RateLimited) {
+      // Storia e controllo immagini possono precedere l'orchestratore. Anche lì serve la categoria del limite.
+      // Solo il limite condiviso del registro. La guardia dei gratuiti usa lo stesso tipo di
+      // errore con freeModelCap e chi la chiama deve continuare a riconoscerla.
+      if (!adapter.chat || limit.freeModelCap || limit.httpCode != null) throw limit
+      throw dev.antigravity.fluidengine.ai.orchestrator.AssistantFailure.of(limit, provider = identity.provider)
+    }
   }
 
-  private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean) =
-    ProviderExecutionContext(id, purpose, Adapter(id, purpose, identity, lease, uncapped))
+  private fun context(id: String, purpose: String, identity: ExactModel?, lease: JobLease?, uncapped: Boolean,
+    chat: Boolean = lease == null && purpose == "chat") =
+    ProviderExecutionContext(id, purpose, Adapter(id, purpose, identity, lease, uncapped, chat))
 
-  private inner class Adapter(val id: String, val purpose: String, val identity: ExactModel?, val lease: JobLease?, val uncapped: Boolean) : ProviderAttemptLifecycle {
+  private inner class Adapter(val id: String, val purpose: String, val identity: ExactModel?, val lease: JobLease?,
+    val uncapped: Boolean, val chat: Boolean) : ProviderAttemptLifecycle {
     override suspend fun beforeAttempt(attempt: ProviderAttempt) {
       val wire = attempt.dispatch
       // F12.pampai.2a: dietro un router scelto dall'utente, anche il modello che il router ha servito al primo giro di
@@ -332,7 +345,16 @@ class RuntimeBudgetCoordinator private constructor(
           beforeReserveHook?.invoke(now)
           doReserve(now)
         }
-        if (!result.admitted) throw ProviderAdmissionDenied(result.reason)
+        if (!result.admitted) {
+          val denied = ProviderAdmissionDenied(result.reason)
+          // Il trasporto avvolge gli errori degli osservatori. Attraversiamo quel confine col
+          // diniego e restituiamo il limite all'orchestratore solo nel client della chat.
+          if (chat && result.reason == "COOLDOWN" && result.retryAfterMillis != null) {
+            denied.initCause(AiError.RateLimited(result.retryAfterMillis / 1000.0, RateLimitInfo.EMPTY,
+              message = "Il servizio ha raggiunto il limite.", httpCode = null, providerMessage = null))
+          }
+          throw denied
+        }
         admitted = true
         if (checkFreeOnly?.invoke(attempt) != null) throw ProviderAdmissionDenied("FREE_ONLY")
         lease?.let {
@@ -365,7 +387,7 @@ class RuntimeBudgetCoordinator private constructor(
     }
 
     override suspend fun afterAttempt(settlement: ProviderSettlement) {
-      val now = System.currentTimeMillis()
+      val now = clock()
       val r = settlement.rateLimit
       val observedDelay = listOfNotNull(settlement.retryAfterSec,
         r.resetRequestsSec?.takeIf { r.remainingRequests == 0 }, r.resetTokensSec?.takeIf { r.remainingTokens == 0 })

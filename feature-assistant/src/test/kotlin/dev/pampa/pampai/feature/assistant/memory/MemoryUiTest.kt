@@ -291,7 +291,7 @@ class MemoryUiTest {
     every { runtime.voiceSigns } returns MutableStateFlow(0L)
     every { runtime.modelSelection } returns modelSelection
     val engine = mockk<AssistantEngine>(relaxed = true)
-    every { engine.turnContext } returns MutableStateFlow(null)
+    every { engine.turnContextsByChat } returns MutableStateFlow(emptyMap())
     val settingsStore = mockk<AiSettingsStore>(relaxed = true)
     every { settingsStore.settings } returns MutableStateFlow(AiSettings())
     val keyStore = mockk<AiKeyStore>(relaxed = true)

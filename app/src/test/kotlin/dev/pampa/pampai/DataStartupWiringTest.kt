@@ -34,6 +34,7 @@ class DataStartupWiringTest {
     EngineSettingsStore::class.java,
     PampaiSettingsStore::class.java,
     PermissionGate::class.java,
+    dev.pampa.pampai.core.assistant.service.AlertsOffer::class.java, // il DataStore di PampAI e lo stato delle notifiche
     dagger.Lazy::class.java,
     javax.inject.Provider::class.java,
   )

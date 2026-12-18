@@ -325,7 +325,7 @@ class ContextRingTest {
       f.services.getValue(ProviderId.GEMINI).usage = Usage(promptTokens = 9_000, completionTokens = 500, totalTokens = 9_500)
       f.ask(cid, "Cosa c'e' in questa foto?", listOf(photo()))
       // La domanda appena finita: lo stesso conto che e' su disco, e che la chat ha mostrato al Done.
-      val live = f.engine.turnContext.value!!
+      val live = f.engine.turnContextsByChat.value.getValue(cid)
       assertEquals(cid, live.conversationId)
       assertEquals(ContextEstimate(9_500, geminiWindow, measured = true, model = gemini.model), live.estimate)
       val reopened = f.engine.contextFor(cid)!!

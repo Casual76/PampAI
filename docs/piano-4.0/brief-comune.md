@@ -42,6 +42,9 @@ della skill dell'engine (F9.11).
     riga «FINE».
   - Il PC è condiviso con altri thread: niente build parallele tue, niente `--max-workers` alti, mai fermare processi
     che non hai lanciato tu, mai toccare `~\.gradle`.
+- **Lint su tutti e tre i moduli**: `:app:lintDebug :core-assistant:lintDebug :feature-assistant:lintDebug`, 0 errori. Solo `:app`
+  non guarda gli altri due, dove sta quasi tutto il codice: così sfuggiva il controllo `NewApi`, che trova le chiamate che
+  su Android vecchi non esistono (`minSdk 29`). Aggiunto il 17/12/2026.
 - **Spazio su disco**: prima di creare un worktree o una cartella di build grande guarda `df -h /d /c`.
 - **Script di modifica**: scrivili con lo strumento Write, non con gli heredoc di Git Bash, che rovinano apostrofi,
   barre rovesciate e lettere accentate.
