@@ -433,6 +433,56 @@ class TakenBackTest {
     assertTrue(tray(f).isEmpty())
   }
 
+  /** Anche col campo vuoto, solo Invio consegna la foto della X. Un allegato libero parte come prima. */
+  private fun cancelEdit(voice: Boolean, recoveredEdit: Boolean) = withRuntime(spoken = "Altra domanda") { runtime, repo, _ ->
+    val id = savedChat(repo)
+    runtime.selectConversation(id)
+    val f = vmOn(runtime, repo, id)
+    val field = ComposerState()
+    f.vm.field = field
+    val messages = repo.observeMessages(id).first()
+    val original = messages.single { it.role == MessageRole.USER }
+    val request = if (recoveredEdit) {
+      AssistantRequest(id, original.text, AskMode.TEXT, listOf(photo), anchor = Anchor.Edit(original.id))
+    } else AssistantRequest(id, "Domanda ripresa", AskMode.TEXT, listOf(photo))
+    runtime.submit(request)
+    fail(runtime)
+    f.vm.unqueue(q(unsent(runtime).single()))
+    f.vm.replaceAttachment(0, crop)
+    if (!recoveredEdit) {
+      field.text = "Correzione a mano"
+      field.startEditing(original)
+    }
+    assertEquals(original.text, field.text)
+    assertEquals(original.id, field.editing?.messageId)
+    field.cancelEditing(messages)
+    assertEquals("", field.text)
+    assertEquals(null, field.editing)
+    assertEquals(listOf(crop), tray(f))
+    f.vm.replaceAttachment(0, lastCrop)
+    assertTrue(f.vm.acceptHandoff(DraftHandoffs.put(DraftHandoff(id, "", listOf(photo), null)), id))
+    val free = tray(f).last()
+    idle()
+    if (voice) f.vm.startVoice(hasComposerText = false)
+    else assertTrue(f.vm.send("Altra domanda", suggestion = true))
+    val other = kotlinx.coroutines.withTimeout(5_000) {
+      var item = runtime.takePendingRequest()
+      while (item == null) { idle(); kotlinx.coroutines.delay(5); item = runtime.takePendingRequest() }
+      item.request
+    }
+    assertEquals(if (voice) AskMode.VOICE else AskMode.TEXT, other.mode)
+    assertEquals(listOf(free), other.attachments)
+    assertEquals(listOf(lastCrop), tray(f))
+    assertTrue(f.vm.send(field.text))
+    assertEquals(listOf(lastCrop), runtime.liveTrack.value.queued.single().request.attachments)
+    assertTrue(tray(f).isEmpty())
+  }
+
+  @Test fun cancelEditFromCrossThenSuggestion() = cancelEdit(voice = false, recoveredEdit = true)
+  @Test fun cancelEditFromCrossThenVoice() = cancelEdit(voice = true, recoveredEdit = true)
+  @Test fun cancelEditAfterCorrectionThenSuggestion() = cancelEdit(voice = false, recoveredEdit = false)
+  @Test fun cancelEditAfterCorrectionThenVoice() = cancelEdit(voice = true, recoveredEdit = false)
+
   /** La bozza corretta viene inviata con la sua foto. Se fallisce ancora, l'oggetto è lo stesso ma il gettone è nuovo. */
   @Test fun cropAfterCorrectedResendBelongsToSecondCross() = withTakenPhoto { runtime, _, f ->
     val field = checkNotNull(f.vm.field)
