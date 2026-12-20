@@ -1,4 +1,102 @@
-# F12.pampai.27a · Tappe 1, 2 e 3 — ricevute, invio, conti e ospite
+# F12.pampai.27a · Tappe 1–4 — ricevute, invio, conti, ospite, fogli e avvisi
+
+## Tappa 4 — fogli, avvisi e porte di conferma P-113 (20/12/2026)
+
+Base `aa5822b8`, engine R39 `d5aacc8d` in sola lettura, Room ferma alla v18. Istruzioni: [F27a-tappa4-r39.md](F27a-tappa4-r39.md) e [F27a-brief.md](F27a-brief.md).
+Tutta la parte visibile del sì, degli avvisi e della revoca foto è pronta e provata: porta esterna P-113 (`ConfermaFotoActivity`, `confirmUri` attivo), porta interna (`ConfermaFotoInternaActivity`), presentatore reale Android (`AvvisiFoto` + `AvvisiFotoScartoReceiver`), primo consenso foto in `AssistGateActivity` (paragrafo con scelta e costo, banner notifiche, titolo «PampAI di prova» su variante di prova) e revoca in due tempi con avviso in `AssistRevocationCoordinator`.
+**Nell'app vera le foto restano spente fino alla tappa 5**: il costruttore `@Inject` di `PampaiAssistHosting` mantiene `photosFactory = null` (`capacitaNonPubblicaNellAppVera` e `DataStartupWiringTest` verdi). Nessun dispositivo, nessuna chiave vera, nessun invio di rete reale.
+
+### Verifica
+
+| Controllo | Esito |
+|---|---|
+| Suite su `ce088869`, dagli XML freschi, con `--rerun` su ciascuno dei tre moduli (`f27a-t4-suite-finale`, exit 0, 8m 32s) | `app` 211 (26 file), `core-assistant` 1.858 (200 file) e **5 saltate** (R39.1/R40), `feature-assistant` 997 (122 file) — **3.066 prove totali, 0 rosse** |
+| `lintDebug` su `ce088869`, dagli XML freschi (`f27a-t4-lint-finale`, exit 0, 3m 12s) | **0 errori, 0 avvisi nuovi nei file toccati**. Totali invariati rispetto alla tappa 3: `app` 41 avvisi e 1 suggerimento (i 4 su `AndroidManifest.xml` alle righe 38, 43, 44 e 151 erano già presenti), `core-assistant` 46 avvisi, `feature-assistant` 39 avvisi e 2 suggerimenti |
+| Invarianti (`git diff --check aa5822b8..HEAD`, `engine/`, `core-assistant/schemas/`, `PampaiAssistHosting`) | Puliti e invariati: nessuna modifica in `engine/` né negli schemi Room v18; `photosFactory = null` invariato nel costruttore `@Inject` |
+
+Non fatti: `assembleProva`, prove su telefono o tablet, invii veri.
+
+### Commit
+
+| Commit | Cosa |
+|---|---|
+| `1436a9a0` | `confirmUri` P-113 attivo (`ModificaFotoPampai`), aggancio senza corsa (`ConfermeFoto`), helper condivisi notifiche e testi (`NotificheFoto`), riepilogo consenso su IO (`ModelliFoto`) |
+| `82f3bea0` | Revoca foto in due tempi e avviso in `AssistRevocationCoordinator` (`changeImageEditConsent`, `changeAppConsent`, `forgetApp`, `warning`) + 3 prove core e aggiornamento `galleriaPrimoSiPoiOgniSpesa` |
+| `c7bd4db4` | Porte `ConfermaFotoActivity` (P-113 `exported="true"`) e `ConfermaFotoInternaActivity` (`exported="false"`), `AvvisiFoto` + `AvvisiFotoScartoReceiver`, `AssistGateActivity` per `NeedsImageEdit`, `AssistHostSource`, `PampaiApplication` e `AndroidManifest.xml` |
+| `a29a19dc` | 8 prove di `:app` (`ConfermaFotoTest`), estensione `AssistManifestTest` (`photoConfirmActivitiesAndReceiver` + overlay) e supporto in `AssistTestApp` |
+| `ce088869` | Sostituzione `Uri.parse` con `String.toUri()` in `NotificheFoto.kt` per azzerare l'avviso lint `UseKtx` |
+
+*(Il commit di chiusura del rapporto segue subito `ce088869`.)*
+
+### Com'è fatto
+
+| File | Cosa fa |
+|---|---|
+| `core-assistant/.../assist/foto/NotificheFoto.kt` | Stato completo notifiche (`POST_NOTIFICATIONS` API 33+, `areNotificationsEnabled()`, canale `pampai_assist_photo_confirm` != `IMPORTANCE_NONE`), creazione canale privato ad alta importanza, intent permesso/impostazioni, formattazione USD italiana e testi esatti di consenso, conferma e avviso revoca (condivisi tra `:app` e tappa 5 `:feature-assistant`) |
+| `core-assistant/.../assist/foto/ConfermeFoto.kt` | Espone `attive: StateFlow<Map<String, DomandaFoto>>`, `sfondo`, aggancio senza corsa `inAttesaPerLavoro`/`attendiPerLavoro`, prenotazione finestra `reclamaFinestra`/`liberaFinestra`/`eReclamata`, `rifiutaLavoro` e `chiudiPerApp` (con guardia `AtomicBoolean` per non interferire col `finally` di `rispondi`) |
+| `core-assistant/.../assist/foto/ModelliFoto.kt` | `riepilogoConsenso()` su `Dispatchers.IO` per mostrare nel primo consenso solo la scelta reale del modello (o l'assenza di modello scelto) |
+| `core-assistant/.../assist/foto/ModificaFotoPampai.kt` | Restituisce `AiAssistImageEdit.newConfirmUri()` in `confirmUri`, usa `NotificheFoto.eTastiera` in `capabilities` e chiama `conferme.rifiutaLavoro` se `confirm` rifiuta subito |
+| `core-assistant/.../assist/foto/OspiteFoto.kt` | Aggiunge `haModificaViva(app)` (controlla `conferme.attive` + `host.receipts.all()`) e `verificaEFinisciRevoca(ospite, app, bisogni, revisione)` su `FotoParts` |
+| `core-assistant/.../assist/AssistRevocationCoordinator.kt` | Collega `photos = { hosting.photos }`, aggiunge `changeImageEditConsent`, integra la revoca foto in 5 passi in `changeAppConsent` e `forgetApp` (`cominciaRevoca` → chiusura conferme → revoca ospite + `revokeNeed` → verifica `salvaConsensi()` + rilettura consenso + assenza `KindEdit` nell'indice → `finisciRevoca`), e aggiorna `warning(pkg)` |
+| `app/.../assist/AvvisiFoto.kt` | `PresentatoreFoto` reale Android: una finestra alla volta, timer di ripiego 400 ms, notifica privata «Aria aspetta il tuo sì» (pubblica a schermo bloccato solo «Apri PampAI», zero tasti d'azione, `PendingIntent` col solo gettone casuale monouso), `AvvisiFotoScartoReceiver` non esportato, percorso diretto P-113 consentito per Gallery in primo piano a notifiche spente e chiusura rapida `false` (`spent=false`) per Keyboard/secondo piano/non-diretto |
+| `app/.../assist/ConfermaFotoActivity.kt` | Base comune + porta esterna P-113 (`ConfermaFotoActivity`, `exported="true"`, non `singleTask`, verifica `callerOf` + `claimConfirmation`, ignora qualsiasi extra interno) e porta interna (`ConfermaFotoInternaActivity`, `exported="false"`, solo gettone). Rotazione trattenuta con `onRetainNonConfigurationInstance`, Home (`onStop`) ripropone la notifica senza rispondere `false`, `filterTouchesWhenObscured = true`, `setCanceledOnTouchOutside(false)`, chiusura automatica da `ConfermeFoto.attive` |
+| `app/.../assist/AssistGateActivity.kt` | Gestisce `NeedsImageEdit` (attende `consentHost()`, legge `photoConsentSummary()` su `Dispatchers.IO`), conserva `step.question` intera e aggiunge il solo paragrafo PampAI, titolo «PampAI di prova» su variante di prova per i consensi foto, banner notifiche con «Attiva le notifiche» ricontrollato in `onResume` / `onRequestPermissionsResult` |
+| `app/.../AssistHostSource.kt`, `PampaiApplication.kt`, `AndroidManifest.xml` | Espongono host foto, conferme, avvisi e riepilogo consenso su IO senza aprire Room sul filo principale (`photoEditHost`/`photoConfirmations` non inizializzano `assistHostingLazy` a freddo); registrano le due porte e il ricevitore scarto nel manifest |
+
+### Cosa copre ogni prova (11 richieste + manifest + aggiornamento tappa 3)
+
+Tutte e 11 le prove richieste dal § 9 tappa 4 sono state eseguite e viste **rosse prima della protezione reale** (spegnendo la protezione nel codice di produzione, senza alterare le costanti delle prove) e poi **verdi** sul codice finale `ce088869`.
+
+| # | Prova (classe) | Cosa copre | Come è stata vista rossa |
+|---|---|---|---|
+| 1 | `consensoUnicoConAvvisiETitoloProva` (`ConfermaFotoTest`) | Un solo consenso `NeedsImageEdit` per Gallery e Keyboard: `step.question` intera (inclusi avvisi tastiera), unico paragrafo PampAI con modello e costo italiano (`0,04 USD` / nessun modello), titolo «PampAI di prova» solo su variante di prova, banner notifiche che sparisce al ritorno (`onResume`), `filterTouchesWhenObscured`, tasti del ponte invariati | Disabilitato ramo `chiedeFoto` in `AssistGateActivity.ask` → `AssertionError: A6: titolo identifica PampAI di prova (MyCloud Gallery)` (`f27a-t4-app-red1`) |
+| 2 | `notificheSpentePrimaDelTocco` (`ConfermaFotoTest`) | Notifiche/canale spenti prima del tocco: Gallery gratuita fidata parte senza blocchi; Gallery a pagamento in primo piano resta consentita via P-113; Keyboard o richiesta in secondo piano chiudono subito con `cancelled` e `spent=false` senza attendere 120 s; con `raggiungibile() == false` `capabilities` risponde `not_ready` + `MOTIVO_AVVISI` | Spento controllo `canaleSpento` in `NotificheFoto.stato` → `AssertionError` a `ConfermaFotoTest.kt:496` (`f27a-t4-app-red1`) |
+| 3 | `homeRiproponeLaNotifica` (`ConfermaFotoTest`) | Home / cambio app (`onStop` con `!isChangingConfigurations`): non risponde `false`, ripropone la notifica privata («Aria aspetta il tuo sì», pubblica «Apri PampAI», zero tasti d'azione, solo gettone nel `PendingIntent`), riaprire dalla notifica mostra il foglio e toglie la notifica, scartare la notifica (`AvvisiFotoScartoReceiver`) chiude `false` solo se nessuna finestra è aperta | Rimosso `avvisi?.finestraNascosta` da `ConfermaFotoBaseActivity.onStop` → `AssertionError: notifica riproposta su Home expected:<1> but was:<0>` (`f27a-t4-app-red1`) |
+| 4 | `dueFogliRotazioneEScadenza` (`ConfermaFotoTest`) | Due richieste insieme (una sola finestra alla volta, seconda raggiungibile via notifica), rotazione di `ConfermaFotoActivity` senza rispondere `false` e senza richiamare `claimConfirmation`, chiusura automatica della finestra a scadenza/revoca e verifica `setCanceledOnTouchOutside(false)` | `onRetainNonConfigurationInstance()` reso `null` in `ConfermaFotoBaseActivity` → `AssertionError: A sopravvive alla rotazione` (`f27a-t4-app-red1`) |
+| 5 | `indirizzoVecchioRifiutato` (`ConfermaFotoTest`) | URI scaduto/vecchio o malformato su `ConfermaFotoActivity` (anche con extra/gettoni interni iniettati): chiuso subito senza mostrare dialogo e senza disturbare l'attesa legittima | Bypassato `claimConfirmation` in `ConfermaFotoActivity` → `AssertionError: URI rifiutato: pampai://image-edit/confirm/...` (`f27a-t4-app-red2`) |
+| 6 | `indirizzoGiaUsatoRifiutato` (`ConfermaFotoTest`) | Replay dello stesso `confirmUri` già reclamato: chiuso subito senza mostrare dialogo né interferire con la sessione legittima | Stesso bypass di `claimConfirmation` → `AssertionError: replay dello stesso URI chiuso subito` (`f27a-t4-app-red2`) |
+| 7 | `indirizzoDiAltraAppRifiutato` (`ConfermaFotoTest`) | Chiamante diverso (es. Keyboard sull'URI di Gallery) o chiamante assente/non in policy: chiuso subito senza consumare l'URI legittimo, che Gallery riesce poi a reclamare | Stesso bypass di `claimConfirmation` → `AssertionError: intruso dev.pampa.keyboard chiuso subito` (`f27a-t4-app-red2`) |
+| 8 | `aprireNonAutorizzaLaSpesa` (`ConfermaFotoTest`) | Aprire `ConfermaFotoActivity` (via `AiAssistClient.openImageEditConfirmation`) o `ConfermaFotoInternaActivity` mostra i testi esatti e `filterTouchesWhenObscured = true`, ma **0 invii** finché non arriva un tocco esplicito sul pulsante di conferma; «Annulla» e Indietro chiudono `cancelled` con `spent = false` | Inserito temporaneamente `gestore.rispondi(trovata.gettone, true)` in `ConfermaFotoBaseActivity.aggancia` → `AssertionError: aprire P-113 non autorizza expected:<0> but was:<1>` (`f27a-t4-app-red3`) |
+| 9 | `rafficaEOrigineChiedonoIlSi` (`OspiteFotoTest`) | Keyboard con modello noto a pagamento: 3 richieste in 5 minuti partono senza foglio, la 4ª (raffica) e una richiesta in secondo piano (`origin = Background`) chiedono conferma con `sfondo` propagato in `DomandaFoto` | Forzato `sfondo = false` in `ModificaFotoPampai.confirm` → `AssertionError: flag sfondo propagato a DomandaFoto` (`f27a-t4-core-red`) |
+| 10 | `siPuntualeNonSalvaH4` (`OspiteFotoTest`) | Keyboard con modello `unknown`: un sì puntuale su `untrusted` o `Background` mostra il foglio puntuale («Modifica») e **non** salva l'approvazione H4 permanente; la richiesta normale successiva mostra comunque il foglio H4 («Consenti per questo modello») e solo dopo quella le richieste normali partono senza chiedere | Cambiato `perSempre` in `scelta.prezzoUsd == null` → `AssertionError: secondo piano non e' H4` (`f27a-t4-core-red`) |
+| 11 | `revocaDuranteOgniFase` (`OspiteFotoTest`) | Revoca foto tramite `AssistRevocationCoordinator` (`changeImageEditConsent`, `changeAppConsent`, `forgetApp`) durante attesa conferma, durante invio e con copia pronta: `warning(pkg)` corretto, `cominciaRevoca` + chiusura conferme + ritiro copia + verifica persistenza (`salvaConsensiOk = false` lascia `revoking = 1` e porta chiusa) + `finisciRevoca`; revocare solo le foto lascia intatti app, pagina, file, trascrizione, cronologia e ricordi | Fatto tornare `null` da `AssistRevocationCoordinator.photoParts` → `AssertionError: expected:<La modifica si ferma...> but was:<null>` (`f27a-t4-core-red`) |
+| + | `photoConfirmActivitiesAndReceiver` (`AssistManifestTest`) | Verifica manifest: `ConfermaFotoActivity` (`exported=true`, non `singleTask`/`singleInstance`, `excludeFromRecents`, `noHistory`, `taskAffinity=""`, `ACTION_VIEW` su `pampai://image-edit/confirm/`), `ConfermaFotoInternaActivity` (`exported=false`, senza intent-filter), `AvvisiFotoScartoReceiver` (`exported=false`) e overlay `debug`/`diProva` puliti | — (estensione manifest della tappa 4) |
+| + | `galleriaPrimoSiPoiOgniSpesa` (`OspiteFotoTest`, aggiornata) | Verifica che `confirmUri` sia presente in `TYPE_CONFIRM` e nello `status` durante l'attesa e sparisca appena reclamato o chiuso (invece di `null` come nella tappa 3) | — (aggiornamento richiesto da `F27a-tappa4-r39.md` § 1) |
+
+### Fallimenti incontrati
+
+1. **Compilazione `:core-assistant` (`f27a-t4-core-unit`):** `AiAssistImageEditHost.inFlight` è `internal` in `engine-ai-bridge` e mancavano gli import `launch`/`coroutineScope` in `ConfermeFoto.kt`. Risolto calcolando `haModificaViva` da `conferme.attive` + `host.receipts.all()` e aggiungendo gli import.
+2. **Clash firma costruttori (`f27a-t4-core-unit2`):** sovrapposizione JVM tra `private constructor(PresentatoreFoto, PianiFoto?)` e `internal constructor(PresentatoreFoto, PianiFoto)` in `ConfermeFoto.kt`. Unificati in un solo costruttore `internal` con default `piani: PianiFoto? = null` + costruttore pubblico.
+3. **Timeout in `revocaDuranteOgniFase` (`f27a-t4-core-unit3`):** `CountDownLatch.await` bloccava lo `StandardTestDispatcher` del banco (`OspiteKit`). Sostituito con `finche(...)` che avanza lo scheduler.
+4. **Tetto 6/min raggiunto in `revocaDuranteOgniFase` (`f27a-t4-core-new`):** il 6° invio di Gallery nello stesso minuto virtuale toccava legittimamente il limite `limit_reached`. Avanzato l'orologio virtuale di 60 s prima della fase finale (`f27a-t4-core-new2` verde 4/4).
+5. **Prima compilazione `ConfermaFotoTest.kt` (`f27a-t4-app-unit`):** costruttori/costanti `internal` non visibili da `:app`; passato al costruttore pubblico `AiAssistClient(app, config)` con `ShadowContentResolver.registerProviderInternal` e a `NotificheFoto.AVVISO_NOTIFICHE`.
+6. **Fallimento sporadico preesistente in `:feature-assistant` (`f27a-t4-suite-rerun`):** `EmptyPageTest.leavingTemporaryDropsQueuedDraft` ha fallito una volta con `IllegalStateException: attempt to re-open an already-closed object: SQLiteDatabase: :memory:` in `ChatViewModel$openConversation$2` durante il teardown del DB in-memory (file mai toccato nella tappa 4). Verde nella corsa successiva e nella suite finale completa (`f27a-t4-suite-finale`).
+7. **`--rerun` di Gradle passato una volta sola (`f27a-t4-suite-rerun2`):** in Gradle `--rerun` si applica al solo task immediatamente precedente (`:feature-assistant:testDebugUnitTest`), mentre `:app` e `:core-assistant` sono stati letti `FROM-CACHE`. Nella corsa finale (`f27a-t4-suite-finale`) `--rerun` è stato passato dopo ciascuno dei tre task, eseguendo tutti e tre i moduli da capo in un'unica corsa verde.
+8. **Avviso lint `UseKtx` (`f27a-t4-lint`):** `NotificheFoto.kt:123` usava `Uri.parse(...)` portando `core-assistant` a 47 avvisi. Corretto in `ce088869` con `"package:${context.packageName}".toUri()`; `f27a-t4-lint-finale` è tornato a 46 avvisi (0 nuovi nei file toccati).
+
+### Scostamenti dal brief e osservazioni sull'engine R39
+
+- **Corsa reale R39 P-113 (`engine/engine-ai-bridge/.../AiAssistImageEditHost.kt:497-516`):** il ponte emette `TYPE_CONFIRM` con `confirmUri` e abilita `claimConfirmation` prima di invocare `editor.confirm(request)`. Non essendo toccabile `engine/`, `ConfermeFoto` gestisce l'aggancio per `(app, opId)` con `attendiPerLavoro` + `reclamaFinestra`, così `ConfermaFotoActivity` non apre una seconda Activity né fallisce se il chiamante arriva prima che `chiedi(...)` inserisca `DomandaFoto`.
+- **`AiAssistImageEditHost.inFlight` è `internal` (`AiAssistImageEditHost.kt`):** `FotoParts.haModificaViva(app)` verifica quindi `conferme.attive.value` (modifiche in attesa di sì) e `host.receipts.all()` (`!finished`, modifiche accettate/in corso) senza dipendere da membri interni dell'engine.
+- **P-127 (`engine/engine-ai-bridge/.../AiAssistConsent.kt:177`):** la persistenza con `apply()` è mitigata lato `AssistRevocationCoordinator` chiamando `salvaConsensi()` (commit sincrono su disco) e verificando rilettura del consenso + assenza di voci `KindEdit` nell'indice prima di chiamare `regole.finisciRevoca`.
+- **`NotificheFoto` collocato in `:core-assistant`:** anziché duplicare helper tra `:app` e `:feature-assistant` (che ne avrà bisogno nella tappa 5 per le impostazioni), stato notifiche, intent di sistema e testi esatti vivono in `core-assistant/.../assist/foto/NotificheFoto.kt` e `AvvisiFoto` li riespone come facciata per `:app`.
+- **Nessuna sveglia a freddo di Hilt/Room dalla porta esportata:** in `PampaiApplication`, `photoEditHost()` e `photoConfirmations()` restituiscono `null` se `assistHostingLazy` non è ancora inizializzato; se un'app chiama `ConfermaFotoActivity` con un URI vecchio a processo freddo, la finestra si chiude subito senza aprire Room.
+
+### Non verificato
+
+- Nessuna esecuzione su telefono o tablet reali: restrizioni BAL di Android 14/15 sull'apertura di `ConfermaFotoInternaActivity` da sfondo, vero prompt di sistema `POST_NOTIFICATIONS`, resa reale di `publicVersion` («Apri PampAI») a schermo bloccato, vero overlay contro `filterTouchesWhenObscured`, TalkBack e contrasto/dimensionamento del dialogo con testi lunghi.
+- Verifica reale della firma del chiamante tra due processi Android distinti (Gallery/Keyboard reali contro PampAI reale): in Robolectric `callerOf` e `openImageEditConfirmation` girano nello stesso processo con `ShadowContentResolver` e `callingPackage` impostato dal banco.
+- `assembleProva` / `assembleDebug` APK e collegamento di `photosFactory` nell'app vera (rimandato per vincolo alla tappa 5).
+
+### Dove attaccare per primi in revisione
+
+1. **Corsa P-113 in `ConfermaFotoBaseActivity.avviaAggancioLavoro` + `ConfermeFoto.attendiPerLavoro` (`ConfermaFotoActivity.kt`, `ConfermeFoto.kt`):** verificare cosa succede se l'utente preme Home o ruota lo schermo nella breve finestra fra `claimConfirmation` e l'arrivo di `DomandaFoto`, o se il lavoro viene annullato/revocato esattamente in quel millisecondo (timeout, rilascio di `reclamaFinestra`, nessuna finestra orfana).
+2. **Interazione `noHistory="true"` + `onStop` + `onDestroy` + rotazione (`ConfermaFotoActivity.kt`, `AvvisiFoto.kt`):** verificare che l'uscita con Home riproponga la notifica senza mai inviare `false`, che la rotazione non liberi `attesaLavoro` né richiami `claimConfirmation`, e che `AvvisiFotoScartoReceiver` non chiuda mai una domanda mentre una nuova finestra la sta mostrando (`visibile == true`).
+3. **Notifiche spente e percorso diretto P-113 (`AvvisiFoto.mostra` / `alTermineAttesa`, `ModificaFotoPampai.capabilities`):** verificare che nessuna combinazione di Gallery in secondo piano, Keyboard o apertura bloccata resti appesa per 120 s quando le notifiche sono spente, e che al contrario Gallery in primo piano via P-113 resti apribile a notifiche spente.
+4. **Ordine dei 5 passi di revoca in `AssistRevocationCoordinator` (`changeImageEditConsent`, `changeAppConsent`, `forgetApp`):** verificare che un fallimento di `salvaConsensi()`, `revokeNeed` o persistenza del consenso lasci sempre `revoking = 1` in Room senza nascondere l'eccezione principale della scelta (`ConsentNotSavedException` / `ConsentCleanupException` / `RevocationPartialException`).
+5. **Consenso foto in `AssistGateActivity`:** verificare che `photoConsentSummary()` non tocchi mai Room sul filo principale, che `onResume` / `onRequestPermissionsResult` gestiscano correttamente il rifiuto definitivo di `POST_NOTIFICATIONS` (senza loop di apertura impostazioni), e che i consensi non-foto non siano alterati (incluso il titolo su variante di prova).
+
+---
 
 ## Tappa 3 — l'ospite vero sul banco (20/12/2026)
 
