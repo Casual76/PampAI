@@ -84,21 +84,21 @@ class LavoroFotoTest {
     val lavoro = LavoroFoto(app) { "pampai.db" }
     repeat(2) { assertTrue(lavoro.enqueue(GALLERY, "op-1")) }
     assertTrue(lavoro.enqueue(KEYBOARD, "op-1"))
+    assertTrue(lavoro.enqueue(GALLERY, "op-2"))
     val manager = WorkManager.getInstance(app)
-    assertEquals("la stessa modifica e' un lavoro solo", 2, manager.getWorkInfosByTag(ModificaFotoWorker.TAG).get().size)
+    assertEquals("la stessa modifica e' un lavoro solo, due modifiche sono due", 3, manager.getWorkInfosByTag(ModificaFotoWorker.TAG).get().size)
     val uno = manager.getWorkInfosForUniqueWork(lavoro.nome(GALLERY, "op-1")).get().single()
     assertNotEquals(WorkInfo.State.CANCELLED, uno.state)
     val scritto = (manager as WorkManagerImpl).workDatabase.workSpecDao().getWorkSpec(uno.id.toString())!!
     assertTrue(scritto.expedited)
     assertEquals(OutOfQuotaPolicy.DROP_WORK_REQUEST, scritto.outOfQuotaPolicy)
-    assertEquals(mapOf("app" to GALLERY, "modifica" to "op-1", "impronta" to LavoroFoto.impronta("pampai.db", GALLERY, "op-1")), scritto.input.keyValueMap)
+    assertEquals(mapOf("app" to GALLERY, "modifica" to "op-1", "impronta" to IMPRONTA_UNO), scritto.input.keyValueMap)
     assertFalse("l'archivio non si legge", "pampai" in scritto.input.getString("impronta")!!)
     assertFalse("il nome non dice di chi e'", "gallery" in lavoro.nome(GALLERY, "op-1"))
     assertNotEquals("un archivio nuovo, un lavoro nuovo", lavoro.nome(GALLERY, "op-1"), LavoroFoto(app) { "pampai-2.db" }.nome(GALLERY, "op-1"))
   }
 
-  private fun dati(archivio: String = "pampai.db") =
-    mapOf("app" to GALLERY, "modifica" to "op-1", "impronta" to LavoroFoto.impronta(archivio, GALLERY, "op-1"))
+  private fun dati(impronta: String = IMPRONTA_UNO) = mapOf("app" to GALLERY, "modifica" to "op-1", "impronta" to impronta)
 
   private fun worker(dati: Map<String, String> = dati(), ospite: suspend () -> AiAssistImageEditHost?) =
     TestListenableWorkerBuilder<ModificaFotoWorker>(app).setInputData(workDataOf(*dati.toList().toTypedArray()))
@@ -129,15 +129,21 @@ class LavoroFotoTest {
     assertNull("muto", avviso.notification.sound)
   }
 
-  /** Dopo «Ricomincia con un archivio nuovo»: il lavoro chiesto con quello di prima non fa partire la modifica di adesso. */
+  /** Un lavoro chiesto con l'archivio di prima («Ricomincia con un archivio nuovo»), o per un'altra modifica, non fa partire questa. */
   @Test fun lavoroDiUnAltroArchivioNonParte() = runBlocking {
     val nuovo = mockk<AiAssistImageEditHost>()
     coEvery { nuovo.runWork(any(), any()) } returns AiAssistImageEditWorkResult.Success
-    for (vecchio in listOf(dati("pampai-2.db"), dati() - "impronta")) {
+    for (vecchio in listOf(dati(LavoroFoto.impronta("pampai-2.db", GALLERY, "op-1")), dati(IMPRONTA_DUE), dati() - "impronta")) {
       assertEquals(ListenableWorker.Result.failure(), worker(vecchio) { nuovo }.doWork())
     }
     coVerify(exactly = 0) { nuovo.runWork(any(), any()) }
     assertEquals(ListenableWorker.Result.success(), worker { nuovo }.doWork())
+  }
+
+  private companion object {
+    /** SHA-256 di `pampai.db|dev.pampa.mycloudgallery|op-1` e `…|op-2`, calcolati fuori da PampAI. */
+    const val IMPRONTA_UNO = "1ce17ed9ecbeed6c110a52e5a6fdef8606ebeb7f19ffd5ebe65ce6e28440a5b1"
+    const val IMPRONTA_DUE = "9f795fa71443d0f100d9bfa5a00daf196c3ec9ecff5a8d8d137a2c337552672f"
   }
 
   private fun porta(): FotoGate = Robolectric.buildContentProvider(FotoGate::class.java).create(ProviderInfo().apply {

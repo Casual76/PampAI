@@ -5,9 +5,11 @@ import android.util.Log
 import androidx.room.withTransaction
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditReceipt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditReceipts
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.db.ImageEditDao
 import dev.pampa.pampai.core.assistant.db.ImageEditReceiptEntity
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -49,6 +51,8 @@ import kotlinx.coroutines.withContext
  * **Chiuso finche' non si sa.** Il ponte legge [all] per i limiti e tratta un errore come una lista vuota. Quindi, prima
  * della prima [riconcilia], dopo una lettura fallita e dopo un conto non scritto, nessuna ricevuta nuova avanza e nessuna
  * modifica parte, finche' una [riconcilia] non riesce. Ci riprova da sola ogni domanda sullo stato ([tornaInPari]).
+ * Non basta: un'altra domanda puo' rimettere tutto in pari fra quella lettura persa e l'accettazione. Percio' i limiti al
+ * minuto e al giorno si ricontano **mentre si scrive `accepted`**, nella stessa transazione (P-129).
  */
 @Singleton
 class RicevuteFoto internal constructor(
@@ -112,6 +116,7 @@ class RicevuteFoto internal constructor(
         AiAssistImageEdit.StateAccepted -> {
           // Sopra una che c'e' gia' lancia l'inserimento.
           avanti(receipt.accepted && !revoca)
+          check(dao.haPosto(receipt)) { "limite delle modifiche raggiunto" }
           dao.insert(receipt.riga())
         }
         AiAssistImageEdit.StateScheduled -> {
@@ -143,6 +148,16 @@ class RicevuteFoto internal constructor(
         else -> throw IllegalArgumentException("stato della ricevuta sconosciuto")
       }
     }
+  }
+
+  /**
+   * C'e' ancora posto nei limiti dell'app? Le finestre e le ricevute sono quelle che conta il ponte, dall'ora della richiesta.
+   * Quando con la R40 (P-123) il ponte smettera' di contare nel giorno quelle fermate da noi, va cambiato anche qui.
+   */
+  private fun ImageEditDao.haPosto(nuova: AiAssistImageEditReceipt): Boolean {
+    val app = nuova.packageName
+    return acceptedAfter(app, nuova.atMillis - MINUTO) < LIMITI.perMinute &&
+      acceptedAfter(app, nuova.atMillis - GIORNO) < (policy(app)?.perDay ?: RegoleFoto.PER_GIORNO)
   }
 
   private fun avanti(permesso: Boolean) {
@@ -216,7 +231,15 @@ class RicevuteFoto internal constructor(
     const val CONSUMO = "IMAGE_EDIT"
     internal const val INTERROTTA = "interrotta"
     private const val MAI_PARTITA = "RECOVERED_NOT_DISPATCHED"
+    private const val MINUTO = 60_000L
+    private const val GIORNO = 86_400_000L
     private val CHIUSE = setOf(AiAssistImageEdit.StateDone, AiAssistImageEdit.StateFailed)
+
+    /** I limiti del ponte: gli stessi per l'ospite ([OspiteFoto]) e per chi scrive `accepted`. */
+    internal val LIMITI = AiAssistImageEditLimits()
+
+    /** Le chiusure che vogliono dire: l'app non la vuole piu', o non puo' piu' averla. Una scadenza o una caduta non lo dicono. */
+    internal val SCARTI = setOf(AiAssistError.Cancelled, AiAssistError.NotAuthorized, AiAssistError.ConsentRequired, AiAssistError.ResultGone)
 
     fun idTentativo(chiaveRicevuta: String): String = PREFISSO + chiaveRicevuta
   }
@@ -245,10 +268,7 @@ class RiconciliazioneFoto @Inject constructor(
   }
 }
 
-/** L'app non la vuole piu', o non puo' piu' averla. Una scadenza o un'interruzione non lo dicono. */
-private fun AiAssistImageEditReceipt.scartata() = released || outcome in SCARTI
-
-private val SCARTI = setOf(AiAssistError.Cancelled, AiAssistError.NotAuthorized, AiAssistError.ConsentRequired, AiAssistError.ResultGone)
+private fun AiAssistImageEditReceipt.scartata() = released || outcome in RicevuteFoto.SCARTI
 
 /** Pagata e chiusa prima di sapere dov'e' finita la foto: il ponte puo' ancora ritrovarla nell'indice (P-109). */
 private fun ImageEditReceiptEntity.recuperabile() = state == AiAssistImageEdit.StateFailed && accepted && spent && !released &&

@@ -1,5 +1,7 @@
 package dev.pampa.pampai.core.assistant.assist.foto
 
+import android.content.Context
+import android.content.ContextWrapper
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
@@ -34,10 +36,14 @@ import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import io.mockk.mockk
 import java.io.File
 import java.io.InputStream
+import java.util.Collections
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.abs
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -222,18 +228,19 @@ class OspiteFotoTest {
     permessi.revoke(KEYBOARD, "Gemini|$ALTRO")
     permessi.approve(KEYBOARD, "Gemini|$ALTRO")
     assertFalse(permessi.isApproved(KEYBOARD, "Gemini|$ALTRO"))
-    // Tolto mentre il ponte sta per confermarlo: nemmeno quello rinasce.
-    permessi.ricevuto(p.p.modelli.piano(KEYBOARD, "op-di-prova", "chiave-di-prova", false))
-    permessi.revoke(KEYBOARD)
-    permessi.approve(KEYBOARD, "Gemini|$ALTRO")
+    // Tolto fra il sì dell'utente e la conferma del ponte: nemmeno quello rinasce, e quella modifica va avanti.
+    val tolta = domanda(4)
+    p.foglio.allaChiusura = { permessi.revoke(KEYBOARD) }
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(tolta, KEYBOARD).risultato)
     assertEquals(emptyList<Any>(), salvati())
-    domanda(4)
+    domanda(5)
     assertTrue(p.rispondi(true))
     finche("sì salvato") { p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO") }
     assertFalse(p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$LITE"))
     assertFalse(p.ponte.approvals.isApproved(GALLERY, "Gemini|$ALTRO"))
     // Una revoca appena cominciata lo spegne gia', e un sì di prima non torna buono quando finisce.
-    finche("quarta finita") { p.ricevuta(p.foglio.domande.last().opId)!!.finished }
+    finche("quinta finita") { p.ricevuta(p.foglio.domande.last().opId)!!.finished }
     val regole = RegoleFoto { db }
     val revisione = regole.cominciaRevoca(KEYBOARD)
     fun approvatoCon(quale: Long): Boolean {
@@ -246,7 +253,7 @@ class OspiteFotoTest {
     assertTrue(approvatoCon(revisione))
   }
 
-  /** Il sì permanente resta solo se la modifica e' andata avanti con quel sì: nel dubbio si perde e si richiede. */
+  /** Il sì permanente resta solo se il ponte lo riceve, e solo per la modifica in cui e' stato dato: nel dubbio si richiede. */
   @Test fun siPermanenteSoloSeRicevuto() = kit.prova {
     val p = pronta()
     foto.gemini(ALTRO)
@@ -260,9 +267,20 @@ class OspiteFotoTest {
     assertTrue(p.rispondi(true))
     assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(alLimite, KEYBOARD).esito)
     assertEquals("scaduta", emptyList<String>(), salvati())
+    // Letto dal foglio, e il ponte scade prima di riceverlo. Una conferma che arriva dopo non e' la sua.
+    val persa = presa(KEYBOARD)
+    finche("seconda domanda") { p.foglio.domande.size == 2 }
+    assertTrue(p.foglio.domande.last().perSempre)
+    p.foglio.allaChiusura = { avanza(120_001) }
+    assertTrue(p.rispondi(true))
+    assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(persa, KEYBOARD).esito)
+    p.ponte.approvals.approve(KEYBOARD, "Gemini|$ALTRO")
+    assertEquals("scaduta dopo il sì", emptyList<String>(), salvati())
+    // Passati cinque minuti, o la raffica farebbe una domanda che non vale per sempre.
+    avanza(300_001)
     // L'utente tocca e PampAI muore prima che il ponte lo legga.
     presa(KEYBOARD)
-    finche("seconda domanda") { p.foglio.domande.size == 2 }
+    finche("terza domanda") { p.foglio.domande.size == 3 }
     assertTrue(p.rispondi(true))
     p.spegni()
     val nuova = accendi()
@@ -270,9 +288,26 @@ class OspiteFotoTest {
     assertEquals(0, invii)
     // Quindi la prossima volta si richiede.
     nuova.foglio.subito = null
-    presa(KEYBOARD)
+    val viva = presa(KEYBOARD)
     finche("si richiede") { nuova.foglio.domande.size == 1 }
     assertTrue(nuova.foglio.domande.single().perSempre)
+
+    // Due domande sullo stesso modello. Una riceve il sì e si annulla prima che il ponte lo sappia: l'altra non lo eredita.
+    val annullata = presa(KEYBOARD)
+    finche("due domande") { nuova.foglio.domande.size == 2 }
+    assertTrue(nuova.foglio.domande.last().perSempre)
+    nuova.foglio.allaChiusura = { annulla(annullata, KEYBOARD) }
+    assertTrue(nuova.rispondi(true))
+    finche("annullata") { nuova.ricevuta(annullata)!!.finished }
+    nuova.ponte.approvals.approve(KEYBOARD, "Gemini|$ALTRO")
+    assertEquals("annullata dopo il sì", emptyList<String>(), salvati())
+    assertTrue("l'altra aspetta ancora", stato(viva, KEYBOARD).inAttesa)
+    // Il suo sì vale da quando il ponte lo riceve, e resta anche se poi la modifica si ferma senza rete.
+    rete(collegata = false)
+    assertTrue(nuova.rispondi(true, quale = 0))
+    assertEquals(Triple(AiAssistError.Failed, AiAssistImageEdit.ReasonNotSent, nessunaSpesa), finita(viva, KEYBOARD).esito)
+    assertEquals(listOf(ALTRO), salvati())
+    assertEquals(0, invii)
   }
 
   @Test fun siDopo90Secondi() = kit.prova {
@@ -293,6 +328,7 @@ class OspiteFotoTest {
     finche("seconda domanda") { stato(tardi).inAttesa }
     avanza(120_001)
     assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(tardi).esito)
+    assertNull("un avviso rimasto non riapre il foglio", p.conferme.inAttesa(p.foglio.domande.last().gettone))
     assertFalse(p.rispondi(true))
     assertEquals(2, p.foglio.ritirate.size)
     assertEquals(1, invii)
@@ -483,11 +519,15 @@ class OspiteFotoTest {
     avanza(60_001)
     stato(op)
     via.countDown()
-    finche("copia nell'indice") { p.indice.all().isNotEmpty() }
+    // Letta in Room: l'indice non la mostrerebbe piu'.
+    finche("copia nell'indice") { db.assistResults().all().isNotEmpty() }
+    val indirizzo = db.assistResults().all().single().id
     assertNull(stato(op).toString(), stato(op).risultato)
     assertTrue("la spesa resta", stato(op).spesa)
     p.spegni()
     val nuova = accendi()
+    assertFalse(apre(nuova, indirizzo))
+    assertEquals(0, copie())
     assertNull("nemmeno dopo un riavvio", stato(op).risultato)
     assertTrue(nuova.ricevuta(op)!!.let { it.released && it.spent })
     assertEquals(1, invii)
@@ -519,24 +559,89 @@ class OspiteFotoTest {
     assertNull(stato(op).risultato)
   }
 
-  /** L'annullamento arriva a copia gia' pronta, e PampAI muore fra la ricevuta e il ritiro della copia (P-122). */
+  /**
+   * L'annullamento arriva a copia gia' pronta, e PampAI muore fra la ricevuta e il ritiro della copia (P-122). L'app ha gia'
+   * l'indirizzo, e il provider lo serve senza passare dallo stato.
+   */
   @Test fun annullataAlTraguardoNonTorna() = kit.prova {
     val p = pronta()
     val op = presa()
-    finita(op)
+    val indirizzo = finita(op).risultato!!
+    assertTrue(apre(p, indirizzo))
     p.p.ricevute.put(p.ricevuta(op)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Cancelled))
     p.spegni()
     val nuova = accendi()
+    assertFalse("l'indirizzo gia' dato", apre(nuova, indirizzo))
+    assertEquals("e il file se ne va", 0, copie())
     assertNull(stato(op).toString(), stato(op).risultato)
     assertTrue(nuova.ricevuta(op)!!.let { it.released && it.spent })
     // Una scadenza invece non la scarta.
     val altra = presa(KEYBOARD)
-    finita(altra, KEYBOARD)
+    val buono = finita(altra, KEYBOARD).risultato!!
     nuova.p.ricevute.put(nuova.ricevuta(altra)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Timeout))
     nuova.spegni()
-    accendi()
+    val ultima = accendi()
+    assertTrue(apre(ultima, buono, KEYBOARD))
     assertNotNull(stato(altra, KEYBOARD).risultato)
     assertEquals(2, invii)
+  }
+
+  /** Se al riavvio le ricevute non si leggono, chi ha scartato cosa non si sa: nessun indirizzo si apre e nessun file si perde. */
+  @Test fun ricevuteIlleggibiliCopieChiuseMaSalve() = kit.prova {
+    val p = pronta()
+    val buona = finita(presa()).risultato!!
+    val op = presa(KEYBOARD)
+    val scartata = finita(op, KEYBOARD).risultato!!
+    p.p.ricevute.put(p.ricevuta(op)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Cancelled))
+    p.spegni()
+    foto.sql("ALTER TABLE assist_image_edit_receipts RENAME TO nascosta")
+    val cieca = accendi(conti = {})
+    assertNull("le foto non si offrono", cieca.hosting.photos)
+    assertEquals(false to false, apre(cieca, buona) to apre(cieca, scartata, KEYBOARD))
+    cieca.registro.sweep()
+    assertEquals("pagate: i file restano", 2, copie())
+    cieca.spegni()
+    foto.sql("ALTER TABLE nascosta RENAME TO assist_image_edit_receipts")
+    val nuova = accendi()
+    assertEquals(true to false, apre(nuova, buona) to apre(nuova, scartata, KEYBOARD))
+    assertEquals(1, copie())
+    assertEquals(2, invii)
+  }
+
+  /**
+   * La foto e' pronta fra l'inizio della revoca e il no salvato dall'ospite. Non entra nell'indice, quindi il ponte non da'
+   * l'indirizzo: chiude pagata e senza posto. Niente riparte, e un sì nuovo non la riporta.
+   */
+  @Test fun consegnaDuranteLaRevocaNonEsce() = kit.prova {
+    val codec = Intreccio()
+    val p = pronta(codec)
+    val regole = RegoleFoto { db }
+    var revisione = 0L
+    foto.geminiRisponde { codec.allaLettura = { revisione = regole.cominciaRevoca(GALLERY) } }
+    val ascolto = OspiteKit.Ascolto()
+    val op = AiAssistImageEdit.newOpId()
+    assertNull(modifica(op, ritorno = ascolto).rifiuto())
+    finche("fine") { p.esiti.isNotEmpty() }
+    assertEquals("il no non e' ancora salvo", AiAssistConsentState.Allowed, p.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
+    assertFalse("nessun indirizzo all'app", "done" in ascolto.tipi())
+    val chiusa = Triple(AiAssistError.NoSpace, null, true)
+    assertEquals(chiusa, stato(op).esito)
+    assertTrue(p.ricevuta(op)!!.let { it.released && it.spent })
+    assertEquals("true", modifica(op)["duplicate"].toString())
+    assertEquals(AiAssistImageEditWorkResult.Failure, p.ponte.runWork(GALLERY, op))
+
+    p.host.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied)
+    assertTrue(regole.finisciRevoca(GALLERY, revisione))
+    assertEquals(0, copie())
+    consenti(p, GALLERY)
+    assertNull(stato(op).risultato)
+    p.spegni()
+    accendi()
+    assertNull(stato(op).risultato)
+    assertEquals(chiusa, stato(op).esito)
+    assertEquals(listOf(1, 1), listOf(invii, foto.consumi().size))
+    foto.geminiRisponde()
+    assertNotNull("una modifica nuova invece parte", finita(presa()).risultato)
   }
 
   /** Scaduta e mai ritrovata: se l'app la scarta, resta scartata anche dopo un riavvio. */
@@ -636,7 +741,7 @@ class OspiteFotoTest {
     rifiutaPrimaDellaFoto(p, AiAssistError.ImageNoModel, ModelliFoto.MOTIVO_FATTURAZIONE)
   }
 
-  /** I limiti delle app si contano dalle ricevute: se non si leggono, niente passa come se fosse la prima. */
+  /** I limiti delle app si contano dalle ricevute: se non si leggono, niente passa come se fosse la prima (P-129). */
   @Test fun letturaPersaNonSuperaILimiti() = kit.prova {
     val p = pronta()
     p.p.senzaElenco = true
@@ -648,6 +753,23 @@ class OspiteFotoTest {
     RegoleFoto { db }.cambiaPerGiorno(GALLERY, 1)
     assertEquals(AiAssistError.LimitReached, modifica(AiAssistImageEdit.newOpId()).rifiuto())
     assertEquals(1, invii)
+
+    // Il ponte perde la lettura e conta zero; prima che accetti, un'altra domanda rimette in pari i conti. Passato un minuto
+    // l'ospite non ricorda piu' nemmeno la prima: restano solo le ricevute.
+    avanza(60_001)
+    val aperte = sorgenti.aperte.size
+    p.p.senzaElenco = true
+    p.p.dopoElencoPerso = { p.p.senzaElenco = false; runBlocking { p.p.riconcilia() } }
+    assertEquals(AiAssistError.Failed, modifica(AiAssistImageEdit.newOpId()).rifiuto())
+    assertNull("la corsa c'e' stata", p.p.dopoElencoPerso)
+    assertTrue("e i conti erano in pari", p.p.ricevute.inPari)
+    assertEquals(listOf(aperte, 1, 1), listOf(sorgenti.aperte.size, p.p.ricevute.all().size, invii))
+    // Con un posto in piu' la stessa corsa passa.
+    RegoleFoto { db }.cambiaPerGiorno(GALLERY, 2)
+    p.p.senzaElenco = true
+    p.p.dopoElencoPerso = { p.p.senzaElenco = false; runBlocking { p.p.riconcilia() } }
+    assertNotNull(finita(presa()).risultato)
+    assertNull(p.p.dopoElencoPerso)
   }
 
   // ── i no all'ultimo momento, senza spesa ───────────────────────────────────────────────────────────────────
@@ -778,19 +900,35 @@ class OspiteFotoTest {
   @Test fun senzaReteNessunaModificaParte() = kit.prova {
     val p = pronta()
     p.p.tetto.setDailyRequestCap(1)
-    p.inRete = false
-    for (app in listOf(GALLERY, KEYBOARD)) {
+    for ((app, collegata) in listOf(GALLERY to false, KEYBOARD to false, GALLERY to true, KEYBOARD to true)) {
+      // Collegata vuol dire: a un Wi-Fi che non porta a Internet.
+      rete(collegata, arriva = false)
       val op = presa(app)
-      assertEquals(Triple(AiAssistError.Failed, AiAssistImageEdit.ReasonNotSent, nessunaSpesa), finita(op, app).esito)
+      assertEquals("$app $collegata", Triple(AiAssistError.Failed, AiAssistImageEdit.ReasonNotSent, nessunaSpesa), finita(op, app).esito)
       p.ricevuta(op)!!.let { assertEquals(AiAssistImageEdit.StateFailed to false, it.state to it.spent) }
       assertNull(db.imageEdits().receipt(p.ricevuta(op)!!.key)!!.dispatchAtMillis)
       assertNull(posti(p, op))
     }
     assertTrue(foto.consumi().isEmpty())
     // Il posto del giorno e' ancora li'.
-    p.inRete = true
+    rete()
     assertNotNull(finita(presa()).risultato)
     assertEquals(1, invii)
+  }
+
+  /** Il controllo vero di Android, e accanto quello della trascrizione, che resta com'era. */
+  @Test fun soloUnaReteCheArrivaAInternet() = kit.prova {
+    fun fotoETrascrizione(c: Context = context) = OspiteFoto.arrivaAInternet(c) to TranscribeWiring.online(c)
+    rete()
+    assertEquals(true to true, fotoETrascrizione())
+    rete(arriva = false)
+    assertEquals("Wi-Fi senza Internet", false to true, fotoETrascrizione())
+    rete(collegata = false)
+    assertEquals("nessuna rete", false to false, fotoETrascrizione())
+    val guasto = object : ContextWrapper(context) {
+      override fun getSystemService(name: String): Any = throw SecurityException("guasto finto")
+    }
+    assertEquals("Android non risponde", false to true, fotoETrascrizione(guasto))
   }
 
   /**
@@ -811,13 +949,13 @@ class OspiteFotoTest {
     assertEquals(0, invii)
   }
 
-  @Ignore("P-123, R40: il ponte conta nel tetto del giorno dell'app anche le modifiche prese e chiuse senza spesa. Da accendere con la R40.")
+  @Ignore("P-123, R40: il ponte conta nel tetto del giorno dell'app anche le modifiche fermate da noi senza spesa. Da accendere con la R40, cambiando anche il conto di RicevuteFoto.")
   @Test fun senzaReteIlPostoDellAppResta() = kit.prova {
-    val p = pronta()
+    pronta()
     RegoleFoto { db }.cambiaPerGiorno(GALLERY, 1)
-    p.inRete = false
+    rete(collegata = false)
     assertFalse(finita(presa()).spesa)
-    p.inRete = true
+    rete()
     assertNull("niente e' partito: il posto dell'app c'e' ancora", modifica(AiAssistImageEdit.newOpId()).rifiuto())
   }
 
@@ -1129,9 +1267,9 @@ class OspiteFotoTest {
   @Test fun revocaIncompletaAlRiavvio() = kit.prova {
     val p = pronta()
     val op = presa()
-    finita(op)
+    val indirizzo = finita(op).risultato!!
     val tastiera = presa(KEYBOARD)
-    finita(tastiera, KEYBOARD)
+    val suo = finita(tastiera, KEYBOARD).risultato!!
     db.modelApprovals().upsert(AssistModelApprovalEntity(GALLERY, "foto/gemini", LITE, 1))
     // «Nega» sulle foto della galleria: PampAI muore appena cominciato, e al riavvio l'indice delle copie non si legge.
     val regole = RegoleFoto { db }
@@ -1144,6 +1282,7 @@ class OspiteFotoTest {
     // Anche con un sì nuovo e l'indice tornato leggibile: prima si finisce di ritirare.
     foto.sql("ALTER TABLE nascosta RENAME TO assist_results")
     monca.registro.sweep()
+    assertEquals("l'indirizzo gia' dato", false to true, apre(monca, indirizzo) to apre(monca, suo, KEYBOARD))
     monca.host.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Allowed)
     assertNull(stato(op).risultato)
     assertEquals(AiAssistError.NotReady, modifica(AiAssistImageEdit.newOpId()).rifiuto())
@@ -1151,6 +1290,7 @@ class OspiteFotoTest {
 
     monca.spegni()
     val nuova = accendi()
+    assertFalse(apre(nuova, indirizzo))
     assertEquals(emptyList<String>(), regole.revocheDaFinire())
     assertEquals(AiAssistConsentState.Denied, nuova.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
     assertEquals(AiAssistConsentState.Allowed, nuova.host.needConsent(GALLERY, AiAssistError.NeedsApp))
@@ -1254,5 +1394,30 @@ class OspiteFotoTest {
     finche("secondo rinnovo") { p.rinnovi.size == 2 }
     assertEquals("una data nel futuro si forza", ProviderId.OPENROUTER to true, p.rinnovi.last())
     assertEquals(0, invii)
+  }
+
+  /** Uno alla volta, anche a pausa finita o per un altro servizio, e uno solo se due domande arrivano insieme. */
+  @Test fun rinnoviInsiemeUnoSolo() {
+    val fatti = Collections.synchronizedList(mutableListOf<ProviderId>())
+    val risposta = CompletableDeferred<Unit>()
+    var ora = 0L
+    var nelMezzo: (() -> Unit)? = null
+    val rinnovo = RinnovoFoto(CoroutineScope(Dispatchers.Unconfined), { nelMezzo?.let { nelMezzo = null; it() }; ora }) { servizio, _ ->
+      fatti += servizio
+      risposta.await()
+    }
+    fun chiedi(servizio: ProviderId) = rinnovo.chiedi(RinnovoCatalogo(servizio, false))
+    chiedi(ProviderId.GEMINI)
+    ora += RinnovoFoto.PAUSA
+    chiedi(ProviderId.GEMINI)
+    chiedi(ProviderId.OPENROUTER)
+    assertEquals("il primo non ha ancora finito", listOf(ProviderId.GEMINI), fatti.toList())
+    risposta.complete(Unit)
+    // La seconda domanda arriva mentre la prima sta ancora guardando l'ora.
+    val insieme = thread(start = false) { chiedi(ProviderId.OPENROUTER) }
+    nelMezzo = { insieme.start(); insieme.join(300) }
+    chiedi(ProviderId.OPENROUTER)
+    insieme.join()
+    assertEquals(listOf(ProviderId.GEMINI, ProviderId.OPENROUTER), fatti.toList())
   }
 }

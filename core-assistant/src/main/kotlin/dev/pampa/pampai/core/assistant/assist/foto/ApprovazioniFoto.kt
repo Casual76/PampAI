@@ -4,24 +4,26 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditApprovals
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * F12.pampai.27a · I sì della tastiera ai modelli dal prezzo ignoto (H4), per app, servizio e modello. Stanno in
  * `assist_model_approvals` accanto a quelli di Notes, col servizio scritto `foto/<servizio>`, e valgono solo con la revisione
  * del consenso che avevano: una revoca li spegne anche se la pulizia non e' ancora passata.
  *
- * **Un sì si scrive solo quando il ponte dice di averlo ricevuto** ([approve]): la modifica e' andata avanti con quello. Se
- * l'attesa scade mentre l'utente tocca, o PampAI muore li', non resta niente e si richiede. Il ponte non dice di quale
- * modifica parla: vale l'ultimo sì letto in un foglio ([ricevuto]), una volta sola e con la revisione che aveva. Cosi' un sì
- * revocato nel mezzo non rinasce.
+ * **Un sì vale da quando il ponte dice di averlo ricevuto** ([approve]), e allora resta anche se poi la modifica si ferma per
+ * la rete o per altro: la persona ha detto sì a quel modello. Se l'attesa scade mentre l'utente tocca, o PampAI muore li', non
+ * resta niente e si richiede. Il ponte non dice di quale modifica parla (P-128, R40): vale il sì letto nel foglio di una
+ * modifica **ancora viva** ([PianiFoto.siPerSempre]), una volta sola e con la revisione che aveva.
  */
-internal class ApprovazioniFoto(private val ricevute: RicevuteFoto, private val db: () -> PampaiDatabase) : AiAssistImageEditApprovals {
+internal class ApprovazioniFoto(
+  private val ricevute: RicevuteFoto,
+  private val piani: PianiFoto,
+  private val db: () -> PampaiDatabase,
+) : AiAssistImageEditApprovals {
   private val regole = RegoleFoto(db)
-  private val ricevuti = ConcurrentHashMap<Pair<String, String>, PianoFoto>()
 
-  /** L'utente ha consentito nel foglio di [piano]. Non e' ancora scritto: lo conferma il ponte con [approve]. */
-  fun ricevuto(piano: PianoFoto) { ricevuti[piano.app to "${piano.scelta.servizio.label}|${piano.scelta.modello}"] = piano }
+  /** Prendere un sì e scriverlo e' un passo solo: una revoca viene o prima, e non c'e' piu' niente da scrivere, o dopo, e lo toglie. */
+  private val turno = Any()
 
   override fun isApproved(packageName: String, modelKey: String): Boolean = ricevute.sulDisco {
     val (servizio, modello) = leggi(modelKey) ?: return@sulDisco false
@@ -30,14 +32,17 @@ internal class ApprovazioniFoto(private val ricevute: RicevuteFoto, private val 
   }
 
   override fun approve(packageName: String, modelKey: String) {
-    ricevuti.remove(packageName to modelKey)?.let(::salva)
+    synchronized(turno) { piani.prendiSi(packageName, modelKey)?.let(::salva) }
   }
 
-  override fun revoke(packageName: String, modelKey: String?) = ricevute.sulDisco {
-    ricevuti.keys.removeAll { it.first == packageName && (modelKey == null || it.second == modelKey) }
-    if (modelKey == null) db().imageEdits().clearPhotoApprovals(packageName)
-    else leggi(modelKey)?.let { (servizio, modello) -> db().imageEdits().clearPhotoApproval(packageName, servizio, modello) }
-    Unit
+  override fun revoke(packageName: String, modelKey: String?) {
+    synchronized(turno) {
+      piani.dimenticaSi(packageName, modelKey)
+      ricevute.sulDisco {
+        if (modelKey == null) db().imageEdits().clearPhotoApprovals(packageName)
+        else leggi(modelKey)?.let { (servizio, modello) -> db().imageEdits().clearPhotoApproval(packageName, servizio, modello) }
+      }
+    }
   }
 
   /** Se il consenso e' cambiato da quando la modifica e' stata presa non si salva niente. */

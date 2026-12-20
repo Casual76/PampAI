@@ -43,7 +43,7 @@ interface PresentatoreFoto {
  * scadenza, revoca, annullamento e chiusura di PampAI tolgono l'attesa, e una risposta dopo non trova piu' niente. Quanto
  * si aspetta lo decide il ponte (120 secondi), che annulla [chiedi].
  */
-class ConfermeFoto internal constructor(private val presentatore: PresentatoreFoto, private val approvazioni: ApprovazioniFoto) {
+class ConfermeFoto internal constructor(private val presentatore: PresentatoreFoto, private val piani: PianiFoto) {
   private class Attesa(val domanda: DomandaFoto) {
     val risposta = CompletableDeferred<Boolean>()
   }
@@ -64,7 +64,7 @@ class ConfermeFoto internal constructor(private val presentatore: PresentatoreFo
     attese[attesa.domanda.gettone] = attesa
     try {
       val si = presentatore.raggiungibile() && presentatore.mostra(attesa.domanda) && attesa.risposta.await()
-      if (si && attesa.domanda.perSempre) approvazioni.ricevuto(piano)
+      if (si && attesa.domanda.perSempre) piani.siPerSempre(piano)
       return si
     } finally {
       attese.remove(attesa.domanda.gettone)

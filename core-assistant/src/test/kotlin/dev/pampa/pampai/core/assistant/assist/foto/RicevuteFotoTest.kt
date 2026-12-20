@@ -5,7 +5,11 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditLimits
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditReceipt
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResult
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRecord
+import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiResultIndex
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
@@ -13,7 +17,11 @@ import dev.pampa.pampai.core.assistant.durable.AttemptReservation
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.durable.ObservedSettlement
 import dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -49,7 +57,11 @@ class RicevuteFotoTest {
   private suspend fun inPari() = ricevute.riconcilia(ledger) { false }
   private suspend fun <T> io(block: () -> T): T = withContext(Dispatchers.IO) { block() }
 
-  private fun presa(op: String, app: String = GALLERIA, at: Long = 1_000) =
+  /** L'ora di una modifica, sempre la stessa per lo stesso id. A piu' di un minuto l'una dall'altra: qui i limiti non c'entrano. */
+  private val ore = mutableMapOf<String, Long>()
+  private fun oraDi(op: String, app: String): Long = synchronized(ore) { ore.getOrPut("$app $op") { 1_000L + 61_000L * ore.size } }
+
+  private fun presa(op: String, app: String = GALLERIA, at: Long = oraDi(op, app)) =
     AiAssistImageEditReceipt("impronta-$app-$op", app, op, at, AiAssistImageEdit.StateAccepted)
   private fun AiAssistImageEditReceipt.chiesta() = copy(state = AiAssistImageEdit.StateScheduled)
   private fun AiAssistImageEditReceipt.inModifica() =
@@ -89,9 +101,9 @@ class RicevuteFotoTest {
     assertEquals(2_500L, io { db.imageEdits().receipt(r.key) }?.dispatchAtMillis)
 
     // Il termine: se ne vanno solo le concluse col conto chiuso.
-    val viva = presa("op-2")
+    val viva = presa("op-2", at = 1_000)
     finoA(viva, AiAssistImageEdit.StateEditing)
-    val conto = presa("op-3")
+    val conto = presa("op-3", at = 1_000)
     finoA(conto, AiAssistImageEdit.StateEditing)
     prenota(conto)
     ricevute.put(conto.fallita(AiAssistError.Interrupted))
@@ -216,11 +228,14 @@ class RicevuteFotoTest {
     ricevute.put(c.finita())
     assertEquals(c, ricevute.get(c.key))
 
-    // Finita mentre l'app si revoca: chiusa, pagata, non piu' consegnabile.
+    // Finita mentre l'app si revoca: chiusa, pagata, non piu' consegnabile, e lo resta a revoca finita.
     val d = presa("op-4")
     finoA(d, AiAssistImageEdit.StateEditing)
-    io { regole.cominciaRevoca(GALLERIA) }
+    val revisione = io { regole.cominciaRevoca(GALLERIA) }
     ricevute.put(d.finita())
+    assertEquals(d.finita().copy(released = true), ricevute.get(d.key))
+    ricevute.put(c.fallita())
+    assertTrue(io { regole.finisciRevoca(GALLERIA, revisione) })
     assertEquals(d.finita().copy(released = true), ricevute.get(d.key))
 
     // Un errore vero di scrittura non si tace mai, neanche per un esito.
@@ -397,11 +412,14 @@ class RicevuteFotoTest {
     val finita = inVolo("finita").also { ricevute.put(it.finita()) }
     val altrui = inVolo("altrui", TASTIERA).also { ricevute.put(it.inRitardo()) }
     val durante = inVolo("durante")
+    val arrivata = inVolo("arrivata")
     val revisione = io { regole.cominciaRevoca(GALLERIA) }
-    // Chiusa mentre la revoca dura, senza che il ponte dica che e' rilasciata.
+    // Chiuse mentre la revoca dura, senza che il ponte dica che sono rilasciate.
     ricevute.put(durante.inModifica().fallita(AiAssistError.Interrupted))
+    ricevute.put(arrivata.finita())
     assertTrue(io { regole.finisciRevoca(GALLERIA, revisione) })
-    for (r in listOf(scaduta, interrotta, finita, durante)) {
+    ricevute.get(arrivata.key)!!.let { assertEquals("arrivata", listOf(AiAssistImageEdit.StateDone, true, true), listOf(it.state, it.released, it.spent)) }
+    for (r in listOf(scaduta, interrotta, finita, durante, arrivata)) {
       ricevute.put(r.finita())
       ricevute.get(r.key)!!.let { assertEquals(r.opId, true to true, it.released to it.spent) }
     }
@@ -409,6 +427,122 @@ class RicevuteFotoTest {
     // Le altre app non c'entrano.
     ricevute.put(altrui.finita())
     ricevute.get(altrui.key)!!.let { assertEquals(AiAssistImageEdit.StateDone to false, it.state to it.released) }
+  }
+
+  /** P-129: i limiti si ricontano mentre si accetta, con le finestre del ponte: un minuto e un giorno, estremo escluso. */
+  @Test fun limitiContatiConLAccettazione() = runBlocking {
+    inPari()
+    val limiti = AiAssistImageEditLimits()
+    val t = 10_000_000_000L
+    var quante = 0
+    fun entra(at: Long, app: String = GALLERIA) = runCatching { ricevute.put(presa("numero-${quante++}", app, at)) }.isSuccess
+    // Annullata prima di arrivare: non e' mai stata presa.
+    ricevute.put(presa("mai-presa", at = t).copy(accepted = false).fallita())
+    repeat(limiti.perMinute) { assertTrue("numero $it", entra(t)) }
+    assertFalse("una di troppo nel minuto", entra(t))
+    assertTrue("un'altra app ha i suoi", entra(t, TASTIERA))
+    assertFalse(entra(t + 59_999))
+    assertTrue(entra(t + 60_000))
+
+    io { regole.cambiaPerGiorno(GALLERIA, limiti.perMinute + 2) }
+    assertTrue(entra(t + 200_000))
+    assertFalse("una di troppo nel giorno", entra(t + 400_000))
+    ricevute.put(ricevute.all().first { it.accepted && it.packageName == GALLERIA }.fallita())
+    assertFalse("una chiusa conta lo stesso", entra(t + 400_000))
+    assertFalse(entra(t + 86_399_999))
+    assertTrue("passato il giorno delle prime", entra(t + 86_400_000))
+
+    // Due insieme per l'ultimo posto: una sola.
+    val dopo = t + 10 * 86_400_000L
+    repeat(10) { giro ->
+      io { regole.cambiaPerGiorno(GALLERIA, giro + 1) }
+      val via = CyclicBarrier(2)
+      val entrate = List(2) { n ->
+        val r = presa("coppia-$giro-$n", at = dopo + 61_000L * giro)
+        async(Dispatchers.IO) { via.await(); runCatching { ricevute.put(r) }.isSuccess }
+      }.awaitAll()
+      assertEquals("giro $giro", 1, entrate.count { it })
+    }
+  }
+
+  /** L'indice non riprende le foto che nessuno deve piu' leggere. Tutto il resto resta, trascrizioni comprese. */
+  @Test fun indiceSenzaLeFotoScartate() = runBlocking {
+    inPari()
+    val indice = PampaiResultIndex({ db })
+    fun voce(op: String, app: String = GALLERIA, tipo: String = AiAssistResult.KindEdit) = AiAssistResultRecord(id = "$tipo $op", packageName = app,
+      uid = 1, kind = tipo, mime = "finto", file = "$tipo/$op", bytes = 1, sha256 = "00", mode = "ttl", createdAtMillis = 1, expiresAtMillis = 9, opId = op)
+    fun inVolo(op: String, app: String = GALLERIA) = presa(op, app).also { finoA(it, AiAssistImageEdit.StateEditing) }
+    inVolo("rilasciata").let { ricevute.put(it.finita()); ricevute.put(it.finita().copy(released = true)) }
+    // Annullata fra la copia nell'indice e la ricevuta finale: chiusa, ma nessuno l'ha segnata rilasciata.
+    inVolo("annullata").let { ricevute.put(it.inModifica().fallita()) }
+    inVolo("scaduta").let { ricevute.put(it.inModifica().fallita(AiAssistError.Timeout).copy(reason = AiAssistImageEdit.ReasonDeliveryTimeout)) }
+    inVolo("finita").let { ricevute.put(it.finita()) }
+    inVolo("in-revoca", TASTIERA)
+    val via = listOf(voce("rilasciata"), voce("annullata"), voce("in-revoca", TASTIERA))
+    val resta = listOf(voce("scaduta"), voce("finita"), voce("senza-ricevuta"),
+      voce("rilasciata", tipo = AiAssistResult.KindTranscript), voce("in-revoca", TASTIERA, AiAssistResult.KindTranscript))
+    io { (via + resta).forEach(indice::put); regole.cominciaRevoca(TASTIERA) }
+    suspend fun lette() = io { indice.all() }.associateBy { it.id }
+
+    // Ricevute illeggibili: non si toglie niente, e le foto tornano col permesso scaduto. Le trascrizioni no.
+    sql("ALTER TABLE assist_image_edit_receipts RENAME TO nascosta")
+    assertEquals((via + resta).associateBy({ it.id }) { if (it.kind == AiAssistResult.KindEdit) it.copy(grantUntilMillis = 0) else it }, lette())
+    sql("ALTER TABLE nascosta RENAME TO assist_image_edit_receipts")
+    assertEquals(resta.associateBy { it.id }, lette())
+    assertEquals("tolte davvero", resta.map { it.id }.toSet(), io { db.assistResults().all() }.map { it.id }.toSet())
+
+    // Di un'app in revoca non entrano foto nuove. Le trascrizioni e le altre app non c'entrano.
+    assertEquals("app in revoca", io { runCatching { indice.put(voce("nuova", TASTIERA)) } }.exceptionOrNull()?.message)
+    io { indice.put(voce("nuova", TASTIERA, AiAssistResult.KindTranscript)); indice.put(voce("nuova")) }
+    assertEquals(resta.map { it.id }.toSet() + setOf("transcript nuova", "edit nuova"), lette().keys)
+  }
+
+  /** Un sì permanente e' di una modifica sola: chiusa quella non lo scrive nessun'altra, e una revoca nel mezzo vince sempre. */
+  @Test fun siPermanenteLegatoAllaSuaModifica() = runBlocking {
+    FotoKit().use { kit ->
+      kit.gemini(FotoKit.ALTRO)
+      val p = kit.Processo().also { it.riconcilia() }
+      val piani = PianiFoto(p.ricevute, p.modelli)
+      val nelMezzo = AtomicReference<(() -> Unit)?>(null)
+      val permessi = ApprovazioniFoto(p.ricevute, piani) { nelMezzo.getAndSet(null)?.invoke(); kit.db }
+      val modello = "Gemini|${FotoKit.ALTRO}"
+      fun salvati() = kit.db.modelApprovals().all().map { it.packageName to it.model }
+      fun viva(op: String): PianoFoto { piani.put(presa(op, TASTIERA)); return piani.vivo(TASTIERA, op)!! }
+      io {
+        val a = viva("a")
+        val b = viva("b")
+        piani.siPerSempre(b)
+        piani.put(presa("b", TASTIERA).fallita(AiAssistError.Timeout))
+        permessi.approve(TASTIERA, modello)
+        assertEquals("il sì di una modifica chiusa", emptyList<Any>(), salvati())
+        piani.siPerSempre(b)
+        permessi.approve(TASTIERA, modello)
+        assertEquals("letto quando era gia' chiusa", emptyList<Any>(), salvati())
+
+        piani.siPerSempre(a)
+        permessi.approve(GALLERIA, modello)
+        permessi.approve(TASTIERA, "Gemini|altro-finto")
+        assertEquals("un'altra app, un altro modello", emptyList<Any>(), salvati())
+        permessi.approve(TASTIERA, modello)
+        assertEquals(listOf(TASTIERA to FotoKit.ALTRO), salvati())
+        permessi.revoke(TASTIERA, modello)
+        permessi.approve(TASTIERA, modello)
+        assertEquals("vale una volta", emptyList<Any>(), salvati())
+
+        // L'utente toglie quel sì mentre lo si sta scrivendo.
+        piani.siPerSempre(a)
+        val preso = CountDownLatch(1)
+        val scrivi = CountDownLatch(1)
+        nelMezzo.set { preso.countDown(); scrivi.await(30, TimeUnit.SECONDS) }
+        val conferma = thread { permessi.approve(TASTIERA, modello) }
+        assertTrue(preso.await(30, TimeUnit.SECONDS))
+        val revoca = thread { permessi.revoke(TASTIERA, modello) }
+        revoca.join(500)
+        scrivi.countDown()
+        listOf(conferma, revoca).forEach { it.join() }
+        assertEquals("tolto nel mezzo", emptyList<Any>(), salvati())
+      }
+    }
   }
 
   /** Il piano di una modifica vive quanto la sua ricevuta, e uno solo alla volta. */

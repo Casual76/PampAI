@@ -107,6 +107,20 @@ interface ImageEditDao {
   @Query("UPDATE assist_image_edit_receipts SET released = 1 WHERE packageName = :packageName AND state IN ('done', 'failed')")
   fun releaseConcluded(packageName: String)
 
+  /**
+   * Toglie dall'indice dei risultati le foto che nessuno deve piu' leggere: la ricevuta e' rilasciata o chiusa con uno
+   * [scarti], o l'app si sta revocando. Una foto senza ricevuta resta.
+   */
+  @Query("""DELETE FROM assist_results WHERE kind = 'edit' AND (
+    packageName IN (SELECT p.packageName FROM assist_image_edit_policy p WHERE p.revoking = 1)
+    OR EXISTS (SELECT 1 FROM assist_image_edit_receipts r WHERE r.packageName = assist_results.packageName AND r.opId = assist_results.opId
+      AND (r.released = 1 OR (r.state = 'failed' AND r.outcome IN (:scarti)))))""")
+  fun deleteDiscardedResults(scarti: Collection<String>)
+
+  /** Le modifiche di un'app accettate dopo [millis], comunque siano finite: quello che il ponte conta per i suoi limiti. */
+  @Query("SELECT COUNT(*) FROM assist_image_edit_receipts WHERE packageName = :packageName AND accepted = 1 AND atMillis > :millis")
+  fun acceptedAfter(packageName: String, millis: Long): Int
+
   @Query("SELECT COUNT(*) FROM assist_image_edit_receipts WHERE packageName = :packageName AND state NOT IN ('done', 'failed')")
   fun liveReceipts(packageName: String): Int
 

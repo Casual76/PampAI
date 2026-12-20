@@ -17,12 +17,10 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResult
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultIndex
 import dev.antigravity.fluidengine.ai.bridge.assist.DirectoryAiAssistImageTemps
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.antigravity.fluidengine.net.EngineNetwork
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
-import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -90,7 +88,7 @@ internal object OspiteFoto {
     indice: AiAssistResultIndex,
     presentatore: PresentatoreFoto,
     rinnova: suspend (servizio: ProviderId, forza: Boolean) -> Unit,
-    inRete: () -> Boolean = { TranscribeWiring.online(context) },
+    inRete: () -> Boolean = { arrivaAInternet(context) },
     reader: AiAssistFileReader = AiAssistContentFileReader(context),
     archivio: () -> String = { db().openHelper.databaseName.orEmpty() },
     work: AiAssistImageEditWork = LavoroFoto(context, archivio),
@@ -105,8 +103,7 @@ internal object OspiteFoto {
     check(ricevute.inPari) { "ricevute delle foto non riconciliate" }
     val piani = PianiFoto(ricevute, modelli)
     val regole = RegoleFoto(db)
-    val approvazioni = ApprovazioniFoto(ricevute, db)
-    val conferme = ConfermeFoto(presentatore, approvazioni)
+    val conferme = ConfermeFoto(presentatore, piani)
     val rinnovo = RinnovoFoto(scope, clock, rinnova)
     val host = AiAssistImageEditHost(
       editor = ModificaFotoPampai(modelli, invio, piani, conferme, regole, inRete, rinnovo::chiedi),
@@ -115,14 +112,25 @@ internal object OspiteFoto {
       receipts = piani,
       work = work,
       codec = codec,
+      limits = RicevuteFoto.LIMITI,
       scope = scope,
       clock = clock,
       wallClock = wallClock,
       io = io,
-      approvals = approvazioni,
+      approvals = ApprovazioniFoto(ricevute, piani, db),
     )
     val consensi = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
     return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = { salvati(consensi) })
+  }
+
+  /**
+   * Adesso si arriva davvero a Internet? Una rete che non ci porta, un portale da confermare e un errore valgono no: meglio
+   * «non e' partito niente» di «forse hai speso». La trascrizione ha la sua regola e non cambia.
+   */
+  internal fun arrivaAInternet(context: Context): Boolean = try {
+    EngineNetwork.current(context).online
+  } catch (_: Exception) {
+    false
   }
 
   /** Vero se i consensi sono arrivati sul disco. L'estensione di KTX scrive allo stesso modo ma non lo dice. */
@@ -140,12 +148,16 @@ internal class RinnovoFoto(
   private val clock: () -> Long,
   private val rinnova: suspend (ProviderId, Boolean) -> Unit,
 ) {
-  private val inCorso = AtomicBoolean()
-  private val dopo = ConcurrentHashMap<ProviderId, Long>()
+  private var inCorso = false
+  private val dopo = HashMap<ProviderId, Long>()
 
   fun chiedi(rinnovo: RinnovoCatalogo) {
-    if (clock() < (dopo[rinnovo.servizio] ?: Long.MIN_VALUE) || !inCorso.compareAndSet(false, true)) return
-    dopo[rinnovo.servizio] = clock() + PAUSA
+    // Guardare l'ora e prendersi il turno e' un passo solo, o due domande insieme lo farebbero due volte.
+    synchronized(dopo) {
+      if (inCorso || (dopo[rinnovo.servizio] ?: Long.MIN_VALUE) > clock()) return
+      inCorso = true
+      dopo[rinnovo.servizio] = clock() + PAUSA
+    }
     scope.launch {
       try {
         rinnova(rinnovo.servizio, rinnovo.forza)
@@ -154,7 +166,7 @@ internal class RinnovoFoto(
       } catch (e: Exception) {
         Log.w("FotoPerLeApp", "catalogo non rinnovato: ${e.javaClass.simpleName}")
       } finally {
-        inCorso.set(false)
+        synchronized(dopo) { inCorso = false }
       }
     }
   }

@@ -90,15 +90,26 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
     /** Come [occupata], ma solo per l'elenco intero: quello da cui il ponte conta i limiti. */
     @Volatile var senzaElenco = false
     private fun elenco() = Throwable().stackTrace.any { it.className.endsWith(".RicevuteFoto") && it.methodName == "all" }
-    val ricevute = RicevuteFoto({ check(!occupata && !(senzaElenco && elenco())) { "occupata" }; db })
+    /** Succede una volta sola, alla prima lettura dopo un elenco perso: il ponte ha contato i limiti e sta per accettare. */
+    @Volatile var dopoElencoPerso: (() -> Unit)? = null
+    @Volatile private var perso = false
+    private fun aperto(): PampaiDatabase {
+      check(!occupata) { "occupata" }
+      if (senzaElenco && elenco()) { perso = true; error("occupata") }
+      if (perso) { perso = false; dopoElencoPerso?.let { dopoElencoPerso = null; it() } }
+      return db
+    }
+    val ricevute = RicevuteFoto(::aperto)
     val modelli = ModelliFoto(preferenze, impostazioni, chiavi, fabbrica, budgets, tetto, ricevute, { db })
     val invio = InvioFoto(modelli, budgets)
     suspend fun riconcilia() = budgets.reconcilePhotos(ricevute)
 
-    /** Accetta, mette in coda e segna `editing`, come fara' l'ospite. */
+    private var presi = 0
+
+    /** Accetta, mette in coda e segna `editing`, come fara' l'ospite. A piu' di un minuto l'una dall'altra: qui non si provano i limiti. */
     suspend fun piano(op: String, app: String = GALLERIA, conSelezione: Boolean = false): PianoFoto {
       val piano = modelli.piano(app, op, "impronta-$app-$op", conSelezione)
-      val r = AiAssistImageEditReceipt(piano.chiave, app, op, System.currentTimeMillis(), AiAssistImageEdit.StateAccepted)
+      val r = AiAssistImageEditReceipt(piano.chiave, app, op, System.currentTimeMillis() + 61_000L * presi++, AiAssistImageEdit.StateAccepted)
       withContext(Dispatchers.IO) {
         ricevute.put(r)
         ricevute.put(r.copy(state = AiAssistImageEdit.StateScheduled))

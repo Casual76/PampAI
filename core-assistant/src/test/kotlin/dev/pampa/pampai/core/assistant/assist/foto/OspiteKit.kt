@@ -3,6 +3,8 @@ package dev.pampa.pampai.core.assistant.assist.foto
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
@@ -70,6 +72,8 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import org.robolectric.Robolectric
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.shadows.ShadowNetworkCapabilities
 
 internal const val GALLERY = "dev.pampa.mycloudgallery"
 internal const val KEYBOARD = AiAssistPolicy.KeyboardPackage
@@ -94,7 +98,7 @@ class FotoGate : AiAssistHostProvider() {
 /**
  * F12.pampai.27a · PampAI intera sul banco: l'ospite vero dell'engine montato da [PampaiAssistHosting], la porta vera del
  * provider, Room, i client Gemini e OpenRouter veri dell'engine verso un server locale ([FotoKit]). Finti solo il foglio del
- * sì, il lavoro di Android, le app che chiamano e il tempo.
+ * sì, il lavoro di Android, la rete che Android dichiara ([rete]), le app che chiamano e il tempo.
  *
  * **Due orologi.** Le attese del ponte (lettura, sì, coda, invio, consegna) scorrono solo quando la prova [avanza]; disco e
  * rete sono veri, e li si aspetta con [finche]. Il corpo di una prova gira in [prova], fuori dal filo principale come le
@@ -122,6 +126,19 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
 
   init {
     context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE).edit().clear().commit()
+    rete()
+  }
+
+  /** La rete del telefono come la dice Android. Se non [arriva] e' un Wi-Fi collegato che non porta a Internet. */
+  fun rete(collegata: Boolean = true, arriva: Boolean = true) {
+    val manager = requireNotNull(context.getSystemService(ConnectivityManager::class.java))
+    shadowOf(manager).setDefaultNetworkActive(collegata)
+    if (!collegata) return
+    val dice = ShadowNetworkCapabilities.newInstance()
+    val capacita = listOf(NetworkCapabilities.NET_CAPABILITY_INTERNET, NetworkCapabilities.NET_CAPABILITY_NOT_SUSPENDED,
+      NetworkCapabilities.NET_CAPABILITY_NOT_ROAMING)
+    (if (arriva) capacita + NetworkCapabilities.NET_CAPABILITY_VALIDATED else capacita).forEach { shadowOf(dice).addCapability(it) }
+    shadowOf(manager).setNetworkCapabilities(requireNotNull(manager.activeNetwork), dice)
   }
 
   fun prova(blocco: suspend OspiteKit.() -> Unit) = runBlocking(banco) { blocco() }
@@ -161,6 +178,8 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     val ritirate: MutableList<String> = Collections.synchronizedList(mutableListOf())
     @Volatile var raggiungibile = true
     @Volatile var subito: Boolean? = true
+    /** Succede una volta sola, alla chiusura della domanda: l'utente ha gia' risposto e il ponte non lo sa ancora. */
+    @Volatile var allaChiusura: (() -> Unit)? = null
     lateinit var rispondi: (String, Boolean) -> Unit
 
     override fun raggiungibile() = raggiungibile
@@ -169,7 +188,10 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
       subito?.let { rispondi(domanda.gettone, it) }
       return true
     }
-    override fun ritira(domanda: DomandaFoto) { ritirate += domanda.gettone }
+    override fun ritira(domanda: DomandaFoto) {
+      ritirate += domanda.gettone
+      allaChiusura?.let { allaChiusura = null; it() }
+    }
   }
 
   /** Il lavoro di Android finto: si puo' rifiutare ([accetta]) o non far partire ([parte]). */
@@ -224,7 +246,6 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     val foglio = Foglio()
     val lavoro = Lavoro()
     val rinnovi: MutableList<Pair<ProviderId, Boolean>> = Collections.synchronizedList(mutableListOf())
-    @Volatile var inRete = true
     val indice = PampaiResultIndex({ foto.db })
     val registro = AiAssistResultRegistry("${context.packageName}.ai.result", cartella, indice, uidOf = UID::get, clock = ::ora)
     private fun trascrizione(): TranscribeParts {
@@ -239,7 +260,7 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
       transcriptionFactory = ::trascrizione,
       photosFactory = {
         OspiteFoto.crea(context, { foto.db }, p.ricevute, p.modelli, p.invio, indice, foglio, { servizio, forza -> rinnovi += servizio to forza },
-          inRete = { inRete }, reader = sorgenti, work = lavoro, codec = codec, scope = scope,
+          reader = sorgenti, work = lavoro, codec = codec, scope = scope,
           clock = { scheduler.currentTime }, wallClock = ::ora, io = Dispatchers.IO)
       },
     )
@@ -321,6 +342,10 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
   /** I byte della copia, letti dal registro come li leggerebbe l'app. */
   fun copia(p: Pampai, opId: String, app: String = GALLERY): ByteArray =
     p.registro.open(requireNotNull(stato(opId, app).risultato) { "nessuna copia" }, UID.getValue(app)).readBytes()
+
+  /** L'indirizzo gia' dato a un'app si apre ancora? Come lo aprirebbe lei, senza chiedere prima lo stato. */
+  fun apre(p: Pampai, indirizzo: String, app: String = GALLERY): Boolean =
+    runCatching { p.registro.open(indirizzo, UID.getValue(app)).readBytes() }.isSuccess
 
   /** Lascia lavorare disco e rete, col tempo del ponte fermo, finche' [condizione] e' vera. */
   fun finche(cosa: String, condizione: () -> Boolean) {
