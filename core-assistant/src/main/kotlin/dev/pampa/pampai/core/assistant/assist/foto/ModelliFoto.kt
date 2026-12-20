@@ -211,12 +211,9 @@ class ModelliFoto @Inject constructor(
     val chiave = KeyStoreWriteLock.mutex.withLock { statoChiavi.observe(servizio, chiavi.fingerprint(servizio), chiavi.billing(servizio)) }
     val pronto = fabbrica.build(servizio, ai)
     val riga = pronto?.catalogue?.image?.singleOrNull { it.id == salvata.model }
-    val gratuita = when (servizio) {
-      ProviderId.GEMINI -> salvata.model in AiDefaults.GEMINI_FREE_IMAGES
-      else -> AiFreeOnly.isFreeImage(salvata.model, pronto?.catalogue)
-    }
+    val gratuita = eGratuito(servizio, salvata.model, pronto?.catalogue)
     val uso = AiFreeOnly.cost(servizio, chiave.billing, AiKeyUse.Image, gratuita)
-    val prezzo = if (uso == AiKeyCost.Free) 0.0 else CostTable.photoPrice(servizio, salvata.model, ProfiliFotoR38.di(servizio, salvata.model).misura)
+    val prezzo = if (uso == AiKeyCost.Free) 0.0 else prezzoIndicativo(servizio, salvata.model)
     val router = servizio == ProviderId.OPENROUTER
     val scelta = SceltaFoto(
       servizio = servizio, modello = salvata.model, revisione = salvata.revision,
@@ -253,6 +250,21 @@ class ModelliFoto @Inject constructor(
     /** I limiti del Profilo chiedono un massimo che per una foto nessuno garantisce. La stessa frase va in PampAI. */
     const val MOTIVO_LIMITI = "I limiti globali in PampAI non permettono di modificare foto"
     const val MOTIVO_FATTURAZIONE = "La chiave scelta non ha la fatturazione"
+
+    /** I soli servizi che modificano foto in PampAI (Groq e Mistral non modificano foto). */
+    val SERVIZI_FOTO: List<ProviderId> = listOf(ProviderId.GEMINI, ProviderId.OPENROUTER)
+
+    /** Vero se [modello] su [servizio] e' provatamente gratuito nel [catalogo] locale. */
+    fun eGratuito(servizio: ProviderId, modello: String, catalogo: dev.antigravity.fluidengine.ai.provider.ModelCatalogue?): Boolean =
+      when (servizio) {
+        ProviderId.GEMINI -> modello in AiDefaults.GEMINI_FREE_IMAGES
+        ProviderId.OPENROUTER -> AiFreeOnly.isFreeImage(modello, catalogo)
+        else -> false
+      }
+
+    /** Il prezzo indicativo da mostrare prima di una modifica (USD), o null se non e' noto. Unico risolutore col lavoro. */
+    fun prezzoIndicativo(servizio: ProviderId, modello: String): Double? =
+      CostTable.photoPrice(servizio, modello, ProfiliFotoR38.di(servizio, modello).misura)
 
     internal val NON_PRONTO = RifiutoFoto(AiAssistError.NotReady)
     internal val NESSUN_MODELLO = RifiutoFoto(AiAssistError.ImageNoModel)

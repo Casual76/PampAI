@@ -116,6 +116,11 @@ class AssistRevocationCoordinator internal constructor(
     listOfNotNull(trascrizione, foto).joinToString("\n\n").ifEmpty { null }
   }
 
+  /** F12.pampai.27a · Avviso prima di revocare le sole modifiche foto mentre una modifica dell'app e' ancora viva. */
+  suspend fun photoWarning(pkg: String): String? = withContext(io) {
+    photoParts(pkg)?.takeIf { it.haModificaViva(pkg) }?.let { NotificheFoto.AVVISO_REVOCA }
+  }
+
   private fun retire(pkg: String) {
     val p = parts(pkg) ?: return
     synchronized(p.jobs) {

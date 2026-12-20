@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultIndex
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribe
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
@@ -39,6 +40,7 @@ class TranscribeParts(
   val clock: () -> Long = System::currentTimeMillis,
   val setBilling: suspend (BillingTarget, AiKeyBilling) -> Boolean = { _, _ -> false },
   private val enqueue: (String, String, Long) -> Unit = { _, _, _ -> },
+  val index: AiAssistResultIndex = PampaiResultIndex(db),
 ) {
   init {
     jobs.billingTarget = { j -> selectTarget(j, cloud.offeredTo(j.packageName)) }
@@ -187,6 +189,7 @@ object TranscribeWiring {
           if (saved) keyStates.recordBilling(id, fingerprint, billing)
         }
       },
+      index = index,
     )
   }
 
