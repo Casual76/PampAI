@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.longClick
@@ -1398,6 +1399,31 @@ class EmptyPageTest {
     assertFalse(Greetings.RESUME_LAST in suggestions())
   }
 
+  @Test fun historyFailureClearsResume() {
+    val fail = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val f = ChatVmFixture(context, conversationId = null) { repo ->
+      every { repo.observeConversations() } returns kotlinx.coroutines.flow.flow {
+        emit(saved.value)
+        fail.await()
+        throw android.database.sqlite.SQLiteException("lettura di prova")
+      }
+    }
+    val sent = mutableListOf<String>()
+    show(f, sent)
+    assertEquals(7L, f.vm.lastChatId.value)
+    assertTrue(Greetings.RESUME_LAST in suggestions())
+    fail.complete(Unit)
+    rule.waitForIdle()
+    assertNull(f.vm.lastChatId.value)
+    assertTrue(f.vm.recent.value.saved.isEmpty())
+    val left = suggestions()
+    assertEquals(3, left.size)
+    assertFalse(Greetings.RESUME_LAST in left)
+    rule.onNodeWithText(left.first()).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(left.first()), sent)
+  }
+
   @Test
   fun noResumeInATemporaryChat() {
     show(fixture(temporary = true, conversationId = 9L))
@@ -1417,13 +1443,26 @@ class EmptyPageTest {
   fun noMemoriesInGreetingOrRecentChats() {
     val f = fixture()
     val luca = AiMemory(id = "m-luca", text = "L'utente si chiama Luca", source = AiMemorySource.chat(5L), createdAtMillis = 10L)
-    every { f.memory.observeMemories() } returns MutableStateFlow(listOf(luca))
+    val memories = MutableStateFlow(listOf(luca))
+    every { f.memory.observeMemories() } returns memories
     coEvery { f.memory.listAiMemories() } returns listOf(luca)
     coEvery { f.memory.list() } returns listOf(Memory(1L, luca.text, 10L, 5L, pinned = false))
-    show(f)
-    listOf("Luca").forEach { secret ->
-      assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(hasText(secret, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    fun hidden(secret: String) {
+      val leaked = hasText(secret, substring = true) or hasContentDescription(secret, substring = true)
+      for (unmerged in listOf(true, false)) {
+        assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(leaked, useUnmergedTree = unmerged).fetchSemanticsNodes().isEmpty())
+      }
     }
+    show(f)
+    hidden("Luca")
+    // In una chat vuota già aperta la memoria è osservata, le chat recenti non sono visibili.
+    f.showConversation(5L)
+    rule.waitForIdle()
+    assertTrue("Il flusso dei ricordi deve essere attivo", memories.subscriptionCount.value > 0)
+    assertEquals(5L, f.vm.state.value.conversation?.id)
+    assertTrue(Greetings.RESUME_LAST in suggestions())
+    hidden("Luca")
+    hidden(saved.value.single { it.id == 7L }.title)
   }
 
   /** La pagina vera usa [ChatEmptyPage] per la lista vuota, e la chat da riprendere si apre con `open`. */

@@ -3,6 +3,9 @@ package dev.pampa.pampai.core.assistant.runtime
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.net.AiHttp
+import dev.antigravity.fluidengine.ai.net.AiResponse
+import dev.antigravity.fluidengine.ai.net.RateLimitInfo
 import dev.antigravity.fluidengine.ai.orchestrator.AiRequestLog
 import dev.antigravity.fluidengine.ai.orchestrator.AnswerChip
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
@@ -21,12 +24,18 @@ import dev.pampa.pampai.core.assistant.durable.RetrievedProfile
 import dev.pampa.pampai.core.assistant.prompt.AriaChips
 import dev.pampa.pampai.core.assistant.prompt.PromptBuilder
 import dev.pampa.pampai.core.assistant.tools.Surface
+import dev.pampa.pampai.core.assistant.tools.PampaiGroup
+import dev.pampa.pampai.core.assistant.tools.web.ValutaTool
+import io.mockk.coEvery
+import io.mockk.coVerify
+import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -54,10 +63,10 @@ class FollowUpsEngineTest {
     if (::db.isInitialized) runCatching { db.close() }
   }
 
-  private fun harness(name: String): HistoryHarness {
+  private fun harness(name: String, http: AiHttp = AiHttp("test")): HistoryHarness {
     context.deleteDatabase(name)
     db = Room.databaseBuilder(context, PampaiDatabase::class.java, name).build()
-    return HistoryHarness(context, db, scope)
+    return HistoryHarness(context, db, scope, http = http)
   }
 
   private val richAnswer = """
@@ -77,6 +86,27 @@ class FollowUpsEngineTest {
     [[segue:Spiegalo più semplice]]
     [[segue:Quarto suggerimento valido]]
   """.trimIndent()
+
+  @Test fun exchangeRateBlocksFollowUps() = runBlocking {
+    val http = mockk<AiHttp>()
+    val rate = Json.parseToJsonElement("""{"rates":{"USD":12.34},"date":"2026-01-02"}""")
+    coEvery { http.getJson(any(), any()) } returns AiResponse(200, rate, emptyMap(), RateLimitInfo.EMPTY)
+    val h = harness("cambio.db", http)
+    val cid = h.newChat()
+    h.conversations.setLoadedGroups(cid, listOf(PampaiGroup.CALCOLO.id))
+    var round = 0
+    h.streamHandler = {
+      if (round++ == 0) HistoryHarness.toolCall(ValutaTool().name, """{"importo":"10","da":"EUR","a":"USD"}""")
+      else listOf(HistoryHarness.text(richAnswer), HistoryHarness.finish())
+    }
+    assertNotNull(h.ask(cid, "Converti 10 euro in dollari").answer)
+    coVerify(exactly = 1) { http.getJson(match { "from=EUR&to=USD" in it }, any()) }
+    assertEquals(FollowUpPolicy.COUNT, h.askInputs.last().followUps)
+    val saved = h.conversations.observeMessages(cid).first().last { it.role == MessageRole.ASSISTANT }
+    val done = h.published.filterIsInstance<AssistantState.Done>().last()
+    assertTrue("Seguiti salvati dopo una lettura web", saved.followUps.isEmpty())
+    assertTrue("Seguiti mostrati dopo una lettura web", done.followUps.isEmpty())
+  }
 
   private fun assertNoProseSegue(text: String, label: String) {
     assertTrue("$label: il codice tiene il suo segue: $text", "[[segue:Dentro il codice]]" in text)

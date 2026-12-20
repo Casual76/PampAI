@@ -286,7 +286,12 @@ class MemoryClassificationIntegrationTest {
       e.emitCall = ToolCall("read", "memoria_elenco", buildJsonObject {})
       val cid = e.repo.createConversation("fixture", 1)
       val sql = f.db.openHelper.writableDatabase
-      sql.setForeignKeyConstraintsEnabled(true)
+      // Room enables foreign keys on open. Reconfiguring the connection here races
+      // with the invalidation tracker triggered by the fixture writes.
+      sql.query("PRAGMA foreign_keys").use { cursor ->
+        assertTrue(cursor.moveToFirst())
+        assertEquals("Deferred commit test requires foreign keys", 1, cursor.getInt(0))
+      }
       // The run INSERT itself succeeds. SQLite rejects the deferred FK only at COMMIT,
       // after every SQL statement in the answer transaction has executed.
       sql.execSQL("CREATE TABLE deferred_answer_failure (parent_id INTEGER REFERENCES conversations(id) DEFERRABLE INITIALLY DEFERRED)")

@@ -9,7 +9,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -68,7 +70,7 @@ class AnswerOrderTest {
   private val tapped = mutableListOf<AnswerChip>()
   private var openedMemory = 0
 
-  private fun show(message: Message, tip: Boolean = false) {
+  private fun show(message: Message, tip: Boolean = false, modifier: Modifier = Modifier) {
     val expanded = mutableStateOf<Long?>(message.id)
     val actions = AnswerActions(
       onChip = { tapped += it },
@@ -81,7 +83,7 @@ class AnswerOrderTest {
         SessionModalRoot(1L) {
           Column(Modifier.verticalScroll(rememberScrollState())) {
             AssistantMessage(
-              message, null, null, null, actions, expandedAnswer = expanded,
+              message, null, null, null, actions, modifier = modifier, expandedAnswer = expanded,
               tip = if (tip) ({ androidx.compose.material3.Text("Consiglio del modello di prova") }) else null,
             )
           }
@@ -144,6 +146,20 @@ class AnswerOrderTest {
         at(mergedRead, "Playlist finta") < at(mergedRead, COPY_LABEL) &&
         at(mergedRead, COPY_LABEL) < at(mergedRead, "2 cambi") &&
         at(mergedRead, "2 cambi") < at(mergedRead, "Apri Meteo"))
+  }
+
+  @Test fun describedAnswerKeepsDeclineSeparate() {
+    show(answer(listOf(remembered, asking)), modifier = Modifier.semantics { contentDescription = "Risposta descritta" })
+    val open = rule.onNodeWithTag(MEMORY_CHANGES_OPEN_TAG)
+    val description = open.fetchSemanticsNode().config[SemanticsProperties.ContentDescription].joinToString()
+    assertTrue(description, "Vedi" in description && "2 cambi · 1 da confermare" in description)
+    open.performClick()
+    rule.waitForIdle()
+    val strings = dev.antigravity.fluidengine.aiui.memory.FluidMemoryStrings()
+    rule.onNodeWithText(strings.decline, useUnmergedTree = true).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf("n2" to false), answered)
+    assertTrue(undone.isEmpty())
   }
 
   /** § 9.4.2 + DC-1 · «Vedi» apre il foglio con le due card intere, i tasti funzionano e il tocco su una card chiude il foglio prima di aprire Ricordi. */

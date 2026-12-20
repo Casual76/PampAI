@@ -213,6 +213,13 @@ class AriaMarkdownTest {
       assertEquals("con ${marker.take(end)}", before, shown)
     }
     assertEquals(80, AriaMarkdown.OpenChipWindow)
+    val long = "[[segue:" + "🌱".repeat(60) + "]"
+    for (end in 2..long.length) {
+      assertEquals(before, AriaMarkdown.shown(before + long.take(end), answering = true))
+    }
+    val inline = before + "`" + long
+    assertEquals(inline, AriaMarkdown.shown(inline, answering = true))
+    assertEquals(before + long, AriaMarkdown.shown(before + long, answering = false))
   }
 
   @Test

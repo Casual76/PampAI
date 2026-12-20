@@ -16,23 +16,39 @@ object AriaChips {
    * Il testo **senza marcatori dei chip fuori dal codice**, per quello che esce dall'app (il file di «Condividi»,
    * «Copia», «Copia come testo semplice»). Serve alle risposte fermate o fallite a meta': in Room hanno `Answering.partial`,
    * il testo **grezzo** del giro, coi marcatori interi (`[[apri:Meteo]]`) o tagliati in coda (`[[segue:Fa`). Si tolgono i
-   * marcatori interi solo fuori dal codice, e un `[[` rimasto aperto negli ultimi [OPEN_TAIL] caratteri, fuori dal codice
-   * (non dopo un apice inverso aperto sulla stessa riga), taglia il testo li'. Su una risposta riuscita non cambia niente:
-   * `ChipParser` dell'engine li ha gia' tolti.
+   * marcatori interi solo fuori dal codice, poi si applica lo stesso taglio della risposta in arrivo.
    */
   fun withoutMarkers(text: String): String {
     if (!text.contains("[[")) return text
-    val cleaned = MarkdownCode.mapProse(text) { it.replace(Marker, "") }
-    val open = cleaned.lastIndexOf("[[")
-    if (open < 0 || open < cleaned.length - OPEN_TAIL || cleaned.indexOf("]]", open + 2) >= 0) return cleaned
-    val segments = MarkdownCode.segments(cleaned)
-    val segment = segments.firstOrNull { open >= it.start && open < it.end } ?: return cleaned
-    if (segment.kind != MarkdownCode.Kind.PROSE) return cleaned
-    val lineStart = maxOf(segment.start, cleaned.lastIndexOf('\n', open - 1) + 1)
-    if (cleaned.substring(lineStart, open).contains('`')) return cleaned
-    return cleaned.substring(0, open)
+    return withoutOpenMarker(MarkdownCode.mapProse(text) { it.replace(Marker, "") })
   }
 
-  /** Quanto indietro un `[[` aperto conta come un chip tagliato (come `AriaMarkdown.OpenChipWindow`). */
+  /**
+   * Un seguito di 60 caratteri può occupare più di 80 unità UTF-16. Oltre la finestra si riconosce
+   * solo il prefisso esplicito di un seguito sull'ultima riga, senza tagliare codice o paragrafi.
+   * Durante l'arrivo può mancare anche la seconda parentesi iniziale.
+   */
+  fun withoutOpenMarker(text: String, streaming: Boolean = false): String {
+    if (streaming && text.endsWith("[") && !text.endsWith("[[") && outsideCode(text, text.lastIndex)) {
+      return withoutOpenMarker(text.dropLast(1))
+    }
+    val open = text.lastIndexOf("[[")
+    if (open < 0 || text.indexOf("]]", open + 2) >= 0) return text
+    if (open < text.length - OPEN_TAIL) {
+      if (!text.startsWith("[[${FollowUpPolicy.FOLLOW_UP_ID}:", open)) return text
+      if (text.indexOfAny(charArrayOf('\n', '\r', '`'), open + 2) >= 0) return text
+    }
+    return if (outsideCode(text, open)) text.substring(0, open) else text
+  }
+
+  private fun outsideCode(text: String, index: Int): Boolean {
+    val segment = MarkdownCode.segments(text).firstOrNull { index >= it.start && index < it.end } ?: return false
+    if (segment.kind != MarkdownCode.Kind.PROSE) return false
+    // Anche un apice ancora senza compagno sulla stessa riga può aprire codice in linea.
+    val lineStart = maxOf(segment.start, text.lastIndexOf('\n', index - 1) + 1)
+    return !text.substring(lineStart, index).contains('`')
+  }
+
+  /** Quanto indietro un `[[` generico conta come un chip tagliato. */
   const val OPEN_TAIL: Int = 80
 }
