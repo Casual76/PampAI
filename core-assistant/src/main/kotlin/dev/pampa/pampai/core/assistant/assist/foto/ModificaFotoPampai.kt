@@ -41,7 +41,7 @@ internal class ModificaFotoPampai(
       regola.inRevoca -> ModelliFoto.NON_PRONTO
       stato.rifiuto != null -> stato.rifiuto
       // Le altre app chiedono il sì per ogni modifica che puo' costare: senza un modo di chiederlo non si comincia.
-      app != AiAssistPolicy.KeyboardPackage && scelta?.costo != AiAssistImageEdit.CostFree && !conferme.raggiungibile() -> SENZA_AVVISI
+      !NotificheFoto.eTastiera(app) && scelta?.costo != AiAssistImageEdit.CostFree && !conferme.raggiungibile() -> SENZA_AVVISI
       else -> null
     }
     val profilo = scelta?.let { ProfiliFotoR38.di(it.servizio, it.modello) } ?: ProfiloFoto()
@@ -61,13 +61,16 @@ internal class ModificaFotoPampai(
     )
   }
 
-  // `confirmUri` resta null finche' non c'e' l'attivita' che lo apre (tappa 4): un indirizzo che nessuno apre lascerebbe
-  // l'utente fermo.
+  /** R39 · P-113: indirizzo monouso per l'apertura diretta della conferma dall'app in primo piano. */
+  override fun confirmUri(packageName: String, opId: String): String = AiAssistImageEdit.newConfirmUri()
 
   override suspend fun confirm(request: AiAssistImageEditConfirmation): Boolean {
-    val piano = piani.vivo(request.caller.packageName, request.opId) ?: return false
+    val piano = piani.vivo(request.caller.packageName, request.opId)
     // Il sì vale per quello che c'e' scritto nel foglio.
-    if (!piano.scelta.combacia(request.service, request.model, request.cost)) return false
+    if (piano == null || !piano.scelta.combacia(request.service, request.model, request.cost)) {
+      conferme.rifiutaLavoro(request.caller.packageName, request.opId)
+      return false
+    }
     return conferme.chiedi(piano, request)
   }
 

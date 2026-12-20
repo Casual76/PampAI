@@ -155,6 +155,17 @@ class ModelliFoto @Inject constructor(
     adesso.rifiuto ?: cambiato(piano, adesso.scelta)
   }
 
+  /**
+   * La scelta verificata per il primo foglio del consenso (`AssistGateActivity`): gira su IO e non va in rete.
+   * Restituisce null se manca un modello scelto e verificato (chiave assente/non verificata, solo gratuiti, catalogo assente).
+   */
+  suspend fun riepilogoConsenso(): RiepilogoConsensoFoto? = withContext(Dispatchers.IO) {
+    val letta = leggi()
+    val scelta = letta.scelta ?: return@withContext null
+    if (letta.rifiuto != null) return@withContext null
+    RiepilogoConsensoFoto(scelta.servizio.label, scelta.modello, scelta.costo, scelta.prezzoUsd)
+  }
+
   /** Un conto non si e' potuto scrivere: la prossima domanda sullo [stato] lo chiude, se Room risponde. */
   internal fun contoAperto() = ricevute.daRivedere()
 
