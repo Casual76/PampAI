@@ -40,8 +40,10 @@ import kotlinx.coroutines.withContext
  * - **`done`, `failed` e `released` fuori ordine si ignorano**: la prima chiusura vince, anche un annullamento arrivato
  *   prima dell'accettazione. Un'eccezione sola (P-109 della R39): una modifica pagata chiusa per la consegna in ritardo, la
  *   caduta o l'indice non scritto torna `done` se il ponte ritrova la sua foto, e si puo' rilasciare.
- * - Finche' un'app si sta revocando le sue ricevute si leggono gia' rilasciate: nessuna copia si riconsegna, nemmeno se
- *   PampAI e' morta a meta' della revoca.
+ * - Una chiusura che vuol dire «scartata» (annullata, o senza piu' il consenso) sopra una `done` la rilascia: il ponte la
+ *   scrive prima di togliere la copia, e se PampAI muore li' al riavvio la copia non deve tornare.
+ * - Finche' un'app si sta revocando le sue ricevute si leggono gia' rilasciate, e quelle che si chiudono lo restano: nessuna
+ *   copia si riconsegna, ne' se PampAI e' morta a meta' della revoca ne' quando la revoca e' finita.
  * - La spesa gia' segnata, il segno della partenza e la data non tornano mai indietro. Un errore vero di scrittura lancia.
  *
  * **Chiuso finche' non si sa.** Il ponte legge [all] per i limiti e tratta un errore come una lista vuota. Quindi, prima
@@ -105,6 +107,7 @@ class RicevuteFoto internal constructor(
       val revoca = dao.policy(receipt.packageName)?.revoking == true
       // Il rilascio riguarda solo una modifica finita.
       if (receipt.released && !receipt.finished) return@runInTransaction
+      val rilasciata = receipt.released || revoca
       when (receipt.state) {
         AiAssistImageEdit.StateAccepted -> {
           // Sopra una che c'e' gia' lancia l'inserimento.
@@ -125,15 +128,16 @@ class RicevuteFoto internal constructor(
         }
         AiAssistImageEdit.StateDone -> when {
           // Pagata ma arrivata durante una revoca: si chiude e si ricorda la spesa, e non si consegna piu'.
-          viva && old?.state == AiAssistImageEdit.StateEditing -> dao.update(old.con(receipt).copy(released = receipt.released || revoca))
+          viva && old?.state == AiAssistImageEdit.StateEditing -> dao.update(old.con(receipt).copy(released = rilasciata))
           old?.state == AiAssistImageEdit.StateDone && receipt.released && !old.released -> dao.update(old.copy(released = true))
-          old?.recuperabile() == true -> dao.update(old.con(receipt).copy(released = receipt.released || revoca))
+          old?.recuperabile() == true -> dao.update(old.con(receipt).copy(released = rilasciata))
         }
         AiAssistImageEdit.StateFailed -> when {
           // L'annullamento prima dell'accettazione: la stessa richiesta, se arriva dopo, si rifiuta.
           old == null -> if (!receipt.accepted) dao.insert(receipt.riga())
-          viva -> dao.update(old.con(receipt).copy(released = receipt.released))
-          receipt.released && old.recuperabile() ->
+          viva -> dao.update(old.con(receipt).copy(released = rilasciata))
+          old.state == AiAssistImageEdit.StateDone && receipt.scartata() -> dao.update(old.copy(released = true))
+          old.recuperabile() && receipt.scartata() ->
             dao.update(old.copy(released = true, outcome = receipt.outcome, reason = receipt.reason, retryAfterMillis = null))
         }
         else -> throw IllegalArgumentException("stato della ricevuta sconosciuto")
@@ -240,6 +244,11 @@ class RiconciliazioneFoto @Inject constructor(
     }
   }
 }
+
+/** L'app non la vuole piu', o non puo' piu' averla. Una scadenza o un'interruzione non lo dicono. */
+private fun AiAssistImageEditReceipt.scartata() = released || outcome in SCARTI
+
+private val SCARTI = setOf(AiAssistError.Cancelled, AiAssistError.NotAuthorized, AiAssistError.ConsentRequired, AiAssistError.ResultGone)
 
 /** Pagata e chiusa prima di sapere dov'e' finita la foto: il ponte puo' ancora ritrovarla nell'indice (P-109). */
 private fun ImageEditReceiptEntity.recuperabile() = state == AiAssistImageEdit.StateFailed && accepted && spent && !released &&

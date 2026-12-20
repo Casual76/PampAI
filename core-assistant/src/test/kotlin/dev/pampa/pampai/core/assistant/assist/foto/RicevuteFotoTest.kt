@@ -203,7 +203,7 @@ class RicevuteFotoTest {
     val b = presa("op-2")
     finoA(b, AiAssistImageEdit.StateEditing)
     ricevute.put(b.finita())
-    ricevute.put(b.fallita())
+    listOf(AiAssistError.Timeout, AiAssistError.Interrupted, AiAssistError.NoSpace, AiAssistError.Failed).forEach { ricevute.put(b.fallita(it)) }
     ricevute.put(b.finita().copy(resultId = "altro-risultato"))
     assertEquals(b.finita(), ricevute.get(b.key))
 
@@ -374,6 +374,41 @@ class RicevuteFotoTest {
     lancia(viva.inModifica().copy(mime = "image/png"))
     ricevute.put(persa.finita())
     io { assertTrue(db.imageEdits().receipt(persa.key)!!.released) }
+  }
+
+  /** Il ponte scrive lo scarto prima di togliere la copia: se PampAI muore li', al riavvio la copia non deve tornare. */
+  @Test fun scartoSopraUnaFinitaLaRilascia() = runBlocking {
+    inPari()
+    for (codice in listOf(AiAssistError.Cancelled, AiAssistError.NotAuthorized, AiAssistError.ConsentRequired, AiAssistError.ResultGone)) {
+      val r = presa("op-$codice").also { finoA(it, AiAssistImageEdit.StateEditing) }
+      ricevute.put(r.finita())
+      ricevute.put(r.inModifica().fallita(codice))
+      assertEquals("finita e pagata, ma scartata", r.finita().copy(released = true), ricevute.get(r.key))
+    }
+  }
+
+  /** Una revoca lascia il segno sulle modifiche concluse: quando finisce, e con un sì nuovo, nessuna copia in ritardo torna. */
+  @Test fun revocaFinitaNonRiapreLeConcluse() = runBlocking {
+    inPari()
+    suspend fun inVolo(op: String, app: String = GALLERIA) = presa(op, app).also { finoA(it, AiAssistImageEdit.StateEditing) }
+    fun AiAssistImageEditReceipt.inRitardo() = inModifica().fallita(AiAssistError.Timeout).copy(reason = AiAssistImageEdit.ReasonDeliveryTimeout)
+    val scaduta = inVolo("scaduta").also { ricevute.put(it.inRitardo()) }
+    val interrotta = inVolo("interrotta").also { ricevute.put(it.inModifica().fallita(AiAssistError.Interrupted)) }
+    val finita = inVolo("finita").also { ricevute.put(it.finita()) }
+    val altrui = inVolo("altrui", TASTIERA).also { ricevute.put(it.inRitardo()) }
+    val durante = inVolo("durante")
+    val revisione = io { regole.cominciaRevoca(GALLERIA) }
+    // Chiusa mentre la revoca dura, senza che il ponte dica che e' rilasciata.
+    ricevute.put(durante.inModifica().fallita(AiAssistError.Interrupted))
+    assertTrue(io { regole.finisciRevoca(GALLERIA, revisione) })
+    for (r in listOf(scaduta, interrotta, finita, durante)) {
+      ricevute.put(r.finita())
+      ricevute.get(r.key)!!.let { assertEquals(r.opId, true to true, it.released to it.spent) }
+    }
+    listOf(scaduta, interrotta, durante).forEach { assertEquals(it.opId, AiAssistImageEdit.StateFailed, ricevute.get(it.key)!!.state) }
+    // Le altre app non c'entrano.
+    ricevute.put(altrui.finita())
+    ricevute.get(altrui.key)!!.let { assertEquals(AiAssistImageEdit.StateDone to false, it.state to it.released) }
   }
 
   /** Il piano di una modifica vive quanto la sua ricevuta, e uno solo alla volta. */

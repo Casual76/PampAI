@@ -24,7 +24,11 @@ class RegoleFoto(private val db: () -> PampaiDatabase) {
     d.runInTransaction { d.imageEdits().upsert(leggi(app).copy(perDay = quante)) }
   }
 
-  /** Alza la revisione, segna la revoca e toglie i sì per modello delle foto. Ritorna la revisione nuova. */
+  /**
+   * Alza la revisione, segna la revoca, toglie i sì per modello delle foto e rilascia **per sempre** le modifiche gia'
+   * concluse. Una copia in ritardo puo' entrare nell'indice anche a revoca finita e con un sì nuovo: non torna lo stesso.
+   * Quelle che si chiudono mentre la revoca dura le segna [RicevuteFoto.put]. Ritorna la revisione nuova.
+   */
   fun cominciaRevoca(app: String): Long {
     val d = db()
     var revisione = 0L
@@ -33,6 +37,7 @@ class RegoleFoto(private val db: () -> PampaiDatabase) {
       revisione = Math.addExact(vecchia.consentRevision, 1)
       d.imageEdits().upsert(vecchia.copy(consentRevision = revisione, revoking = true))
       d.imageEdits().clearPhotoApprovals(app)
+      d.imageEdits().releaseConcluded(app)
     }
     return revisione
   }

@@ -103,6 +103,10 @@ interface ImageEditDao {
   @Query("SELECT * FROM aria_attempts WHERE attemptId LIKE 'foto/%' AND settlementKey IS NULL ORDER BY attemptId")
   fun openAttempts(): List<BudgetAttempt>
 
+  /** Segna rilasciate tutte le ricevute concluse di un'app: la spesa resta, le copie non tornano. */
+  @Query("UPDATE assist_image_edit_receipts SET released = 1 WHERE packageName = :packageName AND state IN ('done', 'failed')")
+  fun releaseConcluded(packageName: String)
+
   @Query("SELECT COUNT(*) FROM assist_image_edit_receipts WHERE packageName = :packageName AND state NOT IN ('done', 'failed')")
   fun liveReceipts(packageName: String): Int
 
