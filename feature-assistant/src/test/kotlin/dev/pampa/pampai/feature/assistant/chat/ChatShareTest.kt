@@ -67,11 +67,19 @@ class ChatShareTest {
     assertEquals(FluidShareFiles.root(context).canonicalPath, ChatShareFiles(context).root().canonicalPath)
   }
 
+  /**
+   * Aspetta facendo girare la coda principale a ogni controllo. Serve quando si legge solo `sharing`: il file si scrive su IO, e
+   * senza la coda il ViewModel non riprende mai. Le attese che leggono `rule.activity` la fanno gia' girare.
+   */
+  private fun idleUntil(condition: () -> Boolean) = rule.waitUntil(10_000) { shadowOf(android.os.Looper.getMainLooper()).idle(); condition() }
+
   private fun chatFolders() = ChatShareFiles(context).root().listFiles().orEmpty().filter { it.name.startsWith(ChatShareFiles.PREFIX) }
 
   @Test
   fun shareSendsTheWholeChatReadOnly() {
     val f = ChatVmFixture(context)
+    // Due tocchi nello stesso istante, anche se il file e' pronto fra l'uno e l'altro.
+    f.vm.shareClock = { 5_000L }
     f.messages.value = listOf(
       ChatVmFixture.question(10, "Come si fa la carbonara?"),
       ChatVmFixture.answer(11, 10, "Con le uova e il guanciale."),
@@ -113,6 +121,47 @@ class ChatShareTest {
   }
 
   /**
+   * Il secondo tocco arriva quando il file e' gia' pronto (una chat corta) e il selettore si sta ancora aprendo: il tasto e'
+   * gia' riacceso, ma non si apre un secondo selettore. Passato [SHARE_GUARD_MILLIS] «Condividi» funziona di nuovo.
+   */
+  @Test
+  fun secondTapOnAReadyFileOpensNothing() {
+    val f = ChatVmFixture(context)
+    var clock = 5_000L
+    f.vm.shareClock = { clock }
+    f.messages.value = listOf(
+      ChatVmFixture.question(10, "Come si fa la carbonara?"),
+      ChatVmFixture.answer(11, 10, "Con le uova e il guanciale."),
+      ChatVmFixture.question(12, "E per sei?").copy(parentId = 11L),
+      ChatVmFixture.answer(13, 12, "", status = MessageStatus.FAILED, failureKind = FailureKind.NETWORK),
+    )
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          ChatRoute(bottomInset = 0.dp, backdrops = rememberChatBackdrops(), onChip = {}, onOpenMenu = {}, onOpenSettings = {}, viewModel = f.vm)
+        }
+      }
+    }
+    rule.waitForIdle()
+    val shares = rule.onAllNodesWithTag(SHARE_TAG, useUnmergedTree = true)
+    shares[0].performClick()
+    idleUntil { !f.vm.sharing.value && shadowOf(rule.activity).peekNextStartedActivity() != null }
+    assertNotNull("il primo selettore", shadowOf(rule.activity).nextStartedActivity)
+
+    clock += SHARE_GUARD_MILLIS - 1
+    shares[0].performClick()
+    idleUntil { !f.vm.sharing.value }
+    rule.waitForIdle()
+    assertNull("nessun secondo selettore", shadowOf(rule.activity).nextStartedActivity)
+    assertEquals("una cartella sola", 1, chatFolders().size)
+
+    clock += 1
+    shares[0].performClick()
+    rule.waitUntil(10_000) { shadowOf(rule.activity).peekNextStartedActivity() != null }
+    assertEquals("poi si condivide di nuovo", 2, chatFolders().size)
+  }
+
+  /**
    * Giro 1 di correzioni (nota 13 dell'interfaccia, nota 9 della logica) · Il file e' pronto mentre nessuna pagina lo aspetta
    * (l'attivita' si sta ricreando per una rotazione): resta li', e la pagina nuova lo riceve e apre il selettore. Prima un
    * `SharedFlow` senza `replay` lo perdeva.
@@ -147,7 +196,10 @@ class ChatShareTest {
         io.mockk.coEvery { repo.conversation(1L) } answers { origin }
       }
       f.messages.value = listOf(ChatVmFixture.question(10, "Dove andiamo?", conversationId = 2L), ChatVmFixture.answer(11, 10, "Al lago finto.", conversationId = 2L))
+      var clock = 0L
+      f.vm.shareClock = { clock }
       suspend fun shared(): String {
+        clock += SHARE_GUARD_MILLIS
         f.vm.shareChat()
         kotlinx.coroutines.withTimeout(10_000) { while (f.vm.sharing.value) kotlinx.coroutines.delay(20) }
         return kotlinx.coroutines.withTimeout(2_000) { f.vm.shareRequests.first() }.file.readText()

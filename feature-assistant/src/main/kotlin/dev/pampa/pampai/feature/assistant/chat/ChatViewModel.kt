@@ -1559,6 +1559,16 @@ class ChatViewModel @Inject constructor(
   internal val shareRequests: kotlinx.coroutines.flow.Flow<SharedChat> = shareChannel.receiveAsFlow()
   private var shareJob: kotlinx.coroutines.Job? = null
 
+  /** L'orologio di «Condividi» (monotono): le prove lo cambiano. */
+  internal var shareClock: () -> Long = android.os.SystemClock::uptimeMillis
+
+  /**
+   * Quando e' partito l'ultimo file pronto ([shareClock]). [sharing] da solo non basta contro il doppio tocco: con una chat
+   * corta il file e' pronto prima del secondo tocco, il tasto e' gia' riacceso e il selettore di Android non copre ancora la
+   * pagina. Per [SHARE_GUARD_MILLIS] un altro tocco non fa niente.
+   */
+  private var sharedAt = Long.MIN_VALUE / 2
+
   /** I file della chat condivisa (le prove ne mettono uno loro). */
   internal var shareFiles: dev.pampa.pampai.core.assistant.chat.ChatShareFiles = dev.pampa.pampai.core.assistant.chat.ChatShareFiles(context)
 
@@ -1568,7 +1578,7 @@ class ChatViewModel @Inject constructor(
    * la risposta da cui la si tocca. Si annulla uscendo dalla chat (la cartella a meta' non resta).
    */
   fun shareChat() {
-    if (sharingFlow.value) return
+    if (sharingFlow.value || shareClock() - sharedAt < SHARE_GUARD_MILLIS) return
     val id = runtime.activeConversationId.value ?: return
     sharingFlow.value = true
     shareJob = viewModelScope.launch {
@@ -1587,6 +1597,7 @@ class ChatViewModel @Inject constructor(
         // § 2.5 · La pulizia un'ora dopo, per quando l'app non si riapre.
         runCatching { dev.pampa.pampai.core.assistant.chat.ChatShareCleanupWorker.schedule(context) }
         if (written.truncated) notices.tryEmit("La chat è troppo lunga: il file si ferma a 5 MB.")
+        sharedAt = shareClock()
         shareChannel.trySend(SharedChat(written.file, dev.pampa.pampai.core.assistant.chat.ChatMarkdownExport.title(conversation.title)))
       } finally {
         sharingFlow.value = false
@@ -2288,3 +2299,6 @@ internal const val NEW_CHAT_NOTICE = "Nuova chat: riparti da qui."
 internal const val NEW_CHAT_READY = "La chat nuova è pronta: la trovi fra le chat."
 internal const val NEW_CHAT_NO_SPACE = "Non c'è abbastanza spazio per la chat nuova."
 internal const val NEW_CHAT_FAILED = "Non sono riuscita a fare la chat nuova."
+
+/** Quanto «Condividi» resta fermo dopo un file pronto: il tempo che il selettore di Android copra la pagina. */
+internal const val SHARE_GUARD_MILLIS = 1_000L
