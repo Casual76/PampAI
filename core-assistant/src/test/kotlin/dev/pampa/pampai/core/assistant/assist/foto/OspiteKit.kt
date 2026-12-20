@@ -246,6 +246,7 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     val foglio = Foglio()
     val lavoro = Lavoro()
     val rinnovi: MutableList<Pair<ProviderId, Boolean>> = Collections.synchronizedList(mutableListOf())
+    @Volatile var salvaConsensiOk: Boolean = true
     val indice = PampaiResultIndex({ foto.db })
     val registro = AiAssistResultRegistry("${context.packageName}.ai.result", cartella, indice, uidOf = UID::get, clock = ::ora)
     private fun trascrizione(): TranscribeParts {
@@ -253,7 +254,7 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
       return TranscribeParts(AiAssistTranscriptionHost(lavori, mockk(relaxed = true), mockk(relaxed = true), mockk(relaxed = true)),
         registro, lavori, PampaiKeyStates({ foto.db }), { foto.db }, cloud = mockk(relaxed = true))
     }
-    private val storia = AssistHistoryStore({ foto.db.assistHistory() }, Dispatchers.IO, {})
+    val storia = AssistHistoryStore({ foto.db.assistHistory() }, Dispatchers.IO, {})
     val hosting = PampaiAssistHosting(
       context, dagger.Lazy { error("esecutore") }, storia, AssistReadiness(MutableStateFlow(DataStartupState.Ready), MutableStateFlow(true)),
       PampaiVariant.Release, dagger.Lazy { error("memoria") }, { true }, texts = { AiAssistTextChats(AssistChatStore({ foto.db })) },
@@ -261,7 +262,8 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
       photosFactory = {
         OspiteFoto.crea(context, { foto.db }, p.ricevute, p.modelli, p.invio, indice, foglio, { servizio, forza -> rinnovi += servizio to forza },
           reader = sorgenti, work = lavoro, codec = codec, scope = scope,
-          clock = { scheduler.currentTime }, wallClock = ::ora, io = Dispatchers.IO)
+          clock = { scheduler.currentTime }, wallClock = ::ora, io = Dispatchers.IO,
+          salvaConsensi = { salvaConsensiOk && context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE).edit().commit() })
       },
     )
     val host: AiAssistHost = hosting.host

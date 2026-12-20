@@ -33,11 +33,31 @@ import kotlinx.coroutines.runBlocking
 class FotoParts internal constructor(
   val host: AiAssistImageEditHost,
   val conferme: ConfermeFoto,
-  private val regole: RegoleFoto,
-  private val indice: AiAssistResultIndex,
+  internal val regole: RegoleFoto,
+  internal val indice: AiAssistResultIndex,
   internal val archivio: () -> String,
-  private val salvaConsensi: () -> Boolean,
+  internal val salvaConsensi: () -> Boolean,
 ) {
+  /** Vero se c'e' almeno una modifica foto ancora viva (`!finished`) per [app]. Da chiamare su IO. */
+  internal fun haModificaViva(app: String): Boolean =
+    conferme.attive.value.values.any { it.app == app } ||
+      host.receipts.all().any { it.packageName == app && !it.finished }
+
+  /**
+   * Passi 4 e 5 della revoca in due tempi: verifica su disco il salvataggio del consenso (P-127), la rilettura
+   * `needConsent != Allowed` per ogni bisogno in [bisogni] e l'assenza di voci `KindEdit` di [app] nell'indice; solo a
+   * verifica superata chiude la revoca (`revoking = 0`). Lancia se un controllo fallisce, lasciando la porta chiusa.
+   */
+  internal fun verificaEFinisciRevoca(ospite: AiAssistHost, app: String, bisogni: Set<String>, revisione: Long) {
+    check(salvaConsensi() && bisogni.all { ospite.needConsent(app, it) != AiAssistConsentState.Allowed }) {
+      "consenso foto non salvato"
+    }
+    check(indice.all().none { it.packageName == app && it.kind == AiAssistResult.KindEdit }) {
+      "copie foto non ritirate"
+    }
+    check(regole.finisciRevoca(app, revisione)) { "revoca foto incompleta" }
+  }
+
   /**
    * Finisce le revoche lasciate a meta' da un PampAI morto: salva il no, ritira le copie e solo allora riapre la porta. Va
    * chiamata appena nato [ospite], **prima** che un'app possa usarlo. Se un passo non riesce quell'app resta chiusa
@@ -55,9 +75,7 @@ class FotoParts internal constructor(
     if (ospite.needConsent(app, bisogno) == AiAssistConsentState.Allowed) ospite.setNeedConsent(app, bisogno, AiAssistConsentState.Denied)
     ospite.results?.revokeNeed(app, bisogno)
     // L'engine scrive questo consenso in ritardo, e l'indice potrebbe non essersi letto: si controllano tutti e due.
-    check(salvaConsensi() && ospite.needConsent(app, bisogno) != AiAssistConsentState.Allowed) { "consenso non salvato" }
-    check(indice.all().none { it.packageName == app && it.kind == AiAssistResult.KindEdit }) { "copie non ritirate" }
-    regole.finisciRevoca(app, revisione)
+    verificaEFinisciRevoca(ospite, app, setOf(bisogno), revisione)
   }
 
   private fun avvisa(cosa: String, e: Exception) { Log.w(TAG, "$cosa: ${e.javaClass.simpleName}") }
@@ -97,6 +115,7 @@ internal object OspiteFoto {
     clock: () -> Long = { System.nanoTime() / 1_000_000L },
     wallClock: () -> Long = System::currentTimeMillis,
     io: CoroutineDispatcher = Dispatchers.IO,
+    salvaConsensi: (() -> Boolean)? = null,
   ): FotoParts {
     // Il ponte, quando nasce, legge le ricevute e tratta un errore come «nessuna»: i conti devono essere gia' in pari.
     runBlocking(Dispatchers.IO) { modelli.stato() }
@@ -120,7 +139,7 @@ internal object OspiteFoto {
       approvals = ApprovazioniFoto(ricevute, piani, db),
     )
     val consensi = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
-    return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = { salvati(consensi) })
+    return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = salvaConsensi ?: { salvati(consensi) })
   }
 
   /**

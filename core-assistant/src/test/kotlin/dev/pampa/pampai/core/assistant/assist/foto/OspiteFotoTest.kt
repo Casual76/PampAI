@@ -9,6 +9,8 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditWorkResult
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.assist.ConsentCleanupException
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.ALTRO
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.FOTO_ROUTER
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.LITE
@@ -148,6 +150,7 @@ class OspiteFotoTest {
     consenti(p, GALLERY)
 
     p.foglio.subito = null
+    val indirizzi = mutableListOf<String>()
     repeat(2) { giro ->
       val op = AiAssistImageEdit.newOpId()
       val ascolto = OspiteKit.Ascolto()
@@ -158,13 +161,28 @@ class OspiteFotoTest {
         assertFalse("SENTINELLA" in it.toString())
       }
       assertEquals("prima del sì non parte niente", giro, invii)
-      assertNull("nessun indirizzo da aprire finche' nessuno lo apre", stato(op).json["confirmUri"])
-      assertTrue("nemmeno nell'evento", ascolto.eventi().none { "confirmUri" in it || "pampai://" in it.toString() })
+      val confirmEvento = ascolto.eventi().last { (it["type"] as JsonPrimitive).content == "confirm" }
+      val uriEvento = (confirmEvento["confirmUri"] as? JsonPrimitive)?.content
+      val uriStato = (stato(op).json["confirmUri"] as? JsonPrimitive)?.content
+      assertNotNull("confirmUri presente nell'evento TYPE_CONFIRM", uriEvento)
+      assertTrue(uriEvento!!, uriEvento.startsWith("pampai://image-edit/confirm/"))
+      assertEquals("confirmUri uguale nello stato durante l'attesa", uriEvento, uriStato)
+      indirizzi += uriEvento
+      if (giro == 0) {
+        // Giro 0: reclamato da Gallery -> sparisce subito dallo stato, ma non autorizza la spesa.
+        assertEquals(op, p.ponte.claimConfirmation(GALLERY, uriEvento))
+        assertNull("sparito dallo stato appena reclamato", stato(op).json["confirmUri"])
+        assertNull("monouso", p.ponte.claimConfirmation(GALLERY, uriEvento))
+        assertEquals("reclamare non avvia la modifica", 0, invii)
+      }
       assertTrue(p.rispondi(true))
       assertFalse("un gettone vale una volta", p.rispondi(true))
       assertNotNull(finita(op).risultato)
+      assertNull("sparito dallo stato a modifica chiusa", stato(op).json["confirmUri"])
+      assertNull("non piu' reclamabile dopo la chiusura", p.ponte.claimConfirmation(GALLERY, uriEvento))
       assertEquals(giro + 1, p.foglio.ritirate.size)
     }
+    assertEquals("ogni attesa ha un indirizzo distinto", 2, indirizzi.toSet().size)
     assertEquals(2, invii)
 
     // Un no ferma solo quella modifica, senza spesa.
@@ -1419,5 +1437,280 @@ class OspiteFotoTest {
     chiedi(ProviderId.OPENROUTER)
     insieme.join()
     assertEquals(listOf(ProviderId.GEMINI, ProviderId.OPENROUTER), fatti.toList())
+  }
+
+  // ── tappa 4 · raffica, origine, H4 e revoca in ogni fase ───────────────────────────────────────────────────
+
+  /** Tappa 4 · Dalla quarta modifica della tastiera in 5 min, in secondo piano o non fidata: sempre sì puntuale. */
+  @Test fun rafficaEOrigineChiedonoIlSi() = kit.prova {
+    val p = pronta()
+    p.foglio.subito = null
+
+    // Prime 3 modifiche della tastiera in primo piano a prezzo noto: partono senza chiedere (H2).
+    repeat(3) {
+      assertNotNull(finita(presa(KEYBOARD), KEYBOARD).risultato)
+    }
+    assertTrue("le prime 3 non chiedono", p.foglio.domande.isEmpty())
+    assertEquals(3, invii)
+
+    // 4ª modifica entro 5 minuti (raffica > 3): chiede il sì puntuale (non H4).
+    val quartaNo = presa(KEYBOARD)
+    finche("domanda raffica no") { p.foglio.domande.size == 1 && stato(quartaNo, KEYBOARD).inAttesa }
+    p.foglio.domande.last().let { d ->
+      assertFalse("raffica non e' perSempre", d.perSempre)
+      assertFalse(d.sfondo)
+      assertEquals(NotificheFoto.TASTO_MODIFICA, NotificheFoto.testoConferma(d))
+      assertTrue(NotificheFoto.messaggioConferma(d).contains("Circa 0,04 USD a modifica"))
+    }
+    assertTrue(p.rispondi(false))
+    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(quartaNo, KEYBOARD).esito)
+    assertEquals(3, invii)
+
+    val quartaSi = presa(KEYBOARD)
+    finche("domanda raffica si") { p.foglio.domande.size == 2 && stato(quartaSi, KEYBOARD).inAttesa }
+    assertFalse(p.foglio.domande.last().perSempre)
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(quartaSi, KEYBOARD).risultato)
+    assertEquals(4, invii)
+
+    // Passati 5 minuti la finestra di raffica si svuota: una modifica normale torna a partire senza sì.
+    avanza(300_001)
+    assertNotNull(finita(presa(KEYBOARD), KEYBOARD).risultato)
+    assertEquals(2, p.foglio.domande.size)
+    assertEquals(5, invii)
+
+    // Tastiera in secondo piano (background): chiede il sì puntuale con sfondo = true.
+    val sfondoTastiera = presa(KEYBOARD, origine = "background")
+    finche("domanda sfondo tastiera") { p.foglio.domande.size == 3 && stato(sfondoTastiera, KEYBOARD).inAttesa }
+    p.foglio.domande.last().let { d ->
+      assertFalse(d.perSempre)
+      assertTrue("flag sfondo propagato a DomandaFoto", d.sfondo)
+    }
+    assertTrue(p.rispondi(false))
+    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(sfondoTastiera, KEYBOARD).esito)
+    assertEquals(5, invii)
+
+    // Tastiera non fidata (untrusted): chiede il sì puntuale.
+    val nonFidata = presa(KEYBOARD, nonFidata = true)
+    finche("domanda untrusted tastiera") { p.foglio.domande.size == 4 && stato(nonFidata, KEYBOARD).inAttesa }
+    assertFalse(p.foglio.domande.last().perSempre)
+    assertTrue(p.rispondi(false))
+    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(nonFidata, KEYBOARD).esito)
+    assertEquals(5, invii)
+
+    // Anche con modello gratuito: background e untrusted chiedono il sì puntuale (Gallery e Keyboard).
+    gratuito()
+    val sfondoGalleria = presa(GALLERY, origine = "background")
+    finche("domanda sfondo galleria gratis") { p.foglio.domande.size == 5 && stato(sfondoGalleria, GALLERY).inAttesa }
+    p.foglio.domande.last().let { d ->
+      assertFalse(d.perSempre)
+      assertTrue(d.sfondo)
+      assertTrue(NotificheFoto.messaggioConferma(d).contains("Modello gratuito."))
+    }
+    assertTrue(p.rispondi(false))
+    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(sfondoGalleria, GALLERY).esito)
+    assertEquals(5, invii)
+  }
+
+  /** Tappa 4 · Un sì puntuale (raffica, sfondo o testo non fidato) su modello a prezzo ignoto non salva mai H4. */
+  @Test fun siPuntualeNonSalvaH4() = kit.prova {
+    val p = pronta()
+    foto.gemini(ALTRO)
+    foto.geminiRisponde(ALTRO)
+    p.foglio.subito = null
+    fun salvatiH4() = db.modelApprovals().all().filter { it.service.startsWith(RicevuteFoto.PREFISSO) }
+
+    // 1) Secondo piano su prezzo ignoto -> sì puntuale, NON salva H4.
+    val bg1 = presa(KEYBOARD, origine = "background")
+    finche("bg1") { p.foglio.domande.size == 1 && stato(bg1, KEYBOARD).inAttesa }
+    p.foglio.domande.last().let { d ->
+      assertFalse("secondo piano non e' H4", d.perSempre)
+      assertTrue(d.sfondo)
+      assertEquals(NotificheFoto.TASTO_MODIFICA, NotificheFoto.testoConferma(d))
+      assertTrue(NotificheFoto.messaggioConferma(d).contains("Il prezzo non è noto. La modifica può costare."))
+    }
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(bg1, KEYBOARD).risultato)
+    assertTrue("background non salva H4", salvatiH4().isEmpty())
+
+    // 2) Testo non fidato su prezzo ignoto -> sì puntuale, NON salva H4.
+    val untrusted = presa(KEYBOARD, nonFidata = true)
+    finche("untrusted") { p.foglio.domande.size == 2 && stato(untrusted, KEYBOARD).inAttesa }
+    assertFalse("untrusted non e' H4", p.foglio.domande.last().perSempre)
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(untrusted, KEYBOARD).risultato)
+    assertTrue("untrusted non salva H4", salvatiH4().isEmpty())
+
+    // 3) Raffica (> 3 in 5 min) su prezzo ignoto -> sì puntuale, NON salva H4.
+    val bg2 = presa(KEYBOARD, origine = "background")
+    finche("bg2") { p.foglio.domande.size == 3 }
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(bg2, KEYBOARD).risultato)
+    val raffica = presa(KEYBOARD)
+    finche("raffica") { p.foglio.domande.size == 4 && stato(raffica, KEYBOARD).inAttesa }
+    assertFalse("raffica su prezzo ignoto non e' H4", p.foglio.domande.last().perSempre)
+    assertEquals(NotificheFoto.TASTO_MODIFICA, NotificheFoto.testoConferma(p.foglio.domande.last()))
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(raffica, KEYBOARD).risultato)
+    assertTrue("raffica non salva H4", salvatiH4().isEmpty())
+
+    // 4) Passati 5 minuti, la prima richiesta fidata in primo piano mostra il foglio H4 e salva H4 solo al sì.
+    avanza(300_001)
+    val primaH4 = presa(KEYBOARD)
+    finche("prima H4") { p.foglio.domande.size == 5 && stato(primaH4, KEYBOARD).inAttesa }
+    p.foglio.domande.last().let { d ->
+      assertTrue("prima volta fidata e' H4", d.perSempre)
+      assertEquals(NotificheFoto.TASTO_CONSENTI_MODELLO, NotificheFoto.testoConferma(d))
+      assertTrue(
+        NotificheFoto.messaggioConferma(d),
+        NotificheFoto.messaggioConferma(d).contains("Il prezzo non è noto. Se consenti, da ora questo modello potrà partire senza chiedertelo e senza un limite di spesa. Puoi cambiare idea in App che usano PampAI"),
+      )
+    }
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(primaH4, KEYBOARD).risultato)
+    assertEquals(listOf(Triple(KEYBOARD, "foto/gemini", ALTRO)), salvatiH4().map { Triple(it.packageName, it.service, it.model) })
+
+    // 5) Da adesso una richiesta normale parte senza chiedere; sfondo e untrusted continuano a chiedere puntuale.
+    assertNotNull(finita(presa(KEYBOARD), KEYBOARD).risultato)
+    assertEquals(5, p.foglio.domande.size)
+    val bgDopo = presa(KEYBOARD, origine = "background")
+    finche("bg dopo H4") { p.foglio.domande.size == 6 && stato(bgDopo, KEYBOARD).inAttesa }
+    assertFalse(p.foglio.domande.last().perSempre)
+    assertTrue(p.rispondi(false))
+    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(bgDopo, KEYBOARD).esito)
+  }
+
+  /** Tappa 4 · Revoca foto in due tempi (solo foto, blocco app, dimentica) durante ogni fase e verifica avvisi/fallimenti. */
+  @Test fun revocaDuranteOgniFase() = kit.prova {
+    val p = pronta()
+    val coordinatore = AssistRevocationCoordinator(
+      host = { p.host },
+      historyStore = p.storia,
+      memoryRepository = mockk(relaxed = true),
+      revokeGrant = {},
+      transcription = { p.hosting.transcriptionParts },
+      photos = { p.hosting.photos },
+    )
+    // Senza modifiche vive nessun avviso.
+    assertNull(coordinatore.warning(GALLERY))
+    // Altri permessi di Gallery da preservare quando si revocano le sole foto.
+    p.host.setPageConsent(GALLERY, AiAssistConsentState.Allowed)
+    p.host.setFileConsent(GALLERY, AiAssistConsentState.Allowed)
+    db.modelApprovals().upsert(AssistModelApprovalEntity(GALLERY, "foto/gemini", ALTRO, 1, 0))
+
+    // 1) Fase receiving: sorgente bloccata durante la lettura. Revoca solo foto -> ferma, 0 invii, altri permessi intatti.
+    val streamChiuso = CountDownLatch(1)
+    val streamEntrato = CountDownLatch(1)
+    val opRecv = AiAssistImageEdit.newOpId()
+    assertNull(modifica(opRecv, GALLERY, flusso = {
+      object : InputStream() {
+        override fun read(): Int {
+          streamEntrato.countDown()
+          streamChiuso.await(30, TimeUnit.SECONDS)
+          throw java.io.IOException("chiuso")
+        }
+        override fun read(b: ByteArray, off: Int, len: Int): Int = read()
+        override fun close() = streamChiuso.countDown()
+      }
+    }).rifiuto())
+    finche("in receiving") { streamEntrato.count == 0L }
+    assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied)
+    finche("flusso chiuso dalla revoca") { streamChiuso.count == 0L }
+    assertEquals(AiAssistConsentState.Denied, p.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
+    assertEquals("app intatto", AiAssistConsentState.Allowed, p.host.needConsent(GALLERY, AiAssistError.NeedsApp))
+    assertEquals("pagina intatta", AiAssistConsentState.Allowed, p.host.consents.pageConsent(GALLERY))
+    assertEquals("file intatto", AiAssistConsentState.Allowed, p.host.consents.fileConsent(GALLERY))
+    assertTrue("H4 cancellato", db.modelApprovals().all().none { it.packageName == GALLERY && it.service.startsWith(RicevuteFoto.PREFISSO) })
+    assertFalse("revoca finita (revoking=0)", RegoleFoto { db }.regola(GALLERY).inRevoca)
+    assertEquals(0, invii)
+    assertNull(coordinatore.warning(GALLERY))
+
+    // 2) Fase confirming: finestra del sì aperta. La revoca chiude la conferma prima che si possa toccare «Modifica».
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Allowed)
+    p.foglio.subito = null
+    val opConf = presa(GALLERY)
+    finche("in confirming") { p.foglio.domande.size == 1 && stato(opConf, GALLERY).inAttesa }
+    val domandaAperta = p.foglio.domande.last()
+    assertNotNull(p.conferme.inAttesa(domandaAperta.gettone))
+    assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied)
+    assertNull("conferma chiusa subito", p.conferme.inAttesa(domandaAperta.gettone))
+    assertFalse("tocco tardivo sul sì respinto", p.conferme.rispondi(domandaAperta.gettone, true))
+    assertTrue("avviso ritirato", domandaAperta.gettone in p.foglio.ritirate)
+    assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
+    assertEquals(0, invii)
+
+    // 3) Fase queued + scheduled: Keyboard occupa il posto; Gallery e' in coda; blocco app (changeAppConsent) la ferma.
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Allowed)
+    val fermoKb = servizioFermo()
+    val opKb = presa(KEYBOARD)
+    fermoKb.partita()
+    val opQueue = presa(GALLERY)
+    finche("domanda coda") { p.foglio.domande.size == 2 }
+    assertTrue(p.rispondi(true))
+    fase(opQueue, AiAssistImageEdit.PhaseQueued, GALLERY)
+    assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+    coordinatore.changeAppConsent(GALLERY, AiAssistConsentState.Denied)
+    assertEquals(AiAssistConsentState.Denied, p.host.needConsent(GALLERY, AiAssistError.NeedsApp))
+    assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
+    fermoKb.lascia()
+    assertNotNull("la tastiera finisce indisturbata", finita(opKb, KEYBOARD).risultato)
+    assertEquals("solo Keyboard ha chiamato il servizio", 1, invii)
+
+    // 4) Fase scheduled (worker non ancora partito) + fase editing (rete in corso).
+    coordinatore.changeAppConsent(GALLERY, AiAssistConsentState.Allowed)
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Allowed)
+    p.foglio.subito = true
+    p.lavoro.parte = false
+    val opSched = presa(GALLERY)
+    finche("in scheduled") { p.ricevuta(opSched)?.state == AiAssistImageEdit.StateScheduled }
+    assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied)
+    assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
+    assertEquals(1, invii)
+
+    p.lavoro.parte = true
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Allowed)
+    val fermoEdit = servizioFermo()
+    val opEdit = presa(GALLERY)
+    fermoEdit.partita()
+    assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied)
+    fermoEdit.lascia()
+    avanza(1_000)
+    assertNull("nessuna copia consegnata dopo revoca in editing", stato(opEdit, GALLERY).risultato)
+    assertTrue("nessuna voce KindEdit per Gallery nell'indice", p.indice.all().none { it.packageName == GALLERY })
+    assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
+
+    // 5) Fase done + forgetApp: copia gia' pubblicata viene ritirata e non si riapre piu'.
+    coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Allowed)
+    foto.geminiRisponde()
+    val opDone = presa(GALLERY)
+    val uriCopia = finita(opDone, GALLERY).risultato!!
+    assertTrue("prima della revoca la copia si apre", apre(p, uriCopia, GALLERY))
+    coordinatore.forgetApp(GALLERY)
+    assertFalse("dopo forgetApp la copia non si apre piu'", apre(p, uriCopia, GALLERY))
+    assertEquals(AiAssistConsentState.NotAsked, p.host.needConsent(GALLERY, AiAssistError.NeedsApp))
+    assertEquals(AiAssistConsentState.NotAsked, p.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
+    assertTrue(p.indice.all().none { it.packageName == GALLERY })
+    assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
+
+    // 6) Errore nella persistenza consenso (P-127: salvaConsensi() == false) -> revoking resta 1 e la porta resta chiusa.
+    avanza(60_001)
+    consenti(p, GALLERY)
+    val opFail = presa(GALLERY)
+    val uriFail = finita(opFail, GALLERY).risultato!!
+    p.salvaConsensiOk = false
+    val errore = runCatching { coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied) }.exceptionOrNull()
+    assertTrue("errore pulizia segnalato: $errore", errore is ConsentCleanupException)
+    assertTrue("revoking resta 1 finche' la persistenza non riesce", RegoleFoto { db }.regola(GALLERY).inRevoca)
+    assertFalse("copia chiusa anche con revoca incompleta", apre(p, uriFail, GALLERY))
+    // Al riavvio con salvataggio ripristinato, finisciRevoche completa la chiusura.
+    p.salvaConsensiOk = true
+    p.spegni()
+    val nuova = accendi()
+    assertFalse("revoca completata al riavvio", RegoleFoto { db }.regola(GALLERY).inRevoca)
+    assertFalse(apre(nuova, uriFail, GALLERY))
   }
 }
