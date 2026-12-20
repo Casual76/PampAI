@@ -18,6 +18,11 @@ import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.ConsentChoiceException
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoAppState
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoEditSettings
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoModelApproval
+import dev.pampa.pampai.core.assistant.assist.foto.RegoleFoto
 import dev.pampa.pampai.core.assistant.assist.requireSaved
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
@@ -52,6 +57,10 @@ data class AssistAppItem(
   val historyCount: Int = 0,
   val approvals: List<ModelApproval> = emptyList(),
   val correction: AiAssistConsentState? = null,
+  val imageEdit: AiAssistConsentState? = null,
+  val imageEditPerDay: Int = RegoleFoto.PER_GIORNO,
+  val photoApprovals: List<PhotoModelApproval> = emptyList(),
+  val isKeyboard: Boolean = false,
 )
 
 /**
@@ -71,6 +80,7 @@ class AssistAppsViewModel internal constructor(
   private val revocations: AssistRevocationCoordinator,
   private val variant: PampaiVariant,
   private val transcription: TranscriptionSettings? = null,
+  private val photoSettings: PhotoEditSettings? = null,
 ) : ViewModel() {
 
   @Inject constructor(
@@ -81,7 +91,8 @@ class AssistAppsViewModel internal constructor(
     revocations: AssistRevocationCoordinator,
     variant: PampaiVariant,
     transcription: TranscriptionSettings,
-  ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant, transcription)
+    photoSettings: PhotoEditSettings,
+  ) : this(context, { hosting.host }, historyStore, memoryRepository, revocations, variant, transcription, photoSettings)
 
   private val metaCache = AppMetaCache(context, hostProvider().policy)
   private val consentPrefs: SharedPreferences =
@@ -114,14 +125,20 @@ class AssistAppsViewModel internal constructor(
     _actionError.value = null
   }
 
+  private val modelStates = combine(
+    transcription?.approvalChanges()?.survivingDatabaseErrors(emptyList(), "assist-models")
+      ?: kotlinx.coroutines.flow.flowOf(emptyList()),
+    photoSettings?.observeAppState()?.survivingDatabaseErrors(PhotoAppState(), "assist-photo-models")
+      ?: kotlinx.coroutines.flow.flowOf(PhotoAppState()),
+  ) { approvals, photoState -> approvals to photoState }
+
   val apps: StateFlow<List<AssistAppItem>> = combine(
     revision,
     historyStore.observeAppCounts().survivingDatabaseErrors(emptyList(), "assist-apps-history"),
     memoryRepository.observeBlockedApps().survivingDatabaseErrors(emptySet(), "assist-apps-memory"),
     memoryRepository.observeVaultProblem().survivingDatabaseErrors(null, "assist-apps-vault"),
-    transcription?.approvalChanges()?.survivingDatabaseErrors(emptyList(), "assist-models")
-      ?: kotlinx.coroutines.flow.flowOf(emptyList()),
-  ) { _, counts, blockedMemoryApps, vaultProblem, approvals ->
+    modelStates,
+  ) { _, counts, blockedMemoryApps, vaultProblem, (approvals, photoState) ->
     val memoryAvailable = vaultProblem == null
     val policy = host.policy
     val historyByApp = counts.associateBy { it.app }
@@ -137,6 +154,8 @@ class AssistAppsViewModel internal constructor(
     packages.addAll(historyByApp.keys)
     packages.addAll(blockedMemoryApps)
     packages.addAll(approvals.map { it.pkg })
+    packages.addAll(photoState.approvals.map { it.pkg })
+    packages.addAll(photoState.perDayByApp.keys)
 
     packages.map { pkg ->
       val fallbackName = historyByApp[pkg]?.appName
@@ -158,6 +177,11 @@ class AssistAppsViewModel internal constructor(
         approvals = approvals.filter { it.pkg == pkg },
         correction = if (policy.allows(pkg, AiAssistPolicy.ScopeCorrect) && host.parts.any { it is AiAssistCorrectHost })
           host.consents.needConsent(pkg, AiAssistError.NeedsCorrect) else null,
+        imageEdit = if (policy.allows(pkg, AiAssistPolicy.ScopeImageEdit))
+          host.consents.needConsent(pkg, AiAssistError.NeedsImageEdit) else null,
+        imageEditPerDay = photoState.perDayByApp[pkg] ?: RegoleFoto.PER_GIORNO,
+        photoApprovals = photoState.approvals.filter { it.pkg == pkg },
+        isKeyboard = NotificheFoto.eTastiera(pkg),
       )
     }.sortedWith(
       compareByDescending<AssistAppItem> { it.appConsent == AiAssistConsentState.Allowed || it.historyCount > 0 }
@@ -172,6 +196,30 @@ class AssistAppsViewModel internal constructor(
     revocations.warning(pkg)
   } catch (_: Exception) {
     "Non è possibile leggere la spesa. La revoca annulla anche le trascrizioni in corso."
+  }
+
+  suspend fun photoRevocationWarning(pkg: String): String? = try {
+    revocations.photoWarning(pkg)
+  } catch (_: Exception) {
+    NotificheFoto.AVVISO_REVOCA
+  }
+
+  fun setImageEditConsent(pkg: String, consent: AiAssistConsentState) {
+    runAsyncAction("Non sono riuscito ad aggiornare il permesso per la modifica delle foto") {
+      revocations.changeImageEditConsent(pkg, consent)
+    }
+  }
+
+  fun setImageEditPerDay(pkg: String, perDay: Int) {
+    runAsyncAction("Non sono riuscito a salvare il limite giornaliero delle foto") {
+      requireNotNull(photoSettings).setPerDay(pkg, perDay)
+    }
+  }
+
+  fun revokePhotoApproval(approval: PhotoModelApproval) {
+    runAsyncAction("Non sono riuscito a revocare il permesso per il modello foto") {
+      requireNotNull(photoSettings).revokeApproval(approval)
+    }
   }
 
   fun setAppConsent(packageName: String, consent: AiAssistConsentState) {

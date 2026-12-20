@@ -248,13 +248,13 @@ internal fun UsageScreen(
           Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
             Stat(requestLabel, requestValue, Modifier.fillMaxWidth())
             Stat("Token", tokenValue, Modifier.fillMaxWidth())
-            Stat("Speso", spentValue, Modifier.fillMaxWidth())
+            Stat("Speso", spentValue, Modifier.fillMaxWidth().testTag("usage-stat-spent"))
           }
         } else {
           Row(horizontalArrangement = Arrangement.spacedBy(16.dp), modifier = Modifier.fillMaxWidth()) {
             Stat(requestLabel, requestValue, Modifier.weight(1f))
             Stat("Token", tokenValue, Modifier.weight(1f))
-            Stat("Speso", spentValue, Modifier.weight(1f))
+            Stat("Speso", spentValue, Modifier.weight(1f).testTag("usage-stat-spent"))
           }
         }
         val totalsNote = if (ready) resources.usageTotalsNote(summary) else null
