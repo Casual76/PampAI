@@ -12,8 +12,8 @@ nessuna capacità nuova, nessun tasto, `confirmUri` resta `null`. Nessun invio v
 
 | Controllo | Esito |
 |---|---|
-| Suite sul codice finale `86b19f96`, dagli XML | `app` 202, 0 rosse. `core-assistant` 1.848, 0 rosse, 5 saltate. **`feature-assistant` 997, 1 rossa** per un difetto della prova che c'era già: «Fallimenti», punto 10 |
-| `lintDebug` su `86b19f96`, dagli XML | 0 errori. Avvisi: `app` 41 e 1 suggerimento, `core-assistant` 46, `feature-assistant` 39 e 2 suggerimenti |
+| Suite su `fbe64be1`, dagli XML, con `--rerun` | `app` 202, `core-assistant` 1.855 e 5 saltate, `feature-assistant` 997: **0 rosse** |
+| `lintDebug` su `fbe64be1`, dagli XML | 0 errori, nessun avviso nei file delle foto. Avvisi: `app` 41 e 1 suggerimento, `core-assistant` 46, `feature-assistant` 39 e 2 suggerimenti |
 | `git diff --check`, `engine`, schemi di Room, manifest | Puliti e invariati |
 
 Non fatti: `assembleProva`, prove su telefono o tablet, invii veri.
@@ -32,6 +32,9 @@ Non fatti: `assembleProva`, prove su telefono o tablet, invii veri.
 | `9aa3cc23` | **Revisione, 4:** un lavoro chiesto con un altro archivio non parte |
 | `77dccd7b` | Prove della revisione |
 | `86b19f96` | Un avviso del lint: chi salva i consensi dice se ci è riuscito |
+| `ef6f6c15` | Il rapporto dopo la prima revisione |
+| `fd12e1b9` | Del coordinatore: la prova della dettatura aspetta lo stato, e le prove di `core-assistant` hanno 1 GB |
+| `fbe64be1` | **Seconda revisione:** i cinque rilievi e le loro prove |
 
 ### Dopo la prima revisione
 
@@ -47,13 +50,42 @@ La revisione su `1c4fb9bc` ha detto **non regge**. Ho riletto ogni rilievo sul c
 **Cosa cambia col punto 3:** se Room non scrive il sì permanente la modifica parte lo stesso, perché l'utente ha consentito, e la volta dopo si
 richiede. Prima valeva come un no. Rispondere al foglio adesso non tocca il disco.
 
+### Dopo la seconda revisione
+
+La revisione su `ef6f6c15` ha detto ancora **non regge**, su casi più stretti. I rilievi 1 (revoca) e 4 (archivio) della prima erano chiusi. Ho riletto
+i cinque nuovi sul codice nostro e dell'engine: erano tutti veri.
+
+| Rilievo | Prima | Adesso | Prova caduta senza la correzione |
+|---|---|---|---|
+| **1 · bloccante** l'indirizzo già dato restava leggibile | Scarto salvato in Room, PampAI muore prima del ritiro: al riavvio l'indice riprendeva la voce e il provider la serviva senza guardare la ricevuta | `PampaiResultIndex.all()` toglie le voci `edit` rilasciate, scartate o di un'app in revoca. Senza voce il registro toglie anche il file. Se le ricevute non si leggono non si cancella niente, e gli indirizzi restano chiusi finché lo stato non legge la ricevuta | `annullataAlTraguardoNonTorna`, `revocaIncompletaAlRiavvio`, `ricevuteIlleggibiliCopieChiuseMaSalve`, `indiceSenzaLeFotoScartate` |
+| **2 · importante** consegna durante una revoca | Fra `cominciaRevoca` e il no dell'ospite una modifica viva mandava `done` con l'indirizzo | `PampaiResultIndex.put` rifiuta la voce nella stessa transazione in cui legge la revoca. Il ponte chiude `no_space`: niente indirizzo, nessun secondo invio, la spesa resta | `consegnaDuranteLaRevocaNonEsce` |
+| **3 · importante** sì permanente di un'altra modifica | Era per app e modello: quello di una modifica chiusa restava, e lo scriveva la conferma di un'altra. Una revoca poteva infilarsi fra la lettura e la scrittura | Sta accanto al piano della sua modifica e se ne va con lei (`PianiFoto`). Prenderlo e scriverlo è un passo solo, escluso con la revoca | `siPermanenteSoloSeRicevuto`, `siPermanenteLegatoAllaSuaModifica` |
+| **4 · importante** rete senza Internet | Bastava una rete collegata, e un errore valeva sì | `EngineNetwork.current(...).online` dell'engine: rete **provata da Android**, e un errore vale no. La trascrizione resta com'era | `senzaReteNessunaModificaParte`, `soloUnaReteCheArrivaAInternet` |
+| **5 · importante** tetto contato su una lista vuota | Se il ponte perdeva la lettura e un'altra domanda rimetteva in pari i conti, `accepted` passava oltre il tetto | `RicevuteFoto` riconta minuto e giorno nella transazione di `accepted`, con le finestre del ponte | `letturaPersaNonSuperaILimiti`, `limitiContatiConLAccettazione` |
+
+**La regola del sì permanente** (decisa dal coordinatore): vale da quando il ponte l'ha ricevuto, anche se poi la modifica si ferma per la rete o per altro.
+La persona ha detto sì a quel modello. Se il ponte non l'ha ricevuto non resta niente e si richiede.
+
+**Trovato scrivendo le prove:** due domande nello stesso istante potevano far partire due rinnovi del catalogo. Guardare l'ora e prendersi il turno adesso è
+un passo solo (`rinnoviInsiemeUnoSolo`).
+
+**Limiti che restano:**
+
+- **Revoca, il motivo:** l'app legge `no_space`, che non è quello vero. Il ponte non lascia dirne un altro a quel punto.
+- **Revoca, l'ordine:** se la voce entra nell'indice un attimo **prima** di `cominciaRevoca`, l'indirizzo esce. Vale come una foto consegnata prima del no, e smette
+  di aprirsi quando l'ospite salva il no. In mezzo è leggibile.
+- **Sì permanente, fino a P-128:** il ponte non dice di quale modifica parla. Se A è già chiusa e la sua conferma arriva in ritardo, può scrivere il sì appena
+  dato in B, se B è viva. È lo stesso modello e la stessa persona, ma B potrebbe ancora scadere.
+- **Tetto superato:** l'app legge `failed` e non `limit_reached`. Il ponte traduce così ogni errore del deposito.
+- **VPN:** conta la rete sotto, se Android la mostra. È la regola dell'engine.
+
 ### Com'è fatto
 
 | File (`assist/foto/`) | Cosa fa |
 |---|---|
 | `OspiteFoto.kt` | Monta l'ospite dell'engine coi pezzi di PampAI, finisce al riavvio le revoche lasciate a metà, rinnova il catalogo |
 | `ModificaFotoPampai.kt` | Le risposte al ponte: cosa si può fare, il sì, l'ultimo controllo (`prepare`), l'invio |
-| `PianiFoto.kt` | Le ricevute come le vede il ponte, col piano di ogni modifica viva. **In più rispetto all'elenco del brief** |
+| `PianiFoto.kt` | Le ricevute come le vede il ponte, col piano di ogni modifica viva e il sì permanente letto nel suo foglio. **In più rispetto all'elenco del brief** |
 | `ConfermeFoto.kt` | Le attese del sì, con un gettone che vale una volta. Chi mostra la domanda è un'interfaccia: la riempie la tappa 4 |
 | `ApprovazioniFoto.kt` | I sì della tastiera ai modelli dal prezzo ignoto (H4) |
 | `LavoroFoto.kt` | Il lavoro accelerato di Android, unico e mai ripetuto, e il suo avviso muto |
@@ -66,6 +98,7 @@ richiede. Prima valeva come un no. Rispondere al foglio adesso non tocca il disc
   prenota niente e il posto del **tetto condiviso** resta libero. Il posto del giorno **dell'app** invece si perde: lo conta il ponte (P-123).
 - **Se la rete cade dopo quel controllo** il segno della partenza è già scritto: risulta forse speso, con «Addebito da verificare» e un posto occupato.
 - **Rinnovo del catalogo (N8):** uno alla volta, fuori dalla risposta all'app, al massimo uno ogni 15 minuti per servizio anche se non serve.
+- **L'indice dei risultati** (`assist/transcribe/PampaiResultIndex.kt`) è lo stesso della trascrizione, ma per le voci `edit` guarda le ricevute e le revoche.
 - **`PampaiAssistHosting`** accetta `photosFactory`. Il costruttore usato dall'app non la passa.
 
 ### Le scritture della R39 che il deposito rifiutava
@@ -87,7 +120,7 @@ dell'engine, che non si tocca, la condizione l'ho tolta dal lato della prova: è
 |---|---|---|
 | `tastieraSiNotesNo` | Tastiera sì e senza domande, Notes rifiutata prima della foto, i sì delle due funzioni separati **nei due versi** | elenco, revoca e riconciliazione di Notes, revoca delle foto |
 | `galleriaPrimoSiPoiOgniSpesa` | Un foglio solo, poi un sì per ogni spesa, gratuita senza domande, avvisi spenti, nessun `confirmUri` nello stato **e negli eventi** | nudo, avvisi, avvisi alla tastiera, `confirmUri`, ritiro |
-| `siDopo90Secondi` | La foto si legge subito e il sì può arrivare dopo. Oltre 120 s scade e un sì tardivo non vale | nudo, attesa che resta |
+| `siDopo90Secondi` | La foto si legge subito e il sì può arrivare dopo. Oltre 120 s scade, un sì tardivo non vale e **la domanda non si ritrova più** | nudo, attesa che resta |
 | `secondaConSiDopo50Secondi` | I 60 s di coda partono dal sì | nudo |
 | `secondaConfermataInCoda50Secondi` | 50 s in coda vanno bene, 60 no, senza spesa | nudo |
 | `nonFidataGratisNoSenzaSpesa` | Testo non dell'utente: si chiede anche se è gratis, e **al modello gratuito** arriva nel recinto | nudo, recinto |
@@ -106,17 +139,19 @@ dell'engine, che non si tocca, la condizione l'ho tolta dal lato della prova: è
 | `codaESorgenteFerma` | Una foto che non arriva si chiude dopo 60 s e libera il posto, coda in ordine fra le app | **mai**: tutta dell'engine |
 | `quotaFinitaOLavoroTardivo` | Android rifiuta o parte tardi: `busy` senza spesa. Che il lavoro si chieda con `DROP_WORK_REQUEST` lo guarda `lavoroAcceleratoUnicoSenzaContenuti` | banco: il rifiuto taciuto |
 | `riavvioNeiPuntiDiSpesa` | PampAI muore in **otto** punti, anche **fra la risposta e il saldo**: esito, posto, consumo, nessun altro invio. E il registro da solo, senza la ricevuta | riconciliazione nei due versi, registro |
-| `morteFraIndiceERicevuta` | Copia nell'indice e ricevuta no: si ritrova con misura, zona, servizio e **ID del modello** | misure |
-| `revocaIncompletaAlRiavvio` | Una revoca a metà si finisce prima di riconsegnare, anche con l'indice illeggibile o col no già salvo | 6 interruttori |
+| `morteFraIndiceERicevuta` | Copia nell'indice e ricevuta no: si ritrova con zona, servizio e **ID del modello**. Larghezza e altezza **non** le copre: se mancano, l'engine le rilegge dal file | misure |
+| `revocaIncompletaAlRiavvio` | Una revoca a metà si finisce prima di riconsegnare, anche con l'indice illeggibile o col no già salvo. **L'indirizzo già dato non si apre** | 6 interruttori, indice |
 | `indiceIlleggibileNonSvuotaIFile` | I file pagati restano e tornano consegnabili. Dopo il rilascio il file non c'è più, **nemmeno riaprendo l'indice** | recupero |
-| `senzaReteNessunaModificaParte` | N1 | rete |
+| `senzaReteNessunaModificaParte` | N1 **col controllo vero di Android**: nessuna rete, e un Wi-Fi che non porta a Internet | rete, rete provata |
 | `consegnaInRitardoNessunNuovoInvio` | Ritardo, stesso `opId` di nuovo, lavoro rilanciato, riavvio, rilascio: un invio e un consumo | recupero |
 
-**In più, nell'ospite:** `siAPrezzoIgnotoUnaVoltaSola`, `siPermanenteSoloSeRicevuto`, `scadutaEScartataResta`, `copiaDopoLaRevocaNonTorna`,
+**In più, nell'ospite:** `ricevuteIlleggibiliCopieChiuseMaSalve`, `consegnaDuranteLaRevocaNonEsce`, `soloUnaReteCheArrivaAInternet`, `rinnoviInsiemeUnoSolo`,
+`siAPrezzoIgnotoUnaVoltaSola`, `siPermanenteSoloSeRicevuto`, `scadutaEScartataResta`, `copiaDopoLaRevocaNonTorna`,
 `annullataAlTraguardoNonTorna`, `letturaPersaNonSuperaILimiti`, `cambioMentreSiAccettaNonParte`, `stessoIdUnSoloInvio`,
 `rinnovoCatalogoUnaVoltaOgniTanto`, `formaDiversaPagataUnaVoltaSola`, `reteCadutaDopoIlControlloRestaIncerta`.
 **Nel lavoro:** `lavoroAcceleratoUnicoSenzaContenuti`, `lavoroUnaVoltaMaiRiprova`, `lavoroDiUnAltroArchivioNonParte`, `capacitaNonPubblicaNellAppVera`,
-`fotoGuasteNonFermanoLOspite`. **Nel deposito:** `zeroDiUnAltroModelloNonVale`, `misureERecuperoSoloDoveServe`, `pianoVivoQuantoLaRicevuta`,
+`fotoGuasteNonFermanoLOspite`. **Nel deposito:** `limitiContatiConLAccettazione`, `indiceSenzaLeFotoScartate`,
+`siPermanenteLegatoAllaSuaModifica`, `zeroDiUnAltroModelloNonVale`, `misureERecuperoSoloDoveServe`, `pianoVivoQuantoLaRicevuta`,
 `scartoSopraUnaFinitaLaRilascia`, `revocaFinitaNonRiapreLeConcluse`.
 
 **Mai viste rosse**, per intero: `codaESorgenteFerma` e `stessoIdUnSoloInvio`, dove ferma tutto l'engine, e `reteCadutaDopoIlControlloRestaIncerta`, che
@@ -137,9 +172,13 @@ In `engine-ai-bridge/…/assist/`, tranne dove è scritto. Niente ripieghi in Pa
 | **R40** (P-125) | `AiAssistImageEditHost.kt:163` | Al riavvio una ricevuta in `editing` si chiude «forse speso» anche se non è mai partita. PampAI lo sa, l'app no | — |
 | **R40** (P-126) | `AiAssistImageEditHost.kt:272,903` | Un `limit_reached` detto da `capabilities` perde l'attesa | — |
 | **R40** (P-127) | `AiAssistConsent.kt:177` | Il no per le foto si salva con `apply()`: se PampAI muore subito dopo, al riavvio può risultare ancora sì. La revoca in due tempi lo copre solo se comincia da `RegoleFoto` | — |
+| **R40** (P-128) | `AiAssistImages.kt:376`, `approve` | Non dice di quale modifica è il sì permanente. Nel R40 sarà un metodo nuovo con un corpo di serie. La correzione 3 serve lo stesso adesso | — |
+| **R40** (P-129) | `AiAssistImageEditHost.kt:296,371` | Se l'elenco delle ricevute non si legge, il ponte conta i limiti su una lista vuota. La correzione 5 serve lo stesso adesso | — |
 
-**P-123 tocca una regola del brief.** Il § 3, punto 4, dice che «anche un no successivo all'accettazione conta per A5». Con la R40 va deciso se un no
-dell'utente deve contare ancora, e se vale diversamente da una modifica fermata da noi. La prova guarda solo il caso senza rete.
+**P-123, deciso:** un no dell'utente dopo l'accettazione e una conferma scaduta **contano** nel tetto del giorno, come dice il brief (§ 3, punto 4). Non conterà una
+modifica fermata da noi, per esempio senza rete. Con la R40 vanno cambiati insieme il ponte e il conto di `RicevuteFoto.haPosto`.
+
+**Scarto con l'indice illeggibile (R39.1):** dopo lo scarto lo stato continuerà a dire `interrupted` e il rilascio risponderà 0. La prova guarda solo che la copia non torni.
 
 ### Fallimenti incontrati
 
@@ -157,7 +196,7 @@ dell'utente deve contare ancora, e se vale diversamente da una modifica fermata 
 8. **Due prove sulla maschera** cadevano con un errore di conversione invece che col motivo. Sistemate e riviste.
 9. **`AlertsOfferTest.beforeAndroid13OnlyIfSilenced`, rossa in una suite su quattro corse di `core-assistant`:** memoria finita. Il modulo fa girare 1.848
    prove in un processo solo coi 512 MB di serie, e quella prova carica un secondo Android intero. **Non sono le prove nuove:** misurato, a fine corsa il
-   processo trattiene 480 MB senza le due classi nuove dell'ospite e 481 con. Era già al limite. Vedi «Da decidere».
+   processo trattiene 480 MB senza le due classi nuove dell'ospite e 481 con. Era già al limite. **Corretto in `fd12e1b9`:** 1 GB.
 10. **`OpenRouterSttSettingsTest.sttChoicePersistsAcrossRecreation`, in `feature-assistant`, rossa in 4 corse vere su 4 del modulo intero sul commit finale.**
     **Il difetto c'era già:** ripetendo il caso esce uguale su `39f52ecb`. La prova aspetta rileggendo le preferenze di continuo mentre l'app finta le scrive. DataStore alza
     la versione prima di sostituire il file: chi legge in quell'istante lo riapre, Windows rifiuta la sostituzione (`AccessDeniedException`) e la scrittura si
@@ -173,13 +212,22 @@ dell'utente deve contare ancora, e se vale diversamente da una modifica fermata 
     | Modulo intero su `86b19f96` con quella correzione, poi tolta | **997 prove, 0 rosse** |
 
     **Resta aperto un punto:** nel modulo intero l'ho vista cadere solo sul ramo. Nel caso ripetuto la differenza può essere caso (p = 0,27, e 0,12 con la corsa
-    in più). Dal codice, la prova non esegue nessuna riga cambiata in questa tappa: i tipi toccati li carica soltanto. Perché qui cada così spesso non lo so.
+    in più). Dal codice, la prova non esegue nessuna riga cambiata in questa tappa: i tipi toccati li carica soltanto. Perché qui cadesse così spesso non lo so.
+    **Corretto dal coordinatore in `fd12e1b9`,** con quella correzione.
 11. **`ResearchSchedulerTest.failedReadRestartsWhenItPasses`, rossa una volta** in una corsa **senza** le prove dell'ospite, con la stessa traccia. Anche
     lei legge e scrive insieme. Qui però la causa la deduco dalla traccia, non l'ho misurata.
 12. **Un verde che non valeva.** La prima suite sulla partenza è finita in 36 secondi: Gradle aveva ripreso il risultato dalla sua cache. Da lì ho usato
     `--rerun`. Una corsa rossa non va in cache, una verde sì: ripetere finché passa, senza `--rerun`, non prova niente.
 13. **Crash della JVM delle prove, una volta, su `39f52ecb`:** violazione di accesso in `jvm.dll` dentro il compilatore C2 (JDK Microsoft 17.0.18), senza risultati.
     Non c'entra il nostro codice. Il log è in `D:/pampai-build/f12-27a-r39/log/hs_err_pid83980.log`.
+14. **`copiaDopoLaRevocaNonTorna` rossa dopo la seconda revisione**, per colpa della prova: aspettava la copia chiedendola all'indice, che adesso la toglie mentre
+    la legge. Ora guarda in Room, e prova anche l'indirizzo dopo il riavvio.
+15. **Una prova che passava per il motivo sbagliato**, trovata rileggendola prima di lanciarla: il rifiuto dell'indice lancia la stessa eccezione che Room dà sul
+    filo principale. Ora si guarda il motivo.
+16. **`rinnoviInsiemeUnoSolo` restava verde anche senza il lucchetto:** la prova non raggiungeva la corsa. Ora il codice legge la pausa prima dell'ora, con lo stesso
+    comportamento, e la prova cade.
+17. **Una corsa finita fuori dalla coda**, sempre mia: quattro build in un comando solo avevano superato il limite di tempo, e il runner era morto lasciando vivo il suo Gradle.
+    Ho aspettato che finisse prima di rilanciare. Da lì le corse lunghe vanno in background.
 
 ### Scostamenti dal brief
 
@@ -194,15 +242,13 @@ dell'utente deve contare ancora, e se vale diversamente da una modifica fermata 
 4. **`AssistRevocationCoordinator` non è toccato:** nel brief è della tappa 4. Qui c'è solo la fine di una revoca interrotta.
 5. **Il motivo dei limiti globali** esce nello scope ma non da un rifiuto all'ultimo momento: il ponte lascia passare solo i suoi motivi.
 
-### Da decidere
+### Deciso
 
-**Più memoria per le prove di `core-assistant`.** `core-assistant/build.gradle` non è fra i file di questa tappa, quindi non l'ho toccato. Basterebbe quello che
-`feature-assistant` ha già: `maxHeapSize = "1536m"`, e se serve `forkEvery`. Finché non si fa, la suite può cadere ancora così.
+- **Revoca interrotta** dalla morte di PampAI: finisce come «Nega» per le foto, anche se era «Dimentica». Alessio lo sa.
+- **Memoria delle prove** di `core-assistant`: 1 GB, in `fd12e1b9`.
+- **P-123:** vedi «Difetti e limiti dell'engine».
 
-**Una riga di prova in `feature-assistant`.** In `OpenRouterSttSettingsTest.kt:349,352` i due `waitMain` devono guardare `currentVm.state.value.settings`
-e non `settings.current()`. Misurato: 0 rossi su 60. Il file non è di questa tappa, quindi non l'ho toccato. Finché resta così la suite può cadere, anche su `main`.
-
-**Deciso dal coordinatore:** una revoca interrotta dalla morte di PampAI finisce come «Nega» per le foto, anche se era «Dimentica». Alessio lo sa.
+Niente resta da decidere ad Alessio in questa tappa.
 
 ### Cosa serve alla tappa 4
 
@@ -216,18 +262,18 @@ e non `settings.current()`. Misurato: 0 rossi su 60. Il file non è di questa ta
 ### Non verificato
 
 - Niente su telefono o tablet: lavoro accelerato vero, avviso prima di Android 12, `AiAssistContentFileReader` con una galleria vera.
-- Una rete che c'è ma non porta a Internet passa il controllo, e finisce come la rete caduta dopo.
+- Il controllo della rete gira con le reti finte di Robolectric: un portale da confermare o una VPN veri no.
 - Un salvataggio dei consensi che fallisce durante la fine di una revoca è solo letto, senza una prova.
-- `AiAssistContentFileReader`, `TranscribeWiring.online` e il nome dell'archivio sono i valori di serie di `OspiteFoto.crea`: il banco li sostituisce.
+- `AiAssistContentFileReader` e il nome dell'archivio sono i valori di serie di `OspiteFoto.crea`: il banco li sostituisce.
 - L'annullamento al traguardo è provato scrivendo nel deposito quello che il ponte scrive, non facendo morire PampAI in quell'istante preciso.
 
 ### Dove attaccare per primi
 
-1. **`RicevuteFoto.put`:** la chiusura non è più sempre l'ultima parola. Va cercato un annullamento, un rilascio o una revoca che possa tornare `done`, e al contrario
+1. **`PampaiResultIndex.all` e `put`:** cosa resta nell'indice e cosa no. Va cercata una foto pagata che sparisce senza che l'app l'abbia scartata, o un indirizzo
+   di una scartata che si apre ancora. È anche l'indice delle trascrizioni.
+2. **`RicevuteFoto.put`:** la chiusura non è più sempre l'ultima parola. Va cercato un annullamento, un rilascio o una revoca che possa tornare `done`, e al contrario
    una scadenza che butti una copia pagata.
-2. **`PianiFoto` e `prepare`:** fra quello che il ponte ha accettato, il piano e le scelte di adesso. Un invio con un modello o un prezzo diverso da
-   quello del sì.
-3. **`ApprovazioniFoto.ricevuto` e `approve`:** il ponte non dice di quale modifica parla. Va cercato un sì permanente scritto senza il suo foglio.
+3. **`PianiFoto`:** il sì permanente e il piano vivono insieme. Va cercato un sì scritto senza il suo foglio, o un invio con un modello o un prezzo diverso.
 4. **La finestra dopo `prepare`:** se la rete cade o il tetto finisce lì, la ricevuta dice «forse speso» anche se niente è partito.
 5. **`finisciRevoche`:** gira prima che un'app possa chiamare. Se lancia o si ferma, quell'app deve restare chiusa e le altre no.
 
