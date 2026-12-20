@@ -5,7 +5,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
+import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -69,6 +71,36 @@ class AssistManifestTest {
   }
 
   @Test
+  fun photoConfirmActivitiesAndReceiver() {
+    val ext = pm.getActivityInfo(ComponentName(context, ConfermaFotoActivity::class.java), 0)
+    assertTrue("porta esterna P-113 esportata", ext.exported)
+    assertNotEquals(ActivityInfo.LAUNCH_SINGLE_TASK, ext.launchMode)
+    assertNotEquals(ActivityInfo.LAUNCH_SINGLE_INSTANCE, ext.launchMode)
+    assertTrue("fuori dai recenti", ext.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
+    assertTrue("senza storia", ext.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
+    assertNull("nessun permesso bloccante: il cancello e' callerOf + policy", ext.permission)
+
+    val validUri = Uri.parse(AiAssistImageEdit.newConfirmUri())
+    val found = pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, validUri).setPackage(context.packageName), 0)
+    assertEquals(listOf(ConfermaFotoActivity::class.java.name), found.map { it.activityInfo.name })
+    val wrongPath = pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, Uri.parse("pampai://image-edit/other/abc")).setPackage(context.packageName), 0)
+    assertTrue("altri path non aprono ConfermaFotoActivity", wrongPath.none { it.activityInfo.name == ConfermaFotoActivity::class.java.name })
+
+    val internal = pm.getActivityInfo(ComponentName(context, ConfermaFotoInternaActivity::class.java), 0)
+    assertFalse("porta interna non esportata", internal.exported)
+    assertTrue("fuori dai recenti", internal.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
+    assertTrue("senza storia", internal.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
+    assertTrue(
+      "porta interna senza intent-filter",
+      pm.queryIntentActivities(Intent(Intent.ACTION_VIEW, validUri).setPackage(context.packageName), 0)
+        .none { it.activityInfo.name == ConfermaFotoInternaActivity::class.java.name },
+    )
+
+    val receiver = pm.getReceiverInfo(ComponentName(context, AvvisiFotoScartoReceiver::class.java), 0)
+    assertFalse("ricevitore scarto notifica non esportato", receiver.exported)
+  }
+
+  @Test
   fun manifestOverlays() {
     // Le varianti debug e prova hanno un manifest loro: non devono toccare l'ospite (niente processo, niente permesso).
     listOf("src/debug/AndroidManifest.xml", "src/diProva/AndroidManifest.xml").forEach { path ->
@@ -77,6 +109,10 @@ class AssistManifestTest {
       val xml = file.readText()
       assertFalse(path, xml.contains("PampaiAssistHost"))
       assertFalse(path, xml.contains("AssistGateActivity"))
+      assertFalse(path, xml.contains("ConfermaFotoActivity"))
+      assertFalse(path, xml.contains("ConfermaFotoInternaActivity"))
+      assertFalse(path, xml.contains("AvvisiFotoScartoReceiver"))
+      assertFalse(path, xml.contains("image-edit"))
       assertFalse(path, xml.contains(".ai.assist"))
     }
     val main = File("src/main/AndroidManifest.xml").readText()
@@ -87,5 +123,14 @@ class AssistManifestTest {
     val activity = Regex("<activity[^>]*AssistGateActivity[^>]*>", RegexOption.DOT_MATCHES_ALL).find(main)?.value
     assertNotNull(activity)
     assertFalse(activity!!, activity.contains("singleTask"))
+    val photoExt = Regex("<activity[^>]*ConfermaFotoActivity[^>]*>", RegexOption.DOT_MATCHES_ALL).find(main)?.value
+    assertNotNull(photoExt)
+    assertFalse(photoExt!!, photoExt.contains("singleTask"))
+    assertFalse(photoExt, photoExt.contains("singleInstance"))
+    assertTrue(photoExt, photoExt.contains("""android:taskAffinity="""""))
+    val photoInt = Regex("<activity[^>]*ConfermaFotoInternaActivity[^>]*>", RegexOption.DOT_MATCHES_ALL).find(main)?.value
+    assertNotNull(photoInt)
+    assertTrue(photoInt!!, photoInt.contains("""android:exported="false""""))
+    assertTrue(photoInt, photoInt.contains("""android:taskAffinity="""""))
   }
 }
