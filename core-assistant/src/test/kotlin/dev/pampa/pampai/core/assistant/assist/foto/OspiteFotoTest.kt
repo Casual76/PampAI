@@ -2,15 +2,21 @@ package dev.pampa.pampai.core.assistant.assist.foto
 
 import android.content.Context
 import android.content.ContextWrapper
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditWorkResult
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionReceipt
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.ConsentCleanupException
+import dev.pampa.pampai.core.assistant.assist.ConsentNotSavedException
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.ALTRO
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.FOTO_ROUTER
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.LITE
@@ -26,16 +32,23 @@ import dev.pampa.pampai.core.assistant.assist.foto.OspiteKit.Companion.testo
 import dev.pampa.pampai.core.assistant.assist.foto.OspiteKit.Intreccio
 import dev.pampa.pampai.core.assistant.assist.foto.OspiteKit.Pampai
 import dev.pampa.pampai.core.assistant.assist.transcribe.NOTES
+import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiTranscribeJobs
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
+import dev.pampa.pampai.core.assistant.db.AssistHistoryEntity
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
+import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
 import dev.pampa.pampai.core.assistant.durable.BudgetAttempt
 import dev.pampa.pampai.core.assistant.durable.BudgetCap
 import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.durable.ObservedSettlement
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
+import io.mockk.coVerify
+import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import java.io.File
 import java.io.InputStream
 import java.util.Collections
@@ -1583,22 +1596,43 @@ class OspiteFotoTest {
   /** Tappa 4 · Revoca foto in due tempi (solo foto, blocco app, dimentica) durante ogni fase e verifica avvisi/fallimenti. */
   @Test fun revocaDuranteOgniFase() = kit.prova {
     val p = pronta()
+    val memorie = mockk<MemoryRepository>(relaxed = true)
     val coordinatore = AssistRevocationCoordinator(
       host = { p.host },
       historyStore = p.storia,
-      memoryRepository = mockk(relaxed = true),
+      memoryRepository = memorie,
       revokeGrant = {},
       transcription = { p.hosting.transcriptionParts },
       photos = { p.hosting.photos },
     )
     // Senza modifiche vive nessun avviso.
     assertNull(coordinatore.warning(GALLERY))
-    // Altri permessi di Gallery da preservare quando si revocano le sole foto.
+    // Altri permessi, cronologia e trascrizione da preservare quando si revocano le sole foto.
     p.host.setPageConsent(GALLERY, AiAssistConsentState.Allowed)
     p.host.setFileConsent(GALLERY, AiAssistConsentState.Allowed)
+    p.host.consents.setNeedConsent(GALLERY, AiAssistError.NeedsTranscribe, AiAssistConsentState.Allowed)
+    db.assistHistory().upsert(
+      AssistHistoryEntity(
+        requestId = "req-gallery-1",
+        app = GALLERY,
+        appName = "MyCloud Gallery",
+        atMillis = ora(),
+        kind = "answer",
+        style = null,
+        question = "Domanda di prova",
+        inputChars = 16,
+        pageTitle = null,
+        answer = "Risposta di prova",
+        receiptsJson = null,
+        outcome = "done",
+        pageAddress = null,
+        origin = "foreground",
+        untrusted = false,
+      ),
+    )
     db.modelApprovals().upsert(AssistModelApprovalEntity(GALLERY, "foto/gemini", ALTRO, 1, 0))
 
-    // 1) Fase receiving: sorgente bloccata durante la lettura. Revoca solo foto -> ferma, 0 invii, altri permessi intatti.
+    // 1) Fase receiving: sorgente bloccata durante la lettura. Revoca solo foto -> ferma, 0 invii, altri permessi/cronologia/ricordi intatti.
     val streamChiuso = CountDownLatch(1)
     val streamEntrato = CountDownLatch(1)
     val opRecv = AiAssistImageEdit.newOpId()
@@ -1615,12 +1649,54 @@ class OspiteFotoTest {
     }).rifiuto())
     finche("in receiving") { streamEntrato.count == 0L }
     assertEquals(NotificheFoto.AVVISO_REVOCA, coordinatore.warning(GALLERY))
+
+    // Avviso combinato (trascrizione viva + foto viva): entrambe le frasi compaiono insieme.
+    val policyCombinata = AiAssistPolicy(
+      apps = mapOf(
+        GALLERY to AiAssistPolicy.Entry(
+          GALLERY,
+          "MyCloud Gallery",
+          AiAssistPolicy.AllScopes + AiAssistPolicy.ScopeTranscribe + AiAssistPolicy.ScopeImageEdit,
+        ),
+      ),
+    )
+    val hostCombinato = mockk<AiAssistHost>(relaxed = true) { every { policy } returns policyCombinata }
+    val jobsTx = mockk<PampaiTranscribeJobs> {
+      every { all() } returns listOf(
+        AiAssistTranscribeJob(
+          packageName = GALLERY,
+          jobId = "tx-1",
+          createdAt = ora(),
+          request = null,
+          audio = null,
+          receipt = AiAssistTranscriptionReceipt(currency = "USD", spentMicros = 50_000L, spent = true, cost = "paid"),
+          state = "running",
+        ),
+      )
+    }
+    val txParts = mockk<TranscribeParts>(relaxed = true) { every { jobs } returns jobsTx }
+    val coordCombinato = AssistRevocationCoordinator(
+      host = { hostCombinato },
+      historyStore = p.storia,
+      memoryRepository = memorie,
+      revokeGrant = {},
+      transcription = { txParts },
+      photos = { p.hosting.photos },
+    )
+    val avvisoCombinato = coordCombinato.warning(GALLERY)
+    assertNotNull(avvisoCombinato)
+    assertTrue("avviso combinato include trascrizione: $avvisoCombinato", avvisoCombinato!!.contains("1 trascrizione in corso"))
+    assertTrue("avviso combinato include foto: $avvisoCombinato", avvisoCombinato.contains(NotificheFoto.AVVISO_REVOCA))
+
     coordinatore.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied)
     finche("flusso chiuso dalla revoca") { streamChiuso.count == 0L }
     assertEquals(AiAssistConsentState.Denied, p.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
     assertEquals("app intatto", AiAssistConsentState.Allowed, p.host.needConsent(GALLERY, AiAssistError.NeedsApp))
     assertEquals("pagina intatta", AiAssistConsentState.Allowed, p.host.consents.pageConsent(GALLERY))
     assertEquals("file intatto", AiAssistConsentState.Allowed, p.host.consents.fileConsent(GALLERY))
+    assertEquals("trascrizione intatta", AiAssistConsentState.Allowed, p.host.consents.needConsent(GALLERY, AiAssistError.NeedsTranscribe))
+    assertEquals("cronologia intatta dopo revoca solo foto", 1, db.assistHistory().listByApp(GALLERY).size)
+    coVerify(exactly = 0) { memorie.forgetFromApp(GALLERY) }
     assertTrue("H4 cancellato", db.modelApprovals().all().none { it.packageName == GALLERY && it.service.startsWith(RicevuteFoto.PREFISSO) })
     assertFalse("revoca finita (revoking=0)", RegoleFoto { db }.regola(GALLERY).inRevoca)
     assertEquals(0, invii)
@@ -1693,6 +1769,8 @@ class OspiteFotoTest {
     assertFalse("dopo forgetApp la copia non si apre piu'", apre(p, uriCopia, GALLERY))
     assertEquals(AiAssistConsentState.NotAsked, p.host.needConsent(GALLERY, AiAssistError.NeedsApp))
     assertEquals(AiAssistConsentState.NotAsked, p.host.needConsent(GALLERY, AiAssistError.NeedsImageEdit))
+    assertTrue("cronologia svuotata da forgetApp", db.assistHistory().listByApp(GALLERY).isEmpty())
+    coVerify(exactly = 1) { memorie.forgetFromApp(GALLERY) }
     assertTrue(p.indice.all().none { it.packageName == GALLERY })
     assertFalse(RegoleFoto { db }.regola(GALLERY).inRevoca)
 
@@ -1712,5 +1790,103 @@ class OspiteFotoTest {
     val nuova = accendi()
     assertFalse("revoca completata al riavvio", RegoleFoto { db }.regola(GALLERY).inRevoca)
     assertFalse(apre(nuova, uriFail, GALLERY))
+
+    // 7) Fallimento salvataggio consenso (ConsentNotSavedException preservata con revoking = 1).
+    consenti(nuova, GALLERY)
+    val spiedHost = spyk(nuova.host)
+    every { spiedHost.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied) } returns AiAssistChoiceOutcome.NotReady
+    val coordNotSaved = AssistRevocationCoordinator(
+      host = { spiedHost },
+      historyStore = nuova.storia,
+      memoryRepository = memorie,
+      revokeGrant = {},
+      photos = { nuova.hosting.photos },
+    )
+    val errNotSaved = runCatching { coordNotSaved.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied) }.exceptionOrNull()
+    assertTrue("ConsentNotSavedException preservata: $errNotSaved", errNotSaved is ConsentNotSavedException)
+    assertTrue("revoking resta 1 dopo ConsentNotSavedException", RegoleFoto { db }.regola(GALLERY).inRevoca)
+
+    // 8) Rilievo 7: eccezione di photoParts() non viene silenziata ne' in changeImageEditConsent ne' in changeAppConsent.
+    val coordRotto = AssistRevocationCoordinator(
+      host = { nuova.host },
+      historyStore = nuova.storia,
+      memoryRepository = memorie,
+      revokeGrant = {},
+      photos = { error("archivio foto rotto") },
+    )
+    fun haCausa(t: Throwable?, msg: String): Boolean =
+      generateSequence(t) { it.cause }.any { it.message == msg }
+    val errImg = runCatching { coordRotto.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied) }.exceptionOrNull()
+    assertTrue("eccezione photoParts segnalata in changeImageEditConsent: $errImg", errImg is ConsentCleanupException && haCausa(errImg, "archivio foto rotto"))
+    val errApp = runCatching { coordRotto.changeAppConsent(GALLERY, AiAssistConsentState.Denied) }.exceptionOrNull()
+    assertTrue("eccezione photoParts segnalata in changeAppConsent: $errApp", errApp is ConsentCleanupException && haCausa(errApp, "archivio foto rotto"))
+
+    // 9) Rilievo 3: corsa ConfermeFoto.chiedi vs ConfermeFoto.chiudiPerApp (prima e durante mostra()).
+    run {
+      // 9a) chiudiPerApp scatta tra inserimento in attese e mostra() -> mostra() NON viene mai chiamato.
+      val eventi = mutableListOf<String>()
+      lateinit var c1: ConfermeFoto
+      c1 = ConfermeFoto(object : PresentatoreFoto {
+        override fun raggiungibile(): Boolean {
+          c1.chiudiPerApp(GALLERY)
+          return true
+        }
+        override fun mostra(domanda: DomandaFoto): Boolean {
+          eventi += "mostra"
+          return true
+        }
+        override fun ritira(domanda: DomandaFoto) {
+          eventi += "ritira"
+        }
+      })
+      assertFalse(c1.chiedi(GALLERY, "MyCloud Gallery", "op-corsa-prima", "Gemini", LITE, 0.04, false))
+      assertEquals("nessuna mostra ne' ritiro se gia' chiusa prima di mostra", emptyList<String>(), eventi)
+
+      // 9b) chiudiPerApp scatta DURANTE mostra() -> ritira() viene chiamato rigorosamente DOPO mostra().
+      val sequenza = mutableListOf<String>()
+      lateinit var c2: ConfermeFoto
+      c2 = ConfermeFoto(object : PresentatoreFoto {
+        override fun raggiungibile() = true
+        override fun mostra(domanda: DomandaFoto): Boolean {
+          sequenza += "mostra-inizio"
+          c2.chiudiPerApp(GALLERY)
+          sequenza += "mostra-fine"
+          return true
+        }
+        override fun ritira(domanda: DomandaFoto) {
+          sequenza += "ritira"
+        }
+      })
+      assertFalse(c2.chiedi(GALLERY, "MyCloud Gallery", "op-corsa-durante", "Gemini", LITE, 0.04, false))
+      assertEquals("ritira chiamato esattamente una volta DOPO mostra", listOf("mostra-inizio", "mostra-fine", "ritira"), sequenza)
+    }
+  }
+
+  /** Tappa 4 · ModelliFoto.riepilogoConsenso(): pagato con virgola, gratuito, prezzo ignoto, nessun modello scelto. */
+  @Test fun riepilogoConsensoModelliFoto() = kit.prova {
+    val p = pronta()
+    // 1) Pagato a prezzo noto (Gemini LITE: 0,04 USD).
+    val pagato = p.p.modelli.riepilogoConsenso()
+    assertEquals(RiepilogoConsensoFoto("Gemini", LITE, AiAssistImageEdit.CostPaid, 0.04), pagato)
+    assertTrue(NotificheFoto.paragrafoConsenso(false, pagato).contains("circa 0,04 USD a modifica"))
+
+    // 2) Gratuito (OpenRouter ZERI).
+    gratuito()
+    val gratis = p.p.modelli.riepilogoConsenso()
+    assertEquals(RiepilogoConsensoFoto("OpenRouter", FotoKit.ROUTER, AiAssistImageEdit.CostFree, 0.0), gratis)
+    assertTrue(NotificheFoto.paragrafoConsenso(false, gratis).contains("gratuito"))
+
+    // 3) Prezzo ignoto (Gemini ALTRO).
+    foto.gemini(ALTRO)
+    val ignoto = p.p.modelli.riepilogoConsenso()
+    assertEquals(RiepilogoConsensoFoto("Gemini", ALTRO, AiAssistImageEdit.CostUnknown, null), ignoto)
+    assertTrue(NotificheFoto.paragrafoConsenso(true, ignoto).contains("prezzo non noto"))
+
+    // 4) Nessun modello scelto -> null e frase pulita senza segnaposto.
+    foto.preferenze.clearPhotoEditModel()
+    assertNull(p.p.modelli.riepilogoConsenso())
+    val testoVuoto = NotificheFoto.paragrafoConsenso(false, null)
+    assertTrue(testoVuoto.contains("Non hai ancora scelto un modello"))
+    assertFalse("[" in testoVuoto || "]" in testoVuoto)
   }
 }

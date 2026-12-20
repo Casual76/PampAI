@@ -56,7 +56,7 @@ class AssistManifestTest {
     assertNotEquals(ActivityInfo.LAUNCH_SINGLE_TASK, info.launchMode)
     assertNotEquals(ActivityInfo.LAUNCH_SINGLE_INSTANCE, info.launchMode)
     assertTrue("fuori dai recenti", info.flags and ActivityInfo.FLAG_EXCLUDE_FROM_RECENTS != 0)
-    assertTrue("senza storia", info.flags and ActivityInfo.FLAG_NO_HISTORY != 0)
+    assertEquals("senza noHistory: deve rientrare dalle Impostazioni notifiche", 0, info.flags and ActivityInfo.FLAG_NO_HISTORY)
   }
 
   @Test
@@ -123,6 +123,7 @@ class AssistManifestTest {
     val activity = Regex("<activity[^>]*AssistGateActivity[^>]*>", RegexOption.DOT_MATCHES_ALL).find(main)?.value
     assertNotNull(activity)
     assertFalse(activity!!, activity.contains("singleTask"))
+    assertFalse(activity, activity.contains("noHistory"))
     val photoExt = Regex("<activity[^>]*ConfermaFotoActivity[^>]*>", RegexOption.DOT_MATCHES_ALL).find(main)?.value
     assertNotNull(photoExt)
     assertFalse(photoExt!!, photoExt.contains("singleTask"))
