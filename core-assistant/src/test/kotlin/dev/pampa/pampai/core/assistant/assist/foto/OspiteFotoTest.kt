@@ -1027,6 +1027,32 @@ class OspiteFotoTest {
     assertEquals(2, invii)
   }
 
+  /** Le app scartano la loro copia mentre l'indice non si legge: quando torna leggibile non deve riconsegnarsi. */
+  @Ignore("Difetto della R39 corretto nella R39.1: uno scarto con l'indice illeggibile non si scrive, e la copia torna consegnabile. Da accendere con la R39.1.")
+  @Test fun scartataConIndiceIlleggibileNonTorna() = kit.prova {
+    val p = pronta()
+    // Le copie entrano nell'indice, le ricevute finali no, e PampAI muore.
+    foto.rompi("BEFORE UPDATE ON assist_image_edit_receipts WHEN NEW.state = 'done'")
+    val annullata = presa()
+    finche("primo lavoro") { p.esiti.size == 1 }
+    val rilasciata = presa(KEYBOARD)
+    finche("secondo lavoro") { p.esiti.size == 2 }
+    foto.ripara()
+    p.spegni()
+    foto.sql("ALTER TABLE assist_results RENAME TO nascosta")
+    val nuova = accendi()
+    annulla(annullata)
+    rilascia(rilasciata, KEYBOARD)
+    foto.sql("ALTER TABLE nascosta RENAME TO assist_results")
+    nuova.registro.sweep()
+    fun tornate() = listOfNotNull("annullata".takeIf { stato(annullata).risultato != null }, "rilasciata".takeIf { stato(rilasciata, KEYBOARD).risultato != null })
+    assertEquals("copie scartate e riconsegnate", emptyList<String>(), tornate())
+    nuova.spegni()
+    accendi()
+    assertEquals("anche dopo un altro riavvio", emptyList<String>(), tornate())
+    assertEquals(2, invii)
+  }
+
   // ── il catalogo, e l'app vera ──────────────────────────────────────────────────────────────────────────────
 
   /** C4 e N8: uno zero vecchio si rilegge, ma non a ogni domanda. */
