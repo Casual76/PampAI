@@ -496,6 +496,8 @@ class AnswerActionsTest {
     rule.waitForIdle()
     rule.mainClock.autoAdvance = false
     rule.onNodeWithText("Prima risposta", substring = true, useUnmergedTree = true).performClick()
+    // R39: il tocco arriva dal Looper di Android, che l'orologio di Compose non muove. Nessun fotogramma passa qui.
+    rule.waitForIdle()
     rule.mainClock.advanceTimeByFrame()
     rule.mainClock.advanceTimeByFrame()
     val first = rule.onNodeWithTag(ANSWER_ACTIONS_TAG, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.height

@@ -114,24 +114,25 @@ class TranscribeChoicesSheetTest {
   }
 
   /** R39 · La proposta cambia a foglio aperto: il tocco non vale per quella nuova, e il foglio non dice «fatto». */
-  @Test fun changedOfferIsNotAnAcceptedChoice() {
-    for (option in listOf("continue_without_words", "other_service")) {
-      kit.services = listOf(kit.groq, kit.gemini)
-      kit.groq.handler = { _, _ -> throw AiError.RateLimited(retryAfterSec = 30.0, rateLimit = RateLimitInfo.EMPTY, message = "quota") }
-      val id = AiAssistDictation.newOpId()
-      kit.transcribe(id)
-      kit.drive(4)
-      val old = sheet(id)!!
-      kit.keyPrints[kit.gemini.id] = "altra-impronta-di-prova-$option"
-      assertFalse(option, answer(old, option))
-      assertEquals(TranscribeChoices.WORDS, kit.status(id).str("reason"))
-      val again = sheet(id)!!
-      assertNotEquals("la domanda e' stata rifatta con una decisione nuova", old.decisionId, again.decisionId)
-      assertTrue("$option vale per la proposta nuova", answer(again, option))
-      kit.drive()
-      kit.assertDone(id)
-    }
+  private fun changedOffer(option: String) {
+    kit.services = listOf(kit.groq, kit.gemini)
+    kit.groq.handler = { _, _ -> throw AiError.RateLimited(retryAfterSec = 30.0, rateLimit = RateLimitInfo.EMPTY, message = "quota") }
+    val id = AiAssistDictation.newOpId()
+    kit.transcribe(id)
+    kit.drive(4)
+    val old = sheet(id)!!
+    kit.keyPrints[kit.gemini.id] = "altra-impronta-di-prova"
+    assertFalse(answer(old, option))
+    assertEquals(TranscribeChoices.WORDS, kit.status(id).str("reason"))
+    val again = sheet(id)!!
+    assertNotEquals("la domanda e' stata rifatta con una decisione nuova", old.decisionId, again.decisionId)
+    assertTrue("la stessa risposta vale per la proposta nuova", answer(again, option))
+    kit.drive()
+    kit.assertDone(id)
   }
+
+  @Test fun changedOfferIsNotAnAcceptedService() = changedOffer("other_service")
+  @Test fun changedOfferIsNotAcceptedWithoutWords() = changedOffer("continue_without_words")
 
   @Test fun uncertainSheetSkipLeavesGap() {
     kit.observed(kit.mistral, 600)

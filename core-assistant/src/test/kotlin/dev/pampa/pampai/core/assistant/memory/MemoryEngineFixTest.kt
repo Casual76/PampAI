@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.memory
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.app.KeyguardManager
 import android.content.Context
 import androidx.room.Room
@@ -125,7 +126,7 @@ class MemoryEngineFixTest {
     h.ask(cid, "Uso la mia bicicletta ogni giorno")
     h.awaitAfterTurn()
     assertEquals("L'estrattore parte per il fatto personale", 1, h.extractRequests.size)
-    val payload = h.extractRequests.single().messages.joinToString("\n") { it.toString() }
+    val payload = h.extractRequests.single().messages.wireText()
     assertFalse("Il segreto importato non esce mai verso l'estrattore", payload.contains("987654"))
   }
 
@@ -169,7 +170,7 @@ class MemoryEngineFixTest {
     h.ask(cid, "Frequento la 4Z al liceo immaginario Volta")
     h.awaitAfterTurn()
     assertEquals(1, h.extractRequests.size)
-    val payload = h.extractRequests.single().messages.joinToString("\n") { it.toString() }
+    val payload = h.extractRequests.single().messages.wireText()
     assertFalse("La risposta con letture esterne non va all'estrattore", payload.contains("SENTINELLA-ESTERNA-77"))
   }
 
@@ -184,7 +185,7 @@ class MemoryEngineFixTest {
     second.ask(cid, "Frequento la 4Z al liceo immaginario Volta")
     second.awaitAfterTurn()
     assertEquals(1, second.extractRequests.size)
-    val payload = second.extractRequests.single().messages.joinToString("\n") { it.toString() }
+    val payload = second.extractRequests.single().messages.wireText()
     assertFalse("Replay da Room: nessuna risposta precedente all'estrattore", payload.contains("SENTINELLA-ESTERNA-77"))
   }
 

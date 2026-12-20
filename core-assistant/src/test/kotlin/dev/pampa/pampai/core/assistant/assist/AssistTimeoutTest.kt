@@ -147,6 +147,7 @@ class AssistTimeoutTest {
     assertEquals(AiAssistError.Timeout, item.entry.outcome)
     assertEquals(AssistTimeout(Step.REASONING, 1_000), item.timeout)
     assertFalse("i pensieri non si salvano", item.toString().contains("sentinella-pensiero"))
+    assertEquals("", item.entry.answer)
     assertTrue(history.diagnostics.value.isEmpty())
   }
 
@@ -156,6 +157,7 @@ class AssistTimeoutTest {
     val item = saved(ask(10_000))
     assertEquals(AiAssistError.Failed, item.entry.outcome)
     assertFalse(item.toString().contains("sentinella-pensiero"))
+    assertEquals("", item.entry.answer)
     assertEquals(1, kit.model.requests.size)
     assertEquals(0, kit.model.completes.get())
     assertTrue(history.diagnostics.value.isEmpty())

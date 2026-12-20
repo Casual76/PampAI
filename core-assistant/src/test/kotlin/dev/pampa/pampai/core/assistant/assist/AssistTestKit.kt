@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.BridgeCalls
 import dev.antigravity.fluidengine.ai.bridge.RemoteCatalog
@@ -261,7 +262,7 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
   val ready = ReadyProvider(provider, "chat-finto", "deep-finto", "router-finto")
 
   /** Tutto il testo mandato al modello nella richiesta [index]. */
-  fun sent(index: Int): String = requests[index].messages.joinToString("\n") { it.toString() }
+  fun sent(index: Int): String = requests[index].messages.wireText()
 
   companion object {
     fun text(value: String): ChatDelta = EngineHarness.text(value)

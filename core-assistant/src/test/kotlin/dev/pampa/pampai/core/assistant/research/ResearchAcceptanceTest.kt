@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.research
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -365,7 +366,7 @@ class ResearchAcceptanceTest {
         val request = firstArg<ChatRequest>()
         flow {
           // Exceed the production 24-character publication threshold before suspending.
-          wires++; prompt = request.messages.toString(); emit(ChatDelta.Text("early private output with enough characters"))
+          wires++; prompt = request.messages.wireText(); emit(ChatDelta.Text("early private output with enough characters"))
           entered.complete(Unit); release.await()
           emit(ChatDelta.Text("late private output")); emit(ChatDelta.Finish(FinishReason.STOP, null, RateLimitInfo.EMPTY))
         }

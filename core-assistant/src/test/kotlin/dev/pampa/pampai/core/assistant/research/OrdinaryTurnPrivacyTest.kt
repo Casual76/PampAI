@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.research
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -219,11 +220,11 @@ class OrdinaryTurnPrivacyTest {
       every { provider.id } returns ProviderId.GROQ
       val prompts = mutableListOf<String>()
       coEvery { provider.complete(any()) } coAnswers {
-        prompts += firstArg<ChatRequest>().messages.toString()
+        prompts += firstArg<ChatRequest>().messages.wireText()
         ChatTurn(Message.Assistant("{}"), FinishReason.STOP, null, RateLimitInfo.EMPTY)
       }
       every { provider.stream(any()) } answers {
-        prompts += firstArg<ChatRequest>().messages.toString()
+        prompts += firstArg<ChatRequest>().messages.wireText()
         flow { emit(ChatDelta.Text("Solo i dati forniti.")); emit(ChatDelta.Finish(FinishReason.STOP, null, RateLimitInfo.EMPTY)) }
       }
       val factory = mockk<ProviderFactory>()
@@ -473,7 +474,7 @@ class OrdinaryTurnPrivacyTest {
       every { provider.stream(any()) } answers {
         val request = firstArg<ChatRequest>()
         flow {
-          wires++; prompt = request.messages.toString(); emit(ChatDelta.Text("early private output"))
+          wires++; prompt = request.messages.wireText(); emit(ChatDelta.Text("early private output"))
           entered.complete(Unit); release.await()
           emit(ChatDelta.Text("late private output")); emit(ChatDelta.Finish(FinishReason.STOP, null, RateLimitInfo.EMPTY))
         }

@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.texts
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
@@ -343,7 +344,7 @@ class AssistWritingToolsTest {
     assertEquals(4, model.requests.size)
     val baseApp = dev.pampa.pampai.core.assistant.personality.AriaPersonalityResources.externalAppBasePrompt()
     for (i in 0..3) {
-      val sent = model.requests[i].messages.joinToString("\n") { it.toString() }
+      val sent = model.requests[i].messages.wireText()
       assertFalse("niente base corta ($i)", sent.contains(baseApp))
       assertFalse("niente soul.md ($i)", sent.contains(dev.pampa.pampai.core.assistant.prompt.PromptBuilder.SOUL_HEADER))
       assertFalse("niente sezioni della personalita' ($i)", sent.contains("## Il mio carattere"))
