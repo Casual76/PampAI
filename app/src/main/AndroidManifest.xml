@@ -158,13 +158,13 @@
           android:value="5" />
     </provider>
 
-    <!-- F12.pampai.4a1 · Il foglio del si' e il collegamento a una chat delle altre app. Non singleTask: chi chiama lo
-         dice il sistema (callingPackage), mai l'intent. -->
+    <!-- F12.pampai.4a1 / F12.pampai.27a · Il foglio del si' e il collegamento a una chat delle altre app. Non singleTask:
+         chi chiama lo dice il sistema (callingPackage), mai l'intent. Senza noHistory: il consenso foto puo' aprire le
+         Impostazioni notifiche e rientrare in onResume(); l'uscita con Home/cambio app si chiude in onStop(). -->
     <activity
         android:name=".assist.AssistGateActivity"
         android:exported="true"
         android:excludeFromRecents="true"
-        android:noHistory="true"
         android:theme="@style/Theme.PampAI.Transparent">
       <intent-filter>
         <action android:name="dev.antigravity.fluidengine.ai.action.ASSIST_CONSENT" />

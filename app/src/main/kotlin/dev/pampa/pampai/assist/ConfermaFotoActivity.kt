@@ -9,6 +9,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto
 import dev.pampa.pampai.core.assistant.assist.foto.DomandaFoto
 import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -35,6 +36,9 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     val app: String? = null,
     val opId: String? = null,
   )
+
+  internal val idIstanza: Long = prossimaIstanza.incrementAndGet()
+  protected val istanzaId: Long get() = idIstanza
 
   private var conferme: ConfermeFoto? = null
   private var avvisi: AvvisiFoto? = null
@@ -98,7 +102,9 @@ abstract class ConfermaFotoBaseActivity : Activity() {
         finish()
       } else {
         aggancia(gestore, presentatore, trovata)
-        if (resumed) presentatore?.finestraVisibile(trovata.gettone)
+        if (resumed && presentatore != null && !presentatore.finestraVisibile(trovata.gettone, istanzaId, ::chiudiDaAvvisi)) {
+          chiudi()
+        }
       }
     }
   }
@@ -121,7 +127,10 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     if (gestore.inAttesa(attiva.gettone) == null) {
       chiudi()
     } else {
-      avvisi?.finestraVisibile(attiva.gettone)
+      val presentatore = avvisi
+      if (presentatore != null && !presentatore.finestraVisibile(attiva.gettone, istanzaId, ::chiudiDaAvvisi)) {
+        chiudi()
+      }
     }
   }
 
@@ -133,8 +142,14 @@ abstract class ConfermaFotoBaseActivity : Activity() {
   override fun onStop() {
     super.onStop()
     if (!isChangingConfigurations) {
-      domanda?.let { avvisi?.finestraNascosta(it.gettone) }
-      attesaLavoro?.let { (app, opId) -> conferme?.liberaFinestra(app, opId) }
+      domanda?.let { avvisi?.finestraNascosta(it.gettone, istanzaId) }
+      attesaLavoro?.let { (app, opId) ->
+        conferme?.liberaFinestra(app, opId)
+        attesaLavoro = null
+        scope?.cancel()
+        scope = null
+        if (!isFinishing) finish()
+      }
     }
   }
 
@@ -143,7 +158,10 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     scope = null
     watcher?.cancel()
     watcher = null
-    if (!isChangingConfigurations) {
+    if (isChangingConfigurations) {
+      avvisi?.staccaCallback(istanzaId)
+    } else {
+      avvisi?.istanzaDistrutta(istanzaId)
       attesaLavoro?.let { (app, opId) -> conferme?.liberaFinestra(app, opId) }
     }
     dialog?.setOnCancelListener(null)
@@ -151,6 +169,10 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     dialog?.dismiss()
     dialog = null
     super.onDestroy()
+  }
+
+  private fun chiudiDaAvvisi() {
+    runOnUiThread { chiudi() }
   }
 
   private fun mostraDialogo(domanda: DomandaFoto) {
@@ -202,6 +224,10 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     dialog?.dismiss()
     dialog = null
     if (!isFinishing) finish()
+  }
+
+  companion object {
+    private val prossimaIstanza = AtomicLong()
   }
 }
 

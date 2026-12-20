@@ -47,17 +47,24 @@ class AvvisiFoto(
   private val notificheLock = Any()
   private val sequenze = AtomicInteger()
 
+  private class FinestraAttiva(
+    val gettone: String,
+    val istanzaId: Long,
+    var chiudiSilenziosamente: () -> Unit,
+  )
+
   private class Voce(val domanda: DomandaFoto, val sequenza: Int) {
     val tag: String = "foto-conferma-$sequenza"
-    var visibile: Boolean = false
+    var istanzaVisibile: Long? = null
+    val visibile: Boolean get() = istanzaVisibile != null
     var notificata: Boolean = false
     var timer: Job? = null
     @Volatile var chiusa: Boolean = false
   }
 
   private val voci = HashMap<String, Voce>()
-  private val visibiliPrima = HashSet<String>()
-  @Volatile private var finestraAttiva: String? = null
+  private val visibiliPrima = HashMap<String, FinestraAttiva>()
+  @Volatile private var finestraAttiva: FinestraAttiva? = null
 
   /** Stato notifiche completo (permesso API 33+, notifiche app, canale != IMPORTANCE_NONE). */
   fun notificheAttive(): Boolean = NotificheFoto.attive(context)
@@ -76,16 +83,16 @@ class AvvisiFoto(
       val giaVisibile = visibiliPrima.remove(domanda.gettone)
       val giaReclamata = conferme()?.eReclamata(domanda.app, domanda.opId) == true
       when {
-        giaVisibile -> {
-          voce.visibile = true
-          finestraAttiva = domanda.gettone
+        giaVisibile != null -> {
+          voce.istanzaVisibile = giaVisibile.istanzaId
+          finestraAttiva = giaVisibile
           return true
         }
         giaReclamata -> {
           // La porta esterna P-113 sta gia' aprendo la finestra per questa richiesta: niente seconda Activity.
           avviaTimer = true
         }
-        finestraAttiva != null && finestraAttiva != domanda.gettone -> {
+        finestraAttiva != null && finestraAttiva?.gettone != domanda.gettone -> {
           // Una finestra alla volta: le altre richieste restano raggiungibili dalla propria notifica entro 120 s.
           if (notificheAttive()) {
             voce.notificata = true
@@ -148,10 +155,10 @@ class AvvisiFoto(
   override fun ritira(domanda: DomandaFoto) {
     val tag = synchronized(lock) {
       visibiliPrima.remove(domanda.gettone)
-      if (finestraAttiva == domanda.gettone) finestraAttiva = null
+      if (finestraAttiva?.gettone == domanda.gettone) finestraAttiva = null
       val voce = voci.remove(domanda.gettone) ?: return@synchronized null
       voce.chiusa = true
-      voce.visibile = false
+      voce.istanzaVisibile = null
       voce.notificata = false
       voce.timer?.cancel()
       voce.timer = null
@@ -160,37 +167,84 @@ class AvvisiFoto(
     if (tag != null) cancellaNotifica(tag)
   }
 
-  /** La finestra di [gettone] si e' resa visibile (`onResume`): ferma il timer dei 400 ms e toglie l'eventuale notifica. */
-  fun finestraVisibile(gettone: String) {
-    val daTogliere = synchronized(lock) {
-      finestraAttiva = gettone
+  /**
+   * La finestra [istanzaId] di [gettone] si e' resa visibile (`onResume`): ferma il timer dei 400 ms, toglie
+   * l'eventuale notifica e mantiene strettamente **una finestra alla volta**.
+   *
+   * Restituisce `false` se [gettone] non e' piu' in attesa (es. ritirato fra il controllo e `onResume`), senza
+   * sporcare `finestraAttiva` ne' `visibiliPrima`.
+   * - Stesso gettone (`Act1` → `Act2`): trasferisce il possesso a [istanzaId] e chiude silenziosamente `Act1` senza
+   *   rispondere `false` ne' ripubblicare la notifica; il successivo `Act1.onStop` sara' un no-op.
+   * - Gettone diverso (`A` → `B`): chiude silenziosamente `A` senza rispondere `false` e ripropone la notifica di `A`
+   *   (se ancora in attesa e notifiche attive) cosi' `A` resta raggiungibile entro 120 s.
+   */
+  fun finestraVisibile(
+    gettone: String,
+    istanzaId: Long,
+    chiudiSilenziosamente: () -> Unit = {},
+  ): Boolean {
+    var daTogliereTag: String? = null
+    var daChiuderePrecedente: (() -> Unit)? = null
+    var daPubblicarePrecedente: Voce? = null
+
+    synchronized(lock) {
+      if (conferme()?.inAttesa(gettone) == null) return false
       val voce = voci[gettone]
-      if (voce == null) {
-        visibiliPrima.add(gettone)
-        return
+      if (voce != null && voce.chiusa) return false
+
+      val precedente = finestraAttiva
+      if (precedente != null && precedente.istanzaId != istanzaId) {
+        daChiuderePrecedente = precedente.chiudiSilenziosamente
+        if (precedente.gettone != gettone) {
+          val vocePrec = voci[precedente.gettone]
+          if (vocePrec != null && !vocePrec.chiusa && vocePrec.istanzaVisibile == precedente.istanzaId) {
+            vocePrec.istanzaVisibile = null
+            vocePrec.timer?.cancel()
+            vocePrec.timer = null
+            if (conferme()?.inAttesa(precedente.gettone) != null && notificheAttive()) {
+              vocePrec.notificata = true
+              daPubblicarePrecedente = vocePrec
+            }
+          }
+          if (visibiliPrima[precedente.gettone]?.istanzaId == precedente.istanzaId) {
+            visibiliPrima.remove(precedente.gettone)
+          }
+        }
       }
-      if (voce.chiusa) return
-      voce.visibile = true
-      voce.timer?.cancel()
-      voce.timer = null
-      val tag = if (voce.notificata) voce.tag else null
-      voce.notificata = false
-      tag
+
+      val nuova = FinestraAttiva(gettone, istanzaId, chiudiSilenziosamente)
+      finestraAttiva = nuova
+      if (voce == null) {
+        visibiliPrima[gettone] = nuova
+      } else {
+        voce.istanzaVisibile = istanzaId
+        voce.timer?.cancel()
+        voce.timer = null
+        if (voce.notificata) {
+          daTogliereTag = voce.tag
+          voce.notificata = false
+        }
+      }
     }
-    if (daTogliere != null) cancellaNotifica(daTogliere)
+
+    daChiuderePrecedente?.invoke()
+    if (daTogliereTag != null) cancellaNotifica(daTogliereTag!!)
+    if (daPubblicarePrecedente != null) pubblicaNotifica(daPubblicarePrecedente!!)
+    return true
   }
 
   /**
-   * Home o cambio app (`onStop` con `!isChangingConfigurations`): **non** risponde `false`; ripropone la notifica se
-   * la domanda e' ancora in attesa e le notifiche sono attive.
+   * Home o cambio app (`onStop` con `!isChangingConfigurations`): **non** risponde `false`; ripropone la notifica
+   * **solo** se [istanzaId] e' ancora l'istanza visibile per [gettone] (cosi' un `Act1.onStop` dopo `Act2.onResume` e'
+   * un no-op).
    */
-  fun finestraNascosta(gettone: String) {
+  fun finestraNascosta(gettone: String, istanzaId: Long) {
     val daPubblicare = synchronized(lock) {
-      visibiliPrima.remove(gettone)
-      if (finestraAttiva == gettone) finestraAttiva = null
+      if (visibiliPrima[gettone]?.istanzaId == istanzaId) visibiliPrima.remove(gettone)
+      if (finestraAttiva?.gettone == gettone && finestraAttiva?.istanzaId == istanzaId) finestraAttiva = null
       val voce = voci[gettone] ?: return
-      if (voce.chiusa) return
-      voce.visibile = false
+      if (voce.chiusa || voce.istanzaVisibile != istanzaId) return
+      voce.istanzaVisibile = null
       voce.timer?.cancel()
       voce.timer = null
       if (conferme()?.inAttesa(gettone) != null && notificheAttive()) {
@@ -201,6 +255,23 @@ class AvvisiFoto(
       }
     }
     if (daPubblicare != null) pubblicaNotifica(daPubblicare)
+  }
+
+  /** Su rotazione (`isChangingConfigurations`), stacca il riferimento alla vecchia Activity mantenendo il blocco finestra. */
+  fun staccaCallback(istanzaId: Long) {
+    synchronized(lock) {
+      if (finestraAttiva?.istanzaId == istanzaId) finestraAttiva?.chiudiSilenziosamente = {}
+      visibiliPrima.values.forEach { if (it.istanzaId == istanzaId) it.chiudiSilenziosamente = {} }
+    }
+  }
+
+  /** Su distruzione definitiva (`onDestroy` non da rotazione), libera eventuali riferimenti residui dell'istanza. */
+  fun istanzaDistrutta(istanzaId: Long) {
+    synchronized(lock) {
+      if (finestraAttiva?.istanzaId == istanzaId) finestraAttiva = null
+      visibiliPrima.entries.removeIf { it.value.istanzaId == istanzaId }
+      voci.values.forEach { if (it.istanzaVisibile == istanzaId) it.istanzaVisibile = null }
+    }
   }
 
   /** L'utente ha scartato la notifica: chiude con `false` solo se non c'e' una finestra aperta per quel [gettone]. */
@@ -275,7 +346,7 @@ class AvvisiFoto(
           .setPriority(NotificationCompat.PRIORITY_HIGH)
           .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
           .setPublicVersion(pubblica)
-          .setAutoCancel(false)
+          .setAutoCancel(true)
           .setOnlyAlertOnce(true)
           .setContentIntent(apri)
           .setDeleteIntent(scarto)

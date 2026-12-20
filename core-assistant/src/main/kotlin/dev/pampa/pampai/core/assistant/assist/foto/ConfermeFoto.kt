@@ -3,8 +3,8 @@ package dev.pampa.pampai.core.assistant.assist.foto
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditConfirmation
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -70,7 +70,10 @@ class ConfermeFoto internal constructor(
 
   private class Attesa(val domanda: DomandaFoto) {
     val risposta = CompletableDeferred<Boolean>()
-    val ritirata = AtomicBoolean(false)
+    var chiusa: Boolean = false
+    var inMostra: Boolean = false
+    var mostrata: Boolean = false
+    var ritirata: Boolean = false
   }
 
   private val attese = ConcurrentHashMap<String, Attesa>()
@@ -115,11 +118,11 @@ class ConfermeFoto internal constructor(
     return withTimeoutOrNull(timeoutMillis) {
       val arrivata = CompletableDeferred<DomandaFoto?>()
       coroutineScope {
-        val osservaArrivo = launch {
+        val osservaArrivo = launch(start = CoroutineStart.UNDISPATCHED) {
           val trovata = stato.mapNotNull { mappa -> mappa.values.firstOrNull { it.app == app && it.opId == opId } }.first()
           arrivata.complete(trovata)
         }
-        val osservaChiusura = launch {
+        val osservaChiusura = launch(start = CoroutineStart.UNDISPATCHED) {
           chiusure.filter { (a, op) -> a == app && (op == null || op == opId) }.first()
           arrivata.complete(null)
         }
@@ -182,7 +185,32 @@ class ConfermeFoto internal constructor(
     attese[domanda.gettone] = attesa
     stato.update { it + (domanda.gettone to domanda) }
     try {
-      val si = presentatore.raggiungibile() && presentatore.mostra(domanda) && attesa.risposta.await()
+      if (!presentatore.raggiungibile()) return false
+      val puoMostrare = synchronized(attesa) {
+        if (attesa.chiusa) {
+          false
+        } else {
+          attesa.inMostra = true
+          true
+        }
+      }
+      if (!puoMostrare) return false
+      val ok = try {
+        presentatore.mostra(domanda)
+      } finally {
+        val ritiraSubito = synchronized(attesa) {
+          attesa.inMostra = false
+          attesa.mostrata = true
+          if (attesa.chiusa && !attesa.ritirata) {
+            attesa.ritirata = true
+            true
+          } else {
+            false
+          }
+        }
+        if (ritiraSubito) presentatore.ritira(domanda)
+      }
+      val si = ok && attesa.risposta.await()
       if (si && domanda.perSempre) onPerSempre()
       return si
     } finally {
@@ -191,7 +219,16 @@ class ConfermeFoto internal constructor(
       reclamate.remove(app to opId)
       attesa.risposta.cancel()
       chiusure.tryEmit(app to opId)
-      if (attesa.ritirata.compareAndSet(false, true)) presentatore.ritira(domanda)
+      val daRitirare = synchronized(attesa) {
+        attesa.chiusa = true
+        if (attesa.mostrata && !attesa.ritirata) {
+          attesa.ritirata = true
+          true
+        } else {
+          false
+        }
+      }
+      if (daRitirare) presentatore.ritira(domanda)
     }
   }
 
@@ -218,7 +255,16 @@ class ConfermeFoto internal constructor(
       attese.remove(gettone)
       stato.update { it - gettone }
       attesa.risposta.complete(false)
-      if (attesa.ritirata.compareAndSet(false, true)) presentatore.ritira(attesa.domanda)
+      val daRitirare = synchronized(attesa) {
+        attesa.chiusa = true
+        if (attesa.mostrata && !attesa.inMostra && !attesa.ritirata) {
+          attesa.ritirata = true
+          true
+        } else {
+          false
+        }
+      }
+      if (daRitirare) presentatore.ritira(attesa.domanda)
     }
   }
 

@@ -146,8 +146,8 @@ class AssistRevocationCoordinator internal constructor(
       runCatching { photoParts(pkg)?.salvaConsensi?.invoke() }
       return@runDurable
     }
-    val foto = runCatching { photoParts(pkg) }.getOrNull()
     val cleanup = mutableListOf<Throwable>()
+    val foto = runCatching { photoParts(pkg) }.onFailure { cleanup += it }.getOrNull()
     var revisione: Long? = null
     if (foto != null) {
       runCatching { foto.regole.cominciaRevoca(pkg) }
@@ -177,8 +177,8 @@ class AssistRevocationCoordinator internal constructor(
    */
   suspend fun changeAppConsent(pkg: String, state: AiAssistConsentState) = runDurable {
     val revoca = state != AiAssistConsentState.Allowed
-    val foto = if (revoca) runCatching { photoParts(pkg) }.getOrNull() else null
     val cleanup = mutableListOf<Throwable>()
+    val foto = if (revoca) runCatching { photoParts(pkg) }.onFailure { cleanup += it }.getOrNull() else null
     var revisione: Long? = null
     if (foto != null) {
       runCatching { foto.regole.cominciaRevoca(pkg) }

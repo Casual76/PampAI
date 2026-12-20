@@ -54,7 +54,9 @@ class AssistGateActivity : Activity() {
   private var dialog: AlertDialog? = null
   private var avvisoNotifiche: View? = null
   private var mostrandoFoto = false
+  private var inAttesaDiNotifiche = false
   private var rifiutatoPrima = false
+  private var giaChiestoPermesso = false
   private var permessoNegatoDefinitivamente = false
 
   /**
@@ -75,18 +77,35 @@ class AssistGateActivity : Activity() {
 
   override fun onResume() {
     super.onResume()
+    inAttesaDiNotifiche = false
     if (mostrandoFoto) aggiornaAvvisoNotifiche()
+  }
+
+  override fun onStop() {
+    super.onStop()
+    // Senza android:noHistory="true" (serve per rientrare dalle Impostazioni notifiche): chiude comunque se la persona
+    // lascia il foglio con Home o cambio app, tranne durante rotazione, salvataggio o apertura delle notifiche.
+    if (!isChangingConfigurations && !inAttesaDiNotifiche && !deciding && !isFinishing) {
+      close(RESULT_CANCELED)
+    }
   }
 
   override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode != REQUEST_NOTIFICATIONS) return
     aggiornaAvvisoNotifiche()
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificheFoto.haPermesso(this)) {
-      val rationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-      if (!rationale && !rifiutatoPrima) {
-        permessoNegatoDefinitivamente = true
-        NotificheFoto.apriImpostazioni(this)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      if (NotificheFoto.haPermesso(this)) {
+        permessoNegatoDefinitivamente = false
+      } else if (grantResults.isNotEmpty()) {
+        // Non aprire mai di colpo le Impostazioni qui: Indietro/grantResults vuoto sul primo prompt non e' un rifiuto
+        // definitivo; solo un rifiuto esplicito senza rationale dopo un rifiuto precedente porta il tocco successivo
+        // su «Attiva le notifiche» ad aprire le Impostazioni di sistema.
+        val rationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+        if (!rationale && (rifiutatoPrima || giaChiestoPermesso)) {
+          permessoNegatoDefinitivamente = true
+        }
+        giaChiestoPermesso = true
       }
     }
   }
@@ -238,10 +257,17 @@ class AssistGateActivity : Activity() {
   }
 
   private fun attivaNotifiche() {
-    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    val stato = NotificheFoto.stato(this)
+    val chiederaPermesso = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+      !stato.permesso && !permessoNegatoDefinitivamente
+    if (chiederaPermesso) {
       rifiutatoPrima = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+      inAttesaDiNotifiche = true
+      NotificheFoto.richiediOImpostazioni(this, REQUEST_NOTIFICATIONS, permessoNegatoDefinitivamente)
+    } else {
+      inAttesaDiNotifiche = true
+      if (!NotificheFoto.apriImpostazioni(this)) inAttesaDiNotifiche = false
     }
-    NotificheFoto.richiediOImpostazioni(this, REQUEST_NOTIFICATIONS, permessoNegatoDefinitivamente)
   }
 
   private fun aggiornaAvvisoNotifiche() {
@@ -399,6 +425,6 @@ class AssistGateActivity : Activity() {
 
     /** F12.pampai.27a (A6): identificazione chiara della variante di prova nel titolo del consenso foto. */
     const val TITOLO_PROVA = "PampAI di prova"
-    private const val REQUEST_NOTIFICATIONS = 2701
+    internal const val REQUEST_NOTIFICATIONS = 2701
   }
 }
