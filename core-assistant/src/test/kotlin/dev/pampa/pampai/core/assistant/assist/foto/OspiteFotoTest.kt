@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditWorkResult
+import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.pampa.pampai.core.assistant.assist.foto.FotoKit.Companion.ALTRO
@@ -104,15 +105,19 @@ class OspiteFotoTest {
 
     // I sì delle foto e quelli di Notes stanno nella stessa tabella e non si toccano fra loro.
     val dao = db.modelApprovals()
-    listOf("foto/gemini" to 0L, "openrouter" to 7L).forEach { (servizio, revisione) ->
-      dao.upsert(AssistModelApprovalEntity(KEYBOARD, servizio, "modello-finto", 1, revisione))
-    }
-    fun rimasti() = dao.all().map { it.service }
-    assertEquals(listOf("openrouter"), TranscriptionSettings({ db }, { null }, { it }, revision = { 7L }).approvals().map { it.service })
-    assertEquals(emptyList<String>(), TranscriptionSettings({ db }, { null }, { it }, revision = { 0L }).approvals().map { it.service })
-    TranscribeWiring.create(context, { db }, { mockk() }, { mockk() }, { mockk() }, { true }, { it }).reconcile()
-    assertEquals("la revisione di Notes non c'entra con le foto", listOf("foto/gemini"), rimasti())
-    dao.upsert(AssistModelApprovalEntity(KEYBOARD, "openrouter", "modello-finto", 1))
+    fun si(servizio: String, revisione: Long) = dao.upsert(AssistModelApprovalEntity(KEYBOARD, servizio, "modello-finto", 1, revisione))
+    fun rimasti() = dao.all().map { it.service }.sorted()
+    val notes = TranscribeWiring.create(context, { db }, { mockk() }, { mockk() }, { mockk() }, { true }, { it })
+    si("foto/gemini", 3)
+    si("openrouter", 0)
+    assertEquals(listOf("openrouter"), TranscriptionSettings({ db }, { null }, { it }, revision = { 0L }).approvals().map { it.service })
+    assertEquals(emptyList<String>(), TranscriptionSettings({ db }, { null }, { it }, revision = { 3L }).approvals().map { it.service })
+    notes.reconcile()
+    assertEquals("la revisione delle foto non e' quella di Notes", listOf("foto/gemini", "openrouter"), rimasti())
+    si("openrouter", 7)
+    notes.reconcile()
+    assertEquals(listOf("foto/gemini"), rimasti())
+    si("openrouter", 0)
     dao.deleteFor(KEYBOARD)
     assertEquals(listOf("foto/gemini"), rimasti())
     assertTrue(p.senzaStoria())
@@ -137,6 +142,7 @@ class OspiteFotoTest {
         assertFalse("SENTINELLA" in it.toString())
       }
       assertEquals("prima del sì non parte niente", giro, invii)
+      assertNull("nessun indirizzo da aprire finche' nessuno lo apre", stato(op).json["confirmUri"])
       assertTrue(p.rispondi(true))
       assertFalse("un gettone vale una volta", p.rispondi(true))
       assertNotNull(finita(op).risultato)
@@ -194,6 +200,7 @@ class OspiteFotoTest {
 
     val op = domanda(3)
     assertTrue(p.rispondi(true))
+    assertFalse("un secondo tocco non cancella il sì appena dato", p.rispondi(true))
     assertNotNull(finita(op, KEYBOARD).risultato)
     assertEquals(listOf(Triple(KEYBOARD, "foto/gemini", ALTRO)), salvati())
     // Da adesso non chiede piu', e il ponte da solo non fa rinascere un sì tolto.
@@ -208,10 +215,42 @@ class OspiteFotoTest {
     finche("sì salvato") { p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO") }
     assertFalse(p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$LITE"))
     assertFalse(p.ponte.approvals.isApproved(GALLERY, "Gemini|$ALTRO"))
-    // Una revoca appena cominciata lo spegne gia'.
-    RegoleFoto { db }.cominciaRevoca(KEYBOARD)
-    db.modelApprovals().upsert(AssistModelApprovalEntity(KEYBOARD, "foto/gemini", ALTRO, 1, 0))
-    assertFalse(p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO"))
+    // Una revoca appena cominciata lo spegne gia', e un sì di prima non torna buono quando finisce.
+    finche("quarta finita") { p.ricevuta(p.foglio.domande.last().opId)!!.finished }
+    val regole = RegoleFoto { db }
+    val revisione = regole.cominciaRevoca(KEYBOARD)
+    fun approvatoCon(quale: Long): Boolean {
+      db.modelApprovals().upsert(AssistModelApprovalEntity(KEYBOARD, "foto/gemini", ALTRO, 1, quale))
+      return p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO")
+    }
+    assertFalse(approvatoCon(revisione))
+    assertTrue(regole.finisciRevoca(KEYBOARD, revisione))
+    assertFalse(approvatoCon(revisione - 1))
+    assertTrue(approvatoCon(revisione))
+  }
+
+  /** Il tocco arriva in tempo, ma il telefono e' lento e l'attesa scade mentre si salva: il sì permanente non resta. */
+  @Test fun siSalvatoTroppoTardiSiToglie() = kit.prova {
+    val p = pronta()
+    foto.gemini(ALTRO)
+    p.foglio.subito = null
+    val op = presa(KEYBOARD)
+    finche("domanda") { p.foglio.domande.size == 1 }
+    val occupata = CountDownLatch(1)
+    val libera = CountDownLatch(1)
+    val disco = Thread { db.runInTransaction { occupata.countDown(); libera.await(30, TimeUnit.SECONDS) } }.apply { start() }
+    occupata.await()
+    coroutineScope {
+      val risposta = async(Dispatchers.IO) { p.rispondi(true) }
+      finche("tocco ricevuto") { p.conferme.inAttesa(p.foglio.domande.single().gettone) == null }
+      Thread { Thread.sleep(500); libera.countDown() }.start()
+      avanza(120_001)
+      assertFalse(risposta.await())
+    }
+    disco.join()
+    assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(op, KEYBOARD).esito)
+    assertTrue(db.modelApprovals().all().isEmpty())
+    assertEquals(0, invii)
   }
 
   @Test fun siDopo90Secondi() = kit.prova {
@@ -820,6 +859,7 @@ class OspiteFotoTest {
     assertEquals("true", modifica(op)["duplicate"].toString())
     assertEquals(1, invii)
     assertEquals(1, foto.consumi().size)
+    finche("lavoro finito") { p.esiti.isNotEmpty() }
     assertEquals(listOf(AiAssistImageEditWorkResult.Success), p.esiti.toList())
 
     // Annullata prima ancora di arrivare: la stessa richiesta dopo non si apre.
@@ -846,6 +886,8 @@ class OspiteFotoTest {
         p.foglio.subito = null
         p.lavoro.parte = false
         foto.geminiRisponde { copia("partita"); codec.allaLettura = { copia("risposta") } }
+        // Fra `editing` e il primo byte: prima e dopo la prenotazione.
+        p.p.budgets.setReserveGuard { prenota -> copia("modifica"); prenota(System.currentTimeMillis()).also { copia("prenotata") } }
         presa(opId = op)
         finche("domanda") { stato(op).inAttesa }
         copia("accettata")
@@ -862,6 +904,9 @@ class OspiteFotoTest {
     val attesi = mapOf(
       "accettata" to Dopo(AiAssistError.Interrupted, false, null, emptyList()),
       "in-coda" to Dopo(AiAssistError.Interrupted, false, null, emptyList()),
+      // Mai partite: il posto torna e non c'e' nessun consumo. Il ponte dice lo stesso «forse speso», perche' guarda solo lo stato.
+      "modifica" to Dopo(AiAssistError.Interrupted, true, null, emptyList()),
+      "prenotata" to Dopo(AiAssistError.Interrupted, true, 0, emptyList()),
       "partita" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.INCERTO)),
       "risposta" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.STIMATO)),
       "finita" to Dopo(null, true, 1, listOf(OrigineCosto.STIMATO)),
@@ -944,6 +989,15 @@ class OspiteFotoTest {
     assertNotNull(finita(presa()).risultato)
     assertEquals(3, invii)
     assertEquals(3, foto.consumi().size)
+
+    // Se il no era gia' salvo e mancava solo il ritiro, al riavvio si ritira e basta.
+    regole.cominciaRevoca(KEYBOARD)
+    nuova.spegni()
+    SharedPreferencesAiAssistConsentStore(context).setNeedConsent(KEYBOARD, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied)
+    val ultima = accendi()
+    assertEquals(emptyList<String>(), regole.revocheDaFinire())
+    assertEquals(listOf(GALLERY), ultima.indice.all().map { it.packageName })
+    assertEquals(1, copie())
   }
 
   @Test fun indiceIlleggibileNonSvuotaIFile() = kit.prova {
