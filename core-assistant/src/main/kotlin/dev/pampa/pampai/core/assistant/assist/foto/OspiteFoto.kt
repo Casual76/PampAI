@@ -1,0 +1,157 @@
+package dev.pampa.pampai.core.assistant.assist.foto
+
+import android.content.Context
+import android.util.Log
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBitmapImageCodec
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistContentFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistFileReader
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageCodec
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditWork
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResult
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultIndex
+import dev.antigravity.fluidengine.ai.bridge.assist.DirectoryAiAssistImageTemps
+import dev.antigravity.fluidengine.ai.provider.ProviderId
+import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
+import dev.pampa.pampai.core.assistant.db.PampaiDatabase
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+
+/** F12.pampai.27a · I pezzi della modifica delle foto, montati con l'ospite definitivo e vivi quanto lui. */
+class FotoParts internal constructor(
+  val host: AiAssistImageEditHost,
+  val conferme: ConfermeFoto,
+  private val regole: RegoleFoto,
+  private val indice: AiAssistResultIndex,
+  private val salvaConsensi: () -> Boolean,
+) {
+  /**
+   * Finisce le revoche lasciate a meta' da un PampAI morto: salva il no, ritira le copie e solo allora riapre la porta. Va
+   * chiamata appena nato [ospite], **prima** che un'app possa usarlo. Se un passo non riesce quell'app resta chiusa
+   * ([RicevuteFoto] non le riconsegna niente) e ci riprova il prossimo avvio.
+   */
+  internal fun finisciRevoche(ospite: AiAssistHost) {
+    val app = try { regole.revocheDaFinire() } catch (e: Exception) { return avvisa("revoche non lette", e) }
+    app.forEach { try { finisciRevoca(ospite, it) } catch (e: Exception) { avvisa("revoca da finire", e) } }
+  }
+
+  private fun finisciRevoca(ospite: AiAssistHost, app: String) {
+    val bisogno = AiAssistError.NeedsImageEdit
+    val revisione = regole.regola(app).revisioneConsenso
+    // PampAI e' morta prima di salvare la scelta: di una revoca cominciata si sa solo che era un no.
+    if (ospite.needConsent(app, bisogno) == AiAssistConsentState.Allowed) ospite.setNeedConsent(app, bisogno, AiAssistConsentState.Denied)
+    ospite.results?.revokeNeed(app, bisogno)
+    // L'engine scrive questo consenso in ritardo, e l'indice potrebbe non essersi letto: si controllano tutti e due.
+    check(salvaConsensi() && ospite.needConsent(app, bisogno) != AiAssistConsentState.Allowed) { "consenso non salvato" }
+    check(indice.all().none { it.packageName == app && it.kind == AiAssistResult.KindEdit }) { "copie non ritirate" }
+    regole.finisciRevoca(app, revisione)
+  }
+
+  private fun avvisa(cosa: String, e: Exception) { Log.w(TAG, "$cosa: ${e.javaClass.simpleName}") }
+
+  private companion object {
+    const val TAG = "FotoPerLeApp"
+  }
+}
+
+/**
+ * F12.pampai.27a · Monta l'ospite delle foto dell'engine coi pezzi di PampAI: ricevute e sì in Room, la via dell'unico invio,
+ * il lavoro accelerato, gli ingressi in `noBackupFilesDir/image-edit/in`.
+ *
+ * **Non e' ancora collegato all'app vera**: finche' mancano il foglio del sì e le impostazioni (tappe 4 e 5) nessun'altra app
+ * deve vedere la capacita'. Lo monta solo il banco, attraverso `PampaiAssistHosting`.
+ */
+internal object OspiteFoto {
+  /**
+   * @param rinnova rilegge in rete il catalogo dei modelli: `AiKeyVerifier.refreshIfStale(servizio, force = forza)`.
+   * @throws IllegalStateException se le ricevute non si leggono: senza, le foto non si offrono.
+   */
+  fun crea(
+    context: Context,
+    db: () -> PampaiDatabase,
+    ricevute: RicevuteFoto,
+    modelli: ModelliFoto,
+    invio: InvioFoto,
+    indice: AiAssistResultIndex,
+    presentatore: PresentatoreFoto,
+    rinnova: suspend (servizio: ProviderId, forza: Boolean) -> Unit,
+    inRete: () -> Boolean = { TranscribeWiring.online(context) },
+    reader: AiAssistFileReader = AiAssistContentFileReader(context),
+    work: AiAssistImageEditWork = LavoroFoto(context) { db().openHelper.databaseName.orEmpty() },
+    codec: AiAssistImageCodec = AiAssistBitmapImageCodec,
+    scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
+    clock: () -> Long = { System.nanoTime() / 1_000_000L },
+    wallClock: () -> Long = System::currentTimeMillis,
+    io: CoroutineDispatcher = Dispatchers.IO,
+  ): FotoParts {
+    // Il ponte, quando nasce, legge le ricevute e tratta un errore come «nessuna»: i conti devono essere gia' in pari.
+    runBlocking(Dispatchers.IO) { modelli.stato() }
+    check(ricevute.inPari) { "ricevute delle foto non riconciliate" }
+    val piani = PianiFoto(ricevute, modelli)
+    val regole = RegoleFoto(db)
+    val approvazioni = ApprovazioniFoto(ricevute, db)
+    val conferme = ConfermeFoto(presentatore, approvazioni)
+    val rinnovo = RinnovoFoto(scope, clock, rinnova)
+    val host = AiAssistImageEditHost(
+      editor = ModificaFotoPampai(modelli, invio, piani, conferme, regole, inRete, rinnovo::chiedi),
+      reader = reader,
+      temps = DirectoryAiAssistImageTemps(File(context.noBackupFilesDir, "image-edit/in")),
+      receipts = piani,
+      work = work,
+      codec = codec,
+      scope = scope,
+      clock = clock,
+      wallClock = wallClock,
+      io = io,
+      approvals = approvazioni,
+    )
+    val consensi = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
+    return FotoParts(host, conferme, regole, indice, salvaConsensi = { consensi.edit().commit() })
+  }
+}
+
+/**
+ * Il rinnovo del catalogo dei modelli quando il no viene solo da li' ([StatoFoto.daRinnovare]): uno alla volta, fuori dalla
+ * risposta all'app, e per ogni servizio al massimo uno ogni [PAUSA] anche se non serve a niente. Se la chiave non si legge o
+ * il servizio non risponde, riprovare a ogni domanda non cambierebbe nulla.
+ */
+internal class RinnovoFoto(
+  private val scope: CoroutineScope,
+  private val clock: () -> Long,
+  private val rinnova: suspend (ProviderId, Boolean) -> Unit,
+) {
+  private val inCorso = AtomicBoolean()
+  private val dopo = ConcurrentHashMap<ProviderId, Long>()
+
+  fun chiedi(rinnovo: RinnovoCatalogo) {
+    if (clock() < (dopo[rinnovo.servizio] ?: Long.MIN_VALUE) || !inCorso.compareAndSet(false, true)) return
+    dopo[rinnovo.servizio] = clock() + PAUSA
+    scope.launch {
+      try {
+        rinnova(rinnovo.servizio, rinnovo.forza)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        Log.w("FotoPerLeApp", "catalogo non rinnovato: ${e.javaClass.simpleName}")
+      } finally {
+        inCorso.set(false)
+      }
+    }
+  }
+
+  companion object {
+    const val PAUSA = 15 * 60_000L
+  }
+}

@@ -95,6 +95,9 @@ class PianoFoto internal constructor(
 ) {
   private val usato = AtomicBoolean()
 
+  /** Lo stesso piano, adesso che il ponte ha letto la foto e si sa se c'e' una zona. */
+  internal fun conZona(zona: Boolean) = PianoFoto(app, opId, chiave, scelta, revisioneConsenso, zona)
+
   /** Vero solo la prima volta: un piano si invia una volta, anche se quella si e' fermata prima di partire. */
   internal fun usa(): Boolean = usato.compareAndSet(false, true)
 

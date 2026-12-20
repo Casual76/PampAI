@@ -75,13 +75,19 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
   @Volatile var decora: (ChatProvider) -> ChatProvider = { it }
   val fabbrica = ProviderFactory(http, chiavi, impostazioni, "https://example.invalid", "PampAI prove", cataloghi, decorate = { decora(it) })
 
+  /** Quanto e' avanti l'orologio dei conti (tetto del giorno e attese), in millisecondi. */
+  @Volatile var avanti = 0L
+
   /** Un processo di PampAI sopra gli stessi dati: un altro [Processo] vale come un riavvio. */
   inner class Processo(val ledger: BudgetLedger = BudgetLedger(db)) {
-    val budgets = RuntimeBudgetCoordinator(ledger, db)
-    val tetto = SpendCapCoordinator(preferenze, budgets, { db.durable() })
+    val budgets = RuntimeBudgetCoordinator(ledger, db) { System.currentTimeMillis() + avanti }
+    val tetto = SpendCapCoordinator(preferenze, budgets, { db.durable() }, clock = { System.currentTimeMillis() + avanti })
     /** Room occupata, ma solo per chi legge le ricevute. */
     @Volatile var occupata = false
-    val ricevute = RicevuteFoto({ check(!occupata) { "occupata" }; db })
+    /** Come [occupata], ma solo per l'elenco intero: quello da cui il ponte conta i limiti. */
+    @Volatile var senzaElenco = false
+    private fun elenco() = Throwable().stackTrace.any { it.className.endsWith(".RicevuteFoto") && it.methodName == "all" }
+    val ricevute = RicevuteFoto({ check(!occupata && !(senzaElenco && elenco())) { "occupata" }; db })
     val modelli = ModelliFoto(preferenze, impostazioni, chiavi, fabbrica, budgets, tetto, ricevute, { db })
     val invio = InvioFoto(modelli, budgets)
     suspend fun riconcilia() = budgets.reconcilePhotos(ricevute)

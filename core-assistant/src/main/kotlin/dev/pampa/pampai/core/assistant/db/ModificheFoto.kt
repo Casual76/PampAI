@@ -118,6 +118,10 @@ interface ImageEditDao {
   /** I sì per modello delle foto (H4) di un'app: stanno accanto a quelli di Notes, col servizio che comincia per `foto/`. */
   @Query("DELETE FROM assist_model_approvals WHERE packageName = :packageName AND service LIKE 'foto/%'")
   fun clearPhotoApprovals(packageName: String)
+
+  /** Il sì di un'app per un solo modello delle foto. */
+  @Query("DELETE FROM assist_model_approvals WHERE packageName = :packageName AND service = :service AND model = :model")
+  fun clearPhotoApproval(packageName: String, service: String, model: String)
 }
 
 /** Da dove viene il costo di un consumo delle foto (`usage_events.costSource`; nullo per tutti gli altri consumi). */

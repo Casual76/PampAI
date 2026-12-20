@@ -34,6 +34,7 @@ import dev.pampa.pampai.core.assistant.assist.files.AssistChatStore
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
+import dev.pampa.pampai.core.assistant.assist.foto.FotoParts
 import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
 import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiCorrections
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
@@ -87,6 +88,11 @@ class PampaiAssistHosting internal constructor(
    */
   private val transcriptionFactory: (() -> TranscribeParts?)? = null,
   private val corrections: dagger.Lazy<PampaiCorrections>? = null,
+  /**
+   * F12.pampai.27a: la modifica delle foto (`assist_image_edit` v1, P-32), solo nell'ospite definitivo e dopo la trascrizione,
+   * che alla nascita rilegge le copie pronte da consegnare. Null, come nell'app vera fino alla tappa 5: la capacita' non si offre.
+   */
+  private val photosFactory: (() -> FotoParts?)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -137,7 +143,7 @@ class PampaiAssistHosting internal constructor(
     else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
   )
 
-  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?, val provisional: Boolean)
+  private class Graph(val host: AiAssistHost, val parts: TranscribeParts?, val photos: FotoParts?, val provisional: Boolean)
   @Volatile private var graph: Graph? = null
 
   // Solo il grafo nato prima dei dati è sostituibile. Anche chi ne conserva un riferimento
@@ -147,14 +153,23 @@ class PampaiAssistHosting internal constructor(
     return synchronized(this) {
       val provisional = transcriptionFactory != null && !dataUsable()
       graph?.let { if (!it.provisional || provisional) return@synchronized it }
-      fun make(parts: TranscribeParts?) = Graph(build(
-        context, LazyExecutor(executor), history,
-        ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
-        devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
-        dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(
-          parts?.host, if (provisional) null else corrections?.get()?.part(),
-        ),
-      ), parts, provisional)
+      fun make(parts: TranscribeParts?): Graph {
+        // Senza il registro dei risultati non c'e' dove consegnare una foto.
+        val photos = if (parts == null) null else try { photosFactory?.invoke() } catch (e: Exception) {
+          Log.w(TAG, "foto non disponibili fino al prossimo avvio: ${e.javaClass.simpleName}")
+          null
+        }
+        val host = build(
+          context, LazyExecutor(executor), history,
+          ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
+          devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
+          dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(
+            parts?.host, if (provisional) null else corrections?.get()?.part(), photos?.host,
+          ),
+        )
+        photos?.finisciRevoche(host)
+        return Graph(host, parts, photos, provisional)
+      }
       fun complete() = transcriptionFactory?.invoke()?.let(::make)
       val built = if (provisional || transcriptionFactory == null) null else try {
         if (onMainThread()) runBlocking(Dispatchers.IO) { complete() } else complete()
@@ -169,6 +184,9 @@ class PampaiAssistHosting internal constructor(
   val host: AiAssistHost get() = current().host
   val transcription: AiAssistTranscriptionHost? get() = current().parts?.host
   val transcriptionParts: TranscribeParts? get() = current().parts
+
+  /** F12.pampai.27a: la modifica delle foto; null finche' non si offre. */
+  val photos: FotoParts? get() = current().photos
 
   /** F12.pampai.5a: i lavori di trascrizione, per il ritmo del lavoratore (vuoto senza trascrizione). */
   fun transcriptionJobs(): List<AiAssistTranscribeJob> = transcriptionParts?.jobs?.all().orEmpty()

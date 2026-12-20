@@ -317,6 +317,87 @@ class RicevuteFotoTest {
       db.usageEvents().observeSince(0).first().map { it.costUsd to it.costSource }.toSet())
   }
 
+  /** N2: lo zero della ricevuta vale solo per il servizio e il modello partiti davvero. */
+  @Test fun zeroDiUnAltroModelloNonVale() = runBlocking {
+    inPari()
+    val storte = listOf<(AiAssistImageEditReceipt) -> AiAssistImageEditReceipt>({ it.copy(service = "OpenRouter") }, { it.copy(model = "altro-finto") }, { it.copy(service = null) })
+    storte.forEachIndexed { n, storta ->
+      val r = presa("op-$n")
+      ricevute.put(r)
+      ricevute.put(r.chiesta())
+      ricevute.put(storta(r.inModifica().copy(cost = AiAssistImageEdit.CostFree)))
+      prenota(r, "processo-morto/foto/$n")
+      io { db.imageEdits().markDispatch(r.key, 0, 2_500) }
+    }
+    inPari()
+    assertEquals(List(3) { null to OrigineCosto.INCERTO }, db.usageEvents().observeSince(0).first().map { it.costUsd to it.costSource })
+  }
+
+  /** R39: dopo la risposta il ponte riscrive `editing` con la misura, e ritrova una copia gia' data per persa. */
+  @Test fun misureERecuperoSoloDoveServe() = runBlocking {
+    inPari()
+    suspend fun inVolo(op: String) = presa(op).also { finoA(it, AiAssistImageEdit.StateEditing) }
+    val misurata = inVolo("misurata")
+    ricevute.put(misurata.inModifica().copy(mime = "image/png", width = 64, height = 48, mask = "composited"))
+    ricevute.put(misurata.fallita(AiAssistError.Interrupted))
+    assertEquals(listOf("image/png", 64, 48, "composited", true), ricevute.get(misurata.key)!!.let { listOf(it.mime, it.width, it.height, it.mask, it.spent) })
+
+    // Ritrovata dopo la caduta, la scadenza o un indice non scritto. Poi si puo' rilasciare.
+    val scaduta = inVolo("scaduta").also { ricevute.put(it.inModifica().fallita(AiAssistError.Timeout).copy(reason = AiAssistImageEdit.ReasonDeliveryTimeout)) }
+    val senzaPosto = inVolo("senza-posto").also { ricevute.put(it.inModifica().fallita(AiAssistError.NoSpace).copy(resultId = "risultato-finto")) }
+    for (r in listOf(misurata, scaduta, senzaPosto)) {
+      ricevute.put(r.finita())
+      ricevute.get(r.key)!!.let { assertEquals(listOf(AiAssistImageEdit.StateDone, null, null), listOf(it.state, it.outcome, it.reason)) }
+      ricevute.put(r.finita().copy(released = true))
+      assertTrue(ricevute.get(r.key)!!.released)
+    }
+    // Scartata: non torna.
+    val scartata = inVolo("scartata").also { ricevute.put(it.inModifica().fallita(AiAssistError.Interrupted)) }
+    ricevute.put(scartata.inModifica().fallita(AiAssistError.ResultGone).copy(released = true))
+    ricevute.put(scartata.finita())
+    ricevute.get(scartata.key)!!.let { assertEquals(listOf(AiAssistImageEdit.StateFailed, AiAssistError.ResultGone, true), listOf(it.state, it.outcome, it.released)) }
+    // Annullata, rifiutata, scaduta in rete o mai partita: la chiusura resta quella.
+    for (codice in listOf(AiAssistError.Cancelled, AiAssistError.ConsentRequired, AiAssistError.Timeout, AiAssistError.NoSpace)) {
+      val r = inVolo("chiusa-$codice").also { ricevute.put(it.inModifica().fallita(codice)) }
+      ricevute.put(r.finita())
+      assertEquals(codice, ricevute.get(r.key)!!.outcome)
+    }
+    val mai = presa("mai-partita").also { ricevute.put(it); ricevute.put(it.fallita(AiAssistError.Interrupted)) }
+    ricevute.put(mai.finita())
+    assertEquals(AiAssistImageEdit.StateFailed, ricevute.get(mai.key)!!.state)
+
+    // Durante una revoca non torna niente, e quello che c'era si legge gia' rilasciato.
+    val persa = inVolo("persa").also { ricevute.put(it.inModifica().fallita(AiAssistError.Interrupted)) }
+    val viva = inVolo("viva")
+    io { regole.cominciaRevoca(GALLERIA) }
+    assertTrue(ricevute.all().all { it.released })
+    lancia(viva.inModifica().copy(mime = "image/png"))
+    ricevute.put(persa.finita())
+    io { assertTrue(db.imageEdits().receipt(persa.key)!!.released) }
+  }
+
+  /** Il piano di una modifica vive quanto la sua ricevuta, e uno solo alla volta. */
+  @Test fun pianoVivoQuantoLaRicevuta() = runBlocking {
+    FotoKit().use { kit ->
+      kit.gemini()
+      val p = kit.Processo().also { it.riconcilia() }
+      val piani = PianiFoto(p.ricevute, p.modelli)
+      val r = presa("op-1")
+      io { piani.put(r) }
+      val piano = piani.vivo(GALLERIA, "op-1")!!
+      assertFalse(piano.conSelezione)
+      assertTrue(piani.controllato(piano, zona = true))
+      assertTrue(piani.vivo(GALLERIA, "op-1")!!.conSelezione)
+      assertFalse("un piano vecchio non si ricontrolla", piani.controllato(piano, zona = false))
+      assertNull("di un'altra app", piani.vivo(TASTIERA, "op-1"))
+      io { piani.put(r.chiesta()); piani.put(r.fallita()) }
+      assertNull(piani.vivo(GALLERIA, "op-1"))
+      // Se la ricevuta non si scrive non nasce nessun piano.
+      assertTrue(runCatching { io { piani.put(r) } }.isFailure)
+      assertNull(piani.vivo(GALLERIA, "op-1"))
+    }
+  }
+
   @Test fun avvioChiudeIContiUnaVolta() = runBlocking {
     inPari()
     suspend fun modifica(op: String, partita: Boolean, esecuzione: String = "processo-morto/foto/$op") = presa(op).also {
