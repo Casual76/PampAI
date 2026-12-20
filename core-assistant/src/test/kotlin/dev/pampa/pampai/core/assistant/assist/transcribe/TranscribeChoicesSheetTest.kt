@@ -13,6 +13,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -112,6 +113,26 @@ class TranscribeChoicesSheetTest {
     assertTrue(kit.gemini.calls.isNotEmpty())
   }
 
+  /** R39 · La proposta cambia a foglio aperto: il tocco non vale per quella nuova, e il foglio non dice «fatto». */
+  @Test fun changedOfferIsNotAnAcceptedChoice() {
+    for (option in listOf("continue_without_words", "other_service")) {
+      kit.services = listOf(kit.groq, kit.gemini)
+      kit.groq.handler = { _, _ -> throw AiError.RateLimited(retryAfterSec = 30.0, rateLimit = RateLimitInfo.EMPTY, message = "quota") }
+      val id = AiAssistDictation.newOpId()
+      kit.transcribe(id)
+      kit.drive(4)
+      val old = sheet(id)!!
+      kit.keyPrints[kit.gemini.id] = "altra-impronta-di-prova-$option"
+      assertFalse(option, answer(old, option))
+      assertEquals(TranscribeChoices.WORDS, kit.status(id).str("reason"))
+      val again = sheet(id)!!
+      assertNotEquals("la domanda e' stata rifatta con una decisione nuova", old.decisionId, again.decisionId)
+      assertTrue("$option vale per la proposta nuova", answer(again, option))
+      kit.drive()
+      kit.assertDone(id)
+    }
+  }
+
   @Test fun uncertainSheetSkipLeavesGap() {
     kit.observed(kit.mistral, 600)
     kit.services = listOf(kit.mistral)
@@ -181,6 +202,32 @@ class TranscribeChoicesSheetTest {
     assertFalse(answer(late, "free"))
     assertEquals(AiKeyBilling.BillingAssumed, kit.groq.billing)
     ids.forEach { assertNotEquals("key_billing", kit.jobs.get(NOTES, it)!!.reason) }
+  }
+
+  /** R39 · La fatturazione e' salvata ma il risveglio e' mancato a tutti: riaprire una richiesta fa ripartire anche l'altra. */
+  @Test fun reopeningOneWakesEveryBilledJob() {
+    kit.groq.billing = AiKeyBilling.Unknown
+    kit.services = listOf(kit.mistral, kit.groq)
+    val ids = List(2) { AiAssistDictation.newOpId().also { id -> kit.transcribe(id) } }
+    ids.forEach { assertEquals(TranscribeChoices.BILLING, kit.jobs.get(NOTES, it)!!.reason) }
+    kit.groq.billing = AiKeyBilling.Free
+    assertNull(sheet(ids.first()))
+    ids.forEach { assertNotEquals(TranscribeChoices.BILLING, kit.jobs.get(NOTES, it)!!.reason) }
+  }
+
+  /** Con Aria spenta nessuna domanda ha avuto risposta: riaprirne una non fa decadere le altre. */
+  @Test fun missingServiceLeavesOtherQuestionsAlone() {
+    kit.groq.billing = AiKeyBilling.Unknown
+    kit.services = listOf(kit.mistral, kit.groq)
+    val ids = List(2) { AiAssistDictation.newOpId().also { id -> kit.transcribe(id) } }
+    val asked = kit.jobs.get(NOTES, ids.last())!!.control.decisionId
+    kit.services = emptyList()
+    assertNull(sheet(ids.first()))
+    val other = kit.jobs.get(NOTES, ids.last())!!
+    assertEquals(TranscribeChoices.BILLING, other.reason)
+    assertEquals(asked, other.control.decisionId)
+    kit.services = listOf(kit.mistral, kit.groq)
+    assertNotNull(sheet(ids.last()))
   }
 
   @Test fun knownQuoteShowsMoneyAndDuration() {

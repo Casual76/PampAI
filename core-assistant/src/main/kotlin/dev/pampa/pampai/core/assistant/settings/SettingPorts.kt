@@ -10,6 +10,7 @@ import dagger.Module
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
@@ -193,10 +194,12 @@ class AppSettingPorts @Inject constructor(
   override fun appConsent(packageName: String): AiAssistConsentState? =
     runCatching { hosting.get().host.consents.appConsent(packageName) }.getOrNull()
 
-  override fun setAppConsent(packageName: String, state: AiAssistConsentState): Boolean =
-    runCatching { hosting.get().host.setAppConsent(packageName, state) }.isSuccess.also {
-      if (state != AiAssistConsentState.Allowed) runCatching { history.get().discardTimings(packageName) }
-    }
+  /** R39: conta l'esito, non solo l'assenza di errori. Con la scelta non salvata Aria non deve dire «fatto». */
+  override fun setAppConsent(packageName: String, state: AiAssistConsentState): Boolean {
+    val outcome = runCatching { hosting.get().host.setAppConsent(packageName, state) }.getOrNull()
+    if (state != AiAssistConsentState.Allowed) runCatching { history.get().discardTimings(packageName) }
+    return outcome == AiAssistChoiceOutcome.Applied
+  }
 
   override suspend fun forgetApp(packageName: String): Boolean = runCatching { revocations.get().forgetApp(packageName) }.isSuccess
 

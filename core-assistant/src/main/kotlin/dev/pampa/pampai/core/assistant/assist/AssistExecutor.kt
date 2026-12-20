@@ -1327,6 +1327,8 @@ class AssistExecutor internal constructor(
               observed = true
               onAnswer(request)
             }
+            // I pensieri dicono che il servizio lavora, ma non sono una risposta: `content` resta falso e la spesa incerta.
+            if (!content && delta is ChatDelta.Thinking && delta.text.isNotBlank()) timing?.reasoning()
             // Una fine sintetica (anche dopo HTTP 200 vuoto) non dimostra l'arrivo
             // di dati. Per la diagnosi vale il primo contenuto utilizzabile.
             if (!content && ((delta is ChatDelta.Text && delta.text.isNotBlank()) ||

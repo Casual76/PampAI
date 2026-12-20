@@ -137,6 +137,30 @@ class AssistTimeoutTest {
     assertEquals(0, kit.model.completes.get())
   }
 
+  @Test fun thoughtsAloneAreReasoning() = runBlocking {
+    kit.model.stream = { listOf(ChatDelta.Thinking("sentinella-pensiero", summary = true)) }
+    kit.model.afterStream = {
+      tick.set(1_100)
+      awaitCancellation()
+    }
+    val item = saved(ask())
+    assertEquals(AiAssistError.Timeout, item.entry.outcome)
+    assertEquals(AssistTimeout(Step.REASONING, 1_000), item.timeout)
+    assertFalse("i pensieri non si salvano", item.toString().contains("sentinella-pensiero"))
+    assertTrue(history.diagnostics.value.isEmpty())
+  }
+
+  /** Solo pensieri e poi la fine: non e' una risposta, e non parte una seconda chiamata a pagamento. */
+  @Test fun thoughtsThenEndIsNotAnAnswer() = runBlocking {
+    kit.model.stream = { listOf(ChatDelta.Thinking("sentinella-pensiero"), FakeModel.finish()) }
+    val item = saved(ask(10_000))
+    assertEquals(AiAssistError.Failed, item.entry.outcome)
+    assertFalse(item.toString().contains("sentinella-pensiero"))
+    assertEquals(1, kit.model.requests.size)
+    assertEquals(0, kit.model.completes.get())
+    assertTrue(history.diagnostics.value.isEmpty())
+  }
+
   @Test fun overlappingSilentAndPartial() = runBlocking {
     val entered = CompletableDeferred<Unit>()
     val count = AtomicInteger()

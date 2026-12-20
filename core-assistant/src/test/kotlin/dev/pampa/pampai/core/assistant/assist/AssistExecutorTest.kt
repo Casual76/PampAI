@@ -328,9 +328,9 @@ class AssistExecutorTest {
   @Test
   fun toolWorkingIsNotThinking() {
     val constructor = AssistantState.Working::class.java.declaredConstructors
-      .single { it.parameterCount == 8 && it.parameterTypes.last() == String::class.java }
+      .single { it.parameterTypes.lastOrNull() == List::class.java }
       .apply { isAccessible = true }
-    val forTool = constructor.newInstance("domanda", 1, 8, "meteo", 0, ProviderId.GROQ, ModelTier.CHAT, CALLER_READ) as AssistantState.Working
+    val forTool = constructor.newInstance("domanda", 1, 8, "meteo", 0, ProviderId.GROQ, ModelTier.CHAT, CALLER_READ, emptyList<Any>()) as AssistantState.Working
     assertEquals(CALLER_READ, forTool.toolName)
     assertEquals(AssistExecutor.Progress.NONE, AssistExecutor.progressOf(forTool, streamText = true))
     val plain = AssistantState.Working("domanda", 0, 8, "thinking", 0, ProviderId.GROQ)

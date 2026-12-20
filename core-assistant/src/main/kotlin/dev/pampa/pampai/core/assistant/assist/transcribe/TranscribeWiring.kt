@@ -87,6 +87,16 @@ class TranscribeParts(
     }
   }
 
+  /**
+   * Vero se la domanda sulla fatturazione di [job] ha gia' una risposta per la stessa chiave: gli manca solo il risveglio.
+   * Un servizio che adesso non c'e' (Aria spenta, rete) non e' una risposta: la domanda resta quella.
+   */
+  fun billingDeclared(job: AiAssistTranscribeJob): Boolean {
+    val saved = jobs.savedTarget(job) ?: return false
+    val key = db().aiKeyStates().get(saved.provider.id) ?: return false
+    return key.keyPrint == saved.print && key.billing != AiKeyBilling.Unknown.id
+  }
+
   fun target(job: AiAssistTranscribeJob): BillingTarget? {
     val saved = jobs.savedTarget(job) ?: return null
     val current = cloud.capabilities(job.packageName).services.singleOrNull { it.service == saved.provider.id }

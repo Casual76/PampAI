@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
 
 /** Dall'ingresso nell'esecutore alla consegna dell'esito all'archivio. R38 non espone l'attesa prima del job. */
 data class AssistTimeout(val step: Step, val observedMillis: Long) {
-  enum class Step { ENTERED, PREPARING, WAITING, RECEIVING, TOOL_STARTED, TOOL_FINISHED, WAITING_AFTER_TOOL }
+  enum class Step { ENTERED, PREPARING, WAITING, REASONING, RECEIVING, TOOL_STARTED, TOOL_FINISHED, WAITING_AFTER_TOOL }
 }
 
 /** Il collegamento vive solo nella chiamata. Il registro non trattiene mai il sink o la domanda. */
@@ -30,6 +30,9 @@ internal class AssistTiming(val owner: Int, val started: Long) {
   @Synchronized fun waiting() {
     step = if (usedTool) AssistTimeout.Step.WAITING_AFTER_TOOL else AssistTimeout.Step.WAITING
   }
+
+  /** R39: il modello ha mandato pensieri ma ancora niente di utilizzabile. Del pensiero non si tiene niente. */
+  fun reasoning() { step = AssistTimeout.Step.REASONING }
 
   fun received() { step = AssistTimeout.Step.RECEIVING }
 

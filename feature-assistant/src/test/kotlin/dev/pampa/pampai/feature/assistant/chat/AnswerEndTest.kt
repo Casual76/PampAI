@@ -127,9 +127,9 @@ class AnswerEndTest {
     }
     val tool = "meteo_previsioni"
     // Come in ChatStepsTest, il costruttore con toolName è interno all'engine.
-    val ctor = AssistantState.Working::class.java.declaredConstructors.first { it.parameterCount == 8 }
+    val ctor = AssistantState.Working::class.java.declaredConstructors.single { it.parameterTypes.lastOrNull() == List::class.java }
     ctor.isAccessible = true
-    f.runtimeState.value = ctor.newInstance("Domanda", 1, 6, "meteo", 0, ProviderId.GROQ, ModelTier.CHAT, tool) as AssistantState.Working
+    f.runtimeState.value = ctor.newInstance("Domanda", 1, 6, "meteo", 0, ProviderId.GROQ, ModelTier.CHAT, tool, emptyList<Any>()) as AssistantState.Working
     settle()
     f.runtimeState.value = answering().copy(partial = answer.take(35))
     settle()

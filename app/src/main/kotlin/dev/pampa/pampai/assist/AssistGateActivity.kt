@@ -42,6 +42,12 @@ class AssistGateActivity : Activity() {
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var dialog: AlertDialog? = null
 
+  /**
+   * Vero mentre si salva una risposta e dopo la chiusura: due tocchi quasi insieme su tasti diversi valgono come il primo,
+   * e dopo «Chiudi» non si salva piu' niente. Solo dal filo principale.
+   */
+  private var deciding = false
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     val source = applicationContext as? AssistHostSource ?: return close(RESULT_CANCELED)
@@ -125,38 +131,112 @@ class AssistGateActivity : Activity() {
         setResult(RESULT_OK, AiAssistConsent.resultIntent(step))
         finish()
       }
-      is AiAssistConsent.Step.Ask -> ask(flow, step)
+      is AiAssistConsent.Step.Ask -> ask(host, flow, step)
     }
   }
 
   /** Il foglio del sì: la domanda e i tasti dell'engine (due o tre), nella lingua del telefono. */
-  private fun ask(flow: AiAssistConsent, step: AiAssistConsent.Step.Ask) {
+  private fun ask(host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask) {
     val choices = step.choices
     val builder = AlertDialog.Builder(this)
       .setTitle(step.appName)
       .setMessage(step.question)
       .setCancelable(true)
       .setOnCancelListener { close(RESULT_CANCELED) }
-    choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(flow, step, c) } }
-    if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(flow, step, c) } }
-    if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(flow, step, c) } }
-    dialog = builder.show().also { shown ->
-      for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
-        shown.getButton(id)?.filterTouchesWhenObscured = true
-      }
+    choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(host, flow, step, c) } }
+    if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(host, flow, step, c) } }
+    if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(host, flow, step, c) } }
+    dialog = builder.show().also(::refuseObscuredTouches)
+  }
+
+  private fun refuseObscuredTouches(shown: AlertDialog) {
+    for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
+      shown.getButton(id)?.filterTouchesWhenObscured = true
     }
   }
 
-  private fun decide(flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice) {
+  private fun decide(host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice) {
+    if (deciding) return
+    deciding = true
     scope.launch {
       val decided = try {
-        withContext(Dispatchers.IO) { flow.answer(step, choice) }
+        withContext(Dispatchers.IO) {
+          val open = stillOpen(host, step)
+          withoutOrphans(host, step, open, flow.answer(step, choice))
+        }
       } catch (_: Exception) {
         return@launch close(RESULT_CANCELED)
       }
-      setResult(RESULT_OK, AiAssistConsent.resultIntent(decided))
-      finish()
+      if (decided.notSaved.isEmpty()) finishWith(decided) else notSaved(host, flow, step, choice, decided)
     }
+  }
+
+  /**
+   * P-116: mentre la persona risponde l'app puo' essere bloccata o dimenticata, e un sì secondario (trascrizione, pagina)
+   * si scriverebbe lo stesso: tornerebbe valido da solo alla prossima autorizzazione. Senza il sì dell'app si tolgono quelli
+   * scritti da questa risposta, cioe' ancora da chiedere un attimo prima ([open]): un permesso dato altrove resta.
+   */
+  private fun withoutOrphans(
+    host: AiAssistHost, step: AiAssistConsent.Step.Ask, open: Set<String>, decided: AiAssistConsent.Step.Decided,
+  ): AiAssistConsent.Step.Decided {
+    if (decided.app == AiAssistConsentState.Allowed) return decided
+    val orphans = open.filterTo(LinkedHashSet()) { decided.state(it) == AiAssistConsentState.Allowed }
+    if (orphans.isEmpty()) return decided
+    orphans.forEach { host.setNeedConsent(step.packageName, it, AiAssistConsentState.NotAsked) }
+    return current(host, step.packageName, decided.needs.keys).copy(notSaved = decided.notSaved + orphans)
+  }
+
+  private fun stillOpen(host: AiAssistHost, step: AiAssistConsent.Step.Ask): Set<String> =
+    (step.needs + setOfNotNull(
+      AiAssistError.NeedsPage.takeIf { step.askPage }, AiAssistError.NeedsFile.takeIf { step.askFile },
+    )).filterTo(LinkedHashSet()) { host.needConsent(step.packageName, it) == AiAssistConsentState.NotAsked }
+
+  private fun current(host: AiAssistHost, pkg: String, needs: Set<String>) = AiAssistConsent.Step.Decided(
+    app = host.needConsent(pkg, AiAssistError.NeedsApp),
+    page = host.consents.pageConsent(pkg),
+    file = host.consents.fileConsent(pkg),
+    needs = needs.associateWith { host.needConsent(pkg, it) },
+  )
+
+  private fun finishWith(decided: AiAssistConsent.Step.Decided) {
+    deciding = true
+    setResult(RESULT_OK, AiAssistConsent.resultIntent(decided))
+    finish()
+  }
+
+  /**
+   * R39: il foglio si chiude come fatto solo se la scelta e' salvata. Se gli archivi sono ancora in apertura si puo'
+   * ripetere la stessa risposta; se la scelta e' stata fatta altrove, o l'app e' stata bloccata o dimenticata, vale
+   * quella e qui si dice soltanto (riprovare non la cambierebbe). All'app torna lo stato riletto alla chiusura
+   * ([closeWithCurrent]).
+   */
+  private fun notSaved(
+    host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice,
+    decided: AiAssistConsent.Step.Decided,
+  ) {
+    deciding = false
+    val blocked = decided.app == AiAssistConsentState.Denied
+    // Senza il sì dell'app, se questo foglio non lo chiedeva, ripetere la risposta non puo' riuscire.
+    val repeatable = decided.app == AiAssistConsentState.Allowed || step.askApp && !blocked
+    val retry = repeatable && decided.notSaved.any { decided.state(it) == AiAssistConsentState.NotAsked }
+    val builder = AlertDialog.Builder(this).setOnCancelListener { close(RESULT_CANCELED) }
+    if (retry) {
+      builder.setMessage("PampAI sta ancora aprendo i suoi archivi. La tua scelta non è stata salvata. Riprova tra poco.")
+        .setPositiveButton("Riprova") { _, _ -> decide(host, flow, step, choice) }
+        .setNegativeButton("Chiudi") { _, _ -> closeWithCurrent(host, step, decided) }
+    } else {
+      val why = if (blocked) "Nel frattempo quest'app è stata bloccata e il tuo permesso non è stato salvato. "
+        else "Nel frattempo questa scelta è cambiata e la tua risposta non è stata salvata. "
+      builder.setMessage(why + "Puoi rivederla in PampAI, in «App che usano PampAI».")
+        .setPositiveButton("Chiudi") { _, _ -> closeWithCurrent(host, step, decided) }
+    }
+    dialog = builder.show().also(::refuseObscuredTouches)
+  }
+
+  /** Con l'avviso aperto un permesso puo' cambiare ancora: all'app si dice quello di adesso, o niente se non si legge. */
+  private fun closeWithCurrent(host: AiAssistHost, step: AiAssistConsent.Step.Ask, decided: AiAssistConsent.Step.Decided) {
+    if (deciding) return
+    finishWith(runCatching { current(host, step.packageName, decided.needs.keys) }.getOrElse { return close(RESULT_CANCELED) })
   }
 
   private fun openChat(host: AiAssistHost) {
@@ -190,6 +270,7 @@ class AssistGateActivity : Activity() {
   }
 
   private fun close(code: Int) {
+    deciding = true
     forgetExtras()
     setResult(code)
     finish()

@@ -16,7 +16,9 @@ import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.assist.ConsentChoiceException
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.requireSaved
 import dev.pampa.pampai.core.assistant.db.MemoryRepository
 import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
@@ -205,7 +207,7 @@ class AssistAppsViewModel internal constructor(
   fun setCorrection(pkg: String, consent: AiAssistConsentState) {
     runAsyncAction("Non sono riuscito ad aggiornare il permesso per la correzione") {
       kotlinx.coroutines.withContext(Dispatchers.IO) {
-        host.setNeedConsent(pkg, AiAssistError.NeedsCorrect, consent)
+        host.setNeedConsent(pkg, AiAssistError.NeedsCorrect, consent).requireSaved()
       }
     }
   }
@@ -252,6 +254,8 @@ class AssistAppsViewModel internal constructor(
         block()
       } catch (e: CancellationException) {
         throw e
+      } catch (e: ConsentChoiceException) {
+        _actionError.value = e.userMessage
       } catch (e: Throwable) {
         _actionError.value = "$fallbackMessage (${e::class.java.simpleName})."
       } finally {

@@ -8,6 +8,7 @@ import android.os.Bundle
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
@@ -27,6 +28,7 @@ import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.spyk
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -195,6 +197,34 @@ class AssistViewModelsTest {
       fromVm.deleteEntry("req-1")
       val fromErr = withTimeout(3_000L) { fromVm.actionError.filterNotNull().first() }
       assertNotNull(fromErr)
+    } finally {
+      store.clear()
+    }
+  }
+
+  /** R39 · Il sì non salvato si dice con parole comprensibili, e il permesso mostrato resta quello vero. */
+  @Test
+  fun unsavedConsentIsExplained() = runBlocking {
+    val mailPkg = AiAssistPolicy.MailPackage
+    val history = AssistHistoryStore(dagger.Lazy { InMemoryHistoryDao() })
+    val host = spyk(buildHost(history))
+    every { host.setAppConsent(mailPkg, AiAssistConsentState.Allowed) } returns AiAssistChoiceOutcome.NotReady
+    every { host.setNeedConsent(mailPkg, AiAssistError.NeedsCorrect, AiAssistConsentState.Allowed) } returns AiAssistChoiceOutcome.Stale
+    val memory = mockk<MemoryRepository>(relaxed = true)
+    every { memory.observeBlockedApps() } returns MutableStateFlow(emptySet())
+    every { memory.observeVaultProblem() } returns MutableStateFlow(null)
+    val store = ViewModelStore()
+    try {
+      val vm = AssistAppsViewModel(context, { host }, history, memory, buildRevocations(host, history, memory), variant)
+      store.put("apps-r39", vm)
+      vm.setAppConsent(mailPkg, AiAssistConsentState.Allowed)
+      assertEquals("PampAI sta ancora aprendo i suoi archivi. Il permesso non è cambiato. Riprova tra poco.",
+        withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
+      assertEquals(AiAssistConsentState.NotAsked, host.consents.appConsent(mailPkg))
+      vm.clearActionError()
+      vm.setCorrection(mailPkg, AiAssistConsentState.Allowed)
+      assertEquals("Il permesso è cambiato nel frattempo. Controllalo e riprova.",
+        withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
     } finally {
       store.clear()
     }

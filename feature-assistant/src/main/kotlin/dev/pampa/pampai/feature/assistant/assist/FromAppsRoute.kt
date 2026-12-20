@@ -1016,6 +1016,7 @@ private fun AssistTimeout.description(): String {
     AssistTimeout.Step.ENTERED -> "Aria ha ricevuto la domanda"
     AssistTimeout.Step.PREPARING -> "Aria ha iniziato a preparare la domanda"
     AssistTimeout.Step.WAITING -> "Aria era in attesa dei primi dati"
+    AssistTimeout.Step.REASONING -> "Aria stava ragionando"
     AssistTimeout.Step.RECEIVING -> "Aria ha iniziato a ricevere dati"
     AssistTimeout.Step.TOOL_STARTED -> "Aria ha richiesto l’uso di uno strumento"
     AssistTimeout.Step.TOOL_FINISHED -> "Aria ha concluso il passaggio con lo strumento"
