@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
@@ -11,6 +12,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditWorkResult
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionReceipt
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.provider.ProviderId
@@ -48,7 +50,6 @@ import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
-import io.mockk.spyk
 import java.io.File
 import java.io.InputStream
 import java.util.Collections
@@ -1660,7 +1661,7 @@ class OspiteFotoTest {
         ),
       ),
     )
-    val hostCombinato = mockk<AiAssistHost>(relaxed = true) { every { policy } returns policyCombinata }
+    val hostCombinato = AiAssistHost(mockk(relaxed = true), InMemoryAiAssistConsentStore(), policy = policyCombinata)
     val jobsTx = mockk<PampaiTranscribeJobs> {
       every { all() } returns listOf(
         AiAssistTranscribeJob(
@@ -1791,19 +1792,21 @@ class OspiteFotoTest {
     assertFalse("revoca completata al riavvio", RegoleFoto { db }.regola(GALLERY).inRevoca)
     assertFalse(apre(nuova, uriFail, GALLERY))
 
-    // 7) Fallimento salvataggio consenso (ConsentNotSavedException preservata con revoking = 1).
+    // 7) Fallimento salvataggio consenso (ConsentNotSavedException preservata con revoking = 1, usando AiAssistHost reale).
     consenti(nuova, GALLERY)
-    val spiedHost = spyk(nuova.host)
-    every { spiedHost.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied) } returns AiAssistChoiceOutcome.NotReady
+    val storeNonSupportato = object : AiAssistConsentStore by InMemoryAiAssistConsentStore() {
+      override fun supportsNeed(need: String): Boolean = false
+    }
+    val hostNonSalvato = AiAssistHost(mockk(relaxed = true), storeNonSupportato, policy = nuova.host.policy)
     val coordNotSaved = AssistRevocationCoordinator(
-      host = { spiedHost },
+      host = { hostNonSalvato },
       historyStore = nuova.storia,
       memoryRepository = memorie,
       revokeGrant = {},
       photos = { nuova.hosting.photos },
     )
     val errNotSaved = runCatching { coordNotSaved.changeImageEditConsent(GALLERY, AiAssistConsentState.Denied) }.exceptionOrNull()
-    assertTrue("ConsentNotSavedException preservata: $errNotSaved", errNotSaved is ConsentNotSavedException)
+    assertTrue("ConsentNotSavedException preservata: $errNotSaved", errNotSaved is ConsentNotSavedException && errNotSaved.outcome == AiAssistChoiceOutcome.Unsupported)
     assertTrue("revoking resta 1 dopo ConsentNotSavedException", RegoleFoto { db }.regola(GALLERY).inRevoca)
 
     // 8) Rilievo 7: eccezione di photoParts() non viene silenziata ne' in changeImageEditConsent ne' in changeAppConsent.
