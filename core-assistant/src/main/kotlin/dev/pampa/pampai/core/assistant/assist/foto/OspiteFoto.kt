@@ -1,6 +1,8 @@
 package dev.pampa.pampai.core.assistant.assist.foto
 
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBitmapImageCodec
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
@@ -120,8 +122,12 @@ internal object OspiteFoto {
       approvals = approvazioni,
     )
     val consensi = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
-    return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = { consensi.edit().commit() })
+    return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = { salvati(consensi) })
   }
+
+  /** Vero se i consensi sono arrivati sul disco. L'estensione di KTX scrive allo stesso modo ma non lo dice. */
+  @SuppressLint("UseKtx")
+  private fun salvati(consensi: SharedPreferences): Boolean = consensi.edit().commit()
 }
 
 /**
