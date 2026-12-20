@@ -156,11 +156,36 @@ class LavoroFotoTest {
   private fun FotoGate.chiedi(metodo: String, json: String) =
     Json.parseToJsonElement(call(metodo, null, Bundle().apply { putString("json", json) })!!.getString("json")!!).jsonObject
 
-  /** L'ospite costruito come nell'app vera: la galleria non vede niente, e il metodo non esiste. */
-  @Test fun capacitaNonPubblicaNellAppVera() = runBlocking {
+  /** L'ospite costruito come nell'app vera: `assist_image_edit` non e' esposto prima di `DataStartup.usable` e lo e' dopo (non pronto finche' nessun modello e' scelto a mano). */
+  @Test fun capacitaSoloDopoAvvioDati() = runBlocking {
     val db = Room.inMemoryDatabaseBuilder(app, PampaiDatabase::class.java).build()
     try {
       val startup = DataStartup(setOf(DatabaseStartupStep { db }), mockk(relaxed = true), Dispatchers.IO)
+      val preferenze = dev.pampa.pampai.core.assistant.settings.PampaiSettingsStore(app)
+      preferenze.clearPhotoEditModel()
+      val ledger = dev.pampa.pampai.core.assistant.durable.BudgetLedger(db)
+      val budgets = dev.pampa.pampai.core.assistant.runtime.RuntimeBudgetCoordinator(ledger, db)
+      val tetto = dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator(preferenze, budgets, { db.durable() })
+      val ricevute = RicevuteFoto(dagger.Lazy { db }, startup)
+      val aiSettings = mockk<dev.antigravity.fluidengine.ai.keys.AiSettingsStore>(relaxed = true) {
+        coEvery { current() } returns dev.antigravity.fluidengine.ai.keys.AiSettings()
+      }
+      val keyStore = mockk<dev.antigravity.fluidengine.ai.keys.AiKeyStore>(relaxed = true) {
+        coEvery { currentStates() } returns emptyMap()
+        coEvery { fingerprint(any()) } returns null
+        coEvery { billing(any()) } returns dev.antigravity.fluidengine.ai.keys.AiKeyBilling.Unknown
+      }
+      val providerFactory = mockk<dev.antigravity.fluidengine.ai.provider.ProviderFactory>(relaxed = true) {
+        coEvery { build(any(), any()) } returns null
+      }
+      val modelli = ModelliFoto(preferenze, aiSettings, keyStore, providerFactory, budgets, tetto, ricevute, dagger.Lazy { db })
+      val invio = InvioFoto(modelli, budgets)
+      val presentatore = object : PresentatoreFoto {
+        override fun raggiungibile(): Boolean = true
+        override fun mostra(domanda: DomandaFoto): Boolean = false
+        override fun ritira(domanda: DomandaFoto) = Unit
+      }
+      val verifier = mockk<dev.antigravity.fluidengine.ai.keys.AiKeyVerifier>(relaxed = true)
       val chats = AssistChatStore({ db })
       val hosting = PampaiAssistHosting(
         app, dagger.Lazy { error("esecutore") }, AssistHistoryStore({ db.assistHistory() }, Dispatchers.IO, {}),
@@ -168,19 +193,39 @@ class LavoroFotoTest {
         dagger.Lazy { chats }, dagger.Lazy { PampaiAssistFileStorage(app, chats) }, dagger.Lazy { PdfBoxAssistPdfPages(app) },
         dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { PampaiAssistAudioTemps(app) },
         dagger.Lazy { PampaiAssistDictationReceipts({ db }) }, dagger.Lazy { error("importazione") }, dagger.Lazy { db },
-        dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { mockk(relaxed = true) }, dagger.Lazy { mockk(relaxed = true) })
+        dagger.Lazy { providerFactory }, dagger.Lazy { aiSettings }, dagger.Lazy { keyStore },
+        photoReceipts = dagger.Lazy { ricevute },
+        photoModels = dagger.Lazy { modelli },
+        photoSender = dagger.Lazy { invio },
+        photoPresenter = dagger.Lazy { presentatore },
+        keyVerifier = dagger.Lazy { verifier },
+      )
+      // Prima di DataStartup.usable: grafo provvisorio, nessuna capacita' foto esposta.
+      withContext(Dispatchers.IO) {
+        FotoGate.ospite = hosting.host
+        FotoGate.chiama = GALLERY
+        assertNull("prima dell'avvio dati le foto non nascono", hosting.photos)
+        val porta = porta()
+        val negoziatoPrima = porta.chiedi("negotiate", """{"versions":[3,4,5],"capabilities":["assist","assist_history","assist_image_edit"]}""")
+        assertFalse(negoziatoPrima.toString(), "assist_image_edit" in negoziatoPrima.toString())
+        assertNull(porta.chiedi("assist_scope", """{"protocol":5}""")["imageEdit"])
+        assertTrue("metodo sconosciuto" in porta.chiedi("image_edit", """{"protocol":5,"opId":"op"}""").toString())
+      }
+
+      // Dopo DataStartup.usable: grafo definitivo, assist_image_edit esposto ma non pronto senza scelta manuale.
       assertTrue(startup.ensureStarted().usable)
       withContext(Dispatchers.IO) {
         FotoGate.ospite = hosting.host
         FotoGate.chiama = GALLERY
         assertNotNull("il resto c'e'", hosting.transcription)
-        assertNull(hosting.photos)
+        assertNotNull("dopo l'avvio dati le foto sono montate", hosting.photos)
         val porta = porta()
-        val negoziato = porta.chiedi("negotiate", """{"versions":[3,4,5],"capabilities":["assist","assist_history","assist_image_edit"]}""")
-        assertEquals("5", negoziato["protocol"].toString())
-        assertFalse(negoziato.toString(), "assist_image_edit" in negoziato.toString())
-        assertNull(porta.chiedi("assist_scope", """{"protocol":5}""")["imageEdit"])
-        assertTrue("metodo sconosciuto" in porta.chiedi("image_edit", """{"protocol":5,"opId":"op"}""").toString())
+        val negoziatoDopo = porta.chiedi("negotiate", """{"versions":[3,4,5],"capabilities":["assist","assist_history","assist_image_edit"]}""")
+        assertEquals("5", negoziatoDopo["protocol"].toString())
+        assertTrue(negoziatoDopo.toString(), "assist_image_edit" in negoziatoDopo.toString())
+        val scope = porta.chiedi("assist_scope", """{"protocol":5}""")["imageEdit"]?.jsonObject
+        assertNotNull("lo scope foto compare dopo l'avvio dati", scope)
+        assertEquals("false", scope!!["ready"].toString())
       }
     } finally { db.close() }
   }

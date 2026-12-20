@@ -23,6 +23,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
 import dev.antigravity.fluidengine.ai.memory.AiMemoryProposalResult
@@ -35,6 +36,11 @@ import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels
 import dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileStorage
 import dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages
 import dev.pampa.pampai.core.assistant.assist.foto.FotoParts
+import dev.pampa.pampai.core.assistant.assist.foto.InvioFoto
+import dev.pampa.pampai.core.assistant.assist.foto.ModelliFoto
+import dev.pampa.pampai.core.assistant.assist.foto.OspiteFoto
+import dev.pampa.pampai.core.assistant.assist.foto.PresentatoreFoto
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.assist.imports.PampaiAssistChatImporter
 import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiCorrections
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
@@ -90,9 +96,10 @@ class PampaiAssistHosting internal constructor(
   private val corrections: dagger.Lazy<PampaiCorrections>? = null,
   /**
    * F12.pampai.27a: la modifica delle foto (`assist_image_edit` v1, P-32), solo nell'ospite definitivo e dopo la trascrizione,
-   * che alla nascita rilegge le copie pronte da consegnare. Null, come nell'app vera fino alla tappa 5: la capacita' non si offre.
+   * che alla nascita rilegge le copie pronte da consegnare.
    */
   private val photosFactory: (() -> FotoParts?)? = null,
+  private val photosWithParts: ((TranscribeParts) -> FotoParts?)? = null,
 ) {
   @Inject constructor(
     @ApplicationContext context: Context,
@@ -116,6 +123,12 @@ class PampaiAssistHosting internal constructor(
     settingsStore: dagger.Lazy<AiSettingsStore>? = null,
     keyStore: dagger.Lazy<AiKeyStore>? = null,
     corrections: dagger.Lazy<PampaiCorrections>? = null,
+    // F12.pampai.27a: null (le prove di prima) vuol dire niente modifica delle foto.
+    photoReceipts: dagger.Lazy<RicevuteFoto>? = null,
+    photoModels: dagger.Lazy<ModelliFoto>? = null,
+    photoSender: dagger.Lazy<InvioFoto>? = null,
+    photoPresenter: dagger.Lazy<PresentatoreFoto>? = null,
+    keyVerifier: dagger.Lazy<AiKeyVerifier>? = null,
   ) : this(
     context, executor, history, readiness, variant, memoryInbox, { dataStartup.usable },
     files = {
@@ -141,6 +154,13 @@ class PampaiAssistHosting internal constructor(
     corrections = corrections,
     transcriptionFactory = if (database == null || providerFactory == null || settingsStore == null || keyStore == null) null
     else transcriptionFactoryOf(context, variant, dataStartup, database, providerFactory, settingsStore, keyStore),
+    photosWithParts = if (database == null || photoReceipts == null || photoModels == null ||
+      photoSender == null || photoPresenter == null || keyVerifier == null
+    ) {
+      null
+    } else {
+      photosFactoryOf(context, dataStartup, database, photoReceipts, photoModels, photoSender, photoPresenter, keyVerifier)
+    },
   )
 
   private class Graph(val host: AiAssistHost, val parts: TranscribeParts?, val photos: FotoParts?, val provisional: Boolean)
@@ -155,7 +175,9 @@ class PampaiAssistHosting internal constructor(
       graph?.let { if (!it.provisional || provisional) return@synchronized it }
       fun make(parts: TranscribeParts?): Graph {
         // Senza il registro dei risultati non c'e' dove consegnare una foto.
-        val photos = if (parts == null) null else try { photosFactory?.invoke() } catch (e: Exception) {
+        val photos = if (parts == null) null else try {
+          photosWithParts?.invoke(parts) ?: photosFactory?.invoke()
+        } catch (e: Exception) {
           Log.w(TAG, "foto non disponibili fino al prossimo avvio: ${e.javaClass.simpleName}")
           null
         }
@@ -187,6 +209,9 @@ class PampaiAssistHosting internal constructor(
 
   /** F12.pampai.27a: la modifica delle foto; null finche' non si offre. */
   val photos: FotoParts? get() = current().photos
+
+  /** F12.pampai.27a: i pezzi foto solo se il grafo definitivo e' gia' nato (non forza mai la costruzione ne' apre Room). */
+  val photosIfBuilt: FotoParts? get() = graph?.photos
 
   /** F12.pampai.5a: i lavori di trascrizione, per il ritmo del lavoratore (vuoto senza trascrizione). */
   fun transcriptionJobs(): List<AiAssistTranscribeJob> = transcriptionParts?.jobs?.all().orEmpty()
@@ -266,6 +291,30 @@ class PampaiAssistHosting internal constructor(
     }
 
     private fun onMainThread(): Boolean = android.os.Looper.myLooper() == android.os.Looper.getMainLooper()
+
+    /** F12.pampai.27a: costruzione pigra di [OspiteFoto] sul grafo definitivo dopo [TranscribeParts]. */
+    private fun photosFactoryOf(
+      context: Context,
+      dataStartup: DataStartup,
+      database: dagger.Lazy<PampaiDatabase>,
+      receipts: dagger.Lazy<RicevuteFoto>,
+      models: dagger.Lazy<ModelliFoto>,
+      sender: dagger.Lazy<InvioFoto>,
+      presenter: dagger.Lazy<PresentatoreFoto>,
+      verifier: dagger.Lazy<AiKeyVerifier>,
+    ): (TranscribeParts) -> FotoParts? = factory@{ parts ->
+      if (!dataStartup.usable) return@factory null
+      OspiteFoto.crea(
+        context = context,
+        db = database::get,
+        ricevute = receipts.get(),
+        modelli = models.get(),
+        invio = sender.get(),
+        indice = parts.index,
+        presentatore = presenter.get(),
+        rinnova = { servizio, forza -> verifier.get().refreshIfStale(servizio, force = forza) },
+      )
+    }
 
     fun labelOf(devBuild: Boolean, packageName: String): String =
       AiAssistPolicy(devBuild = devBuild).entryFor(packageName)?.name ?: "un'app Pampa"

@@ -81,4 +81,7 @@ interface AssistHostEntryPoint {
 
   /** F12.pampai.27a: scelta del modello foto, pigra e letta solo su IO dopo `DataStartup.usable`. */
   fun photoModels(): dagger.Lazy<ModelliFoto>
+
+  /** F12.pampai.27a: stesso singleton [AvvisiFoto] usato da `OspiteFoto` come `PresentatoreFoto`. */
+  fun photoAlerts(): AvvisiFoto
 }

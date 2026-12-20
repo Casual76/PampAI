@@ -102,16 +102,16 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun transcribeChoices(): dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices = transcribeChoicesLazy.value
 
-  /** F12.pampai.27a · Gli avvisi delle conferme foto: costruirli non apre il database (PA-22). */
+  /** F12.pampai.27a · Gli avvisi delle conferme foto: stesso singleton di `OspiteFoto`, senza aprire il database (PA-22). */
   private val photoAlertsLazy = lazy {
-    dev.pampa.pampai.assist.AvvisiFoto(this, conferme = { photoConfirmations() })
+    dagger.hilt.android.EntryPointAccessors.fromApplication(this, dev.pampa.pampai.assist.AssistHostEntryPoint::class.java).photoAlerts()
   }
 
   override fun photoEditHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost? =
-    if (assistHostingLazy.isInitialized()) assistHosting.photos?.host else null
+    if (assistHostingLazy.isInitialized()) assistHosting.photosIfBuilt?.host else null
 
   override fun photoConfirmations(): dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto? =
-    if (assistHostingLazy.isInitialized()) assistHosting.photos?.conferme else null
+    if (assistHostingLazy.isInitialized()) assistHosting.photosIfBuilt?.conferme else null
 
   override fun photoAlerts(): dev.pampa.pampai.assist.AvvisiFoto = photoAlertsLazy.value
 
