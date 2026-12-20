@@ -102,6 +102,26 @@ class PampaiApplication : Application(), androidx.work.Configuration.Provider, d
 
   override fun transcribeChoices(): dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices = transcribeChoicesLazy.value
 
+  /** F12.pampai.27a · Gli avvisi delle conferme foto: costruirli non apre il database (PA-22). */
+  private val photoAlertsLazy = lazy {
+    dev.pampa.pampai.assist.AvvisiFoto(this, conferme = { photoConfirmations() })
+  }
+
+  override fun photoEditHost(): dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost? =
+    if (assistHostingLazy.isInitialized()) assistHosting.photos?.host else null
+
+  override fun photoConfirmations(): dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto? =
+    if (assistHostingLazy.isInitialized()) assistHosting.photos?.conferme else null
+
+  override fun photoAlerts(): dev.pampa.pampai.assist.AvvisiFoto = photoAlertsLazy.value
+
+  override suspend fun photoConsentSummary(): dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto? =
+    kotlinx.coroutines.withContext(Dispatchers.IO) {
+      if (!dataStartup.ensureStarted().usable) return@withContext null
+      dagger.hilt.android.EntryPointAccessors.fromApplication(this@PampaiApplication, dev.pampa.pampai.assist.AssistHostEntryPoint::class.java)
+        .photoModels().get().riepilogoConsenso()
+    }
+
   /** PA-08: le risorse dell'app in italiano anche sotto Android 13 (da li' in su lo fa la lingua dell'app). */
   override fun attachBaseContext(base: Context) {
     super.attachBaseContext(PampaiLanguage.wrap(base))

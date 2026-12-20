@@ -5,9 +5,14 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatImporter
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost
 import dev.antigravity.fluidengine.ai.memory.AiMemoryCaller
+import dev.pampa.pampai.BuildConfig
 import dev.pampa.pampai.core.assistant.assist.AssistConfirmationBroker
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.foto.ConfermeFoto
+import dev.pampa.pampai.core.assistant.assist.foto.ModelliFoto
+import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeChoices
 
 /**
@@ -48,6 +53,21 @@ interface AssistHostSource {
    * trascrizione e il foglio si chiude senza mostrare niente.
    */
   fun transcribeChoices(): TranscribeChoices? = null
+
+  /** F12.pampai.27a · L'ospite della modifica delle foto (per `claimConfirmation` in [ConfermaFotoActivity]). */
+  fun photoEditHost(): AiAssistImageEditHost? = null
+
+  /** F12.pampai.27a · Le attese del sì della modifica delle foto (senza aprire il database). */
+  fun photoConfirmations(): ConfermeFoto? = null
+
+  /** F12.pampai.27a · Il presentatore reale di Android per le conferme delle foto. */
+  fun photoAlerts(): AvvisiFoto? = null
+
+  /** F12.pampai.27a · La scelta verificata del modello foto per il primo consenso (letta fuori dal filo principale). */
+  suspend fun photoConsentSummary(): RiepilogoConsensoFoto? = null
+
+  /** F12.pampai.27a (A6) · Vero nelle varianti di prova (`debug` e `prova`), iniettabile nelle prove. */
+  fun isTestVariant(): Boolean = BuildConfig.TEST_VARIANT
 }
 
 /** L'ospite dal grafo di Hilt, per il provider (che Hilt non inietta) e per l'Activity di passaggio. */
@@ -58,4 +78,7 @@ interface AssistHostEntryPoint {
 
   /** F12.pampai.4d: il broker del sì delle domande delle app (non apre il database). */
   fun confirmations(): AssistConfirmationBroker
+
+  /** F12.pampai.27a: scelta del modello foto, pigra e letta solo su IO dopo `DataStartup.usable`. */
+  fun photoModels(): dagger.Lazy<ModelliFoto>
 }

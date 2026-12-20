@@ -1,17 +1,28 @@
 package dev.pampa.pampai.assist
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
+import android.util.TypedValue
+import android.view.View
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatLink
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistCorrectHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditHost
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.MainActivity
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import dev.pampa.pampai.core.assistant.assist.foto.NotificheFoto
+import dev.pampa.pampai.core.assistant.assist.foto.RiepilogoConsensoFoto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -41,6 +52,10 @@ class AssistGateActivity : Activity() {
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
   private var dialog: AlertDialog? = null
+  private var avvisoNotifiche: View? = null
+  private var mostrandoFoto = false
+  private var rifiutatoPrima = false
+  private var permessoNegatoDefinitivamente = false
 
   /**
    * Vero mentre si salva una risposta e dopo la chiusura: due tocchi quasi insieme su tasti diversi valgono come il primo,
@@ -58,8 +73,28 @@ class AssistGateActivity : Activity() {
     }
   }
 
+  override fun onResume() {
+    super.onResume()
+    if (mostrandoFoto) aggiornaAvvisoNotifiche()
+  }
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != REQUEST_NOTIFICATIONS) return
+    aggiornaAvvisoNotifiche()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !NotificheFoto.haPermesso(this)) {
+      val rationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+      if (!rationale && !rifiutatoPrima) {
+        permessoNegatoDefinitivamente = true
+        NotificheFoto.apriImpostazioni(this)
+      }
+    }
+  }
+
   override fun onDestroy() {
     scope.cancel()
+    avvisoNotifiche = null
+    mostrandoFoto = false
     dialog?.setOnCancelListener(null)
     dialog?.dismiss()
     dialog = null
@@ -77,9 +112,10 @@ class AssistGateActivity : Activity() {
     val requested = read.getOrElse { return close(RESULT_CANCELED) }
     val transcribe = AiAssistError.NeedsTranscribe in requested
     val correct = AiAssistError.NeedsCorrect in requested && policy.allows(caller, AiAssistError.NeedsCorrect)
+    val imageEdit = AiAssistError.NeedsImageEdit in requested && policy.allows(caller, AiAssistPolicy.ScopeImageEdit)
     // L'avvio e la costruzione del grafo possono proseguire su IO dopo il limite del foglio.
     val loading = scope.async {
-      runCatching { if (transcribe || correct) source.consentHost() else source.basicConsentHost() }.getOrNull()
+      runCatching { if (transcribe || correct || imageEdit) source.consentHost() else source.basicConsentHost() }.getOrNull()
     }
     scope.launch {
       if (!loading.isCompleted) {
@@ -93,10 +129,11 @@ class AssistGateActivity : Activity() {
       dialog?.dismiss()
       if (isFinishing || isDestroyed) return@launch
       if (host == null || transcribe && host.parts.none { it is AiAssistTranscriptionHost } ||
-        correct && host.parts.none { it is AiAssistCorrectHost }) {
+        correct && host.parts.none { it is AiAssistCorrectHost } ||
+        imageEdit && host.parts.none { it is AiAssistImageEditHost }) {
         unavailable()
       } else {
-        consent(host, caller, requested)
+        consent(source, host, caller, requested)
       }
     }
   }
@@ -114,13 +151,15 @@ class AssistGateActivity : Activity() {
       .show()
   }
 
-  private fun consent(host: AiAssistHost, caller: String, requested: Set<String>) {
+  private fun consent(source: AssistHostSource, host: AiAssistHost, caller: String, requested: Set<String>) {
     val needs = requested.filterTo(mutableSetOf()) {
       when (it) {
         AiAssistError.NeedsPage -> true
         AiAssistError.NeedsFile -> host.files != null
         AiAssistError.NeedsCorrect -> host.parts.any { part -> part is AiAssistCorrectHost }
         AiAssistError.NeedsTranscribe -> host.parts.any { part -> part is AiAssistTranscriptionHost }
+        AiAssistError.NeedsImageEdit -> host.policy.allows(caller, AiAssistPolicy.ScopeImageEdit) &&
+          host.parts.any { part -> part is AiAssistImageEditHost }
         else -> false
       }
     }
@@ -131,25 +170,89 @@ class AssistGateActivity : Activity() {
         setResult(RESULT_OK, AiAssistConsent.resultIntent(step))
         finish()
       }
-      is AiAssistConsent.Step.Ask -> ask(host, flow, step)
+      is AiAssistConsent.Step.Ask -> {
+        if (AiAssistError.NeedsImageEdit in step.needs) {
+          scope.launch {
+            val riepilogo = withContext(Dispatchers.IO) { runCatching { source.photoConsentSummary() }.getOrNull() }
+            if (isFinishing || isDestroyed) return@launch
+            ask(source, host, flow, step, riepilogo)
+          }
+        } else {
+          ask(source, host, flow, step, null)
+        }
+      }
     }
   }
 
   /** Il foglio del sì: la domanda e i tasti dell'engine (due o tre), nella lingua del telefono. */
-  private fun ask(host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask) {
+  private fun ask(
+    source: AssistHostSource,
+    host: AiAssistHost,
+    flow: AiAssistConsent,
+    step: AiAssistConsent.Step.Ask,
+    riepilogoFoto: RiepilogoConsensoFoto?,
+  ) {
+    val chiedeFoto = AiAssistError.NeedsImageEdit in step.needs
     val choices = step.choices
+    val titolo = if (chiedeFoto && source.isTestVariant()) "${step.appName} · $TITOLO_PROVA" else step.appName
+    val messaggio = if (chiedeFoto) {
+      val tastiera = host.policy.entryFor(step.packageName)?.requiresHistory == true || NotificheFoto.eTastiera(step.packageName)
+      "${step.question}\n\n${NotificheFoto.paragrafoConsenso(tastiera, riepilogoFoto)}"
+    } else {
+      step.question
+    }
     val builder = AlertDialog.Builder(this)
-      .setTitle(step.appName)
-      .setMessage(step.question)
+      .setTitle(titolo)
+      .setMessage(messaggio)
       .setCancelable(true)
       .setOnCancelListener { close(RESULT_CANCELED) }
+    if (chiedeFoto) {
+      val banner = creaBannerNotifiche()
+      avvisoNotifiche = banner
+      mostrandoFoto = true
+      aggiornaAvvisoNotifiche()
+      builder.setView(banner)
+    }
     choices.firstOrNull()?.let { c -> builder.setPositiveButton(c.label) { _, _ -> decide(host, flow, step, c) } }
     if (choices.size == 3) choices[1].let { c -> builder.setNeutralButton(c.label) { _, _ -> decide(host, flow, step, c) } }
     if (choices.size >= 2) choices.last().let { c -> builder.setNegativeButton(c.label) { _, _ -> decide(host, flow, step, c) } }
     dialog = builder.show().also(::refuseObscuredTouches)
   }
 
+  private fun creaBannerNotifiche(): View {
+    val padH = dp(24)
+    val padV = dp(8)
+    return LinearLayout(this).apply {
+      orientation = LinearLayout.VERTICAL
+      setPadding(padH, padV, padH, padV)
+      addView(TextView(this@AssistGateActivity).apply {
+        text = NotificheFoto.AVVISO_NOTIFICHE
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+      })
+      addView(Button(this@AssistGateActivity).apply {
+        text = NotificheFoto.AZIONE_NOTIFICHE
+        filterTouchesWhenObscured = true
+        setOnClickListener { attivaNotifiche() }
+      })
+    }
+  }
+
+  private fun attivaNotifiche() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+      rifiutatoPrima = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
+    }
+    NotificheFoto.richiediOImpostazioni(this, REQUEST_NOTIFICATIONS, permessoNegatoDefinitivamente)
+  }
+
+  private fun aggiornaAvvisoNotifiche() {
+    avvisoNotifiche?.visibility = if (NotificheFoto.attive(this)) View.GONE else View.VISIBLE
+  }
+
+  private fun dp(value: Int): Int =
+    TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value.toFloat(), resources.displayMetrics).toInt()
+
   private fun refuseObscuredTouches(shown: AlertDialog) {
+    shown.window?.decorView?.filterTouchesWhenObscured = true
     for (id in listOf(AlertDialog.BUTTON_POSITIVE, AlertDialog.BUTTON_NEGATIVE, AlertDialog.BUTTON_NEUTRAL)) {
       shown.getButton(id)?.filterTouchesWhenObscured = true
     }
@@ -220,6 +323,8 @@ class AssistGateActivity : Activity() {
     host: AiAssistHost, flow: AiAssistConsent, step: AiAssistConsent.Step.Ask, choice: AiAssistConsent.Choice,
     decided: AiAssistConsent.Step.Decided,
   ) {
+    mostrandoFoto = false
+    avvisoNotifiche = null
     deciding = false
     val blocked = decided.app == AiAssistConsentState.Denied
     // Senza il sì dell'app, se questo foglio non lo chiedeva, ripetere la risposta non puo' riuscire.
@@ -291,5 +396,9 @@ class AssistGateActivity : Activity() {
 
     /** L1: il biglietto una tantum di [AssistGateHandoff]: senza, `MainActivity` non apre la chat. */
     const val EXTRA_ASSIST_TICKET = "dev.pampa.pampai.extra.ASSIST_TICKET"
+
+    /** F12.pampai.27a (A6): identificazione chiara della variante di prova nel titolo del consenso foto. */
+    const val TITOLO_PROVA = "PampAI di prova"
+    private const val REQUEST_NOTIFICATIONS = 2701
   }
 }

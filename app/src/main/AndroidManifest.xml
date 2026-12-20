@@ -211,6 +211,40 @@
             android:pathPrefix="/confirm/" />
       </intent-filter>
     </activity>
+
+    <!-- F12.pampai.27a (P-113) · Porta esterna del si' per la modifica delle foto: ACTION_VIEW su
+         pampai://image-edit/confirm/<gettone>. Non singleTask: Android deve passare callingPackage.
+         Aprire non autorizza mai la spesa; nessun extra interno e' accettato qui. -->
+    <activity
+        android:name=".assist.ConfermaFotoActivity"
+        android:exported="true"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:taskAffinity=""
+        android:theme="@style/Theme.PampAI.Transparent">
+      <intent-filter>
+        <action android:name="android.intent.action.VIEW" />
+        <category android:name="android.intent.category.DEFAULT" />
+        <data
+            android:scheme="pampai"
+            android:host="image-edit"
+            android:pathPrefix="/confirm/" />
+      </intent-filter>
+    </activity>
+
+    <!-- F12.pampai.27a · Porta interna del si' per la modifica delle foto e scarto della notifica: non esportati,
+         raggiungibili solo da AvvisiFoto e dai PendingIntent interni col solo gettone casuale monouso. -->
+    <activity
+        android:name=".assist.ConfermaFotoInternaActivity"
+        android:exported="false"
+        android:excludeFromRecents="true"
+        android:noHistory="true"
+        android:taskAffinity=""
+        android:theme="@style/Theme.PampAI.Transparent" />
+
+    <receiver
+        android:name=".assist.AvvisiFotoScartoReceiver"
+        android:exported="false" />
   </application>
 
 </manifest>
