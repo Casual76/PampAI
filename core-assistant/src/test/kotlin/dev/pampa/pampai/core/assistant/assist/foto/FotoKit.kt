@@ -58,6 +58,9 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
   /** Le richieste arrivate, percorso e corpo. */
   val arrivate: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
 
+  /** La rete c'e' per Android, ma la connessione al servizio non si apre. */
+  @Volatile var staccata = false
+
   private class Cifra : SecretCipher {
     override fun encrypt(plain: String): String = "cifrata:$plain"
     override fun decrypt(blob: String): String? = blob.removePrefix("cifrata:")
@@ -68,7 +71,7 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
   val cataloghi = ModelCatalogStore(File(dir, "models"))
   val preferenze = PampaiSettingsStore(context)
   private val http = AiHttp("prova").also { http ->
-    val locale: (URL) -> HttpURLConnection = { url -> URL(server.base + url.path).openConnection() as HttpURLConnection }
+    val locale: (URL) -> HttpURLConnection = { url -> URL((if (staccata) CHIUSA else server.base) + url.path).openConnection() as HttpURLConnection }
     AiHttp::class.java.getDeclaredField("openConnection").apply { isAccessible = true }.set(http, locale)
   }
   /** Un client finto al posto di quello vero, per le prove che non riguardano la rete. */
@@ -168,6 +171,8 @@ internal class FotoKit(databaseFile: File? = null) : AutoCloseable {
   }
 
   companion object {
+    /** Nessuno ascolta qui. */
+    private const val CHIUSA = "http://127.0.0.1:1"
     const val GALLERIA = "app.galleria.finta"
     const val TASTIERA = "app.tastiera.finta"
     const val CHAT = "gemini-3.6-flash"

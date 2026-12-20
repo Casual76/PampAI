@@ -3,8 +3,10 @@ package dev.pampa.pampai.core.assistant.assist.foto
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ProviderInfo
+import android.os.Binder
 import android.os.Bundle
 import android.os.IBinder
+import android.os.Parcel
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistBitmapImageCodec
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
@@ -35,6 +37,7 @@ import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiKeyStates
 import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiResultIndex
 import dev.pampa.pampai.core.assistant.assist.transcribe.PampaiTranscribeJobs
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeParts
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
 import dev.pampa.pampai.core.assistant.startup.DataStartupState
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import io.mockk.mockk
@@ -62,6 +65,7 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestCoroutineScheduler
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -182,6 +186,23 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     }
   }
 
+  /** Il canale di ritorno di un'app: tiene gli eventi che riceve, e puo' morire. */
+  class Ascolto : Binder() {
+    private val arrivati: MutableList<JsonObject> = Collections.synchronizedList(mutableListOf())
+    private var morte: IBinder.DeathRecipient? = null
+    fun eventi(): List<JsonObject> = synchronized(arrivati) { arrivati.toList() }
+    fun tipi(): List<String> = eventi().map { (it["type"] as JsonPrimitive).content }
+
+    override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
+      data.setDataPosition(0)
+      data.readInt()
+      arrivati += (Json.parseToJsonElement(data.readString()!!).jsonObject["events"] as JsonArray).map { it.jsonObject }
+      return true
+    }
+    override fun linkToDeath(recipient: IBinder.DeathRecipient, flags: Int) { morte = recipient }
+    fun muori() = morte!!.binderDied()
+  }
+
   /** Il codec vero, con un punto dove la prova puo' infilarsi una volta sola. Il primo giro prepara l'invio, il secondo ricompone. */
   class Intreccio : AiAssistImageCodec {
     @Volatile var allaLettura: (() -> Unit)? = null
@@ -233,23 +254,24 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
     }
 
     /** La risposta dell'utente alla domanda numero [quale]. */
-    suspend fun rispondi(si: Boolean, quale: Int = foglio.domande.lastIndex): Boolean = conferme.rispondi(foglio.domande[quale].gettone, si)
+    fun rispondi(si: Boolean, quale: Int = foglio.domande.lastIndex): Boolean = conferme.rispondi(foglio.domande[quale].gettone, si)
     fun spegni() = scope.cancel()
     fun ricevuta(opId: String): AiAssistImageEditReceipt? = p.ricevute.all().singleOrNull { it.opId == opId }
     suspend fun senzaStoria(): Boolean { storia.flush(); return foto.db.assistHistory().listAll().isEmpty() }
   }
 
   /** Accende PampAI (conti in pari e ospite montato, come all'avvio vero) e la collega alla porta. */
-  suspend fun accendi(codec: AiAssistImageCodec = AiAssistBitmapImageCodec, conti: suspend (FotoKit.Processo) -> Unit = { it.riconcilia() }): Pampai {
-    val p = foto.Processo().also { conti(it) }
+  suspend fun accendi(codec: AiAssistImageCodec = AiAssistBitmapImageCodec, ledger: BudgetLedger = BudgetLedger(foto.db),
+    conti: suspend (FotoKit.Processo) -> Unit = { it.riconcilia() }): Pampai {
+    val p = foto.Processo(ledger).also { conti(it) }
     return Pampai(p, codec).also { vivi += it; FotoGate.ospite = it.host }
   }
 
   /** Come [accendi], con Gemini pronto a rispondere e il sì di tutte e due le app gia' dato. */
-  suspend fun pronta(codec: AiAssistImageCodec = AiAssistBitmapImageCodec): Pampai {
+  suspend fun pronta(codec: AiAssistImageCodec = AiAssistBitmapImageCodec, ledger: BudgetLedger = BudgetLedger(foto.db)): Pampai {
     foto.gemini()
     foto.geminiRisponde()
-    return accendi(codec).also { p -> listOf(GALLERY, KEYBOARD).forEach { consenti(p, it) } }
+    return accendi(codec, ledger).also { p -> listOf(GALLERY, KEYBOARD).forEach { consenti(p, it) } }
   }
 
   fun consenti(p: Pampai, app: String) {
@@ -320,6 +342,9 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
 
   /** Fa scorrere il tempo del ponte. Quello che doveva finire prima va aspettato con [finche], prima. */
   fun avanza(millis: Long) { scheduler.advanceTimeBy(millis); scheduler.runCurrent() }
+
+  /** L'orologio arriva esattamente li', ma quello che scade in quell'istante non e' ancora successo. */
+  fun allIstante(millis: Long) = scheduler.advanceTimeBy(millis)
 
   /** Da adesso il servizio tiene ferma la risposta finche' la prova non la [Fermo.lascia]. */
   fun servizioFermo(codice: Int = 200, corpo: String = FOTO_GEMINI, testate: Map<String, String> = emptyMap()): Fermo = Fermo().also { f ->
@@ -392,8 +417,14 @@ internal class OspiteKit(database: File? = null, val risultati: File? = null) : 
       return Base64.getDecoder().decode((foto["data"] as JsonPrimitive).content)
     }
 
-    fun testo(corpo: String): String =
-      ((Json.parseToJsonElement(corpo).jsonObject["contents"] as JsonArray)[0].jsonObject["parts"] as JsonArray)
-        .firstNotNullOf { (it.jsonObject["text"] as? JsonPrimitive)?.content }
+    /** Il testo mandato al modello, che sia Gemini o OpenRouter. */
+    fun testo(corpo: String): String {
+      fun cerca(e: JsonElement): List<String> = when (e) {
+        is JsonObject -> e.values.flatMap(::cerca)
+        is JsonArray -> e.flatMap(::cerca)
+        is JsonPrimitive -> listOfNotNull(e.content.takeIf { e.isString && ISTRUZIONE in it })
+      }
+      return cerca(Json.parseToJsonElement(corpo)).single()
+    }
   }
 }

@@ -1,6 +1,5 @@
 package dev.pampa.pampai.core.assistant.assist.foto
 
-import android.os.IBinder
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
@@ -27,10 +26,12 @@ import dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeWiring
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionSettings
 import dev.pampa.pampai.core.assistant.db.AssistModelApprovalEntity
 import dev.pampa.pampai.core.assistant.db.OrigineCosto
+import dev.pampa.pampai.core.assistant.durable.BudgetAttempt
 import dev.pampa.pampai.core.assistant.durable.BudgetCap
-import io.mockk.every
+import dev.pampa.pampai.core.assistant.durable.BudgetLedger
+import dev.pampa.pampai.core.assistant.durable.ObservedSettlement
+import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import io.mockk.mockk
-import io.mockk.slot
 import java.io.File
 import java.io.InputStream
 import java.util.UUID
@@ -120,6 +121,13 @@ class OspiteFotoTest {
     si("openrouter", 0)
     dao.deleteFor(KEYBOARD)
     assertEquals(listOf("foto/gemini"), rimasti())
+    // E al contrario: un no alle foto, dal ponte o dalla revoca di PampAI, lascia il sì di Notes della stessa app.
+    si("openrouter", 0)
+    p.host.setNeedConsent(KEYBOARD, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied)
+    assertEquals(listOf("openrouter"), rimasti())
+    si("foto/gemini", 0)
+    RegoleFoto { db }.cominciaRevoca(KEYBOARD)
+    assertEquals(listOf("openrouter"), rimasti())
     assertTrue(p.senzaStoria())
   }
 
@@ -135,14 +143,17 @@ class OspiteFotoTest {
 
     p.foglio.subito = null
     repeat(2) { giro ->
-      val op = presa()
-      finche("domanda $giro") { p.foglio.domande.size == giro + 1 && stato(op).inAttesa }
+      val op = AiAssistImageEdit.newOpId()
+      val ascolto = OspiteKit.Ascolto()
+      assertNull(modifica(op, ritorno = ascolto).rifiuto())
+      finche("domanda $giro") { p.foglio.domande.size == giro + 1 && stato(op).inAttesa && "confirm" in ascolto.tipi() }
       p.foglio.domande.last().let {
         assertEquals(listOf(GALLERY, "MyCloud Gallery", op, "Gemini", LITE, 0.04, false), listOf(it.app, it.nomeApp, it.opId, it.servizio, it.modello, it.prezzoUsd, it.perSempre))
         assertFalse("SENTINELLA" in it.toString())
       }
       assertEquals("prima del sì non parte niente", giro, invii)
       assertNull("nessun indirizzo da aprire finche' nessuno lo apre", stato(op).json["confirmUri"])
+      assertTrue("nemmeno nell'evento", ascolto.eventi().none { "confirmUri" in it || "pampai://" in it.toString() })
       assertTrue(p.rispondi(true))
       assertFalse("un gettone vale una volta", p.rispondi(true))
       assertNotNull(finita(op).risultato)
@@ -181,7 +192,7 @@ class OspiteFotoTest {
     fun salvati() = db.modelApprovals().all().map { Triple(it.packageName, it.service, it.model) }
     suspend fun domanda(numero: Int): String = presa(KEYBOARD).also { finche("domanda $numero") { p.foglio.domande.size == numero } }
 
-    // Fuori tempo non si salva niente.
+    // Fuori tempo non si scrive niente.
     val tardi = domanda(1)
     assertTrue(p.foglio.domande.last().perSempre)
     assertNull("il prezzo non e' noto", p.foglio.domande.last().prezzoUsd)
@@ -190,13 +201,13 @@ class OspiteFotoTest {
     assertFalse(p.rispondi(true))
     assertEquals(emptyList<Any>(), salvati())
 
-    // Se non si salva vale come un no.
+    // Se il disco non lo scrive vale per questa modifica, e la prossima volta si richiede.
     foto.rompi("BEFORE INSERT ON assist_model_approvals")
     val rotta = domanda(2)
-    assertFalse(p.rispondi(true))
-    assertEquals(Triple(AiAssistError.Cancelled, null, nessunaSpesa), finita(rotta, KEYBOARD).esito)
+    assertTrue(p.rispondi(true))
+    assertNotNull(finita(rotta, KEYBOARD).risultato)
     foto.ripara()
-    assertEquals(0, invii)
+    assertEquals(emptyList<Any>(), salvati())
 
     val op = domanda(3)
     assertTrue(p.rispondi(true))
@@ -207,9 +218,15 @@ class OspiteFotoTest {
     avanza(300_001)
     assertNotNull(finita(presa(KEYBOARD), KEYBOARD).risultato)
     assertEquals(3, p.foglio.domande.size)
-    p.ponte.approvals.revoke(KEYBOARD, "Gemini|$ALTRO")
-    p.ponte.approvals.approve(KEYBOARD, "Gemini|$ALTRO")
-    assertFalse(p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO"))
+    val permessi = p.ponte.approvals as ApprovazioniFoto
+    permessi.revoke(KEYBOARD, "Gemini|$ALTRO")
+    permessi.approve(KEYBOARD, "Gemini|$ALTRO")
+    assertFalse(permessi.isApproved(KEYBOARD, "Gemini|$ALTRO"))
+    // Tolto mentre il ponte sta per confermarlo: nemmeno quello rinasce.
+    permessi.ricevuto(p.p.modelli.piano(KEYBOARD, "op-di-prova", "chiave-di-prova", false))
+    permessi.revoke(KEYBOARD)
+    permessi.approve(KEYBOARD, "Gemini|$ALTRO")
+    assertEquals(emptyList<Any>(), salvati())
     domanda(4)
     assertTrue(p.rispondi(true))
     finche("sì salvato") { p.ponte.approvals.isApproved(KEYBOARD, "Gemini|$ALTRO") }
@@ -229,28 +246,33 @@ class OspiteFotoTest {
     assertTrue(approvatoCon(revisione))
   }
 
-  /** Il tocco arriva in tempo, ma il telefono e' lento e l'attesa scade mentre si salva: il sì permanente non resta. */
-  @Test fun siSalvatoTroppoTardiSiToglie() = kit.prova {
+  /** Il sì permanente resta solo se la modifica e' andata avanti con quel sì: nel dubbio si perde e si richiede. */
+  @Test fun siPermanenteSoloSeRicevuto() = kit.prova {
     val p = pronta()
     foto.gemini(ALTRO)
+    foto.geminiRisponde(ALTRO)
     p.foglio.subito = null
-    val op = presa(KEYBOARD)
+    fun salvati() = db.modelApprovals().all().map { it.model }
+    // Il tocco arriva nell'istante in cui l'attesa scade: la domanda lo prende, ma il ponte ha gia' chiuso.
+    val alLimite = presa(KEYBOARD)
     finche("domanda") { p.foglio.domande.size == 1 }
-    val occupata = CountDownLatch(1)
-    val libera = CountDownLatch(1)
-    val disco = Thread { db.runInTransaction { occupata.countDown(); libera.await(30, TimeUnit.SECONDS) } }.apply { start() }
-    occupata.await()
-    coroutineScope {
-      val risposta = async(Dispatchers.IO) { p.rispondi(true) }
-      finche("tocco ricevuto") { p.conferme.inAttesa(p.foglio.domande.single().gettone) == null }
-      Thread { Thread.sleep(500); libera.countDown() }.start()
-      avanza(120_001)
-      assertFalse(risposta.await())
-    }
-    disco.join()
-    assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(op, KEYBOARD).esito)
-    assertTrue(db.modelApprovals().all().isEmpty())
+    allIstante(120_000)
+    assertTrue(p.rispondi(true))
+    assertEquals(Triple(AiAssistError.Timeout, null, nessunaSpesa), finita(alLimite, KEYBOARD).esito)
+    assertEquals("scaduta", emptyList<String>(), salvati())
+    // L'utente tocca e PampAI muore prima che il ponte lo legga.
+    presa(KEYBOARD)
+    finche("seconda domanda") { p.foglio.domande.size == 2 }
+    assertTrue(p.rispondi(true))
+    p.spegni()
+    val nuova = accendi()
+    assertEquals("morta", emptyList<String>(), salvati())
     assertEquals(0, invii)
+    // Quindi la prossima volta si richiede.
+    nuova.foglio.subito = null
+    presa(KEYBOARD)
+    finche("si richiede") { nuova.foglio.domande.size == 1 }
+    assertTrue(nuova.foglio.domande.single().perSempre)
   }
 
   @Test fun siDopo90Secondi() = kit.prova {
@@ -339,10 +361,9 @@ class OspiteFotoTest {
     assertNull(posti(p, no))
     assertTrue(ingressiPuliti())
 
-    // Col sì parte, e al modello il testo arriva dentro il recinto.
-    foto.gemini()
+    // Col sì parte, e anche al modello gratuito il testo arriva dentro il recinto.
     p.foglio.subito = true
-    assertNotNull(finita(presa(nonFidata = true)).risultato)
+    finita(presa(nonFidata = true)).let { assertNotNull(it.toString(), it.risultato); assertEquals("\"free\"", it.ricevuta!!["cost"].toString()) }
     assertTrue(Regex("(?s)<request-[^>]+>\\n$ISTRUZIONE\\n</request-[^>]+>").matches(testo(foto.arrivate.single().second)))
     assertTrue(p.senzaStoria())
   }
@@ -365,15 +386,17 @@ class OspiteFotoTest {
 
   @Test fun galleriaMuoreERiprendeEntroUnOra() = kit.prova {
     val p = pronta()
-    val morte = slot<IBinder.DeathRecipient>()
-    val ritorno = mockk<IBinder>(relaxed = true) { every { linkToDeath(capture(morte), any()) } returns Unit }
+    val ascolto = OspiteKit.Ascolto()
     val fermo = servizioFermo()
     val op = AiAssistImageEdit.newOpId()
-    assertNull(modifica(op, ritorno = ritorno)["error"])
+    assertNull(modifica(op, ritorno = ascolto).rifiuto())
     fermo.partita()
-    morte.captured.binderDied()
+    finche("evento della partenza") { ascolto.eventi().any { it["spent"].toString() == "true" } }
+    ascolto.muori()
+    val prima = ascolto.eventi().size
     fermo.lascia()
-    finche("fine senza nessuno che guarda") { p.ricevuta(op)!!.finished }
+    finche("fine senza nessuno che guarda") { p.ricevuta(op)!!.finished && p.esiti.isNotEmpty() }
+    assertEquals("a chi e' morto non arriva piu' niente", prima, ascolto.eventi().size)
 
     avanza(59 * 60_000)
     val copia = copia(p, op)
@@ -437,6 +460,82 @@ class OspiteFotoTest {
     nuova.spegni()
     accendi()
     assertEquals(AiAssistError.ResultGone, stato(op).errore)
+    assertEquals(2, invii)
+  }
+
+  /** La copia entra nell'indice quando la revoca e' finita e l'utente ha gia' dato un sì nuovo. Non e' quella che ha accettato. */
+  @Test fun copiaDopoLaRevocaNonTorna() = kit.prova {
+    val codec = Intreccio()
+    val p = pronta(codec)
+    val entrata = CountDownLatch(1)
+    val via = CountDownLatch(1)
+    foto.geminiRisponde { codec.allaLettura = { entrata.countDown(); via.await(30, TimeUnit.SECONDS) } }
+    val op = presa()
+    finche("risposta arrivata") { entrata.count == 0L }
+    avanza(60_001)
+    finita(op)
+    val regole = RegoleFoto { db }
+    val revisione = regole.cominciaRevoca(GALLERY)
+    p.host.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied)
+    assertTrue(regole.finisciRevoca(GALLERY, revisione))
+    consenti(p, GALLERY)
+    // Passato un altro minuto l'ospite la dimentica: da qui decide la ricevuta.
+    avanza(60_001)
+    stato(op)
+    via.countDown()
+    finche("copia nell'indice") { p.indice.all().isNotEmpty() }
+    assertNull(stato(op).toString(), stato(op).risultato)
+    assertTrue("la spesa resta", stato(op).spesa)
+    p.spegni()
+    val nuova = accendi()
+    assertNull("nemmeno dopo un riavvio", stato(op).risultato)
+    assertTrue(nuova.ricevuta(op)!!.let { it.released && it.spent })
+    assertEquals(1, invii)
+    assertEquals(1, foto.consumi().size)
+  }
+
+  @Ignore("Difetto della R39 corretto nella R39.1: dopo un sì nuovo si pubblica lo stesso la foto scaduta di prima della revoca. Da accendere con la R39.1.")
+  @Test fun nuovoSiNonPubblicaLaFotoVecchia() = kit.prova {
+    val codec = Intreccio()
+    val p = pronta(codec)
+    val entrata = CountDownLatch(1)
+    val via = CountDownLatch(1)
+    foto.geminiRisponde { codec.allaLettura = { entrata.countDown(); via.await(30, TimeUnit.SECONDS) } }
+    val op = presa()
+    finche("risposta arrivata") { entrata.count == 0L }
+    avanza(60_001)
+    finita(op)
+    // Tutto nel minuto in cui l'ospite la ricorda ancora.
+    p.host.setNeedConsent(GALLERY, AiAssistError.NeedsImageEdit, AiAssistConsentState.Denied)
+    consenti(p, GALLERY)
+    val ricomposta = CountDownLatch(1)
+    codec.allaScrittura = { ricomposta.countDown() }
+    via.countDown()
+    finche("ricomposta") { ricomposta.count == 0L }
+    Thread.sleep(300)
+    scheduler.runCurrent()
+    assertEquals("nessuna copia resta da noi", 0, copie())
+    assertTrue(p.registro.forOp(GALLERY, op).isEmpty())
+    assertNull(stato(op).risultato)
+  }
+
+  /** L'annullamento arriva a copia gia' pronta, e PampAI muore fra la ricevuta e il ritiro della copia (P-122). */
+  @Test fun annullataAlTraguardoNonTorna() = kit.prova {
+    val p = pronta()
+    val op = presa()
+    finita(op)
+    p.p.ricevute.put(p.ricevuta(op)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Cancelled))
+    p.spegni()
+    val nuova = accendi()
+    assertNull(stato(op).toString(), stato(op).risultato)
+    assertTrue(nuova.ricevuta(op)!!.let { it.released && it.spent })
+    // Una scadenza invece non la scarta.
+    val altra = presa(KEYBOARD)
+    finita(altra, KEYBOARD)
+    nuova.p.ricevute.put(nuova.ricevuta(altra)!!.copy(state = AiAssistImageEdit.StateFailed, outcome = AiAssistError.Timeout))
+    nuova.spegni()
+    accendi()
+    assertNotNull(stato(altra, KEYBOARD).risultato)
     assertEquals(2, invii)
   }
 
@@ -589,6 +688,10 @@ class OspiteFotoTest {
     ancora.lascia()
     assertNotNull(finita(domani).risultato)
     assertEquals(3, invii)
+    suspend fun contate(avanti: Long) = p.p.tetto.dayWindow(System.currentTimeMillis() + avanti).let { (da, a) -> db.durable().chargedRequests(da, a) }
+    assertEquals("due ieri, una oggi", 2L to 1L, contate(0) to contate(foto.avanti))
+    assertEquals("il tetto di oggi e' finito con quella", SpendCapStatus.Blocked100(1, 1), p.p.tetto.currentStatus())
+    assertEquals(AiAssistError.LimitReached, modifica(AiAssistImageEdit.newOpId()).rifiuto())
   }
 
   @Test fun attesaDelServizioNonRisultaSpesa() = kit.prova {
@@ -690,6 +793,34 @@ class OspiteFotoTest {
     assertEquals(1, invii)
   }
 
+  /**
+   * La rete cade **dopo** l'ultimo controllo. Il segno della partenza si scrive prima di aprire la connessione, quindi PampAI
+   * non sa se e' partita: risulta forse speso, con un addebito da verificare e un posto del giorno occupato. E non riparte.
+   */
+  @Test fun reteCadutaDopoIlControlloRestaIncerta() = kit.prova {
+    val p = pronta()
+    foto.staccata = true
+    val op = presa()
+    assertEquals(Triple(AiAssistError.Failed, null, true), finita(op).esito)
+    assertNotNull(db.imageEdits().receipt(p.ricevuta(op)!!.key)!!.dispatchAtMillis)
+    assertEquals(1L, posti(p, op))
+    foto.consumi().single().let { assertEquals(listOf(null, OrigineCosto.INCERTO, "rete"), listOf(it.costUsd, it.costSource, it.error)) }
+    foto.staccata = false
+    assertEquals("true", modifica(op)["duplicate"].toString())
+    assertEquals(AiAssistImageEditWorkResult.Failure, p.ponte.runWork(GALLERY, op))
+    assertEquals(0, invii)
+  }
+
+  @Ignore("P-123, R40: il ponte conta nel tetto del giorno dell'app anche le modifiche prese e chiuse senza spesa. Da accendere con la R40.")
+  @Test fun senzaReteIlPostoDellAppResta() = kit.prova {
+    val p = pronta()
+    RegoleFoto { db }.cambiaPerGiorno(GALLERY, 1)
+    p.inRete = false
+    assertFalse(finita(presa()).spesa)
+    p.inRete = true
+    assertNull("niente e' partito: il posto dell'app c'e' ancora", modifica(AiAssistImageEdit.newOpId()).rifiuto())
+  }
+
   // ── la zona ────────────────────────────────────────────────────────────────────────────────────────────────
 
   private fun rettangolo(larga: Int, alta: Int, x: IntRange, y: IntRange) =
@@ -702,7 +833,7 @@ class OspiteFotoTest {
     val uri = sorgenti.offri(GALLERY) { PICCOLA.inputStream() }
     for (zona in listOf("null", "{}", """{"uri":"$uri"}""", file(uri, 0, 40, 30), file(uri, 9, 40, 30, "image/jpeg"), file("http://altrove/f", 9, 40, 30))) {
       val rifiuto = modifica(AiAssistImageEdit.newOpId(), zona = zona)
-      assertEquals(zona, "file_unsupported mask", listOf("error", "reason").joinToString(" ") { (rifiuto[it] as JsonPrimitive).content })
+      assertEquals(zona, "file_unsupported mask", listOf("error", "reason").joinToString(" ") { (rifiuto[it] as? JsonPrimitive)?.content ?: "accettata" })
     }
     assertTrue(sorgenti.aperte.isEmpty())
     // Rotta nei byte: si legge, e ci si ferma li'. Mai «tutta la foto».
@@ -723,7 +854,7 @@ class OspiteFotoTest {
     val p = pronta()
     val zona = rettangolo(40, 30, 0..9, 0..9)
     val rifiuto = modifica(AiAssistImageEdit.newOpId(), KEYBOARD, maschera = zona)
-    assertEquals("file_unsupported mask", listOf("error", "reason").joinToString(" ") { (rifiuto[it] as JsonPrimitive).content })
+    assertEquals("file_unsupported mask", listOf("error", "reason").joinToString(" ") { (rifiuto[it] as? JsonPrimitive)?.content ?: "accettata" })
     assertTrue(sorgenti.aperte.isEmpty())
     scope(KEYBOARD)!!.let { assertEquals("""{"accepted":false,"native":false}""", (it["mask"] as Map<*, *>).minus("maxBytes").entries.joinToString(",", "{", "}") { (k, v) -> "\"$k\":$v" }) }
 
@@ -782,6 +913,32 @@ class OspiteFotoTest {
     assertEquals(ISTRUZIONE, testo(foto.arrivate.last().second))
     assertEquals(40, leggi(inviata(foto.arrivate.last().second)).width)
     assertEquals(2, invii)
+  }
+
+  /** Il servizio restituisce una forma diversa dal ritaglio: la foto non si puo' ricomporre, ma e' stata pagata. */
+  @Test fun formaDiversaPagataUnaVoltaSola() = kit.prova {
+    val p = pronta()
+    val op = presa(immagine = png(800, 600, ::disegno), larga = 800, alta = 600, maschera = rettangolo(800, 600, 300..499, 200..399))
+    val attesa = Triple(AiAssistError.ImageNoResult, AiAssistImageEdit.ReasonMisaligned, true)
+    assertEquals(attesa, finita(op).esito)
+    assertEquals(1L, posti(p, op))
+    assertEquals(OrigineCosto.STIMATO, foto.consumi().single().costSource)
+    assertEquals("true", modifica(op)["duplicate"].toString())
+    assertEquals(AiAssistImageEditWorkResult.Failure, p.ponte.runWork(GALLERY, op))
+    p.spegni()
+    accendi()
+    assertEquals(attesa, stato(op).esito)
+    assertEquals(1, invii)
+    assertEquals(1, foto.consumi().size)
+    assertEquals(0, copie())
+  }
+
+  @Ignore("P-124, R40: ImageEditRequest non ha dove scrivere le proporzioni. Da accendere con la R40, insieme a P-112.")
+  @Test fun proporzioniChiesteAlServizio() = kit.prova {
+    pronta()
+    servizioRimanda(0xFFFF0000.toInt())
+    finita(presa(immagine = png(800, 600, ::disegno), larga = 800, alta = 600, maschera = rettangolo(800, 600, 300..499, 200..399)))
+    assertTrue("il servizio sa in che forma rispondere", "\"aspectRatio\":\"5:4\"" in foto.arrivate.single().second)
   }
 
   // ── la coda e il lavoro di Android ─────────────────────────────────────────────────────────────────────────
@@ -876,16 +1033,23 @@ class OspiteFotoTest {
     val casa = File(kit.context.cacheDir, "riavvio-${UUID.randomUUID()}").also { it.mkdirs() }
     val op = AiAssistImageEdit.newOpId()
     OspiteKit(File(casa, "pampai.db"), File(casa, "risultati")).use { vivo ->
+      // Senza il file -shm: durante una scrittura Windows non lo lascia leggere, e SQLite lo rifa' dal WAL.
       fun copia(nome: String) {
-        listOf("", "-wal", "-shm").forEach { coda -> File(casa, "pampai.db$coda").takeIf { it.exists() }?.copyTo(File(casa, "$nome.db$coda")) }
+        listOf("", "-wal").forEach { coda -> File(casa, "pampai.db$coda").takeIf { it.exists() }?.copyTo(File(casa, "$nome.db$coda")) }
         File(casa, "risultati").takeIf { it.exists() }?.copyRecursively(File(casa, "$nome-risultati"))
       }
       vivo.prova {
         val codec = Intreccio()
-        val p = pronta(codec)
+        // Il servizio ha risposto e il conto si sta per scrivere.
+        val p = pronta(codec, object : BudgetLedger(foto.db) {
+          override suspend fun settle(attemptId: String, settlement: ObservedSettlement): BudgetAttempt {
+            copia("risposta")
+            return super.settle(attemptId, settlement)
+          }
+        })
         p.foglio.subito = null
         p.lavoro.parte = false
-        foto.geminiRisponde { copia("partita"); codec.allaLettura = { copia("risposta") } }
+        foto.geminiRisponde { copia("partita"); codec.allaLettura = { copia("saldata") } }
         // Fra `editing` e il primo byte: prima e dopo la prenotazione.
         p.p.budgets.setReserveGuard { prenota -> copia("modifica"); prenota(System.currentTimeMillis()).also { copia("prenotata") } }
         presa(opId = op)
@@ -908,7 +1072,9 @@ class OspiteFotoTest {
       "modifica" to Dopo(AiAssistError.Interrupted, true, null, emptyList()),
       "prenotata" to Dopo(AiAssistError.Interrupted, true, 0, emptyList()),
       "partita" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.INCERTO)),
-      "risposta" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.STIMATO)),
+      // Pagata di sicuro, ma PampAI morendo lo dimentica: resta un addebito da verificare.
+      "risposta" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.INCERTO)),
+      "saldata" to Dopo(AiAssistError.Interrupted, true, 1, listOf(OrigineCosto.STIMATO)),
       "finita" to Dopo(null, true, 1, listOf(OrigineCosto.STIMATO)),
     )
     attesi.forEach { (punto, atteso) ->
@@ -925,6 +1091,14 @@ class OspiteFotoTest {
           assertEquals("true", modifica(op)["duplicate"].toString())
           avanza(1_000)
           assertEquals("$punto: nessun altro invio", 0, foto.arrivate.size)
+          // Anche se la ricevuta non fermasse niente: chi ha prenotato una volta non riprenota.
+          if (conto != null) {
+            foto.sql("UPDATE assist_image_edit_receipts SET state = 'editing', outcome = NULL, dispatchAtMillis = NULL")
+            val piano = p.p.modelli.piano(GALLERY, op, p.ricevuta(op)!!.key, false)
+            assertEquals(punto, AiAssistError.Failed, FotoKit.rifiutata { p.p.invio.invia(piano, FotoKit.foto()) }.code)
+            assertEquals("$punto: il registro basta da solo", 0, foto.arrivate.size)
+            assertEquals(punto, conto, foto.db.durable().attempt(conto.attemptId))
+          }
         }
       }
     }
@@ -944,9 +1118,9 @@ class OspiteFotoTest {
     val nuova = accendi()
     assertEquals(AiAssistImageEdit.StateDone, nuova.ricevuta(op)!!.state)
     val s = stato(op)
-    assertEquals("misura, zona e modello restano", listOf("80", "60", "\"composited\"", "\"Gemini\""),
+    assertEquals("misura, zona, servizio e modello restano", listOf("80", "60", "\"composited\"", "\"Gemini\"", "\"$LITE\""),
       listOf((s.json["done"] as Map<*, *>)["result"].let { (it as Map<*, *>)["width"] }, ((s.json["done"] as Map<*, *>)["result"] as Map<*, *>)["height"],
-        s.ricevuta!!["mask"], s.ricevuta["service"]).map { it.toString() })
+        s.ricevuta!!["mask"], s.ricevuta["service"], s.ricevuta["model"]).map { it.toString() })
     assertEquals(80, leggi(copia(nuova, op)).width)
     assertEquals(1, invii)
     assertEquals(1, foto.consumi().size)
@@ -1024,6 +1198,14 @@ class OspiteFotoTest {
     assertEquals(AiAssistImageEdit.StateDone, nuova.ricevuta(meta)!!.state)
     rilascia(meta, KEYBOARD)
     assertTrue(nuova.ricevuta(meta)!!.released)
+    // Rilasciata vuol dire che il file non c'e' piu', nemmeno riaprendo l'indice.
+    assertEquals(1, copie())
+    nuova.spegni()
+    val ancora = accendi()
+    assertEquals(listOf(GALLERY), ancora.indice.all().map { it.packageName })
+    assertEquals(1, copie())
+    assertNull(stato(meta, KEYBOARD).risultato)
+    assertNotNull(stato(finita).risultato)
     assertEquals(2, invii)
   }
 
