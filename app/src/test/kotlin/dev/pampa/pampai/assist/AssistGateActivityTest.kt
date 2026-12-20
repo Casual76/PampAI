@@ -260,6 +260,26 @@ class AssistGateActivityTest {
     assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
   }
 
+  /** Come sopra, ma il permesso era gia' stato dato altrove col foglio aperto: «Dimentica l'app» vale anche per quello. */
+  @Test fun forgetAlsoDropsYesGivenElsewhere() {
+    lateinit var store: WrappedStore
+    notesHost(AtomicBoolean(true)) { real -> WrappedStore(real).also { store = it } }
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Allowed)
+    store.needWrites.clear()
+    store.beforeNeed = { host.forget(notes) }
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertEquals(listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked), store.needWrites.toList())
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
+  }
+
   /** Un permesso dato in «App che usano PampAI» col foglio aperto resta, anche se poi l'app viene bloccata. */
   @Test fun permissionGivenElsewhereSurvivesTheBlock() {
     val host = app.host

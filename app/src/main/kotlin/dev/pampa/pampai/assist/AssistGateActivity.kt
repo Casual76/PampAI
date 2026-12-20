@@ -173,23 +173,29 @@ class AssistGateActivity : Activity() {
 
   /**
    * P-116: mentre la persona risponde l'app puo' essere bloccata o dimenticata, e un sì secondario (trascrizione, pagina)
-   * si scriverebbe lo stesso: tornerebbe valido da solo alla prossima autorizzazione. Senza il sì dell'app si tolgono quelli
-   * scritti da questa risposta, cioe' ancora da chiedere un attimo prima ([open]): un permesso dato altrove resta.
+   * si scriverebbe lo stesso: tornerebbe valido da solo alla prossima autorizzazione. Con l'app bloccata si tolgono solo
+   * quelli scritti da questa risposta, cioe' ancora da chiedere un attimo prima ([open]), perche' il blocco conserva i
+   * permessi dati altrove. Con l'app da chiedere si tolgono tutti quelli del foglio: «Dimentica l'app» li cancella tutti, e
+   * nel dubbio e' meglio richiederli che tenerli.
    */
   private fun withoutOrphans(
     host: AiAssistHost, step: AiAssistConsent.Step.Ask, open: Set<String>, decided: AiAssistConsent.Step.Decided,
   ): AiAssistConsent.Step.Decided {
     if (decided.app == AiAssistConsentState.Allowed) return decided
-    val orphans = open.filterTo(LinkedHashSet()) { decided.state(it) == AiAssistConsentState.Allowed }
+    val suspects = if (decided.app == AiAssistConsentState.Denied) open else asked(step)
+    val orphans = suspects.filterTo(LinkedHashSet()) { decided.state(it) == AiAssistConsentState.Allowed }
     if (orphans.isEmpty()) return decided
     orphans.forEach { host.setNeedConsent(step.packageName, it, AiAssistConsentState.NotAsked) }
     return current(host, step.packageName, decided.needs.keys).copy(notSaved = decided.notSaved + orphans)
   }
 
+  /** I permessi secondari che questo foglio chiede. */
+  private fun asked(step: AiAssistConsent.Step.Ask): Set<String> = step.needs + setOfNotNull(
+    AiAssistError.NeedsPage.takeIf { step.askPage }, AiAssistError.NeedsFile.takeIf { step.askFile },
+  )
+
   private fun stillOpen(host: AiAssistHost, step: AiAssistConsent.Step.Ask): Set<String> =
-    (step.needs + setOfNotNull(
-      AiAssistError.NeedsPage.takeIf { step.askPage }, AiAssistError.NeedsFile.takeIf { step.askFile },
-    )).filterTo(LinkedHashSet()) { host.needConsent(step.packageName, it) == AiAssistConsentState.NotAsked }
+    asked(step).filterTo(LinkedHashSet()) { host.needConsent(step.packageName, it) == AiAssistConsentState.NotAsked }
 
   private fun current(host: AiAssistHost, pkg: String, needs: Set<String>) = AiAssistConsent.Step.Decided(
     app = host.needConsent(pkg, AiAssistError.NeedsApp),
