@@ -8,11 +8,11 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import java.math.BigDecimal
@@ -120,7 +120,7 @@ object NotificheFoto {
     if (primario.action != Settings.ACTION_APP_NOTIFICATION_SETTINGS &&
       runCatching { context.startActivity(appNotifiche) }.isSuccess
     ) return true
-    val dettagli = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
+    val dettagli = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, "package:${context.packageName}".toUri())
       .apply { if (context !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
     return runCatching { context.startActivity(dettagli) }.isSuccess
   }
