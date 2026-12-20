@@ -10,8 +10,9 @@ Tutta la parte visibile del sì, degli avvisi e della revoca foto è pronta e pr
 
 | Controllo | Esito |
 |---|---|
-| Suite su `20fe83b2`, dagli XML freschi, con `--rerun` su ciascuno dei tre moduli (`f27a-t4-rev1-suite-rerun2`, exit 0, 6m 07s) | `app` 211 (26 file), `core-assistant` 1.859 (200 file) e **5 saltate** (R39.1/R40), `feature-assistant` 997 (122 file) — **3.067 prove totali, 0 rosse** |
-| `lintDebug` su `20fe83b2`, dagli XML freschi (`f27a-t4-rev1-lint`, exit 0, 2m 49s) | **0 errori, 0 avvisi nuovi nei file toccati**. Totali invariati rispetto alla tappa 3: `app` 41 avvisi e 1 suggerimento (i 4 su `AndroidManifest.xml` alle righe 38, 43, 44 e 151 erano già presenti), `core-assistant` 46 avvisi, `feature-assistant` 39 avvisi e 2 suggerimenti |
+| Suite su `0401a905`, dagli XML freschi (`f27a-t4-rev2-suite`, exit 0, 6m 27s) | `app` 211 (26 file, eseguiti su `0401a905`), `feature-assistant` 997 (122 file, eseguiti su `0401a905`), `core-assistant` 1.859 (200 file, non toccato da `0401a905`, eseguiti `--rerun` su `20fe83b2`) e **5 saltate** (R39.1/R40) — **3.067 prove totali, 0 rosse** |
+| `lintDebug` su `0401a905`, dagli XML freschi (`f27a-t4-rev2-lint`, exit 0, 48s) | **0 errori, 0 avvisi nuovi nei file toccati**. Totali invariati rispetto alla tappa 3: `app` 41 avvisi e 1 suggerimento (i 4 su `AndroidManifest.xml` alle righe 38, 43, 44 e 151 erano già presenti), `core-assistant` 46 avvisi, `feature-assistant` 39 avvisi e 2 suggerimenti |
+| Revisione indipendente (3º giro, Gemini 4 Neon `xhigh` su `0401a905`) | **REGGE**: tutti i 5 rilievi della seconda revisione chiusi, 0 bloccanti, 0 importanti, 3 note minori |
 | Invarianti (`git diff --check aa5822b8..HEAD`, `engine/`, `core-assistant/schemas/`, `PampaiAssistHosting`) | Puliti e invariati: nessuna modifica in `engine/` né negli schemi Room v18; `photosFactory = null` invariato nel costruttore `@Inject` |
 
 Non fatti: `assembleProva`, prove su telefono o tablet, invii veri.
@@ -29,8 +30,22 @@ Non fatti: `assembleProva`, prove su telefono o tablet, invii veri.
 | `acfd24c9` | **Prima revisione:** chiusi tutti gli 8 rilievi (2 bloccanti, 3 importanti, 3 minori) |
 | `eb40cfe8` | **Prima revisione:** prove rafforzate sui rilievi e aggiunta `riepilogoConsensoModelliFoto` |
 | `20fe83b2` | **Prima revisione:** `AiAssistHost` reale al posto di `spyk` in `revocaDuranteOgniFase` (evita ambiguità sul doppio overload bytecode `setNeedConsent`) |
+| `12c31e58` | Rapporto della tappa 4 dopo la prima revisione |
+| `0401a905` | **Seconda revisione (chiusa dall'orchestratore):** chiusi tutti i 5 rilievi (4 importanti + 1 minore) e relative prove in `ConfermaFotoTest` |
 
-*(Il commit di aggiornamento del rapporto segue subito `20fe83b2`.)*
+### Dopo la seconda e terza revisione (**REGGE**)
+
+La seconda revisione su `20fe83b2` non ha trovato più alcun bloccante (5 degli 8 rilievi precedenti chiusi), segnalando 4 casi limite importanti e 1 minore, chiusi in `0401a905`:
+
+| Rilievo | Prima | Adesso | Verifica |
+|---|---|---|---|
+| **1 · importante** `POST_NOTIFICATIONS` già negato (`USER_FIXED`) richiedeva 3 tocchi | `rifiutatoPrima \|\| giaChiestoPermesso` lasciava due tocchi morti prima delle Impostazioni | In `onRequestPermissionsResult`, con `grantResults.isNotEmpty() && !haPermesso`, `permessoNegatoDefinitivamente = !rationale` (mai salto automatico in callback; su `rationale=true` ritenta il prompt OS, su `rationale=false` il tocco successivo apre subito le Impostazioni) | `consensoUnicoConAvvisiETitoloProva` (copre Indietro, 1° rifiuto `rationale=true`, 2° rifiuto e `USER_FIXED`) |
+| **2 · importante** `inAttesaDiNotifiche` e flag persi in rotazione o non azzerati in `onRequestPermissionsResult` | Mancava `onSaveInstanceState` (dopo `forgetExtras()` si perdevano anche i `requested`), e `onRequestPermissionsResult` non azzerava `inAttesaDiNotifiche` | Salvati/ripristinati `inAttesaDiNotifiche`, `permessoNegatoDefinitivamente` e `richiestiSalvati` in `onSaveInstanceState`/`onCreate`; `inAttesaDiNotifiche = false` sempre in `onRequestPermissionsResult` e su fallimento in `attivaNotifiche()` | `consensoUnicoConAvvisiETitoloProva` (rotazione dietro Impostazioni + callback sincrona vuota) |
+| **3 · importante** `avviaAggancioLavoro` mostrava dialogo anche con Activity in pausa (`!resumed`) | `aggancia()` chiamava `mostraDialogo()` incondizionatamente anche se un'altra finestra trasparente era sopra | `mostraDialogo()` solo in `onResume()` o in `avviaAggancioLavoro` con `resumed == true` e dopo `finestraVisibile == true`; se `!resumed` libera `reclamate` senza impilare dialoghi | `dueFogliRotazioneEScadenza` (PA in pausa sotto PB trasparente, notifica dopo 80 ms) |
+| **4 · importante** rotazione interrotta prima di `onResume` bloccava `finestraAttiva` sul vecchio `idIstanza` | `SessioneTrattenuta` non conservava `idIstanza`, quindi `onStop`/`onDestroy` della nuova istanza non combaciavano col vecchio ID | `SessioneTrattenuta` conserva `idIstanza` e `ripristina()` lo riassegna subito | `dueFogliRotazioneEScadenza` (`ConfermaRotazioneInterrottaActivity` senza `onResume`) |
+| **5 · minore** data race su `AvvisiFoto.Voce.istanzaVisibile` | Letto in `pubblicaNotifica` fuori da `lock` senza `@Volatile` | Annotato `@Volatile` | Statico |
+
+La terza revisione indipendente su `0401a905` ha confermato **REGGE** (tutti i 5 rilievi chiusi, 0 bloccanti, 0 importanti; 3 note minori non bloccanti su doppio tocco sincrono in `attivaNotifiche()`, `avvisi == null` su Activity già in chiusura e `liberaFinestra` anticipato fra `onCreate` e il primo `onResume`). **Tappa 4 chiusa.**
 
 ### Dopo la prima revisione
 
