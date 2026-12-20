@@ -33,14 +33,15 @@ import kotlinx.coroutines.withContext
  * **mai ripetuto**. Se la quota di Android e' finita il lavoro si scarta (`DROP_WORK_REQUEST`) e il ponte, che non lo vede
  * partire, chiude senza spesa. Un lavoro rimandato partirebbe quando nessuno lo aspetta piu'.
  *
- * Passano solo l'app e l'identificativo. Il nome del lavoro viene dall'impronta di archivio, app e identificativo: dopo un
- * «Ricomincia con un archivio nuovo» la stessa modifica e' un altro lavoro.
+ * Passano solo l'app, l'identificativo e un'impronta di archivio, app e identificativo, che e' anche il nome del lavoro. Dopo
+ * un «Ricomincia con un archivio nuovo» la stessa modifica e' un altro lavoro, e quello di prima non la fa partire.
  */
 internal class LavoroFoto(private val context: Context, private val archivio: () -> String) : AiAssistImageEditWork {
   override fun enqueue(packageName: String, opId: String): Boolean = try {
     val richiesta = OneTimeWorkRequestBuilder<ModificaFotoWorker>()
       .setExpedited(OutOfQuotaPolicy.DROP_WORK_REQUEST)
-      .setInputData(workDataOf(ModificaFotoWorker.APP to packageName, ModificaFotoWorker.MODIFICA to opId))
+      .setInputData(workDataOf(ModificaFotoWorker.APP to packageName, ModificaFotoWorker.MODIFICA to opId,
+        ModificaFotoWorker.IMPRONTA to impronta(archivio(), packageName, opId)))
       .addTag(ModificaFotoWorker.TAG)
       .build()
     WorkManager.getInstance(context).enqueueUniqueWork(nome(packageName, opId), ExistingWorkPolicy.KEEP, richiesta)
@@ -51,11 +52,13 @@ internal class LavoroFoto(private val context: Context, private val archivio: ()
     false
   }
 
-  internal fun nome(app: String, opId: String): String = "modifica-foto-" +
-    MessageDigest.getInstance("SHA-256").digest("${archivio()}|$app|$opId".toByteArray()).joinToString("") { "%02x".format(it) }
+  internal fun nome(app: String, opId: String): String = "modifica-foto-" + impronta(archivio(), app, opId)
 
-  private companion object {
-    const val ATTESA_SECONDI = 5L
+  internal companion object {
+    private const val ATTESA_SECONDI = 5L
+
+    fun impronta(archivio: String, app: String, opId: String): String =
+      MessageDigest.getInstance("SHA-256").digest("$archivio|$app|$opId".toByteArray()).joinToString("") { "%02x".format(it) }
   }
 }
 
@@ -68,8 +71,11 @@ internal class LavoroFoto(private val context: Context, private val archivio: ()
 class ModificaFotoWorker internal constructor(
   context: Context,
   params: WorkerParameters,
-  private val ospite: (suspend () -> AiAssistImageEditHost?)?,
+  private val ospite: (suspend () -> Ospite?)?,
 ) : CoroutineWorker(context, params) {
+
+  /** L'ospite di questo processo e il nome dell'archivio che ha aperto. */
+  internal class Ospite(val host: AiAssistImageEditHost, val archivio: String)
 
   constructor(context: Context, params: WorkerParameters) : this(context, params, null)
 
@@ -78,8 +84,10 @@ class ModificaFotoWorker internal constructor(
     val opId = inputData.getString(MODIFICA)
     if (app == null || opId == null) return@withContext Result.failure()
     try {
-      val host = if (ospite != null) ospite.invoke() else daHilt()
-      if (host?.runWork(app, opId) == AiAssistImageEditWorkResult.Success) Result.success() else Result.failure()
+      val adesso = (if (ospite != null) ospite.invoke() else daHilt()) ?: return@withContext Result.failure()
+      // Chiesto quando PampAI usava un altro archivio: la stessa modifica, qui, ha il suo lavoro.
+      if (inputData.getString(IMPRONTA) != LavoroFoto.impronta(adesso.archivio, app, opId)) return@withContext Result.failure()
+      if (adesso.host.runWork(app, opId) == AiAssistImageEditWorkResult.Success) Result.success() else Result.failure()
     } catch (e: CancellationException) {
       throw e
     } catch (e: Exception) {
@@ -92,15 +100,16 @@ class ModificaFotoWorker internal constructor(
   override suspend fun getForegroundInfo(): ForegroundInfo =
     ForegroundInfo(AVVISO, avviso(applicationContext), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
 
-  private suspend fun daHilt(): AiAssistImageEditHost? {
+  private suspend fun daHilt(): Ospite? {
     val grafo = EntryPointAccessors.fromApplication(applicationContext, TranscribeWorkerEntryPoint::class.java)
-    return if (grafo.dataStartup().ensureStarted().usable) grafo.hosting().photos?.host else null
+    return if (grafo.dataStartup().ensureStarted().usable) grafo.hosting().photos?.let { Ospite(it.host, it.archivio()) } else null
   }
 
   internal companion object {
     const val TAG = "PampaiModificaFoto"
     const val APP = "app"
     const val MODIFICA = "modifica"
+    const val IMPRONTA = "impronta"
     const val AVVISO = 7_317
     private const val CANALE = "foto-in-corso"
 

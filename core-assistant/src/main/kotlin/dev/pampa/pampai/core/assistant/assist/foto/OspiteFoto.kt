@@ -35,6 +35,7 @@ class FotoParts internal constructor(
   val conferme: ConfermeFoto,
   private val regole: RegoleFoto,
   private val indice: AiAssistResultIndex,
+  internal val archivio: () -> String,
   private val salvaConsensi: () -> Boolean,
 ) {
   /**
@@ -89,7 +90,8 @@ internal object OspiteFoto {
     rinnova: suspend (servizio: ProviderId, forza: Boolean) -> Unit,
     inRete: () -> Boolean = { TranscribeWiring.online(context) },
     reader: AiAssistFileReader = AiAssistContentFileReader(context),
-    work: AiAssistImageEditWork = LavoroFoto(context) { db().openHelper.databaseName.orEmpty() },
+    archivio: () -> String = { db().openHelper.databaseName.orEmpty() },
+    work: AiAssistImageEditWork = LavoroFoto(context, archivio),
     codec: AiAssistImageCodec = AiAssistBitmapImageCodec,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
     clock: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -118,7 +120,7 @@ internal object OspiteFoto {
       approvals = approvazioni,
     )
     val consensi = context.getSharedPreferences(PampaiAssistHosting.CONSENTS, Context.MODE_PRIVATE)
-    return FotoParts(host, conferme, regole, indice, salvaConsensi = { consensi.edit().commit() })
+    return FotoParts(host, conferme, regole, indice, archivio, salvaConsensi = { consensi.edit().commit() })
   }
 }
 
