@@ -55,9 +55,8 @@ class AssistGateActivity : Activity() {
   private var avvisoNotifiche: View? = null
   private var mostrandoFoto = false
   private var inAttesaDiNotifiche = false
-  private var rifiutatoPrima = false
-  private var giaChiestoPermesso = false
   private var permessoNegatoDefinitivamente = false
+  private var richiestiSalvati: Set<String>? = null
 
   /**
    * Vero mentre si salva una risposta e dopo la chiusura: due tocchi quasi insieme su tasti diversi valgono come il primo,
@@ -67,12 +66,24 @@ class AssistGateActivity : Activity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    if (savedInstanceState != null) {
+      inAttesaDiNotifiche = savedInstanceState.getBoolean(STATE_ATTESA_NOTIFICHE, false)
+      permessoNegatoDefinitivamente = savedInstanceState.getBoolean(STATE_NEGATO_DEFINITIVO, false)
+      richiestiSalvati = savedInstanceState.getStringArrayList(STATE_RICHIESTI)?.toSet()
+    }
     val source = applicationContext as? AssistHostSource ?: return close(RESULT_CANCELED)
     when {
       AiAssistConsent.isRequest(intent) -> requestConsent(source)
       AiAssistChatLink.isRequest(intent) -> openChat(source.assistHost())
       else -> close(RESULT_CANCELED)
     }
+  }
+
+  override fun onSaveInstanceState(outState: Bundle) {
+    super.onSaveInstanceState(outState)
+    outState.putBoolean(STATE_ATTESA_NOTIFICHE, inAttesaDiNotifiche)
+    outState.putBoolean(STATE_NEGATO_DEFINITIVO, permessoNegatoDefinitivamente)
+    richiestiSalvati?.let { outState.putStringArrayList(STATE_RICHIESTI, ArrayList(it)) }
   }
 
   override fun onResume() {
@@ -93,19 +104,18 @@ class AssistGateActivity : Activity() {
   override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
     super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     if (requestCode != REQUEST_NOTIFICATIONS) return
+    // Anche su cortocircuito sincrono (doppio tocco) non resta mai bloccato a true fino al prossimo onResume.
+    inAttesaDiNotifiche = false
     aggiornaAvvisoNotifiche()
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
       if (NotificheFoto.haPermesso(this)) {
         permessoNegatoDefinitivamente = false
       } else if (grantResults.isNotEmpty()) {
-        // Non aprire mai di colpo le Impostazioni qui: Indietro/grantResults vuoto sul primo prompt non e' un rifiuto
-        // definitivo; solo un rifiuto esplicito senza rationale dopo un rifiuto precedente porta il tocco successivo
-        // su «Attiva le notifiche» ad aprire le Impostazioni di sistema.
+        // Non aprire mai di colpo le Impostazioni qui. Su Android 13+ il 1° rifiuto esplicito imposta rationale = true
+        // (il tocco successivo puo' mostrare ancora il prompt OS); se rationale e' false (2° rifiuto o permesso gia'
+        // negato prima del foglio), il prossimo tocco esplicito su «Attiva le notifiche» apre subito le Impostazioni.
         val rationale = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-        if (!rationale && (rifiutatoPrima || giaChiestoPermesso)) {
-          permessoNegatoDefinitivamente = true
-        }
-        giaChiestoPermesso = true
+        permessoNegatoDefinitivamente = !rationale
       }
     }
   }
@@ -126,9 +136,10 @@ class AssistGateActivity : Activity() {
     val policy = source.consentPolicy()
     val caller = AiAssistConsent.callerOf(this, policy) ?: return close(RESULT_CANCELED)
     if (policy.entryFor(caller) == null) return close(RESULT_CANCELED)
-    val read = runCatching { AiAssistConsent.needsOf(intent) }
+    val read = richiestiSalvati?.let { Result.success(it) } ?: runCatching { AiAssistConsent.needsOf(intent) }
     forgetExtras()
     val requested = read.getOrElse { return close(RESULT_CANCELED) }
+    richiestiSalvati = requested
     val transcribe = AiAssistError.NeedsTranscribe in requested
     val correct = AiAssistError.NeedsCorrect in requested && policy.allows(caller, AiAssistError.NeedsCorrect)
     val imageEdit = AiAssistError.NeedsImageEdit in requested && policy.allows(caller, AiAssistPolicy.ScopeImageEdit)
@@ -260,13 +271,13 @@ class AssistGateActivity : Activity() {
     val stato = NotificheFoto.stato(this)
     val chiederaPermesso = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
       !stato.permesso && !permessoNegatoDefinitivamente
+    inAttesaDiNotifiche = true
     if (chiederaPermesso) {
-      rifiutatoPrima = shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)
-      inAttesaDiNotifiche = true
-      NotificheFoto.richiediOImpostazioni(this, REQUEST_NOTIFICATIONS, permessoNegatoDefinitivamente)
-    } else {
-      inAttesaDiNotifiche = true
-      if (!NotificheFoto.apriImpostazioni(this)) inAttesaDiNotifiche = false
+      if (runCatching { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS) }.isFailure) {
+        inAttesaDiNotifiche = false
+      }
+    } else if (!NotificheFoto.apriImpostazioni(this)) {
+      inAttesaDiNotifiche = false
     }
   }
 
@@ -426,5 +437,8 @@ class AssistGateActivity : Activity() {
     /** F12.pampai.27a (A6): identificazione chiara della variante di prova nel titolo del consenso foto. */
     const val TITOLO_PROVA = "PampAI di prova"
     internal const val REQUEST_NOTIFICATIONS = 2701
+    private const val STATE_ATTESA_NOTIFICHE = "foto_attesa_notifiche"
+    private const val STATE_NEGATO_DEFINITIVO = "foto_negato_definitivo"
+    private const val STATE_RICHIESTI = "foto_richiesti"
   }
 }

@@ -35,9 +35,11 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     val gettone: String?,
     val app: String? = null,
     val opId: String? = null,
+    val idIstanza: Long,
   )
 
-  internal val idIstanza: Long = prossimaIstanza.incrementAndGet()
+  internal var idIstanza: Long = prossimaIstanza.incrementAndGet()
+    private set
   protected val istanzaId: Long get() = idIstanza
 
   private var conferme: ConfermeFoto? = null
@@ -51,8 +53,8 @@ abstract class ConfermaFotoBaseActivity : Activity() {
 
   @Suppress("DEPRECATION")
   override fun onRetainNonConfigurationInstance(): Any? {
-    domanda?.let { return SessioneTrattenuta(gettone = it.gettone, app = it.app, opId = it.opId) }
-    attesaLavoro?.let { (app, opId) -> return SessioneTrattenuta(gettone = null, app = app, opId = opId) }
+    domanda?.let { return SessioneTrattenuta(gettone = it.gettone, app = it.app, opId = it.opId, idIstanza = idIstanza) }
+    attesaLavoro?.let { (app, opId) -> return SessioneTrattenuta(gettone = null, app = app, opId = opId, idIstanza = idIstanza) }
     return null
   }
 
@@ -64,6 +66,9 @@ abstract class ConfermaFotoBaseActivity : Activity() {
   }
 
   protected fun ripristina(source: AssistHostSource, sessione: SessioneTrattenuta): Boolean {
+    // Mantiene la stessa identita' di finestra dopo rotazione: se la nuova istanza si ferma prima di onResume,
+    // finestraNascosta / istanzaDistrutta liberano comunque finestraAttiva e ripropongono la notifica.
+    idIstanza = sessione.idIstanza
     val gestore = source.photoConfirmations() ?: return false
     val presentatore = source.photoAlerts()
     sessione.gettone?.let { gettone ->
@@ -102,8 +107,16 @@ abstract class ConfermaFotoBaseActivity : Activity() {
         finish()
       } else {
         aggancia(gestore, presentatore, trovata)
-        if (resumed && presentatore != null && !presentatore.finestraVisibile(trovata.gettone, istanzaId, ::chiudiDaAvvisi)) {
-          chiudi()
+        if (resumed) {
+          val presentatoreAttivo = avvisi
+          if (presentatoreAttivo != null && !presentatoreAttivo.finestraVisibile(trovata.gettone, istanzaId, ::chiudiDaAvvisi)) {
+            chiudi()
+          } else if (dialog == null) {
+            mostraDialogo(trovata)
+          }
+        } else {
+          // Finestra gia' in pausa (es. un'altra finestra trasparente e' sopra): mai impilare un secondo dialogo.
+          gestore.liberaFinestra(app, opId)
         }
       }
     }
@@ -115,7 +128,6 @@ abstract class ConfermaFotoBaseActivity : Activity() {
     this.domanda = trovata
     this.attesaLavoro = null
     window?.decorView?.filterTouchesWhenObscured = true
-    mostraDialogo(trovata)
     osserva(gestore, trovata)
   }
 
@@ -130,6 +142,8 @@ abstract class ConfermaFotoBaseActivity : Activity() {
       val presentatore = avvisi
       if (presentatore != null && !presentatore.finestraVisibile(attiva.gettone, istanzaId, ::chiudiDaAvvisi)) {
         chiudi()
+      } else if (dialog == null) {
+        mostraDialogo(attiva)
       }
     }
   }

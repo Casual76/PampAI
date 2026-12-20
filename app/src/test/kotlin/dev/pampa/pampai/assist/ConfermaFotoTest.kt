@@ -208,6 +208,7 @@ class ConfermaFotoTest {
     var prezzoUsd: Double? = 0.04,
     var limiti: AiAssistImageEditLimits = AiAssistImageEditLimits(),
     var bloccoPrimaDiChiedi: CompletableDeferred<Unit>? = null,
+    val bloccoApp: String? = null,
     apriInterna: ((android.content.Context, Intent) -> Boolean)? = null,
   ) {
     val internaAvviate = CopyOnWriteArrayList<Intent>()
@@ -250,7 +251,7 @@ class ConfermaFotoTest {
       override fun confirmUri(packageName: String, opId: String): String = AiAssistImageEdit.newConfirmUri()
 
       override suspend fun confirm(request: AiAssistImageEditConfirmation): Boolean {
-        bloccoPrimaDiChiedi?.await()
+        if (bloccoApp == null || request.caller.packageName == bloccoApp) bloccoPrimaDiChiedi?.await()
         return conferme.chiedi(
           app = request.caller.packageName,
           nomeApp = request.caller.label,
@@ -459,28 +460,82 @@ class ConfermaFotoTest {
     assertNull("Indietro sul primo prompt non apre Impostazioni", shadowOf(galleryCtrl.get()).nextStartedActivity)
     assertEquals(View.VISIBLE, banner.visibility)
 
-    // 1° rifiuto esplicito: non apre di colpo le Impostazioni; al tocco successivo chiede ancora il permesso.
+    // 1° rifiuto esplicito su Android 13+ (rationale = true): non apre Impostazioni; al tocco successivo ritenta il prompt OS.
     tastoNotifiche.performClick()
     idle()
     assertEquals("dopo Indietro ritenta il prompt, non Impostazioni", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(galleryCtrl.get()).nextStartedActivity?.action)
+    shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, true)
     consegnaPermesso(intArrayOf(PackageManager.PERMISSION_DENIED))
-    assertNull("primo rifiuto non apre di colpo Impostazioni", shadowOf(galleryCtrl.get()).nextStartedActivity)
+    assertNull("primo rifiuto con rationale non apre Impostazioni", shadowOf(galleryCtrl.get()).nextStartedActivity)
 
-    // 2° rifiuto senza rationale: non apre di colpo in onRequestPermissionsResult, ma il tocco successivo apre Impostazioni.
+    // 2° rifiuto esplicito (o permesso gia' negato definitivamente prima del foglio: rationale = false):
+    // non apre di colpo in callback, ma il tocco successivo apre SUBITO le Impostazioni (niente due tocchi morti).
     tastoNotifiche.performClick()
     idle()
-    assertEquals("seconda richiesta permesso", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(galleryCtrl.get()).nextStartedActivity?.action)
+    assertEquals("dopo rationale=true ritenta il prompt OS", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(galleryCtrl.get()).nextStartedActivity?.action)
+    shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, false)
     consegnaPermesso(intArrayOf(PackageManager.PERMISSION_DENIED))
-    assertNull("secondo rifiuto non apre di colpo in callback", shadowOf(galleryCtrl.get()).nextStartedActivity)
+    assertNull("rifiuto con rationale=false non apre di colpo in callback", shadowOf(galleryCtrl.get()).nextStartedActivity)
     tastoNotifiche.performClick()
     idle()
     val appSettingsIntent = shadowOf(galleryCtrl.get()).nextStartedActivity
-    assertNotNull("tocco successivo dopo rifiuto permanente apre Impostazioni app", appSettingsIntent)
+    assertNotNull("tocco successivo dopo rationale=false apre subito Impostazioni app", appSettingsIntent)
     assertEquals(Settings.ACTION_APP_NOTIFICATION_SETTINGS, appSettingsIntent.action)
     // Rilievo 1: andando nelle Impostazioni (onStop), AssistGateActivity NON si chiude e rientra in onResume().
     galleryCtrl.pause().stop()
     idle()
     assertFalse("non muore aprendo le Impostazioni notifiche", galleryCtrl.get().isFinishing)
+
+    // Seconda revisione #2a: rotazione dietro le Impostazioni (savedInstanceState conserva inAttesaDiNotifiche e richiesti).
+    val statoSalvato = Bundle()
+    galleryCtrl.saveInstanceState(statoSalvato)
+    val recreatedCtrl = Robolectric.buildActivity(
+      AssistGateActivity::class.java,
+      Intent(AiAssistConsent.ACTION).setPackage(app.packageName), // intent gia' ripulito da forgetExtras()
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create(statoSalvato).start().stop()
+    idle()
+    assertFalse("ricreata in rotazione dietro le Impostazioni NON si chiude su onStop", recreatedCtrl.get().isFinishing)
+    notificheAccese(permesso = true, appAbilitata = true, canaleSpento = false)
+    recreatedCtrl.restart().resume()
+    val recreatedDialog = waitForLatestDialog(galleryDialog)
+    assertTrue("dopo rotazione conserva il paragrafo foto", shadowOf(recreatedDialog).message.toString().contains("Ora useresti"))
+    assertEquals("banner nascosto al ritorno con notifiche attive", View.GONE, shadowOf(recreatedDialog).view.visibility)
+    recreatedCtrl.pause().stop().destroy()
+
+    // Seconda revisione #1 (permesso gia' negato definitivamente prima di aprire il foglio): 1 solo prompt silenzioso -> 2° tocco apre subito Impostazioni.
+    notificheAccese(permesso = false, appAbilitata = true, canaleSpento = false)
+    shadowOf(app.packageManager).setShouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS, false)
+    val userFixedCtrl = Robolectric.buildActivity(
+      AssistGateActivity::class.java,
+      Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
+    ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().start().resume()
+    val userFixedDialog = waitForLatestDialog(recreatedDialog)
+    val userFixedBtn = findTextViews(shadowOf(userFixedDialog).view).filterIsInstance<Button>()
+      .single { it.text.toString() == NotificheFoto.AZIONE_NOTIFICHE }
+    userFixedBtn.performClick()
+    idle()
+    assertEquals("1° tocco prova requestPermissions", "android.content.pm.action.REQUEST_PERMISSIONS", shadowOf(userFixedCtrl.get()).nextStartedActivity?.action)
+    // Cortocircuito sincrono senza onResume: azzera comunque inAttesaDiNotifiche e marca negato definitivo.
+    userFixedCtrl.get().onRequestPermissionsResult(
+      AssistGateActivity.REQUEST_NOTIFICATIONS,
+      arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+      intArrayOf(PackageManager.PERMISSION_DENIED),
+    )
+    idle()
+    // 2° tocco apre subito le Impostazioni (non servono 3 tocchi).
+    userFixedBtn.performClick()
+    idle()
+    assertEquals("2° tocco su USER_FIXED apre subito Impostazioni", Settings.ACTION_APP_NOTIFICATION_SETTINGS, shadowOf(userFixedCtrl.get()).nextStartedActivity?.action)
+    // Seconda revisione #2b: callback sincrona con grantResults vuoto azzera inAttesaDiNotifiche -> onStop chiude il foglio.
+    userFixedCtrl.get().onRequestPermissionsResult(
+      AssistGateActivity.REQUEST_NOTIFICATIONS,
+      emptyArray(),
+      intArrayOf(),
+    )
+    userFixedCtrl.pause().stop()
+    idle()
+    assertTrue("onRequestPermissionsResult azzera inAttesaDiNotifiche -> onStop chiude", userFixedCtrl.get().isFinishing)
+
     galleryCtrl.restart().resume()
     idle()
 
@@ -497,7 +552,7 @@ class ConfermaFotoTest {
       AssistGateActivity::class.java,
       Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_NEEDS, arrayOf(AiAssistError.NeedsImageEdit)).setPackage(app.packageName),
     ).also { shadowOf(it.get()).setCallingPackage(GALLERY) }.create().start().resume()
-    val galleryDialog2 = waitForLatestDialog(galleryDialog)
+    val galleryDialog2 = waitForLatestDialog(userFixedDialog)
     val banner2 = shadowOf(galleryDialog2).view
     assertEquals("canale spento -> banner visibile", View.VISIBLE, banner2.visibility)
     val tastoNotifiche2 = findTextViews(banner2).filterIsInstance<Button>().single { it.text.toString() == NotificheFoto.AZIONE_NOTIFICHE }
@@ -784,10 +839,12 @@ class ConfermaFotoTest {
     val intentB = shadowOf(notificaB.contentIntent).savedIntent
     assertEquals(domandaB.gettone, intentB.getStringExtra(ConfermaFotoInternaActivity.EXTRA_GETTONE))
 
-    // 3) Rotazione con finestra A aperta: conserva la sessione senza rispondere false, senza notifica per A e senza claimConfirmation.
+    // 3) Rotazione con finestra A aperta: conserva la sessione e lo stesso idIstanza senza rispondere false.
+    val idPrimaRotazione = ctrlA.get().idIstanza
     val portrait = Configuration(ctrlA.get().resources.configuration).apply { orientation = Configuration.ORIENTATION_PORTRAIT }
     ctrlA.configurationChange(portrait)
     idle()
+    assertEquals("idIstanza preservato in rotazione", idPrimaRotazione, ctrlA.get().idIstanza)
     assertFalse("A sopravvive alla rotazione", ctrlA.get().isFinishing)
     assertNotNull("rotazione non annulla A", banco.conferme.inAttesa(domandaA.gettone))
     assertEquals("solo notifica B presente (nessuna notifica per A)", 1, shadowOf(manager).allNotifications.size)
@@ -846,6 +903,72 @@ class ConfermaFotoTest {
     val (opC, _) = bancoScad.avviaModifica(GALLERY)
     bancoScad.attendi("nuova finestra C avviata normalmente") { bancoScad.internaAvviate.size > avviiPrimaDiC }
     bancoScad.conferme.chiudiPerApp(GALLERY)
+
+    // 6) Seconda revisione #3: ActA in attesaLavoro messa in PAUSA (!resumed, non onStop) da ActB trasparente NON impila un secondo dialogo.
+    val sbloccaPausa = CompletableDeferred<Unit>()
+    val bancoPausa = BancoFoto(attesaRipiegoMillis = 80L, bloccoPrimaDiChiedi = sbloccaPausa, bloccoApp = GALLERY)
+    val (opPA, _) = bancoPausa.avviaModifica(GALLERY)
+    bancoPausa.attendi("confirmUri PA pronto") { bancoPausa.stato(opPA)["confirmUri"] != null }
+    val uriPA = (bancoPausa.stato(opPA)["confirmUri"] as JsonPrimitive).content
+    val ctrlPA = openExternal(Intent(Intent.ACTION_VIEW, Uri.parse(uriPA)).setPackage(app.packageName), GALLERY)
+    // Arriva B mentre PA e' in attesaLavoro: B si apre sopra PA, mettendo PA solo in onPause() (windowIsTranslucent).
+    val (opPB, _) = bancoPausa.avviaModifica(KEYBOARD, untrusted = true)
+    bancoPausa.attendi("domanda PB pronta") { bancoPausa.conferme.inAttesaPerLavoro(KEYBOARD, opPB) != null }
+    val domandaPB = bancoPausa.conferme.inAttesaPerLavoro(KEYBOARD, opPB)!!
+    ctrlPA.pause()
+    val ctrlPB = openInternal(ConfermaFotoInternaActivity.intent(app, domandaPB.gettone))
+    val dlgPB = waitForLatestDialog()
+    assertTrue("dialogo PB visibile", dlgPB.isShowing)
+    // Ora arriva domandaPA mentre ctrlPA e' ancora in pausa: NON deve mostrare un secondo dialogo impilato!
+    sbloccaPausa.complete(Unit)
+    bancoPausa.attendi("domanda PA arrivata") { bancoPausa.conferme.inAttesaPerLavoro(GALLERY, opPA) != null }
+    val domandaPA = bancoPausa.conferme.inAttesaPerLavoro(GALLERY, opPA)!!
+    idle(20)
+    assertEquals("nessun secondo dialogo impilato sopra PB", dlgPB, ShadowAlertDialog.getLatestAlertDialog())
+    assertFalse("reclamo finestra di PA liberato in pausa", bancoPausa.conferme.eReclamata(GALLERY, opPA))
+    // Dopo il timer di ripiego (80 ms sul looper Robolectric) compare la notifica di PA, che resta confermabile senza aver impilato dialoghi.
+    idle(120)
+    assertTrue(
+      "notifica di PA pubblicata",
+      shadowOf(manager).allNotifications.any {
+        shadowOf(it.contentIntent).savedIntent.getStringExtra(ConfermaFotoInternaActivity.EXTRA_GETTONE) == domandaPA.gettone
+      },
+    )
+    bancoPausa.conferme.chiudiPerApp(GALLERY)
+    bancoPausa.conferme.chiudiPerApp(KEYBOARD)
+    waitForFinishing(ctrlPB.get())
+
+    // 7) Seconda revisione #4: rotazione interrotta prima di onResume conserva idIstanza, libera finestraAttiva e ripropone la notifica.
+    val bancoRot = BancoFoto(attesaRipiegoMillis = 400L)
+    val (opRot, _) = bancoRot.avviaModifica(GALLERY)
+    bancoRot.attendi("domanda rotazione pronta") { bancoRot.conferme.inAttesaPerLavoro(GALLERY, opRot) != null }
+    val domandaRot = bancoRot.conferme.inAttesaPerLavoro(GALLERY, opRot)!!
+    val ctrlRot1 = openInternal(ConfermaFotoInternaActivity.intent(app, domandaRot.gettone))
+    waitForLatestDialog()
+    assertTrue("nessuna notifica mentre Rot1 e' visibile", shadowOf(manager).allNotifications.isEmpty())
+    val trattenuta = ctrlRot1.get().onRetainNonConfigurationInstance()!!
+    val idRot1 = ctrlRot1.get().idIstanza
+    // Simula la distruzione di Rot1 per cambio configurazione (staccaCallback lascia finestraAttiva su idRot1).
+    bancoRot.avvisi.staccaCallback(idRot1)
+    ConfermaRotazioneInterrottaActivity.sessione = trattenuta
+    try {
+      // Rot2 nasce con lo stesso idIstanza, ma va in onStop/onDestroy PRIMA di passare da onResume!
+      val ctrlRot2 = Robolectric.buildActivity(ConfermaRotazioneInterrottaActivity::class.java)
+        .create().start().stop().destroy()
+      idle()
+      assertEquals("Rot2 ha ereditato idRot1", idRot1, ctrlRot2.get().idIstanza)
+    } finally {
+      ConfermaRotazioneInterrottaActivity.sessione = null
+    }
+    assertEquals("notifica riproposta dopo rotazione interrotta prima di onResume", 1, shadowOf(manager).allNotifications.size)
+    // E finestraAttiva e' stata liberata: una nuova richiesta apre subito la sua finestra interna.
+    val avviiPrimaDiD = bancoRot.internaAvviate.size
+    val (opRot2, _) = bancoRot.avviaModifica(KEYBOARD, untrusted = true)
+    bancoRot.attendi("finestraAttiva libera dopo rotazione interrotta") {
+      bancoRot.conferme.inAttesaPerLavoro(KEYBOARD, opRot2) != null && bancoRot.internaAvviate.size > avviiPrimaDiD
+    }
+    bancoRot.conferme.chiudiPerApp(GALLERY)
+    bancoRot.conferme.chiudiPerApp(KEYBOARD)
   }
 
   // ── Prova 5: indirizzoVecchioRifiutato ───────────────────────────────────────────────────────────────────────
@@ -1077,6 +1200,20 @@ class ConfermaFotoTest {
     assertFalse("chiusa dalla revoca durante mostra", risCorsa)
     idle(200)
     assertTrue("nessuna notifica orfana dopo revoca in corsa con mostra()", shadowOf(manager).allNotifications.isEmpty())
+  }
+
+  /** Sottoclasse di prova per simulare una rotazione interrotta prima di `onResume` conservando `SessioneTrattenuta`. */
+  class ConfermaRotazioneInterrottaActivity : ConfermaFotoBaseActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+      super.onCreate(savedInstanceState)
+      val source = applicationContext as? AssistHostSource ?: return finish()
+      val s = sessione as? SessioneTrattenuta ?: return finish()
+      if (!ripristina(source, s)) finish()
+    }
+
+    companion object {
+      @Volatile var sessione: Any? = null
+    }
   }
 
   private companion object {

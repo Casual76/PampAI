@@ -55,7 +55,7 @@ class AvvisiFoto(
 
   private class Voce(val domanda: DomandaFoto, val sequenza: Int) {
     val tag: String = "foto-conferma-$sequenza"
-    var istanzaVisibile: Long? = null
+    @Volatile var istanzaVisibile: Long? = null
     val visibile: Boolean get() = istanzaVisibile != null
     var notificata: Boolean = false
     var timer: Job? = null
