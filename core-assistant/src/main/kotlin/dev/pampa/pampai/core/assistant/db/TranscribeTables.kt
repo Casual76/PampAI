@@ -121,7 +121,8 @@ interface AssistModelApprovalDao {
     AND model = :model AND approvedAtMillis = :since""")
   fun revoke(pkg: String, service: String, model: String, since: Long)
 
-  @Query("DELETE FROM assist_model_approvals WHERE packageName = :packageName")
+  /** I sì di Notes di un'app. Quelli delle foto (`foto/<servizio>`) hanno la loro revoca (`ImageEditDao.clearPhotoApprovals`). */
+  @Query("DELETE FROM assist_model_approvals WHERE packageName = :packageName AND service NOT LIKE 'foto/%'")
   fun deleteFor(packageName: String)
 }
 

@@ -17,6 +17,7 @@ import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.provider.ProviderFactory
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import java.io.File
 import kotlin.math.ceil
@@ -170,7 +171,9 @@ object TranscribeWiring {
       host, registry, jobs, keyStates, db,
       reconcile = {
         val dao = db().modelApprovals()
-        dao.all().filter { it.consentRevision != revision(it.packageName) }.forEach { dao.deleteFor(it.packageName) }
+        // I sì delle foto stanno nella stessa tabella con la loro revisione: qui si guardano solo quelli di Notes.
+        dao.all().filter { !it.service.startsWith(RicevuteFoto.PREFISSO) && it.consentRevision != revision(it.packageName) }
+          .forEach { dao.deleteFor(it.packageName) }
         events.reconcile()
       },
       cloud = transcriber,

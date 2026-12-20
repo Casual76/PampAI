@@ -4,6 +4,7 @@ import android.content.Context
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
+import dev.pampa.pampai.core.assistant.assist.foto.RicevuteFoto
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.TranscribeCapEntity
 import dev.pampa.pampai.core.assistant.db.TranscribeSpendEntity
@@ -192,7 +193,7 @@ class TranscriptionSettings internal constructor(
     val from = month.atStartOfDay(zone).toInstant().toEpochMilli()
     val until = month.plusMonths(1).atStartOfDay(zone).toInstant().toEpochMilli()
     db.runInTransaction(Callable {
-      db.modelApprovals().all().filter { it.consentRevision == revision(it.packageName) }.map { a ->
+      db.modelApprovals().all().filter { !it.service.startsWith(RicevuteFoto.PREFISSO) && it.consentRevision == revision(it.packageName) }.map { a ->
         val rows = db.transcribeSpend().monthly(a.packageName, a.service, a.model, from, until)
         ModelApproval(a.packageName, a.service, a.model, a.approvedAtMillis, rows.total())
       }
