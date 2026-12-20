@@ -13,6 +13,7 @@ import dev.pampa.pampai.core.assistant.memory.ProfileFieldLabels
 import dev.pampa.pampai.core.assistant.usage.SpendCapCoordinator
 import dev.pampa.pampai.core.assistant.usage.SpendCapStatus
 import dev.pampa.pampai.core.assistant.usage.SpendCapSyncFailure
+import dev.pampa.pampai.core.assistant.usage.UsageCostTotals
 import dev.pampa.pampai.core.assistant.usage.UsageEvent
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.feature.assistant.assist.AppMetaCache
@@ -44,7 +45,16 @@ import kotlinx.coroutines.launch
 /** Il periodo del tracker. */
 enum class UsagePeriod(val label: String, val days: Int) { DAY("Oggi", 1), WEEK("7 giorni", 7), MONTH("30 giorni", 30) }
 
-data class ModelUsage(val model: String, val kind: String, val requests: Int, val tokens: Int, val costUsd: Double, val audioSeconds: Double, val errors: Int)
+data class ModelUsage(
+  val model: String,
+  val kind: String,
+  val requests: Int,
+  val tokens: Int,
+  val costUsd: Double,
+  val audioSeconds: Double,
+  val errors: Int,
+  val amounts: UsageCostTotals? = null,
+)
 
 data class ProviderUsage(
   val provider: ProviderId,
@@ -59,6 +69,7 @@ data class ProviderUsage(
   val remainingRequests: Int?,
   val remainingTokens: Int?,
   val models: List<ModelUsage>,
+  val amounts: UsageCostTotals? = null,
 )
 
 /** Consumi aggregati per app chiamante (`callerApp == null` indica le richieste interne di PampAI). */
@@ -69,6 +80,7 @@ data class AppUsage(
   val tokens: Int,
   val costUsd: Double,
   val billedUsd: Double = 0.0,
+  val amounts: UsageCostTotals? = null,
 )
 
 data class UsageSummary(
@@ -77,7 +89,7 @@ data class UsageSummary(
   val tokens: Int = 0,
   /** Il valore a listino di tutto il periodo, gratuiti compresi. */
   val costUsd: Double = 0.0,
-  /** Quello speso davvero: solo i servizi che fanno pagare. */
+  /** Quello speso davvero: solo importi dichiarati dai servizi. */
   val paidUsd: Double = 0.0,
   val rateLimited: Int = 0,
   val providers: List<ProviderUsage> = emptyList(),
@@ -88,6 +100,7 @@ data class UsageSummary(
   val seriesLabel: String = "",
   /** Le richieste a Gemini oggi: il free tier non manda i limiti negli header, si contano qui. */
   val geminiToday: Int = 0,
+  val amounts: UsageCostTotals? = null,
 )
 
 /**
@@ -238,9 +251,6 @@ class UsageViewModel internal constructor(
     }
   }
 
-  // CORRECT salva soltanto gli importi dichiarati, anche fuori da OpenRouter.
-  private fun UsageEvent.reported() = provider == ProviderId.OPENROUTER || kind == "CORRECT"
-
   private fun summarize(
     period: UsagePeriod,
     list: List<UsageEvent>,
@@ -248,40 +258,46 @@ class UsageViewModel internal constructor(
     capStatus: SpendCapStatus,
   ): UsageSummary {
     val zone = zoneProvider()
+    val totalAmounts = aggregateUsageCosts(list)
     val providers = list.groupBy { it.provider }.map { (provider, events) ->
       val latestLimit = events.maxByOrNull { it.atMillis }?.takeIf { it.remainingRequests != null }
+      val providerAmounts = aggregateUsageCosts(events)
       ProviderUsage(
         provider = provider,
         requests = events.size,
         tokens = events.sumOf { it.tokens },
         costUsd = events.sumOf { it.costUsd ?: 0.0 },
-        billed = provider == ProviderId.OPENROUTER,
+        billed = provider == ProviderId.OPENROUTER && !providerAmounts.hasMissingCosts && !providerAmounts.hasEstimated,
         rateLimited = events.count { it.rateLimited },
         errors = events.count { it.error != null && !it.rateLimited },
         remainingRequests = latestLimit?.remainingRequests,
         remainingTokens = latestLimit?.remainingTokens,
         models = events.groupBy { it.model to it.kind }.map { (key, byModel) ->
           ModelUsage(
-            key.first,
-            key.second,
-            byModel.size,
-            byModel.sumOf { it.tokens },
-            byModel.sumOf { it.costUsd ?: 0.0 },
-            byModel.sumOf { it.audioSeconds ?: 0.0 },
-            byModel.count { it.error != null },
+            model = key.first,
+            kind = key.second,
+            requests = byModel.size,
+            tokens = byModel.sumOf { it.tokens },
+            costUsd = byModel.sumOf { it.costUsd ?: 0.0 },
+            audioSeconds = byModel.sumOf { it.audioSeconds ?: 0.0 },
+            errors = byModel.count { it.error != null },
+            amounts = aggregateUsageCosts(byModel),
           )
         }.sortedByDescending { it.requests },
+        amounts = providerAmounts,
       )
     }.sortedByDescending { it.requests }
 
     val apps = list.groupBy { it.callerApp }.map { (callerApp, byApp) ->
+      val appAmounts = aggregateUsageCosts(byApp)
       AppUsage(
         callerApp = callerApp,
         label = appLabelOf(callerApp),
         requests = byApp.size,
         tokens = byApp.sumOf { it.tokens },
         costUsd = byApp.sumOf { it.costUsd ?: 0.0 },
-        billedUsd = byApp.filter { it.reported() }.sumOf { it.costUsd ?: 0.0 },
+        billedUsd = appAmounts.declaredUsd,
+        amounts = appAmounts,
       )
     }.sortedWith(
       compareByDescending<AppUsage> { it.requests }
@@ -302,7 +318,7 @@ class UsageViewModel internal constructor(
       requests = list.size,
       tokens = list.sumOf { it.tokens },
       costUsd = list.sumOf { it.costUsd ?: 0.0 },
-      paidUsd = list.filter { it.reported() }.sumOf { it.costUsd ?: 0.0 },
+      paidUsd = totalAmounts.declaredUsd,
       rateLimited = list.count { it.rateLimited },
       providers = providers,
       apps = apps,
@@ -310,6 +326,7 @@ class UsageViewModel internal constructor(
       series = series.toList(),
       seriesLabel = if (period == UsagePeriod.DAY) "token per ora" else "token per giorno",
       geminiToday = geminiToday,
+      amounts = totalAmounts,
     )
   }
 
