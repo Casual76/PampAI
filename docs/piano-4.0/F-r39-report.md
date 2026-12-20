@@ -83,11 +83,24 @@ la seconda partiva con il servizio già al limite: ora sono due prove. Nessuna r
 perché il timbro delle revoche si prende dopo la lettura di `appAllowed`. Le prove `yesWrittenAfterForgetDoesNotSurvive` e
 `forgetAlsoDropsYesGivenElsewhere` lo forzano sull'ospite vero. Protezione locale: `AssistGateActivity.withoutOrphans`.
 
+## Prova vera con Claude, via OpenRouter
+
+Autorizzata da Alessio il 20/12 su Haiku 5.5, entro 0,10 USD in tutto. Orchestratore e servizio veri dell'engine, dati inventati, chiave
+dal deposito cifrato. La prova era temporanea e non è nel repository.
+
+| Domanda | Invii | Pensieri firmati rimandati | Esito | Costo |
+|---|---|---|---|---|
+| Semplice, ragionamento medio | 2, tutti HTTP 200 | 0: ha chiamato lo strumento senza ragionare prima | Nessun errore, **non conclusiva** | 0,00023 USD |
+| Con un codice da ricavare, ragionamento alto | 2, tutti HTTP 200 | 1 su 1 | **Verificata**: accettati, nessun campo tolto, risposta giusta | 0,00049 USD |
+
+Vale per un solo giro di strumento e per Haiku 5.5. Non provati: più strumenti di fila e gli altri modelli Claude.
+
 ## Resta aperto
 
 - **Pensieri del modello (P-94):** vanno decisi da Alessio. Dove si vedono, se si salvano col `Run` (serve una versione nuova di Room,
   dopo la v18 della .27a), che cosa succede sulla schermata di blocco e nelle chat temporanee.
-- **Prova a pagamento:** una domanda con uno strumento a un modello Claude che ragiona, via OpenRouter. Solo col sì di Alessio.
-- **Aspetto:** menu, fogli e avvisi più smerigliati, da guardare una volta su un dispositivo.
+- **Aspetto:** menu, fogli e avvisi più smerigliati, da guardare una volta sul Tab S9, insieme alla modifica delle foto e sulla R39.1.
+- **R39.1, in arrivo:** MG-35 (una foto scartata dopo una consegna in ritardo resta registrata), PS-04 (schede ferme senza vetro dopo
+  uno scorrimento pesante), E-209 (niente modello del telefono al server dell'account). Non si pubblica sulla R39.
 - **P-114 e P-115:** nell'engine, per la R40. La causa del timeout di FluidWeather non è ancora nota.
 - **Modifica delle foto (.27a):** tappa 3 su questa base, da coordinare solo con MyCloud Gallery.
