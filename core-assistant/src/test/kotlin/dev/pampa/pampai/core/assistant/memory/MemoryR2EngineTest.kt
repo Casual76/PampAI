@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.memory
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -215,7 +216,7 @@ class MemoryR2EngineTest {
     assertNotNull(h.ask(cid, "Frequento la 4Z al liceo immaginario Volta").answer)
     h.awaitAfterTurn()
     assertEquals(1, h.extractRequests.size)
-    val payload = h.extractRequests.single().messages.joinToString("\n") { it.toString() }
+    val payload = h.extractRequests.single().messages.wireText()
     assertFalse("La risposta basata su ricordo di fonte non entra in previousAnswer", payload.contains("SENTINELLA-RICORDO-FONTE-91"))
   }
 
@@ -255,7 +256,7 @@ class MemoryR2EngineTest {
     assertNotNull(h.ask(cid, "Frequento la 4Z al liceo immaginario Volta").answer)
     h.awaitAfterTurn()
     assertEquals(1, h.extractRequests.size)
-    val payload = h.extractRequests.single().messages.joinToString("\n") { it.toString() }
+    val payload = h.extractRequests.single().messages.wireText()
     assertFalse("keepCached dopo cambio ramo non eredita lastTurnSafe: $payload", payload.contains("SENTINELLA-RAMO-B"))
   }
 

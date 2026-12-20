@@ -58,6 +58,7 @@ import dev.pampa.pampai.core.assistant.runtime.ContextEstimate
 import dev.pampa.pampai.core.assistant.runtime.TurnContext
 import dev.pampa.pampai.core.assistant.runtime.LiveTrack
 import dev.pampa.pampai.core.assistant.runtime.PageId
+import dev.pampa.pampai.core.assistant.runtime.QueuedRequest
 import dev.pampa.pampai.core.assistant.runtime.ProviderOverride
 import dev.pampa.pampai.core.assistant.runtime.VoiceEvent
 import dev.pampa.pampai.core.assistant.service.AlertsOffer
@@ -104,26 +105,20 @@ internal fun recentChats(history: List<Conversation>): List<Conversation> =
 /** Un plugin scegliibile nel composer: una categoria del catalogo. */
 data class PluginOption(val id: String, val label: String, val hint: String)
 
-/**
- * Una domanda scritta mentre Aria era ancora al lavoro: parte da sola quando il lavoro finisce.
- * [editOf] e' la domanda che corregge, se era un "modifica e rinvia".
- */
+/** Una domanda che aspetta il suo turno, e parte da sola, o che non è partita: quello che la sua bolla mostra di [request]. */
 data class QueuedQuestion(
   val text: String,
   val attachments: List<PendingAttachment> = emptyList(),
-  val deep: Boolean = false,
-  val editOf: Message? = null,
-  val policy: ModelPolicy? = null,
   val conversationId: Long? = null,
-  val selectedPlugin: String? = null,
-  val temporary: Boolean = false,
   val request: AssistantRequest? = null,
   val token: Long = 0L,
-  /** F12.pampai.6c (C7) · La domanda porta la pillola «Cerca sul web»: viaggia con lei anche in coda. */
-  val forceWebSearch: Boolean = false,
+  /** Com'è finita una domanda che non è partita, fallita o fermata. Null se è in coda. */
+  val ended: AssistantState? = null,
 )
 
 data class ChatUiState(
+  /** La pagina del runtime: la riconosce anche mentre una chat nuova prende il suo id. */
+  val page: PageId? = null,
   val modelSelection: ModelSelection? = null,
   val selection: ModelPickerState = ModelPickerState(),
   val conversation: Conversation? = null,
@@ -155,6 +150,8 @@ data class ChatUiState(
   val busyElsewhere: Boolean = false,
   /** Le domande scritte mentre Aria lavorava, in ordine: partono una alla volta quando finisce. */
   val queued: List<QueuedQuestion> = emptyList(),
+  /** Le domande non partite di questa pagina: restano in fondo, ferme, finché la persona non le riprova o le riprende. */
+  val unsent: List<QueuedQuestion> = emptyList(),
   /** F12.pampai.6b1 (P-05, § 4.1) · I passi della domanda in corso qui, per `FluidAssistantReasoning`. */
   val liveSteps: List<dev.antigravity.fluidengine.ai.tools.AiStatusStep> = emptyList(),
   /**
@@ -194,6 +191,9 @@ data class ChatUiState(
   val anyBusy: Boolean get() = live?.isBusy == true || busyElsewhere
 
   val isNew: Boolean get() = conversation == null
+
+  /** La pagina iniziale: niente da leggere, e niente che aspetta. */
+  val isBlank: Boolean get() = messages.isEmpty() && live == null && queued.isEmpty() && unsent.isEmpty()
 }
 
 /**
@@ -215,8 +215,6 @@ private data class ComposerInputs(
   val turn: TurnContext?,
   val temporary: Boolean,
   val busy: Boolean,
-  /** Le domande in attesa, con la pagina a cui appartengono. */
-  val queued: Pair<PageId, List<QueuedQuestion>>,
 )
 
 /** F12.pampai.20a · La nota sotto la card quando il cambio di personalita' non c'e' piu' nella cronologia (accorpato). */
@@ -386,20 +384,27 @@ class ChatViewModel @Inject constructor(
   val preparingVoice = voicePreparation.preparing
 
   private val pendingAttachments = MutableStateFlow<List<PendingAttachment>>(emptyList())
+  // Le richieste consegnate al campo con la X. Servono anche a togliere dal vassoio le foto di una chat
+  // appena cancellata, quando il runtime ha già dimenticato la domanda. Android salva solo i gettoni.
+  private var taken = emptyList<QueuedRequest>()
+    set(value) {
+      field = value
+      savedStateHandle[KEY_TAKEN] = value.map { it.token }.toLongArray()
+    }
   private val contextEstimate = MutableStateFlow<ContextEstimate?>(null)
 
   private fun queued(item: dev.pampa.pampai.core.assistant.runtime.QueuedRequest): QueuedQuestion {
     val r = item.request
-    return QueuedQuestion(r.question, r.attachments, r.deep, policy = r.modelPolicy, conversationId = r.conversationId,
-      selectedPlugin = r.plugin, temporary = r.temporary, request = r, forceWebSearch = r.forceWebSearch, token = item.token)
+    return QueuedQuestion(r.question, r.attachments, r.conversationId, r, item.token, item.ended)
   }
 
-  private val queue = runtime.liveTrack.map { it.page to it.queued }.distinctUntilChanged().map { (page, items) -> page to items.map(::queued) }
+  /** Quando rileggere dalla traccia le domande in coda e non partite. */
+  private val queue = runtime.liveTrack.map { it.unsent + it.queued }.distinctUntilChanged()
   private val _queuedStarts = MutableStateFlow(0L)
   /** F12.pampai.6b3 (tappa 7, § 2.3) · Cresce quando una domanda in coda parte davvero (mai su X o Stop). */
   val queuedStarts: StateFlow<Long> = _queuedStarts
   // Separate from composerEpoch: hiding/Stop invalidates work without clearing the visible draft.
-  private var textPreparationGeneration = 0L
+  @Volatile private var textPreparationGeneration = 0L
   private var chatVisible = false
   /**
    * Chi risponde e quanto ci pensa, dal composer.
@@ -598,17 +603,24 @@ class ChatViewModel @Inject constructor(
       temporaryNext,
       runtime.state.map { it.isBusy }.distinctUntilChanged(),
       queue,
-    ) { a, c, t, b, q -> ComposerInputs(a, c.first, c.second, t, b, q) },
+    ) { a, c, t, b, _ -> ComposerInputs(a, c.first, c.second, t, b) },
   ) { (conversation, messages, runs), answer, pending, chat, inputs ->
     // Id della chat, risposta viva e coda arrivano da flussi diversi. Quando una chat nuova prende il suo id, quello che
     // era della pagina resta: senza, per un attimo la pagina si crederebbe vuota e tornerebbe quella iniziale.
     val track = runtime.liveTrack.value
     val selected = track.app
-    val (queuedOn, queued) = inputs.queued
-    val (live, steps, story) = answer.takeIf {
-      (it.conversationId == selected || it.page?.isSame(track.page) == true) && (conversation == null || conversation.id == selected)
-    } ?: LiveAnswer()
+    val here = conversation == null || conversation.id == selected
+    val arrived = answer.takeIf { (it.conversationId == selected || it.page?.isSame(track.page) == true) && here } ?: LiveAnswer()
+    // Coda, non partite e turno al lavoro si leggono insieme dalla traccia: una domanda sta sempre in un posto solo. La risposta
+    // viva passa da un flusso più lento: se è rimasta indietro vale la traccia.
+    val now = track.live
+    val (live, steps, story) = when {
+      arrived.state.isBusy && now == AssistantState.Idle -> LiveAnswer()
+      !arrived.state.isBusy && here && now?.isBusy == true && owns(track, now) -> LiveAnswer(now)
+      else -> arrived
+    }
     ChatUiState(
+      page = track.page,
       conversation = conversation,
       messages = messages,
       runs = runs.associateBy { it.messageId },
@@ -624,9 +636,9 @@ class ChatViewModel @Inject constructor(
       failoverEnabled = chat.failoverEnabled,
       // Prima della prima domanda la conversazione non c'e' ancora: vale la scelta del menu "+".
       temporary = conversation?.temporary ?: inputs.temporary,
-      busyElsewhere = (inputs.busy && live == AssistantState.Idle) || queued.isNotEmpty(),
-      // Coda e stato vivo arrivano da due flussi: la domanda appena promossa non è più in coda.
-      queued = queued.filter { (it.conversationId == selected || queuedOn.isSame(track.page)) && !(live.isBusy && it.token == track.token) },
+      busyElsewhere = (inputs.busy && live == AssistantState.Idle) || track.queued.isNotEmpty(),
+      queued = track.queued.map(::queued),
+      unsent = track.unsent.map(::queued),
     )
   }.combine(runtime.modelSelection.state) { ui, selection -> ui.copy(modelSelection = runtime.modelSelection, selection = selection) }
     .combine(liveFailedAtFlow) { ui, at -> ui.copy(liveFailedAtMillis = at?.takeIf { ui.live is AssistantState.Failed }) }
@@ -997,6 +1009,10 @@ class ChatViewModel @Inject constructor(
   }
 
   init {
+    runtime.pageAlive(this, true)
+    // Android ha distrutto l'Activity e la ricrea: il testo torna nel campo con lei, quindi non deve restare anche come bolla.
+    taken = savedStateHandle.get<LongArray>(KEY_TAKEN)?.toList().orEmpty().mapNotNull(runtime::takeAgain)
+    taken.forEach { fillTray(it.request) }
     // F12.pampai.6b1 (§ 5.2): le risposte riuscite, una lettura all'apertura della chat.
     viewModelScope.launch { answeredOnOpen.value = runCatching { conversations.answeredCount() }.getOrDefault(0) }
     // R9: consegna eventuali card memoria rimaste nell'outbox all'apertura della chat, senza dover inviare domande.
@@ -1135,17 +1151,19 @@ class ChatViewModel @Inject constructor(
           }
         }
     }
-    // Il servizio fa avanzare la coda. La pagina visibile recupera la sua domanda non inviata
-    // e segue lo scorrimento solo alla partenza del proprio turno.
+    // Il servizio fa avanzare la coda: la pagina segue lo scorrimento solo alla partenza del proprio turno. Una domanda che non
+    // parte diventa una bolla, e qui ci sono il suo colpo e la sua frase per TalkBack.
     viewModelScope.launch {
-      var last = runtime.liveTrack.value.queuedStart
+      var last = runtime.liveTrack.value
       runtime.liveTrack.collect { track ->
-        if (chatVisible && runtime.appInForeground) recoverUnsent(track)
-        val started = track.queuedStart
-        if (started != null && started != last) {
-          last = started
-          _queuedStarts.value++
+        if (track.pageKey != last.pageKey) discardForgotten()
+        if (track.queuedStart != null && track.queuedStart != last.queuedStart) _queuedStarts.value++
+        val before = last.unsent.map { it.token }
+        if (track.page.isSame(last.page)) track.unsent.filter { it.ended !is AssistantState.Cancelled && it.token !in before }.forEach {
+          emitHaptic(FluidHapticEvent.Error)
+          announce.tryEmit(unsentLine(queued(it)))
         }
+        last = track
       }
     }
     // La conversazione attiva puo' cambiare senza passare da qui: il cassetto, un chip
@@ -1173,14 +1191,20 @@ class ChatViewModel @Inject constructor(
    * @return false se non e' partita ne' e' in coda (vuota, o Aria spenta con le chiavi): il
    *   composer allora tiene il testo.
    */
-  suspend fun send(text: String, sourceOverride: String? = null, onStarted: () -> Unit = {}): Boolean {
+  suspend fun send(text: String, sourceOverride: String? = null, suggestion: Boolean = false, onStarted: () -> Unit = {}): Boolean {
     // Una domanda nuova ferma il riprovo da solo della risposta di prima.
     retryClock.cancel()
     val epoch = textPreparationGeneration
-    val attachments = pendingAttachments.value
+    discardForgotten()
+    // Un suggerimento lascia nel campo tutti gli allegati ripresi con la X, anche se
+    // la persona ha riscritto la domanda o se il suggerimento ha le stesse parole.
+    val sending = if (suggestion) emptyList() else takenBack(text)
+    val staying = if (suggestion) taken else takenBack(field?.text) - sending.toSet()
+    val attachments = trayWithout(staying)
     val sendTarget = runtime.activeConversationId.value
     runtime.modelSelection.loaded.first { it }
     if (epoch != textPreparationGeneration || runtime.activeConversationId.value != sendTarget) return false
+    if (!stillInTray(attachments)) return false
     if (text.isBlank() && attachments.isEmpty()) return false
     if (state.value.blockedByConsent) {
       notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
@@ -1189,8 +1213,9 @@ class ChatViewModel @Inject constructor(
     val capturedConversation = runtime.activeConversationId.value
     val capturedPlugin = plugin.value
     val capturedTemporary = temporaryNext.value
-    val capturedDeep = deepNext.value
-    val capturedWebSearch = webSearchNext.value
+    // Anche le pillole: sono sue.
+    val capturedDeep = deepNext.value && staying.none { it.request.deep }
+    val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // R11: se il composer conserva ancora una bozza condivisa (es. voce avviata e annullata), la provenienza resta `share`.
     val capturedSource = if (sourceOverride == SOURCE_SHARE || draftSource == SOURCE_SHARE) SOURCE_SHARE else SOURCE_APP
     val policy = selectedPolicy(capturedConversation)
@@ -1200,16 +1225,16 @@ class ChatViewModel @Inject constructor(
       source = capturedSource, shareConfirmed = false, forceWebSearch = capturedWebSearch,
     )
     try { if (!SendAdmission(engine::preflight).admit(request) {
-        epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && capturedConversation == runtime.activeConversationId.value &&
+          stillInTray(attachments) && !state.value.blockedByConsent
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Impossibile leggere le immagini; bozza conservata."); return false }
-    if (!submitPrepared(request, epoch, onStarted)) return false
+    if (!submitPrepared(request, epoch, sending, onStarted)) return false
     emitHaptic(FluidHapticEvent.Confirm)
     // § 4.2 · Una domanda nuova ferma «Leggi». Il runtime ferma la risposta a voce della stessa chat.
     silenceReading("domanda")
-    pendingAttachments.value = pendingAttachments.value.filter { it !in attachments }
-    deepNext.value = false
+    if (capturedDeep) deepNext.value = false
     // C7: la pillola «Cerca sul web» sparisce all'invio (in coda la porta la domanda).
     if (capturedWebSearch) webSearchNext.value = false
     // Il testo condiviso e' partito (o e' in coda, con la sua provenienza nella richiesta): i turni dopo sono della persona.
@@ -1218,9 +1243,14 @@ class ChatViewModel @Inject constructor(
   }
 
   /** La chiave provvisoria del runtime basta per la fila. Solo il motore crea una chat, all'inizio del turno. */
-  private fun submitPrepared(request: AssistantRequest, epoch: Long, onStarted: () -> Unit): Boolean {
+  private fun submitPrepared(
+    request: AssistantRequest, epoch: Long, sending: List<QueuedRequest>, onStarted: () -> Unit,
+    tray: List<PendingAttachment> = request.attachments,
+  ): Boolean {
+    if (!stillInTray(tray)) return false
     val generation = runtime.requestGeneration
     if (epoch != textPreparationGeneration || !runtime.submitIfCurrent(request, generation, replaceBusy = false)) return false
+    leaveField(sent = sending, attachments = tray)
     if (runtime.liveTrack.value.queued.isEmpty()) onStarted()
     return true
   }
@@ -1234,7 +1264,7 @@ class ChatViewModel @Inject constructor(
    */
   fun onChatHidden(changingConfigurations: Boolean = false) {
     chatVisible = false
-    runtime.chatVisible = false
+    runtime.chatShown(this, false)
     textPreparationGeneration++
     voicePreparation.cancel()
     if (changingConfigurations) retryClock.hold() else retryClock.cancel()
@@ -1248,44 +1278,101 @@ class ChatViewModel @Inject constructor(
   fun onChatVisible() {
     chatVisible = true
     retryClock.resume()
-    runtime.chatVisible = true
-    val track = runtime.liveTrack.value
-    track.pageKey?.let { runtime.chatOpened(it) }
-    // In una coroutine: così il recupero della domanda dopo aspetta che questa sia nel campo, e l'ordine resta.
-    viewModelScope.launch { recoverUnsent(track) }
+    runtime.chatShown(this, true)
+    runtime.liveTrack.value.pageKey?.let { runtime.chatOpened(it) }
   }
 
-  private fun recoverUnsent(track: LiveTrack) {
-    val key = track.pageKey ?: return
-    if (!track.unsent && track.newChats.none { it.key == key && it.failed }) return
-    val draft = runtime.recoverUnsent(key) ?: return
-    draft.request.plugin?.let { plugin.value = it }
-    backToField(listOf(queued(draft)))
-    // In una chat con messaggi la bolla viva non c'è: perché la domanda non è partita lo dice l'avviso.
-    draft.failure?.takeIf { key > 0 }?.let {
-      notices.tryEmit("La domanda non è partita ed è tornata nel campo. " + AssistantTexts.failure(AriaFailures.classify(it), inChat = true))
+  /** Il campo della pagina ([ChatRoute]): la X ci scrive nello stesso passo in cui toglie la bolla. */
+  internal var field: ComposerState? = null
+    set(value) {
+      field = value
+      value?.beforeRewrite = { leaveField(rewriting = true) }
     }
+
+  private fun trayWithout(staying: List<QueuedRequest>) = pendingAttachments.value - staying.flatMap { it.request.attachments }.toSet()
+
+  /** Verifica prima del supporto visivo e di nuovo all'invio. Un ritaglio o una rimozione invalidano i vecchi byte. */
+  private fun stillInTray(files: List<PendingAttachment>) = pendingAttachments.value.containsAll(files)
+
+  /** Quelle che [text] contiene intere. Null: il campo non c'è ancora, e valgono tutte. */
+  private fun takenBack(text: String?) = taken.filter { text == null || "\n\n${it.request.question}\n\n" in "\n\n$text\n\n" }
+
+  /** La cancellazione dal cassetto può precedere il cambio di pagina. Controlla anche prima di ogni invio. */
+  private fun discardForgotten() {
+    val gone = taken.filter { runtime.takenBack(it.token) == null }
+    if (gone.isEmpty()) return
+    removeFromTray(gone)
+    taken -= gone.toSet()
   }
 
-  /** Toglie una domanda dalla coda e la rimette nel campo, per correggerla o per non mandarla. */
+  private fun removeFromTray(items: List<QueuedRequest>) {
+    pendingAttachments.value = trayWithout(items)
+    if (items.any { it.request.deep }) deepNext.value = false
+    if (items.any { it.request.forceWebSearch }) webSearchNext.value = false
+  }
+
+  /** «Riprova» su una domanda non partita: la stessa richiesta, com'era. */
+  fun retryUnsent(question: QueuedQuestion) {
+    if (state.value.blockedByConsent) {
+      notices.tryEmit("Aria è spenta: accendila nelle impostazioni.")
+      return
+    }
+    retryClock.cancel()
+    if (!runtime.retry(question.token)) return
+    emitHaptic(FluidHapticEvent.Confirm)
+    silenceReading("domanda")
+    if (runtime.liveTrack.value.queued.isEmpty()) _queuedStarts.value++
+  }
+
+  /** La X: la domanda in coda o non partita torna nel campo, per correggerla o per non mandarla, dopo quello che c'è scritto. */
   fun unqueue(question: QueuedQuestion) {
-    if (runtime.unqueue(question.token)) backToField(listOf(question))
-  }
-
-  private fun backToField(questions: List<QueuedQuestion>) {
-    // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
-    draftEdit = draftEdit ?: questions.firstNotNullOfOrNull { question ->
-      (question.request?.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(question.conversationId), it.replacing) }
+    val composer = field ?: return
+    if (pendingAttachments.value.size + question.attachments.size > MAX_ATTACHMENTS) {
+      notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio: togline qualcuno e riprova.")
+      return
     }
-    draft.value = (listOfNotNull(draft.value) + questions.map { it.text }).filter { it.isNotBlank() }.joinToString("\n\n").ifBlank { null }
-    pendingAttachments.value = (questions.flatMap { it.attachments } + pendingAttachments.value).take(MAX_ATTACHMENTS)
-    if (questions.any { it.deep }) deepNext.value = true
-    // C7: una domanda con la pillola «Cerca sul web» che torna nel campo la riporta.
-    if (questions.any { it.forceWebSearch }) webSearchNext.value = true
-    // C11: una domanda condivisa che torna nel campo resta condivisa.
-    if (questions.any { it.request?.source == SOURCE_SHARE }) draftSource = SOURCE_SHARE
+    val item = runtime.unqueue(question.token) ?: return
+    val request = item.request
+    taken += item
+    // Una modifica torna come modifica: le sue foto sono quelle della domanda di prima, e le ricopia il motore.
+    val edit = (request.anchor as? Anchor.Edit)?.let { ComposerState.Edit(checkNotNull(request.conversationId), it.replacing) }
+    composer.fill(request.question, request.source, edit)
+    fillTray(request)
   }
 
+  /** Quello che una domanda ripresa porta con sé oltre al testo. */
+  private fun fillTray(request: AssistantRequest) {
+    pendingAttachments.value = request.attachments + pendingAttachments.value
+    request.plugin?.let { plugin.value = it }
+    if (request.deep) deepNext.value = true
+    if (request.forceWebSearch) webSearchNext.value = true
+    // C11: una domanda condivisa che torna nel campo resta condivisa.
+    if (request.source == SOURCE_SHARE) draftSource = SOURCE_SHARE
+  }
+
+  /**
+   * Senza invio tornano bolle solo le domande ancora intere. All'invio escono le domande [sent] e le foto usate.
+   * Inviando una bozza corretta a mano si scioglie il legame con la vecchia domanda. Se fallisce di nuovo
+   * e si tocca la X, la stessa foto appartiene solo alla domanda nuova.
+   */
+  private fun leaveField(
+    sent: List<QueuedRequest>? = null, attachments: List<PendingAttachment> = emptyList(), rewriting: Boolean = false,
+  ) {
+    if (sent == null) {
+      val back = takenBack(field?.text)
+      // «Modifica» riscrive il testo ma lascia nel vassoio le foto della bozza corretta.
+      // Restano legate alla X anche se «Annulla» poi svuota il campo.
+      val kept = taken.filter { rewriting && it !in back && it.request.attachments.isNotEmpty() }
+      taken.filterNot { it in kept }.forEach { runtime.leftField(it.token, back = it in back) }
+      removeFromTray(back)
+      taken = kept
+    } else {
+      val leaving = taken.filter { item -> item in sent || item.request.attachments.any { it in attachments } }
+      leaving.forEach { runtime.leftField(it.token, back = false) }
+      taken -= leaving.toSet()
+      pendingAttachments.value -= attachments.toSet()
+    }
+  }
 
   /** PA-04: un «no» alla richiesta del microfono. La bozza resta; si dice dove consentirlo. */
   fun microphoneDenied() {
@@ -1299,21 +1386,26 @@ class ChatViewModel @Inject constructor(
     // F12.pampai.6b2, giro 1 di correzioni (nota 11 dell'interfaccia): il microfono e' una domanda nuova. «Ferma» torna
     // «Leggi» subito, col motivo giusto; prima la voce la fermava il runtime e il tasto restava «Ferma» per 1,5 s, poi `fine`.
     silenceReading("domanda")
-    val attached = pendingAttachments.value
+    // Solo Invio può usare le foto riprese con la X. La trascrizione è una domanda separata.
+    discardForgotten()
+    val attached = trayWithout(taken)
     val id = runtime.activeConversationId.value
     val policy = selectedPolicy(id)
     val epoch = composerEpoch.value
     // C11: la voce parla sopra una bozza condivisa (e i suoi allegati): la domanda a voce porta la stessa provenienza.
     val source = draftSource
+    fun stillOwned() = epoch == composerEpoch.value && id == runtime.activeConversationId.value &&
+      !runtime.isBusy && stillInTray(attached) && !state.value.blockedByConsent
     var admitted = false
     voicePreparation.start(preflight = {
-      try { runtime.preflight(AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)); admitted = true }
+      val request = AssistantRequest(id, "", AskMode.VOICE, attached, modelPolicy = policy, source = source)
+      try { admitted = SendAdmission(runtime::preflight).admit(request, ::stillOwned) }
       catch (e: kotlinx.coroutines.CancellationException) { throw e }
       catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata") }
-    }, stillOwned = { admitted && epoch == composerEpoch.value && id == runtime.activeConversationId.value && !runtime.isBusy }, listen = {
+    }, stillOwned = { admitted && stillOwned() }, listen = {
       // R11: azzera `draftSource` solo se il composer non trattiene testo condiviso; se resta testo nel campo, resta `share`.
       if (!hasComposerText && draftSource == source) draftSource = SOURCE_APP
-      pendingAttachments.value = pendingAttachments.value.filter { it !in attached }
+      leaveField(sent = emptyList(), attachments = attached)
       runtime.startListening(id, Surface.APP, attached, temporary = temporaryNext.value, modelPolicy = policy, source = source)
     })
   }
@@ -1518,8 +1610,6 @@ class ChatViewModel @Inject constructor(
   fun cancel() {
     val preparing = preparingVoice.value
     textPreparationGeneration++
-    val released = runtime.takeWaiting().map(::queued)
-    if (released.isNotEmpty()) backToField(released)
     voicePreparation.cancel()
     if (!preparing) runtime.cancel()
   }
@@ -1642,8 +1732,7 @@ class ChatViewModel @Inject constructor(
   /** Claim only the explicit destination. No submit, queue flush or voice action here. */
   fun acceptHandoff(token: String, target: Long?): Boolean {
     val value = dev.pampa.pampai.feature.assistant.session.DraftHandoffs.consume(token, target) ?: return false
-    // Cambiando chat [open] svuota il campo prima di aprire. Dopo non si tocca, e nemmeno se la chat è già questa: una sua
-    // domanda non partita può essere appena tornata lì.
+    // Cambiando chat [open] svuota il campo prima di aprire. Se la chat è già questa, quello che c'è scritto resta.
     if (target == null) newConversation() else open(target)
     pendingAttachments.value = pendingAttachments.value + value.attachments
     handoffDraft.value = value.text
@@ -1665,13 +1754,13 @@ class ChatViewModel @Inject constructor(
   // Salviamo la generazione insieme alla bozza per distinguerla anche dopo la morte del processo.
   internal val composerEpoch = MutableStateFlow(savedStateHandle.get<Long>(KEY_COMPOSER_EPOCH) ?: 0L)
   private fun clearComposer() {
+    leaveField()
     textPreparationGeneration++
     voicePreparation.cancel()
     composerEpoch.value++
     savedStateHandle[KEY_COMPOSER_EPOCH] = composerEpoch.value
     pendingAttachments.value = emptyList()
     draft.value = null
-    draftEdit = null
     handoffDraft.value = null
     handoffPolicy = null
     draftSource = SOURCE_APP
@@ -1744,13 +1833,9 @@ class ChatViewModel @Inject constructor(
       temporaryNext.value = false
       dropTemporary(keep)
     }
-    // Solo cambiando chat, e prima di aprire: il recupero di una domanda non partita rimette il suo plugin.
     if (switching) plugin.value = null
     runtime.selectConversation(conversationId)
-    if (conversationId < 0) {
-      recoverUnsent(runtime.liveTrack.value)
-      return
-    }
+    if (conversationId < 0) return
     val epoch = composerEpoch.value
     viewModelScope.launch {
       val chosen = conversations.conversation(conversationId)?.plugin
@@ -1869,6 +1954,10 @@ class ChatViewModel @Inject constructor(
   }
 
   override fun onCleared() {
+    runtime.chatShown(this, false)
+    leaveField()
+    // Riaperta PampAI prima che questa Activity finisse, la chat aperta e la temporanea sono già della nuova, anche se un dialogo la copre.
+    if (runtime.pageAlive(this, false)) return super.onCleared()
     // D4 = B: chiudendo la chat si azzera lo snapshot della memoria di quella conversazione.
     runtime.activeConversationId.value?.let(engine::closeConversation)
     // L'app chiusa per davvero (non un giro di schermo, non le impostazioni sopra la chat): la
@@ -1886,14 +1975,10 @@ class ChatViewModel @Inject constructor(
   }
 
   /**
-   * Un testo che deve finire nel campo: "Condividi con Aria", o una domanda tolta dalla coda. Lo
+   * Un testo che deve finire nel campo: "Condividi con Aria". Lo
    * consuma la chat, che lo aggiunge a quello che c'e' gia' scritto invece di sostituirlo.
    */
   val draft = MutableStateFlow<String?>(null)
-
-  /** La domanda che [draft] corregge, se torna da una modifica non partita. Il campo la prende insieme al testo. */
-  private var draftEdit: ComposerState.Edit? = null
-  internal fun takeDraftEdit(): ComposerState.Edit? = draftEdit.also { draftEdit = null }
 
   /**
    * Modifica e rinvia: una versione nuova della domanda, sorella di quella di prima, con un ramo
@@ -1926,10 +2011,14 @@ class ChatViewModel @Inject constructor(
       return false
     }
     val policy = runtime.modelSelection.state.value.selected(message.conversationId)
-    val capturedWebSearch = webSearchNext.value
+    discardForgotten()
+    val sending = takenBack(newText)
+    val staying = takenBack(field?.text) - sending.toSet()
+    val capturedWebSearch = webSearchNext.value && staying.none { it.request.forceWebSearch }
     // Le foto di prima le ricopia il motore: dal vassoio partono solo quelle nuove, e il limite vale per tutte insieme.
-    val tray = pendingAttachments.value
+    val tray = trayWithout(staying)
     val before = if (tray.isEmpty()) emptyList() else conversations.pendingAttachmentsOf(message.id)
+    if (!stillInTray(tray)) return false
     val added = tray.filter { new -> before.none { it.bytes.contentEquals(new.bytes) } }
     if (tray.isNotEmpty() && before.size + added.size > MAX_ATTACHMENTS) {
       notices.tryEmit("Al massimo $MAX_ATTACHMENTS allegati per messaggio, compresi quelli che la domanda ha già.")
@@ -1937,13 +2026,13 @@ class ChatViewModel @Inject constructor(
     }
     val request = AssistantRequest(message.conversationId, newText, AskMode.TEXT, added, anchor = Anchor.Edit(message.id), modelPolicy = policy, forceWebSearch = capturedWebSearch)
     try { if (!SendAdmission(engine::preflight).admit(request) {
-        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
+          stillInTray(tray) && !state.value.blockedByConsent
       }) return false }
     catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Bozza conservata"); return false }
-    if (!submitPrepared(request, epoch, onStarted)) return false
+    if (!submitPrepared(request, epoch, sending, onStarted, tray)) return false
     emitHaptic(FluidHapticEvent.Confirm)
-    pendingAttachments.value = pendingAttachments.value.filter { it !in tray }
     if (capturedWebSearch) webSearchNext.value = false
     silenceReading("domanda")
     return true
@@ -2001,7 +2090,8 @@ class ChatViewModel @Inject constructor(
     )
     try {
       SendAdmission(engine::preflight).dispatch(request, {
-        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value
+        epoch == textPreparationGeneration && message.conversationId == runtime.activeConversationId.value &&
+          generation == runtime.requestGeneration && !state.value.blockedByConsent
       }) { runtime.submitIfCurrent(request, generation) }
     } catch (e: kotlinx.coroutines.CancellationException) { throw e }
     catch (e: Exception) { notices.emit(e.message ?: "Immagini incompatibili") }
@@ -2047,18 +2137,24 @@ class ChatViewModel @Inject constructor(
     return true
   }
 
-  fun removeAttachment(index: Int) {
-    pendingAttachments.value = pendingAttachments.value.filterIndexed { i, _ -> i != index }
-  }
+  fun removeAttachment(index: Int) = changeAttachment(index, null)
 
   /**
    * F12.pampai.6c (P-06) · Il ritaglio [cropped] prende il posto dell'allegato in [index], nello stesso posto del vassoio;
    * gli altri restano. Un indice che non c'e' piu' (l'allegato e' stato tolto nel frattempo) non cambia niente.
    */
-  fun replaceAttachment(index: Int, cropped: PendingAttachment) {
+  fun replaceAttachment(index: Int, cropped: PendingAttachment) = changeAttachment(index, cropped)
+
+  private fun changeAttachment(index: Int, replacement: PendingAttachment?) {
     val now = pendingAttachments.value
-    if (index !in now.indices) return
-    pendingAttachments.value = now.mapIndexed { i, attachment -> if (i == index) cropped else attachment }
+    val old = now.getOrNull(index) ?: return
+    // Stesso nome e stessi byte possono appartenere a due domande. Conta l'oggetto entrato nel vassoio con la X.
+    val owner = taken.firstOrNull { item -> item.request.attachments.any { it === old } }
+    if (owner != null) {
+      val changed = runtime.changeHeldAttachment(owner.token, old, replacement) ?: return
+      taken = taken.map { if (it === owner) changed else it }
+    }
+    pendingAttachments.value = now.mapIndexedNotNull { i, attachment -> if (i == index) replacement else attachment }
   }
 
   private suspend fun load(uri: Uri): PendingAttachment? {
@@ -2101,6 +2197,7 @@ class ChatViewModel @Inject constructor(
     private const val SOURCE_APP = "app"
     private const val SOURCE_SHARE = "share"
     private const val KEY_DRAFT_SOURCE = "draft_source"
+    private const val KEY_TAKEN = "taken_back"
     private const val KEY_COMPOSER_EPOCH = "composer_epoch"
 
     /**

@@ -180,9 +180,18 @@ class UtilityChatsEngineTest {
       val deleted = h.conversations.deleteAbandonedUtilityChats(runtime.protectedConversationIds())
       assertEquals("solo quella davvero abbandonata sparisce", listOf(abandoned), deleted)
       assertNotNull("la chat utility in avvio resta intatta su disco", h.conversations.conversation(inFlight))
-      // Una volta annullato il lavoro in corso, non e' piu' protetta.
+      // Fermata, la domanda resta li' come bolla: la chat e' protetta, e ha la sua riga nel cassetto, finche' la bolla c'e'.
       runtime.cancelConversation(inFlight)
+      assertTrue(inFlight in runtime.protectedConversationIds())
+      assertEquals(NewChat(inFlight, "e spiegami la fotosintesi", failed = true), runtime.liveTrack.value.newChats.single())
+      runtime.selectConversation(inFlight)
+      val token = runtime.liveTrack.value.unsent.single().token
+      assertNotNull(runtime.unqueue(token))
+      runtime.selectConversation(null)
+      assertTrue("nel campo puo' ancora tornare bolla", inFlight in runtime.protectedConversationIds())
+      runtime.leftField(token, back = false)
       assertFalse(inFlight in runtime.protectedConversationIds())
+      assertTrue(runtime.liveTrack.value.newChats.isEmpty())
     } finally {
       runtime.scope.cancel()
     }

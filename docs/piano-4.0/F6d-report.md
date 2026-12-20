@@ -44,8 +44,8 @@ voci compaiono anche le domande di chat nuove in attesa di salvataggio o non inv
 - Il runtime protegge con lo stesso lock l'ammissione, il proprietario del turno, la coda e il passaggio dalla
   chiave provvisoria all'id Room. La chiave identifica la pagina nel cassetto e nelle recenti finché il
   motore salva il primo messaggio. Cambiare pagina lascia la coda dov'era. La X usa l'id dell'invio,
-  anche per due testi uguali. Ferma nella chat restituisce i testi ancora in coda al campo e annulla il lavoro
-  di quella chat. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
+  anche per due testi uguali. Ferma nella chat annulla il lavoro di quella chat, e i testi ancora
+  in coda restano lì come bolle. Il posto di un lavoro fermato rimane occupato fino alla chiusura del turno su disco.
 - Un solo `AssistantForegroundService`, con lavori figli sotto `SupervisorJob`. La notifica di avanzamento
   mostra solo Aria e il conteggio dei turni attivi. L'azione globale è esplicita («Ferma tutto»).
   L'ultimo startId decide la chiusura. Un errore di rete o 429 resta nel suo turno. Il raffreddamento della
@@ -830,3 +830,664 @@ Sono le 2.767 di prima più 6 nuove. `lintDebug` ha dato 0 errori, 42 avvisi e 1
 `verificaMetodiDexDebug` superati, con massimi di 11.529/20.000 e 28.949/60.000. In `src/main` 18 righe aggiunte e 9 tolte, in tre
 file. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati. Il nome di prova più lungo
 aggiunto misura 27 caratteri. Niente è stato visto su un dispositivo.
+
+## La domanda che spariva sul Tab S9
+
+Rilievo 1 di `revisioni/F6d-qa-tabs9-2.md`: una domanda non partita spariva, 3 volte su 3, e solo nella R8.
+
+> Questa sezione è del primo giro (`b3a7ebdb`). Il ritorno da solo nel campo e il cursore in fondo non ci sono più: vale
+> «La domanda non partita resta nella chat», più sotto. Restano la causa, `OnScreen`, `onCleared` e `ChatPageKeys`.
+
+**Causa.** Per un attimo possono esserci due `MainActivity` nello stesso processo. La nuova fa `onStart` e scrive «davanti», poi la
+vecchia fa `onStop` e scrive «dietro». Era un solo vero/falso, e restava falso fino al primo Home e ritorno. Il registro `events`
+del Tab lo mostra alle 14:04:30: `clear-task-all`, `on_start` della nuova alle .503, `on_stop` della vecchia alle .891.
+
+**R8 non c'entra.** Il suo bytecode è giusto e la debug perde la domanda allo stesso modo. Nel collaudo la debug aveva avuto una sola
+Activity.
+
+### Quando capita
+
+| Caso | Esito di prima | Come lo so |
+| --- | --- | --- |
+| Indietro e riapertura entro mezzo secondo, con PampAI aperta da un'altra app | persa | provato con `am start`. Per notifica, scorciatoia e condivisione è ragionato: Android chiude l'Activity allo stesso modo |
+| Indietro e riapertura con PampAI aperta dall'icona | a posto | provato sull'icona vera: Indietro la manda dietro e l'Activity resta una |
+| Un'altra app o un lanciatore che apre PampAI con `CLEAR_TASK` mentre è davanti | persa | provato |
+| Aggiornamento con PampAI davanti, e poi riapertura | dipende | sul Tab è successo. Sull'emulatore `install -r` seguito da una sola apertura non lo fa. Chi ha mandato il secondo avvio sul Tab non si sa |
+| Scheda tolta dalle recenti con una risposta in corso, e riapertura subito | non si sa | non provato: sull'emulatore il gesto non ha tolto la scheda |
+| Rotazione e cambio di tema | a posto | provato: Android ferma la vecchia prima di creare la nuova. `recreate()` fa la stessa strada (ragionato) |
+| Condivisione con PampAI davanti | a posto | provato: arriva in `onNewIntent` |
+
+PampAI non usa mai `CLEAR_TASK` e `singleTask` è rispettato: due Activity insieme sono un comportamento lecito di Android.
+
+### Correzione
+
+- **`OnScreen`** tiene chi è a schermo, uno per uno: chi si ferma toglie solo sé stesso. Lo usano `appInForeground`, `chatVisible` e
+  `PermissionGate.handlerAttached`, che avevano tutti lo stesso difetto. Così tornano giusti pallino, notifica di sistema, suono dopo
+  20 secondi, avviso nell'app e dialogo dei permessi. `TurnQueue` non legge nessuno di questi segni.
+- **L'Activity vecchia che finisce** non chiude più la chat aperta nella nuova, non cancella la sua temporanea e non fa nascere la riga «Vuoi
+  che ti avvisi». Gli avvisi «Aria ha risposto» li prende solo un'Activity ripresa.
+
+Con un ritocco dello stesso collaudo:
+
+- **Pagina vuota per 76 ms** quando parte la quarta. Non erano coda e bolla viva su due flussi: nei fotogrammi del Tab sparisce anche il
+  campo. La schermata non si disegna finché una lista nuova non è in fondo, e una chat nuova teneva la sua lista solo se prima dell'id si
+  era vista la bolla viva. La quarta esce dalla coda e finisce in Room fra due fotogrammi, quindi la lista si rifaceva. Ora decide la
+  pagina del runtime (`ChatPageKeys`).
+
+### Prove
+
+Sull'emulatore Android 17, a 1600 × 2560. «Persa» vuol dire né nel campo, né nella chat, né un avviso, con la notifica di sistema della chat aperta.
+
+| Copione `controllo` | debug prima | R8 prima | debug dopo | R8 dopo |
+| --- | --- | --- | --- | --- |
+| Appena aperta, mai Home (installazione pulita) | nel campo | nel campo | 2/2 | 10/10 |
+| Dopo `install -r` con l'app davanti, mai Home | nel campo | nel campo | 1/1 | 1/1 |
+| Dopo Home e ritorno | nel campo | nel campo | 2/2 | 10/10 |
+| Dopo `am start --activity-clear-task` | **persa** | **persa** | 2/2 | 10/10 |
+| Dopo Indietro e riapertura veloce | **persa** | **persa** | 2/2 | 10/10 |
+
+Le colonne «prima» sono di una prova per caso in una chat salvata, sugli APK `3cefa530`. Le colonne «dopo» sono metà chat salvate e metà chat
+nuove, tranne `install -r` (una salvata). Nei giri R8 «dopo» il registro `events` mostra 10 volte l'`onStop` della vecchia dopo l'`onStart` della nuova. Su Android 15 la sequenza
+del Tab con R8 era a posto anche prima. Una domanda fallita mentre PampAI si chiudeva ha lasciato il pallino, e aprendo la sua chat il testo era nel campo.
+
+Ho tolto le protezioni una alla volta o a gruppi, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| Un posto per ciascuno in `OnScreen` | `oldActivityRemovesOnlyItself`, `oldActivityStopsAfterNew` |
+| `onCleared` che si ferma se c'è una nuova Activity | `oldPageRemovesOnlyItself` |
+| `ChatPageKeys` | `queuedQuestionKeepsList`, `otherChatHasItsOwnList` |
+
+`otherChatHasItsOwnList` copre un difetto vicino che c'era già: aprendo un'altra chat durante una risposta appena partita, quella ereditava la lista
+della pagina di prima.
+
+**Pagina vuota: non vista sull'emulatore**, né con gli APK di prima (debug e R8) né con la debug corretta, un video ciascuno. La correzione poggia sui fotogrammi del Tab e sulla prova rossa. Da confermare sul Tab.
+
+### Verifica
+
+Lotto `pampai-6d-r8-finale` su `b3a7ebdb`, 17 dicembre 2026, sul PC, con `--rerun`. Dopo il lotto cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.684 | 0 | 0 | 0 |
+| feature-assistant | 118 | 920 | 0 | 0 | 0 |
+| app | 25 | 190 | 0 | 0 | 0 |
+| **Totale** | **332** | **2.794** | **0** | **0** | **0** |
+
+Il lotto finisce in errore solo per i lint di `core-assistant` (2) e `feature-assistant` (5): sono i 7 errori già noti, corretti su
+`fix/prova-ritaglio`, e nessuno sta nelle righe toccate qui. `:app:lintDebug` ha 0 errori. `assembleDebug`, `assembleProva` e la guardia dex delle due
+varianti sono passati (massimi 11.529/20.000 e 28.949/60.000). Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+### Restano
+
+- Riaperta da fuori con `CLEAR_TASK`, PampAI parte da una chat nuova e non da quella che era aperta, come dopo ogni chiusura.
+- Da guardare sul Tab S9: `controllo` dopo `am start --activity-clear-task`, e la quarta domanda fotogramma per fotogramma.
+
+## La domanda non partita resta nella chat
+
+Dopo la verifica 7 (`revisioni/F6d-verifica7-opus.md`). La domanda non partita usciva da sola da un posto sicuro ed entrava in uno che si
+svuota. Ora **resta nella sua chat come bolla finché non decide Alessio**, e nel campo non entra più niente da solo.
+
+### Cosa si vede
+
+- In fondo alla chat c'è la domanda, con sotto «Non è partita» e il motivo, il tasto **«Riprova»** e la **X**, che TalkBack legge «Riporta nel campo».
+- Dopo «Ferma» prima del salvataggio c'è «Fermata». Vale anche per le domande in coda, che prima tornavano nel campo.
+- Una modifica dice «La modifica non è partita». «Riprova» rimanda la modifica, la X la riapre. La domanda di prima resta com'era.
+- Più domande non partite: una bolla ciascuna, in ordine d'invio. Intanto si scrive e si manda la prossima.
+- Una chat mai salvata resta nel cassetto, e aprendola c'è la bolla. Le domande dopo la prima restano con lei: prima finivano in un'altra chat.
+- Se la chat non è davanti ci sono pallino, notifica o avviso breve, come prima. Se è davanti ci sono la bolla, il colpo e la frase di TalkBack.
+
+### Com'è fatto
+
+- La bolla la tiene `TurnQueue.unsent`, in memoria. Si toglie con «Riprova», con la X o cancellando la chat. Se Android rifiuta il servizio, resta.
+- **La X toglie la bolla e scrive nel campo in un passo solo**, dopo il testo che c'è già. Se gli allegati superano il limite non succede
+  niente, e un avviso lo dice. Prima quelli in più si perdevano.
+- **X mentre una richiesta da fuori cambia chat.** Il campo si svuota solo in `clearComposer()` e in `onCleared()`. Prima di svuotarlo tutti e due
+  guardano se una domanda ripresa con la X è ancora intera lì dentro: se c'è, torna bolla nella **sua** chat. Non serve un fotogramma in
+  mezzo, perché la X e lo svuotamento usano lo stesso campo sullo stesso filo. Se è stata mandata, cambiata o cancellata è una bozza come le altre.
+- **«Davanti» va da `onResume` a `onPause`**, prima andava da `onStart` a `onStop`. Quello che fallisce fra la pausa e l'arresto ora viene
+  detto (nota 4). Il dialogo dei permessi resta legato a `onStart` e `onStop`.
+- **Testo condiviso.** `draft` e la bozza passata dal pop-up si tolgono dal loro posto solo se contengono ancora il testo appena messo
+  (`compareAndSet`) e se il campo è ancora quello della pagina.
+- **Scrivere subito dopo «Invia»** (nota 6, 4 righe): nel campo resta solo quello scritto dopo.
+- **Il campo** (`AssistantComposer.kt`) è identico a `3cefa530`. Dopo la X il cursore sta all'inizio, come su `main`.
+- Coda, bolle e turno al lavoro si leggono insieme dalla stessa traccia: una domanda non si vede due volte e non manca per un fotogramma.
+- **Chat di soli comandi.** Il cassetto non le elenca, e una bolla rimasta lì era salva ma irraggiungibile. L'ha fatto notare
+  `inFlightUtilityChatProtectedFromCleanup`, caduta nella prima suite completa. Ora hanno la riga «Non inviata» finché la bolla c'è.
+
+Tolti: `recoverUnsent`, `paused`, `onActivityPaused/Resumed`, `LifecycleResumeEffect`, l'avviso «è tornata nel campo», `takeWaiting`, `takeBack`,
+`LiveTrack.starting`, il doppio giro di `refresh()`, lo spostamento delle domande successive in un'altra chat, `ComposerField`,
+`QueuedQuestion.asRequest` e i sei campi di `QueuedQuestion` rimasti senza lettori.
+
+### Righe
+
+In `src/main`, rispetto a `0b926d06`: **+270 −267**. Di codice sono **due in meno**, i commenti cinque in più. Nel conto ci sono le 41 righe
+nette della bolla nuova in `ChatMessages.kt`: senza, sarebbero 38 in meno. Non è «meno» come chiesto, è pari con una cosa in più a schermo.
+
+### Prove
+
+Le prove del critico, adattate al disegno nuovo, sul codice di prima (`0b926d06`) cadono in 6 su 7: `reentryFromOtherChat`, `reentryFromNewChat`,
+`reentryFromShare`, `failureWhileTyping`, `letterAndDeleteInOneFrame`, `typingRightAfterSend`. `reentryFromIcon` passava anche prima. Il testo
+condiviso perso non si riproduce in Robolectric: lo copre l'emulatore.
+
+Ho tolto le protezioni, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| La traccia vale sulla risposta viva rimasta indietro (due rami, uno alla volta) | `newQuestionIsAlwaysInOnePlace`, `savedQuestionIsAlwaysInOnePlace` |
+| La domanda mandata esce da quelle riprese con la X | `sentQuestionNeverComesBackTwice` |
+| La X rifiuta gli allegati oltre il limite | `crossRefusesTooManyPhotos` |
+| La domanda ripresa torna bolla quando il campo si svuota o l'Activity finisce | `takenBackSurvivesOutsideRequest`, `closingPagePutsQuestionBack` |
+| L'errore diventa bolla subito, non alla chiusura del turno | `failureMovesQuestionAtOnce` e le due `stopKeepsShownFailure…` |
+| «Ferma» lascia la bolla subito | le due `stopBeforeSave…`, `stopBeforeWriteNeverSavesToo`, `removeDuringPreflightRestoresQuestion` |
+| La bolla segue la chat quando prende l'id | `bubbleFollowsItsChat` |
+| Di una temporanea lasciata non resta niente | `temporaryBubbleEndsWithItsChat` |
+| «Davanti» finisce con la pausa | `pausedIsNoLongerInFront` e altre 7 di `LeavingAppTest` |
+| Alla ripresa si segna vista la pagina | `failureUnderDialogIsTold` |
+| Riga nel cassetto per le chat di soli comandi | `commandChatWithBubbleHasItsRow`, `commandChatFailureIsAnnounced` |
+
+**App vera**, emulatore Android 17, copione `controllo`. La domanda parte, si va alla Home, fallisce dietro e si rientra. «A posto» vuol dire: il
+segno c'è, il campo ha solo quello che deve avere, e nella sua chat la bolla ha motivo, «Riprova» e X.
+
+| Si rientra da | debug | R8 |
+| --- | --- | --- |
+| Icona | 5/5 | 5/5 |
+| «Nuova chat» | 5/5 | 5/5 |
+| «Condividi», col testo condiviso nel campo | 5/5 | 20/20 |
+| Avviso di un'altra chat | 5/5 | 5/5 |
+| `am start --activity-clear-task`, poi una domanda che non parte | 5/5 | 5/5 |
+
+Tre giri li ho rifatti, e il motivo era nel mio script:
+
+- «Nuova chat» in debug, quinta volta: Home è arrivato 2 secondi dopo il fallimento, quindi niente notifica, com'è giusto. Lo script prendeva da lì
+  l'id della chat e non l'ha aperta.
+- «Avviso» in debug: le bolle c'erano 5 volte su 5, ma lo script cercava la domanda dell'altra chat, scorsa in alto.
+- «Condividi» in R8, quarta volta su 5: lo strumento che legge lo schermo si è bloccato 17 secondi e la lettura era vuota. Non prova che il
+  testo ci fosse, quindi ho reso la lettura robusta e l'ho rifatto 20 volte.
+
+A mano, in R8: «Domani voglio uscire» già scritto e la X danno le due frasi, la prima intera. Aprendo subito un'altra chat da fuori, la bolla è di nuovo
+nella sua chat e il campo è vuoto. «Riprova» la manda e arriva la risposta. Il gesto dell'assistente dentro PampAI resta nella chat aperta, da
+dietro apre il pop-up.
+
+Catture della bolla, una fallita e una fermata, in debug e R8: telefono (1080 × 2400) e tablet (1600 × 2560, 340 dpi), chiaro e scuro, testo al 100 e al 200 %.
+Niente tagliato. L'albero di accessibilità ha domanda, motivo, «Riprova» e «Riporta nel campo» in quest'ordine: la voce di TalkBack non l'ho ascoltata.
+I rientri della debug sono su `4e6f74fe`: dopo cambiano solo 4 dp sotto la bolla.
+
+### Verifica
+
+Su `36f81e58`, 17 dicembre 2026, sul PC, con `--rerun`. Dopo cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.689 | 0 | 0 | 0 |
+| feature-assistant | 118 | 934 | 0 | 0 | 0 |
+| app | 25 | 191 | 0 | 0 | 0 |
+| **Totale** | **332** | **2.814** | **0** | **0** | **0** |
+
+La tabella mette insieme due lotti. Nel completo (`pampai-6d-bolla-finale3`) ne è caduta una su 2.814,
+`OpenRouterSttSettingsTest.sttChoicePersistsAcrossRecreation`: Windows ha trovato il suo file temporaneo «utilizzato da un altro processo». Ho rifatto
+l'intero modulo (`pampai-6d-interfaccia`), 934 su 934. Il completo di prima, su `4e6f74fe`, era 2.814 su 2.814.
+
+Lint: 0 errori in `app`, 2 in `core-assistant` e 5 in `feature-assistant`. Sono i 7 già noti, corretti su `fix/prova-ritaglio`. Guardia dex passata
+nelle due varianti, massimi 11.529/20.000 e 28.949/60.000. Schema Room, manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-36f81e58.apk` | 193.071.499 | `da2e2b0c54bce700e9291882ea2111c2ebbc72097ca88b7bb5c917c07a91f78a` |
+| `app-prova-36f81e58.apk` (R8) | 65.601.441 | `89c2d71e9e5184fdc099bbacae8e3613f0fc0c41bc2eb913ec126e65a2ab422c` |
+
+### Restano
+
+- **Le bolle stanno in memoria.** Se Android chiude il processo si perdono, come prima il testo nel campo. Per salvarle serve lo schema di Room.
+- Dopo la X il cursore sta all'inizio del testo, come deciso.
+- Riaperta da fuori con `CLEAR_TASK`, PampAI parte da una chat nuova. La bolla resta nella sua chat.
+- Di una chat temporanea, lasciata la pagina, non resta niente: nemmeno la bolla.
+- `ChatShareTest.shareSendsTheWholeChatReadOnly` è caduta una volta nella prima suite completa («una cartella sola», ne ha trovate due) ed è
+  passata nelle cinque esecuzioni dopo. Il secondo tocco arriva quando il primo file è già pronto. Né la prova né «Condividi» sono toccati qui.
+
+## Dopo la verifica 8
+
+Rilievi e note di `revisioni/F6d-verifica8-opus.md`. Il disegno della bolla resta com'è.
+
+### Cosa cambia
+
+- **Le domande riprese con la X le tiene il runtime** (`TurnQueue.held`), legate alla loro chat come le bolle. Prima le teneva solo la
+  schermata.
+  - **Rilievo 2.** Una chat cancellata, tutte cancellate, o una temporanea lasciata: le sue domande riprese se ne vanno con lei. Niente può
+    rimetterle come bolla.
+  - **Nota 4b.** Se la chat prende l'id, la domanda ripresa la segue, come le bolle e le domande in coda.
+  - La chat di una domanda ripresa è protetta dalla pulizia delle chat di soli comandi, finché la domanda è nel campo.
+- **Rilievo 1. Una strada sola per uscire dal campo** (`ChatViewModel.leaveField`):
+  - all'invio escono solo le domande riprese che il testo mandato contiene intere;
+  - un suggerimento non manda le loro foto, che restano nel vassoio;
+  - una domanda cambiata a mano porta con sé le sue foto;
+  - prima che «Modifica» riscriva il campo (`ComposerState.startEditing`), quello che veniva da una bolla torna bolla, foto comprese.
+
+  Ho cercato gli altri punti che toccano il campo:
+  - «Condividi», il pop-up e il suggerimento con Aria al lavoro aggiungono testo in fondo;
+  - un link incollato si aggiunge sulla stessa riga, e da lì la domanda conta come cambiata;
+  - il tasto che toglie la modifica svuota il campo solo se contiene ancora il messaggio di prima, che è già nella chat.
+- **Rilievo 3.** Una domanda a voce rifiutata da Android resta come bolla nella sua chat, nuova o salvata. Nel pop-up e con «Rigenera»
+  l'errore torna a vedersi com'era su `0b926d06`: `427eaea7` l'aveva nascosto anche lì.
+- **Nota 4a, fatta in un altro modo.** Le domande riprese si salvano insieme al campo (`SavedStateHandle`). Se Android distrugge
+  l'Activity, la domanda torna bolla; quando Android la ricrea, la riprende nel campo con le sue foto. Mentre l'Activity non c'è, la domanda è
+  al sicuro nella sua chat, anche se poi l'Activity non torna più. Saltare la bolla solo per l'Activity che tornerà avrebbe voluto sapere
+  «finisce davvero» proprio nel momento in cui `onCleared` arriva prima della pagina.
+- **Nota 4f.** La riga «Non inviata» ha lo stesso menu delle altre righe (pressione lunga, tasto «…», TalkBack) con solo «Elimina», e la
+  stessa conferma: «Eliminare la domanda?». Toglie solo la domanda che la riga mostra: se nella stessa chat ce n'è un'altra, la riga mostra
+  quella. Le righe in coda e le chat salvate restano come sono.
+- **Nota 4g.** `onCleared` guarda se c'è un'altra pagina della chat viva (`AssistantRuntime.pageAlive`), anche se un dialogo la copre.
+  La temporanea aperta lì non si cancella.
+- **Note 4c, 4d e 4e** restano come sono:
+  - con la X durante una modifica, la domanda si accoda al testo della modifica;
+  - dopo la X il cursore sta all'inizio;
+  - una bolla in una chat salvata non si vede dal cassetto.
+
+### Righe
+
+In `src/main`, rispetto a `4dfd87c3`: **+140 −49**, di codice **+60**. Rispetto a `0b926d06`, l'intera F6d: +385 −291.
+
+| Punto | Righe nette, circa |
+| --- | ---: |
+| Rilievo 1: invio, suggerimento con foto, «Modifica» | 22 |
+| Rilievo 2: le riprese nel runtime (con la 4b) | 20 |
+| Rilievo 3: la voce rifiutata | 2 |
+| Nota 4a | 6 |
+| Nota 4f: «Elimina» sulla riga, con la conferma condivisa | 22 |
+| Nota 4g | 4 |
+
+### Prove
+
+`TakenBackTest` raccoglie le prove del critico. Restano le sue sette rosse:
+- le due `crossThenDelete…`;
+- `crossThenSuggestionThenLeave`;
+- `crossThenEditLastMessage`;
+- le due `spokenRefused…`;
+- la 4b, ora `crossBeforeIdFollowsItsChat`.
+
+Aggiungo `suggestionLeavesPhotos`, `editReturnsPhotosToo`, `recreatedActivityHasItOnce`, `coveredNewPageKeepsItsTemporaryChat`. Nel runtime ci
+sono `forgottenChatTakesHeldQuestions`, `deletedRowTakesOneQuestion`, `refusedWithoutBubbleShowsError` e `temporaryHeldQuestionEndsToo`. Nella
+pagina c'è `unsentRowHasDelete`.
+
+Le prove del critico, sul codice di adesso, prima di cambiarle: 11 su 12 verdi. Restava `fuzzDelete`, seme 28: X, poi «elimina» sulla chat della
+domanda, poi «Nuova chat». Il gioco cercava ancora quella domanda, che adesso per scelta se ne va con la chat. Nella versione tenuta, cancellare
+una chat smette di seguire anche le sue domande riprese. In più ci sono quattro mosse: un suggerimento, «Modifica» col campo pieno, l'Activity
+ricreata da Android, «Elimina» su una riga. Sono 120 sequenze a semi fissi: 1001–1040 su una pagina, 5001–5040 con due Activity, 1–40 con le
+cancellazioni.
+
+Ho tolto le protezioni a gruppi, e le prove cadono:
+
+| Protezione tolta | Prove che cadono |
+| --- | --- |
+| Le foto restano col suggerimento; la ripresa dopo la ricreazione; `pageAlive`; la 4b; «Elimina» solo quella | `suggestionLeavesPhotos`, `recreatedActivityHasItOnce`, `coveredNewPageKeepsItsTemporaryChat`, `crossBeforeIdFollowsItsChat`, `deletedRowTakesOneQuestion`, i tre giochi |
+| Le foto tornano con la bolla; escono solo le domande mandate; la chat dimenticata se le porta via; la voce resta bolla | `editReturnsPhotosToo`, `crossThenSuggestionThenLeave`, `crossThenDelete…`, `forgottenChatTakesHeldQuestions`, `spokenRefused…`, `refusedWithoutBubbleShowsError`, i tre giochi |
+| «Modifica» rimette la bolla; la chat è protetta finché la domanda è nel campo | `crossThenEditLastMessage`, `editReturnsPhotosToo`, `inFlightUtilityChatProtectedFromCleanup`, i tre giochi |
+| La temporanea lasciata con la domanda nel campo | `temporaryHeldQuestionEndsToo`, aggiunta dopo: prima nessuna prova la vedeva da sola |
+
+**App vera**, R8 `45347653`, emulatore Android 17:
+
+| Caso della verifica 8 | Esito |
+| --- | --- |
+| 4 · X, poi «Elimina» la chat, poi «Nuova chat» | 3/3: niente riga, conferma «Eliminare la conversazione?» |
+| 5 · X, poi «Elimina tutto» | 3/3: cassetto vuoto |
+| 6 · X in una chat nuova, poi un suggerimento, poi «Nuova chat» | 3/3: il suggerimento parte, la domanda resta nel campo e poi torna bolla nella chat nata col suggerimento |
+| 7 · X, poi «Modifica», poi un'altra chat | 3/3: bolla subito, e ancora lì al ritorno |
+| 4f · «Elimina» su una riga «Non inviata» | 3/3: menu con solo «Elimina», conferma «Eliminare la domanda?», le chat salvate restano |
+| Rientri: icona, «Nuova chat», «Condividi», avviso di un'altra chat | 3/3 ciascuno |
+
+Due «avviso» li ho rifatti: la lettura dello schermo arrivava a metà del cambio di pagina, e la bolla era già nella sua chat. La nota 4a
+sull'emulatore non l'ho provata: lì le Opzioni sviluppatore sono spente e non le ho accese. `settings put global always_finish_activities`
+non basta, l'Activity non si distruggeva. La copre `recreatedActivityHasItOnce`.
+
+### Verifica
+
+Lotto `pampai-6d-otto-finale` su `45347653`, 17 dicembre 2026, con `--rerun`. Dopo cambia solo questo documento.
+
+| Modulo | XML | Prove | Fallite | Errori | Saltate |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| core-assistant | 189 | 1.693 | 0 | 0 | 0 |
+| feature-assistant | 119 | 949 | 0 | 0 | 0 |
+| app | 25 | 191 | 0 | 0 | 0 |
+| **Totale** | **333** | **2.833** | **0** | **0** | **0** |
+
+Lint: 0 errori in `app`, i soliti 2 in `core-assistant` e 5 in `feature-assistant`. Guardia dex passata nelle due varianti. Schema Room,
+manifest, permessi, `engine`, prompt e `strictToolExecution` non sono toccati.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-45347653.apk` | 193.079.311 | `9e2c6697f55aa2355b4923f854ef60d7810b00a895a6bda9df04f60335aec360` |
+| `app-prova-45347653.apk` (R8) | 65.601.443 | `bcb81316a999db757cb7261448038f68e345bcf27f6aabf5c85e1ded30a83e98` |
+
+### Restano
+
+- Se Android distrugge l'Activity e la scheda poi si chiude dalle recenti, il testo del campo si perde come ogni bozza: la domanda però è
+  rimasta bolla nella sua chat.
+
+## La notifica della domanda non partita
+
+`AssistantNotifications.showNotStarted`, chiamata quando Android non lascia partire il servizio.
+
+- **La domanda resta come bolla** (a voce, o rimandata con «Riprova»): «È rimasta nella chat: tocca Riprova quando vuoi.». Il tocco apre
+  quella chat, anche una nuova senza id: la chiave provvisoria la riconosce il runtime dello stesso processo, come per le altre notifiche.
+  La notifica ha il segno della chat, quindi se ne va quando la chat si apre, quando «Riprova» la fa partire e quando la riga si elimina.
+- **Pop-up, e domande che restano nel campo:** la frase di prima, e il tocco apre PampAI.
+- Il runtime sa se la domanda è rimasta guardando le bolle e le domande riprese (`TurnQueue.stays`). Per «Riprova» la bolla torna al suo
+  posto subito dopo il rifiuto, e in quel momento è fra le riprese.
+
+In `src/main` +15 −9. Prove: `notStartedPointsToItsBubble` (testo, chat aperta dal tocco, via con la chat; senza bolla la frase di prima),
+`refusedRetryKeepsTheBubble` (chat salvata e chat nuova), `retrySendsTheSameRequest` e `deletedRowTakesOneQuestion` (la notifica se ne va).
+Sul codice di prima non compilano, perché il parametro della chat non c'era. Così ho tolto le righe nuove a due gruppi: cadono
+`retrySendsTheSameRequest` e `refusedRetryKeepsTheBubble`, poi `deletedRowTakesOneQuestion` e `notStartedPointsToItsBubble`.
+
+Lotto `pampai-6d-notifica-finale` su `357cd79b`, con `--rerun`: core-assistant 1.694, feature-assistant 949, app 191, in tutto **2.834 su
+2.834**. Lint come prima (0 errori in `app`, i soliti 7 negli altri due), guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-357cd79b.apk` | 193.079.907 | `377658c3431d61f6e70772a2b666e23135f5f94a5262bfe8043e6496cf9725ef` |
+| `app-prova-357cd79b.apk` (R8) | 65.601.448 | `30771563c319708e7b5a041cc234304b674374bc63f742eae7d4b965145b4f52` |
+
+La notifica a schermo non l'ho vista sull'emulatore: il rifiuto di Android lì non si ottiene a comando.
+
+## Dopo la verifica 9
+
+Rilievi 1 e 2 di `revisioni/F6d-verifica9-opus.md`, e la nota 3c. Le altre note restano come sono.
+
+- **Pillole (rilievo 1).** «Cerca sul web» e «Pensa più a fondo» di una domanda ripresa con la X sono sue, come le foto.
+  - Se la domanda è ancora intera nel campo e parte un'altra cosa (un suggerimento), questa parte senza le sue pillole e non le spegne.
+  - Tornata bolla, per esempio prima di «Modifica», la domanda si porta via le sue pillole, ma **solo se è ancora intera nel campo**: la
+    modifica parte senza. Una domanda ripresa e poi corretta a mano è una bozza come le altre (verifica 10, nota 1).
+  - Le pillole accese a mano valgono come prima. Se però la domanda ripresa ha la stessa pillola, non si distingue chi l'ha accesa, e vale
+    come sua.
+- **Notifica (rilievo 2).** Ogni strada che toglie una bolla passa da `TurnQueue.unbubble`, che avvisa il runtime, e il runtime toglie la
+  notifica di quella chat. Sono «Riprova», la X, «Elimina», la chat cancellata, la temporanea lasciata e la pulizia. Non vale con due bolle
+  rifiutate nella stessa chat (la notifica è una per chat), né col segno provvisorio di una chat che poi prende il suo id (verifica 10).
+  - Ne viene la nota 3g: «Elimina» non apre più la chat per finta, quindi il pallino di una risposta resta.
+  - Il segno della notifica è quello della chat (nota 3h): togliendo una bolla se ne va anche l'avviso di una risposta della stessa chat.
+    Succede solo con una chat di soli comandi, perché le altre si aprono per toccare la bolla.
+- **Nota 3c.** Il testo ora dice «È rimasta nella chat: tocca Riprova quando vuoi. Se non la trovi, chiedimelo di nuovo.»: dopo la morte
+  del processo la bolla non c'è più, e la frase lo ammette senza logica nuova.
+
+In `src/main` +23 −16. In tutta la F6d, rispetto a `0b926d06`: +409 −302.
+
+**Prove.** Le prove del critico sono in `BubbleEdgesTest`, 9 su 11:
+- tolta `closedAppForgetsTemporaryBubble` (nota 3b), che resta com'è;
+- tolta `popupRefusedState`, che chiede il contrario di quello che si è voluto.
+
+Le altre quattro rosse sul codice di prima ora sono verdi: `suggestionLeavesPills`, `editAfterCrossLeavesPills`,
+`temporaryLeftTakesNotificationToo`, `deleteUnsentKeepsUnreadReply`. Il gioco del critico, 550 semi, passa tutto; l'ho fatto girare una volta
+senza tenerlo sul ramo. Ho tolto le protezioni a due gruppi, e le prove cadono:
+- primo gruppo: le pillole del suggerimento e la notifica di `unbubble` (`suggestionLeavesPills`, `temporaryLeftTakesNotificationToo`,
+  `retrySendsTheSameRequest`, `deletedRowTakesOneQuestion`);
+- secondo gruppo: le pillole di `leaveField` (`editAfterCrossLeavesPills`, `suggestionLeavesPills`).
+
+**Nota 3a, chiusa dopo** (`11f46e39`). La voce passa dalla stessa strada del suggerimento (`staying`, `trayWithout`). Se nel campo c'è una
+domanda ripresa, la domanda a voce parte senza le sue foto, che restano nel vassoio. `voiceAfterCrossLeavesPhoto` cade sul codice di
+prima e passa adesso.
+
+Lotto `pampai-6d-nove-finale` su `4c275499`, con `--rerun`: core-assistant 1.694, feature-assistant 957, app 191, in tutto **2.842 su
+2.842**. Lint come prima (0 errori in `app`, i soliti 7 negli altri due), guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-4c275499.apk` | 193.082.363 | `718c41534e5c46e2680907c7d0637f70c76190a05843a46b9a5d6e456891f55e` |
+| `app-prova-4c275499.apk` (R8) | 65.617.828 | `9d3ab488783aa9c3195a81eca75268cc52194d9a13dd8fe0cf2c699fa2813f14` |
+
+Lotto `pampai-6d-voce-finale` su `11f46e39`, con `--rerun` dei moduli toccati: feature-assistant **958 su 958**, app **191 su 191**. Lint come
+prima, guardia dex passata.
+
+| APK | Byte | SHA-256 |
+| --- | ---: | --- |
+| `app-debug-11f46e39.apk` | 193.082.627 | `07e0166ed515a9cc629f4adbeed705780e2cc295719d445a119dac93b2bc5b47` |
+| `app-prova-11f46e39.apk` (R8) | 65.617.819 | `96bd66ed4d18140d3a83f21c56091efef8326715608b6a3a5f04c6c97a1ecea6` |
+
+## Verifica 10 e decisioni
+
+`revisioni/F6d-verifica10-opus.md`: **SI UNISCE**, solo note (30 tentativi, 20 eseguiti; 550 + 600 semi casuali verdi). Decisioni
+dell'orchestratore, 18/12:
+- **Nota 1.** Una domanda ripresa con la X e poi corretta a mano è una bozza come le altre: foto e pillole vanno con la bozza, e «Modifica»
+  di un altro messaggio la sostituisce come succede su `main` a ogni bozza. Salvare le bozze è un lavoro a parte, già proposto ad Alessio.
+- **Note 2 e 3.** Restano come sono: chiedono due rifiuti di Android nella stessa chat, una chat di soli comandi o una gara di pochi
+  istanti.
+
+## Terzo collaudo del 18 dicembre e verifica del ritaglio
+
+Il [verbale del Tab S9](revisioni/F6d-qa-tabs9-3.md) chiude il difetto di riapertura di ieri in debug e in prova R8.
+Sul PC sono stati confrontati gli SHA-256 dei due APK di `11f46e39` e i 4.511 campioni di ciascuna traccia.
+La quarta domanda cambia stato fra due fotogrammi consecutivi a 40,673267 e 40,704200 secondi. Il massimo intervallo
+tra due fotogrammi della registrazione è 47,678 ms. Nei fotogrammi registrati il campo rimane visibile.
+
+La scheda del permesso si riferisce all'ultima risposta. In presenza di domande non partite viene prima delle loro
+bolle, come in `03-icona.png`. La riga delle chat salvate differisce dall'anteprima di una domanda priva di una chat
+salvata. Gli snapshot incompleti non bastano a stabilire che cosa annunci TalkBack. Da verificare separatamente.
+
+Il controllo del ritaglio `3cefa530..60e43b46` approva la gestione del file temporaneo e le correzioni di lint.
+Prima dell'unione resta da verificare un'interazione della .6d con il vassoio. Dopo la X un ritaglio cambia oggetto,
+ma l'esclusione per suggerimenti e voce si basa sugli oggetti della domanda ripresa. La prova sul tablet non include
+questo caso.
+
+## Riservatezza delle foto dopo la X · 18 dicembre 2026
+
+Base `f3c440791556a227f15cc55e20ca2ed5a6c53155` su `f12/6d-piu-chat`, allineata con avanzamento lineare. Engine R38
+`2f13ea06` in sola lettura.
+
+### Riproduzione
+
+`557ea464` aggiunge solo prove. Con la X il campo riprendeva una domanda non partita o in attesa. Il ritaglio
+sostituiva la foto nel vassoio, mentre `TurnQueue.held` aveva ancora l'originale. Quindi `trayWithout` escludeva
+l'oggetto sbagliato. La prova legge la richiesta che il servizio avrebbe preso dal runtime.
+
+Sul codice della base sono cadute **10 prove su 34**. In `TakenBackTest` sono nove.
+
+- Il ritaglio è partito con il suggerimento, con la voce, con «Modifica» di un altro messaggio e con un suggerimento
+  dopo l'eliminazione della chat. Con due X, una dalla bolla e una dalla coda, al file libero si è aggiunto un ritaglio.
+- Dopo due ritagli e il cambio di chat, e dopo la ricreazione dell'Activity, è tornata la foto sbagliata.
+  «Riprova» ha inviato anche l'originale tolto volontariamente.
+- Un ritaglio durante il controllo preliminare ha lasciato partire la richiesta con i byte precedenti.
+
+La decima, `EmptyPageTest.matchingSuggestionLeavesCropAndPillsInField`, tocca il suggerimento sulla pagina Compose
+con lo **stesso testo** della domanda ripresa. È partita la foto. Il solo confronto fra testi non distingue quel
+tocco da Invio nel campo.
+
+### Correzione
+
+- `c4ae5dde`. Ritaglio e rimozione aggiornano la richiesta nel runtime sotto lo stesso lucchetto della X.
+  Servono il gettone della domanda ancora nel campo e l'oggetto che occupava quel posto. Restano id, esito, ordine,
+  altre foto e opzioni. File distinti con nome e byte uguali restano distinti. Il campo usa la richiesta aggiornata
+  e salva solo i gettoni nel `SavedStateHandle`. Può togliere dal vassoio anche gli allegati che il runtime ha già
+  dimenticato cancellando la chat. La rimozione volontaria sostituisce per le foto il comportamento della nota 3c
+  della verifica 10. Per le pillole la decisione resta quella di prima.
+- La pagina segnala al ViewModel il tocco su un suggerimento della pagina vuota, un seguito o la domanda sul luogo.
+  Come la voce, questi invii lasciano nel campo foto e pillole della domanda ancora intera, anche a parità di testo.
+  Prima di consegnare la richiesta al runtime si controlla che gli allegati preparati siano ancora nel vassoio.
+- `802ee084`. Ho trovato un secondo passaggio da proteggere. Correggendo a mano la domanda, mandandola e
+  riprendendola dopo un altro errore, la stessa foto era ancora associata al primo gettone. Un altro ritaglio
+  partiva col suggerimento. Ora l'invio che usa la foto chiude il vecchio legame, anche per voce e modifica.
+- `5a8a139fc7e837adc17f1766cf021dc4516ffd98`. Con il caricamento del modello sospeso, togliere la foto bloccava
+  già l'invio finale, ma il motore riceveva ancora l'originale per il controllo preliminare. Ora la presenza nel
+  vassoio si verifica anche prima di quel controllo, che può coinvolgere il supporto visivo.
+
+**Resta la regola della verifica 10, nota 1.** Se la persona cambia il testo a mano e la domanda non è più intera,
+la bozza usa le sue foto e pillole come prima. Anche il tocco su un suggerimento può quindi mandarle.
+`manuallyChangedDraftKeepsCropAndPills` lo verifica. Se si cancella la chat, il campo scarta foto e pillole ancora
+legate ai gettoni cancellati, anche dopo una correzione del testo. «Modifica» di un altro messaggio rimette in bolla
+la domanda ancora intera con l'ultimo ritaglio. Il motore ricopia come prima gli allegati già salvati della modifica.
+
+### Prove sulla VM
+
+Ogni lotto ha usato `gradle-slots` nel worktree `/home/builder/pampai-f12-6d`, con `--rerun` per ciascun
+task di test, `--continue --no-daemon --no-watch-fs --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d`.
+Righe finali `FINE` e conteggi dagli XML, con il prefisso comune `pampai-6d-riservatezza-`.
+
+| Lotto | Codice | Esito | Durata |
+| --- | --- | --- | ---: |
+| `rosso` | `557ea464` | FAIL, 10 su 34 fallite | 418 s |
+| `verde` | `c4ae5dde` | PASS, stesse 34 su 34 | 152 s |
+| `secondax` | `c4ae5dde` con `cropAfterCorrectedResendBelongsToSecondCross` | FAIL, 1 su 1 fallita | 59 s |
+| `confine` | `802ee084` | PASS, 231 su 231 | 242 s |
+| `preflight` | `802ee084` con `removalBeforeModelLoadsSkipsPreflight` | FAIL, 1 su 1 fallita | 69 s |
+| `finale` | `5a8a139f` | PASS, 232 su 232 | 178 s |
+
+Gli 11 XML freschi dell'ultimo lotto contano **232 superate, 0 fallite, 0 errori, 0 saltate**. Tutti i posti sono
+stati rilasciati. In `core-assistant` sono `ParallelRuntimeTest` (93, compreso il cambio di id con il ritaglio e
+il rifiuto di modifiche tardive) e `StrictToolExecutionTest` (5). In `feature-assistant` sono `TakenBackTest` (26),
+`BubbleEdgesTest` (9), `EmptyPageTest` (72), `WebPillVmTest` (8), `ChatTurnsTest` (4), `VoicePreparationTest` (3),
+`FollowUpsUiTest` (7), `SendAdmissionTest` (1) e `TextAdmissionOwnershipTest` (4).
+`git diff --check` pulito rispetto a `f3c44079`.
+
+### Limiti
+
+- Prove JVM e Robolectric con Room di prova, byte inventati, motore o provider finti e trascrizione simulata. Nessun dispositivo,
+  servizio IA in rete, chiave o dato reale. La ricreazione riproduce il salvataggio, la chiusura del ViewModel e il ripristino
+  nello stesso processo. Dopo la morte del processo le bolle in memoria restano perse come prima.
+- Il controllo blocca l'uso dei vecchi byte prima di iniziare la preparazione e prima della consegna. Non può ritirare
+  una richiesta già partita verso il supporto visivo. La modifica riguarda gli allegati del vassoio e lascia invariata
+  la gestione del file temporaneo. Nessuna unione con `fix/prova-ritaglio`.
+- Solo il gruppo mirato, come concordato. Lotto completo, lint, APK e controllo dex dopo l'unione. Nessun difetto
+  dell'engine rilevato. Nessuna modifica a Room, permessi, prompt, piano o stato.
+
+## Foto della X e letture del supporto visivo · 18 dicembre 2026
+
+Worktree `/home/builder/pampai-f12-6d`, ramo `f12/6d-piu-chat`. Dopo il controllo degli esiti e il fetch ho
+avanzato da `0c91fb04` in due passi lineari, prima a `353c25401b48468329eb9ebec623e727b25a3d9f` (sole prove),
+poi a `a2ac0d2f95d0508592c07399ffab5e142a69fd38`. Engine R38 `2f13ea06` in sola lettura.
+
+### La foto ripresa con la X aspetta Invio
+
+La decisione di Alessio supera la nota 1 della verifica 10 per gli invii indipendenti. Anche quando si riscrive
+il testo, la voce e i suggerimenti lasciano nella bozza gli allegati della X. Le due prove
+`TakenBackTest.editedCropStaysWithDraftOn*` fallivano sulle foto partite con la voce (riga 428) e col suggerimento
+(riga 405). A `a2ac0d2f` sono passate entrambe senza modifiche, comprese le verifiche di testo, pillole, ritaglio
+e Invio.
+
+`0db56b0f` copre anche «Annulla» quando il testo della modifica è quello del messaggio e il campo si svuota.
+
+- Se la X riprende direttamente una modifica con lo stesso testo, la foto rimane protetta. Entrambe le prove
+  passavano già.
+- Se si corregge a mano una domanda ripresa, poi si apre «Modifica» su un altro messaggio e si annulla, il
+  ritaglio rimaneva nel vassoio ma perdeva il gettone. Due prove rosse hanno trovato sia il ritaglio sia il file
+  libero nell'invio indipendente.
+- `0ef34bb9` conserva il gettone finché gli allegati della bozza corretta restano nel campo riscritto. Le domande
+  ancora intere tornano in bolla come prima. In tutti e quattro i casi solo il file libero parte con la voce o il
+  suggerimento. Invio a campo vuoto consegna l'ultimo ritaglio una volta sola.
+
+### Supporto visivo durante la preparazione
+
+`797bcbe3` aggiunge `VisualAdmissionTest`. Ogni caso crea una selezione con cache vuota e una chat in Room senza
+foto nella cronologia. A e B sono byte diversi con lo stesso nome. Il ViewModel riceve il vassoio tramite
+`DraftHandoff`. Il motore finto inoltra il controllo al runtime vero. Il provider finto registra le immagini
+all'ingresso di ogni `complete` e, separatamente, al trasporto simulato. Una barriera trattiene la risposta su A
+finché la prova ha compiuto l'azione. Si leggono anche la richiesta pronta per il servizio e la fila in attesa.
+
+| Azione mentre A è in corso | Chiamate prima | Chiamate dopo | Consegna al servizio dopo | In attesa dopo |
+| --- | --- | --- | --- | --- |
+| Invio, tolgo B | A, B | A | nessuna | 0 |
+| Invio, sostituisco B con B2 | A, B | A | nessuna | 0 |
+| Modifica, sostituisco B con B2 | A, B | A | nessuna | 0 |
+| Voce, tolgo B | A, B | A | nessuna, nessun ascolto | 0 |
+| Cambio chat e torno, elimino la chat o fermo l'invio | A, B | A | nessuna | 0 |
+| Spengo Aria | A, B | A | nessuna | 0 |
+| Nessuna modifica | A, B | A, B | una con A e B | 0 |
+
+Prima della correzione la fila era vuota anche nei casi difettosi. A parte l'invio senza modifiche, solo spegnendo
+Aria si vedeva anche una consegna al servizio. Per gli altri casi la perdita di riservatezza avveniva prima.
+Con la correzione, rimozione e sostituzione lasciano il testo e rispettivamente A oppure A e B2 nel campo, senza
+riprovare da sole. «Modifica» conserva il riferimento al messaggio. A parità di bozza il nuovo controllo della richiesta
+consegnata riusa la cache.
+
+Due ulteriori sospensioni coprono i confini. Togliendo B durante la costruzione del secondo provider, solo A
+raggiunge `complete`. Togliendo B fra l'ingresso in `complete` di A e il suo trasporto, il provider vede A ma al
+trasporto non arriva nulla.
+
+### Correzione e verifiche dei costi
+
+- `6c3d50876851f01b44d19fdea3f5ff70cb7c4c58` limita il controllo alla coroutine della preparazione in
+  `SendAdmission`. Il ViewModel verifica generazione, chat, consenso e vassoio acquisito. «Modifica» considera
+  tutto il vassoio prima della deduplicazione con la storia. Anche la voce usa il controllo, prima di ascoltare.
+  «Rigenera» verifica la sua generazione senza usare le foto del campo.
+- `AssistantRuntime.preflight` e `preflightAssistantRequest` ricontrollano dopo le attese di avvio, bilancio e
+  cronologia. La cache controlla ogni immagine sotto il mutex. `ModelSelection` verifica di nuovo dopo la lettura
+  delle impostazioni e la costruzione del provider, e prima della chiamata. Rilegge l'abilitazione di Aria dalle
+  stesse impostazioni usate per ciascuna descrizione. Restano modello esplicito, vincolo sui gratuiti, audit e
+  conteggio. `ProviderTransportStart` di R38 verifica ogni tentativo prima di HTTP e conserva l'eventuale
+  osservatore del chiamante. Una bozza cambiata fa rifiutare l'invio senza svuotare il campo. Le altre cancellazioni
+  si propagano. La richiesta in coda non trattiene riferimenti al campo.
+- `fb0a243c3887a7b0af4b18837baba426e1992f9d` prova l'attesa sulla cache occupata da un'altra chat. La prima
+  lettura della bozza invalidata non parte. La chat concorrente finisce e la sua descrizione resta disponibile.
+  La prova sul trasporto di R38 revoca la bozza subito dopo la prenotazione in Room, con tetto di una richiesta.
+  Il server locale riceve zero chiamate e il registro segna `NOT_DISPATCHED`, zero richieste e zero token.
+  Una preparazione valida usa il posto e chiama l'osservatore ereditato una sola volta. La successiva si ferma
+  con `CAP_EXCEEDED`.
+
+### Esiti sulla VM
+
+Tutti i lotti sono passati da `gradle-slots` nel worktree sopra, prefisso `pampai-6d-visivo-`, con
+`--rerun` per ogni task di test e `--continue --no-daemon --no-watch-fs --max-workers=2 -Ppampai.buildRoot=/home/builder/pampai-build/f6d`.
+Durate dalle righe `FINE`, attesa esclusa.
+
+| Lotto | Codice | Esito | Durata |
+| --- | --- | --- | ---: |
+| `x-rosso` | `353c2540` | FAIL, 2 su 2 fallite | 72 s |
+| `x-verde` | `a2ac0d2f` | PASS, stesse 2 su 2 | 84 s |
+| `annulla-rosso` | `a2ac0d2f` con le prove di `0db56b0f` | FAIL, 2 su 4 fallite | 80 s |
+| `supporto-rosso` | prima versione del banco | FAIL, 11 su 11 per un errore del banco | 63 s |
+| `supporto-rosso2` | prove di `797bcbe3` sulla produzione di `a2ac0d2f` | FAIL, 10 su 11 fallite, passa l'invio invariato | 64 s |
+| `verde` | produzione di `6c3d5087` | PASS, 11 visive e 8 sulla X | 114 s |
+| `confine` | `fb0a243c` | PASS, 312 su 312 | 144 s |
+
+Nel primo `supporto-rosso` mancava la risposta simulata a `AiKeyStore.anyVerified`. Il runtime si fermava in
+costruzione con `MockKException`, prima di ogni chiamata. Ho aggiunto lo stato finto del servizio e ripetuto
+tutte le prove prima di cambiare la produzione.
+
+I 19 XML freschi di `confine` contano **312 superate, 0 fallite, 0 errori, 0 saltate**.
+
+- In `core-assistant` sono 156. `ParallelRuntimeTest` (93), `StrictToolExecutionTest` (5), `ModelSelectionTest`
+  (11), `RuntimeBudgetIntegrationTest` (17), `FreeOnlyTest` (18), `DynamicImagePolicyTest` (1),
+  `ImageProvenanceTest` (2) e `LockscreenPolicyTest` (9).
+- In `feature-assistant` sono 156. `TakenBackTest` (32), `VisualAdmissionTest` (11), `BubbleEdgesTest` (9),
+  `EmptyPageTest` (72), `WebPillVmTest` (8), `ChatTurnsTest` (4), `VoicePreparationTest` (3),
+  `FollowUpsUiTest` (7), `SendAdmissionTest` (1), `TextAdmissionOwnershipTest` (4) e `SessionAdmissionTest` (5).
+
+### Limiti e risorse
+
+- La richiesta per A già partita non si può ritirare. Restano le consuete regole della cache in memoria e del
+  cambio di chat. Nessun salvataggio nuovo delle bozze. I controlli della chat terminano prima che la richiesta
+  passi al runtime per l'esecuzione. Il pop-up continua a usare la sua ammissione.
+- Solo JVM e Robolectric con dati inventati, provider finti e server HTTP di prova su loopback per il bilancio.
+  Nessun dispositivo, servizio IA in rete, dato o chiave reale. Tutti i posti Gradle rilasciati. Nessun difetto
+  dell'engine rilevato. Nessuna modifica allo schema, al prompt, ai permessi, al piano o allo stato.
+- `git diff --check` pulito da `0c91fb04`. Nessuna unione con `fix/prova-ritaglio`. Lotto completo, lint, APK e
+  controllo dex restano per l'unione.
+
+## Unione del 18 dicembre
+
+Il controllo del ritaglio ha approvato la durata del file temporaneo. La [verifica 11](revisioni/F6d-verifica11-astra.md)
+ha approvato la prima correzione della X e individuato il rischio di leggere una foto già rimossa.
+La [verifica 12](revisioni/F6d-verifica12-astra.md) ha approvato anche la correzione del controllo visivo
+e il comportamento della bozza corretto secondo la decisione di Alessio.
+
+Sulla VM sono stati combinati `c0426cbf` e `60e43b46` nell'albero
+`f7534de85e55389485a04b2084164f2acf8163e7`. In locale, `03adcb23` ha integrato la .6d
+con i due verbali finali e `a9058c3a` ha integrato il ritaglio e le correzioni di lint.
+Il confronto Git tra l'albero collaudato e il risultato locale mostra solo differenze in
+`docs/piano-4.0`. L'engine è R38 `2f13ea06`.
+
+| Modulo | XML nuovi | Prove riuscite | Errori lint | Avvisi lint |
+|---|---:|---:|---:|---:|
+| core-assistant | 189 | 1.697 | 0 | 46 |
+| feature-assistant | 121 | 990 | 0 | 39 |
+| app | 25 | 191 | 0 | 42 |
+| Totale | 335 | 2.878 | 0 | 127 |
+
+Nessun test saltato o fallito. Inclusi `TakenBackTest` (32), `VisualAdmissionTest` (11),
+`CropOnlyTest` (4) e `StrictToolExecutionTest` (5). Entrambi i lotti Gradle hanno restituito
+`FINE PASS`, in 1.041 e 661 secondi. Passati anche `lintVitalProva` e i controlli dex.
+La variante debug pesa 193.547.424 byte e la prova R8 65.552.560. I massimi dei metodi
+PampAI sono 11.529 e 6.332 unità su 20.000. Prove e registri della VM si trovano in
+`/home/builder/pampai-build/f6d-integrazione-c0426cbf-60e43b46-0IUGQoqB/`.
+
+Il [collaudo del tablet](revisioni/F6d-qa-tabs9-3.md) riguarda `11f46e39`.
+Le modifiche successive alle foto sono state provate con dati simulati sulla VM.
+Gli APK della VM hanno firma di sviluppo. Nessun aggiornamento dell'app personale in questo passaggio.
+Una chiamata già partita per la prima foto non si può ritirare. Restano le tre note della verifica 12
+su conteggio degli annullamenti locali, spegnimento tardivo di Aria e opzioni di una seconda X.

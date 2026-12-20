@@ -120,11 +120,20 @@ class AssistRevocationCoordinator internal constructor(
     }
   }
 
+  /**
+   * R39: [ConsentNotSavedException] se la scelta non e' salvata. Una revoca prova comunque tutta la sua pulizia: se il
+   * permesso e' gia' cambiato e fallisce solo quella, lo dice [ConsentCleanupException]. Un errore della pulizia non
+   * prende mai il posto di quello della scelta.
+   */
   suspend fun changeAppConsent(pkg: String, state: AiAssistConsentState) = runDurable {
-    try {
-      host().setAppConsent(pkg, state)
-    } finally {
-      if (state != AiAssistConsentState.Allowed) retire(pkg)
+    val change = runCatching { host().setAppConsent(pkg, state).requireSaved() }
+    val cleanup = if (state == AiAssistConsentState.Allowed) emptyList() else listOfNotNull(
+      runCatching { historyStore.discardTimings(pkg) }.exceptionOrNull(),
+      runCatching { retire(pkg) }.exceptionOrNull(),
+    )
+    change.onFailure { e -> cleanup.forEach(e::addSuppressed) }.getOrThrow()
+    if (cleanup.isNotEmpty()) {
+      throw ConsentCleanupException(cleanup.first().also { first -> cleanup.drop(1).forEach(first::addSuppressed) })
     }
   }
 

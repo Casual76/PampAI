@@ -189,11 +189,14 @@ fun ChatRoute(
   LaunchedEffect(lifecycle, viewModel) {
     lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { viewModel.onChatVisible() }
   }
-  // Un testo da fuori ("Condividi con Aria", una domanda tolta dalla coda) si aggiunge al campo.
+  androidx.compose.runtime.SideEffect { viewModel.field = composer }
+  // Un testo da fuori ("Condividi con Aria") si aggiunge al campo. Si prende una volta sola, e solo se è ancora lui: intanto può
+  // esserne arrivato un altro, o la chat può essere cambiata e questo campo sta per sparire.
   LaunchedEffect(draft, composer) {
     val incoming = draft ?: return@LaunchedEffect
-    composer.fill(incoming, viewModel.currentDraftSource(), viewModel.takeDraftEdit())
-    viewModel.draft.value = null
+    if (composerEpoch == viewModel.composerEpoch.value && viewModel.draft.compareAndSet(incoming, null)) {
+      composer.fill(incoming, viewModel.currentDraftSource())
+    }
   }
   // R11: se la bozza e' stata ripristinata da ComposerState.Saver dopo morte del processo, riallinea il ViewModel.
   LaunchedEffect(composer.source) {
@@ -203,8 +206,7 @@ fun ChatRoute(
   LaunchedEffect(handoffDraft, composer) {
     val incoming = handoffDraft ?: return@LaunchedEffect
     // The handoff already advanced composerEpoch. Append if the user typed before this effect.
-    composer.fill(incoming)
-    viewModel.handoffDraft.value = null
+    if (composerEpoch == viewModel.composerEpoch.value && viewModel.handoffDraft.compareAndSet(incoming, null)) composer.fill(incoming)
   }
 
   // F12.pampai.6b1 (C10, DC-1, DC-1b) · L'aptica della risposta: gli eventi del ViewModel in primo piano e il tick per
@@ -222,11 +224,11 @@ fun ChatRoute(
 
   // Una lista per conversazione: si apre in fondo, e tornando dalle impostazioni resta dov'era.
   val scrollKeys = rememberFluidChatScrollKeys()
-  val scrollKey = scrollKeys.keyFor(state.conversation?.id, liveShown = state.live != null)
+  val scrollKey = remember(scrollKeys) { ChatPageKeys(scrollKeys) }.keyFor(state)
   val scroll = rememberFluidChatScroll(scrollKey)
   val listState = scroll.list
   // F12.pampai.6b3 (tappa 7, § 2.5, P-45 + P-67): seguito dell'engine (`FluidFollowBottom`) e registro `debug` (`ChatFollow`).
-  val emptyHome = state.conversation == null && state.live == null && state.messages.isEmpty() && state.queued.isEmpty()
+  val emptyHome = state.conversation == null && state.isBlank
   if (emptyHome) {
     // Il saluto apre la pagina. Il seguito del fondo comincia con la prima domanda.
     LaunchedEffect(scroll) { scroll.positioned = true }
@@ -253,7 +255,11 @@ fun ChatRoute(
   val screenLocked = rememberLocked()
   val alertsTurn = alertsPlace(alertsRow.takeUnless { screenLocked }, state, turns)
   val requestAlerts = rememberAlertsRequest { viewModel.answerAlerts(AlertsAnswer.Denied) }
-  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { viewModel.refreshAlerts() }
+  LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+    viewModel.refreshAlerts()
+    // Quello che è arrivato in pausa, con un dialogo sopra, adesso è sotto gli occhi.
+    viewModel.onChatVisible()
+  }
   // Se un invio fallisce o torna a riposo prima di scrivere in Room mentre `revealTurn` attende il turno, annulla l'attesa.
   LaunchedEffect(scrollKey, state.live, turns) {
     val live = state.live
@@ -444,7 +450,7 @@ fun ChatRoute(
         if (viewModel.state.value.anyBusy) currentComposer.fill(suggestion)
         else scope.launch {
           val key = turnKey(viewModel.state.value.messages.lastOrNull()?.id)
-          viewModel.send(suggestion, onStarted = { currentRevealTurn(key) })
+          viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(key) })
         }
       },
     )
@@ -690,13 +696,13 @@ fun ChatRoute(
             ChatBanner(banner.title, banner.message, banner.urgent, action = if (banner.update) "Cerca l'aggiornamento" else null, onAction = onOpenSettings)
           }
         }
-        if (state.messages.isEmpty() && state.live == null && state.queued.isEmpty()) {
+        if (state.isBlank) {
           item(key = "saluto") {
             ChatEmptyPage(viewModel, state, onAll = onOpenMenu, notice = alertsCard.takeIf { alertsTurn == ALERTS_EMPTY_PAGE }, onSuggestion = { suggestion ->
               // Con Aria al lavoro (anche per l'overlay) il suggerimento va nel campo: mandarlo
               // adesso vorrebbe dire metterlo in coda senza che lo si sia scelto davvero.
               if (viewModel.state.value.anyBusy) composer.fill(suggestion)
-              else scope.launch { viewModel.send(suggestion, onStarted = { currentRevealTurn(turnKey(null)) }) }
+              else scope.launch { viewModel.send(suggestion, suggestion = true, onStarted = { currentRevealTurn(turnKey(null)) }) }
             })
           }
         }
@@ -786,13 +792,14 @@ fun ChatRoute(
               style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
           }
         }
-        state.queued.forEachIndexed { index, question ->
+        (state.unsent + state.queued).sortedBy { it.token }.forEachIndexed { index, question ->
           item(key = "coda-${question.token}") {
-            val rising = remember(question) { rise.claimQueued(index) }
+            val rising = remember(question.token) { rise.claimQueued(state.queued.indexOf(question)) }
             Box(Modifier.padding(top = ChatTurnTopClearance).fieldRise(rising)) {
               QueuedBubble(
                 question,
                 onCancel = { viewModel.unqueue(question) },
+                onRetry = { viewModel.retryUnsent(question) },
                 conversationId = state.conversation?.id,
                 index = index,
               )

@@ -45,6 +45,7 @@ import dev.pampa.pampai.core.assistant.startup.usable
 import dev.pampa.pampai.core.assistant.variant.PampaiVariant
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 
@@ -147,7 +148,7 @@ class PampaiAssistHosting internal constructor(
       val provisional = transcriptionFactory != null && !dataUsable()
       graph?.let { if (!it.provisional || provisional) return@synchronized it }
       fun make(parts: TranscribeParts?) = Graph(build(
-        context, LazyExecutor(executor, history), history,
+        context, LazyExecutor(executor), history,
         ready = if (provisional) ({ ReadyState(false, "PampAI si sta avviando") }) else readiness::state,
         devBuild = variant.testBuild, files = files?.invoke(), texts = texts?.invoke(),
         dictation = dictation?.invoke(), results = parts?.registry, parts = listOfNotNull(
@@ -209,14 +210,10 @@ class PampaiAssistHosting internal constructor(
   /** L'esecutore vero alla prima domanda; il contratto si dichiara subito (l'ospite lo legge alla negoziazione). */
   private class LazyExecutor(
     private val real: dagger.Lazy<AssistExecutor>,
-    private val history: AssistHistoryStore,
   ) : AiAssistExecutor {
     override val untrustedContract: Int get() = AssistExecutor.CONTRACT
 
     override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
-      if (call.chat == null && call.history == null) {
-        history.markSessionStarted(call.requestId, call.caller.packageName)
-      }
       real.get().execute(call, sink)
     }
   }
@@ -268,14 +265,21 @@ class PampaiAssistHosting internal constructor(
       results: AiAssistResultRegistry? = null,
       parts: List<AiAssistHostPart> = emptyList(),
     ): AiAssistHost {
-      val trackedExecutor = if (history is AssistHistoryStore && executor !is LazyExecutor) {
+      val trackedExecutor = if (history is AssistHistoryStore) {
         object : AiAssistExecutor {
           override val untrustedContract: Int get() = executor.untrustedContract
           override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
             if (call.chat == null && call.history == null) {
               history.markSessionStarted(call.requestId, call.caller.packageName)
             }
-            executor.execute(call, sink)
+            // Anche prima della costruzione lazy. Un eventuale errore della misura non ripete mai execute.
+            val tracked = history.timings.start(call, sink)
+            try {
+              executor.execute(call, tracked)
+            } catch (e: CancellationException) {
+              if (tracked is TimedAssistSink) history.timings.cancel(tracked.timing)
+              throw e
+            }
           }
         }
       } else {

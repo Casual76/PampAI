@@ -25,6 +25,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
@@ -34,6 +35,9 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+
+/** Misura effimera disponibile solo assieme alla voce letta da Room. */
+data class AssistHistoryItem(val entry: AiAssistHistoryEntry, val timeout: AssistTimeout?)
 
 /**
  * F12.pampai.4a1/4a2 · Il registro «Dalle app» (`assist_history`, Room v9): l'ospite dell'engine ci consegna una voce
@@ -56,6 +60,7 @@ class AssistHistoryStore internal constructor(
    * ([delete], [deleteApp], [clear]) ne esce subito. Null: nessun indice (le prove di .4a).
    */
   private val search: () -> PampaiSearchEngine? = { null },
+  elapsedMillis: () -> Long = { System.nanoTime() / 1_000_000L },
 ) : AiAssistHistory {
   internal constructor(dao: () -> AssistHistoryDao, io: CoroutineDispatcher, log: (String) -> Unit) : this(dao, io, log, MAX_QUEUED)
 
@@ -68,6 +73,7 @@ class AssistHistoryStore internal constructor(
 
   @OptIn(ExperimentalCoroutinesApi::class)
   private val scope = CoroutineScope(SupervisorJob() + io.limitedParallelism(1))
+  internal val timings = AssistTimings(scope, elapsedMillis)
   private val queue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
   private val queued = AtomicInteger()
   private val lines = MutableStateFlow<List<String>>(emptyList())
@@ -119,6 +125,7 @@ class AssistHistoryStore internal constructor(
   internal fun beginForget(app: String) {
     revoking.compute(app) { _, cur -> (cur ?: AtomicInteger(0)).apply { incrementAndGet() } }
     nextGeneration(app)
+    discardTimings(app)
   }
 
   internal fun endForget(app: String, isAllowed: () -> Boolean) {
@@ -148,19 +155,23 @@ class AssistHistoryStore internal constructor(
   }
 
   override fun record(entry: AiAssistHistoryEntry) {
+    val timing = timings.finish(entry)
     val startedGen = takeSessionStartGen(entry.requestId)
     val seenGen = startedGen ?: generationOf(entry.app)
     val unstartedFailure = startedGen == null && entry.outcome != AiAssistHistoryEntry.OutcomeDone && entry.answer.isEmpty()
     beforeEnqueueHook?.invoke(entry)
     if (queued.incrementAndGet() > maxQueued) {
+      if (timing != null) timings.stored(timing, false)
       queued.decrementAndGet()
       note("assist_history: coda piena, voce non salvata")
       return
     }
     val accepted = queue.trySend {
+      var saved = false
       try {
         if (!shouldAcceptInFifo(entry.app, seenGen, unstartedFailure)) return@trySend
         dao().upsert(entry.toEntity())
+        saved = true
         indexed { indexAssistHistory(entry.requestId) }
       } catch (e: CancellationException) {
         throw e
@@ -169,9 +180,11 @@ class AssistHistoryStore internal constructor(
         note("assist_history: voce non salvata (${e::class.java.simpleName})")
       } finally {
         queued.decrementAndGet()
+        if (timing != null) timings.stored(timing, saved)
       }
     }
     if (accepted.isFailure) {
+      if (timing != null) timings.stored(timing, false)
       queued.decrementAndGet()
       note("assist_history: voce non salvata (fila chiusa)")
     }
@@ -214,6 +227,14 @@ class AssistHistoryStore internal constructor(
     emitAll(dao().observeAll().map { rows -> rows.map { it.toEntry() } })
   }
 
+  // Room può notificare prima del ritorno di upsert. Anche la pubblicazione, la revoca e la
+  // scadenza della misura aggiornano la pagina, senza una seconda lettura o scrittura in Room.
+  fun observeItems(): Flow<List<AssistHistoryItem>> = combine(observeAll(), timings.changes) { rows, _ ->
+    rows.map { AssistHistoryItem(it, timings.forEntry(it)) }
+  }
+
+  fun discardTimings(app: String) = timings.deleteApp(app)
+
   fun observeAppCounts(): Flow<List<AssistAppHistoryCount>> = flow {
     emitAll(dao().observeAppCounts())
   }
@@ -223,11 +244,13 @@ class AssistHistoryStore internal constructor(
   suspend fun byApp(app: String): List<AiAssistHistoryEntry> = inOrder { dao().listByApp(app).map { it.toEntry() } }
 
   suspend fun delete(requestId: String): Unit = inOrder {
+    timings.delete(requestId)
     dao().deleteById(requestId)
     indexed { removeAssistHistory(requestId) }
   }
 
   suspend fun deleteApp(app: String): Unit = inOrder {
+    discardTimings(app)
     dao().deleteByApp(app)
     advanceMinAccepted(app, generationOf(app))
     // F12.pampai.6a: «Togli la cronologia» / «Dimentica l'app» tolgono subito le voci anche dall'indice di ricerca.
@@ -235,6 +258,7 @@ class AssistHistoryStore internal constructor(
   }
 
   suspend fun clear(): Unit = inOrder {
+    timings.clear()
     dao().deleteAll()
     indexed { clearAssist() }
   }

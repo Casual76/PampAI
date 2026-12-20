@@ -15,15 +15,19 @@ import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.text.TextLayoutResult
@@ -36,6 +40,7 @@ import dev.antigravity.fluidengine.foundation.EngineSettings
 import dev.pampa.pampai.core.assistant.chat.EmptySuggestion
 import dev.pampa.pampai.core.assistant.chat.Greetings
 import dev.antigravity.fluidengine.ai.orchestrator.AskMode
+import dev.antigravity.fluidengine.ai.orchestrator.AssistantState
 import dev.antigravity.fluidengine.ai.orchestrator.questionOrNull
 import dev.pampa.pampai.core.assistant.db.Anchor
 import dev.pampa.pampai.core.assistant.tools.Surface
@@ -96,6 +101,12 @@ class EmptyPageTest {
   @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
   private val context: Context get() = ApplicationProvider.getApplicationContext()
+
+  /** L'Activity davanti nelle prove che ne hanno una sola. */
+  private val screen = Any()
+
+  /** La pagina montata da [savedPage]. */
+  private lateinit var page: ChatVmFixture
 
   /** Due chat salvate: la fissata, piu' vecchia, in cima alla lista (come `observeAll`), e la piu' recente sotto. */
   private val saved = MutableStateFlow(
@@ -297,9 +308,13 @@ class EmptyPageTest {
         assertTrue(vm.state.value.anyBusy)
         assertEquals(text, vm.state.value.queued.single().text)
         if (stop) vm.cancel() else rule.onNodeWithContentDescription("Togli dalla coda").performClick()
-      } else if (stop) vm.cancel() else vm.unqueue(QueuedQuestion(text, token = queued.token))
+      } else if (stop) vm.cancel() else {
+        vm.field = ComposerState()
+        vm.unqueue(QueuedQuestion(text, token = queued.token))
+      }
       assertTrue(runtime.liveTrack.value.queued.isEmpty())
-      assertEquals(text, vm.draft.value)
+      if (stop) assertEquals(text, runtime.liveTrack.value.unsent.single().request.question)
+      else assertEquals(text, vm.field?.text)
       assertNull(queued.request.conversationId)
       assertTrue(repo.observeConversations().first().isEmpty())
       assertNull(repo.latest())
@@ -334,7 +349,7 @@ class EmptyPageTest {
     fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
     val vm = fixture.vm
     if (newPage || full) vm.newConversation()
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     val showDrawer = androidx.compose.runtime.mutableStateOf(false)
     val history = HistoryViewModel(repo, runtime, fixture.engine)
     // Come in ChatScrollPageTest, avanziamo anche il looper mentre la Perla è animata.
@@ -446,7 +461,7 @@ class EmptyPageTest {
     }
   }
 
-  @Test fun savedFailureReturnsToField() = savedFailure(away = false)
+  @Test fun savedFailuresStayAsBubbles() = savedFailure(away = false)
   @Test fun savedFailureWaitsInItsChat() = savedFailure(away = true)
 
   /** La pagina vera di una chat con messaggi, con l'orologio fermo come in [sendOnPage]. */
@@ -457,8 +472,9 @@ class EmptyPageTest {
     runtime.selectConversation(id)
     val fixture = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true)
     fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = true)
+    page = fixture
     val vm = fixture.vm
-    runtime.appInForeground = true
+    runtime.appShown(screen, true)
     rule.mainClock.autoAdvance = false
     val tick: (Int) -> Unit = { frames ->
       repeat(frames) {
@@ -507,6 +523,7 @@ class EmptyPageTest {
     runtime.deliverResult(turn, dev.pampa.pampai.core.assistant.runtime.ExecutionResult(-1, turn.request.question, null, kind, false))
   }
 
+  @Suppress("INVISIBLE_REFERENCE")
   private fun savedFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
     // La pulizia dell'avvio toglie le chat ancora senza messaggi: prima deve finire.
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
@@ -534,15 +551,336 @@ class EmptyPageTest {
         rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
         tick(20)
       }
-      val expected = listOfNotNull("Bozza".takeUnless { away }, "Prima richiesta", "Seconda richiesta")
-      assertEquals(expected.joinToString("\n\n"), fieldText())
-      val notice = org.robolectric.shadows.ShadowToast.getTextOfLatestToast()
-      assertTrue(notice, "tornata nel campo" in notice && "Niente rete" in notice)
+      // Una bolla ciascuna, in ordine, con il motivo. Il campo non si tocca, e la risposta di prima nemmeno.
+      val draft = if (away) "" else "Bozza"
+      assertEquals(draft, fieldText())
+      assertEquals(listOf("Prima richiesta", "Seconda richiesta"), vm.state.value.unsent.map { it.text })
       assertEquals(listOf("Prima", "Fatto"), vm.state.value.messages.map { it.text })
+      assertNull(vm.state.value.live)
+      assertEquals(2, rule.onAllNodes(hasText("Non è partita. Niente rete", substring = true)).fetchSemanticsNodes().size)
+      assertEquals(2, rule.onAllNodes(hasText("Riprova") and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNodes().size)
+      assertTrue(runtime.replies.unread.value.isEmpty())
+      // La prima si riprova, e va in fondo. La seconda si riprende con la X, dopo quello che c'è scritto.
+      rule.onAllNodes(hasText("Riprova")).onFirst().performClick()
+      tick(10)
+      assertEquals(listOf("Seconda richiesta"), vm.state.value.unsent.map { it.text })
+      assertEquals("Prima richiesta", checkNotNull(runtime.takePendingRequest()).request.question)
+      rule.onNodeWithContentDescription("Riporta nel campo").performClick()
+      tick(10)
+      assertTrue(vm.state.value.unsent.isEmpty())
+      assertEquals(listOf(draft, "Seconda richiesta").filter { it.isNotEmpty() }.joinToString("\n\n"), fieldText())
     }
   }
 
-  @Test fun stopBeforeSaveFillsField() = stopOnPage(saving = false)
+  /** La X su tutte le bolle della pagina. */
+  private fun takeAll(vm: ChatViewModel, tick: (Int) -> Unit) {
+    while (vm.state.value.unsent.isNotEmpty()) {
+      vm.unqueue(vm.state.value.unsent.first())
+      tick(10)
+    }
+  }
+
+  @Test fun reentryFromIcon() = reentry("icona")
+  @Test fun reentryFromOtherChat() = reentry("avviso")
+  @Test fun reentryFromNewChat() = reentry("nuova")
+  @Test fun reentryFromShare() = reentry("condividi")
+
+  /** La domanda non parte con PampAI dietro. Si rientra da una porta qualsiasi, senza un fotogramma in mezzo: c'è ancora, e il testo condiviso pure. */
+  private fun reentry(door: String) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val other = savedChat(repo)
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      assertTrue(vm.send("Prima richiesta"))
+      tick(5)
+      vm.onChatHidden()
+      runtime.appShown(screen, false)
+      failPreflight(runtime)
+      tick(5)
+      runtime.appShown(screen, true)
+      vm.onChatVisible()
+      when (door) {
+        "avviso" -> vm.open(other)
+        "nuova" -> vm.newConversation()
+        "condividi" -> { vm.newConversation(); vm.draft.value = "Testo condiviso" }
+      }
+      tick(20)
+      if (door == "condividi") assertEquals("Testo condiviso", fieldText())
+      vm.open(id)
+      rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+      tick(20)
+      assertEquals("domanda a schermo", 1, rule.onAllNodes(hasText("Prima richiesta", substring = true)).fetchSemanticsNodes().size)
+    }
+  }
+
+  /** La domanda non parte mentre si scrive la prossima: la frase resta intera. */
+  @Test fun failureWhileTyping() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      assertTrue(vm.send("Prima richiesta"))
+      tick(5)
+      rule.onNode(hasSetTextAction()).performTextInput("Domani vo")
+      tick(5)
+      failPreflight(runtime)
+      tick(20)
+      rule.onNode(hasSetTextAction()).performTextInput("glio uscire")
+      tick(5)
+      assertTrue(fieldText(), fieldText().startsWith("Domani voglio uscire"))
+      assertEquals(1, rule.onAllNodes(hasText("Prima richiesta", substring = true)).fetchSemanticsNodes().size)
+    }
+  }
+
+  /** Una lettera scritta e cancellata fra due fotogrammi, con i comandi della tastiera: il testo resta quello di prima. */
+  @Test fun letterAndDeleteInOneFrame() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { _, tick ->
+      rule.onNode(hasSetTextAction()).performClick()
+      rule.onNode(hasSetTextAction()).performTextInput("ciao")
+      tick(5)
+      fun compose(view: android.view.View): android.view.View? = if (view.onCheckIsTextEditor()) view
+        else (view as? android.view.ViewGroup)?.let { group -> (0 until group.childCount).firstNotNullOfOrNull { compose(group.getChildAt(it)) } }
+      val keys = checkNotNull(checkNotNull(compose(rule.activity.window.decorView)).onCreateInputConnection(android.view.inputmethod.EditorInfo()))
+      keys.commitText("a", 1)
+      keys.deleteSurroundingText(1, 0)
+      tick(5)
+      assertEquals("ciao", fieldText())
+    }
+  }
+
+  /** Si ricomincia a scrivere mentre la domanda si prepara: parte quella mandata, e resta la frase nuova. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun typingRightAfterSend() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      val ready = kotlinx.coroutines.CompletableDeferred<Unit>()
+      io.mockk.coEvery { page.engine.preflight(any()) } coAnswers { ready.await() }
+      rule.onNode(hasSetTextAction()).performTextInput("Prima richiesta")
+      tick(5)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      tick(2)
+      rule.onNode(hasSetTextAction()).performTextInput("Domani voglio")
+      tick(2)
+      ready.complete(Unit)
+      rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
+      tick(10)
+      assertEquals("Domani voglio", fieldText())
+      assertEquals("Prima richiesta", runtime.takePendingRequest()?.request?.question)
+    }
+  }
+
+
+  /** Ripresa con la X e ancora intera nel campo: se una richiesta da fuori cambia chat, torna bolla nella sua. Anche senza un fotogramma in mezzo. */
+  @Test fun takenBackSurvivesOutsideRequest() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      fun back() = vm.state.value.unsent.map { it.text }
+      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg"))))
+      failPreflight(runtime)
+      tick(10)
+      for (frames in listOf(0, 10)) {
+        rule.onNode(hasSetTextAction()).performTextInput("Bozza")
+        tick(2)
+        vm.unqueue(vm.state.value.unsent.single())
+        tick(frames)
+        vm.newConversation()
+        vm.draft.value = "Testo condiviso"
+        tick(20)
+        assertEquals("Testo condiviso", fieldText())
+        assertTrue(back().isEmpty())
+        vm.open(id)
+        rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
+        tick(10)
+        assertEquals(listOf("Prima richiesta"), back())
+        assertEquals("uno.jpg", vm.state.value.unsent.single().attachments.single().name)
+        assertEquals("", fieldText())
+      }
+      // Cambiata, è una bozza come le altre: non ricompare.
+      vm.unqueue(vm.state.value.unsent.single())
+      tick(10)
+      rule.onNode(hasSetTextAction()).performTextInput(" corretta")
+      tick(5)
+      vm.newConversation()
+      vm.open(id)
+      tick(20)
+      assertTrue(back().isEmpty())
+    }
+  }
+
+  /** Tocco sul suggerimento e invio dal campo sono azioni diverse anche a parità di testo. */
+  @Suppress("INVISIBLE_REFERENCE")
+  @Test fun matchingSuggestionLeavesCropAndPillsInField() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    savedPage(runtime, repo, null) { vm, tick ->
+      val text = suggestions()[1]
+      runtime.submit(AssistantRequest(null, text, AskMode.TEXT, listOf(photo("prova.jpg", 1)), deep = true, forceWebSearch = true))
+      failPreflight(runtime)
+      tick(10)
+      vm.unqueue(vm.state.value.unsent.single())
+      val crop = photo("prova.jpg", 2)
+      vm.replaceAttachment(0, crop)
+      tick(20)
+      assertEquals(text, fieldText())
+      rule.onAllNodesWithTag(SUGGESTION_TAG, useUnmergedTree = true)[1].performClick()
+      tick(20)
+      val suggestion = checkNotNull(runtime.takePendingRequest()).request
+      assertEquals(text, suggestion.question)
+      assertTrue("il suggerimento omonimo ha preso la foto", suggestion.attachments.isEmpty())
+      assertTrue(!suggestion.deep && !suggestion.forceWebSearch)
+      assertEquals(listOf(crop), vm.state.value.attachments)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      tick(20)
+      val sent = runtime.liveTrack.value.queued.single().request
+      assertEquals(listOf(crop), sent.attachments)
+      assertTrue(sent.deep && sent.forceWebSearch)
+    }
+  }
+
+  /** Mandata, non è più da restituire, nemmeno se dopo si scrive la stessa cosa. */
+  @Test fun sentQuestionNeverComesBackTwice() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      runtime.submit(AssistantRequest(id, "Ciao", AskMode.TEXT))
+      failPreflight(runtime)
+      tick(10)
+      vm.unqueue(vm.state.value.unsent.single())
+      tick(10)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      rule.waitUntil(5_000) { tick(1); fieldText().isEmpty() }
+      rule.onNode(hasSetTextAction()).performTextInput("Ciao")
+      tick(5)
+      vm.newConversation()
+      tick(5)
+      vm.open(id)
+      tick(20)
+      assertTrue(vm.state.value.unsent.isEmpty())
+    }
+  }
+
+  /** Con troppe foto la X non toglie la bolla: niente si perde per strada. */
+  @Test fun crossRefusesTooManyPhotos() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, (1..3).map { photo("$it.jpg") }))
+      failPreflight(runtime)
+      val tray = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Altro", (4..6).map { photo("$it.jpg") }, null)
+      assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(tray), id))
+      tick(10)
+      vm.unqueue(vm.state.value.unsent.single())
+      tick(5)
+      assertEquals("Altro", fieldText())
+      assertEquals(3, vm.state.value.unsent.single().attachments.size)
+      repeat(2) { vm.removeAttachment(0) }
+      tick(2)
+      vm.unqueue(vm.state.value.unsent.single())
+      tick(5)
+      assertEquals("Altro\n\nPrima richiesta", fieldText())
+      assertEquals(4, vm.state.value.attachments.size)
+      assertTrue(vm.state.value.unsent.isEmpty())
+    }
+  }
+
+  @Test fun newQuestionIsAlwaysInOnePlace() = oneplace(saved = false)
+  @Test fun savedQuestionIsAlwaysInOnePlace() = oneplace(saved = true)
+
+  /**
+   * In coda, al lavoro, non partita, riprovata, fermata: in ogni stato della pagina la domanda c'è, e una volta sola. Le mosse
+   * arrivano da un altro filo, come dal motore, mentre la pagina si ricalcola per le impostazioni.
+   */
+  @Suppress("INVISIBLE_REFERENCE")
+  private fun oneplace(saved: Boolean) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = if (saved) savedChat(repo) else null
+    (101L..103L).forEach { runtime.submit(AssistantRequest(it, "altra", AskMode.TEXT)); runtime.takePendingRequest() }
+    runtime.selectConversation(id)
+    val fixture = ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true)
+    val vm = fixture.vm
+    val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+    val text = "Prima richiesta"
+    val seen = java.util.concurrent.CopyOnWriteArrayList<ChatUiState>()
+    val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { vm.state.collect { seen += it } }
+    runtime.submit(AssistantRequest(id, text, AskMode.TEXT))
+    while (vm.state.value.queued.isEmpty() || saved && vm.state.value.messages.isEmpty()) looper.idleFor(java.time.Duration.ofMillis(20))
+    suspend fun move(name: String, step: suspend () -> Unit) {
+      seen.clear()
+      val moving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+        // Il ricalcolo è già in fila sul filo della pagina quando la traccia cambia.
+        fixture.aiSettings.value = fixture.aiSettings.value.copy(enabled = !fixture.aiSettings.value.enabled)
+        step()
+      }
+      moving.join()
+      looper.idleFor(java.time.Duration.ofSeconds(1))
+      val places = seen.map { state ->
+        state.queued.count { it.text == text } + state.unsent.count { it.text == text } + (if (state.live?.questionOrNull() == text) 1 else 0)
+      }
+      assertTrue(name, places.isNotEmpty())
+      assertEquals("$name, stati $places", setOf(1), places.toSet())
+    }
+    repeat(30) { round ->
+      if (round == 0) move("parte") { runtime.cancelConversation(101) }
+      else {
+        val token = runtime.liveTrack.value.unsent.single().token
+        move("riprova $round") { assertTrue(runtime.retry(token)) }
+      }
+      if (round % 2 == 0) move("fallisce $round") { failPreflight(runtime) } else move("si ferma $round") { runtime.cancel() }
+    }
+    watching.cancel()
+  }
+
+  @Test fun quickFailureShowsItsBubble() = bubbleInSight(frames = 0)
+  @Test fun slowFailureShowsItsBubble() = bubbleInSight(frames = 20)
+
+  /** In una chat lunga la bolla è sotto gli occhi, anche se la domanda fallisce prima che la pagina l'abbia vista al lavoro. */
+  private fun bubbleInSight(frames: Int) = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = repo.createConversation("Lunga", 1)
+    val previous = repo.startTurn(id, Anchor.Continue, "Prima", AskMode.TEXT, emptyList(), 2)
+    repo.complete(previous.assistantId, (1..60).joinToString("\n\n") { "Paragrafo $it di una risposta lunga." }, emptyList())
+    savedPage(runtime, repo, id) { _, tick ->
+      rule.onNode(hasSetTextAction()).performTextInput("Prima richiesta")
+      tick(5)
+      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      var waited = 0
+      while (runtime.liveTrack.value.token == null && waited++ < 200) org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+      tick(frames)
+      failPreflight(runtime)
+      tick(60)
+      val retry = rule.onNode(hasText("Riprova") and androidx.compose.ui.test.hasClickAction()).fetchSemanticsNode().boundsInRoot
+      val field = rule.onNode(hasSetTextAction()).fetchSemanticsNode().boundsInRoot
+      assertTrue("bolla $retry, campo $field", retry.height > 0f && retry.bottom <= field.top)
+    }
+  }
+
+  /** Dal turno alla bolla la domanda di una chat nuova non sparisce e non si vede due volte, e la pagina iniziale non torna. */
+  @Test fun newChatFailureNeverBlinks() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    savedPage(runtime, repo, null) { vm, tick ->
+      val text = "Prima richiesta"
+      for (stopped in listOf(false, true)) {
+        if (stopped) vm.retryUnsent(vm.state.value.unsent.single()) else assertTrue(vm.send(text))
+        tick(10)
+        val seen = java.util.concurrent.CopyOnWriteArrayList<ChatUiState>()
+        val watching = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined).launch { vm.state.collect { seen += it } }
+        // Come dal motore, fuori dal filo della pagina.
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { if (stopped) runtime.cancel() else failPreflight(runtime) }
+        tick(20)
+        watching.cancel()
+        assertEquals("$stopped", 0, seen.count { it.isBlank })
+        assertEquals("$stopped", 0, seen.count { it.unsent.isNotEmpty() && it.live != null })
+        rule.onNodeWithTag(EMPTY_GREETING_TAG, useUnmergedTree = true).assertDoesNotExist()
+        rule.onNodeWithText(text).assertExists()
+        rule.onNodeWithText(if (stopped) "Fermata." else "Non è partita.", substring = true).assertExists()
+      }
+      assertEquals(listOf(text), repo.chatRows(runtime).first().pending.map { it.title })
+    }
+  }
+
+  @Test fun stopBeforeSaveLeavesBubble() = stopOnPage(saving = false)
   @Test fun stopWhileSavingLeavesFieldEmpty() = stopOnPage(saving = true)
 
   @Suppress("INVISIBLE_REFERENCE")
@@ -569,8 +907,9 @@ class EmptyPageTest {
       assertTrue(job.isCancelled)
       if (saving) {
         rule.waitUntil(5_000) { tick(1); vm.state.value.messages.any { it.text == text } }
-        assertEquals("", fieldText())
-      } else assertEquals(text, fieldText())
+      }
+      assertEquals("", fieldText())
+      assertEquals(listOf(text).takeUnless { saving }.orEmpty(), vm.state.value.unsent.map { it.text })
       assertEquals(if (saving) 1 else 0, repo.observeConversations().first().size)
     }
   }
@@ -578,10 +917,14 @@ class EmptyPageTest {
   @Test fun editStoppedBeforeSaveStaysEdit() = returnedEdit("prima")
   @Test fun editStoppedWhileThinkingStaysEdit() = returnedEdit("pensa")
   @Test fun failedEditStaysEdit() = returnedEdit("fallita")
+  @Test fun retriedEditStaysEdit() = returnedEdit("fallita", retry = true)
 
-  /** Una modifica che non arriva in fondo torna nel campo come modifica: rimandata, è ancora una versione con la sua foto. */
+  /**
+   * Una modifica che non arriva in fondo resta una bolla che lo dice, e la domanda originale non cambia. «Riprova» la rimanda, e
+   * la X riapre la modifica: in tutti e due i casi è ancora una versione, con la sua foto.
+   */
   @Suppress("INVISIBLE_REFERENCE")
-  private fun returnedEdit(moment: String) = withRuntime { runtime, repo, db ->
+  private fun returnedEdit(moment: String, retry: Boolean = false) = withRuntime { runtime, repo, db ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val photo = PendingAttachment(AttachmentKind.IMAGE, "image/jpeg", "prova.jpg", byteArrayOf(1, 2))
     val id = savedChat(repo, listOf(photo))
@@ -607,10 +950,16 @@ class EmptyPageTest {
       }
       rule.waitUntil(5_000) { tick(1); vm.state.value.messages.map { it.text } == listOf("Prima", "Fatto") }
       tick(20)
-      assertEquals("Prima corretta", fieldText())
-      rule.onNodeWithText("Modifico il messaggio").assertExists()
+      assertEquals("", fieldText())
+      rule.onNodeWithText(if (moment == "fallita") "La modifica non è partita." else "Modifica fermata.", substring = true).assertExists()
       thinking = null
-      rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      if (retry) rule.onNode(hasText("Riprova") and androidx.compose.ui.test.hasClickAction()).performClick() else {
+        rule.onNodeWithContentDescription("Riporta nel campo").performClick()
+        tick(10)
+        assertEquals("Prima corretta", fieldText())
+        rule.onNodeWithText("Modifico il messaggio").assertExists()
+        rule.onNodeWithTag("aria-final-action", useUnmergedTree = true).performClick()
+      }
       rule.waitUntil(5_000) { tick(1); vm.state.value.live != null }
       val serving = serve()
       rule.waitUntil(10_000) { tick(1); serving.isCompleted }
@@ -647,6 +996,7 @@ class EmptyPageTest {
         if (thinking != null) vm.cancel()
         rule.waitUntil(10_000) { tick(1); serving.isCompleted }
         tick(20)
+        takeAll(vm, tick)
       }
       assertTrue(vm.editAndResend(vm.state.value.messages.first(), "Prima corretta"))
       if (!handoff) runtime.submit(AssistantRequest(id, "Cosa c'è qui?", AskMode.TEXT, listOf(added)))
@@ -696,68 +1046,121 @@ class EmptyPageTest {
     }
   }
 
-  /** Due domande fallite con PampAI dietro tornano nell'ordine in cui sono state scritte. */
-  @Test fun unsentReturnInWrittenOrder() = withRuntime { runtime, repo, _ ->
+  /**
+   * Due Activity insieme, nell'ordine di Android: la nuova è davanti, e solo dopo la vecchia si ferma e finisce. Se ne va da
+   * sola: la domanda resta nella chat che si vede, senza pallino, e la chat aperta resta com'è.
+   */
+  @Test fun oldPageRemovesOnlyItself() = withRuntime { runtime, repo, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
     savedPage(runtime, repo, id) { vm, tick ->
-      listOf("Prima richiesta", "Seconda richiesta").forEach { runtime.submit(AssistantRequest(id, it, AskMode.TEXT)) }
-      vm.onChatHidden()
-      runtime.appInForeground = false
-      repeat(2) { failPreflight(runtime) }
-      tick(5)
-      assertEquals("", fieldText())
-      runtime.appInForeground = true
-      vm.onChatVisible()
+      old.close()
+      assertTrue(runtime.appInForeground && runtime.chatVisible)
+      verify(exactly = 0) { old.fixture.engine.closeConversation(any()) }
+      assertTrue(vm.send("Prima richiesta"))
+      tick(10)
+      failPreflight(runtime)
       tick(20)
-      assertEquals("Prima richiesta\n\nSeconda richiesta", fieldText())
+      rule.onNodeWithText("Prima richiesta").assertExists()
+      assertTrue(runtime.replies.unread.value.isEmpty())
     }
   }
 
-  @Test fun handoffKeepsUnsentQuestion() = handoffAfterFailure(away = true)
-  @Test fun handoffKeepsReturnedQuestion() = handoffAfterFailure(away = false)
+  @Test fun failureAfterPauseIsTold() = failurePaused(stopped = true)
+  @Test fun failureUnderDialogIsTold() = failurePaused(stopped = false)
 
-  /**
-   * «Continua in PampAI» verso una chat con una domanda non partita: nel campo ci sono tutte e due, con le loro foto. Con
-   * la chat già aperta la domanda è tornata nel campo un attimo prima, quando l'app è tornata davanti.
-   */
-  private fun handoffAfterFailure(away: Boolean) = withRuntime { runtime, repo, _ ->
+  /** La domanda fallisce con l'Activity in pausa, che poi si ferma o no: ha il suo pallino, e al ritorno se ne va. */
+  private fun failurePaused(stopped: Boolean) = withRuntime { runtime, repo, _ ->
     runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
     val id = savedChat(repo)
     savedPage(runtime, repo, id) { vm, tick ->
-      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), plugin = "PRODUTTIVITA",
-        forceWebSearch = true))
-      if (away) vm.newConversation()
+      assertTrue(vm.send("Prima richiesta"))
+      tick(5)
+      val scenario = rule.activityRule.scenario
+      scenario.moveToState(androidx.lifecycle.Lifecycle.State.STARTED)
+      runtime.appShown(screen, false)
+      failPreflight(runtime)
+      assertEquals(setOf(id), runtime.replies.unread.value)
+      if (stopped) scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+      tick(5)
+      scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+      runtime.appShown(screen, true)
+      tick(10)
+      assertTrue(runtime.replies.unread.value.isEmpty())
+      rule.onNodeWithText("Prima richiesta").assertExists()
+    }
+  }
+
+  /** Ripresa con la X nella vecchia Activity, che poi si chiude: la nuova la ritrova nella sua chat. */
+  @Test fun closingPagePutsQuestionBack() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
+    runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT))
+    failPreflight(runtime)
+    old.fixture.vm.field = ComposerState()
+    old.fixture.vm.unqueue(QueuedQuestion("Prima richiesta", token = runtime.liveTrack.value.unsent.single().token))
+    assertEquals("Prima richiesta", old.fixture.vm.field?.text)
+    savedPage(runtime, repo, id) { _, tick ->
+      old.close()
+      tick(20)
+      rule.onNodeWithText("Prima richiesta").assertExists()
+      assertEquals("", fieldText())
+    }
+  }
+
+  /** Chiusa l'ultima Activity, la chat aperta si chiude davvero. */
+  @Test fun lastPageClosesItsChat() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    val old = oldPage(runtime, repo, id)
+    old.close()
+    verify(exactly = 1) { old.fixture.engine.closeConversation(id) }
+  }
+
+  private inner class OldPage(private val runtime: AssistantRuntime, val fixture: ChatVmFixture) {
+    private val activity = Any()
+    init {
+      runtime.appShown(activity, true)
+      fixture.vm.onChatVisible()
+    }
+
+    /** `onPause`, `onStop`, `onDestroy`. */
+    fun close() {
+      runtime.appShown(activity, false)
+      fixture.vm.onChatHidden()
+      androidx.lifecycle.ViewModelStore().apply { put("vecchia", fixture.vm) }.clear()
+    }
+  }
+
+  private fun oldPage(runtime: AssistantRuntime, repo: ConversationsRepository, id: Long): OldPage {
+    runtime.selectConversation(id)
+    return OldPage(runtime, ChatVmFixture(context, conversationId = id, queueRuntime = runtime, queueRepository = repo, verifiedForLayout = true))
+  }
+
+  /** «Continua in PampAI» verso una chat con una domanda non partita: nel campo c'è solo la bozza del pop-up, e la bolla resta. */
+  @Test fun handoffLeavesTheBubble() = withRuntime { runtime, repo, _ ->
+    runtime.preflight(AssistantRequest(null, "prova", AskMode.TEXT))
+    val id = savedChat(repo)
+    savedPage(runtime, repo, id) { vm, tick ->
+      runtime.submit(AssistantRequest(id, "Prima richiesta", AskMode.TEXT, listOf(photo("uno.jpg")), plugin = "PRODUTTIVITA", forceWebSearch = true))
+      vm.newConversation()
       tick(5)
       failPreflight(runtime)
-      if (!away) tick(20)
       val draft = dev.pampa.pampai.feature.assistant.session.DraftHandoff(id, "Bozza del pop-up", listOf(photo("due.jpg")), null)
       assertTrue(vm.acceptHandoff(dev.pampa.pampai.feature.assistant.session.DraftHandoffs.put(draft), id))
       rule.waitUntil(5_000) { tick(1); vm.state.value.messages.size == 2 }
       tick(20)
-      assertEquals("Prima richiesta\n\nBozza del pop-up", fieldText())
+      assertEquals("Bozza del pop-up", fieldText())
+      assertEquals(listOf("due.jpg"), vm.state.value.attachments.map { it.name })
+      // Con la X arrivano anche le sue foto e le sue pillole.
+      takeAll(vm, tick)
+      assertEquals("Bozza del pop-up\n\nPrima richiesta", fieldText())
       assertEquals(listOf("uno.jpg", "due.jpg"), vm.state.value.attachments.map { it.name })
       assertTrue(vm.webSearchNext.value)
       assertEquals("PRODUTTIVITA", vm.plugin.value)
     }
-  }
-
-  /** Cambiando chat prima che il campo la prenda, la modifica non passa alla chat nuova. */
-  @Test fun returnedEditStaysInItsChat() = withRuntime { runtime, _, _ ->
-    val id = 7L
-    runtime.selectConversation(id)
-    val vm = ChatVmFixture(context, conversationId = id, queueRuntime = runtime).vm
-    fun stopEdit() {
-      runtime.submit(AssistantRequest(id, "Prima corretta", AskMode.TEXT, anchor = Anchor.Edit(1)))
-      vm.cancel()
-    }
-    stopEdit()
-    vm.newConversation()
-    assertNull(vm.takeDraftEdit())
-    vm.open(id)
-    stopEdit()
-    assertEquals(ComposerState.Edit(id, 1), vm.takeDraftEdit())
-    assertNull(vm.takeDraftEdit())
   }
 
   /** Se nel campo c'è già un'altra modifica, il testo che torna si aggiunge e la modifica resta quella. */
@@ -785,6 +1188,7 @@ class EmptyPageTest {
       assertNull(vm.plugin.value)
       vm.open(key)
       tick(20)
+      takeAll(vm, tick)
       assertEquals("Prima richiesta", fieldText())
       assertEquals("PRODUTTIVITA", vm.plugin.value)
     }
@@ -826,13 +1230,15 @@ class EmptyPageTest {
     val chat = NewChat(-123, request.question, failed = true)
     f.track.value = f.track.value.copy(newChats = listOf(chat))
     every { f.runtime.resolveChat(chat.key) } returns chat.key
+    val bubble = QueuedRequest(request, 77, chat.key, AssistantState.Cancelled(request.question, null))
     every { f.runtime.selectConversation(chat.key) } answers {
-      f.track.value = f.track.value.copy(pageKey = chat.key)
+      f.track.value = f.track.value.copy(pageKey = chat.key, unsent = listOf(bubble))
     }
-    every { f.runtime.recoverUnsent(chat.key) } answers {
-      f.track.value = f.track.value.copy(newChats = emptyList())
-      QueuedRequest(request, 77)
+    every { f.runtime.unqueue(77) } answers {
+      f.track.value = f.track.value.copy(newChats = emptyList(), unsent = emptyList())
+      bubble
     }
+    f.vm.field = ComposerState()
     every { f.runtime.replies.unread } returns MutableStateFlow(setOf(chat.key))
     val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
     val failed = runBlocking { history.answeredChats(listOf(chat.key)) }
@@ -841,7 +1247,9 @@ class EmptyPageTest {
     rule.onNodeWithText("Non inviata").assertExists()
     rule.onNodeWithText(chat.title).performClick()
     rule.waitForIdle()
-    assertEquals(request.question, f.vm.draft.value)
+    f.vm.unqueue(f.vm.state.value.unsent.single())
+    rule.waitForIdle()
+    assertEquals(request.question, f.vm.field?.text)
     assertEquals(photo, f.vm.state.value.attachments.single())
     assertEquals("share", f.vm.currentDraftSource())
     assertTrue(f.vm.webSearchNext.value)
@@ -866,6 +1274,49 @@ class EmptyPageTest {
         assertEquals(rows, history.receive())
       }
     } finally { history.cancel() }
+  }
+
+  /** Una chat di soli comandi non è in elenco: con una domanda non partita ci si torna dalla sua riga. */
+  @Test fun commandChatWithBubbleHasItsRow() = runBlocking {
+    val f = fixture()
+    val row = NewChat(99, "Spiegami la fotosintesi", failed = true)
+    f.track.value = f.track.value.copy(newChats = listOf(row))
+    val history = f.conversations.chatRows(f.runtime).produceIn(this)
+    try {
+      withTimeout(5_000) {
+        assertEquals(listOf(row), history.receive().pending)
+        saved.value += ChatVmFixture.conversation(99)
+        assertTrue("in elenco la riga è una", history.receive().pending.isEmpty())
+      }
+    } finally { history.cancel() }
+    val titles = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    every { f.runtime.replies.unread } returns MutableStateFlow(setOf(99L))
+    assertEquals("il titolo resta quello della chat", listOf(ReplyTitle(99, ChatVmFixture.conversation(99).title)), titles.answeredChats(listOf(99)))
+  }
+
+  /** «Non inviata» si elimina come le altre righe: stesso menu e stessa conferma. Una in coda no, e una chat salvata resta com'è. */
+  @Test fun unsentRowHasDelete() {
+    val f = fixture()
+    val failed = NewChat(-55, "Bozza fallita", failed = true)
+    f.track.value = f.track.value.copy(newChats = listOf(failed, NewChat(-56, "In attesa di un posto", failed = false)))
+    val history = HistoryViewModel(f.conversations, f.runtime, f.engine)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) { SessionModalRoot(1L) { AriaHistoryContent(history, {}, {}, {}, {}, {}, null, null, null, onBack = {}) } }
+    }
+    val row = { key: Long -> rule.onNodeWithTag(dev.pampa.pampai.feature.assistant.history.DrawerTags.conversation(key), useUnmergedTree = false) }
+    val actions = androidx.compose.ui.semantics.SemanticsActions.CustomActions
+    assertEquals(listOf("Elimina"), row(-55).fetchSemanticsNode().config[actions].map { it.label })
+    assertFalse(actions in row(-56).fetchSemanticsNode().config)
+    row(-55).performTouchInput { longClick() }
+    rule.waitForIdle()
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    rule.onNodeWithText("Eliminare la domanda?").assertExists()
+    verify(exactly = 0) { f.runtime.deleteUnsent(any()) }
+    rule.onNodeWithText("Elimina").performClick()
+    rule.waitForIdle()
+    verify(exactly = 1) { f.runtime.deleteUnsent(failed) }
+    rule.onNodeWithText("Eliminare la domanda?").assertDoesNotExist()
   }
 
   @Test fun lockedDrawerHidesDrafts() {
@@ -948,6 +1399,31 @@ class EmptyPageTest {
     assertFalse(Greetings.RESUME_LAST in suggestions())
   }
 
+  @Test fun historyFailureClearsResume() {
+    val fail = kotlinx.coroutines.CompletableDeferred<Unit>()
+    val f = ChatVmFixture(context, conversationId = null) { repo ->
+      every { repo.observeConversations() } returns kotlinx.coroutines.flow.flow {
+        emit(saved.value)
+        fail.await()
+        throw android.database.sqlite.SQLiteException("lettura di prova")
+      }
+    }
+    val sent = mutableListOf<String>()
+    show(f, sent)
+    assertEquals(7L, f.vm.lastChatId.value)
+    assertTrue(Greetings.RESUME_LAST in suggestions())
+    fail.complete(Unit)
+    rule.waitForIdle()
+    assertNull(f.vm.lastChatId.value)
+    assertTrue(f.vm.recent.value.saved.isEmpty())
+    val left = suggestions()
+    assertEquals(3, left.size)
+    assertFalse(Greetings.RESUME_LAST in left)
+    rule.onNodeWithText(left.first()).performClick()
+    rule.waitForIdle()
+    assertEquals(listOf(left.first()), sent)
+  }
+
   @Test
   fun noResumeInATemporaryChat() {
     show(fixture(temporary = true, conversationId = 9L))
@@ -967,13 +1443,26 @@ class EmptyPageTest {
   fun noMemoriesInGreetingOrRecentChats() {
     val f = fixture()
     val luca = AiMemory(id = "m-luca", text = "L'utente si chiama Luca", source = AiMemorySource.chat(5L), createdAtMillis = 10L)
-    every { f.memory.observeMemories() } returns MutableStateFlow(listOf(luca))
+    val memories = MutableStateFlow(listOf(luca))
+    every { f.memory.observeMemories() } returns memories
     coEvery { f.memory.listAiMemories() } returns listOf(luca)
     coEvery { f.memory.list() } returns listOf(Memory(1L, luca.text, 10L, 5L, pinned = false))
-    show(f)
-    listOf("Luca").forEach { secret ->
-      assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(hasText(secret, substring = true), useUnmergedTree = true).fetchSemanticsNodes().isEmpty())
+    fun hidden(secret: String) {
+      val leaked = hasText(secret, substring = true) or hasContentDescription(secret, substring = true)
+      for (unmerged in listOf(true, false)) {
+        assertTrue("«$secret» sulla pagina vuota", rule.onAllNodes(leaked, useUnmergedTree = unmerged).fetchSemanticsNodes().isEmpty())
+      }
     }
+    show(f)
+    hidden("Luca")
+    // In una chat vuota già aperta la memoria è osservata, le chat recenti non sono visibili.
+    f.showConversation(5L)
+    rule.waitForIdle()
+    assertTrue("Il flusso dei ricordi deve essere attivo", memories.subscriptionCount.value > 0)
+    assertEquals(5L, f.vm.state.value.conversation?.id)
+    assertTrue(Greetings.RESUME_LAST in suggestions())
+    hidden("Luca")
+    hidden(saved.value.single { it.id == 7L }.title)
   }
 
   /** La pagina vera usa [ChatEmptyPage] per la lista vuota, e la chat da riprendere si apre con `open`. */

@@ -37,6 +37,7 @@ import dev.antigravity.fluidengine.search.FluidSearchSnippet
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchCloseReason
 import dev.antigravity.fluidengine.ui.fluid.FluidSearchSpec
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
+import dev.pampa.pampai.core.assistant.assist.AssistTimeout
 import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.search.PampaiSearchCorpus
 import dev.pampa.pampai.core.assistant.search.PampaiSearchEngine
@@ -124,6 +125,28 @@ class FromAppsSearchUiTest {
   private fun list() = rule.onAllNodes(
     SemanticsMatcher.keyIsDefined(SemanticsProperties.VerticalScrollAxisRange) and hasScrollToNodeAction(),
   ).onFirst()
+
+  @Test
+  @Config(sdk = [35], qualifiers = "w360dp-h740dp-xxhdpi")
+  fun foundTimeoutAtDoubleText() {
+    val expired = shopping.copy(outcome = "timeout", answer = "")
+    val measurement = AssistTimeout(AssistTimeout.Step.WAITING_AFTER_TOOL, 59_700)
+    val group = groups.single().copy(entries = listOf(expired), timeouts = mapOf(expired.requestId to measurement))
+    show("spesa", listOf(FromAppsHitKey(PampaiSearchKinds.AssistHistory, expired.requestId)),
+      groups = listOf(group), fontScale = 2f)
+    val message = "Dopo lo strumento, Aria era in attesa di altri dati · Tempo misurato 59,7 s"
+    list().performScrollToNode(hasText(message))
+    rule.onNodeWithText(message).assertIsDisplayed()
+    val layout = layoutOf(message)
+    assertTrue(layout.layoutInput.maxLines >= 4)
+    assertEquals(message.length, layout.getLineEnd(layout.lineCount - 1, visibleEnd = true))
+    assertFalse(layout.didOverflowHeight)
+    val width = rule.onNodeWithText(message, useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.width
+    assertTrue(width >= rule.onRoot().fetchSemanticsNode().boundsInRoot.width * 0.6f)
+    list().performScrollToNode(hasTestTag("from-apps-delete-req-spesa"))
+    rule.onNodeWithTag("from-apps-delete-req-spesa").assertIsDisplayed()
+    rule.onNodeWithTag(FROM_APPS_DIAGNOSTICS_TAG).assertDoesNotExist()
+  }
 
   @Test
   fun searchShowsOnlyTheCardsFound() {

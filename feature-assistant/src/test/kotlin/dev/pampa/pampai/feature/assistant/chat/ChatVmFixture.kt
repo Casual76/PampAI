@@ -56,6 +56,8 @@ internal class ChatVmFixture(
   verifiedProviders: List<dev.antigravity.fluidengine.ai.provider.ProviderId> = emptyList(),
   queueRuntime: AssistantRuntime? = null,
   queueRepository: ConversationsRepository? = null,
+  /** Quello che Android ha salvato di un ViewModel di prima, se ricrea l'Activity. */
+  val savedState: androidx.lifecycle.SavedStateHandle = androidx.lifecycle.SavedStateHandle(),
   /** Ritocchi all'archivio finto prima che il ViewModel nasca. */
   repoSetup: (ConversationsRepository) -> Unit = {},
 ) {
@@ -135,8 +137,9 @@ internal class ChatVmFixture(
     }
     every { rt.unqueue(any()) } answers {
       val token = firstArg<Long>()
+      val item = track.value.queued.firstOrNull { it.token == token }
       track.value = track.value.copy(queued = track.value.queued.filterNot { it.token == token })
-      true
+      item
     }
     every { rt.resolveConfirmation(any(), any()) } answers { resolved += firstArg<Long>() to secondArg<Boolean>() }
   }
@@ -165,7 +168,7 @@ internal class ChatVmFixture(
     every { k.states } returns MutableStateFlow(keys + verifiedProviders.associateWith { dev.antigravity.fluidengine.ai.keys.KeyState(true, 1L) })
   }
   private val catalogs = mockk<ModelCatalogStore>(relaxed = true).also { c -> every { c.catalogues } returns MutableStateFlow(emptyMap()) }
-  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p -> 
+  val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also { p ->
     every { p.settings } returns pampaiSettings
     coEvery { p.setAlertsAnswer(any()) } answers { pampaiSettings.value = pampaiSettings.value.copy(alertsAnswer = firstArg()) }
     coEvery { p.countAlertsOffer() } answers { pampaiSettings.value = pampaiSettings.value.let { it.copy(alertsOffers = it.alertsOffers + 1) } }
@@ -193,6 +196,7 @@ internal class ChatVmFixture(
     pampaiSettings = pampaiStore,
     registryHolder = RegistryHolder(),
     remote = remote,
+    savedStateHandle = savedState,
     alerts = alerts,
   )
 

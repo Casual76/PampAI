@@ -124,7 +124,6 @@ class AssistExecutor internal constructor(
   private val usage: AssistUsage,
   private val contexts: AssistToolContexts,
   private val clock: () -> Long = System::currentTimeMillis,
-  private val onSessionStart: ((requestId: String, app: String) -> Unit)? = null,
   /** F12.pampai.4b: le chat dei file (protocollo 4); null: l'esecutore rifiuta le domande con una chat. */
   private val files: AssistFileTurns? = null,
   /** F12.pampai.4c: il registro delle chat di testo (protocollo 5); di serie e' lo stesso di [files]. */
@@ -149,7 +148,6 @@ class AssistExecutor internal constructor(
     freeOnly: FreeOnlyGuard,
     usageEvents: UsageEventDao,
     contexts: AssistToolContexts,
-    history: AssistHistoryStore,
     chats: dev.pampa.pampai.core.assistant.assist.files.AssistChatStore,
     fileModels: dev.pampa.pampai.core.assistant.assist.files.PampaiAssistFileModels,
     pdfPages: dagger.Lazy<dev.pampa.pampai.core.assistant.assist.files.PdfBoxAssistPdfPages>,
@@ -161,7 +159,6 @@ class AssistExecutor internal constructor(
     budgets = budgets,
     usage = AssistUsage(usageEvents),
     contexts = contexts,
-    onSessionStart = history::markSessionStarted,
     files = AssistFileTurns(
       chats = chats,
       model = { chatId -> fileModels.choose(chatId) },
@@ -176,7 +173,6 @@ class AssistExecutor internal constructor(
   override suspend fun execute(call: AiAssistCall, sink: AiAssistSink) {
     val chat = call.chat
     if (chat == null) {
-      if (call.history == null) onSessionStart?.invoke(call.requestId, call.caller.packageName)
       ask(call, sink, TextForwarder(sink), plan = null, textPlan = null)
       return
     }
@@ -277,6 +273,8 @@ class AssistExecutor internal constructor(
     plan: FileChatPlan?,
     textPlan: TextChatPlan?,
   ) {
+    val timing = (sink as? TimedAssistSink)?.timing
+    timing?.preparing()
     sink.thinking()
     // F12.pampai.4d (P-02): le scritture confermate dell'app che chiede, solo in una domanda fidata, in primo piano, senza
     // chat, con le conferme concesse dalle regole dell'engine. Mai in una domanda non fidata (M-15).
@@ -305,7 +303,7 @@ class AssistExecutor internal constructor(
         ?.let { sink.textLanguage(it) }
     }
     // L8/R6: il modello ha risposto a una richiesta che portava davvero il file (mai al solo riepilogo storia).
-    val fence = SpendFence(onAnswer = { request -> plan?.observeAnswer(request) })
+    val fence = SpendFence(timing, onAnswer = { request -> plan?.observeAnswer(request) })
     val fenced = ready.map { it.copy(provider = fence.wrap(it.provider)) }
     val current = settings()
     // C1: la lingua del chiamante, una volta sola, uguale per la domanda, gli strumenti e il sistema.
@@ -380,10 +378,12 @@ class AssistExecutor internal constructor(
         sink.tool(toolCall.name, owner?.packageName, owner?.appLabel)
         // F12.pampai.4d: la conferma dello strumento gira nella stessa coroutine (`Job`) di questa preparazione.
         if (hasConfirmableTools) confirmed.started(currentCoroutineContext()[Job], execution.operationId)
+        timing?.toolStarted()
         execution
       },
       // F12.pampai.4d: la ricevuta di una scrittura confermata che ha davvero attraversato il ponte (mai non fidata).
       onToolOutput = { toolCall, execution, output ->
+        if (execution != null) timing?.toolFinished()
         if (!call.untrusted) {
           receiptOf(call, registry, owners, confirmed, toolCall.name, execution?.operationId, output)?.let { sink.receipt(it) }
         }
@@ -1296,12 +1296,13 @@ class AssistExecutor internal constructor(
    * piu' nessun fornitore, ne' con la riprova dell'orchestratore (anche quella per una risposta vuota), ne' con il cambio
    * di fornitore, ne' con la richiesta intera di riserva dopo uno stream spezzato. Uno per domanda.
    */
-  private class SpendFence(private val onAnswer: (ChatRequest) -> Unit = {}) {
+  private class SpendFence(private val timing: AssistTiming?, private val onAnswer: (ChatRequest) -> Unit) {
     @Volatile private var broken = false
 
     fun wrap(inner: ChatProvider): ChatProvider = object : ChatProvider by inner {
       override suspend fun complete(request: ChatRequest): ChatTurn {
         ensureOpen()
+        timing?.waiting()
         val turn = try {
           inner.complete(request)
         } catch (e: AiError) {
@@ -1310,7 +1311,7 @@ class AssistExecutor internal constructor(
         }
         onAnswer(request)
         val usableTools = request.tools.isNotEmpty() && turn.message.toolCalls.any { it.name.isNotBlank() }
-        if (turn.message.text.isNullOrBlank() && !usableTools) broken = true
+        if (turn.message.text.isNullOrBlank() && !usableTools) broken = true else timing?.received()
         return turn
       }
 
@@ -1320,13 +1321,21 @@ class AssistExecutor internal constructor(
         var observed = false
         val allowTools = request.tools.isNotEmpty()
         try {
+          timing?.waiting()
           inner.stream(request).collect { delta ->
             if (!observed) {
               observed = true
               onAnswer(request)
             }
-            if (delta is ChatDelta.Text && delta.text.isNotBlank()) content = true
-            if (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()) content = true
+            // I pensieri dicono che il servizio lavora, ma non sono una risposta: `content` resta falso e la spesa incerta.
+            if (!content && delta is ChatDelta.Thinking && delta.text.isNotBlank()) timing?.reasoning()
+            // Una fine sintetica (anche dopo HTTP 200 vuoto) non dimostra l'arrivo
+            // di dati. Per la diagnosi vale il primo contenuto utilizzabile.
+            if (!content && ((delta is ChatDelta.Text && delta.text.isNotBlank()) ||
+                (allowTools && delta is ChatDelta.ToolCallPart && !delta.name.isNullOrBlank()))) {
+              content = true
+              timing?.received()
+            }
             emit(delta)
           }
         } catch (e: AiError) {

@@ -196,18 +196,33 @@ class AssistantRuntime @Inject constructor(
 
   val settings: Flow<AiSettings> = settingsStore.settings
 
-  /** Vero mentre un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
-  @Volatile var appInForeground: Boolean = false
-    set(value) {
-      field = value
-      notifications.appVisible(value)
-    }
+  private val apps = OnScreen()
+  private val chats = OnScreen()
+  private val pages = OnScreen()
+
+  /** Vero mentre almeno un'Activity dell'app e' davanti: decide se la risposta va anche in notifica. */
+  val appInForeground: Boolean get() = apps.any
+
+  /** Vero mentre almeno una pagina della chat e' davanti. */
+  val chatVisible: Boolean get() = chats.any
+
+  /** L'Activity [owner] e' partita o si e' fermata ([OnScreen]). */
+  fun appShown(owner: Any, visible: Boolean) = notifications.appVisible(apps.set(owner, visible))
+
+  /** La pagina della chat [owner] e' comparsa o se n'e' andata ([OnScreen]). */
+  fun chatShown(owner: Any, visible: Boolean) {
+    chats.set(owner, visible)
+  }
+
+  /** La pagina della chat [owner] nasce o finisce, anche se non è davanti. Torna se ne resta un'altra. */
+  fun pageAlive(owner: Any, alive: Boolean): Boolean = pages.set(owner, alive)
 
   /** Generazione, stato, coda, lavoro corrente e ascolto cambiano insieme, sotto questo lucchetto. */
   private val lock = Any()
   // Una notifica rimasta dopo la morte del processo non deve selezionare la prossima bozza.
   private var newKey = -kotlin.random.Random.nextLong(3L, Long.MAX_VALUE / 2)
-  private val turns = TurnQueue { --newKey }
+  // Con la bolla se ne va anche la notifica che la annunciava.
+  private val turns = TurnQueue { notifications.cancelResult(it) }
   private var sequence = 0L
   private var appKey = --newKey
   private var sessionKey = -2L
@@ -237,30 +252,13 @@ class AssistantRuntime @Inject constructor(
   }
 
   val replies = ReplyInbox(scope) { appInForeground }
-  @Volatile var chatVisible = false
 
   private fun key(surface: Surface) = if (surface == Surface.SESSION) sessionKey else appKey
   private fun bump(surface: Surface) {
     if (surface == Surface.SESSION) sessionEpoch++ else appEpoch++
   }
 
-  private var refreshing = false
-  private var changed = false
-
-  /** Chi segue la traccia può cambiare la coda da qui dentro (il recupero): allora si riscrive tutto, dopo, coi valori nuovi. */
   private fun refresh() {
-    changed = true
-    if (refreshing) return
-    refreshing = true
-    try {
-      while (changed) {
-        changed = false
-        writeTrack()
-      }
-    } finally { refreshing = false }
-  }
-
-  private fun writeTrack() {
     val app = appKey.takeIf { it > 0 }
     val session = sessionKey.takeIf { it > 0 }
     val turn = turns.visible(appKey)
@@ -274,9 +272,7 @@ class AssistantRuntime @Inject constructor(
     modelSelection.activeAttempt.value = turn?.request?.modelPolicy.takeIf { current.isBusy }
     lastModeFlow.value = if (speakingHere) AskMode.VOICE else turn?.request?.mode ?: AskMode.TEXT
     liveTrackFlow.value = LiveTrack(app, session, owner, current, turns.pending(appKey),
-      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(),
-      turn?.takeIf { it.returnable && !it.saving && !it.stopped && it.state.isBusy }?.queued, turns.failed(appKey) != null,
-      turn?.originalKey)
+      turn?.takeIf { it.waited }?.token, turn?.token, appKey, turns.newChats(), turns.unsent(appKey), turn?.originalKey)
     // Dopo la traccia: chi vede l'id nuovo deve poter già sapere di quale pagina è.
     activeConversation.value = app
     sessionConversation.value = session
@@ -401,6 +397,7 @@ class AssistantRuntime @Inject constructor(
   /** Image preflight runs before either composer consumes its draft, and again before DB writes. */
   suspend fun preflight(request: AssistantRequest) {
     startupCleanup.join()
+    checkDraftOwnership()
     try { budgets.foreground(request.modelPolicy, "preflight") { preflightAssistantRequest(request, conversations, modelSelection) } }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderAdmissionDenied) { throw RuntimeBudgetRefusal(e.reason, e) }
     catch (e: dev.antigravity.fluidengine.ai.provider.ProviderObserverFailure) { throw RuntimeBudgetRefusal("OBSERVER_STORAGE_FAILURE", e) }
@@ -445,7 +442,7 @@ class AssistantRuntime @Inject constructor(
       if (surface == Surface.SESSION) sessionKey = target else appKey = target
       bump(surface)
       val item = QueuedRequest(request.copy(question = text.ifEmpty { "Guarda l'allegato." },
-        modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++sequence)
+        modelPolicy = request.modelPolicy ?: modelSelection.state.value.selected(request.conversationId)), ++sequence, target)
       val made = TurnQueue.Turn(target, item)
       turns.offer(made)
       if (voiceKey == target && !voiceState.isBusy) voiceState = AssistantState.Idle
@@ -471,19 +468,15 @@ class AssistantRuntime @Inject constructor(
       return true
     } catch (error: Exception) {
       Log.w(TAG, "il service non è partito", error)
-      synchronized(lock) {
+      val bubble = synchronized(lock) {
         // Un servizio già in esecuzione può aver raccolto la domanda prima del rifiuto di Android.
         if (turn.taken) return true
-        if (!turns.remove(turn.key, turn.token) && turns.active(turn.token) != null) {
-          // submit restituisce false: il campo possiede ancora la domanda.
-          turn.discarded = turn.newChat
-          turn.kept = true
-          turn.state = AssistantState.Failed(text, FailureKind.UNKNOWN, null, null, null)
-          turns.finish(turn)
-        }
+        // submit restituisce false: il campo, o la bolla, possiede ancora la domanda. Quella a voce non ha altro posto: resta bolla.
+        turns.refuse(turn, owned = expected == null && turn.returnable)
         refresh()
+        turn.key.takeIf { turns.stays(turn.request) }
       }
-      notifications.showNotStarted(text, sound = request.surface == Surface.APP)
+      notifications.showNotStarted(text, sound = request.surface == Surface.APP, chat = bubble)
       return false
     }
   }
@@ -496,6 +489,8 @@ class AssistantRuntime @Inject constructor(
     } else {
       val turn = turns.active(token) ?: return false
       turn.state = state
+      // Non è in Room e non ci arriverà: diventa una bolla, e l'errore non passa dalla risposta di prima.
+      if (state is AssistantState.Failed && turn.lost) turns.keep(turn)
       if (token == spokenToken && !voiceState.isVoice()) spokenState.value = state
     }
     refresh()
@@ -538,11 +533,10 @@ class AssistantRuntime @Inject constructor(
     synchronized(lock) { turns.open(token)?.kept = saved }
   }
 
-  /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se non c'è niente da restituire. */
+  /** Un errore fuori dal turno, prima che la domanda sia in Room. Falso se è già nella chat. */
   internal fun failUnsaved(token: Long): Boolean = synchronized(lock) {
     val turn = turns.active(token)?.takeUnless { it.kept } ?: return false
-    turn.state = AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null)
-    true
+    publish(token, AssistantState.Failed(turn.request.question, FailureKind.UNKNOWN, null, null, null))
   }
 
   fun resolveChat(key: Long): Long? = synchronized(lock) { turns.resolve(key) }
@@ -551,7 +545,7 @@ class AssistantRuntime @Inject constructor(
     synchronized(lock) {
       val target = if (id == null) --newKey else turns.resolve(id) ?: return
       if (target != appKey) {
-        if (appKey < 0) turns.reset(appKey)
+        if (appKey < 0) turns.leave(appKey)
         appKey = target
         appEpoch++
       }
@@ -566,14 +560,6 @@ class AssistantRuntime @Inject constructor(
     notifications.cancelResult(key)
   }
 
-  fun recoverUnsent(key: Long): QueuedRequest? = synchronized(lock) {
-    if (appKey != key) return null
-    val draft = turns.recover(key) ?: return null
-    replies.open(key)
-    refresh()
-    draft
-  }
-
   fun selectSessionConversation(id: Long?) {
     synchronized(lock) {
       sessionKey = id ?: --newKey
@@ -583,8 +569,8 @@ class AssistantRuntime @Inject constructor(
   }
 
   /**
-   * Comincia la scrittura della domanda in Room: da qui resta nella sua chat. Se «Ferma» o la X l'hanno già restituita al
-   * campo, non si scrive. La riga delle conversazioni da sola non entra in cronologia, serve anche il primo messaggio.
+   * Comincia la scrittura della domanda in Room: da qui resta nella sua chat. Se «Ferma» o la X sono già arrivate, non si
+   * scrive. La riga delle conversazioni da sola non entra in cronologia, serve anche il primo messaggio.
    */
   internal fun preparingConversation(id: Long, token: Long) {
     synchronized(lock) {
@@ -605,26 +591,43 @@ class AssistantRuntime @Inject constructor(
     }
   }
 
-  /** Le domande non ancora in Room tornano nel campo alla pressione di Ferma. */
-  fun takeWaiting(): List<QueuedRequest> = synchronized(lock) {
-    val starting = liveTrackFlow.value.starting
-    (listOfNotNull(starting) + turns.pending(appKey)).also {
-      turns.clearWaiting(appKey)
-      if (starting != null) takeBack(starting.token) else refresh()
-    }
+  /**
+   * La X: toglie dalla chat aperta una domanda in attesa, non partita o appena promossa, e la consegna al campo. Tutto dentro
+   * lo stesso lucchetto, così la scrittura in Room non può più cominciare. Null se è già nella chat. Fino a [leftField] la domanda
+   * resta legata alla sua chat.
+   */
+  fun unqueue(token: Long): QueuedRequest? = synchronized(lock) {
+    val turn = turns.active(token)
+    if (turn != null && turn.key == appKey && turn.returnable && !turn.saving) cancelConversation(appKey, clearQueue = false)
+    turns.remove(appKey, token).also { refresh() }
   }
 
-  /** Dentro lo stesso lucchetto che la restituisce al campo, così la scrittura in Room non può più cominciare. */
-  private fun takeBack(token: Long) {
-    turns.active(token)?.discarded = true
-    cancelConversation(appKey, clearQueue = false)
+  /** «Riprova»: la stessa domanda, nella stessa chat. Se Android rifiuta il servizio la bolla resta. */
+  fun retry(token: Long): Boolean = synchronized(lock) {
+    val item = turns.remove(appKey, token) ?: return false
+    enqueue(item.request).also { leftField(token, back = !it) }
   }
 
-  fun unqueue(token: Long): Boolean = synchronized(lock) {
-    if (liveTrackFlow.value.starting?.token == token) {
-      takeBack(token)
-      true
-    } else turns.remove(appKey, token).also { refresh() }
+  /** Una domanda ripresa con la X. Null se il campo l'ha già lasciata, o se la sua chat è stata cancellata. */
+  fun takenBack(token: Long): QueuedRequest? = synchronized(lock) { turns.held(token) }
+
+  /** Aggiorna solo la domanda ancora nel campo, conservando anche l'eventuale id assegnato nel frattempo. */
+  fun changeHeldAttachment(token: Long, old: PendingAttachment, replacement: PendingAttachment?): QueuedRequest? =
+    synchronized(lock) { turns.changeHeldAttachment(token, old, replacement) }
+
+  /** Android ha ricreato l'Activity, e il suo campo ha di nuovo il testo della bolla [token]. */
+  fun takeAgain(token: Long): QueuedRequest? = synchronized(lock) { turns.hold(token)?.also { refresh() } }
+
+  /** Il campo lascia la domanda [token]: con [back] torna bolla nella sua chat, se c'è ancora. Altrimenti è partita o è una bozza. */
+  fun leftField(token: Long, back: Boolean) = synchronized(lock) {
+    turns.release(token, back)
+    refresh()
+  }
+
+  /** «Elimina» sulla riga «Non inviata» [row] del cassetto: se ne va solo quella domanda. */
+  fun deleteUnsent(row: NewChat) = synchronized(lock) {
+    turns.drop(row)
+    refresh()
   }
 
   fun cancel() = stop(Surface.APP)
@@ -658,7 +661,7 @@ class AssistantRuntime @Inject constructor(
   }
 
   internal fun clearUnsent() = synchronized(lock) {
-    turns.newChats().filter { it.failed }.forEach { chatOpened(it.key) }
+    turns.unsentKeys.forEach(::chatOpened)
     turns.clearUnsent()
     refresh()
   }
@@ -728,9 +731,9 @@ class AssistantRuntime @Inject constructor(
     if (request.surface != Surface.APP || (result.answer == null && result.failure == null) || request.temporary) return !appInForeground
     if (chat != null && (chat.temporary ||
         // Una chat di soli comandi non è nel cassetto: senza avviso la sua domanda non inviata non si ritroverebbe.
-        (conversations.isUtilityOnly(id) && synchronized(lock) { turns.failed(id) } == null))) return !appInForeground
+        (conversations.isUtilityOnly(id) && synchronized(lock) { turns.unsent(id) }.isEmpty()))) return !appInForeground
     return synchronized(lock) {
-      if (id <= 0 && turns.failed(id)?.request !== request) return false
+      if (id <= 0 && turns.unsent(id).none { it.request == request }) return false
       inbox.complete(id, appKey == id && chatVisible, appInForeground, failed = result.failure != null) {
         try {
           notifications.showResult(result)
@@ -1050,9 +1053,8 @@ data class LiveTrack(
   val token: Long? = null,
   val pageKey: Long? = app,
   val newChats: List<NewChat> = emptyList(),
-  val starting: QueuedRequest? = null,
-  /** In questa pagina c'è almeno una domanda non partita da rimettere nel campo. */
-  val unsent: Boolean = false,
+  /** Le domande non partite di questa pagina, in ordine: restano qui finché la persona non decide. */
+  val unsent: List<QueuedRequest> = emptyList(),
   /** La chiave che la pagina aveva quando la sua domanda è partita. Una chat nuova la cambia con l'id di Room. */
   val bornAs: Long? = null,
 ) {
@@ -1061,7 +1063,8 @@ data class LiveTrack(
 
 /** Una pagina della chat. [isSame] la riconosce anche mentre la chat nuova passa dalla sua chiave all'id di Room. */
 data class PageId(val key: Long?, val bornAs: Long?) {
-  fun isSame(other: PageId): Boolean = key == other.key || bornAs != null && bornAs == other.bornAs
+  fun isSame(other: PageId): Boolean = key == other.key || bornAs != null && (bornAs == other.bornAs || bornAs == other.key) ||
+    key != null && key == other.bornAs
 }
 
 /** Exact shared image admission and preparation; read-only until the caller consumes its draft. */
@@ -1070,8 +1073,10 @@ suspend fun preflightAssistantRequest(
   conversations: ConversationsRepository,
   modelSelection: ModelSelection,
 ) {
+    checkDraftOwnership()
     // N2-2: da bloccato non rileggere mai gli allegati della storia sbloccata durante il preflight.
     val replay = request.conversationId?.takeUnless { request.locked }?.let { conversations.replayContext(it, request.anchor, request.attachments) }
+    checkDraftOwnership()
     val parts = (replay?.second ?: request.attachments).map { it.toPart() } + replay?.first.orEmpty().flatMap { it.attachments }
     check(modelSelection.accepts(request.modelPolicy, parts.any { it is dev.antigravity.fluidengine.ai.provider.ContentPart.Image })) { "Scegli un modello con immagini verificate o un supporto visivo esplicito. La bozza è conservata." }
     request.modelPolicy?.takeIf { it.helper != null }?.let { modelSelection.interpretImages(parts, it, request.conversationId) }

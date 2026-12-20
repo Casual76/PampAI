@@ -75,6 +75,7 @@ import dev.antigravity.fluidengine.ui.fluid.rememberFluidContextMenu
 import dev.antigravity.fluidengine.ui.fluid.rememberFluidDrawerState
 import dev.pampa.pampai.core.assistant.db.Conversation
 import dev.pampa.pampai.core.assistant.db.SearchHit
+import dev.pampa.pampai.core.assistant.runtime.NewChat
 import java.text.DateFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -157,7 +158,8 @@ internal fun AriaHistoryContent(
   val search: HistorySearch = if (viewModel != null) viewModel.results.collectAsStateWithLifecycle().value else HistorySearch()
   val results = remember(search, items) { search.forExistingChats(items) }
   var renaming by remember { mutableStateOf<Conversation?>(null) }
-  var deleting by remember { mutableStateOf<Conversation?>(null) }
+  // Titolo, testo e azione della conferma.
+  var deleting by remember { mutableStateOf<Triple<String, String, () -> Unit>?>(null) }
   var deletingAll by remember { mutableStateOf(false) }
   val closing: (() -> Unit) -> () -> Unit = { action -> { drawer?.close(); action() } }
   val rowActions = if (viewModel != null) {
@@ -165,7 +167,8 @@ internal fun AriaHistoryContent(
       unread = unread,
       open = { id -> drawer?.close(); onOpen(id) },
       rename = { renaming = it },
-      delete = { deleting = it },
+      delete = { deleting = Triple("Eliminare la conversazione?", "\"${it.title}\" sparisce con tutti i suoi messaggi e allegati.") { viewModel.delete(it.id) } },
+      deleteUnsent = { deleting = Triple("Eliminare la domanda?", "\"${it.title}\" sparisce con i suoi allegati.") { viewModel.deleteUnsent(it) } },
       pin = { viewModel.pin(it.id, !it.pinned) },
       openHit = { hit -> drawer?.close(); viewModel.openHit(hit, onOpen) },
       deleteAll = { deletingAll = true },
@@ -227,15 +230,15 @@ internal fun AriaHistoryContent(
       placeholder = "Titolo della conversazione",
     )
   }
-  deleting?.let { conversation ->
+  deleting?.let { (title, message, delete) ->
     FluidAlert(
       onDismissRequest = { deleting = null },
-      title = "Eliminare la conversazione?",
-      message = "\"${conversation.title}\" sparisce con tutti i suoi messaggi e allegati.",
+      title = title,
+      message = message,
       actions = listOf(
         FluidAlertAction("Annulla", { deleting = null }),
         FluidAlertAction("Elimina", {
-          viewModel.delete(conversation.id)
+          delete()
           deleting = null
         }, FluidAlertAction.Emphasis.Destructive),
       ),
@@ -266,6 +269,7 @@ internal class DrawerRowActions(
   val openHit: (SearchHit) -> Unit = {},
   val deleteAll: () -> Unit = {},
   val unread: Set<Long> = emptySet(),
+  val deleteUnsent: (NewChat) -> Unit = {},
 )
 
 /** I segni del cassetto per le prove. */
@@ -402,13 +406,13 @@ internal fun LazyListScope.drawerHistory(
   actions: DrawerRowActions,
   cards: Boolean = false,
   showDeleteAll: Boolean = true,
-  pending: List<dev.pampa.pampai.core.assistant.runtime.NewChat> = emptyList(),
+  pending: List<NewChat> = emptyList(),
 ) {
   val asked = query.trim()
   val drafts = pending.filter { asked.length < DrawerSearchMinChars || it.title.contains(asked, ignoreCase = true) }
   if (drafts.isNotEmpty()) item(key = "new-h") { FluidSidebarSection(title = "In attesa") }
   drafts.forEach { draft ->
-    item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open) }
+    item(key = "new-${draft.key}") { NewChatRow(draft, active, actions.open, actions.deleteUnsent) }
   }
   if (asked.length >= DrawerSearchMinChars) {
     val current = results.query == asked
@@ -588,8 +592,6 @@ private fun DrawerNote(text: String) {
 @Composable
 private fun ConversationRow(conversation: Conversation, active: Long?, actions: DrawerRowActions) {
   val menuActions = { conversationActions(conversation, actions) }
-  // Il tasto «…» apre lo stesso menu ancorato a se': la pressione lunga sulla riga lo apre sulla riga.
-  val buttonMenu = rememberFluidContextMenu(actions = menuActions)
   FluidSidebarRow(
     label = conversation.title,
     selected = conversation.id == active,
@@ -602,16 +604,23 @@ private fun ConversationRow(conversation: Conversation, active: Long?, actions: 
       // .6b2-bis (§ 6.8) · Il segno del ramo prima di «…».
       if (conversation.id in actions.unread) UnreadDot()
       conversation.forkedFromTitle?.let { title -> BranchMark(conversation.id, title) }
-      Box(
-        Modifier.size(40.dp).fluidContextMenuAnchor(buttonMenu)
-          .fluidPressable(onClick = { buttonMenu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
-        contentAlignment = Alignment.Center,
-      ) {
-        Icon(Icons.Rounded.MoreHoriz, contentDescription = "Altre azioni", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
-      }
+      RowMenuButton(menuActions)
     },
     contextActions = menuActions,
   )
+}
+
+/** Il tasto «…» apre lo stesso menu ancorato a se': la pressione lunga sulla riga lo apre sulla riga. */
+@Composable
+private fun RowMenuButton(actions: () -> List<FluidContextAction>) {
+  val menu = rememberFluidContextMenu(actions = actions)
+  Box(
+    Modifier.size(40.dp).fluidContextMenuAnchor(menu)
+      .fluidPressable(onClick = { menu.open() }, role = Role.Button, haptic = null, grip = FluidPressGrip.YieldsToScroll),
+    contentAlignment = Alignment.Center,
+  ) {
+    Icon(Icons.Rounded.MoreHoriz, contentDescription = "Altre azioni", tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+  }
 }
 
 private fun conversationActions(conversation: Conversation, actions: DrawerRowActions) = listOf(
@@ -670,7 +679,10 @@ internal fun UnreadDot() {
 }
 
 @Composable
-private fun NewChatRow(chat: dev.pampa.pampai.core.assistant.runtime.NewChat, active: Long?, open: (Long) -> Unit) {
+private fun NewChatRow(chat: NewChat, active: Long?, open: (Long) -> Unit, delete: ((NewChat) -> Unit)? = null) {
+  // Si elimina solo una domanda non inviata: una in coda si toglie dalla sua chat, con la X.
+  val remove = delete?.takeIf { chat.failed }?.let { { it(chat) } }
+  val menu = remove?.let { { listOf(FluidContextAction("Elimina", Icons.Rounded.Delete, destructive = true, onClick = it)) } }
   FluidSidebarRow(
     label = chat.title,
     detail = when {
@@ -681,7 +693,10 @@ private fun NewChatRow(chat: dev.pampa.pampai.core.assistant.runtime.NewChat, ac
     selected = chat.key == active,
     onClick = { open(chat.key) },
     minHeight = FluidSidebarDefaults.ComfortableRowHeight,
-    modifier = Modifier.testTag(DrawerTags.conversation(chat.key)),
+    modifier = Modifier.testTag(DrawerTags.conversation(chat.key))
+      .semantics { remove?.let { customActions = listOf(CustomAccessibilityAction("Elimina") { it(); true }) } },
+    trailing = menu?.let { { RowMenuButton(it) } },
+    contextActions = menu,
   )
 }
 

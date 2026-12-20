@@ -5,8 +5,8 @@ import dev.antigravity.fluidengine.aiui.markdown.fluidAssistantMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidMarkdownOptions
 import dev.antigravity.fluidengine.ui.fluid.FluidTextArrival
 import dev.antigravity.fluidengine.ui.fluid.FluidTextExit
+import dev.pampa.pampai.core.assistant.chat.AriaChips
 import dev.pampa.pampai.core.assistant.chat.FollowUpPolicy
-import dev.pampa.pampai.core.assistant.chat.MarkdownCode
 import dev.pampa.pampai.core.assistant.chat.MathText
 
 /**
@@ -35,7 +35,7 @@ val AriaMarkdownOptions: FluidMarkdownOptions = fluidAssistantMarkdownOptions(fo
 object AriaMarkdown {
 
   /** Quanto indietro si guarda per un `[[` rimasto aperto in coda. */
-  const val OpenChipWindow: Int = 80
+  const val OpenChipWindow: Int = AriaChips.OPEN_TAIL
 
   /**
    * Il testo da disegnare: le formule riscritte ([MathText.rewrite]) e, **solo mentre il testo arriva**
@@ -51,35 +51,6 @@ object AriaMarkdown {
   fun shown(text: String, answering: Boolean): String =
     MathText.rewrite(if (answering) cutOpenChip(text) else text)
 
-  /**
-   * Il testo che si ferma prima di un `[[` aperto negli ultimi [OpenChipWindow] caratteri: mentre arriva, il modello puo'
-   * aver scritto `[[segue:Fai` senza ancora `]]`, e `hideChipMarkers` toglie solo i marcatori chiusi.
-   *
-   * F12.pampai.6b2 (§ 3.3): **solo fuori dal codice.** Un `[[` dentro un blocco recintato aperto, o dentro uno spezzone in
-   * linea ancora aperto (un apice inverso senza il suo compagno sulla stessa riga), resta: e' codice (`np.array([[`), e
-   * prima spariva per qualche centinaio di millisecondi.
-   */
-  fun cutOpenChip(text: String): String {
-    val segments = MarkdownCode.segments(text)
-    // Una «[» sola in coda puo' essere l'inizio di un `[[`: si aspetta il pezzo dopo, cosi' il testo mostrato non si
-    // accorcia mai mentre arriva (prima «…[», poi «…» quando arriva la seconda).
-    if (text.endsWith("[") && !text.endsWith("[[") && outsideCode(text, segments, text.length - 1)) return cutOpenChip(text.dropLast(1))
-    val from = (text.length - OpenChipWindow).coerceAtLeast(0)
-    val open = text.lastIndexOf("[[").takeIf { it >= from } ?: return text
-    if (text.indexOf("]]", startIndex = open + 2) >= 0) return text
-    if (!outsideCode(text, segments, open)) return text
-    return text.substring(0, open)
-  }
-
-  /**
-   * Vero se [index] e' fuori da ogni codice: non in un blocco recintato (anche aperto), non in uno spezzone chiuso, e non dopo
-   * un apice inverso rimasto aperto sulla stessa riga (gli spezzoni chiusi sono gia' pezzi a parte, quindi un apice inverso
-   * rimasto nel testo normale e' uno spezzone che sta ancora arrivando).
-   */
-  private fun outsideCode(text: String, segments: List<MarkdownCode.Segment>, index: Int): Boolean {
-    if (!MarkdownCode.isProse(segments, index)) return false
-    val segment = segments.firstOrNull { index >= it.start && index < it.end } ?: return true
-    val lineStart = maxOf(segment.start, text.lastIndexOf('\n', index - 1) + 1)
-    return !text.substring(lineStart, index).contains('`')
-  }
+  /** Stessa regola delle risposte interrotte, anche mentre arriva la prima parentesi. */
+  fun cutOpenChip(text: String): String = AriaChips.withoutOpenMarker(text, streaming = true)
 }

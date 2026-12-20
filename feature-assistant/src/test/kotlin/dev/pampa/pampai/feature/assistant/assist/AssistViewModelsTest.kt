@@ -9,11 +9,16 @@ import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import dev.antigravity.fluidengine.ai.bridge.ReadyState
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHostProvider
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistPolicy
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistConsentStore
+import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistTranscribeJobs
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
@@ -195,6 +200,55 @@ class AssistViewModelsTest {
       fromVm.deleteEntry("req-1")
       val fromErr = withTimeout(3_000L) { fromVm.actionError.filterNotNull().first() }
       assertNotNull(fromErr)
+    } finally {
+      store.clear()
+    }
+  }
+
+  /** Senza la revisione della trascrizione: un sì aspetta gli archivi. [beforeNeed] scatta una volta, a scelta iniziata. */
+  private class UnsavedStore(private val real: AiAssistConsentStore = InMemoryAiAssistConsentStore()) : AiAssistConsentStore by real {
+    @Volatile var beforeNeed: (() -> Unit)? = null
+
+    override fun supportsNeed(need: String): Boolean {
+      beforeNeed?.let { hook -> beforeNeed = null; hook() }
+      return real.supportsNeed(need)
+    }
+  }
+
+  /**
+   * R39 · Il sì non salvato si dice con parole comprensibili, e il permesso mostrato resta quello vero. L'ospite e' quello
+   * vero: MockK non distingue i due `setAppConsent` della R39, che nella JVM hanno lo stesso nome e gli stessi parametri.
+   */
+  @Test
+  fun unsavedConsentIsExplained() = runBlocking {
+    val mailPkg = AiAssistPolicy.MailPackage
+    val history = AssistHistoryStore(dagger.Lazy { InMemoryHistoryDao() })
+    val consents = UnsavedStore()
+    val host = AiAssistHost(
+      { _, _ -> }, consents,
+      results = AiAssistResultRegistry("${context.packageName}.ai.result", context.cacheDir.resolve("esiti-vm"), uidOf = { 71 }),
+      parts = listOf(
+        AiAssistTranscriptionHost(InMemoryAiAssistTranscribeJobs(), mockk(relaxed = true), mockk(relaxed = true),
+          mockk(relaxed = true), clock = System::currentTimeMillis).deferUntil { false },
+      ),
+    )
+    val memory = mockk<MemoryRepository>(relaxed = true)
+    every { memory.observeBlockedApps() } returns MutableStateFlow(emptySet())
+    every { memory.observeVaultProblem() } returns MutableStateFlow(null)
+    val store = ViewModelStore()
+    try {
+      val vm = AssistAppsViewModel(context, { host }, history, memory, buildRevocations(host, history, memory), variant)
+      store.put("apps-r39", vm)
+      vm.setAppConsent(mailPkg, AiAssistConsentState.Allowed)
+      assertEquals("PampAI sta ancora aprendo i suoi archivi. Il permesso non è cambiato. Riprova tra poco.",
+        withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
+      assertEquals(AiAssistConsentState.NotAsked, consents.appConsent(mailPkg))
+      vm.clearActionError()
+      consents.beforeNeed = { host.setAppConsent(mailPkg, AiAssistConsentState.Denied) }
+      vm.setCorrection(mailPkg, AiAssistConsentState.Allowed)
+      assertEquals("Il permesso è cambiato nel frattempo. Controllalo e riprova.",
+        withTimeout(3_000L) { vm.actionError.filterNotNull().first() })
+      assertEquals(AiAssistConsentState.NotAsked, consents.needConsent(mailPkg, AiAssistError.NeedsCorrect))
     } finally {
       store.clear()
     }

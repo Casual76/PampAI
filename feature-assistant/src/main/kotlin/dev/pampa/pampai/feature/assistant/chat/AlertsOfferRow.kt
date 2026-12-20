@@ -9,7 +9,6 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.annotation.RequiresApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -145,12 +144,10 @@ internal fun rememberAlertsRequest(denied: Boolean = false, onRefused: () -> Uni
   }
 }
 
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun Context.hasAlertsPermission(): Boolean =
   checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
 /** Android lo dice solo dopo un primo rifiuto e finché può mostrare ancora il dialogo. */
-@RequiresApi(Build.VERSION_CODES.TIRAMISU)
 private fun Context.refusedAlerts(): Boolean =
   findActivity()?.shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS) == true
 

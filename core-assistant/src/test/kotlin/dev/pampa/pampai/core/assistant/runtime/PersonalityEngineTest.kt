@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -175,7 +176,7 @@ class PersonalityEngineTest {
     Fixture(null).use { f ->
       f.withSentinel()
       f.ask("Che tempo fa?") { it.copy(fromExternalApp = true) }
-      val sent = f.requests.joinToString("\n") { r -> r.messages.joinToString("\n") { it.toString() } }
+      val sent = f.requests.joinToString("\n") { r -> r.messages.wireText() }
       assertFalse(sent.contains("sentinella"))
       assertFalse(sent.contains(PromptBuilder.SOUL_HEADER))
       assertFalse(sent.contains(PromptBuilder.PERSONALITY_TOOL_LINE))

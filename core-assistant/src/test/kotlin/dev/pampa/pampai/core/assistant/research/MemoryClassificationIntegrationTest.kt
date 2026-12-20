@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.research
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -189,7 +190,7 @@ class MemoryClassificationIntegrationTest {
         val request = firstArg<ChatRequest>()
         providerInputs += request
         flow {
-          streamCount++; prompt += request.messages.toString()
+          streamCount++; prompt += request.messages.wireText()
           if (streamCount == 1) {
             emit(ChatDelta.ToolCallPart(0, emitCall.id, emitCall.name, emitCall.arguments.toString()))
             emit(ChatDelta.Finish(FinishReason.TOOL_CALLS, null, RateLimitInfo.EMPTY))
@@ -262,7 +263,7 @@ class MemoryClassificationIntegrationTest {
         titleScope.coroutineContext[Job]!!.children.toList().joinAll()
         assertEquals("fixture final answer", answer.answer)
         assertTrue(e.prompt.contains("STORED_KNOWLEDGE_REFUSED")) // Real tool denial reached the next round.
-        assertTrue(e.providerInputs.none { it.messages.toString().contains(sentinel) })
+        assertTrue(e.providerInputs.none { it.messages.wireText().contains(sentinel) })
         coVerify(atLeast = 1) { e.provider.complete(any()) } // Includes the actual title path.
         assertFalse(e.repo.conversation(cid)!!.title.contains(sentinel))
         assertTrue(e.repo.observeMessages(cid).first().none { it.text.contains(sentinel) })
@@ -286,7 +287,12 @@ class MemoryClassificationIntegrationTest {
       e.emitCall = ToolCall("read", "memoria_elenco", buildJsonObject {})
       val cid = e.repo.createConversation("fixture", 1)
       val sql = f.db.openHelper.writableDatabase
-      sql.setForeignKeyConstraintsEnabled(true)
+      // Room enables foreign keys on open. Reconfiguring the connection here races
+      // with the invalidation tracker triggered by the fixture writes.
+      sql.query("PRAGMA foreign_keys").use { cursor ->
+        assertTrue(cursor.moveToFirst())
+        assertEquals("Deferred commit test requires foreign keys", 1, cursor.getInt(0))
+      }
       // The run INSERT itself succeeds. SQLite rejects the deferred FK only at COMMIT,
       // after every SQL statement in the answer transaction has executed.
       sql.execSQL("CREATE TABLE deferred_answer_failure (parent_id INTEGER REFERENCES conversations(id) DEFERRABLE INITIALLY DEFERRED)")

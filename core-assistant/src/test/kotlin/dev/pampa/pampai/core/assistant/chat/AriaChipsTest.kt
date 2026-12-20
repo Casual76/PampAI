@@ -94,6 +94,16 @@ class AriaChipsTest {
     assertEquals(CODE_ANSWER.replace(" [[apri:Meteo]]", " "), AriaChips.withoutMarkers(CODE_ANSWER))
   }
 
+  @Test fun longOpenFollowUpOnlyInProse() {
+    val before = "Risposta. "
+    for (tail in listOf("[[segue:" + "a".repeat(78), "[[segue:" + "🌱".repeat(60) + "]")) {
+      assertEquals(before, AriaChips.withoutMarkers(before + tail))
+      for (literal in listOf("`$tail`", "`$tail", "```\n$tail", "$tail\nAltro paragrafo")) {
+        assertEquals(literal, AriaChips.withoutMarkers(literal))
+      }
+    }
+  }
+
   /** § 3.4 · Il testo semplice di PampAI (voce, anteprime) tiene il codice in linea intero, e toglie i marcatori fuori. */
   @Test
   fun plainTextKeepsInlineCode() {

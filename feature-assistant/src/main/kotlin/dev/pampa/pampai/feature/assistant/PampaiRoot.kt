@@ -223,7 +223,8 @@ fun PampaiRoot(
   val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
   val keyguard = LocalContext.current.getSystemService(android.app.KeyguardManager::class.java)
   LaunchedEffect(replies, lifecycle, notificationHost) {
-    lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+    // Ogni avviso si consegna una volta sola: un'Activity in pausa può essere già chiusa, e lo mostrerebbe a nessuno.
+    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
       replies.replyNotices.collect { batch ->
         val chats = replies.answeredChats(batch.ids)
         if (chats.isEmpty() || keyguard?.isDeviceLocked == true || keyguard?.isKeyguardLocked == true) return@collect
@@ -540,7 +541,7 @@ private fun Home(
         "personalita" -> navController.navigate(Routes.Personality)
         else -> navController.openSettingsSection(chip.value)
       }
-      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?") } }
+      AriaChips.PLACE -> chip.value?.let { scope.launch { chat.send("E a $it?", suggestion = true) } }
       AriaChips.APP -> chip.value?.let { name -> openApp(context, name) }
       AriaChips.REMINDER -> navController.navigate(Routes.Reminders)
       else -> Unit

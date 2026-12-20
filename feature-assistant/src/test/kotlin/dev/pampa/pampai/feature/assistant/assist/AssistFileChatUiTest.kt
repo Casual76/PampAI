@@ -520,7 +520,7 @@ class AssistFileChatUiTest {
       devBuild = true,
     )
     val historyStore = mockk<AssistHistoryStore>(relaxed = true).also {
-      every { it.observeAll() } returns flowOf(emptyList())
+      every { it.observeItems() } returns flowOf(emptyList())
       every { it.diagnostics } returns MutableStateFlow(emptyList())
     }
     val vm = FromAppsViewModel(

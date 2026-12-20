@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -84,6 +85,16 @@ class TranscribeParts(
       enqueue(pkg, row.jobId, clock())
       break
     }
+  }
+
+  /**
+   * Vero se la domanda sulla fatturazione di [job] ha gia' una risposta per la stessa chiave: gli manca solo il risveglio.
+   * Un servizio che adesso non c'e' (Aria spenta, rete) non e' una risposta: la domanda resta quella.
+   */
+  fun billingDeclared(job: AiAssistTranscribeJob): Boolean {
+    val saved = jobs.savedTarget(job) ?: return false
+    val key = db().aiKeyStates().get(saved.provider.id) ?: return false
+    return key.keyPrint == saved.print && key.billing != AiKeyBilling.Unknown.id
   }
 
   fun target(job: AiAssistTranscribeJob): BillingTarget? {
@@ -187,6 +198,8 @@ object TranscribeWiring {
     }?.takeIf { it in 1..Long.MAX_VALUE / 86_400_000L }
   }
 
+  // Il permesso arriva dal manifest di `engine-net`, che da questo modulo il lint non vede.
+  @SuppressLint("MissingPermission")
   internal fun online(context: Context): Boolean = runCatching {
     val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@runCatching true
     val caps = manager.getNetworkCapabilities(manager.activeNetwork) ?: return@runCatching false

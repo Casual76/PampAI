@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist.transcribe
 
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChoiceOutcome
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTexts
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscribeJob
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
@@ -76,6 +77,10 @@ open class TranscribeChoices(
           if (target == null) {
             // Una dichiarazione già resa o una selezione mutata richiede una nuova valutazione.
             p.host.billingChanged(j.packageName, j.jobId)
+            // Se gli archivi si stavano aprendo quando la persona ha risposto, il risveglio è mancato anche agli altri
+            // lavori fermi sulla stessa chiave: resterebbero in pausa fino alla scadenza.
+            p.jobs.all().filter { it.reason == BILLING && !it.finished && p.billingDeclared(it) }
+              .forEach { p.host.billingChanged(it.packageName, it.jobId) }
             return@synchronized null
           }
           build("Fatturazione della chiave",
@@ -146,8 +151,8 @@ open class TranscribeChoices(
               read()?.reason != BILLING
             }
             else -> if (option == CLOSE) true else {
-              p.host.choose(j.packageName, j.jobId, option, sheet.decisionId)
-              read()?.let { it.control.decisionId != sheet.decisionId } == true
+              // R39: un altro `decisionId` puo' essere la stessa domanda con una proposta nuova. Vale solo l'esito.
+              p.host.choose(j.packageName, j.jobId, option, sheet.decisionId) == AiAssistChoiceOutcome.Applied
             }
           }
         }

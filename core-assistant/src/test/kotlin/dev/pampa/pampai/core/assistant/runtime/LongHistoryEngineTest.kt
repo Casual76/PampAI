@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.runtime
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -255,7 +256,7 @@ class LongHistoryEngineTest {
     assertTrue("la storia si e' riassunta", h.summaryCalls.get() > 0)
     // D4 = B: a chat aperta il ricordo puo' restare solo nel contesto della domanda di adesso, mai nella storia.
     h.streamRequests.forEach { request ->
-      assertFalse("il ricordo e' tornato nella storia", request.messages.dropLast(1).any { m -> m.toString().contains("ZEFIRO") })
+      assertFalse("il ricordo e' tornato nella storia", request.messages.dropLast(1).any { m -> m.wireText().contains("ZEFIRO") })
     }
     assertTrue(records(db).none { it.messagesJson.orEmpty().contains("ZEFIRO") })
     assertTrue(summaries(db).none { it.text.contains("ZEFIRO") })
@@ -283,7 +284,7 @@ class LongHistoryEngineTest {
     assertTrue(h.summaryCalls.get() > 0)
     assertTrue(summaries(db).isNotEmpty())
     assertTrue(summaries(db).none { it.text.contains("ORIONE") })
-    assertTrue(h.completeRequests.filter { it.maxOutputTokens != 24 && it.jsonSchema == null }.none { it.messages.toString().contains("ORIONE") })
+    assertTrue(h.completeRequests.filter { it.maxOutputTokens != 24 && it.jsonSchema == null }.none { it.messages.wireText().contains("ORIONE") })
     assertTrue(records(db).none { it.messagesJson.orEmpty().contains("ORIONE") })
     // Dimenticato DOPO il riassunto; la conversazione si riapre (chiusa e ripresa).
     assertTrue(h.memory.forget(memoryId))

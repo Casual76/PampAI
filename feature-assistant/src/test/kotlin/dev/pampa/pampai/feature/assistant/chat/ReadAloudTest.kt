@@ -113,6 +113,11 @@ class ReadAloudTest {
     f.vm.readAloud(stopped)
     assertEquals("Ecco la prima metà della risposta.", read.last())
     assertTrue("niente «segue» nella voce", "segue" !in PlainText.reading(read.last()).text)
+    val long = "Risposta. [[segue:" + "🌱".repeat(60)
+    f.vm.readAloud(stopped.copy(text = long))
+    assertEquals("Risposta.", read.last())
+    f.vm.readAloud(ChatVmFixture.answer(107, 106, long))
+    assertEquals("una riuscita non viene ritagliata", long, read.last())
     f.vm.readAloud(ChatVmFixture.answer(101, 100, code))
     assertEquals("una riuscita com'e'", code, read.last())
   }

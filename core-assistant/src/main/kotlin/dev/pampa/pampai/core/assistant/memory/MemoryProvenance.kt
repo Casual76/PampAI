@@ -11,7 +11,8 @@ import android.content.Context
 object MemoryProvenance {
   val EXTERNAL_READERS: Set<String> = setOf(
     // Rete
-    "cerca_web", "leggi_pagina", "wikipedia", "definizione",
+    // Anche «valuta» può leggere dalla rete. Le tracce del turno riportano solo il nome dello strumento.
+    "cerca_web", "leggi_pagina", "wikipedia", "definizione", "valuta",
     // Dati personali sul telefono
     "notifiche_recenti", "eventi_calendario", "contatto_cerca", "contatto_dettaglio", "promemoria_elenco", "posizione",
     "sveglia_prossima",

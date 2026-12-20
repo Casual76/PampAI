@@ -301,7 +301,7 @@ class AssistImportUiTest {
     val releaseClear = java.util.concurrent.CountDownLatch(1)
     val done = java.util.concurrent.CountDownLatch(1)
     val history = io.mockk.mockk<dev.pampa.pampai.core.assistant.assist.AssistHistoryStore>(relaxed = true) {
-      io.mockk.every { observeAll() } returns flowOf(emptyList())
+      io.mockk.every { observeItems() } returns flowOf(emptyList())
       io.mockk.every { diagnostics } returns MutableStateFlow(emptyList())
       io.mockk.coEvery { clear() } coAnswers {
         depthDuringHistoryClear.set(guardDepth.get())

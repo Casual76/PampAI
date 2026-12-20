@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.memory
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiSettings
@@ -169,7 +170,7 @@ internal class EngineHarness(
     }
     every { provider.stream(any()) } answers {
       val req = firstArg<ChatRequest>()
-      streamPrompts += req.messages.joinToString("\n") { it.toString() }
+      streamPrompts += req.messages.wireText()
       flow { streamHandler(req).forEach { emit(it) } }
     }
 

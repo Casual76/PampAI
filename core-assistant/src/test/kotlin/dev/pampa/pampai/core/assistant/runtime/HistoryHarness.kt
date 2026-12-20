@@ -83,6 +83,7 @@ internal class HistoryHarness(
   budgetClock: () -> Long = System::currentTimeMillis,
   liveRuntime: AssistantRuntime? = null,
   search: dev.pampa.pampai.core.assistant.search.PampaiSearchEngine? = null,
+  http: AiHttp = AiHttp("test"),
 ) {
   val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
   val vault = MemoryVault({ AiMemoryBook.open(store, AiMemoryConfig(autoSave = true)) }, Dispatchers.IO)
@@ -173,7 +174,7 @@ internal class HistoryHarness(
     engine = AssistantEngine(
       context, runtime, holder, factory, settingsStore, appSettings, conversations, memory,
       attachmentReader, gate,
-      AiDiagnosticsLog(capacity = 30), usage, AiHttp("test"), ScreenContextStore(), PermissionGate(context),
+      AiDiagnosticsLog(capacity = 30), usage, http, ScreenContextStore(), PermissionGate(context),
       ReminderRepository(context, db.reminders()), FluidifyClient(context), remote,
       mockk(relaxed = true), OperationLedger(db), mockk(relaxed = true), budgets, research,
       freeOnly, PampaiVariant.Release, MemoryExtractorFactory(factory, settingsStore, freeOnly, usage),

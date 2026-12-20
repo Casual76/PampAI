@@ -10,6 +10,7 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHistoryEntry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.pampa.pampai.core.assistant.assist.AssistHistoryStore
 import dev.pampa.pampai.core.assistant.assist.AssistRevocationCoordinator
+import dev.pampa.pampai.core.assistant.assist.AssistTimeout
 import dev.pampa.pampai.core.assistant.assist.PampaiAssistHosting
 import dev.pampa.pampai.core.assistant.assist.files.AssistChatRepository
 import dev.pampa.pampai.core.assistant.db.AssistChatEntity
@@ -41,6 +42,7 @@ data class FromAppsGroup(
   val entries: List<AiAssistHistoryEntry>,
   /** F12.pampai.4b: le chat dei file (protocollo 4) dell'app, pronte. */
   val chats: List<FromAppsFileChat> = emptyList(),
+  val timeouts: Map<String, AssistTimeout> = emptyMap(),
 )
 
 /**
@@ -101,17 +103,18 @@ class FromAppsViewModel internal constructor(
   val actionError: StateFlow<String?> = _actionError.asStateFlow()
 
   val groups: StateFlow<List<FromAppsGroup>> = combine(
-    historyStore.observeAll().survivingDatabaseErrors(emptyList(), "dalle-app"),
+    historyStore.observeItems().survivingDatabaseErrors(emptyList(), "dalle-app"),
     // F12.pampai.4b (L11): le chat dei file pronte con l'orologio corrente (scadenza immediata anche prima del worker).
     chats.survivingDatabaseErrors(emptyList(), "dalle-app-chat"),
     refreshTick,
   ) { entries, rawChats, _ ->
     val fileChats = fileChatSummaries(rawChats, now = clock())
-    val byApp = entries.groupBy { it.app }
+    val byApp = entries.groupBy { it.entry.app }
     val chatsByApp = fileChats.groupBy { it.app }
     (byApp.keys + chatsByApp.keys)
       .map { pkg ->
-        val sorted = byApp[pkg].orEmpty().sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
+        val items = byApp[pkg].orEmpty()
+        val sorted = items.map { it.entry }.sortedWith(compareByDescending<AiAssistHistoryEntry> { it.atMillis }.thenByDescending { it.requestId })
         val meta = metaCache.resolve(pkg, sorted.firstOrNull()?.appName)
         FromAppsGroup(
           app = pkg,
@@ -119,6 +122,7 @@ class FromAppsViewModel internal constructor(
           icon = meta.icon,
           entries = sorted,
           chats = chatsByApp[pkg].orEmpty(),
+          timeouts = items.mapNotNull { item -> item.timeout?.let { item.entry.requestId to it } }.toMap(),
         )
       }
       .sortedByDescending { group ->
@@ -126,7 +130,7 @@ class FromAppsViewModel internal constructor(
       }
   }
     .flowOn(Dispatchers.IO)
-    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), emptyList())
 
   val diagnostics: StateFlow<List<String>> = historyStore.diagnostics
 

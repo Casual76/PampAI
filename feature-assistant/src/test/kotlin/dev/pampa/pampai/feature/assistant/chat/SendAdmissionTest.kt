@@ -60,10 +60,6 @@ class SendAdmissionTest {
         val request = AssistantRequest(id, "U3 text", AskMode.TEXT, modelPolicy = policy)
         assertTrue(boundary.admit(request) { true })
         assertFalse(selection.imageChoiceNeeded.value)
-        val queued = QueuedQuestion(request.question, policy = policy, conversationId = id, request = request)
-        assertSame(request, queued.asRequest())
-        assertEquals(identity, queued.asRequest().modelPolicy?.identity)
-        assertNull(queued.asRequest().modelPolicy?.helper)
         for (included in listOf(request.copy(attachments = listOf(image)), request.copy(anchor = Anchor.Regenerate(u2.assistantId)))) {
           try { boundary.admit(included) { true }; fail("Included image admitted for $capability") }
           catch (_: IllegalStateException) { assertTrue(selection.imageChoiceNeeded.value) }

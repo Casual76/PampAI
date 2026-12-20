@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.assist
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import dev.antigravity.fluidengine.ai.bridge.BridgeCalls
 import dev.antigravity.fluidengine.ai.bridge.RemoteCatalog
@@ -78,6 +79,7 @@ internal class FakeBridge(
 ) : BridgeCalls {
   val runs = CopyOnWriteArrayList<Pair<String, String>>()
   val described = CopyOnWriteArrayList<String>()
+  @Volatile var beforeReply: suspend () -> Unit = {}
 
   override suspend fun describe(authority: String, name: String, args: JsonObject, language: String): Pair<String?, String?>? {
     described += name
@@ -86,6 +88,7 @@ internal class FakeBridge(
 
   override suspend fun run(authority: String, name: String, args: JsonObject, confirmed: Boolean, requestId: String, language: String): RemoteResult {
     runs += name to requestId
+    beforeReply()
     return RemoteResult.Done("$reply ($name)", false, parts)
   }
 
@@ -259,7 +262,7 @@ internal class FakeModel(id: ProviderId = ProviderId.GROQ) {
   val ready = ReadyProvider(provider, "chat-finto", "deep-finto", "router-finto")
 
   /** Tutto il testo mandato al modello nella richiesta [index]. */
-  fun sent(index: Int): String = requests[index].messages.joinToString("\n") { it.toString() }
+  fun sent(index: Int): String = requests[index].messages.wireText()
 
   companion object {
     fun text(value: String): ChatDelta = EngineHarness.text(value)

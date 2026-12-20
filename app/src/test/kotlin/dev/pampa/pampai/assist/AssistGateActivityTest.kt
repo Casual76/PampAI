@@ -16,17 +16,20 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistChatRecord
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsent
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentAnswer
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentState
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistConsentStore
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistHost
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistResultRegistry
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistTranscriptionHost
 import dev.antigravity.fluidengine.ai.bridge.assist.InMemoryAiAssistTranscribeJobs
 import dev.antigravity.fluidengine.ai.bridge.assist.SharedPreferencesAiAssistConsentStore
 import io.mockk.mockk
+import java.util.concurrent.atomic.AtomicBoolean
 import dev.pampa.pampai.MainActivity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -95,6 +98,232 @@ class AssistGateActivityTest {
     assertEquals(expected, answerOf(activity)?.state("transcribe"))
     assertEquals(expected, SharedPreferencesAiAssistConsentStore(context, "consenso-notes").needConsent(notes, "transcribe"))
     assertEquals(expected, answerOf(request())?.state("transcribe"))
+  }
+
+  /**
+   * Il registro vero dietro un involucro: senza la revisione della trascrizione l'engine aspetta gli archivi prima di
+   * salvare un sì (`NotReady`). [beforeNeed] scatta una volta, quando il foglio ha gia' letto il sì dell'app.
+   */
+  private class WrappedStore(private val real: AiAssistConsentStore) : AiAssistConsentStore by real {
+    @Volatile var beforeNeed: (() -> Unit)? = null
+    val needWrites = java.util.concurrent.CopyOnWriteArrayList<AiAssistConsentState>()
+
+    override fun supportsNeed(need: String): Boolean {
+      beforeNeed?.let { hook -> beforeNeed = null; hook() }
+      return real.supportsNeed(need)
+    }
+
+    override fun setNeedConsent(packageName: String, need: String, consent: AiAssistConsentState) {
+      needWrites += consent
+      real.setNeedConsent(packageName, need, consent)
+    }
+  }
+
+  private fun notesHost(
+    ready: AtomicBoolean,
+    wrap: (AiAssistConsentStore) -> AiAssistConsentStore = { it },
+  ): AiAssistConsentStore {
+    val registry = AiAssistResultRegistry("${context.packageName}.ai.result", context.cacheDir.resolve("results"), uidOf = { 71 })
+    val tx = AiAssistTranscriptionHost(InMemoryAiAssistTranscribeJobs(), mockk(relaxed = true),
+      mockk(relaxed = true), mockk(relaxed = true), clock = System::currentTimeMillis).deferUntil { ready.get() }
+    val store = wrap(SharedPreferencesAiAssistConsentStore(context, "consenso-notes"))
+    app.gateHost = AiAssistHost(app.executor, store, texts = app.host.texts, results = registry, parts = listOf(tx))
+    return store
+  }
+
+  private fun waitForDialogAfter(previous: AlertDialog): AlertDialog {
+    val deadline = System.nanoTime() + 5_000_000_000L
+    while (dialog() === previous && System.nanoTime() < deadline) {
+      idle()
+      Thread.sleep(5)
+    }
+    assertTrue("e' comparso un altro avviso", dialog() !== previous)
+    return dialog()
+  }
+
+  /** R39 · Gli archivi sono ancora in apertura: il foglio non si chiude come fatto, e la stessa risposta si ripete. */
+  @Test fun unsavedYesKeepsSheetAndRetries() {
+    val ready = AtomicBoolean(false)
+    val store = notesHost(ready, ::WrappedStore)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertFalse(activity.isFinishing)
+    assertTrue(shadowOf(warning).message.toString().contains("non è stata salvata"))
+    assertTrue(warning.getButton(AlertDialog.BUTTON_POSITIVE).filterTouchesWhenObscured)
+    assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
+    ready.set(true)
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.Allowed, store.needConsent(notes, "transcribe"))
+  }
+
+  @Test fun unsavedYesClosedTellsTheTruth() {
+    val store = notesHost(AtomicBoolean(false), ::WrappedStore)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForDialogAfter(sheet).getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
+  }
+
+  @Test fun choiceMadeElsewhereWinsAndIsSaid() {
+    val store = notesHost(AtomicBoolean(true))
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Denied)
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertTrue(shadowOf(warning).message.toString().contains("Nel frattempo"))
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.Denied, store.needConsent(notes, "transcribe"))
+  }
+
+  /** Un sì superato da un blocco si dice, senza «Riprova»: riprovare non toglierebbe il blocco. */
+  @Test fun yesLostToABlockIsSaid() {
+    val store = notesHost(AtomicBoolean(true))
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.setAppConsent(notes, AiAssistConsentState.Denied)
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertFalse(activity.isFinishing)
+    assertTrue(shadowOf(warning).message.toString().contains("bloccata"))
+    assertEquals("Chiudi", warning.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
+    assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
+  }
+
+  /** Il permesso cambia ancora con l'avviso aperto: all'app torna quello di adesso, non quello di prima. */
+  @Test fun closingTheWarningReadsTheStateAgain() {
+    notesHost(AtomicBoolean(true))
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Allowed)
+    sheet.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Denied)
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.state("transcribe"))
+  }
+
+  /** L'app dimenticata col foglio aperto: il sì secondario non vale, e «Riprova» non potrebbe mai riuscire. */
+  @Test fun forgottenAppOffersNoUselessRetry() {
+    val store = notesHost(AtomicBoolean(true))
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.forget(notes)
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertTrue(shadowOf(warning).message.toString().contains("Nel frattempo"))
+    assertEquals("Chiudi", warning.getButton(AlertDialog.BUTTON_POSITIVE).text.toString())
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.app)
+    assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
+  }
+
+  /** P-116 · «Dimentica l'app» arriva dopo la lettura del sì dell'app e prima della scrittura di quello secondario. */
+  @Test fun yesWrittenAfterForgetDoesNotSurvive() {
+    lateinit var store: WrappedStore
+    notesHost(AtomicBoolean(true)) { real -> WrappedStore(real).also { store = it } }
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    store.needWrites.clear()
+    store.beforeNeed = { host.forget(notes) }
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertEquals("l'engine ha scritto il sì dopo «Dimentica», PampAI l'ha tolto",
+      listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked), store.needWrites.toList())
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
+  }
+
+  /** Come sopra, ma il permesso era gia' stato dato altrove col foglio aperto: «Dimentica l'app» vale anche per quello. */
+  @Test fun forgetAlsoDropsYesGivenElsewhere() {
+    lateinit var store: WrappedStore
+    notesHost(AtomicBoolean(true)) { real -> WrappedStore(real).also { store = it } }
+    val host = app.gateHost!!
+    host.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    host.setNeedConsent(notes, "transcribe", AiAssistConsentState.Allowed)
+    store.needWrites.clear()
+    store.beforeNeed = { host.forget(notes) }
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    assertEquals(listOf(AiAssistConsentState.Allowed, AiAssistConsentState.NotAsked), store.needWrites.toList())
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.NotAsked, store.needConsent(notes, "transcribe"))
+  }
+
+  /** Un permesso dato in «App che usano PampAI» col foglio aperto resta, anche se poi l'app viene bloccata. */
+  @Test fun permissionGivenElsewhereSurvivesTheBlock() {
+    val host = app.host
+    host.setAppConsent(table, AiAssistConsentState.Allowed)
+    val activity = launch(Intent(AiAssistConsent.ACTION).putExtra(AiAssistConsent.EXTRA_WITH_PAGE, true), table)
+    val sheet = dialog()
+    host.setPageConsent(table, AiAssistConsentState.Allowed)
+    host.setAppConsent(table, AiAssistConsentState.Denied)
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForDialogAfter(sheet).getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    assertEquals(AiAssistConsentState.Denied, answerOf(activity)?.app)
+    assertEquals(AiAssistConsentState.Allowed, host.consents.pageConsent(table))
+  }
+
+  /** «Chiudi» e subito dopo «Riprova», con gli archivi ormai pronti: chi ha chiuso non trova un permesso salvato. */
+  @Test fun retryAfterCloseSavesNothing() {
+    val ready = AtomicBoolean(false)
+    val store = notesHost(ready, ::WrappedStore)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    val warning = waitForDialogAfter(sheet)
+    ready.set(true)
+    warning.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    warning.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    waitForSave(activity)
+    repeat(60) { idle(); Thread.sleep(5) }
+    assertEquals(AiAssistConsentState.NotAsked, store.appConsent(notes))
+    assertEquals(AiAssistConsentState.NotAsked, answerOf(activity)?.app)
+  }
+
+  @Test fun twoTapsCountAsTheFirst() {
+    val store = notesHost(AtomicBoolean(true))
+    app.gateHost!!.setAppConsent(notes, AiAssistConsentState.Allowed)
+    val activity = requestTranscription()
+    val sheet = dialog()
+    sheet.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
+    sheet.getButton(AlertDialog.BUTTON_NEGATIVE).performClick()
+    waitForSave(activity)
+    idle()
+    assertSame("nessun secondo avviso", sheet, dialog())
+    assertEquals(AiAssistConsentState.Allowed, answerOf(activity)?.state("transcribe"))
+    assertEquals(AiAssistConsentState.Allowed, store.needConsent(notes, "transcribe"))
   }
 
   private fun requestTranscription() = launch(

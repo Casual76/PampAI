@@ -28,7 +28,9 @@ internal object ChatSteps {
    * a Gemini…»), con il tipo e l'icona dell'engine.
    */
   fun stepOf(state: AssistantState, resolveToolApp: (String) -> AiStatusToolApp?): AiStatusStep? {
-    val step = state.toAiStatusStep(language = PampaiLanguage.TAG, resolveToolApp = resolveToolApp) ?: return null
+    // R39 (P-94): i pensieri del modello restano fuori dalla riga finche' non si salvano col `Run` e non si e' deciso dove
+    // si vedono (schermata di blocco, chat temporanea). Di serie l'engine li mostrerebbe.
+    val step = state.toAiStatusStep(language = PampaiLanguage.TAG, resolveToolApp = resolveToolApp, modelThoughts = false) ?: return null
     return when (state) {
       is AssistantState.WaitingRateLimit, is AssistantState.SwitchingProvider ->
         AssistantTexts.statusLine(state)?.let { step.copy(line = it) } ?: step

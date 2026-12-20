@@ -1,5 +1,6 @@
 package dev.pampa.pampai.core.assistant.memory
 
+import dev.pampa.pampai.core.assistant.wireText
 import android.content.Context
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -203,7 +204,7 @@ class MemoryAfterTurnAndD4Test {
     var round = 0
     every { provider.stream(any()) } answers {
       val req = firstArg<ChatRequest>()
-      streamPrompts += req.messages.joinToString("\n") { it.toString() }
+      streamPrompts += req.messages.wireText()
       val currentRound = ++round
       flow {
         if (emitExternalTool && currentRound == 1) {

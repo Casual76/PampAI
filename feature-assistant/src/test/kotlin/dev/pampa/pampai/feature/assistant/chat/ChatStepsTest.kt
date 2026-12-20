@@ -27,10 +27,28 @@ class ChatStepsTest {
     if (tool == null) AssistantState.Working("Domanda", step, 6, "thinking", 0, ProviderId.GROQ, ModelTier.CHAT)
     else AssistantState.Working("Domanda", step, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT).let {
       // `toolName` ha un costruttore interno: lo stato con lo strumento lo fa l'orchestratore. Qui si passa dal riflesso.
-      val forTool = AssistantState.Working::class.java.declaredConstructors.first { c -> c.parameterCount == 8 }
-      forTool.isAccessible = true
-      forTool.newInstance("Domanda", step, 6, "voti", 0, ProviderId.GROQ, ModelTier.CHAT, tool) as AssistantState.Working
+      build(step, "voti", tool, emptyList())
     }
+
+  /** Il costruttore intero si riconosce dall'ultimo campo: quello sintetico dei valori di serie ha altrettanti parametri. */
+  private fun build(step: Int, key: String, tool: String?, reasoning: List<AiStatusStep>): AssistantState.Working {
+    val whole = AssistantState.Working::class.java.declaredConstructors
+      .single { c -> c.parameterTypes.lastOrNull() == List::class.java }
+    whole.isAccessible = true
+    return whole.newInstance("Domanda", step, 6, key, 0, ProviderId.GROQ, ModelTier.CHAT, tool, reasoning) as AssistantState.Working
+  }
+
+  @Test
+  fun modelThoughtsStayOutOfTheRow() {
+    val thought = AiStatusStep(AiStatusPhrases.KindThinking, AiStatusPhrases.thinking(0, "it"),
+      icon = AiStatusPhrases.IconThinking, title = "sentinella-titolo", text = "sentinella-pensiero")
+    val state = build(1, "thinking", null, listOf(thought))
+    assertEquals("lo stato porta davvero un pensiero", thought, state.currentThought)
+    val step = ChatSteps.stepOf(state, ::resolve)!!
+    assertNull(step.title)
+    assertNull(step.text)
+    assertFalse(step.toString().contains("sentinella"))
+  }
 
   @Test
   fun toolStepCarriesItsConnectedApp() {
