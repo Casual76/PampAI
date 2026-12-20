@@ -1,4 +1,177 @@
-# F12.pampai.27a · Tappe 1 e 2 — ricevute, invio e conti
+# F12.pampai.27a · Tappe 1, 2 e 3 — ricevute, invio, conti e ospite
+
+## Tappa 3 — l'ospite vero sul banco (20/12/2026)
+
+Base `39f52ecb`, engine R39 `d5aacc8d` in sola lettura, Room ferma alla v18. Istruzioni: [F27a-tappa3-r39.md](F27a-tappa3-r39.md).
+Il percorso è completo sul banco: richiesta di un'app → sì → un solo invio → conto → copia → recupero. **Nell'app vera non è collegato niente**:
+nessuna capacità nuova, nessun tasto, `confirmUri` resta `null`. Nessun invio vero, nessuna spesa, nessuna chiave, nessun dispositivo.
+
+> **STATO: da finire.** Le build sono in pausa per una misura sul Tab S9. Mancano quattro gruppi di interruttori, la suite dei tre moduli e il
+> lint: vedi «Da lanciare alla ripresa». Finché non ci sono, questa tappa non è verificata.
+
+### Commit
+
+| Commit | Cosa |
+|---|---|
+| `bda59bb9` | I sì della trascrizione non toccano quelli delle foto (revoca, riconciliazione, elenco di Notes) |
+| `9491fb30` | Proporzioni e lato lungo di `gemini-3.1-flash-lite-image`, letti nei documenti |
+| `94a1d9c9` | Ricevute: le tre scritture nuove della R39, e lo zero che vale solo per il modello partito davvero (N2) |
+| `73cf9ecd` | L'ospite delle foto e il banco |
+
+### Com'è fatto
+
+| File (`assist/foto/`) | Cosa fa |
+|---|---|
+| `OspiteFoto.kt` | Monta l'ospite dell'engine coi pezzi di PampAI, finisce al riavvio le revoche lasciate a metà, rinnova il catalogo |
+| `ModificaFotoPampai.kt` | Le risposte al ponte: cosa si può fare, il sì, l'ultimo controllo (`prepare`), l'invio |
+| `PianiFoto.kt` | Le ricevute come le vede il ponte, col piano di ogni modifica viva. **In più rispetto all'elenco del brief** |
+| `ConfermeFoto.kt` | Le attese del sì, con un gettone che vale una volta. Chi mostra la domanda è un'interfaccia: la riempie la tappa 4 |
+| `ApprovazioniFoto.kt` | I sì della tastiera ai modelli dal prezzo ignoto (H4) |
+| `LavoroFoto.kt` | Il lavoro accelerato di Android, unico e mai ripetuto, e il suo avviso muto |
+
+- **Il piano si fissa mentre si scrive `accepted`**, prima di leggere la foto. `prepare` lo confronta con quello che il ponte ha accettato e
+  con le scelte di adesso, `edit` usa quello. Un modello cambiato e rimesso com'era ferma la modifica.
+- **Al più un invio per `opId`.** Lo tengono quattro cose indipendenti: il lavoro vivo nell'ospite, la ricevuta in Room, il piano che si usa una volta e la
+  prenotazione con l'ID stabile. Le prove le guardano insieme: **non** le ho spente una alla volta con l'ospite vero.
+- **Senza rete (N1)** `prepare` risponde `failed` con motivo `not_sent`, «Non è partito niente»: la ricevuta non passa a `editing`, non si
+  prenota niente e il posto del giorno resta libero.
+- **Rinnovo del catalogo (N8):** uno alla volta, fuori dalla risposta all'app, al massimo uno ogni 15 minuti per servizio anche se non serve.
+- **`PampaiAssistHosting`** accetta `photosFactory`. Il costruttore usato dall'app non la passa.
+
+### Le tre scritture della R39 che il deposito rifiutava
+
+Trovate leggendo il contratto, prima di scrivere l'ospite. Il `put` della tappa 1 era giusto per la R38.
+
+| Scrittura del ponte | Prima | Adesso |
+|---|---|---|
+| `editing` una seconda volta, con la misura della foto | Rifiutata: dopo una caduta si perdeva se c'era una zona | Accettata solo se porta la misura. Un lavoratore rilanciato non ce l'ha e si ferma come prima |
+| `done` sopra una ricevuta già chiusa, quando ritrova la copia (P-109) | Ignorata: la copia si riconsegnava, ma la ricevuta restava fallita | Accettata solo se era pagata e chiusa per ritardo, caduta o indice non scritto |
+| Scarto di una di queste | Ignorato: dopo un riavvio l'app leggeva ancora «in ritardo» | Scritto, e non torna più |
+
+In più, mentre un'app si sta revocando le sue ricevute si leggono già rilasciate: nessuna copia esce, nemmeno se la revoca non è finita.
+
+### Cosa copre ogni prova
+
+«Rossa» dice con quale pezzo spento è caduta **per il motivo giusto**. «Nudo» è il giro con tutte le regole di PampAI spente insieme.
+
+| Prova | Cosa copre | Rossa |
+|---|---|---|
+| `tastieraSiNotesNo` | Tastiera sì e senza domande, Notes rifiutata prima della foto, i sì delle due funzioni separati | elenco e revoca di Notes |
+| `galleriaPrimoSiPoiOgniSpesa` | Un foglio solo per app e foto, poi un sì per ogni spesa, gratuita senza domande, avvisi spenti | nudo, avvisi, ritiro dell'avviso |
+| `siDopo90Secondi` | La foto si legge subito e il sì può arrivare dopo. Oltre 120 s scade e un sì tardivo non vale | nudo, attesa che resta |
+| `secondaConSiDopo50Secondi` | I 60 s di coda partono dal sì | **da rivedere** |
+| `secondaConfermataInCoda50Secondi` | 50 s in coda vanno bene, 60 no, senza spesa | **da rivedere** |
+| `nonFidataGratisNoSenzaSpesa` | Testo non dell'utente: si chiede anche se è gratis, e al modello arriva nel recinto | nudo, recinto |
+| `tastieraLavoraMentreGalleryAspetta` | Chi aspetta un sì non occupa il posto | nudo |
+| `galleriaMuoreERiprendeEntroUnOra` | Riconsegna entro l'ora senza allungarla, un'altra app non legge, rilascio ripetibile | **da rivedere** |
+| `soloGratisZeroReteEZeroLetture` | `image_free_only` senza aprire la foto | nudo |
+| `prezzoIgnotoConTettoPrimaDelFile` | `price_unknown_with_cap` senza aprire la foto | nudo |
+| `limiteGlobaleBloccaLeFoto` | `not_ready` col motivo dei limiti | nudo |
+| `motivoFatturazioneNelloScope` | Il motivo della chiave passa intero all'app | nudo |
+| `tettoFinitoInCodaNonRisultaSpeso` | Tetto finito in coda o all'ultimo, e cambio di giorno in coda | **da rivedere** |
+| `attesaDelServizioNonRisultaSpesa` | Un 429 ferma la seconda senza spesa e senza rinvio | **da rivedere** |
+| `cambioModelloPrimaDiEditing` | Cambiato, o cambiato e rimesso, prima e durante la preparazione | ultimo controllo senza piano |
+| `mascheraIlleggibileZeroInvii` | Dieci selezioni rotte, mai «tutta la foto» | **mai: la protezione è dell'engine (P-110)** |
+| `mascheraSoloGalleryEOrigine` | Niente selezione dalla tastiera. Senza origine, la tastiera vale in sottofondo | nudo |
+| `ritaglioERicomposizionePampai` | Parte solo il ritaglio, senza metadati, in una forma che torna uguale. Fuori dalla zona nessun pixel cambia | proporzioni, frase per il modello |
+| `codaESorgenteFerma` | Una foto che non arriva si chiude dopo 60 s e libera il posto, coda in ordine fra le app | **da rivedere** |
+| `quotaFinitaOLavoroTardivo` | Android rifiuta o parte tardi: `busy` senza spesa | **mai: la protezione è dell'engine** |
+| `riavvioNeiPuntiDiSpesa` | PampAI muore in **sette** punti: esito, posto, consumo, nessun altro invio | **da rivedere** |
+| `morteFraIndiceERicevuta` | Copia nell'indice e ricevuta no: si ritrova con misura, zona e modello | misure |
+| `revocaIncompletaAlRiavvio` | Una revoca a metà si finisce prima di riconsegnare, anche con l'indice illeggibile | 5 interruttori |
+| `indiceIlleggibileNonSvuotaIFile` | I file pagati restano e tornano consegnabili | recupero |
+| `senzaReteNessunaModificaParte` | N1 | rete |
+| `consegnaInRitardoNessunNuovoInvio` | Ritardo, stesso `opId` di nuovo, lavoro rilanciato, riavvio, rilascio: un invio e un consumo | recupero |
+
+**Undici in più:** `siAPrezzoIgnotoUnaVoltaSola`, `siSalvatoTroppoTardiSiToglie`, `scadutaEScartataResta`, `letturaPersaNonSuperaILimiti`,
+`cambioMentreSiAccettaNonParte`, `stessoIdUnSoloInvio`, `rinnovoCatalogoUnaVoltaOgniTanto`, e in `LavoroFotoTest`
+`lavoroAcceleratoUnicoSenzaContenuti`, `lavoroUnaVoltaMaiRiprova`, `capacitaNonPubblicaNellAppVera`, `fotoGuasteNonFermanoLOspite`.
+Tre in `RicevuteFotoTest`: `zeroDiUnAltroModelloNonVale`, `misureERecuperoSoloDoveServe`, `pianoVivoQuantoLaRicevuta`.
+
+**MG-35:** `scartataDopoUnAltroMinutoNonResta` è scritta e saltata con il motivo, da accendere con la R39.1. **Non l'ho ancora vista rossa sulla R39.**
+
+### Da lanciare alla ripresa
+
+Ultimo giro verde delle prove delle foto: **81 prove, 0 rosse, 1 saltata** (`h0`, 17:36). Dopo ho aggiunto due punti di morte a
+`riavvioNeiPuntiDiSpesa` (`editing` senza prenotazione, prenotata e non partita) e il controllo su `confirmUri` in
+`galleriaPrimoSiPoiOgniSpesa`: **non sono ancora stati visti né rossi né verdi.**
+
+1. Prove delle foto sul codice vero.
+2. Interruttori mancanti: avvisi alla tastiera, sì durante e dopo una revoca, riconciliazione di Notes, sì salvato tardi, ritiro delle copie,
+   doppio tocco, `confirmUri`, riconciliazione nei due versi, capacità resa pubblica, selezione persa, quota taciuta, MG-35.
+3. Giro nudo sulle otto prove «da rivedere».
+4. Suite dei tre moduli, poi lint dei tre.
+
+### Fallimenti incontrati
+
+1. **Compilazione:** `in` su una `ConcurrentHashMap` guarda i valori e non le chiavi. Poi quel pezzo è stato tolto, perché non serviva.
+2. **Interruttore che non compilava.** Nello stesso giro il conto leggeva gli XML vecchi e diceva «1.796 prove, 0 rosse» dopo una build fallita.
+   Ora gli XML si svuotano prima di ogni giro.
+3. **Sette prove rosse per colpa del banco:** aspettavano il servizio senza far girare il ponte. Corrette. Sono quelle «da rivedere».
+4. **`morteFraIndiceERicevuta`:** il servizio finto rispondeva con una foto di un'altra forma, e il ponte la scartava.
+5. **`stessoIdUnSoloInvio` rossa una volta**, senza un interruttore che la riguardasse. Causa: leggevo l'esito del lavoro prima che la sua
+   coroutine finisse. Ora lo aspetta.
+6. **Tre interruttori non facevano cadere niente.** La condizione accanto copriva il caso:
+   - copie da ritirare col no già salvo;
+   - doppio tocco sul sì permanente, che avrebbe **cancellato il sì appena dato**;
+   - sì vecchio a revoca finita.
+
+   Le prove ora li distinguono.
+7. **Altri due interruttori coperti:** sì durante una revoca e riconciliazione di Notes. Anche qui le prove sono state precisate.
+
+### Scostamenti dal brief
+
+1. **Proporzioni e lato lungo aggiunti ora** e non alla R40. Senza, una zona tornerebbe con una forma diversa dal ritaglio e il ponte la butterebbe
+   **dopo averla pagata**. Sono le dieci su cui concordano la
+   [pagina del modello](https://ai.google.dev/gemini-api/docs/models/gemini-3.1-flash-lite-image) e quella di
+   [Google Cloud](https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation). La prima parla anche di quattordici senza
+   elencarle: le quattro in più restano fuori. Le ho lette attraverso una ricerca, non provate col servizio: ricontrollarle prima dell'invio pagato del § 10.
+2. **Il rinnovo del catalogo parte anche da `assist_scope`.** Il § 5 lo vietava, l'aggiunta R39 (N8) lo chiede: vince l'aggiunta.
+3. **`AssistRevocationCoordinator` non è toccato:** nel brief è della tappa 4. Qui c'è solo la fine di una revoca interrotta.
+4. **Il motivo dei limiti globali** esce nello scope ma non da un rifiuto all'ultimo momento: il ponte lascia passare solo i suoi motivi.
+
+### Difetti e limiti dell'engine R39
+
+In `engine-ai-bridge/…/assist/`. Niente ripieghi.
+
+| Dove | Cosa |
+|---|---|
+| `AiAssistImageEditHost.kt:465,1254,1387` | **MG-35**, già noto: passato un minuto dalla scadenza il lavoro esce dalla memoria, e uno scarto non ferma più la consegna in ritardo. Corretto nella R39.1 |
+| `AiAssistImageEditHost.kt:163` | Al riavvio una ricevuta in `editing` si chiude «forse speso» anche se la richiesta non è mai partita. PampAI lo sa (nessun consumo, il posto torna), l'app no |
+| `AiAssistImageEditHost.kt:272,903` | Un `limit_reached` detto da `capabilities` perde l'attesa: il tipo non ha il campo. L'app sa quanto aspettare solo se il no arriva da `prepare` |
+| `AiAssistConsent.kt:177` | Il sì e il no per le foto si salvano con `apply()`, in ritardo. Se PampAI muore subito dopo un no, al riavvio può risultare ancora sì. La revoca in due tempi lo copre solo se comincia da `RegoleFoto` |
+
+### Cosa serve alla tappa 4
+
+- Un `PresentatoreFoto` vero: `raggiungibile()` dice se un avviso o un foglio si può mostrare, `mostra` e `ritira` non decidono niente.
+- La risposta dell'utente va a `ConfermeFoto.rispondi(gettone, si)`. `inAttesa(gettone)` dice se la domanda vale ancora.
+- La revoca dalle impostazioni: `RegoleFoto.cominciaRevoca` → no salvato dall'ospite → `finisciRevoca`.
+- `photosFactory` nel costruttore dell'app **solo alla fine**: `capacitaNonPubblicaNellAppVera` cadrà, ed è giusto così.
+
+### Non verificato
+
+- Niente su telefono o tablet: lavoro accelerato vero, avviso prima di Android 12, `AiAssistContentFileReader` con una galleria vera.
+- Una rete che c'è ma non porta a Internet passa il controllo: il segno della partenza si scrive e risulta «Addebito da verificare».
+- Un salvataggio dei consensi che fallisce durante la fine di una revoca è solo letto, senza una prova.
+- `AiAssistContentFileReader`, `TranscribeWiring.online` e il nome dell'archivio sono i valori di serie di `OspiteFoto.crea`: il banco li sostituisce.
+
+### Da decidere con Alessio
+
+- **Una revoca interrotta dalla morte di PampAI finisce come «Nega» per le foto.** Si sa solo che era un no, non se era «Nega» o «Dimentica». Se era
+  «Dimentica», l'app leggerebbe «negato» invece di «da chiedere». L'alternativa è «da chiedere» in tutti e due i casi. Ho messo la più prudente, e si
+  cambia in una riga. È il caso raro di una chiusura nei millisecondi della revoca.
+
+### Dove attaccare per primi
+
+1. **`RicevuteFoto.put`:** la chiusura non è più sempre l'ultima parola. Va cercato un annullamento o una revoca che possa tornare `done`.
+2. **`PianiFoto` e `prepare`:** fra quello che il ponte ha accettato, il piano e le scelte di adesso. Un invio con un modello o un prezzo diverso da
+   quello del sì.
+3. **La finestra dopo `prepare`:** se la rete cade o il tetto finisce lì, la ricevuta dice «forse speso» anche se niente è partito.
+4. **`ConfermeFoto.rispondi`:** un sì permanente salvato, doppio, tardivo o dopo una revoca.
+5. **`finisciRevoche`:** gira prima che un'app possa chiamare. Se lancia o si ferma, quell'app deve restare chiusa e le altre no.
+
+
+# Tappe 1 e 2
 
 Ramo `f12/27a-modifica-foto`, base `f901ecc8`, engine `2f13ea06` (R38) in sola lettura. Solo le tappe 1 e 2 del
 [brief](F27a-brief.md): **niente capacità pubblica, niente tasti, nessun invio vero, spesa zero.** Nessuno chiama ancora
