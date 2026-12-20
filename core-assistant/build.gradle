@@ -42,6 +42,8 @@ android {
     unitTests {
       // Robolectric (le migrazioni e il repository su un Room vero) vuole risorse e asset.
       includeAndroidResources = true
+      // Un processo solo per tutte le prove: a fine corsa ne restano occupati 480 MB, e coi 512 di serie la memoria finiva.
+      all { maxHeapSize = "1g" }
     }
   }
 }

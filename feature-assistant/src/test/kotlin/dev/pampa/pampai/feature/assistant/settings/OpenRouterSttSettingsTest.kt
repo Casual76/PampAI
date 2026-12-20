@@ -344,12 +344,13 @@ class OpenRouterSttSettingsTest {
     compose.waitForIdle()
     openSttSheet()
 
-    // Sceglie OpenRouter come servizio della dettatura, poi il modello Fish Audio gratuito.
+    // Sceglie OpenRouter come servizio della dettatura, poi il modello Fish Audio gratuito. Si aspetta lo stato, che arriva
+    // dall'archivio a scrittura finita: rileggere il file mentre si scrive fa fallire la scrittura su Windows.
     compose.onNode(hasText("OpenRouter") and hasText("Transcribe 2 Pro")).performClick()
-    waitMain { runBlocking { settings.current().sttOrder.firstOrNull() == ProviderId.OPENROUTER } }
+    waitMain { currentVm.state.value.settings.sttOrder.firstOrNull() == ProviderId.OPENROUTER }
     compose.waitForIdle()
     compose.onNode(hasText("Transcribe 2 Pro") and hasText("Gratis entro i limiti della chiave")).performClick()
-    waitMain { runBlocking { settings.current().sttModel(ProviderId.OPENROUTER) == freeStt.id } }
+    waitMain { currentVm.state.value.settings.sttModel(ProviderId.OPENROUTER) == freeStt.id }
 
     // Ricreazione del ViewModel sugli stessi store: ordine e modello restano salvati e visibili nella riga.
     val recreated = viewModel()
