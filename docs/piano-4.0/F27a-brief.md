@@ -539,5 +539,5 @@ override fun confirmUri(packageName: String, opId: String) =
   tastiera è incerto, perché è un servizio e non ha un'`Activity` davanti: lo guarda l'engine con loro, e intanto vale la notifica.
 - **Consegna in ritardo (nuovo):** il motivo è `delivery_timeout`. La foto c'è ancora e si recupera con lo stesso `opId`, quindi
   **mai proporre «Riprova»**, che potrebbe far pagare due volte: si offre «Controlla il risultato». Un client R38 non conosce
-  questo motivo, quindi PampAI, MyCloud Gallery e Fluid Keyboard si aggiornano **insieme**. Serve una prova nostra: con
+  questo motivo, quindi PampAI e MyCloud Gallery si aggiornano **insieme**. Fluid Keyboard non si aspetta: al 20/12 non chiama ancora la modifica delle foto (corretto dall'engine e riscontrato nel suo `main` `0b7ba4de`). Serve una prova nostra: con
   `delivery_timeout` nessun nuovo invio e la copia si ritrova.
