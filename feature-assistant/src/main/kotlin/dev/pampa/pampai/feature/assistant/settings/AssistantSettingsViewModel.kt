@@ -5,8 +5,11 @@ import androidx.lifecycle.viewModelScope
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dev.antigravity.fluidengine.ai.keys.AiKeyBilling
 import dev.antigravity.fluidengine.ai.keys.AiKeyStore
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoEditSettings
+import dev.pampa.pampai.core.assistant.assist.foto.PhotoSettingsRuntimeStatus
 import dev.pampa.pampai.core.assistant.assist.transcribe.BillingSelection
 import dev.pampa.pampai.core.assistant.assist.transcribe.TranscriptionBilling
+import dev.pampa.pampai.core.assistant.db.survivingDatabaseErrors
 import dev.antigravity.fluidengine.ai.keys.AiKeyVerifier
 import dev.antigravity.fluidengine.ai.keys.AiModelStyleChoice
 import dev.antigravity.fluidengine.ai.keys.AiModelStyles
@@ -38,9 +41,12 @@ import dev.pampa.pampai.core.assistant.settings.SttMode
 import dev.pampa.pampai.core.assistant.settings.TtsEngine
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.Job
@@ -58,6 +64,7 @@ data class AssistantSettingsUiState(
   val recent: List<AiRequestLog> = emptyList(),
   val pampai: PampaiSettings = PampaiSettings(),
   val engine: EngineSettings = EngineSettings(),
+  val photoStatus: PhotoSettingsRuntimeStatus = PhotoSettingsRuntimeStatus(),
 ) {
   val verified: Set<ProviderId> get() = keys.filterValues { it.verified }.keys
   val enabled: Boolean get() = settings.enabled && verified.isNotEmpty()
@@ -81,14 +88,20 @@ class AssistantSettingsViewModel @Inject constructor(
   private val engineStore: EngineSettingsStore,
   private val modelApprovals: dev.pampa.pampai.core.assistant.assist.transcribe.TranscribeModelApprovals? = null,
   private val billing: TranscriptionBilling? = null,
+  private val photoSettings: PhotoEditSettings? = null,
 ) : ViewModel() {
 
   private val core = combine(settingsStore.settings, keyStore.states, catalogs.catalogues, verifier.keyInfo) { settings, keys, catalogues, info ->
     AssistantSettingsUiState(settings = settings, keys = keys, catalogues = catalogues, keyInfo = info)
   }
 
-  val state: StateFlow<AssistantSettingsUiState> = combine(core, diagnostics.entries, pampaiStore.settings, engineStore.settings) { base, recent, pampai, engine ->
-    base.copy(recent = recent, pampai = pampai, engine = engine)
+  private val photoStatusFlow: Flow<PhotoSettingsRuntimeStatus> =
+    photoSettings?.observeSettingsStatus(pampaiStore.settings.map { it.photoEdit }.distinctUntilChanged())
+      ?.survivingDatabaseErrors(PhotoSettingsRuntimeStatus(), "impostazioni-foto")
+      ?: flowOf(PhotoSettingsRuntimeStatus())
+
+  val state: StateFlow<AssistantSettingsUiState> = combine(core, diagnostics.entries, pampaiStore.settings, engineStore.settings, photoStatusFlow) { base, recent, pampai, engine, photoStatus ->
+    base.copy(recent = recent, pampai = pampai, engine = engine, photoStatus = photoStatus)
   }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AssistantSettingsUiState())
 
   init {
@@ -279,6 +292,15 @@ class AssistantSettingsViewModel @Inject constructor(
   fun setFollowUps(enabled: Boolean) = viewModelScope.launch { pampaiStore.setFollowUps(enabled) }
   fun setTtsEngine(engine: TtsEngine) = viewModelScope.launch { pampaiStore.setTtsEngine(engine) }
   fun setOnboardingDone() = viewModelScope.launch { pampaiStore.setOnboardingDone(true) }
+
+  /** F12.pampai.27a · Scelta manuale del modello unico per la modifica delle foto delle altre app. */
+  fun setPhotoEditModel(provider: ProviderId, model: String) = viewModelScope.launch {
+    pampaiStore.setPhotoEditModel(provider, model)
+  }
+
+  fun clearPhotoEditModel() = viewModelScope.launch {
+    pampaiStore.clearPhotoEditModel()
+  }
 
   /** Aspetto: la sezione dell'engine passa le [EngineSettings] intere e nuove, e il tema, che le osserva, fa il resto. */
   fun setEngineSettings(next: EngineSettings) = viewModelScope.launch { engineStore.update { next } }

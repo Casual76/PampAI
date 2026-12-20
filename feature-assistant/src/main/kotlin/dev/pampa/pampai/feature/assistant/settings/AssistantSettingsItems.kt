@@ -176,6 +176,7 @@ internal fun LazyListScope.assistantSettingsItems(
   )
   when (page) {
     SettingsPage.TRANSCRIPTION -> transcriptionItems(state, viewModel, brands, onOpenSection)
+    SettingsPage.PHOTO_EDIT -> photoEditItems(state, viewModel, onOpenSection)
     SettingsPage.KEYS -> billingItems(state, viewModel)
     SettingsPage.POLICY -> if (state.recent.isEmpty()) item(key = "aria-recent-empty") {
       FluidListGroup(glass = true) {

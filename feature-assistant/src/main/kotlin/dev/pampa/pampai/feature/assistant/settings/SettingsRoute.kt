@@ -67,7 +67,7 @@ class AboutViewModel @Inject constructor(updater: AppUpdater, @ApplicationContex
 /** Routes contain no chat state; leaving a page never changes or submits the draft. */
 internal enum class SettingsPage(val title: String) {
   HUB("Impostazioni"), AI("Stato di Aria"), KEYS("Chiavi e privacy"), OVERVIEW("Modelli"),
-  TRANSCRIPTION("Trascrizione"), MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Attività recente"), VOICE("Voce e assistente"),
+  TRANSCRIPTION("Trascrizione"), PHOTO_EDIT("Modifica delle foto"), MODELS("Modelli predefiniti"), SERVICES("Ordine dei servizi"), POLICY("Attività recente"), VOICE("Voce e assistente"),
   ACTIONS("App e azioni"), PERMISSIONS("Permessi"), TRUSTED("Azioni fidate"),
   APPS("App collegate"), APPEARANCE("Aspetto"), ABOUT("Informazioni");
   companion object {
@@ -77,6 +77,7 @@ internal enum class SettingsPage(val title: String) {
       "ordine", "servizi" -> SERVICES
       "modelli" -> OVERVIEW
       "trascrizione" -> TRANSCRIPTION
+      "foto", "modifica-foto" -> PHOTO_EDIT
       "predefiniti" -> MODELS
       "riserva", "preferenze" -> POLICY
       "voce", "assistente" -> VOICE
@@ -189,7 +190,7 @@ internal fun SettingsPageContent(
   val defaultsDetail = if (page == SettingsPage.TRANSCRIPTION) stringResource(R.string.stt_defaults) else null
   val links = androidx.compose.runtime.remember(
     defaultsDetail,
-    currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified,
+    currentModel, currentBrand, state?.settings, state?.catalogues, state?.verified, state?.pampai?.photoEdit, state?.keys,
     onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null,
   ) {
     val directory = settingsLinks(currentModel, state, onOpenMemoryPage != null, onOpenReminders != null, onOpenAssistApps != null, currentBrand)
@@ -219,8 +220,8 @@ internal fun SettingsPageContent(
       when (page) {
         SettingsPage.OVERVIEW -> {
           if (state?.verified?.isEmpty() != true) {
-            settingsGroup("Configurazione", links, open, "predefiniti", "trascrizione", "servizi", "chiavi")
-          } else settingsGroup("Configurazione", links, open, "trascrizione", "chiavi")
+            settingsGroup("Configurazione", links, open, "predefiniti", "trascrizione", "foto", "servizi", "chiavi")
+          } else settingsGroup("Configurazione", links, open, "trascrizione", "foto", "chiavi")
           settingsGroup("Utilizzo", links, open, "preferenze", "consumi")
         }
         SettingsPage.TRANSCRIPTION -> settingsGroup(null, links, open, "chiavi", "predefiniti")

@@ -79,7 +79,7 @@
     <string name="key_paste">Incolla la chiave…</string>
     <string name="key_replace">Incolla la nuova chiave…</string>
     <string name="billing_title">Fatturazione delle chiavi</string>
-    <string name="billing_detail">Con «Sì» o «Non lo so» le trascrizioni lunghe potrebbero costare. Se attivi «Solo modelli gratuiti», PampAI esclude queste chiavi.</string>
+    <string name="billing_detail">Con «Sì» o «Non lo so» le trascrizioni lunghe e la modifica delle foto potrebbero costare. Se attivi «Solo modelli gratuiti», PampAI esclude queste chiavi.</string>
     <string name="billing_service">Fatturazione di %1$s</string>
     <string name="billing_missing">Da indicare</string>
     <string name="billing_yes">Sì</string>

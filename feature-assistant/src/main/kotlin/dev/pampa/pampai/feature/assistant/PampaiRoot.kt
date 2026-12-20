@@ -345,7 +345,9 @@ fun PampaiRoot(
                   onOpen = { navController.navigate(Routes.profile(it)) },
                   onMemory = { navController.navigate(Routes.Memory) },
                   onReminders = { navController.navigate(Routes.Reminders) },
-                  viewModel = hiltViewModel(remember(entry) { navController.getBackStackEntry(Routes.Profile) }))
+                  viewModel = hiltViewModel(remember(entry) {
+                    runCatching { navController.getBackStackEntry(Routes.Profile) }.getOrDefault(entry)
+                  }))
               }
             }
             composable(
@@ -615,6 +617,7 @@ internal fun NavHostController.openSettingsSection(section: String?) {
     // F12.pampai.20b · «Cosa ho cambiato» (chip `[[impostazioni:cambi]]`, «Cronologia» sulla card) e le app collegate.
     "cambi" -> { navigate(Routes.SettingChanges); return }
     "consensi" -> { navigate(Routes.AssistApps); return }
+    "limiti-globali" -> { navigate(Routes.profile(ProfilePage.UPDATES)); return }
   }
   val target = SettingsPage.fromSection(section)
   if (currentDestination?.route != Routes.SettingsWithSection) navigate(Routes.Settings)
