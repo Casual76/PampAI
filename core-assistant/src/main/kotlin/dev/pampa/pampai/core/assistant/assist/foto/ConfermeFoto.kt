@@ -4,9 +4,6 @@ import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditConfirmation
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.withContext
 
 /**
  * La domanda «Modifica» o «Annulla» per una modifica. Nessuna foto e nessuna istruzione: un avviso si vede anche a schermo
@@ -47,7 +44,7 @@ interface PresentatoreFoto {
  * si aspetta lo decide il ponte (120 secondi), che annulla [chiedi].
  */
 class ConfermeFoto internal constructor(private val presentatore: PresentatoreFoto, private val approvazioni: ApprovazioniFoto) {
-  private class Attesa(val domanda: DomandaFoto, val piano: PianoFoto) {
+  private class Attesa(val domanda: DomandaFoto) {
     val risposta = CompletableDeferred<Boolean>()
   }
 
@@ -63,10 +60,12 @@ class ConfermeFoto internal constructor(private val presentatore: PresentatoreFo
     val attesa = Attesa(DomandaFoto(
       gettone = AiAssistImageEdit.newOpId(), app = piano.app, nomeApp = richiesta.caller.label, opId = piano.opId,
       servizio = scelta.servizio.label, modello = scelta.modello, prezzoUsd = scelta.prezzoUsd, perSempre = richiesta.unknownPriceFirstTime,
-    ), piano)
+    ))
     attese[attesa.domanda.gettone] = attesa
     try {
-      return presentatore.raggiungibile() && presentatore.mostra(attesa.domanda) && attesa.risposta.await()
+      val si = presentatore.raggiungibile() && presentatore.mostra(attesa.domanda) && attesa.risposta.await()
+      if (si && attesa.domanda.perSempre) approvazioni.ricevuto(piano)
+      return si
     } finally {
       attese.remove(attesa.domanda.gettone)
       attesa.risposta.cancel()
@@ -75,17 +74,8 @@ class ConfermeFoto internal constructor(private val presentatore: PresentatoreFo
   }
 
   /**
-   * La risposta dell'utente. Vero se e' arrivata in tempo ed e' quella che vale.
-   *
-   * Il sì «per sempre» si salva **prima** di far partire la modifica: se non si salva vale come un no, e se intanto
-   * l'attesa e' finita si toglie di nuovo.
+   * La risposta dell'utente, anche dal filo principale: qui non si tocca il disco. Vero se c'era ancora una domanda a cui
+   * darla. Il sì «per sempre» lo scrive [ApprovazioniFoto], quando il ponte conferma di averlo ricevuto.
    */
-  suspend fun rispondi(gettone: String, si: Boolean): Boolean = withContext(NonCancellable + Dispatchers.IO) {
-    val attesa = attese.remove(gettone) ?: return@withContext false
-    if (!si || !attesa.domanda.perSempre) return@withContext attesa.risposta.complete(si)
-    val quando = try { approvazioni.salva(attesa.piano) } catch (_: Exception) { null }
-    val inTempo = attesa.risposta.complete(quando != null)
-    if (quando != null && !inTempo) approvazioni.togli(attesa.piano, quando)
-    quando != null && inTempo
-  }
+  fun rispondi(gettone: String, si: Boolean): Boolean = attese.remove(gettone)?.risposta?.complete(si) == true
 }
