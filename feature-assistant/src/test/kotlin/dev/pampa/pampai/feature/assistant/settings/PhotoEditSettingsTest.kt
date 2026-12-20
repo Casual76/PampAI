@@ -29,6 +29,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.ViewModelStore
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
@@ -119,6 +120,8 @@ class PhotoEditSettingsTest {
   @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
   private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+  private val vmStore = ViewModelStore()
+  private var vmSeq = 0
   private val appContext: Application = ApplicationProvider.getApplicationContext()
   private lateinit var settings: AiSettingsStore
   private lateinit var keys: AiKeyStore
@@ -186,6 +189,8 @@ class PhotoEditSettingsTest {
 
   @After
   fun tearDown() {
+    vmStore.clear()
+    shadowOf(Looper.getMainLooper()).idle()
     runBlocking { pampai.clearPhotoEditModel() }
     db.close()
     scope.cancel()
@@ -216,7 +221,7 @@ class PhotoEditSettingsTest {
       engineStore = engine,
       billing = billing,
       photoSettings = photoSettings,
-    )
+    ).also { vmStore.put("photo-settings-${++vmSeq}", it) }
   }
 
   private fun waitMain(condition: () -> Boolean) = compose.waitUntil(15_000) {

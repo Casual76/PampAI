@@ -1,9 +1,9 @@
 package dev.pampa.pampai.feature.assistant.usage
 
+import android.os.Looper
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
@@ -19,21 +19,14 @@ import dev.pampa.pampai.core.assistant.db.PampaiDatabase
 import dev.pampa.pampai.core.assistant.db.UsageEventEntity
 import dev.pampa.pampai.core.assistant.usage.UsageRepository
 import dev.pampa.pampai.feature.assistant.theme.PampaiTheme
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.filterNotNull
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
-import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /**
@@ -78,10 +71,14 @@ class UsageAmountsTest {
     const val GALLERY = "dev.pampa.mycloudgallery"
   }
 
-  @OptIn(ExperimentalCoroutinesApi::class)
+  private fun waitMain(condition: () -> Boolean) = rule.waitUntil(15_000) {
+    rule.waitForIdle()
+    shadowOf(Looper.getMainLooper()).idle()
+    condition()
+  }
+
   @Test
   fun consumiPerAppSenzaZeriFalsi() {
-    Dispatchers.setMain(UnconfinedTestDispatcher())
     val db = Room.inMemoryDatabaseBuilder(
       ApplicationProvider.getApplicationContext(),
       PampaiDatabase::class.java,
@@ -94,22 +91,21 @@ class UsageAmountsTest {
       store.put("usage-photo", vm)
 
       // 1. Solo costi non noti e da verificare: MAI «0 $» o «0,00 USD» da nessuna parte.
-      val summaryOnlyMissing = runBlocking {
+      runBlocking {
         db.usageEvents().insert(
           photoEvent(now - 2_000L, ProviderId.OPENROUTER, "google/gemini-2.5-flash-image", GALLERY, null, OrigineCosto.IGNOTO),
         )
         db.usageEvents().insert(
           photoEvent(now - 1_000L, ProviderId.GEMINI, "gemini-3.1-flash-lite-image", AiAssistPolicy.KeyboardPackage, null, OrigineCosto.INCERTO),
         )
-        withTimeout(5_000L) { vm.summary.filterNotNull().first { it.requests == 2 } }
       }
 
-      var shownSummary by mutableStateOf(summaryOnlyMissing)
       rule.setContent {
+        val loaded by vm.summary.collectAsState()
         PampaiTheme(EngineSettings()) {
           UsageScreen(
-            summary = shownSummary,
-            ready = true,
+            summary = loaded ?: UsageSummary(),
+            ready = loaded != null,
             period = UsagePeriod.DAY,
             onPeriod = {},
             onSetDailyCap = {},
@@ -118,6 +114,7 @@ class UsageAmountsTest {
           )
         }
       }
+      waitMain { vm.summary.value?.requests == 2 }
       rule.waitForIdle()
 
       rule.onAllNodesWithText("0 $", substring = true).fetchSemanticsNodes().let {
@@ -139,7 +136,7 @@ class UsageAmountsTest {
       rule.onNodeWithText("Fluid Keyboard").assertExists()
 
       // 2. Tutte e 5 le origini insieme: dichiarato 0,05 USD separato da stimato 0,04 USD, gratuito, ignoto e incerto.
-      val summaryAllFive = runBlocking {
+      runBlocking {
         db.usageEvents().insert(
           photoEvent(now - 500L, ProviderId.OPENROUTER, "google/gemini-2.5-flash-image", GALLERY, 0.05, OrigineCosto.DICHIARATO),
         )
@@ -149,17 +146,16 @@ class UsageAmountsTest {
         db.usageEvents().insert(
           photoEvent(now - 300L, ProviderId.OPENROUTER, "black-forest-labs/flux:free", AiAssistPolicy.KeyboardPackage, 0.0, OrigineCosto.GRATUITO),
         )
-        withTimeout(5_000L) { vm.summary.filterNotNull().first { it.requests == 5 } }
       }
+      waitMain { vm.summary.value?.requests == 5 }
+      rule.waitForIdle()
 
+      val summaryAllFive = checkNotNull(vm.summary.value)
       assertEquals("Speso include solo gli importi dichiarati, mai le stime", 0.05, summaryAllFive.paidUsd, 1e-6)
       val gallery = summaryAllFive.apps.first { it.callerApp == GALLERY }
       val keyboard = summaryAllFive.apps.first { it.callerApp == AiAssistPolicy.KeyboardPackage }
       assertEquals(0.05, gallery.billedUsd, 1e-6)
       assertEquals(0.0, keyboard.billedUsd, 1e-6)
-
-      rule.runOnIdle { shownSummary = summaryAllFive }
-      rule.waitForIdle()
 
       rule.onAllNodesWithText("0,05 $", substring = true).fetchSemanticsNodes().let {
         assertTrue("deve comparire il dichiarato 0,05 $", it.isNotEmpty())
@@ -188,8 +184,8 @@ class UsageAmountsTest {
       }
     } finally {
       store.clear()
+      shadowOf(Looper.getMainLooper()).idle()
       db.close()
-      Dispatchers.resetMain()
     }
   }
 }
