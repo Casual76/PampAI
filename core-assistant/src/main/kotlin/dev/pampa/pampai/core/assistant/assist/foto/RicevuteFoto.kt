@@ -3,6 +3,7 @@ package dev.pampa.pampai.core.assistant.assist.foto
 import android.os.Looper
 import android.util.Log
 import androidx.room.withTransaction
+import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistError
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEdit
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditReceipt
 import dev.antigravity.fluidengine.ai.bridge.assist.AiAssistImageEditReceipts
@@ -37,7 +38,10 @@ import kotlinx.coroutines.withContext
  * - **`accepted`, `scheduled` ed `editing` lanciano** se la ricevuta e' gia' chiusa, se manca il passo prima o se l'app si
  *   sta revocando. Il ponte si ferma solo se il deposito lancia: se tacesse, andrebbe avanti fino alla spesa.
  * - **`done`, `failed` e `released` fuori ordine si ignorano**: la prima chiusura vince, anche un annullamento arrivato
- *   prima dell'accettazione.
+ *   prima dell'accettazione. Un'eccezione sola (P-109 della R39): una modifica pagata chiusa per la consegna in ritardo, la
+ *   caduta o l'indice non scritto torna `done` se il ponte ritrova la sua foto, e si puo' rilasciare.
+ * - Finche' un'app si sta revocando le sue ricevute si leggono gia' rilasciate: nessuna copia si riconsegna, nemmeno se
+ *   PampAI e' morta a meta' della revoca.
  * - La spesa gia' segnata, il segno della partenza e la data non tornano mai indietro. Un errore vero di scrittura lancia.
  *
  * **Chiuso finche' non si sa.** Il ponte legge [all] per i limiti e tratta un errore come una lista vuota. Quindi, prima
@@ -72,10 +76,17 @@ class RicevuteFoto internal constructor(
     return inPari
   }
 
-  override fun get(key: String): AiAssistImageEditReceipt? = sulDisco { db().imageEdits().receipt(key)?.ricevuta() }
+  override fun get(key: String): AiAssistImageEditReceipt? = sulDisco {
+    val dao = db().imageEdits()
+    dao.receipt(key)?.let { it.ricevuta(inRevoca = dao.policy(it.packageName)?.revoking == true) }
+  }
 
   override fun all(): List<AiAssistImageEditReceipt> = try {
-    sulDisco { db().imageEdits().receipts().map { it.ricevuta() } }
+    sulDisco {
+      val dao = db().imageEdits()
+      val inRevoca = dao.revoking().toSet()
+      dao.receipts().map { it.ricevuta(it.packageName in inRevoca) }
+    }
   } catch (e: Exception) {
     daRivedere()
     throw e
@@ -92,8 +103,8 @@ class RicevuteFoto internal constructor(
       check(old == null || (old.packageName == receipt.packageName && old.opId == receipt.opId)) { "ricevuta di un'altra modifica" }
       val viva = old != null && old.state !in CHIUSE
       val revoca = dao.policy(receipt.packageName)?.revoking == true
-      // Il rilascio riguarda solo una modifica finita. Il ponte lo manda anche per una ancora in corso: si ignora.
-      if (receipt.released && receipt.state != AiAssistImageEdit.StateDone) return@runInTransaction
+      // Il rilascio riguarda solo una modifica finita.
+      if (receipt.released && !receipt.finished) return@runInTransaction
       when (receipt.state) {
         AiAssistImageEdit.StateAccepted -> {
           // Sopra una che c'e' gia' lancia l'inserimento.
@@ -104,7 +115,11 @@ class RicevuteFoto internal constructor(
           avanti(viva && old?.state == AiAssistImageEdit.StateAccepted && !revoca)
           dao.update(old!!.con(receipt))
         }
-        AiAssistImageEdit.StateEditing -> {
+        // Dopo la risposta il ponte riscrive `editing` con la misura della foto: servono a riconsegnarla dopo una caduta. Un
+        // lavoratore rilanciato le misure non le ha, e si ferma sotto.
+        AiAssistImageEdit.StateEditing -> if (old?.state == AiAssistImageEdit.StateEditing && receipt.mime != null && !revoca) {
+          dao.update(old.con(receipt))
+        } else {
           avanti(viva && old?.state == AiAssistImageEdit.StateScheduled && !revoca)
           dao.update(old!!.con(receipt).copy(spent = true))
         }
@@ -112,11 +127,14 @@ class RicevuteFoto internal constructor(
           // Pagata ma arrivata durante una revoca: si chiude e si ricorda la spesa, e non si consegna piu'.
           viva && old?.state == AiAssistImageEdit.StateEditing -> dao.update(old.con(receipt).copy(released = receipt.released || revoca))
           old?.state == AiAssistImageEdit.StateDone && receipt.released && !old.released -> dao.update(old.copy(released = true))
+          old?.recuperabile() == true -> dao.update(old.con(receipt).copy(released = receipt.released || revoca))
         }
         AiAssistImageEdit.StateFailed -> when {
           // L'annullamento prima dell'accettazione: la stessa richiesta, se arriva dopo, si rifiuta.
           old == null -> if (!receipt.accepted) dao.insert(receipt.riga())
-          viva -> dao.update(old.con(receipt))
+          viva -> dao.update(old.con(receipt).copy(released = receipt.released))
+          receipt.released && old.recuperabile() ->
+            dao.update(old.copy(released = true, outcome = receipt.outcome, reason = receipt.reason, retryAfterMillis = null))
         }
         else -> throw IllegalArgumentException("stato della ricevuta sconosciuto")
       }
@@ -158,26 +176,32 @@ class RicevuteFoto internal constructor(
     risolta = incertezza
   }
 
-  private fun consumoIncerto(riga: BudgetAttempt, ricevuta: ImageEditReceiptEntity?) = UsageEventEntity(
-    atMillis = ricevuta?.dispatchAtMillis ?: riga.windowAt,
-    provider = ProviderId.entries.firstOrNull { it.name == riga.provider }?.id ?: riga.provider,
-    model = riga.model,
-    kind = CONSUMO,
-    promptTokens = null,
-    completionTokens = null,
-    costUsd = if (ricevuta?.cost == AiAssistImageEdit.CostFree) 0.0 else null,
-    durationMillis = 0,
-    conversationId = null,
-    error = INTERROTTA,
-    rateLimited = false,
-    remainingRequests = null,
-    remainingTokens = null,
-    callerApp = ricevuta?.packageName,
-    costSource = if (ricevuta?.cost == AiAssistImageEdit.CostFree) OrigineCosto.GRATUITO else OrigineCosto.INCERTO,
-  )
+  private fun consumoIncerto(riga: BudgetAttempt, ricevuta: ImageEditReceiptEntity?): UsageEventEntity {
+    val servizio = ProviderId.entries.firstOrNull { it.name == riga.provider }
+    // Lo zero della ricevuta parla del modello scritto accanto: vale solo se e' quello partito davvero.
+    val gratuita = ricevuta != null && ricevuta.cost == AiAssistImageEdit.CostFree && servizio != null &&
+      ricevuta.service == servizio.label && ricevuta.model == riga.model
+    return UsageEventEntity(
+      atMillis = ricevuta?.dispatchAtMillis ?: riga.windowAt,
+      provider = servizio?.id ?: riga.provider,
+      model = riga.model,
+      kind = CONSUMO,
+      promptTokens = null,
+      completionTokens = null,
+      costUsd = if (gratuita) 0.0 else null,
+      durationMillis = 0,
+      conversationId = null,
+      error = INTERROTTA,
+      rateLimited = false,
+      remainingRequests = null,
+      remainingTokens = null,
+      callerApp = ricevuta?.packageName,
+      costSource = if (gratuita) OrigineCosto.GRATUITO else OrigineCosto.INCERTO,
+    )
+  }
 
   /** Il ponte puo' chiamare anche dal filo principale (una revoca dalle impostazioni): Room si usa sempre fuori. */
-  private fun <T> sulDisco(block: () -> T): T {
+  internal fun <T> sulDisco(block: () -> T): T {
     check(datiPronti()) { "dati di PampAI non pronti" }
     return if (Looper.myLooper() == Looper.getMainLooper()) runBlocking(io) { block() } else block()
   }
@@ -217,11 +241,16 @@ class RiconciliazioneFoto @Inject constructor(
   }
 }
 
-private fun ImageEditReceiptEntity.ricevuta() = AiAssistImageEditReceipt(
+/** Pagata e chiusa prima di sapere dov'e' finita la foto: il ponte puo' ancora ritrovarla nell'indice (P-109). */
+private fun ImageEditReceiptEntity.recuperabile() = state == AiAssistImageEdit.StateFailed && accepted && spent && !released &&
+  (outcome == AiAssistError.Interrupted || reason == AiAssistImageEdit.ReasonDeliveryTimeout ||
+    (outcome == AiAssistError.NoSpace && resultId != null))
+
+private fun ImageEditReceiptEntity.ricevuta(inRevoca: Boolean) = AiAssistImageEditReceipt(
   key = key, packageName = packageName, opId = opId, atMillis = atMillis, state = state, accepted = accepted, spent = spent,
   outcome = outcome, reason = reason, retryAfterMillis = retryAfterMillis, resultId = resultId, expiresAtMillis = expiresAtMillis,
   service = service, model = model, cost = cost, mask = mask, recompressed = recompressed, mime = mime, width = width,
-  height = height, sourceKey = sourceKey, released = released,
+  height = height, sourceKey = sourceKey, released = released || inRevoca,
 )
 
 private fun AiAssistImageEditReceipt.riga() = ImageEditReceiptEntity(
