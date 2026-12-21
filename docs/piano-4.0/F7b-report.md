@@ -17,50 +17,50 @@
 | Commit | Contenuto |
 |--------|-----------|
 | `53441e71` | `feat(F12.7b): catalogo schede intelligenti, scheda unica, ToolCard locali e motore Oggi` |
-| *(commit del presente report)* | `docs(F12.7b): aggiungi report Tappa 1 in F7b-report.md` |
+| `e3eeb75e` | `docs(F12.7b): aggiungi report Tappa 1 in F7b-report.md` |
+| `a8b87779` | `fix(F12.7b): chiudi i 7 rilievi della prima revisione Tappa 1` |
+| *(commit del presente aggiornamento)* | `docs(F12.7b): chiudi Tappa 1 (REGGE seconda revisione) in F7b-report.md` |
 
 ### 2. File creati e modificati
 
 **Nuovi (produzione, `:core-assistant`):**
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCard.kt` — `sealed interface SmartCard` per tutte le **25 viste** v1 di `ToolCard.supportedCapabilities.views` (+ `MusicTrackRef`).
-- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCardCatalog.kt` — `supportedViews` derivato dalla tabella parser, `parse(card, referenceTimeMillis)` fail-closed con `card.validated()`, pulizia testi via `AnswerSources.clean(..., max)` rispettando le lunghezze di contratto (fino a 255/2048 senza troncamenti precoci), finitezza/range dei numeri, `SafeSourceUri.validCoordinates` per `places/place`, e calcolo deterministico di `ClockTimer.endsAtMillis`.
-- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCardSelector.kt` — `SelectedSmartCard` e regola della scheda unica (`locked || external -> null`; ignora `!settled`, `ToolOutcome.ERROR`, schede invalide; deduplica `places/place` quando `sources.place != null`; priorita' `WeatherAlert (3) > scrittura confermata (2) > lettura (1)` con ultimo vincitore a parita'; `appPackage`/`appLabel` solo da `sources.apps` o mapping di sistema fissi; `openUri` solo via `SafeSourceUri.deepLink` o `AnswerSources.calendarEventUri`).
-- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/today/TodayBriefing.kt` — motore «Oggi» senza modello (`@Singleton`, zero dipendenze da `AiOrchestrator`/`ProviderFactory`/`PampaiDatabase`, `dagger.Lazy<ResearchForeground>`), `locked || temporary -> TodaySnapshot.EMPTY` con 0 chiamate, solo strumenti `!isAction && !needsConfirmation && !longRunning`, timeout 2.500 ms per fonte, isolamento errori, cache 5 min protetta da `Mutex` con invalidazione su `(sections, connectedPackages, todayIsoDate, calendarPermissionGranted)` e verifica locale `TurnPrivacy.check(refresh = false)` per `scuola`.
+- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCardCatalog.kt` — `supportedViews` derivato dalla tabella parser, `parse(card, referenceTimeMillis)` fail-closed con `card.validated()`, `optText` fail-closed su campi opzionali presenti ma invalidi/solo `\p{Cf}` e `artworkUrl` rifiutato da `SafeSourceUri.web`, pulizia testi via `AnswerSources.clean(..., max)` rispettando le lunghezze di contratto (fino a 255/2048 senza troncamenti precoci), finitezza/range dei numeri, `SafeSourceUri.validCoordinates` per `places/place`, e calcolo deterministico di `ClockTimer.endsAtMillis`.
+- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCardSelector.kt` — `SelectedSmartCard` e regola della scheda unica (`locked || external -> null`; ignora `!settled`, `ToolOutcome.ERROR`, schede invalide; deduplica `places/place` quando `sources.place != null`; priorita' `WeatherAlert (3) > scrittura confermata (2) > lettura (1)` con ultimo vincitore a parita'; `appPackage`/`appLabel` solo da `sources.apps` con `system` sconosciuto fail-closed, mapping di sistema fissi, o match verificato su `operation.source`/URI `open` univoco senza euristica prefisso; `openUri` solo via `SafeSourceUri.deepLink` o `AnswerSources.calendarEventUri`).
+- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/today/TodayBriefing.kt` — motore «Oggi» senza modello (`@Singleton`, zero dipendenze da `AiOrchestrator`/`ProviderFactory`/`PampaiDatabase`, `dagger.Lazy<ResearchForeground>`), `locked || temporary -> TodaySnapshot.EMPTY` con 0 chiamate, solo strumenti di sola lettura verificati anche contro `ProvaWrites.groupWrites` e `SourceBridgePolicy.actionFor`, accettati solo esiti `COMPLETED`/`PARTIAL` con `error == null`, timeout 2.500 ms per fonte, isolamento errori, finestra calendario estesa per eventi `allDay` UTC in tutti i fusi orari, `scuola` solo su `registro_dati` con `authorizedRead` + verifica `turn.privateTurn`, cache 5 min protetta da `Mutex` con lettura `todaySections` dentro il lock e invalidazione su `(sections, connectedPackages, todayIsoDate, calendarPermissionGranted, schoolPolicyEpoch)` + `TurnPrivacy.check(refresh = false)`.
 
 **Modificati (produzione, `:core-assistant`):**
+- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/research/ResearchForeground.kt` — aggiunta `internal suspend fun policyEpoch(): Long` per invalidare subito la cache calda di «Oggi» al cambio consenso ClasseViva.
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/tools/PampaiToolContext.kt` — aggiunta factory `internal fun readOnlyForToday(...)` con azioni spente e conferme sempre rifiutate, senza richiedere Room/provider/memoria; firma e comportamento del costruttore pubblico invariati al 100%.
-- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/tools/device/CalendarTools.kt` — overload `CalendarAccess.instances(context, from, to, query)`, helper `buildCalendarDayCard` / `buildCalendarEventCard`, emissione `calendar/day` e `calendar/event` in `EventiCalendarioTool` con `ToolOutput.text` invariato.
+- `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/tools/device/CalendarTools.kt` — overload `CalendarAccess.instances(context, from, to, query)`, helper `buildCalendarDayCard` (con filtro `allDay` in `ZoneOffset.UTC` sul giorno richiesto) / `buildCalendarEventCard`, emissione `calendar/day` e `calendar/event` in `EventiCalendarioTool` con `ToolOutput.text` invariato.
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/receipts/CalendarReceipts.kt` — emissione `calendar/event` validata in `CalendarReceipts.verify` quando `!deleted && outcome == COMPLETED` e `TITLE` + `DTSTART` sono presenti; testo e ricevute invariati.
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/tools/device/ClockTools.kt` — emissione `clock/alarm` validata in `SvegliaCreaTool` (con calcolo della prossima occorrenza da `ctx.nowDateTime` + `repeatDays`) e `SvegliaProssimaTool`, con `ToolOutput.text` invariato.
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/receipts/ClockReceipts.kt` — emissione `clock/timer` validata in `ClockReceipts.timer`, con testo/data/sources invariati.
 - `core-assistant/src/main/kotlin/dev/pampa/pampai/core/assistant/tools/music/MusicTools.kt` — emissione `music/track` (`MusicaAdessoTool`), `music/queue` (`MusicaCodaTool`, rispettando `trackRequired` senza campi extra in `next`) e `music/playlist` (`PlaylistBraniTool`), con `ToolOutput.text` invariato.
 
-**Nuovi (prove, `:core-assistant`):**
+**Nuovi (prove, `:core-assistant` — 25 test complessivi):**
 - `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/cards/SmartCardCatalogTest.kt` (6 test)
-- `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/cards/LocalToolCardsTest.kt` (7 test)
-- `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/today/TodayBriefingTest.kt` (7 test)
+- `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/cards/LocalToolCardsTest.kt` (9 test)
+- `core-assistant/src/test/kotlin/dev/pampa/pampai/core/assistant/today/TodayBriefingTest.kt` (10 test)
 
-### 3. Percorso TDD (ogni prova vista rossa, poi verde)
+### 3. Percorso TDD e revisioni indipendenti (stato finale: `REGGE` su `a8b87779`)
 
-1. **Baseline rossa (`f12-7b-t1-red-run`, exit 1):** con scheletri vuoti per `SmartCardCatalog`, `SmartCardSelector`, `TodayBriefing` e strumenti locali ancora privi di `ToolCard`, tutti i **20/20** test delle 3 nuove suite hanno fallito (letti dagli XML in `D:\pampai-build\f12-7b\core-assistant\test-results\testDebugUnitTest\`):
-   - `SmartCardCatalogTest`: `tests=6 failures=6 errors=0 skipped=0`
-   - `LocalToolCardsTest`: `tests=7 failures=7 errors=0 skipped=0`
-   - `TodayBriefingTest`: `tests=7 failures=7 errors=0 skipped=0`
-2. **Verifica verde mirata (`f12-7b-t1-green-3suites`, exit 0):** dopo l'implementazione completa, **20/20** verdi:
-   - `SmartCardCatalogTest`: `tests=6 failures=0 errors=0 skipped=0`
-   - `LocalToolCardsTest`: `tests=7 failures=0 errors=0 skipped=0`
-   - `TodayBriefingTest`: `tests=7 failures=0 errors=0 skipped=0`
-3. **Suite completa + Lint + Wiring (`--rerun`, XML freschi):**
+1. **Baseline rossa iniziale (`f12-7b-t1-red-run`, exit 1):** 20/20 falliti -> implementazione `53441e71` -> 20/20 verdi -> 1.747/1.747 in `:core-assistant`.
+2. **Prima revisione indipendente (su `53441e71`):** esito `NON REGGE` con 7 rilievi (2 bloccanti su `ToolOutcome.UNCERTAIN`/cache e `loadSchool`/`CancellationException`/`privateTurn`, 2 importanti su `optText` fail-closed e `SmartCardSelector` `system`/prefisso, 3 minori su `ProvaWrites.groupWrites`/`SourceBridgePolicy`, `allDay` UTC e `CacheKey`/`policyEpoch`).
+3. **Baseline rossa dei 7 rilievi (`f12-7b-t1-rev1-red`, exit 1):** tutti e 7 i nuovi test/asserzioni di riproduzione visti cadere rossi sul codice di `53441e71` -> correzioni in `a8b87779` -> **25/25** verdi (`f12-7b-t1-rev1-green2`, exit 0, 45 s).
+4. **Suite completa + Lint + Wiring su `a8b87779` (`--rerun`, XML freschi):**
 
 | Verifica | Lotto `gradle-slots` | Esito XML / Lint |
 |---|---|---|
-| `:core-assistant:testDebugUnitTest --rerun` | `f12-7b-t1-core-full-lint` | **PASS** — **196 suite, 1.747 test, 0 fallimenti, 0 errori, 0 saltati** |
-| — di cui `SmartCardCatalogTest` | `f12-7b-t1-core-full-lint` | **6/6** (0 fallimenti, 0 errori, 0 saltati) |
-| — di cui `LocalToolCardsTest` | `f12-7b-t1-core-full-lint` | **7/7** (0 fallimenti, 0 errori, 0 saltati) |
-| — di cui `TodayBriefingTest` | `f12-7b-t1-core-full-lint` | **7/7** (0 fallimenti, 0 errori, 0 saltati) |
-| `:core-assistant:lintDebug` | `f12-7b-t1-core-full-lint` | **PASS** — **0 errori**, **0 avvisi nuovi** nei file toccati (46 avvisi preesistenti nel modulo) |
-| `:app:testDebugUnitTest --tests '*DataStartupWiringTest' --rerun` | `f12-7b-t1-wiring-test` | **PASS** — **9/9** (0 fallimenti, 0 errori, 0 saltati) |
+| `:core-assistant:testDebugUnitTest --rerun` | `f12-7b-t1-rev1-full-lint` | **PASS** — **196 suite, 1.752 test, 0 fallimenti, 0 errori, 0 saltati** |
+| — di cui `SmartCardCatalogTest` | `f12-7b-t1-rev1-full-lint` | **6/6** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `LocalToolCardsTest` | `f12-7b-t1-rev1-full-lint` | **9/9** (0 fallimenti, 0 errori, 0 saltati) |
+| — di cui `TodayBriefingTest` | `f12-7b-t1-rev1-full-lint` | **10/10** (0 fallimenti, 0 errori, 0 saltati) |
+| `:core-assistant:lintDebug` | `f12-7b-t1-rev1-full-lint` | **PASS** — **0 errori**, **0 avvisi nuovi** nei file toccati (46 avvisi preesistenti nel modulo) |
+| `:app:testDebugUnitTest --tests '*DataStartupWiringTest' --rerun` | `f12-7b-t1-rev1-full-lint` | **PASS** — **9/9** (0 fallimenti, 0 errori, 0 saltati) |
 | `git diff --check dabab407..HEAD` | locale | **PASS** — 0 problemi di spaziatura/fine riga |
+
+5. **Seconda revisione indipendente (su `a8b87779`):** esito **`REGGE`** — tutti e 7 i rilievi chiusi, 0 regressioni, tutti gli invarianti verificati.
 
 ### 4. Fallimenti incontrati e correzioni
 
@@ -73,7 +73,7 @@
 ### 5. Scostamenti motivati
 
 - **`PampaiToolContext.readOnlyForToday(...)`:** per eseguire `RemoteTool<PampaiToolContext>` da `TodayBriefing` senza iniettare dipendenze Room (`MemoryRepository`, `ConversationsRepository`, `ReminderRepository`, `UsageRepository`) e preservare `DataStartupWiringTest`, il costruttore primario e' stato reso `private` con lambda provider mantenendo identica al 100% la firma del costruttore pubblico esistente.
-- **`TodayBriefing.loadSchool` con `registro_dati` + `compiti`:** in `SourceBridgePolicy` / `ResearchReadPolicy` (`ResearchTransport.kt:67`), il canale reale protetto di ClasseViva (`SourceBridgeCalls` -> `TurnPrivacy.read`) ammette in lettura solo `registro_dati` con scope salvato (`account`/`studente`/`anno`/`sezione = "agenda"`), mentre un catalogo che espone solo `compiti` si invoca con `{"da": todayIso, "a": tomorrowIso}`. `loadSchool` cattura sempre `TurnPrivacy` tramite `researchForeground.get().captureTurn("che compiti ho per domani?", query = null, includeProfile = false)`, verifica `turn.requiresPrivacyFence`, e dentro `withContext(turn)` usa `cv_registro_dati` con lo scope autorizzato quando presente (rispettando 100% `SourceBridgeCalls`, consensi, esclusioni `cv.agenda` e revoche), altrimenti `cv_compiti` dentro lo stesso `withContext(turn)`. Inoltre la cache salva il `TurnPrivacy` usato per `scuola` e riesegue `turn.check(refresh = false)` (solo Room locale, 0 IPC) prima di servire un hit, cosi' un `forget("cv.agenda")` o una revoca invalida subito la cache senza attendere i 5 minuti.
+- **`TodayBriefing.loadSchool` esclusivamente su `registro_dati` con `TurnPrivacy` reale:** in `SourceBridgePolicy` / `ResearchReadPolicy` (`ResearchTransport.kt:67`), il canale protetto di ClasseViva (`SourceBridgeCalls` -> `TurnPrivacy.read`) ammette in lettura solo `registro_dati` con scope salvato (`account`/`studente`/`anno`/`sezione = "agenda"`). `loadSchool` cattura sempre `TurnPrivacy` (`captureTurn("che compiti ho per domani?", query = null, includeProfile = false)`), verifica `turn.requiresPrivacyFence`, seleziona l'`authorizedRead` tramite `fg.select(...)` (propagando `CancellationException` e isolando `ResearchUnavailable`), invoca solo `registro_dati` dentro `withContext(turn)`, verifica `turn.privateTurn` e `turn.check(refresh = false)` così il controllo privacy non è mai un no-op. La cache tiene traccia di `schoolPolicyEpoch` e `schoolTurn`, invalidandosi subito sia su revoca/esclusione sia su nuova concessione del consenso ClasseViva.
 
 ### 6. Difetti dell'engine trovati
 
