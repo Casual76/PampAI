@@ -66,16 +66,29 @@ internal object AnswerSourceTexts {
 }
 
 /**
- * F12.pampai.7a · Le app da mostrare come pillole sotto la risposta: quelle non gia' rappresentate da una ricevuta visibile
- * ([coveredTools]), una per app.
+ * F12.pampai.7a + 7b · Le app da mostrare come pillole sotto la risposta: quelle non gia' rappresentate da una ricevuta
+ * visibile ([coveredTools]) o dalla scheda intelligente principale ([coveredSources]), una per app. Se la stessa app ha
+ * un secondo deep link distinto oltre alla scheda, non si duplica la pillola app ma compare «Fonti · N».
  */
-internal fun answerAppPills(sources: AnswerSourceSet, coveredTools: Set<String>): List<AppSourceRef> =
-  sources.apps.filter { it.toolName !in coveredTools }.distinctBy { it.appPackage ?: it.system }
+internal fun answerAppPills(
+  sources: AnswerSourceSet,
+  coveredTools: Set<String>,
+  coveredSources: Set<AppSourceRef> = emptySet(),
+): List<AppSourceRef> {
+  val coveredAppKeys = coveredSources.mapNotNullTo(HashSet()) { it.appPackage ?: it.system }
+  return sources.apps
+    .filterNot { it.toolName in coveredTools || it in coveredSources || (it.appPackage ?: it.system) in coveredAppKeys }
+    .distinctBy { it.appPackage ?: it.system }
+}
 
 /** Vero se sotto la risposta serve la pillola «Fonti · N»: ci sono pagine web, piu' app di quante pillole stanno o piu' link per una stessa app. */
-internal fun answerSourcesPill(sources: AnswerSourceSet, coveredTools: Set<String>): Boolean {
-  val visibleApps = sources.apps.filter { it.toolName !in coveredTools }
-  val pills = answerAppPills(sources, coveredTools)
+internal fun answerSourcesPill(
+  sources: AnswerSourceSet,
+  coveredTools: Set<String>,
+  coveredSources: Set<AppSourceRef> = emptySet(),
+): Boolean {
+  val visibleApps = sources.apps.filterNot { it.toolName in coveredTools || it in coveredSources }
+  val pills = answerAppPills(sources, coveredTools, coveredSources)
   return sources.web.isNotEmpty() || pills.size > AnswerSourceTexts.MAX_APP_PILLS || visibleApps.size > pills.size
 }
 
@@ -93,9 +106,14 @@ internal fun appSourceGlyph(source: AppSourceRef): ImageVector = when (source.sy
  * Solo componenti Fluid (niente ripple Material); i nomi stanno nel testo, cosi' TalkBack li legge.
  */
 @Composable
-internal fun AnswerSourcesRow(sources: AnswerSourceSet, coveredTools: Set<String>, modifier: Modifier = Modifier) {
-  val pills = remember(sources, coveredTools) { answerAppPills(sources, coveredTools) }
-  val showPill = remember(sources, coveredTools) { answerSourcesPill(sources, coveredTools) }
+internal fun AnswerSourcesRow(
+  sources: AnswerSourceSet,
+  coveredTools: Set<String>,
+  modifier: Modifier = Modifier,
+  coveredSources: Set<AppSourceRef> = emptySet(),
+) {
+  val pills = remember(sources, coveredTools, coveredSources) { answerAppPills(sources, coveredTools, coveredSources) }
+  val showPill = remember(sources, coveredTools, coveredSources) { answerSourcesPill(sources, coveredTools, coveredSources) }
   if (pills.isEmpty() && !showPill) return
   val opener = rememberAnswerSourceOpener()
   val scope = rememberCoroutineScope()

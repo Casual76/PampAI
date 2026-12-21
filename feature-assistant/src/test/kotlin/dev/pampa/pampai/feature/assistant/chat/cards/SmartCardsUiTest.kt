@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -424,7 +425,7 @@ class SmartCardsUiTest {
     }
     rule.waitForIdle()
     rule.onNodeWithTag(smartCardViewTag(current.value.card), useUnmergedTree = true).assertExists()
-    assertHasText("Matematica")
+    assertTrue("materia presente (maiuscola in FluidMetricTile)", allTexts().any { it.contains("Matematica", ignoreCase = true) })
     assertHasText("7,85")
     assertHasText("Primo quadrimestre")
     assertHasText("5 voti")
@@ -588,7 +589,7 @@ class SmartCardsUiTest {
     // 18. clock/timer (deterministico, nessun loop infinito!)
     rule.runOnUiThread {
       current.value = selected(
-        SmartCard.ClockTimer(durationSeconds = 600, label = "Pasta", endsAtMillis = 1_700_000_600_000L),
+        SmartCard.ClockTimer(durationSeconds = 600, label = "Pasta", endsAtMillis = System.currentTimeMillis() + 600_000L),
         appLabel = "Orologio",
         sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK)),
       )
@@ -916,13 +917,50 @@ class SmartCardsUiTest {
   }
 
   @Test
+  fun sessionCardLockedHidesSmartCard() {
+    val weatherCard = ToolCard(
+      "weather", "now", 1,
+      obj("""{"place":"Firenze","condition":"Sereno","conditionCode":"clear","temperatureC":20,"observedAt":"10:00"}"""),
+      open = "fluidweather://open/home",
+    )
+    val answer = ChatVmFixture.answer(22, 21, "Ecco il meteo.")
+      .copy(receipts = listOf(receipt("meteo_adesso", weatherCard)))
+    val sources = AnswerSourceSet(
+      apps = listOf(AppSourceRef("dev.pampa.fluidweather", "Fluid Weather", "Firenze", "fluidweather://open/home", "meteo_adesso")),
+    )
+    val exchange = Exchange("m21", "Che tempo fa?", assistant = answer, run = AnswerSourcesFixture.run(22, sources))
+
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        SessionModalRoot(1L) {
+          CompositionLocalProvider(
+            LocalFluidMapEngine provides FluidSketchMapEngine(),
+            LocalAnswerSourceOpener provides opener,
+          ) {
+            SessionCard(
+              exchange = exchange, live = null, pending = null, orb = false, maxHeight = 900.dp,
+              backdrop = rememberGlassBackdrop(), onResolve = { _, _ -> }, onChip = {}, onExpand = {},
+              locked = true,
+            )
+          }
+        }
+      }
+    }
+    rule.waitForIdle()
+    assertEquals("SessionCard con locked = true non deve mostrare SmartCardView", 0, count(SMART_CARD_TAG))
+  }
+
+  @Test
   fun verifiedTapOpeningUsesOpenerShowsLiveRegionNoticeAndTalkBackActions() {
     var shouldThrow = false
+    val gate = CompletableDeferred<Unit>()
+    var useGate = false
     val customOpener = object : AnswerSourceOpener {
       val openedApps = mutableListOf<AppSourceRef>()
       override suspend fun receipt(receipt: ToolReceipt): String = "Ricevuta"
       override suspend fun app(source: AppSourceRef): String {
         openedApps += source
+        if (useGate) gate.await()
         if (shouldThrow) error("errore finto")
         return "App sorgente aperta"
       }
@@ -940,15 +978,19 @@ class SmartCardsUiTest {
 
     host(openerOverride = customOpener) { SmartCardView(card) }
 
-    // TalkBack: contentDescription e CustomAccessibilityAction
-    val node = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = true).fetchSemanticsNode()
-    val desc = node.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty().joinToString(" ")
-    assertTrue("contentDescription significativa per TalkBack: $desc", "Firenze" in desc && "Sereno" in desc)
-    val actions = node.config.getOrNull(SemanticsActions.CustomActions).orEmpty()
+    // TalkBack sull'albero UNITO: i dettagli dei figli restano leggibili (nessuna contentDescription che li oscura)
+    val mergedNode = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    assertTrue(
+      "contentDescription esterna non deve oscurare i dettagli fusi della card",
+      mergedNode.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty(),
+    )
+    val mergedText = mergedNode.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+    assertTrue("testo fuso completo per TalkBack: $mergedText", "Fluid Weather" in mergedText && "Firenze" in mergedText && "Sereno" in mergedText && "20°" in mergedText)
+    val actions = mergedNode.config.getOrNull(SemanticsActions.CustomActions).orEmpty()
     assertTrue("CustomAccessibilityAction di apertura presente: $actions", actions.any { "Apri" in it.label })
 
     // Tocco verificato -> opener.app con pacchetto e openUri verificati + live region Polite
-    rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = true).performClick()
+    rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).performClick()
     rule.waitUntil(5_000) { customOpener.openedApps.isNotEmpty() }
     assertEquals("dev.pampa.fluidweather", customOpener.openedApps.single().appPackage)
     assertEquals("fluidweather://open/home?placeId=gps", customOpener.openedApps.single().uri)
@@ -957,10 +999,14 @@ class SmartCardsUiTest {
     assertEquals(LiveRegionMode.Polite, noticeNode.config.getOrNull(SemanticsProperties.LiveRegion))
     rule.onNodeWithText("App sorgente aperta", useUnmergedTree = true).assertExists()
 
-    // Errore opener -> messaggio sicuro nella live region (mai crash)
+    // Nuovo tocco azzera prima notice (cosi' un nuovo avviso o errore identico viene riannunciato)
     shouldThrow = true
+    useGate = true
     actions.first { "Apri" in it.label }.action()
     rule.waitUntil(5_000) { customOpener.openedApps.size == 2 }
+    assertEquals("notice precedente azzerato durante Apertura…", 0, count(SMART_CARD_NOTICE_TAG))
+    gate.complete(Unit)
+    rule.waitUntil(5_000) { count(SMART_CARD_NOTICE_TAG) == 1 }
     rule.onNodeWithText("Fonte non disponibile", useUnmergedTree = true).assertExists()
 
     // Difesa in profondita': URI malevolo o non verificato viene scartato, e una scheda senza app/sistema non e' apribile
@@ -974,8 +1020,56 @@ class SmartCardsUiTest {
     assertNotNull(evilTarget)
     assertEquals("URI non verificato mai inoltrato", null, evilTarget!!.source.uri)
 
-    val nonOpenable = selected(SmartCard.CalendarDay("2026-12-22", emptyList()), appLabel = "Calendario")
-    assertEquals("CalendarDay senza evento singolo non e' apribile", null, smartCardOpenTarget(nonOpenable))
+    // CalendarDay NON e' mai apribile, neppure quando la ricevuta ha entities reali da EventiCalendarioTool!
+    val realCalendarDay = selected(
+      SmartCard.CalendarDay("2026-12-22", listOf(SmartCard.CalendarDay.Event("Riunione", "10:00", "11:00"))),
+      toolName = "eventi_calendario",
+      appLabel = "Calendario",
+      sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CALENDAR)),
+      entities = listOf(
+        ToolEntityRef(AnswerSources.SYSTEM_CALENDAR, "event", "42"),
+        ToolEntityRef(AnswerSources.SYSTEM_CALENDAR, "event", "43"),
+      ),
+    )
+    assertEquals("CalendarDay con entita' reali non deve aprire un evento arbitrario ne' scrivere Room", null, smartCardOpenTarget(realCalendarDay))
+
+    // CalendarEvent senza openUri verificato (es. id assente/invalido) non e' apribile via Receipt fallback
+    val calEventNoUri = selected(
+      SmartCard.CalendarEvent("Visita", "2026-12-22", id = null),
+      toolName = "evento_crea",
+      appLabel = "Calendario",
+      openUri = null,
+      sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CALENDAR)),
+      entities = listOf(ToolEntityRef(AnswerSources.SYSTEM_CALENDAR, "event", "-1")),
+    )
+    assertEquals("CalendarEvent senza openUri verificato non deve fare fallback su Receipt", null, smartCardOpenTarget(calEventNoUri))
+
+    // Precedenza app del ponte verificata rispetto a sources grezze android.clock / fluidify
+    val bridgeOverClock = selected(
+      SmartCard.ClockTimer(60),
+      toolName = "custom_timer",
+      appPackage = "dev.pampa.customapp",
+      appLabel = "Custom App",
+      openUri = "customapp://open/1",
+      sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK)),
+    )
+    val bridgeClockTarget = smartCardOpenTarget(bridgeOverClock) as? SmartCardOpenTarget.App
+    assertEquals("dev.pampa.customapp", bridgeClockTarget?.source?.appPackage)
+    assertEquals("customapp://open/1", bridgeClockTarget?.source?.uri)
+    assertEquals(null, bridgeClockTarget?.source?.system)
+
+    val bridgeOverFluidify = selected(
+      SmartCard.MusicTrack("Brano", listOf("Artista")),
+      toolName = "custom_music",
+      appPackage = "dev.pampa.custommusic",
+      appLabel = "Custom Music",
+      openUri = "custommusic://track/1",
+      sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_FLUIDIFY)),
+    )
+    val bridgeMusicTarget = smartCardOpenTarget(bridgeOverFluidify) as? SmartCardOpenTarget.App
+    assertEquals("dev.pampa.custommusic", bridgeMusicTarget?.source?.appPackage)
+    assertEquals("custommusic://track/1", bridgeMusicTarget?.source?.uri)
+    assertEquals(null, bridgeMusicTarget?.source?.system)
 
     val clockTarget = smartCardOpenTarget(
       selected(SmartCard.ClockTimer(60), appLabel = "Orologio", sources = listOf(ToolSourceRef(AnswerSources.SYSTEM_CLOCK))),
@@ -992,6 +1086,231 @@ class SmartCardsUiTest {
     ) as? SmartCardOpenTarget.App
     assertEquals(AnswerSources.SYSTEM_CALENDAR, calTarget?.source?.system)
     assertEquals("content://com.android.calendar/events/42", calTarget?.source?.uri)
+  }
+
+  @Test
+  fun mergedTalkBackPreservesDetailsAvoidsDoubleStopOnFileAndSeparatesCharts() {
+    val opened = mutableListOf<AppSourceRef>()
+    val trackingOpener = object : AnswerSourceOpener {
+      override suspend fun receipt(receipt: ToolReceipt): String = "Ricevuta"
+      override suspend fun app(source: AppSourceRef): String { opened += source; return "Aperta" }
+      override suspend fun web(source: WebSource): String = "Web"
+      override suspend fun place(place: PlacePin): String = "Mappa"
+    }
+
+    val busCard = selected(
+      SmartCard.BusDepartures(
+        "Stazione SMN",
+        listOf(SmartCard.BusDepartures.Departure("23", "Sorgane", 4, source = "live", lineColor = "#1565C0", delayMinutes = 2)),
+      ),
+      appPackage = "dev.antigravity.fluidtransit",
+      appLabel = "Fluid Transit",
+      openUri = "fluidtransit://stop/a1",
+    )
+    val fileCard = selected(
+      SmartCard.FileConverted("contratto.pdf", "pdf", sizeBytes = 2_097_152L, operationId = "op-9"),
+      appPackage = "dev.pampa.convert",
+      appLabel = "Pampa Convert",
+      openUri = "pampaconvert://file/op-9",
+    )
+    val favGalleryCard = selected(
+      SmartCard.GalleryMedia("tramonto.jpg", "photo", width = 4000, height = 3000, place = "Chianti", favorite = true),
+      appPackage = "dev.pampa.gallery",
+      appLabel = "MyCloud Gallery",
+      openUri = "mycloudgallery://item/1",
+    )
+    val hotHours = selected(
+      SmartCard.WeatherHours(
+        "Firenze",
+        listOf(
+          SmartCard.WeatherHours.Hour("12:00", "clear", 26.0, 0),
+          SmartCard.WeatherHours.Hour("14:00", "clear", 30.0, 0),
+          SmartCard.WeatherHours.Hour("16:00", "clear", 33.0, 10),
+          SmartCard.WeatherHours.Hour("18:00", "clear", 29.0, 0),
+        ),
+      ),
+      appPackage = "dev.pampa.fluidweather",
+      appLabel = "Fluid Weather",
+      openUri = "fluidweather://open/hours",
+    )
+    val calDay = selected(
+      SmartCard.CalendarDay("2026-12-22", listOf(SmartCard.CalendarDay.Event("Visita", "09:00", "10:00"))),
+      appLabel = "Calendario",
+    )
+
+    val current = mutableStateOf(busCard)
+    val compactState = mutableStateOf(false)
+    host(openerOverride = trackingOpener) { SmartCardView(current.value, compact = compactState.value) }
+
+    // 1. BusDepartures cliccabile: albero UNITO conserva linea, destinazione, minuti, "In tempo reale" e ritardo senza ContentDescription che li oscura
+    val busMerged = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    assertTrue("BusDepartures non deve avere ContentDescription che oscura il testo fuso", busMerged.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty())
+    val busText = busMerged.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+    assertTrue("TalkBack legge tutti i dettagli bus: $busText", "23" in busText && "Sorgane" in busText && "4 min" in busText && "In tempo reale" in busText && "+2 min ritardo" in busText)
+
+    // 2. GalleryMedia preferito cliccabile: il cuore non avvelena ContentDescription e TalkBack legge nome, Preferito e luogo
+    rule.runOnUiThread { current.value = favGalleryCard; compactState.value = false }
+    rule.waitForIdle()
+    val galMerged = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    assertTrue("GalleryMedia preferito non deve avere ContentDescription che oscura i metadati", galMerged.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty())
+    val galText = galMerged.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+    assertTrue("TalkBack legge tutti i metadati media: $galText", "tramonto.jpg" in galText && "Preferito" in galText && "Chianti" in galText)
+
+    // 3. FileConverted cliccabile (esteso e compatto): UNA SOLA fermata cliccabile (nessun doppio stop)
+    rule.runOnUiThread { current.value = fileCard; compactState.value = false }
+    rule.waitForIdle()
+    assertEquals("FileConverted esteso ha una sola fermata cliccabile", 1, rule.onAllNodes(hasClickAction(), useUnmergedTree = false).fetchSemanticsNodes().size)
+    val fileText = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode().config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString(" ") { it.text }
+    assertTrue("FileConverted fuso espone nome e formato: $fileText", "contratto.pdf" in fileText && "PDF" in fileText)
+
+    rule.runOnUiThread { compactState.value = true }
+    rule.waitForIdle()
+    assertEquals("FileConverted compatto ha una sola fermata cliccabile", 1, rule.onAllNodes(hasClickAction(), useUnmergedTree = false).fetchSemanticsNodes().size)
+
+    // 4. WeatherHours cliccabile: intestazione cliccabile separata dal grafico + asse Y senza 0° forzato (26°–33°)
+    rule.runOnUiThread { current.value = hotHours; compactState.value = false }
+    rule.waitForIdle()
+    val cardMerged = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    assertTrue("su card con grafico il contenitore esterno non ingloba il click", cardMerged.config.getOrNull(SemanticsActions.OnClick) == null)
+    rule.onNodeWithTag(SMART_CARD_HEADER_TAG, useUnmergedTree = false).performClick()
+    rule.waitUntil(5_000) { opened.size == 1 }
+    assertEquals("fluidweather://open/hours", opened.single().uri)
+    val unmergedTexts = allTexts()
+    assertFalse("con fill = false e startAtZero = false, 26°–33° non deve forzare 0° sull'asse Y: $unmergedTexts", "0°" in unmergedTexts)
+
+    // 5. CalendarDay non cliccabile: nessuna contentDescription ridondante sul contenitore esterno
+    rule.runOnUiThread { current.value = calDay; compactState.value = false }
+    rule.waitForIdle()
+    val calMerged = rule.onNodeWithTag(SMART_CARD_TAG, useUnmergedTree = false).fetchSemanticsNode()
+    assertTrue(
+      "card non cliccabile non deve creare una fermata contentDescription ridondante",
+      calMerged.config.getOrNull(SemanticsProperties.ContentDescription).isNullOrEmpty(),
+    )
+  }
+
+  @Test
+  fun sameToolMultipleDistinctUrisKeepFontiPillAndLightRainTimerCompactDetails() {
+    val firenzeCard = ToolCard(
+      "weather", "now", 1,
+      obj("""{"place":"Firenze","condition":"Sereno","conditionCode":"clear","temperatureC":18,"observedAt":"10:00"}"""),
+      open = "fluidweather://open/home?placeId=1",
+    )
+    val romaCard = ToolCard(
+      "weather", "now", 1,
+      obj("""{"place":"Roma","condition":"Nuvoloso","conditionCode":"cloudy","temperatureC":21,"observedAt":"10:00"}"""),
+      open = "fluidweather://open/home?placeId=2",
+    )
+    val rFirenze = receipt("meteo_adesso", firenzeCard)
+    val rRoma = receipt("meteo_adesso", romaCard)
+    val sources = AnswerSourceSet(
+      apps = listOf(
+        AppSourceRef("dev.pampa.fluidweather", "Fluid Weather", "Firenze", "fluidweather://open/home?placeId=1", "meteo_adesso"),
+        AppSourceRef("dev.pampa.fluidweather", "Fluid Weather", "Roma", "fluidweather://open/home?placeId=2", "meteo_adesso"),
+      ),
+    )
+
+    val now = System.currentTimeMillis()
+    val drizzle = selected(SmartCard.WeatherNowcast("Firenze", "15:00", 5, listOf(0.0, 0.03, 0.02), "Pioviggine"), appLabel = "Fluid Weather")
+    val zeroFloat = selected(SmartCard.WeatherNowcast("Firenze", "15:00", 5, listOf(0.0, 1e-50, 0.0)), appLabel = "Fluid Weather")
+    val expiredTimer = selected(SmartCard.ClockTimer(600, label = "Pasta", endsAtMillis = now - 3_600_000L), appLabel = "Orologio")
+    val activeTimer = selected(SmartCard.ClockTimer(600, label = "Forno", endsAtMillis = now + 3_600_000L), appLabel = "Orologio")
+    val compactCards = listOf(
+      selected(
+        SmartCard.WeatherHours(
+          "Firenze",
+          (8..13).map { h -> SmartCard.WeatherHours.Hour("%02d:00".format(h), "clear", 10.0 + h, 10) },
+        ),
+        appLabel = "Fluid Weather",
+      ),
+      selected(SmartCard.SchoolAverage("Fisica", 8.1, period = "Secondo quadrimestre", gradesCount = 6), appLabel = "ClasseViva"),
+      selected(
+        SmartCard.WeatherTrip(
+          legs = listOf(
+            SmartCard.WeatherTrip.Leg("Firenze", "08:00", "clear", temperatureC = 14.0),
+            SmartCard.WeatherTrip.Leg("Prato", "08:30", "cloudy", temperatureC = 13.0),
+            SmartCard.WeatherTrip.Leg("Bologna", "09:30", "rain", temperatureC = 11.0),
+            SmartCard.WeatherTrip.Leg("Modena", "10:15", "rain", temperatureC = 10.0),
+          ),
+          title = "Emilia",
+        ),
+        appLabel = "Fluid Weather",
+      ),
+      selected(
+        SmartCard.BusDepartures(
+          "SMN",
+          (1..4).map { i -> SmartCard.BusDepartures.Departure("$i", "Dest $i", i * 3, source = "live") },
+        ),
+        appLabel = "Fluid Transit",
+      ),
+      selected(
+        SmartCard.SchoolAgenda("2026-12-22", (1..4).map { i -> SmartCard.SchoolAgenda.Item("Compito $i", "homework") }),
+        appLabel = "ClasseViva",
+      ),
+      selected(
+        SmartCard.SchoolTimetable("2026-12-22", (1..5).map { i -> SmartCard.SchoolTimetable.Lesson("0${7 + i}:00", "Materia $i") }),
+        appLabel = "ClasseViva",
+      ),
+      selected(
+        SmartCard.CalendarDay("2026-12-22", (1..4).map { i -> SmartCard.CalendarDay.Event("Evento $i", "0${8 + i}:00") }),
+        appLabel = "Calendario",
+      ),
+      selected(
+        SmartCard.MusicQueue(
+          SmartCard.MusicTrack("Ora", listOf("Artista")),
+          (1..4).map { i -> MusicTrackRef("Coda $i", listOf("Artista")) },
+        ),
+        appLabel = "Fluidify",
+      ),
+    )
+
+    val phase = mutableStateOf(0)
+    host {
+      when (phase.value) {
+        0 -> AnswerEvidence(listOf(rFirenze, rRoma), sources)
+        1 -> SmartCardView(drizzle)
+        2 -> SmartCardView(zeroFloat)
+        3 -> SmartCardView(expiredTimer)
+        4 -> SmartCardView(activeTimer)
+        else -> compactCards.forEach { SmartCardView(it, compact = true) }
+      }
+    }
+
+    // 1. Due letture dello stesso strumento del ponte con URI distinti: 1 scheda (Roma) + Fonti · 2 raggiungibile, zero pillole app duplicate!
+    assertEquals(1, count(SMART_CARD_TAG))
+    assertHasText("Roma")
+    assertEquals("nessuna pillola app duplicata per Fluid Weather", 0, count(ANSWER_SOURCE_APP_TAG))
+    assertEquals("pillola Fonti · 2 deve restare visibile per raggiungere il secondo deep link", 1, count(ANSWER_SOURCES_PILL_TAG))
+    assertHasText(AnswerSourceTexts.pill(2))
+
+    // 2. Nowcast con pioggia lieve (< 0,05 mm/h) non mostra "0,0 mm/h"
+    rule.runOnUiThread { phase.value = 1 }
+    rule.waitForIdle()
+    assertHasText("Picco < 0,1 mm/h")
+    assertFalse("mai Picco 0,0 mm/h", allTexts().any { "0,0 mm/h" in it })
+
+    // 3. Double minuscolo che arrotonda a 0f e' coerente col grafico ("Nessuna pioggia prevista", niente Picco)
+    rule.runOnUiThread { phase.value = 2 }
+    rule.waitForIdle()
+    assertFalse("se Float e' 0f non deve mostrare badge Picco", allTexts().any { it.startsWith("Picco") })
+    assertHasText("Nessuna pioggia prevista")
+
+    // 4. ClockTimer scaduto vs futuro
+    rule.runOnUiThread { phase.value = 3 }
+    rule.waitForIdle()
+    assertTrue("timer scaduto deve dire Scaduto: ${allTexts()}", allTexts().any { "Scaduto" in it })
+    assertFalse("timer scaduto non deve dire Fine alle", allTexts().any { "Fine alle" in it })
+
+    rule.runOnUiThread { phase.value = 4 }
+    rule.waitForIdle()
+    assertTrue("timer futuro deve dire Fine: ${allTexts()}", allTexts().any { "Fine" in it })
+
+    // 5. Compact = true su WeatherHours (+N altre ore) e sulle viste non ancora coperte in compatto
+    rule.runOnUiThread { phase.value = 5 }
+    rule.waitForIdle()
+    assertEquals(compactCards.size, count(SMART_CARD_TAG))
+    assertHasText("+2 altre ore")
+    assertHasText("+2 tappe intermedie")
+    assertHasText("+1 altro passaggio")
   }
 
   @Test

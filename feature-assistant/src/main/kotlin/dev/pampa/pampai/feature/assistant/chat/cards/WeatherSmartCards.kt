@@ -316,6 +316,7 @@ internal fun WeatherHoursCardBody(
 
     if (compact) {
       val shown = card.hours.take(4)
+      val hidden = (card.hours.size - shown.size).coerceAtLeast(0)
       FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -330,6 +331,13 @@ internal fun WeatherHoursCardBody(
           }
         }
       }
+      if (hidden > 0) {
+        Text(
+          if (hidden == 1) "+1 altra ora" else "+$hidden altre ore",
+          style = MaterialTheme.typography.labelMedium,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+      }
     } else {
       val primaryColor = MaterialTheme.colorScheme.primary
       val series = remember(primaryColor) { listOf(FluidChartSeries("Temperatura", primaryColor)) }
@@ -339,7 +347,7 @@ internal fun WeatherHoursCardBody(
         series = series,
         points = points,
         xLabels = xLabels,
-        fill = true,
+        fill = false,
         startAtZero = false,
         valueText = { formatTemperature(it.toDouble()) },
         showLegend = false,
@@ -533,6 +541,12 @@ internal fun WeatherTripCardBody(
 
 // ── 8. weather/nowcast ─────────────────────────────────────────────────────────
 
+internal fun formatRainValue(mmH: Float): String = when {
+  mmH <= 0f -> "0"
+  mmH < 0.1f -> String.format(Locale.ITALIAN, "%.2f", mmH)
+  else -> String.format(Locale.ITALIAN, "%.1f", mmH)
+}
+
 @Composable
 internal fun WeatherNowcastCardBody(
   card: SmartCard.WeatherNowcast,
@@ -543,7 +557,8 @@ internal fun WeatherNowcastCardBody(
   val buckets = remember(card.from, card.stepMinutes, card.rainMmH, maxBuckets) {
     bucketNowcast(card.from, card.stepMinutes, card.rainMmH, maxBuckets)
   }
-  val peak = remember(card.rainMmH) { card.rainMmH.maxOrNull() ?: 0.0 }
+  val groups = remember(buckets) { buckets.map { FluidBarGroup(it.label, listOf(it.rainMmH.toFloat())) } }
+  val peakFloat = remember(groups) { groups.maxOfOrNull { it.values.firstOrNull() ?: 0f } ?: 0f }
 
   Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -557,20 +572,24 @@ internal fun WeatherNowcastCardBody(
           overflow = TextOverflow.Ellipsis,
         )
       }
-      if (peak > 0.0) {
+      if (peakFloat > 0f) {
+        val peakLabel = if (peakFloat < 0.1f) {
+          "Picco < 0,1 mm/h"
+        } else {
+          "Picco ${String.format(Locale.ITALIAN, "%.1f", peakFloat)} mm/h"
+        }
         FluidStatusBadge(
-          label = "Picco ${String.format(Locale.ITALIAN, "%.1f", peak)} mm/h",
-          tone = if (peak >= 4.0) FluidTone.Warning else FluidTone.Info,
+          label = peakLabel,
+          tone = if (peakFloat >= 4f) FluidTone.Warning else FluidTone.Info,
         )
       }
     }
 
-    val groups = remember(buckets) { buckets.map { FluidBarGroup(it.label, listOf(it.rainMmH.toFloat())) } }
     val series = remember { listOf(FluidChartSeries("Pioggia (mm/h)")) }
     FluidBarChart(
       groups = groups,
       series = series,
-      valueText = { String.format(Locale.ITALIAN, "%.1f", it) },
+      valueText = ::formatRainValue,
       scaleLabel = if (compact) null else "Pioggia in mm/h dalle ${card.from}",
       showLegend = false,
       height = if (compact) 104.dp else 144.dp,

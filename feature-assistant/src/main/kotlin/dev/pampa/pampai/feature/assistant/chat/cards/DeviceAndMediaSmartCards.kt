@@ -4,7 +4,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,10 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
-import dev.antigravity.fluidengine.ui.fluid.FluidFileChip
 import dev.antigravity.fluidengine.ui.fluid.FluidFileKind
-import dev.antigravity.fluidengine.ui.fluid.FluidFileStatus
-import dev.antigravity.fluidengine.ui.fluid.FluidFileTile
 import dev.antigravity.fluidengine.ui.fluid.FluidIcon
 import dev.antigravity.fluidengine.ui.fluid.FluidLiveDot
 import dev.antigravity.fluidengine.ui.fluid.FluidProgressBar
@@ -104,6 +100,7 @@ internal fun BusDeparturesCardBody(
           else -> tones.success.onContainer
         }
         val sourceLabel = when (dep.source) {
+          "live" -> "In tempo reale"
           "estimated" -> "Stimato"
           "scheduled" -> "Programmato"
           else -> null
@@ -121,7 +118,7 @@ internal fun BusDeparturesCardBody(
           Column(horizontalAlignment = if (largeType) Alignment.Start else Alignment.End) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
               if (isLive) {
-                FluidLiveDot(color = tones.success.color, contentDescription = "In tempo reale")
+                FluidLiveDot(color = tones.success.color, contentDescription = null)
               }
               Text(
                 minutesLabel,
@@ -376,12 +373,12 @@ internal fun ClockTimerCardBody(
 ) {
   val largeType = isLargeFontScale()
   val durationText = remember(card.durationSeconds) { formatDurationSeconds(card.durationSeconds) }
-  val endTimeText = remember(card.endsAtMillis, card.durationSeconds) {
-    card.endsAtMillis?.let { formatTimerEndTime(it, includeSeconds = card.durationSeconds % 60 != 0) }
+  val endBadge = remember(card.endsAtMillis, card.durationSeconds) {
+    card.endsAtMillis?.let { formatTimerEndBadge(it, includeSeconds = card.durationSeconds % 60 != 0) }
   }
   val durationStyle = if (compact) MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum") else FluidTextStyles.largeNumeric
 
-  // Nessun loop infinito o ticker: durata e orario di fine sono deterministici e leggibili.
+  // Nessun loop infinito o ticker: durata e orario di fine/scadenza sono deterministici e leggibili.
   Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
     if (largeType) {
       Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -403,8 +400,8 @@ internal fun ClockTimerCardBody(
       }
     }
 
-    endTimeText?.let { end ->
-      FluidStatusBadge("Fine alle $end", tone = FluidTone.Info)
+    endBadge?.let { (label, expired) ->
+      FluidStatusBadge(label, tone = if (expired) FluidTone.Neutral else FluidTone.Info)
     }
   }
 }
@@ -625,50 +622,48 @@ internal fun PlaceCardBody(
 internal fun FileConvertedCardBody(
   card: SmartCard.FileConverted,
   compact: Boolean,
-  onOpen: (() -> Unit)?,
   modifier: Modifier = Modifier,
 ) {
+  // Il tocco e' sempre sul contenitore FluidCard esterno: nessun sotto-controllo cliccabile annidato (1 sola fermata TalkBack).
   val formatUpper = card.format.uppercase(Locale.ITALIAN)
-  val statusText = listOfNotNull(
-    "Formato $formatUpper",
-    card.operationId?.let { "Operazione $it" },
-  ).joinToString(" · ")
+  val kind = remember(card.name) { FluidFileKind.from(null, card.name) }
+  val sizeText = remember(card.sizeBytes) { card.sizeBytes?.let(::formatByteSize) }
 
-  if (compact && onOpen != null) {
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-      FluidFileChip(name = card.name, onClick = onOpen)
-      FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        FluidStatusBadge(formatUpper, tone = FluidTone.Primary)
-        card.sizeBytes?.let { FluidStatusBadge(formatByteSize(it), tone = FluidTone.Neutral) }
-        card.operationId?.let { FluidStatusBadge(it, tone = FluidTone.Neutral) }
-      }
-    }
-  } else if (onOpen != null) {
-    FluidFileTile(
-      name = card.name,
-      onClick = onOpen,
-      sizeBytes = card.sizeBytes,
-      status = FluidFileStatus.Ready,
-      locale = Locale.ITALIAN,
-      contentPadding = PaddingValues(0.dp),
-      statusText = statusText,
-      modifier = modifier.fillMaxWidth(),
-    )
-  } else {
-    val kind = remember(card.name) { FluidFileKind.from(null, card.name) }
-    val sizeText = remember(card.sizeBytes) { card.sizeBytes?.let(::formatByteSize) }
-    val meta = listOfNotNull(formatUpper, sizeText, card.operationId?.let { "Operazione $it" }).joinToString(" · ")
+  Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp)) {
     Row(
-      modifier = modifier.fillMaxWidth(),
+      modifier = Modifier.fillMaxWidth(),
       verticalAlignment = Alignment.CenterVertically,
       horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-      FluidToneTile(tone = if (kind == FluidFileKind.Executable) FluidTone.Warning else FluidTone.Primary, size = if (compact) 34.dp else 40.dp) {
+      FluidToneTile(
+        tone = if (kind == FluidFileKind.Executable) FluidTone.Warning else FluidTone.Primary,
+        size = if (compact) 34.dp else 40.dp,
+      ) {
         FluidIcon(fluidFileGlyph(kind, card.name), contentDescription = null)
       }
       Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(card.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+          card.name,
+          style = MaterialTheme.typography.titleSmall,
+          fontWeight = FontWeight.SemiBold,
+          color = MaterialTheme.colorScheme.onSurface,
+          maxLines = if (compact) 1 else 2,
+          overflow = TextOverflow.Ellipsis,
+        )
+        val subtitle = listOfNotNull(
+          sizeText,
+          card.operationId?.let { "Operazione $it" },
+        ).joinToString(" · ")
+        if (subtitle.isNotBlank()) {
+          Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+      }
+    }
+
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      FluidStatusBadge("Formato $formatUpper", tone = FluidTone.Primary)
+      if (sizeText != null) {
+        FluidStatusBadge(sizeText, tone = FluidTone.Neutral)
       }
     }
   }
@@ -797,7 +792,7 @@ internal fun GalleryMediaCardBody(
         }
       }
       if (card.favorite == true) {
-        FluidIcon(FluidIcons.Filled.Favorite, contentDescription = "Preferito", size = 18.dp, tint = dangerColor)
+        FluidIcon(FluidIcons.Filled.Favorite, contentDescription = null, size = 18.dp, tint = dangerColor)
       }
     }
 
@@ -806,6 +801,7 @@ internal fun GalleryMediaCardBody(
       verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
       FluidStatusBadge(kindLabel, tone = FluidTone.Primary)
+      if (card.favorite == true) FluidStatusBadge("Preferito", tone = FluidTone.Danger)
       resolution?.let { FluidStatusBadge(it, tone = FluidTone.Neutral) }
       card.durationMs?.let { FluidStatusBadge(formatDurationMs(it), tone = FluidTone.Neutral) }
       card.sizeBytes?.let { FluidStatusBadge(formatByteSize(it), tone = FluidTone.Neutral) }

@@ -38,23 +38,24 @@ internal fun AnswerEvidence(
   shown.place?.let { AnswerMapPostcard(it, height = if (compact) AnswerMapCompactHeight else AnswerMapHeight) }
   selectedCard?.let { SmartCardView(it, compact = compact) }
   if (!locked) ToolResultCards(visibleReceipts, shown.apps)
-  val covered = remember(visibleReceipts, shown, selectedCard, locked) {
-    if (locked) {
+  val coveredTools = remember(visibleReceipts, shown, locked) {
+    if (locked) emptySet()
+    else visibleReceipts.filter { receiptVisible(it, shown.apps) }.mapTo(HashSet()) { it.toolName }
+  }
+  val coveredSources = remember(shown, selectedCard, locked) {
+    if (locked || selectedCard == null || (selectedCard.appPackage == null && selectedCard.appLabel == null)) {
       emptySet()
     } else {
-      buildSet {
-        visibleReceipts.filter { receiptVisible(it, shown.apps) }.forEach { add(it.toolName) }
-        if (selectedCard != null && (selectedCard.appPackage != null || selectedCard.appLabel != null)) {
-          add(selectedCard.receipt.toolName)
-          val pkg = selectedCard.appPackage
-          if (pkg != null) {
-            shown.apps
-              .filter { it.system == null && it.appPackage == pkg && (it.uri == null || it.uri == selectedCard.openUri) }
-              .forEach { add(it.toolName) }
-          }
+      val pkg = selectedCard.appPackage
+      shown.apps.filterTo(HashSet()) { ref ->
+        val sameUri = ref.uri == null || ref.uri == selectedCard.openUri
+        if (pkg != null) {
+          ref.appPackage == pkg && sameUri
+        } else {
+          ref.system != null && ref.toolName == selectedCard.receipt.toolName && sameUri
         }
       }
     }
   }
-  AnswerSourcesRow(shown, covered)
+  AnswerSourcesRow(shown, coveredTools, coveredSources = coveredSources)
 }

@@ -3,6 +3,7 @@ package dev.pampa.pampai.feature.assistant.chat.cards
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
@@ -22,15 +23,19 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.antigravity.fluidengine.ui.fluid.ContinuousCornerShape
 import dev.antigravity.fluidengine.ui.fluid.FluidIcon
+import dev.antigravity.fluidengine.ui.fluid.FluidRadius
 import dev.antigravity.fluidengine.ui.fluid.LocalFluidMotionPolicy
 import dev.antigravity.fluidengine.ui.fluid.fluidFormatFileSize
+import dev.antigravity.fluidengine.ui.fluid.fluidRowPressable
 import dev.antigravity.fluidengine.ui.fluid.icons.Apps
 import dev.antigravity.fluidengine.ui.fluid.icons.Bolt
 import dev.antigravity.fluidengine.ui.fluid.icons.CalendarMonth
@@ -54,7 +59,6 @@ import dev.antigravity.fluidengine.ui.theme.FluidCard
 import dev.antigravity.fluidengine.ui.theme.FluidTone
 import dev.pampa.pampai.core.assistant.cards.SelectedSmartCard
 import dev.pampa.pampai.core.assistant.cards.SmartCard
-import dev.pampa.pampai.core.assistant.receipts.ToolReceipt
 import dev.pampa.pampai.core.assistant.sources.AnswerSources
 import dev.pampa.pampai.core.assistant.sources.AppSourceRef
 import dev.pampa.pampai.core.assistant.sources.PlacePin
@@ -80,16 +84,17 @@ internal const val SMART_CARD_OPEN_LABEL = "Apri nell'app"
 /** Tag stabile per ogni vista tipizzata (`smart-card-<domain>-<view>`). */
 internal fun smartCardViewTag(card: SmartCard): String = "smart-card-${card.domain}-${card.view}"
 
-/** Destinazione di apertura verificata per una scheda selezionata: mai scritture ripetute ne' URI non verificati. */
+/** Destinazione di apertura verificata per una scheda selezionata: mai scritture ripetute, mai mutazioni Room, mai URI non verificati. */
 internal sealed interface SmartCardOpenTarget {
   data class App(val source: AppSourceRef) : SmartCardOpenTarget
   data class Place(val pin: PlacePin) : SmartCardOpenTarget
-  data class Receipt(val receipt: ToolReceipt) : SmartCardOpenTarget
 }
 
 /**
- * Risolve il bersaglio di apertura verificato per [selected] (coerente con `ReceiptActions.openSource` / `openPlace` / `open`).
- * Restituisce `null` se la scheda non ha una destinazione sicura e apribile (es. `CalendarDay` senza evento singolo).
+ * Risolve il bersaglio di apertura verificato per [selected] (coerente con `SmartCardSelector.resolveApp` e
+ * `ReceiptActions.openSource` / `openPlace`): priorita' sempre al pacchetto verificato dell'app del ponte rispetto
+ * ai metadati di sistema; restituisce `null` se la scheda non ha una destinazione sicura e apribile (es. `CalendarDay`
+ * anche con `entities` reali, o `CalendarEvent` senza `openUri` verificato).
  */
 internal fun smartCardOpenTarget(selected: SelectedSmartCard): SmartCardOpenTarget? {
   val card = selected.card
@@ -102,7 +107,27 @@ internal fun smartCardOpenTarget(selected: SelectedSmartCard): SmartCardOpenTarg
     return SmartCardOpenTarget.Place(PlacePin(card.latitude, card.longitude, card.name, card.region, safePkg, safeUri))
   }
 
-  val calendarEventUri = selected.openUri?.takeIf { AnswerSources.calendarEventId(it) != null }
+  val verifiedPkg = selected.appPackage?.takeIf(SafeSourceUri::isPackageName)
+  if (verifiedPkg != null) {
+    val safeUri = selected.openUri?.let { SafeSourceUri.deepLink(it, verifiedPkg)?.toString() }
+    val system = if (verifiedPkg == AnswerSources.FLUIDIFY_PACKAGE && safeUri == null) AnswerSources.SYSTEM_FLUIDIFY else null
+    return SmartCardOpenTarget.App(
+      AppSourceRef(
+        appPackage = verifiedPkg,
+        appLabel = selected.appLabel ?: verifiedPkg,
+        title = null,
+        uri = safeUri,
+        toolName = receipt.toolName,
+        system = system,
+      ),
+    )
+  }
+
+  val calendarEventUri = if (card is SmartCard.CalendarEvent) {
+    selected.openUri?.takeIf { AnswerSources.calendarEventId(it) != null }
+  } else {
+    null
+  }
   if (calendarEventUri != null) {
     return SmartCardOpenTarget.App(
       AppSourceRef(
@@ -146,28 +171,6 @@ internal fun smartCardOpenTarget(selected: SelectedSmartCard): SmartCardOpenTarg
     )
   }
 
-  val verifiedPkg = selected.appPackage?.takeIf(SafeSourceUri::isPackageName)
-  if (verifiedPkg != null) {
-    val safeUri = selected.openUri?.let { SafeSourceUri.deepLink(it, verifiedPkg)?.toString() }
-    return SmartCardOpenTarget.App(
-      AppSourceRef(
-        appPackage = verifiedPkg,
-        appLabel = selected.appLabel ?: verifiedPkg,
-        title = null,
-        uri = safeUri,
-        toolName = receipt.toolName,
-        system = null,
-      ),
-    )
-  }
-
-  val hasCalendarEntity = receipt.result.entities.any {
-    it.source == AnswerSources.SYSTEM_CALENDAR && it.id.toLongOrNull() != null
-  }
-  if (hasCalendarEntity) {
-    return SmartCardOpenTarget.Receipt(receipt)
-  }
-
   return null
 }
 
@@ -175,6 +178,11 @@ internal fun smartCardOpenTarget(selected: SelectedSmartCard): SmartCardOpenTarg
  * F12.pampai.7b (Tappa 2) · Scheda intelligente Fluid Engine (`ToolCard` v1) per chat (`compact = false`) e pop-up
  * (`compact = true`). Vetro **solo** sul contenitore esterno [FluidCard]; apertura verificata al tocco tramite
  * [rememberAnswerSourceOpener] con guardia anti-doppio tocco e avvisi in [LiveRegionMode.Polite].
+ *
+ * Semantica TalkBack:
+ * - nessuna `contentDescription` sul contenitore [FluidCard] che oscuri i dettagli fusi dei figli;
+ * - sulle schede con grafico (`WeatherHours` esteso, `WeatherNowcast`) solo l'intestazione e' cliccabile (bersaglio
+ *   48 dp), cosi' il grafico mantiene il proprio nodo di esplorazione TalkBack e i propri gesti senza conflitti.
  */
 @Composable
 internal fun SmartCardView(
@@ -193,13 +201,13 @@ internal fun SmartCardView(
     {
       if (!opening) {
         opening = true
+        notice = null
         scope.launch {
           try {
             notice = openSafely {
               when (resolved) {
                 is SmartCardOpenTarget.App -> opener.app(resolved.source)
                 is SmartCardOpenTarget.Place -> opener.place(resolved.pin)
-                is SmartCardOpenTarget.Receipt -> opener.receipt(resolved.receipt)
               }
             }
           } finally {
@@ -210,28 +218,54 @@ internal fun SmartCardView(
     }
   }
 
+  val hasChart = (selected.card is SmartCard.WeatherHours && !compact) || selected.card is SmartCard.WeatherNowcast
+  val cardOpenAction = if (hasChart) null else openAction
+  val headerOpenAction = if (hasChart) openAction else null
+
   val headerLabel = selected.appLabel ?: cardDefaultLabel(selected.card)
   val openLabel = selected.appLabel?.let { "Apri in $it" } ?: SMART_CARD_OPEN_LABEL
-  val accessibilitySummary = remember(selected) { smartCardAccessibilitySummary(selected) }
 
   Column(modifier = modifier.fillMaxWidth().padding(vertical = if (compact) 4.dp else 6.dp)) {
     FluidCard(
       modifier = Modifier
         .testTag(SMART_CARD_TAG)
-        .semantics {
-          contentDescription = accessibilitySummary
-          if (openAction != null) {
-            customActions = listOf(CustomAccessibilityAction(openLabel) { openAction(); true })
-          }
-        },
+        .then(
+          if (cardOpenAction != null) {
+            Modifier.semantics {
+              customActions = listOf(CustomAccessibilityAction(openLabel) { cardOpenAction(); true })
+            }
+          } else {
+            Modifier
+          },
+        ),
       highlighted = selected.card is SmartCard.WeatherAlert,
-      onClick = openAction,
+      onClick = cardOpenAction,
       animateContent = !reducedMotion,
       animatePress = !reducedMotion,
       glass = true,
     ) {
       Row(
-        modifier = Modifier.fillMaxWidth().testTag(SMART_CARD_HEADER_TAG),
+        modifier = Modifier
+          .fillMaxWidth()
+          .then(
+            if (headerOpenAction != null) {
+              Modifier
+                .defaultMinSize(minHeight = 48.dp)
+                .fluidRowPressable(
+                  onClick = headerOpenAction,
+                  animateFeedback = !reducedMotion,
+                  shape = ContinuousCornerShape(FluidRadius.Control),
+                  role = Role.Button,
+                )
+                .semantics(mergeDescendants = true) {
+                  contentDescription = if (opening) "$headerLabel, Apertura…" else "$headerLabel, $openLabel"
+                  customActions = listOf(CustomAccessibilityAction(openLabel) { headerOpenAction(); true })
+                }
+            } else {
+              Modifier
+            },
+          )
+          .testTag(SMART_CARD_HEADER_TAG),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
@@ -265,7 +299,6 @@ internal fun SmartCardView(
         card = selected.card,
         modifier = Modifier.fillMaxWidth().testTag(smartCardViewTag(selected.card)),
         compact = compact,
-        onOpen = openAction,
       )
     }
 
@@ -292,7 +325,6 @@ internal fun SmartCardBody(
   card: SmartCard,
   modifier: Modifier = Modifier,
   compact: Boolean = false,
-  onOpen: (() -> Unit)? = null,
 ) {
   when (card) {
     is SmartCard.WeatherNow -> WeatherNowCardBody(card, compact, modifier)
@@ -317,7 +349,7 @@ internal fun SmartCardBody(
     is SmartCard.MusicQueue -> MusicQueueCardBody(card, compact, modifier)
     is SmartCard.MusicPlaylist -> MusicPlaylistCardBody(card, compact, modifier)
     is SmartCard.PlaceCard -> PlaceCardBody(card, compact, modifier)
-    is SmartCard.FileConverted -> FileConvertedCardBody(card, compact, onOpen, modifier)
+    is SmartCard.FileConverted -> FileConvertedCardBody(card, compact, modifier)
     is SmartCard.StoreApp -> StoreAppCardBody(card, compact, modifier)
     is SmartCard.GalleryMedia -> GalleryMediaCardBody(card, compact, modifier)
   }
@@ -412,6 +444,7 @@ internal fun formatTemperature(tempC: Double): String =
   }
 
 private val ITALIAN_DAY_MONTH: DateTimeFormatter = DateTimeFormatter.ofPattern("EEE d MMM", Locale.ITALIAN)
+private val ITALIAN_DAY_MONTH_SHORT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM", Locale.ITALIAN)
 private val ITALIAN_TIMESTAMP_SHORT: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM, HH:mm", Locale.ITALIAN)
 private val ITALIAN_TIMESTAMP_FULL: DateTimeFormatter = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale.ITALIAN)
 private val TIME_HM: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", Locale.ITALIAN)
@@ -429,9 +462,25 @@ internal fun formatIsoTimestamp(iso: String, includeYear: Boolean = false): Stri
   odt.format(formatter).replace(".", "")
 }.getOrDefault(iso)
 
-internal fun formatTimerEndTime(endsAtMillis: Long, includeSeconds: Boolean): String {
-  val zdt = Instant.ofEpochMilli(endsAtMillis).atZone(ZoneId.systemDefault())
-  return zdt.format(if (includeSeconds) TIME_HMS else TIME_HM)
+/** Etichetta onesta e stato (scaduto / futuro) per l'istante di fine di [SmartCard.ClockTimer]. */
+internal fun formatTimerEndBadge(
+  endsAtMillis: Long,
+  includeSeconds: Boolean,
+  nowMillis: Long = System.currentTimeMillis(),
+  zone: ZoneId = ZoneId.systemDefault(),
+): Pair<String, Boolean> {
+  val endZdt = Instant.ofEpochMilli(endsAtMillis).atZone(zone)
+  val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+  val timeStr = endZdt.format(if (includeSeconds) TIME_HMS else TIME_HM)
+  val sameDay = endZdt.toLocalDate() == nowDate
+  val expired = endsAtMillis <= nowMillis
+  val label = if (sameDay) {
+    if (expired) "Scaduto alle $timeStr" else "Fine alle $timeStr"
+  } else {
+    val dateStr = endZdt.format(ITALIAN_DAY_MONTH_SHORT).replace(".", "")
+    if (expired) "Scaduto il $dateStr, $timeStr" else "Fine il $dateStr, $timeStr"
+  }
+  return label to expired
 }
 
 internal fun formatDurationSeconds(seconds: Int): String {
@@ -480,37 +529,4 @@ internal fun parseHexColor(hex: String?): Color? {
   val g = (rgb shr 8) and 0xFF
   val b = rgb and 0xFF
   return Color(red = r / 255f, green = g / 255f, blue = b / 255f, alpha = 1f)
-}
-
-/** Sintesi parlata concisa per TalkBack: mai coordinate grezze su [SmartCard.PlaceCard]. */
-internal fun smartCardAccessibilitySummary(selected: SelectedSmartCard): String {
-  val prefix = selected.appLabel ?: cardDefaultLabel(selected.card)
-  val detail = when (val c = selected.card) {
-    is SmartCard.WeatherNow -> "${c.place}, ${c.condition}, ${formatTemperature(c.temperatureC)}"
-    is SmartCard.WeatherDay -> "${c.place}, ${formatItalianDate(c.date)}, ${c.condition}"
-    is SmartCard.WeatherWeek -> "Previsioni ${c.place}, ${c.days.size} giorni"
-    is SmartCard.WeatherHours -> "Andamento orario ${c.place}, ${c.hours.size} ore"
-    is SmartCard.WeatherAlert -> "Allerta meteo ${weatherAlertSeverityLabel(c.severity)} a ${c.place}: ${c.event}"
-    is SmartCard.WeatherWindow -> "${c.activity} a ${c.place}, ${c.from}–${c.to}"
-    is SmartCard.WeatherTrip -> c.title ?: "Viaggio da ${c.legs.first().place} a ${c.legs.last().place}"
-    is SmartCard.WeatherNowcast -> "Pioggia prevista a ${c.place}" + (c.summary?.let { ": $it" } ?: "")
-    is SmartCard.SchoolGrade -> "${c.subject}, voto ${c.valueLabel}"
-    is SmartCard.SchoolAverage -> "${c.subject}, media ${String.format(Locale.ITALIAN, "%.2f", c.average)}"
-    is SmartCard.SchoolAgenda -> "Agenda ${formatItalianDate(c.date)}, ${c.items.size} voci"
-    is SmartCard.SchoolTimetable -> "Orario ${formatItalianDate(c.date)}, ${c.lessons.size} lezioni"
-    is SmartCard.SchoolNotice -> "Circolare: ${c.title}"
-    is SmartCard.BusDepartures -> "Fermata ${c.stopName}, ${c.departures.size} passaggi"
-    is SmartCard.CalendarEvent -> "${c.title}, ${formatItalianDate(c.date)}"
-    is SmartCard.CalendarDay -> if (c.events.isEmpty()) "${formatItalianDate(c.date)}, nessun impegno" else "${formatItalianDate(c.date)}, ${c.events.size} impegni"
-    is SmartCard.ClockAlarm -> "Sveglia alle ${c.time}" + (c.label?.let { ", $it" } ?: "")
-    is SmartCard.ClockTimer -> "Timer di ${formatDurationSeconds(c.durationSeconds)}" + (c.label?.let { ", $it" } ?: "")
-    is SmartCard.MusicTrack -> "${c.name} di ${c.artists.joinToString(", ")}"
-    is SmartCard.MusicQueue -> "In riproduzione ${c.nowPlaying.name}, ${c.next.size} brani in coda"
-    is SmartCard.MusicPlaylist -> "Playlist ${c.name}, ${c.trackCount} brani"
-    is SmartCard.PlaceCard -> listOfNotNull(c.name, c.region).joinToString(", ")
-    is SmartCard.FileConverted -> "${c.name}, formato ${c.format}"
-    is SmartCard.StoreApp -> "${c.name} versione ${c.version}"
-    is SmartCard.GalleryMedia -> "${if (c.kind == "video") "Video" else "Foto"} ${c.name}"
-  }
-  return "$prefix: $detail"
 }
