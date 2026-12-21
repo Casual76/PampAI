@@ -29,18 +29,62 @@ internal fun Double.pretty(decimals: Int = 6): String {
   return plain.replace('.', ',')
 }
 
+/**
+ * I numeri scritti all'italiana dentro un'espressione. Un punto seguito da gruppi di esattamente tre cifre separa le
+ * migliaia ("1.000", "12.500,50"); "3.14" e "0.125" sono decimali.
+ */
+internal object ItalianNumbers {
+  /** [expression] ha solo punti decimali. [thousands] = i numeri letti con le migliaia, com'erano scritti e come si leggono; [shown] = la frase di prima con quei soli numeri riscritti. */
+  data class Reading(val expression: String, val shown: String, val thousands: Map<String, String>, val doubtful: Boolean)
+
+  private val separated = Regex("\\d+(?:[.,]\\d+)+")
+  private val italian = Regex("[1-9]\\d{0,2}(?:\\.\\d{3})+(?:,\\d+)?")
+  private val english = Regex("[1-9]\\d{0,2}(?:,\\d{3})+\\.\\d+|[1-9]\\d{0,2}(?:,\\d{3}){2,}")
+  private val decimal = Regex("\\d+[.,]\\d+")
+  private val commaThree = Regex("[1-9]\\d{0,2},\\d{3}")
+
+  /** `null` se un numero non ha senso ("1.50.000"). [Reading.doubtful] se si potrebbe leggere in due modi. */
+  fun read(raw: String): Reading? {
+    val thousands = LinkedHashMap<String, String>()
+    var dotDecimal = false
+    var doubtful = false
+    var broken = false
+    val expression = separated.replace(raw) { m ->
+      val number = m.value
+      when {
+        italian.matches(number) -> number.replace(".", "").replace(',', '.').also { thousands[number] = it.replace('.', ',') }
+        english.matches(number) -> number.replace(",", "").also { thousands[number] = it.replace('.', ','); doubtful = true }
+        decimal.matches(number) -> {
+          if ('.' in number) dotDecimal = true
+          if (commaThree.matches(number)) doubtful = true
+          number.replace(',', '.')
+        }
+        else -> { broken = true; number }
+      }
+    }
+    // "1.500 * 0.15": nella stessa espressione il punto fa due mestieri.
+    val shown = separated.replace(raw) { thousands[it.value] ?: it.value }
+    return if (broken) null else Reading(expression, shown, thousands, doubtful || (dotDecimal && thousands.isNotEmpty()))
+  }
+}
+
 class CalcolaTool : AiTool<PampaiToolContext> {
   override val name = "calcola"
   override val group: AiToolGroup = PampaiGroup.CALCOLO
   override val description = "Calcola un'espressione matematica esatta: + - * / ^ %, parentesi, sqrt, sin, cos, tan, log, ln, abs, pi, e. Le percentuali si scrivono come frazioni (15% di 340 = 340*0.15)."
-  override val parameters = Schema.obj(mapOf("espressione" to Schema.str("l'espressione, con il punto come separatore decimale")), required = listOf("espressione"))
+  override val parameters = Schema.obj(mapOf("espressione" to Schema.str("l'espressione: migliaia senza punto (1500), decimali con la virgola (3,142)")), required = listOf("espressione"))
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     val raw = args.str("espressione") ?: return ToolOutput.error("manca l'espressione")
-    val expression = raw.replace(",", ".").replace("×", "*").replace("÷", "/").replace("√", "sqrt").replace(Regex("(\\d)\\s*%"), "$1/100")
+    val numbers = ItalianNumbers.read(raw) ?: return ToolOutput.error("un numero non e' chiaro: scrivi le migliaia senza punto (1500) e i decimali con la virgola (1,5)")
+    val expression = numbers.expression.replace(",", ".").replace("×", "*").replace("÷", "/").replace("√", "sqrt").replace(Regex("(\\d)\\s*%"), "$1/100")
     return try {
       val value = ExpressionBuilder(expression).build().evaluate()
-      ToolText.output { line("espressione", expression); line("risultato", value.pretty()) }
+      ToolText.output {
+        line("espressione", expression)
+        if (numbers.thousands.isNotEmpty()) line("numeri letti", numbers.thousands.entries.joinToString("; ") { "${it.key} = ${it.value}" } + " (separatore delle migliaia; se era un decimale rifai il conto con la virgola)")
+        line("risultato", value.pretty())
+      }
     } catch (e: Exception) {
       ToolOutput.error("espressione non valida (${e.message ?: "sintassi"}); usa il punto per i decimali e * per la moltiplicazione")
     }

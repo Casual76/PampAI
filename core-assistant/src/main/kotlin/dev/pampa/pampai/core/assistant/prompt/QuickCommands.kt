@@ -5,6 +5,7 @@ import dev.antigravity.fluidengine.ai.tools.ToolOutput
 import dev.pampa.pampai.core.assistant.tools.ACTIONS_OFF
 import dev.pampa.pampai.core.assistant.tools.Dates
 import dev.pampa.pampai.core.assistant.tools.Text
+import dev.pampa.pampai.core.assistant.tools.calc.ItalianNumbers
 import dev.pampa.pampai.core.assistant.tools.device.Durations
 import java.time.LocalTime
 import java.time.ZonedDateTime
@@ -283,7 +284,10 @@ object QuickCommands {
     if (prefixed != null && body.none { it in "+-*/x×÷^%" }) return null
     // Due passaggi: in "2x3x4" il secondo "x" condivide la cifra con il primo match.
     val expression = body.replace(Regex("(\\d)\\s*x\\s*(\\d)"), "$1*$2").replace(Regex("(\\d)\\s*x\\s*(\\d)"), "$1*$2")
-    return Match(Kind.CALC, "calcola", mapOf("espressione" to expression))
+    // "1.000 * 3": il punto delle migliaia si toglie qui, cosi' la risposta mostra il numero come e' stato letto. Se un
+    // numero si puo' leggere in due modi ("1.500 * 0.15"), decide il modello.
+    val numbers = ItalianNumbers.read(expression)?.takeIf { !it.doubtful } ?: return null
+    return Match(Kind.CALC, "calcola", mapOf("espressione" to numbers.shown))
   }
 
   private fun clean(raw: String): String? {
