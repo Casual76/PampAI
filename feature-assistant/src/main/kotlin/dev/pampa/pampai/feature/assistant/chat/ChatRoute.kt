@@ -888,6 +888,7 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   val lastChat by viewModel.lastChatId.collectAsStateWithLifecycle()
   val domains by viewModel.connectedDomains.collectAsStateWithLifecycle()
   val locked = rememberLocked()
+  val activeChatId by viewModel.activeChatId.collectAsStateWithLifecycle()
   val today by viewModel.today.collectAsStateWithLifecycle()
   val todaySections by viewModel.todaySections.collectAsStateWithLifecycle()
   var resumedOnce by remember { mutableStateOf(false) }
@@ -895,15 +896,17 @@ internal fun androidx.compose.foundation.lazy.LazyItemScope.ChatEmptyPage(
   LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
     if (resumedOnce) resumeTick++ else resumedOnce = true
   }
-  LaunchedEffect(locked, state.temporary, todaySections, domains, state.conversation?.id, resumeTick) {
-    if (state.conversation == null || locked || state.temporary) {
+  LaunchedEffect(locked, state.temporary, todaySections, domains, activeChatId, state.conversation?.id, resumeTick) {
+    if (locked || state.temporary || activeChatId != null || state.conversation != null) {
       viewModel.refreshToday(locked = locked, temporary = state.temporary)
+    } else if (todaySections != null) {
+      viewModel.refreshToday(locked = false, temporary = false)
     }
   }
   val history by viewModel.recent.collectAsStateWithLifecycle()
   val showRecent = state.conversation == null && !state.temporary && !locked &&
     (history.saved.isNotEmpty() || history.pending.isNotEmpty())
-  val showToday = state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
+  val showToday = activeChatId == null && state.conversation == null && !state.temporary && !locked && today.tiles.isNotEmpty()
   val resume = resumeTarget(lastChat, state.conversation?.id, state.temporary).takeUnless { locked }
   EmptyGreeting(
     domains = domains,

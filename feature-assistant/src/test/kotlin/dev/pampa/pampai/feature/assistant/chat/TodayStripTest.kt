@@ -19,6 +19,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -84,6 +89,7 @@ import io.mockk.mockk
 import io.mockk.verify
 import java.io.File
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
@@ -655,6 +661,7 @@ class TodayStripTest {
     val fixture = ChatVmFixture(
       context = context,
       conversationId = null,
+      pampai = PampaiSettings(todaySections = TODAY_SECTIONS.toSet()),
       todayBriefing = briefing,
     ) { repo ->
       every { repo.observeConversations() } returns MutableStateFlow(emptyList())
@@ -689,6 +696,7 @@ class TodayStripTest {
     val fixture = ChatVmFixture(
       context = context,
       conversationId = null,
+      pampai = PampaiSettings(todaySections = TODAY_SECTIONS.toSet()),
       todayBriefing = briefing,
     ) { repo ->
       every { repo.observeConversations() } returns MutableStateFlow(emptyList())
@@ -737,5 +745,264 @@ class TodayStripTest {
     assertTrue("caricare Oggi non deve inviare nulla al runtime", fixture.submitted.isEmpty())
     verify(exactly = 0) { fixture.runtime.submit(any()) }
     verify(exactly = 0) { fixture.runtime.submitIfCurrent(any(), any(), any()) }
+  }
+
+  // ── 7. Revisione Tappa 3: fotogramma 0 su chat temporanea attiva e open() in volo ──
+
+  @Test
+  fun activeTemporaryConversationFrameZeroMakesZeroTodayCallsAndOpenCancelsInFlight() {
+    val activeTempBriefing = mockk<TodayBriefing>()
+    coEvery { activeTempBriefing.load(any(), any(), any()) } returns fullSnapshot
+    val activeTempFixture = ChatVmFixture(
+      context = context,
+      conversationId = 42L,
+      temporary = true,
+      pampai = PampaiSettings(todaySections = TODAY_SECTIONS.toSet()),
+      todayBriefing = activeTempBriefing,
+    ) { repo ->
+      // Simula Room ancora lento sul fotogramma 0: observeConversation non ha ancora emesso.
+      every { repo.observeConversation(42L) } returns MutableSharedFlow(replay = 0)
+      every { repo.observeConversations() } returns MutableStateFlow(emptyList())
+    }
+
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val state by activeTempFixture.vm.state.collectAsState()
+        LazyColumn(Modifier.fillMaxSize()) {
+          item { ChatEmptyPage(activeTempFixture.vm, state, onSuggestion = {}) }
+        }
+      }
+    }
+    repeat(5) {
+      rule.waitForIdle()
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    rule.onNodeWithTag(TODAY_STRIP_TAG, useUnmergedTree = true).assertDoesNotExist()
+    assertEquals(TodaySnapshot.EMPTY, activeTempFixture.vm.today.value)
+    coVerify(exactly = 0) { activeTempBriefing.load(any(), any(), any()) }
+
+    // Anche open(42L) mentre un load e' in volo deve cancellare e svuotare subito senza pubblicare stale.
+    val started = CompletableDeferred<Unit>()
+    val release = CompletableDeferred<TodaySnapshot>()
+    val openBriefing = mockk<TodayBriefing>()
+    coEvery { openBriefing.load(locked = false, temporary = false, force = any()) } coAnswers {
+      started.complete(Unit)
+      kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { release.await() }
+    }
+    val openFixture = ChatVmFixture(
+      context = context,
+      conversationId = null,
+      pampai = PampaiSettings(todaySections = TODAY_SECTIONS.toSet()),
+      todayBriefing = openBriefing,
+    )
+    every { openFixture.runtime.selectConversation(any()) } answers {
+      val id = firstArg<Long>()
+      openFixture.showConversation(id)
+    }
+    openFixture.vm.refreshToday(locked = false, temporary = false)
+    pumpMainUntil { started.isCompleted }
+
+    openFixture.vm.open(42L)
+    assertEquals(TodaySnapshot.EMPTY, openFixture.vm.today.value)
+
+    release.complete(fullSnapshot)
+    repeat(10) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(5)
+    }
+    assertEquals("open() deve scartare il risultato stale del load in volo", TodaySnapshot.EMPTY, openFixture.vm.today.value)
+  }
+
+  // ── 8. Revisione Tappa 3: spegnimento immediato sezioni personali e zero doppio avvio a freddo ──
+
+  @Test
+  fun disablingPersonalSectionPrunesTileImmediatelyWhileReloadSuspendsAndNoColdDoubleLoad() {
+    val settingsFlow = MutableSharedFlow<PampaiSettings>(replay = 1)
+    var currentSettings = PampaiSettings(todaySections = TODAY_SECTIONS.toSet())
+    val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also {
+      every { it.settings } returns settingsFlow
+      coEvery { it.current() } answers { currentSettings }
+    }
+
+    val slowReloadStarted = CompletableDeferred<Unit>()
+    val releaseSlowReload = CompletableDeferred<TodaySnapshot>()
+    var loadCalls = 0
+    val briefing = mockk<TodayBriefing>()
+    coEvery { briefing.load(locked = false, temporary = false, force = any()) } coAnswers {
+      loadCalls++
+      if (loadCalls == 1) {
+        fullSnapshot
+      } else {
+        slowReloadStarted.complete(Unit)
+        releaseSlowReload.await()
+      }
+    }
+
+    val fixture = ChatVmFixture(
+      context = context,
+      conversationId = null,
+      todayBriefing = briefing,
+      pampaiStoreOverride = pampaiStore,
+    ) { repo ->
+      every { repo.observeConversations() } returns MutableStateFlow(emptyList())
+    }
+
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        val state by fixture.vm.state.collectAsState()
+        LazyColumn(Modifier.fillMaxSize()) {
+          item { ChatEmptyPage(fixture.vm, state, onSuggestion = {}) }
+        }
+      }
+    }
+    repeat(3) {
+      rule.waitForIdle()
+      shadowOf(Looper.getMainLooper()).idle()
+    }
+    // Prima della prima emissione di DataStore non parte alcun load ridondante coi default.
+    assertEquals("nessun caricamento prima della prima emissione reale di DataStore", 0, loadCalls)
+
+    // Prima emissione reale di DataStore con tutte e 4 le sezioni -> 1 solo load.
+    settingsFlow.tryEmit(currentSettings)
+    pumpMainUntil { fixture.vm.today.value.tiles.size == 4 }
+    rule.waitForIdle()
+    assertEquals("a freddo con sezioni personalizzate deve partire un solo load", 1, loadCalls)
+    rule.onNodeWithTag(todayTileTag("scuola"), useUnmergedTree = true).assertExists()
+    rule.onNodeWithTag(todayTileTag("calendario"), useUnmergedTree = true).assertExists()
+
+    // Spegni scuola e calendario mentre il ricaricamento successivo resta sospeso (simula fonte da 2,5 s).
+    currentSettings = PampaiSettings(todaySections = setOf("meteo", "trasporti"))
+    settingsFlow.tryEmit(currentSettings)
+    pumpMainUntil { slowReloadStarted.isCompleted }
+    rule.waitForIdle()
+
+    assertEquals(
+      "tessere personali appena spente devono sparire subito mentre le altre ricaricano",
+      listOf("meteo", "trasporti"),
+      fixture.vm.today.value.tiles.map { it.section },
+    )
+    rule.onNodeWithTag(todayTileTag("scuola"), useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithTag(todayTileTag("calendario"), useUnmergedTree = true).assertDoesNotExist()
+    rule.onNodeWithTag(todayTileTag("meteo"), useUnmergedTree = true).assertExists()
+
+    // Spegni tutte le sezioni -> striscia sparisce subito e il vecchio load non puo' riscriverla.
+    currentSettings = PampaiSettings(todaySections = emptySet())
+    settingsFlow.tryEmit(currentSettings)
+    rule.waitForIdle()
+    shadowOf(Looper.getMainLooper()).idle()
+
+    assertEquals(TodaySnapshot.EMPTY, fixture.vm.today.value)
+    rule.onNodeWithTag(TODAY_STRIP_TAG, useUnmergedTree = true).assertDoesNotExist()
+
+    releaseSlowReload.complete(TodaySnapshot(listOf(weatherTile, busTile), loadedAtMillis = 2L))
+    repeat(5) {
+      shadowOf(Looper.getMainLooper()).idle()
+      Thread.sleep(5)
+    }
+    assertEquals(TodaySnapshot.EMPTY, fixture.vm.today.value)
+  }
+
+  // ── 9. Revisione Tappa 3: ON_RESUME dopo permesso Calendario, Heading «Oggi» e bus senza taglio ──
+
+  @Test
+  fun onResumeRefreshesCalendarHeadingIsSetAndBusLiveLabelFitsPhoneTile() {
+    var calendarGranted = false
+    var loadCalls = 0
+    val settingsFlow = MutableStateFlow(PampaiSettings(todaySections = setOf("calendario")))
+    val pampaiStore = mockk<PampaiSettingsStore>(relaxed = true).also {
+      every { it.settings } returns settingsFlow
+      coEvery { it.current() } answers { settingsFlow.value }
+    }
+    val allDayCalendarTile = TodayTile(
+      section = "calendario",
+      card = SmartCard.CalendarDay(
+        date = "2026-12-21",
+        events = listOf(SmartCard.CalendarDay.Event("Giornata intera con titolo molto lungo", time = null)),
+      ),
+      appPackage = null,
+      appLabel = "Calendario",
+      openPrompt = "Che impegni ho oggi?",
+      openUri = null,
+    )
+    val resumeBriefing = mockk<TodayBriefing>()
+    coEvery { resumeBriefing.load(locked = false, temporary = false, force = any()) } coAnswers {
+      loadCalls++
+      if (calendarGranted) TodaySnapshot(listOf(allDayCalendarTile), loadedAtMillis = 1_766_307_600_000L)
+      else TodaySnapshot.EMPTY
+    }
+    val fixture = ChatVmFixture(
+      context = context,
+      conversationId = null,
+      todayBriefing = resumeBriefing,
+      pampaiStoreOverride = pampaiStore,
+    ) { repo ->
+      every { repo.observeConversations() } returns MutableStateFlow(emptyList())
+    }
+    val owner = object : LifecycleOwner {
+      val registry = LifecycleRegistry(this)
+      override val lifecycle: Lifecycle get() = registry
+    }
+    rule.runOnUiThread { owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME) }
+
+    val showBusPreview = androidx.compose.runtime.mutableStateOf(false)
+    rule.setContent {
+      PampaiTheme(EngineSettings()) {
+        CompositionLocalProvider(LocalLifecycleOwner provides owner) {
+          val state by fixture.vm.state.collectAsState()
+          LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+            item { ChatEmptyPage(fixture.vm, state, onSuggestion = {}) }
+            if (showBusPreview.value) {
+              item {
+                TodayStrip(
+                  snapshot = TodaySnapshot(listOf(busTile, allDayCalendarTile), loadedAtMillis = 1L),
+                  onTileClick = {},
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+    pumpMainUntil { loadCalls >= 1 }
+    rule.waitForIdle()
+    assertEquals("al primo montaggio ON_RESUME non deve duplicare il load", 1, loadCalls)
+    rule.onNodeWithTag(TODAY_STRIP_TAG, useUnmergedTree = true).assertDoesNotExist()
+
+    // Ritorno da Impostazioni dopo aver concesso READ_CALENDAR -> ON_RESUME ricarica la tessera.
+    calendarGranted = true
+    rule.runOnUiThread {
+      owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_PAUSE)
+      owner.registry.handleLifecycleEvent(Lifecycle.Event.ON_RESUME)
+    }
+    pumpMainUntil { fixture.vm.today.value.tiles.map { it.section } == listOf("calendario") }
+    rule.waitForIdle()
+    assertEquals("ON_RESUME successivo deve ricaricare Oggi", 2, loadCalls)
+
+    // Intestazione «Oggi» espone SemanticsProperties.Heading.
+    val headerNode = rule.onNodeWithText("Oggi", ignoreCase = true, useUnmergedTree = true).fetchSemanticsNode()
+    assertTrue(
+      "l'intestazione «Oggi» deve esporre SemanticsProperties.Heading",
+      headerNode.config.contains(SemanticsProperties.Heading),
+    )
+
+    // Tessera bus su telefono standard (w400dp): «In tempo reale» non viene troncato.
+    rule.runOnUiThread { showBusPreview.value = true }
+    rule.waitForIdle()
+    val layoutResults = mutableListOf<TextLayoutResult>()
+    rule.onNodeWithText("In tempo reale", useUnmergedTree = true)
+      .fetchSemanticsNode()
+      .config[SemanticsActions.GetTextLayoutResult]
+      .action?.invoke(layoutResults)
+    assertTrue("TextLayoutResult disponibile per «In tempo reale»", layoutResults.isNotEmpty())
+    val layout = layoutResults.first()
+    val lineWidth = layout.getLineRight(0) - layout.getLineLeft(0)
+    assertFalse("«In tempo reale» non deve essere ellissato su telefono", layout.isLineEllipsized(0))
+    assertFalse("«In tempo reale» non deve andare in overflow verticale", layout.didOverflowHeight)
+    assertTrue(
+      "«In tempo reale» deve stare comodamente nello spazio disponibile senza taglio " +
+        "(lineWidth=$lineWidth, size=${layout.size}, maxW=${layout.layoutInput.constraints.maxWidth})",
+      lineWidth <= layout.size.width + 1f && layout.size.width < layout.layoutInput.constraints.maxWidth,
+    )
   }
 }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -128,8 +129,8 @@ internal fun TodayStrip(
         } else {
           val tileWidth = when {
             count == 1 -> maxWidth.coerceAtMost(360.dp)
-            maxWidth >= 600.dp -> 248.dp
-            else -> 224.dp.coerceAtMost((maxWidth - 24.dp).coerceAtLeast(180.dp))
+            maxWidth >= 600.dp -> 260.dp
+            else -> 256.dp.coerceAtMost((maxWidth - 24.dp).coerceAtLeast(180.dp))
           }
           Row(
             modifier = Modifier
@@ -314,7 +315,11 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
             }
             Text(
               text = minutesLabel,
-              style = FluidTextStyles.numeric,
+              style = if (largeType) {
+                FluidTextStyles.numeric
+              } else {
+                MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum")
+              },
               color = if (dep.minutes == 0 || isLive) tones.success.onContainer else MaterialTheme.colorScheme.onSurface,
               maxLines = 1,
             )
@@ -338,13 +343,13 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
             etaRow()
           }
         } else {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            lineBadge()
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+          Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              lineBadge()
               Text(
                 text = dep.destination,
                 style = MaterialTheme.typography.bodySmall,
@@ -352,12 +357,19 @@ private fun TodayBusBody(card: SmartCard.BusDepartures) {
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
               )
-              if (isLive) {
-                Text("In tempo reale", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
-              }
+              etaRow()
             }
-            etaRow()
+            if (isLive) {
+              Text(
+                text = "In tempo reale",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+              )
+            }
           }
         }
       }
@@ -402,49 +414,51 @@ private fun TodayCalendarBody(card: SmartCard.CalendarDay) {
     if (card.events.isEmpty()) {
       Text("Nessun impegno", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
-    Column(modifier = Modifier.fillMaxWidth()) {
-      shown.forEachIndexed { index, event ->
-        if (index > 0) SmartCardDivider()
-        val timeText = event.time ?: "Tutto il giorno"
-        if (largeType) {
-          Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-              text = timeText,
-              style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-              color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-              text = event.title,
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurface,
-            )
-          }
-        } else {
-          Row(
-            modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-          ) {
-            Text(
-              text = timeText,
-              style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-              color = MaterialTheme.colorScheme.primary,
-              maxLines = 1,
-            )
-            Text(
-              text = event.title,
-              style = MaterialTheme.typography.bodySmall,
-              fontWeight = FontWeight.Medium,
-              color = MaterialTheme.colorScheme.onSurface,
-              maxLines = 1,
-              overflow = TextOverflow.Ellipsis,
-              modifier = Modifier.weight(1f),
-            )
+      Column(modifier = Modifier.fillMaxWidth()) {
+        shown.forEachIndexed { index, event ->
+          if (index > 0) SmartCardDivider()
+          val timeText = event.time ?: "Tutto il giorno"
+          if (largeType) {
+            Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+              Text(
+                text = timeText,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary,
+              )
+              Text(
+                text = event.title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+              )
+            }
+          } else {
+            Row(
+              modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+              Text(
+                text = timeText,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 112.dp),
+              )
+              Text(
+                text = event.title,
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+              )
+            }
           }
         }
       }
-    }
     }
 
     if (hidden > 0) {
