@@ -1,7 +1,7 @@
 # Report — F12.pampai.7b · Le schede intelligenti, e «Oggi»
 
 - **Ramo:** `f12/7b-schede-oggi` (worktree `D:\t3-worktrees\pampai\f12-7b`, base `dabab407`).
-- **Engine:** intatto su R39 `d5aacc8d` (`git -C engine status --short` vuoto, 0 file modificati).
+- **Engine:** intatto su **Fluid Engine `v4.0.0-r39.1`** (`034738700`, aggiornato da R39 `d5aacc8d` dopo chiusura `REGGE` di Tappa 3; `git -C engine status --short` vuoto, 0 file modificati dentro `engine/`).
 - **Room:** ferma alla **v17** (`core-assistant/schemas/` 0 file modificati).
 - **Permessi:** **zero nuovi permessi** Android nel manifest.
 - **`:core-assistant`:** nessuna dipendenza da Compose / `engine-ui` / `engine-map` / `engine-ai-ui`.
@@ -274,18 +274,52 @@ Nessuno. `engine/` resta intatto su `d5aacc8d`.
 
 ---
 
+## Chiusura revisione Tappa 3 (`REGGE`, 2º giro) e adozione Fluid Engine `v4.0.0-r39.1` (`034738700`)
+
+### 1. Commit aggiuntivi (`c203edc0..HEAD`)
+
+| Commit | Contenuto |
+|--------|-----------|
+| `e396b390` | `fix(F12.7b): chiudi i 5 rilievi della 1a revisione di Tappa 3` (`ChatViewModel.kt`, `ChatRoute.kt`, `TodayStrip.kt`, `TodayStripTest.kt`) |
+| `4a98881e` | `Test: attendi cancelAndJoin prima di db.close in TakenBackTest ed EmptyPageTest` (cherry-pick identico di `8543a967` da `.27a` per eliminare la corsa preesistente di teardown) |
+| `57584021` | `chore(engine): adotta Fluid Engine v4.0.0-r39.1 (034738700)` |
+| *(commit del presente aggiornamento)* | `docs(F12.7b): chiudi Tappa 3 (REGGE 2º giro) e adozione R39.1 in F7b-report.md` |
+
+### 2. Chiusura dei 5 rilievi della 1ª revisione di Tappa 3 (`e396b390`)
+
+1. **[Bloccante] Fotogramma 0 su chat temporanea/esistente già attiva:** esposto `activeChatId` (`runtime.activeConversationId`) in `ChatViewModel` e `ChatEmptyPage`, estesa guardia in `refreshToday` e in pubblicazione (`runtime.activeConversationId.value == null && state.value.conversation == null && !temporaryNext.value`), e aggiunto `clearToday()` all'ingresso di `openConversation(...)`.
+2. **[Importante] Potatura immediata tessere personali spente:** `todaySections: StateFlow<Set<String>?>` (iniziale `null`, `SharingStarted.Eagerly`) pota subito `_today` via `.onEach { _today.update { it.filterSections(sections) } }`, oltre alla potatura sincrona e all'uscita anticipata su `sections.isEmpty()` in `refreshToday` e al filtraggio alla pubblicazione.
+3. **[Importante] Etichetta `"In tempo reale"` e riga bus su telefono:** tessera telefono portata a `256.dp` (con clamp `(maxWidth - 24.dp).coerceAtLeast(180.dp)`), `etaRow` in `labelLarge` tabulare (`!largeType`), `"In tempo reale"` su riga dedicata a piena larghezza interna con `maxLines = 1, overflow = TextOverflow.Ellipsis`.
+4. **[Minore] Zero doppio caricamento a freddo:** `todaySections` iniziale `null` trattiene `refreshToday(false, false)` fino alla prima emissione reale di DataStore senza mai bloccare `locked`/`temporary`.
+5. **[Minore] Copertura e dettagli:** aggiunte 3 nuove prove in `TodayStripTest.kt` (totale **10/10**, viste cadere **3/10 rosse** in `f12-7b-t3-rev1-red` prima delle correzioni e **10/10 verdi** in `f12-7b-t3-rev1-green2`): `activeTemporaryConversationFrameZeroMakesZeroTodayCallsAndOpenCancelsInFlight`, `disablingPersonalSectionPrunesTileImmediatelyWhileReloadSuspendsAndNoColdDoubleLoad`, `onResumeRefreshesCalendarHeadingIsSetAndBusLiveLabelFitsPhoneTile` (con misura `TextLayoutResult` e verifica `SemanticsProperties.Heading`); sistemata indentazione `TodayCalendarBody` e aggiunto `overflow = TextOverflow.Ellipsis` + `widthIn(max = 112.dp)` su `timeText`.
+
+- **Seconda revisione indipendente (Gemini 4 Neon `xhigh` su `4a98881e`):** esito **`REGGE`** — tutti e 5 i rilievi chiusi, 0 regressioni, 0 nuovi difetti, tutti gli invarianti confermati.
+
+### 3. Verifica completa su Fluid Engine `v4.0.0-r39.1` (`57584021`, `-Ppampai.buildRoot=D:/pampai-build/f12-7b`)
+
+| Verifica | Lotto `gradle-slots` | Esito XML / Artefatti |
+|---|---|---|
+| `:app:testDebugUnitTest --rerun` | `f12-7b-r391-suite-3mod` | **PASS** — **25 suite XML, 202 test, 0 fallimenti, 0 errori, 0 saltati** (`DataStartupWiringTest` 9/9) |
+| `:core-assistant:testDebugUnitTest --rerun` | `f12-7b-r391-suite-3mod` | **PASS** — **196 suite XML, 1.752 test, 0 fallimenti, 0 errori, 0 saltati** |
+| `:feature-assistant:testDebugUnitTest --rerun` | `f12-7b-r391-feat-lint` | **PASS** — **124 suite XML, 1.020 test, 0 fallimenti, 0 errori, 0 saltati** (`TodayStripTest` 10/10; nota: nella corsa parallela iniziale `f12-7b-r391-suite-3mod` si era verificato 1 timing flake preesistente sul doppio tocco in `ChatShareTest`, subito rientrato verde 5/5 in `f12-7b-r391-feat-lint`) |
+| **Totale 3 moduli (`--rerun`)** | `f12-7b-r391-suite-3mod` + `f12-7b-r391-feat-lint` | **PASS** — **345 suite XML, 2.974 test, 0 fallimenti, 0 errori, 0 saltati** |
+| `lintDebug` 3 moduli | `f12-7b-r391-feat-lint` | **PASS** — **0 errori, 0 avvisi nuovi** (`:app` 41/1, `:core-assistant` 46/0, `:feature-assistant` 39/2) |
+| `app-debug.apk` + `verificaMetodiDexDebug` | `f12-7b-r391-apks` (exit 0) | **PASS** — **203.135.935 byte**, SHA-256 `8b4db14ad759f1a47c84c8145124cbe4b3426e4c0ba39600c2578ac42c27816f`; DEX max totale **28.949** (soglia 60.000), max `dev.pampa` **11.529** (soglia 20.000) |
+| `app-prova.apk` + `lintVitalProva` + `verificaMetodiDexProva` | `f12-7b-r391-apks` (exit 0, 7m 19s) | **PASS** — **66.016.382 byte**, SHA-256 **`3fc3893bc18deab9f3a1d4a2d519b1bce79e5cc716d7a303d9f9538090b7d51e`**; `jarsigner -verify`: **`jar verified.`**; `lintVitalProva`: **PASS**; DEX max totale **11.580** (soglia 60.000), max `dev.pampa` **6.334** (soglia 20.000) |
+
+---
+
 ## Riepilogo finale del ramo `f12/7b-schede-oggi`
 
-- **Base:** `dabab407` → **Ultimo commit di codice:** `9176ed4a` (10 commit totali di produzione/docs prima del presente aggiornamento).
-- **Invarianti verificati dopo l'ultimo commit di codice (`9176ed4a`):**
+- **Base:** `dabab407` → **Ultimo commit di codice/engine:** `57584021` (Tappa 1 `REGGE`, Tappa 2 `REGGE`, Tappa 3 `REGGE`, Fluid Engine **`v4.0.0-r39.1`** `034738700`).
+- **Invarianti verificati su `57584021`:**
   - `git diff --check dabab407..HEAD`: **exit 0** (0 problemi);
-  - `engine/`: **0 file modificati**, HEAD **`d5aacc8d`** pulita;
+  - `engine/`: **0 file modificati dentro il sottomodulo**, puntatore pulito su **`v4.0.0-r39.1`** (`034738700`);
   - `core-assistant/schemas/`: **0 file modificati** (Room ferma a **v17**);
-  - Manifest `:app`: **0 file manifest toccati**, **0 nuovi permessi** Android (25 permessi invariati in `debug` e `prova`);
-  - File `.27a` e `SettingsRoute.kt`: **0 file toccati**;
+  - Manifest `:app`: **0 file manifest toccati**, **0 nuovi permessi** Android;
+  - File `.27a` e `SettingsRoute.kt`: **0 file toccati**; `git merge-tree` fra `f12/27a-modifica-foto` e `f12/7b-schede-oggi` chiude con **0 conflitti** (`exit 0`);
   - `:core-assistant`: **0 dipendenze Compose/UI**; `strictToolExecution = true` invariato; 0 testi nuovi nel prompt;
-  - `DataStartupWiringTest`: **9/9 PASS**; `PromptTokenBudgetTest`: **2/2 PASS**; `StrictToolExecutionTest`: **5/5 PASS**;
-  - Suite completa 3 moduli (`--rerun`): **345 XML, 2.971 test, 0 fallimenti, 0 errori, 0 saltati**;
+  - Suite completa 3 moduli (`--rerun`): **345 XML, 2.974 test, 0 fallimenti, 0 errori, 0 saltati**;
   - Lint 3 moduli + `lintVitalProva`: **0 errori, 0 avvisi nuovi**;
-  - APK `debug` + `prova` (R8) + `verificaMetodiDex*`: **tutti verdi** ben sotto le soglie;
-  - **Risorse restituite:** Posto 1 e Posto 2 di `gradle-slots` liberi, coda vuota, nessun dispositivo toccato, nessun push effettuato.
+  - APK `debug` + `prova` (R8) + `verificaMetodiDex*` su R39.1: **tutti verdi** ben sotto le soglie;
+  - **Risorse restituite:** coda `gradle-slots` libera, nessun dispositivo toccato, nessun push effettuato.
