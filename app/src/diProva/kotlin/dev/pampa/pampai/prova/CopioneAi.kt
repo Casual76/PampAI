@@ -15,6 +15,7 @@ import dev.antigravity.fluidengine.ai.keys.AiKeyStore
 import dev.antigravity.fluidengine.ai.keys.AiSettingsStore
 import dev.antigravity.fluidengine.ai.keys.ModelCatalogStore
 import dev.antigravity.fluidengine.ai.provider.ChatProvider
+import dev.antigravity.fluidengine.ai.provider.ImageEditProvider
 import dev.antigravity.fluidengine.ai.provider.ModelCatalogue
 import dev.antigravity.fluidengine.ai.provider.ProviderId
 import dev.antigravity.fluidengine.ai.tools.ToolOutcome
@@ -92,8 +93,14 @@ class CopioneState(private val prefs: SharedPreferences) {
 @Singleton
 class CopioneAi internal constructor(
   val state: CopioneState,
+  private val pause: suspend (Long) -> Unit,
   private val catalogue: suspend (ProviderId) -> ModelCatalogue?,
 ) : ProviderDecorator {
+
+  internal constructor(
+    state: CopioneState,
+    catalogue: suspend (ProviderId) -> ModelCatalogue?,
+  ) : this(state, { kotlinx.coroutines.delay(it) }, catalogue)
 
   @Inject constructor(@ApplicationContext context: Context, catalogs: ModelCatalogStore) :
     this(CopioneState(context.getSharedPreferences(CopioneState.PREFS, Context.MODE_PRIVATE)), { catalogs.load(it) })
@@ -101,7 +108,25 @@ class CopioneAi internal constructor(
   override val order: Int = -100
 
   override fun decorate(provider: ChatProvider): ChatProvider =
-    state.copione?.let { ScriptedProvider(provider, it, savedCatalogue = { catalogue(provider.id) }, nextCall = state::nextCall) } ?: provider
+    state.copione?.let { copione ->
+      if (provider is ImageEditProvider) {
+        ScriptedImageProvider(
+          real = provider,
+          copione = copione,
+          nextCall = state::nextCall,
+          pause = pause,
+          savedCatalogue = { catalogue(provider.id) },
+        )
+      } else {
+        ScriptedProvider(
+          real = provider,
+          copione = copione,
+          nextCall = state::nextCall,
+          pause = pause,
+          savedCatalogue = { catalogue(provider.id) },
+        )
+      }
+    } ?: provider
 }
 
 /**
