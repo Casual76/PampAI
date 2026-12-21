@@ -132,7 +132,12 @@ class AzioniRevisioneFunzionamentoTest {
     val ctx = context()
     val list = EventiCalendarioTool().run(buildJsonObject { put("da", "domani"); put("a", "domani") }, ctx).text
     assertTrue("il modello vede l'id della serie: $list", list.contains("#77"))
-    EventoEliminaTool().run(buildJsonObject { put("id", 77) }, ctx)
+    // Senza la data non si tocca niente e si chiede quale; con la data si toglie solo quella.
+    val unclear = EventoEliminaTool().run(buildJsonObject { put("id", 77) }, ctx).text
+    assertTrue(unclear, unclear.startsWith("errore") && unclear.contains("si ripete") && asked.isEmpty())
+    assertTrue(calendar.deleted.isEmpty() && calendar.inserted.isEmpty())
+    EventoEliminaTool().run(buildJsonObject { put("id", 77); put("data", "2026-12-22") }, ctx)
+    assertEquals(calendar.weeks.first(), calendar.inserted.single().getAsLong(CalendarContract.Events.ORIGINAL_INSTANCE_TIME))
     val wholeSeries = calendar.deleted.any { it == ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, 77L) }
     val warned = asked.single().contains(Regex("ripet|serie|tutte le", RegexOption.IGNORE_CASE))
     assertTrue("cancellata tutta la serie, e la conferma diceva solo: ${asked.single()}", !wholeSeries || warned)
