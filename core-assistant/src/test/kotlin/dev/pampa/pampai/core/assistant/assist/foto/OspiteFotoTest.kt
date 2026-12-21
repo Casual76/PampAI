@@ -550,15 +550,19 @@ class OspiteFotoTest {
     // Passato un altro minuto l'ospite la dimentica: da qui decide la ricevuta.
     avanza(60_001)
     stato(op)
+    val ricomposta = CountDownLatch(1)
+    codec.allaScrittura = { ricomposta.countDown() }
     via.countDown()
-    // Letta in Room: l'indice non la mostrerebbe piu'.
-    finche("copia nell'indice") { db.assistResults().all().isNotEmpty() }
-    val indirizzo = db.assistResults().all().single().id
+    finche("ricomposta") { ricomposta.count == 0L }
+    Thread.sleep(300)
+    scheduler.runCurrent()
+    // Con R39.1 (MG-35) la consegna in ritardo viene scartata prima ancora di restare in Room.
+    assertTrue("nessuna copia resta in Room", db.assistResults().all().isEmpty())
+    assertEquals(0, copie())
     assertNull(stato(op).toString(), stato(op).risultato)
     assertTrue("la spesa resta", stato(op).spesa)
     p.spegni()
     val nuova = accendi()
-    assertFalse(apre(nuova, indirizzo))
     assertEquals(0, copie())
     assertNull("nemmeno dopo un riavvio", stato(op).risultato)
     assertTrue(nuova.ricevuta(op)!!.let { it.released && it.spent })
@@ -566,7 +570,6 @@ class OspiteFotoTest {
     assertEquals(1, foto.consumi().size)
   }
 
-  @Ignore("Difetto della R39 corretto nella R39.1: dopo un sì nuovo si pubblica lo stesso la foto scaduta di prima della revoca. Da accendere con la R39.1.")
   @Test fun nuovoSiNonPubblicaLaFotoVecchia() = kit.prova {
     val codec = Intreccio()
     val p = pronta(codec)
@@ -703,7 +706,6 @@ class OspiteFotoTest {
     assertEquals(1, invii)
   }
 
-  @Ignore("MG-35, difetto della R39 corretto nella R39.1: la foto scartata oltre un minuto dopo la scadenza si registra lo stesso. Da accendere con la R39.1.")
   @Test fun scartataDopoUnAltroMinutoNonResta() = kit.prova {
     val codec = Intreccio()
     val p = pronta(codec)
@@ -1382,7 +1384,6 @@ class OspiteFotoTest {
   }
 
   /** Le app scartano la loro copia mentre l'indice non si legge: quando torna leggibile non deve riconsegnarsi. */
-  @Ignore("Difetto della R39 corretto nella R39.1: uno scarto con l'indice illeggibile non si scrive, e la copia torna consegnabile. Da accendere con la R39.1.")
   @Test fun scartataConIndiceIlleggibileNonTorna() = kit.prova {
     val p = pronta()
     // Le copie entrano nell'indice, le ricevute finali no, e PampAI muore.
