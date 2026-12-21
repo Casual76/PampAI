@@ -393,4 +393,103 @@ class UtilityChatsTest {
     assertFalse(repo.isUtilityOnly(cid))
     assertEquals(listOf(cid), listed())
   }
+
+  // ── una risposta vera non e' un gesto usa-e-getta (revisione del 21/12) ───────────────────────────────────────────
+
+  private val recipe = "Hai l'80% di batteria. Per la carbonara rosola il guanciale, poi " + "manteca fuori dal fuoco. ".repeat(12)
+
+  /** Il segno com'era scritto dalla versione di prima: guardava solo gli strumenti, mai il testo. */
+  private suspend fun markedByOldVersion(turn: Turn) {
+    val run = db.runs().listByConversation(turn.conversationId).single { it.messageId == turn.assistantId }
+    val raw = run.groupsJson!!
+    db.runs().updateGroups(run.id, raw.replace("\"${UtilityChats.RUN_MARKER_KEY}\":false", "\"${UtilityChats.RUN_MARKER_KEY}\":true"))
+    assertTrue("\"${UtilityChats.RUN_MARKER_KEY}\":true" in db.runs().listByConversation(turn.conversationId).single { it.id == run.id }.groupsJson!!)
+  }
+
+  @Test fun oldMarkerWithRealAnswerIsKept() = runBlocking {
+    val long = chat("batteria e carbonara")
+    markedByOldVersion(model(long, "quanta batteria ho? e scrivimi la ricetta della carbonara", listOf("batteria"), recipe))
+    val short = chat("batteria")
+    markedByOldVersion(model(short, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria."))
+
+    // Quello che fa la prima apertura della versione nuova: solo la chat breve se ne va.
+    assertEquals(listOf(long), listed())
+    assertEquals(long, repo.latest()?.id)
+    assertEquals(1, repo.observeTotals().first().conversations)
+    assertEquals(listOf(long), db.conversations().searchableIds())
+    search.syncAll()
+    assertEquals(setOf(long), found("carbonara"))
+    assertEquals(listOf(short), repo.deleteAbandonedUtilityChats())
+    assertEquals(2, repo.observeMessages(long).first().size)
+    assertNull(repo.conversation(short))
+  }
+
+  @Test fun contentInAnswerOrQuestionKeepsChat() = runBlocking {
+    val kept = listOf(
+      "lunga" to recipe,
+      "elenco" to "Fatto.\n- latte\n- uova",
+      "elenco in riga" to "Torcia accesa. Ti servono: farina, uova.",
+      "tre voci" to "Torcia accesa. Prendi farina, uova, zucchero.",
+      "numeri" to "Torcia accesa. 1. Farina 2. Uova",
+      "codice" to "Torcia accesa. Il comando e' `ls -la`.",
+      "tabella" to "| A | B |",
+      "collegamento" to "Torcia accesa. Guarda https://example.org/ricetta",
+      "sito" to "Torcia accesa. Guarda ricette.example.org",
+      "collegamento Markdown" to "Torcia accesa. [ricetta](pagina)",
+      "carattere nullo" to "Torcia accesa.\u0000" + "x".repeat(400),
+    ).map { (name, answer) -> chat(name).also { markedByOldVersion(model(it, "accendi la torcia", listOf("torcia"), answer)) } }
+    // Anche la domanda e' della persona: un testo lungo, piu' righe o una seconda domanda non si buttano.
+    val asked = listOf(
+      "accendi la torcia. " + "Oggi ho pensato che il progetto va rifatto. ".repeat(6),
+      "accendi la torcia\nidee per il regalo",
+      "quanta batteria ho? e chi ha scritto i Promessi sposi?",
+    ).map { question -> chat("domanda").also { markedByOldVersion(model(it, question, listOf("torcia"), "Fatto.")) } }
+    val thrown = listOf(
+      "Torcia accesa.", "La batteria e' all'80%.", "Fatto! Il timer di 8 minuti e' partito, buon appetito.",
+      "Ho messo la sveglia alle 7:30 di domani.", "Il volume e' al 50%. Va bene cosi'?",
+    ).map { answer -> chat("breve").also { markedByOldVersion(model(it, "puoi accendere la torcia?", listOf("torcia"), answer)) } }
+
+    kept.forEach { assertFalse(repo.conversation(it)!!.title, repo.isUtilityOnly(it)) }
+    asked.forEach { assertFalse(repo.message(db.messages().listByConversation(it).first().id)!!.text, repo.isUtilityOnly(it)) }
+    thrown.forEach { assertTrue(db.messages().listByConversation(it).last().text, repo.isUtilityOnly(it)) }
+    assertEquals(thrown, repo.deleteAbandonedUtilityChats())
+    assertEquals((kept + asked).toSet(), listed().toSet())
+  }
+
+  /** Il segno nuovo gia' tiene conto del testo: una versione che guardasse solo quello non butterebbe la chat. */
+  @Test fun newMarkerLooksAtText() = runBlocking {
+    suspend fun marked(answer: String): Boolean {
+      val turn = model(chat("segno"), "quanta batteria ho?", listOf("batteria"), answer)
+      return "\"${UtilityChats.RUN_MARKER_KEY}\":true" in db.runs().listByConversation(turn.conversationId).single().groupsJson!!
+    }
+    assertFalse(marked(recipe))
+    assertTrue(marked("Hai l'80% di batteria."))
+  }
+
+  @Test fun mixedTurnsKeepWholeChat() = runBlocking {
+    val cid = chat("piu' turni")
+    quick(cid, "timer di 5 minuti")
+    model(cid, "quanta batteria ho?", listOf("batteria"), "Hai l'80% di batteria.")
+    assertTrue(repo.isUtilityOnly(cid))
+    val rich = model(cid, "quanta batteria ho? e la carbonara?", listOf("batteria"), recipe)
+    quick(cid, "accendi la torcia")
+    assertFalse(repo.isUtilityOnly(cid))
+    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
+    assertEquals(cid, repo.latest()?.id)
+    assertEquals(8, indexedMessages(cid).size)
+    // Anche se la risposta vera sta su un'altra versione, fuori dal ramo mostrato.
+    val again = repo.startTurn(cid, Anchor.Regenerate(rich.assistantId), "", AskMode.TEXT, emptyList(), tick())
+    repo.complete(again.assistantId, "Hai l'80% di batteria.", emptyList())
+    repo.addRun(cid, again.assistantId, log("batteria"), tick(), "ok", null, listOf(trace("batteria")), null, null)
+    assertFalse(repo.isUtilityOnly(cid))
+    assertTrue(repo.deleteAbandonedUtilityChats().isEmpty())
+  }
+
+  /** I comandi rapidi locali restano usa-e-getta: la risposta e' una frase fatta dell'app, qualunque forma abbia. */
+  @Test fun quickCommandsStayThrowaway() = runBlocking {
+    val cid = chat("comando")
+    quick(cid, "che ore sono?", "Sono le 10:00.\nOggi e' lunedi', 21 dicembre, " + "festa. ".repeat(40))
+    assertTrue(repo.isUtilityOnly(cid))
+    assertEquals(listOf(cid), repo.deleteAbandonedUtilityChats())
+  }
 }

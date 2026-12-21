@@ -357,7 +357,8 @@ private data class GroupsJson(
   /** Facoltativo (giro 1 di correzioni, nota 7): [Run.dayLimitedBefore], gli id dei servizi. */
   val dayLimitedBefore: List<String> = emptyList(),
   /**
-   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]).
+   * Facoltativo: un turno del modello che ha chiamato solo strumenti usa-e-getta del telefono ([UtilityChats.isEphemeralTurn]),
+   * con domanda e risposta senza niente da ritrovare ([UtilityChats.THROWAWAY_TEXT]).
    * La cronologia lo legge in SQL ([UtilityChats.EPHEMERAL_RUN]); nessuna colonna nuova.
    */
   @kotlinx.serialization.SerialName(UtilityChats.RUN_MARKER_KEY) val phoneUtility: Boolean = false,
@@ -926,7 +927,7 @@ class ConversationsRepository internal constructor(
         deepModel = log.models[ModelTier.DEEP],
         tierReached = log.tierReached.name,
         groupsJson = json.encodeToString(GroupsJson(log.groups, log.modelsUsed.map { RunModelJson(it.provider.id, it.tier.name, it.model) }, log.switches.map { it.toJson() }, imageInterpretations = imageInterpretations.map { ImageInterpretationJson(it.provider.id, it.model, it.cached) },
-          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(outcome, traces, log),
+          context = contextMeasured?.let { ContextJson(it, contextModel) }, phoneUtility = phoneUtilityTurn(messageId, outcome, traces, log),
           webSources = sources.web.map { json.encodeToJsonElement(WebSource.serializer(), it) },
           appSources = sources.apps.map { json.encodeToJsonElement(AppSourceRef.serializer(), it) },
           place = sources.place?.let { json.encodeToJsonElement(PlacePin.serializer(), it) })),
@@ -947,13 +948,14 @@ class ConversationsRepository internal constructor(
 
   /**
    * Un turno del modello riuscito ([outcome] `ok`) che ha chiamato solo strumenti usa-e-getta del telefono
-   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1).
+   * ([UtilityChats.isEphemeralTurn]), tutti riusciti: si controlla l'unione di [traces] e `log.tools` (N-1). Domanda e
+   * risposta, gia' salvate, non devono avere niente da ritrovare: la stessa condizione SQL che poi nasconde la chat.
    */
-  private fun phoneUtilityTurn(outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
+  private suspend fun phoneUtilityTurn(messageId: Long, outcome: String, traces: List<PampaiToolTrace>, log: AiRequestLog): Boolean {
     if (outcome != "ok") return false
     if (traces.any { !it.ok } || log.tools.any { !it.ok }) return false
     val names = (traces.map { it.name } + log.tools.map { it.name }).distinct()
-    return UtilityChats.isEphemeralTurn(names)
+    return UtilityChats.isEphemeralTurn(names) && messageDao.isThrowawayText(messageId)
   }
 
   /**
