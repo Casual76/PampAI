@@ -207,4 +207,32 @@ class MainEntryTest {
     holder.accept(MainActivity.entryOf(intent))
     assertNull(holder.pending.value)
   }
+
+  /**
+   * Revisione del 21/12 (C) - PampAI aperta da «Parla con Aria», microfono gia' usato, processo chiuso dal sistema. Riaprendola
+   * dai recenti Android ridà l'intent originale con tutti gli extra (quelli tolti qui erano sulla copia): niente microfono da solo.
+   */
+  @Test fun killedProcessDoesNotReplayVoice() {
+    fun fromSystem() = Intent(Intent.ACTION_VIEW).putExtra(MainActivity.EXTRA_VOICE, true).putExtra(MainActivity.EXTRA_NEW, true)
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(fromSystem()))
+    assertTrue("la prima volta il microfono si apre", first.pending.value!!.voice)
+    first.consume(first.pending.value!!.stamp)
+    val reborn = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" }))
+    reborn.created(MainActivity.entryOf(fromSystem()))
+    assertFalse("il microfono si riapre da solo", reborn.pending.value?.voice == true)
+  }
+
+  /** Revisione del 21/12 (C2) - Lo stesso con «Condividi con Aria»: il testo gia' mandato non torna nel campo. */
+  @Test fun killedProcessDoesNotReplayShare() {
+    fun fromSystem() = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, "testo condiviso finto")
+    val state = androidx.lifecycle.SavedStateHandle()
+    val first = EntryHolderViewModel(state)
+    first.created(MainActivity.entryOf(fromSystem()))
+    first.consume(first.pending.value!!.stamp)
+    val reborn = EntryHolderViewModel(androidx.lifecycle.SavedStateHandle(state.keys().associateWith { "processo precedente" }))
+    reborn.created(MainActivity.entryOf(fromSystem()))
+    assertNull("la condivisione riparte da sola", reborn.pending.value?.sharedText)
+  }
 }
