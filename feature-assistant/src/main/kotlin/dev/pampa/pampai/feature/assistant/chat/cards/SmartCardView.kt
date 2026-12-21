@@ -179,8 +179,8 @@ internal fun smartCardOpenTarget(selected: SelectedSmartCard): SmartCardOpenTarg
 @Composable
 internal fun SmartCardView(
   selected: SelectedSmartCard,
-  compact: Boolean = false,
   modifier: Modifier = Modifier,
+  compact: Boolean = false,
 ) {
   val opener = rememberAnswerSourceOpener()
   val scope = rememberCoroutineScope()
@@ -263,9 +263,9 @@ internal fun SmartCardView(
 
       SmartCardBody(
         card = selected.card,
+        modifier = Modifier.fillMaxWidth().testTag(smartCardViewTag(selected.card)),
         compact = compact,
         onOpen = openAction,
-        modifier = Modifier.fillMaxWidth().testTag(smartCardViewTag(selected.card)),
       )
     }
 
@@ -290,8 +290,8 @@ internal fun SmartCardView(
 @Composable
 internal fun SmartCardBody(
   card: SmartCard,
-  compact: Boolean = false,
   modifier: Modifier = Modifier,
+  compact: Boolean = false,
   onOpen: (() -> Unit)? = null,
 ) {
   when (card) {
