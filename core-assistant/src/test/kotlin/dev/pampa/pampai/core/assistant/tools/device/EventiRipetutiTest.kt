@@ -373,4 +373,42 @@ class EventiRipetutiTest {
     assertEquals(ToolOutcome.COMPLETED, out.result?.outcome)
     assertFalse(out.text, out.text.contains("serie") || out.text.contains("solo la data"))
   }
+
+  // Le ferie di piu' giorni.
+
+  private fun create(vararg pairs: Pair<String, Any>) = runBlocking { EventoCreaTool().run(args("titolo" to "Ferie di prova", *pairs), context()) }
+  private fun created(): ContentValues = calendar.rows.entries.last { it.key >= 900L }.value
+
+  @Test fun holidaysCoverEveryDay() {
+    create("inizio" to "2027-01-02", "fine" to "2027-01-06")
+    assertEquals(utc("2027-01-02") to utc("2027-01-07"), created().getAsLong(Events.DTSTART) to created().getAsLong(Events.DTEND))
+    assertTrue(asked.single().second, asked.single().second.contains("dal 2 gennaio 2027 al 6 gennaio 2027"))
+    // A cavallo dell'ora legale i giorni restano giorni.
+    create("inizio" to "27/03/2027", "fine" to "29/03/2027")
+    assertEquals(3 * 86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
+    create("inizio" to "8 gennaio", "fine" to "11 gennaio")
+    assertTrue(asked.last().second, asked.last().second.contains("dall'8 gennaio 2027 all'11 gennaio 2027"))
+    create("inizio" to "2027-01-02", "fine" to "mercoledì")
+    assertEquals(utc("2027-01-07"), created().getAsLong(Events.DTEND))
+    create("inizio" to "2027-01-02")
+    assertEquals(86_400_000L, created().getAsLong(Events.DTEND) - created().getAsLong(Events.DTSTART))
+  }
+
+  @Test fun endBeforeStartOrHalfTimesAreErrors() {
+    assertUntouched(create("inizio" to "2027-01-06", "fine" to "2027-01-02"))
+    assertUntouched(create("inizio" to "2027-01-02", "fine" to "2027-01-06 18:00"))
+    assertUntouched(create("inizio" to "2027-01-02 15:00", "fine" to "2027-01-06"))
+    assertUntouched(create("inizio" to "2027-01-02 15:00", "fine" to "2027-01-02 14:00"))
+    assertUntouched(create("inizio" to "2027-01-02", "fine" to "boh"))
+    assertUntouched(create("inizio" to "venerdì sera"))
+    assertTrue(asked.isEmpty())
+  }
+
+  @Test fun timedEventsKeepTheirEnd() {
+    create("inizio" to "2027-01-02 15:00", "fine" to "alle 17")
+    assertEquals(at("2027-01-02T17:00"), created().getAsLong(Events.DTEND))
+    assertTrue(asked.last().second, asked.last().second.contains("sabato 2 gennaio 2027, 15:00–17:00"))
+    create("inizio" to "2027-01-02 22:00", "fine" to "2027-01-03 02:00")
+    assertTrue(asked.last().second, asked.last().second.contains("dal 2 gennaio 2027 alle 22:00 al 3 gennaio 2027 alle 02:00"))
+  }
 }

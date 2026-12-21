@@ -140,7 +140,7 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
       "titolo" to Schema.str("il titolo"),
       "inizio" to Schema.str("giorno e ora: \"domani alle 15\", \"venerdi' 9:30\", \"2026-09-12 08:30\"; solo il giorno = tutto il giorno"),
       "durata_minuti" to Schema.int("durata in minuti (default 60)", minimum = 5),
-      "fine" to Schema.str("in alternativa alla durata: giorno e ora di fine"),
+      "fine" to Schema.str("in alternativa alla durata: giorno e ora di fine; per piu' giorni interi, l'ultimo giorno compreso"),
       "luogo" to Schema.str("il luogo (facoltativo)"),
       "note" to Schema.str("descrizione (facoltativo)"),
       "promemoria_minuti" to Schema.int("un avviso N minuti prima (facoltativo)"),
@@ -150,32 +150,57 @@ class EventoCreaTool : AiTool<PampaiToolContext> {
   override val isAction = true
   override val needsConfirmation = true
 
-  private fun plan(args: JsonObject, ctx: PampaiToolContext): Triple<Long, Long, Boolean>? {
-    val raw = args.str("inizio") ?: return null
-    val allDay = Dates.parseTime(Regex("\\d{1,2}[:.]\\d{2}|\\balle\\b|\\bore\\b|mezzogiorno|mezzanotte").find(Text.normalize(raw))?.value) == null && Dates.parse(raw, ctx.today) != null && !Regex("\\d{1,2}[:.]\\d{2}|alle|ore").containsMatchIn(Text.normalize(raw))
-    if (allDay) {
-      val day = Dates.parse(raw, ctx.today) ?: return null
-      val start = day.atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
-      return Triple(start, start + 86_400_000L, true)
+  private sealed interface Plan {
+    data class Refused(val why: String) : Plan
+    data class Ready(val start: Long, val end: Long, val allDay: Boolean) : Plan
+  }
+
+  private fun plan(args: JsonObject, ctx: PampaiToolContext): Plan {
+    val from = Dates.moment(args.str("inizio"), ctx.today) ?: return Plan.Refused("non capisco l'inizio: usa \"domani alle 15\", \"venerdi' 9:30\"")
+    val rawEnd = args.str("fine")
+    val until = rawEnd?.let { Dates.momentAfter(it, ctx.today, from.date) ?: return Plan.Refused("non capisco la fine: usa \"2026-09-12\" o \"2026-09-12 18:30\"") }
+    if (from.time == null) {
+      val first = from.date ?: return Plan.Refused("manca il giorno d'inizio")
+      if (until?.time != null) return Plan.Refused("la fine ha un'ora e l'inizio no: chiedi all'utente a che ora comincia")
+      val last = until?.date ?: first
+      if (last < first) return Plan.Refused("la fine (${Dates.label(last)}) viene prima dell'inizio (${Dates.label(first)})")
+      // Per la persona l'ultimo giorno e' compreso; per Android la fine e' il giorno dopo, a mezzanotte UTC.
+      return Plan.Ready(utcMidnight(first), utcMidnight(last.plusDays(1)), true)
     }
-    val start = Dates.parseDateTime(raw, ctx.nowDateTime, rollForward = false) ?: return null
-    val startMillis = start.atZone(ctx.zone).toInstant().toEpochMilli()
-    val endMillis = args.str("fine")?.let { Dates.parseDateTime(it, start, rollForward = false)?.atZone(ctx.zone)?.toInstant()?.toEpochMilli() }
-      ?: (startMillis + (args.int("durata_minuti") ?: 60) * 60_000L)
-    return Triple(startMillis, endMillis, false)
+    val start = Dates.resolve(from, ctx.nowDateTime, rollForward = false).atZone(ctx.zone)
+    val end = if (until != null) {
+      val time = until.time ?: return Plan.Refused("la fine non ha un'ora: chiedi all'utente a che ora finisce")
+      LocalDateTime.of(until.date ?: start.toLocalDate(), time).atZone(ctx.zone).toInstant().toEpochMilli()
+    } else start.toInstant().toEpochMilli() + (args.int("durata_minuti") ?: 60) * 60_000L
+    if (end <= start.toInstant().toEpochMilli()) return Plan.Refused("la fine deve venire dopo l'inizio")
+    return Plan.Ready(start.toInstant().toEpochMilli(), end, false)
+  }
+
+  private fun spoken(plan: Plan.Ready, ctx: PampaiToolContext): String {
+    if (plan.allDay) {
+      val first = CalendarSeries.date(plan.start, ZoneOffset.UTC)
+      val last = CalendarSeries.date(plan.end - 1, ZoneOffset.UTC)
+      return if (first == last) "${Dates.spoken(first)} (tutto il giorno)" else "${Dates.from(first)} ${Dates.to(last)} (tutto il giorno)"
+    }
+    val first = CalendarSeries.date(plan.start, ctx.zone)
+    val last = CalendarSeries.date(plan.end, ctx.zone)
+    val from = CalendarSeries.hour(plan.start, ctx)
+    val to = CalendarSeries.hour(plan.end, ctx)
+    return if (first == last) "${Dates.spoken(first)}, $from–$to" else "${Dates.from(first)} alle $from ${Dates.to(last)} alle $to"
   }
 
   override suspend fun describe(args: JsonObject, ctx: PampaiToolContext): ConfirmationText? {
-    val (start, _, allDay) = plan(args, ctx) ?: return null
-    val when_ = if (allDay) Dates.label(Instant.ofEpochMilli(start).atZone(java.time.ZoneOffset.UTC).toLocalDate()) + " (tutto il giorno)" else Dates.label(ZonedDateTime.ofInstant(Instant.ofEpochMilli(start), ctx.zone))
-    return ConfirmationText("Creare \"${args.str("titolo")}\" $when_?", args.str("luogo"))
+    val plan = plan(args, ctx) as? Plan.Ready ?: return null
+    return ConfirmationText("Creare \"${args.str("titolo")}\" ${spoken(plan, ctx)}?", args.str("luogo"))
   }
 
   override suspend fun run(args: JsonObject, ctx: PampaiToolContext): ToolOutput {
     Device.permission(ctx, "scrivere nel calendario", Manifest.permission.WRITE_CALENDAR, Manifest.permission.READ_CALENDAR)?.let { return it }
     val title = args.str("titolo") ?: return ToolOutput.error("manca il titolo")
-    val (start, end, allDay) = plan(args, ctx) ?: return ToolOutput.error("non capisco l'inizio: usa \"domani alle 15\", \"venerdi' 9:30\"")
-    if (end <= start) return ToolOutput.error("la fine deve venire dopo l'inizio")
+    val (start, end, allDay) = when (val plan = plan(args, ctx)) {
+      is Plan.Refused -> return ToolOutput.error(plan.why)
+      is Plan.Ready -> plan
+    }
     val confirmation = describe(args, ctx)!!
     ctx.confirm(name, confirmation.title, confirmation.detail)?.let { return it }
     val calendarId = CalendarAccess.writableCalendarId(ctx) ?: return ToolOutput.error("nessun calendario in cui scrivere sul telefono")
