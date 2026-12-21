@@ -1,5 +1,25 @@
 # F12.pampai.27a · Tappe 1–6 — ricevute, invio, conti, ospite, fogli, impostazioni, consumi, variante di prova e build
 
+## Adozione Fluid Engine `v4.0.0-r39.1` (`034738700`) e riattivazione prove MG-35 (21/12/2026)
+
+Aggiornato il sottomodulo `engine/` dal tag `v4.0.0-r39` (`d5aacc8d`) al tag **`v4.0.0-r39.1`** (`034738700f238d0ca5ce8a461f2d7fd9118a73e8`, che corregge **MG-35**, **PS-04** ed **E-209** senza alcuna modifica manuale interna all'engine) nel commit **`9ee1f15d`**:
+- Rimosso `@Ignore` da tutte e **3 le prove MG-35/R39.1** in `OspiteFotoTest.kt`: `nuovoSiNonPubblicaLaFotoVecchia`, `scartataDopoUnAltroMinutoNonResta`, `scartataConIndiceIlleggibileNonTorna`.
+- Aggiornata `copiaDopoLaRevocaNonTorna` in `OspiteFotoTest.kt` per riflettere il comportamento più robusto di R39.1 (MG-35): la consegna tardiva dopo la revoca viene scartata da `AiAssistImageEditHost` prima ancora di restare in `assist_results` (attesa su `codec.allaScrittura` + verifica `db.assistResults().all().isEmpty()`, `copie() == 0` e `stato(op).risultato == null` prima e dopo il riavvio).
+- Restano `@Ignore` solo le **2 prove di R40** (`senzaReteIlPostoDellAppResta` P-123 e `proporzioniChiesteAlServizio` P-124).
+
+### Verifica completa su `9ee1f15d` (`v4.0.0-r39.1`, `-Ppampai.buildRoot=D:/pampai-build/f12-27a-r39`)
+
+| Controllo | Esito |
+|---|---|
+| `OspiteFotoTest` isolato (`f27a-r391-ospite-foto2`, `--rerun`, exit 0, 76 s) | **PASS** — **50 prove (48 eseguite verdi, 0 rosse, 0 errori, 2 saltate R40)** |
+| Suite completa 3 moduli (`f27a-r391-suite-3mod`, `--rerun` dopo ciascun task, exit 0, 8m 47s) | Dagli XML freschi: `:app` **214** (28 file), `:core-assistant` **1.863** (203 file, **2 saltate** R40 — scese da 5 a 2), `:feature-assistant` **1.006** (125 file) — **3.083 prove totali (356 XML), 0 rosse, 0 errori, 2 saltate** |
+| `lintDebug` 3 moduli (`f27a-r391-lint-3mod`, exit 0, 6m 47s) | **PASS — 0 errori, 0 avvisi nuovi** (`:app` 41/1, `:core-assistant` 46/0, `:feature-assistant` 39/2 — identici alla Tappa 6) |
+| `:app:assembleDebug` + `:app:verificaMetodiDexDebug` (`f27a-r391-apks`, exit 0) | **PASS** — `D:/pampai-build/f12-27a-r39/app/outputs/apk/debug/app-debug.apk` (**203.167.651 byte**, SHA-256 `cc03ace63d2727f56c7f6c0d14e3f2c4e3e90aabd0878b603c929fc8f001103c`); DEX max totale **28.949** (`FPREngine.<clinit>`, soglia 60.000), max `dev.pampa` **12.272** (`PampaiDatabase_Impl...onValidateSchema`, soglia 20.000) |
+| `:app:assembleProva` + `lintVitalProva` + `:app:verificaMetodiDexProva` (`f27a-r391-apks`, exit 0, 5m 50s) | **PASS** — `D:/pampai-build/f12-27a-r39/app/outputs/apk/prova/app-prova.apk` (**65.983.788 byte**, SHA-256 **`354a89bf60ccb59f53c7a93fb809fd1b1aa10417e97fa0a115ed1912c3195bbc`**); `jarsigner -verify`: **`jar verified.`**; `lintVitalProva`: **PASS**; DEX max totale **11.562** (`AiOrchestrator.askInternal`, soglia 60.000), max `dev.pampa` **6.348** (`ResearchRunner.runTranche`, soglia 20.000) |
+| Invarianti (`engine/` pulito su `v4.0.0-r39.1`, `core-assistant/schemas/` Room v18 invariata, `git diff --check`) | **PASS** — zero file modificati dentro `engine/`, nessun push, nessun dispositivo toccato |
+
+---
+
 ## Tappa 6 — Variante di prova, integrazione, prove finali e build `debug`/`prova` (21/12/2026)
 
 Base `584360e0`, engine R39 `d5aacc8d` in sola lettura, Room ferma alla v18 senza migrazioni né cambi schema. Istruzioni: [F27a-tappa6-r39.md](F27a-tappa6-r39.md), [F27a-brief.md](F27a-brief.md) (§ 9 tappa 6 e § 10) e [brief-comune.md](brief-comune.md).
